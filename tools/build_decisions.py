@@ -53,12 +53,16 @@ DEFAULT_KM = 6.0
 
 
 def player_env():
-    """os.environ as a default player's server has it (the build switches), the lidar given time."""
+    """os.environ as a default player's launcher gives its server (the build switches), the lidar given time."""
     for k in [k for k in os.environ if k.startswith("BNE_")]:
         if k not in PLAYER_SWITCHES:
             print(f"(build switch {k} dropped: players do not have it)", file=sys.stderr)
             del os.environ[k]
     os.environ.update(PLAYER_SWITCHES)
+    # (the Experimental switches on by default, as a default player's launcher gives them: experimental.DEFAULT_ON;
+    # before any planning module is imported, they read the switches at import)
+    import experimental
+    os.environ.update(experimental.default_env())
     os.environ["BNE_LIDAR_GAPS_WAIT"] = "120"   # (not a switch: revisit.NOT_SWITCHES)
     # (every product made again, none read from the builder's own revisit cache: all of them pass the recording
     # hooks; not a switch either)
@@ -119,6 +123,19 @@ def resolve(spec, km):
 
 
 # --- planning (worker processes) -----------------------------------------------------------------------------------
+def _recording_store(orig_store, rec, roadz):
+    """PlanCache.store, each plan it persisted that may be shared also noted in rec (what it takes past persist is
+    passed through)."""
+    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False, **kwargs):
+        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist, **kwargs)
+        if ok and persist and not roadz.hk_cell(key) and not roadz.tlm_tags(key):
+            rec.write(json.dumps({"plans": [int(k) for k in key], "sig": self.signature, "path": self._path(key),
+                                  "versions": self.persist[1][2] if self.persist else None}, sort_keys=True) + "\n")
+            rec.flush()
+        return ok
+    return store
+
+
 def _worker(args):
     cache, cells, out_jsonl, wid = args
     import logging
@@ -137,14 +154,6 @@ def _worker(args):
     orig_store = plancache.PlanCache.store
     orig_facts = roads._facts_store
 
-    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False):
-        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist)
-        if ok and persist and not roadz.hk_cell(key) and not roadz.tlm_tags(key):
-            rec.write(json.dumps({"plans": [int(k) for k in key], "sig": self.signature, "path": self._path(key),
-                                  "versions": self.persist[1][2] if self.persist else None}, sort_keys=True) + "\n")
-            rec.flush()
-        return ok
-
     def facts(feats, kind, extra, data):
         orig_facts(feats, kind, extra, data)
         cid = feats.__dict__.get("_bnge_cell")
@@ -156,7 +165,7 @@ def _worker(args):
         rec.write(json.dumps({"facts": kind, "layer": cid[1], "extra": extra, "cell": cid[0], "versions": cid[2],
                               "data": json.dumps(data)}) + "\n")
         rec.flush()
-    plancache.PlanCache.store = store
+    plancache.PlanCache.store = _recording_store(orig_store, rec, roadz)
     roads._facts_store = facts
     lat0, lon0 = cells[0][3], cells[0][4]
     md = bw._s.md

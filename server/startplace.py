@@ -43,7 +43,7 @@ def _latlon(d):
         return None
     try:
         lat, lon = float(d["lat"]), float(d["lon"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):    # (an integer past float's range: no place)
         return None
     if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
         return None

@@ -89,8 +89,11 @@ MIRRORED = ("mapdata-mirror",)      # counted and cleared, never evicted file by
 KEPT = ("gravity", "airports")                              # counted only
 # never evicted nor cleared: the server runs' decided builds of the weekly datasets (pagesdata's session: a few hundred
 # bytes a dataset; a worker started later reads them, and one gone would decide again, maybe on a newer pin). Its own
-# prune removes old runs' (pagesdata.start_session)
-RUN_KEEP = ("pagesdata/session/",)
+# prune removes old runs' (pagesdata.start_session). The start's metadata snapshots (mtarchive.write_snapshot: the
+# binding and the file list every worker of a run reads for the whole run, BNGE_MT_START_*; Codex r205i P1-1): one gone
+# mid-run would let a later worker read newer metadata than the start's choice. Their own prune removes the ones no
+# live run keeps (mtarchive.SNAPSHOT_KEEP_S, keep_snapshots)
+RUN_KEEP = ("pagesdata/session/", "dem/mtarchive/v2/start/")
 DEFAULT_CAP_GB = 20.0
 MAX_CAP_GB = 1e6            # 1 PB: anything above is a mistake (and would overflow)
 GB = 1e9                    # the page's GB (decimal, as disk sizes are sold)
@@ -911,6 +914,65 @@ def prune_versions(root, keep):
         shutil.rmtree(p, ignore_errors=True)
         if not os.path.exists(p):
             n, freed = n + 1, freed + size
+    return n, freed
+
+
+ENDPOINT_NS_AGE_S = 86400.0     # an endpoint session's folder unused this long is another start's, gone for good
+
+
+def prune_endpoint_namespaces(roots, current=None, min_age_s=ENDPOINT_NS_AGE_S, depth=3, now=None):
+    """The folders of past endpoint sessions under roots (dem.provenance_id's "-ep-s<token>": seacarve's lake cells,
+    roadz's lidar fits), removed whole, empty trees too: each start keys its own (revisit.endpoint_token) and never
+    reads another's again, and the cache cap takes their files but leaves the folders (round 2 #17). Only a token not
+    `current`, and only when nothing in the folder was written or used (touch_once) for min_age_s. Up to `depth`
+    levels under each root; links never followed. -> (folders removed, bytes freed)"""
+    import re
+    import shutil
+    pat = re.compile(r"-ep-(s[0-9a-f]{16,64})(?![0-9a-f])")
+    now = time.time() if now is None else now
+    n = freed = 0
+
+    def newest_and_size(p):
+        t, size = os.lstat(p).st_mtime, 0
+        for dirpath, dirs, files in os.walk(p):
+            for name in dirs + files:
+                try:
+                    st = os.lstat(os.path.join(dirpath, name))
+                except OSError:
+                    continue
+                t = max(t, st.st_mtime)
+                if name in files:
+                    size += st.st_size
+        return t, size
+
+    def visit(d, left):
+        nonlocal n, freed
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return
+        for name in names:
+            p = os.path.join(d, name)
+            if os.path.islink(p) or not os.path.isdir(p):
+                continue
+            m = pat.search(name)
+            if m is None:
+                if left > 1:
+                    visit(p, left - 1)
+                continue
+            if m.group(1) == current:
+                continue
+            try:
+                t, size = newest_and_size(p)
+            except OSError:
+                continue
+            if now - t < min_age_s:
+                continue
+            shutil.rmtree(p, ignore_errors=True)
+            if not os.path.exists(p):
+                n, freed = n + 1, freed + size
+    for root in roots:
+        visit(root, depth)
     return n, freed
 
 

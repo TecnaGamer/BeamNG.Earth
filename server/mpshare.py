@@ -109,9 +109,17 @@ def owner(members, key):
 
 
 # --- the road processes' side -------------------------------------------------------------------------------------
+def shares_plans():
+    """May this server share plans at all? Not in an endpoint session (revisit.endpoint_session): its heights have no
+    verified release a peer could share, and its per-start token makes every player's plans code its own (round 2
+    #16), so it neither says hello nor marks plans for upload."""
+    import revisit
+    return not revisit.endpoint_session()
+
+
 def active(cache_dir):
-    """Is a BeamMP session sharing (the hub's <cache>/share/active)?"""
-    return bool(cache_dir) and os.path.exists(os.path.join(cache_dir, SUBDIR, "active"))
+    """Is a BeamMP session sharing (the hub's <cache>/share/active)? Never in an endpoint session (shares_plans)."""
+    return bool(cache_dir) and shares_plans() and os.path.exists(os.path.join(cache_dir, SUBDIR, "active"))
 
 
 def note_built(cache_dir, signature, cell):
@@ -250,7 +258,10 @@ class Hub:
         return wait
 
     def hello(self):
-        """Our expect and its code to the plugin (again when the expect changed: the map data's versions came)."""
+        """Our expect and its code to the plugin (again when the expect changed: the map data's versions came). None in
+        an endpoint session (shares_plans): no plans shared, none asked for."""
+        if not shares_plans():
+            return False
         pc = self.store()
         if pc is None or pc.persist is None:
             return False

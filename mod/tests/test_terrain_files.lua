@@ -42,6 +42,13 @@ st = {}
 check('3,4,5,6')
 bound = nil
 check('2')
+-- A refresh of the block a request still waits for, kept for its answer (core.lua p.refresh): its files stay held until the
+-- answer chooses (tq187 final review #5: the release sweep freed it, the server deleted its files, then it was committed)
+st = {terrainPending = {refresh = tr(14)}}
+check('')
+st.terrainPending.refresh = nil
+check('14')
+st = {}
 -- A stand-in base can outlive the revision's terrain binding. Level teardown destroys the object.
 local photo = tr(13)
 photo.base = '/temp/beamngEarth/a/hm_1_0_0_base_g13.png'

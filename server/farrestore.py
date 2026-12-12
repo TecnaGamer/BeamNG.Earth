@@ -62,12 +62,14 @@ def photo_identity(path):
 
 
 def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
-         *, cliff_frame=None, cliff_surface=None, cliff_texture=None):
+         *, cliff_frame=None, cliff_surface=None, cliff_texture=None, texture_faults=None):
     """A worker's far tile kept as a farfin item (its shape encoded here with the placeholder name, plain: the pack
     compresses the record, the restore the shape's body). sides: {"tex.dds" / "mask.dds": revisit.Side} kept beside
     it; extra: more numbers (tex_bytes, used). The plain shape goes back to the server with the tile
     (built.shape_plain: (bytes, name_len, px)): it stamps its name in (stamp) instead of encoding the mesh again.
-    Never raises; False when not kept."""
+    texture_faults: the fault record (revisit.Build) of the photo cliff_texture's colors come from: a shape tinted
+    from it is kept only when that record is whole (rule K, tq265; None: no record, not kept), though still encoded
+    for this visit's file. Never raises; False when not kept."""
     try:
         import farfield
         with revisit.scope() as inputs:
@@ -75,6 +77,8 @@ def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
                                          cliff_frame=cliff_frame, cliff_surface=cliff_surface, cliff_texture=cliff_texture)
         built.shape_plain = (plain, int(name_len), int(px))
         built.shape_photo = photo_identity(cliff_texture) if cliff_texture is not None else None
+        if cliff_texture is not None and not revisit.saveable(texture_faults):
+            return False        # (its colors from a photo whose render was short: rule K)
         # Missing cached land cover may still produce a live fallback, but must
         # not freeze that fallback into subsequent visits once cover arrives.
         complete, until = inputs.kept_until()

@@ -375,4 +375,38 @@ W.syncVehicles(100)
 T.check(#vsent == k, 'all told off: idle')
 _G.getAllVehicles = nil
 
+-- tq279 (Codex P2): Weather -> Wet roads off (or a preset / Off shown) keeps the server's rain film off the grip;
+-- Winter's snow, slush, frost and ice stay
+do
+  local wetR, packed = { 'wet', 0.4, 5, 'wet', 0, 0, 1 }, { 'packed', 40, -5, 'salt_wet', 80, 0, 0.9 }
+  local d = W.dryFilm(wetR)
+  T.check(d[1] == 'dry' and d[4] == 'dry' and wetR[1] == 'wet', 'a wet film dried (a copy)')
+  local p = W.dryFilm(packed)
+  T.check(p[1] == 'packed' and p[4] == 'dry', 'snow kept, its wet edge dried')
+  T.check(W.dryFilm({ 'ice', 0, -5, 'frost', 0, 0, 1 })[1] == 'ice' and W.dryFilm(nil) == nil, 'ice kept; none: none')
+  local wx = { WET_GRIP = true, real = true }
+  wx.serverWetGrip = function() return wx.WET_GRIP and wx.real end
+  local had = rawget(_G, 'beamngEarth_weather')
+  _G.beamngEarth_weather = wx
+  local roads = {}
+  for i = 1, 5 do roads[i] = wetR end
+  W.onState({ type = 'snowstate', v = 1, roads = roads, bridges = roads, ground = { 0, 0, 0, 0, 0, 0, 0 } })
+  W.apply()
+  local wetMu = byName().ASPHALT_OLD.staticFrictionCoefficient
+  wx.WET_GRIP = false
+  W.apply()
+  local offMu = byName().ASPHALT_OLD.staticFrictionCoefficient
+  T.check(offMu > wetMu, 'Wet roads off: the server\'s wet rows keep the dry grip (' .. tostring(wetMu) .. ' -> ' ..
+    tostring(offMu) .. ')')
+  wx.WET_GRIP, wx.real = true, false
+  W.apply()
+  T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == offMu, 'a preset shown: no real rain film either')
+  for i = 1, 5 do roads[i] = packed end
+  W.onState({ type = 'snowstate', v = 1, roads = roads, bridges = roads, ground = { 0, 0, 0, 0, 0, 0, 0 } })
+  W.apply()
+  T.check(byName().ASPHALT_OLD.staticFrictionCoefficient < offMu, 'Winter\'s packed snow stays with it off')
+  _G.beamngEarth_weather = had
+  W.reset()
+end
+
 T.done('test_winter')

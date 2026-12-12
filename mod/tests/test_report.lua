@@ -38,12 +38,13 @@ T.check(ok, 'collectHardware without the engine APIs: ' .. tostring(hw))
 T.check(ok and hw.os == nil and hw.gpu == nil and hw.graphicsApi == nil, 'missing APIs leave fields out')
 
 -- 2) the engine APIs (field names as core/hardwareinfo.lua uses them), one of them throwing
+local cpuReads, memoryUsed = 0, 1
 Engine = {
   Platform = {
     getOSInfo = function() return { fullname = 'Linux', type = 'linux', bits = 64 } end,
-    getCPUInfo = function() return { name = 'Test CPU', coresPhysical = 6, nested = { x = 1 } } end,
+    getCPUInfo = function() cpuReads = cpuReads + 1; return { name = 'Test CPU', coresPhysical = 6, nested = { x = 1 } } end,
     getGPUInfo = function() error('no gpu api') end,
-    getMemoryInfo = function() return { osPhysAvailable = 16 * 1073741824, osPhysUsed = 1 } end,
+    getMemoryInfo = function() return { osPhysAvailable = 16 * 1073741824, osPhysUsed = memoryUsed } end,
     getVideoDriver = function() return 'x11' end,
   },
   Render = { getAdapterType = function() return 'Vulkan' end },
@@ -59,6 +60,10 @@ T.check(hw.gpu == nil, 'a throwing API is left out')
 T.check(hw.graphicsApi == 'Vulkan' and hw.videoMode.width == 1920, 'API and video mode')
 T.check(hw.settings.vsync == true and hw.settings.GraphicMeshQuality == 'High', 'settings')
 T.check(hw.game.versiond == '0.38.0.0' and hw.modVersion == '0.4.0' and hw.server.serverVersion == '1.0', 'versions')
+hw.cpu.name, memoryUsed = 'changed copy', 2
+hw = report.collectHardware()
+T.check(cpuReads == 1 and hw.cpu.name == 'Test CPU' and hw.mem.osPhysUsed == 2,
+  'static device descriptions are reused as copies while memory is sampled live')
 
 -- 3) a saved report: report.json, hardware.json, issue.md, one index line; a re-save adds no line
 beamngEarth_core.status = function() return '{ player = { lat = 39.28, lon = -76.59 }, anchorId = 3 }' end
@@ -143,5 +148,19 @@ T.check(sj:find('"exactLocation":false', 1, true) and sj:find('"screenshot":true
 report.onServerMessage({ type = 'report_status', folder = name, state = 'sent', id = 'ABCD-EFGH' })
 local st = require('beamngEarth/reportsend').status(name)
 T.check(st and st.state == 'sent' and st.id == 'ABCD-EFGH', 'the id from the server')
+
+local statusCalls, sampleCalls = 0, 0
+beamngEarth_core = {
+  status = function() statusCalls = statusCalls + 1; return '{}' end,
+  profileSample = function() sampleCalls = sampleCalls + 1; return { trees = 123 } end,
+}
+report.profiler(0)
+report.onPreRender(.016)
+local profile
+for p, data in pairs(files) do
+  if p:match('_profile_%d+/report%.json$') then profile = data end
+end
+T.check(statusCalls == 2 and sampleCalls == 1 and profile and profile:find('"trees":123', 1, true),
+  'periodic profile samples use the small snapshot while both endpoints keep detailed status')
 
 T.done('test_report')

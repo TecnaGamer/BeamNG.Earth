@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -1016,3 +1017,26 @@ class LinkedCacheTest(unittest.TestCase):
             os.symlink(target, os.path.join(root, "dem", "z", "1.webp"))
             self.assertFalse(cachemod._inside(os.path.join(root, "dem", "z", "1.webp"), root))
             self.assertTrue(cachemod._inside(os.path.join(root, "dem", "z", "2.webp"), root))
+
+
+class EndpointNamespacesTest(unittest.TestCase):
+    """Round 2 #17: past endpoint sessions' folders (another token, unused a day) are removed whole, empty ones too."""
+
+    def test_sweep(self):
+        import cache as cm
+        tok, cur = "s" + "1" * 24, "s" + "2" * 24
+        with tempfile.TemporaryDirectory() as d:
+            old_lakes = os.path.join(d, "seacarve", "v19", "r1", f"lakes-dem1-2-x-ep-{tok}")
+            old_fit = os.path.join(d, "roadz", "v3", f"dem1-2-x-ep-{tok}", "empty")
+            mine = os.path.join(d, "roadz", "v3", f"dem1-2-x-ep-{cur}")
+            pinned = os.path.join(d, "roadz", "v3", "dem1-2-x")
+            for p in (old_lakes, old_fit, mine, pinned):
+                os.makedirs(p)
+            open(os.path.join(old_lakes, "1.npz"), "wb").write(b"x" * 10)
+            now = time.time() + 2 * cm.ENDPOINT_NS_AGE_S
+            roots = [os.path.join(d, "seacarve"), os.path.join(d, "roadz")]
+            self.assertEqual(cm.prune_endpoint_namespaces(roots, cur, now=time.time()), (0, 0))   # (too recent)
+            self.assertEqual(cm.prune_endpoint_namespaces(roots, cur, now=now), (2, 10))
+            self.assertFalse(os.path.exists(old_lakes))
+            self.assertFalse(os.path.exists(os.path.dirname(old_fit)))
+            self.assertTrue(os.path.isdir(mine) and os.path.isdir(pinned))

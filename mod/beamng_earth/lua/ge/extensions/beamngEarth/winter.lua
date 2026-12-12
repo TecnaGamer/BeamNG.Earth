@@ -227,7 +227,7 @@ local function envModels()
   return env and env.groundModels or nil
 end
 
--- The weather shown (wetlook.lua: its own model of the rain the weather shows; the setting 'Wet roads') and the real
+-- The weather shown (wetlook.lua: its own model of the rain the weather shows; the setting 'Wet road grip') and the real
 -- road (the snowstate): the wetter of the two, so a preset storm over a dry real road is wet, and a real wet road
 -- under a clear sky stays wet. Snow and ice (anything not a wet condition) keep priority over a shown wet.
 M.WET_RANK = { dry = 0, damp = 1, wet = 2, salt_wet = 3 }
@@ -267,6 +267,27 @@ function M.stableRow(list, c)
   return best
 end
 
+-- Pure: road row with its wet-film conditions (damp / wet / salt_wet, WET_RANK) dry; snow, slush, frost and ice kept
+-- (tq279, Codex P2): the server's rain history while the Weather page's Wet roads is off or another weather is shown.
+function M.dryFilm(row)
+  if type(row) ~= 'table' then return row end
+  local a, b = M.WET_RANK[row[1]], M.WET_RANK[row[4]]
+  if not ((a and a > 0) or (b and b > 0)) then return row end
+  local out = {}
+  for i = 1, 7 do out[i] = row[i] end
+  if a then out[1] = 'dry' end
+  if b then out[4] = 'dry' end
+  return out
+end
+
+-- Does the server's rain film reach the grip? weather.lua serverWetGrip: Wet roads on and the real weather shown (no
+-- weather extension: as before).
+function M.serverWet()
+  local w = rawget(_G, 'beamngEarth_weather') or package.loaded['beamngEarth/weather']
+  if type(w) ~= 'table' or type(w.serverWetGrip) ~= 'function' then return true end
+  return w.serverWetGrip() and true or false
+end
+
 -- The road row the slots follow now: { road row, bridge row } of the class under the car, or the forced condition's.
 local function rows()
   if forced then
@@ -277,6 +298,7 @@ local function rows()
   if state and type(state.roads) == 'table' then
     road = M.stableRow(state.roads, cls)
     deck = type(state.bridges) == 'table' and M.stableRow(state.bridges, cls) or nil
+    if not M.serverWet() then road, deck = M.dryFilm(road), M.dryFilm(deck) end
   end
   if shown then
     road = M.mergeShown(road, shown)

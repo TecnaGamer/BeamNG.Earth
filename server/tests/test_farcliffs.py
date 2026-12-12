@@ -214,7 +214,7 @@ class FarCliffsTest(unittest.TestCase):
             previous = earthd.TileInfo([0,0,0], 1., None, 100., b.grid, 10, 0.,
                 material=farrestore.placeholder(20), texture='old.png', tile=tile, tex_px=32,
                 cliff_colors=True, frame=ff.global_frame_ll(tile.z, tile.x, tile.y))
-            updated = replace(previous, rev=1, texture=photo.name)
+            updated = replace(previous, rev=1, texture=photo.name, tex_faults=(0, 0, None))   # (a whole render)
             try:
                 with patch.object(server, '_retexture', return_value=updated), \
                      patch.object(server, '_tile_geometry', return_value=b), \
@@ -234,6 +234,97 @@ class FarCliffsTest(unittest.TestCase):
                     self.assertIsNone(blockworker.far_restore_find(1, 0, 0, [spec[:-1]+('old-photo',)])[0])
             finally:
                 revisitpack.reset()
+
+    def test_shape_tinted_from_a_short_texture_is_not_kept(self):
+        """Rule K (tq265): a cliff shape tinted from a photo is kept only with that photo's own fault record, whole
+        (farrestore.keep's texture_faults; None, no record: not kept); it is still encoded for this visit's file."""
+        from PIL import Image
+        import farrestore, revisit, revisitpack
+        short = revisit.Build()
+        short.n = 1
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory)/'photo.png'
+            Image.new('RGB', (32,32), (130,110,85)).save(photo)
+            context = dict(cliff_frame=self.frame, cliff_surface=Cover(60), cliff_texture=str(photo))
+            try:
+                for name, record, kept in (('none', None, False), ('short', short, False),
+                                           ('whole', revisit.Build(), True)):
+                    b = built()
+                    self.assertEqual(farrestore.keep(directory, f'k-{name}', b, 32, 20, texture_faults=record,
+                                                     **context), kept, name)
+                    self.assertTrue(b.shape_plain[0], 'encoded for the file either way')
+                    revisitpack.reset()
+                    self.assertEqual(farrestore.has(directory, f'k-{name}'), kept, name)
+            finally:
+                revisitpack.reset()
+
+    def test_global_refresh_of_a_short_texture_keeps_no_shape(self):
+        """A retexture whose new photo has no whole fault record (TileInfo.tex_faults) writes its new shape for the
+        file but keeps none under the photo's digest (rule K)."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PIL import Image
+        import earthd, farrestore, revisit, revisitpack
+        with tempfile.TemporaryDirectory() as directory:
+            server = earthd.Server.__new__(earthd.Server)
+            server.out_dir = server.cache_dir = directory
+            server.far_format = 'cdae'
+            server.surface = Cover(60)
+            tile = ff.GTile(9, 101, 150, 4, (0,0,128,0,128,128,0,128), 128.)
+            anchor = SimpleNamespace(id=1, frame=self.frame)
+            photo = Path(directory)/'fallback.png'
+            Image.new('RGB', (32,32), (90,90,90)).save(photo)
+            previous = earthd.TileInfo([0,0,0], 1., None, 100., built().grid, 10, 0.,
+                material=farrestore.placeholder(20), texture='old.png', tile=tile, tex_px=32,
+                cliff_colors=True, frame=ff.global_frame_ll(tile.z, tile.x, tile.y))
+            try:
+                for record in ('none', (1, 0, None)):
+                    b = built()
+                    b.fin_base_key = revisit.key('fargeo', 'short-refresh')
+                    extra = {} if record == 'none' else {'tex_faults': record}
+                    updated = replace(previous, rev=1, texture=photo.name, **extra)
+                    with patch.object(server, '_retexture', return_value=updated), \
+                         patch.object(server, '_tile_geometry', return_value=b), \
+                         patch.object(server, 'fin_name_len', return_value=20):
+                        info = server.retexture(anchor, tile, previous)
+                    self.assertTrue((Path(directory)/info.shape).is_file(), 'its shape for the file')
+                    revisitpack.reset()
+                    key = farrestore.key(b.fin_base_key, 32, 20, farrestore.photo_identity(photo))
+                    self.assertFalse(farrestore.has(directory, key), f'{record}: not kept')
+            finally:
+                revisitpack.reset()
+
+    def test_global_tile_on_the_palette_fallback_keeps_no_shape(self):
+        """_make_tile: a global tile whose photo failed (ImageryError: the palette fallback DDS, readable) writes its
+        shape tinted from that DDS but keeps none under its digest: the texture has no whole record (rule K)."""
+        from unittest.mock import patch
+        import earthd, farrestore, imagery, revisit, revisitpack, test_server
+        with tempfile.TemporaryDirectory() as directory:
+            server = earthd.Server(directory, str(Path(directory)/'cache'), imagery=None)
+            try:
+                server.imagery = test_server.FakeImagery(str(Path(directory)/'cache'/'imagery'))
+                server.surface = Cover(60)
+                tile = ff.GTile(9, 101, 150, 4, (0,0,128,0,128,128,0,128), 128.)
+                anchor = server.new_anchor(test_server.LAT, test_server.LON)
+                b = built()
+                b.fin_base_key = revisit.key('fargeo', 'palette-fallback')
+                fail = imagery.ImageryError('no photo')
+                with patch.object(server, '_tile_geometry', return_value=b), \
+                     patch.object(server, 'render_tile', side_effect=fail), \
+                     patch.object(server, 'tile_tex_px', return_value=32), \
+                     patch.object(server, 'fin_name_len', return_value=len(server.matslots.name(0))):
+                    info = server.make_tile(anchor, tile)
+                self.assertIsNotNone(info.material, 'the palette fallback texture, a material of its own')
+                texture = Path(server.out_dir)/info.texture
+                self.assertTrue(texture.is_file())
+                revisitpack.reset()
+                key = farrestore.key(b.fin_base_key, 32, len(info.material), farrestore.photo_identity(texture))
+                self.assertFalse(farrestore.has(server.cache_dir, key), 'a fallback texture: no shape kept')
+            finally:
+                server.imagery.close()
+                server.tile_pool.shutdown(wait=True)
+                server.hm_pool.shutdown(wait=True)
 
     def test_server_refresh_writes_new_mesh_and_sends_swap_payload(self):
         from dataclasses import replace
@@ -324,7 +415,7 @@ class FarCliffsTest(unittest.TestCase):
                                 b = built()
                                 with patch.object(fc, 'geometry', wraps=fc.geometry) as geometry:
                                     blockworker._keep_fin_global(9, 101, 150, 10, 11, ff.Layout(32), b,
-                                                                 32, 20, str(texture))
+                                                                 32, 20, str(texture), revisit.Build())
                                 self.assertEqual(b.fin_base_key, base)
                                 key = farrestore.key(base, 32, 20, identity)
                                 self.assertTrue(farrestore.has(directory, key))
@@ -349,6 +440,7 @@ class FarCliffsTest(unittest.TestCase):
         import blockworker
         import cliffsettings
         import farrestore
+        import revisit
         import revisitpack
 
         with tempfile.TemporaryDirectory() as directory:
@@ -364,7 +456,8 @@ class FarCliffsTest(unittest.TestCase):
                         with patch.object(blockworker, '_s', state), \
                              patch.object(cliffsettings, 'SETTINGS', settings), \
                              patch.object(fc, 'geometry', wraps=fc.geometry) as geometry:
-                            blockworker._keep_fin('anchor', b, tex, None, (100, {}), 36.1, -112.1)
+                            blockworker._keep_fin('anchor', b, tex, None, (100, {}), 36.1, -112.1,
+                                                  revisit.Build())      # (a whole render's record)
                             self.assertEqual(geometry.call_count, int(natural))
                             if natural:
                                 self.assertEqual(geometry.call_args.kwargs['terrain_texture'], str(texture))

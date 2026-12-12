@@ -47,6 +47,12 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, nz_shrub_north = 250, nz_
   stop = 300, giveway = 300, signal = 500, signal_left = 500, fence = 150, wallsign_logistics = 800, wallsign_rentabox = 800, wallsign_lemon = 800, wallsign_turboburger = 500,
   speed30 = 300, speed40 = 300, speed50 = 300, speed60 = 300, speed70 = 300, guardrail = 4000, guardrail_start = 4000, guardrail_end = 4000,
   guardrail_back = 4000, guardrail_back_start = 4000, guardrail_back_end = 4000 }
+-- The caps the readers use (the row pass, addTile's quick-reject radius, the band list, keepupMissing): the setting
+-- propDistance (tq383 stage 1, opt-in, not in a preset). At 'normal' this IS GROUP_MAX_M (the same table: no added
+-- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
+-- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
+M.capsNow = M.GROUP_MAX_M
+M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
 -- of the car count PROP_LEAD_S seconds of driving nearer (PROP_LEAD_MAX_M at most) for them: a door's 120 m is 2.4 s at
 -- 110 mph (keep-up measure, 2026-11-13, tools/keepup.py). 0: off.
@@ -721,6 +727,64 @@ for group, a in pairs(require('beamngEarth/europeStopAssets')) do
   M.GROUP_MAX_M[group] = a[3]
   M.ONE_SPELLING[group] = true
 end
+-- The prop draw distance (settings propDistance; tq383 stage 1, opt-in): the class of each capped group it scales,
+-- by what the object is (never a place). Only groups GROUP_MAX_M holds here, at module load, with a cap under 1000 m;
+-- every other group (rocks, talus, town signs, the round speed signs, lamp glow, caps of 1000 m or more, anything
+-- registered later) keeps its base cap at every level. Factors and the ladder are proposals (fable-r4 Part 2).
+M.PROP_CLASS = {
+  tuft = 'ground', fern = 'ground',
+  shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
+  door = 'door',
+  fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
+  hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
+  recyclebin = 'furniture', picnictable = 'furniture', picnicgrill = 'furniture', busshelter = 'furniture',
+  busshelter_it = 'furniture', busshelter_jri = 'furniture', busshelter_wcu = 'furniture',
+  stop = 'sign', giveway = 'sign', giveway_b1 = 'sign', signal = 'sign', signal_left = 'sign', speed30 = 'sign',
+  speed40 = 'sign', speed50 = 'sign', speed60 = 'sign', speed70 = 'sign', fr_signpost = 'sign', rrcross = 'sign',
+  rrcross_eu = 'sign', rrflash = 'sign', rrflash_eu = 'sign', rrgate = 'sign', rrgate_l = 'sign', rrgate_eu = 'sign',
+  rrgate_eu_l = 'sign',
+  lamplens = 'lamp', lamplens_white = 'lamp', lamplens_yellow = 'lamp', high_mast_light = 'lamp', polelamp = 'lamp',
+  fr_lantern_light = 'lamp', fr_lantern = 'lamp', fr_wood_pole = 'lamp', eu_wood_pole = 'lamp', fr_j1 = 'lamp',
+  fr_j3 = 'lamp', fr_j4_l = 'lamp', fr_j4_r = 'lamp', fr_j6 = 'lamp', catmast = 'lamp', catmast_eu = 'lamp',
+  catpost = 'lamp', catpost_eu = 'lamp',
+}
+-- (the junction and lane signs of the tables above, and the mapped fences' panels: the same classes)
+for g in pairs(SE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
+for g in pairs(DE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
+for g in pairs(require('beamngEarth/frFenceAssets')) do M.PROP_CLASS[g] = 'furniture' end
+-- (the regional stop signs the server swaps in for 'stop': the same class, so they scale with it)
+for g in pairs(require('beamngEarth/europeStopAssets')) do M.PROP_CLASS[g] = 'sign' end
+M.PROP_CLASS.stop_arret = 'sign'
+M.PROP_CLASS.stop_dur = 'sign'
+-- (the regional substitutes of classed groups, by name prefix over what is registered here: the server swaps them in
+-- for the French and neutral groups above, so they scale with the same class: poles, chevrons and roadside markers,
+-- the radar warning signs, the mapped railway signals)
+for g in pairs(M.GROUP_MAX_M) do
+  if not M.PROP_CLASS[g] then
+    if g:find('^eu_pole_') then M.PROP_CLASS[g] = 'lamp'
+    elseif g:find('^eu_chevron_') or g:find('^eu_marker_') or g:find('^fr_speed_warning_') or g:find('^dp_rsignal') then
+      M.PROP_CLASS[g] = 'sign'
+    end
+  end
+end
+-- each level's factor by class (a class not named: 1.0); 'normal' scales nothing
+M.PROP_SCALE = {
+  far = { ground = 1.0, shrub = 1.25, door = 1.25, furniture = 1.5, sign = 1.5, lamp = 1.25 },
+  farther = { ground = 1.25, shrub = 1.5, door = 1.5, furniture = 2.0, sign = 2.0, lamp = 1.5 },
+}
+M.PROP_RANK = { normal = 0, far = 1, farther = 2 }
+-- a scaled cap snaps down to one of these (every one a base cap already in GROUP_MAX_M, so the band list's distinct
+-- edges do not grow), never below the group's own base
+M.PROP_LADDER = { 120, 150, 200, 250, 300, 350, 400, 500, 600, 700, 800, 1000, 1200, 1500 }
+-- Pure: a base cap times a factor, snapped down to the ladder, never below the base (nil stays nil).
+function M.propCap(base, factor)
+  if base == nil or factor == nil or factor == 1.0 then return base end
+  local want, best = base * factor, base
+  for _, v in ipairs(M.PROP_LADDER) do
+    if v <= want and v > best then best = v end
+  end
+  return best
+end
 local MATERIALS = {
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_radars',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_fences',
@@ -780,9 +844,11 @@ end
 -- keys: the distance in quarter metres times ORDER_SLOTS plus the entry's index (plain numbers: the default sort)
 local ORDER_SLOTS = 2 ^ 20
 local passOrder = { keys = {}, d = {}, sort = {}, want = {}, band = {}, near = {}, capd = {}, n = 0 }
+local scanRules, scanRulePool = {}, {}
 function M.orderKey(d, i) return math.floor(math.min(d, 1e7) * 4) * ORDER_SLOTS + i end
 local foci = {}         -- other vehicles' collision foci { x, y, r, trees } (M.setFoci, collisionfoci.lua)
 local dirty = true      -- a tree pass has work (M.update: a pass with none is skipped)
+local retirePending, retireAnchor = false, nil
 local lastPass = nil    -- { anchor, x, y, vx, vy, clock } of the last full pass (M.update)
 local ghostSince = nil               -- since the last rebase that left ghost tiles (M.transform)
 local types = {}        -- "shape" / "shape#n" (not solid) -> TSForestItemData
@@ -880,17 +946,22 @@ function M.setDistance(level)
 end
 
 function M.setGroupEnabled(groups, on)
-  local changed = false
+  local changed, cliffChanged
   for _, g in ipairs(groups) do
-    if (M.groupOff[g] == true) == (on == true) then M.groupOff[g] = (not on) or nil; changed = true end
+    if (M.groupOff[g] == true) == (on == true) then
+      M.groupOff[g] = (not on) or nil
+      changed = changed or {}
+      changed[#changed + 1] = g
+      if g == 'cliff_rock' then cliffChanged = true end  -- also controls procedural talus groups
+    end
   end
   if changed then
-    M.refresh()
+    M.refresh(not cliffChanged and changed or nil)
     -- (their colliding items near the car: a collision rebuild once they are gone)
     local ok, roads = pcall(require, 'beamngEarth/roads')
     if ok and roads.requestCollision then roads.requestCollision() end
   end
-  return changed
+  return changed ~= nil
 end
 
 -- Pure: the n-th pool Forest's name.
@@ -1309,6 +1380,18 @@ local function allow(shape)
 end
 
 -- A tile's items as a flat array (STRIDE numbers each, or more: stride), shown from the next update on.
+-- The largest effective cap (M.capsNow) among a tile's groups: addTile's t.maxCap, and again for every tile at a
+-- propDistance change (setPropDistance), so the quick reject measures against the caps in force.
+function M.tileMaxCap(t)
+  local mc, caps = 0, M.capsNow
+  local names = t.groups or GROUPS
+  for i = 1, #names do
+    local c = caps[names[i]]
+    if c and c > mc then mc = c end
+  end
+  return mc
+end
+
 local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   local key = geo and ('g:' .. tostring(tileKey)) or (anchorId .. ':' .. tostring(tileKey))
   local old = tiles[key]
@@ -1330,6 +1413,14 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   end
   t.id = key
   t.furn = tostring(tileKey):match('^[pg]g%d') ~= nil or tostring(tileKey):match('^p') ~= nil  -- (street furniture, rails)
+  -- the largest cap among its groups (the pass's quick reject: beyond it, band cannot change);
+  -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
+  -- always under the rings' largest finite boundary)
+  t.maxCap = M.tileMaxCap(t)
+  -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
+  -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
+  -- scanned again and the new rows applied, not skipped with the previous payload's flag)
+  if not t.geo and anchorId ~= retireAnchor then retirePending = true end
   setTile(key, t)
   dirty = true
   if M.onKeepupTile then M.onKeepupTile(key, t) end       -- (keepup.lua: a debug recorder, off unless a tool starts it)
@@ -1427,13 +1518,12 @@ end
 -- The tile "anchorId:key" goes (roads.lua's furniture).
 function M.dropKey(key)
   local t = tiles[key]
-  if t then t.drop = true; dirty = true end
+  if t then t.drop, dirty, retirePending = true, true, true end
 end
 
 -- A 'veg_drop' message: the tile's items go.
 function M.onDrop(msg)
-  local t = tiles[(geotile.isKey(msg.key) and 'g' or msg.anchorId) .. ':' .. tostring(msg.key)]
-  if t then t.drop = true; dirty = true end
+  M.dropKey((geotile.isKey(msg.key) and 'g' or msg.anchorId) .. ':' .. tostring(msg.key))
 end
 
 local function threshold(d)
@@ -1505,20 +1595,48 @@ function M.tileHasGroup(t, g)
   if has == nil then
     has = false
     local names, f, s = t.groups or GROUPS, t.f, t.s
-    local gi = nil
-    for i, name in ipairs(names) do if name == g then gi = i - 1 end end
-    if gi ~= nil and f and s then
-      for i = 1, t.n or 0 do
-        if f[(i - 1) * s + F_GROUP] == gi then has = true; break end
+    if f and s then
+      for _, name in pairs(names) do
+        if name == g then
+          for i = 1, t.n or 0 do
+            if names[f[(i - 1) * s + F_GROUP] + 1] == g then has = true; break end
+          end
+          break
+        end
       end
     end
     t.hasGroup[g] = has
   end
   return has
 end
+-- No row reads: true when tile t certainly holds no item of group g (its cached answer, or g is not among the tile's
+-- group names: cached then). setGroupEnabled's refresh asks only this. Asking tileHasGroup there read every row of
+-- every tile for each changed group inside the settings callback, in one frame: the server's name lists carry rock
+-- and desert_rock for tiles with neither (Rocks toggle: 1,000 tiles of 1,000 rows, two million reads). A tile it
+-- cannot rule out is flagged as dev flagged every tile, its rows left to the budgeted pass (Codex, tq506 S4 P2).
+function M.tileLacksGroup(t, g)
+  local has = t.hasGroup and t.hasGroup[g]
+  if has ~= nil then return not has end
+  local names = t.groups or GROUPS
+  for i = 1, #names do
+    if names[i] == g then return false end
+  end
+  t.hasGroup = t.hasGroup or {}
+  t.hasGroup[g] = false
+  return true
+end
 function M.refresh(group)
+  local multiple = type(group) == 'table'
   for _, t in pairs(tiles) do
-    if group == nil or M.tileHasGroup(t, group) then t.pending, t.scan = true, nil end   -- (every row again)
+    local matches = group == nil
+    if multiple then
+      for _, name in ipairs(group) do
+        if not M.tileLacksGroup(t, name) then matches = true; break end
+      end
+    elseif group then
+      matches = M.tileHasGroup(t, group)
+    end
+    if matches then t.pending, t.scan = true, nil end
   end
   dirty = true
 end
@@ -1540,6 +1658,48 @@ bandCapsUpdate = function()
   for _, cap in pairs(M.GROUP_MAX_M) do n = n + 1; bandCaps[n] = cap end
   for i = n + 1, #bandCaps do bandCaps[i] = nil end
   table.sort(bandCaps, function(a, b) return a > b end)
+end
+-- (propDistance far / farther: the same list from the effective caps, swapped in by setPropDistance; 'normal' keeps
+-- the function above. Sorted after, so pairs' order does not matter)
+M._bandCapsBase = bandCapsUpdate
+M._bandCapsScaled = function()
+  local caps, n = M.capsNow, 0
+  for g in pairs(M.GROUP_MAX_M) do n = n + 1; bandCaps[n] = caps[g] end
+  for i = n + 1, #bandCaps do bandCaps[i] = nil end
+  table.sort(bandCaps, function(a, b) return a > b end)
+end
+-- (tests: the band function in use, and its list made now)
+function M.bandCapsFn() return bandCapsUpdate end
+function M.bandCapsNow()
+  bandCapsUpdate()
+  local out = {}
+  for i = 1, #bandCaps do out[i] = bandCaps[i] end
+  return out
+end
+
+-- The prop draw distance (settings propDistance: 'normal', 'far', 'farther'). An unknown or unchanged level: false.
+-- Otherwise the effective caps (M.capsNow) are made once: at 'normal' GROUP_MAX_M itself; else a table holding
+-- each M.PROP_CLASS group's scaled cap (M.propCap) and reading every other group through to GROUP_MAX_M, an uncapped
+-- one nil as before. The band list's function follows, every tile's quick-reject radius (t.maxCap) is made again,
+-- and every tile's rows are looked at again (M.refresh: the pass then sets t.farScan from the new radius). No
+-- collision rebuild is asked: a lowering's removals go as any removal does today (fable-r4 addendum A2's fallback).
+function M.setPropDistance(level)
+  if M.PROP_RANK[level] == nil or level == M.propDistance then return false end
+  local caps = M.GROUP_MAX_M
+  if level ~= 'normal' then
+    caps = setmetatable({}, { __index = M.GROUP_MAX_M })
+    local scale = M.PROP_SCALE[level] or {}
+    for g, class in pairs(M.PROP_CLASS) do
+      local f, base = scale[class] or 1.0, M.GROUP_MAX_M[g]
+      if base and f ~= 1.0 then caps[g] = M.propCap(base, f) end
+    end
+  end
+  M.capsNow, M.propDistance = caps, level
+  bandCapsUpdate = level == 'normal' and M._bandCapsBase or M._bandCapsScaled
+  bandCapsUpdate()
+  for _, t in pairs(tiles) do t.maxCap = M.tileMaxCap(t) end
+  M.refresh()
+  return true
 end
 groupBand = function(t, d)
   if bandCaps[1] == nil then bandCapsUpdate() end
@@ -1572,7 +1732,7 @@ function M.transform(xf, geodesy, newAnchor)
     if t.geo and not t.drop and newAnchor then
       M.replaceGeo(t, newAnchor)
     elseif t.geo then
-      t.drop = true; dirty = true       -- (no anchor to place it in: the server sends it again)
+      t.drop, dirty, retirePending = true, true, true  -- (no anchor to place it in: the server sends it again)
     elseif not t.drop then
       local q = t.fq or { 0, 0, 0, 1 }
       local x, y, z, w = geodesy.quatMul(q[1], q[2], q[3], q[4], bx, by, bz, bw)
@@ -1656,7 +1816,7 @@ releaseGhosts = function(anchorId, player)
           end
         end
       end
-      if ok then t.drop = true else left = true end
+      if ok then t.drop, retirePending = true, true else left = true end
     end
   end
   if not left then ghostSince = nil end
@@ -1848,6 +2008,15 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     return
   end
   dirty = false                           -- (set again below by anything this pass leaves undone)
+  -- (the quick reject below assumes the car and the view moved less than its margin since the last pass, so no
+  -- tile's distance crossed a boundary unseen; a bigger jump - a camera cut, a teleport the server has not
+  -- resent the tiles of yet - scans every tile this pass)
+  local prevPass = lastPass
+  local rejectOK = true
+  if prevPass and player then
+    if math.abs(player.x - prevPass.x) + math.abs(player.y - prevPass.y) > 256 then rejectOK = false end
+    if view and prevPass.vx and math.abs(view.x - prevPass.vx) + math.abs(view.y - prevPass.vy) > 256 then rejectOK = false end
+  end
   lastPass = player and { anchor = anchorId, x = player.x, y = player.y, vx = view and view.x, vy = view and view.y,
     clock = stopwatch.new() } or nil
   local budget = M.PER_FRAME * M.EVERY_N
@@ -1867,34 +2036,42 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
   newShapeCap = frameMs == nil and math.huge or (fill and M.NEW_SHAPES_FILL or M.NEW_SHAPES_PER_FRAME)
   releaseGhosts(anchorId, player)
   bandCapsUpdate()
-  for li = #tileList, 1, -1 do               -- (backwards: a tile removed takes the last one's place, already seen)
-    local key = tileList[li]
-    local t = tiles[key]
-    if (not t.geo and t.anchor ~= anchorId and not t.ghost) or t.drop or t.flush then
-      local f = t.forestId and scenetree.findObjectById(t.forestId)
-      local fd = f and f:getData()
-      local left = false
-      for i, it in pairs(t.made) do
-        if budget <= 0 or elapsed() > limit then dirty = true; return end
-        local sh = t.madeShape[i]
-        if not sh or allow(sh) then
-          if fd then removeItem(fd, it, sh) end
-          t.made[i], t.solid[i], t.madeShape[i] = nil, nil, nil
-          liveItems = liveItems - 1
-          budget = budget - 1
-        else left = true end
+  -- Most passes have no tiles to retire. Preserve the reverse drain order when work is pending.
+  if retirePending or retireAnchor ~= anchorId then
+    retirePending, retireAnchor = false, anchorId
+    for li = #tileList, 1, -1 do               -- (a tile removed takes the last one's place, already seen)
+      local key = tileList[li]
+      local t = tiles[key]
+      local stale = not t.geo and t.anchor ~= anchorId and not t.ghost
+      if stale or t.drop or t.flush then
+        local f = t.forestId and scenetree.findObjectById(t.forestId)
+        local fd = f and f:getData()
+        local left = false
+        for i, it in pairs(t.made) do
+          if budget <= 0 or elapsed() > limit then dirty, retirePending = true, true; return end
+          local sh = t.madeShape[i]
+          if not sh or allow(sh) then
+            if fd then removeItem(fd, it, sh) end
+            t.made[i], t.solid[i], t.madeShape[i] = nil, nil, nil
+            liveItems = liveItems - 1
+            budget = budget - 1
+          else left = true end
+        end
+        if left then
+          dirty, retirePending = true, true
+        elseif t.flush and not t.drop then
+          -- (a moved geotile emptied: made again at its placement, the Forest back where it was made)
+          if f then f:setPosRot(0, 0, 0, 0, 0, 0, 1) end
+          t.flush, t.moved, t.madePl, t.madeYaw = nil, nil, t.pl, nil
+          t.shown, t.band, t.near, t.pending, t.scan, t.farScan = 0, nil, nil, true, nil, nil
+          M.geoFlushed = M.geoFlushed + 1
+          dirty = true
+          if stale then retirePending = true end
+        else
+          releaseForest(t)
+          setTile(key, nil)
+        end
       end
-      if not left and t.flush and not t.drop then
-        -- (a moved geotile emptied: made again at its placement, the Forest back where it was made)
-        if f then f:setPosRot(0, 0, 0, 0, 0, 0, 1) end
-        t.flush, t.moved, t.madePl, t.madeYaw = nil, nil, t.pl, nil
-        t.shown, t.band, t.near, t.pending, t.scan = 0, nil, nil, true, nil
-        M.geoFlushed = M.geoFlushed + 1
-        dirty = true
-      elseif not left then
-        releaseForest(t)
-        setTile(key, nil)
-      else dirty = true end
     end
   end
   if not player then return end
@@ -1940,11 +2117,70 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     leadM = math.min(M.PROP_LEAD_MAX_M, psp * M.PROP_LEAD_S)
     lhx, lhy = (player.vx or 0) / psp, (player.vy or 0) / psp
   end
+  -- the largest finite ring / cap boundary: beyond it a tile's want cannot change (the 1e9 ring's rank and the
+  -- last TILE_CAP's thinning are constant there); the pass's quick reject below measures against this
+  local ringMaxD = 0
+  for _, r in ipairs(M.RINGS) do if r[1] < 1e8 and r[1] > ringMaxD then ringMaxD = r[1] end end
+  for _, r in ipairs(M.TILE_CAP) do if r[1] < 1e8 and r[1] > ringMaxD then ringMaxD = r[1] end end
   local nOrder = 0
   for li = 1, #tileList do
     local key = tileList[li]
     local t = tiles[key]
     if (not t.geo and t.anchor ~= anchorId) or t.drop or t.flush then goto continue end     -- still being emptied
+    -- (quick reject: a tile whose last completed row pass was already beyond every distance that can change
+    -- its want / band / near - the rings' and TILE_CAP's boundaries, its groups' caps plus the furniture lead,
+    -- the car's collision radius with its hysteresis, a focus's solid radius - holds the settled far targets in
+    -- t.shown / t.band / t.near (t.farScan, set where the row pass completes), so if its distances from the car
+    -- and the view are beyond them now as well, skipping it changes nothing. Tiles pending, moved or focus-solid
+    -- are always visited, so a queued transition is finished before the tile can be skipped; a resent tile starts
+    -- without the flag (addTile) and is scanned again. band itself sums the global caps out to 6,000 m, but no row
+    -- decision reads it - rows read their own group's cap against capD, and beyond the radius capD is beyond
+    -- every cap of the tile's groups. The pass then scans a drive's ~5,500 tiles only out to that radius, not
+    -- all of them, every EVERY_N-th frame)
+    if rejectOK and t.farScan and not t.moved and not t.pending and not t.byFocus then
+      local h = t.half or 128
+      local ax = math.abs(player.x - t.cx) - h
+      if ax < 0 then ax = 0 end
+      local ay = math.abs(player.y - t.cy) - h
+      if ay < 0 then ay = 0 end
+      local car2 = ax * ax + ay * ay
+      local R = ringMaxD
+      local mc = t.maxCap or 0
+      if mc > R then R = mc end
+      if t.furn then R = R + M.PROP_LEAD_MAX_M end
+      R = R + 512                    -- (past the last boundary by two tile widths: a crossing is caught on the way)
+      local R2 = R * R
+      if car2 > R2 then
+        local skip = not view
+        if view then
+          local vx = math.abs(view.x - t.cx) - h
+          if vx < 0 then vx = 0 end
+          local vy = math.abs(view.y - t.cy) - h
+          if vy < 0 then vy = 0 end
+          skip = vx * vx + vy * vy > R2
+        end
+        -- (the car's effective collision radius at the current speed - reachRadius with REACH on - plus its
+        -- hysteresis: near can still reach out that far, and the tile's solid items change with it)
+        if skip and (car2 <= reachR * reachR or (t.near and car2 <= (reachR + M.SOLID_HYST_M) ^ 2)) then skip = false end
+        if skip and #foci > 0 then
+          local fr = M.SOLID_M + (t.near and M.SOLID_HYST_M or 0)
+          local fr2 = fr * fr
+          for _, f in ipairs(foci) do
+            if f.trees then
+              local fx = math.abs(f.x - t.cx) - h
+              if fx < 0 then fx = 0 end
+              local fy = math.abs(f.y - t.cy) - h
+              if fy < 0 then fy = 0 end
+              if fx * fx + fy * fy <= fr2 then skip = false; break end
+            end
+          end
+        end
+        if skip then
+          M.scanSkipped = (M.scanSkipped or 0) + 1      -- (diagnostics)
+          goto continue
+        end
+      end
+    end
     do
       local dCar = boxDist(player, t)
       local dist = view and math.min(boxDist(view, t), dCar) or dCar
@@ -2043,6 +2279,9 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     end
     return fd
   end
+  local haveHiders = M.suppress or next(M.hiders)
+  for group in pairs(scanRules) do scanRules[group] = nil end
+  local ruleCount = 0
   for oi = 1, nOrder do
     local at = oSort[oi] % ORDER_SLOTS
     local dist = oD[at]
@@ -2053,8 +2292,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       -- a moved geotile: its items made again at its placement (the first loop, next pass). Near, it must collide;
       -- far, the engine draws its items' distant impostors without the Forest's transform: a rebase's 767 m shift
       -- left whole tiles of rocks and shrubs floating over the valley as specks (the user, 2026-11-01)
-      t.flush = true
-      dirty = true
+      t.flush, dirty, retirePending = true, true, true
       goto nexttile
     end
     if want ~= t.shown or band ~= t.band or near ~= t.near or t.pending then
@@ -2074,45 +2312,66 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       end
       rowsScanned = rowsScanned + math.max(0, t.n - from + 1)
       local skipped = nil
+      local far = dist > M.CLUMP_M
+      local rowCap, groupIndex, g, capped, isGuardrail, farOnly, isCliff, known
       for i = from, t.n do
         if (i - from) % CHECK_ROWS == CHECK_ROWS - 1 and elapsed() > limit then
           stop(t, i, skipped, want, band, near); return
         end
         local b = (i - 1) * s
         local r = f[b + F_RANK]
-        local g = names[f[b + F_GROUP] + 1]
-        local cap = g and (M.GROUP_MAX_M[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
-        local isGuardrail = M.isBarrier(g)
+        -- Resolve each group's catalogue and distance rules once per pass.
+        local index = f[b + F_GROUP] + 1
+        if index ~= groupIndex then
+          groupIndex, g = index, names[index]
+          if g then
+            local rules = scanRules[g]
+            if not rules then
+              ruleCount = ruleCount + 1
+              rules = scanRulePool[ruleCount] or {}
+              scanRules[g], scanRulePool[ruleCount] = rules, rules
+              rules.cliff = clifftalus.enabled and clifftalus.isGroup(g)
+              rules.cap = M.capsNow[g] or (rules.cliff and clifftalus.MAX_DISTANCE_M)
+              rules.barrier, rules.farOnly, rules.known = M.isBarrier(g), M.FAR_ONLY[g], M.CATALOG[g] ~= nil
+            end
+            capped, isGuardrail, farOnly, isCliff, known = rules.cap and capDist > rules.cap,
+              rules.barrier, rules.farOnly, rules.cliff, rules.known
+          else
+            capped, isGuardrail, farOnly, isCliff, known = false, false, false, false, false
+          end
+        end
         if isGuardrail then
           -- Preserve continuous 3 m runs until a tile cap actually requires thinning.
-          local rowCap
-          for _, limit in ipairs(M.TILE_CAP) do
-            if dist <= limit[1] then rowCap = limit[2]; break end
+          if rowCap == nil then
+            rowCap = math.huge
+            for _, limit in ipairs(M.TILE_CAP) do
+              if dist <= limit[1] then rowCap = limit[2]; break end
+            end
           end
-          if cap and capDist > cap then
+          if capped then
             r = 2
-          elseif not rowCap or t.n <= rowCap then
+          elseif t.n <= rowCap then
             r = 0
           end
-        elseif cap and capDist > cap then
+        elseif capped then
           r = 2     -- this group is not shown this far out
         end
         -- the far clumps beyond CLUMP_M, the trees they stand for within it
-        if g and M.FAR_ONLY[g] then
-          if dist <= M.CLUMP_M then r = 2 end
-        elseif f[b + F_SCALE] < 0 and dist > M.CLUMP_M then
+        if farOnly then
+          if not far then r = 2 end
+        elseif far and f[b + F_SCALE] < 0 then
           r = 2
         end
         if g and M.groupOff[g] then r = 2 end    -- a group the player turned off (setGroupEnabled)
         -- a group this mod has no shapes for (a newer server's): left out, not drawn as a tree
-        if g and not M.CATALOG[g] and not (clifftalus.enabled and clifftalus.isGroup(g)) then
+        if g and not known and not isCliff then
           r = 2
           if not M.unknownGroups[g] then M.unknownGroups[g] = true; log('W', 'beamngEarth.trees', 'no shapes for group ' .. g) end
         end
         -- an item something else stands in for (navgraph.lua's switchable signal heads), or one in the way of
         -- something (townsigns.lua: a tree in front of a town sign); no call at all when nothing hides (every row)
-        if g and (M.suppress or next(M.hiders)) and hidden(g, f[b + F_X], f[b + F_Y], t.anchor, t, f[b + F_Z]) then r = 2 end
-        if (clifftalus.enabled and clifftalus.isGroup(g)) then
+        if r < want and haveHiders and g and hidden(g, f[b + F_X], f[b + F_Y], t.anchor, t, f[b + F_Z]) then r = 2 end
+        if isCliff then
           if not clifftalus.available(g) or M.groupOff.cliff_rock then r = 2 end
           if r < want and not t.made[i] then
             cliffSupport = cliffSupport or {}
@@ -2121,7 +2380,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
               r = 2
             end
           end
-          if r < want and not M.CATALOG[g] then
+          if r < want and not known then
             -- One private material/model preparation step, under the existing
             -- loading budget. Model import still uses the usual Forest budget.
             local ok, catalog = pcall(clifftalus.catalog, g, true)
@@ -2204,6 +2463,14 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       end
       t.band = band
       t.near = near
+      -- (the quick reject's flag: this row pass completed at these targets; farScan marks that it completed
+      -- beyond every boundary (want is constant there), so the tile's shown / band / near are its settled far
+      -- targets - the reject tests the tile's current distances against the same radius)
+      local R = ringMaxD
+      local mc = t.maxCap or 0
+      if mc > R then R = mc end
+      if t.furn then R = R + M.PROP_LEAD_MAX_M end
+      t.farScan = (dist > R + 512) and not near or nil
       if skipped then t.pending = true; t.scan = { from = skipped, want = want, band = band, near = near }; dirty = true end
     end
     ::nexttile::
@@ -2229,6 +2496,7 @@ function M.clear()
     releaseForest(t)
   end
   tiles, tileList, tileAt, frameN, dirty, lastPass = {}, {}, {}, 0, true, nil
+  retirePending, retireAnchor = false, nil
   liveItems = 0
 end
 
@@ -2238,6 +2506,7 @@ function M.reset()
   basePop, warmForestId = {}, nil
   everMade, everN, savedN = {}, 0, 0
   dirty, lastPass = true, nil
+  retirePending, retireAnchor = false, nil
   liveItems = 0
 end
 
@@ -2279,7 +2548,7 @@ function M.keepupMissing(px, py, r)
         if (x - lx) * (x - lx) + (y - ly) * (y - ly) <= r2 and not t.made[i] then
           local g = names[f[b + F_GROUP] + 1]
           local rk = f[b + F_RANK]
-          local cap = g and (M.GROUP_MAX_M[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
+          local cap = g and (M.capsNow[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
           if M.isBarrier(g) then
             local rowCap
             for _, lim in ipairs(M.TILE_CAP) do if dist <= lim[1] then rowCap = lim[2]; break end end
@@ -2343,14 +2612,17 @@ function M.itemsNear(px, py, r)
   return out
 end
 
+function M.itemCount()
+  return M.COUNT_ITEMS and liveItems or M.countItems()
+end
+
 function M.status()
-  local n, items, pending = #tileList, 0, 0
+  local n, pending = #tileList, 0
   for li = 1, n do                       -- (a numeric loop: compiled; pairs runs in the interpreter)
     local t = tiles[tileList[li]]
     if t.pending or t.shown == 0 then pending = pending + 1 end
   end
-  if M.COUNT_ITEMS then items = liveItems else items = M.countItems() end
-  return { tiles = n, items = items, pending = pending, made = M.made, removed = M.removed, errors = M.errors,
+  return { tiles = n, items = M.itemCount(), pending = pending, made = M.made, removed = M.removed, errors = M.errors,
     geoMoved = M.geoMoved, geoFlushed = M.geoFlushed }   -- (geotiles: placed again at a rebase, made again)
 end
 

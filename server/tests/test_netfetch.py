@@ -682,6 +682,163 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(f.snapshot()[USGS]["errors"], 1)
 
 
+IGN_WFS = "https://data.geopf.fr/wfs/ows?SERVICE=WFS&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:troncon_de_route"
+
+
+class FinalFaultTest(unittest.TestCase):
+    """tq457 (A): a request that opts in (get(..., retry_fault="final"): the IGN WFS lane, roadz / bdtopo) faults the
+    builds once when the LOGICAL fetch fails (its last attempt, or a cancel after a failed attempt), never for an
+    attempt a later 200 makes good. Every other request faults per failed attempt as before (pinned here too)."""
+
+    def get(self, f, final=True):
+        kw = {"retry_fault": "final"} if final else {}
+        return f.get(IGN_WFS, lane="ign_wfs", **kw)
+
+    def delta(self, script, final=True, exc=None):
+        """(faults added, the build's n, the exception or None) of one get under a revisit scope."""
+        import revisit
+        f, clock, sleep, tr = fetcher({"data.geopf.fr": list(script)})
+        self.f, self.tr = f, tr
+        n0 = revisit.faults()
+        got = None
+        with revisit.scope() as b:
+            try:
+                self.get(f, final)
+            except BaseException as e:      # noqa: B902 (RequestCancelled is no FetchError)
+                got = e
+        if exc is None:
+            self.assertIsNone(got)
+        else:
+            self.assertIsInstance(got, exc)
+        return revisit.faults() - n0, b.n, got
+
+    def test_reset_then_200_faults_nothing(self):
+        d, n, _ = self.delta([ConnectionResetError("reset"), (200, {}, b"{}", 0)])
+        self.assertEqual((d, n), (0, 0))
+        self.assertEqual(self.f.snapshot()["data.geopf.fr#ign_wfs"]["errors"], 1)     # (telemetry as before)
+
+    def test_503_503_200_faults_nothing(self):
+        d, n, _ = self.delta([(503, {}, b"", 0), (503, {}, b"", 0), (200, {}, b"{}", 0)])
+        self.assertEqual((d, n), (0, 0))
+        snap = self.f.snapshot()["data.geopf.fr#ign_wfs"]
+        self.assertEqual((snap["retries"], snap["s5xx"]), (2, 2))
+
+    def test_final_failure_faults_once(self):
+        d, n, e = self.delta([(500, {}, b"", 0)], exc=nf.FetchFailed)
+        self.assertEqual((d, n), (1, 1))
+        self.assertTrue(e.faulted)
+        self.assertEqual(len(self.tr.calls), nf.POLICIES["data.geopf.fr#ign_wfs"].max_attempts)
+
+    def test_503_then_404_faults_nothing(self):
+        d, n, _ = self.delta([(503, {}, b"", 0), (404, {}, b"", 0)], exc=nf.NotFound)
+        self.assertEqual((d, n), (0, 0))
+
+    def test_lone_404_faults_nothing(self):
+        self.assertEqual(self.delta([(404, {}, b"", 0)], exc=nf.NotFound)[:2], (0, 0))
+
+    def test_stale_ok_failure_faults_nothing(self):
+        import revisit
+        f, *_ = fetcher({"data.geopf.fr": [(500, {}, b"", 0)]})
+        n0 = revisit.faults()
+        with nf.stale_ok(True), self.assertRaises(nf.FetchFailed) as cm:
+            self.get(f)
+        self.assertEqual(revisit.faults(), n0)
+        self.assertFalse(cm.exception.faulted)
+
+    def test_retry_after_faults_once(self):
+        d, n, _ = self.delta([(503, {"Retry-After": "30"}, b"", 0)], exc=nf.RateLimited)
+        self.assertEqual((d, n), (1, 1))
+
+    def test_cancel_after_a_failed_attempt_faults_once(self):
+        """The request window cancelled while the first attempt fails: the retry is never made (RequestCancelled, no
+        FetchError) and the failed attempt is the logical fetch's failure: one fault, as before (a build must not be
+        kept on a fetch that never answered)."""
+        cancel = threading.Event()
+
+        def reset_and_cancel():
+            cancel.set()
+            return ConnectionResetError("reset")
+
+        class Tr(FakeTransport):
+            def request(self, url, headers, timeout):
+                self.calls.append(url)
+                raise reset_and_cancel()
+        import revisit
+        f, clock, sleep, _ = fetcher()
+        f.transport = Tr(clock)
+        n0 = revisit.faults()
+        with revisit.scope() as b, nf.request_window(time.monotonic() + 60.0, cancel):
+            with self.assertRaises(nf.RequestCancelled):
+                self.get(f)
+        self.assertEqual((revisit.faults() - n0, b.n), (1, 1))
+        self.assertEqual(len(f.transport.calls), 1)
+
+    def test_cancel_before_any_failed_attempt_faults_nothing(self):
+        cancel = threading.Event()
+
+        class Tr(FakeTransport):
+            def request(self, url, headers, timeout):
+                cancel.set()        # (the window closes while the first attempt's 200 comes)
+                return 200, {}, b"{}"
+        import revisit
+        f, clock, sleep, _ = fetcher()
+        f.transport = Tr(clock)
+        n0 = revisit.faults()
+        with revisit.scope() as b, nf.request_window(time.monotonic() + 60.0, cancel):
+            with self.assertRaises(nf.RequestCancelled):
+                self.get(f)
+        self.assertEqual((revisit.faults() - n0, b.n), (0, 0))
+
+    def test_breaker_opened_between_attempts_faults_once(self):
+        """[reset], then another worker opens the lane's breaker before the retry: HostUnavailable (built, and
+        counted, as any admission error) is the one fault; the reset before it is not counted again."""
+        f, clock, sleep, _ = fetcher()
+        h = f.host("data.geopf.fr#ign_wfs")
+
+        class Tr(FakeTransport):
+            def request(self, url, headers, timeout):
+                h.breaker.trip(60.0)
+                raise ConnectionResetError("reset")
+        import revisit
+        f.transport = Tr(clock)
+        n0 = revisit.faults()
+        with revisit.scope() as b, self.assertRaises(nf.HostUnavailable):
+            self.get(f)
+        self.assertEqual((revisit.faults() - n0, b.n), (1, 1))
+
+    # ---- not opted in: per attempt, as before (pins) ----
+    def test_default_reset_then_200_faults_per_attempt(self):
+        self.assertEqual(self.delta([ConnectionResetError("reset"), (200, {}, b"{}", 0)], final=False)[:2], (1, 1))
+
+    def test_default_503_503_200_faults_per_attempt(self):
+        self.assertEqual(self.delta([(503, {}, b"", 0), (503, {}, b"", 0), (200, {}, b"{}", 0)], final=False)[:2],
+                         (2, 2))
+
+    def test_default_500x3_faults_per_attempt(self):
+        d, n, e = self.delta([(500, {}, b"", 0)], final=False, exc=nf.FetchFailed)
+        self.assertEqual((d, n), (3, 3))
+        self.assertTrue(e.faulted)
+
+    def test_default_other_host_faults_per_attempt(self):
+        import revisit
+        f, *_ = fetcher({USGS: [ConnectionResetError("reset"), (200, {}, b"ok", 0)]})
+        n0 = revisit.faults()
+        self.assertEqual(f.get(url()).body, b"ok")
+        self.assertEqual(revisit.faults() - n0, 1)
+
+    def test_unknown_retry_fault_refused(self):
+        f, *_ = fetcher()
+        with self.assertRaises(ValueError):
+            f.get(IGN_WFS, lane="ign_wfs", retry_fault="sometimes")
+
+    def test_direct_construction_still_faults(self):
+        import revisit
+        n0 = revisit.faults()
+        e = nf.FetchFailed("x")
+        self.assertEqual(revisit.faults(), n0 + 1)
+        self.assertTrue(e.faulted)
+
+
 class RetryAfterTest(unittest.TestCase):
     def test_pauses_the_host(self):
         """429 with Retry-After: 7: no retry, and no request to the host (from any thread) before t+7."""
@@ -1184,13 +1341,31 @@ class UserAgentTest(unittest.TestCase):
         u = gravity.EGM2008_URL
         err = urllib.error.HTTPError(u, 503, "busy", {"Retry-After": "30"}, None)
         self.addCleanup(err.close)
+        import revisit
+        n0 = revisit.faults()
         with self.assertRaises(urllib.error.HTTPError):
             with f.session(u):
                 raise err
+        self.assertEqual(revisit.faults(), n0 + 1)     # (tq457: _classify's error, the session's only fault)
         with self.assertRaises(nf.HostUnavailable) as cm:
             with f.session(u):
                 pass
         self.assertAlmostEqual(cm.exception.retry_after, 30.0)
+        self.assertEqual(revisit.faults(), n0 + 2)     # (+1: the HostUnavailable's own)
+
+    def test_session_503_faults_once(self):
+        """gravity.py's download through session(): a 503 without Retry-After is one fault (tq457: session() keeps
+        faulting per request; only get's opted-in requests changed)."""
+        import revisit
+        f, *_ = fetcher()
+        u = gravity.EGM2008_URL
+        err = urllib.error.HTTPError(u, 503, "busy", {}, None)
+        self.addCleanup(err.close)
+        n0 = revisit.faults()
+        with revisit.scope() as b, self.assertRaises(urllib.error.HTTPError):
+            with f.session(u):
+                raise err
+        self.assertEqual((revisit.faults() - n0, b.n), (1, 1))
 
 
 class _Writer:

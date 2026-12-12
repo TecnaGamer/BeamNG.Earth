@@ -186,6 +186,42 @@ roads.update(gov, 2)
 T.check(#statics() == 1 and statics()[1].fields.collisionType == 'Visible Mesh Final', 'no railcol: the track collides')
 roads.onDrop({ anchorId = 2, key = '6_6' })
 roads.update(gov, 2)
+-- split track and lean-collider chunks (rail2/rail3, railcol2/railcol3): any railcol* chunk collides as Collision Mesh
+-- and keeps all drawn rail* chunks render-only (colWant unset); with none, every rail* chunk collides
+do
+  local function railTile(cols)
+    local d = { chunks = {}, rail = { shape = '/t/rail', pos = { 0, 0, 0 } },
+      rail2 = { shape = '/t/rail2', pos = { 0, 0, 0 } }, rail3 = { shape = '/t/rail3', pos = { 0, 0, 0 } } }
+    for _, c in ipairs(cols) do d[c] = { shape = '/t/' .. c, pos = { 0, 0, 0 } } end
+    roads.onTile({ anchorId = 2, key = '6_6', n = 0, data = d }, 2)
+    local miss = (roads.ahead(6.5 * 256, 6.5 * 256, 1, 0, 0)[1] or {}).miss or {}
+    roads.update(gov, 2)
+    local k = {}
+    for _, o in ipairs(statics()) do k[o.fields.shapeName] = o.fields.collisionType end
+    roads.onDrop({ anchorId = 2, key = '6_6' })
+    roads.update(gov, 2)
+    return k, miss
+  end
+  local k, miss = railTile({ 'railcol', 'railcol2', 'railcol3' })
+  T.check(k['/t/railcol'] == 'Collision Mesh' and k['/t/railcol2'] == 'Collision Mesh'
+    and k['/t/railcol3'] == 'Collision Mesh' and k['/t/rail'] == 'None' and k['/t/rail2'] == 'None'
+    and k['/t/rail3'] == 'None', 'all three railcol chunks cook as Collision Mesh, drawn rail..rail3 render-only')
+  k, miss = railTile({ 'railcol2' })
+  T.check(miss.railcol2 ~= nil and not miss.rail and not miss.rail2 and not miss.rail3,
+    'only railcol2: colWant set on railcol2 only, drawn rail chunks unset')
+  T.check(k['/t/railcol2'] == 'Collision Mesh' and k['/t/rail'] == 'None' and k['/t/rail2'] == 'None'
+    and k['/t/rail3'] == 'None', 'only railcol2: overflow lean collider gets Collision Mesh, rail..rail3 render-only')
+  k, miss = railTile({ 'railcol3' })
+  T.check(miss.railcol3 ~= nil and not miss.rail and not miss.rail2 and not miss.rail3,
+    'only railcol3: colWant set on railcol3 only, drawn rail chunks unset')
+  T.check(k['/t/railcol3'] == 'Collision Mesh' and k['/t/rail'] == 'None' and k['/t/rail2'] == 'None'
+    and k['/t/rail3'] == 'None', 'only railcol3: overflow lean collider gets Collision Mesh, rail..rail3 render-only')
+  k, miss = railTile({})
+  T.check(miss.rail ~= nil and miss.rail2 ~= nil and miss.rail3 ~= nil,
+    'no railcol*: colWant set on rail, rail2 and rail3')
+  T.check(k['/t/rail'] == 'Visible Mesh Final' and k['/t/rail2'] == 'Visible Mesh Final'
+    and k['/t/rail3'] == 'Visible Mesh Final', 'no railcol*: rail, rail2 and rail3 collide')
+end
 
 -- pooled shape files (server/matslots.py): the slot paths replace the tile's own files; a slot is reported gone once
 -- its tile is dropped and its object deleted (one the tile cannot use: at once)
@@ -583,6 +619,17 @@ do
   T.check(q[roads.nextWalk(q)].what == 'bldcol', 'SURFACE_FIRST: drawn buildings still after the colliders')
   local _, _, nearest = roads.nextWalk({ { key = '2:0_2', what = 'bldcol' }, { key = '2:2_0', what = 'bld', renderOnly = true } })
   T.check(nearest and math.abs(nearest - 340) < 1e-6, 'nearest: the way ahead before the render penalty, the tile behind left out')
+  roads.update(gov, 2, nil, { x = 128, y = 128 })
+  local behind = { key = '2:0_0', what = 'walkcol' }
+  local building = { key = behind.key, what = 'bld', renderOnly = true }
+  local wire = { key = behind.key, what = 'wire' }
+  local ahead = { key = '2:2_0', what = 'walkcol' }
+  q = { behind, building, wire, behind, ahead }
+  local cameraPick, cameraPriority, cameraGap = roads.nextWalk(q)
+  T.check(cameraPick == 2 and cameraPriority == roads.RENDER_AFTER_M and cameraGap == 0,
+    'adjacent pieces share camera distance for rendering and retain arrival order')
+  q[2], q[3] = behind, behind
+  T.check(roads.nextWalk(q) == 5, 'camera distance does not promote colliders from the same tile')
   roads.SURFACE_FIRST = false
   function car:getVelocity() return vec3(0, 0, 0) end
   roads.update(gov, 2)

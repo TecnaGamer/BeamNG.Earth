@@ -11,19 +11,24 @@ own mip selection fades the detail with distance and viewing angle.
 Procedural (no third-party content): periodic band-limited noise (FFT, so it tiles seamlessly)
 plus sparse pebbles, zero mean. One repeat = 4 m (512 px = 7.8 mm per texel); level k has a
 2^k times larger texel, and the fade runs over levels 2..5 (3-25 cm texels), i.e. roughly
-10-80 m away head-on, nearer at grazing angles. Stored uncompressed (A8R8G8B8): DXT1's 5:6:5
-endpoints tint near-grey grain green/magenta.
+10-80 m away head-on, nearer at grazing angles. Stored as linear BC7, which keeps the grain neutral
+and uses the same DDS format as the game's other block-compressed textures.
 
   python3 tools/make_detail_texture.py [out.dds]
 """
+import io
 import os
-import struct
+from pathlib import Path
 import sys
 
 import numpy as np
+from PIL import Image
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "mod", "beamng_earth", "art", "beamngEarth", "detail_ground.dds")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import modtextures  # noqa: E402
+
+OUT = str(ROOT / "mod/beamng_earth/art/beamngEarth/detail_ground.dds")
 N = 512
 REPEAT_M = 4.0
 AMPLITUDE = 0.03                   # std of level 0 around 0.5 (the shader adds 2x this to
@@ -64,22 +69,22 @@ def levels(img):
 
 
 def encode(levels_):
-    DDSD = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000         # caps, h, w, pitch, pixfmt, mipcount
-    h, w = levels_[0].shape
-    head = (b"DDS " + struct.pack("<7I", 124, DDSD, h, w, w * 4, 0, len(levels_))
-            + struct.pack("<11I", *((0,) * 11))
-            # DDPF_RGB | ALPHAPIXELS, R8G8B8A8 byte order: the game's DDS reader logs "only RGB
-            # formats are supported!" for the A8R8G8B8 masks (it loads it anyway; in-game 2026-10-10)
-            + struct.pack("<2I4s5I", 32, 0x41, b"\0\0\0\0", 32,
-                          0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000)
-            + struct.pack("<5I", 0x1000 | 0x400000 | 0x8, 0, 0, 0, 0))
-    assert len(head) == 128
+    # Keep the native DDS header for the full chain and replace each mip after level zero
+    # with the first, individually compressed level of its authored fade image.
+    header_size = 148  # DDS header + DX10 extension
+    compressor = modtextures.native().texture_dds
     body = []
-    for lv in levels_:
-        g = np.clip(np.rint(lv * 255), 0, 255).astype(np.uint8)
-        rgba = np.stack([g, g, g, np.full_like(g, 255)], -1)
-        body.append(rgba.tobytes())
-    return head + b"".join(body)
+    for level in levels_:
+        gray = np.clip(np.rint(level * 255), 0, 255).astype(np.uint8)
+        source = io.BytesIO()
+        Image.fromarray(gray).convert("RGB").save(source, format="PNG")
+        dds = compressor(source.getvalue(), "BC7", "data")
+        if not body:
+            body.append(dds[:header_size])
+        height, width = gray.shape
+        size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+        body.append(dds[header_size:header_size + size])
+    return b"".join(body)
 
 
 def main():

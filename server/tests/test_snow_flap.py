@@ -25,6 +25,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fast  # noqa: E402
+import farowner  # noqa: E402
 import snow  # noqa: E402
 import snowcover  # noqa: E402
 import snowroad  # noqa: E402
@@ -272,6 +273,9 @@ class LookChangeTest(unittest.TestCase):
         srv.note_lod_err = lambda ck, info: None
         srv.retex_request = lambda ck, pump=True: queued.append(ck)
         srv._retex_pump = lambda: None
+        srv.far_live = lambda ck: True       # (Server.far_live: the anchor kept)
+        srv._far_redo = lambda lease, pump=True: earthd.Server._far_redo(srv, lease, pump)
+        farowner.init(srv)
         return earthd.Server, srv, queued
 
     def built(self, tile):
@@ -291,29 +295,29 @@ class LookChangeTest(unittest.TestCase):
                                     (far, (a, b), False), (near, (None, None), False)):
             S, srv, queued = self.server()
             ck = (1, "k")
-            S._note_snow_gen(srv, ck)               # (tile(): its build submitted)
+            lease = farowner.admit(srv, ck, "build")    # (tile(): its build admitted, the snow state it reads)
             fut = self.built(tile)
-            srv.tile_inflight[ck] = fut
+            farowner.bind(srv, lease, fut)
             self.assertEqual(S.snow_changed(srv, fields=fields), 0, "not cached: nothing to mark yet")
-            S._tile_done(srv, ck, fut)
+            S._tile_done(srv, ck, fut, lease)
             self.assertIs(srv.tiles[ck], fut.result())
             self.assertEqual(srv.tiles[ck].stale, stale, (tile.size, fields is None))
             self.assertEqual(queued, [ck] if stale else [])
-            self.assertEqual(srv.tile_gen, {}, "its generation forgotten once in")
+            self.assertEqual((srv.far_owner, srv.tile_inflight), ({}, {}), "its lease released once in")
         # submitted after the change: as fresh as it is
         S, srv, queued = self.server()
         S.snow_changed(srv, fields=(None, a))
-        S._note_snow_gen(srv, (1, "k"))
+        lease = farowner.admit(srv, (1, "k"), "build")
         fut = self.built(near)
-        S._tile_done(srv, (1, "k"), fut)
+        S._tile_done(srv, (1, "k"), fut, lease)
         self.assertFalse(fut.result().stale)
         # older than the kept generations: made again
         S, srv, queued = self.server()
-        S._note_snow_gen(srv, (1, "k"))
+        lease = farowner.admit(srv, (1, "k"), "build")
         for _ in range(earthd_hist_max() + 1):
             S.snow_changed(srv, fields=(a, b))
         fut = self.built(far)
-        S._tile_done(srv, (1, "k"), fut)
+        S._tile_done(srv, (1, "k"), fut, lease)
         self.assertTrue(fut.result().stale)
 
 

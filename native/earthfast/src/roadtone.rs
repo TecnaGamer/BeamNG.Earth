@@ -18,6 +18,37 @@ const ROBUST_LUMA: f32 = 22.0;
 /// crosses either).
 const TONE_COLS: usize = 9;
 const LIGHT_RAMP: f32 = 20.0;
+/// A tone row's 10th column (699, tq340): the kind's green-cast margin (0: none). Paved and concrete roads in a
+/// green-cast aerial (NAIP's G over R by 4-5 even on gravel) kept that cast through the saturation cap (pulled toward the tone's
+/// own hue): roads read olive, e.g. (110, 112, 101) sRGB, and the wet look's subtraction multiplied the cast up.
+pub(crate) const TONE_COLS_CAST: usize = 10;
+/// A warm tone's allowance in green_cast: each unit R is over G allows WARM_ALLOW units of G over min(R, B) (a beige or
+/// brown asphalt, R > G > B, keeps its hue; an olive or yellow-green one, G >= R, does not).
+const WARM_ALLOW: f32 = 2.0;
+
+/// The tone t (8-bit sRGB units, luma `want`) pulled toward its grey `want` until its green-yellow excess
+/// x = (G - min(R, B)) - WARM_ALLOW * max(R - G, 0) is at most margin (margin <= 0: unchanged). A neutral grey (x = 0),
+/// a warm or reddish tone (R over G), a bluish or magenta one (G the least) are unchanged; an olive, yellow-green or
+/// green-grey one keeps margin of its excess. x scales with the pull (every term a channel difference), so the result's
+/// excess is margin exactly and the cap is continuous in t (no step along a road whose tone crosses it). The pull keeps
+/// the luma (the weights sum to 1). Fixed f32 formula, the same on every CPU (no FMA contraction, no libm).
+#[inline]
+pub(crate) fn green_cast(t: &mut [f32; 3], want: f32, margin: f32) {
+    if !(margin > 0.0) {
+        return;
+    }
+    let x = (t[1] - t[0].min(t[2])) - WARM_ALLOW * (t[0] - t[1]).max(0.0);
+    if x > margin {
+        let f = margin / x;
+        for v in t.iter_mut() { *v = want + (*v - want) * f; }
+    }
+}
+
+/// A tone row's green-cast margin (column 9; 0 for the shorter rows).
+#[inline]
+pub(crate) fn cast_margin(tn: &numpy::ndarray::ArrayView2<f32>, q: usize) -> f32 {
+    if tn.ncols() >= TONE_COLS_CAST { tn[[q, 9]] } else { 0.0 }
+}
 
 /// Box sums (radius r, clipped at the edges) of the planes v (n planes of h x w), by summed-area tables.
 pub(crate) fn box_sum(v: &[f32], h: usize, w: usize, r: usize) -> Vec<f32> {
@@ -49,7 +80,8 @@ pub(crate) fn box_sum(v: &[f32], h: usize, w: usize, r: usize) -> Vec<f32> {
 /// flat colour), the least samples in the box for any photo tone). A pixel is a sample of a kind when the kind covers
 /// it whole and no later kind does, its luma is in [sample_luma.0, sample_luma.1] (markings and shadow out), it is not
 /// green (g over both r and b by green_margin) and its saturation is under sample_sat (cars). The samples' mean over
-/// the box of radius pixels is pulled to the kind's luma range and saturation cap, then mixed with the flat colour.
+/// the box of radius pixels is pulled to the kind's luma range and saturation cap (and a 10-column row's green cast to
+/// its margin: green_cast), then mixed with the flat colour.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn paint_lines_toned<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, segs: PyReadonlyArray2<'py, f64>,
@@ -65,9 +97,9 @@ pub fn paint_lines_toned<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, s
     let tn = tone.as_array();
     let m = sg.nrows();
     if sg.ncols() != 4 || hw.len() != m || kd.len() != m || col.ncols() != 4 || img.shape()[2] != 3
-        || tn.nrows() != col.nrows() || (tn.ncols() != 5 && tn.ncols() != TONE_COLS) {
+        || tn.nrows() != col.nrows() || (tn.ncols() != 5 && tn.ncols() != TONE_COLS && tn.ncols() != TONE_COLS_CAST) {
         return Err(pyo3::exceptions::PyValueError::new_err(
-            "paint_lines_toned: rgb (h, w, 3), segs (m, 4), hw (m,), kind (m,), colors (k, 4), tone (k, 5 or 9)"));
+            "paint_lines_toned: rgb (h, w, 3), segs (m, 4), hw (m,), kind (m,), colors (k, 4), tone (k, 5, 9 or 10)"));
     }
     let k = col.nrows();
     if kd.iter().any(|&v| v as usize >= k) {
@@ -132,9 +164,10 @@ pub fn paint_cover_toned<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, c
     let cv = cover.as_array();
     let c = color.as_array();
     let t = tone.as_array();
-    if img.shape()[2] != 3 || cv.shape() != &img.shape()[..2] || c.len() != 4 || (t.len() != 5 && t.len() != TONE_COLS) {
+    if img.shape()[2] != 3 || cv.shape() != &img.shape()[..2] || c.len() != 4
+        || (t.len() != 5 && t.len() != TONE_COLS && t.len() != TONE_COLS_CAST) {
         return Err(pyo3::exceptions::PyValueError::new_err(
-            "paint_cover_toned: rgb (h, w, 3), cover (h, w), color (4,), tone (5 or 9,)"));
+            "paint_cover_toned: rgb (h, w, 3), cover (h, w), color (4,), tone (5, 9 or 10,)"));
     }
     let col = numpy::ndarray::Array2::from_shape_vec((1, 4), c.to_vec()).unwrap();
     let tn = numpy::ndarray::Array2::from_shape_vec((1, t.len()), t.to_vec()).unwrap();
@@ -289,6 +322,8 @@ pub(crate) fn tone_paint(img: numpy::ndarray::ArrayView3<u8>, cov: &[f32], k: us
                         let f = smax / sat;
                         for v in t.iter_mut() { *v = want + (*v - want) * f; }
                     }
+                    // (and a green cast held to the kind's margin: paved, concrete)
+                    green_cast(&mut t, want, cast_margin(&tn, q));
                     for ch in 0..3 { c[ch] = flat[ch] + (t[ch] - flat[ch]) * share * cover; }
                 }
             }
@@ -300,4 +335,161 @@ pub(crate) fn tone_paint(img: numpy::ndarray::ArrayView3<u8>, cov: &[f32], k: us
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::{Array2, Array3};
+
+    fn luma(t: &[f32; 3]) -> f32 { 0.299 * t[0] + 0.587 * t[1] + 0.114 * t[2] }
+    fn excess(t: &[f32; 3]) -> f32 { (t[1] - t[0].min(t[2])) - WARM_ALLOW * (t[0] - t[1]).max(0.0) }
+    fn capped(t: [f32; 3], m: f32) -> [f32; 3] {
+        let mut v = t;
+        green_cast(&mut v, luma(&t), m);
+        v
+    }
+
+    #[test]
+    fn olive_and_yellow_green_go_neutral() {
+        // (an olive road tone; a yellow-green; NAIP's cast on pale concrete)
+        for t in [[110.0, 112.0, 101.0], [120.0, 130.0, 90.0], [168.0, 178.0, 160.0], [95.0, 105.0, 105.0]] {
+            let v = capped(t, 4.0);
+            assert!((excess(&v) - 4.0).abs() < 1e-3, "{t:?} -> {v:?}");
+            assert!((luma(&v) - luma(&t)).abs() < 1e-3, "luma kept: {t:?} -> {v:?}");
+            assert!(v[1] - v[0].min(v[2]) <= 4.0 + 1e-3, "{t:?} -> {v:?}");
+        }
+        let v = capped([110.0, 112.0, 101.0], 4.0);
+        assert!(v[1] - v[2] < 5.0 && (v[1] - v[0]).abs() < 1.0, "olive -> neutral-ish: {v:?}");
+    }
+
+    #[test]
+    fn grey_warm_and_blue_unchanged() {
+        for t in [[100.0, 100.0, 100.0], [95.0, 95.0, 94.0], [172.0, 170.0, 164.0], [100.0, 101.0, 98.0],
+                  [120.0, 115.0, 105.0], [112.0, 92.0, 68.0], [182.0, 168.0, 160.0], [100.0, 100.0, 110.0],
+                  [120.0, 90.0, 120.0]] {
+            assert_eq!(capped(t, 4.0), t, "{t:?}");
+        }
+        // margin 0: off (dirt, gravel, cobble rows), whatever the tone
+        for t in [[110.0, 112.0, 101.0], [60.0, 90.0, 40.0]] {
+            assert_eq!(capped(t, 0.0), t);
+        }
+    }
+
+    #[test]
+    fn boundary_and_continuity() {
+        // x exactly the margin: unchanged; just over: pulled to it (no step)
+        let t = [100.0, 104.0, 100.0];
+        assert_eq!(capped(t, 4.0), t);
+        let u = capped([100.0, 104.01, 100.0], 4.0);
+        assert!((u[1] - 104.0).abs() < 0.02, "{u:?}");
+        // R = G crossing: the warm allowance fades in continuously
+        let a = capped([115.0, 115.0, 100.0], 4.0);
+        let b = capped([115.01, 115.0, 100.0], 4.0);
+        for ch in 0..3 { assert!((a[ch] - b[ch]).abs() < 0.05, "{a:?} {b:?}"); }
+        // idempotent
+        let v = capped([110.0, 112.0, 101.0], 4.0);
+        assert_eq!(capped(v, 4.0), v);
+    }
+
+    /// A uniform, fully covered patch of photo pixel px painted as one kind (production rows: paved margin 4, dirt
+    /// margin 0; row9: the same row without the 10th column, 698's path): the centre's painted colour, and the
+    /// threaded kernel's (the same bytes).
+    fn patch(px: [u8; 3], dirt: bool, row9: bool) -> [u8; 3] {
+        let (h, w) = (24, 24);
+        let mut img = Array3::<u8>::zeros((h, w, 3));
+        for j in 0..h { for i in 0..w { for ch in 0..3 { img[[j, i, ch]] = px[ch]; } } }
+        let cov = vec![1f32; h * w];
+        let (flat, mut row) = if dirt {
+            (vec![112.0, 92.0, 68.0, 0.70], vec![70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        } else {
+            (vec![95.0, 95.0, 94.0, 1.0], vec![55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0])
+        };
+        if row9 { row.pop(); }
+        let n = row.len();
+        let col = Array2::from_shape_vec((1, 4), flat).unwrap();
+        let t = Array2::from_shape_vec((1, n), row).unwrap();
+        let out = tone_paint(img.view(), &cov, 1, col.view(), t.view(), 6, (40.0, 185.0), 0.30, 10.0);
+        let mut d = img.clone();
+        let cover = crate::paintpar::Cover { planes: vec![Some(cov.clone())], rows: (0, 24) };
+        crate::paintpar::tone_paint_sparse(&mut d, &cover, &crate::paintpar::Tone {
+            colors: col.view(), tone: t.view(), radius: 6, luma: (40.0, 185.0), sat: 0.30, green: 10.0 });
+        assert_eq!(out, d, "paintpar == roadtone: {px:?}");
+        [out[[12, 12, 0]], out[[12, 12, 1]], out[[12, 12, 2]]]
+    }
+
+    #[test]
+    fn warm_pavement_and_dirt_stay_samples() {
+        // (Codex r340dry P2 #2: an excess-green sample test, 2G - R - B > 2 * 10, emptied the window of warm beige
+        // pavement and brown dirt whose red leads: (189, 174, 138) painted flat (95, 95, 94) beside (189, 174, 139)'s
+        // (129, 125, 114). The sample test is 698's again, G over both R and B by the margin.)
+        let near = |a: [u8; 3], b: [u8; 3], d: i32| (0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= d);
+        // 698's own path (9-column row: no cast) gives 698's colour for both pixels
+        for px in [[189, 174, 139], [189, 174, 138]] {
+            assert!(near(patch(px, false, true), [129, 125, 114], 1), "{px:?}: {:?}", patch(px, false, true));
+        }
+        // paved (margin 4): one unit of blue is no step; warm beige keeps its photo tone, not the flat colour
+        let (a, b) = (patch([189, 174, 139], false, false), patch([189, 174, 138], false, false));
+        assert!(near(a, b, 1) && near(a, [129, 125, 114], 3), "{a:?} {b:?}");
+        for px in [[180, 165, 128], [176, 163, 135]] {
+            let (old, new) = (patch(px, false, true), patch(px, false, false));
+            assert!(!near(new, [95, 95, 94], 8) && near(old, new, 3) && new[0] > new[2], "{px:?}: {old:?} -> {new:?}");
+        }
+        // dirt (margin 0): 698's bytes exactly, and a brown photo tone, not the flat colour
+        for px in [[150, 140, 107], [189, 174, 138], [180, 165, 128]] {
+            let (old, new) = (patch(px, true, true), patch(px, true, false));
+            assert_eq!(old, new, "{px:?}");
+            assert!(!near(new, [112, 92, 68], 8), "{px:?}: {new:?}");
+        }
+    }
+
+    /// A road photo with an olive pavement, painted twice (the same bytes), and through the 9-column row (no cap).
+    fn olive_photo() -> (Array3<u8>, Vec<f32>) {
+        let (h, w) = (24, 24);
+        let mut img = Array3::<u8>::zeros((h, w, 3));
+        for j in 0..h {
+            for i in 0..w {
+                let n = ((i * 7 + j * 13) % 5) as u8;      // (a little texture: sums in a fixed order)
+                img[[j, i, 0]] = 108 + n;
+                img[[j, i, 1]] = 111 + n;
+                img[[j, i, 2]] = 99 + n;
+            }
+        }
+        (img, vec![1f32; h * w])
+    }
+
+    #[test]
+    fn tone_paint_caps_the_cast_and_is_repeatable() {
+        let (img, cov) = olive_photo();
+        let col = Array2::from_shape_vec((1, 4), vec![95.0, 95.0, 94.0, 1.0]).unwrap();
+        let row9 = vec![55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11];
+        let mut row10 = row9.clone();
+        row10.push(4.0);
+        let t9 = Array2::from_shape_vec((1, 9), row9).unwrap();
+        let t10 = Array2::from_shape_vec((1, 10), row10).unwrap();
+        let run = |t: &Array2<f32>| tone_paint(img.view(), &cov, 1, col.view(), t.view(), 6, (40.0, 185.0), 0.30, 10.0);
+        let (a, b, old) = (run(&t10), run(&t10), run(&t9));
+        assert_eq!(a, b, "the same bytes twice");
+        let mean = |o: &Array3<u8>, ch: usize| o.slice(numpy::ndarray::s![.., .., ch]).iter().map(|&v| v as u32).sum::<u32>()
+            as f32 / (24.0 * 24.0);
+        let (or, og, ob) = (mean(&old, 0), mean(&old, 1), mean(&old, 2));
+        let (nr, ng, nb) = (mean(&a, 0), mean(&a, 1), mean(&a, 2));
+        assert!(og - or.min(ob) > 5.0, "the uncapped row keeps the cast: {or} {og} {ob}");
+        assert!(ng - nr.min(nb) <= 4.0, "capped: {nr} {ng} {nb}");
+        // the order of the kinds' planes: an uncovered second kind changes nothing
+        let col2 = Array2::from_shape_vec((2, 4), vec![95.0, 95.0, 94.0, 1.0, 172.0, 170.0, 164.0, 1.0]).unwrap();
+        let mut rows = t10.as_slice().unwrap().to_vec();
+        rows.extend_from_slice(&[70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0]);
+        let t2 = Array2::from_shape_vec((2, 10), rows).unwrap();
+        let mut cov2 = cov.clone();
+        cov2.extend(std::iter::repeat(0f32).take(24 * 24));
+        let c = tone_paint(img.view(), &cov2, 2, col2.view(), t2.view(), 6, (40.0, 185.0), 0.30, 10.0);
+        assert_eq!(a, c);
+        // paintpar's threaded kernel: the same bytes
+        let mut d = img.clone();
+        let cover = crate::paintpar::Cover { planes: vec![Some(cov.clone())], rows: (0, 24) };
+        crate::paintpar::tone_paint_sparse(&mut d, &cover, &crate::paintpar::Tone {
+            colors: col.view(), tone: t10.view(), radius: 6, luma: (40.0, 185.0), sat: 0.30, green: 10.0 });
+        assert_eq!(a, d);
+    }
 }

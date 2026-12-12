@@ -1,0 +1,182 @@
+{
+ "about": "The CIP build players read (cdn.json \"cip\": latest.json of the release) and the code inputs it was built with (its cells.index.json inputs), for server/tests/test_cip_pin.py: the server's cip.code_inputs() under dem_cdn must equal code, or code with bump.code laid over it (a key null: removed). A change of the code inputs without a rebuild makes every player refuse the build (cip.Archive._check) and read the sources: record it as bump (sha, why, code) on purpose, or rebuild (cip.yml with code_ref at the change) and set build / code / data from the new index with bump null.",
+ "release": "2026-11-18.0",
+ "dem_cdn": "0.0.13",
+ "build": "4bfd5eeae3886d66",
+ "code": {
+  "canopy": "v2-ml3",
+  "cip": [
+   1,
+   2
+  ],
+  "dem": [
+   2,
+   "mt:0.0.13",
+   "f858b3afb604ec39"
+  ],
+  "layer_versions": {
+   "roads": 10
+  },
+  "lidar": {
+   "cell": 2,
+   "dem": [
+    5,
+    15,
+    "mt:0.0.13",
+    "f858b3afb604ec39"
+   ],
+   "gaps": true,
+   "lz": 2,
+   "native": [
+    102,
+    107
+   ],
+   "params": {
+    "APPROACH_END_TOL_M": 1.0,
+    "APPROACH_MIN_DEV_M": 0.5,
+    "APPROACH_REJOIN_M": 0.3,
+    "BOX_STEP_M": 40.0,
+    "CLIP_PAD_M": 60.0,
+    "DATUM_MAX_MAD_M": 2.0,
+    "DATUM_MIN_PTS": 50,
+    "DEM_ZOOM": 15,
+    "LIDAR_DATASETS": 2,
+    "LIDAR_DENSITY": 0.5,
+    "LIDAR_GAP_END_TOL_M": 1.5,
+    "LIDAR_GAP_MIN_M": 8.0,
+    "LIDAR_GAP_MISS": 1,
+    "LIDAR_GAP_RISE_M": 3.0,
+    "LIDAR_MAX_DEPTH": 14,
+    "LIDAR_MAX_GRADE": 0.1,
+    "LIDAR_NODES_MAX": 160,
+    "LIDAR_PAD_M": 2.0,
+    "LIDAR_STEP_M": 4.0,
+    "MASK_M": 8.0
+   },
+   "roadz": 3
+  },
+  "lidar_gaps": true,
+  "mapsrc": "pmtiles2",
+  "osm_columns": [
+   "lanes",
+   "width",
+   "maxspeed",
+   "sidewalk",
+   "lit",
+   "smoothness",
+   "osm_surface",
+   "osm_oneway",
+   "osm_layer",
+   "name",
+   "osm_highway",
+   "lane_hw",
+   "bx0",
+   "by0",
+   "bx1",
+   "by1"
+  ],
+  "osm_poi": 2,
+  "overture": "2026-11-18.0",
+  "pipeline": 2,
+  "pmtiles": 2,
+  "worldcover": "v200-2021"
+ },
+ "data": {
+  "cap": {
+   "hoods": 131072,
+   "town_areas": 131072
+  },
+  "lanes": "2026-11-27T14:24:11Z",
+  "layers": [
+   "bathymetry",
+   "building_parts",
+   "buildings",
+   "connectors",
+   "hoods",
+   "infrastructure",
+   "land",
+   "land_use",
+   "places",
+   "road_routes",
+   "roads",
+   "town_areas",
+   "town_points",
+   "water"
+  ],
+  "lidar": "skip",
+  "osmtags": "2026-11-27T13:16:57Z",
+  "pins": {
+   "dedecks": {
+    "built": "2026-11-23",
+    "data": "https://tiles.tgforever.net/data/dedecks/2026_11_23-3a413272bdb5",
+    "key": null,
+    "sha256": "74c4e48aba54aaed893904b1bd824b2fc6518fd48ae4d97046e922e9961180c4"
+   },
+   "fra": {
+    "built": "2026-11-27T12:35:15Z",
+    "data": "https://tiles.tgforever.net/data/fra/2026_11_27T12_35_15Z-b757848e211b",
+    "key": null,
+    "sha256": "a8b3f7293b0bc3df81488f0ccf839aeca0ab3e010a1f9f436f8e44c77b35db03"
+   },
+   "lanes": {
+    "built": "2026-11-27T14:24:11Z",
+    "data": "https://tiles.tgforever.net/data/lanes/2026_11_27T14_24_11Z-621cd87438ae",
+    "key": null,
+    "sha256": "0e661ace9a66f554eefa45116d56cb7cf2503c28804f6d185ec2814eaadc232e"
+   },
+   "osmcolours": {
+    "built": "2026-11-27T15:15:08Z",
+    "data": null,
+    "key": "20261127T151508Z-1903ec95",
+    "sha256": "0c6ee22896d145be2864e88b0872309caaff0cd75f785d3658b7cac26cb22a2c"
+   },
+   "osmtags": {
+    "built": "2026-11-27T13:16:57Z",
+    "data": null,
+    "key": null,
+    "sha256": "9c34c9649a3f8ed0e3cab5e96ec392d317423ebc604045fc98a36140041bf43a"
+   },
+   "osmyears": {
+    "built": "2026-11-27T13:19:52Z",
+    "data": null,
+    "key": "20261127T131952Z-f643054a",
+    "sha256": "3e58311627eec95ef7bd079d923a784d202752a20f1c23482438858a3ec600d5"
+   },
+   "rail": {
+    "built": "2026-11-27T17:41:43Z",
+    "data": "https://tiles.tgforever.net/data/rail/2026_11_27T17_41_43Z-bccfe82b14df",
+    "key": null,
+    "sha256": "d946088742e429955c400fc2617b0147c7c55a89f8c293f1a39ea42760758ed5"
+   },
+   "regional": {
+    "built": "c02f3d4300959998",
+    "data": "https://tiles.tgforever.net/data/regional/c02f3d4300959998-e9ed98fb404e",
+    "key": null,
+    "sha256": "2459dea5595f090ef8859277dc17f24c30b81e3f9f25e014029c08f9b2ee0cfe"
+   },
+   "signs": {
+    "built": "2026-11-27T13:22:55Z",
+    "data": "https://tiles.tgforever.net/data/signs/2026_11_27T13_22_55Z-eed9b3e0adb8",
+    "key": null,
+    "sha256": "f7af1abafe041cf617d4781881e3af41f516b5931ef5e04467ccb6ef9e6d5f9d"
+   },
+   "stations": {
+    "built": "2026-11-27T13:24:34Z",
+    "data": "https://tiles.tgforever.net/data/stations/2026_11_27T13_24_34Z-4f837be799ad",
+    "key": null,
+    "sha256": "b0f6d81fd4bc2ddb190fcad95e0c193ba677053ec6ff29eb90da542e2c4076c9"
+   },
+   "tallbld": {
+    "built": "2026-11-27T12:50:59Z",
+    "data": null,
+    "key": "20261127T125059Z-90de7a04",
+    "sha256": "6e213cafb1e9f488418be0d8db0d8edbcf6cf2a8071be5ae664b1b9fbbf78c78"
+   }
+  },
+  "q": 1,
+  "rails": "2026-11-27T17:41:43Z",
+  "scope": "content",
+  "zstd": 17
+ },
+ "bump": null
+}

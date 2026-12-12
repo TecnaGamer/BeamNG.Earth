@@ -163,7 +163,8 @@ def ring_ids(feats):
 
 
 def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None, lonlat_bounds=None):
-    """[frame, rows, corners] of road Features cells (kept: _CACHE; one build for concurrent askers)."""
+    """[frame, rows, corners] of road Features cells (kept: _CACHE; one build for concurrent askers). Pure in the
+    cells' specs (a bus station's drive lanes are the map's roads there too since tq410: no station state in the key)."""
     import roads
     import geodesy
     cells = tuple(f for f in cells if f is not None and len(f))
@@ -181,7 +182,15 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         g = BOUNDS_ROUND_M
         bounds = (math.floor(bounds[0] / g) * g, math.floor(bounds[1] / g) * g,
                   math.ceil(bounds[2] / g) * g, math.ceil(bounds[3] / g) * g)
+    import revisit
+    f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     specs = [roads.road_specs(f, urban, widths, left_hand) for f in cells]
+    if revisit.thread_faults() != f0 or revisit.thread_lidar_faults() != l0:
+        # (specs made short of an input, the land cover still loading: their corners neither kept nor taken from the
+        # cache, whose key (the specs memo's identity) stays the same when whole specs fill that memo later; the
+        # caller's build already has the faults)
+        rows, rings = _rows(cells, specs, frame, bounds, anchor)
+        return _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame)
     memos = tuple(f.__dict__.get("_road_specs") for f in cells)
     key = (tuple((id(f), id(m)) for f, m in zip(cells, memos)), frame.lat0, frame.lon0, frame.h0, urban, widths,
            bool(left_hand), bounds)
@@ -195,26 +204,48 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         if owner:
             pending = _PENDING[key] = Future()
     if not owner:
-        return pending.result()
+        entry, short = pending.result()
+        if short:                   # (the owner's build read something short: what this one makes is not kept either)
+            revisit.fault(here=True)
+        return entry
     try:
-        rows, rings = _rows(cells, specs, frame, bounds, anchor)
-        entry = [frame, rows, find(rows, bounds, rings)]
-        import drivefeat
-        if drivefeat.ENDS:          # (BNE_ROAD_ENDS: the turning circles' bulbs and passing places as fills: roadends.py)
-            import roadends
-            entry[2] = entry[2] + roadends.corner_pads(rows, frame)
+        with revisit.scope() as b:
+            rows, rings = _rows(cells, specs, frame, bounds, anchor)
+            entry = _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame)
+        short = not b.complete
         with _LOCK:
-            while len(_CACHE) >= CACHE_N:
-                _CACHE.popitem(last=False)
-            _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)
+            if not short:           # (only a whole build is kept)
+                while len(_CACHE) >= CACHE_N:
+                    _CACHE.popitem(last=False)
+                _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)
             _PENDING.pop(key, None)
-        pending.set_result(entry)
+        pending.set_result((entry, short))
         return entry
     except BaseException as exc:
         with _LOCK:
             _PENDING.pop(key, None)
         pending.set_exception(exc)
         raise
+
+
+def clear_memory():
+    """The kept entries let go (budget.register_shed: the workers' list and the server's own, on its mem-table thread):
+    each pins its cells, which the map data's own drop let go of, and an asker of those cells' copies brings new ids
+    that never hit them (the server's process held 645 MB here at its floor, tq444). The builds in flight (_PENDING)
+    are left alone: their askers wait on them; a whole one is kept after the clear. The next ask builds again: the
+    same entry (pure in the cells)."""
+    with _LOCK:
+        _CACHE.clear()
+
+
+def _with_ends(entry, rows, frame):
+    """entry ([frame, rows, corners]) with the road ends' fills (BNE_ROAD_ENDS: the turning circles' bulbs and passing
+    places, roadends.py)."""
+    import drivefeat
+    if drivefeat.ENDS:
+        import roadends
+        entry[2] = entry[2] + roadends.corner_pads(rows, frame)
+    return entry
 
 
 def _rows(cells, specs, frame, bounds=None, anchor=True):

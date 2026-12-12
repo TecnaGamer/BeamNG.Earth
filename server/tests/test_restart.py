@@ -597,7 +597,7 @@ class RestartDriveTest(unittest.TestCase):
                 if st["guard_paused"]:
                     mode = "hold"               # edgeguard.update: paused by the guard, no step
                 else:
-                    mode, _, _, pause = guard.step(st["clock"], x, y, z, *player["v"], box, 0.5 if inside else None)
+                    mode, _, _, pause, _ = guard.step(st["clock"], x, y, z, *player["v"], box, 0.5 if inside else None)
                     st["guard_paused"] = pause
                 stats["guard_modes"].setdefault(st["phase"], {}).setdefault(mode, 0)
                 stats["guard_modes"][st["phase"]][mode] += 1

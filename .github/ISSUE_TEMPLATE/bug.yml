@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Tip: press **Ctrl+Shift+E** in the game right after it happens and pick "Bug". issue.md in the report folder has
-        the place, the mod's status and your hardware filled in (`python3 tools/reports.py issue` opens this page with it).
+        the place, the mod's status and your hardware filled in (`python3 tools/reports.py --root <reports folder> issue N` opens this page with it).
   - type: textarea
     id: what
     attributes:

@@ -86,6 +86,8 @@ M.enabled = true
 -- (signData) to show again at once
 M.signsEnabled = true
 M.SIGN_WHATS = { 'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn' }
+local streamedSignParts = {}
+for _, what in ipairs(M.SIGN_WHATS) do streamedSignParts[what] = true end
 -- be:reloadCollision() at most this often: every rebuild is a ~20 ms physics frame (2026-10-13, the
 -- engine's frame metrics), and while driving new sidewalk tiles arrive all the time. They arrive ~640 m
 -- ahead (11 s at 58 m/s), so a few seconds before they collide do not matter. A terrain commit rebuilds
@@ -506,9 +508,28 @@ end
 
 local function now() return os.clock() * 1000 end
 
+-- (TRACE_TAIL, tq527: one line per walk made, for a traced teleport run; off = one table-field test per walk, nothing else.
+-- The flag and the line function are fields of M, not locals: M.update already holds 60 upvalues, LuaJIT's limit, and a
+-- local more fails the module's load. On: require('beamngEarth/roads').setTraceTail(true) from run_lua,
+-- tools/teleport_time.py --trace-tail)
+M.traceTail = false
+function M.setTraceTail(on) M.traceTail = on == true end
+function M.traceWalk(what, kind, ms, lane, left)
+  log('I', 'beamngEarth', string.format('tail walk what=%s kind=%s ms=%.1f lane=%s left=%d', tostring(what), tostring(kind),
+    ms, tostring(lane), left))
+end
+
 -- a tile's track mesh is cut into "rail", "rail2", "rail3" (server railways.split_mesh: 16-bit indices); with a lean
 -- "railcol" (and its "railcol2", "railcol3") they only render
 local function isRailDrawn(what) return what == 'rail' or what == 'rail2' or what == 'rail3' end
+function M.isRailCol(what) return what == 'railcol' or what == 'railcol2' or what == 'railcol3' end
+local function hasRailCol(tbl, withShape)
+  if type(tbl) ~= 'table' then return false end
+  if not withShape then return tbl.railcol ~= nil or tbl.railcol2 ~= nil or tbl.railcol3 ~= nil end
+  return (type(tbl.railcol) == 'table' and tbl.railcol.shape ~= nil)
+    or (type(tbl.railcol2) == 'table' and tbl.railcol2.shape ~= nil)
+    or (type(tbl.railcol3) == 'table' and tbl.railcol3.shape ~= nil)
+end
 
 -- Main-thread cost of each kind of unit (n, total ms, worst ms) since the level loaded: road chunks, deletes, each
 -- mesh kind of a road tile (road, walk, bld, bldcol, deck ...), far building tiles, collision reloads. status().units
@@ -1143,7 +1164,7 @@ local function geoRenderOnly(what, t)
   return (what == 'deck' and parts.deckCol1 ~= nil and not t.deckFallback)
     or (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or what == 'wire' or what == 'signs'
     or (parts.bldcol ~= nil and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
-    or (parts.railcol ~= nil and isRailDrawn(what))
+    or (hasRailCol(parts) and isRailDrawn(what))
 end
 
 -- A swapped deck follows the same distance-parking rules as a freshly made deck.
@@ -2013,7 +2034,7 @@ function M.onTile(msg, currentAnchor, a)
   local lean = type(data.bldcol) == 'table' and data.bldcol.shape ~= nil
   local leanDeck = type(data.deckCol1) == 'table' and data.deckCol1.shape ~= nil
   local leanWalk = type(data.walkcol) == 'table' and data.walkcol.shape ~= nil
-  local leanRail = type(data.railcol) == 'table' and data.railcol.shape ~= nil
+  local leanRail = hasRailCol(data, true)
   -- tunnels (server roadmesh.tunnel: tubes and portals) and railway tracks (server railways.py) collide like the decks
   for _, what in ipairs(withStreamParts({ 'walk', 'deck', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3',
       'buscol' })) do
@@ -3174,7 +3195,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       loadMaterials()
       local isRoad = q.what == 'road' or q.what == 'wire' or q.renderOnly   -- render-only meshes
       -- the buildings' and sidewalks' lean meshes are a collision detail (server cdae collision_only): never drawn
-      local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or q.what == 'railcol' or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
+      local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
       local ok, id = pcall(createWalk, walk, staged and 'None' or collide, q.what:sub(1, 3) == 'bld',
         M.DECK_PIECE_SET[q.what])
       if ok then slotMade(id, walk.shape, (q.what == 'deck' or q.what == 'tunnel' or M.DECK_PIECE_SET[q.what]) and t.waterguard or nil) end
@@ -3227,6 +3248,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       local ms = now() - t0
       gov:charge(kind, ms, lane)
       noteUnit(tostring(q.what), ms, walk and walk.shape)
+      if M.traceTail then M.traceWalk(q.what, kind, ms, lane, #walkQ) end
       sinceChange = stopwatch.new()
     end
   end
@@ -3475,32 +3497,46 @@ function M.nextWalk(q)
   if not p then return 1 end
   local dir = orderDir
   local best, bestKey, nearest = 1, math.huge, nil
+  -- Adjacent pieces of a tile share the tile's position costs. Split deck colliders each have their own centre.
+  local previousKey, t, tileCost, tileBehind, cameraCost
   for i, e in ipairs(q) do
-    local t = tiles[e.key]
-    local k = 1e9
-    local behind = false
-    if t and t.cx then
-      local cx, cy = walkCentre(t, e.what)
-      local dx, dy = cx - p.x, cy - p.y
-      k = math.sqrt(dx * dx + dy * dy)
-      if dir then         -- moving: by the way along the path ahead, sideways counting SIDE_PENALTY times (the server's
-        local along = dx * dir.x + dy * dir.y               -- roads.path_key); behind the car after all of those
-        local side = math.abs(dx * dir.y - dy * dir.x)
-        if along < -M.TILE_M / 2 then k, behind = k * 3 + M.LEAD_MAX_M, true     -- (its centre half a tile behind: left behind)
-        elseif M.DECK_PIECE_SET[e.what] then k = k + (M.SIDE_PENALTY - 1) * side
-        else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+    if e.key ~= previousKey then
+      previousKey, t = e.key, tiles[e.key]
+      tileCost, tileBehind, cameraCost = nil, nil, nil
+    end
+    local deckPiece = M.DECK_PIECE_SET[e.what]
+    local k, behind = tileCost, tileBehind
+    if deckPiece or k == nil then
+      k, behind = 1e9, false
+      if t and t.cx then
+        local cx, cy = walkCentre(t, e.what)
+        local dx, dy = cx - p.x, cy - p.y
+        if dir then
+          local along = dx * dir.x + dy * dir.y
+          if along < -M.TILE_M / 2 then
+            k, behind = math.sqrt(dx * dx + dy * dy) * 3 + M.LEAD_MAX_M, true
+          else
+            local side = math.abs(dx * dir.y - dy * dir.x)
+            if deckPiece then k = math.sqrt(dx * dx + dy * dy) + (M.SIDE_PENALTY - 1) * side
+            else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+          end
+        else k = math.sqrt(dx * dx + dy * dy) end
       end
-      if viewAt and (e.renderOnly or e.what == 'wire') then
+      if not deckPiece then tileCost, tileBehind = k, behind end
+    end
+    local drawn = e.renderOnly or e.what == 'wire'
+    if viewAt and drawn and t and t.cx then
+      if cameraCost == nil then
         local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
-        local kv = math.sqrt(vx * vx + vy * vy)
-        if kv < k then k, behind = kv, false end
+        cameraCost = math.sqrt(vx * vx + vy * vy)
       end
+      if cameraCost < k then k, behind = cameraCost, false end
     end
     if not behind and (not nearest or k < nearest) then nearest = k end
-    if (e.renderOnly or e.what == 'wire') and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
+    if drawn and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
       k = k + (M.RENDER_AFTER_M or 1e6)
     end
-    if M.DECK_PIECE_SET[e.what] then
+    if deckPiece then
       k = k - M.DRIVE_FIRST_M
     elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
       k = math.max(0, k - M.DRIVE_FIRST_M)
@@ -4020,10 +4056,8 @@ function M.setSignsEnabled(on)
   on = on and true or false
   if M.signsEnabled == on then return false end
   M.signsEnabled = on
-  local isSign = {}
-  for _, w in ipairs(M.SIGN_WHATS) do isSign[w] = true end
   local keep = {}
-  for _, q in ipairs(walkQ) do if not isSign[q.what] then keep[#keep + 1] = q end end
+  for _, q in ipairs(walkQ) do if not streamedSignParts[q.what] then keep[#keep + 1] = q end end
   walkQ = keep
   for key, t in pairs(tiles) do
     for _, what in ipairs(M.SIGN_WHATS) do

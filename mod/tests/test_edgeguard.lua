@@ -244,6 +244,257 @@ T.check(edgeguard.update(g, veh, BOX, 30.5) == 'air' and #teleports == 2,
   'after a frame change: no rescue from the old frame\'s ground height')
 
 ------------------------------------------------------------------------------------------
+-- the grace after a resume by hand: by distance driven, not 5 s (tq187: 5 s = ~60 m at 44 km/h, then paused again)
+do
+  local GRACE_M = edgeguard.RESUME_GRACE_M or 128
+  -- 16 m from the north edge, driving along it and slowly outwards: held, then resumed by the player. tick(): one
+  -- frame at 60 Hz, the car moving while the game runs (a real sample each frame: plausible() keeps its speed)
+  local clock = 100
+  local function tick(g, v, box)
+    clock = clock + 1 / 60
+    if not simTimeAuthority.paused then v.pos = v.pos + vec3(v.vel.x / 60, v.vel.y / 60, 0) end
+    edgeguard.update(g, v, box, clock)
+  end
+  local function resumed(box)
+    simTimeAuthority.pause(false)
+    local g = edgeguard.new()
+    local v = newVeh(-12.5 / 60, box[4] - 16 - 0.5 / 60, GROUND_Z + 0.5, 12.5, 0.5)
+    edgeguard.update(g, v, box, clock)
+    tick(g, v, box)
+    T.check(simTimeAuthority.paused and g.pausedByUs, 'grace: along the edge, slowly outwards: held')
+    simTimeAuthority.pause(false)
+    return g, v
+  end
+  local g, v = resumed(BOX)
+  local x0, again = v.pos.x, nil
+  for _ = 1, 60 * 20 do
+    tick(g, v, BOX)
+    if simTimeAuthority.paused then again = v.pos.x - x0; break end
+  end
+  T.check(again ~= nil and again >= GRACE_M - 1 and again <= GRACE_M + 5,
+    string.format('resumed: no new pause for %d m driven (paused again after %s m)', GRACE_M, tostring(again)))
+  -- the block changed (the box moved): the grace ends at once
+  g, v = resumed(BOX)
+  tick(g, v, BOX)
+  T.check(not simTimeAuthority.paused, 'grace: just resumed, the same block: driving on')
+  local moved = { BOX[1] + 128, BOX[2], BOX[3] + 128, BOX[4] }
+  tick(g, v, moved)
+  T.check(simTimeAuthority.paused and g.grace == nil, 'grace: the block changed: held again at once')
+  -- a new frame (an anchor committed) ends it too
+  g, v = resumed(BOX)
+  tick(g, v, BOX)
+  edgeguard.newFrame(g)
+  edgeguard.update(g, v, BOX, clock)   -- (a fresh sample after the new frame)
+  tick(g, v, BOX)
+  T.check(simTimeAuthority.paused, 'grace: a new frame: held again')
+  -- a rescue ends it: the car off the edge, dropped, set down inside: the guard protects it again
+  g, v = resumed(BOX)
+  tick(g, v, BOX)
+  v.pos = vec3(v.pos.x, BOX[4] + 5, GROUND_Z - 10)
+  local nt = #teleports
+  edgeguard.update(g, v, BOX, clock + 0.1)
+  T.check(#teleports == nt + 1 and g.grace == nil, 'grace: a rescue ends it')
+  T.check(edgeguard.new().grace == nil, 'grace: none on a new guard (its work runs only while one is on)')
+  -- the grace ends the first frame it has run out or the block changed, with no pause check needed (far inside, driving
+  -- inwards): no distance work after it (Codex stallfix #11)
+  do
+    simTimeAuthority.pause(false)
+    local gi = edgeguard.new()
+    local vi = newVeh(0, 0, GROUND_Z + 0.5, 30, 0)
+    edgeguard.startGrace(gi, nil, nil, nil)
+    for _ = 1, 60 * 5 do tick(gi, vi, BOX) end     -- 150 m driven far inside: 'clear' every frame
+    T.check(gi.grace == nil and not simTimeAuthority.paused, 'grace: driven RESUME_GRACE_M far inside: ended')
+    edgeguard.startGrace(gi, nil, nil, nil)
+    tick(gi, vi, BOX)
+    T.check(gi.grace ~= nil, 'grace: just started: runs')
+    tick(gi, vi, { BOX[1] + 128, BOX[2], BOX[3] + 128, BOX[4] })
+    T.check(gi.grace == nil, 'grace: the block changed far inside: ended')
+  end
+  -- resumed pointing outwards: the grace lets it drive on inside the loaded ground, never past the edge (Codex stallfix
+  -- #6: it crossed the edge ~20 m later with most of the 128 m grace left)
+  do
+    simTimeAuthority.pause(false)
+    local go = edgeguard.new()
+    local vo = newVeh(0, BOX[4] - 30 - 12.5 / 60, GROUND_Z + 0.5, 0, 12.5)
+    edgeguard.update(go, vo, BOX, clock)
+    local held = false
+    for _ = 1, 60 * 3 do
+      tick(go, vo, BOX)
+      if simTimeAuthority.paused then held = true; break end
+    end
+    T.check(held and go.pausedByUs and go.grace == nil, 'outwards: held at the stop line')
+    simTimeAuthority.pause(false)     -- the player resumes, still pointing outwards at 12.5 m/s
+    local maxY = vo.pos.y
+    for _ = 1, 60 * 3 do
+      tick(go, vo, BOX)
+      maxY = math.max(maxY, vo.pos.y)
+      if simTimeAuthority.paused then break end
+    end
+    T.check(go.grace ~= nil, 'outwards: resumed by hand, a grace runs')
+    T.check(simTimeAuthority.paused and maxY <= BOX[4] - edgeguard.EDGE_STOP_M + 0.5,
+      string.format('outwards in a grace: paused before the edge (%.1f m inside)', BOX[4] - maxY))
+    simTimeAuthority.pause(false)     -- resumed again: still never past it
+    for _ = 1, 60 * 3 do
+      tick(go, vo, BOX)
+      maxY = math.max(maxY, vo.pos.y)
+      if simTimeAuthority.paused then break end
+    end
+    T.check(simTimeAuthority.paused and maxY < BOX[4], string.format('outwards, resumed again: held inside (%.1f m)', BOX[4] - maxY))
+  end
+end
+simTimeAuthority.pause(false)
+
+------------------------------------------------------------------------------------------
+-- Codex stallfix #6: a creep outwards (at most PAUSE_MIN_SPEED) never crosses the edge, in a grace or not; a resume by
+-- hand is not paused again at once on the same velocity, and braking or turning inwards after it is never paused
+do
+  local clock = 500
+  -- one 60 Hz frame; decel: m/s^2 the car brakes at (its speed towards +y cut, never below 0)
+  local function tick(g, v, decel)
+    clock = clock + 1 / 60
+    if not simTimeAuthority.paused then
+      if decel then v.vel = vec3(v.vel.x, math.max(0, v.vel.y - decel / 60), 0) end
+      v.pos = v.pos + vec3(v.vel.x / 60, v.vel.y / 60, 0)
+    end
+    edgeguard.update(g, v, BOX, clock)
+  end
+  local function creepTo(g, v)
+    local maxY = v.pos.y
+    for _ = 1, 60 * 120 do
+      tick(g, v)
+      maxY = math.max(maxY, v.pos.y)
+      if simTimeAuthority.paused or v.pos.y > BOX[4] then break end
+    end
+    return maxY
+  end
+  -- creeping outwards at 0.2 m/s, 8 m from the north edge: no grace
+  simTimeAuthority.pause(false)
+  local gc = edgeguard.new()
+  local vc = newVeh(0, BOX[4] - 8, GROUND_Z + 0.5, 0, 0.2)
+  edgeguard.update(gc, vc, BOX, clock)
+  local maxY = creepTo(gc, vc)
+  T.check(simTimeAuthority.paused and gc.pausedByUs and maxY <= BOX[4] - edgeguard.EDGE_STOP_M + 0.05,
+    string.format('a creep outwards: paused EDGE_STOP_M inside the edge (%.2f m inside)', BOX[4] - maxY))
+  -- ... and in a grace (resumed by hand at 8 m: past the reaction time, the creep is held at the edge margin)
+  simTimeAuthority.pause(false)
+  gc = edgeguard.new()
+  vc = newVeh(0, BOX[4] - 8, GROUND_Z + 0.5, 0, 0.2)
+  edgeguard.update(gc, vc, BOX, clock)
+  edgeguard.startGrace(gc, vc.pos.x, vc.pos.y, BOX)
+  maxY = creepTo(gc, vc)
+  T.check(simTimeAuthority.paused and maxY <= BOX[4] - edgeguard.EDGE_STOP_M + 0.05,
+    string.format('a creep outwards in a grace: paused EDGE_STOP_M inside the edge (%.2f m inside)', BOX[4] - maxY))
+  -- 12 m/s outwards from 60 m: held at the stop line, resumed by hand, held again by the edge rule (in the grace); the
+  -- player resumes with the same velocity
+  local function heldAt20()
+    simTimeAuthority.pause(false)
+    local g = edgeguard.new()
+    local v = newVeh(0, BOX[4] - 60, GROUND_Z + 0.5, 0, 12)
+    edgeguard.update(g, v, BOX, clock)
+    for n = 1, 2 do
+      for _ = 1, 60 * 5 do
+        tick(g, v)
+        if simTimeAuthority.paused then break end
+      end
+      T.check(simTimeAuthority.paused and g.pausedByUs, 'outwards at 12 m/s: held ' .. n)
+      simTimeAuthority.pause(false)
+    end
+    T.check(g.grace ~= nil and BOX[4] - v.pos.y < edgeguard.STOP_M, string.format(
+      '... the second time by the edge rule in a grace (%.1f m inside)', BOX[4] - v.pos.y))
+    return g, v
+  end
+  local g, v = heldAt20()
+  tick(g, v)
+  tick(g, v)
+  T.check(not simTimeAuthority.paused, 'resumed by hand on the same outward velocity: not paused again at once')
+  -- ... braking hard after the resume, enough to stop EDGE_STOP_M inside the edge: never paused again (it is the
+  -- recovery; the rescue catches a car that still leaves the block)
+  local again = false
+  for _ = 1, 60 * 5 do
+    tick(g, v, 12)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again and BOX[4] - v.pos.y >= edgeguard.EDGE_STOP_M - 0.1,
+    string.format('braking after the resume: not paused again (stopped %.1f m inside)', BOX[4] - v.pos.y))
+  -- ... braking too gently to stop EDGE_STOP_M inside (8 m/s^2 from 12 m/s ~11.6 m from the edge): paused again inside
+  g, v = heldAt20()
+  tick(g, v)
+  tick(g, v)
+  again = false
+  for _ = 1, 60 * 5 do
+    tick(g, v, 8)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(again and v.pos.y < BOX[4], string.format('braking too little after the resume: paused again inside (%.1f m)',
+    BOX[4] - v.pos.y))
+  -- ... turning inwards after the resume: never paused again
+  g, v = heldAt20()
+  tick(g, v)
+  v.vel = vec3(0, -5, 0)
+  again = false
+  for _ = 1, 60 * 2 do
+    tick(g, v)
+    if simTimeAuthority.paused then again = true; break end
+  end
+  T.check(not again and not g.pausedByUs, 'turning inwards after the resume: not paused again')
+  -- ... coasting on outwards after the resume (no braking): paused again once the reaction time is up, inside the edge
+  g, v = heldAt20()
+  maxY, again = v.pos.y, false
+  for _ = 1, 60 * 2 do
+    tick(g, v)
+    maxY = math.max(maxY, v.pos.y)
+    if simTimeAuthority.paused then again = true; break end
+  end
+  T.check(again and maxY < BOX[4], string.format('no braking after the resume: paused again inside (%.1f m)', BOX[4] - maxY))
+  -- tq187 review #4: resumed by hand at 40 m/s 26 m from the edge, the driver lifts off: the drag and the engine slow the
+  -- car by 2 m/s^2 (more than BRAKE_DECEL), far too little to stop: paused again before the edge (it drove off the
+  -- block: the braking exemption had no stopping check)
+  local function resumedAt(dist, speed)
+    simTimeAuthority.pause(true)
+    local gr = edgeguard.new()
+    local vr = newVeh(0, BOX[4] - dist, GROUND_Z + 0.5, 0, speed)
+    gr.pausedByUs = true
+    edgeguard.update(gr, vr, BOX, clock)          -- (held: its position sample taken)
+    simTimeAuthority.pause(false)                 -- the player resumes
+    return gr, vr
+  end
+  g, v = resumedAt(26, 40)
+  maxY, again = v.pos.y, false
+  for _ = 1, 60 * 3 do
+    tick(g, v, 2)
+    maxY = math.max(maxY, v.pos.y)
+    if simTimeAuthority.paused then again = true; break end
+  end
+  T.check(again and maxY < BOX[4], string.format('lifting off at 40 m/s after the resume: paused before the edge (%.1f m)',
+    BOX[4] - maxY))
+  -- ... a car that really brakes (8 m/s^2 from 8 m/s, 10 m from the edge: at rest 6 m inside): never paused again
+  g, v = resumedAt(10, 8)
+  again = false
+  for _ = 1, 60 * 3 do
+    tick(g, v, 8)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again and v.vel.y <= 0 and BOX[4] - v.pos.y >= edgeguard.EDGE_STOP_M,
+    string.format('braking in time after the resume: not paused again (at rest %.1f m inside)', BOX[4] - v.pos.y))
+  -- ... the same braking read with a jittery velocity (+-0.05 m/s frame to frame: one frame's difference reads 2 to 14
+  -- m/s^2): the deceleration over 3 steps still sees braking in time
+  g, v = resumedAt(10, 8)
+  local k = 0
+  function v:getVelocity() k = k + 1; return vec3(self.vel.x, self.vel.y + ((k % 2 == 0) and 0.05 or -0.05), 0) end
+  again = false
+  for _ = 1, 60 * 3 do
+    tick(g, v, 8)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again, string.format('braking in time, noisy velocity: not paused again (%.1f m inside)', BOX[4] - v.pos.y))
+end
+simTimeAuthority.pause(false)
+
+------------------------------------------------------------------------------------------
 -- the ground ray
 
 castRayStatic = nil

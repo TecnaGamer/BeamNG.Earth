@@ -305,12 +305,36 @@ T.check(pumpUntil(function() return #received('prepare_anchor') == nA + 2 end, 6
 rs = last('prepare_anchor')
 T.check(rs.lat == req.lat and rs.lon == req.lon, 'the retry: the same origin')
 T.check(st().guard.mode == 'hold' and veh.pos.x <= x1 - edgeguard.STOP_M + 0.5, 'still held while the resync fails')
+-- the resync is ready while the guard holds the car at the hard edge, still heading out at 25 m/s (the pause keeps its
+-- velocity): the commit needs physics running, so the hold gives way to it; the guard must not pause again before the
+-- commit (Codex stallfix #12: let go, paused again by the edge rule the next frame, the commit declined while paused,
+-- and so on)
+do
+  local pause0, lets, holds = simTimeAuthority.pause, 0, 0
+  simTimeAuthority.pause = function(on)
+    if simTimeAuthority.paused and not on then lets = lets + 1 end
+    if not simTimeAuthority.paused and on then holds = holds + 1 end
+    pause0(on)
+  end
+  -- (streaming busy: the governor gives no non-urgent heavy slot for the first second)
+  local gov = core._governor()
+  local rh0, denied = gov.requestHeavy, 0
+  gov.requestHeavy = function(self, urgent)
+    if not urgent and denied < 20 then denied = denied + 1; return false end
+    return rh0(self, urgent)
+  end
+  local nC4 = #received('commit_anchor')
+  serverSend({ type = 'anchor_ready', requestId = rs.requestId, anchorId = 1, lat = rs.lat, lon = rs.lon, groundZ = 0,
+    terrain = { cx = rs.cx, cy = rs.cy, heightmap = '/temp/beamngEarth/s2/hm_1_r.png', size = 1024, squareSize = 2,
+      zBase = 0, maxHeight = 1024, q = 1 / 64 } })
+  local okC = pumpUntil(function() return #received('commit_anchor') > nC4 end, 20)
+  simTimeAuthority.pause, gov.requestHeavy = pause0, rh0
+  T.check(okC and last('commit_anchor').anchorId == 1, 'resync committed (anchor 1 of s2) with the car held heading out')
+  T.check(lets == 1 and holds == 0, string.format('... the hold let go once for it, never paused again before it (%d %d)',
+    lets, holds))
+  T.check(veh.pos.x <= x1 + 1, string.format('... the car moved at most a frame or two meanwhile (x %.1f)', veh.pos.x))
+end
 veh.vel = vec3(0, 0, 0)
-serverSend({ type = 'anchor_ready', requestId = rs.requestId, anchorId = 1, lat = rs.lat, lon = rs.lon, groundZ = 0,
-  terrain = { cx = rs.cx, cy = rs.cy, heightmap = '/temp/beamngEarth/s2/hm_1_r.png', size = 1024, squareSize = 2,
-    zBase = 0, maxHeight = 1024, q = 1 / 64 } })
-T.check(pumpUntil(function() return last('commit_anchor').anchorId == 1 and #received('commit_anchor') == 2 end, 20),
-  'resync committed (anchor 1 of s2)')
 setGround(rs.cx, rs.cy)
 T.check(farfield.session() == 's2', 'the far field is in session s2')
 T.check(farfield._old(1, keys[2], 's1') ~= nil and farfield._old(1, keys[2], 's2') == nil and farfield.stats().old == 4,
@@ -353,8 +377,12 @@ T.check(not core.autodriveReady(), 'Autodrive brakes at the late-ground warning 
 for _ = 1, 60 * 20 do frame() end
 T.check(veh.pos.x <= ex1 - edgeguard.STOP_M + 0.5 and simTimeAuthority.paused,
   string.format('unanswered for STUCK_S: paused %.1f m inside the edge', ex1 - veh.pos.x))
-T.check(shown() == 'Paused at the edge of the loaded ground until the BeamNG.Earth server answers terrain requests again (resume to drive back)',
-  'banner: the server does not answer terrain requests')
+-- (connected and no terrain_error: "still building" until nothing at all came from it for TERRAIN_SILENT_S, tq187)
+T.check(shown() ~= nil and shown():find('Next ground is still building', 1, true) == 1,
+  'a minute late, the server connected: the building line (' .. tostring(shown()) .. ')')
+T.check(pumpUntil(function()
+  return shown() == 'Paused at the edge of the loaded ground until the BeamNG.Earth server answers terrain requests again (resume to drive back)'
+end, core.TERRAIN_SILENT_S * 20), 'banner: the server does not answer terrain requests')
 T.check(not core.autodriveReady(), 'a guard-owned pause never permits Autodrive recovery toward the edge')
 pt = last('prepare_terrain')
 serverSend({ type = 'terrain_ready', requestId = pt.requestId, anchorId = 1, cx = pt.cx, cy = pt.cy,

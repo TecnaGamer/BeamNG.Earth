@@ -414,7 +414,7 @@ class GatedBathy(FakeBathy):
         self.gate = threading.Event()
 
     def get(self, url, kind="demand"):
-        self.gate.wait(10)
+        self.gate.wait(60)    # longer than the joins below: a loaded machine must not open it early
         return super().get(url, kind)
 
 
@@ -437,14 +437,15 @@ class LandLookupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as d2:
             sc = seacarve.SeaCarver(md, d)
             t, out = self.run_bg(lambda: sc.water(*land))
-            t.join(5)
+            t.join(20)
             self.assertFalse(t.is_alive(), "land: answered with the bathymetry still out")
             calls = md.calls
             ts, outs = self.run_bg(lambda: sc.water(*sea))
             ts.join(0.5)
             self.assertTrue(ts.is_alive(), "by the sea: waits for it")
             md.fetcher.gate.set()
-            ts.join(10)
+            ts.join(20)
+            self.assertFalse(ts.is_alive(), "by the sea: answered once the bathymetry is in")
             self.assertAlmostEqual(float(outs["r"][0][0]), -FakeBathy.BATHY, places=1)
             rsc = seacarve.SeaCarver(BathyMapData(), d2)
             ref = rsc.water(*land)
@@ -722,6 +723,36 @@ class SeaAtTest(unittest.TestCase):
         self.assertEqual(list(sc.sea_at(Dem(), lat, lon, 512.0)), [False, False, True], "small: the polygons")
         self.assertEqual(list(sc.sea_at(Dem(), lat, lon, 4096.0)), [True, False, False], "large: the DEM band")
 
+
+
+class OldRasterTest(unittest.TestCase):
+    """A raster kept by the code before rule K (seacarve/v20) is never read: a neighbour's water read failing in the
+    pool left no fault then, so a v20 raster can be one built short that looks complete (it is built again)."""
+
+    def test_a_v20_raster_is_not_loaded(self):
+        import glob
+        import shutil
+        import revisit
+        with tempfile.TemporaryDirectory() as d:
+            lat, lon = np.array([south(100)]), np.array([LON0])
+            seacarve.SeaCarver(BathyMapData(), d).depth(lat, lon)
+            cur = os.path.join(d, "seacarve", f"v{seacarve.VERSION}")
+            old = os.path.join(d, "seacarve", "v20")
+            kept = glob.glob(os.path.join(cur, "**", "*.npz"), recursive=True)
+            self.assertTrue(kept, "the raster was kept")
+            for p in kept:              # (the same raster where the code before rule K kept it)
+                q = os.path.join(old, os.path.relpath(p, cur))
+                if q != p:
+                    os.makedirs(os.path.dirname(q), exist_ok=True)
+                    shutil.copyfile(p, q)
+            if cur != old:
+                shutil.rmtree(cur)
+            md = FakeMapData(fail=True)     # (offline now: a raster read from the disk asks no map data)
+            sc = seacarve.SeaCarver(md, d)
+            with revisit.scope() as b:
+                sc.depth(lat, lon)
+            self.assertGreater(md.calls, 0, "the v20 raster was not read: the cell is built again")
+            self.assertFalse(b.complete, "and that build, offline, is short")
 
 
 class PlanAgainTest(unittest.TestCase):
