@@ -40,6 +40,9 @@ def main(argv=None):
     ap.add_argument("b")
     ap.add_argument("--places", default="")
     ap.add_argument("--show", type=int, default=20)
+    ap.add_argument("--require-bytes-per-place", action="store_true",
+                    help="a place whose tiles are all allowed misses (zero bytes compared) is a finding; without it "
+                         "only a NOTE line is printed (the offline corpus has places without a DEM)")
     a = ap.parse_args(argv)
     with pcommon.comparing(a.a, a.b):
         return compare(a)
@@ -214,7 +217,11 @@ def compare(a):
         for n in sorted(fa ^ fb):
             rep.item(f"{name} {n}", [f"file on one side only ({'A' if n in fa else 'B'})"])
         if (ta or tb) and cov["bytes"] == bytes_before:     # (tiles requested, none compared: all misses on both sides)
-            rep.item(f"{name} coverage", ["this place compared zero tile bytes (its tiles are all allowed misses)"])
+            msg = "this place compared zero tile bytes (its tiles are all allowed misses)"
+            if a.require_bytes_per_place:
+                rep.item(f"{name} coverage", [msg])
+            else:
+                flags.append(f"NOTE {name} coverage: {msg}")
     if cov["bytes"] == 0:
         rep.item("coverage", ["the comparison covered zero tile bytes (nothing built on both sides)"])
     for ln in flags:

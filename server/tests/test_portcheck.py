@@ -893,11 +893,15 @@ class GeoTilesTest(Base):
         for r in (self.a, self.b):
             self.tile(r, place="p")
             self.tile(r, place="q", miss=self.MISS)
-        code, out = quiet(geocmp.main, [self.a, self.b, "--places", "p,q"])
+        code, out = quiet(geocmp.main, [self.a, self.b, "--places", "p,q", "--require-bytes-per-place"])
         self.assertEqual(code, 1, out)
         self.assertIn("q coverage", out)
         self.assertIn("this place compared zero tile bytes", out)
         self.assertNotIn("p coverage", out)
+        # default: only a NOTE (the offline corpus has places without a DEM), no failure
+        code, out = quiet(geocmp.main, [self.a, self.b, "--places", "p,q"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("NOTE q coverage", out)
 
     def test_coverage_line(self):
         for r in (self.a, self.b):
