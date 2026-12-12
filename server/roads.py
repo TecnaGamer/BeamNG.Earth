@@ -1179,6 +1179,7 @@ def _rows_load(st, raw, lvl, rule, short=False):
 
 RANGES_WAIT_MAX_S = 3600.0          # s: a ranges reader's whole wait at most, the lidar's added (Event.wait's
 #                                     timeout must stay in the platform's range: 1e10 s raised OverflowError, Codex r1)
+RANGES_WAIT_SLICE_S = 1.0           # s between a waiting reader's cancel checks (xproc.once's way)
 
 
 def _ranges_wait_env(v):
@@ -1229,10 +1230,20 @@ if FACTS_LOG and RANGES_WAIT_S > 0:     # (BNGE_FACTS_LOG: the counts at the pro
 
 
 def _ranges_wait_on(ev, timeout):
-    """A reader's wait for a ranges maker (no lock held): its job slot given back meanwhile (xproc.once's way)."""
+    """A reader's wait for a ranges maker (no lock held), timeout s at most: its job slot given back meanwhile and its
+    cancel checked every RANGES_WAIT_SLICE_S (xproc.once's way: a job of a place left raises pools.Abandoned, as it
+    does in the maker's own xproc.once; xproc's check asks v2host's job flag too). Woken at the claim's settle, after
+    the maker's fact writes: a reader already parked stays so through them, while a new reader takes the rows as soon
+    as "done" is said (before those writes); the parked one gets the same rows a moment later."""
     import v2host
+    import xproc
+    end = time.monotonic() + timeout
     with v2host.blocked():
-        ev.wait(timeout)
+        while True:
+            left = end - time.monotonic()
+            if left <= 0 or ev.wait(min(left, RANGES_WAIT_SLICE_S)):
+                return
+            xproc.check_cancel()
 
 
 def _ranges_wait_total():

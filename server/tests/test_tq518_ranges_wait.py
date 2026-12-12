@@ -516,6 +516,32 @@ class Wait(Facts):
                 self.assertEqual((o["stats"]["waits"], o["stats"]["timeouts"]), (1, 0))
                 self.assertEqual(o["b"], o["a"][1])
 
+    def test_cancel_ends_wait(self):
+        """Codex r1 P3: a waiter whose job is cancelled (a teleport left its place: xproc's cancel check, which asks
+        v2host's job flag too) stops waiting within a slice (RANGES_WAIT_SLICE_S) and raises pools.Abandoned, as
+        xproc.once does; A held meanwhile (dev's code: it waited its whole cap, then made its own row)."""
+        import pools
+        import xproc
+
+        def b(f, i):
+            xproc.set_thread_cancel(lambda: True)
+            try:
+                roads.level_ranges(f, i, _home=False)
+                return "row"
+            except pools.Abandoned:
+                return "abandoned"
+            finally:
+                xproc.set_thread_cancel(None)
+        with mock.patch.object(roads, "RANGES_WAIT_S", 3.0), mock.patch.object(roadz, "LIDAR_GAPS_WAIT_S", 0.0), \
+                mock.patch.object(roads, "RANGES_WAIT_SLICE_S", 0.05, create=True):
+            t0 = time.monotonic()
+            o = self.run_orders(home_layer, True, 1, b_fn=b, release="b_done")
+            took = time.monotonic() - t0
+        self.assertEqual(o["b"], "abandoned")
+        self.assertEqual(o["waited"], ["plans_1"])
+        self.assertEqual((o["stats"]["waits"], o["stats"]["timeouts"]), (1, 0))
+        self.assertLess(took, 2.5, "the cancel seen within a slice, not at the cap")
+
 
 class Off(Wait):
     """BNE_RANGES_WAIT off (the default): dev's path. No record or Event, a busy reader makes its own row (and the
@@ -596,7 +622,7 @@ class Off(Wait):
     # (the Wait tests that need the wait on are not Off's)
     test_overlap_no_specs = test_reader_fault_only = test_maker_short = test_nontrivial = None
     test_exception_wakes_waiter = test_timeout_fallback = test_loader_then_waiter = test_reentrancy = None
-    test_two_layer_cross = test_settled_record_never_waited = test_wait_values = None
+    test_two_layer_cross = test_settled_record_never_waited = test_wait_values = test_cancel_ends_wait = None
 
 
 class Pools(Wait):
@@ -652,7 +678,7 @@ class Pools(Wait):
 
     test_overlap_no_specs = test_reader_fault_only = test_maker_short = test_nontrivial = None
     test_exception_wakes_waiter = test_timeout_fallback = test_loader_then_waiter = test_reentrancy = None
-    test_two_layer_cross = test_settled_record_never_waited = test_wait_values = None
+    test_two_layer_cross = test_settled_record_never_waited = test_wait_values = test_cancel_ends_wait = None
 
 
 if __name__ == "__main__":
