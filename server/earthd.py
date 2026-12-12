@@ -3670,6 +3670,15 @@ class Server:
             if len(res) > 3:            # (a revisit cache hit has no report: nothing marked)
                 Server.keep_fuel_tried(self, res[3])
             return res[:2]
+        # (in a revisit scope of its own, as the road processes' roads/roadsg builds: a fault met here - a cold 3dmr.eu
+        # search that failed, a model whose info failed - is this tile's, not the process's, which held back keeping
+        # every build running in the other threads; the tile itself is not kept in this mode, Codex round 1 tq515)
+        with revisitmod.scope():
+            return Server._roads_tile_here(self, aid, anchor, tx, ty)
+
+    def _roads_tile_here(self, aid, anchor, tx, ty):
+        """build_roads_tile without a road process pool: the tile built in this thread (its revisit scope there)."""
+        import poleprofiles
         self.mapdata.warm(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None,
                                               1 + seacarvemod.LINE_CELLS if self.sea is not None else 0))
         cells = [self.mapdata.cell(k, layers=("roads",), kind="demand").layers.get("roads")

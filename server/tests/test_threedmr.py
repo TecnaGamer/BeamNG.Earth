@@ -4,6 +4,7 @@ The glTF decoding tests use small GLBs built in the tests themselves (_glb, _tex
 multi-material models and the extensions 3dmr.eu models use (KHR_draco_mesh_compression,
 KHR_mesh_quantization, non-finite vertices) - no model from the library is shipped with the tests."""
 
+import http.client
 import inspect
 import json
 import logging
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -1073,6 +1075,61 @@ class ModelInfoTest(unittest.TestCase):
                 os.path.isdir(cache), "a failed info fetch leaves nothing cached"
             )
 
+    def _path(self, d, mid=55):
+        return os.path.join(d, "threedmr_cache", f"info_{mid}.json")
+
+    def test_a_record_without_coordinates_is_not_saved(self):
+        # (tq515: 3dmr.eu answering 200 with an error body, or a record whose lat/lon is missing, not a number, a bool
+        # or not finite: no position to place the model at - a failed lookup, not a record kept for good)
+        for body in (b'{"error": "unavailable"}', b'{"id": 55, "lat": "x", "lon": 2.0}',
+                     b'{"id": 55, "lat": NaN, "lon": 2.0}', b'{"id": 55, "lat": 1.0}', b'[1, 2]',
+                     b'{"id": 55, "lat": 91.0, "lon": 2.0}', b'{"id": 55, "lat": true, "lon": 2.0}'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                with mock.patch("threedmr._urllib_fetch", return_value=body):
+                    with self.assertRaises(ValueError):
+                        threedmr.model_info(55, d)
+                self.assertFalse(os.path.exists(self._path(d)))
+
+    def test_an_invalid_record_on_disk_is_a_miss(self):
+        good = {"id": 55, "lat": 1.5, "lon": 2.5, "title": "t"}
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.dirname(self._path(d)))
+            with open(self._path(d), "w") as f:
+                json.dump({"error": "unavailable"}, f)
+            with mock.patch("threedmr._urllib_fetch", return_value=json.dumps(good).encode()) as fetch:
+                self.assertEqual(threedmr.model_info(55, d), good)
+                self.assertEqual(threedmr.model_info(55, d), good)
+            self.assertEqual(fetch.call_count, 1, "refetched once, then read back")
+            with open(self._path(d)) as f:
+                self.assertEqual(json.load(f), good)
+
+    def test_offline_never_fetches(self):
+        # (credits ask model_position(offline=True) from the server's event loop: a miss, or a record on disk that is
+        # no usable one, raises without a request)
+        good = {"id": 55, "lat": 1.5, "lon": 2.5}
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("threedmr._urllib_fetch", side_effect=AssertionError("no request offline")):
+                with self.assertRaises(ValueError):
+                    threedmr.model_info(55, d, offline=True)
+                os.makedirs(os.path.dirname(self._path(d)))
+                with open(self._path(d), "w") as f:
+                    json.dump({"id": 55}, f)
+                with self.assertRaises(ValueError):
+                    threedmr.model_info(55, d, offline=True)
+                with self.assertRaises(ValueError):
+                    threedmr.model_position(55, d, offline=True)
+                with open(self._path(d), "w") as f:
+                    json.dump(good, f)
+                self.assertEqual(threedmr.model_info(55, d, offline=True), good)
+
+    def test_cached_info_reads_any_record(self):
+        # (cached_info is the bridge test's read of whatever model_position fetched: no validation there)
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.dirname(self._path(d)))
+            with open(self._path(d), "w") as f:
+                json.dump({"id": 55, "categories": ["Bridge"]}, f)
+            self.assertEqual(threedmr.cached_info(55, d), {"id": 55, "categories": ["Bridge"]})
+
 
 class DescPositionTest(unittest.TestCase):
     """threedmr.desc_position: id 22's own desc (its api point sits 26 km off, in the mountains: the
@@ -1914,6 +1971,54 @@ class OsmYawTest(unittest.TestCase):
             yaw = threedmr.osm_yaw(0.0, 0.0, 4, self._square_model_points(), d)
         self.assertEqual(yaw, 0.0)
         m.assert_not_called()
+
+
+def _http_error(code):
+    return urllib.error.HTTPError(threedmr.OSM_MAP_URL, code, "status", {}, None)
+
+
+class FetchFailureTest(unittest.TestCase):
+    """tq515 (fallback D): the failure cases of the OSM /map lookup behave as before tq515 (backlog: a durable failure
+    record with an expiry, ~/bnge-aiops/handoffs/tq515-backlog-real-fix.md); a 3dmr.eu search cut short no longer
+    raises through the road tile."""
+
+    def test_a_4xx_is_an_answer_stored(self):
+        # (OSM's 4xx for a box - 400 for too many nodes, say - is its answer: "no ring", stored, not asked again)
+        for code in (400, 404, 410):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(threedmr, "_osm_down_until", 0.0), \
+                    mock.patch("threedmr._urllib_fetch", side_effect=_http_error(code)) as fetch, revisit.scope() as b:
+                self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
+                self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
+                self.assertEqual(fetch.call_count, 1)
+                self.assertTrue(b.complete)
+                with open(threedmr._ring_cache_path(d, 0.0, 0.0)[1]) as f:
+                    self.assertEqual(json.load(f), {"ring": None, "tagged": False})
+
+    def test_a_cut_search_reply_is_a_fault_not_an_exception(self):
+        # (3dmr.eu's search cut short, http.client.IncompleteRead - no OSError: road_tile_items calls region_ids
+        # outside its per-model handler, so it escaped and the tile build raised; now no models this visit, the build
+        # faulted, nothing cached)
+        cut = http.client.IncompleteRead(b"[1, 2", 64)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}), \
+                mock.patch("threedmr._urllib_fetch", side_effect=cut), revisit.scope() as b:
+            self.assertEqual(threedmr.region_ids(10.2, 20.2, d), [])
+            self.assertEqual(threedmr.search_ids(10.2, 20.2, 1000, d), [])
+            self.assertEqual(os.listdir(d), [])
+        self.assertFalse(b.complete)
+
+    def test_a_cut_region_refresh_keeps_the_old_list(self):
+        # (a stale list's refresh cut short: the old list, as for any other failed refresh)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}):
+            i, j = math.floor(10.2 / threedmr.REGION_DEG), math.floor(20.2 / threedmr.REGION_DEG)
+            path = os.path.join(d, "threedmr_cache", f"region_{i}_{j}.json")
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w") as f:
+                json.dump([3, 5], f)
+            old = time.time() - threedmr.REGION_TTL_S - 10
+            os.utime(path, (old, old))
+            with mock.patch("threedmr._urllib_fetch", side_effect=http.client.IncompleteRead(b"[1", 64)):
+                self.assertEqual(threedmr.region_ids(10.2, 20.2, d), [3, 5])
 
 
 class RotateBeforeCenterTest(unittest.TestCase):

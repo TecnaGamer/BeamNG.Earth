@@ -6622,7 +6622,10 @@ def road_tile_items(
                 mlat, mlon, _corrected, source = threedmr.model_position(mid, cache_dir)
                 mx, my, _ = frame.geodetic_to_enu(mlat, mlon, 0.0)
             except Exception:
+                import revisit
+
                 log.warning("3dmr model %s: info failed", mid, exc_info=True)
+                revisit.fault()     # (the tile built without it is not kept: tried again next visit, tq515)
                 continue
             if x0 <= mx < x1 and y0 <= my < y1:
                 custom.append(

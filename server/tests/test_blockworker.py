@@ -163,6 +163,39 @@ class GermanRoutesTest(unittest.TestCase):
         wide = self.routes("tile", self.MUNICH, poles="europe")[0][0]
         self.assertGreater(len(wide), len(self.routes("tile", self.MUNICH)[0][0]), "the kit's 200 m: more cells")
 
+    def test_a_thread_mode_tiles_fault_stays_its_own(self):
+        # (tq515, Codex round 1: the in-process road tile, --road-processes 0, ran in no revisit scope: a fault met in
+        # it - a cold 3dmr.eu search that failed, a model whose info failed - was the process's, and a build in
+        # another thread, clean, was then not kept)
+        import earthd
+        import revisit
+        import threedmr
+        cache = tmp_cache(self)
+
+        def build_tile(*a, **k):
+            with mock.patch.object(threedmr, "_region_backoff", {}), \
+                    mock.patch("threedmr._urllib_fetch", side_effect=OSError("network down")):
+                if threedmr.region_ids(0.1, 0.1, cache) != []:
+                    raise AssertionError("no models from a failed search")
+            return []
+        errors = []
+
+        def tracker():
+            try:
+                earthd.Server.build_roads_tile(ns, 1, 0, 0)
+            except BaseException as e:      # (reported in the test's thread)
+                errors.append(e)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(roads, "build_tile", side_effect=build_tile) as built:
+            ns = self.server(self.BALTIMORE, out, False, "off")
+            with revisit.scope() as other:      # (another build, in this thread, reading nothing that failed)
+                t = threading.Thread(target=tracker)
+                t.start()
+                t.join()
+            self.assertEqual(errors, [])
+            self.assertEqual(built.call_count, 1)
+        self.assertTrue(other.kept_until()[0], "the road tile's fault is its own build's")
+
     def test_graph_routes_in_process_as_in_a_road_process(self):
         for at, on, want in ((self.MUNICH, True, True), (self.MUNICH, False, False), (self.SALZBURG, True, False)):
             pool, here = self.routes("graph", at, on)

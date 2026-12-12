@@ -1,5 +1,6 @@
 """buildings: footprints become closed walls and a roof, heights predicted where the data has none,
 deterministic, every triangle facing out."""
+import http.client
 import json
 import math
 import os
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings as bld  # noqa: E402
 import cdae  # noqa: E402
+import revisit  # noqa: E402
 import threedmr  # noqa: E402
 
 
@@ -1291,6 +1293,48 @@ class OverRoadTest(unittest.TestCase):
 
             _items, custom_none = bld.road_tile_items(self.f, 0, 0, MD(), ground, cache_dir=None)
             self.assertEqual(custom_none, [], "no cache_dir: geo-search skipped")
+
+    def test_a_model_whose_info_failed_faults_the_tile(self):
+        # (tq515: model_position raising - its 3dmr.eu record not fetched or unusable, a reply cut short - leaves the
+        # model out of this tile, as before, and the tile built without it is not kept: revisit.fault, built again)
+        b = Feats(["H"], [self.ll(100, 100, 12, 10)], **{"class": ["house"], "height": [6.0]})
+
+        class MD:
+            def cell(self, key, layers=None, kind=None):
+                return type("C", (), {"layers": {"buildings": b}})()
+
+        mlat, mlon, _ = self.f.enu_to_geodetic(50.0, 60.0, 0.0)
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        for err in (ValueError("3dmr info 24: not a usable record"), http.client.IncompleteRead(b"<osm", 4096)):
+            def model_position(mid, cache_dir, iface=None, timeout=30.0):
+                if mid == 24:
+                    raise err
+                return (float(mlat), float(mlon), False, "api")
+
+            with self.subTest(err=err), tempfile.TemporaryDirectory() as d, \
+                    mock.patch("threedmr.region_ids", return_value=[24, 25]), \
+                    mock.patch("threedmr.model_position", side_effect=model_position), revisit.scope() as sc:
+                _items, custom = bld.road_tile_items(self.f, 0, 0, MD(), ground, cache_dir=d)
+            self.assertEqual([c["id"] for c in custom], [25])
+            self.assertFalse(sc.complete)
+
+    def test_a_cut_search_reply_builds_the_tile_without_models(self):
+        # (tq515: 3dmr.eu's region search cut short, http.client.IncompleteRead, raised out of road_tile_items - the
+        # search runs outside its per-model handler; now the tile builds without models and is not kept)
+        b = Feats(["H"], [self.ll(100, 100, 12, 10)], **{"class": ["house"], "height": [6.0]})
+
+        class MD:
+            def cell(self, key, layers=None, kind=None):
+                return type("C", (), {"layers": {"buildings": b}})()
+
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}), \
+                mock.patch("threedmr._urllib_fetch", side_effect=http.client.IncompleteRead(b"[1", 64)), \
+                revisit.scope() as sc:
+            items, custom = bld.road_tile_items(self.f, 0, 0, MD(), ground, cache_dir=d)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(custom, [])
+        self.assertFalse(sc.complete)
 
     def test_geotile_box_owns_its_buildings(self):
         # (tile_buildings' own=: a geotile's quad overlaps its neighbours' bounding boxes; without its exact ownership a
