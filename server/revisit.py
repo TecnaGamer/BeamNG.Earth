@@ -144,6 +144,40 @@ def scoped_call(fn, *a, **k):
         return fn(*a, **k), b
 
 
+def apart(fn, drop=None):
+    """fn() in a build scope of its own that this thread's open scopes do not see while it runs; then its faults are
+    theirs too (as if said in them), but for drop(fn's result) of its n (faults that result says were its own alone:
+    tq532, a content built inside its skin's scope, short of its picnic tables only). A raise: all of them. No build
+    scope open here: fn() as it is."""
+    st = _stack()
+    if _uncovered(st):
+        return fn()
+    saved = st[:]
+    del st[:]
+    b = begin()
+    res, ok = None, False
+    try:
+        res = fn()
+        ok = True
+        return res
+    finally:
+        st[:] = saved
+        d = 0
+        if ok and drop is not None:
+            try:
+                d = max(0, min(int(drop(res) or 0), b.n))
+            except Exception:
+                d = 0
+        n = b.n - d
+        for x in saved:
+            x.n += n
+            x.lidar += b.lidar
+            if b.until is not None:
+                x.until = _min_until(x.until, b.until)
+        if jobtrace.ON and (n or b.lidar):     # (BNGE_JOBTRACE: the faults handed on, at this call's file:line)
+            jobtrace.fault_sites(saved, (Build, _Task), n + b.lidar)
+
+
 def all_complete(builds):
     """Every Build of builds complete (saveable; None: no fault record, not complete)."""
     return all(saveable(b) for b in builds)

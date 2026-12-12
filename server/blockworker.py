@@ -2948,6 +2948,12 @@ def _file_sig(path):
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
+def _picnic_pending_of(res):
+    """The picnic faults a geotile content result (path, n, info, pads) says it was short of alone, else 0."""
+    info = res[2] if isinstance(res, (tuple, list)) and len(res) > 2 and isinstance(res[2], dict) else {}
+    return int(info.get("picnic_pending") or 0)
+
+
 def _skin_inputs(key, out_dir, content):
     """The skin inputs of geotile key (_write_geo_content): kept in memory while its session file is the one they came
     from (a content restored from the revisit cache or built again, by any road process, replaces it: the German
@@ -2981,7 +2987,10 @@ def _skin_inputs(key, out_dir, content):
 
     got = read()
     if got is None or got.get("surface_short") or (got.get("surface_until") or float("inf")) <= time.time():
-        content()
+        import revisit
+        # (built in the skin's scope, apart: the content's faults are the skin's too, but for a fault of its picnic
+        # tables alone (its info's "picnic_pending", tq532): the skin reads no props; any other says surface_short)
+        revisit.apart(content, drop=_picnic_pending_of)
         got = read()
     if got is not None:
         import revisit
