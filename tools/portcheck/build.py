@@ -69,16 +69,18 @@ call) into OUT/tiles/<place>/ (rg_<key>.json, rg_<key>_<what>.cdae, rg_<key>.ski
 {v: 2, place, build, k, order, tiles: {key: {outcome, miss, error, complete, why_not, faults, files: {name: sha1}, n,
 surface_until, leaks, offline, seconds}}, unnamed, network, beside, env}. outcome: "built" (content and the mandatory
 files MANDATORY_FILES), "miss" (the one expected no-files tile: a DEM tile the corpus lacks, dem.DemUnavailable;
-miss = {kind, reason}) or "failed" (any other exception, no content, a mandatory file missing, files left by a miss:
-error says which; geocmp: a finding even on both sides). build: the build's token (build() makes one per place
-build), also in OUT/plans/<place>/index.json: geocmp counts tiles only from the build that published the OUT's plans,
-and a rebuild without --tiles removes OUT/tiles/<place>. unnamed: files in the folder no tile names. The child runs
-with TILE_ENV (3dmr and the NYC shards off: they download whatever --offline says; revisit sites on, so why_not names
-them) and a socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
-create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP
-sends, native (Rust) networking and other processes are not seen. URLs recorded (offline refusals, errors, misses,
-why_not) keep scheme://hostname only (sanitize_text: a URL runs to the next white space; no userinfo, port,
-path, query or fragment). Normalised: the skin inputs'
+miss = {kind, reason, miss_key}: reason redacted for display, miss_key the sha1 of kind and the raw reason, the
+miss's identity: misses of one logical tile that asked different URLs differ; the raw text is never kept) or
+"failed" (any other exception, no content, a mandatory file missing, files left by a miss: error says which;
+geocmp: a finding even on both sides). build: the build's token (build() makes one per place build), also in
+OUT/plans/<place>/index.json: geocmp counts tiles only from the build that published the OUT's plans, and a rebuild
+without --tiles removes OUT/tiles/<place>. unnamed: files in the folder no tile names. The child runs with TILE_ENV
+(3dmr and the NYC shards off: they download whatever --offline says; revisit sites on, so why_not names them) and a
+socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
+create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP sends,
+native (Rust) networking and other processes are not seen. URLs recorded (offline refusals, errors, misses, why_not)
+keep scheme://hostname only (sanitize_text: a URL runs to the next white space; no userinfo, port, path, query or
+fragment). Normalised: the skin inputs'
 surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's bytes
 (TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded and the next built.
 Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface classes are the offline stand-in's) are
@@ -138,6 +140,15 @@ def sanitize_text(text):
 
 def sha1(data):
     return hashlib.sha1(data).hexdigest()
+
+
+def miss_record(ex):
+    """A miss's index entry {kind, reason, miss_key}: reason the display text (sanitize_text: URLs as
+    scheme://hostname), miss_key the sha1 of kind and the raw reason, so two misses that asked different URLs differ
+    (geocmp compares kind and miss_key); the raw text itself is never kept."""
+    kind = type(ex).__name__
+    return {"kind": kind, "reason": sanitize_text(ex)[:ERROR_CHARS - len(kind) - 2],
+            "miss_key": sha1(f"{kind}\n{ex}".encode("utf-8", "surrogatepass"))}
 
 
 def parse_tiles(spec):
@@ -264,9 +275,7 @@ def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
                 rec["outcome"], rec["n"] = "built", int(c[1])
                 rec["complete"] = (c[2] or {}).get("complete", True) is not False and not (f.n or f.lidar)
         except dem.DemUnavailable as ex:    # (the expected miss: a DEM tile the corpus lacks; no files)
-            kind = type(ex).__name__
-            rec["outcome"] = "miss"
-            rec["miss"] = {"kind": kind, "reason": sanitize_text(ex)[:ERROR_CHARS - len(kind) - 2]}
+            rec["outcome"], rec["miss"] = "miss", miss_record(ex)
         except Exception as ex:     # (recorded, a finding; the next tile built)
             rec["error"] = sanitize_text(f"{type(ex).__name__}: {ex}")[:ERROR_CHARS]
         if f is not None:

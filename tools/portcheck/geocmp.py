@@ -7,13 +7,15 @@ the .skin.pkl and anything else byte for byte, a COLLADA file's first differing 
 entry. A finding (exit 1): a byte moved; a file or tile on one side only; a file no tile names; a tile whose build
 failed (outcome "failed": a crash, no content, a mandatory file missing), on either side or on both; a tile built on
 one side only; a miss on both sides that is not the same allowed miss (ALLOWED_MISSES: a DEM tile the corpus lacks,
-same kind and reason); a built tile without its mandatory files (build.MANDATORY_FILES); a tile inventory that is not
-K tiles, the same on both sides; a tile complete on one side only; the skin's surface_until set on one side only; a
-temp folder name in a file's bytes; a network attempt in either build; an index that does not match its files; a
-place with no tiles index; tiles not from the build that published the OUT's plans (the index's build token vs
-OUT/plans/<place>/index.json's); the same build token on both sides (one build copied, not two builds); an index
-format other than build.py's (v 2 with a build token: an older index, e.g. tq516 r0's, is refused, never read; make a
-fresh baseline); anything in a tiles folder that is not a file; a comparison that covered zero tile bytes. Flagged,
+same kind and miss_key: the sha1 of the raw reason, so two misses that asked different URLs differ although their
+redacted reasons read the same; a miss without a miss_key is a finding); a built tile without its mandatory files
+(build.MANDATORY_FILES); a tile inventory that is not K tiles, the same on both sides; a tile complete on one side
+only; the skin's surface_until set on one side only; a temp folder name in a file's bytes; a network attempt in either
+build; an index that does not match its files; a place with no tiles index; tiles not from the build that published the
+OUT's plans (the index's build token vs OUT/plans/<place>/index.json's); the same build token on both sides (one build
+copied, not two builds); an index format other than build.py's (v 2 with a build token: an older index, e.g. tq516 r0's,
+is refused, never read; make a fresh baseline); anything in a tiles folder that is not a file; a comparison that covered
+zero tile bytes. Flagged,
 not a finding (FLAG lines): a tile short on both sides (an input the corpus lacks, e.g. ESA WorldCover: its bytes are
 still compared), the same allowed miss on both sides (listed), why_not or fault counts differing. The last line says
 what was compared: "compared N files / M bytes in T tiles (S short, D allowed-DEM-miss)".
@@ -89,6 +91,11 @@ def inventory_errors(index):
     return []
 
 
+def is_miss_key(x):
+    """x is a sha1 hex digest (build.miss_record's miss_key)."""
+    return isinstance(x, str) and len(x) == 40 and all(c in "0123456789abcdef" for c in x)
+
+
 def tile_diff(key, u, v):
     """(findings, flags, kind) of two index entries of tile key; kind: "built" (both built: its files compared),
     "miss" (the same allowed miss on both sides) or None."""
@@ -109,10 +116,12 @@ def tile_diff(key, u, v):
         return [f"built on one side only (A {oa} {u.get('miss')}, B {ob} {v.get('miss')})"], flags, None
     if oa == "miss":
         ma, mb = u.get("miss") or {}, v.get("miss") or {}
-        if ma != mb:
+        if (ma.get("kind"), ma.get("miss_key")) != (mb.get("kind"), mb.get("miss_key")):   # (identity, not display)
             return [f"miss differs: A {ma} vs B {mb}"], flags, None
         if ma.get("kind") not in ALLOWED_MISSES:
             return [f"not an allowed miss: {ma}"], flags, None
+        if not is_miss_key(ma.get("miss_key")):
+            return [f"miss without its miss_key (an index from before tq516 r3: rebuild): {ma}"], flags, None
         return [], [f"allowed miss on both sides ({ma.get('kind')}: {ma.get('reason')})"], "miss"
     if u.get("complete") != v.get("complete"):
         diffs.append(f"complete {u.get('complete')} vs {v.get('complete')}")

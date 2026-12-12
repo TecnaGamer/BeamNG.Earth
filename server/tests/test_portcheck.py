@@ -715,7 +715,9 @@ class GeoTilesTest(Base):
     failure fails (even on both sides), the same DEM miss on both sides is allowed, zero tile bytes compared fails; tiles
     count only from the build that published the OUT's plans."""
     KEY = "g17_10_20"
-    MISS = {"kind": "DemUnavailable", "reason": "DEM tile 15/1/2: Mapterhorn: offline: https://tiles.example/15/1/2.webp"}
+    MISS = {"kind": "DemUnavailable", "reason": "DEM tile 15/1/2: Mapterhorn: offline: https://tiles.example",
+            "miss_key": build.sha1(b"DemUnavailable\nDEM tile 15/1/2: Mapterhorn: offline: "
+                                   b"https://tiles.example/15/1/2.webp")}
 
     def tile(self, root, key=KEY, deck=b"<v>1.0 2.0</v>", complete=True, why_not="", place="p", network=(),
              error=None, miss=None, leaks=(), surface_until="unset", faults=0, token=None, drop=()):
@@ -830,10 +832,15 @@ class GeoTilesTest(Base):
         code, out = self.cmp()
         self.assertEqual(code, 0, out)
         self.assertIn("FLAG p g17_10_21: allowed miss on both sides (DemUnavailable: DEM tile 15/1/2", out)
-        self.tile(self.b, key="g17_10_21", miss=dict(self.MISS, reason="DEM tile 15/1/3: offline"))
+        self.tile(self.b, key="g17_10_21", miss=dict(self.MISS, miss_key=build.sha1(b"DEM tile 15/1/3: offline")))
         code, out = self.cmp()
         self.assertEqual(code, 1, out)          # (another miss: not the same allowed miss)
         self.assertIn("miss differs", out)
+        for r in (self.a, self.b):              # (no miss_key on both sides: a pre-r3 index, not an allowed miss)
+            self.tile(r, key="g17_10_21", miss={k: v for k, v in self.MISS.items() if k != "miss_key"})
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("miss without its miss_key", out)
         for r in (self.a, self.b):              # (the same miss of a kind not allowed: a failure)
             self.tile(r, key="g17_10_21", miss={"kind": "OSError", "reason": "disk"})
         code, out = self.cmp()
@@ -1061,6 +1068,43 @@ class GeoTilesTest(Base):
         self.assertIn("offline: https://tiles.example.org", got[0]["miss"]["reason"])
         self.assertIn("bad at https://tiles.example.org", got[1]["error"])
         self.assertEqual(got[4]["why_not"], "pmtiles._get x1 (https://tiles.example.org")
+
+    def test_miss_identity_before_redaction(self):
+        # (Codex r3 P2 witness: the same logical tile 14/1/2 whose AWS fallback asked 15/2/4.png on A and 15/2/5.png on
+        # B: both reasons redact to the same hostname-only text, so the same 'allowed miss' passed; the comparison key
+        # is the raw reason's identity, the raw text never written)
+        import contextlib
+        import types
+        import dem
+        cred = "https://alice:s3cret@s3.example.org:8443/elevation-tiles-prod/terrarium"
+
+        def built(root, png):
+            class BW:
+                def roads_geo(self, *a, **k):
+                    raise dem.DemUnavailable(f"DEM tile 14/1/2: Mapterhorn: offline: https://tiles.example.org/14/1/2"
+                                             f".webp AWS: offline: {cred}/{png}?token=QTOKEN")
+            revisit = types.SimpleNamespace(scope=lambda: contextlib.nullcontext(None))
+            frame = types.SimpleNamespace(geodetic_to_enu=lambda la, lo, h: (la * 1e5, lo * 1e5, 0.0))
+            out = tempfile.mkdtemp(dir=self.tmp)
+            (t,) = build.build_tiles(1, {"lat": 48.2, "lon": 16.4}, out, BW(), revisit, frame, set()).values()
+            self.assertEqual(t["outcome"], "miss", t)
+            self.tile(root)
+            self.tile(root, key="g17_10_21", miss=t["miss"])
+            return t["miss"]
+        ma, mb = built(self.a, "15/2/4.png"), built(self.b, "15/2/5.png")
+        self.assertEqual(ma["reason"], mb["reason"])        # (the display text collapses: hostname only)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("miss differs", out)
+        built(self.b, "15/2/4.png")                          # (the same request on both sides: the allowed miss)
+        code, out = self.cmp()
+        self.assertEqual(code, 0, out)
+        self.assertIn("FLAG p g17_10_21: allowed miss on both sides (DemUnavailable: DEM tile 14/1/2", out)
+        for r in (self.a, self.b):                           # (nothing of the raw URL in the written index)
+            text = Path(r, "tiles", "p", "index.json").read_text()
+            self.assertIn(ma["miss_key"], text)
+            for bad in ("alice", "s3cret", "8443", "QTOKEN", "elevation-tiles-prod", "15/2/", ".png", ".webp"):
+                self.assertNotIn(bad, text)
 
     def test_network_and_leaks_fail(self):
         for r in (self.a, self.b):
