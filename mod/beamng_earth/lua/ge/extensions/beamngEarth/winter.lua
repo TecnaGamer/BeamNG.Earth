@@ -121,14 +121,13 @@ local readoutText = ''
 M.calls, M.applies = 0, 0
 
 -- Pure: the plow class 0..4 of a road from navgraph's edge (drivability, posted speed m/s): motorways and trunks P0,
--- the other full-drivability roads (primary, secondary) P1, tertiary and unclassified P2, residential and living
--- streets P3, service roads and tracks P4 (server/navgraph.py DRIVE, snowroad.rs plow_class).
+-- the other full-drivability roads (primary, secondary) P1, tertiary P2, residential / unclassified / living streets
+-- P3, service roads and tracks P4 (server/navgraph.py DRIVE).
 function M.classOf(drivability, posted)
   local d = tonumber(drivability)
   if not d then return 2 end
   if d >= 1.0 then return (tonumber(posted) or 0) >= 24.5 and 0 or 1 end
   if d >= 0.85 then return 2 end
-  if d >= 0.75 and (tonumber(posted) or 0) >= 12.5 then return 2 end
   if d >= 0.5 then return 3 end
   return 4
 end

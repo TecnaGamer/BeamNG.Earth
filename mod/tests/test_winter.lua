@@ -53,8 +53,8 @@ end
 
 -- pure parts
 T.check(W.classOf(1.0, 29.06) == 0 and W.classOf(1.0, 20.1) == 1 and W.classOf(0.9, 15) == 2
-  and W.classOf(0.8, 13.41) == 2 and W.classOf(0.8, 12.5) == 2 and W.classOf(0.8, 11) == 3
-  and W.classOf(0.5, 13.41) == 3 and W.classOf(0.4, 6.7) == 4 and W.classOf(nil) == 2,
+  and W.classOf(0.8, 11) == 3
+  and W.classOf(0.4, 6.7) == 4 and W.classOf(nil) == 2,
   'plow class from drivability and posted speed')
 local s, sl = W.iceFriction(-1)
 T.near(s, 0.14, 1e-9, 'ice near 0 degC: the most slippery')
