@@ -511,6 +511,12 @@ class ScriptHookTest(Base):
     """build.install_script: the first read of the layer of the scripted cell in the whole run (a marker file) answers a
     moved stand-in and says so in the reader's thread; other cells, later reads and other processes' hooks untouched."""
 
+    @classmethod
+    def setUpClass(cls):
+        server = str(ROOT / "server")       # (the gate runs a test module alone from server/tests: revisit, mapgeom
+        if server not in sys.path:          # are found only with the server folder on the path; last, so no
+            sys.path.append(server)         # portcheck module is shadowed)
+
     def features(self):
         import mapgeom
         f = mapgeom.Features(layer="roads", ids=np.array(["w1"]), kind=np.array([2], np.uint8),
