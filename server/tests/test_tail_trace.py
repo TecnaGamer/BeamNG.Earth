@@ -156,7 +156,9 @@ class ArgsTest(unittest.TestCase):
 
     def test_failed_disable_keeps_the_report_and_warns(self):
         import json, tempfile, os
-        path = os.path.join(tempfile.mkdtemp(), "out.json")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "out.json")
         calls, traced, out = self.run_main("--trace-tail", "--json", path, fail="setTraceTail(false)")
         self.assertIn("setTraceTail(false)", calls[-1])
         self.assertIn("WARNING: trace flags may still be on", self.err)
