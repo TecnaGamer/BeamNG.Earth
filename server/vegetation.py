@@ -296,11 +296,12 @@ NZ_TOWN_DECIDUOUS = (0.10, 0.35)    # built-up land's European trees, north and 
 NZ_PALM_MAX_M = 300.0               # palms stand on ground under this
 
 
-def nz_groups(group, lat, lon, lcls, u, town_u):
+def nz_groups(group, lat, lon, lcls, u, town_u, leaf=None):
     """The groups of New Zealand's items (inside NZ_BOX; elsewhere unchanged) from regional()'s: its trees by NZ_MIX
     at their latitude, built-up land's partly left European; its bushes the north's or the south's (a share falling
     southward). Desert bushes and rocks, which regional() gives dry-looking land north of 42, are New Zealand's scrub
-    and stone. u, town_u: two hashed [0, 1) per item. Pure."""
+    and stone. u, town_u: two hashed [0, 1) per item. leaf (None: no item): True where the map says the tree's leaf
+    type, which is then kept (a conifer a pine, a broadleaf one of the broad-leaved trees). Pure."""
     group = np.asarray(group, np.uint8)
     n = len(group)
     lat, lon = (np.broadcast_to(np.asarray(a, np.float64), (n,)) for a in (lat, lon))
@@ -316,6 +317,12 @@ def nz_groups(group, lat, lon, lcls, u, town_u):
     pick = np.minimum((np.asarray(u)[:, None] >= np.cumsum(mix, axis=1)).sum(1), len(NZ_TREES) - 1)
     out[tree] = np.asarray(NZ_TREES, np.uint8)[pick[tree]]
     out[town] = G_DECIDUOUS
+    if leaf is not None:
+        said = tree & np.asarray(leaf, bool)
+        broad = said & (group == G_DECIDUOUS) & ~town
+        share = mix[:, 0] / (mix[:, 0] + mix[:, 1])          # (of the two broad-leaved: NZ_TREES' first two)
+        out[broad] = np.where(np.asarray(u)[broad] < share[broad], G_NZ_BROADLEAF, G_NZ_EVERGREEN)
+        out[said & (group == G_CONIFER)] = G_NZ_PINE
     shrub = nz & ((group == G_SHRUB) | (group == G_DESERT_SHRUB))
     north = np.asarray(u) < dnp.interp(alat, NZ_NORTH_SOUTH, (1.0, 0.0))
     out[shrub & north] = G_NZ_SHRUB_NORTH
@@ -1019,6 +1026,11 @@ class Vegetation:
             group = np.where(generic, reg, group).astype(np.uint8)
             if code is not None:
                 group = np.where(generic, _leaf_groups(group, code, lat), group).astype(np.uint8)
+            # (New Zealand's own trees, as the canopy's; known and generic: the map's leaf type)
+            u_nz = np.asarray(ef.natural_hash(np.ascontiguousarray(x, np.float64), np.ascontiguousarray(y, np.float64),
+                                              [56, 57]))
+            group = np.where(generic, self._nz(group, lat, lon, lcls, u_nz[:, 0], u_nz[:, 1], known), group) \
+                .astype(np.uint8)
         gsrc = np.where(known, natural.S_MAPPED, natural.S_PRIOR)
         if code is not None:
             gsrc = np.where(~known & (code != 0), natural.S_MAPPED, gsrc)
@@ -1117,10 +1129,10 @@ class Vegetation:
                      _hash01(GI, GJ, 26).astype(np.float32), (_hash01(GI, GJ, 27) * 360.0).astype(np.float32),
                      (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32))
 
-    def _nz(self, group, lat, lon, lcls, u, town_u):
+    def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
         """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
-        cannot answer: the cell is not kept (as _slope)."""
-        out = nz_groups(group, lat, lon, lcls, u, town_u)
+        cannot answer: the cell is not kept (_short)."""
+        out = nz_groups(group, lat, lon, lcls, u, town_u, leaf)
         palm = np.flatnonzero(out == G_NZ_PALM)
         if len(palm) and self.dem is not None:
             try:
@@ -1128,7 +1140,7 @@ class Vegetation:
                                np.float64)
             except Exception as e:          # (offline, no tile)
                 log.debug("vegetation: no height for palms: %s", e)
-                self._tl.dem_failed = True
+                self._short()
                 return out
             out[palm[z > NZ_PALM_MAX_M]] = G_NZ_EVERGREEN
         return out

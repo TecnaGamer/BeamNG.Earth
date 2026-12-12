@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
-import revisit  # noqa: E402
 import vegetation as veg  # noqa: E402
 
 LAT, LON = 39.29, -76.58
@@ -90,32 +89,6 @@ class FakeMapData:
 
 
 class VegetationTest(unittest.TestCase):
-    def test_no_cell_kept_that_was_built_on_a_stand_in(self):
-        """A DEM whose download failed answers with stand-in heights and says only revisit.fault: the cell serves this
-        session and is not written."""
-        class Dem:
-            def __init__(self, short):
-                self.short = short
-
-            def sample(self, lat, lon, zoom):
-                if self.short:
-                    revisit.fault(here=True)
-                return np.zeros(np.shape(lat))
-        for short in (False, True):
-            with self.subTest(short=short), tempfile.TemporaryDirectory() as d:
-                v = veg.Vegetation(FakeMapData(), d)
-                v.dem = Dem(short)
-                build = v._build
-
-                def read_heights(x, y):         # (a cell that asks for heights, as its rocks or palms do)
-                    v._heights(np.zeros(1), np.zeros(1))
-                    return build(x, y)
-                v._build = read_heights
-                with revisit.scope() as outer:
-                    self.assertGreater(len(v.cell(KEY)), 0)
-                self.assertEqual(os.path.exists(v._path(KEY.x, KEY.y)), not short)
-                self.assertEqual(outer.complete, not short, "the reader's build hears of it too")
-
     def test_one_tree_per_free_crown(self):
         md = FakeMapData()
         it = veg.Vegetation(md, None).cell(KEY)
@@ -407,6 +380,35 @@ class RegionalTest(unittest.TestCase):
         north, south = self.nz(veg.G_SHRUB, -35.0), self.nz(veg.G_DESERT_SHRUB, -45.9)
         self.assertTrue(np.all(north == veg.G_NZ_SHRUB_NORTH))
         self.assertTrue(np.all(south == veg.G_NZ_SHRUB_SOUTH), "no desert bushes")
+
+    def test_nz_keeps_a_mapped_leaf_type(self):
+        n = 20000
+        u, town_u = np.random.default_rng(1).random(n), np.ones(n)
+        said = np.ones(n, bool)
+        for lcls in ("tree", "built"):
+            got = veg.nz_groups(np.full(n, veg.G_CONIFER, np.uint8), np.full(n, -36.0), np.full(n, 175.0),
+                                np.full(n, veg.WC[lcls]), u, np.zeros(n), said)
+            self.assertTrue(np.all(got == veg.G_NZ_PINE), "needle-leaved: a pine, in town too")
+        got = veg.nz_groups(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, -36.0), np.full(n, 175.0),
+                            np.full(n, veg.WC["tree"]), u, town_u, said)
+        self.assertEqual(set(got.tolist()), {veg.G_NZ_BROADLEAF, veg.G_NZ_EVERGREEN}, "broad-leaved: no pine, no palm")
+        self.assertAlmostEqual(float(np.mean(got == veg.G_NZ_BROADLEAF)), 0.65 / 0.77, delta=0.02)
+
+    def test_nz_palms_without_heights_leave_the_cell_short(self):
+        import revisit
+
+        class Dem:
+            def sample(self, lat, lon, zoom):
+                raise OSError("offline")
+        v = veg.Vegetation(None, None)
+        v.dem, v._tl.short = Dem(), False
+        n = 2000
+        u = np.random.default_rng(1).random(n)
+        with revisit.scope() as b:
+            v._nz(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, -36.0), np.full(n, 175.0),
+                  np.full(n, veg.WC["tree"]), u, np.ones(n))
+        self.assertTrue(v._tl.short)
+        self.assertFalse(b.complete)
         self.assertTrue(np.all(self.nz(veg.G_DESERT_ROCK, -39.0) == veg.G_ROCK))
         self.assertTrue(np.all(self.nz(veg.G_ROCK, -39.0) == veg.G_ROCK))
 

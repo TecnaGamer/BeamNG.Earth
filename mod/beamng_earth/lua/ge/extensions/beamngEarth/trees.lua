@@ -734,6 +734,7 @@ end
 M.PROP_CLASS = {
   tuft = 'ground', fern = 'ground',
   shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
+  nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
   hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',

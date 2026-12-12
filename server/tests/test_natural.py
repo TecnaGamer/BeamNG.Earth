@@ -178,6 +178,24 @@ class MappedTreesTest(unittest.TestCase):
         for f in ("lon", "lat", "height", "group", "rank", "yaw", "scale"):
             np.testing.assert_array_equal(getattr(a, f), getattr(b, f))
 
+    def test_new_zealands_trees_where_the_species_is_not_mapped(self):
+        """Inside NZ_BOX (moved over the fake cell here): a mapped tree of a leaf type only, or of nothing, is one of
+        New Zealand's; a mapped species stays."""
+        base = FakeMapData()
+        extra, tags = [], [{"leaf_type": "needleleaved"}, {"leaf_type": "broadleaved"}, {}]
+        for k, t in enumerate(tags):
+            lon, lat = base.lonlat(430 + 20 * k, 120)
+            extra.append(([(float(lon), float(lat))], dict(t, height=str(13 + k))))
+        with mock.patch.multiple(natural, TREES=True, VEG_ON=True), \
+                mock.patch.object(veg, "NZ_BOX", (39.0, -77.0, 40.0, -76.0)):
+            it = veg.Vegetation(self._md(extra), None).cell(KEY)
+        mapped = it.take(it.source == natural.S_MAPPED)
+        by_height = {round(float(h)): veg.GROUPS[g] for h, g in zip(mapped.height, mapped.group)}
+        self.assertEqual(by_height[13], "nz_pine")
+        self.assertIn(by_height[14], ("nz_broadleaf", "nz_evergreen", "deciduous"))     # (built-up: some European)
+        self.assertIn(by_height[15], ("nz_broadleaf", "nz_evergreen", "nz_pine", "nz_palm", "deciduous"))
+        self.assertEqual(by_height[11], "pine", "a mapped species stays")
+
     def test_street_furniture_trees_near_mapped_left_out(self):
         rows = [["deciduous", 0.0, 0.0, 0, 0, 1, 8, 0.1], ["deciduous", 30.0, 0.0, 0, 0, 1, 8, 0.1],
                 ["bench", 0.5, 0.0, 0, 0, 1, 1, 0.1]]
