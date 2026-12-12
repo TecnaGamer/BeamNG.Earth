@@ -36,7 +36,7 @@ git archive "$sha" | push "$root/tree" || exit 2
 if [ -n "$so" ]; then
   for f in "$so"/earthfast*.so "$so"/earthfast*.pyd; do
     [ -e "$f" ] || continue
-    if [ "$host" = local ]; then cp "$f" "$root/tree/server/"; else scp -q "$f" "$host:$root/tree/server/"; fi
+    if [ "$host" = local ]; then cp "$f" "$root/tree/server/"; else scp -q "$f" "$host:$(run "echo $root")/tree/server/"; fi
   done
 fi
 rc=0
