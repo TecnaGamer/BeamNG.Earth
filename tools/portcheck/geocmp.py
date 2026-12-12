@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""geocmp.py A B [--places a,b]: two builds' served road geotiles (build.py --tiles's OUT/tiles/<place>), tile by tile.
+"""geocmp.py A B [--places a,b] [--legacy A|B]: two builds' served road geotiles (build.py --tiles's
+OUT/tiles/<place>), tile by tile.
 
-Every file (rg_<key>.json as JSON values, floats exactly; the .cdae shapes and the .skin.pkl byte for byte, a COLLADA
-file's first differing line shown) and each tile's index entry. A finding (exit 1): a byte moved, a file or tile on
-one side only, a tile complete on one side only or built (no error) on one side only, the skin's surface_until set on
-one side only, a temp folder name in a file's bytes, a network attempt in either build, an index that does not match
-its files, a place with no tiles index. Flagged, not a finding (FLAG lines): a tile short on both sides (an input the
-corpus lacks, e.g. ESA WorldCover: its bytes are still compared) or not built on both sides, and their why_not or
-fault counts differing. Exit 0: identical (flags allowed); 1: anything else."""
+Every file in a place's tiles folder (index.json aside; rg_<key>.json as JSON values, floats exactly; the .cdae shapes,
+the .skin.pkl and anything else byte for byte, a COLLADA file's first differing line shown) and each tile's index
+entry. A finding (exit 1): a byte moved; a file or tile on one side only; a file no tile names; a tile whose build
+failed (outcome "failed": a crash, no content, a mandatory file missing), on either side or on both; a tile built on
+one side only; a miss on both sides that is not the same allowed miss (ALLOWED_MISSES: a DEM tile the corpus lacks,
+same kind and reason); a built tile without its mandatory files (build.MANDATORY_FILES); a tile inventory that is not
+K tiles, the same on both sides; a tile complete on one side only; the skin's surface_until set on one side only; a
+temp folder name in a file's bytes; a network attempt in either build; an index that does not match its files; a
+place with no tiles index; an index format other than build.py's (v 2; --legacy SIDE reads a tq516 r0 index on
+that side: its error "DemUnavailable: ..." a miss, flagged); a comparison that covered zero
+tile bytes. Flagged, not a finding (FLAG lines): a tile short on both sides (an input the corpus lacks, e.g. ESA
+WorldCover: its bytes are still compared), the same allowed miss on both sides (listed), why_not or fault counts
+differing. The last line says what was compared: "compared N files / M bytes in T tiles (S short, D allowed-DEM-miss)".
+Exit 0: identical (flags allowed); 1: anything else."""
 import argparse
 import hashlib
 import os
@@ -17,6 +25,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcommon  # noqa: E402
 
 WINDOW = 50         # (bytes shown round a COLLADA file's first difference)
+FORMAT = 2          # (build.py's tiles index "v")
+ALLOWED_MISSES = ("DemUnavailable",)    # (the one expected no-files tile: a DEM tile the corpus lacks)
+MANDATORY_FILES = ("rg_{key}.json", "rg_{key}.skin.pkl")    # (= build.MANDATORY_FILES)
 
 
 def main(argv=None):
@@ -25,6 +36,7 @@ def main(argv=None):
     ap.add_argument("b")
     ap.add_argument("--places", default="")
     ap.add_argument("--show", type=int, default=20)
+    ap.add_argument("--legacy", choices=("A", "B"), help="that side's tiles indexes are tq516 r0's (no format, a DEM miss as error \"DemUnavailable: ...\"): read as such, flagged")
     a = ap.parse_args(argv)
     with pcommon.comparing(a.a, a.b):
         return compare(a)
@@ -45,8 +57,27 @@ def cdae_hint(pa, pb):
     return f"line {min(len(la), len(lb)) + 1}: {len(la)} vs {len(lb)} lines"
 
 
+def upgrade_legacy(index):
+    """A tq516 r0 tiles index read as v 2 (a copy): outcome from error (None: built; "DemUnavailable: reason": the
+    miss; else failed)."""
+    out = dict(index, v=FORMAT, tiles={})
+    for key, t in (index.get("tiles") or {}).items():
+        t = dict(t)
+        err = t.get("error")
+        kind, _, reason = (err or "").partition(": ")
+        if err is None:
+            t.update(outcome="built", miss=None)
+        elif kind in ALLOWED_MISSES:
+            t.update(outcome="miss", miss={"kind": kind, "reason": reason}, error=None)
+        else:
+            t.update(outcome="failed", miss=None)
+        out["tiles"][key] = t
+    return out
+
+
 def index_errors(folder, index):
-    """The index's files missing from folder or with other bytes, and rg_ files in folder no tile names."""
+    """The index's files missing from folder or with other bytes, and files in folder (index.json aside) no tile
+    names."""
     errors, named = [], set()
     for key, t in sorted((index.get("tiles") or {}).items()):
         for n, digest in sorted((t.get("files") or {}).items()):
@@ -58,23 +89,50 @@ def index_errors(folder, index):
                 with open(p, "rb") as f:
                     if hashlib.sha1(f.read()).hexdigest() != digest:
                         errors.append(f"index does not match its files: {n} other bytes")
-    extra = sorted(n for n in os.listdir(folder) if n.startswith("rg_") and n not in named)
+    extra = sorted(n for n in os.listdir(folder) if n != "index.json" and n not in named)
     if extra:
         errors.append(f"index does not match its files: {len(extra)} unnamed ({', '.join(extra[:3])})")
     return errors
 
 
-def tile_diff(u, v):
-    """(findings, flags) of two index entries of one tile."""
+def inventory_errors(index):
+    """Why index's tile inventory is not K tiles, each recorded once, in order."""
+    order, tiles, k = index.get("order"), index.get("tiles") or {}, index.get("k")
+    if not isinstance(order, list) or not isinstance(k, int) or len(order) != k or len(set(order)) != k \
+            or set(order) != set(tiles):
+        return [f"tile inventory: k {k}, order {len(order) if isinstance(order, list) else order!r}, "
+                f"{len(tiles)} recorded"]
+    return []
+
+
+def tile_diff(key, u, v):
+    """(findings, flags, kind) of two index entries of tile key; kind: "built" (both built: its files compared),
+    "miss" (the same allowed miss on both sides) or None."""
     diffs, flags = [], []
-    ea, eb = u.get("error"), v.get("error")
-    if (ea is None) != (eb is None):
-        diffs.append(f"built on one side only (error A {ea!r}, B {eb!r})")
-    elif ea is not None:
-        flags.append(f"not built on both sides (A {ea}; B {eb})")
+    oa, ob = u.get("outcome"), v.get("outcome")
+    for side, t in (("A", u), ("B", v)):
+        if t.get("outcome") not in ("built", "miss"):
+            diffs.append(f"build failed on {side} ({t.get('outcome')}: {t.get('error')!r})")
+        elif t.get("outcome") == "miss" and t.get("files"):
+            diffs.append(f"files with a miss on {side}")
+        elif t.get("outcome") == "built":
+            missing = [m.format(key=key) for m in MANDATORY_FILES if m.format(key=key) not in (t.get("files") or {})]
+            if missing:
+                diffs.append(f"mandatory file missing: {', '.join(missing)} on {side}")
+    if diffs:
+        return diffs, flags, None
+    if oa != ob:
+        return [f"built on one side only (A {oa} {u.get('miss')}, B {ob} {v.get('miss')})"], flags, None
+    if oa == "miss":
+        ma, mb = u.get("miss") or {}, v.get("miss") or {}
+        if ma != mb:
+            return [f"miss differs: A {ma} vs B {mb}"], flags, None
+        if ma.get("kind") not in ALLOWED_MISSES:
+            return [f"not an allowed miss: {ma}"], flags, None
+        return [], [f"allowed miss on both sides ({ma.get('kind')}: {ma.get('reason')})"], "miss"
     if u.get("complete") != v.get("complete"):
         diffs.append(f"complete {u.get('complete')} vs {v.get('complete')}")
-    elif u.get("complete") is not True and ea is None and eb is None:
+    elif u.get("complete") is not True:
         flags.append(f"short on both sides, compared (why_not A: {u.get('why_not')!r})")
     if u.get("why_not") != v.get("why_not"):
         flags.append(f"why_not differs: A {u.get('why_not')!r} vs B {v.get('why_not')!r}")
@@ -85,12 +143,13 @@ def tile_diff(u, v):
     for side, t in (("A", u), ("B", v)):
         if t.get("leaks"):
             diffs.append(f"temp path in the bytes on {side}: {t['leaks'][:3]}")
-    return diffs, flags
+    return diffs, flags, "built"
 
 
 def compare(a):
     rep = pcommon.Report("tiles", a.show)
     flags = []
+    cov = {"files": 0, "bytes": 0, "tiles": 0, "short": 0, "miss": 0}
     names = [n for n in a.places.split(",") if n] or None
     for name in pcommon.comparison_places(a.a, a.b, "tiles", names):
         folders = [os.path.join(root, "tiles", name) for root in (a.a, a.b)]
@@ -99,12 +158,23 @@ def compare(a):
         if None in idx:
             rep.item(name, [f"no tiles index on {side}" for side, x in zip("AB", idx) if x is None])
             continue
-        xa, xb = idx
-        for side, x, d in (("A", xa, folders[0]), ("B", xb, folders[1])):
-            errors = [f"network attempt(s): {x['network'][:3]}"] if x.get("network") else []
-            errors += index_errors(d, x)
+        for i, side in enumerate("AB"):
+            x, errors = idx[i], []
+            if a.legacy == side:
+                if x.get("v") is None:
+                    idx[i] = x = upgrade_legacy(x)
+                    flags.append(f"FLAG {name} {side}: legacy index (tq516 r0)")
+                else:
+                    errors.append(f"--legacy {side}: the index is format {x.get('v')}, not legacy")
+            elif x.get("v") != FORMAT:
+                errors.append(f"tiles index format {x.get('v')!r}, not {FORMAT} (a tq516 r0 index: --legacy {side})")
+            if x.get("network"):
+                errors.append(f"network attempt(s): {x['network'][:3]}")
+            errors += inventory_errors(x)
+            errors += index_errors(folders[i], x)
             if errors:
                 rep.item(f"{name} {side}", errors)
+        xa, xb = idx
         if xa.get("k") != xb.get("k") or xa.get("order") != xb.get("order"):
             rep.item(name, ["different tile set (k / order)"])
         ta, tb = xa.get("tiles") or {}, xb.get("tiles") or {}
@@ -114,22 +184,33 @@ def compare(a):
             if key not in ta or key not in tb:
                 rep.item(f"{name} {key}", ["tile on one side only"])
                 continue
-            diffs, notes = tile_diff(ta[key], tb[key])
+            diffs, notes, kind = tile_diff(key, ta[key], tb[key])
             rep.item(f"{name} {key}", diffs)
             flags += [f"FLAG {name} {key}: {n}" for n in notes]
-        fa, fb = ({n for n in os.listdir(d) if n.startswith("rg_")} for d in folders)
+            if not diffs and kind == "miss":
+                cov["miss"] += 1
+            elif kind == "built":
+                cov["tiles"] += 1
+                cov["short"] += ta[key].get("complete") is not True
+        fa, fb = ({n for n in os.listdir(d) if n != "index.json"} for d in folders)
         for n in sorted(fa & fb):
             pa, pb = (os.path.join(d, n) for d in folders)
             diffs = pcommon.file_diff(pa, pb)
             if diffs and n.endswith(".cdae"):
                 diffs += [h for h in (cdae_hint(pa, pb),) if h]
             rep.item(f"{name} {n}", diffs)
+            cov["files"] += 1
+            cov["bytes"] += os.path.getsize(pa)
         for n in sorted(fa ^ fb):
             rep.item(f"{name} {n}", [f"file on one side only ({'A' if n in fa else 'B'})"])
+    if cov["bytes"] == 0:
+        rep.item("coverage", ["the comparison covered zero tile bytes (nothing built on both sides)"])
     for ln in flags:
         print(ln)
     code = rep.finish()
     print(f"flagged: {len(flags)}")
+    print(f"compared {cov['files']} files / {cov['bytes']} bytes in {cov['tiles']} tiles ({cov['short']} short, "
+          f"{cov['miss']} allowed-DEM-miss)")
     return 0 if code == 0 else 1
 
 

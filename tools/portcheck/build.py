@@ -66,12 +66,17 @@ N z17 road geotiles nearest the place's point (tile centres, from the 5x5 round 
 served content built as the road-tile pool builds it (blockworker.roads_geo, content only: skin off, the place's
 point the anchor, left_hand / mph off, buildings and gas stations on, the probe's and tests/roadgeo_content.py's
 call) into OUT/tiles/<place>/ (rg_<key>.json, rg_<key>_<what>.cdae, rg_<key>.skin.pkl) with index.json:
-{place, k, order, tiles: {key: {complete, why_not, faults, files: {name: sha1}, n, error, surface_until, leaks,
-offline, seconds}}, network, beside, env}. The child runs with TILE_ENV (3dmr and the NYC shards off: they download
-whatever --offline says; revisit sites on, so why_not names them) and a socket guard: every network attempt (connect,
-getaddrinfo, create_connection; AF_UNIX passes) raises and is recorded in "network" (geocmp: a finding). Normalised:
-the skin inputs' surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's
-bytes (TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded (error) and the next built.
+{v: 2, place, k, order, tiles: {key: {outcome, miss, error, complete, why_not, faults, files: {name: sha1}, n,
+surface_until, leaks, offline, seconds}}, unnamed, network, beside, env}. outcome: "built" (content and the mandatory
+files MANDATORY_FILES), "miss" (the one expected no-files tile: a DEM tile the corpus lacks, dem.DemUnavailable;
+miss = {kind, reason}) or "failed" (any other exception, no content, a mandatory file missing, files left by a miss:
+error says which; geocmp: a finding even on both sides). unnamed: files in the folder no tile names. The child runs
+with TILE_ENV (3dmr and the NYC shards off: they download whatever --offline says; revisit sites on, so why_not names
+them) and a socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
+create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP
+sends, native (Rust) networking and other processes are not seen. Normalised: the skin inputs'
+surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's bytes
+(TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded and the next built.
 Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface classes are the offline stand-in's) are
 expected offline: their bytes are still stable and compared between two trees (a regression guard, not a truth check).
 """
@@ -101,6 +106,9 @@ TILE_ENV = {"BNE_3DMR": "off", "BNE_NYC_TANKS": "off", "BNE_NYC_MASSING": "off",
 # (--tiles: temp folder names that must never reach a served file's bytes: _geo_content's private folder,
 # _write_geo_content's aside folder, the build's staging folder)
 TEMP_MARKS = (b".roadsg-", b".rg_g", b".portcheck-build-", b"bnge-rskin-")
+# (--tiles: a built geotile's files that must exist: its content json and its skin inputs, blockworker.geo_names)
+MANDATORY_FILES = ("rg_{key}.json", "rg_{key}.skin.pkl")
+ERROR_CHARS = 300
 
 
 def sha1(data):
@@ -136,6 +144,12 @@ def normalise_skin(path):
     return "set"
 
 
+def unnamed_files(folder, tiles):
+    """The files in folder (index.json aside) that no tile's record names, sorted."""
+    named = {n for t in tiles.values() for n in (t.get("files") or {})}
+    return sorted(n for n in os.listdir(folder) if n != "index.json" and n not in named)
+
+
 def tile_files(folder, key, marks=TEMP_MARKS):
     """({name: sha1} of geotile key's files in folder, [names whose bytes hold any of marks])."""
     files, leaks = {}, []
@@ -151,8 +165,8 @@ def tile_files(folder, key, marks=TEMP_MARKS):
 
 
 def install_net_guard(got):
-    """Every network attempt in this process (socket connect / connect_ex, getaddrinfo, gethostbyname,
-    create_connection; AF_UNIX passes) raises OSError and is noted in got ("<call> <address>"). The restore function."""
+    """Python sockets / resolver only: socket connect / connect_ex, getaddrinfo, gethostbyname, create_connection in
+    this process (AF_UNIX passes) raise OSError and are noted in got ("<call> <address>"). The restore function."""
     import socket
     saved = {(socket.socket, "connect"): socket.socket.connect, (socket.socket, "connect_ex"): socket.socket.connect_ex,
              (socket, "getaddrinfo"): socket.getaddrinfo, (socket, "gethostbyname"): socket.gethostbyname,
@@ -197,6 +211,7 @@ def _offline_recorder(netfetch, seen):
 def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
     """--tiles: the k geotiles nearest place's point, built into out_tiles (the module docstring): {key: record}, the
     keys in build order."""
+    import dem
     import geotiles
     gx, gy = geotiles.tile_of(place["lat"], place["lon"])
 
@@ -209,18 +224,25 @@ def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
         key = geotiles.key(x, y)
         seen.clear()
         t0 = time.time()
-        rec = {"complete": False, "why_not": "", "faults": 0, "files": {}, "n": None, "error": None,
-               "surface_until": "unset", "leaks": [], "offline": []}
+        rec = {"outcome": "failed", "miss": None, "error": None, "complete": False, "why_not": "", "faults": 0,
+               "files": {}, "n": None, "surface_until": "unset", "leaks": [], "offline": []}
         f = None
         try:
             with revisit.scope() as f:
                 got = bw.roads_geo(1, place["lat"], place["lon"], 15, x, y, 15, out_tiles, "/x", True, 0.0, True, False,
                                    False, 1 / 32, True, skin=False)
             c = got["content"]
-            rec["n"] = int(c[1]) if c else None
-            rec["complete"] = bool(c) and (c[2] or {}).get("complete", True) is not False and not (f.n or f.lidar)
-        except Exception as ex:     # (recorded, the next tile built)
-            rec["error"] = f"{type(ex).__name__}: {ex}"[:300]
+            if c is None:
+                rec["error"] = "no content (roads_geo returned None)"
+            else:
+                rec["outcome"], rec["n"] = "built", int(c[1])
+                rec["complete"] = (c[2] or {}).get("complete", True) is not False and not (f.n or f.lidar)
+        except dem.DemUnavailable as ex:    # (the expected miss: a DEM tile the corpus lacks; no files)
+            kind = type(ex).__name__
+            rec["outcome"] = "miss"
+            rec["miss"] = {"kind": kind, "reason": str(ex)[:ERROR_CHARS - len(kind) - 2]}
+        except Exception as ex:     # (recorded, a finding; the next tile built)
+            rec["error"] = f"{type(ex).__name__}: {ex}"[:ERROR_CHARS]
         if f is not None:
             rec["why_not"], rec["faults"] = f.why_not(), int(f.n + f.lidar)
         skin = os.path.join(out_tiles, f"rg_{key}.skin.pkl")
@@ -228,8 +250,15 @@ def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
             try:
                 rec["surface_until"] = normalise_skin(skin)
             except Exception as ex:
-                rec["error"] = rec["error"] or f"skin inputs unreadable: {type(ex).__name__}: {ex}"[:300]
+                rec["error"] = rec["error"] or f"skin inputs unreadable: {type(ex).__name__}: {ex}"[:ERROR_CHARS]
         rec["files"], rec["leaks"] = tile_files(out_tiles, key)
+        missing = [m.format(key=key) for m in MANDATORY_FILES if m.format(key=key) not in rec["files"]]
+        if rec["outcome"] == "built" and (missing or rec["error"]):
+            rec["error"] = rec["error"] or f"mandatory file missing: {', '.join(missing)}"
+        elif rec["outcome"] == "miss" and rec["files"]:
+            rec["error"] = f"files left by a {rec['miss']['kind']} miss: {sorted(rec['files'])[:3]}"
+        if rec["error"]:
+            rec["outcome"], rec["complete"] = "failed", False
         rec["offline"] = sorted(seen)[:20]
         rec["seconds"] = round(time.time() - t0, 1)
         tiles[key] = rec
@@ -553,10 +582,12 @@ def child(a):
         tiles = build_tiles(a.tiles, place, out_tiles, bw, revisit, frame, seen)
         beside = sorted(n for n in os.listdir(os.path.dirname(out_tiles)) if n not in pcommon.corpus()["places"])
         pcommon.write_json(os.path.join(out_tiles, "index.json"), {
-            "place": name, "k": a.tiles, "order": list(tiles), "tiles": tiles, "network": list(network),
-            "beside": beside, "env": dict(TILE_ENV), "seconds": round(time.time() - t1, 1)})
+            "v": 2, "place": name, "k": a.tiles, "order": list(tiles), "tiles": tiles,
+            "unnamed": unnamed_files(out_tiles, tiles), "network": list(network), "beside": beside,
+            "env": dict(TILE_ENV), "seconds": round(time.time() - t1, 1)})
         tiles_note = (f", tiles {sum(t['complete'] for t in tiles.values())}/{len(tiles)} complete "
-                      f"({sum(t['error'] is not None for t in tiles.values())} failed, "
+                      f"({sum(t['outcome'] == 'failed' for t in tiles.values())} failed, "
+                      f"{sum(t['outcome'] == 'miss' for t in tiles.values())} DEM misses, "
                       f"{sum(bool(t['leaks']) for t in tiles.values())} with temp paths), "
                       f"{len(network)} network attempts, {time.time() - t1:.0f} s")
     print(f"{name}: {len(keys)} cells asked, {len(index)} cells planned "

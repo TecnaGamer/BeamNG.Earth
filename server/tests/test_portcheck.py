@@ -711,27 +711,38 @@ class ScriptHookTest(Base):
 class GeoTilesTest(Base):
     """build.py --tiles K's outputs (OUT/tiles/<place>: the served road geotiles' files and index.json) compared by
     geocmp.py: identical trees pass; a byte moved, a tile or file on one side only, a tile short on one side only, a
-    network attempt or a temp path in the bytes fail; a tile short on both sides is compared and flagged."""
+    network attempt or a temp path in the bytes fail; a tile short on both sides is compared and flagged; a build
+    failure fails (even on both sides), the same DEM miss on both sides is allowed, zero tile bytes compared fails."""
     KEY = "g17_10_20"
+    MISS = {"kind": "DemUnavailable", "reason": "DEM tile 15/1/2: Mapterhorn: offline: https://tiles.example/15/1/2.webp"}
 
     def tile(self, root, key=KEY, deck=b"<v>1.0 2.0</v>", complete=True, why_not="", place="p", network=(),
-             error=None, leaks=(), surface_until="unset", faults=0):
+             error=None, miss=None, leaks=(), surface_until="unset", faults=0, token="build-1", drop=()):
         d = os.path.join(root, "tiles", place)
         os.makedirs(d, exist_ok=True)
         files = {}
-        if error is None:
+        if error is None and miss is None:
             for name, data in ((f"rg_{key}.json", json.dumps({"h": "x", "key": key}).encode()),
                                (f"rg_{key}_deck.cdae", b"<COLLADA>\n" + deck + b"\n</COLLADA>\n"),
                                (f"rg_{key}.skin.pkl", b"\x80\x04N.")):
+                if name.endswith(tuple(drop)):
+                    continue
                 with open(os.path.join(d, name), "wb") as f:
                     f.write(data)
                 files[name] = build.sha1(data)
+        pcommon.write_json(os.path.join(root, "plans", place, "index.json"), {"place": place, "build": token})
         path = os.path.join(d, "index.json")
-        index = pcommon.read_json(path) if os.path.exists(path) else {"place": place, "k": 0, "tiles": {}, "network": []}
-        index["tiles"][key] = {"complete": complete, "why_not": why_not, "faults": faults, "files": files, "n": 1,
-                               "error": error, "surface_until": surface_until, "leaks": list(leaks), "offline": []}
-        index["k"] = len(index["tiles"])
+        index = pcommon.read_json(path) if os.path.exists(path) else {
+            "v": 2, "place": place, "k": 0, "order": [], "tiles": {}, "network": []}
+        if key not in index["order"]:
+            index["order"].append(key)
+        index["tiles"][key] = {"outcome": "failed" if error else "miss" if miss else "built", "miss": miss,
+                               "complete": complete and not (error or miss), "why_not": why_not, "faults": faults,
+                               "files": files, "n": 1, "error": error, "surface_until": surface_until,
+                               "leaks": list(leaks), "offline": []}
+        index["k"] = len(index["order"])
         index["network"] = list(network)
+        index["build"] = token
         pcommon.write_json(path, index)
 
     def cmp(self, *extra):
@@ -790,13 +801,179 @@ class GeoTilesTest(Base):
         self.assertIn("complete True vs False", out)
 
     def test_build_error(self):
+        # (Codex r1 P1: the same failure on both sides compared zero bytes and passed: a failure is a finding)
         for r in (self.a, self.b):
-            self.tile(r, error="RuntimeError: no DEM", complete=False)
+            self.tile(r, error="TypeError: bad operand")
         code, out = self.cmp()
-        self.assertEqual(code, 0, out)          # (the same failure on both sides: flagged, no bytes to compare)
-        self.assertIn("FLAG p g17_10_20: not built on both sides", out)
+        self.assertEqual(code, 1, out)
+        self.assertIn("build failed on A", out)
+        self.assertIn("build failed on B", out)
         self.tile(self.b)
         self.assertEqual(self.cmp()[0], 1)
+
+    def test_dem_miss_vs_crash(self):
+        # (Codex r1 P1 witness: a base-side DemUnavailable and a candidate-side TypeError, both no files: exit 0 before)
+        for r in (self.a, self.b):
+            self.tile(r)
+        self.tile(self.a, key="g17_10_21", miss=self.MISS)
+        self.tile(self.b, key="g17_10_21", error="TypeError: 'NoneType' object is not subscriptable")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("build failed on B", out)
+
+    def test_allowed_miss(self):
+        for r in (self.a, self.b):
+            self.tile(r)
+            self.tile(r, key="g17_10_21", miss=self.MISS)
+        code, out = self.cmp()
+        self.assertEqual(code, 0, out)
+        self.assertIn("FLAG p g17_10_21: allowed miss on both sides (DemUnavailable: DEM tile 15/1/2", out)
+        self.tile(self.b, key="g17_10_21", miss=dict(self.MISS, reason="DEM tile 15/1/3: offline"))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)          # (another miss: not the same allowed miss)
+        self.assertIn("miss differs", out)
+        for r in (self.a, self.b):              # (the same miss of a kind not allowed: a failure)
+            self.tile(r, key="g17_10_21", miss={"kind": "OSError", "reason": "disk"})
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not an allowed miss", out)
+        self.tile(self.a, key="g17_10_21", miss=self.MISS)
+        self.tile(self.b, key="g17_10_21")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("built on one side only", out)
+
+    def test_zero_bytes_fails(self):
+        for r in (self.a, self.b):
+            self.tile(r, miss=self.MISS)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the comparison covered zero tile bytes", out)
+        self.assertIn("compared 0 files / 0 bytes in 0 tiles (0 short, 1 allowed-DEM-miss)", out)
+
+    def test_coverage_line(self):
+        for r in (self.a, self.b):
+            self.tile(r)
+            self.tile(r, key="g17_10_21", complete=False, why_not="surface.classes x3")
+            self.tile(r, key="g17_10_22", miss=self.MISS)
+        code, out = self.cmp()
+        self.assertEqual(code, 0, out)
+        folder = os.path.join(self.a, "tiles", "p")
+        size = sum(os.path.getsize(os.path.join(folder, n)) for n in os.listdir(folder) if n != "index.json")
+        self.assertIn(f"compared 6 files / {size} bytes in 2 tiles (1 short, 1 allowed-DEM-miss)", out)
+
+    def test_inventory_and_mandatory_files(self):
+        for r in (self.a, self.b):
+            self.tile(r, drop=(".skin.pkl",))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("mandatory file missing: rg_g17_10_20.skin.pkl", out)
+        shutil.rmtree(self.a)
+        shutil.rmtree(self.b)
+        for r in (self.a, self.b):
+            self.tile(r)
+            path = os.path.join(r, "tiles", "p", "index.json")
+            index = pcommon.read_json(path)
+            index["k"] = 4                      # (K tiles chosen, 1 recorded: on both sides alike)
+            pcommon.write_json(path, index)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tile inventory", out)
+        for r in (self.a, self.b):
+            path = os.path.join(r, "tiles", "p", "index.json")
+            index = pcommon.read_json(path)
+            index["k"], index["order"] = 1, ["g17_10_99"]
+            pcommon.write_json(path, index)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tile inventory", out)
+
+    def test_extra_file_fails(self):
+        # (Codex r1 P3: a file other than rg_ ones on one side was ignored)
+        for r in (self.a, self.b):
+            self.tile(r)
+        Path(self.b, "tiles", "p", "notes.txt").write_bytes(b"x")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("notes.txt", out)
+        d = os.path.join(self.tmp, "u")
+        os.makedirs(d)
+        for n in ("index.json", f"rg_{self.KEY}.json", "notes.txt", "rg_g17_1_1.json"):
+            Path(d, n).write_bytes(b"{}")
+        self.assertEqual(build.unnamed_files(d, {self.KEY: {"files": {f"rg_{self.KEY}.json": "x"}}}),
+                         ["notes.txt", "rg_g17_1_1.json"])
+
+    def test_legacy_index(self):
+        for r in (self.a, self.b):
+            self.tile(r)
+            self.tile(r, key="g17_10_21", miss=self.MISS)
+        path = os.path.join(self.b, "tiles", "p", "index.json")
+        index = pcommon.read_json(path)     # (as tq516 r0 wrote it: no v, no build, no outcome / miss)
+        index.pop("v")
+        for key, t in index["tiles"].items():
+            o = t.pop("outcome")
+            m = t.pop("miss")
+            t["error"] = f"{m['kind']}: {m['reason']}" if o == "miss" else t["error"]
+        pcommon.write_json(path, index)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiles index format", out)
+        code, out = self.cmp("--legacy", "B")
+        self.assertEqual(code, 0, out)
+        self.assertIn("FLAG p B: legacy index", out)
+        self.assertIn("allowed miss on both sides", out)
+        t = index["tiles"]["g17_10_21"]
+        t["error"] = "TypeError: x"
+        pcommon.write_json(path, index)
+        self.assertEqual(self.cmp("--legacy", "B")[0], 1)
+
+    def test_build_tiles_outcomes(self):
+        # (Codex r1 P1: only the expected DEM miss is a no-files tile; a crash, no content or a missing mandatory file
+        # is a failure recorded in the index)
+        import contextlib
+        import pickle
+        import types
+        import dem
+        secret = "https://alice:s3cret@tiles.example.org/15/1/2.webp?token=QTOKEN#frag"
+        plan = ["dem", "type", "none", "noskin", "ok"]
+        calls = []
+
+        class BW:
+            def roads_geo(self, aid, lat, lon, zoom, x, y, gz, out_dir, *a, **k):
+                import geotiles
+                key, what = geotiles.key(x, y), plan[len(calls)]
+                calls.append(key)
+                if what == "dem":
+                    raise dem.DemUnavailable(f"DEM tile 15/1/2: Mapterhorn: offline: {secret}")
+                if what == "type":
+                    raise TypeError(f"bad at {secret}")
+                if what == "none":
+                    return {"content": None}
+                Path(out_dir, f"rg_{key}.json").write_bytes(b"{}")
+                if what != "noskin":
+                    Path(out_dir, f"rg_{key}.skin.pkl").write_bytes(pickle.dumps({"h": 1}, protocol=4))
+                return {"content": ("/x/j", 2, {"complete": True}, [])}
+
+        class Faults:
+            n = lidar = 0
+
+            def why_not(self):
+                return ""
+        revisit = types.SimpleNamespace(scope=lambda: contextlib.nullcontext(Faults()))
+        frame = types.SimpleNamespace(geodetic_to_enu=lambda la, lo, h: (la * 1e5, lo * 1e5, 0.0))
+        out = os.path.join(self.tmp, "t")
+        os.makedirs(out)
+        place = {"lat": 48.2, "lon": 16.4}
+        tiles = build.build_tiles(5, place, out, BW(), revisit, frame, set())
+        got = [tiles[k] for k in calls]
+        self.assertEqual([t["outcome"] for t in got], ["miss", "failed", "failed", "failed", "built"])
+        self.assertEqual(got[0]["miss"]["kind"], "DemUnavailable")
+        self.assertIn("DEM tile 15/1/2", got[0]["miss"]["reason"])
+        self.assertIsNone(got[0]["error"])
+        self.assertIn("TypeError", got[1]["error"])
+        self.assertIn("no content", got[2]["error"])
+        self.assertIn("mandatory file missing", got[3]["error"])
+        self.assertIsNone(got[4]["error"])
 
     def test_network_and_leaks_fail(self):
         for r in (self.a, self.b):
