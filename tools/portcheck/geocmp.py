@@ -42,7 +42,8 @@ def main(argv=None):
     ap.add_argument("--show", type=int, default=20)
     ap.add_argument("--require-bytes-per-place", action="store_true",
                     help="a place whose tiles are all allowed misses (zero bytes compared) is a finding; without it "
-                         "only a NOTE line is printed (the offline corpus has places without a DEM)")
+                         "only a NOTE line is printed (the offline corpus has places without a DEM). USE THIS FLAG if the guard is "
+                         "ever a default gate step (tq516 check P3-h: otherwise a place can compare zero bytes unseen)")
     a = ap.parse_args(argv)
     with pcommon.comparing(a.a, a.b):
         return compare(a)
