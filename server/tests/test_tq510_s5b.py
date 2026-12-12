@@ -9,6 +9,7 @@ The decode, its keep tests, the memory cache, road_specs and the cellfacts store
 df7950ce3; the Clean tests are the guards (pass before and after: a clean decode is stored and kept, its bytes and its
 stored specs' bytes unchanged)."""
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -17,6 +18,8 @@ import threading
 import time
 import unittest
 from unittest import mock
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -29,10 +32,27 @@ from test_gen_seam import Base as _SeamBase  # noqa: E402
 from test_tq427_ttl_specs import mem_specs, spec_stores  # noqa: E402
 
 OSM = "osmB"
-# The clean decode's CellData digest and its stored road specs (facts.json, sha256) as df7950ce3 makes them: the fix
-# changes no clean byte.
-GOLDEN_CD = "d005480092f91de866734e741763fa8c6742480438490cdfeb64ecfa617bed16"
+# The clean decode's content digest (content_digest) and its stored road specs (facts.json, sha256) as df7950ce3
+# makes them: the fix changes no clean byte.
+GOLDEN_CD = "8b5ce3c43d5fb0f3cbfda47fe043c9c88d2a60194702dfb2b351e972563d27dd"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
+
+
+def content_digest(cd):
+    """sha256 of cd's content as CellData.digest() takes it (the versions, every layer's arrays: names, dtypes,
+    shapes), each object column by its values (repr of its list), not by its bytes: an object array's bytes are its
+    elements' addresses (the tag joins' columns are object arrays), other in another process or Python build (r1)."""
+    arrays = {"versions": np.array(json.dumps(cd.versions, sort_keys=True))}
+    for name in sorted(cd.layers):
+        arrays.update({f"{name}/{k}": v for k, v in mapdata._layer_arrays(cd.layers[name]).items()})
+    h = hashlib.sha256()
+    for k in sorted(arrays):
+        a = np.ascontiguousarray(arrays[k])
+        h.update(k.encode())
+        h.update(a.dtype.str.encode())
+        h.update(repr(a.shape).encode())
+        h.update(repr(a.tolist()).encode() if a.dtype.hasobject else a.tobytes())
+    return h.hexdigest()
 
 
 class Base(_SeamBase):
@@ -176,9 +196,10 @@ class Clean(Base):
         self.assertTrue(stores[0][1])
         data = revisit.load(revisit.CACHE_DIR, "cellfacts", stores[0][0])[0]["facts.json"]
         h = hashlib.sha256(data).hexdigest()
-        print(f"\n[tq510 s5b] clean CellData digest {cd.digest()} specs facts.json sha256 {h}")
+        got = content_digest(cd)
+        print(f"\n[tq510 s5b] clean content digest {got} specs facts.json sha256 {h}")
         if GOLDEN_CD is not None:
-            self.assertEqual(cd.digest(), GOLDEN_CD, "the clean decode changed")
+            self.assertEqual(got, GOLDEN_CD, "the clean decode changed")
         if GOLDEN_SPECS is not None:
             self.assertEqual(h, GOLDEN_SPECS, "the clean specs' stored bytes changed")
         cd2, b2 = self.read(md)
