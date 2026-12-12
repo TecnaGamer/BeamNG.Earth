@@ -28,7 +28,6 @@ the caller passes one: iface).
 
 import contextlib
 import hashlib
-import http.client
 import io
 import json
 import logging
@@ -224,22 +223,14 @@ def fetch_model(model_id, cache_dir, iface=None, timeout=120.0):
     return data
 
 
-def _cached_json(path, url, iface, timeout, what, valid=None, offline=False):
-    """The JSON at path, or fetched from url (through _fetch_retry) and cached there (atomically) first. valid (a
-    predicate on the JSON): a record on disk it refuses is a miss, a fetched one it refuses raises ValueError and is
-    not saved. offline: a miss raises ValueError without a request."""
+def _cached_json(path, url, iface, timeout, what):
+    """The JSON at path, or fetched from url (through _fetch_retry) and cached there (atomically) first."""
     try:
         with open(path) as f:
-            data = json.load(f)
-        if valid is None or valid(data):
-            return data
+            return json.load(f)
     except (OSError, ValueError):
         pass
-    if offline:
-        raise ValueError(f"3dmr {what}: not cached (offline)")
     data = json.loads(_fetch_retry(url, iface, timeout, what=what))
-    if valid is not None and not valid(data):
-        raise ValueError(f"3dmr {what}: not a usable record")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = staging.tmp_for(path)
     with open(tmp, "w") as f:
@@ -269,7 +260,7 @@ def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):
     url = SEARCH_URL.format(lat=lat, lon=lon, range_m=rrange)
     try:
         ids = _cached_json(path, url, iface, timeout, f"search {rlat},{rlon},{rrange}")
-    except (ValueError, OSError, http.client.HTTPException) as e:     # (HTTPException: a reply cut short, tq515)
+    except (ValueError, OSError) as e:
         log.warning("3dmr search %s,%s,%s: %s", rlat, rlon, rrange, e)
         revisit.fault()
         return []
@@ -329,7 +320,7 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
                 break
             ids += [int(v) for v in got]
         ids = sorted(set(ids))
-    except (ValueError, OSError, TypeError, http.client.HTTPException) as e:     # (HTTPException: a reply cut short)
+    except (ValueError, OSError, TypeError) as e:
         if old is not None:     # (stale-if-error: logged once in a row, asked again after the backoff)
             with _region_lock:
                 netfetch.refresh_failed(log, backoff, time.monotonic(), f"3dmr search {i},{j}", e)
@@ -348,30 +339,13 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
     return ids
 
 
-def _info_ok(info):
-    """Is info a model record model_position can place: a dict whose "lat" and "lon" are finite numbers on the globe
-    (not bools)? 3dmr.eu answering 200 with an error body ({"error": ...}) is not one."""
-    if not isinstance(info, dict):
-        return False
-    try:
-        lat, lon = info["lat"], info["lon"]
-        if isinstance(lat, bool) or isinstance(lon, bool):
-            return False
-        lat, lon = float(lat), float(lon)
-    except (KeyError, TypeError, ValueError):
-        return False
-    return math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 90.0 and abs(lon) <= 180.0
-
-
-def model_info(model_id, cache_dir, iface=None, timeout=30.0, offline=False):
+def model_info(model_id, cache_dir, iface=None, timeout=30.0):
     """The https://3dmr.eu/api/info/<id> record of a model ({"id", "lat", "lon", "title", "tags", ...}),
-    cached per id under <cache_dir>/threedmr_cache/info_<id>.json. Only a record with usable coordinates (_info_ok)
-    is saved or read back (one without is a miss, fetched again); ValueError when there is none. offline: the cache
-    only (credits ask from the server's event loop): a miss raises ValueError, never a request."""
+    cached per id under <cache_dir>/threedmr_cache/info_<id>.json."""
     cache = os.path.join(cache_dir, "threedmr_cache")
     path = os.path.join(cache, f"info_{model_id}.json")
     url = INFO_URL.format(id=model_id)
-    return _cached_json(path, url, iface, timeout, f"info {model_id}", valid=_info_ok, offline=offline)
+    return _cached_json(path, url, iface, timeout, f"info {model_id}")
 
 
 def cached_info(model_id, cache_dir):
@@ -612,8 +586,7 @@ def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False)
     of the model's own two self-reported points, api or desc, not just the staler of the two. BNGE_3DMR_NO_
     REPOSITION skips level 2 only (osm_polygon_position checks it itself) - override/fix predate any network
     lookup and stay on; buildings._custom_tile_entries' own nearest-footprint level (level "3" in the owner's
-    own numbering, between osm and desc/api here) checks the same switch before it runs. offline: no request
-    (model_info's and the OSM ring's caches only; a model whose info is not cached raises ValueError)."""
+    own numbering, between osm and desc/api here) checks the same switch before it runs."""
     override = position_override(model_id)
     if override is not None:
         olat, olon, _oyaw = override
@@ -622,7 +595,7 @@ def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False)
     if fix is not None:
         flat, flon = fix
         return flat, flon, True, "fix"
-    info = model_info(model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
+    info = model_info(model_id, cache_dir, iface=iface, timeout=timeout)
     lat, lon = float(info["lat"]), float(info["lon"])
     poly = osm_polygon_position(lat, lon, model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
     if poly is not None:

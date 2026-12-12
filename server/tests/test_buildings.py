@@ -1318,24 +1318,6 @@ class OverRoadTest(unittest.TestCase):
             self.assertEqual([c["id"] for c in custom], [25])
             self.assertFalse(sc.complete)
 
-    def test_a_cut_search_reply_builds_the_tile_without_models(self):
-        # (tq515: 3dmr.eu's region search cut short, http.client.IncompleteRead, raised out of road_tile_items - the
-        # search runs outside its per-model handler; now the tile builds without models and is not kept)
-        b = Feats(["H"], [self.ll(100, 100, 12, 10)], **{"class": ["house"], "height": [6.0]})
-
-        class MD:
-            def cell(self, key, layers=None, kind=None):
-                return type("C", (), {"layers": {"buildings": b}})()
-
-        ground = lambda la, lo: np.zeros(np.shape(la))
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}), \
-                mock.patch("threedmr._urllib_fetch", side_effect=http.client.IncompleteRead(b"[1", 64)), \
-                revisit.scope() as sc:
-            items, custom = bld.road_tile_items(self.f, 0, 0, MD(), ground, cache_dir=d)
-        self.assertEqual(len(items), 1)
-        self.assertEqual(custom, [])
-        self.assertFalse(sc.complete)
-
     def test_geotile_box_owns_its_buildings(self):
         # (tile_buildings' own=: a geotile's quad overlaps its neighbours' bounding boxes; without its exact ownership a
         # footprint in the overlap was built by both tiles - lost in our rebuild, restored at the 1.7.3 merge)
