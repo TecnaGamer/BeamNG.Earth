@@ -651,7 +651,8 @@ do
     farfield.setTraceTail(false)
     lines = {}
     counted.n = 0
-    pcall(refuse, counted)
+    ok, err = pcall(refuse, counted)
+    T.check(ok, 'trace: off does not break the far update (' .. tostring(err) .. ')')
     local tails = 0
     for _, l in ipairs(lines) do if l:sub(1, 5) == 'tail ' then tails = tails + 1 end end
     T.check(tails == 0, 'trace: off emits no tail line (' .. tails .. ' of ' .. #lines .. ' lines)')

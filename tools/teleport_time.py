@@ -64,9 +64,9 @@ def main():
                     help="turn the mod's tail trace lines on (roads walks, far groups, refusals) and log gov_line per poll")
     a = ap.parse_args()
     lat, lon = (float(x) for x in a.latlon.split(","))
-    if a.trace_tail:
-        mcp.call("run_lua", {"code": TRACE_LUA})
     try:
+        if a.trace_tail:  # (inside the try: an enable the game applied but whose reply was lost still gets its disable)
+            mcp.call("run_lua", {"code": TRACE_LUA})
         before = poll(a.trace_tail)
         t0 = time.time()
         mcp.call("run_lua", {"code": f"return tostring(beamngEarth_core.teleport({lat}, {lon}, nil, {{record = false}}))"})
@@ -114,7 +114,10 @@ def main():
                 break
     finally:
         if a.trace_tail:  # (the flags are module state: a later untraced run must not keep tracing)
-            mcp.call("run_lua", {"code": TRACE_OFF_LUA})
+            try:
+                mcp.call("run_lua", {"code": TRACE_OFF_LUA})
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - the finished measurement must still be reported
+                print(f"WARNING: trace flags may still be on (disable failed: {e}); run setTraceTail(false) by hand", file=sys.stderr)
     out = {"lat": lat, "lon": lon, "marks": marks, "last": last}
     if a.json:
         with open(a.json, "w") as f:

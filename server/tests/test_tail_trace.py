@@ -38,6 +38,7 @@ GUARD = {
     ("roads.lua", "traceWalk"): r"^\s*if M\.traceTail then M\.traceWalk\(q\.what, kind, ms, lane, #walkQ\) end\s*$",
     ("farfield.lua", "traceGroup"): r"^\s*elseif traceTail and not blocked then traceGroup\(g\)\s*$",
     ("farfield.lua", "traceRefused"): r"^\s*if traceTail then traceRefused\(gov\) end\s*$",
+    ("farfield.lua", "traceBaseline"): r"^\s*if traceBase then traceBaseline\(gov\) end\s*$",
 }
 LUAC = shutil.which("luac")
 LUAJIT = shutil.which("luajit")
@@ -103,9 +104,11 @@ class ArgsTest(unittest.TestCase):
         self.assertEqual(teleport_time.LUA_TRACE.replace(", gov = s.governor, farGroups = f.groups, farCapWaits = f.capWaits", ""),
                          teleport_time.LUA, extra)
 
-    def run_main(self, *flags):
+    def run_main(self, *flags, fail=None):
+        """fail: (marker, after) -- the mcp call whose code has `marker` runs (the game applies it) and then raises."""
         import io
         calls, traced, out = [], [], io.StringIO()
+        self.calls_seen = calls
         sample = {"farDone": True, "farQueued": 0, "roadTiles": 40, "roadQ": 0, "walkQ": 0, "treePending": 0, "backlog": 0,
                   "status": "x", "buildings": 0, "gov": {}}
 
@@ -115,15 +118,24 @@ class ArgsTest(unittest.TestCase):
         clock = iter(x * 0.01 for x in range(100000))
         saved = (teleport_time.mcp.call, teleport_time.poll, teleport_time.time.sleep, teleport_time.time.time,
                  sys.argv, sys.stdout)
-        teleport_time.mcp.call = lambda tool, args: calls.append(args["code"]) or "ok"
+        def fake_call(tool, args):
+            calls.append(args["code"])
+            if fail and fail in args["code"]:
+                raise OSError("timed out")
+            return "ok"
+        teleport_time.mcp.call = fake_call
         teleport_time.poll = fake_poll
         teleport_time.time.sleep = lambda s: None
         teleport_time.time.time = lambda: next(clock)
         sys.argv = ["teleport_time", "1,2", "--timeout", "100", *flags]
         sys.stdout = out
+        err = io.StringIO()
+        saved_err, sys.stderr = sys.stderr, err
         try:
             teleport_time.main()
         finally:
+            sys.stderr = saved_err
+            self.err = err.getvalue()
             (teleport_time.mcp.call, teleport_time.poll, teleport_time.time.sleep, teleport_time.time.time,
              sys.argv, sys.stdout) = saved
         return calls, traced, out.getvalue()
@@ -136,6 +148,22 @@ class ArgsTest(unittest.TestCase):
         # a gov line per poll: the first, then every settling poll
         self.assertEqual(out.count("gov no["), len(traced) - 1, out)
         self.assertGreater(len(traced), 4)
+
+    def test_enable_that_times_out_still_gets_its_disable(self):
+        with self.assertRaises(OSError):
+            self.run_main("--trace-tail", fail="setTraceTail(true)")
+        self.assertIn("setTraceTail(false)", self.calls_seen[-1])
+
+    def test_failed_disable_keeps_the_report_and_warns(self):
+        import json, tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), "out.json")
+        calls, traced, out = self.run_main("--trace-tail", "--json", path, fail="setTraceTail(false)")
+        self.assertIn("setTraceTail(false)", calls[-1])
+        self.assertIn("WARNING: trace flags may still be on", self.err)
+        with open(path) as f:
+            rep = json.load(f)
+        self.assertIn("settled", rep["marks"])
+        self.assertIn('"settled"', out.strip().splitlines()[-1])
 
     def test_untraced_run_does_not_touch_the_trace(self):
         calls, traced, out = self.run_main()
@@ -153,7 +181,8 @@ class GuardTest(unittest.TestCase):
         return out
 
     def test_every_call_site_is_guarded(self):
-        for name, fn in (("roads.lua", "traceWalk"), ("farfield.lua", "traceGroup"), ("farfield.lua", "traceRefused")):
+        for name, fn in (("roads.lua", "traceWalk"), ("farfield.lua", "traceGroup"), ("farfield.lua", "traceRefused"),
+                         ("farfield.lua", "traceBaseline")):
             sites = self.calls(name, fn)
             self.assertEqual(len(sites), 1, (name, fn))
             self.assertRegex(sites[0][1], GUARD[(name, fn)], (name, fn))
