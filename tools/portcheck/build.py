@@ -546,6 +546,7 @@ def child(a):
     tiles_note = ""
     if a.tiles:         # (after the facts, in this process: the served road geotiles round the point)
         import netfetch
+        roads._facts_store = lambda *x, **k: None      # (the tiles' own range / spec reads: not facts of the build)
         seen = set()
         _offline_recorder(netfetch, seen)
         t1 = time.time()
