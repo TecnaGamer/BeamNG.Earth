@@ -508,11 +508,13 @@ end
 
 local function now() return os.clock() * 1000 end
 
--- (TRACE_TAIL, tq527: one line per walk made, for a traced teleport run; off = one boolean test per walk, nothing else.
--- On: require('beamngEarth/roads').setTraceTail(true) from run_lua, tools/teleport_time.py --trace-tail)
-local traceTail = false
-function M.setTraceTail(on) traceTail = on == true end
-local function traceWalk(what, kind, ms, lane, left)
+-- (TRACE_TAIL, tq527: one line per walk made, for a traced teleport run; off = one table-field test per walk, nothing else.
+-- The flag and the line function are fields of M, not locals: M.update already holds 60 upvalues, LuaJIT's limit, and a
+-- local more fails the module's load. On: require('beamngEarth/roads').setTraceTail(true) from run_lua,
+-- tools/teleport_time.py --trace-tail)
+M.traceTail = false
+function M.setTraceTail(on) M.traceTail = on == true end
+function M.traceWalk(what, kind, ms, lane, left)
   log('I', 'beamngEarth', string.format('tail walk what=%s kind=%s ms=%.1f lane=%s left=%d', tostring(what), tostring(kind),
     ms, tostring(lane), left))
 end
@@ -3246,7 +3248,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       local ms = now() - t0
       gov:charge(kind, ms, lane)
       noteUnit(tostring(q.what), ms, walk and walk.shape)
-      if traceTail then traceWalk(q.what, kind, ms, lane, #walkQ) end
+      if M.traceTail then M.traceWalk(q.what, kind, ms, lane, #walkQ) end
       sinceChange = stopwatch.new()
     end
   end

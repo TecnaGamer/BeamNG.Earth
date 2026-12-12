@@ -188,7 +188,11 @@ local clock = 0         -- s, transition clock (advanced by update)
 -- the line already runs. On: require('beamngEarth/farfield').setTraceTail(true) from run_lua, teleport_time.py --trace-tail)
 local traceTail = false
 local traceGroupAt, traceNoAt, traceNoSeen = -1e9, -1e9, {}
-function M.setTraceTail(on) traceTail = on == true end
+local traceBase = false -- true: the next update takes the governor's refusal counts as the baseline
+function M.setTraceTail(on)
+  traceTail = on == true
+  traceGroupAt, traceNoAt, traceNoSeen, traceBase = -1e9, -1e9, {}, traceTail
+end
 local materialChecked = false
 local nearVisual = 'terrain' -- 'terrain' | 'mesh' | 'detail' (server hello; survives forget(): a server setting)
 local rawView = false        -- detail mode, dev tools: the tiles are the ground (the block hidden by core)
@@ -822,13 +826,18 @@ local function traceRefused(gov)
   if clock - traceNoAt < 1 then return end
   traceNoAt = clock
   local parts = {}
-  for k, n in pairs(gov.stats.no or {}) do
+  for k, n in pairs(gov.stats and gov.stats.no or {}) do
     local d = n - (traceNoSeen[k] or 0)
     traceNoSeen[k] = n
     if d > 0 then parts[#parts + 1] = k .. '=+' .. d end
   end
   table.sort(parts)
   log('I', 'beamngEarth', 'tail far load refused: ' .. (next(parts) and table.concat(parts, ' ') or 'no new counts'))
+end
+
+local function traceBaseline(gov) -- (the governor persists across teleports: counts before the trace are not its refusals)
+  traceBase = false
+  for k, n in pairs(gov.stats and gov.stats.no or {}) do traceNoSeen[k] = n end
 end
 
 local function groupReady(g)
@@ -1668,6 +1677,7 @@ function M.update(gov, dt, cam, player, urgentImports)
   clock = clock + min(max(dt or 0, 0), M.MAX_DT)
   local now = gov.clock
   local units = 0
+  if traceBase then traceBaseline(gov) end
 
   -- 1. motion: finish crossovers that are over, then move what moves (time based, always runs)
   local t0 = now()

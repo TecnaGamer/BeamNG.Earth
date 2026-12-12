@@ -26,13 +26,17 @@ local rs = require('beamngEarth/roads').status() or {}
 local f, t = s.far or {}, s.trees or {}
 return jsonEncode({ anchor = s.anchorId, farDone = f.done, farQueued = f.queued, live = f.live,
   roadTiles = rs.tiles, roadQ = rs.queued, walkQ = rs.walksQueued, buildings = rs.buildings, roads = rs.roads,
-  treePending = t.pending, backlog = s.serverBacklog, status = s.status, gov = s.governor, farGroups = f.groups,
-  farCapWaits = f.capWaits })
+  treePending = t.pending, backlog = s.serverBacklog, status = s.status })
 '''
+# (--trace-tail only: the same poll with the governor snapshot and the far group counts; the untraced poll, and so the
+# --json output, keeps dev's fields)
+LUA_TRACE = LUA.replace("status = s.status })", "status = s.status, gov = s.governor, farGroups = f.groups, farCapWaits = f.capWaits })")
+
 TRACE_LUA = r'''
 require('beamngEarth/roads').setTraceTail(true); require('beamngEarth/farfield').setTraceTail(true)
 return 'on'
 '''
+TRACE_OFF_LUA = TRACE_LUA.replace("setTraceTail(true)", "setTraceTail(false)").replace("'on'", "'off'")
 
 
 def gov_line(s):
@@ -47,14 +51,14 @@ def gov_line(s):
             f"cover={g.get('cover')} est[{roads}] farGroups={s.get('farGroups')} capWaits={s.get('farCapWaits')}")
 
 
-def poll():
-    return json.loads(mcp.call("run_lua", {"code": LUA}))
+def poll(trace=False):
+    return json.loads(mcp.call("run_lua", {"code": LUA_TRACE if trace else LUA}))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("latlon")
-    ap.add_argument("--timeout", type=float, default=300)
+    ap.add_argument("--timeout", "--t", type=float, default=300)  # (--t: --trace-tail would make that abbreviation ambiguous)
     ap.add_argument("--json")
     ap.add_argument("--trace-tail", action="store_true",
                     help="turn the mod's tail trace lines on (roads walks, far groups, refusals) and log gov_line per poll")
@@ -62,49 +66,55 @@ def main():
     lat, lon = (float(x) for x in a.latlon.split(","))
     if a.trace_tail:
         mcp.call("run_lua", {"code": TRACE_LUA})
-    before = poll()
-    t0 = time.time()
-    mcp.call("run_lua", {"code": f"return tostring(beamngEarth_core.teleport({lat}, {lon}, nil, {{record = false}}))"})
-    marks, last = {}, None
-    while time.time() - t0 < a.timeout:
-        time.sleep(POLL_S)
-        try:
-            s = poll()
-        except Exception as e:  # noqa: BLE001 - the game hitches while loading: try again
-            print(f"poll: {e}", file=sys.stderr)
-            continue
-        t = round(time.time() - t0, 1)
-        if a.trace_tail:
-            print(f"{t:7.1f} s  {gov_line(s)}")
-        moved = s.get("anchor") is not None and s.get("anchor") != before.get("anchor")
-        done = {
-            "anchor": moved,
-            "far": moved and bool(s["farDone"]) and not s["farQueued"],
-            "roads": moved and (s["roadTiles"] or 0) > 0 and not s["roadQ"] and not s["walkQ"],
-            "trees": moved and not s["treePending"],
-            "backlog": moved and s["backlog"] == 0,
-        }
-        done["all"] = all(done.values())
-        for n in (9, 18, 36):           # (road tiles made: the first ones' "roads" mark is when the mod's queue first ran dry)
-            done[f"roads{n}"] = moved and (s["roadTiles"] or 0) >= n
-        for k, v in done.items():
-            if v and k not in marks:
-                marks[k] = t
-                print(f"{t:7.1f} s  {k}  ({s['status']}; road tiles {s['roadTiles']}, buildings {s['buildings']})")
-        last = s
-        if done["all"]:
-            # everything once is not settled: the server sends the outer tiles later; wait for 5 s quiet
-            quiet_until = time.time() + 5
-            while time.time() < quiet_until:
-                time.sleep(POLL_S)
-                s2 = poll()
-                if s2["roadQ"] or s2["walkQ"] or s2["farQueued"] or s2["treePending"] or s2["backlog"]:
-                    quiet_until = time.time() + 5
-                    marks.pop("settled", None)
-            marks["settled"] = round(time.time() - t0 - 5, 1)
-            last = s2
-            print(f"{marks['settled']:7.1f} s  settled (road tiles {s2['roadTiles']}, buildings {s2['buildings']})")
-            break
+    try:
+        before = poll(a.trace_tail)
+        t0 = time.time()
+        mcp.call("run_lua", {"code": f"return tostring(beamngEarth_core.teleport({lat}, {lon}, nil, {{record = false}}))"})
+        marks, last = {}, None
+        while time.time() - t0 < a.timeout:
+            time.sleep(POLL_S)
+            try:
+                s = poll(a.trace_tail)
+            except Exception as e:  # noqa: BLE001 - the game hitches while loading: try again
+                print(f"poll: {e}", file=sys.stderr)
+                continue
+            t = round(time.time() - t0, 1)
+            if a.trace_tail:
+                print(f"{t:7.1f} s  {gov_line(s)}")
+            moved = s.get("anchor") is not None and s.get("anchor") != before.get("anchor")
+            done = {
+                "anchor": moved,
+                "far": moved and bool(s["farDone"]) and not s["farQueued"],
+                "roads": moved and (s["roadTiles"] or 0) > 0 and not s["roadQ"] and not s["walkQ"],
+                "trees": moved and not s["treePending"],
+                "backlog": moved and s["backlog"] == 0,
+            }
+            done["all"] = all(done.values())
+            for n in (9, 18, 36):           # (road tiles made: the first ones' "roads" mark is when the mod's queue first ran dry)
+                done[f"roads{n}"] = moved and (s["roadTiles"] or 0) >= n
+            for k, v in done.items():
+                if v and k not in marks:
+                    marks[k] = t
+                    print(f"{t:7.1f} s  {k}  ({s['status']}; road tiles {s['roadTiles']}, buildings {s['buildings']})")
+            last = s
+            if done["all"]:
+                # everything once is not settled: the server sends the outer tiles later; wait for 5 s quiet
+                quiet_until = time.time() + 5
+                while time.time() < quiet_until:
+                    time.sleep(POLL_S)
+                    s2 = poll(a.trace_tail)
+                    if a.trace_tail:  # (late work refills the queues while settling: keep tracing it)
+                        print(f"{time.time() - t0:7.1f} s  {gov_line(s2)}")
+                    if s2["roadQ"] or s2["walkQ"] or s2["farQueued"] or s2["treePending"] or s2["backlog"]:
+                        quiet_until = time.time() + 5
+                        marks.pop("settled", None)
+                marks["settled"] = round(time.time() - t0 - 5, 1)
+                last = s2
+                print(f"{marks['settled']:7.1f} s  settled (road tiles {s2['roadTiles']}, buildings {s2['buildings']})")
+                break
+    finally:
+        if a.trace_tail:  # (the flags are module state: a later untraced run must not keep tracing)
+            mcp.call("run_lua", {"code": TRACE_OFF_LUA})
     out = {"lat": lat, "lon": lon, "marks": marks, "last": last}
     if a.json:
         with open(a.json, "w") as f:

@@ -620,6 +620,43 @@ do
   farfield.update(oneImport, DT, { x = 0, y = 0, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 })
   T.check(farfield._pending(key(-2, 0, 5)).loaded and not farfield._pending(key(-2, 0, -3)).loaded,
     'mesh: the tile ahead (on screen) imported before the nearer one behind')
+  -- tail trace (tq527): a refusal line from a governor without stats must not raise (the fixtures' governors have none), and
+  -- its first deltas count from when tracing was switched on, not from the governor's lifetime
+  do
+    local lines, realLog = {}, log
+    log = function(_, _, msg) lines[#lines + 1] = tostring(msg) end
+    local function refuse(gov)
+      farfield.setNearVisual('mesh')
+      farfield.switchAnchor(60, false, { cx = 100000, cy = 0 })
+      for _, i in ipairs({ 40, 2 }) do farfield.onTile(tile(60, -2, i, 0)) end
+      farfield.update(gov, DT, { x = 0, y = 0, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 })
+    end
+    farfield.setTraceTail(true)
+    oneImport.n = 0
+    local ok, err = pcall(refuse, oneImport)
+    T.check(ok, 'trace: a governor without stats does not break the far update (' .. tostring(err) .. ')')
+    T.check(#lines > 0 and lines[#lines]:find('tail far load refused', 1, true), 'trace: the refusal line was emitted')
+    lines = {}
+    local counted = { clock = clock, stats = { no = { ['cdae:tokens'] = 100 } } }
+    function counted:try(kind) if kind ~= 'cdae' then return true end; self.n = (self.n or 0) + 1
+      if self.n == 1 then return true end; self.stats.no['cdae:tokens'] = self.stats.no['cdae:tokens'] + 1; return false end
+    function counted:charge() end
+    function counted:chargeMotion() end
+    farfield.setTraceTail(true)  -- (a fresh trace: the 100 before it are the baseline)
+    ok, err = pcall(refuse, counted)
+    local refused = ''
+    for _, l in ipairs(lines) do if l:find('tail far load refused', 1, true) then refused = l end end
+    T.check(ok and refused:find('cdae:tokens=+1', 1, true) and not refused:find('=+101', 1, true),
+      'trace: the first refusal delta is the run\'s own (' .. refused .. ')')
+    farfield.setTraceTail(false)
+    lines = {}
+    counted.n = 0
+    pcall(refuse, counted)
+    local tails = 0
+    for _, l in ipairs(lines) do if l:sub(1, 5) == 'tail ' then tails = tails + 1 end end
+    T.check(tails == 0, 'trace: off emits no tail line (' .. tails .. ' of ' .. #lines .. ' lines)')
+    log = realLog
+  end
   -- terrain mode: unchanged (old tiles wait for their far_remove or far_done)
   setup(40, 'terrain')
   for _, k in ipairs(quarter) do
