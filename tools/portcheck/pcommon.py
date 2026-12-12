@@ -342,8 +342,9 @@ class Report:
         return 0
 
 
-def compare_trees(a, b, sub, rep, select=None):
-    """Compare the files under a/sub and b/sub by relative path into rep (select: a predicate on the path)."""
+def compare_trees(a, b, sub, rep, select=None, optional=None):
+    """Compare the files under a/sub and b/sub by relative path into rep (select: a predicate on the path;
+    optional: a predicate on paths that may exist on one side only, which is then not reported)."""
     def listing(root):
         got = {}
         base = os.path.join(root, sub)
@@ -358,8 +359,9 @@ def compare_trees(a, b, sub, rep, select=None):
         rep.item(sub, ["no files on either side"])
     for rel in sorted(set(la) & set(lb)):
         rep.item(rel, file_diff(la[rel], lb[rel]))
-    rep.only("A", sorted(set(la) - set(lb)))
-    rep.only("B", sorted(set(lb) - set(la)))
+    skip = optional or (lambda rel: False)
+    rep.only("A", sorted(r for r in set(la) - set(lb) if not skip(r)))
+    rep.only("B", sorted(r for r in set(lb) - set(la) if not skip(r)))
     return rep
 
 

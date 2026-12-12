@@ -148,6 +148,24 @@ class PlansFactsTest(Base):
         pcommon.write_json(os.path.join(self.b, "facts", "p", "specs_14_1_2_x.json"), {"data": []})
         self.assertIn("only in B: 1", quiet(factcmp.main, [self.a, self.b, "--places", "p"])[1])
 
+    def test_optional_specs_race(self):
+        # (tq514: a specs fact of a cell outside the planned area exists only when a second planner thread raced the first)
+        for r in (self.a, self.b):
+            self.plans(r, [0.0])
+            pcommon.write_json(os.path.join(r, "facts", "p", "ranges_14_1_2_x.json"), {"data": [[0.0, 1.5]]})
+        extra = os.path.join(self.b, "facts", "p", "specs_14_9_9_a.json")
+        pcommon.write_json(extra, {"data": [1]})
+        args = [self.a, self.b, "--places", "p"]
+        for pair in (args, [self.b, self.a, "--places", "p"]):
+            code, out = quiet(factcmp.main, pair)
+            self.assertEqual(code, 0, out)
+            self.assertIn("0 only in A, 0 only in B", out)
+        pcommon.write_json(os.path.join(self.a, "facts", "p", "specs_14_9_9_a.json"), {"data": [2]})
+        self.assertEqual(quiet(factcmp.main, args)[0], 1)     # (on both sides it is still compared)
+        os.remove(os.path.join(self.a, "facts", "p", "specs_14_9_9_a.json"))
+        pcommon.write_json(os.path.join(self.b, "facts", "p", "ranges_14_9_9_a.json"), {"data": []})
+        self.assertIn("only in B: 1", quiet(factcmp.main, args)[1])     # (other kinds are not optional)
+
 
 class SessionsTest(Base):
     def session(self, root, msgs_, blobs=()):

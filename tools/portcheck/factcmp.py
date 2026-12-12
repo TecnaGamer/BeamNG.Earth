@@ -12,6 +12,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcommon  # noqa: E402
 
 
+def optional_specs(indexes):
+    """A road specs fact (specs_z_x_y_hash.json) of a cell outside the planned area is stored only when a second
+    planner thread reads that cell's layer while the first still makes its ranges (a harmless timing race in
+    roads.level_ranges: same bytes either way). One-sided, it is not a difference; both sides still compare."""
+    planned = {c.replace("/", "_") for index in indexes for c in index.get("cells", [])}
+
+    def optional(rel):
+        parts = os.path.basename(rel).split("_")
+        return len(parts) == 5 and parts[0] == "specs" and "_".join(parts[1:4]) not in planned
+    return optional
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("a")
@@ -58,7 +70,7 @@ def compare(a):
                                          and not os.listdir(os.path.join(root, "facts", name)) for root in (a.a, a.b)):
             rep.item(name + " verified empty", [])
             continue
-        pcommon.compare_trees(a.a, a.b, os.path.join("facts", name), rep)
+        pcommon.compare_trees(a.a, a.b, os.path.join("facts", name), rep, optional=optional_specs(indexes))
     return rep.finish()
 
 
