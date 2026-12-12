@@ -22,6 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockworker  # noqa: E402
 import cdae  # noqa: E402
+import jobtrace  # noqa: E402
 import revisit  # noqa: E402
 import staging  # noqa: E402
 import threedmr  # noqa: E402
@@ -2430,3 +2431,67 @@ class DownloadTlsTest(unittest.TestCase):
                 mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
             self.assertEqual(threedmr._urllib_fetch("https://3dmr.eu/api/search/0/0/100", 5), b"[1, 2]")
         self.assertEqual(seen, [ctx])
+
+
+class FetchTraceTest(unittest.TestCase):
+    """_urllib_fetch's job-trace wait (tq515): net_<host>, trace only."""
+    URL = "https://3dmr.eu/api/search/0/0/100?x=1"
+
+    class Resp:
+        def __init__(self, data=b"ok"):
+            self.data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n):
+            return self.data
+
+    def test_off_records_nothing_reads_no_clock(self):
+        urlopen = lambda *a, **k: self.Resp()
+        with mock.patch.object(jobtrace, "ON", False), \
+                mock.patch.object(jobtrace, "wait", side_effect=AssertionError("wait")), \
+                mock.patch.object(threedmr.time, "perf_counter", side_effect=AssertionError("clock")), \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            self.assertEqual(threedmr._urllib_fetch(self.URL, 5), b"ok")
+
+    def test_on_records_host_wait_once(self):
+        def urlopen(*a, **k):
+            time.sleep(0.05)
+            return self.Resp()
+        with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "wait") as w, \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            self.assertEqual(threedmr._urllib_fetch(self.URL, 5), b"ok")
+        self.assertEqual(w.call_count, 1)
+        kind, secs = w.call_args[0]
+        self.assertEqual(kind, "net_3dmr_eu")
+        self.assertGreaterEqual(secs, 0.045)
+        self.assertLess(secs, 2.0)
+
+    def test_on_records_failure_and_propagates(self):
+        def urlopen(*a, **k):
+            time.sleep(0.02)
+            raise OSError("down")
+        with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "wait") as w, \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            with self.assertRaises(OSError):
+                threedmr._urllib_fetch(self.URL, 5)
+        self.assertEqual(w.call_count, 1)
+        self.assertEqual(w.call_args[0][0], "net_3dmr_eu")
+
+    def test_trace_exception_never_reaches_caller(self):
+        urlopen = lambda *a, **k: self.Resp()
+        with mock.patch.object(jobtrace, "ON", True), \
+                mock.patch.object(jobtrace, "wait", side_effect=RuntimeError("boom")), \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            self.assertEqual(threedmr._urllib_fetch(self.URL, 5), b"ok")
+        def bad(*a, **k):
+            raise OSError("down")
+        with mock.patch.object(jobtrace, "ON", True), \
+                mock.patch.object(jobtrace, "wait", side_effect=RuntimeError("boom")), \
+                mock.patch.object(threedmr.urllib.request, "urlopen", bad):
+            with self.assertRaises(OSError):
+                threedmr._urllib_fetch(self.URL, 5)

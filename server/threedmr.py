@@ -39,6 +39,7 @@ import re
 import struct
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -50,6 +51,7 @@ from PIL import Image
 
 import cdae
 import fast
+import jobtrace
 import netfetch
 import staging
 
@@ -142,6 +144,20 @@ MAX_TRIANGLES = 400_000         # a model with more is left out (gltf_mesh): the
 
 
 def _urllib_fetch(url, timeout):
+    if jobtrace.ON:     # (BNGE_JOBTRACE: the call timed as a net_<host> wait, as netfetch's requests; trace only)
+        t0 = time.perf_counter()
+        try:
+            return _urllib_fetch_raw(url, timeout)
+        finally:
+            try:
+                jobtrace.wait(jobtrace._net_kind(urllib.parse.urlsplit(url).hostname or ""),
+                              time.perf_counter() - t0)
+            except Exception:
+                pass
+    return _urllib_fetch_raw(url, timeout)
+
+
+def _urllib_fetch_raw(url, timeout):
     req = urllib.request.Request(url, headers={"User-Agent": netfetch.USER_AGENT})
     # (Windows: the system's certificate check, as netfetch's own requests: OpenSSL's chain took an expired
     # intermediate for 3dmr.eu's Let's Encrypt YE1 certificate, "certificate has expired", 2026-11-03; GitHub #567)
