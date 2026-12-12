@@ -849,7 +849,9 @@ def _level_many_owned(feats, idx):
     """_level_many with RANGE_OWNERS: {i: its ranges} of every one of idx. A row goes into the memo only from the thread
     building the layer's ranges (busy, its owner); every other reader's row is its own alone (made short of something,
     its fault is that reader's: the build would have kept it and said the layer done). A row published meanwhile is
-    the one handed back. The memo's look, the owner's test and the insertion are one step under the facts lock."""
+    the one handed back. The memo's look, the owner's test and the insertion are one step under the facts lock.
+    "failed" (its owner's making raised, tq518) counts as "busy" here: dev's layer stayed "busy" with the same owner,
+    whose clean retries went into the memo (Codex r1 P2-1: one build, not one a read)."""
     st = feats.__dict__
     snap = _rows_snap(st)
     with _FACTS_LOCK:
@@ -868,7 +870,8 @@ def _level_many_owned(feats, idx):
     with _FACTS_LOCK:
         cur = st.get("_rows")
         memo = cur.lvl if cur is not None else {}
-        mine = cur is snap and st.get("_ranges_state") == "busy" and st.get("_ranges_owner") == threading.get_ident()
+        mine = (cur is snap and st.get("_ranges_state") in ("busy", "failed")
+                and st.get("_ranges_owner") == threading.get_ident())
         for i, r in zip(todo, rows):
             if i in memo:
                 out[i] = memo[i]        # (published meanwhile)

@@ -529,6 +529,49 @@ class Off(Wait):
         self.assertEqual(lay.__dict__.get("_ranges_state"), "failed")
         self.assertNotIn("_ranges_claim", lay.__dict__)
 
+    def test_off_fast_gap_owner_keeps_its_row(self):
+        """Codex r1 P2-1: BNE_FAST_GAP on (RANGE_OWNERS), the wait off, the making raises once (in _near_bridge_ends);
+        the same thread then reads the bridge row twice. dev (the layer stuck "busy", this thread its owner): the first
+        read makes the row and keeps it in the memo, the second reads it there. "failed" keeps the owner's right to
+        keep it: the same builds and facts-lock holds as dev's (r1: built twice, 9 holds against dev's 6)."""
+        lay = bridge_layer()
+        n = {"near": 0, "locks": 0}
+        built = []
+        real_near, real_made, real_lock = roads._near_bridge_ends, roads._level_rows_made, roads._FACTS_LOCK
+
+        def near(feats):
+            n["near"] += 1
+            if n["near"] == 1:
+                raise Boom("the making failed once")
+            return real_near(feats)
+
+        def made(feats, idx):
+            built.append(list(idx))
+            return real_made(feats, idx)
+
+        class Counting:
+            def __enter__(self):
+                n["locks"] += 1
+                return real_lock.__enter__()
+
+            def __exit__(self, *a):
+                return real_lock.__exit__(*a)
+
+        with mock.patch.object(roads, "RANGE_OWNERS", True), mock.patch.object(roads, "_near_bridge_ends", near), \
+                mock.patch.object(roads, "_level_rows_made", made), mock.patch.object(roads, "_FACTS_LOCK", Counting()):
+            with self.assertRaises(Boom):
+                roads.level_ranges(lay, 0, _home=False)
+            locks_fail = n["locks"]
+            a = roads.level_ranges(lay, 0, _home=False)
+            b = roads.level_ranges(lay, 0, _home=False)
+        locks_reads = n["locks"] - locks_fail
+        print("tq518 P2-1 witness: builds %r, facts-lock holds %d in the failed making, %d in the two reads"
+              % (built, locks_fail, locks_reads))
+        self.assertIn(lay.__dict__.get("_ranges_state"), ("busy", "failed"))     # (dev's, this tree's)
+        self.assertEqual(a, b)
+        self.assertTrue(any(k == "bridge" for _s, _e, k in a), a)
+        self.assertEqual((built, locks_fail, locks_reads), ([[0]], 6, 6), "dev's: one build, its facts-lock holds")
+
     # (the Wait tests that need the wait on are not Off's)
     test_overlap_no_specs = test_reader_fault_only = test_maker_short = test_nontrivial = None
     test_exception_wakes_waiter = test_timeout_fallback = test_loader_then_waiter = test_reentrancy = None
