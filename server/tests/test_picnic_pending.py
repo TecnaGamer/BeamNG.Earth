@@ -8,6 +8,7 @@ import importlib.util
 import pickle
 import sys
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -106,6 +107,34 @@ class SourceTest(unittest.TestCase):
         src._down = True
         pend = []
         self.assertEqual(src.cells([Key()], wait=False, pending=pend), [])
+        self.assertEqual(pend, [])
+
+    def test_a_failure_elsewhere_keeps_a_running_read_pending(self):
+        """Codex r1 P2-1: cell B's failure sets the source down while cell A's read still runs: A stays pending."""
+        gate, started = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+        a, b = Key(14, 1, 2), Key(14, 1, 3)
+
+        def read(key, kind):
+            if key is a:
+                started.set()
+                gate.wait(5)
+                return ["feats"]
+            src._down = True            # (as _cell does when the file fails)
+            return None
+        src = source(read)
+        src.prefetch([a])
+        self.assertTrue(started.wait(2))
+        src.prefetch([b])
+        src._threads[(14, 1, 3)].join(5)
+        self.assertTrue(src._down)
+        pend = []
+        self.assertEqual(src.cells([a, b], wait=False, pending=pend), [])
+        self.assertEqual(pend, [a], "A's read still runs: pending; B failed: not")
+        gate.set()
+        src._threads[(14, 1, 2)].join(5)
+        pend = []
+        self.assertEqual(src.cells([a], wait=False, pending=pend), [["feats"]])
         self.assertEqual(pend, [])
 
     def test_a_read_ending_between_the_checks_is_never_lost(self):
@@ -294,6 +323,71 @@ class ConvergenceTest(unittest.TestCase):
         self.check(self.order_a("2"), b)
 
 
+class LiveBudgetTest(unittest.TestCase):
+    """Codex r1 P2-2: a geotile whose picnic read never settles (held) is built again by the live tracker (redo) and the
+    late route LATE_TRIES times at most per tile, LIVE_LATE on and off (the native scheduler harness of tq294, 20
+    simulated minutes): past that it is served as built and not built again this run. Its content is never kept."""
+
+    def run_harness(self, info, live_late):
+        import earthd
+        import inspect
+        import blockworker as bw
+        import test_livelate294 as live
+
+        class Harness(live.Harness):
+            def road_result(self, fn, args):
+                job = inspect.signature(bw.roads_geo).bind(*args).arguments
+                k = (job["gx"], job["gy"])
+                self.road_builds[k] = self.road_builds.get(k, 0) + 1
+                return {"content": ("/v/%d_%d" % k, 1, dict(info, h=1), []) if job["content"] else None,
+                        "skin": ("/s/%d_%d" % k, {"h": 1}) if job["skin"] else None, "exact": {}}
+        with mock.patch.object(earthd, "LIVE_LATE", live_late):
+            h = Harness(n_short=0, unsent_short=0)
+            h.run(2400)
+        return h
+
+    def test_held_picnic_read_is_bounded_per_tile(self):
+        import latework
+        for live_late in (False, True):
+            base = self.run_harness({}, live_late)              # (dev: the tile built complete, without its tables)
+            patch = self.run_harness({"complete": False, "picnic_pending": 1}, live_late)
+            other = self.run_harness({"complete": False}, live_late)        # (short of something else: as before)
+            counts = [max(h.road_builds.values()) for h in (base, patch, other)]
+            print(f"\n[tq532 held picnic read, LIVE_LATE {live_late}] builds per tile over 20 simulated minutes: "
+                  f"base {counts[0]}, patch {counts[1]} (LATE_TRIES {latework.LATE_TRIES}), short of "
+                  f"something else {counts[2]}", file=sys.stderr)
+            self.assertLessEqual(counts[1], latework.LATE_TRIES + 1)
+            self.assertFalse(patch.tr.redo, "past the budget: not built again")
+            self.assertTrue(set(patch.road_builds) <= patch.tr.sent, "served as built")
+            if not live_late:
+                self.assertGreater(counts[2], latework.LATE_TRIES + 1, "the harness rebuilds a short tile: the "
+                                   "budget is the picnic reason's alone")
+
+    def test_budget_per_tile_bounded_and_cleared(self):
+        import earthd
+        import latework
+        srv = types.SimpleNamespace()
+
+        def res(**info):
+            return {"content": ("/v", 1, dict(info), [])}
+        for i in range(latework.LATE_TRIES):
+            r = res(complete=False, picnic_pending=1)
+            earthd.Server.picnic_budget(srv, 1, 2, r)
+            self.assertIs(r["content"][2]["complete"], False, f"try {i + 1}: built again")
+        r = res(complete=False, picnic_pending=1)
+        earthd.Server.picnic_budget(srv, 1, 2, r)
+        self.assertIsNot(r["content"][2]["complete"], False, "past LATE_TRIES: whole for the scheduling")
+        self.assertTrue(r["content"][2].get("picnic_spent"))
+        earthd.Server.picnic_budget(srv, 1, 2, res(h=1))        # (built otherwise: its budget starts again)
+        r = res(complete=False, picnic_pending=1)
+        earthd.Server.picnic_budget(srv, 1, 2, r)
+        self.assertIs(r["content"][2]["complete"], False)
+        with mock.patch.object(earthd, "PICNIC_TILES_MAX", 8):
+            for t in range(50):
+                earthd.Server.picnic_budget(srv, t, 0, res(complete=False, picnic_pending=1))
+            self.assertLessEqual(len(srv.picnic_tries), 8, "bounded")
+
+
 class ReportTest(unittest.TestCase):
     def test_report_counts_pending_tiles(self):
         spec = importlib.util.spec_from_file_location("jobtrace_report_tq532", str(HERE.parent / "tools" /
@@ -415,6 +509,74 @@ class GeotileTest(unittest.TestCase):
         self.assertEqual(files2, none)
         self.assertIsNot(res2[2].get("complete"), False, "the read ended: the rebuild is clean")
         self.assertTrue(self.kept("c2"))
+
+    def test_the_content_says_when_it_is_short_of_picnic_tables_alone(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        src = source(lambda key, kind: gate.wait(10) and picnicsource.features_of([]))
+        res, _ = self.build("pending", "c5", src)
+        self.assertEqual(res[2].get("picnic_pending"), 1, "short of its picnic cells alone: the parent's budget")
+        gate.set()
+        for t in list(src._threads.values()):
+            t.join(5)
+        res, _ = self.build("again", "c5", src)
+        self.assertNotIn("picnic_pending", res[2])
+
+    def test_a_skin_only_fallback_keeps_its_skin(self):
+        """Codex r1 P2-3: a skin-only job with no kept skin and no inputs file builds the content on the way
+        (_skin_inputs): the content's picnic fault is the content's (not kept), the whole skin is kept."""
+        import os
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        src = source(lambda key, kind: gate.wait(10) and picnicsource.features_of([]))
+        bw = self.bw
+        bw._s.cache_dir = str(self.root / "c6")
+        bw._s.md.picnic_osm = src
+        folder = self.root / "skinonly"
+        folder.mkdir()
+        built = []
+
+        def content():
+            built.append(1)
+            return bw._geo_content(self.gx, self.gy, 15, str(folder), '/test', True, False, False, False, 0., None,
+                                   'FR', self.profile)
+        ckey = bw._geo_content_key(self.tile.key, 15, True, False, False, False, 0., None, 'FR',
+                                   pole_profile=self.profile, models_dir=os.path.dirname(str(folder)))
+        lat, lon = self.tile.frame.lat0, self.tile.frame.lon0
+        with revisit.scope() as job:
+            res = bw._geo_skin(1, lat, lon, 15, self.gx, self.gy, str(folder), '/test', True, 0., 1 / 32, content, ckey)
+        self.assertEqual(built, [1], "the content built on the way")
+        self.assertFalse(self.kept("c6"), "the content read its picnic cell while it was read: not kept")
+        self.assertIsNot(res[1].get("complete"), False, "the skin is whole")
+        k = bw._skin_key(ckey, lat, lon, 15, True, 0., 1 / 32)
+        self.assertIsNotNone(revisit.load(str(self.root / "c6"), "rskin", k), "the skin kept")
+        self.assertEqual((job.n, job.lidar), (0, 0), "nothing short reached the job's scope through the skin")
+
+    def test_a_skin_only_fallback_still_takes_the_contents_other_faults(self):
+        import os
+        bw = self.bw
+        bw._s.cache_dir = str(self.root / "c7")
+        bw._s.md.picnic_osm = None
+        folder = self.root / "skinonly2"
+        folder.mkdir()
+        real = bw._tile_parts
+
+        def short_parts(*a, **k):
+            revisit.fault()             # (a short input of the content's: its skin inputs say so, surface_short)
+            return real(*a, **k)
+
+        def content():
+            return bw._geo_content(self.gx, self.gy, 15, str(folder), '/test', True, False, False, False, 0., None,
+                                   'FR', self.profile)
+        ckey = bw._geo_content_key(self.tile.key, 15, True, False, False, False, 0., None, 'FR',
+                                   pole_profile=self.profile, models_dir=os.path.dirname(str(folder)))
+        lat, lon = self.tile.frame.lat0, self.tile.frame.lon0
+        with mock.patch.object(bw, "_tile_parts", short_parts):
+            res = bw._geo_skin(1, lat, lon, 15, self.gx, self.gy, str(folder), '/test', True, 0., 1 / 32, content,
+                               ckey)
+        self.assertIs(res[1].get("complete"), False, "a content short of anything else: the skin is short too")
+        k = bw._skin_key(ckey, lat, lon, 15, True, 0., 1 / 32)
+        self.assertIsNone(revisit.load(str(self.root / "c7"), "rskin", k))
 
     def test_a_failed_read_is_kept_as_before(self):
         src = source(lambda key, kind: None)
