@@ -718,7 +718,8 @@ class GeoTilesTest(Base):
     MISS = {"kind": "DemUnavailable", "reason": "DEM tile 15/1/2: Mapterhorn: offline: https://tiles.example/15/1/2.webp"}
 
     def tile(self, root, key=KEY, deck=b"<v>1.0 2.0</v>", complete=True, why_not="", place="p", network=(),
-             error=None, miss=None, leaks=(), surface_until="unset", faults=0, token="build-1", drop=()):
+             error=None, miss=None, leaks=(), surface_until="unset", faults=0, token=None, drop=()):
+        token = token or f"build-{os.path.basename(root)}"      # (each side a build of its own)
         d = os.path.join(root, "tiles", place)
         os.makedirs(d, exist_ok=True)
         files = {}
@@ -917,12 +918,15 @@ class GeoTilesTest(Base):
         self.assertEqual(code, 1, out)
         self.assertIn("tiles not from the build that published B's plans", out)
 
-    def test_legacy_index(self):
+    def test_old_index_refused(self):
+        # (Codex r2 P2: --legacy let r0 tiles beside current plans, or a v2 index without its "v", pass: the option is
+        # gone; any index without the modern format and build token is refused)
         for r in (self.a, self.b):
             self.tile(r)
             self.tile(r, key="g17_10_21", miss=self.MISS)
         path = os.path.join(self.b, "tiles", "p", "index.json")
-        index = pcommon.read_json(path)     # (as tq516 r0 wrote it: no v, no build, no outcome / miss)
+        v2 = pcommon.read_json(path)
+        index = json.loads(json.dumps(v2))  # (as tq516 r0 wrote it: no v, no build, no outcome / miss)
         for k in ("v", "build"):
             index.pop(k)
         for key, t in index["tiles"].items():
@@ -932,15 +936,32 @@ class GeoTilesTest(Base):
         pcommon.write_json(path, index)
         code, out = self.cmp()
         self.assertEqual(code, 1, out)
-        self.assertIn("tiles index format", out)
-        code, out = self.cmp("--legacy", "B")
-        self.assertEqual(code, 0, out)
-        self.assertIn("FLAG p B: legacy index", out)
-        self.assertIn("allowed miss on both sides", out)
-        t = index["tiles"]["g17_10_21"]
-        t["error"] = "TypeError: x"
-        pcommon.write_json(path, index)
-        self.assertEqual(self.cmp("--legacy", "B")[0], 1)
+        self.assertIn("tiles index format None, not 2", out)
+        with self.assertRaises(SystemExit):     # (no --legacy option)
+            quiet(geocmp.main, [self.a, self.b, "--places", "p", "--legacy", "B"])
+        v2.pop("v")                             # (a current index, its build token kept, without "v")
+        pcommon.write_json(path, v2)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiles index format None, not 2", out)
+
+    def test_copied_build_fails(self):
+        # (Codex r2 P2: one build's plans and tiles copied under a second OUT passed as two builds)
+        self.tile(self.a)
+        shutil.copytree(self.a, self.b)
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the same build token in A and B", out)
+
+    def test_subdirectory_fails_cleanly(self):
+        # (Codex r2 P3: a subdirectory in both tile folders raised IsADirectoryError before the summary)
+        for r in (self.a, self.b):
+            self.tile(r)
+            os.makedirs(os.path.join(r, "tiles", "p", "sub"))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("p sub: not a file", out)
+        self.assertIn("compared 3 files", out)
 
     def test_rebuild_without_tiles_clears_them(self):
         # (Codex r1 P2 witness: B rebuilt into the same OUT without --tiles kept its old tiles, geocmp exit 0)
@@ -994,7 +1015,7 @@ class GeoTilesTest(Base):
         import pickle
         import types
         import dem
-        secret = "https://alice:s3cret@tiles.example.org/15/1/2.webp?token=QTOKEN#frag"
+        secret = "https://alice,bob:s3cret@tiles.example.org:8443/15/1/2.webp;token=PTOKEN?token=QTOKEN#frag"
         plan = ["dem", "type", "none", "noskin", "ok"]
         calls = []
 
@@ -1018,7 +1039,7 @@ class GeoTilesTest(Base):
             n = lidar = 0
 
             def why_not(self):
-                return ""
+                return f"pmtiles._get x1 ({secret})"
         revisit = types.SimpleNamespace(scope=lambda: contextlib.nullcontext(Faults()))
         frame = types.SimpleNamespace(geodetic_to_enu=lambda la, lo, h: (la * 1e5, lo * 1e5, 0.0))
         out = os.path.join(self.tmp, "t")
@@ -1034,10 +1055,12 @@ class GeoTilesTest(Base):
         self.assertIn("no content", got[2]["error"])
         self.assertIn("mandatory file missing", got[3]["error"])
         self.assertIsNone(got[4]["error"])
-        text = json.dumps(tiles)
-        for bad in ("alice", "s3cret", "QTOKEN", "frag"):
+        text = json.dumps(tiles)   # (errors, miss reasons, why_not: the URL as scheme://hostname only)
+        for bad in ("alice", "bob", "s3cret", "PTOKEN", "QTOKEN", "frag", "8443", ".webp"):
             self.assertNotIn(bad, text)
-        self.assertIn("https://tiles.example.org/15/1/2.webp", text)
+        self.assertIn("offline: https://tiles.example.org", got[0]["miss"]["reason"])
+        self.assertIn("bad at https://tiles.example.org", got[1]["error"])
+        self.assertEqual(got[4]["why_not"], "pmtiles._get x1 (https://tiles.example.org")
 
     def test_network_and_leaks_fail(self):
         for r in (self.a, self.b):
@@ -1148,14 +1171,23 @@ class GeoTilesTest(Base):
         fake = types.SimpleNamespace(Offline=Offline)
         seen = set()
         build._offline_recorder(fake, seen)
-        url = "https://alice:s3cret@tiles.example.org/a/b.png?token=QTOKEN&x=1#frag"
-        Offline(f"offline: {url}", url, "tiles.example.org")
-        text = " ".join(seen)
-        for bad in ("alice", "s3cret", "QTOKEN", "x=1", "frag"):
-            self.assertNotIn(bad, text)
-        self.assertIn("https://tiles.example.org/a/b.png", text)
-        self.assertEqual(build.sanitize_text(f"DEM: {url}; AWS: http://u@h.example:8080/p?q=1, done"),
-                         "DEM: https://tiles.example.org/a/b.png; AWS: http://h.example/p, done")
+        # (Codex r2 P2 witnesses: valid URL punctuation (";token=", "," in userinfo) let secrets past the sanitizer;
+        # now only scheme://hostname is kept, whatever follows the host)
+        urls = ("https://alice:s3cret@tiles.example.org/a/b.png?token=QTOKEN&x=1#frag",
+                "https://tiles.example.org/a.png?size=1;token=QTOKEN",
+                "https://tiles.example.org/a.png;token=QTOKEN",
+                "https://alice,bob:s3cret@tiles.example.org:8443/a.png",
+                "https://tiles.example.org/p?q=QTOKEN",
+                "https://tiles.example.org/p#QTOKEN",
+                "https://tiles.example.org/u@QTOKEN/x.png")
+        for url in urls:
+            seen.clear()
+            Offline(f"offline: {url}", url, "tiles.example.org")
+            self.assertEqual(seen, {"offline: https://tiles.example.org"}, url)
+            self.assertEqual(build.sanitize_text(f"DEM: {url}"), "DEM: https://tiles.example.org")
+        self.assertEqual(build.sanitize_text(f"DEM: {urls[0]}; AWS: http://u@H.example:8080/p?q=1, done"),
+                         "DEM: https://tiles.example.org AWS: http://h.example done")
+        self.assertEqual(build.sanitize_text("no url here: x/y"), "no url here: x/y")
 
 
 class DepmapTest(Base):

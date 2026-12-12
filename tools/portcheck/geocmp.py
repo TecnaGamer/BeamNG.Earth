@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""geocmp.py A B [--places a,b] [--legacy A|B]: two builds' served road geotiles (build.py --tiles's
+"""geocmp.py A B [--places a,b]: two builds' served road geotiles (build.py --tiles's
 OUT/tiles/<place>), tile by tile.
 
 Every file in a place's tiles folder (index.json aside; rg_<key>.json as JSON values, floats exactly; the .cdae shapes,
@@ -11,11 +11,12 @@ same kind and reason); a built tile without its mandatory files (build.MANDATORY
 K tiles, the same on both sides; a tile complete on one side only; the skin's surface_until set on one side only; a
 temp folder name in a file's bytes; a network attempt in either build; an index that does not match its files; a
 place with no tiles index; tiles not from the build that published the OUT's plans (the index's build token vs
-OUT/plans/<place>/index.json's); an index format other than build.py's (v 2; --legacy SIDE reads a tq516 r0 index on
-that side: its error "DemUnavailable: ..." a miss, its build not checked, flagged); a comparison that covered zero
-tile bytes. Flagged, not a finding (FLAG lines): a tile short on both sides (an input the corpus lacks, e.g. ESA
-WorldCover: its bytes are still compared), the same allowed miss on both sides (listed), why_not or fault counts
-differing. The last line says what was compared: "compared N files / M bytes in T tiles (S short, D allowed-DEM-miss)".
+OUT/plans/<place>/index.json's); the same build token on both sides (one build copied, not two builds); an index
+format other than build.py's (v 2 with a build token: an older index, e.g. tq516 r0's, is refused, never read; make a
+fresh baseline); anything in a tiles folder that is not a file; a comparison that covered zero tile bytes. Flagged,
+not a finding (FLAG lines): a tile short on both sides (an input the corpus lacks, e.g. ESA WorldCover: its bytes are
+still compared), the same allowed miss on both sides (listed), why_not or fault counts differing. The last line says
+what was compared: "compared N files / M bytes in T tiles (S short, D allowed-DEM-miss)".
 Exit 0: identical (flags allowed); 1: anything else."""
 import argparse
 import hashlib
@@ -37,8 +38,6 @@ def main(argv=None):
     ap.add_argument("b")
     ap.add_argument("--places", default="")
     ap.add_argument("--show", type=int, default=20)
-    ap.add_argument("--legacy", choices=("A", "B"), help="that side's tiles indexes are tq516 r0's (no format, no "
-                    "build token, a DEM miss as error \"DemUnavailable: ...\"): read as such, flagged")
     a = ap.parse_args(argv)
     with pcommon.comparing(a.a, a.b):
         return compare(a)
@@ -59,24 +58,6 @@ def cdae_hint(pa, pb):
     return f"line {min(len(la), len(lb)) + 1}: {len(la)} vs {len(lb)} lines"
 
 
-def upgrade_legacy(index):
-    """A tq516 r0 tiles index read as v 2 (a copy): outcome from error (None: built; "DemUnavailable: reason": the
-    miss; else failed), build None."""
-    out = dict(index, v=FORMAT, build=None, tiles={})
-    for key, t in (index.get("tiles") or {}).items():
-        t = dict(t)
-        err = t.get("error")
-        kind, _, reason = (err or "").partition(": ")
-        if err is None:
-            t.update(outcome="built", miss=None)
-        elif kind in ALLOWED_MISSES:
-            t.update(outcome="miss", miss={"kind": kind, "reason": reason}, error=None)
-        else:
-            t.update(outcome="failed", miss=None)
-        out["tiles"][key] = t
-    return out
-
-
 def index_errors(folder, index):
     """The index's files missing from folder or with other bytes, and files in folder (index.json aside) no tile
     names."""
@@ -91,7 +72,8 @@ def index_errors(folder, index):
                 with open(p, "rb") as f:
                     if hashlib.sha1(f.read()).hexdigest() != digest:
                         errors.append(f"index does not match its files: {n} other bytes")
-    extra = sorted(n for n in os.listdir(folder) if n != "index.json" and n not in named)
+    extra = sorted(n for n in os.listdir(folder) if n != "index.json" and n not in named and os.path.isfile(
+        os.path.join(folder, n)))       # (not a file: its own finding in compare)
     if extra:
         errors.append(f"index does not match its files: {len(extra)} unnamed ({', '.join(extra[:3])})")
     return errors
@@ -168,14 +150,9 @@ def compare(a):
             continue
         for i, (side, root) in enumerate((("A", a.a), ("B", a.b))):
             x, errors = idx[i], []
-            if a.legacy == side:
-                if x.get("v") is None:
-                    idx[i] = x = upgrade_legacy(x)
-                    flags.append(f"FLAG {name} {side}: legacy index (tq516 r0): its build not checked against the plans")
-                else:
-                    errors.append(f"--legacy {side}: the index is format {x.get('v')}, not legacy")
-            elif x.get("v") != FORMAT:
-                errors.append(f"tiles index format {x.get('v')!r}, not {FORMAT} (a tq516 r0 index: --legacy {side})")
+            if x.get("v") != FORMAT:
+                errors.append(f"tiles index format {x.get('v')!r}, not {FORMAT} (an older build's: build both sides "
+                              f"with this tree)")
             elif x.get("build") is None or x.get("build") != published_build(root, name):
                 errors.append(f"tiles not from the build that published {side}'s plans (tiles {x.get('build')!r}, "
                               f"plans {published_build(root, name)!r})")
@@ -186,6 +163,8 @@ def compare(a):
             if errors:
                 rep.item(f"{name} {side}", errors)
         xa, xb = idx
+        if xa.get("build") is not None and xa.get("build") == xb.get("build"):
+            rep.item(name, [f"the same build token in A and B ({xa.get('build')!r}): one build copied, not two builds"])
         if xa.get("k") != xb.get("k") or xa.get("order") != xb.get("order"):
             rep.item(name, ["different tile set (k / order)"])
         ta, tb = xa.get("tiles") or {}, xb.get("tiles") or {}
@@ -204,6 +183,13 @@ def compare(a):
                 cov["tiles"] += 1
                 cov["short"] += ta[key].get("complete") is not True
         fa, fb = ({n for n in os.listdir(d) if n != "index.json"} for d in folders)
+        for n in sorted(fa | fb):
+            odd = [side for side, d in zip("AB", folders) if os.path.lexists(os.path.join(d, n))
+                   and not os.path.isfile(os.path.join(d, n))]
+            if odd:
+                rep.item(f"{name} {n}", [f"not a file on {', '.join(odd)}"])
+                fa.discard(n)
+                fb.discard(n)
         for n in sorted(fa & fb):
             pa, pb = (os.path.join(d, n) for d in folders)
             diffs = pcommon.file_diff(pa, pb)

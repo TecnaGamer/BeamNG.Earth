@@ -77,7 +77,8 @@ with TILE_ENV (3dmr and the NYC shards off: they download whatever --offline say
 them) and a socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
 create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP
 sends, native (Rust) networking and other processes are not seen. URLs recorded (offline refusals, errors, misses,
-why_not) keep scheme, host and path only (sanitize_text: no userinfo, port, query or fragment). Normalised: the skin inputs'
+why_not) keep scheme://hostname only (sanitize_text: a URL runs to the next white space; no userinfo, port,
+path, query or fragment). Normalised: the skin inputs'
 surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's bytes
 (TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded and the next built.
 Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface classes are the offline stand-in's) are
@@ -116,21 +117,22 @@ URL_RE = None
 
 
 def sanitize_url(url):
-    """scheme://host/path of url: no userinfo, port, query or fragment (credentials never recorded)."""
+    """scheme://hostname of url only (urlsplit's hostname: no userinfo, port, path, params, query or fragment, so
+    no credential or token is ever recorded); "<url>" when it does not parse."""
     from urllib.parse import urlsplit
     try:
         u = urlsplit(url)
-        host = u.hostname or ""
+        return f"{u.scheme}://{u.hostname or ''}"
     except ValueError:
         return "<url>"
-    return f"{u.scheme}://{host}{u.path}"
 
 
 def sanitize_text(text):
-    """text with every URL in it reduced to sanitize_url's (a URL ends at white space, a quote, <>, ';', ',' or ')')."""
+    """text with every URL in it, from its scheme to the next white space (whatever punctuation it holds: the
+    punctuation that follows it is dropped too), reduced to sanitize_url's scheme://hostname."""
     import re
     global URL_RE
-    URL_RE = URL_RE or re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>;,)]+")
+    URL_RE = URL_RE or re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
     return URL_RE.sub(lambda m: sanitize_url(m.group(0)), str(text))
 
 
