@@ -910,9 +910,13 @@ class MapData:
                         ok = ok and not isinstance(ar, StandIn) and (
                             built is None or layer != "roads" or not len(other)
                             or other.__dict__.get("_lanes_built") == built)
-                        # (kept only from whole reads, Rule K: ok, the memo's scope saveable and the layer not marked
-                        # a stand-in or short; ok alone stays what ctx and stand_in say, so no decode's bytes change)
-                        if ok and revisit.saveable(rd) and _lane_context_whole(other):
+                        # (kept only from whole reads: ok, the memo scope's own inputs complete (its reads' faults,
+                        # lidar faults and untils, its pool tasks' taken too; not revisit.saveable: a fault of the
+                        # process's from another thread meanwhile, an unrelated shard's, is no input of this layer and
+                        # kept it out, so the next decode read it again in that source's cooldown, a stand-in: Codex
+                        # r1, as dem's and deckseat's inputs_complete) and the layer not marked a stand-in or short;
+                        # ok alone stays what ctx and stand_in say, so no decode's bytes change)
+                        if ok and rd.inputs_complete and _lane_context_whole(other):
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:

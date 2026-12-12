@@ -6,8 +6,11 @@ stand-in or short. The decode that made it is marked by its own scope as before,
 next to that neighbour took the entry from the memo with no expiry and no fault, so it could be stored as clean.
 
 Now the neighbour's reads and joins run in the memo's own scope (revisit.scope(local=True)) and the entry is kept only
-when that scope is saveable and the layer whole; what ctx and stand_in say (what the decode's own bytes depend on) is
-unchanged. Fail before the fix (c48da644f): Short (both tests), Controls.test_short_reads_take_no_room and
+when that scope's own inputs are complete (Build.inputs_complete: no fault, lidar fault or until of its own reads; a
+fault of the process's from another thread meanwhile does not count: ProcessFault, Codex r1 on 5073c5089) and the
+layer whole; what ctx and stand_in say (what the decode's own bytes depend on) is unchanged.
+ProcessFault.test_process_fault_meanwhile_does_not_block_a_whole_neighbour fails on 5073c5089 (and passed on
+c48da644f). Fail before the fix (c48da644f): Short (both tests), Controls.test_short_reads_take_no_room and
 Controls.test_orders_converge (the short-then-clean order kept the short layer). Pass before and after (guards):
 test_clean_kept_and_served_from_memo, test_memory_bound_clean, test_concurrent_clean_asks.
 
@@ -86,6 +89,12 @@ class LaneTags:
             revisit.expires(time.time() + TTL_S)
         elif m == "lidar_lanes":
             revisit.fault(lidar=True)
+        elif m == "orphan_lanes":
+            # (an unrelated background shard fetch failed in another thread meanwhile: a fault of the process's,
+            # not of this join's reads; that thread is covered by no scope: revisit._uncovered)
+            t = threading.Thread(target=revisit.fault, name="shard-warm")
+            t.start()
+            t.join()
         return None
 
 
@@ -101,6 +110,9 @@ def make_md(script):
             revisit.expires(time.time() + TTL_S)
         elif m == "fault_here_osm":
             revisit.fault(here=True)
+        elif m == "osm_standin":
+            # (the shard source in cooldown after that failure: the Layercake fallback, without the lane counts)
+            return other, False, False
         return other, True, False       # (ok: the join says the run's build: only the scope knows it was short)
     md._osm_join = osm_join
 
@@ -241,6 +253,41 @@ class Short(Patched):
         srcs = list(self.kept_srcs().values())
         self.assertEqual(len(srcs), 1)
         return srcs[0][1]
+
+
+class ProcessFault(Patched):
+    def test_process_fault_meanwhile_does_not_block_a_whole_neighbour(self):
+        """Codex r1 on 5073c5089 (P2): a fault of the process's (an unrelated background shard failure in another
+        thread) while a whole neighbour is joined must not keep it out of the memo. 5073c5089 gated on
+        revisit.saveable, which counts the process's faults: the neighbour was read again by the next decode, which
+        (the shard source in cooldown meanwhile) got the stand-in join: the ramp mouth's geometry changed. Fails on
+        5073c5089; on c48da644f (no gate) it passed."""
+        own = str(owner_of(0))
+        f0 = revisit.faults()
+        ctx, bad, rd = self.run_decode(0, "orphan_lanes")
+        self.assertGreater(revisit.faults(), f0, "the fixture: the other thread's fault was said")
+        self.assertEqual((ctx, bad), ([(own, True)], []), "the decode's ctx / stand_in unchanged")
+        self.assertEqual([v[1] for v in self.kept_srcs().values()], ["orphan_lanes"],
+                         "the whole neighbour kept despite the process's fault meanwhile")
+        ctx2, bad2, _rd2 = self.run_decode(0, "osm_standin")
+        self.assertEqual(self.script.reads, 1, "the next decode served from the memo, not read again")
+        self.assertEqual((ctx2, bad2), ([(own, True)], []), "the next decode: the whole neighbour, not a stand-in")
+
+    def test_process_fault_and_a_short_read_still_not_kept(self):
+        """(guard) a short read of this join's own is not kept, a process fault meanwhile or not."""
+        self.script.mode = ""
+        own = str(owner_of(0))
+
+        def both(feats, key):
+            t = threading.Thread(target=revisit.fault)
+            t.start()
+            t.join()
+            revisit.expires(time.time() + TTL_S)
+            return None
+        self.md.lane_tags.join = both
+        ctx, bad, rd = self.run_decode(0, "")
+        self.assertEqual((ctx, bad), ([(own, True)], []))
+        self.assertEqual(self.kept_srcs(), {})
 
 
 class Controls(Patched):
