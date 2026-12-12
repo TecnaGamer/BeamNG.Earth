@@ -2239,6 +2239,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     guardrail_rows = guardrail_rows + _kantstolpe_rows(frame, near_roads, box, elev, country, guardrail_rows, tx, ty)
     guardrail_rows = guardrail_rows + _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, _s.widths, left_hand,
                                                  country, tx, ty, wide)
+    try:                            # (no barrier module across a road's or a deck's lanes, whatever made it)
+        guardrail_rows, _n = guardrailsmod.lane_clear(guardrail_rows, guardrail_decks, near_roads)
+        if _n:
+            log.info("guardrails: tile %s_%s: %d barrier module(s) across a carriageway's lanes left out", tx, ty, _n)
+    except Exception as ex:
+        log.warning("guardrail lane check: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
     mark("medians")
     for finish in roadside_jobs:
         finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
@@ -2727,6 +2733,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     import deckseat
     deck_key = ("profiled-deck-slab-v1",) if _profiled_deck_slabs() else ()
     deck_key += ("guardrail-deck-lanes-v1",)     # (the rails across a deck's lanes dropped, tq337)
+    deck_key += ("guardrail-lane-clear-v1",)     # (every barrier row across a ground road's or deck's lanes dropped)
     if deckseat.active():
         import heightmap
         deck_key += (("local-seat-content", deckseat.FORMAT, float(heightmap.SQUARE)),)

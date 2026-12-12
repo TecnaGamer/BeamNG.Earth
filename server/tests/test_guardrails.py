@@ -703,6 +703,103 @@ class GuardrailDeckLaneTest(unittest.TestCase):
             self.assertEqual(a, b)
 
 
+class GuardrailLaneClearTest(unittest.TestCase):
+    """lane_clear, the last check on a tile's barrier rows: no module across the lanes of a ground road or a deck at its
+    own height, whatever made it. Paired: each case it drops has a twin it keeps."""
+
+    BOX = GuardrailDeckLaneTest.BOX
+
+    def setUp(self):
+        self.lanes = GuardrailDeckLaneTest()
+        self.lanes.setUp()
+
+    @staticmethod
+    def ground_road(xy, width=12.0, z=0.0):
+        spec = roads.Spec(width=width, kind="paved", urban=False, cls="motorway", oneway=True)
+        xy = np.asarray(xy, np.float64)
+        return ("road", spec, np.column_stack((xy, np.full(len(xy), z))), 0.0)
+
+    @staticmethod
+    def level(road):
+        return {"n": road[2], "w": road[1].width}
+
+    def test_a_mapped_rail_across_a_ground_road_at_a_skew_is_dropped_in_its_lanes_only(self):
+        # (the ground mode's own road test leaves out roads within 41 deg of the rail: these stood in the lanes)
+        road = self.ground_road([[-100.0, 0.0], [300.0, 0.0]])
+        for theta in (20.0, 30.0, 40.0):
+            rows = self.lanes.rows(self.lanes.line(100.0, theta, 30.0), [], ground=0.0, roads_=[road])
+            inside = self.lanes.in_lanes(rows, [self.level(road)])
+            self.assertTrue(inside, theta)                                   # (the gap this closes)
+            kept, n = guardrails.lane_clear(rows, [], [road])
+            self.assertEqual(self.lanes.in_lanes(kept, [self.level(road)]), [], theta)
+            self.assertEqual(n, len(rows) - len(kept))
+            self.assertEqual(n, len(inside), theta)                          # the rest of the rail stands
+        edge = self.lanes.rows([[20.0, 6.5], [180.0, 6.5]], [], ground=0.0, roads_=[road])
+        self.assertGreater(len(edge), 40)
+        self.assertEqual(guardrails.lane_clear(edge, [], [road]), (edge, 0))
+
+    def test_under_an_overpass_the_ground_road_is_cleared_and_the_deck_rail_kept(self):
+        road = self.ground_road([[-100.0, 0.0], [300.0, 0.0]], width=18.0)
+        deck = {"n": [[100.0, -80.0, 7.0], [100.0, 80.0, 7.0]], "w": 8.0}          # the overpass, 7 m up
+        d = np.array([np.cos(np.radians(25.0)), np.sin(np.radians(25.0))])
+        under = self.make_row(0, np.array([100.0, 0.0]), d, 0.0)                    # on the road, under the deck
+        beside = self.make_row(0, np.array([100.0, 9.5]), np.array([1.0, 0.0]), 0.0)   # its edge rail, under the deck
+        on_deck = self.make_row(0, np.array([100.0, 0.0]), np.array([0.0, 1.0]), 7.0)  # the deck's centre rail
+        kept, n = guardrails.lane_clear([under, beside, on_deck], [deck], [road])
+        self.assertEqual(n, 1)
+        self.assertEqual(kept, [beside, on_deck])
+
+    def test_a_median_rail_between_overlapping_outlines_is_kept(self):
+        a = self.ground_road([[-100.0, -6.0], [300.0, -6.0]], width=14.0)
+        b = self.ground_road([[-100.0, 6.0], [300.0, 6.0]], width=14.0)
+        row = self.make_row(guardrails.G_JERSEY, np.array([100.0, 0.0]), np.array([1.0, 0.0]), 0.0)
+        self.assertEqual(guardrails.lane_clear([row], [], [a, b]), ([row], 0))
+
+    def test_every_barrier_kind_is_judged_and_posts_and_signs_pass(self):
+        import euguardrails
+        road = self.ground_road([[-100.0, 0.0], [300.0, 0.0]])
+        across = np.array([0.0, 1.0])
+        eu = len(guardrails.STOCK_GROUPS) + euguardrails.GROUPS.index("guardrail_eu_a_red_run")
+        for group in (0, 1, 2, 3, guardrails.G_JERSEY, guardrails.G_JERSEY_END, guardrails.G_CABLE, eu, eu + 1):
+            row = self.make_row(group, np.array([100.0, 0.0]), across, 0.0)
+            self.assertEqual(guardrails.lane_clear([row], [], [road])[1], 1, group)
+        for group in (9, guardrails.GROUPS.index("se_e9")):                   # a post, a sign
+            row = self.make_row(group, np.array([100.0, 0.0]), across, 0.0)
+            self.assertEqual(guardrails.lane_clear([row], [], [road]), ([row], 0))
+
+    def test_a_cap_is_tested_on_its_own_short_line(self):
+        road = self.ground_road([[-100.0, 0.0], [300.0, 0.0]], width=12.0)
+        along_y = np.array([0.0, 1.0])
+        # 6.6 m off the line: a run's 3 m reaches 5.1 m (in the lanes), a cap's 1.5 m only 5.85 m (not 0.3 m inside)
+        run = self.make_row(0, np.array([100.0, 6.6]), along_y, 0.0)
+        cap = self.make_row(1, np.array([100.0, 6.6]), along_y, 0.0)
+        self.assertEqual(guardrails.lane_clear([run, cap], [], [road]), ([cap], 1))
+
+    def test_the_batched_test_matches_the_single_one(self):
+        rng = np.random.default_rng(7)
+        decks = [{"n": [[0.0, 0.0, 0.0], [200.0, 10.0, 1.0], [300.0, 60.0, 2.0]], "w": 12.0},
+                 {"n": [[150.0, -100.0, 7.0], [140.0, 100.0, 7.5]], "w": 9.0}]
+        lsegs = guardrails._deck_level_segments(decks)
+        a = rng.uniform(-20.0, 320.0, (400, 2))
+        b = a + rng.normal(0.0, 1.0, (400, 2)) * 2.0
+        za = rng.choice([0.5, 1.0, 7.0, 4.0], 400)
+        zb = za + rng.normal(0.0, 0.2, 400)
+        many = guardrails._across_deck_lanes_many(a, b, za, zb, lsegs)
+        one = [guardrails._across_deck_lanes(a[i], b[i], za[i], zb[i], lsegs) for i in range(400)]
+        self.assertEqual(list(many), one)
+        self.assertTrue(many.any() and not many.all())
+        order = rng.permutation(400)
+        np.testing.assert_array_equal(guardrails._across_deck_lanes_many(a[order], b[order], za[order], zb[order],
+                                                                        lsegs), many[order])
+
+    @staticmethod
+    def make_row(group, p, d, z):
+        d = np.asarray(d, np.float64) / np.hypot(*d)
+        f, back, up = [d[0], d[1], 0.0], [-d[1], d[0], 0.0], [0.0, 0.0, 1.0]
+        c0, c1 = (back, f) if group in (guardrails.G_JERSEY, guardrails.G_JERSEY_END) else (f, back)
+        return [group, float(p[0]), float(p[1]), float(z), 0.0, 0.0, 0.9, 0.5, *c0, *c1, *up]
+
+
 class BridgeRailTest(unittest.TestCase):
     def runs(self, z1=20.0):
         deck = {"m": "road_asphalt_2lane", "w": 8.0, "tl": 11.0, "p": 20,
