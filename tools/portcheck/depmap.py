@@ -152,11 +152,14 @@ def report(server):
     host_dispatch = {'earthd.Server._signs_in_pool', 'earthd.Server._signs_here'}
     # A host method extracted from an entry (the in-process road tile) is that entry's own body, not an API
     # behind it: its edges count as the caller's. (Dropped with the other host edges, the entry kept 3 of 97.)
-    own = {'earthd.Server._roads_tile_here'}
+    own = {'earthd.Server.build_roads_tile': 'earthd.Server._roads_tile_here'}
+    stale = sorted(f'{c} -> {h}' for c, h in own.items() if c not in nodes or h not in nodes or h not in edges[c])
+    if stale:
+        raise ValueError(f'extracted entry helpers missing or not called (stale allowlist): {stale}')
     host = {name: {n for n in edges[name] if not n.startswith('earthd.') or n in host_dispatch}
             for name in nodes if name.startswith('earthd.')}
     for name in host:
-        edges[name] = host[name].union(*(host[h] for h in edges[name] & own if h in host))
+        edges[name] = host[name].union(*(host[h] for c, h in own.items() if c == name))
     for name in nodes:
         if name.startswith(('roads.road_specs', 'roads.level_ranges', 'roads.bridge_specs')):
             edges[name].clear()

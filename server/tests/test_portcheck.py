@@ -708,23 +708,32 @@ class ScriptHookTest(Base):
 
 
 class DepmapTest(Base):
-    def test_extracted_entry_helper_keeps_edges(self):
-        """build_roads_tile's in-process body lives in Server._roads_tile_here: its edges are the entry's."""
+    def _srv(self, helper="_roads_tile_here", call="_roads_tile_here"):
         srv = Path(self.tmp) / "server"
-        srv.mkdir()
+        srv.mkdir(exist_ok=True)
         roots = "".join(f"    def {n}(self):\n        pass\n" for n in
                         ("build_roads_geo", "build_signs_tile", "build_veg_geo", "build_veg_tile"))
         (srv / "earthd.py").write_text(
-            "import roads\nclass Server:\n" + roots +
-            "    def build_roads_tile(self):\n        return Server._roads_tile_here(self)\n"
-            "    def _roads_tile_here(self):\n        return roads.build_tile()\n"
-            "    def other_host_api(self):\n        return roads.build_tile()\n", encoding="utf-8")
+            "import roads\nimport towns\nclass Server:\n" + roots +
+            f"    def build_roads_tile(self):\n        self.other_host_api()\n        return Server.{call}(self)\n"
+            f"    def {helper}(self):\n        return roads.build_tile()\n"
+            "    def other_host_api(self):\n        return towns.host_only()\n", encoding="utf-8")
         (srv / "roads.py").write_text("def build_tile():\n    return 1\n", encoding="utf-8")
-        text = depmap.report(srv)
+        (srv / "towns.py").write_text("def host_only():\n    return 1\n", encoding="utf-8")
+        return srv
+
+    def test_extracted_entry_helper_keeps_edges(self):
+        """build_roads_tile's in-process body lives in Server._roads_tile_here: its edges are the entry's."""
+        text = depmap.report(self._srv())
         line = next((x for x in text.splitlines() if x.startswith("- `earthd.Server.build_roads_tile`")), "")
         self.assertIn("roads.build_tile", line)
-        # the helper is an entry's body only: other host methods still stop at the host boundary
-        self.assertNotIn("other_host_api", text.split("## Production call graph")[1])
+        # the helper is an entry's body only: a called host method still stops at the host boundary
+        self.assertNotIn("towns.host_only", text)
+
+    def test_stale_allowlist_fails_loudly(self):
+        for kw in ({"helper": "_renamed"}, {"helper": "_renamed", "call": "_renamed"}):
+            with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, "stale allowlist"):
+                depmap.report(self._srv(**kw))
 
 
 if __name__ == "__main__":
