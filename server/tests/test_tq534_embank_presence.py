@@ -258,5 +258,50 @@ class T6PlansKeyMoves(unittest.TestCase):
         self.assertEqual(revisit.keyed_value("BNE_ROADSYS_EMBANK", "on"), "BNE_ROADSYS_EMBANK=on@v1")
 
 
+class Fetcher404Expiring(Fetcher):
+    """A remembered 404 (a pinned archive's miss) for every tile while alive; after it expires the endpoint serves
+    the tiles in has."""
+
+    alive = True
+
+    def miss_alive(self, path, url):
+        return self.alive
+
+
+class T7EndpointSessionNotAuthoritative(RealDem):
+    """(Codex e1 P1) In an endpoint session the live endpoint is the source: a z16 miss about to expire answers None
+    before it is reached, a worker asking after expiry gets the endpoint's bytes. Neither answer may be kept: the
+    probe faults the reading build (its lines and plan not kept) and nothing is memoised, before and after expiry."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(demmod, "ENDPOINT_RELEASE", None)     # (the endpoint publishes no release)
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(revisit, "endpoint_session", lambda: True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _probe_lines(self, f):
+        d = self.dem(f)
+        d.sample = FakeDem.sample.__get__(d)          # (the same decoded fine heights in both workers)
+        d.sample_raw12 = FakeDem.sample_raw12.__get__(d)
+        a, b, c = _patches()
+        with a, b, c:
+            fld = _field(d)
+            with revisit.scope() as plan:
+                fld._lines(mapcells.cell_of(LAT, LON))
+        return d, fld, plan
+
+    def test_miss_crossing_expiry(self):
+        f = Fetcher404Expiring({tile_of(16)})
+        for alive in (True, False):         # (worker A before the miss expires, worker B after)
+            f.alive = alive
+            d, fld, plan = self._probe_lines(f)
+            self.assertFalse(plan.complete, f"miss alive={alive}: the plan read a non-authoritative answer")
+            self.assertEqual(fld.cells, {}, f"miss alive={alive}: the cell's lines are not kept")
+            self.assertEqual(getattr(d, "_deep_memo", {}), {}, f"miss alive={alive}: nothing memoised")
+
+
 if __name__ == "__main__":
     unittest.main()

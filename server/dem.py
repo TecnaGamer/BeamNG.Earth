@@ -2108,11 +2108,17 @@ class Dem:
         in the file list, or a 404), the first tile there answers; the fine sample that read them before leaves no
         request. Never which raw files this disk holds (tq534: the same map gave a 2 m road embankment on a cold cache
         and none on a warm one, under one plan key). A failed probe faults the reading build (its point read as no
-        lidar) and is not kept; each clean answer kept per (release, tile) for the process."""
+        lidar) and is not kept; each clean answer kept per (release, tile) for the process. In an endpoint session
+        (revisit.endpoint_session: the live endpoint, no pinned release) no answer is authoritative (a remembered miss
+        about to expire says None, the endpoint a moment later bytes: Codex e1): never kept, and the reading build is
+        faulted (a short read, as _partial's unpinned stand-in elsewhere), so no line or plan made on it is kept."""
         lat = np.asarray(lat, np.float64).ravel()
         lon = np.asarray(lon, np.float64).ravel()
         out = np.zeros(len(lat), bool)
-        memo = self.__dict__.setdefault("_deep_memo", {})
+        unpinned = revisit.endpoint_session()
+        if unpinned and len(lat):
+            revisit.fault(here=True)
+        memo = {} if unpinned else self.__dict__.setdefault("_deep_memo", {})
         rel = self.release
         top = max(MAX_ZOOM, FINE_ZOOM)
         n = 2 ** top
@@ -2131,7 +2137,7 @@ class Dem:
                         except netfetch.FetchError:
                             revisit.fault(here=True)        # (read short: the build is not kept)
                             got = False
-                    if rd.inputs_complete:
+                    if rd.inputs_complete and not unpinned:
                         if len(memo) > 65536:
                             memo.clear()
                         memo[key] = got
