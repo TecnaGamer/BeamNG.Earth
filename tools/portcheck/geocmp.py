@@ -10,8 +10,9 @@ one side only; a miss on both sides that is not the same allowed miss (ALLOWED_M
 same kind and reason); a built tile without its mandatory files (build.MANDATORY_FILES); a tile inventory that is not
 K tiles, the same on both sides; a tile complete on one side only; the skin's surface_until set on one side only; a
 temp folder name in a file's bytes; a network attempt in either build; an index that does not match its files; a
-place with no tiles index; an index format other than build.py's (v 2; --legacy SIDE reads a tq516 r0 index on
-that side: its error "DemUnavailable: ..." a miss, flagged); a comparison that covered zero
+place with no tiles index; tiles not from the build that published the OUT's plans (the index's build token vs
+OUT/plans/<place>/index.json's); an index format other than build.py's (v 2; --legacy SIDE reads a tq516 r0 index on
+that side: its error "DemUnavailable: ..." a miss, its build not checked, flagged); a comparison that covered zero
 tile bytes. Flagged, not a finding (FLAG lines): a tile short on both sides (an input the corpus lacks, e.g. ESA
 WorldCover: its bytes are still compared), the same allowed miss on both sides (listed), why_not or fault counts
 differing. The last line says what was compared: "compared N files / M bytes in T tiles (S short, D allowed-DEM-miss)".
@@ -36,7 +37,8 @@ def main(argv=None):
     ap.add_argument("b")
     ap.add_argument("--places", default="")
     ap.add_argument("--show", type=int, default=20)
-    ap.add_argument("--legacy", choices=("A", "B"), help="that side's tiles indexes are tq516 r0's (no format, a DEM miss as error \"DemUnavailable: ...\"): read as such, flagged")
+    ap.add_argument("--legacy", choices=("A", "B"), help="that side's tiles indexes are tq516 r0's (no format, no "
+                    "build token, a DEM miss as error \"DemUnavailable: ...\"): read as such, flagged")
     a = ap.parse_args(argv)
     with pcommon.comparing(a.a, a.b):
         return compare(a)
@@ -59,8 +61,8 @@ def cdae_hint(pa, pb):
 
 def upgrade_legacy(index):
     """A tq516 r0 tiles index read as v 2 (a copy): outcome from error (None: built; "DemUnavailable: reason": the
-    miss; else failed)."""
-    out = dict(index, v=FORMAT, tiles={})
+    miss; else failed), build None."""
+    out = dict(index, v=FORMAT, build=None, tiles={})
     for key, t in (index.get("tiles") or {}).items():
         t = dict(t)
         err = t.get("error")
@@ -146,6 +148,12 @@ def tile_diff(key, u, v):
     return diffs, flags, "built"
 
 
+def published_build(root, name):
+    """The build token of root's published plans of place name (None: no plans index)."""
+    p = os.path.join(root, "plans", name, "index.json")
+    return pcommon.read_json(p).get("build") if os.path.isfile(p) else None
+
+
 def compare(a):
     rep = pcommon.Report("tiles", a.show)
     flags = []
@@ -158,16 +166,19 @@ def compare(a):
         if None in idx:
             rep.item(name, [f"no tiles index on {side}" for side, x in zip("AB", idx) if x is None])
             continue
-        for i, side in enumerate("AB"):
+        for i, (side, root) in enumerate((("A", a.a), ("B", a.b))):
             x, errors = idx[i], []
             if a.legacy == side:
                 if x.get("v") is None:
                     idx[i] = x = upgrade_legacy(x)
-                    flags.append(f"FLAG {name} {side}: legacy index (tq516 r0)")
+                    flags.append(f"FLAG {name} {side}: legacy index (tq516 r0): its build not checked against the plans")
                 else:
                     errors.append(f"--legacy {side}: the index is format {x.get('v')}, not legacy")
             elif x.get("v") != FORMAT:
                 errors.append(f"tiles index format {x.get('v')!r}, not {FORMAT} (a tq516 r0 index: --legacy {side})")
+            elif x.get("build") is None or x.get("build") != published_build(root, name):
+                errors.append(f"tiles not from the build that published {side}'s plans (tiles {x.get('build')!r}, "
+                              f"plans {published_build(root, name)!r})")
             if x.get("network"):
                 errors.append(f"network attempt(s): {x['network'][:3]}")
             errors += inventory_errors(x)

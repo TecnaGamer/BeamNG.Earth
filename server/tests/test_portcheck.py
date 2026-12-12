@@ -712,7 +712,8 @@ class GeoTilesTest(Base):
     """build.py --tiles K's outputs (OUT/tiles/<place>: the served road geotiles' files and index.json) compared by
     geocmp.py: identical trees pass; a byte moved, a tile or file on one side only, a tile short on one side only, a
     network attempt or a temp path in the bytes fail; a tile short on both sides is compared and flagged; a build
-    failure fails (even on both sides), the same DEM miss on both sides is allowed, zero tile bytes compared fails."""
+    failure fails (even on both sides), the same DEM miss on both sides is allowed, zero tile bytes compared fails; tiles
+    count only from the build that published the OUT's plans."""
     KEY = "g17_10_20"
     MISS = {"kind": "DemUnavailable", "reason": "DEM tile 15/1/2: Mapterhorn: offline: https://tiles.example/15/1/2.webp"}
 
@@ -903,13 +904,27 @@ class GeoTilesTest(Base):
         self.assertEqual(build.unnamed_files(d, {self.KEY: {"files": {f"rg_{self.KEY}.json": "x"}}}),
                          ["notes.txt", "rg_g17_1_1.json"])
 
+    def test_stale_tiles_fail(self):
+        # (Codex r1 P2: tiles count only from the build that published the OUT's plans)
+        for r in (self.a, self.b):
+            self.tile(r)
+        pcommon.write_json(os.path.join(self.b, "plans", "p", "index.json"), {"place": "p", "build": "build-2"})
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiles not from the build that published B's plans", out)
+        os.remove(os.path.join(self.b, "plans", "p", "index.json"))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiles not from the build that published B's plans", out)
+
     def test_legacy_index(self):
         for r in (self.a, self.b):
             self.tile(r)
             self.tile(r, key="g17_10_21", miss=self.MISS)
         path = os.path.join(self.b, "tiles", "p", "index.json")
         index = pcommon.read_json(path)     # (as tq516 r0 wrote it: no v, no build, no outcome / miss)
-        index.pop("v")
+        for k in ("v", "build"):
+            index.pop(k)
         for key, t in index["tiles"].items():
             o = t.pop("outcome")
             m = t.pop("miss")
@@ -926,6 +941,51 @@ class GeoTilesTest(Base):
         t["error"] = "TypeError: x"
         pcommon.write_json(path, index)
         self.assertEqual(self.cmp("--legacy", "B")[0], 1)
+
+    def test_rebuild_without_tiles_clears_them(self):
+        # (Codex r1 P2 witness: B rebuilt into the same OUT without --tiles kept its old tiles, geocmp exit 0)
+        import subprocess
+        name = sorted(pcommon.corpus()["places"])[0]
+        cache = os.path.join(self.tmp, "cache")
+        os.makedirs(cache)
+
+        def child(cmd, stdout=None, stderr=None):
+            stage = cmd[cmd.index("--out") + 1]
+            token = cmd[cmd.index("--build-token") + 1] if "--build-token" in cmd else None
+            pcommon.write_json(os.path.join(stage, "plans", name, "index.json"), {"place": name, "build": token})
+            os.makedirs(os.path.join(stage, "facts", name), exist_ok=True)
+            if "--tiles" in cmd:
+                d = os.path.join(stage, "tiles", name)
+                os.makedirs(d)
+                files = {}
+                for n in (f"rg_{self.KEY}.json", f"rg_{self.KEY}.skin.pkl"):
+                    Path(d, n).write_bytes(b"{}")
+                    files[n] = build.sha1(b"{}")
+                pcommon.write_json(os.path.join(d, "index.json"), {
+                    "v": 2, "place": name, "build": token, "k": 1, "order": [self.KEY], "network": [], "tiles": {
+                        self.KEY: {"outcome": "built", "miss": None, "error": None, "complete": True, "why_not": "",
+                                   "faults": 0, "files": files, "surface_until": "unset", "leaks": []}}})
+            stdout.write(f"{name}: made\n")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        def run(out, tiles):
+            os.makedirs(out, exist_ok=True)
+            a = mock.Mock(online=False, places=name, cache=cache, out=out, server_dir=self.tmp, stage_share=None,
+                          revisit="frozen", tiles=tiles, fanout=None, warm=None, script=None)
+            with tempfile.TemporaryDirectory(prefix=".portcheck-build-", dir=out) as stage, \
+                    mock.patch.object(build.subprocess, "run", child), \
+                    mock.patch.object(pcommon, "work_copy", lambda c, d: os.makedirs(d) or d), redirect_stdout(io.StringIO()):
+                self.assertEqual(build.build(a, stage), 0)
+        run(self.a, 1)
+        run(self.b, 1)
+        cmp = [self.a, self.b, "--places", name]
+        code, out = quiet(geocmp.main, cmp)
+        self.assertEqual(code, 0, out)
+        run(self.b, None)
+        self.assertFalse(os.path.exists(os.path.join(self.b, "tiles", name)))
+        code, out = quiet(geocmp.main, cmp)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no tiles index on B", out)
 
     def test_build_tiles_outcomes(self):
         # (Codex r1 P1: only the expected DEM miss is a no-files tile; a crash, no content or a missing mandatory file

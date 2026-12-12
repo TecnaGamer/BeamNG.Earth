@@ -66,11 +66,13 @@ N z17 road geotiles nearest the place's point (tile centres, from the 5x5 round 
 served content built as the road-tile pool builds it (blockworker.roads_geo, content only: skin off, the place's
 point the anchor, left_hand / mph off, buildings and gas stations on, the probe's and tests/roadgeo_content.py's
 call) into OUT/tiles/<place>/ (rg_<key>.json, rg_<key>_<what>.cdae, rg_<key>.skin.pkl) with index.json:
-{v: 2, place, k, order, tiles: {key: {outcome, miss, error, complete, why_not, faults, files: {name: sha1}, n,
+{v: 2, place, build, k, order, tiles: {key: {outcome, miss, error, complete, why_not, faults, files: {name: sha1}, n,
 surface_until, leaks, offline, seconds}}, unnamed, network, beside, env}. outcome: "built" (content and the mandatory
 files MANDATORY_FILES), "miss" (the one expected no-files tile: a DEM tile the corpus lacks, dem.DemUnavailable;
 miss = {kind, reason}) or "failed" (any other exception, no content, a mandatory file missing, files left by a miss:
-error says which; geocmp: a finding even on both sides). unnamed: files in the folder no tile names. The child runs
+error says which; geocmp: a finding even on both sides). build: the build's token (build() makes one per place
+build), also in OUT/plans/<place>/index.json: geocmp counts tiles only from the build that published the OUT's plans,
+and a rebuild without --tiles removes OUT/tiles/<place>. unnamed: files in the folder no tile names. The child runs
 with TILE_ENV (3dmr and the NYC shards off: they download whatever --offline says; revisit sites on, so why_not names
 them) and a socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
 create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP
@@ -383,6 +385,7 @@ def child(a):
     import npyguard         # (as earthd: numpy's AVX-512 kernels held back, before numpy is imported)
     npyguard.apply()
     os.environ["BNGE_PLAN_RUN"] = a.run or f"portcheck_{os.getpid()}_{int(time.time())}"
+    token = a.build_token or os.environ["BNGE_PLAN_RUN"]    # (this place build's: plans and tiles indexes)
     import logging
     import numpy as np
     import blockworker as bw
@@ -559,7 +562,8 @@ def child(a):
             cell = "_".join(map(str, key))
             shutil.copyfile(path, os.path.join(out_plans, cell + ".npz"))
             index[cell] = {"complete": complete and not os.path.exists(path + ".short")}
-    manifest = {"place": name, "cells": [str(k) for k in keys], "plans": index, "road_features": road_features,
+    manifest = {"place": name, "build": token, "cells": [str(k) for k in keys], "plans": index,
+                "road_features": road_features,
                 "plans_format": plancache.plans_format(), "facts_format": roads.FACTS_FORMAT,
                 "versions": versions, "seconds": round(time.time() - t0, 1),
                 "stage_share": bool(plancache.STAGE_ON), **({"fanout": fanout} if fanout else {})}
@@ -582,7 +586,7 @@ def child(a):
         tiles = build_tiles(a.tiles, place, out_tiles, bw, revisit, frame, seen)
         beside = sorted(n for n in os.listdir(os.path.dirname(out_tiles)) if n not in pcommon.corpus()["places"])
         pcommon.write_json(os.path.join(out_tiles, "index.json"), {
-            "v": 2, "place": name, "k": a.tiles, "order": list(tiles), "tiles": tiles,
+            "v": 2, "place": name, "build": token, "k": a.tiles, "order": list(tiles), "tiles": tiles,
             "unnamed": unnamed_files(out_tiles, tiles), "network": list(network), "beside": beside,
             "env": dict(TILE_ENV), "seconds": round(time.time() - t1, 1)})
         tiles_note = (f", tiles {sum(t['complete'] for t in tiles.values())}/{len(tiles)} complete "
@@ -768,6 +772,7 @@ def main():
     ap.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--cell", help=argparse.SUPPRESS)
     ap.add_argument("--run", help=argparse.SUPPRESS)
+    ap.add_argument("--build-token", help=argparse.SUPPRESS)
     ap.add_argument("--retry", help=argparse.SUPPRESS)
     ap.add_argument("--retry-round", type=int, default=0, help=argparse.SUPPRESS)
     ap.add_argument("--script-at", help=argparse.SUPPRESS)
@@ -866,8 +871,10 @@ def build(a, stage):
     warm1 = os.path.join(a.out, "warm1")
     try:
         for name, place in selected:
+            import uuid
             cmd = [sys.executable, os.path.abspath(__file__), "--one", "--places", name, "--cache", work, "--out",
-                   stage, "--server-dir", a.server_dir] + (["--online"] if a.online else []) \
+                   stage, "--server-dir", a.server_dir, "--build-token", f"{name}-{uuid.uuid4().hex}"] \
+                + (["--online"] if a.online else []) \
                 + (["--stage-share", a.stage_share] if a.stage_share else []) + ["--revisit", a.revisit] \
                 + (["--tiles", str(a.tiles)] if a.tiles else [])
             t0 = time.time()
@@ -916,6 +923,9 @@ def build(a, stage):
                 if r.returncode:        # (made, with conflicts between the processes: published to compare)
                     failed.append(name)
                 pcommon.publish_place(stage, a.out, name, ("plans", "facts") + (("tiles",) if a.tiles else ()))
+                if not a.tiles:     # (an earlier build's tiles: not this build's, never compared)
+                    import shutil
+                    shutil.rmtree(os.path.join(a.out, "tiles", name), ignore_errors=True)
                 os.remove(os.path.join(a.out, f"build-{name}.pending"))
     finally:
         if not a.online:
