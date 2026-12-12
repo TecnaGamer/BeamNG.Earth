@@ -76,7 +76,8 @@ and a rebuild without --tiles removes OUT/tiles/<place>. unnamed: files in the f
 with TILE_ENV (3dmr and the NYC shards off: they download whatever --offline says; revisit sites on, so why_not names
 them) and a socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
 create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP
-sends, native (Rust) networking and other processes are not seen. Normalised: the skin inputs'
+sends, native (Rust) networking and other processes are not seen. URLs recorded (offline refusals, errors, misses,
+why_not) keep scheme, host and path only (sanitize_text: no userinfo, port, query or fragment). Normalised: the skin inputs'
 surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's bytes
 (TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded and the next built.
 Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface classes are the offline stand-in's) are
@@ -111,6 +112,26 @@ TEMP_MARKS = (b".roadsg-", b".rg_g", b".portcheck-build-", b"bnge-rskin-")
 # (--tiles: a built geotile's files that must exist: its content json and its skin inputs, blockworker.geo_names)
 MANDATORY_FILES = ("rg_{key}.json", "rg_{key}.skin.pkl")
 ERROR_CHARS = 300
+URL_RE = None
+
+
+def sanitize_url(url):
+    """scheme://host/path of url: no userinfo, port, query or fragment (credentials never recorded)."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url)
+        host = u.hostname or ""
+    except ValueError:
+        return "<url>"
+    return f"{u.scheme}://{host}{u.path}"
+
+
+def sanitize_text(text):
+    """text with every URL in it reduced to sanitize_url's (a URL ends at white space, a quote, <>, ';', ',' or ')')."""
+    import re
+    global URL_RE
+    URL_RE = URL_RE or re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>;,)]+")
+    return URL_RE.sub(lambda m: sanitize_url(m.group(0)), str(text))
 
 
 def sha1(data):
@@ -200,12 +221,13 @@ def install_net_guard(got):
 
 
 def _offline_recorder(netfetch, seen):
-    """The URLs the offline fetcher refused (netfetch.Offline), tile numbers and hashes masked, noted in seen."""
+    """The URLs the offline fetcher refused (netfetch.Offline), sanitized (sanitize_text: no credentials), tile numbers
+    and hashes masked, noted in seen."""
     import re
     orig = netfetch.Offline.__init__
 
     def offline_noted(self, *a, **k):
-        seen.add(re.sub(r"[0-9]+/[0-9]+/[0-9]+|[0-9a-f]{8,}", "N", str(a[0]) if a else "")[:160])
+        seen.add(re.sub(r"[0-9]+/[0-9]+/[0-9]+|[0-9a-f]{8,}", "N", sanitize_text(a[0]) if a else "")[:160])
         orig(self, *a, **k)
     netfetch.Offline.__init__ = offline_noted
 
@@ -242,17 +264,17 @@ def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
         except dem.DemUnavailable as ex:    # (the expected miss: a DEM tile the corpus lacks; no files)
             kind = type(ex).__name__
             rec["outcome"] = "miss"
-            rec["miss"] = {"kind": kind, "reason": str(ex)[:ERROR_CHARS - len(kind) - 2]}
+            rec["miss"] = {"kind": kind, "reason": sanitize_text(ex)[:ERROR_CHARS - len(kind) - 2]}
         except Exception as ex:     # (recorded, a finding; the next tile built)
-            rec["error"] = f"{type(ex).__name__}: {ex}"[:ERROR_CHARS]
+            rec["error"] = sanitize_text(f"{type(ex).__name__}: {ex}")[:ERROR_CHARS]
         if f is not None:
-            rec["why_not"], rec["faults"] = f.why_not(), int(f.n + f.lidar)
+            rec["why_not"], rec["faults"] = sanitize_text(f.why_not()), int(f.n + f.lidar)
         skin = os.path.join(out_tiles, f"rg_{key}.skin.pkl")
         if os.path.isfile(skin):
             try:
                 rec["surface_until"] = normalise_skin(skin)
             except Exception as ex:
-                rec["error"] = rec["error"] or f"skin inputs unreadable: {type(ex).__name__}: {ex}"[:ERROR_CHARS]
+                rec["error"] = rec["error"] or sanitize_text(f"skin inputs unreadable: {type(ex).__name__}: {ex}")[:ERROR_CHARS]
         rec["files"], rec["leaks"] = tile_files(out_tiles, key)
         missing = [m.format(key=key) for m in MANDATORY_FILES if m.format(key=key) not in rec["files"]]
         if rec["outcome"] == "built" and (missing or rec["error"]):

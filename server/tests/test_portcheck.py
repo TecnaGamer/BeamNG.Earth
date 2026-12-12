@@ -989,7 +989,7 @@ class GeoTilesTest(Base):
 
     def test_build_tiles_outcomes(self):
         # (Codex r1 P1: only the expected DEM miss is a no-files tile; a crash, no content or a missing mandatory file
-        # is a failure recorded in the index)
+        # is a failure recorded in the index. P2: no URL credentials in what is recorded)
         import contextlib
         import pickle
         import types
@@ -1034,6 +1034,10 @@ class GeoTilesTest(Base):
         self.assertIn("no content", got[2]["error"])
         self.assertIn("mandatory file missing", got[3]["error"])
         self.assertIsNone(got[4]["error"])
+        text = json.dumps(tiles)
+        for bad in ("alice", "s3cret", "QTOKEN", "frag"):
+            self.assertNotIn(bad, text)
+        self.assertIn("https://tiles.example.org/15/1/2.webp", text)
 
     def test_network_and_leaks_fail(self):
         for r in (self.a, self.b):
@@ -1131,6 +1135,27 @@ class GeoTilesTest(Base):
                 build.main()
             self.assertEqual(cm.exception.code, 2)
             self.assertIn(says, err.getvalue())
+
+
+    def test_offline_urls_sanitised(self):
+        # (Codex r1 P2 witness: the offline recorder kept userinfo and a query token, written to the tile index)
+        import types
+
+        class Offline(Exception):
+            def __init__(self, msg, url=None, host=None):
+                super().__init__(msg)
+                self.url = url
+        fake = types.SimpleNamespace(Offline=Offline)
+        seen = set()
+        build._offline_recorder(fake, seen)
+        url = "https://alice:s3cret@tiles.example.org/a/b.png?token=QTOKEN&x=1#frag"
+        Offline(f"offline: {url}", url, "tiles.example.org")
+        text = " ".join(seen)
+        for bad in ("alice", "s3cret", "QTOKEN", "x=1", "frag"):
+            self.assertNotIn(bad, text)
+        self.assertIn("https://tiles.example.org/a/b.png", text)
+        self.assertEqual(build.sanitize_text(f"DEM: {url}; AWS: http://u@h.example:8080/p?q=1, done"),
+                         "DEM: https://tiles.example.org/a/b.png; AWS: http://h.example/p, done")
 
 
 class DepmapTest(Base):
