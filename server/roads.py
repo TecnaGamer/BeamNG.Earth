@@ -1176,7 +1176,8 @@ def _rows_load(st, raw, lvl, rule, short=False):
 
 def _cell_ranges(feats, load_only=False):
     """Every feature's raw and lengthened level ranges into feats' memos: from the shared facts, or (not load_only)
-    made here and kept there."""
+    made here and kept there. The thread that claims the layer ("busy", its record _ranges_claim) settles the claim
+    however its making ends (_ranges_settle)."""
     st = feats.__dict__
     if not load_only and st.get("_ranges_state") == "done":
         return                          # (done stays done until invalidate pops it: no lock for a rule layer's reads)
@@ -1188,6 +1189,29 @@ def _cell_ranges(feats, load_only=False):
         st["_ranges_state"] = "busy"
         if RANGE_OWNERS:
             st["_ranges_owner"] = threading.get_ident()     # (only its rows go into the memo while busy)
+        claim = st["_ranges_claim"] = [threading.get_ident(), None]
+    try:
+        _cell_ranges_claimed(feats, st, tried, load_only)
+    finally:
+        _ranges_settle(st, claim)
+
+
+def _ranges_settle(st, claim):
+    """The end of this thread's claim of the layer st's ranges (claim: its record, [thread, None]), made or not,
+    BaseException too: the record dropped, and a layer its claimant left "busy" (an exception between the claim and a
+    state write) said "failed". Readers take "failed" as dev's stuck "busy" (_cell_ranges returns, a reader makes its
+    own rows, grading._raw_lines reads it short), but it is owned by nobody. Terminal for the layer object (roadlanes'
+    invalidate pops it). Only the claimant writes a claimed layer's state and record (a reader of "busy" returns): no
+    lock (tq518 S5-c r1)."""
+    if st.get("_ranges_claim") is claim:
+        del st["_ranges_claim"]
+        if st.get("_ranges_state") == "busy":
+            st["_ranges_state"] = "failed"
+
+
+def _cell_ranges_claimed(feats, st, tried, load_only):
+    """_cell_ranges' body once this thread holds the layer's claim ("busy"): tried, the state it claimed from (None or
+    "loadable"). It leaves the state "done" or "loadable", or raises (_ranges_settle)."""
     if tried is None:
         mk = _ranges_mem_key(st)
         with _FACTS_LOCK:
