@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 import build  # noqa: E402
 import depmap  # noqa: E402
 import factcmp  # noqa: E402
+import geocmp  # noqa: E402
 import msgs  # noqa: E402
 import pcommon  # noqa: E402
 import plancmp  # noqa: E402
@@ -705,6 +706,194 @@ class ScriptHookTest(Base):
             build.main()
         self.assertIn("LAYER:short|roads:ttl[:SECONDS]", out.getvalue())
         self.assertNotIn("LAYER:short|ttl", out.getvalue())
+
+
+class GeoTilesTest(Base):
+    """build.py --tiles K's outputs (OUT/tiles/<place>: the served road geotiles' files and index.json) compared by
+    geocmp.py: identical trees pass; a byte moved, a tile or file on one side only, a tile short on one side only, a
+    network attempt or a temp path in the bytes fail; a tile short on both sides is compared and flagged."""
+    KEY = "g17_10_20"
+
+    def tile(self, root, key=KEY, deck=b"<v>1.0 2.0</v>", complete=True, why_not="", place="p", network=(),
+             error=None, leaks=(), surface_until="unset", faults=0):
+        d = os.path.join(root, "tiles", place)
+        os.makedirs(d, exist_ok=True)
+        files = {}
+        if error is None:
+            for name, data in ((f"rg_{key}.json", json.dumps({"h": "x", "key": key}).encode()),
+                               (f"rg_{key}_deck.cdae", b"<COLLADA>\n" + deck + b"\n</COLLADA>\n"),
+                               (f"rg_{key}.skin.pkl", b"\x80\x04N.")):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+                files[name] = build.sha1(data)
+        path = os.path.join(d, "index.json")
+        index = pcommon.read_json(path) if os.path.exists(path) else {"place": place, "k": 0, "tiles": {}, "network": []}
+        index["tiles"][key] = {"complete": complete, "why_not": why_not, "faults": faults, "files": files, "n": 1,
+                               "error": error, "surface_until": surface_until, "leaks": list(leaks), "offline": []}
+        index["k"] = len(index["tiles"])
+        index["network"] = list(network)
+        pcommon.write_json(path, index)
+
+    def cmp(self, *extra):
+        return quiet(geocmp.main, [self.a, self.b, "--places", "p", *extra])
+
+    def test_identical(self):
+        for r in (self.a, self.b):
+            self.tile(r)
+        code, out = self.cmp()
+        self.assertEqual(code, 0, out)
+        self.assertIn("tiles: 4 identical, 0 differ", out)      # (3 files and the tile's index entry)
+
+    def test_byte_moved(self):
+        self.tile(self.a)
+        self.tile(self.b, deck=b"<v>1.0 2.0000001</v>")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("rg_g17_10_20_deck.cdae", out)
+        self.assertIn("line 2", out)        # (a COLLADA file's first differing line is shown)
+
+    def test_tile_or_file_one_side(self):
+        for r in (self.a, self.b):
+            self.tile(r)
+        self.tile(self.b, key="g17_10_21")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)          # (1, not 2: a tile on one side only is a finding)
+        self.assertIn("g17_10_21: tile on one side only", out)
+        shutil.rmtree(os.path.join(self.b, "tiles"))
+        self.tile(self.b)
+        os.remove(os.path.join(self.b, "tiles", "p", f"rg_{self.KEY}_deck.cdae"))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("index does not match its files", out)
+        shutil.rmtree(os.path.join(self.b, "tiles"))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no tiles index", out)
+
+    def test_short_both_sides_flagged(self):
+        for r in (self.a, self.b):
+            self.tile(r, complete=False, why_not="surface.classes x754", faults=7)
+        code, out = self.cmp()
+        self.assertEqual(code, 0, out)
+        self.assertIn("FLAG p g17_10_20: short on both sides", out)
+        self.tile(self.b, complete=False, why_not="surface.classes x750", faults=9, deck=b"<v>9</v>")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)          # (still compared: the bytes moved)
+        self.assertIn("deck.cdae", out)
+        self.assertIn("why_not differs", out)
+
+    def test_short_one_side(self):
+        self.tile(self.a)
+        self.tile(self.b, complete=False, why_not="pmtiles._get x3")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("complete True vs False", out)
+
+    def test_build_error(self):
+        for r in (self.a, self.b):
+            self.tile(r, error="RuntimeError: no DEM", complete=False)
+        code, out = self.cmp()
+        self.assertEqual(code, 0, out)          # (the same failure on both sides: flagged, no bytes to compare)
+        self.assertIn("FLAG p g17_10_20: not built on both sides", out)
+        self.tile(self.b)
+        self.assertEqual(self.cmp()[0], 1)
+
+    def test_network_and_leaks_fail(self):
+        for r in (self.a, self.b):
+            self.tile(r)
+        self.tile(self.b, network=["connect ('example.org', 443)"])
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("network attempt", out)
+        self.tile(self.b, leaks=[f"rg_{self.KEY}.skin.pkl"])
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("temp path in the bytes", out)
+
+    def test_aliased_and_unfinished(self):
+        self.tile(self.a)
+        with self.assertRaises(SystemExit):
+            geocmp.main([self.a, self.a])
+        self.tile(self.b)
+        open(os.path.join(self.b, "build-p.pending"), "w").close()
+        with self.assertRaises(SystemExit):
+            quiet(geocmp.main, [self.a, self.b, "--places", "p"])
+
+    def test_surface_until_normalised(self):
+        import pickle
+        paths = []
+        for i, until in enumerate((1765500000.25, 1765599999.0, None)):
+            p = os.path.join(self.tmp, f"s{i}.skin.pkl")
+            with open(p, "wb") as f:
+                f.write(pickle.dumps({"chunks": [1, 2], "h": "abc", **({"surface_until": until} if until else {})},
+                                     protocol=4))
+            paths.append(p)
+        raw = Path(paths[2]).read_bytes()
+        self.assertEqual([build.normalise_skin(p) for p in paths], ["set", "set", "unset"])
+        self.assertEqual(Path(paths[0]).read_bytes(), Path(paths[1]).read_bytes())     # (only set / unset is kept)
+        self.assertEqual(Path(paths[2]).read_bytes(), raw)                             # (unset: the bytes as written)
+        self.assertEqual(pickle.loads(Path(paths[0]).read_bytes())["surface_until"], "set")
+
+    def test_tile_files_and_leaks(self):
+        d = os.path.join(self.tmp, "t")
+        os.makedirs(d)
+        Path(d, f"rg_{self.KEY}.json").write_bytes(b'{"a":1}')
+        Path(d, f"rg_{self.KEY}_deck.cdae").write_bytes(b"<x>/tmp/stage/.roadsg-abc/m.dae</x>")
+        Path(d, "rg_g17_10_21.json").write_bytes(b"{}")         # (another tile's: not this one's)
+        files, leaks = build.tile_files(d, self.KEY, [b".roadsg-", b".rg_g17_"])
+        self.assertEqual(sorted(files), [f"rg_{self.KEY}.json", f"rg_{self.KEY}_deck.cdae"])
+        self.assertEqual(files[f"rg_{self.KEY}.json"], build.sha1(b'{"a":1}'))
+        self.assertEqual(leaks, [f"rg_{self.KEY}_deck.cdae"])
+
+    def test_nearest_tiles(self):
+        # (the point at (0.2, 0.3) of tile (5, 5), tile x east, y south: the 2x2 block round it, nearest first)
+        def dist(x, y):
+            return ((x + 0.5 - 5.2) ** 2 + (y + 0.5 - 5.3) ** 2) ** 0.5
+        self.assertEqual(build.nearest_tiles(5, 5, 4, dist), [(5, 5), (4, 5), (5, 4), (4, 4)])
+        self.assertEqual(build.nearest_tiles(5, 5, 1, dist), [(5, 5)])
+        self.assertEqual(len(build.nearest_tiles(5, 5, 25, dist)), 25)
+        tie = build.nearest_tiles(5, 5, 3, lambda x, y: 0.0)      # (ties: by key, whatever the candidates' order)
+        self.assertEqual(tie, [(3, 3), (3, 4), (3, 5)])
+
+    def test_parse_tiles(self):
+        self.assertEqual(build.parse_tiles("K=4"), 4)
+        self.assertEqual(build.parse_tiles("2"), 2)
+        for bad in ("K=0", "K=26", "4x", "J=4", ""):
+            with self.assertRaises(ValueError):
+                build.parse_tiles(bad)
+
+    def test_net_guard(self):
+        import socket
+        orig = socket.create_connection
+        got = []
+        restore = build.install_net_guard(got)
+        try:
+            with self.assertRaises(OSError):
+                socket.create_connection(("example.org", 443), timeout=1)
+            with self.assertRaises(OSError):
+                socket.getaddrinfo("example.org", 443)
+            s = socket.socket()
+            try:
+                with self.assertRaises(OSError):
+                    s.connect(("127.0.0.1", 9))
+            finally:
+                s.close()
+        finally:
+            restore()
+        self.assertEqual([g.split(" ")[0] for g in got], ["create_connection", "getaddrinfo", "connect"])
+        self.assertIs(socket.create_connection, orig)       # (restored)
+
+    def test_cli_tiles_refused(self):
+        import contextlib
+        base = ["build.py", "--cache", os.path.join(self.tmp, "c"), "--out", os.path.join(self.tmp, "o"), "--tiles", "K=4"]
+        for extra, says in ((["--fanout", "forward"], "--tiles is one-process"), (["--online"], "--tiles is offline"),
+                            (["--tiles", "K=99"], "--tiles")):
+            err = io.StringIO()
+            with mock.patch.object(sys, "argv", base + extra), contextlib.redirect_stderr(err), \
+                    self.assertRaises(SystemExit) as cm:
+                build.main()
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn(says, err.getvalue())
 
 
 class DepmapTest(Base):

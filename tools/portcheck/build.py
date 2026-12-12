@@ -60,9 +60,25 @@ or provisional road input", no guard result (seen on fells_point, 2026-12-11). (
 a TTL answer is kept by every process alike: such a difference shows in plancmp / factcmp only, not as a conflict.
 Before S5-b the ttl hook swapped the layer after _cell_collect and said expires in the reader's thread, outside any
 decode: no layer-level fix could see it, the stand-in object carried no mark.)
+
+--tiles K=N (opt-in, one-process, offline; tq516 slice 1; geocmp.py): after a place's facts, in the same process, the
+N z17 road geotiles nearest the place's point (tile centres, from the 5x5 round its own tile; ties by key) get their
+served content built as the road-tile pool builds it (blockworker.roads_geo, content only: skin off, the place's
+point the anchor, left_hand / mph off, buildings and gas stations on, the probe's and tests/roadgeo_content.py's
+call) into OUT/tiles/<place>/ (rg_<key>.json, rg_<key>_<what>.cdae, rg_<key>.skin.pkl) with index.json:
+{place, k, order, tiles: {key: {complete, why_not, faults, files: {name: sha1}, n, error, surface_until, leaks,
+offline, seconds}}, network, beside, env}. The child runs with TILE_ENV (3dmr and the NYC shards off: they download
+whatever --offline says; revisit sites on, so why_not names them) and a socket guard: every network attempt (connect,
+getaddrinfo, create_connection; AF_UNIX passes) raises and is recorded in "network" (geocmp: a finding). Normalised:
+the skin inputs' surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's
+bytes (TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded (error) and the next built.
+Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface classes are the offline stand-in's) are
+expected offline: their bytes are still stable and compared between two trees (a regression guard, not a truth check).
 """
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -79,6 +95,145 @@ SHIFT_DEG = 1e-5            # (--script: the stand-in's coordinates moved, ~1 m)
 SHIFT_M = 1.0
 # (the stand-in keeps the layer's identity and hooks, never the real layer's memos)
 STAND_IN_KEYS = ("_bnge_cell", "_bnge_gradesep", "_bnge_joins", "_bnge_neighbours")
+TILES_MAX = 25              # (--tiles K: from the 5x5 tiles round the place's own)
+# (--tiles: switches whose downloads ignore --offline (threedmr urllib, nycshards' online Fetcher) off; fault sites named)
+TILE_ENV = {"BNE_3DMR": "off", "BNE_NYC_TANKS": "off", "BNE_NYC_MASSING": "off", "BNGE_REVISIT_SITES": "1"}
+# (--tiles: temp folder names that must never reach a served file's bytes: _geo_content's private folder,
+# _write_geo_content's aside folder, the build's staging folder)
+TEMP_MARKS = (b".roadsg-", b".rg_g", b".portcheck-build-", b"bnge-rskin-")
+
+
+def sha1(data):
+    return hashlib.sha1(data).hexdigest()
+
+
+def parse_tiles(spec):
+    """--tiles K=N (or N): N, 1 to TILES_MAX."""
+    s = str(spec)
+    s = s[2:] if s.startswith("K=") else s
+    if not s.isdigit() or not 1 <= int(s) <= TILES_MAX:
+        raise ValueError(f"--tiles {spec!r}: K=N, N from 1 to {TILES_MAX}")
+    return int(s)
+
+
+def nearest_tiles(gx, gy, k, dist):
+    """The k tiles of the 5x5 round (gx, gy) nearest by dist(x, y) (ties: by (x, y)), nearest first."""
+    cands = [(gx + dx, gy + dy) for dx in range(-2, 3) for dy in range(-2, 3)]
+    return sorted(cands, key=lambda t: (dist(*t), t))[:k]
+
+
+def normalise_skin(path):
+    """A geotile's skin inputs (rg_<key>.skin.pkl, written by this process): a surface_until (a wall-clock expiry) kept
+    as "set" only, the file written again; "set" or "unset" (then the bytes as written)."""
+    import pickle
+    with open(path, "rb") as f:
+        obj = pickle.loads(f.read())
+    if not isinstance(obj, dict) or obj.get("surface_until") is None:
+        return "unset"
+    obj["surface_until"] = "set"
+    with open(path, "wb") as f:
+        f.write(pickle.dumps(obj, protocol=4))
+    return "set"
+
+
+def tile_files(folder, key, marks=TEMP_MARKS):
+    """({name: sha1} of geotile key's files in folder, [names whose bytes hold any of marks])."""
+    files, leaks = {}, []
+    for n in sorted(os.listdir(folder)):
+        if not (n.startswith(f"rg_{key}.") or n.startswith(f"rg_{key}_")) or not os.path.isfile(os.path.join(folder, n)):
+            continue
+        with open(os.path.join(folder, n), "rb") as f:
+            data = f.read()
+        files[n] = sha1(data)
+        if any(m in data for m in marks):
+            leaks.append(n)
+    return files, leaks
+
+
+def install_net_guard(got):
+    """Every network attempt in this process (socket connect / connect_ex, getaddrinfo, gethostbyname,
+    create_connection; AF_UNIX passes) raises OSError and is noted in got ("<call> <address>"). The restore function."""
+    import socket
+    saved = {(socket.socket, "connect"): socket.socket.connect, (socket.socket, "connect_ex"): socket.socket.connect_ex,
+             (socket, "getaddrinfo"): socket.getaddrinfo, (socket, "gethostbyname"): socket.gethostbyname,
+             (socket, "create_connection"): socket.create_connection}
+    unix = getattr(socket, "AF_UNIX", None)
+
+    def blocked(kind, addr):
+        got.append(f"{kind} {addr!r}"[:200])
+        raise OSError(f"network blocked (portcheck --tiles): {kind} {addr!r}")
+
+    def connect(self, addr):
+        if unix is not None and self.family == unix:
+            return saved[(socket.socket, "connect")](self, addr)
+        blocked("connect", addr)
+
+    def connect_ex(self, addr):
+        if unix is not None and self.family == unix:
+            return saved[(socket.socket, "connect_ex")](self, addr)
+        blocked("connect_ex", addr)
+    socket.socket.connect, socket.socket.connect_ex = connect, connect_ex
+    socket.getaddrinfo = lambda host, port, *a, **k: blocked("getaddrinfo", (host, port))
+    socket.gethostbyname = lambda host: blocked("gethostbyname", host)
+    socket.create_connection = lambda addr, *a, **k: blocked("create_connection", addr)
+
+    def restore():
+        for (obj, name), fn in saved.items():
+            setattr(obj, name, fn)
+    return restore
+
+
+def _offline_recorder(netfetch, seen):
+    """The URLs the offline fetcher refused (netfetch.Offline), tile numbers and hashes masked, noted in seen."""
+    import re
+    orig = netfetch.Offline.__init__
+
+    def offline_noted(self, *a, **k):
+        seen.add(re.sub(r"[0-9]+/[0-9]+/[0-9]+|[0-9a-f]{8,}", "N", str(a[0]) if a else "")[:160])
+        orig(self, *a, **k)
+    netfetch.Offline.__init__ = offline_noted
+
+
+def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
+    """--tiles: the k geotiles nearest place's point, built into out_tiles (the module docstring): {key: record}, the
+    keys in build order."""
+    import geotiles
+    gx, gy = geotiles.tile_of(place["lat"], place["lon"])
+
+    def dist(x, y):
+        la, lo = geotiles.centre(x, y)
+        e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
+        return round(math.hypot(float(e), float(n)), 3)
+    tiles = {}
+    for x, y in nearest_tiles(gx, gy, k, dist):
+        key = geotiles.key(x, y)
+        seen.clear()
+        t0 = time.time()
+        rec = {"complete": False, "why_not": "", "faults": 0, "files": {}, "n": None, "error": None,
+               "surface_until": "unset", "leaks": [], "offline": []}
+        f = None
+        try:
+            with revisit.scope() as f:
+                got = bw.roads_geo(1, place["lat"], place["lon"], 15, x, y, 15, out_tiles, "/x", True, 0.0, True, False,
+                                   False, 1 / 32, True, skin=False)
+            c = got["content"]
+            rec["n"] = int(c[1]) if c else None
+            rec["complete"] = bool(c) and (c[2] or {}).get("complete", True) is not False and not (f.n or f.lidar)
+        except Exception as ex:     # (recorded, the next tile built)
+            rec["error"] = f"{type(ex).__name__}: {ex}"[:300]
+        if f is not None:
+            rec["why_not"], rec["faults"] = f.why_not(), int(f.n + f.lidar)
+        skin = os.path.join(out_tiles, f"rg_{key}.skin.pkl")
+        if os.path.isfile(skin):
+            try:
+                rec["surface_until"] = normalise_skin(skin)
+            except Exception as ex:
+                rec["error"] = rec["error"] or f"skin inputs unreadable: {type(ex).__name__}: {ex}"[:300]
+        rec["files"], rec["leaks"] = tile_files(out_tiles, key)
+        rec["offline"] = sorted(seen)[:20]
+        rec["seconds"] = round(time.time() - t0, 1)
+        tiles[key] = rec
+    return tiles
 
 
 def parse_script(spec):
@@ -192,6 +347,10 @@ def child(a):
     os.environ.update(pcommon.PINNED_ENV)
     if a.stage_share:
         os.environ["BNE_STAGE_SHARE"] = a.stage_share
+    network = []
+    if a.tiles:             # (before any server import: module constants; the guard over the whole process)
+        os.environ.update(TILE_ENV)
+        install_net_guard(network)
     import npyguard         # (as earthd: numpy's AVX-512 kernels held back, before numpy is imported)
     npyguard.apply()
     os.environ["BNGE_PLAN_RUN"] = a.run or f"portcheck_{os.getpid()}_{int(time.time())}"
@@ -215,7 +374,8 @@ def child(a):
     if a.cell or a.retry:   # (a fan-out cell's or a retry's facts: merged by the place's last process)
         out_facts = os.path.join(fan, whodir, "facts")
     import shutil
-    for d in (out_plans, out_facts):         # (an earlier build's items into this folder: never mixed in)
+    out_tiles = os.path.join(a.out, "tiles", name)
+    for d in (out_plans, out_facts) + ((out_tiles,) if a.tiles else ()):     # (an earlier build's: never mixed in)
         if (a.cell or a.retry) and d == out_plans:
             continue
         shutil.rmtree(d, ignore_errors=True)
@@ -383,10 +543,25 @@ def child(a):
     if errors:
         raise RuntimeError(f"{name}: {errors[:5]}")
     pcommon.write_json(os.path.join(out_plans, "index.json"), manifest)
+    tiles_note = ""
+    if a.tiles:         # (after the facts, in this process: the served road geotiles round the point)
+        import netfetch
+        seen = set()
+        _offline_recorder(netfetch, seen)
+        t1 = time.time()
+        tiles = build_tiles(a.tiles, place, out_tiles, bw, revisit, frame, seen)
+        beside = sorted(n for n in os.listdir(os.path.dirname(out_tiles)) if n not in pcommon.corpus()["places"])
+        pcommon.write_json(os.path.join(out_tiles, "index.json"), {
+            "place": name, "k": a.tiles, "order": list(tiles), "tiles": tiles, "network": list(network),
+            "beside": beside, "env": dict(TILE_ENV), "seconds": round(time.time() - t1, 1)})
+        tiles_note = (f", tiles {sum(t['complete'] for t in tiles.values())}/{len(tiles)} complete "
+                      f"({sum(t['error'] is not None for t in tiles.values())} failed, "
+                      f"{sum(bool(t['leaks']) for t in tiles.values())} with temp paths), "
+                      f"{len(network)} network attempts, {time.time() - t1:.0f} s")
     print(f"{name}: {len(keys)} cells asked, {len(index)} cells planned "
           f"({sum(v['complete'] for v in index.values())} complete), {len(os.listdir(out_facts))} facts, "
           f"{time.time() - t0:.0f} s" + (f", fanout {a.fanout}: {len(fanout['conflicts'])} conflicts "
-                                          f"{fanout['conflicts'][:5]}" if fanout else ""), flush=True)
+                                          f"{fanout['conflicts'][:5]}" if fanout else "") + tiles_note, flush=True)
     return 3 if fanout and fanout["conflicts"] else 0
 
 
@@ -556,6 +731,8 @@ def main():
     ap.add_argument("--script", help="--fanout: LAYER:short|roads:ttl[:SECONDS], the first read of LAYER of one cell a "
                     "stand-in (ttl: in its first roads decode); a script that fires in no process fails the build")
     ap.add_argument("--script-cell", type=int, default=0, help="--script: the index of the cell in plan_cells")
+    ap.add_argument("--tiles", help="K=N: also the N served road geotiles nearest each place's point (OUT/tiles, "
+                    "geocmp.py; offline, one-process, network guarded; opt-in)")
     ap.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--cell", help=argparse.SUPPRESS)
     ap.add_argument("--run", help=argparse.SUPPRESS)
@@ -566,6 +743,15 @@ def main():
     ap.add_argument("--hide", help=argparse.SUPPRESS)
     ap.add_argument("--served-from", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.tiles is not None:
+        try:
+            a.tiles = parse_tiles(a.tiles)
+        except ValueError as ex:
+            ap.error(str(ex))
+        if a.fanout:
+            ap.error("--tiles is one-process (tq516 slice 1): not with --fanout")
+        if a.online:
+            ap.error("--tiles is offline: never with --online (no downloads)")
     if a.fanout:
         if a.online or a.stage_share == "on":
             ap.error("--fanout is offline, with the road stages each process's own (players' default)")
@@ -650,7 +836,8 @@ def build(a, stage):
         for name, place in selected:
             cmd = [sys.executable, os.path.abspath(__file__), "--one", "--places", name, "--cache", work, "--out",
                    stage, "--server-dir", a.server_dir] + (["--online"] if a.online else []) \
-                + (["--stage-share", a.stage_share] if a.stage_share else []) + ["--revisit", a.revisit]
+                + (["--stage-share", a.stage_share] if a.stage_share else []) + ["--revisit", a.revisit] \
+                + (["--tiles", str(a.tiles)] if a.tiles else [])
             t0 = time.time()
             with open(os.path.join(a.out, f"build-{name}.log"), "w") as log:
                 if not a.fanout:
@@ -696,7 +883,7 @@ def build(a, stage):
             else:
                 if r.returncode:        # (made, with conflicts between the processes: published to compare)
                     failed.append(name)
-                pcommon.publish_place(stage, a.out, name, ("plans", "facts"))
+                pcommon.publish_place(stage, a.out, name, ("plans", "facts") + (("tiles",) if a.tiles else ()))
                 os.remove(os.path.join(a.out, f"build-{name}.pending"))
     finally:
         if not a.online:
