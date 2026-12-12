@@ -358,6 +358,13 @@ class LiveBudgetTest(unittest.TestCase):
                   f"something else {counts[2]}", file=sys.stderr)
             self.assertLessEqual(counts[1], latework.LATE_TRIES + 1)
             self.assertTrue(set(patch.road_builds) <= patch.tr.sent, "served as built")
+            notes = {}
+            for k in patch.server.late.noted:
+                notes[k] = notes.get(k, 0) + 1
+            print(f"[tq532 held picnic read, LIVE_LATE {live_late}] late-pool notes per tile: "
+                  f"{max(notes.values()) if notes else 0}", file=sys.stderr)
+            self.assertLessEqual(max(notes.values()) if notes else 0, 1, "noted for the late pool once a tile: its "
+                                 "builds there LATE_TRIES at most")
             if not live_late:           # (on: the harness's late pool never answers, its rebuilds wait there for good)
                 self.assertFalse(patch.tr.redo, "past the budget: not built again")
                 self.assertGreater(counts[2], latework.LATE_TRIES + 1, "the harness rebuilds a short tile: the "
