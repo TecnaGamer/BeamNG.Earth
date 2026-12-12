@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "portcheck"))
 sys.path.insert(0, str(ROOT))
 import build  # noqa: E402
+import depmap  # noqa: E402
 import factcmp  # noqa: E402
 import msgs  # noqa: E402
 import pcommon  # noqa: E402
@@ -704,6 +705,26 @@ class ScriptHookTest(Base):
             build.main()
         self.assertIn("LAYER:short|roads:ttl[:SECONDS]", out.getvalue())
         self.assertNotIn("LAYER:short|ttl", out.getvalue())
+
+
+class DepmapTest(Base):
+    def test_extracted_entry_helper_keeps_edges(self):
+        """build_roads_tile's in-process body lives in Server._roads_tile_here: its edges are the entry's."""
+        srv = Path(self.tmp) / "server"
+        srv.mkdir()
+        roots = "".join(f"    def {n}(self):\n        pass\n" for n in
+                        ("build_roads_geo", "build_signs_tile", "build_veg_geo", "build_veg_tile"))
+        (srv / "earthd.py").write_text(
+            "import roads\nclass Server:\n" + roots +
+            "    def build_roads_tile(self):\n        return Server._roads_tile_here(self)\n"
+            "    def _roads_tile_here(self):\n        return roads.build_tile()\n"
+            "    def other_host_api(self):\n        return roads.build_tile()\n", encoding="utf-8")
+        (srv / "roads.py").write_text("def build_tile():\n    return 1\n", encoding="utf-8")
+        text = depmap.report(srv)
+        line = next((x for x in text.splitlines() if x.startswith("- `earthd.Server.build_roads_tile`")), "")
+        self.assertIn("roads.build_tile", line)
+        # the helper is an entry's body only: other host methods still stop at the host boundary
+        self.assertNotIn("other_host_api", text.split("## Production call graph")[1])
 
 
 if __name__ == "__main__":
