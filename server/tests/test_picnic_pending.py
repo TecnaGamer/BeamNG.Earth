@@ -385,6 +385,7 @@ class LiveBudgetTest(unittest.TestCase):
         earthd.Server.picnic_budget(srv, 1, 2, r)
         self.assertIsNot(r["content"][2]["complete"], False, "past LATE_TRIES: whole for the scheduling")
         self.assertTrue(r["content"][2].get("picnic_spent"))
+        self.assertEqual(r["content"][2].get("picnic_try"), latework.LATE_TRIES + 1)
         earthd.Server.picnic_budget(srv, 1, 2, res(h=1))        # (built otherwise: its budget starts again)
         r = res(complete=False, picnic_pending=1)
         earthd.Server.picnic_budget(srv, 1, 2, r)

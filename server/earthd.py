@@ -3448,8 +3448,9 @@ class Server:
             self.keep_fuel_pads(res["content"][3])
             Server.keep_fuel_tried(self, (res["content"][2] or {}).get("fuel_tried"))
             late = getattr(self, "late", None)
-            if content and late is not None and not (res["content"][2] or {}).get("picnic_spent"):
-                late.note(gx, gy)               # (built again later if it was not kept: latework.py)
+            if content and late is not None and (res["content"][2] or {}).get("picnic_try", 1) == 1:
+                late.note(gx, gy)               # (built again later if it was not kept: latework.py; short of its
+                                                # picnic cells alone: at its first such build only, tq532)
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or
                      (res.get("skin") and res["skin"][1].get("complete") is False))
@@ -3469,9 +3470,10 @@ class Server:
     def picnic_budget(self, gx, gy, res):
         """tq532: a geotile content short of its OSM picnic cells alone (info "picnic_pending": their reads still ran
         at its read, so it was not kept) is built again (the live tracker's redo, the late route) latework.LATE_TRIES
-        times at most per tile this run. Past that its result is whole for the scheduling ("complete" True,
-        "picnic_spent": not noted for the late pool): served as built, without those tables, and still not kept (the
-        next run tries again). The tries per tile (gx, gy) are this server's, across anchors, live and late routes
+        times at most per tile this run, and noted for the late pool at its first such build only ("picnic_try": its
+        LateWork entry builds it LATE_TRIES times at most). Past that its result is whole for the scheduling
+        ("complete" True, "picnic_spent"): served as built, without those tables, and still not kept (the next run
+        tries again). The tries per tile (gx, gy) are this server's, across anchors, live and late routes
         and re-enqueues, in an LRU of PICNIC_TILES_MAX tiles; a tile's entry goes when its content comes back
         otherwise (whole, or short of something else)."""
         c = res.get("content") if isinstance(res, dict) else None
@@ -3489,6 +3491,7 @@ class Server:
             tries[(gx, gy)] = n
             while len(tries) > PICNIC_TILES_MAX:
                 tries.popitem(last=False)
+        info["picnic_try"] = n
         if n > latework.LATE_TRIES:
             info["complete"] = True
             info["picnic_spent"] = True
