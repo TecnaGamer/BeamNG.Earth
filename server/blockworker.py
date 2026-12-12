@@ -2342,12 +2342,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         import picnic
         land_fn = lambda key: _s.md.cell(key, layers=("land_use",), kind="demand").layers.get("land_use")
         bld_fn = lambda key: _s.md.cell(key, layers=("buildings",), kind="demand").layers.get("buildings")
-        osm = getattr(_s.md, "picnic_osm", None)
+        osm, pend = getattr(_s.md, "picnic_osm", None), []
         try:
-            props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev,
-                                     (lambda keys: osm.cells(keys, wait=False)) if osm is not None else None, bld_fn))
+            props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn))
         except Exception as ex:
             log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+        P.picnic_faults = picnic.pending_fault(pend)    # (cells still being read: not kept, tq532)
         import busfurniture
         import shelters
         try:                            # (not under a bus station's roof, nor in its bays: it has its own)
@@ -2886,7 +2886,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                             pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
                             vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
             P.walks_raw = walks_raw
-            P.surface_short = getattr(P, "surface_short", False) or bool(f0.n or f0.lidar)
+            # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
+            P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - getattr(P, "picnic_faults", 0))
+                                                                         or f0.lidar)
             P.surface_until = f0.until
             path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)

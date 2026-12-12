@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(HERE), str(Path(__file__).resolve().parent)]
 
 import jobtrace  # noqa: E402
+import mapcells  # noqa: E402
 import picnic  # noqa: E402
 import picnicsource  # noqa: E402
 import revisit  # noqa: E402
@@ -153,7 +154,7 @@ class FaultTest(unittest.TestCase):
         ef = FakeEf()
         with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", ef):
             with revisit.scope():
-                picnic.pending_fault([Key(14, 5, 6), Key(14, 5, 7)])
+                picnic.pending_fault([mapcells.CellKey(14, 5, 6), mapcells.CellKey(14, 5, 7)])
                 picnic.pending_fault([])
         recs = [r for r in ef.lines if r["ev"] == "picnic_pending"]
         self.assertEqual(len(recs), 1, ef.lines)
@@ -180,6 +181,18 @@ class FaultTest(unittest.TestCase):
                     visit(c)
                 stack.pop()
             visit(ast.parse((HERE / f).read_text(encoding="utf-8")))
+
+
+class ReportTest(unittest.TestCase):
+    def test_report_counts_pending_tiles(self):
+        spec = importlib.util.spec_from_file_location("jobtrace_report_tq532", str(HERE.parent / "tools" /
+                                                                                  "jobtrace_report.py"))
+        rep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rep)
+        sh = rep._short([{"ev": "picnic_pending", "n": 2, "cells": ["14_5_6", "14_5_7"], "job": "a"},
+                         {"ev": "picnic_pending", "n": 1, "cells": ["14_5_8"], "job": "b"}])["short"]
+        self.assertEqual((sh["picnic_pending"], sh["picnic_pending_cells"]), (2, 3))
+        self.assertEqual(rep._short([]), {})
 
 
 def _calls(fn_node, attr):
@@ -273,6 +286,7 @@ class GeotileTest(unittest.TestCase):
         ef = FakeEf()
         with traced(ef):
             res, files = self.build("pending", "c2", src)
+        self.assertTrue(src._threads, "the tile asked for its picnic cells")
         _, none = self.build("none", "c0")
         self.assertEqual(files, none, "the same bytes as dev (no rows): only the keep changes")
         self.assertIs(res[2].get("complete"), False, "short: the late pool builds it again")

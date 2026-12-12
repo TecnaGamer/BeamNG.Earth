@@ -47,10 +47,12 @@ class Source:
         self._ready = {}            # (z, x, y) -> Features read (cells(wait=False))
         self._threads = {}          # (z, x, y) -> its background read
 
-    def cells(self, keys, kind="demand", wait=True):
+    def cells(self, keys, kind="demand", wait=True, pending=None):
         """Features of the picnic rows in these map cells (an empty list when the file cannot be read). wait=False (a
         road tile): only cells already read in this process; the others are read in the background, for the tile's
-        next build (a first visit's road tiles waited for this file's ~26 MB, 2026-11-03: minutes on a slow line)."""
+        next build (a first visit's road tiles waited for this file's ~26 MB, 2026-11-03: minutes on a slow line).
+        pending (a list, wait=False): the keys whose read is still running are appended (tq532: the tile is not kept,
+        picnic.pending_fault); one whose read ended without features (failed, the file down) is not pending."""
         found = []
         for key in keys or ():
             if wait:
@@ -59,8 +61,12 @@ class Source:
                 k = (key.z, key.x, key.y)
                 feats = self._ready.get(k)
                 if feats is None:
-                    self._later(key)        # never waited for: the next build (its read began at the build's start)
+                    t = self._later(key)    # never waited for: the next build (its read began at the build's start)
+                    # (alive first: the read sets _ready before its thread ends, so a read found ended has its answer)
+                    running = t is not None and t.is_alive()
                     feats = self._ready.get(k)
+                    if feats is None and running and pending is not None:
+                        pending.append(key)
             if feats is not None and len(feats):
                 found.append(feats)
         return found
