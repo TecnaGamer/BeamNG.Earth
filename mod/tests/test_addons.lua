@@ -12,7 +12,7 @@ local T = dofile(dir .. '/testlib.lua')
 local sent, connected = {}, false
 package.loaded['beamngEarth/net'] = {
   isConnected = function() return connected end,
-  send = function(m) sent[#sent + 1] = m end,
+  send = function(m) sent[#sent + 1] = m; return connected end,
 }
 local function last(kind)
   for i = #sent, 1, -1 do if sent[i].type == kind then return sent[i] end end
@@ -75,10 +75,12 @@ connected = true
 s = A.uiState()
 T.check(last('addons_list') ~= nil and s.asked == true, 'connected: the list asked by the page')
 A.onMessage({ type = 'addons', addons = {
-  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = false },
-  { id = 'gps', kind = 'companion', author = 'Leo', file = '' } } })
+  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = false,
+    canInstall = true, offer = string.rep('a', 32) },
+  { id = 'gps', kind = 'companion', author = 'Leo', file = '', canInstall = true, offer = string.rep('b', 32) },
+  { id = 'unknown', kind = 'companion', canInstall = true } } })
 s = A.uiState()
-T.check(#s.addons == 2 and s.addons[1].consented == false and s.loaded, 'the cards, not agreed to yet')
+T.check(#s.addons == 3 and s.addons[1].consented == false and s.loaded, 'the cards, not agreed to yet')
 
 ------------------------------------------------------------------------------------------
 -- consent and install
@@ -89,21 +91,51 @@ mp = true
 ok, why = A.install('truck', true)
 T.check(not ok and why:match('BeamMP'), 'no install in a BeamMP session')
 mp = false
-ok = A.install('gps', true)
+T.check(not A.install('unknown'), 'a missing author never matches a missing agreement')
+T.check(not A.install('gps', true) and not last('addon_install') and not jsonFiles[A.CONSENT_FILE],
+  'a bare true cannot record an agreement or start installation')
+T.check(not A.prepareInstall('truck', 'unreadable'), 'unrecognized notice cannot get a ticket')
+local ticket = A.prepareInstall('gps', s.addons[2].noticeKey)
+T.check(ticket.ok and not A.install('truck', ticket.ticket) and not last('addon_install'),
+  'a ticket for a companion cannot be used for a different add-on')
+local now, time = 100, os.time
+os.time = function() return now end
+ticket = A.prepareInstall('gps', s.addons[2].noticeKey)
+now = 116
+T.check(not A.install('gps', ticket.ticket) and not last('addon_install'), 'an expired Lua ticket cannot start an install')
+os.time = time
+ticket = A.prepareInstall('gps', s.addons[2].noticeKey)
+ok = A.install('gps', ticket.ticket)
 local g = last('addon_install')
-T.check(ok and g and g.id == 'gps', 'a companion: the server installs it (no hand-over)')
-ok = A.install('truck', true)
+T.check(ok and g and g.id == 'gps' and g.offer == string.rep('b', 32), 'a companion sends its exact offer')
+T.check(not A.install('gps', ticket.ticket), 'an install ticket cannot be replayed')
+T.check(not jsonFiles[A.CONSENT_FILE], 'consent waits for a successful install')
+A.onMessage({ type = 'addon_status', id = 'gps', offer = string.rep('c', 32), state = 'done' })
+T.check(not jsonFiles[A.CONSENT_FILE], 'a completion for another offer cannot save consent')
+A.onMessage({ type = 'addon_status', id = 'gps', offer = g.offer, state = 'error' })
+T.check(not jsonFiles[A.CONSENT_FILE], 'a changed offer must not save consent')
+ticket = A.prepareInstall('gps', s.addons[2].noticeKey)
+T.check(A.install('gps', ticket.ticket), 'the current companion offer can be reviewed again')
+A.onMessage({ type = 'addon_status', id = 'gps', offer = g.offer, state = 'done' })
+T.check(A.consented('gps'), 'success saves the matching companion consent')
+ticket = A.prepareInstall('truck', s.addons[1].noticeKey)
+ok = A.install('truck', ticket.ticket)
 local m = last('addon_install')
-T.check(ok and m and m.id == 'truck' and m.consent == true and m.mp == false, 'agreed: asked with consent')
-T.check(jsonFiles[A.CONSENT_FILE].consent.truck == 'Merick', 'the agreement kept, with the author named')
-T.check(A.consented('truck') and A.uiState().addons[1].status.state == 'progress', 'agreed; the card shows progress')
+T.check(ok and m and m.id == 'truck' and m.offer == string.rep('a', 32) and m.mp == false, 'the accepted offer is sent')
+T.check(not jsonFiles[A.CONSENT_FILE].consent.truck, 'the agreement is pending until the hand-over succeeds')
+T.check(not A.consented('truck') and A.uiState().addons[1].status.state == 'progress', 'pending; the card shows progress')
 A.onMessage({ type = 'addons', addons = {
-  { id = 'truck', kind = 'beamng-mod', author = 'Someone else', file = 'truck-mod.zip', installed = false } } })
+  { id = 'truck', kind = 'beamng-mod', author = 'Someone else', file = 'truck-mod.zip', installed = false, canInstall = true } } })
 T.check(not A.consented('truck'), 'another author in the list: asked again')
+T.check(not A.prepareInstall('truck', s.addons[1].noticeKey), 'a stale author notice is rejected')
+local changed = A.uiState().addons[1]
+A.onMessage({ type = 'addons', addons = {
+  { id = 'truck', kind = 'beamng-mod', author = changed.author, file = changed.file, latest = 'new' } } })
+T.check(not A.prepareInstall('truck', changed.noticeKey), 'a changed release invalidates the displayed notice')
 A.onMessage({ type = 'addons', addons = {
   { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = false } } })
 
--- the server's hand-over: only for the list's file
+-- The server's hand-over: only for the file and offer this game asked for.
 sent = {}
 A.onMessage({ type = 'addon_apply', id = 'truck', op = 'install', file = 'other.zip', tmp = 'other.zip.bnge-tmp' })
 T.check(last('addon_applied') and last('addon_applied').ok == false, 'another file than the list names: refused')
@@ -112,28 +144,34 @@ T.check(#sent == 2, 'a download name other than <file>.bnge-tmp: refused')
 A.tick(0.1)
 T.check(#fsCalls == 0 and #mmCalls == 0, 'nothing queued by refusals')
 
--- a new add-on: renamed into place when the mod manager is ready; older copies removed
-files['/mods/truck-mod.zip.bnge-tmp'] = true
+-- A new add-on: renamed into place when the mod manager is ready; older copies removed.
+local offer = m.offer
+local staged = 'truck-mod.zip.' .. offer .. A.TMP_SUFFIX
+files['/mods/' .. staged] = true
 files['/mods/old_truck.zip'] = true
 db.earth_freight = { active = true }
 files['/mods/earth_freight.zip'] = true
 ready = false
 sent = {}
-A.onMessage({ type = 'addon_apply', id = 'truck', op = 'install', file = 'truck-mod.zip', tmp = 'truck-mod.zip.bnge-tmp',
+A.onMessage({ type = 'addon_apply', id = 'truck', offer = offer, op = 'install', file = 'truck-mod.zip', tmp = staged,
   old = { 'old_truck.zip', 'earth_freight.zip', '../../evil.zip', 'truck-mod.zip' }, tag = 'build-142', active = true,
   uiApps = { 'TruckApp' } })
 A.tick(1)
-T.check(files['/mods/truck-mod.zip.bnge-tmp'] and #sent == 0, 'the mod manager busy: waits')
+T.check(files['/mods/' .. staged] and #sent == 0, 'the mod manager busy: waits')
 ready = true
 watcher = false
 A.tick(1)
-T.check(files['/mods/truck-mod.zip'] and not files['/mods/truck-mod.zip.bnge-tmp'], 'renamed into place')
-T.check(has(fsCalls, 'rename /mods/truck-mod.zip.bnge-tmp /mods/truck-mod.zip'), 'through FS:renameFile')
+T.check(files['/mods/truck-mod.zip'] and not files['/mods/' .. staged], 'renamed into place')
+T.check(has(fsCalls, 'rename /mods/' .. staged .. ' /mods/truck-mod.zip'), 'through FS:renameFile')
 T.check(has(fsCalls, 'remove /mods/old_truck.zip') and has(mmCalls, 'deleteMod earth_freight'),
   'older copies removed (through the mod manager when it knows them)')
 T.check(not has(fsCalls, 'remove /mods/../../evil.zip'), 'never a path out of mods/')
 local ap = last('addon_applied')
-T.check(ap and ap.ok == true and ap.op == 'install', 'applied: ok')
+T.check(ap and ap.ok == true and ap.op == 'install' and ap.offer == offer, 'applied: ok for the accepted offer')
+T.check(A.consented('truck'), 'the successful hand-over stores consent for the agreed source')
+A.onMessage({ type = 'addons', addons = {
+  { id = 'truck', kind = 'beamng-mod', author = 'Merick', repo = 'other/same-name', file = 'truck-mod.zip' } } })
+T.check(not A.consented('truck'), 'changing the repository with the same author invalidates a scoped agreement')
 local st = A.uiState().addons[1].status
 T.check(st.state == 'done' and st.text:match('build%-142') and st.text:match('TruckApp'), 'done, with the UI app hint')
 A.tick(1)
@@ -141,11 +179,25 @@ T.check(not has(mmCalls, 'workOff /mods/truck-mod.zip added'), 'the watcher gets
 A.tick(A.MOUNT_CHECK_S)
 T.check(has(mmCalls, 'workOff /mods/truck-mod.zip added') and db['truck-mod'], 'not mounted: the mod manager asked')
 
+local generation = 0
+local function startUpdate()
+  generation = generation + 1
+  local token = string.format('%032x', generation)
+  A.onMessage({ type = 'addons', addons = {
+    { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = true,
+      canInstall = true, offer = token } } })
+  T.check(not A.install('truck', false, offer), 'a previously displayed offer is stale after refresh')
+  T.check(A.install('truck', false, token), 'a matching saved agreement allows the exact current offer')
+  return token, 'truck-mod.zip.' .. token .. A.TMP_SUFFIX
+end
+
 -- an update, of a mod the player had turned off: updateZipMod, then off again
 mmCalls, fsCalls, sent = {}, {}, {}
 watcher = true
 db['truck-mod'] = { active = false }
-files['/mods/truck-mod.zip.bnge-tmp'] = true
+offer, staged = startUpdate()
+sent = {}
+files['/mods/' .. staged] = true
 -- (its code loaded in the game: unloaded before the update, so the new version's runs; the UI reloaded after)
 local loadedExt, unloaded, uiReloads = { truckX_core = true, beamngEarth_core = true }, {}, 0
 A.extensions = function() return {
@@ -153,12 +205,12 @@ A.extensions = function() return {
   unload = function(n) loadedExt[n] = nil; unloaded[#unloaded + 1] = n end } end
 A.reloadUI = function() uiReloads = uiReloads + 1 end
 package.loaded['truckX/data'], package.loaded['truckX.more'], package.loaded['other/mod'] = {}, {}, {}
-A.onMessage({ type = 'addon_apply', id = 'truck', op = 'update', file = 'truck-mod.zip', tmp = 'truck-mod.zip.bnge-tmp',
+A.onMessage({ type = 'addon_apply', id = 'truck', offer = offer, op = 'update', file = 'truck-mod.zip', tmp = staged,
   tag = 'build-143', active = false, code = { extensions = { 'truckX_core' }, modules = { 'truckX/core' }, ui = true },
   oldCode = { extensions = { 'truckX_core', 'truckX_gone', 'beamngEarth_core' }, modules = { 'truckX/data', 'truckX/more' },
     ui = true } })
 A.tick(0.1)
-T.check(mmCalls[1] == 'updateZipMod truck-mod.zip truck-mod.zip.bnge-tmp', 'an update: the game\'s own updateZipMod')
+T.check(mmCalls[1] == 'updateZipMod truck-mod.zip ' .. staged, 'an update: the game\'s own updateZipMod')
 T.check(#unloaded == 1 and unloaded[1] == 'truckX_core', 'its loaded extension unloaded first (not a loaded one of ours)')
 T.check(loadedExt.beamngEarth_core == true, 'BeamNG.Earth\'s own extension never unloaded')
 T.check(package.loaded['truckX/data'] == nil and package.loaded['truckX.more'] == nil and package.loaded['other/mod'] ~= nil,
@@ -174,26 +226,29 @@ T.check(uiReloads == 1, 'then the UI reloaded once')
 package.loaded['other/mod'] = nil
 T.check(not has(mmCalls, 'workOff /mods/truck-mod.zip added'), 'mounted by the watcher: not asked')
 -- an apply for install while the file is there already counts as an update
-files['/mods/truck-mod.zip.bnge-tmp'] = true
+offer, staged = startUpdate()
+files['/mods/' .. staged] = true
 mmCalls = {}
-A.onMessage({ type = 'addon_apply', id = 'truck', op = 'install', file = 'truck-mod.zip', tmp = 'truck-mod.zip.bnge-tmp' })
+A.onMessage({ type = 'addon_apply', id = 'truck', offer = offer, op = 'install', file = 'truck-mod.zip', tmp = staged })
 A.tick(0.1)
 T.check(mmCalls[1] and mmCalls[1]:match('^updateZipMod'), 'the file is there: an update')
 -- a file the mod manager does not know (put there by hand while the game ran): replaced, not through updateZipMod
 db['truck-mod'] = nil
-files['/mods/truck-mod.zip'], files['/mods/truck-mod.zip.bnge-tmp'] = true, true
+offer, staged = startUpdate()
+files['/mods/truck-mod.zip'], files['/mods/' .. staged] = true, true
 mmCalls, fsCalls = {}, {}
-A.onMessage({ type = 'addon_apply', id = 'truck', op = 'update', file = 'truck-mod.zip', tmp = 'truck-mod.zip.bnge-tmp' })
+A.onMessage({ type = 'addon_apply', id = 'truck', offer = offer, op = 'update', file = 'truck-mod.zip', tmp = staged })
 A.tick(0.1)
 T.check(#mmCalls == 0 and fsCalls[1] == 'remove /mods/truck-mod.zip'
-  and fsCalls[2] == 'rename /mods/truck-mod.zip.bnge-tmp /mods/truck-mod.zip', 'unknown to the mod manager: replaced by hand')
+  and fsCalls[2] == 'rename /mods/' .. staged .. ' /mods/truck-mod.zip', 'unknown to the mod manager: replaced by hand')
 T.check(last('addon_applied').ok and last('addon_applied').op == 'update', 'reported as an update')
 A.tick(A.MOUNT_CHECK_S + 0.1)
 T.check(has(mmCalls, 'workOff /mods/truck-mod.zip added'), '... and the mod manager asked to mount it if the watcher did not')
 db['truck-mod'] = { active = true }
 -- the download gone: an error
+offer, staged = startUpdate()
 sent = {}
-A.onMessage({ type = 'addon_apply', id = 'truck', op = 'update', file = 'truck-mod.zip', tmp = 'truck-mod.zip.bnge-tmp' })
+A.onMessage({ type = 'addon_apply', id = 'truck', offer = offer, op = 'update', file = 'truck-mod.zip', tmp = staged })
 A.tick(0.1)
 T.check(last('addon_applied').ok == false and A.uiState().addons[1].status.state == 'error', 'the download gone: an error')
 
@@ -201,7 +256,8 @@ T.check(last('addon_applied').ok == false and A.uiState().addons[1].status.state
 -- enable / disable / uninstall
 
 A.onMessage({ type = 'addons', addons = {
-  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = true } } })
+  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = true,
+    removalTarget = 'installed-truck' } } })
 db['truck-mod'] = { active = true }
 T.check(A.uiState().addons[1].active == true, 'the card shows the mod manager\'s on / off')
 mmCalls = {}
@@ -213,9 +269,9 @@ A.tick(0.1)
 T.check(mmCalls[2] == 'activateMod truck-mod' and last('addon_applied').op == 'enable', 'turned on, reported')
 T.check(not A.manage('truck', 'format c:'), 'an unknown action refused')
 mp = true
-T.check(not A.manage('truck', 'uninstall'), 'nothing in a BeamMP session')
+T.check(not A.manage('truck', 'uninstall', 'installed-truck'), 'nothing in a BeamMP session')
 mp = false
-A.manage('truck', 'uninstall')
+A.manage('truck', 'uninstall', 'installed-truck')
 A.tick(0.1)
 T.check(mmCalls[3] == 'deleteMod truck-mod' and not files['/mods/truck-mod.zip'], 'removed through the mod manager')
 T.check(last('addon_applied').op == 'uninstall' and last('addon_applied').ok, 'uninstall reported')
@@ -251,5 +307,17 @@ T.check(#seenOpt == 1, 'unchanged: not told again')
 T.check(A.setOptions('truck', { port = 47900 }) and last('addon_options').values.port == 47900, 'Save: sent to the server')
 T.check(A.optionValues('nope') == nil, 'no such add-on: nil')
 _G.beamngEarth_api = nil
+
+A.reset()
+jsonFiles[A.CONSENT_FILE] = { consent = { truck = 'Merick' } }
+local legacy = string.rep('d', 32)
+A.onMessage({ type = 'addons', addons = {
+  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', canInstall = true, offer = legacy } } })
+T.check(A.consented('truck') and A.install('truck', false, legacy), 'a matching legacy agreement still installs the displayed offer')
+A.tick(181)
+T.check(A.uiState().addons[1].status.state == 'error', 'a stalled offer cannot keep the add-on busy')
+A.onMessage({ type = 'addon_status', id = 'truck', offer = legacy, state = 'done' })
+T.check(A.uiState().addons[1].status.state == 'error' and jsonFiles[A.CONSENT_FILE].consent.truck == 'Merick',
+  'a late completion cannot change status or migrate old consent after a timeout')
 
 T.done('test_addons')

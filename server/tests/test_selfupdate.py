@@ -105,6 +105,15 @@ class DownloadTest(unittest.TestCase):
         self.assertIsNone(selfupdate.staged("9.9.9-beta", path), "the new copy runs itself")
         self.assertEqual(selfupdate.staged("1.5.5-beta", self.me), path, "... and the old one still hands over")
 
+    def test_changed_offer_does_not_download_or_stage_anything(self):
+        with mock.patch.object(selfupdate, "_get_json", return_value=release()), \
+                mock.patch.object(selfupdate, "_open") as asset, \
+                self.assertRaisesRegex(selfupdate.UpdateOfferChanged, "version changed"):
+            selfupdate.download(FakeNet(), "1.5.5-beta", self.me, expected_version="2.0.0-beta")
+        asset.assert_not_called()
+        self.assertEqual(os.listdir(self.dir), [os.path.basename(self.me)])
+        self.assertIsNone(selfupdate.staged("1.5.5-beta", self.me))
+
     def appimage_release(self):
         name = "BeamNG.Earth-9.9.9-beta-x86_64.AppImage"
         rel = release(url=selfupdate.ASSET_PREFIX + "v9.9.9-beta/" + name, name=name)

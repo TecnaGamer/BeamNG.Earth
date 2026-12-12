@@ -108,8 +108,8 @@ class LocalCompanionTest(unittest.TestCase):
         os.remove(self.a.local_path())
         c = self.a.cards()[0]
         self.assertFalse(c["canInstall"])
-        with self.assertRaisesRegex(addons.AddonError, "not installed from here"):
-            self.a.stage("tool", consent=True)
+        with self.assertRaises(addons.OfferError):
+            self.a.stage("tool", c.get("offer"))
 
     def test_local_entries_only_from_the_local_list(self):
         with self.assertRaises(ValueError):
@@ -117,14 +117,14 @@ class LocalCompanionTest(unittest.TestCase):
                            "licence": "l", "asset": "x", "local": {"file": "/tmp/x.py"}})
 
     def test_install_start_stop_remove(self):
-        self.a.cards()
-        with self.assertRaisesRegex(addons.AddonError, "notice"):
-            self.a.stage("tool", consent=False)
-        self.assertIsNone(self.a.stage("tool", consent=True))
+        offer = self.a.cards()[0]["offer"]
+        with self.assertRaises(addons.OfferError):
+            self.a.stage("tool")
+        self.assertIsNone(self.a.stage("tool", offer))
         d = self.a.runner.dir("tool")
         self.assertTrue(os.path.isfile(os.path.join(d, "tool_v1.py")))
         with self.assertRaisesRegex(addons.AddonError, "up to date"):
-            self.a.stage("tool", consent=True)
+            self.a.stage("tool", self.a.cards()[0]["offer"])
         self.a.run_op("tool", "start")
         seen = os.path.join(d, "seen.txt")
         end = time.monotonic() + 20
@@ -143,7 +143,15 @@ class LocalCompanionTest(unittest.TestCase):
         self.assertNotIn("exitCode", self.a.cards()[0], "a Stop is no error")
         self.a.autostart()
         self.assertTrue(self.a.runner.running("tool"), "started with BeamNG.Earth")
-        self.a.run_op("tool", "uninstall")
+        target = self.a.cards()[0]["removalTarget"]
+        with self.assertRaises(addons.OfferError):
+            self.a.run_op("tool", "uninstall", "stale")
+        self.assertTrue(os.path.exists(d))
+        with mock.patch("shutil.rmtree", side_effect=PermissionError("busy fixture")):
+            with self.assertRaisesRegex(addons.AddonError, "could not remove"):
+                self.a.run_op("tool", "uninstall", target)
+        self.assertTrue(os.path.exists(d), "a locked directory cannot be reported as removed")
+        self.a.run_op("tool", "uninstall", target)
         self.assertFalse(os.path.exists(d))
         self.assertFalse(self.a.cards()[0]["installed"])
 
@@ -235,8 +243,7 @@ class OptionsTest(unittest.TestCase):
         self.assertEqual(self.a.values(e)["port"], 47800, "a refused save changes nothing")
 
     def test_a_running_program_restarts_with_them(self):
-        self.a.cards()
-        self.a.stage("tool", consent=True)
+        self.a.stage("tool", self.a.cards()[0]["offer"])
         self.a.run_op("tool", "start")
         seen = os.path.join(self.a.runner.dir("tool"), "seen.txt")
         end = time.monotonic() + 20
