@@ -799,7 +799,8 @@ class GeotileTest(unittest.TestCase):
         self.addCleanup(gate.set)
         src = source(lambda key, kind: gate.wait(10) and picnicsource.features_of([]))
         res, _ = self.build("pending", "c5", src)
-        self.assertEqual(res[2].get("picnic_pending"), 1, "short of its picnic cells alone: the parent's budget")
+        self.assertEqual(res[2].get("picnic_pending"), 1, "short of its picnic cells alone: marked (not kept, whole "
+                         "for the scheduling)")
         gate.set()
         for t in list(src._threads.values()):
             t.join(5)

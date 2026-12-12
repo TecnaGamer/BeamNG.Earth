@@ -2931,10 +2931,12 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             if name != names["json"]:
                 _write_bytes(os.path.join(out_dir, name), data)
         _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
-        if P.surface_short or f0.n or f0.lidar:
-            pf = getattr(P, "picnic_faults", 0)
-            if pf and f0.n == pf and not f0.lidar and not P.surface_short and info.get("complete") is not False:
-                info["picnic_pending"] = pf     # (short of its picnic cells alone: the server's per-tile budget, tq532)
+        pf = getattr(P, "picnic_faults", 0)
+        if pf and f0.n == pf and not f0.lidar and not P.surface_short and info.get("complete") is not False:
+            # (short of its picnic cells alone, tq532 B: not kept (the fault is in f0), but whole for the scheduling:
+            # no live rebuild for it, dev's; the late pool builds it again (LATE_TRIES) and keeps only a clean build)
+            info["picnic_pending"] = pf
+        elif P.surface_short or f0.n or f0.lidar:
             info["complete"] = False
     return path, n, info, P.fuel_pads
 
