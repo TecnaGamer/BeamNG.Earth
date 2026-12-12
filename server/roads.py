@@ -1177,18 +1177,25 @@ def _rows_load(st, raw, lvl, rule, short=False):
     st["_ranges_state"] = "done"
 
 
+RANGES_WAIT_MAX_S = 3600.0          # s: a ranges reader's whole wait at most, the lidar's added (Event.wait's
+#                                     timeout must stay in the platform's range: 1e10 s raised OverflowError, Codex r1)
+
+
 def _ranges_wait_env(v):
     """BNE_RANGES_WAIT's seconds: unset, off, 0, no, false: 0 (no wait, dev's behaviour); on, 1, yes, true: 10; another
-    number: those seconds."""
+    number: those seconds, RANGES_WAIT_MAX_S at most; a negative, non-finite (nan, inf) or unreadable one: 0."""
     v = (v or "").strip().lower()
     if v in ("", "off", "0", "no", "false"):
         return 0.0
     if v in ("on", "1", "yes", "true"):
         return 10.0
     try:
-        return max(0.0, float(v))
+        s = float(v)
     except ValueError:
         return 0.0
+    if not math.isfinite(s) or s <= 0.0:
+        return 0.0
+    return min(s, RANGES_WAIT_MAX_S)
 
 
 # tq518 S5-c (BNE_RANGES_WAIT, default off): a full reader (level_ranges, _level_memo) of a layer whose ranges another
@@ -1196,8 +1203,9 @@ def _ranges_wait_env(v):
 # the road specs a trivial making never asks for, and a fault of its own that marked the layer under the maker: the
 # order-dependent specs_* fact and short status, handoffs/tq510/specs-adjudication.md). It then reads what the serial
 # order reads: the maker's published rows, or its short rows with their fault replayed. At most RANGES_WAIT_S plus
-# roadz.LIDAR_GAPS_WAIT_S (a making may wait that long for its lidar), then dev's behaviour (counted, logged once a
-# layer). A thread inside any ranges making never waits (_RANGES_TL), nor does a load_only read, grading._raw_lines
+# roadz.LIDAR_GAPS_WAIT_S (a making may wait that long for its lidar; RANGES_WAIT_MAX_S in all at most), then dev's
+# behaviour (counted, logged once a layer). A thread inside any ranges making never waits (_RANGES_TL), nor does a
+# load_only read, grading._raw_lines
 # (wait=False) or a reader of a "busy" with no record (the wait off at the claim). Off (0): no record, no Event, no
 # lock or allocation beyond dev's on any path. Not a build switch (revisit.NOT_SWITCHES): the same rows, ranges and
 # facts in either order.
@@ -1225,6 +1233,19 @@ def _ranges_wait_on(ev, timeout):
     import v2host
     with v2host.blocked():
         ev.wait(timeout)
+
+
+def _ranges_wait_total():
+    """A reader's whole wait (s): RANGES_WAIT_S plus roadz.LIDAR_GAPS_WAIT_S (a negative or NaN one taken as 0), at most
+    RANGES_WAIT_MAX_S (a huge or infinite lidar wait, or RANGES_WAIT_S set past the parser, stays a valid timeout)."""
+    lid = _lidar_wait_s()
+    try:
+        lid = float(lid)
+    except (TypeError, ValueError):
+        lid = 0.0
+    if not lid >= 0.0:                  # (NaN, negative)
+        lid = 0.0
+    return min(RANGES_WAIT_S + lid, RANGES_WAIT_MAX_S)
 
 
 def _cell_ranges(feats, load_only=False, wait=True):
@@ -1278,10 +1299,10 @@ def _cell_ranges(feats, load_only=False, wait=True):
         if timed_out is not None:
             if timed_out:
                 log.warning("cell facts %s: the ranges maker not done in %.0f s: this reader makes its own rows",
-                            st.get("_bnge_cell"), RANGES_WAIT_S + _lidar_wait_s())
+                            st.get("_bnge_cell"), _ranges_wait_total())
             return
         if deadline is None:            # (the first look at a claimed "busy": the deadline, read outside the lock)
-            deadline = time.monotonic() + RANGES_WAIT_S + _lidar_wait_s()
+            deadline = time.monotonic() + _ranges_wait_total()
             continue
         _ranges_wait_on(ev, left)
         if FACTS_LOG:

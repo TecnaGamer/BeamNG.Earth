@@ -495,6 +495,27 @@ class Wait(Facts):
         roads.level_ranges(twin, 1, _home=False)
         self.assertEqual(self.waits_seen, [])
 
+    def test_wait_values(self):
+        """Codex r1 P2-2: BNE_RANGES_WAIT=10000000000 parsed, then Event.wait raised OverflowError before B had a row.
+        A number past an hour is an hour; a non-finite, negative or unreadable one is off (as garbage was); the
+        effective cap (the lidar's wait added, itself huge, infinite or NaN) is an hour at most. B, waiting with each
+        while A is held, gets A's row with no error and no timeout."""
+        env = roads._ranges_wait_env
+        self.assertEqual(env("10000000000"), 3600.0)
+        self.assertEqual(env("3600.5"), 3600.0)
+        self.assertEqual((env("on"), env("1"), env("2.5"), env(" 7 ")), (10.0, 10.0, 2.5, 7.0))
+        for v in (None, "", "off", "0", "-5", "-inf", "nan", "NaN", "inf", "1e400", "garbage", "10s"):
+            self.assertEqual(env(v), 0.0, v)
+        for wait, lid in ((env("10000000000"), 8.0), (1e10, 0.0), (10.0, 1e10), (10.0, float("inf")),
+                          (10.0, float("nan")), (10.0, -5.0)):
+            with self.subTest(wait=wait, lid=lid):
+                self.reset()
+                with mock.patch.object(roads, "RANGES_WAIT_S", wait), mock.patch.object(roadz, "LIDAR_GAPS_WAIT_S", lid):
+                    o = self.run_orders(home_layer, True, 1)
+                self.assertEqual(o["waited"], ["plans_1"])
+                self.assertEqual((o["stats"]["waits"], o["stats"]["timeouts"]), (1, 0))
+                self.assertEqual(o["b"], o["a"][1])
+
 
 class Off(Wait):
     """BNE_RANGES_WAIT off (the default): dev's path. No record or Event, a busy reader makes its own row (and the
@@ -575,7 +596,7 @@ class Off(Wait):
     # (the Wait tests that need the wait on are not Off's)
     test_overlap_no_specs = test_reader_fault_only = test_maker_short = test_nontrivial = None
     test_exception_wakes_waiter = test_timeout_fallback = test_loader_then_waiter = test_reentrancy = None
-    test_two_layer_cross = test_settled_record_never_waited = None
+    test_two_layer_cross = test_settled_record_never_waited = test_wait_values = None
 
 
 class Pools(Wait):
@@ -631,7 +652,7 @@ class Pools(Wait):
 
     test_overlap_no_specs = test_reader_fault_only = test_maker_short = test_nontrivial = None
     test_exception_wakes_waiter = test_timeout_fallback = test_loader_then_waiter = test_reentrancy = None
-    test_two_layer_cross = test_settled_record_never_waited = None
+    test_two_layer_cross = test_settled_record_never_waited = test_wait_values = None
 
 
 if __name__ == "__main__":
