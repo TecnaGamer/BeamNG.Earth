@@ -26,8 +26,25 @@ local rs = require('beamngEarth/roads').status() or {}
 local f, t = s.far or {}, s.trees or {}
 return jsonEncode({ anchor = s.anchorId, farDone = f.done, farQueued = f.queued, live = f.live,
   roadTiles = rs.tiles, roadQ = rs.queued, walkQ = rs.walksQueued, buildings = rs.buildings, roads = rs.roads,
-  treePending = t.pending, backlog = s.serverBacklog, status = s.status })
+  treePending = t.pending, backlog = s.serverBacklog, status = s.status, gov = s.governor, farGroups = f.groups,
+  farCapWaits = f.capWaits })
 '''
+TRACE_LUA = r'''
+require('beamngEarth/roads').setTraceTail(true); require('beamngEarth/farfield').setTraceTail(true)
+return 'on'
+'''
+
+
+def gov_line(s):
+    """One log line of a poll's frame-budget state (tq527): refusals per kind ('cdaeTex256:reserve'...), reserve / mid
+    give-way counts, engine debt, tokens, the loading / due flags, the road mesh kinds' cost estimates, far groups."""
+    g = s.get("gov") or {}
+    est = g.get("est") or {}
+    no = ",".join(f"{k}={v}" for k, v in sorted((g.get("no") or {}).items()))
+    roads = ",".join(f"{k}={est[k]:.1f}" for k in sorted(est) if k.startswith("road") and isinstance(est[k], (int, float)))
+    return (f"gov no[{no}] reserveYields={g.get('reserveYields')} midYields={g.get('midYields')} "
+            f"debt={g.get('engineDebt')} tokens={g.get('tokens')} loading={g.get('loading')} due={g.get('due')} "
+            f"cover={g.get('cover')} est[{roads}] farGroups={s.get('farGroups')} capWaits={s.get('farCapWaits')}")
 
 
 def poll():
@@ -39,8 +56,12 @@ def main():
     ap.add_argument("latlon")
     ap.add_argument("--timeout", type=float, default=300)
     ap.add_argument("--json")
+    ap.add_argument("--trace-tail", action="store_true",
+                    help="turn the mod's tail trace lines on (roads walks, far groups, refusals) and log gov_line per poll")
     a = ap.parse_args()
     lat, lon = (float(x) for x in a.latlon.split(","))
+    if a.trace_tail:
+        mcp.call("run_lua", {"code": TRACE_LUA})
     before = poll()
     t0 = time.time()
     mcp.call("run_lua", {"code": f"return tostring(beamngEarth_core.teleport({lat}, {lon}, nil, {{record = false}}))"})
@@ -53,6 +74,8 @@ def main():
             print(f"poll: {e}", file=sys.stderr)
             continue
         t = round(time.time() - t0, 1)
+        if a.trace_tail:
+            print(f"{t:7.1f} s  {gov_line(s)}")
         moved = s.get("anchor") is not None and s.get("anchor") != before.get("anchor")
         done = {
             "anchor": moved,

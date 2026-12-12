@@ -508,6 +508,15 @@ end
 
 local function now() return os.clock() * 1000 end
 
+-- (TRACE_TAIL, tq527: one line per walk made, for a traced teleport run; off = one boolean test per walk, nothing else.
+-- On: require('beamngEarth/roads').setTraceTail(true) from run_lua, tools/teleport_time.py --trace-tail)
+local traceTail = false
+function M.setTraceTail(on) traceTail = on == true end
+local function traceWalk(what, kind, ms, lane, left)
+  log('I', 'beamngEarth', string.format('tail walk what=%s kind=%s ms=%.1f lane=%s left=%d', tostring(what), tostring(kind),
+    ms, tostring(lane), left))
+end
+
 -- a tile's track mesh is cut into "rail", "rail2", "rail3" (server railways.split_mesh: 16-bit indices); with a lean
 -- "railcol" (and its "railcol2", "railcol3") they only render
 local function isRailDrawn(what) return what == 'rail' or what == 'rail2' or what == 'rail3' end
@@ -3237,6 +3246,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       local ms = now() - t0
       gov:charge(kind, ms, lane)
       noteUnit(tostring(q.what), ms, walk and walk.shape)
+      if traceTail then traceWalk(q.what, kind, ms, lane, #walkQ) end
       sinceChange = stopwatch.new()
     end
   end

@@ -183,6 +183,12 @@ local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_miss
 local seqN = 0          -- arrival counter of far_tile messages
 local serial = 0        -- object name counter
 local clock = 0         -- s, transition clock (advanced by update)
+
+-- (TRACE_TAIL, tq527: a traced teleport run's far-swap lines, at most one a second each; off = one boolean test where
+-- the line already runs. On: require('beamngEarth/farfield').setTraceTail(true) from run_lua, teleport_time.py --trace-tail)
+local traceTail = false
+local traceGroupAt, traceNoAt, traceNoSeen = -1e9, -1e9, {}
+function M.setTraceTail(on) traceTail = on == true end
 local materialChecked = false
 local nearVisual = 'terrain' -- 'terrain' | 'mesh' | 'detail' (server hello; survives forget(): a server setting)
 local rawView = false        -- detail mode, dev tools: the tiles are the ground (the block hidden by core)
@@ -796,6 +802,33 @@ local function previewPending()
       end
     end
   end
+end
+
+local function traceGroup(g)
+  if clock - traceGroupAt < 1 then return end
+  traceGroupAt = clock
+  local missing = 0
+  for _, key in ipairs(g.add) do
+    local a = pending[key]
+    if a then
+      if not a.loaded and not a.failed then missing = missing + 1 end
+    elseif not live[key] then missing = missing + 1 end
+  end
+  log('I', 'beamngEarth', string.format('tail group %s adds=%d removes=%d: %d tiles not loaded', tostring(g.id), #g.add,
+    #g.remove, missing))
+end
+
+local function traceRefused(gov)
+  if clock - traceNoAt < 1 then return end
+  traceNoAt = clock
+  local parts = {}
+  for k, n in pairs(gov.stats.no or {}) do
+    local d = n - (traceNoSeen[k] or 0)
+    traceNoSeen[k] = n
+    if d > 0 then parts[#parts + 1] = k .. '=+' .. d end
+  end
+  table.sort(parts)
+  log('I', 'beamngEarth', 'tail far load refused: ' .. (next(parts) and table.concat(parts, ' ') or 'no new counts'))
 end
 
 local function groupReady(g)
@@ -1684,6 +1717,7 @@ function M.update(gov, dt, cam, player, urgentImports)
         else
           stop = true -- out of budget: keep the order, try again next frame
         end
+      elseif traceTail and not blocked then traceGroup(g)
       end
       if g.state ~= 'done' then
         for _, k in ipairs(g.add) do busy[k] = true end
@@ -1749,7 +1783,10 @@ function M.update(gov, dt, cam, player, urgentImports)
       end
     else
       local kind = kindOf(inst)
-      if not gov:try(kind, 'far') then break end
+      if not gov:try(kind, 'far') then
+        if traceTail then traceRefused(gov) end
+        break
+      end
       local t1 = now()
       local ok, err = pcall(spawn, inst)
       if not ok then
