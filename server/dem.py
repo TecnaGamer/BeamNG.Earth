@@ -2102,28 +2102,42 @@ class Dem:
         return [np.asarray(got[k], np.float32) for k in keys]
 
     def deep_at(self, lat, lon):
-        """Per point: does a Mapterhorn tile deeper than GLOBAL_ZOOM (national lidar) cover it on disk? (Its heights then
-        are no ground filter's: grading's road embankments leave it alone.) The fine tiles a plan's own samples read
-        were fetched before it asks; each tile's answer kept per process."""
+        """Per point: has the pinned Mapterhorn release a tile deeper than GLOBAL_ZOOM (national lidar) over it? (Its
+        heights then are no ground filter's: grading's road embankments leave it alone.) Asked as the fine tiles are
+        made (dem_source, dem_deepest): z16 down to z13 through _download (disk, memory, archive or network; None: not
+        in the file list, or a 404), the first tile there answers; the fine sample that read them before leaves no
+        request. Never which raw files this disk holds (tq534: the same map gave a 2 m road embankment on a cold cache
+        and none on a warm one, under one plan key). A failed probe faults the reading build (its point read as no
+        lidar) and is not kept; each clean answer kept per (release, tile) for the process."""
         lat = np.asarray(lat, np.float64).ravel()
         lon = np.asarray(lon, np.float64).ravel()
         out = np.zeros(len(lat), bool)
         memo = self.__dict__.setdefault("_deep_memo", {})
-        for z in range(GLOBAL_ZOOM + 1, max(MAX_ZOOM, FINE_ZOOM) + 1):
-            n = 2 ** z
-            xs = np.floor((lon + 180.0) / 360.0 * n).astype(np.int64)
-            ys = np.floor((1.0 - dnp.arcsinh(dnp.tan(np.radians(np.clip(lat, -MAX_LAT, MAX_LAT)))) / math.pi) / 2.0
-                          * n).astype(np.int64)
-            for k in sorted(set(zip(xs.tolist(), ys.tolist()))):
-                key = (z, k[0] % n, k[1])
+        rel = self.release
+        top = max(MAX_ZOOM, FINE_ZOOM)
+        n = 2 ** top
+        xs = np.floor((lon + 180.0) / 360.0 * n).astype(np.int64)
+        ys = np.floor((1.0 - dnp.arcsinh(dnp.tan(np.radians(np.clip(lat, -MAX_LAT, MAX_LAT)))) / math.pi) / 2.0
+                      * n).astype(np.int64)
+        for k in sorted(set(zip(xs.tolist(), ys.tolist()))):
+            x, y = k[0] % n, k[1]
+            for z in range(top, GLOBAL_ZOOM, -1):
+                key = (rel, z, x >> (top - z), y >> (top - z))
                 got = memo.get(key)
                 if got is None:
-                    got = os.path.exists(self._path(MAPTERHORN, *key))
-                    if len(memo) > 65536:
-                        memo.clear()
-                    memo[key] = got
+                    with revisit.scope(local=True) as rd:
+                        try:
+                            got = self._download(MAPTERHORN, *key[1:]) is not None
+                        except netfetch.FetchError:
+                            revisit.fault(here=True)        # (read short: the build is not kept)
+                            got = False
+                    if rd.inputs_complete:
+                        if len(memo) > 65536:
+                            memo.clear()
+                        memo[key] = got
                 if got:
                     out |= (xs == k[0]) & (ys == k[1])
+                    break
         return out
 
     def sample_raw12(self, lat, lon):
