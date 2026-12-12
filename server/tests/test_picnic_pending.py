@@ -2,7 +2,9 @@
 (picnicsource.Source.cells(wait=False)) and were still being read at that read is not kept (revisit.fault: the
 "publish only clean" rule of every short input), and the job trace counts it ("picnic_pending"). A read that ended
 (features, failed, the file down) is not pending: such a tile is kept as before, the same bytes. The skin of a
-geotile whose content was short only of picnic tables is not made short by it (it reads no props)."""
+geotile whose content was short only of picnic tables is not made short by it (it reads no props). Option B
+(design2): such a content is not kept but whole for the scheduling from its first build (info "picnic_pending", no
+"complete" False): live builds are dev's; the only retry is the late pool (LATE_TRIES, keeps only a clean build)."""
 import ast
 import importlib.util
 import pickle
@@ -10,6 +12,7 @@ import sys
 import threading
 import types
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +20,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(HERE), str(Path(__file__).resolve().parent)]
 
 import jobtrace  # noqa: E402
+import latework  # noqa: E402
 import mapcells  # noqa: E402
 import picnic  # noqa: E402
 import picnicsource  # noqa: E402
@@ -275,7 +279,8 @@ class ConvergenceTest(unittest.TestCase):
         self.addCleanup(gate.set)
         src = source(lambda key, kind: gate.wait(10) and ["feat"])
         res, short = self.build(f"a1{tag}", f"ca{tag}", src)
-        self.assertIs(res[2].get("complete"), False)
+        self.assertIsNot(res[2].get("complete"), False, "whole for the scheduling (tq532 B)")
+        self.assertEqual(res[2].get("picnic_pending"), 1)
         self.assertFalse(self.kept(f"ca{tag}"), "read while running: not kept")
         short_skin, short_k = self.skin(f"a1{tag}", f"sa{tag}")
         gate.set()
@@ -323,77 +328,347 @@ class ConvergenceTest(unittest.TestCase):
         self.check(self.order_a("2"), b)
 
 
-class LiveBudgetTest(unittest.TestCase):
-    """Codex r1 P2-2: a geotile whose picnic read never settles (held) is built again by the live tracker (redo) and the
-    late route LATE_TRIES times at most per tile, LIVE_LATE on and off (the native scheduler harness of tq294, 20
-    simulated minutes): past that it is served as built and not built again this run. Its content is never kept."""
+def _sched_info(info):
+    """The parts of a content result's info the scheduling reads ("complete") or this change sets ("picnic_*")."""
+    return {k: v for k, v in (info or {}).items() if k == "complete" or k.startswith("picnic")}
 
-    def run_harness(self, info, live_late):
+
+def _worker_infos(t):
+    """The real worker's (blockworker._geo_content, GeotileTest's harness, set up on t) content info per result class:
+    C = a settled read (clean), P = a read while the picnic cell is still being read (short of it alone), S = another
+    fault beside it (short of something else). -> {"C", "P", "S"} with only the scheduling's parts (_sched_info)."""
+    ready = source(lambda key, kind: picnicsource.features_of([]))
+    ready.prefetch([mapcells.CellKey(14, 1, 2)])
+    for th in list(ready._threads.values()):
+        th.join(5)
+    gate = threading.Event()
+    t.addCleanup(gate.set)
+    held = source(lambda key, kind: gate.wait(30) and picnicsource.features_of([]))
+    real = t.bw._tile_parts
+
+    def short_parts(*a, **k):
+        revisit.fault()
+        return real(*a, **k)
+    c, _ = GeotileTest.build(t, "w-c", "wc", ready)
+    p, _ = GeotileTest.build(t, "w-p", "wp", held)
+    with mock.patch.object(t.bw, "_tile_parts", short_parts):
+        s, _ = GeotileTest.build(t, "w-s", "ws", held)
+    out = {"C": _sched_info(c[2]), "P": _sched_info(p[2]), "S": _sched_info(s[2])}
+    t.assertTrue(out["P"].get("picnic_pending"), out)
+    t.assertIs(out["S"].get("complete"), False, out)
+    t.assertIsNot(out["C"].get("complete"), False, out)
+    return out
+
+
+def _cyc(s):
+    return lambda i: s[i % len(s)]
+
+
+def _then(s, rest):
+    return lambda i: s[i] if i < len(s) else rest
+
+
+def _redo_all(h):
+    """A forced redo of every tile (a drop / swap / re-entry): the tracker builds them all again."""
+    h.tr.redo |= set(h.road_builds)
+    h.tr.retry = {}
+
+
+def _forget(h):
+    """Any per-tile picnic state the server holds forgotten (tip 5ec61bbd9's Server.picnic_tries; B: none)."""
+    h.server.__dict__.pop("picnic_tries", None)
+
+
+def _forget_after(n):
+    def hook(h, k, i):
+        if i == n and not getattr(h, "forgot", False):      # (before the (n+1)-th result of the first tile built)
+            h.forgot = True
+            _forget(h)
+    return hook
+
+
+# tq532 design2 section 5: (row, sequence of result classes by build index of a tile, options)
+SCHED_ROWS = [
+    ("1 P xN (held read)", _cyc("P"), {}),
+    ("2 S xN (lidar only, control)", _cyc("S"), {}),
+    ("3 alt S,P (Codex r2 witness)", _cyc("SP"), {}),
+    ("4 alt P,S", _cyc("PS"), {}),
+    ("5 S,S,S then P xN", _then("SSS", "P"), {}),
+    ("6 P,P then C (settles)", _then("PP", "C"), {}),
+    ("7a two orders: P then C", _then("P", "C"), {}),
+    ("7b two orders: C only", _cyc("C"), {}),
+    ("8 P,S,C", _then("PS", "C"), {}),
+    ("9 P x4 then S xN", _then("PPPP", "S"), {}),
+    ("10 C, forced redo at 10 min, then P xN", _then("C", "P"), {"mid": _redo_all}),
+    ("11 P xN, forced redo at 10 min", _cyc("P"), {"mid": _redo_all}),
+    ("12 P xN, per-tile state cleared at 10 min", _cyc("P"), {"mid": _forget}),
+    ("13a P xN, per-tile state lost after 2 results", _cyc("P"), {"hook": _forget_after(2)}),
+    ("13b P xN, per-tile state lost after 3 results", _cyc("P"), {"hook": _forget_after(3)}),
+    ("14 P xN, a cap of 2 < 3 tiles", _cyc("P"), {"cap": 2}),
+    ("15 alt S,P, a cap of 2", _cyc("SP"), {"cap": 2}),
+]
+SCHED_MODES = ("LIVE_LATE off", "LIVE_LATE on, late pool never answers", "LIVE_LATE on, late pool answers")
+
+
+def _sched_run(infos, seq, mode, cap=None, mid=None, hook=None, poses=2400):
+    """The tq294 native-scheduler harness (real GeoTracker, fast._ef.road_geo, real Server.build_roads_geo), 3 tiles,
+    poses x 0.5 s; each tile's i-th result has the info of class seq(i). -> what the scheduling did: builds per
+    tile, late-pool notes per tile, tiles left in redo, tiles waiting in the late route for good, late-route submits."""
+    import collections
+    import contextlib
+    import earthd
+    import inspect
+    import blockworker as bw
+    import test_livelate294 as live
+    answer = mode == SCHED_MODES[2]
+
+    class H(live.Harness):
+        def road_result(self, fn, args):
+            job = inspect.signature(bw.roads_geo).bind(*args).arguments
+            k = (job["gx"], job["gy"])
+            i = self.road_builds.get(k, 0)
+            self.road_builds[k] = i + 1
+            if hook:
+                hook(self, k, i)
+            return {"content": ("/v/%d_%d" % k, 1, dict(infos[seq(i)], h=1), []) if job["content"] else None,
+                    "skin": ("/s/%d_%d" % k, {"h": 1}) if job["skin"] else None, "exact": {}}
+
+        def submit(self, aid, gx, gy, content, skin, make):
+            if not answer:
+                return super().submit(aid, gx, gy, content, skin, make)
+            outer = Future()
+
+            def fake(fut, timeout, waited=None, *, abandon=None, pool=None, what=None):
+                return fut.result()
+            with mock.patch.object(earthd.poolsmod, "result_running", fake):
+                res = earthd.Server.build_roads_geo(self.server, aid, gx, gy, content, skin, make)
+            self.due.append((outer, res))
+            return outer
+    with contextlib.ExitStack() as st:
+        st.enter_context(mock.patch.object(earthd, "LIVE_LATE", mode != SCHED_MODES[0]))
+        if cap is not None:     # (tip 5ec61bbd9's cap; B has none: create=True, read by nothing)
+            st.enter_context(mock.patch.object(earthd, "PICNIC_TILES_MAX", cap, create=True))
+        h = H(n_short=0, unsent_short=0)
+        if answer:
+            h.late_pool = h.server.late_pool = live._Pool("late", h.road_result)
+        if mid:
+            h.run(poses // 2)
+            mid(h)
+            h.run(poses - poses // 2)
+        else:
+            h.run(poses)
+    return {"builds": dict(sorted(h.road_builds.items())),
+            "notes": dict(sorted(collections.Counter(h.server.late.noted).items())),
+            "redo": sorted(h.tr.redo & set(h.road_builds)), "never": sorted(h.never),
+            "late_submits": len(h.late_pool.calls)}
+
+
+class SchedulingMatrixTest(unittest.TestCase):
+    """tq532 B (design2 sections 4-5): a content short of its picnic cells alone (P) is not kept but whole for the
+    scheduling from its first build, so the live builds per tile, the late-pool notes, the redo set and the late route
+    are dev's in every sequence: dev = the same code with P answered as dev's worker did (the clean result C: dev's
+    worker had no picnic fault). The result infos are the real worker's (_worker_infos). Tip 5ec61bbd9 (the budget)
+    differs with LIVE_LATE off in rows 1, 3-6, 7a, 8-15 (builds per tile: row 1 4 against dev's 1, row 3 15 against
+    2, row 5 7 against 4)."""
+
+    def setUp(self):
+        GeotileTest.setUp(self)
+        self.infos = _worker_infos(self)
+        self.dev = dict(self.infos, P=self.infos["C"])
+
+    def test_builds_per_tile_are_devs_in_every_row(self):
+        for mode in SCHED_MODES:
+            for name, seq, kw in SCHED_ROWS:
+                with self.subTest(mode=mode, row=name):
+                    dev = _sched_run(self.dev, seq, mode, **kw)
+                    got = _sched_run(self.infos, seq, mode, **kw)
+                    self.assertEqual(got, dev)
+                    if name.startswith("2 ") and mode == SCHED_MODES[0]:
+                        self.assertGreater(min(dev["builds"].values()), latework.LATE_TRIES + 1,
+                                           "the control: the harness rebuilds a short tile")
+
+    def test_restart_two_runs_share_nothing(self):
+        """Row 16: two runs (a server restart), nothing shared: each is dev's."""
+        for mode in SCHED_MODES[::2]:
+            dev = _sched_run(self.dev, _cyc("P"), mode)
+            for run in (1, 2):
+                with self.subTest(mode=mode, run=run):
+                    self.assertEqual(_sched_run(self.infos, _cyc("P"), mode), dev)
+
+    def test_concurrent_results_add_no_state(self):
+        """Row 17: 8 threads x 50 P results of one tile through Server.build_roads_geo: every result is passed on as
+        the worker made it (nothing counted, nothing added), each noted for the late pool as dev notes it, and the
+        server holds nothing more than with dev's answers."""
         import earthd
-        import inspect
-        import blockworker as bw
         import test_livelate294 as live
 
-        class Harness(live.Harness):
-            def road_result(self, fn, args):
-                job = inspect.signature(bw.roads_geo).bind(*args).arguments
-                k = (job["gx"], job["gy"])
-                self.road_builds[k] = self.road_builds.get(k, 0) + 1
-                return {"content": ("/v/%d_%d" % k, 1, dict(info, h=1), []) if job["content"] else None,
-                        "skin": ("/s/%d_%d" % k, {"h": 1}) if job["skin"] else None, "exact": {}}
-        with mock.patch.object(earthd, "LIVE_LATE", live_late):
-            h = Harness(n_short=0, unsent_short=0)
-            h.run(2400)
-        return h
+        def run(info):
+            late = live._Late()
+            srv = live._server(road_answer=lambda fn, args: {"content": ("/v", 1, dict(info, h=1), []),
+                                                             "skin": None, "exact": {}}, late=late)
+            before, got = set(vars(srv)), []
 
-    def test_held_picnic_read_is_bounded_per_tile(self):
-        import latework
-        for live_late in (False, True):
-            base = self.run_harness({}, live_late)              # (dev: the tile built complete, without its tables)
-            patch = self.run_harness({"complete": False, "picnic_pending": 1}, live_late)
-            other = self.run_harness({"complete": False}, live_late)        # (short of something else: as before)
-            counts = [max(h.road_builds.values()) for h in (base, patch, other)]
-            print(f"\n[tq532 held picnic read, LIVE_LATE {live_late}] builds per tile over 20 simulated minutes: "
-                  f"base {counts[0]}, patch {counts[1]} (LATE_TRIES {latework.LATE_TRIES}), short of "
-                  f"something else {counts[2]}", file=sys.stderr)
-            self.assertLessEqual(counts[1], latework.LATE_TRIES + 1)
-            self.assertTrue(set(patch.road_builds) <= patch.tr.sent, "served as built")
-            notes = {}
-            for k in patch.server.late.noted:
-                notes[k] = notes.get(k, 0) + 1
-            print(f"[tq532 held picnic read, LIVE_LATE {live_late}] late-pool notes per tile: "
-                  f"{max(notes.values()) if notes else 0}", file=sys.stderr)
-            self.assertLessEqual(max(notes.values()) if notes else 0, 1, "noted for the late pool once a tile: its "
-                                 "builds there LATE_TRIES at most")
-            if not live_late:           # (on: the harness's late pool never answers, its rebuilds wait there for good)
-                self.assertFalse(patch.tr.redo, "past the budget: not built again")
-                self.assertGreater(counts[2], latework.LATE_TRIES + 1, "the harness rebuilds a short tile: the "
-                                   "budget is the picnic reason's alone")
+            def fake(fut, timeout, waited=None, *, abandon=None, pool=None, what=None):
+                return fut.result()
 
-    def test_budget_per_tile_bounded_and_cleared(self):
-        import earthd
-        import latework
-        srv = types.SimpleNamespace()
+            def work():
+                for _ in range(50):
+                    got.append(earthd.Server.build_roads_geo(srv, 1, *live.KEY, True, False))
+            with mock.patch.object(earthd.poolsmod, "result_running", fake):
+                ts = [threading.Thread(target=work) for _ in range(8)]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join(30)
+            return got, late.noted, set(vars(srv)) - before
+        got, notes, added = run(self.infos["P"])
+        dev_got, dev_notes, dev_added = run(self.dev["P"])
+        self.assertEqual(len(got), 400)
+        self.assertTrue(all(r["content"][2] == dict(self.infos["P"], h=1) for r in got), "nothing set on a result")
+        self.assertEqual(len(notes), len(dev_notes), "noted as dev notes")
+        self.assertEqual(added, dev_added, "no per-tile state on the server")
 
-        def res(**info):
-            return {"content": ("/v", 1, dict(info), [])}
-        for i in range(latework.LATE_TRIES):
-            r = res(complete=False, picnic_pending=1)
-            earthd.Server.picnic_budget(srv, 1, 2, r)
-            self.assertIs(r["content"][2]["complete"], False, f"try {i + 1}: built again")
-        r = res(complete=False, picnic_pending=1)
-        earthd.Server.picnic_budget(srv, 1, 2, r)
-        self.assertIsNot(r["content"][2]["complete"], False, "past LATE_TRIES: whole for the scheduling")
-        self.assertTrue(r["content"][2].get("picnic_spent"))
-        self.assertEqual(r["content"][2].get("picnic_try"), latework.LATE_TRIES + 1)
-        earthd.Server.picnic_budget(srv, 1, 2, res(h=1))        # (built otherwise: its budget starts again)
-        r = res(complete=False, picnic_pending=1)
-        earthd.Server.picnic_budget(srv, 1, 2, r)
-        self.assertIs(r["content"][2]["complete"], False)
-        with mock.patch.object(earthd, "PICNIC_TILES_MAX", 8):
-            for t in range(50):
-                earthd.Server.picnic_budget(srv, t, 0, res(complete=False, picnic_pending=1))
-            self.assertLessEqual(len(srv.picnic_tries), 8, "bounded")
+
+class LateRetryTest(unittest.TestCase):
+    """tq532 B: the only retry of a content short of its picnic cells alone is the late pool (latework.LateWork, real
+    queue and retry rule; its build the real blockworker.prebuild_geo, True when it left the content kept, as
+    earthd.Server.late_build says for a geotile): a read that never settles is built LATE_TRIES times and given up,
+    nothing kept; a settled read is built once and kept; one that settles between tries is kept at the next try."""
+
+    def setUp(self):
+        GeotileTest.setUp(self)
+        self.bw._s.cache_dir = str(self.root / "late")
+        self.ckey = self.bw._geo_content_key(self.tile.key, 15, True, False, False, False, 0., None, 'FR',
+                                             pole_profile=self.profile, models_dir=str(self.root))
+        self.builds = []
+
+    def build(self, k, after=None):
+        got = self.bw.prebuild_geo(k[1], k[2], 15, str(self.root / "scratch"), True, False, False, False, 0., None,
+                                   'FR', '/test', pole_profile=self.profile)
+        self.builds.append(got)
+        if after:
+            after()
+        return bool(got)
+
+    def kept(self, k=None):
+        return revisit.has(self.bw._s.cache_dir, "roadsg", self.ckey)
+
+    def drive(self, src, after=None):
+        """Note the tile and run the queue to its end, one item at a time (no thread: LATE_RETRY_S 0)."""
+        self.bw._s.md.picnic_osm = src
+        lw = latework.LateWork(lambda k: self.build(k, after), self.kept, lambda k: [], None)
+        lw.start = lambda: None
+        with mock.patch.object(latework, "LATE_RETRY_S", 0.0), mock.patch.object(latework, "ON", True):
+            lw.note(self.gx, self.gy)
+            for _ in range(4 * latework.LATE_TRIES):
+                with lw.cv:
+                    if not lw.q:
+                        break
+                    k = lw._pick()
+                    tries = lw.q[k][0] if k is not None else None
+                if k is not None:
+                    lw._one(k, tries)
+        self.assertFalse(lw.q, "the queue ran out")
+        return lw
+
+    def held(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        return gate, source(lambda key, kind: gate.wait(30) and picnicsource.features_of([]))
+
+    def test_a_read_that_never_settles_is_built_late_tries_times_and_given_up(self):
+        _, src = self.held()
+        lw = self.drive(src)
+        self.assertEqual(len(self.builds), latework.LATE_TRIES)
+        self.assertEqual((lw.stats["short"], lw.stats["given_up"], lw.stats["kept"]), (latework.LATE_TRIES, 1, 0))
+        self.assertFalse(self.kept(), "never kept while pending")
+
+    def test_a_settled_read_is_built_once_and_kept(self):
+        src = source(lambda key, kind: picnicsource.features_of([]))
+        src.prefetch([mapcells.CellKey(14, 1, 2)])
+        for t in list(src._threads.values()):
+            t.join(5)
+        lw = self.drive(src)
+        self.assertEqual(len(self.builds), 1)
+        self.assertEqual((lw.stats["kept"], lw.stats["short"]), (1, 0))
+        self.assertTrue(self.kept())
+
+    def test_a_read_settling_between_tries_is_kept_at_the_next(self):
+        gate, src = self.held()
+
+        def settle():
+            gate.set()
+            for t in list(src._threads.values()):
+                t.join(5)
+        lw = self.drive(src, after=settle)
+        self.assertEqual(len(self.builds), 2)
+        self.assertIsNone(self.builds[0], "pending: not kept")
+        self.assertIsNotNone(self.builds[1])
+        self.assertEqual((lw.stats["short"], lw.stats["kept"]), (1, 1))
+        self.assertTrue(self.kept())
+
+
+class AnchorRoadsKindTest(unittest.TestCase):
+    """The anchor "roads" kind (blockworker._revisit_tile, whose _roads_tile reads picnic rows in _tile_parts): a tile
+    built while its picnic cells are read is returned as built and not kept, built once (no retry of its own, as dev);
+    built again with the cells settled it is kept, and read back from the cache after."""
+
+    def setUp(self):
+        GeotileTest.setUp(self)
+        self.bw._s.cache_dir = str(self.root / "roads")
+        self.out = self.root / "out"
+        self.out.mkdir()
+        self.k = revisit.key("roads", "tq532-anchor-roads-test")
+
+    def call(self, pending):
+        builds = []
+        name = "roads_1_3_4.json"
+
+        def build():
+            builds.append(1)
+            (self.out / name).write_text("{}", encoding="utf-8")
+            picnic.pending_fault([Key()] if pending else [])
+            return ("/test/" + name, 0, [])
+        res = self.bw._revisit_tile("roads", self.k, 1, 3, 4, str(self.out), "/test", name, build,
+                                    lambda r: {"n": 0}, lambda path, extra: (path, 0, []))
+        return res, builds
+
+    def test_pending_not_kept_returned_built_once(self):
+        res, builds = self.call(True)
+        self.assertEqual((res[0], builds), ("/test/roads_1_3_4.json", [1]))
+        self.assertIsNone(revisit.load(self.bw._s.cache_dir, "roads", self.k), "not kept")
+        res, builds = self.call(False)
+        self.assertEqual(builds, [1], "built again (not kept): now settled")
+        self.assertIsNotNone(revisit.load(self.bw._s.cache_dir, "roads", self.k), "kept")
+        res, builds = self.call(False)
+        self.assertEqual(builds, [], "read from the cache")
+
+
+class StructureTest(unittest.TestCase):
+    """tq532 B: no per-tile picnic budget anywhere on the server: Server.build_roads_geo notes every content result for
+    the late pool as dev did (unconditionally under `if content and late is not None`), and no budget name is left."""
+
+    def test_no_budget_names(self):
+        for f in ("earthd.py", "blockworker.py", "roads.py", "latework.py"):
+            text = (HERE / f).read_text(encoding="utf-8")
+            for name in ("picnic_budget", "PICNIC_TILES_MAX", "_PICNIC_LOCK", "picnic_tries", "picnic_try",
+                         "picnic_spent"):
+                self.assertNotIn(name, text, f"{f}: {name}")
+
+    def test_build_roads_geo_notes_as_dev(self):
+        fn = _function("earthd.py", "build_roads_geo", cls="Server")
+        self.assertNotIn("picnic", ast.unparse(fn), "build_roads_geo knows nothing of picnics")
+        want = ast.dump(ast.parse("content and late is not None", mode="eval").body)
+        notes = []
+        for n in ast.walk(fn):
+            if isinstance(n, ast.If) and ast.dump(n.test) == want:
+                notes += [c for c in n.body if isinstance(c, ast.Expr) and isinstance(c.value, ast.Call)
+                          and isinstance(c.value.func, ast.Attribute) and c.value.func.attr == "note"
+                          and ast.unparse(c.value) == "late.note(gx, gy)"]
+        self.assertEqual(len(notes), 1, "late.note(gx, gy) alone under `if content and late is not None`")
+        calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "note"]
+        self.assertEqual(len(calls), 1)
 
 
 class ReportTest(unittest.TestCase):
@@ -502,7 +777,8 @@ class GeotileTest(unittest.TestCase):
         self.assertTrue(src._threads, "the tile asked for its picnic cells")
         _, none = self.build("none", "c0")
         self.assertEqual(files, none, "the same bytes as dev (no rows): only the keep changes")
-        self.assertIs(res[2].get("complete"), False, "short: the late pool builds it again")
+        self.assertIsNot(res[2].get("complete"), False, "whole for the scheduling: no live rebuild for it (tq532 B)")
+        self.assertEqual(res[2].get("picnic_pending"), 1, "marked: the late pool builds it again (not kept)")
         self.assertFalse(self.kept("c2"), "a pending picnic cell at the read: not kept")
         recs = [r for r in ef.lines if r["ev"] == "picnic_pending"]
         self.assertEqual(len(recs), 1)
@@ -529,6 +805,24 @@ class GeotileTest(unittest.TestCase):
             t.join(5)
         res, _ = self.build("again", "c5", src)
         self.assertNotIn("picnic_pending", res[2])
+
+    def test_picnic_and_another_fault_is_short_as_before(self):
+        """A content short of its picnic cells AND of something else is short (class S): "complete" False, no
+        picnic_pending marker, not kept: dev's scheduling for the other fault."""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        src = source(lambda key, kind: gate.wait(10) and picnicsource.features_of([]))
+        real = self.bw._tile_parts
+
+        def short_parts(*a, **k):
+            revisit.fault()
+            return real(*a, **k)
+        with mock.patch.object(self.bw, "_tile_parts", short_parts):
+            res, _ = self.build("mixed", "c8", src)
+        self.assertTrue(src._threads, "the tile asked for its picnic cells")
+        self.assertIs(res[2].get("complete"), False)
+        self.assertNotIn("picnic_pending", res[2])
+        self.assertFalse(self.kept("c8"))
 
     def test_a_skin_only_fallback_keeps_its_skin(self):
         """Codex r1 P2-3: a skin-only job with no kept skin and no inputs file builds the content on the way
