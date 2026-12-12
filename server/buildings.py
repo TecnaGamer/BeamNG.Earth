@@ -6848,12 +6848,23 @@ def bridge_shift(fp, centre, lines):
     return float(dus[a[k]]), float(dvs[b[k]])
 
 
+def _whole_layer(layer):
+    """A roads layer bridge_align may keep an alignment of: had, not a parquet stand-in (mapdata's _bnge_fallback),
+    not marked short (roads._mark: _bnge_short)."""
+    if layer is None:
+        return False
+    d = getattr(layer, "__dict__", {})
+    h = d.get("_bnge_short")
+    return d.get("_bnge_fallback") is None and (h is None or h[0] is None)
+
+
 def bridge_align(frame, fp, centre, key, cell_fn):
     """centre (x, y) of a model bridge (bridge_footprints') moved onto its mapped bridge (bridge_shift, over the mapped
     bridges of the map cells under its deck: cell_fn(key) -> their roads layer), the same in every tile (kept per
-    model: _ALIGN_MEMO)."""
+    model: _ALIGN_MEMO, only when made from whole reads: _whole_layer, revisit.saveable)."""
     import logging
     import mapcells
+    import revisit
     import threedmr
 
     mid, mlat, mlon = key
@@ -6868,13 +6879,17 @@ def bridge_align(frame, fp, centre, key, cell_fn):
         m = BRIDGE_ALIGN_MAX_M + BRIDGE_ALIGN_NEAR_M
         box = (centre[0] + x.min() - m, centre[1] + y.min() - m, centre[0] + x.max() + m, centre[1] + y.max() + m)
         la, lo, _ = frame.enu_to_geodetic(np.array([box[0], box[2]]), np.array([box[1], box[3]]), np.zeros(2))
-        layers = [cell_fn(c) for c in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()),
-                                                               float(lo.max()))]
-        du, dv = bridge_shift(fp, centre, mapped_bridge_lines(frame, layers, box))
+        # (tq533, Rule K: kept only from whole reads: a stand-in cell, a lidar-rule layer, a short row replayed in the
+        # level ranges each say their fault here, the caller's scopes too (a local scope: tunnellids'); a degraded
+        # answer is this tile's alone, the next tile asks again, else it took it with no fault into kept bytes)
+        with revisit.scope(local=True) as rd:
+            layers = [cell_fn(c) for c in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()),
+                                                                   float(lo.max()))]
+            du, dv = bridge_shift(fp, centre, mapped_bridge_lines(frame, layers, box))
         dx, dy = threedmr.deck_xy(fp, du, dv)
         nla, nlo, _ = frame.enu_to_geodetic(centre[0] + float(dx), centre[1] + float(dy), 0.0)
         got = (float(nla), float(nlo))
-        if all(layer is not None for layer in layers):      # (a cell not had: asked again by the next tile)
+        if revisit.saveable(rd) and all(_whole_layer(layer) for layer in layers):   # (a cell not had: asked again)
             _ALIGN_MEMO[k] = got
         if du or dv:
             logging.getLogger("earthd.buildings").info(

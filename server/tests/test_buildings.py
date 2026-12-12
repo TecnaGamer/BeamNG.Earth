@@ -2796,6 +2796,74 @@ class ModelBridgeAlignTest(unittest.TestCase):
         self.assertIs(got[1], custom[1])
         self.assertIs(got[2], custom[2], "a player's own model stays where they put it")
 
+    def test_align_of_a_short_roads_cell_is_not_kept_for_the_next_tile(self):
+        """tq533: two tiles in one worker process. Tile 1 reads the model's roads cell short (a parquet stand-in,
+        its fault said as mapdata._cell_collect says it; a row replayed short in the level ranges; a stand-in or
+        short-marked layer); its alignment is returned, its fault in its build's scope, but not kept in _ALIGN_MEMO:
+        tile 2, its roads whole, gets the clean alignment, its build complete. Before, tile 2 took tile 1's from the
+        memo with no fault (the degraded position baked into kept bytes)."""
+        import time
+        import geodesy
+        f = geodesy.EnuFrame(-31.9635, 115.8469)
+        key = (54, -31.9631, 115.8479)
+        clean = np.c_[np.arange(-82.0, 119.0, 4.0) + 100.0, np.full(51, 50.0)]      # (18 m on along the deck)
+
+        class Layer:
+            pass
+
+        def standin_cell(_k):           # (mapdata._cell_collect: a _bnge_fallback layer, revisit.fault(here=True))
+            lay = Layer()
+            lay.__dict__["_bnge_fallback"] = time.monotonic()
+            revisit.fault(here=True)
+            return lay
+
+        def lidar_cell(_k):             # (a roads layer on the lidar rule: fault(lidar=True))
+            lay = Layer()
+            lay.__dict__["_lidar_rule"] = True
+            revisit.fault(lidar=True)
+            return lay
+
+        def unsaid_standin(_k):         # (a stand-in whose fault was said elsewhere: its mark alone)
+            lay = Layer()
+            lay.__dict__["_bnge_fallback"] = time.monotonic()
+            return lay
+
+        def unsaid_short(_k):           # (a layer marked short, roads._mark)
+            lay = Layer()
+            lay.__dict__["_bnge_short"] = [time.monotonic()]
+            return lay
+
+        def replayed_lines(_frame, _layers, _box):      # (a short row replayed in level_ranges: roads._replay)
+            revisit.fault(here=True)
+            return []
+
+        cases = [("stand-in", standin_cell, None), ("lidar rule", lidar_cell, None),
+                 ("short row", lambda k: Layer(), replayed_lines), ("stand-in mark", unsaid_standin, None),
+                 ("short mark", unsaid_short, None)]
+        for name, cell1, lines1 in cases:
+            with self.subTest(name):
+                bld._ALIGN_MEMO.clear()
+                with mock.patch.object(bld, "mapped_bridge_lines",
+                                       side_effect=lines1 or (lambda *_a: [])):        # (short: no bridge seen)
+                    with revisit.scope() as b1:
+                        x1, y1 = bld.bridge_align(f, self.FP, (100.0, 50.0), key, cell1)
+                self.assertAlmostEqual(x1, 100.0, delta=0.01, msg="tile 1: its degraded answer returned")
+                if name in ("stand-in", "lidar rule", "short row"):
+                    self.assertFalse(b1.complete, "tile 1: its fault in its build's scope")
+                kept1 = dict(bld._ALIGN_MEMO)
+                with mock.patch.object(bld, "mapped_bridge_lines", return_value=[clean]):
+                    with revisit.scope() as b2:
+                        x2, y2 = bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: Layer())
+                self.assertAlmostEqual(x2, 118.0, delta=1.0, msg="tile 2: the clean alignment")
+                self.assertAlmostEqual(y2, 50.0, delta=0.5)
+                self.assertEqual(kept1, {}, "tile 1's short alignment not kept")
+                self.assertTrue(b2.complete)
+                self.assertEqual(len(bld._ALIGN_MEMO), 1, "tile 2's clean alignment kept")
+                with mock.patch.object(bld, "mapped_bridge_lines", return_value=[]) as lines:
+                    self.assertEqual(bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: Layer()), (x2, y2))
+                    self.assertEqual(lines.call_count, 0, "tile 3 takes tile 2's from the memo")
+        bld._ALIGN_MEMO.clear()
+
     def test_a_footbridge_s_ends_on_the_ground_when_no_road_crosses(self):
         """Perth's Elizabeth Quay Bridge (id 55): no road bridge under it, its deck was leaned onto the ground at its
         own ends (the inlet's water); now onto the walkway's ends on the quays."""
