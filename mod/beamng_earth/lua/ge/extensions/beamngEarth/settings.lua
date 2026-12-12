@@ -1063,7 +1063,7 @@ function M.uiState()
     anchorLat = st and st.anchor and st.anchor.lat, anchorLon = st and st.anchor and st.anchor.lon,
     playerLat = st and st.player and st.player.lat, playerLon = st and st.player and st.player.lon,
     dist = st and st.player and st.player.dist, rebaseDistance = rebase.distance,
-    status = st and st.status or '', inOurLevel = st and st.inOurLevel or false,
+    status = st and st.status or '', statusMessage = st and st.statusMessage, inOurLevel = st and st.inOurLevel or false,
     attribution = core and core.attribution and core.attribution() or '',
     credits = core and core.credits and core.credits() or nil, -- the on-screen data credits now
     -- the connection banner's state line { id, level, text, guard } (docs/ROADMAP.md "Robustness" 1)
@@ -1081,9 +1081,17 @@ function M.uiState()
   if at and at.status then
     local a = at.status()
     status.airTrafficConsent = at.CONSENT_VERSION
-    if not a.on then status.airTraffic = 'Off'
-    elseif a.connected then status.airTraffic = string.format('%d aircraft (%s)', a.count or 0, a.credit or a.source or '')
-    else status.airTraffic = 'Waiting for data' .. (a.error and (': ' .. a.error) or '') end
+    if not a.on then
+      status.airTraffic = 'Off'
+      status.airTrafficMessage = { key = 'settings.option.off' }
+    elseif a.connected then
+      status.airTraffic = string.format('%d aircraft (%s)', a.count or 0, a.credit or a.source or '')
+      status.airTrafficMessage = { key = 'settings.airTraffic.count', params = { count = a.count or 0, source = a.credit or a.source or '' } }
+    else
+      status.airTraffic = 'Waiting for data' .. (a.error and (': ' .. a.error) or '')
+      status.airTrafficMessage = a.error and { key = 'settings.airTraffic.waitingError', params = { error = a.error } }
+        or { key = 'settings.airTraffic.waiting' }
+    end
   end
   -- the download cache: the server's last numbers, fresh ones asked every CACHE_POLL-th call (the page
   -- polls every 2 s while it is open)
@@ -1209,8 +1217,9 @@ function M.uiAddons() return M.addonsCall('uiState') end
 function M.uiAddonsRefresh() return M.addonsCall('request', true) end
 function M.uiAddonOpen(id, refresh) return M.addonsCall('requestDetail', id, refresh) end
 function M.uiAddonDetail(id) return M.addonsCall('uiDetail', id) end
-function M.uiAddonInstall(id, agreed) return M.addonsCall('install', id, agreed) end
-function M.uiAddonManage(id, op) return M.addonsCall('manage', id, op) end
+function M.uiAddonPrepareInstall(id, shown) return M.addonsCall('prepareInstall', id, shown) end
+function M.uiAddonInstall(id, ticket, offer) return M.addonsCall('install', id, ticket, offer) end
+function M.uiAddonManage(id, op, target) return M.addonsCall('manage', id, op, target) end
 function M.uiAddonAdd(repo) return M.addonsCall('add', repo) end
 function M.uiAddonForget(id) return M.addonsCall('forget', id) end
 function M.uiAddonOptions(id, values) return M.addonsCall('setOptions', id, values) end
@@ -1777,6 +1786,12 @@ function M.redirectBigMap(inOurLevel)
     bigMapOrig = nil
   end
 end
+
+local i18n = require('beamngEarth/i18n')
+M.uiLanguagePreference = i18n.preference
+M.uiSetLanguage = i18n.setPreference
+M.onSettingsChanged = i18n.gameLanguageChanged
+M.onLanguageChanged = i18n.gameLanguageChanged
 
 function M.onExtensionLoaded()
   M.load()

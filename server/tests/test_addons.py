@@ -5,6 +5,7 @@ digest), the download checked and staged under a name the game's mod manager ign
 refusals (no consent, a BeamMP session, not a game mod, already up to date, a bad zip), the links the page may open,
 and the README / release notes as safe HTML through the Rust kernel (fast.md_html)."""
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import os
 import random
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -310,7 +312,8 @@ class DetailTest(Base):
 
 class StageTest(Base):
     def stage(self, a, body=ZIP2, **kw):
-        kw.setdefault("consent", True)
+        if "offer" not in kw:
+            kw["offer"] = a.cards(fresh=True)[0].get("offer")
         with mock.patch.object(addons, "_urlopen", lambda req: FakeResp(body)):
             return a.stage("some-mod", **kw)
 
@@ -319,7 +322,7 @@ class StageTest(Base):
         seen = []
         m = self.stage(a, progress=lambda d, t: seen.append((d, t)))
         self.assertEqual((m["type"], m["op"], m["file"], m["tmp"], m["tag"]),
-                         ("addon_apply", "install", "some-mod.zip", "some-mod.zip.bnge-tmp", "build-2"))
+                         ("addon_apply", "install", "some-mod.zip", f"some-mod.zip.{m['offer']}.bnge-tmp", "build-2"))
         self.assertFalse(os.path.exists(self.mods("some-mod.zip")), "the mod's own name is the game's to make")
         with open(self.mods(m["tmp"]), "rb") as f:
             self.assertEqual(f.read(), ZIP2)
@@ -339,7 +342,7 @@ class StageTest(Base):
 
     def test_refusals(self):
         a = self.make()
-        for kw, why in (({"consent": False}, "agreed"), ({"mp": True}, "BeamMP")):
+        for kw, why in (({"offer": None}, "offer changed"), ({"mp": True}, "BeamMP")):
             with self.assertRaisesRegex(addons.AddonError, why):
                 self.stage(a, **kw)
         with self.assertRaisesRegex(addons.AddonError, "checksum"):
@@ -350,9 +353,9 @@ class StageTest(Base):
         with self.assertRaisesRegex(addons.AddonError, "up to date"):
             self.stage(a)
         lg = self.make(reg=registry(kind="companion"))
-        with self.assertRaisesRegex(addons.AddonError, "not installed from here"):
-            with mock.patch.object(addons, "_urlopen", lambda req: FakeResp(ZIP2)):
-                lg.stage("some-mod", consent=True)
+        self.assertFalse(lg.cards()[0]["canInstall"])
+        with self.assertRaises(addons.OfferError):
+            lg.stage("some-mod", "a" * 32)
 
     def test_not_a_mod_zip(self):
         bad = mod_zip({"Some Mod/lua/x.lua": b"x"})
@@ -411,7 +414,7 @@ class StageTest(Base):
     def test_applied_cleans_up(self):
         a = self.make()
         m = self.stage(a)
-        a.applied("some-mod", "install", False, "mod manager not ready")
+        a.applied("some-mod", "install", False, "mod manager not ready", m["offer"])
         self.assertFalse(os.path.exists(self.mods(m["tmp"])), "a failed hand-over leaves no file behind")
 
     def test_stale_leftovers_removed(self):
@@ -466,6 +469,101 @@ class NetfetchNotModifiedTest(unittest.TestCase):
         self.assertEqual(len(n.tr.calls), 8, "the breaker stayed closed")
 
 
+class OfferTest(Base):
+    def releases(self, first, second):
+        return {r"/releases\?": [(200, {"etag": '"old"'}, releases_json(first), 0),
+                                   (200, {"etag": '"new"'}, releases_json(second), 0)]}
+
+    def test_release_identity_changes_before_download(self):
+        same_file = REL2["assets"][0]
+        cases = {
+            "version": dict(REL2, tag_name="build-3"),
+            "file URL": dict(REL2, assets=[dict(same_file, browser_download_url=DL + "build-2/another.zip")]),
+            "asset id": dict(REL2, assets=[dict(same_file, id=28)]),
+            "digest": dict(REL2, assets=[dict(same_file, digest="sha256:" + SHA1)]),
+        }
+        for field, second in cases.items():
+            with self.subTest(field=field):
+                a = self.make(self.releases(REL2, second))
+                offer = a.cards(fresh=True)[0]["offer"]
+                with mock.patch.object(a, "_fetch") as fetch, self.assertRaisesRegex(addons.OfferError, "offer changed"):
+                    a.stage("some-mod", offer)
+                fetch.assert_not_called()
+                self.assertEqual(self.net.sessions, [])
+                self.assertNotEqual(a.cards()[0]["offer"], offer)
+
+    def test_fresh_registry_changes_author_repo_and_trust(self):
+        for changed in ({"author": "New maintainer"}, {"repo": "new/other"},
+                        {"trust": "reviewed", "reviewed": [{"tag": "build-2", "sha256": SHA2}]}):
+            with self.subTest(changed=changed), mock.patch.object(addons, "REGISTRY_URL", REAL_REGISTRY_URL):
+                a = self.make({r"/addons.json$": [(200, {}, json.dumps(registry()).encode(), 0),
+                                                 (200, {}, json.dumps(registry(**changed)).encode(), 0)],
+                               r"/releases\?": [(200, {}, releases_json(REL2), 0)]})
+                ticket = a.cards(fresh=True)[0]["offer"]
+                with mock.patch.object(a, "_fetch") as fetch, self.assertRaises(addons.OfferError):
+                    a.stage("some-mod", ticket)
+                fetch.assert_not_called()
+
+    def test_invalid_wrong_addon_expired_and_replayed_offers(self):
+        a = self.make()
+        ticket = a.cards()[0]["offer"]
+        for aid, offer in (("other", ticket), ("some-mod", None), ("some-mod", "0" * 32)):
+            with self.assertRaises(addons.OfferError):
+                a.stage(aid, offer)
+        with mock.patch.object(addons, "_urlopen", return_value=FakeResp(ZIP2)):
+            stage = a.stage("some-mod", ticket)
+        with self.assertRaises(addons.OfferError):
+            a.stage("some-mod", ticket)
+        a.applied("some-mod", "install", False, offer=stage["offer"])
+        later = a.cards()[0]["offer"]
+        self.wall[0] += addons.OFFER_TTL_S
+        with self.assertRaises(addons.OfferError):
+            a.stage("some-mod", later)
+        self.assertEqual(len(self.net.sessions), 1)
+
+    def test_concurrent_requests_consume_the_offer_once(self):
+        a = self.make()
+        ticket = a.cards()[0]["offer"]
+        inside, release = threading.Event(), threading.Event()
+
+        def fetch(_asset, path, _progress):
+            inside.set()
+            if not release.wait(5):
+                raise TimeoutError("test did not release stage")
+            Path(path).write_bytes(ZIP2)
+
+        with mock.patch.object(a, "_fetch", side_effect=fetch) as download, ThreadPoolExecutor(2) as pool:
+            result = pool.submit(a.stage, "some-mod", ticket)
+            try:
+                self.assertTrue(inside.wait(5))
+                with self.assertRaises(addons.OfferError):
+                    pool.submit(a.stage, "some-mod", ticket).result(5)
+                self.assertFalse(a.cards()[0]["canInstall"])
+            finally:
+                release.set()
+            msg = result.result(5)
+            self.assertEqual(msg["offer"], ticket)
+            download.assert_called_once()
+        self.assertFalse(a.cards()[0]["canInstall"], "a fresh offer waits until hand-over is acknowledged")
+        a.applied("some-mod", "install", False, offer=ticket)
+        self.assertTrue(a.cards()[0]["canInstall"])
+
+    def test_release_lookup_failure_cannot_install_from_stale_metadata(self):
+        a = self.make({r"/releases\?": [(200, {}, releases_json(REL2), 0), (404, {}, b"", 0)]})
+        ticket = a.cards(fresh=True)[0]["offer"]
+        with self.assertRaisesRegex(addons.OfferError, "Could not verify"):
+            a.stage("some-mod", ticket)
+        self.assertEqual(self.net.sessions, [])
+
+    def test_download_bytes_changing_after_revalidation_fail_checksum(self):
+        a = self.make()
+        ticket = a.cards()[0]["offer"]
+        with mock.patch.object(addons, "_urlopen", return_value=FakeResp(ZIP1)), \
+                self.assertRaisesRegex(addons.AddonError, "checksum"):
+            a.stage("some-mod", ticket)
+        self.assertEqual(list(Path(self.mods("")).glob("*.bnge-*")), [])
+
+
 class SessionTest(Base):
     """The messages through a real server Connection (earthd.py's handlers), with the Addons service on the fake
     GitHub: the list, an add-on's page, Install (progress, then the hand-over for the mod), the mod's answer (logged,
@@ -490,15 +588,19 @@ class SessionTest(Base):
             self.assertIn("Some Mod", m["readme"])
             self.assertEqual([r["tag"] for r in m["releases"]], ["build-3-rc", "build-2", "build-1"])
             self.assertTrue(m["releases"][0]["prerelease"])
-            h.c.send({"type": "addon_install", "id": "some-mod", "consent": False})
+            h.c.send({"type": "addon_install", "id": "some-mod", "consent": True})
             m, _ = h.c.until(lambda m: m["type"] == "addon_status" and m["state"] == "error", 20)
-            self.assertIn("agreed", m["text"])
+            self.assertIn("offer changed", m["text"])
+            m, _ = h.c.until(lambda m: m["type"] == "addons", 20)
+            ticket = m["addons"][0]["offer"]
+            self.assertEqual(self.net.sessions, [], "the legacy consent flag alone cannot start a download")
             with mock.patch.object(addons, "_urlopen", lambda req: FakeResp(ZIP2)):
-                h.c.send({"type": "addon_install", "id": "some-mod", "consent": True, "mp": False})
+                h.c.send({"type": "addon_install", "id": "some-mod", "offer": ticket, "mp": False})
                 m, _ = h.c.until(lambda m: m["type"] == "addon_apply", 20)
-            self.assertEqual((m["file"], m["tmp"], m["op"]), ("some-mod.zip", "some-mod.zip.bnge-tmp", "install"))
+            self.assertEqual((m["file"], m["tmp"], m["op"], m["offer"]),
+                             ("some-mod.zip", f"some-mod.zip.{ticket}.bnge-tmp", "install", ticket))
             os.replace(self.mods(m["tmp"]), self.mods(m["file"]))       # (what the game's mod manager does)
-            h.c.send({"type": "addon_applied", "id": "some-mod", "op": "install", "ok": True})
+            h.c.send({"type": "addon_applied", "id": "some-mod", "op": "install", "ok": True, "offer": ticket})
             m, _ = h.c.until(lambda m: m["type"] == "addons", 20)
             self.assertEqual((m["addons"][0]["installed"], m["addons"][0]["version"]), (True, "build-2"))
             with mock.patch.object(updates, "open_page", return_value=True) as op:

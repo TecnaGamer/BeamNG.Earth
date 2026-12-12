@@ -87,17 +87,17 @@ an add-on's text or is a page of a registry repo, besides BeamNG.Earth's own lin
 Replacing a mod's files under a running game broke its UI apps (2026-10-24), so the server never touches the mods
 folder's real files:
 
-1. **Install / Update** the first time for an add-on shows a notice: who made it, that BeamNG.Earth did not make it
-   (and whether it reviewed that version), that it runs like any mod with the same access, where it comes from, and
-   which older copies are removed. The agreement is kept per add-on and author (`/settings/beamngEarth_addons.json`);
-   a new author in the registry asks again. The server refuses an install without it too.
-2. The server picks the newest release that is not a pre-release and has the file (with `trust: reviewed`: a reviewed
-   file only), downloads it to `<mods>/<modFile>.bnge-part`, checks its size and the SHA-256 digest GitHub publishes
-   for the asset, that it is a readable zip with no absolute or `..` names and the game's folders at its top, then
-   renames it to `<modFile>.bnge-tmp`. The game's mod manager only looks at `*.zip`: it ignores both names.
+1. **Install / Update** shows the offered version and file. The first approval shows the author, where the file comes
+   from, its review status, the access it will have and which older copies are removed. Lua issues a short-lived,
+   one-use consent ticket for the displayed notice. A successful install saves the notice scope for future updates
+   in `/settings/beamngEarth_addons.json`. Existing author-only agreements migrate when a verified install succeeds.
+2. The server issues a separate, one-use offer ID. For both mods and companions it refreshes the registry and release
+   metadata and compares the selected release and asset with that offer before downloading. If they differ, the player
+   can review the new offer. For a mod the server checks the downloaded size, SHA-256 and zip contents, then stages
+   the file as `<modFile>.<offer>.bnge-tmp` through a matching `.bnge-part` file. The mod manager ignores both names.
 3. The mod hands it over when `core_modmanager.isReady()` (at most 60 s): a new add-on is renamed into place with
    `FS:renameFile` and the game's own file watcher mounts and turns it on (if it has not after 3 s, the mod asks
-   `core_modmanager.workOffChangedMod`); an update goes through `core_modmanager.updateZipMod(file, file.bnge-tmp)`,
+   `core_modmanager.workOffChangedMod`); an update goes through `core_modmanager.updateZipMod(file, stagedFile)`,
    the call the game's own download command uses. A mod that was turned off is turned off again. A file in the folder
    that the mod manager does not know (copied by hand while the game ran) is replaced directly instead, because
    `updateZipMod` fails on those.

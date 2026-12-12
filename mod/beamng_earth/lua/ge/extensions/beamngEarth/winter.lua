@@ -20,6 +20,7 @@
 -- Depth (defaultDepth, deep snow) only where it holds: a heightfield keeps a car above 0.20 m of it, a mesh drops the
 -- car through it beyond ~0.15 m (probe P6 on Windows): models any mesh uses stay at MESH_DEPTH_MAX.
 local M = {}
+local i18n = require('beamngEarth/i18n')
 
 M.INTERVAL_S = 1.0          -- the check (class, reload, apply): once a second
 M.CLASS_DWELL_S = 5.0       -- a new road class holds this long before the slots follow it
@@ -106,6 +107,22 @@ M.LABEL = { dry = 'Dry road', damp = 'Damp road', wet = 'Wet road', salt_wet = '
   black_ice = 'Black ice', ice = 'Ice', wet_ice = 'Wet ice', slush = 'Slush', dusting = 'Dusting of snow',
   loose = 'Loose snow', packed = 'Packed snow', packed_icy = 'Icy packed snow' }
 
+local ROAD_LABEL_KEYS = {
+  dry = 'hud.roadCondition.dry',
+  damp = 'hud.roadCondition.damp',
+  wet = 'hud.roadCondition.wet',
+  salt_wet = 'hud.roadCondition.saltWet',
+  frost = 'hud.roadCondition.frost',
+  black_ice = 'hud.roadCondition.blackIce',
+  ice = 'hud.roadCondition.ice',
+  wet_ice = 'hud.roadCondition.wetIce',
+  slush = 'hud.roadCondition.slush',
+  dusting = 'hud.roadCondition.dusting',
+  loose = 'hud.roadCondition.loose',
+  packed = 'hud.roadCondition.packed',
+  packed_icy = 'hud.roadCondition.packedIcy',
+}
+
 local state = nil            -- the last snowstate
 local shown = nil            -- the weather shown's road condition (wetlook.lua setShown): 'damp' / 'wet' or nil
 local forced = nil           -- M.force's condition (calibration / the presets on the mod side), nil: the state's
@@ -115,7 +132,7 @@ local gmTable, gmProbe = nil, nil
 local timer, clock = 0, 0
 local cls, clsCand, clsSince = 2, nil, 0
 local pendingSince = nil
-local readoutText = ''
+local readoutText, readoutRevision = '', -1
 M.calls, M.applies = 0, 0
 
 -- Pure: the plow class 0..4 of a road from navgraph's edge (drivability, posted speed m/s): motorways and trunks P0,
@@ -352,6 +369,11 @@ local function tempText(c)
   return string.format('%d\194\176C', math.floor(c + 0.5))
 end
 
+local function roadLabel(condition, fallback)
+  local key = ROAD_LABEL_KEYS[condition]
+  return key and i18n.critical(key, nil, fallback) or fallback
+end
+
 -- Pure-ish: the readout for the status bar ("Packed snow, -6 degC  bridges: ice"), '' on a dry road with no snow.
 function M.composeReadout(road, deck, ground)
   if type(road) ~= 'table' then return '' end
@@ -360,12 +382,23 @@ function M.composeReadout(road, deck, ground)
   local deckBad = type(deck) == 'table' and deck[1] ~= cond and (M.SPEED[deck[1]] or 1) < (M.SPEED[cond] or 1)
   if cond == 'dry' and not snowy and not deckBad then return '' end
   local tc = tonumber(road[3])
-  local s = (M.LABEL[cond] or cond) .. (tc and ', ' .. tempText(tc) or '')
-  if deckBad then s = s .. ', bridges: ' .. string.lower(M.LABEL[deck[1]] or deck[1]) end
+  local s = roadLabel(cond, M.LABEL[cond] or cond) .. (tc and ', ' .. tempText(tc) or '')
+  if deckBad then
+    local fallback = string.lower(M.LABEL[deck[1]] or deck[1])
+    s = s .. ', ' .. i18n.critical('hud.roadCondition.bridges',
+      { condition = roadLabel(deck[1], fallback) }, 'bridges: ' .. fallback)
+  end
   return s
 end
 
-function M.readout() return readoutText end
+function M.readout()
+  if readoutRevision ~= i18n.revision then
+    local road, deck = rows()
+    readoutText = M.composeReadout(road, deck, state and state.ground)
+    readoutRevision = i18n.revision
+  end
+  return readoutText
+end
 
 -- The AI's speed factor (speeding.lua) for the road under the player.
 function M.speedFactor()
@@ -562,6 +595,7 @@ end
 local function refreshReadout()
   local road, deck = rows()
   readoutText = M.composeReadout(road, deck, state and state.ground)
+  readoutRevision = i18n.revision
   if (state or forced or shown) and M._aggression then M._aggression(M.AI_MARGINS and M.speedFactor() < 0.9) end
   M.syncVehicles(clock)
 end
