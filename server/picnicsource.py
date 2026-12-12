@@ -82,16 +82,18 @@ class Source:
         """The background read of cell key (started once): its thread, or None (the file is down)."""
         k = (key.z, key.x, key.y)
         with self._lock:
+            t = self._threads.get(k)
+            if t is not None:           # (begun before the file went down: still its own, running or ended; tq532)
+                return t
             if self._down:
                 return None
-            t = self._threads.get(k)
-            if t is None:
-                def run():
-                    feats = self._cell(key, "demand")
-                    if feats is not None:
-                        self._ready[k] = feats
-                t = self._threads[k] = threading.Thread(target=run, name="picnic-osm", daemon=True)
-                t.start()
+
+            def run():
+                feats = self._cell(key, "demand")
+                if feats is not None:
+                    self._ready[k] = feats
+            t = self._threads[k] = threading.Thread(target=run, name="picnic-osm", daemon=True)
+            t.start()
             return t
 
     def _cell(self, key, kind):
