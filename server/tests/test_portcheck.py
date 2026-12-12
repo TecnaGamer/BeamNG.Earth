@@ -714,6 +714,14 @@ class GeoTilesTest(Base):
     network attempt or a temp path in the bytes fail; a tile short on both sides is compared and flagged; a build
     failure fails (even on both sides), the same DEM miss on both sides is allowed, zero tile bytes compared fails; tiles
     count only from the build that published the OUT's plans."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        server = str(ROOT / "server")       # (the gate runs a test module alone from server/tests: dem is found only
+        if server not in sys.path:          # with the server folder on the path; last, so no portcheck module is
+            sys.path.append(server)         # shadowed)
+
     KEY = "g17_10_20"
     MISS = {"kind": "DemUnavailable", "reason": "DEM tile 15/1/2: Mapterhorn: offline: https://tiles.example",
             "miss_key": build.sha1(b"DemUnavailable\nDEM tile 15/1/2: Mapterhorn: offline: "
