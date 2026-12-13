@@ -1559,6 +1559,30 @@ do -- tq507 (c): the cutoff through update: a deciduous row of 4.49 m (the 8.3 m
   trees.clear()
 end
 
+do -- tq507 (b2, Codex r3 P2): a tile of solid trees sent again unchanged costs what it did on dev: a row whose live
+  -- item is already solid keeps it without the sapling test, so the scan picks no mesh for it (M.pick: shapeOf's cache
+  -- is the tile's, empty after a resend). 40 mature rows near the car, all solid; sent again, 0 picks.
+  trees.clear()
+  local rows = {}
+  for k = 0, 39 do
+    rows[#rows + 1] = '{0, ' .. (4 + (k % 8) * 2) .. ', ' .. (6 + math.floor(k / 8) * 2) .. ', 0, 0, 1, 8.3, 0.1}'
+  end
+  files['/t/many'] = '{ groups = { "deciduous" }, items = { ' .. table.concat(rows, ', ') .. ' } }'
+  local function send()
+    trees.onTile({ anchorId = 42, key = 'many', path = '/t/many', n = 40 }, 42)
+    trees.update(42, { x = 10, y = 10 })
+  end
+  send()
+  T.check(count() == 40 and solidCount() == 40, '(40 mature trees near the car: all solid)')
+  local realPick, picks = trees.pick, 0
+  trees.pick = function(...) picks = picks + 1; return realPick(...) end
+  send()
+  trees.pick = realPick
+  T.check(count() == 40 and solidCount() == 40 and picks == 0,
+    'sent again unchanged: still 40 solid, no mesh picked for a kept solid item (picks: ' .. picks .. ')')
+  trees.clear()
+end
+
 do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MATURE tree (the olive, 4.3 m; the juniper
   -- bush, 2.6 m), not a sapling: its rows keep dev's collision, so no group's ordinary rows all pass through. A 3.2 m
   -- deciduous row (the 8.3 m aspen scaled down) is still a sapling.

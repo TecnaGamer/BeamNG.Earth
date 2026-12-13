@@ -2406,14 +2406,6 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
           end
         end
         local solid = near and not noCollide
-        if solid and isTree and r < want then
-          shapeOf(t, i)           -- (cached: the mesh and scale the item is made with, t.sapling by its drawn height)
-          -- (an item kept solid from an older payload of this tile - the tile sent again under the same key, its row
-          -- now a sapling - stays solid, as on dev: re-made, its collider would leave only at a rebuild boxed at the
-          -- NEW row's position, while the old one stayed, invisible, where it was. A sapling is never made solid, so
-          -- t.solid[i] with t.sapling[i] comes only from such a resend.)
-          if t.sapling and t.sapling[i] and t.solid[i] ~= true then solid = false end
-        end
         if solid and rOn2 and r < want then
           local x, y = f[b + F_X], f[b + F_Y]
           if rpl then x, y = geotile.apply(rpl, x, y, f[b + F_Z]) end
@@ -2423,6 +2415,17 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
           if solid and bdir and M.REACH_BEHIND and dx * bdir.x + dy * bdir.y < (was and behindOff or behindOn) then
             solid = false
           end
+        end
+        -- A sapling (t.sapling, by its drawn height) is not solid. Tested last, and only for a row not solid now: an
+        -- item kept solid from an older payload of this tile (the tile sent again under the same key, its row now a
+        -- sapling) stays solid, as on dev: re-made, its collider would leave only at a rebuild boxed at the NEW row's
+        -- position, while the old one stayed, invisible, where it was. A sapling is never made solid, so t.solid[i]
+        -- with t.sapling[i] comes only from such a resend. So shapeOf runs here only where the item is re-made below
+        -- anyway: an unchanged resend of solid trees picks no mesh (shapeOf's cache is the tile's: empty after a
+        -- resend; Codex r3 P2, 18,000 rows took 8 ms against dev's 0.5).
+        if solid and isTree and r < want and t.solid[i] ~= true then
+          shapeOf(t, i)           -- (cached: the mesh and scale the item is made with, t.sapling by its drawn height)
+          if t.sapling and t.sapling[i] then solid = false end
         end
         if r < want and (not t.made[i] or (t.solid[i] == true) ~= solid) then
           local sh, sc = shapeOf(t, i)
