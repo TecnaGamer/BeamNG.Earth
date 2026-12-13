@@ -254,7 +254,7 @@ decision blocks (see below).
   is asked; everything it builds is keyed by a random token of that start, so no built item, plan or block is found
   under the pinned release's keys, shared, baked or mirrored, and every such start is cold for them; its heights
   can still come from the pinned DEM cache: a decoded tile of the pinned release already in the local decoded-tile
-  cache, `dem/decoded/`, is read as a hit, only none is written) when
+  cache, `dem/decoded/`, is read as a hit, only none is written; tq334: a tokened session reads no decoded mirror) when
   - the binding file is empty, or definitively absent (404, the CDN's HTML page, not a binding) with no older copy
     on disk (with one, the older copy is kept, as the workers keep it), or
   - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
@@ -339,14 +339,14 @@ decision blocks (see below).
   does not reach those keys; only `dem.DECODED_VERSION` (in both) does. The fix would be a coverage revision (for
   example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder; it is left
   out of tq205c on purpose (it moves every player's keys: the user's decision).
-  **Known gap (pre-existing, tq187; more runs reach it with tq205c):** an endpoint session still reads the decoded
-  tiles of the pinned release in `dem/decoded/` as hits (tq187 only stops writing them), beside tiles it makes from
-  the live endpoint, which may serve another release or more coverage than the pinned one. Within such a run the
-  heights at a seam between a decoded hit and a live-built tile can disagree, and the build takes both as complete.
-  Nothing of it outlives the run under shared keys (its plans and items are under the start's own token), but
-  tq205c sends more starts into endpoint sessions (any start with an unreadable archive in reach), so more runs see
-  it. Not changed here: skipping those reads would make every endpoint start cold at zoom 13 and deeper, a design
-  change of tq187.
+  **Known gap (pre-existing, tq187; narrowed by tq334):** an endpoint session still reads the decoded tiles of the
+  pinned release in `dem/decoded/` as hits (tq187 only stops writing them), beside tiles it makes from the live
+  endpoint, which may serve another release or more coverage than the pinned one, so heights at a seam between the
+  two can disagree. tq334 closes the mid-session part: a tokened session reads no decoded mirror, and every live
+  Mapterhorn answer is checked against a per-start answer ledger held in the server process (`server/demledger.py`,
+  internal env var `BNGE_DEM_LEDGER`, not a `BNE_*` switch); an answer that differs from the first one is never
+  kept, but may show as a step until restart. It needs the new native module. Skipping the pinned decoded reads
+  altogether would make every endpoint start cold at zoom 13 and deeper, a design change of tq187.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`
