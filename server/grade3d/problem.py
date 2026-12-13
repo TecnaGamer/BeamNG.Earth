@@ -179,6 +179,14 @@ def pose(network, samples, laws):
         pr.why.append(why)
     for k, (pa, ia, pb, ib) in enumerate(samples.joins):
         add((pa, ia, pb, ib, "eq", 0.0), ("join", k))
+    clears = {}                 # ((upper path, sample, lower path, sample): (need, why)), in the order first asked
+
+    def clear(pu, iu, pl, il, need, why):
+        # (one clearance a pair of samples, the greatest any crossing or volume over them needs: asked by both, Popoli's
+        # programs gave 252 of their rows twice, #558)
+        got = clears.get((pu, iu, pl, il))
+        if got is None or need > got[0]:
+            clears[(pu, iu, pl, il)] = (need, why)
     for k, (pa, ia, pb, ib, lay) in enumerate(samples.crossings):
         if lay.upper is None:
             continue
@@ -188,12 +196,14 @@ def pose(network, samples, laws):
         half_l = float(network.members[ml].half) + CLEAR_PAD_M
         need = float(lay.need) + _soil(network, samples, pu, iu, mu, pl, il, ml)
         for ju, jl in sorted(over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l)):
-            add((pu, ju, pl, jl, "ge", need), ("clear", k))
+            clear(pu, ju, pl, jl, need, ("clear", k))
     for pa, ia, pb, ib, lay in samples.volumes:
         if lay.upper is None:
             continue
         (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
-        add((pu, iu, pl, il, "ge", float(lay.need)), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
+        clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
+    for (pu, iu, pl, il), (need, why) in clears.items():
+        add((pu, iu, pl, il, "ge", need), why)
     for c, stretch in shared(network, samples, pr.couplings, laws):
         add(c, ("ground", stretch))
     return pr
