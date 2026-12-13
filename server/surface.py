@@ -88,6 +88,9 @@ ASPHALT, GRASS, DUSTY, LOOSE, ROCK, SNOW, MUD, COBBLE, LAWN, \
     GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, PAVERS, BRICK, DIRT, \
     FOREST, DRYGRASS, CROP, SAND, BUSH = range(len(MATERIALS))
 NZ_BOX = (-47.6, 166.0, -34.0, 179.0)      # south, west, north, east: where tree cover is BUSH (vegetation.NZ_BOX)
+# New Zealand's bush grows on far steeper ground than ROCK_SLOPE_DEG: tree cover there stays bush up to this (2026-12-13:
+# in a Northland bush, 79 % of the "rock" within 200 m stood at 35-50 deg, bare patches with no undergrowth)
+NZ_BUSH_ROCK_DEG = 50.0
 # WorldCover class -> material (§5.4 of the world-data research). Built-up land is the plain dirt layer
 # (2026-10-14): its yards, lawns and lots took the asphalt layer's grey detail and macro textures, which
 # washed whole towns pale grey in the street photos (Moab, Frederick); the roads are painted asphalt anyway
@@ -106,6 +109,7 @@ LAWN_PATCH_M = 30.0
 # Past Web Mercator's limit (+-85.05 deg) there are no map cells: all of it is ice, Antarctica's ice sheet and the
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
+TREE_CLASS = 10             # WorldCover's tree cover
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
 # pixels give stair-stepped, ruler-straight class borders, which the grass makes visible. Every
@@ -149,12 +153,20 @@ def classify(classes, u, square, lat=None, lon=None):
             grid = climate._load()
     else:
         lat = lon = None
-    out = fast._ef.landcover_classify(classes, np.asarray(u, np.float64), square, lat, lon, grid, climate.RES, _LUT,
-                                       (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
-                                       dmath.tan(math.radians(ROCK_SLOPE_DEG)),
-                                       (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
+    u = np.asarray(u, np.float64)
+
+    def materials(rock_deg):
+        return fast._ef.landcover_classify(classes, u, square, lat, lon, grid, climate.RES, _LUT,
+                                           (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
+                                           dmath.tan(math.radians(rock_deg)),
+                                           (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
+    out = materials(ROCK_SLOPE_DEG)
     if lat is not None:             # (New Zealand's forest floor: its bush, without grass)
-        bush = (out == FOREST) & _in_nz(lat, lon)
+        nz = _in_nz(lat, lon)
+        steep = nz & (classes == TREE_CLASS) & (out == ROCK)
+        if steep.any():             # (its bush holds on up to NZ_BUSH_ROCK_DEG)
+            out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
+        bush = (out == FOREST) & nz
         if bush.any():
             out = np.where(bush, np.uint8(BUSH), out)
     return out
