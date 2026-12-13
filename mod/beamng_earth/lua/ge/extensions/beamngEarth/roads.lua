@@ -3295,7 +3295,10 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
         if M.DECK_PIECE_SET[q.what] and not staged then
           log('W', 'beamngEarth', 'roads: using whole deck for ' .. q.key .. ': ' .. lastError)
           M._fallbackDeck(t, q.key)
-          sortQ = false; M._selClear()   -- (the fallback removes and appends queue entries mid-loop: drop the stale selection)
+          -- (the fallback removes and appends queue entries mid-loop: drop the stale selection, and keep the
+          -- per-pop scan for the rest of the frame)
+          if sortQ == true then M._selClear() end
+          sortQ = 'off'
         end
       end
       local ms = now() - t0
@@ -3305,7 +3308,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       sinceChange = stopwatch.new()
     end
   end
-  M._selClear()               -- (the frame's selection does not outlive the walk loop)
+  if sortQ == true then M._selClear() end   -- (the frame's selection does not outlive the walk loop; no work without one)
   step('walks')
   M.stepRetiring()              -- dropped tiles' buildings whose far LOD is ready: handed over this frame (flushFar)
   updateFar(gov)                -- far buildings: only with the near meshes all made (they share the budget)
@@ -3674,8 +3677,7 @@ selBuild = function()
   -- ordS from the frame before would otherwise sort its stale entries into the active prefix)
   local m = math.max(#sel, #selK, #selR, #ordS, #keyS, #rkS)
   for i = n + 1, m do sel[i], selK[i], selR[i], ordS[i], keyS[i], rkS[i] = nil, nil, nil, nil, nil, nil end
-  for e in pairs(rev) do rev[e] = nil end
-  for e in pairs(posOf) do posOf[e] = nil end
+  rev, posOf = {}, {}       -- (new maps, not emptied ones: see selClear)
   selDueReach = M.dueReach(lastSpeed)
   dueN = 0
   for i = 1, n do
@@ -3736,15 +3738,13 @@ end
 -- pop happens before the selection is built, so it is simply not counted in)
 selDue = function() return dueN > 0 end
 
--- Clears the frame's selection (called after the walk loop, and where a mid-loop fallback invalidates it):
--- sel with its key arrays, rev and posOf hold nothing into the next frame.
+-- Clears the frame's selection (called after a walk loop that built one, and where a mid-loop fallback
+-- invalidates it): sel with its key arrays, rev and posOf hold nothing into the next frame. The tables are
+-- replaced, not emptied: O(1), the queue entries they held are released, and no emptied hash keeps its old
+-- capacity for a later pairs() to walk (after a 25,000-entry frame, rev and posOf held ~65,000 empty buckets).
 selClear = function()
   selN, selPos, peekPos, dueN, selDueReach = 0, 1, nil, 0, 0
-  for i = 1, math.max(#sel, #selK, #selR, #ordS, #keyS, #rkS) do
-    sel[i], selK[i], selR[i], ordS[i], keyS[i], rkS[i] = nil, nil, nil, nil, nil, nil
-  end
-  for e in pairs(rev) do rev[e] = nil end
-  for e in pairs(posOf) do posOf[e] = nil end
+  sel, selK, selR, rev, posOf, ordS, keyS, rkS = {}, {}, {}, {}, {}, {}, {}, {}
 end
 
 M._selBuild, M._selPeek, M._selPop, M._selDue, M._selClear = selBuild, selPeek, selPop, selDue, selClear

@@ -1026,6 +1026,65 @@ do
     roads.update(gov, 2)
   end
 
+  -- idle cost (tq507, Codex PR #1630 r1 P2): after a frame that built the selection over 25,000 entries, the
+  -- frames after it - idle (empty queue), blocked (nothing admitted) and single-admission ones - do no selection
+  -- work: no clear runs, and nothing walks the selection's tables with pairs() (an emptied hash keeps its buckets,
+  -- so a pairs() over it costs its old size every frame). Deterministic: calls are counted, not timed.
+  do
+    local wq
+    for i = 1, 60 do
+      local n, v = debug.getupvalue(roads._selBuild, i)
+      if not n then break end
+      if n == 'walkQ' then wq = v end
+    end
+    local selTables = {}
+    local function noteTables()
+      for _, fn in ipairs({ roads._selBuild, roads._selPeek, roads._selPop, roads._selDue, roads._selClear }) do
+        for i = 1, 60 do
+          local n, v = debug.getupvalue(fn, i)
+          if not n then break end
+          if type(v) == 'table' and v ~= wq and v ~= roads and v ~= tilesUp and n ~= 'M' then selTables[v] = n end
+        end
+      end
+    end
+    noteTables()
+    local clears, walks = 0, 0
+    local clear0, pairs0 = roads._selClear, pairs
+    roads._selClear = function(...) clears = clears + 1; return clear0(...) end
+    pairs = function(t, ...)
+      if selTables[t] then walks = walks + 1 end
+      return pairs0(t, ...)
+    end
+    local function fill(n)
+      for i = #wq, 1, -1 do wq[i] = nil end
+      for i = 1, n do wq[i] = { key = 'idle:' .. i, what = 'road' } end   -- (no tile: popped, nothing made)
+    end
+    local g = { n = 0, allow = 2 }
+    function g:try() self.n = self.n + 1; return self.n <= self.allow end
+    function g:charge() end
+    function g:chargeMotion() end
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 16, false
+    fill(25000)
+    local built0 = roads.selBuilt or 0
+    roads.update(g, 2)                                    -- (two admitted: the selection built over 25,000)
+    T.check((roads.selBuilt or 0) == built0 + 1 and #wq == 24998, 'idle cost setup: the selection built over 25,000 entries')
+    T.check(clears == 1, 'the frame that built the selection clears it once (' .. clears .. ')')
+    noteTables()
+    T.check(walks == 0, "the selection's clear walks none of its tables with pairs() (" .. walks .. ')')
+    clears, walks = 0, 0
+    g.n, g.allow = 0, 0
+    roads.update(g, 2); roads.update(g, 2)                -- blocked: nothing admitted
+    g.n, g.allow = 0, 1
+    roads.update(g, 2)                                    -- a single admission
+    for i = #wq, 1, -1 do wq[i] = nil end
+    for _ = 1, 5 do roads.update(g, 2) end                -- idle: the queue drained
+    noteTables()
+    T.check(clears == 0 and walks == 0, 'blocked, single-admission and idle frames after it: no selection clear, '
+      .. 'no pairs() over its tables (' .. clears .. ' clears, ' .. walks .. ' walks)')
+    pairs, roads._selClear = pairs0, clear0
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+  end
+
   roads.COLLIDE_M = collide0
   roads.COLLIDE_CHECK_S = check0
   getPlayerVehicle = nil
