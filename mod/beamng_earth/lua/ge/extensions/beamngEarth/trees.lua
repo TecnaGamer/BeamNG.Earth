@@ -125,6 +125,26 @@ M.BEHIND_HYST_M = 30
 M.CLOSE_M = 120
 M.NO_COLLIDE = { tuft = true, fern = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
   wallsign_lemon = true, wallsign_turboburger = true, rooftank = true }
+-- BeamNG Forest items only support static rigid collision ('1') or none ('0'), never bendable saplings.
+-- Keep saplings under TREE_SOLID_MIN_M (vegetation.TREE_MIN_M is 3.0 m, scaled down from 8-11 m stock meshes,
+-- while shrubs up to 4.1 m do not collide) pass-through without making rocks, barriers or poles non-solid.
+M.TREE_SOLID_MIN_M = 4.5
+M.TREE_GROUPS = {
+  deciduous = true, conifer = true, pine_west = true, palm = true, juniper = true,
+  oak_west = true, tropical = true, mediterranean = true, eucalyptus = true, poplar = true,
+  oak = true, beech = true, birch = true, pine = true, fir = true, redwood = true,
+  cypress = true, olive = true, holm_oak = true, leafoff_n = true, leafoff_s = true,
+}
+
+-- Pure: whether an item in `near` distance collides (groups not in NO_COLLIDE, excluding saplings < TREE_SOLID_MIN_M).
+function M.itemCollidable(group, height)
+  if M.NO_COLLIDE[group or ''] then return false end
+  if M.TREE_GROUPS[group] then
+    local h = tonumber(height)
+    if h and h < M.TREE_SOLID_MIN_M then return false end
+  end
+  return true
+end
 -- The 100 mph stutter (2026-10-15 probes): a frame that adds or removes Forest items costs the engine's tick ~0.5 us
 -- for every item in the level of each SHAPE touched (whatever its item type or Forest), so a frame making 300 items of
 -- ~20 shapes among ~130k items cost ~100 ms. A frame touches shapes whose items add up to SHAPE_ITEMS_PER_FRAME at most
@@ -2279,7 +2299,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       rowsScanned = rowsScanned + math.max(0, t.n - from + 1)
       local skipped = nil
       local far = dist > M.CLUMP_M
-      local rowCap, groupIndex, g, capped, isGuardrail, farOnly, isCliff, known
+      local rowCap, groupIndex, g, capped, isGuardrail, farOnly, isCliff, known, noCollide, isTree
       for i = from, t.n do
         if (i - from) % CHECK_ROWS == CHECK_ROWS - 1 and elapsed() > limit then
           stop(t, i, skipped, want, band, near); return
@@ -2299,11 +2319,12 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
               rules.cliff = clifftalus.enabled and clifftalus.isGroup(g)
               rules.cap = M.capsNow[g] or (rules.cliff and clifftalus.MAX_DISTANCE_M)
               rules.barrier, rules.farOnly, rules.known = M.isBarrier(g), M.FAR_ONLY[g], M.CATALOG[g] ~= nil
+              rules.noCollide, rules.tree = M.NO_COLLIDE[g], M.TREE_GROUPS[g]
             end
-            capped, isGuardrail, farOnly, isCliff, known = rules.cap and capDist > rules.cap,
-              rules.barrier, rules.farOnly, rules.cliff, rules.known
+            capped, isGuardrail, farOnly, isCliff, known, noCollide, isTree = rules.cap and capDist > rules.cap,
+              rules.barrier, rules.farOnly, rules.cliff, rules.known, rules.noCollide, rules.tree
           else
-            capped, isGuardrail, farOnly, isCliff, known = false, false, false, false, false
+            capped, isGuardrail, farOnly, isCliff, known, noCollide, isTree = false, false, false, false, false, false, false
           end
         end
         if isGuardrail then
@@ -2359,7 +2380,11 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
             stop(t, i, skipped, want, band, near); return
           end
         end
-        local solid = near and not M.NO_COLLIDE[g or '']
+        local solid = near and not noCollide
+        if solid and isTree and r < want then
+          local h = tonumber(f[b + F_HEIGHT])
+          if h and h < M.TREE_SOLID_MIN_M then solid = false end
+        end
         if solid and rOn2 and r < want then
           local x, y = f[b + F_X], f[b + F_Y]
           if rpl then x, y = geotile.apply(rpl, x, y, f[b + F_Z]) end

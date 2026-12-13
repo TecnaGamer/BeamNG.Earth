@@ -1341,6 +1341,7 @@ do
   T.check(calls == 2, 'present support is shared within the pass too')
   ground.groundReady, ground.ENABLED, roads.cliffPiecesReady = ready, enabled, pieces
 end
+
 do -- A late old-anchor tile and an interrupted drop still reach the retirement pass.
   trees.clear()
   local player = { x = 50, y = 50 }
@@ -1415,4 +1416,45 @@ do -- The Rocks toggle reads no rows in its callback: a tile whose names list ro
   trees.clear()
 end
 
+do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rocks and road furniture stay collidable
+  T.check(trees.TREE_SOLID_MIN_M == 4.5, 'sapling collision cutoff matches expected default')
+  T.check(not trees.itemCollidable('deciduous', 3.0) and not trees.itemCollidable('birch', 4.49),
+    'saplings below cutoff do not collide')
+  T.check(not trees.itemCollidable('juniper', 2.6) and not trees.itemCollidable('conifer', 3.8),
+    'small juniper/conifer saplings below cutoff do not collide')
+  T.check(trees.itemCollidable('deciduous', 4.5) and trees.itemCollidable('conifer', 12.0),
+    'trees at or above cutoff still collide')
+  T.check(trees.itemCollidable('rock', 0.6) and trees.itemCollidable('jersey', 0.88)
+    and trees.itemCollidable('dp_bollard', 0.95) and trees.itemCollidable('stop', 3.0),
+    'rocks, barriers, bollards and signs keep collision regardless of height')
+  T.check(not trees.itemCollidable('shrub', 5.0), 'NO_COLLIDE shrubs stay non-solid at any height')
+
+  trees.clear()
+  files['/t/saplings'] = '{ groups = { "deciduous", "birch", "juniper", "rock", "jersey" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.2, 0.1}, '
+    .. '{0, 14, 10, 0, 0, 1, 8.3, 0.1}, '
+    .. '{1, 18, 10, 0, 0, 1, 3.5, 0.2}, '
+    .. '{2, 22, 10, 0, 0, 1, 2.6, 0.3}, '
+    .. '{3, 26, 10, 0, 0, 1, 0.8, 0.4}, '
+    .. '{4, 30, 10, 0, 0, 1, 0.88, 0.5} } }'
+  trees.onTile({ anchorId = 42, key = 'sap', path = '/t/saplings', n = 6 }, 42)
+  trees.update(42, { x = 15, y = 10 })
+  T.check(count() == 6 and solidCount() == 3,
+    'near player: 3 saplings stay non-solid while tall tree, rock and jersey collide (' .. solidCount() .. ')')
+  local seenSap, seenTall = nil, nil
+  for it in pairs(items) do
+    if it.m.p.x == 10 then seenSap = it.d end
+    if it.m.p.x == 14 then seenTall = it.d end
+  end
+  T.check(seenSap and seenTall and seenSap ~= seenTall
+    and seenSap.fields.collidable == '0' and seenTall.fields.collidable == '1',
+    'sapling and same-shape mature tree use separate non-solid vs solid datablocks')
+
+  trees.REACH = true
+  trees.onTile({ anchorId = 42, key = 'sap', path = '/t/saplings', n = 6 }, 42)
+  trees.update(42, { x = 15, y = 10, speed = 0 })
+  T.check(solidCount() == 3, 'REACH preserves sapling non-collision while keeping solid items collidable')
+  trees.REACH = false
+  trees.clear()
+end
 T.done('test_trees')
