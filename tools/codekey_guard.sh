@@ -11,7 +11,7 @@
 #   --base REF       the commit the change is measured from (default: merge-base of the commit and origin/dev).
 #   --repo DIR       the git repo holding the commit (default: the repo this script is in).
 #   --host U@H       where to build (default: the Mini PC tecnagamer@10.0.0.5; venv ~/bnge-gate/venv).
-#   --baseline DIR   the baseline outputs on that host (default: ~/bnge-tests/guard11/fg/out-base).
+#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/fg/out-base).
 #   --force          run even when no server/native source changed (to prove the guard, or to check a baseline).
 #   --expect P F     the identical counts that must come out (default 116 plans, 1243 facts; a changed corpus2 or
 #                    baseline needs new numbers here: a guard that compares zero items must not pass).
@@ -25,7 +25,8 @@ while [ $# -gt 0 ]; do
     --base) base="$2"; shift 2;;
     --repo) repo="$2"; shift 2;;
     --host) host="$2"; shift 2;;
-    --baseline) baseline=$(printf '%q' "$2"); shift 2;;      # (one literal word for the remote shell: spaces, quotes)
+    --baseline) [[ ${2:-} == /* ]] || { echo "codekey_guard: --baseline needs an absolute path on the host (no ~ or \$HOME)" >&2; exit 2; }
+                baseline=$(printf '%q' "$2"); shift 2;;      # (one literal word for the remote shell: spaces, quotes)
     --force) force=1; shift;;
     --expect) exp_p="$2"; exp_f="$3"; shift 3;;
     -h|--help) sed -n 2,21p "$0"; exit 0;;
