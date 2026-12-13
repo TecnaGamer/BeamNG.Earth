@@ -104,6 +104,15 @@ do
     T.check(gc.ensure({ { 'bngEarthGroundGrass', 'GRASS' } }) == true, 'a block without bush after one with it')
     T.check(gc.rebuild() == true and gc.status().objects == #gc.DEFS - nBush,
       'the rebuild after leaving the bush: no bush objects (' .. gc.status().objects .. ')')
+    -- a block with no layers at all (--surface off): the block last loaded decides too (Codex r1 P2 on #1574)
+    T.check(gc.ensure(BUSH_BLOCK) == true and gc.status().objects == #gc.DEFS, 'bush block again')
+    gc.leaveLayers()
+    local before2 = #read
+    T.check(gc.rebuild() == true and gc.status().objects == #gc.DEFS - nBush,
+      'a layerless block after the bush: no bush objects (' .. gc.status().objects .. ')')
+    local jri2 = false
+    for i = before2 + 1, #read do jri2 = jri2 or read[i] == gc.SOURCES.jri.items end
+    T.check(not jri2, 'a layerless block: no bush file reads')
     gc.setEnabled(false)
     gc.reset()
     gc.setEnabled(true)

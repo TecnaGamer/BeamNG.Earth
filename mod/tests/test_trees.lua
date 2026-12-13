@@ -1602,4 +1602,19 @@ do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MAT
     'update: 3.5 m olives collide, the 3.2 m deciduous does not')
   trees.clear()
 end
+
+do -- the NZ shrub caps cost legacy tiles nothing: registered when a tile naming an nz_ group loads (Codex r1 P2 on #1574)
+  trees.clear()
+  trees.onRows(41, 'p1_0', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
+  local legacy = trees.bandCapsNow()
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'legacy tiles only: no NZ cap entries')
+  local n0 = 0
+  for _ in pairs(trees.GROUP_MAX_M) do n0 = n0 + 1 end
+  trees.onRows(41, 'p1_1', { { 0, 300, 400, 0, 0, 1, 1.0, 0.0 } }, { 'nz_shrub_north' })
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250, 'an nz_ tile brings both caps')
+  T.check(#trees.bandCapsNow() == #legacy + 2, 'band caps grow only then')
+  trees.clear()
+end
+
 T.done('test_trees')
