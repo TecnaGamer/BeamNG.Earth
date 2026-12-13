@@ -76,8 +76,8 @@ def places(ids=None, public_only=False, extra=()):
 def resolve_dem_cdn(cache, offline):
     """The release string a player's server would run with (earthd.main): the switch file's "dem" -> "bngmt" release, else
     "off". The switch is read from <cache>/cdn (online: fetched and kept there; offline: the copy on disk, however old).
-    A launcher resolves it ONCE per seed and hands it to every worker as BNGE_DEM_CDN (tq477, Codex r1), so a warm, the
-    offline replays and a baseline tree all read the same DEM release whatever the switch says later."""
+    One pin per worker process (pin_dem_cdn); a launcher that must give a warm, its offline replays and a baseline tree one
+    release can hand it to every worker as BNGE_DEM_CDN (not done: tq477 follow-up)."""
     import cdn
     import netfetch
     try:
