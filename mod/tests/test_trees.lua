@@ -1490,4 +1490,36 @@ do -- tq507 (a): a tree is a sapling by its DRAWN height (the picked mesh scaled
     'update: the 4.95 m poplar and 11.43 m redwood collide, the 3.2 m deciduous does not')
   trees.clear()
 end
+
+do -- tq507 (b): a tile sent again whose row is now a sapling (or the reverse) asks the rebuild that takes the old
+  -- collider away, through the same scheduler as a solid addition; a tile sent again unchanged asks nothing
+  local realRoads = package.loaded['beamngEarth/roads']
+  local reqs = {}
+  package.loaded['beamngEarth/roads'] = { behindDir = function() return nil end, behindBy = function() return 0 end,
+    requestCollision = function(d) reqs[#reqs + 1] = d or false end, requestLate = function() end }
+  trees.clear()
+  local function send(h)
+    files['/t/swap'] = '{ groups = { "deciduous" }, items = { {0, 10, 12, 0, 0, 1, ' .. h .. ', 0.1} } }'
+    trees.onTile({ anchorId = 42, key = 'swap', path = '/t/swap', n = 1 }, 42)
+    trees.update(42, { x = 14, y = 10 })
+  end
+  send(8.3)
+  T.check(count() == 1 and solidCount() == 1 and #reqs > 0, '(a mature tree near the car: solid, rebuild asked)')
+  reqs = {}
+  send(8.3)
+  T.check(count() == 1 and solidCount() == 1 and #reqs == 0, 'sent again unchanged: nothing re-made, no rebuild asked')
+  send(3.2)
+  local b = reqs[#reqs]
+  T.check(count() == 1 and solidCount() == 0 and type(b) == 'table' and b[1] <= 10 and b[4] >= 10
+    and b[2] <= 12 and b[5] >= 12, 'sent again as a sapling: drawn not solid, the rebuild asked round it')
+  reqs = {}
+  send(3.2)
+  T.check(count() == 1 and solidCount() == 0 and #reqs == 0, 'the sapling sent again unchanged: no rebuild asked')
+  send(8.3)
+  b = reqs[#reqs]
+  T.check(count() == 1 and solidCount() == 1 and type(b) == 'table' and b[1] <= 10 and b[4] >= 10,
+    'sent again mature: solid, the rebuild asked round it')
+  trees.clear()
+  package.loaded['beamngEarth/roads'] = realRoads
+end
 T.done('test_trees')

@@ -2403,10 +2403,10 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
             stop(t, i, skipped, want, band, near); return
           end
         end
-        local solid = near and not noCollide
+        local solid, sapling = near and not noCollide, false
         if solid and isTree and r < want then
           shapeOf(t, i)           -- (cached: the mesh and scale the item is made with, t.sapling by its drawn height)
-          if t.sapling and t.sapling[i] then solid = false end
+          if t.sapling and t.sapling[i] then solid, sapling = false, true end
         end
         if solid and rOn2 and r < want then
           local x, y = f[b + F_X], f[b + F_Y]
@@ -2424,12 +2424,15 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
           if allow(sh) then
             local d = data()
             if not d then stop(t, i, skipped, want, band, near); return end      -- (a new Forest: next frame)
+            -- (a solid item a tile sent again made a sapling, near the car: its collider goes at the rebuild asked
+            -- below, as a solid item's comes, not at whichever rebuild comes next)
+            local unsolid = sapling and t.solid[i] == true
             if t.made[i] then removeItem(d, t.made[i], t.madeShape[i]); budget = budget - 1; liveItems = liveItems - 1 end  -- solid <-> not
             t.made[i] = makeItem(d, t, i, sh, sc, solid, g, t.variant)
             if t.made[i] then liveItems = liveItems + 1 end
             t.solid[i] = (t.made[i] and solid) or nil      -- true or nil
             t.madeShape[i] = t.made[i] and sh or nil
-            if solid then
+            if solid or unsolid then
               nearMade = true
               local x, y = itemPos and itemPos.x, itemPos and itemPos.y   -- (where makeItem put it)
               if t.made[i] and x and (t.restore or t.byFocus
