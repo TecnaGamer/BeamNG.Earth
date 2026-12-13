@@ -4003,13 +4003,13 @@ class Server:
             import picnic
             land_fn = lambda key: self.mapdata.cell(key, layers=("land_use",), kind="demand").layers.get("land_use")
             bld_fn = lambda key: self.mapdata.cell(key, layers=("buildings",), kind="demand").layers.get("buildings")
-            osm = getattr(self.mapdata, "picnic_osm", None)
+            osm, pend = getattr(self.mapdata, "picnic_osm", None), []
             try:
-                props.extend(picnic.rows(anchor.frame, infra_fn, land_fn, box, elev,
-                                         (lambda keys: osm.cells(keys, wait=False)) if osm is not None else None,
+                props.extend(picnic.rows(anchor.frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend),
                                          bld_fn))
             except Exception as ex:
                 log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+            picnic.pending_fault(pend)      # (cells still being read: the tile's scope short, tq532)
             import busfurniture
             import shelters
             try:                        # (not under a bus station's roof, nor in its bays: it has its own)

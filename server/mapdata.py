@@ -496,6 +496,14 @@ def _layer_stale(f):
     return _stand_in_stale(f) or _short_mark_stale(f)
 
 
+def _lane_context_whole(f):
+    """A neighbour's roads layer _lane_sections may keep in _lane_context (tq523): not marked a stand-in
+    (_bnge_fallback), not marked short (roads._mark: _bnge_short), as buildings._whole_layer."""
+    d = getattr(f, "__dict__", {})
+    h = d.get("_bnge_short")
+    return d.get("_bnge_fallback") is None and (h is None or h[0] is None)
+
+
 _fell = threading.local()      # (.on: this thread's _build found the tiles failed and fell back to the parquet files)
 
 
@@ -885,18 +893,30 @@ class MapData:
                 if other is None:
                     ok = False
                     try:
-                        ar, _hit = self.layer_arrays(owner, layer, kind)
-                        other = mapgeom.Features.from_arrays(layer, {k: v for k, v in ar.items()
-                                                                     if k not in ("provenance", "en.local")}, "")
-                        # (its OSM road tags, as its own decode joins them: the file is Overture's alone)
-                        other, ok, _moved = self._osm_join(owner, other, kind, osm)
-                        self._lanes(owner, layer, other, built)     # (the build ck names, read once)
+                        # (tq523: the memo's own scope round the neighbour's reads and joins (revisit.scope(local=True),
+                        # as tunnellids and buildings.bridge_align): an answer in them that holds only for a while
+                        # (revisit.expires), a fault or a lidar-rule fault makes this decode's alone (its own scope has
+                        # them too, as before: a local scope changes no fault's reach), never the memo's, else the
+                        # next cells' decodes took it with no expiry and no fault and were stored as clean)
+                        with revisit.scope(local=True) as rd:
+                            ar, _hit = self.layer_arrays(owner, layer, kind)
+                            other = mapgeom.Features.from_arrays(layer, {k: v for k, v in ar.items()
+                                                                         if k not in ("provenance", "en.local")}, "")
+                            # (its OSM road tags, as its own decode joins them: the file is Overture's alone)
+                            other, ok, _moved = self._osm_join(owner, other, kind, osm)
+                            self._lanes(owner, layer, other, built)     # (the build ck names, read once)
                         # (a stand-in's arrays, or a nonempty layer's lane join not made (an empty one is never
                         # stamped): like tags of another build, used this once, not kept, not stored on)
                         ok = ok and not isinstance(ar, StandIn) and (
                             built is None or layer != "roads" or not len(other)
                             or other.__dict__.get("_lanes_built") == built)
-                        if ok:
+                        # (kept only from whole reads: ok, the memo scope's own inputs complete (its reads' faults,
+                        # lidar faults and untils, its pool tasks' taken too; not revisit.saveable: a fault of the
+                        # process's from another thread meanwhile, an unrelated shard's, is no input of this layer and
+                        # kept it out, so the next decode read it again in that source's cooldown, a stand-in: Codex
+                        # r1, as dem's and deckseat's inputs_complete) and the layer not marked a stand-in or short;
+                        # ok alone stays what ctx and stand_in say, so no decode's bytes change)
+                        if ok and rd.inputs_complete and _lane_context_whole(other):
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:

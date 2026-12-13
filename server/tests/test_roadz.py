@@ -809,7 +809,9 @@ class SlowGapsTest(unittest.TestCase):
         self.assertEqual(list(second.values()), [None])
         self.assertEqual(len(joins), 2)
         self.assertGreater(joins[0], 0.3)
-        self.assertLessEqual(joins[0], 0.6)
+        # (the budget is end - now with end = t0 + 0.6: when the clock has not ticked since t0 (Windows' ~15 ms tick), the
+        # float difference is 0.6000000000000227: 1e-6 of rounding room, as for the second join)
+        self.assertLessEqual(joins[0], 0.6 + 1e-6)
         self.assertLessEqual(joins[1], 0.1 + 1e-6, "the second cell waited the full time again")
         self.assertGreaterEqual(t1 - t0, 0.55)
         self.assertLess(t2 - t1, 2.5, "the second cell waited for the slow read itself")
