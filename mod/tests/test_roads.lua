@@ -652,6 +652,9 @@ do
   local check0 = roads.COLLIDE_CHECK_S
   roads.COLLIDE_CHECK_S = 0
   roads.update(gov, 2)                    -- (the motion read: updateCollideRange -> orderDir)
+  local after0 = roads.WALK_SORT_AFTER
+  T.check(after0 == 1, "the selection is built at a frame's second admission (WALK_SORT_AFTER)")
+  roads.WALK_SORT_AFTER = 1               -- (the tests below: built at the frame's second admission)
   -- pure: M._selOrder's order against repeated nextWalk pops on the same queue
   files['/t/s.json'] = '{ chunks = { } }'
   local keys = { '0_0', '2_0', '0_1', '-1_0', '3_1', '-2_-2', '1_-1' }
@@ -986,15 +989,15 @@ do
     local n2 = names4()
     T.check(#n2 == 3 and n2[2] == 'e2' and n2[3] == 'e3',
       'frame 2: the ties popped in queue order (' .. table.concat(n2, ',') .. ')')
-    -- the per-entry due flag: the survivors (100 m, within the stopped car's 150 m due reach) carry it
+    -- the selection writes nothing onto the queue entries (its due flags live in its own arrays)
     local wq
     for i = 1, 40 do
       local n, v = debug.getupvalue(roads._selBuild, i)
       if not n then break end
       if n == 'walkQ' then wq = v end
     end
-    T.check(wq ~= nil and #wq == 3 and wq[1].key == '2:44_0' and wq[1].due == true,
-      'the due entries carry their own counted flag (e.due)')
+    T.check(wq ~= nil and #wq == 3 and wq[1].key == '2:44_0' and wq[1].due == nil,
+      'the survivors carry no selection state (no e.due)')
     g.n = 0
     function g:try() return true end                               -- (frame 3: the rest)
     roads.update(g, 2)
@@ -1002,24 +1005,17 @@ do
     T.check(#n3 == 6 and n3[4] == 'e4' and n3[5] == 'e5' and n3[6] == 'e6',
       'frame 3: the survivors pop in the original queue order, no tail swap (' .. table.concat(n3, ',') .. ')')
     -- after the frame the selection is cleared
-    local up, dueNup, posOfUp = {}, nil, nil
-    for i = 1, 20 do
-      local n, v = debug.getupvalue(roads._selPeek, i)
-      if not n then break end
-      up[n] = v
+    local up = {}
+    for _, fn in ipairs({ roads._selBuild, roads._selPeek, roads._selPop, roads._selDue, roads._selClear }) do
+      for i = 1, 60 do
+        local n, v = debug.getupvalue(fn, i)
+        if not n then break end
+        up[n] = v
+      end
     end
-    for i = 1, 20 do
-      local n, v = debug.getupvalue(roads._selDue, i)
-      if not n then break end
-      if n == 'dueN' then dueNup = v end
-    end
-    for i = 1, 40 do
-      local n, v = debug.getupvalue(roads._selBuild, i)
-      if not n then break end
-      if n == 'posOf' then posOfUp = v end
-    end
-    T.check(up.selN == 0 and dueNup == 0 and next(up.sel) == nil and next(up.rev) == nil and next(posOfUp) == nil,
-      'after the frame: sel, rev, posOf, selN, dueN cleared')
+    T.check(up.selN == 0 and up.selB == 0 and up.selGoneN == 0 and up.dueN == 0 and up.peekI == nil
+      and up.selRecN == 0 and type(up.selQ) == 'table' and next(up.selQ) == nil,
+      'after the frame: selQ, selN, selB, selGoneN, dueN, the record cleared')
     roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
     createObject = realCreate4
     for i = 1, 6 do roads.onDrop({ anchorId = 2, key = ekeys[i] }) end
@@ -1087,6 +1083,7 @@ do
 
   roads.COLLIDE_M = collide0
   roads.COLLIDE_CHECK_S = check0
+  roads.WALK_SORT_AFTER = after0
   getPlayerVehicle = nil
 end
 
@@ -1925,7 +1922,7 @@ do
     M.DECK_PIECES[1], M.DECK_PIECES[2], M.DECK_PIECES[3] }
   local dirs = { false, { x = 1, y = 0 }, { x = 0.6, y = -0.8 }, { x = -0.28, y = 0.96 } }
   local views = { false, { x = 0, y = 0 }, { x = 700, y = -300 } }
-  local fails, pops, trials, dueFlips = 0, 0, 0, 0
+  local fails, pops, trials, dueFlips, recorded = 0, 0, 0, 0, 0
   local firstFail
   for trial = 1, 240 do
     trials = trial
@@ -1997,7 +1994,21 @@ do
     for i, e in ipairs(wq) do saved[i] = e end
     for i = #wq, 1, -1 do wq[i] = nil end
     for i, e in ipairs(q) do wq[i] = e end
-    roads._selBuild()
+    -- (half the trials build from the keys the walk loop's scan recorded - nextWalk(walkQ, true), as M.update
+    -- does for a frame's second pick - the other half rank the queue in selBuild)
+    local built
+    if trial % 2 == 0 then
+      local i0, k0, n0 = roads.nextWalk(wq, true)
+      if i0 ~= ref[1].i or k0 ~= ref[1].k or n0 ~= ref[1].nearest or upv(roads._selBuild, 'selRecN') ~= #q then
+        fails = fails + 1
+        firstFail = firstFail or ('recording scan trial ' .. trial)
+      end
+      built = roads._selBuild(true)
+      recorded = recorded + 1
+    else
+      built = roads._selBuild()
+    end
+    if not built then fails = fails + 1; firstFail = firstFail or ('not built trial ' .. trial) end
     local live = {}
     for i, e in ipairs(q) do live[i] = e end
     for j, r in ipairs(ref) do
@@ -2027,8 +2038,32 @@ do
   getPlayerVehicle = gpv0
   T.check(fails == 0, 'equivalence: the selection pops as repeated dev-style nextWalk does (' .. trials .. ' queues, '
     .. pops .. ' pops' .. (firstFail and ('; first mismatch: ' .. firstFail) or '') .. ')')
-  T.check(pops > 3000 and dueFlips > 0, 'equivalence: the random queues are large and exercise the DUE change ('
-    .. pops .. ' pops, ' .. dueFlips .. ' due changes)')
+  T.check(pops > 3000 and dueFlips > 0 and recorded >= 100, 'equivalence: the random queues are large and exercise '
+    .. 'the DUE change and the recorded keys (' .. pops .. ' pops, ' .. dueFlips .. ' due changes, ' .. recorded
+    .. ' built from a recording scan)')
+  -- walkQ changed under a live selection (no built-in path does this; a guard): the peek gives nothing rather
+  -- than a wrong index, and the walk loop falls back to the per-pop scan
+  do
+    local wq = upv(roads._selBuild, 'walkQ')
+    local saved = {}
+    for i, e in ipairs(wq) do saved[i] = e end
+    for i = #wq, 1, -1 do wq[i] = nil end
+    tilesT['g:1'] = { cx = 10, cy = 0 }
+    for i = 1, 20 do wq[i] = { key = 'g:1', what = 'road' } end
+    getPlayerVehicle = function() return eqCar end
+    pos = vec3(0, 0, 0.5)
+    local built = roads._selBuild()
+    local i1 = roads._selPeek()
+    table.insert(wq, 1, { key = 'g:1', what = 'road' })
+    local i2 = roads._selPeek()
+    T.check(built and i1 == 1 and i2 == nil and roads._selPop() == nil and #wq == 21,
+      'a walkQ changed under the selection: no peek, no pop')
+    roads._selClear()
+    getPlayerVehicle = gpv0
+    tilesT['g:1'] = nil
+    for i = #wq, 1, -1 do wq[i] = nil end
+    for i, e in ipairs(saved) do wq[i] = e end
+  end
 end
 
 T.done('test_roads')
