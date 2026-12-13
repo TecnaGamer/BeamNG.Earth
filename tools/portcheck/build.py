@@ -60,9 +60,36 @@ or provisional road input", no guard result (seen on fells_point, 2026-12-11). (
 a TTL answer is kept by every process alike: such a difference shows in plancmp / factcmp only, not as a conflict.
 Before S5-b the ttl hook swapped the layer after _cell_collect and said expires in the reader's thread, outside any
 decode: no layer-level fix could see it, the stand-in object carried no mark.)
+
+--tiles K=N (opt-in, one-process, offline; tq516 slice 1; geocmp.py): after a place's facts, in the same process, the
+N z17 road geotiles nearest the place's point (tile centres, from the 5x5 round its own tile; ties by key) get their
+served content built as the road-tile pool builds it (blockworker.roads_geo, content only: skin off, the place's
+point the anchor, left_hand / mph off, buildings and gas stations on, the probe's and tests/roadgeo_content.py's
+call) into OUT/tiles/<place>/ (rg_<key>.json, rg_<key>_<what>.cdae, rg_<key>.skin.pkl) with index.json:
+{v: 2, place, build, k, order, tiles: {key: {outcome, miss, error, complete, why_not, faults, files: {name: sha1}, n,
+surface_until, leaks, offline, seconds}}, unnamed, network, beside, env}. outcome: "built" (content and the mandatory
+files MANDATORY_FILES), "miss" (the one expected no-files tile: a DEM tile the corpus lacks, dem.DemUnavailable;
+miss = {kind, reason, miss_key}: reason redacted for display, miss_key the sha1 of kind and the raw reason, the
+miss's identity: misses of one logical tile that asked different URLs differ; the raw text is never kept) or
+"failed" (any other exception, no content, a mandatory file missing, files left by a miss: error says which;
+geocmp: a finding even on both sides). build: the build's token (build() makes one per place build), also in
+OUT/plans/<place>/index.json: geocmp counts tiles only from the build that published the OUT's plans, and a rebuild
+without --tiles removes OUT/tiles/<place>. unnamed: files in the folder no tile names. The child runs with TILE_ENV
+(3dmr and the NYC shards off: they download whatever --offline says; revisit sites on, so why_not names them) and a
+socket guard over Python sockets / resolver only (socket connect / connect_ex, getaddrinfo, gethostbyname,
+create_connection; AF_UNIX passes): such an attempt raises and is recorded in "network" (geocmp: a finding); UDP sends,
+native (Rust) networking and other processes are not seen. URLs recorded (offline refusals, errors, misses, why_not)
+keep scheme://hostname only (sanitize_text: a URL runs to the next white space; no userinfo, port, path, query or
+fragment). Normalised: the skin inputs'
+surface_until (a wall-clock expiry) is kept as "set" / "unset" only; any temp folder name in a file's bytes
+(TEMP_MARKS) is listed in "leaks" (geocmp: a finding). A tile that fails is recorded and the next built.
+Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface classes are the offline stand-in's) are
+expected offline: their bytes are still stable and compared between two trees (a regression guard, not a truth check).
 """
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -79,6 +106,221 @@ SHIFT_DEG = 1e-5            # (--script: the stand-in's coordinates moved, ~1 m)
 SHIFT_M = 1.0
 # (the stand-in keeps the layer's identity and hooks, never the real layer's memos)
 STAND_IN_KEYS = ("_bnge_cell", "_bnge_gradesep", "_bnge_joins", "_bnge_neighbours")
+TILES_MAX = 25              # (--tiles K: from the 5x5 tiles round the place's own)
+# (--tiles: switches whose downloads ignore --offline (threedmr urllib, nycshards' online Fetcher) off; fault sites named)
+TILE_ENV = {"BNE_3DMR": "off", "BNE_NYC_TANKS": "off", "BNE_NYC_MASSING": "off", "BNGE_REVISIT_SITES": "1"}
+# (--tiles: temp folder names that must never reach a served file's bytes: _geo_content's private folder,
+# _write_geo_content's aside folder, the build's staging folder)
+TEMP_MARKS = (b".roadsg-", b".rg_g", b".portcheck-build-", b"bnge-rskin-")
+# (--tiles: a built geotile's files that must exist: its content json and its skin inputs, blockworker.geo_names)
+MANDATORY_FILES = ("rg_{key}.json", "rg_{key}.skin.pkl")
+ERROR_CHARS = 300
+URL_RE = None
+
+
+REDACTED_URL = "<redacted>"
+HOST_RE = r"(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])"
+
+
+def sanitize_url(url):
+    """scheme://hostname of url only (no userinfo, port, path, params, query or fragment). The text between "://" and
+    the first "/" (the authority as written) must be a plain [userinfo@]host[:port]: a ';', '#', '?' or backslash in
+    it (a malformed URL no client would read as intended), a host outside [a-z0-9.-] (or a bracketed IP) or a bad
+    port gives scheme://<redacted>, so nothing of the original text leaks."""
+    import re
+    scheme, sep, rest = str(url).partition("://")
+    scheme = scheme.lower()
+    if not sep or not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return REDACTED_URL
+    head = rest.split("/", 1)[0]
+    hostport = head.rpartition("@")[2]
+    if re.search(r"[;#?\\\s]", head):
+        return f"{scheme}://{REDACTED_URL}"
+    m = re.fullmatch(rf"({HOST_RE})(?::[0-9]*)?", hostport.lower())
+    return f"{scheme}://{m.group(1)}" if m and m.group(1) else f"{scheme}://{REDACTED_URL}"
+
+
+def sanitize_text(text):
+    """text with every URL in it, from its scheme to the next white space (whatever punctuation it holds: the
+    punctuation that follows it is dropped too), reduced to sanitize_url's scheme://hostname."""
+    import re
+    global URL_RE
+    URL_RE = URL_RE or re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
+    return URL_RE.sub(lambda m: sanitize_url(m.group(0)), str(text))
+
+
+def sha1(data):
+    return hashlib.sha1(data).hexdigest()
+
+
+def miss_record(ex):
+    """A miss's index entry {kind, reason, miss_key}: reason the display text (sanitize_text: URLs as
+    scheme://hostname), miss_key the sha1 of kind and the raw reason, so two misses that asked different URLs differ
+    (geocmp compares kind and miss_key); the raw text itself is never kept."""
+    kind = type(ex).__name__
+    return {"kind": kind, "reason": sanitize_text(ex)[:ERROR_CHARS - len(kind) - 2],
+            "miss_key": sha1(f"{kind}\n{ex}".encode("utf-8", "surrogatepass"))}
+
+
+def parse_tiles(spec):
+    """--tiles K=N (or N): N, 1 to TILES_MAX."""
+    s = str(spec)
+    s = s[2:] if s.startswith("K=") else s
+    if not s.isdigit() or not 1 <= int(s) <= TILES_MAX:
+        raise ValueError(f"--tiles {spec!r}: K=N, N from 1 to {TILES_MAX}")
+    return int(s)
+
+
+def nearest_tiles(gx, gy, k, dist):
+    """The k tiles of the 5x5 round (gx, gy) nearest by dist(x, y) (ties: by (x, y)), nearest first."""
+    cands = [(gx + dx, gy + dy) for dx in range(-2, 3) for dy in range(-2, 3)]
+    return sorted(cands, key=lambda t: (dist(*t), t))[:k]
+
+
+def normalise_skin(path):
+    """A geotile's skin inputs (rg_<key>.skin.pkl, written by this process): a surface_until (a wall-clock expiry) kept
+    as "set" only, the file written again; "set" or "unset" (then the bytes as written)."""
+    import pickle
+    with open(path, "rb") as f:
+        obj = pickle.loads(f.read())
+    if not isinstance(obj, dict) or obj.get("surface_until") is None:
+        return "unset"
+    obj["surface_until"] = "set"
+    with open(path, "wb") as f:
+        f.write(pickle.dumps(obj, protocol=4))
+    return "set"
+
+
+def unnamed_files(folder, tiles):
+    """The files in folder (index.json aside) that no tile's record names, sorted."""
+    named = {n for t in tiles.values() for n in (t.get("files") or {})}
+    return sorted(n for n in os.listdir(folder) if n != "index.json" and n not in named)
+
+
+def tile_files(folder, key, marks=TEMP_MARKS):
+    """({name: sha1} of geotile key's files in folder, [names whose bytes hold any of marks])."""
+    files, leaks = {}, []
+    for n in sorted(os.listdir(folder)):
+        if not (n.startswith(f"rg_{key}.") or n.startswith(f"rg_{key}_")) or not os.path.isfile(os.path.join(folder, n)):
+            continue
+        with open(os.path.join(folder, n), "rb") as f:
+            data = f.read()
+        files[n] = sha1(data)
+        if any(m in data for m in marks):
+            leaks.append(n)
+    return files, leaks
+
+
+def net_host(addr):
+    """The host of a socket address (a (host, port ...) tuple or a host), as scheme://host's rules allow it
+    (sanitize_url): a plain host name or IP, else "<redacted>"; never the port."""
+    import re
+    host = addr[0] if isinstance(addr, (tuple, list)) and addr else addr
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    host = str(host).lower() if isinstance(host, (str, int)) else ""
+    return host if re.fullmatch(HOST_RE, host) else REDACTED_URL
+
+
+def install_net_guard(got):
+    """Python sockets / resolver only: socket connect / connect_ex, getaddrinfo, gethostbyname, create_connection in
+    this process (AF_UNIX passes) raise OSError and are noted in got ("<call> <address>"). The restore function."""
+    import socket
+    saved = {(socket.socket, "connect"): socket.socket.connect, (socket.socket, "connect_ex"): socket.socket.connect_ex,
+             (socket, "getaddrinfo"): socket.getaddrinfo, (socket, "gethostbyname"): socket.gethostbyname,
+             (socket, "create_connection"): socket.create_connection}
+    unix = getattr(socket, "AF_UNIX", None)
+
+    def blocked(kind, addr):
+        where = net_host(addr)      # (the host only: no port, no userinfo, no raw text)
+        got.append(f"{kind} {where}"[:200])
+        raise OSError(f"network blocked (portcheck --tiles): {kind} {where}")
+
+    def connect(self, addr):
+        if unix is not None and self.family == unix:
+            return saved[(socket.socket, "connect")](self, addr)
+        blocked("connect", addr)
+
+    def connect_ex(self, addr):
+        if unix is not None and self.family == unix:
+            return saved[(socket.socket, "connect_ex")](self, addr)
+        blocked("connect_ex", addr)
+    socket.socket.connect, socket.socket.connect_ex = connect, connect_ex
+    socket.getaddrinfo = lambda host, port, *a, **k: blocked("getaddrinfo", (host, port))
+    socket.gethostbyname = lambda host: blocked("gethostbyname", host)
+    socket.create_connection = lambda addr, *a, **k: blocked("create_connection", addr)
+
+    def restore():
+        for (obj, name), fn in saved.items():
+            setattr(obj, name, fn)
+    return restore
+
+
+def _offline_recorder(netfetch, seen):
+    """The URLs the offline fetcher refused (netfetch.Offline), sanitized (sanitize_text: no credentials), tile numbers
+    and hashes masked, noted in seen."""
+    import re
+    orig = netfetch.Offline.__init__
+
+    def offline_noted(self, *a, **k):
+        seen.add(re.sub(r"[0-9]+/[0-9]+/[0-9]+|[0-9a-f]{8,}", "N", sanitize_text(a[0]) if a else "")[:160])
+        orig(self, *a, **k)
+    netfetch.Offline.__init__ = offline_noted
+
+
+def build_tiles(k, place, out_tiles, bw, revisit, frame, seen):
+    """--tiles: the k geotiles nearest place's point, built into out_tiles (the module docstring): {key: record}, the
+    keys in build order."""
+    import dem
+    import geotiles
+    gx, gy = geotiles.tile_of(place["lat"], place["lon"])
+
+    def dist(x, y):
+        la, lo = geotiles.centre(x, y)
+        e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
+        return round(math.hypot(float(e), float(n)), 3)
+    tiles = {}
+    for x, y in nearest_tiles(gx, gy, k, dist):
+        key = geotiles.key(x, y)
+        seen.clear()
+        t0 = time.time()
+        rec = {"outcome": "failed", "miss": None, "error": None, "complete": False, "why_not": "", "faults": 0,
+               "files": {}, "n": None, "surface_until": "unset", "leaks": [], "offline": []}
+        f = None
+        try:
+            with revisit.scope() as f:
+                got = bw.roads_geo(1, place["lat"], place["lon"], 15, x, y, 15, out_tiles, "/x", True, 0.0, True, False,
+                                   False, 1 / 32, True, skin=False)
+            c = got["content"]
+            if c is None:
+                rec["error"] = "no content (roads_geo returned None)"
+            else:
+                rec["outcome"], rec["n"] = "built", int(c[1])
+                rec["complete"] = (c[2] or {}).get("complete", True) is not False and not (f.n or f.lidar)
+        except dem.DemUnavailable as ex:    # (the expected miss: a DEM tile the corpus lacks; no files)
+            rec["outcome"], rec["miss"] = "miss", miss_record(ex)
+        except Exception as ex:     # (recorded, a finding; the next tile built)
+            rec["error"] = sanitize_text(f"{type(ex).__name__}: {ex}")[:ERROR_CHARS]
+        if f is not None:
+            rec["why_not"], rec["faults"] = sanitize_text(f.why_not()), int(f.n + f.lidar)
+        skin = os.path.join(out_tiles, f"rg_{key}.skin.pkl")
+        if os.path.isfile(skin):
+            try:
+                rec["surface_until"] = normalise_skin(skin)
+            except Exception as ex:
+                rec["error"] = rec["error"] or sanitize_text(f"skin inputs unreadable: {type(ex).__name__}: {ex}")[:ERROR_CHARS]
+        rec["files"], rec["leaks"] = tile_files(out_tiles, key)
+        missing = [m.format(key=key) for m in MANDATORY_FILES if m.format(key=key) not in rec["files"]]
+        if rec["outcome"] == "built" and (missing or rec["error"]):
+            rec["error"] = rec["error"] or f"mandatory file missing: {', '.join(missing)}"
+        elif rec["outcome"] == "miss" and rec["files"]:
+            rec["error"] = f"files left by a {rec['miss']['kind']} miss: {sorted(rec['files'])[:3]}"
+        if rec["error"]:
+            rec["outcome"], rec["complete"] = "failed", False
+        rec["offline"] = sorted(seen)[:20]
+        rec["seconds"] = round(time.time() - t0, 1)
+        tiles[key] = rec
+    return tiles
 
 
 def parse_script(spec):
@@ -192,9 +434,14 @@ def child(a):
     os.environ.update(pcommon.PINNED_ENV)
     if a.stage_share:
         os.environ["BNE_STAGE_SHARE"] = a.stage_share
+    network = []
+    if a.tiles:             # (before any server import: module constants; the guard over the whole process)
+        os.environ.update(TILE_ENV)
+        install_net_guard(network)
     import npyguard         # (as earthd: numpy's AVX-512 kernels held back, before numpy is imported)
     npyguard.apply()
     os.environ["BNGE_PLAN_RUN"] = a.run or f"portcheck_{os.getpid()}_{int(time.time())}"
+    token = a.build_token or os.environ["BNGE_PLAN_RUN"]    # (this place build's: plans and tiles indexes)
     import logging
     import numpy as np
     import blockworker as bw
@@ -215,7 +462,8 @@ def child(a):
     if a.cell or a.retry:   # (a fan-out cell's or a retry's facts: merged by the place's last process)
         out_facts = os.path.join(fan, whodir, "facts")
     import shutil
-    for d in (out_plans, out_facts):         # (an earlier build's items into this folder: never mixed in)
+    out_tiles = os.path.join(a.out, "tiles", name)
+    for d in (out_plans, out_facts) + ((out_tiles,) if a.tiles else ()):     # (an earlier build's: never mixed in)
         if (a.cell or a.retry) and d == out_plans:
             continue
         shutil.rmtree(d, ignore_errors=True)
@@ -370,7 +618,8 @@ def child(a):
             cell = "_".join(map(str, key))
             shutil.copyfile(path, os.path.join(out_plans, cell + ".npz"))
             index[cell] = {"complete": complete and not os.path.exists(path + ".short")}
-    manifest = {"place": name, "cells": [str(k) for k in keys], "plans": index, "road_features": road_features,
+    manifest = {"place": name, "build": token, "cells": [str(k) for k in keys], "plans": index,
+                "road_features": road_features,
                 "plans_format": plancache.plans_format(), "facts_format": roads.FACTS_FORMAT,
                 "versions": versions, "seconds": round(time.time() - t0, 1),
                 "stage_share": bool(plancache.STAGE_ON), **({"fanout": fanout} if fanout else {})}
@@ -383,10 +632,28 @@ def child(a):
     if errors:
         raise RuntimeError(f"{name}: {errors[:5]}")
     pcommon.write_json(os.path.join(out_plans, "index.json"), manifest)
+    tiles_note = ""
+    if a.tiles:         # (after the facts, in this process: the served road geotiles round the point)
+        import netfetch
+        roads._facts_store = lambda *x, **k: None      # (the tiles' own range / spec reads: not facts of the build)
+        seen = set()
+        _offline_recorder(netfetch, seen)
+        t1 = time.time()
+        tiles = build_tiles(a.tiles, place, out_tiles, bw, revisit, frame, seen)
+        beside = sorted(n for n in os.listdir(os.path.dirname(out_tiles)) if n not in pcommon.corpus()["places"])
+        pcommon.write_json(os.path.join(out_tiles, "index.json"), {
+            "v": 2, "place": name, "build": token, "k": a.tiles, "order": list(tiles), "tiles": tiles,
+            "unnamed": unnamed_files(out_tiles, tiles), "network": list(network), "beside": beside,
+            "env": dict(TILE_ENV), "seconds": round(time.time() - t1, 1)})
+        tiles_note = (f", tiles {sum(t['complete'] for t in tiles.values())}/{len(tiles)} complete "
+                      f"({sum(t['outcome'] == 'failed' for t in tiles.values())} failed, "
+                      f"{sum(t['outcome'] == 'miss' for t in tiles.values())} DEM misses, "
+                      f"{sum(bool(t['leaks']) for t in tiles.values())} with temp paths), "
+                      f"{len(network)} network attempts, {time.time() - t1:.0f} s")
     print(f"{name}: {len(keys)} cells asked, {len(index)} cells planned "
           f"({sum(v['complete'] for v in index.values())} complete), {len(os.listdir(out_facts))} facts, "
           f"{time.time() - t0:.0f} s" + (f", fanout {a.fanout}: {len(fanout['conflicts'])} conflicts "
-                                          f"{fanout['conflicts'][:5]}" if fanout else ""), flush=True)
+                                          f"{fanout['conflicts'][:5]}" if fanout else "") + tiles_note, flush=True)
     return 3 if fanout and fanout["conflicts"] else 0
 
 
@@ -556,9 +823,12 @@ def main():
     ap.add_argument("--script", help="--fanout: LAYER:short|roads:ttl[:SECONDS], the first read of LAYER of one cell a "
                     "stand-in (ttl: in its first roads decode); a script that fires in no process fails the build")
     ap.add_argument("--script-cell", type=int, default=0, help="--script: the index of the cell in plan_cells")
+    ap.add_argument("--tiles", help="K=N: also the N served road geotiles nearest each place's point (OUT/tiles, "
+                    "geocmp.py; offline, one-process, network guarded; opt-in)")
     ap.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--cell", help=argparse.SUPPRESS)
     ap.add_argument("--run", help=argparse.SUPPRESS)
+    ap.add_argument("--build-token", help=argparse.SUPPRESS)
     ap.add_argument("--retry", help=argparse.SUPPRESS)
     ap.add_argument("--retry-round", type=int, default=0, help=argparse.SUPPRESS)
     ap.add_argument("--script-at", help=argparse.SUPPRESS)
@@ -566,6 +836,15 @@ def main():
     ap.add_argument("--hide", help=argparse.SUPPRESS)
     ap.add_argument("--served-from", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.tiles is not None:
+        try:
+            a.tiles = parse_tiles(a.tiles)
+        except ValueError as ex:
+            ap.error(str(ex))
+        if a.fanout:
+            ap.error("--tiles is one-process (tq516 slice 1): not with --fanout")
+        if a.online:
+            ap.error("--tiles is offline: never with --online (no downloads)")
     if a.fanout:
         if a.online or a.stage_share == "on":
             ap.error("--fanout is offline, with the road stages each process's own (players' default)")
@@ -648,9 +927,12 @@ def build(a, stage):
     warm1 = os.path.join(a.out, "warm1")
     try:
         for name, place in selected:
+            import uuid
             cmd = [sys.executable, os.path.abspath(__file__), "--one", "--places", name, "--cache", work, "--out",
-                   stage, "--server-dir", a.server_dir] + (["--online"] if a.online else []) \
-                + (["--stage-share", a.stage_share] if a.stage_share else []) + ["--revisit", a.revisit]
+                   stage, "--server-dir", a.server_dir, "--build-token", f"{name}-{uuid.uuid4().hex}"] \
+                + (["--online"] if a.online else []) \
+                + (["--stage-share", a.stage_share] if a.stage_share else []) + ["--revisit", a.revisit] \
+                + (["--tiles", str(a.tiles)] if a.tiles else [])
             t0 = time.time()
             with open(os.path.join(a.out, f"build-{name}.log"), "w") as log:
                 if not a.fanout:
@@ -696,7 +978,10 @@ def build(a, stage):
             else:
                 if r.returncode:        # (made, with conflicts between the processes: published to compare)
                     failed.append(name)
-                pcommon.publish_place(stage, a.out, name, ("plans", "facts"))
+                pcommon.publish_place(stage, a.out, name, ("plans", "facts") + (("tiles",) if a.tiles else ()))
+                if not a.tiles:     # (an earlier build's tiles: not this build's, never compared)
+                    import shutil
+                    shutil.rmtree(os.path.join(a.out, "tiles", name), ignore_errors=True)
                 os.remove(os.path.join(a.out, f"build-{name}.pending"))
     finally:
         if not a.online:

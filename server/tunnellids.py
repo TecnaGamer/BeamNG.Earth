@@ -263,9 +263,12 @@ class Lids:
                 if got is not None:
                     self.cells.move_to_end(key)
                     return got
-            # (tq433: kept only from a build whose reads were whole, Rule K (revisit.saveable); a short or failed one
-            # is this ask's alone, its faults its asker's scopes' too: none open, the process's at once, as they were:
-            # a local scope)
+            # (tq433: kept only from a build whose reads were whole, Rule K; a short or failed one is this ask's alone,
+            # its faults its asker's scopes' too: none open, the process's at once, as they were: a local scope.
+            # tq537: whole is the scope's own inputs complete (rd.inputs_complete: its reads' faults, lidar faults and
+            # untils, its pool tasks' taken too), not revisit.saveable: a fault of the process's from another thread
+            # meanwhile is no input of these lids and kept them out, so the next ask built the cell again, in that
+            # source's cooldown on the stand-in roads: no lid there. As mapdata._lane_context, tq523 r1)
             import revisit
             with revisit.scope(local=True) as rd:
                 try:
@@ -275,7 +278,7 @@ class Lids:
                     logging.getLogger("earthd.tunnellids").debug("tunnel lids of %s: %s: %s", key, type(e).__name__, e)
                     revisit.fault()
                     got = (0.0, 0.0, [])
-            if not revisit.saveable(rd):
+            if not rd.inputs_complete:
                 return got
         with self.lock:
             self.cells[key] = got

@@ -1526,6 +1526,17 @@ def standin(key, layer, why):
         pass
 
 
+def picnic_pending(keys):
+    """(tq532, picnic.pending_fault: a road tile's OSM picnic cells still being read at its read, the tile not kept) a
+    "picnic_pending" record: n (cells), cells (the first 8), job (the key of the job this thread works for)."""
+    try:
+        keys = list(keys)
+        _out("picnic_pending", {"n": len(keys), "cells": [cell_name(k) for k in keys[:8]],
+                                "job": getattr(_owner, "job", None)})
+    except Exception:
+        pass
+
+
 def open_cells():
     """The cells of this process's open plan windows (every thread's, innermost last), at most 32."""
     out = []

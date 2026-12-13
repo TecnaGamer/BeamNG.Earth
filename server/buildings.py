@@ -6861,7 +6861,8 @@ def _whole_layer(layer):
 def bridge_align(frame, fp, centre, key, cell_fn):
     """centre (x, y) of a model bridge (bridge_footprints') moved onto its mapped bridge (bridge_shift, over the mapped
     bridges of the map cells under its deck: cell_fn(key) -> their roads layer), the same in every tile (kept per
-    model: _ALIGN_MEMO, only when made from whole reads: _whole_layer, revisit.saveable)."""
+    model: _ALIGN_MEMO, only when made from whole reads: _whole_layer and the memo scope's own inputs complete,
+    Build.inputs_complete: not the process's faults from other threads, tq537 as tq523 r1)."""
     import logging
     import mapcells
     import revisit
@@ -6881,7 +6882,11 @@ def bridge_align(frame, fp, centre, key, cell_fn):
         la, lo, _ = frame.enu_to_geodetic(np.array([box[0], box[2]]), np.array([box[1], box[3]]), np.zeros(2))
         # (tq533, Rule K: kept only from whole reads: a stand-in cell, a lidar-rule layer, a short row replayed in the
         # level ranges each say their fault here, the caller's scopes too (a local scope: tunnellids'); a degraded
-        # answer is this tile's alone, the next tile asks again, else it took it with no fault into kept bytes)
+        # answer is this tile's alone, the next tile asks again, else it took it with no fault into kept bytes.
+        # tq537: the gate is rd.inputs_complete (its reads' faults, lidar faults and untils, its pool tasks' taken
+        # too), not revisit.saveable: a fault of the process's from another thread meanwhile (an unrelated shard
+        # fetch's) is no input of this alignment and kept it out, so the next tile read the cell again, in that
+        # source's cooldown a stand-in: another position. As mapdata._lane_context (tq523 r1), dem and deckseat)
         with revisit.scope(local=True) as rd:
             layers = [cell_fn(c) for c in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()),
                                                                    float(lo.max()))]
@@ -6889,7 +6894,7 @@ def bridge_align(frame, fp, centre, key, cell_fn):
         dx, dy = threedmr.deck_xy(fp, du, dv)
         nla, nlo, _ = frame.enu_to_geodetic(centre[0] + float(dx), centre[1] + float(dy), 0.0)
         got = (float(nla), float(nlo))
-        if revisit.saveable(rd) and all(_whole_layer(layer) for layer in layers):   # (a cell not had: asked again)
+        if rd.inputs_complete and all(_whole_layer(layer) for layer in layers):     # (a cell not had: asked again)
             _ALIGN_MEMO[k] = got
         if du or dv:
             logging.getLogger("earthd.buildings").info(

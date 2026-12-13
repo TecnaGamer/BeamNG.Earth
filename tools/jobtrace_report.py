@@ -483,7 +483,8 @@ def _short(recs):
     stand = [r for r in recs if r.get("ev") == "standin"]
     sheds = [r for r in recs if r.get("ev") == "shed"]
     plans = [r for r in recs if r.get("ev") == "plan"]
-    if not (reads or stand or sheds or any("sites" in r for r in plans)):
+    picnic = [r for r in recs if r.get("ev") == "picnic_pending"]      # (tq532: road tiles not kept for them)
+    if not (reads or stand or sheds or picnic or any("sites" in r for r in plans)):
         return {}
     short = [r for r in plans if not r.get("whole")]
     first = min(short, key=lambda r: (r.get("t", 0), r.get("pid", 0), r.get("seq", 0))) if short else None
@@ -501,6 +502,7 @@ def _short(recs):
         "standins_by_layer": dict(collections.Counter(str(r.get("layer")) for r in stand).most_common()),
         "sheds": len(sheds), "sheds_during_plan": sum(1 for r in sheds if r.get("during_plan")),
         "sheds_plan_cells": sorted({str(c) for r in sheds for c in (r.get("during_plan") or ())})[:20],
+        "picnic_pending": len(picnic), "picnic_pending_cells": sum(int(r.get("n") or 0) for r in picnic),
         "first_short": fs}}
 
 
@@ -856,7 +858,8 @@ def _print(run, a, out=sys.stdout):
         w(f"  short plans: {sh['plans_short']} ({sh['cells_short']} cells); reads of short plans {sh['reads']} "
           f"({sh['reads_cells']} cells, {sh['reads_jobs']} jobs) by src {sh['reads_by_src']}; stand-ins "
           f"{sh['standins']} by why {sh['standins_by_why']} by layer {sh['standins_by_layer']}; sheds {sh['sheds']}, "
-          f"during a plan {sh['sheds_during_plan']} {sh['sheds_plan_cells']}\n")
+          f"during a plan {sh['sheds_during_plan']} {sh['sheds_plan_cells']}; picnic pending tiles "
+          f"{sh['picnic_pending']} ({sh['picnic_pending_cells']} cells)\n")
         fs = sh["first_short"]
         if fs is not None:
             w(f"    first short plan: {fs['cell']} pid {fs['pid']} ({fs['short']}), sites {fs['sites']}"

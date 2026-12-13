@@ -2342,12 +2342,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         import picnic
         land_fn = lambda key: _s.md.cell(key, layers=("land_use",), kind="demand").layers.get("land_use")
         bld_fn = lambda key: _s.md.cell(key, layers=("buildings",), kind="demand").layers.get("buildings")
-        osm = getattr(_s.md, "picnic_osm", None)
+        osm, pend = getattr(_s.md, "picnic_osm", None), []
         try:
-            props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev,
-                                     (lambda keys: osm.cells(keys, wait=False)) if osm is not None else None, bld_fn))
+            props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn))
         except Exception as ex:
             log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+        P.picnic_faults = picnic.pending_fault(pend)    # (cells still being read: not kept, tq532)
         import busfurniture
         import shelters
         try:                            # (not under a bus station's roof, nor in its bays: it has its own)
@@ -2886,7 +2886,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                             pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
                             vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
             P.walks_raw = walks_raw
-            P.surface_short = getattr(P, "surface_short", False) or bool(f0.n or f0.lidar)
+            # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
+            P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - getattr(P, "picnic_faults", 0))
+                                                                         or f0.lidar)
             P.surface_until = f0.until
             path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
@@ -2929,7 +2931,12 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             if name != names["json"]:
                 _write_bytes(os.path.join(out_dir, name), data)
         _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
-        if P.surface_short or f0.n or f0.lidar:
+        pf = getattr(P, "picnic_faults", 0)
+        if pf and f0.n == pf and not f0.lidar and not P.surface_short and info.get("complete") is not False:
+            # (short of its picnic cells alone, tq532 B: not kept (the fault is in f0), but whole for the scheduling:
+            # no live rebuild for it, dev's; the late pool builds it again (LATE_TRIES) and keeps only a clean build)
+            info["picnic_pending"] = pf
+        elif P.surface_short or f0.n or f0.lidar:
             info["complete"] = False
     return path, n, info, P.fuel_pads
 
@@ -2941,6 +2948,12 @@ def _file_sig(path):
     except OSError:
         return None
     return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _picnic_pending_of(res):
+    """The picnic faults a geotile content result (path, n, info, pads) says it was short of alone, else 0."""
+    info = res[2] if isinstance(res, (tuple, list)) and len(res) > 2 and isinstance(res[2], dict) else {}
+    return int(info.get("picnic_pending") or 0)
 
 
 def _skin_inputs(key, out_dir, content):
@@ -2976,7 +2989,10 @@ def _skin_inputs(key, out_dir, content):
 
     got = read()
     if got is None or got.get("surface_short") or (got.get("surface_until") or float("inf")) <= time.time():
-        content()
+        import revisit
+        # (built in the skin's scope, apart: the content's faults are the skin's too, but for a fault of its picnic
+        # tables alone (its info's "picnic_pending", tq532): the skin reads no props; any other says surface_short)
+        revisit.apart(content, drop=_picnic_pending_of)
         got = read()
     if got is not None:
         import revisit
