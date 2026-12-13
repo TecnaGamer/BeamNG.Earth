@@ -479,6 +479,41 @@ def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     assert sm.volumes == [] and {c[4] for c in pr.couplings} == {"lean"}
 
 
+def _twice(pr):
+    """The laws of pr's least-cost program (solve.program) given more than once: [(row, its first)], a law a row and
+    its kind (its group's first word: a lean of the junctions' ground and a room's within over one pair are two)."""
+    _c, A, _b, _Ae, _be, _bd, g, _n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
+    A = A.tocsr()
+    A.sum_duplicates()
+    A.sort_indices()
+    first, out = {}, []
+    for i in range(A.shape[0]):
+        s = slice(A.indptr[i], A.indptr[i + 1])
+        key = (A.indices[s].tobytes(), A.data[s].tobytes(), str(g[i][0]))
+        if key in first:
+            out.append((i, first[key]))
+        first.setdefault(key, i)
+    return out
+
+
+@pytest.mark.parametrize("scene", ["one pavement", "bridge", "shallow deck", "slip road"])
+def test_a_posed_program_holds_no_law_twice(scene):
+    # (#558: Popoli's programs gave 188 of their rows twice, and HiGHS's presolve failed on them: a junctions' ground
+    # pair whose samples are each the other's foot, posed from both roads; a sample pair cleared by a crossing and a
+    # volume both. Each law once; two laws over one pair, a lean and a room's within, stay two)
+    deck = np.concatenate([_line(-400, 100, -200, 6, 31), _line(-200, 6, 200, -6, 81)[1:],
+                           _line(200, -6, 400, -100, 31)[1:]])
+    ms = {"one pavement": [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))],
+          "bridge": [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
+                     _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))],
+          "shallow deck": [_m("w", _line(-600, 100, -400, 100)), _m("deck", deck, "deck", level=1.0),
+                           _m("e", _line(400, -100, 600, -100)), _m("street", _line(-600, 0, 600, 0, 61))],
+          "slip road": _slip_road()}[scene]
+    _net, _sm, _lw, pr = _pose(ms, _hillside if scene == "slip road" else (lambda xy: np.full(len(xy), 10.0)))
+    assert len(pr.couplings) > 0
+    assert _twice(pr) == []
+
+
 # Casagranda's car park helix (#226; 45.877, 10.848, frame metres less (10000, -7450)): a service road up a deck, its
 # level-2 piece round a tight turn and down onto its level-1 piece, which loops round under it and leaves on the ground:
 # one path crossing over itself, its two passes a whole turn (36 m) apart along it.
