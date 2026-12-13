@@ -52,10 +52,6 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock 
 -- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
 -- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
 M.capsNow = M.GROUP_MAX_M
--- New Zealand's shrub caps: not in GROUP_MAX_M until a tile naming one of these groups loads (addTile, once), so a place
--- without them has the same caps list and the same per-tile work as before (Codex r1 P2 on #1574). Same 250 m as shrub.
-local NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250 }
-local nzCapsOn = false
 M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
 -- of the car count PROP_LEAD_S seconds of driving nearer (PROP_LEAD_MAX_M at most) for them: a door's 120 m is 2.4 s at
@@ -1466,22 +1462,6 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   -- the largest cap among its groups (the pass's quick reject: beyond it, band cannot change);
   -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
   -- always under the rings' largest finite boundary)
-  if not nzCapsOn and t.groups then
-    for i = 1, #t.groups do
-      if NZ_CAPS[t.groups[i]] then
-        nzCapsOn = true
-        for g, cap in pairs(NZ_CAPS) do
-          M.GROUP_MAX_M[g] = cap
-          if M.capsNow ~= M.GROUP_MAX_M then       -- (a prop distance level in force: the scaled cap, as setPropDistance)
-            local f = (M.PROP_SCALE[M.propDistance] or {}).shrub or 1.0
-            if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
-          end
-        end
-        for _, ot in pairs(tiles) do ot.maxCap = M.tileMaxCap(ot) end
-        break
-      end
-    end
-  end
   t.maxCap = M.tileMaxCap(t)
   -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
   -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
