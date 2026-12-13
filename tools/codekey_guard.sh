@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
     --base) base="$2"; shift 2;;
     --repo) repo="$2"; shift 2;;
     --host) host="$2"; shift 2;;
-    --baseline) baseline="$2"; shift 2;;
+    --baseline) baseline=$(printf '%q' "$2"); shift 2;;      # (one literal word for the remote shell: spaces, quotes)
     --force) force=1; shift;;
     --expect) exp_p="$2"; exp_f="$3"; shift 3;;
     -h|--help) sed -n 2,21p "$0"; exit 0;;
@@ -42,7 +42,13 @@ git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || { echo "codekey_guard:
 if [ -z "$base" ]; then base=$(git -C "$repo" merge-base "$sha" origin/dev 2>/dev/null) || base=""; fi
 if [ "$force" -eq 0 ] && [ -n "$base" ]; then
   git -C "$repo" cat-file -e "$base^{commit}" 2>/dev/null || { echo "codekey_guard: base $base is not a commit" >&2; exit 2; }
-  changed=$(git -C "$repo" diff --name-only "$base" "$sha" | grep -E '^(server/[^/]+|native/.*)$' || true)
+  # (--no-renames: a rename out of a watched path lists its old name too; a failed diff must run the guard, never skip)
+  if ! diffout=$(git -C "$repo" diff --no-renames --name-only "$base" "$sha"); then
+    echo "codekey_guard: git diff failed: running the guard to be safe" >&2
+    changed="(git diff failed)"
+  else
+    changed=$(printf '%s\n' "$diffout" | grep -E '^(server/[^/]+|native/.*)$' || true)
+  fi
   if [ -z "$changed" ]; then
     echo "codekey_guard: SKIP: no server/ or native/ source differs between ${base:0:12} and ${sha:0:12} (code_key does not move)"
     exit 0
@@ -55,7 +61,10 @@ fi
 ssh_=(ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "$host")
 w="\$HOME/bnge-tests/ckg-${sha:0:12}"
 "${ssh_[@]}" "rm -rf $w && mkdir -p $w/tree" || { echo "codekey_guard: cannot reach $host" >&2; exit 1; }
-git -C "$repo" archive "$sha" | "${ssh_[@]}" "tar -x -C $w/tree" || { echo "codekey_guard: archive transfer failed" >&2; exit 1; }
+trap '"${ssh_[@]}" "rm -rf $w/tree" >/dev/null 2>&1 || true' EXIT      # (outputs and build.log stay for the report)
+git -C "$repo" archive "$sha" | "${ssh_[@]}" "tar -x -C $w/tree"
+st=("${PIPESTATUS[@]}")
+[ "${st[0]}" -eq 0 ] && [ "${st[1]}" -eq 0 ] || { echo "codekey_guard: archive transfer failed (git ${st[0]}, tar/ssh ${st[1]})" >&2; exit 1; }
 start=$(date +%s)
 res=$("${ssh_[@]}" "bash -s" <<EOF
 set -u
@@ -64,12 +73,11 @@ cd \$T || exit 1
 out=\$W/out
 env BNE_TELEMETRY=off nice -n 19 \$PY tools/portcheck/build.py --cache \$C --out \$out --server-dir \$T/server --jobs 4 --stage-share off > \$W/build.log 2>&1
 echo "build rc=\$?"
-nice -n 19 \$PY tools/portcheck/plancmp.py \$B \$out 2>&1; echo "plancmp rc=\$?"
-nice -n 19 \$PY tools/portcheck/factcmp.py \$B \$out 2>&1; echo "factcmp rc=\$?"
+nice -n 19 \$PY tools/portcheck/plancmp.py "\$B" "\$out" 2>&1; echo "plancmp rc=\$?"
+nice -n 19 \$PY tools/portcheck/factcmp.py "\$B" "\$out" 2>&1; echo "factcmp rc=\$?"
 EOF
 ) || { echo "codekey_guard: the remote run failed" >&2; echo "$res" | tail -5 >&2; exit 1; }
 echo "$res"
-"${ssh_[@]}" "rm -rf $w/tree" >/dev/null 2>&1 || true
 rcs=$(echo "$res" | grep -c -E '^(build|plancmp|factcmp) rc=0$')
 pl=$(echo "$res" | grep -E '^plans: ' | head -1)
 fa=$(echo "$res" | grep -E '^facts: ' | head -1)
