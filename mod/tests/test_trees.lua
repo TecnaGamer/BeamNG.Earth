@@ -1447,7 +1447,7 @@ do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rock
   trees.clear()
   files['/t/saplings'] = '{ groups = { "deciduous", "birch", "juniper", "rock", "jersey" }, items = { '
     .. '{0, 10, 10, 0, 0, 1, 3.2, 0.1}, '
-    .. '{0, 14, 10, 0, 0, 1, 8.3, 0.1}, '
+    .. '{0, 14, 10, 0, 0, 1, 8.3, 0.1001}, '      -- (rank 0.1001: the 8.3 m aspen, as the 3.2 m sapling's)
     .. '{1, 18, 10, 0, 0, 1, 3.5, 0.2}, '
     .. '{2, 22, 10, 0, 0, 1, 2.6, 0.3}, '
     .. '{3, 26, 10, 0, 0, 1, 0.8, 0.4}, '
@@ -1462,6 +1462,7 @@ do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rock
     if it.m.p.x == 14 then seenTall = it.d end
   end
   T.check(seenSap and seenTall and seenSap ~= seenTall
+    and seenSap.fields.shapeFile == seenTall.fields.shapeFile
     and seenSap.fields.collidable == '0' and seenTall.fields.collidable == '1',
     'sapling and same-shape mature tree use separate non-solid vs solid datablocks')
 
@@ -1521,5 +1522,18 @@ do -- tq507 (b): a tile sent again whose row is now a sapling (or the reverse) a
     'sent again mature: solid, the rebuild asked round it')
   trees.clear()
   package.loaded['beamngEarth/roads'] = realRoads
+end
+
+do -- tq507 (c): the cutoff through update: a deciduous row of 4.49 m (the 8.3 m mesh at 0.54) passes through, one of
+  -- 4.50 m collides (drawn heights are the rows' own here: no float step at the boundary)
+  trees.clear()
+  files['/t/edge'] = '{ groups = { "deciduous" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 4.49, 0.1}, {0, 14, 10, 0, 0, 1, 4.50, 0.1} } }'
+  trees.onTile({ anchorId = 42, key = 'edge', path = '/t/edge', n = 2 }, 42)
+  trees.update(42, { x = 12, y = 10 })
+  local solidAt = {}
+  for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
+  T.check(count() == 2 and solidAt[10] == false and solidAt[14] == true, 'update: 4.49 m not solid, 4.50 m solid')
+  trees.clear()
 end
 T.done('test_trees')
