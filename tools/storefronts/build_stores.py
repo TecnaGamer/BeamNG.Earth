@@ -419,8 +419,9 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
         storefront_match=source_key(name),
         **({"storefront_variant": variant} if not overlay and not carhop else {}),
         branded_storefront=True,
-        lat=center[1],
-        lon=center[0],
+        # Nine decimals (0.1 mm) like pack_model: the entry is written to JSON at full precision.
+        lat=float(np.round(center[1], 9)),
+        lon=float(np.round(center[0], 9)),
     )
 
 

@@ -134,10 +134,10 @@ def sign_endpoints(location, height, facing, nearby_roads):
             k = int(dist.argmin())
             if dist[k] < nearest:
                 nearest = dist[k]
-                facing = np.degrees(np.arctan2(edges[k, 0], edges[k, 1]))
+                facing = dmath.degrees(dmath.atan2(float(edges[k, 0]), float(edges[k, 1])))
     if facing is None or not np.isfinite(facing):
         return None
-    angle = np.radians(facing)
+    angle = dmath.radians(facing)
     scale = np.array([111320*dmath.cos(dmath.radians(location[1])), 111132])
     half = np.array([dmath.cos(angle), -dmath.sin(angle)]) * min(2.5, height*.32) / scale
     return np.array([location-half, location+half])
@@ -154,7 +154,7 @@ def parking_frontage(coords, point, parking, *, entrances=(), walks=()):
     along = np.clip(-np.sum(ring * edges, axis=1) / np.maximum(dnp.sq(widths), 1e-12), 0, 1)
     closest = ring + along[:, None] * edges
     distances = dnp.norm(closest, axis=1)
-    first, second = distances.argsort()[:2]
+    first, second = distances.argsort(kind="stable")[:2]
     if distances[first] > MAX_TENANT_FRONTAGE_DEPTH_M or distances[second] < distances[first] + 5:
         return None
     if widths[first] < 6:

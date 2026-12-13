@@ -46,6 +46,49 @@ class StorefrontExportBytes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
             self.assertEqual(digest_fixture(Path(first)), digest_fixture(Path(second)))
 
+    def test_store_files_do_not_depend_on_the_catalog_line_endings(self):
+        """CI's Windows leg checked the catalog out with CRLF and built other store ids than Linux (run #1184)."""
+        import storeidentity
+        import streamedstores
+        crlf = storeidentity.catalog.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        digest = storeidentity.catalog_digest(crlf, storeidentity.MAPPED_NAMES)
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            expected = digest_fixture(Path(first))
+            with patch.object(storeidentity, "CATALOG_DIGEST", digest), \
+                    patch.object(streamedstores, "CATALOG_DIGEST", digest):
+                self.assertEqual(digest_fixture(Path(second)), expected)
+
+    def test_store_id_ignores_float_noise_in_the_footprint(self):
+        import streamedstores
+        footprint = np.array([[-82.9994, 40.0004], [-82.9993, 40.0004], [-82.9993, 40.0005], [-82.9994, 40.0005]])
+        seen = []
+
+        def export(path, match, *args, **kwargs):
+            seen.append(match[1])
+            return {}
+
+        def ident(coords):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(streamedstores, "export_store", export):
+                streamedstores.cached_entry(Path(tmp), "Target", coords, 90, "")
+            return seen[-1]
+
+        base = ident(footprint)
+        for noise in (1e-9, -1e-9, 3e-9, -3e-9):
+            with self.subTest(noise=noise):
+                self.assertEqual(ident(footprint + noise), base)
+        self.assertNotEqual(ident(footprint + 1e-7), base)     # a real change of one step still is another store
+
+    def test_catalog_coordinates_are_written_quantized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            digest_fixture(Path(tmp))
+            entries = sorted(Path(tmp).rglob("store_*.json"))
+            self.assertTrue(entries)
+            for path in entries:
+                entry = json.loads(path.read_text(encoding="utf8"))
+                for key in ("lat", "lon"):
+                    # nine decimals (0.1 mm): the last bits of a float must not reach the written file
+                    self.assertEqual(entry[key], round(entry[key], 9), (path.name, key))
+
 
 if __name__ == "__main__":
     import argparse

@@ -58,3 +58,15 @@ class StorefrontDataSignatureTests(unittest.TestCase):
             self.assertEqual(storefront[-1], threedmr._storefront_data_digest(data_path))
             import mapdata
             self.assertIn(tuple(sorted(mapdata.STOREFRONT_LAYER_VERSIONS.items())), storefront)
+
+    def test_catalog_digest_ignores_line_endings(self):
+        """A Windows checkout may turn the catalog's LF into CRLF; the store ids must not change with it."""
+        import storeidentity
+        raw = (Path(storeidentity.__file__).resolve().parents[1] / "tools/storefronts/fictional_catalog.json").read_bytes()
+        crlf = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        self.assertNotEqual(raw.replace(b"\r\n", b"\n"), crlf)
+        for mapped in (True, False):
+            self.assertEqual(storeidentity.catalog_digest(raw, mapped), storeidentity.catalog_digest(crlf, mapped))
+        self.assertNotEqual(storeidentity.catalog_digest(raw, True), storeidentity.catalog_digest(raw, False))
+        self.assertNotEqual(storeidentity.catalog_digest(raw, True), storeidentity.catalog_digest(raw + b" ", True))
+        self.assertEqual(storeidentity.CATALOG_DIGEST, storeidentity.catalog_digest(raw, storeidentity.MAPPED_NAMES))

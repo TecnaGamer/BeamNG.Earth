@@ -126,7 +126,16 @@ root = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parents[1
 catalog = (root / "tools/storefronts/fictional_catalog.json").read_bytes()
 # The server fixes its presentation mode at startup. Both mesh and tile caches use this digest.
 MAPPED_NAMES = os.environ.get("BNE_MAPPED_BUSINESS_NAMES", "1") == "1"
-CATALOG_DIGEST = hashlib.sha256(catalog + (b"/mapped-names-v1" if MAPPED_NAMES else b"")).hexdigest()[:16]
+
+
+def catalog_digest(raw, mapped_names):
+    """The catalog's identity in every storefront cache key. CRLF is read as LF, as revisit.py does for the server
+    code and threedmr.py for the data indexes: a Windows checkout can convert line endings, and the same catalog must
+    not give another store id there (the Linux/Windows parity job built different store ids from it)."""
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n") + (b"/mapped-names-v1" if mapped_names else b"")).hexdigest()[:16]
+
+
+CATALOG_DIGEST = catalog_digest(catalog, MAPPED_NAMES)
 data = json.loads(catalog)
 STYLES, SOURCES, CHAIN_GROUPS = parse_catalog(data)
 CATEGORY_RULES = data["category_rules"]
