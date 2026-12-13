@@ -1492,34 +1492,56 @@ do -- tq507 (a): a tree is a sapling by its DRAWN height (the picked mesh scaled
   trees.clear()
 end
 
-do -- tq507 (b): a tile sent again whose row is now a sapling (or the reverse) asks the rebuild that takes the old
-  -- collider away, through the same scheduler as a solid addition; a tile sent again unchanged asks nothing
+do -- tq507 (b): a tile sent again under the same key keeps its Forest items by row index. A solid item whose row
+  -- is now a sapling stays solid, as on dev (nothing re-made, no rebuild asked): re-made, its collider would go only
+  -- at a rebuild boxed at the new row's position. A sapling sent again mature asks the rebuild round it. A tile sent
+  -- again unchanged re-makes and asks nothing.
   local realRoads = package.loaded['beamngEarth/roads']
   local reqs = {}
   package.loaded['beamngEarth/roads'] = { behindDir = function() return nil end, behindBy = function() return 0 end,
     requestCollision = function(d) reqs[#reqs + 1] = d or false end, requestLate = function() end }
   trees.clear()
-  local function send(h)
-    files['/t/swap'] = '{ groups = { "deciduous" }, items = { {0, 10, 12, 0, 0, 1, ' .. h .. ', 0.1} } }'
+  local function send(h, x, car)
+    files['/t/swap'] = '{ groups = { "deciduous" }, items = { {0, ' .. (x or 10) .. ', 12, 0, 0, 1, ' .. h .. ', 0.1} } }'
     trees.onTile({ anchorId = 42, key = 'swap', path = '/t/swap', n = 1 }, 42)
-    trees.update(42, { x = 14, y = 10 })
+    trees.update(42, car or { x = 14, y = 10 })
   end
+  local function only() local it = next(items); return it end
   send(8.3)
   T.check(count() == 1 and solidCount() == 1 and #reqs > 0, '(a mature tree near the car: solid, rebuild asked)')
+  local first = only()
   reqs = {}
   send(8.3)
-  T.check(count() == 1 and solidCount() == 1 and #reqs == 0, 'sent again unchanged: nothing re-made, no rebuild asked')
+  T.check(count() == 1 and solidCount() == 1 and #reqs == 0 and only() == first,
+    'sent again unchanged: nothing re-made, no rebuild asked')
   send(3.2)
-  local b = reqs[#reqs]
-  T.check(count() == 1 and solidCount() == 0 and type(b) == 'table' and b[1] <= 10 and b[4] >= 10
-    and b[2] <= 12 and b[5] >= 12, 'sent again as a sapling: drawn not solid, the rebuild asked round it')
+  T.check(count() == 1 and solidCount() == 1 and #reqs == 0 and only() == first,
+    'sent again as a sapling while solid: nothing re-made, no rebuild asked, still solid (as on dev)')
+  trees.clear()
+  reqs = {}
+  send(3.2)
+  T.check(count() == 1 and solidCount() == 0, '(a sapling near the car, first sent: not solid)')
   reqs = {}
   send(3.2)
   T.check(count() == 1 and solidCount() == 0 and #reqs == 0, 'the sapling sent again unchanged: no rebuild asked')
   send(8.3)
-  b = reqs[#reqs]
-  T.check(count() == 1 and solidCount() == 1 and type(b) == 'table' and b[1] <= 10 and b[4] >= 10,
-    'sent again mature: solid, the rebuild asked round it')
+  local b = reqs[#reqs]
+  T.check(count() == 1 and solidCount() == 1 and type(b) == 'table' and b[1] <= 10 and b[4] >= 10
+    and b[2] <= 12 and b[5] >= 12, 'sent again mature: solid, the rebuild asked round it')
+  -- the moved replacement (Codex r2 P2b): a solid tree at (14,12), the car at (10,12); the row is sent again as a
+  -- 3.2 m sapling at (110,12). The old item stays where it was, drawn and solid: no collider without its tree, and
+  -- no rebuild asked
+  trees.clear()
+  reqs = {}
+  local car = { x = 10, y = 12 }
+  send(8.3, 14, car)
+  first = only()
+  T.check(count() == 1 and solidCount() == 1 and first.m.p.x == 14 and #reqs > 0, '(the solid tree at (14,12))')
+  reqs = {}
+  send(3.2, 110, car)
+  local it = only()
+  T.check(count() == 1 and solidCount() == 1 and it == first and it.m.p.x == 14 and it.m.p.y == 12 and #reqs == 0,
+    'moved replacement: the solid tree stays drawn at (14,12), no rebuild asked, no invisible collider')
   trees.clear()
   package.loaded['beamngEarth/roads'] = realRoads
 end
