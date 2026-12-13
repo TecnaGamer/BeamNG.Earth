@@ -234,18 +234,9 @@ def shared_ground(network, sm):
     o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
-    a, b, j, t, d, stretch = a[first], b[first], j[first], t[first], d[first], stretch[first]
-    # (a foot at the end of its segment is the next sample's place: (j + 1, 0))
-    end = t >= 1.0
-    j, t = np.where(end, j + 1, j), np.where(end, 0.0, t)
-    # (two samples each the other's foot, on each other's sample: one place pair, one law, said by the lower; posed from
-    # both, Popoli's programs gave 3,344 of their rows twice, #558)
-    at = t == 0.0
-    both = set(zip(a[at].tolist(), j[at].tolist()))
-    keep = ~(at & np.fromiter(((y, x) in both and x > y for x, y in zip(a.tolist(), j.tolist())), bool, len(a)))
-    return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[jj]), int(jj - sm.off[pid[jj]]), float(tt), float(dd), int(c))
-            for x, jj, tt, dd, c in zip(a[keep].tolist(), j[keep].tolist(), t[keep].tolist(), d[keep].tolist(),
-                                        stretch[keep].tolist())]
+    return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
+            for x, y, jj, tt, dd, c in zip(a[first].tolist(), b[first].tolist(), j[first].tolist(), t[first].tolist(),
+                                           d[first].tolist(), stretch[first].tolist())]
 
 
 def _to_line(sm, pid, a, b):

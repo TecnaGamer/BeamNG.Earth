@@ -341,7 +341,7 @@ def shared(network, samples, couplings, laws):
         tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
         if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, d):
             stacked.add(c)
-    out = []
+    out, posed = [], set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
         if c in stacked:
             continue
@@ -349,5 +349,14 @@ def shared(network, samples, couplings, laws):
         if not (bed[samples.member[sa][ia]] and bed[samples.member[sb][jb]]
                 and bed[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
             continue
+        # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once. Each
+        # pair's two samples are each the other's foot, so samples.shared gives it from both; once its filters above
+        # have kept it, Popoli's programs gave 3,344 of their rows twice, #558)
+        foot = sb.start + jb if t == 0.0 else sb.start + jb + 1 if t == 1.0 else None
+        if foot is not None:
+            key = frozenset((sa.start + ia, foot))
+            if key in posed:
+                continue
+            posed.add(key)
         out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, d), float(t)), int(c)))
     return out
