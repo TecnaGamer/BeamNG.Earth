@@ -85,6 +85,34 @@ class ClassifyTest(unittest.TestCase):
                 mk = np.array(Image.open(os.path.join(d, masks[i])))
                 self.assertTrue(np.array_equal(mk == 255, old == i), m)
 
+    def test_new_zealand_bush_has_no_grass(self):
+        """No grass under the trees of New Zealand's bush."""
+        classes = np.array([[10, 30], [10, 20]], np.uint8)
+        u = np.zeros((2, 2))
+        nz = sf.classify(classes, u, 1.0, np.full((2, 2), -35.6), np.full((2, 2), 174.0))
+        self.assertEqual(nz.tolist(), [[sf.BUSH, sf.GRASS], [sf.BUSH, sf.DUSTY]])
+        for lat, lon in ((-33.9, 151.2), (52.0, 5.0)):
+            got = sf.classify(classes, u, 1.0, np.full((2, 2), lat), np.full((2, 2), lon))
+            self.assertEqual(got.tolist(), [[sf.FOREST, sf.GRASS], [sf.FOREST, sf.DUSTY]], "elsewhere as before")
+        self.assertEqual(sf.MATERIALS[sf.BUSH], ("bngEarthGroundBush", "DIRT"))
+        import vegetation
+        self.assertEqual(sf.NZ_BOX, vegetation.NZ_BOX)
+
+    def test_new_zealands_bush_stays_on_steep_ground(self):
+        """Tree cover in New Zealand is bush up to NZ_BUSH_ROCK_DEG, rock past it; other ground and other countries
+        are rock from ROCK_SLOPE_DEG as before."""
+        n = 8
+        x = np.tile(np.arange(n) * 2.0, (n, 1))
+        tree, grass = np.full((n, n), 10, np.uint8), np.full((n, n), 30, np.uint8)
+        nz = (np.full((n, n), -35.6), np.full((n, n), 174.0))
+        au = (np.full((n, n), -33.9), np.full((n, n), 151.2))
+        deg = lambda d: x * np.tan(np.radians(d))
+        for d, want in ((27.0, sf.BUSH), (42.0, sf.BUSH), (49.0, sf.BUSH), (52.0, sf.ROCK), (70.0, sf.ROCK)):
+            self.assertTrue((sf.classify(tree, deg(d), 2.0, *nz) == want).all(), d)
+        self.assertTrue((sf.classify(grass, deg(42.0), 2.0, *nz) == sf.ROCK).all(), "open ground")
+        self.assertTrue((sf.classify(tree, deg(42.0), 2.0, *au) == sf.ROCK).all(), "elsewhere")
+        self.assertTrue((sf.classify(tree, deg(27.0), 2.0, *au) == sf.FOREST).all())
+
     def test_unknown_class_is_dirt(self):
         self.assertEqual(sf.classify(np.array([[7, 255]], np.uint8), np.zeros((1, 2)), 2.0).tolist(), [[sf.DIRT, sf.DIRT]])
 

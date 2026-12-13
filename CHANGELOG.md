@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- New Zealand now has its own look: mostly single-storey houses with wide eaves, painted steel roofs, weatherboard, plaster and brick walls, its own mix of trees, and thick bush with undergrowth in place of grass. Cached trees are built again once.
 - A setting "Borrow game cores when behind" (Performance page; on by default, as before) lets players stop the world server from borrowing the game's CPU cores on top of its own core count, after a teleport or while driving with the world behind (GitHub #1643). Turning it off may keep the game smoother on busy CPUs but may make the world load more slowly, mostly at high speed; it takes effect when the world server restarts. Full priority loading is a separate setting and works as before. Not yet tested in a game.
 
 ### Improved

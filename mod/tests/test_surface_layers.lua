@@ -85,7 +85,47 @@ do
     for _, src in pairs(gc.SOURCES) do if p == src.items then return table.concat(lines, '\n') end end
     return realRead and realRead(p)
   end
-  T.check(gc.ensure() == true, 'ensure makes the objects')
+  local nBush = 0
+  for _, d in ipairs(gc.DEFS) do if d.layer == gc.BUSH then nBush = nBush + 1 end end
+  local BUSH_BLOCK = { { 'bngEarthGroundGrass', 'GRASS' }, { gc.BUSH, 'DIRT' } }
+  -- a block without the bush layer: its files are not read; the first block with it adds the bush floor
+  do
+    local read, matLoads, realLoad, realReadAll = {}, {}, _G.loadJsonMaterialsFile, _G.readFile
+    _G.readFile = function(p) read[#read + 1] = p; return realReadAll(p) end
+    _G.loadJsonMaterialsFile = function(p) matLoads[#matLoads + 1] = p end
+    T.check(gc.ensure({ { 'bngEarthGroundGrass', 'GRASS' } }) == true and gc.status().objects == #gc.DEFS - nBush,
+      'no bush layer: no bush objects')
+    local jri = false
+    for _, p in ipairs(read) do jri = jri or p == gc.SOURCES.jri.items or p == gc.SOURCES.hirochi_floor.items end
+    for _, p in ipairs(matLoads) do jri = jri or p == gc.SOURCES.jri.materials end
+    T.check(not jri, 'no bush layer: the bush files not read')
+    T.check(gc.ensure(BUSH_BLOCK) == true and gc.status().objects == #gc.DEFS, 'a later bush block adds the bush floor')
+    gc.setEnabled(false)
+    gc.reset()
+    gc.setEnabled(true)
+    _G.readFile, _G.loadJsonMaterialsFile = realReadAll, realLoad
+  end
+  -- a bush file that cannot be read: the rest of the ground cover stays, asked once
+  for _, source in ipairs({ 'jri', 'hirochi_floor' }) do
+    local tries, realReadAll = 0, _G.readFile
+    _G.readFile = function(p)
+      if p == gc.SOURCES[source].items then tries = tries + 1; return nil end
+      return realReadAll(p)
+    end
+    local lost = 0
+    for _, d in ipairs(gc.DEFS) do if d.source == source then lost = lost + 1 end end
+    T.check(gc.ensure({ { 'bngEarthGroundGrass', 'GRASS' } }) == true, source .. ' unreadable: the grass made')
+    T.check(gc.ensure(BUSH_BLOCK) == true and gc.status().objects == #gc.DEFS - lost,
+      source .. ' unreadable: the grass and the other bush definitions stay')
+    T.check(gc.status().error ~= nil, source .. ' unreadable: said in the status')
+    gc.ensure(BUSH_BLOCK)
+    T.check(gc.rebuild() == true and gc.status().objects == #gc.DEFS - lost and tries == 1,
+      source .. ' unreadable: tried once a level (' .. tries .. ')')
+    _G.readFile = realReadAll
+    gc.reset()
+  end
+  flushes = 0
+  T.check(gc.ensure(BUSH_BLOCK) == true, 'ensure makes the objects')
   local o = scenetree.findObject(gc.PREFIX .. gc.DEFS[1].src)
   T.check(o and o.fields.useNewPlacement == '1' and o.fields.useNewPlacementGpu == '0', 'CPU placement over the stock GPU setting')
   T.check(o.fields.layer == gc.DEFS[1].layer and o.canSave == false, 'on our layer, not saved')
@@ -104,7 +144,7 @@ do
   local matLoads, realLoad = {}, _G.loadJsonMaterialsFile
   _G.loadJsonMaterialsFile = function(p) matLoads[#matLoads + 1] = p end
   gc.reset()
-  T.check(gc.ensure() == true, 'ensure after a module reload')
+  T.check(gc.ensure(BUSH_BLOCK) == true, 'ensure after a module reload')
   -- the level started again: its stock grass materials went with the old one and are loaded again
   T.check(#matLoads >= 1, 'the stock grass materials loaded again after a reset (' .. #matLoads .. ' files)')
   _G.loadJsonMaterialsFile = realLoad
