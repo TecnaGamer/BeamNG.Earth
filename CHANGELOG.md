@@ -16,6 +16,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Low-memory machines should hit their memory limit later while a new place is built, because the server now drops some cached road data when memory runs short and when a worker is replaced. The first visit after updating rebuilds already cached areas once. How much memory this saves is not yet measured.
 
 ### Fixed
+- Roads may spend less time waiting for long railway bridges to load near crossings (GitHub #1327). The native change has not been tested in game.
 - Picnic tables beside roads could stay missing on later visits when an area first loaded while their map data was still downloading; those road tiles should now be rebuilt in the background, so the tables may appear on the next visit.
 - Winter roads: icy roads may be easier to climb. The grip of `wet_ice` is raised (from `0.07/0.05` to `0.13/0.10`, up to `0.17/0.13` with worn wheel tracks, Stribeck speed `1` to `2` m/s) and warm `ice` at `-1 °C` from `0.08` to `0.14`, and road grit now also applies to `wet_ice` and `frost` (GitHub #1668). Thanks to OmdevShastri; they saw a 4x4 hold icy grades in the game, we have not driven it. Not seen in the game by us.
 - Rarely, a quick (enlarged) aerial photo tile could come from a different photo source when the server's image cache dropped the tile it was enlarged from in the middle of a request; it should now keep the intended photo. Not seen in a game; found in a code review (thanks wyo-backroads).
