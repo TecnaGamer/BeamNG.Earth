@@ -53,6 +53,9 @@ export const settingsSchema = [
         options: [ { label: "Low", value: "low" }, { label: "Medium", value: "medium" }, { label: "High", value: "high" } ] },
       { id: "nightLights", type: "select", default: "normal", name: "Street lamp lights", desc: "How many street lamps near you cast real light on the road at night (the lamps further out still glow). Fewer: cheaper nights.",
         options: [ { label: "Few", value: "few" }, { label: "Normal", value: "normal" }, { label: "Many", value: "many" } ] },
+      { id: "streetLampBrightness", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Street lamp brightness (%)", desc: "Light cast onto the road by street lamps." },
+      { id: "streetLampGlow", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Street lamp glow (%)", desc: "Glow from lamp lenses, lantern glass and distant halos." },
+      { id: "streetLampBeam", type: "float", min: 50, max: 150, step: 5, default: 100, name: "Street lamp beam width (%)", desc: "Width of the illuminated patch under each lamp. 100% uses its original beam angles." },
       { id: "roadDetail", type: "select", default: "full", name: "Road surface detail", desc: "Wear on the roads from the game's own decals: Basic adds a concrete road's joints and grassy edges on country roads; Full also crack lines, repair patches, potholes on poor roads, oil spots in parking lots and fallen leaves under trees in the autumn. Drawn with the road itself (no extra objects); Off is lightest. Needs Roads.",
         options: [ { label: "Off", value: "off" }, { label: "Basic", value: "basic" }, { label: "Full", value: "full" } ] },
       { id: "distantTraffic", type: "bool", default: false, name: "Distant traffic lights", desc: "Moving headlights and taillights on distant roads at night. Follows game traffic unless Distant lights without traffic is on. Density follows the local time. Needs Roads." },
@@ -575,10 +578,11 @@ export function refresh() {
 
 // The settings file's last failed write, said on the page (settings.lua M.commit: a setting read at the server's start
 // keeps its saved value; Codex r279-flip3 #3: the answer's error was dropped here). Cleared by the next answer.
-export const saveError = ref("")
+const lastSaveError = ref("")
+export const saveError = computed(() => lastSaveError.value || status.value.lampSaveError || "")
 function saveAnswer(name, res) {
-  if (res && typeof res.error === "string" && res.error) saveError.value = `${name}: ${res.error}.`
-  else if (res) saveError.value = ""
+  if (res && typeof res.error === "string" && res.error) lastSaveError.value = `${name}: ${res.error}.`
+  else if (res) lastSaveError.value = ""
 }
 
 export function updateSetting(key) {
