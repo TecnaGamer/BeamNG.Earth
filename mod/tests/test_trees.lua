@@ -1435,8 +1435,8 @@ do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rock
   T.check(trees.TREE_SOLID_MIN_M == 4.5, 'sapling collision cutoff matches expected default')
   T.check(not trees.itemCollidable('deciduous', 3.0) and not trees.itemCollidable('birch', 4.49),
     'saplings below cutoff do not collide')
-  T.check(not trees.itemCollidable('juniper', 2.6) and not trees.itemCollidable('conifer', 3.8),
-    'small juniper/conifer saplings below cutoff do not collide')
+  T.check(trees.itemCollidable('juniper', 2.6) and not trees.itemCollidable('conifer', 3.8),
+    'a small conifer sapling below cutoff does not collide; a juniper bush at its own size does (tq507 d)')
   T.check(trees.itemCollidable('deciduous', 4.5) and trees.itemCollidable('conifer', 12.0),
     'trees at or above cutoff still collide')
   T.check(trees.itemCollidable('rock', 0.6) and trees.itemCollidable('jersey', 0.88)
@@ -1454,8 +1454,8 @@ do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rock
     .. '{4, 30, 10, 0, 0, 1, 0.88, 0.5} } }'
   trees.onTile({ anchorId = 42, key = 'sap', path = '/t/saplings', n = 6 }, 42)
   trees.update(42, { x = 15, y = 10 })
-  T.check(count() == 6 and solidCount() == 3,
-    'near player: 3 saplings stay non-solid while tall tree, rock and jersey collide (' .. solidCount() .. ')')
+  T.check(count() == 6 and solidCount() == 4,
+    'near player: 2 saplings stay non-solid while tall tree, juniper bush, rock and jersey collide (' .. solidCount() .. ')')
   local seenSap, seenTall = nil, nil
   for it in pairs(items) do
     if it.m.p.x == 10 then seenSap = it.d end
@@ -1469,7 +1469,7 @@ do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rock
   trees.REACH = true
   trees.onTile({ anchorId = 42, key = 'sap', path = '/t/saplings', n = 6 }, 42)
   trees.update(42, { x = 15, y = 10, speed = 0 })
-  T.check(solidCount() == 3, 'REACH preserves sapling non-collision while keeping solid items collidable')
+  T.check(solidCount() == 4, 'REACH preserves sapling non-collision while keeping solid items collidable')
   trees.REACH = false
   trees.clear()
 end
@@ -1534,6 +1534,26 @@ do -- tq507 (c): the cutoff through update: a deciduous row of 4.49 m (the 8.3 m
   local solidAt = {}
   for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
   T.check(count() == 2 and solidAt[10] == false and solidAt[14] == true, 'update: 4.49 m not solid, 4.50 m solid')
+  trees.clear()
+end
+
+do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MATURE tree (the olive, 4.3 m; the juniper
+  -- bush, 2.6 m), not a sapling: its rows keep dev's collision, so no group's ordinary rows all pass through. A 3.2 m
+  -- deciduous row (the 8.3 m aspen scaled down) is still a sapling.
+  T.check(trees.itemCollidable('olive', 3.5, 0.1) and trees.itemCollidable('mediterranean', 3.5, 0.1)
+    and trees.itemCollidable('juniper', 2.6, 0.1) and trees.itemCollidable('juniper', 3.0, 0.1),
+    'pure: olive, a mediterranean row drawn as the olive, and junipers collide')
+  T.check(not trees.itemCollidable('deciduous', 3.2, 0.1) and not trees.itemCollidable('conifer', 3.8, 0.1),
+    'pure: a scaled-down tall mesh is still a sapling')
+  trees.clear()
+  files['/t/olive'] = '{ groups = { "olive", "mediterranean", "deciduous" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.5, 0.1}, {1, 14, 10, 0, 0, 1, 3.5, 0.1}, {2, 18, 10, 0, 0, 1, 3.2, 0.1} } }'
+  trees.onTile({ anchorId = 42, key = 'olive', path = '/t/olive', n = 3 }, 42)
+  trees.update(42, { x = 14, y = 10 })
+  local solidAt = {}
+  for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
+  T.check(count() == 3 and solidAt[10] == true and solidAt[14] == true and solidAt[18] == false,
+    'update: 3.5 m olives collide, the 3.2 m deciduous does not')
   trees.clear()
 end
 T.done('test_trees')

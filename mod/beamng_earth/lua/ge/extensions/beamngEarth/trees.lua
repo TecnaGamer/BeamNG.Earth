@@ -140,10 +140,12 @@ local SCALE_MIN, SCALE_MAX = 0.3, 2.5      -- (M.pick's scale limits: an item is
 
 -- Pure: is a tree row of height h, drawn with a mesh meshH m tall (M.pick's third value), a sapling (not solid)? By
 -- the height it is DRAWN at, as M.pick scales it (h, held to SCALE_MIN .. SCALE_MAX of the mesh), not the row's:
--- a 4.0 m regional poplar draws the 16.5 m mesh at the 0.3 floor, 4.95 m (tq507, Codex P2).
+-- a 4.0 m regional poplar draws the 16.5 m mesh at the 0.3 floor, 4.95 m (tq507, Codex P2). A mesh no taller than
+-- the cutoff at its own size is a small mature tree, never a sapling (the olive, 4.3 m: most olive rows are under
+-- 4.5 m and real olive trunks are solid; the juniper bush, 2.6 m): only a tall tree's mesh scaled down is one.
 function M.isSapling(h, meshH)
   h, meshH = tonumber(h), tonumber(meshH)
-  if not h or not meshH then return false end
+  if not h or not meshH or meshH <= M.TREE_SOLID_MIN_M then return false end
   return math.max(SCALE_MIN * meshH, math.min(SCALE_MAX * meshH, h)) < M.TREE_SOLID_MIN_M
 end
 
