@@ -1,7 +1,6 @@
 import argparse
 import io
 import json
-import math
 import struct
 import sys
 from pathlib import Path
@@ -12,6 +11,8 @@ root = Path(__file__).resolve().parent
 sys.path.insert(0, str(root.parents[1] / "server"))
 from tempfile import NamedTemporaryFile
 
+import dmath
+import dnp
 import threedmr
 import whole_store
 from store_match import chain, matches
@@ -52,14 +53,14 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
     center = (coords.min(0) + coords.max(0)) / 2
     # The naming switch changes the sign on a category model, independent of its entrance.
     variant = variant_for(identity, center, site_key=source_key(name) if category else None)
-    scale = [111320 * math.cos(math.radians(center[1])), 111132]
+    scale = [111320 * dmath.cos(dmath.radians(center[1])), 111132]
     xy = (coords - center) * scale
     overlay = street is None
     if not overlay:
         if sum(cross((0, 0), a, b) for a, b in zip(xy, np.roll(xy, -1, axis=0))) < 0:
             xy = xy[::-1]
         edges = np.roll(xy, -1, axis=0) - xy
-        lengths = np.linalg.norm(edges, axis=1)
+        lengths = dnp.norm(edges, axis=1)
         normals = np.column_stack((edges[:, 1], -edges[:, 0])) / lengths[:, None]
     data = bytearray()
     views = []
@@ -74,7 +75,8 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
         return len(views) - 1
 
     def attr(arr, typ):
-        arr = np.asarray(arr, dtype="<f4")
+        arr = np.round(np.asarray(arr, dtype=np.float64), 6).astype("<f4")
+        arr[arr == 0] = 0.0
         access.append(
             {
                 "bufferView": view(arr.tobytes()),
@@ -127,7 +129,7 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
         whole_store.carhop_row(xy, street, identity, mesh, texture)
     elif overlay:
         a, b = xy
-        width = np.linalg.norm(b - a)
+        width = dnp.norm(b - a)
         if width < 2 and not sign_size:
             return None
         normal = np.array([b[1] - a[1], a[0] - b[0]]) / width
@@ -165,7 +167,7 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
                 half_span = axis * min(width*.46, 7.5)
             elif raised:
                 half_span = axis * width/2
-            span = 2 * np.linalg.norm(half_span)
+            span = 2 * dnp.norm(half_span)
             tall = min(1.25, span / 4)
             if style.startswith("mall_"):
                 tall = min(2.35, span/4)
@@ -190,7 +192,7 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
             if style == "bank" and drive_through:
                 a, b = (np.asarray(drive_through)-center)*scale
                 edge = b-a
-                outward = np.array([edge[1], -edge[0]])/np.linalg.norm(edge)
+                outward = np.array([edge[1], -edge[0]])/dnp.norm(edge)
                 corners = [a, a+5.2*outward, b+5.2*outward, b]
                 for p, q in zip(corners, corners[1:]+corners[:1]):
                     wall(p, q, 3.8, 4.12, 2)
@@ -250,8 +252,8 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
                      texture(board), [(0,1),(1,1),(1,0),(0,1),(1,0),(0,0)])
         else:
             # Ground-floor glazing and an independent fascia with lettering readable across parking.
-            panel_width = 2 * np.linalg.norm(half_span)
-            panel_doors = sorted(float(((pt - center) * scale) @ axis) + panel_width/2
+            panel_width = 2 * dnp.norm(half_span)
+            panel_doors = sorted(float(dnp.dot((pt - center) * scale, axis)) + panel_width/2
                                  for pt, dock in fixtures if not dock) or [panel_width/2]
             # Each canopy covers its own door and stops before the neighbouring bay.
             outer = normal * .95
@@ -293,8 +295,8 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
         if drive_through:
             order, pickup = (np.asarray(drive_through) - center) * scale
             delta = pickup-order
-            axis = delta / np.linalg.norm(delta)
-            outward = normals[np.argmin(np.linalg.norm(xy + np.clip(((pickup-xy)*edges).sum(1)/lengths**2,
+            axis = delta / dnp.norm(delta)
+            outward = normals[np.argmin(dnp.norm(xy + np.clip(((pickup-xy)*edges).sum(1)/dnp.sq(lengths),
                                              0, 1)[:, None]*edges-pickup, axis=1))]
             def panel(point, half, depth, low, high, mat):
                 mid = point + depth*outward
@@ -397,7 +399,7 @@ def export_store(path, match, observations, out, *, entrance_direction=None, loc
     # The game writer recenters geometry using its full bounds, including canopies.
     # Translate its anchor by the same amount to retain the original footprint location.
     midpoint = (positions[:, :2].min(axis=0) + positions[:, :2].max(axis=0)) / 2
-    center = center + midpoint / [111320 * math.cos(math.radians(center[1])), 111132]
+    center = center + midpoint / [111320 * dmath.cos(dmath.radians(center[1])), 111132]
     filename = f"store_{ident}.glb"
 
     with NamedTemporaryFile(dir=out, delete=False) as staged:

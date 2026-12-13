@@ -1,9 +1,11 @@
 """gasstations: which Overture places are fuel stations (categories, two brand lists), their pins merged into one
 station, the shop and the canopy found among the buildings, and the forecourt laid out clear of roads and buildings
 (the user, 2026-10-23: "the refueling is the main part")."""
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -712,16 +714,22 @@ class LayoutTest(unittest.TestCase):
         site = gs.layout(st, [store, roof], ROAD)
         self.assertEqual((site.shop_id, site.drop_ids), ("store", ("roof",)))
 
-    def test_fuel_area_survives_unambiguous_pin_merge(self):
-        bounds = (-10., -20., 10., 20.)
-        area = dict(id=1, x=0., y=0., fuel_bounds=bounds)
-        def station(key, x):
-            return gs.Station(key, x, 0., "Pump", "", (key,), True)
-        inside, outside = station("in", 1.), station("out", 15.)
-        merged = gs.with_osm([inside, outside], [area])
-        self.assertEqual([s.fuel_bounds for s in merged], [bounds, ()])
-        self.assertFalse(any(s.fuel_bounds for s in gs.with_osm([inside, station("two", 2.)], [area])))
-        self.assertFalse(gs.with_osm([inside], [area, dict(area, id=2)])[0].fuel_bounds)
+    def test_storefronts_off_keeps_existing_layout_at_mapped_fuel_area(self):
+        from geodesy import EnuFrame
+
+        # An OSM fuel area can coincide with an imagery outline, but does not
+        # replace an established upstream forecourt layout or drop the shop.
+        frame = EnuFrame(40., -83.)
+        lat, lon, _ = frame.enu_to_geodetic(np.array([-8., 8.]), np.array([19., 31.]), np.zeros(2))
+        bbox = (min(lon), min(lat), max(lon), max(lat))
+        shop = rect("unit", 0., 25., 16., 12., src=ML)
+        station = gs.Station("st", 0., 25., "Speedway", "", ("p",), True)
+        with patch.dict(os.environ, BNE_STOREFRONTS="0", BNE_LOCAL_BUSINESS_SIGNS="0"):
+            mapped = gs._osm_points(frame, [[dict(id=1, bbox=bbox)]])
+            (confirmed,) = gs.with_osm([station], mapped)
+            self.assertTrue(confirmed.osm)
+            site = gs.layout(confirmed, [shop], ROAD)
+        self.assertEqual((site.shop_id, site.drop_ids), ("unit", ()))
 
     def test_with_osm(self):
         # (the OSM test, 2026-10-28: "lets test OSM if it is too laggy we will revert") OpenStreetMap's fuel stations

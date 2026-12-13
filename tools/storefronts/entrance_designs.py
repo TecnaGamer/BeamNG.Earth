@@ -1,6 +1,6 @@
 """Geometry for shared standalone entrance designs; dimensions are in metres."""
 from dataclasses import dataclass
-from math import cos, pi, sin
+from dmath import cos, pi, sin
 
 import numpy as np
 from PIL import Image

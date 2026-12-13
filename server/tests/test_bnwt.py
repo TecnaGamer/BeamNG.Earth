@@ -445,8 +445,10 @@ class ContentGuard(unittest.TestCase):
     # rows: 6 base units of 2026-11-18.0 (10_306_390, 10_288_384, 10_295_387, 10_298_397, 10_301_399, 10_305_397) built
     # with the bundle and with it off are byte for byte the old code's bundled parts (test_bnwt_stac RealBundleOffTest,
     # run on real data); base stays at 1)
-    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "3d94e4d2261a7dd0",
-                   ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
+    # places.2 includes street_address. The shared tolerant() source changes the base fingerprint,
+    # but its new branch is restricted to places: base output stays at content 1.
+    FINGERPRINT = {("base", 1): "f2b11e622c0c8914", ("transportation", 1): "3d94e4d2261a7dd0",
+                   ("buildings", 1): "628fa00065e3eecd", ("places", 2): "f1f650433844df7a"}
 
     @staticmethod
     def fingerprint(name):
