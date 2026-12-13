@@ -564,8 +564,6 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             # A distant copy can share the ID of a longer road through this window.
             seen.add(fid)
-            if rspecs[i] is not None:
-                ring_cands.append((fid, rspecs[i], np.column_stack([p, np.zeros(len(p))]), None))
             seg = dnp.hypot(*np.diff(p, axis=0).T)
             s = np.concatenate([[0.0], np.cumsum(seg)])
             L = float(s[-1])
@@ -582,6 +580,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     ws = roads.taper_widths(rspecs[i].width, tp, ring_ll[:, 0], ring_ll[:, 1])
                     half = rspecs[i].width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4
                     carriage.append((half, np.column_stack([ge, gn])))
+                    # the ring candidates are these ground parts, as the road tiles' (roads.build_tile): with the whole
+                    # line, a viaduct over a roundabout ran "through" it and the ring was left two-way (GitHub #1703)
+                    ring_cands.append((fid, rspecs[i], np.column_stack([ge, gn, np.zeros(len(ge))]), None))
                     carriage_ll.append(ring_ll)
                     pieces.setdefault(fid, []).append(carriage[-1][1])
             if bspecs[i] is not None and _has_parts(decks, fid):
