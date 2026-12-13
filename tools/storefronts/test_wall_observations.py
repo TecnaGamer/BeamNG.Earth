@@ -195,12 +195,13 @@ def test_sign_font_reuse_keeps_exact_glb_bytes():
     panel = ("mall_entrance", 4.5, rows)
     source = Path("synthetic.osm")
     original = whole_store.ImageFont.truetype
+    pinned = whole_store.SIGN_LAYOUT
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "a").mkdir()
         (root / "b").mkdir()
-        with patch.object(whole_store, "_sign_font", side_effect=lambda size: original(whole_store.SIGN_FONT, size)) as uncached:
+        with patch.object(whole_store, "_sign_font", side_effect=lambda size: original(whole_store.SIGN_FONT, size, layout_engine=pinned)) as uncached:
             first = export_store(source, match, {}, root / "a", local_panel=panel)
         with patch.object(whole_store.ImageFont, "truetype", wraps=original) as loaded:
             second = export_store(source, match, {}, root / "b", local_panel=panel)

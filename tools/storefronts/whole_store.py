@@ -208,13 +208,22 @@ def elevation(identity, width, height, entries, docks, windows, photo_color=None
 
 
 SIGN_FONT = Path(__file__).resolve().parents[1] / "fonts" / "DejaVuSans-Bold.ttf"
+# Sign text always uses Pillow's basic layout engine. Pillow picks Raqm when the build has it (Linux, Steam Deck) and
+# the basic engine when it does not (the Windows wheel), and the two place glyphs a sub-pixel apart, which changes
+# the sign image and so the GLB. Pinning one engine makes the sign pixels the same on every platform.
+SIGN_LAYOUT = ImageFont.Layout.BASIC
 _SIGN_FONTS = ContextVar("storefront_sign_fonts", default=None)
+
+
+def load_sign_font(size):
+    """A sign face of this size with the pinned layout engine: the only place a storefront sign font is opened."""
+    return ImageFont.truetype(SIGN_FONT, size, layout_engine=SIGN_LAYOUT)
 
 
 @contextmanager
 def sign_font_scope():
     """Reuse sized faces only within one synchronous storefront export."""
-    load = lru_cache(maxsize=64)(lambda size: ImageFont.truetype(SIGN_FONT, size))
+    load = lru_cache(maxsize=64)(lambda size: load_sign_font(size))
     token = _SIGN_FONTS.set(load)
     try:
         yield
@@ -224,7 +233,7 @@ def sign_font_scope():
 
 def _sign_font(size):
     load = _SIGN_FONTS.get()
-    return ImageFont.truetype(SIGN_FONT, size) if load is None else load(size)
+    return load_sign_font(size) if load is None else load(size)
 
 
 def sign_image(identity, aspect=4.5, height_m=1., surface="facade"):

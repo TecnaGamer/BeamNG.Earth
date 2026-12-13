@@ -23,7 +23,7 @@ MODULES = (
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_demand", "test_roadwidth", "test_roadcorners",
     "test_sketchfab_assets", "test_storefrontpack", "test_storefrontpack_limits",
-    "test_storefront_data_signature", "test_storefront_export_bytes", "test_streamedstores", "test_parkingdisplay", "test_subsea_tunnels", "test_tunnels",
+    "test_storefront_data_signature", "test_storefront_export_bytes", "test_storefront_parity", "test_streamedstores", "test_parkingdisplay", "test_subsea_tunnels", "test_tunnels",
     "test_host_package", "test_carriageway_solver",
     "test_portugal_imagery",
     "test_rail_crossing_assets",

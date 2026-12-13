@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,8 +17,13 @@ else:
 import buildings
 import geodesy
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from check_storefront_parity import glb_parity_digest as parity_digest  # noqa: E402
 
-def digest_fixture(root):
+
+def digest_fixture(root, parity=False):
+    """Digests of the cold export. parity: the GLB by check_storefront_parity.glb_parity_digest (its sign image by
+    decoded pixels) instead of its raw bytes, for the Linux/Windows manifest."""
     frame = geodesy.EnuFrame(40., -83.)
     md = tile(frame, "Walmart", [], "supermarket")
     session = root / "s1"
@@ -36,7 +42,8 @@ def digest_fixture(root):
     meshes = sorted(session.rglob("*.cdae"))
     assert glbs and meshes and entries, (glbs, meshes, entries)
     return {
-        file.relative_to(root).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+        file.relative_to(root).as_posix():
+            parity_digest(file.read_bytes()) if parity and file.suffix == ".glb" else hashlib.sha256(file.read_bytes()).hexdigest()
         for file in sorted((*glbs, *meshes))
     }
 
@@ -78,6 +85,35 @@ class StorefrontExportBytes(unittest.TestCase):
                 self.assertEqual(ident(footprint + noise), base)
         self.assertNotEqual(ident(footprint + 1e-7), base)     # a real change of one step still is another store
 
+    def test_sign_text_layout_is_pinned_to_the_basic_engine(self):
+        """Raqm is in Linux Pillow builds and not in the Windows wheel; the two place glyphs a sub-pixel apart."""
+        from PIL import ImageFont
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "storefronts"))
+        import whole_store
+        self.assertEqual(whole_store.SIGN_LAYOUT, ImageFont.Layout.BASIC)
+        self.assertEqual(whole_store.load_sign_font(24).layout_engine, ImageFont.Layout.BASIC)
+        with whole_store.sign_font_scope():
+            self.assertEqual(whole_store._sign_font(30).layout_engine, ImageFont.Layout.BASIC)
+        self.assertEqual(whole_store._sign_font(30).layout_engine, ImageFont.Layout.BASIC)
+        opened = []
+        real = ImageFont.truetype
+
+        def spy(*args, **kwargs):
+            opened.append(kwargs.get("layout_engine"))
+            return real(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ImageFont, "truetype", spy):
+            digest_fixture(Path(tmp))
+        self.assertTrue(opened)
+        self.assertEqual(set(opened), {ImageFont.Layout.BASIC})
+
+    def test_no_storefront_sign_font_is_opened_outside_the_pinned_loader(self):
+        import re
+        source = (Path(__file__).resolve().parents[2] / "tools" / "storefronts" / "whole_store.py").read_text(encoding="utf8")
+        calls = re.findall(r"ImageFont\.truetype\([^\n]*", source)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("layout_engine=SIGN_LAYOUT", calls[0])
+
     def test_catalog_coordinates_are_written_quantized(self):
         with tempfile.TemporaryDirectory() as tmp:
             digest_fixture(Path(tmp))
@@ -97,7 +133,7 @@ if __name__ == "__main__":
     parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        manifest = json.dumps(digest_fixture(Path(tmp)), sort_keys=True)
+        manifest = json.dumps(digest_fixture(Path(tmp), parity=True), sort_keys=True)
     if args.manifest:
         args.manifest.parent.mkdir(parents=True, exist_ok=True)
         args.manifest.write_text(manifest + "\n", encoding="utf-8")
