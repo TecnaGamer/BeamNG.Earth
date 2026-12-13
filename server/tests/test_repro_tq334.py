@@ -653,6 +653,60 @@ class LedgerWitnessTest(unittest.TestCase):
         self.assertEqual(len(set(a + b)), 1)
         self.assertFalse(ca or cb, "the changed answer is keepable")
 
+    # --- the probes (Codex r1 P2-1, P2-2) -----------------------------------------------------------------------------
+    def _make(self, tok, key, answer, files=(), times=1):
+        """dem_source's tile key made `times` times by one reader (ground filter on, no class map: the legacy lidar
+        probe) in tok's session (a token: with the ledger; None: a plain on value, no ledger, as dev reads), with
+        files (key -> body) in the raw cache first: [(tile bytes, complete)] and the reader's counters."""
+        import dem as demmod
+        with tempfile.TemporaryDirectory() as root, _token(tok), contextlib.ExitStack() as st:
+            if tok:
+                st.enter_context(_ledger(tok))
+            st.enter_context(mock.patch.object(demmod.Dem, "_class12", new=property(lambda s: None)))
+            w = _reader(root, Scripted(answer))
+            for k, body in dict(files).items():
+                path = w._path(demmod.MAPTERHORN, *k)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as fh:
+                    fh.write(body)
+            w._coverage()           # (the file list asked, and refused, before the builds: no fault of theirs)
+            out = []
+            for _ in range(times):
+                with revisit.scope() as b:
+                    a = np.asarray(w._make_tile0(key), np.float32)
+                out.append((a.tobytes(), b.complete))
+            return out, w.stats_snapshot()
+
+    def test_p2_1_corrupt_cached_lidar_child_does_not_abort_the_parent(self):
+        """A valid z12 tile whose legacy lidar probe finds its first z13 child cached but corrupt and its second
+        cached and valid: the parent is the lidar one (holes filled, no ground12), as without the ledger; the corrupt
+        child's BadResponse never escapes the probe (it is no answer: the build is faulted, not aborted)."""
+        good = _tile(10.0)
+        files = {(13, 2 * K[1], 2 * K[2]): good[:-40], (13, 2 * K[1] + 1, 2 * K[2] + 1): good}
+        (dev, dev_complete), = self._make(None, K, lambda url: good, files)[0]
+        self.assertTrue(dev_complete)
+        try:
+            ((got, _),), stats = self._make(TOKEN, K, lambda url: good, files)
+        except Exception as e:      # (netfetch.BadResponse out of the cached-child shortcut)
+            self.fail(f"the parent load raised {type(e).__name__}: {e}")
+        self.assertEqual(got, dev, "not the lidar parent the ledger-bypassed read makes")
+        self.assertNotIn("dem:ground12", stats, stats)
+
+    def test_p2_2_unused_ancestor_is_raw_warming(self):
+        """z15 absent, its z14 ancestor valid, the z13 one a malformed HTTP 200 the selection loop never reads (it
+        stops at z14): the build is complete with the ledger as without it, on every retry, and the same tile."""
+        good = _tile(10.0)
+
+        def answer(url):
+            z = url.rsplit("/", 3)[-3]
+            return None if z == "15" else good[:-40] if z == "13" else good
+        key = (15, K[1] * 8, K[2] * 8)
+        dev = self._make(None, key, answer, times=2)[0]
+        self.assertEqual([c for _, c in dev], [True, True])
+        got = self._make(TOKEN, key, answer, times=2)[0]
+        self.assertEqual([c for _, c in got], [True, True], "an unused ancestor faulted the build")
+        self.assertEqual({a for a, _ in got}, {dev[0][0]})
+
 
 class MirrorBypassTest(unittest.TestCase):
     """W6, the decoded mirror (design check P2-1): a tile an earlier PINNED session mirrored must not be a second
