@@ -1086,8 +1086,10 @@ class Dem:
         """data (a raw Mapterhorn body, None: no tile) as the session's answer for key: the first answer any of the
         start's processes bound is the session's. A read that differs from it, or that the ledger could not check
         (no answer in time, ledger full, ledger error), is faulted (_partial: nothing made from it is kept) and data is
-        returned as read. An unbound body is decoded before it is bound (one that is no image raises BadResponse
-        and binds nothing); the decoded tile waits for _decode."""
+        returned as read. An unbound body is decoded before it is bound; the decoded tile waits for _decode. One that
+        is no image binds nothing and is faulted, and is returned as read: a probe that asks only whether the tile is
+        there (dem_lidar's cached child, dem_deepest) answers as without the ledger, and a reader that decodes it
+        meets its BadResponse in _decode, as without the ledger (Codex r1 P2-1)."""
         dg = demledger.digest(data)
         known = demledger.known(tok, key)
         if known is not None:
@@ -1099,12 +1101,18 @@ class Dem:
         st, got, _ = demledger.ask(tok, b"Q", key, demledger.ABSENT, demledger.BIND_WAIT_S)
         if st == demledger.UNBOUND:
             if data is not None:
-                arr = self._decode(MAPTERHORN, *key, data)
+                try:
+                    arr = self._decode(MAPTERHORN, *key, data)
+                except netfetch.BadResponse as e:
+                    arr = e                 # (_decode raises it again for this body, uncounted)
                 with self._lock:
                     self._ledger_decoded[key] = (data, arr)
                     self._ledger_decoded.move_to_end(key)
                     while len(self._ledger_decoded) > LEDGER_DECODED:
                         self._ledger_decoded.popitem(last=False)
+                if isinstance(arr, BaseException):
+                    self._partial()
+                    return data
             st, got, _ = demledger.ask(tok, b"B", key, dg, max(0.0, deadline - time.monotonic()))
         if st == demledger.BOUND:
             demledger.remember(tok, key, got)
@@ -1590,8 +1598,11 @@ class Dem:
         return futs
 
     def _probe(self, k):
+        # (raw cache warming: _download0, no ledger check; the read that uses the tile, the selection loop's or a
+        # decode's, goes through _download and is checked then. An ancestor the walk never reads faults nothing:
+        # Codex r1 P2-2)
         try:
-            return self._download(MAPTERHORN, *k)
+            return self._download0(MAPTERHORN, *k)
         except netfetch.FetchError:
             return None
         finally:
@@ -1671,12 +1682,16 @@ class Dem:
         """decode_terrarium of a source tile; a body that is no image (empty, or cut short where the
         server sent no length) leaves the disk cache and raises netfetch.BadResponse, so the chain
         fails over now and the tile is asked again later instead of failing every session."""
+        entry = None
         if src is MAPTERHORN and self._ledger_decoded:
             with self._lock:
                 entry = self._ledger_decoded.get((z, x, y))
                 if entry is not None and entry[0] is data:
                     del self._ledger_decoded[(z, x, y)]
-                    return entry[1]
+                    if not isinstance(entry[1], BaseException):
+                        return entry[1]
+            if entry is not None and entry[0] is data:      # (_bound's decode of this body failed: counted, cleaned)
+                raise netfetch.BadResponse(str(entry[1])) from None
         try:
             return decode_terrarium(data, src["size"])
         except (OSError, ValueError) as e:

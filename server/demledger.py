@@ -20,7 +20,7 @@ import fast
 
 log = logging.getLogger("earthd.demledger")
 
-ENV = "BNGE_DEM_LEDGER_KEY"       # (KEY: reportsend.SECRET_RE masks it; blockcache._ENV_IGNORED)
+ENV = "BNGE_DEM_LEDGER_KEY"       # (KEY: reportsend.SECRET_RE masks it; blockcache._ENV_IGNORED; childenv.WORKER_ONLY)
 NATIVE = 702                # earthfast: dem_ledger_*
 ABI = 1                     # earthfast DEM_LEDGER_ABI
 LEDGER_MAX = 262144         # keys (a big first visit binds ~3100; past it B answers FULL: that read is faulted)

@@ -339,14 +339,16 @@ decision blocks (see below).
   does not reach those keys; only `dem.DECODED_VERSION` (in both) does. The fix would be a coverage revision (for
   example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder; it is left
   out of tq205c on purpose (it moves every player's keys: the user's decision).
-  **Known gap (pre-existing, tq187; narrowed by tq334):** an endpoint session still reads the decoded tiles of the
-  pinned release in `dem/decoded/` as hits (tq187 only stops writing them), beside tiles it makes from the live
-  endpoint, which may serve another release or more coverage than the pinned one, so heights at a seam between the
-  two can disagree. tq334 closes the mid-session part: a tokened session reads no decoded mirror, and every live
-  Mapterhorn answer is checked against a per-start answer ledger held in the server process (`server/demledger.py`,
-  internal env var `BNGE_DEM_LEDGER_KEY`, not a `BNE_*` switch); an answer that differs from the first one is never
-  kept, but may show as a step until restart. It needs the new native module. Skipping the pinned decoded reads
-  altogether would make every endpoint start cold at zoom 13 and deeper, a design change of tq187.
+  **Known gap (pre-existing, tq187; narrowed by tq334):** an endpoint session without a start token (a plain `on`
+  value: a tool's or a test's server) still reads the decoded tiles of the pinned release in `dem/decoded/` as hits
+  (tq187 only stops writing them), beside tiles it makes from the live endpoint, which may serve another release or
+  more coverage than the pinned one, so heights at a seam between the two can disagree. tq334 closes this for a
+  tokened session (every launcher start): it reads no decoded mirror (its zoom 13 and deeper tiles are made from raw
+  tiles), and every live Mapterhorn answer a build uses is checked against a per-start answer ledger held in the
+  server process (`server/demledger.py`, internal env var `BNGE_DEM_LEDGER_KEY`, not a `BNE_*` switch, given to the
+  start's workers only, never to companion add-ons or other programs it starts); an answer that differs from the
+  first one is never kept, but may show as a step until restart. Raw downloads started ahead of the zoom walk only
+  warm the cache; the ledger checks the tile when the walk reads it. It needs the new native module.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`

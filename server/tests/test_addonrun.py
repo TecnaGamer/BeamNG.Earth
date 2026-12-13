@@ -356,6 +356,11 @@ class LedgerKeyEnvTest(unittest.TestCase):
     companion, the browser, the radio synth) never gets it, in any case variant."""
     KEY = "BNGE_DEM_LEDGER_KEY"
 
+    def test_the_ledger_variable_is_worker_only(self):
+        import childenv
+        import demledger
+        self.assertIn(demledger.ENV, childenv.WORKER_ONLY)
+
     def setUp(self):
         env = mock.patch.dict(os.environ)
         env.start()
