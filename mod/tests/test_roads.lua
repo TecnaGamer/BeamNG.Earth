@@ -1670,4 +1670,206 @@ do
   getPlayerVehicle = gpv0
 end
 
+-- equivalence (PR #1630 merge): the once-a-frame selection (selBuild / selPeek / selPop / selDue, and the pure
+-- _selOrder) pops exactly what repeated per-pop selection pops - same entry, same index, same full-precision key,
+-- same DUE answer before every pop - on random queues (fixed seed) of roads, sidewalks, decks, deck pieces,
+-- tunnels, wires and render-only parts over several tiles, with and without viewAt and orderDir. The reference is
+-- dev's per-pop nextWalk loop as it was before the merge (inline key, adjacent-tile cost memo), copied here.
+do
+  local function upv(fn, name)
+    for i = 1, 200 do
+      local n, v = debug.getupvalue(fn, i)
+      if not n then return nil end
+      if n == name then return v, i end
+    end
+  end
+  local tilesT = upv(roads.onTile, 'tiles')
+  local wek = upv(roads.nextWalk, 'walkEntryKey')
+  local _, dirIdx = upv(roads.nextWalk, 'orderDir')
+  local _, viewIdx = upv(wek, 'viewAt')
+  local lastSpeed = upv(roads._selBuild, 'lastSpeed')
+  T.check(tilesT and wek and dirIdx and viewIdx and lastSpeed, 'equivalence setup: tiles, orderDir, viewAt reached')
+  local M = roads
+  -- (the reference: dev e8d79b8cc's walkCentre and nextWalk body, parameterised)
+  local function refCentre(t, what)
+    local boxes = M.DECK_PIECE_SET[what] and t.colliders and t.colliders[what]
+    local b = boxes and boxes[1]
+    if not b then return t.cx, t.cy end
+    local x, y = (b[1]+b[4])*0.5, (b[2]+b[5])*0.5
+    local pp = t.pls and t.pls[what]
+    if pp then return pp.xf:apply(x, y, (b[3]+b[6])*0.5) end
+    return x, y
+  end
+  local function refNextWalk(q, p, dir, viewAt, tiles)
+    if #q == 0 then return 1 end
+    local best, bestKey, nearest = 1, math.huge, nil
+    local previousKey, t, tileCost, tileBehind, cameraCost
+    for i, e in ipairs(q) do
+      if e.key ~= previousKey then
+        previousKey, t = e.key, tiles[e.key]
+        tileCost, tileBehind, cameraCost = nil, nil, nil
+      end
+      local deckPiece = M.DECK_PIECE_SET[e.what]
+      local k, behind = tileCost, tileBehind
+      if deckPiece or k == nil then
+        k, behind = 1e9, false
+        if t and t.cx then
+          local cx, cy = refCentre(t, e.what)
+          local dx, dy = cx - p.x, cy - p.y
+          if dir then
+            local along = dx * dir.x + dy * dir.y
+            if along < -M.TILE_M / 2 then
+              k, behind = math.sqrt(dx * dx + dy * dy) * 3 + M.LEAD_MAX_M, true
+            else
+              local side = math.abs(dx * dir.y - dy * dir.x)
+              if deckPiece then k = math.sqrt(dx * dx + dy * dy) + (M.SIDE_PENALTY - 1) * side
+              else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+            end
+          else k = math.sqrt(dx * dx + dy * dy) end
+        end
+        if not deckPiece then tileCost, tileBehind = k, behind end
+      end
+      local drawn = e.renderOnly or e.what == 'wire'
+      if viewAt and drawn and t and t.cx then
+        if cameraCost == nil then
+          local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
+          cameraCost = math.sqrt(vx * vx + vy * vy)
+        end
+        if cameraCost < k then k, behind = cameraCost, false end
+      end
+      if not behind and (not nearest or k < nearest) then nearest = k end
+      if drawn and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
+        k = k + (M.RENDER_AFTER_M or 1e6)
+      end
+      if deckPiece then
+        k = k - M.DRIVE_FIRST_M
+      elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
+        k = math.max(0, k - M.DRIVE_FIRST_M)
+      end
+      if k < bestKey then best, bestKey = i, k end
+    end
+    return best, bestKey, nearest
+  end
+
+  local seed = 20261213
+  local function rnd(n)          -- (Park-Miller: exact in doubles, the same on every platform)
+    seed = seed * 16807 % 2147483647
+    return seed % n + 1
+  end
+  local pos = vec3(0, 0, 0.5)
+  local eqCar = {}
+  function eqCar:getPosition() return pos end
+  local gpv0 = getPlayerVehicle
+  getPlayerVehicle = function() return eqCar end
+  local surface0 = roads.SURFACE_FIRST
+  local whats = { 'road', 'walk', 'walkcol', 'bld', 'bldcol', 'deck', 'tunnel', 'wire', 'signs',
+    M.DECK_PIECES[1], M.DECK_PIECES[2], M.DECK_PIECES[3] }
+  local dirs = { false, { x = 1, y = 0 }, { x = 0.6, y = -0.8 }, { x = -0.28, y = 0.96 } }
+  local views = { false, { x = 0, y = 0 }, { x = 700, y = -300 } }
+  local fails, pops, trials, dueFlips = 0, 0, 0, 0
+  local firstFail
+  for trial = 1, 240 do
+    trials = trial
+    local dir = dirs[(trial - 1) % #dirs + 1] or nil
+    local view = views[math.floor((trial - 1) / #dirs) % #views + 1] or nil
+    roads.SURFACE_FIRST = trial % 2 == 0
+    pos = vec3((rnd(9) - 5) * 64, (rnd(9) - 5) * 64, 0.5)
+    -- tiles on a coarse grid (exact distance ties), one without a centre, one key with no tile at all
+    local tkeys = {}
+    for j = 1, 6 do
+      local key = 'eq' .. trial .. ':' .. j
+      tkeys[j] = key
+      local t = { cx = (rnd(7) - 4) * 256, cy = (rnd(7) - 4) * 256, colliders = {}, pls = {} }
+      if j == 5 then t.cx, t.cy = nil, nil end
+      for d = 1, 3 do
+        local w = M.DECK_PIECES[d]
+        if rnd(3) > 1 then
+          local x, y = t.cx and (t.cx + (rnd(5) - 3) * 40) or 0, t.cy and (t.cy + (rnd(5) - 3) * 40) or 0
+          t.colliders[w] = { { x - 10, y - 10, 0, x + 10, y + 10, 4 } }
+          if rnd(2) == 1 then
+            local ox, oy = (rnd(5) - 3) * 16, (rnd(5) - 3) * 16
+            t.pls[w] = { xf = { apply = function(_, a, b) return a + ox, b + oy end } }
+          end
+        end
+      end
+      if j ~= 6 then tilesT[key] = t end
+    end
+    -- the queue: runs of one tile's parts (the memo's case) and scattered ones
+    local q, n = {}, rnd(60) + 4
+    while #q < n do
+      local key = tkeys[rnd(#tkeys)]
+      for _ = 1, rnd(4) do
+        local w = whats[rnd(#whats)]
+        local ro = (w == 'bld' or w == 'signs' or ((w == 'road' or w == 'walk' or w == 'deck') and rnd(3) == 1)) or nil
+        q[#q + 1] = { key = key, what = w, renderOnly = ro, id = #q + 1 }
+      end
+    end
+    debug.setupvalue(roads.nextWalk, dirIdx, dir)
+    debug.setupvalue(wek, viewIdx, view)
+    local dueReach = M.dueReach(lastSpeed)
+    -- the reference pops, and the module's per-pop nextWalk, on copies
+    local refQ, nwQ, ref = {}, {}, {}
+    for i, e in ipairs(q) do refQ[i], nwQ[i] = e, e end
+    local p = pos
+    while #refQ > 0 do
+      local i, k, nearest = refNextWalk(refQ, p, dir, view, tilesT)
+      local i2, k2, nearest2 = roads.nextWalk(nwQ)
+      if i ~= i2 or k ~= k2 or nearest ~= nearest2 then
+        fails = fails + 1
+        firstFail = firstFail or ('nextWalk trial ' .. trial .. ' pop ' .. #ref + 1)
+      end
+      ref[#ref + 1] = { e = refQ[i], i = i, k = k, due = nearest ~= nil and nearest <= dueReach, nearest = nearest }
+      table.remove(refQ, i)
+      table.remove(nwQ, i2)
+    end
+    -- the pure order
+    local ord, nearest0, keys0 = roads._selOrder(q)
+    if nearest0 ~= ref[1].nearest then fails = fails + 1; firstFail = firstFail or ('_selOrder nearest trial ' .. trial) end
+    for j, r in ipairs(ref) do
+      if ord[j] ~= r.e or keys0[j] ~= r.k then
+        fails = fails + 1
+        firstFail = firstFail or ('_selOrder trial ' .. trial .. ' pop ' .. j)
+        break
+      end
+    end
+    -- the walk loop's selection over walkQ itself
+    local wq = upv(roads._selBuild, 'walkQ')
+    local saved = {}
+    for i, e in ipairs(wq) do saved[i] = e end
+    for i = #wq, 1, -1 do wq[i] = nil end
+    for i, e in ipairs(q) do wq[i] = e end
+    roads._selBuild()
+    local live = {}
+    for i, e in ipairs(q) do live[i] = e end
+    for j, r in ipairs(ref) do
+      local due = roads._selDue()
+      local idx, k = roads._selPeek()
+      local e = roads._selPop()
+      pops = pops + 1
+      if j > 1 and due ~= ref[j - 1].due then dueFlips = dueFlips + 1 end
+      table.remove(live, r.i)
+      local sameQ = #wq == #live
+      for x = 1, #live do if wq[x] ~= live[x] then sameQ = false end end
+      if e ~= r.e or idx ~= r.i or k ~= r.k or due ~= r.due or not sameQ then
+        fails = fails + 1
+        firstFail = firstFail or ('selection trial ' .. trial .. ' pop ' .. j)
+        break
+      end
+    end
+    if roads._selPeek() ~= nil or #wq ~= 0 then fails = fails + 1; firstFail = firstFail or ('drained trial ' .. trial) end
+    roads._selClear()
+    for i, e in ipairs(saved) do wq[i] = e end
+    for _, e in ipairs(q) do e.due = nil end
+    for _, key in ipairs(tkeys) do tilesT[key] = nil end
+  end
+  debug.setupvalue(roads.nextWalk, dirIdx, nil)
+  debug.setupvalue(wek, viewIdx, nil)
+  roads.SURFACE_FIRST = surface0
+  getPlayerVehicle = gpv0
+  T.check(fails == 0, 'equivalence: the selection pops as repeated dev-style nextWalk does (' .. trials .. ' queues, '
+    .. pops .. ' pops' .. (firstFail and ('; first mismatch: ' .. firstFail) or '') .. ')')
+  T.check(pops > 3000 and dueFlips > 0, 'equivalence: the random queues are large and exercise the DUE change ('
+    .. pops .. ' pops, ' .. dueFlips .. ' due changes)')
+end
+
 T.done('test_roads')
