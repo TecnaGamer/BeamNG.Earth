@@ -738,7 +738,8 @@ class Dem:
         self._inflight = {}             # (z, x, y) -> Future
         self._lock = threading.Lock()
         # (z, x, y) -> (raw body, decoded tile) of an unbound Mapterhorn read that _bound decoded before binding it (a
-        # body that is no image binds nothing); _decode takes it back for that same body. At most LEDGER_DECODED.
+        # body that is no image binds nothing: its BadResponse's message instead); _decode takes it back for that same
+        # body. At most LEDGER_DECODED.
         self._ledger_decoded = OrderedDict()
         self.stats = Counter()          # updated from fetch threads; read via stats_snapshot()
         # (z, x, y) -> the provider that served the tile ("mapterhorn" / "aws-terrarium"; None: no
@@ -1104,13 +1105,15 @@ class Dem:
                 try:
                     arr = self._decode(MAPTERHORN, *key, data)
                 except netfetch.BadResponse as e:
-                    arr = e                 # (_decode raises it again for this body, uncounted)
+                    # (its message alone: _decode raises it again for this body, uncounted; the exception's traceback
+                    # would hold _decode's frame and the tile's previous entry, a chain of every earlier body: r2 P2-2)
+                    arr = str(e)
                 with self._lock:
                     self._ledger_decoded[key] = (data, arr)
                     self._ledger_decoded.move_to_end(key)
                     while len(self._ledger_decoded) > LEDGER_DECODED:
                         self._ledger_decoded.popitem(last=False)
-                if isinstance(arr, BaseException):
+                if isinstance(arr, str):
                     self._partial()
                     return data
             st, got, _ = demledger.ask(tok, b"B", key, dg, max(0.0, deadline - time.monotonic()))
@@ -1688,10 +1691,11 @@ class Dem:
                 entry = self._ledger_decoded.get((z, x, y))
                 if entry is not None and entry[0] is data:
                     del self._ledger_decoded[(z, x, y)]
-                    if not isinstance(entry[1], BaseException):
+                    if not isinstance(entry[1], str):
                         return entry[1]
             if entry is not None and entry[0] is data:      # (_bound's decode of this body failed: counted, cleaned)
-                raise netfetch.BadResponse(str(entry[1])) from None
+                msg, entry = entry[1], None
+                raise netfetch.BadResponse(msg) from None
         try:
             return decode_terrarium(data, src["size"])
         except (OSError, ValueError) as e:

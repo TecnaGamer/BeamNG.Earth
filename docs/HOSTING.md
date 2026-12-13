@@ -346,7 +346,8 @@ decision blocks (see below).
   tokened session (every launcher start): it reads no decoded mirror (its zoom 13 and deeper tiles are made from raw
   tiles), and every live Mapterhorn answer a build uses is checked against a per-start answer ledger held in the
   server process (`server/demledger.py`, internal env var `BNGE_DEM_LEDGER_KEY`, not a `BNE_*` switch, given to the
-  start's workers only, never to companion add-ons or other programs it starts); an answer that differs from the
+  start's workers only: not to companion add-ons, the radio synth or, on Linux and macOS, the browser it opens; on
+  Windows the browser opens through `os.startfile` with the server's environment); an answer that differs from the
   first one is never kept, but may show as a step until restart. Raw downloads started ahead of the zoom walk only
   warm the cache; the ledger checks the tile when the walk reads it. It needs the new native module.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
