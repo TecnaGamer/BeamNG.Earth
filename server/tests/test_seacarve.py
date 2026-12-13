@@ -351,7 +351,7 @@ class SeaCarveTest(unittest.TestCase):
         sc = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
         p = (np.array([south(100)]), np.array([LON0]))
         self.assertFalse(sc.sea_at(Dem(), *p, 512.0, wait=False)[0], "the band (cell not at hand)")
-        for _ in range(100):
+        for _ in range(600):                 # (30 s: the gate's parallel lanes starved the 5 s this had, train26b 2026-12-14)
             if sc.ready(*map(int, np.floor(np.array(seacarve._merc(*p)) / seacarve.CELL_PX).ravel())):
                 break
             time.sleep(0.05)
