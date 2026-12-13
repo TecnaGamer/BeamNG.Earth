@@ -4,12 +4,11 @@ import csv
 import json
 import re
 import sys
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
+import qlever_fetch
 from store_match import NAMES
 
 PREFIX = """PREFIX k: <https://www.openstreetmap.org/wiki/Key:>
@@ -38,9 +37,7 @@ def fetch(labels, paths):
       FILTER NOT EXISTS { ?node k:level ?lv FILTER(?lv != "0") }
       FILTER NOT EXISTS { ?node k:foot "no" }
     """ + public + evidence + '}'
-    params = urllib.parse.urlencode({"query": query, "action": "sparql_json_export"})
-    with urllib.request.urlopen("https://qlever.dev/api/osm-planet?" + params, timeout=180) as response:
-        rows = json.load(response)["results"]["bindings"]
+    rows = qlever_fetch.query(query)["results"]["bindings"]
     for row in rows:
         point=re.fullmatch(r'POINT\(([-.\d]+) ([-.\d]+)\)',row['point']['value'])
         if not point:

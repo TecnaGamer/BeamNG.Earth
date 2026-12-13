@@ -4,14 +4,12 @@ Usage: python tools/storefronts/index_totems.py server/data/storefront_totems.cs
 """
 import argparse
 import csv
-import json
 import re
 import sys
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
+import qlever_fetch
 from store_match import chain, sign_bearing
 
 
@@ -55,6 +53,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path)
     args = parser.parse_args()
-    url = "https://qlever.dev/api/osm-planet?" + urllib.parse.urlencode({"query": QUERY, "action": "sparql_json_export"})
-    with urllib.request.urlopen(url, timeout=120) as response:
-        print(write_index(json.load(response), args.target), "mapped signs")
+    print(write_index(qlever_fetch.query(QUERY), args.target), "mapped signs")
