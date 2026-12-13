@@ -14745,7 +14745,7 @@ def run(ap, args):
     elif revisitmod.mint_endpoint_token():     # (BNE_MT_ENDPOINT=on given: per start too, round 2 #4)
         log.info("elevation: endpoint session asked for: keys of this start's own")
     # (tq334: a start's token gets its session answer ledger, before any worker starts: they inherit its port; no
-    # token, no ledger, and a BNGE_DEM_LEDGER inherited from elsewhere removed)
+    # token, no ledger, and a BNGE_DEM_LEDGER_KEY inherited from elsewhere removed)
     import demledger as demledgermod
     demledgermod.start_for_env(log)
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)

@@ -44,7 +44,7 @@ TOKEN = "s" + "5a" * 12     # (a start's own token, as new_endpoint_session_valu
 ZOOM = 12                   # (the zoom the test's ground samples)
 STEP = 3.0                  # (m: the endpoint's ground after its data changed, over before)
 K = (12, 1194, 1550)        # (the z12 tile of 40 N 75 W: no file list asked, no pack: the stand-in's)
-LEDGER_ENV = "BNGE_DEM_LEDGER"
+LEDGER_ENV = "BNGE_DEM_LEDGER_KEY"
 
 
 def _tile(h):

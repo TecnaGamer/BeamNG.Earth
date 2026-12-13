@@ -24,7 +24,7 @@ import struct
 import threading
 import time
 
-ENV = "BNGE_DEM_LEDGER"
+ENV = "BNGE_DEM_LEDGER_KEY"
 LEDGER_MAX = 262144         # keys (a big first visit binds ~3100; at the cap B answers FULL: that read is faulted)
 MAX_CONN = 128              # connections at once (one per process that reads: the server's workers are far fewer)
 MAX_Z = 24                  # (Mapterhorn's deepest is 17)

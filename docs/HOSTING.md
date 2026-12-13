@@ -344,7 +344,7 @@ decision blocks (see below).
   endpoint, which may serve another release or more coverage than the pinned one, so heights at a seam between the
   two can disagree. tq334 closes the mid-session part: a tokened session reads no decoded mirror, and every live
   Mapterhorn answer is checked against a per-start answer ledger held in the server process (`server/demledger.py`,
-  internal env var `BNGE_DEM_LEDGER`, not a `BNE_*` switch); an answer that differs from the first one is never
+  internal env var `BNGE_DEM_LEDGER_KEY`, not a `BNE_*` switch); an answer that differs from the first one is never
   kept, but may show as a step until restart. It needs the new native module. Skipping the pinned decoded reads
   altogether would make every endpoint start cold at zoom 13 and deeper, a design change of tq187.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).

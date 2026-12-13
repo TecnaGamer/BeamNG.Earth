@@ -6,7 +6,8 @@ with that process and its token. dem.Dem._bound reads through it; a read whose a
 
 earthd's start calls start_for_env right after it mints the token, before any worker process starts; the workers inherit
 ENV ("port:secret hex": the listener's loopback port and this start's random secret; internal, no switch, keyed by
-nothing: the token keys). No token, no ledger: no thread, no socket, ENV removed. The secret is never logged."""
+nothing: the token keys, blockcache._ENV_IGNORED). No token, no ledger: no thread, no socket, ENV removed. The secret is
+never logged, and a player report shows only that ENV is set (its name matches reportsend.SECRET_RE)."""
 import hashlib
 import logging
 import os
@@ -19,7 +20,7 @@ import fast
 
 log = logging.getLogger("earthd.demledger")
 
-ENV = "BNGE_DEM_LEDGER"
+ENV = "BNGE_DEM_LEDGER_KEY"       # (KEY: reportsend.SECRET_RE masks it; blockcache._ENV_IGNORED)
 NATIVE = 702                # earthfast: dem_ledger_*
 ABI = 1                     # earthfast DEM_LEDGER_ABI
 LEDGER_MAX = 262144         # keys (a big first visit binds ~3100; past it B answers FULL: that read is faulted)
