@@ -139,15 +139,17 @@ class SessionLocalTest(unittest.TestCase):
         self.assertEqual(ka, self.keys(a))          # (one start's processes agree)
 
     def test_explicit_on_mints_this_starts_token(self):
-        """Round 2 #4: BNE_MT_ENDPOINT=on given by hand is per start too; a worker's inherited token is kept."""
+        """Round 2 #4: BNE_MT_ENDPOINT=on given by hand is per start too; a token the start finds is replaced too
+        (tq334 D2, W11: an item kept under an old token never meets this start's ledger)."""
         firsts = []
         for _ in range(2):
             with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "on"}):
                 self.assertTrue(revisit.mint_endpoint_token())
                 v = os.environ[revisit.ENDPOINT_ENV]
                 self.assertRegex(v, revisit._ENDPOINT_TOKEN)
-                self.assertFalse(revisit.mint_endpoint_token())     # (the token kept: one start, one namespace)
-                self.assertEqual(os.environ[revisit.ENDPOINT_ENV], v)
+                self.assertTrue(revisit.mint_endpoint_token())      # (a found token replaced: D2)
+                self.assertRegex(os.environ[revisit.ENDPOINT_ENV], revisit._ENDPOINT_TOKEN)
+                self.assertNotEqual(os.environ[revisit.ENDPOINT_ENV], v)
                 firsts.append(v)
         self.assertNotEqual(*firsts)
         with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "off"}):
