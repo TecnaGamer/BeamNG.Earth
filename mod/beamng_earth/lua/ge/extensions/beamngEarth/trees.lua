@@ -921,8 +921,13 @@ function M.setGroupEnabled(groups, on)
   if changed then
     M.refresh(not cliffChanged and changed or nil)
     -- (their colliding items near the car: a collision rebuild once they are gone)
-    local ok, roads = pcall(require, 'beamngEarth/roads')
-    if ok and roads.requestCollision then roads.requestCollision() end
+    -- (a group that never collides, like the lamp halos, leaves the collision alone: a reload for nothing)
+    local solid = false
+    for _, g in ipairs(changed) do if not M.NO_COLLIDE[g] then solid = true end end
+    if solid then
+      local ok, roads = pcall(require, 'beamngEarth/roads')
+      if ok and roads.requestCollision then roads.requestCollision() end
+    end
   end
   return changed ~= nil
 end

@@ -1395,6 +1395,21 @@ do -- Refresh the tiles with changed groups, including an earlier index of a rep
   trees.clear()
 end
 
+do -- A visual-only group (the lamp halos) never asks for a collision rebuild; a solid one does (Codex r1 on #1651).
+  trees.clear()
+  local asked = 0
+  local saved = package.loaded['beamngEarth/roads']
+  package.loaded['beamngEarth/roads'] = { requestCollision = function() asked = asked + 1 end }
+  trees.setGroupEnabled({'lampglow'}, false)
+  T.check(asked == 0, 'lamp halos off: no collision request (' .. asked .. ')')
+  trees.setGroupEnabled({'lampglow'}, true)
+  trees.setGroupEnabled({'rock'}, false)
+  T.check(asked == 1, 'rocks off: one collision request (' .. asked .. ')')
+  trees.setGroupEnabled({'rock'}, true)
+  package.loaded['beamngEarth/roads'] = saved
+  trees.clear()
+end
+
 do -- The Rocks toggle reads no rows in its callback: a tile whose names list rock is flagged, its rows left to the pass.
   trees.clear()
   local rows = {}
