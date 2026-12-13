@@ -1,21 +1,61 @@
-//! tq334's session answer ledger (server/demledger.py): RED stubs, the tests come first.
+//! tq334's session answer ledger (server/demledger.py): in an endpoint session with a start's token, one answer per
+//! Mapterhorn tile for the whole start, whoever reads it first. The answer is a 32-byte digest of the raw body (the
+//! caller's blake2b-256; zeros: no tile), held in the memory of the process that minted the token (earthd): set once,
+//! never changed, never removed, gone with that process.
+//!
+//! Server (dem_ledger_start, once in earthd): a loopback listener (127.0.0.1, an ephemeral port) on Rust threads that
+//! never take the GIL: one accept thread and one small-stack thread per connection, at most max_conn at once (past it a
+//! connection is closed at once and counted). Two operations in fixed-size binary frames, the prototype's wire:
+//!   request 74 bytes = body >cBII32s (op b"Q" / b"B", z, x, y, digest; Q: zeros) + MAC;
+//!   reply   65 bytes = body >B32s (status, digest; UNBOUND / FULL: zeros) + MAC;
+//!   MAC = HMAC-SHA256(secret, tag + token + b"\0" + parts), tag b"req" over the request body, b"rep" over the request
+//!   body then the reply body.
+//! A frame of the wrong size, MAC (compared in constant time, before any meaning), op, zoom or range closes its
+//! connection and changes nothing; a connection that sends no frame within FIRST_S, or not the rest of one within
+//! FRAME_S, or nothing for IDLE_S after an answer, is closed. A panic in a connection thread ends that connection only
+//! (caught there); a poisoned map lock answers nothing (the connection is closed: the client faults).
+//!
+//! Client (dem_ledger_ask): the starter's own pid and token use the map directly (a forked child has another pid: the
+//! socket); every other caller uses the process's one connection, taken in turn behind a timed busy flag, the whole
+//! exchange outside the GIL with every connect / write / read timeout the time left of the caller's one deadline,
+//! and one reconnect when a reused connection turns out dead. Every failure is a status (ERROR / TIMEOUT), never an
+//! answer. The secret is never logged or put in a detail string.
 
 use pyo3::prelude::*;
-use std::io;
-use std::sync::Arc;
+use pyo3::types::{PyBytes, PyDict};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// The interface, by name (fast.py checks it with the VERSION counter: branches renumber the counter).
 pub const DEM_LEDGER_ABI: i64 = 1;
 pub const BOUND: u8 = 0;
 pub const UNBOUND: u8 = 1;
 pub const FULL: u8 = 2;
 pub const ERROR: u8 = 3;
 pub const TIMEOUT: u8 = 4;
+const MAX_Z: u8 = 24; // (Mapterhorn's deepest is 17)
 const REQ_BODY: usize = 42;
 const REQ_SIZE: usize = REQ_BODY + 32;
 const REP_BODY: usize = 33;
 const REP_SIZE: usize = REP_BODY + 32;
 const ZERO: [u8; 32] = [0; 32];
+const CONN_STACK: usize = 128 << 10; // a connection thread's stack (it holds two frames and a SHA-256 state)
+const ACCEPT_STACK: usize = 256 << 10;
+const WAIT_MAX_S: f64 = 3600.0;
+const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
+    first: Duration::from_secs(5),   // FIRST_S: a new connection's first frame
+    frame: Duration::from_secs(5),   // FRAME_S: the rest of a frame once its first byte came
+    idle: Duration::from_secs(600),  // IDLE_S: between frames once one was answered (the client then reconnects)
+};
+// service / round-trip time histogram bounds (microseconds); the last bucket is everything above
+const HIST_US: [u64; 5] = [10, 100, 1_000, 10_000, 100_000];
 
 type Key = (u8, u32, u32);
 type Answer = (u8, [u8; 32], String);
@@ -27,10 +67,70 @@ struct Timeouts {
     idle: Duration,
 }
 
+#[derive(Default)]
+struct Hist([AtomicU64; 6]);
+
+impl Hist {
+    fn add(&self, d: Duration) {
+        let us = d.as_micros().min(u64::MAX as u128) as u64;
+        let i = HIST_US.iter().position(|&b| us < b).unwrap_or(HIST_US.len());
+        self.0[i].fetch_add(1, Ordering::Relaxed);
+    }
+    fn get(&self) -> Vec<u64> {
+        self.0.iter().map(|a| a.load(Ordering::Relaxed)).collect()
+    }
+}
+
+#[derive(Default)]
+struct ServerStats {
+    accepted: AtomicU64,
+    refused: AtomicU64,   // connections closed at once at the connection cap
+    requests: AtomicU64,  // frames answered (socket and direct)
+    binds: AtomicU64,     // keys newly bound
+    full: AtomicU64,
+    bad_frames: AtomicU64, // wrong size / MAC / op / key: the connection closed
+    panics: AtomicU64,
+    poisoned: AtomicU64,
+    accept_errors: AtomicU64,
+    service: Hist,
+}
+
+#[derive(Default)]
+struct ClientStats {
+    requests: AtomicU64,
+    errors: AtomicU64,
+    timeouts: AtomicU64,
+    reconnects: AtomicU64,
+    connects: AtomicU64,
+    roundtrip: Hist,
+}
+
+static CSTATS: ClientStats = ClientStats {
+    requests: AtomicU64::new(0),
+    errors: AtomicU64::new(0),
+    timeouts: AtomicU64::new(0),
+    reconnects: AtomicU64::new(0),
+    connects: AtomicU64::new(0),
+    roundtrip: Hist([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+                     AtomicU64::new(0), AtomicU64::new(0)]),
+};
+
 struct Ledger {
     token: String,
     secret: [u8; 32],
+    pid: u32,
     port: u16,
+    cap: usize,
+    max_conn: usize,
+    t: Timeouts,
+    map: Mutex<HashMap<Key, [u8; 32]>>,
+    conns: AtomicUsize,
+    closed: AtomicBool,
+    accept_alive: AtomicBool,
+    streams: Mutex<HashMap<u64, TcpStream>>, // the live connections (clones), so stop can end them
+    next_id: AtomicU64,
+    accept_done: Mutex<Option<mpsc::Receiver<()>>>,
+    st: ServerStats,
 }
 
 #[derive(Debug, PartialEq)]
@@ -42,60 +142,613 @@ struct Req {
     digest: [u8; 32],
 }
 
-fn hmac_sha256(_key: &[u8], _parts: &[&[u8]]) -> [u8; 32] {
-    ZERO
+/// HMAC-SHA256 (RFC 2104) of the concatenated parts.
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut h = Sha256::new();
+    h.update(ipad);
+    for p in parts {
+        h.update(p);
+    }
+    let inner = h.finalize();
+    let mut h = Sha256::new();
+    h.update(opad);
+    h.update(inner);
+    h.finalize().into()
 }
-fn ct_eq(_a: &[u8], _b: &[u8]) -> bool {
-    true
+
+fn mac(secret: &[u8], token: &str, tag: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut all: Vec<&[u8]> = Vec::with_capacity(3 + parts.len());
+    all.extend_from_slice(&[tag, token.as_bytes(), b"\0"]);
+    all.extend_from_slice(parts);
+    hmac_sha256(secret, &all)
 }
-fn key_ok(_z: u8, _x: u32, _y: u32) -> bool {
-    true
+
+/// Equal bytes, in time that depends on the length only.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut d = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        d |= x ^ y;
+    }
+    std::hint::black_box(d) == 0
 }
-fn encode_req(_secret: &[u8], _token: &str, _op: u8, _key: Key, _dg: &[u8; 32]) -> [u8; REQ_SIZE] {
-    [0; REQ_SIZE]
+
+fn key_ok(z: u8, x: u32, y: u32) -> bool {
+    z <= MAX_Z && (x as u64) < (1u64 << z) && (y as u64) < (1u64 << z)
 }
-fn parse_req(_secret: &[u8], _token: &str, _frame: &[u8]) -> Option<Req> {
-    None
+
+fn encode_req(secret: &[u8], token: &str, op: u8, key: Key, dg: &[u8; 32]) -> [u8; REQ_SIZE] {
+    let mut f = [0u8; REQ_SIZE];
+    f[0] = op;
+    f[1] = key.0;
+    f[2..6].copy_from_slice(&key.1.to_be_bytes());
+    f[6..10].copy_from_slice(&key.2.to_be_bytes());
+    f[10..42].copy_from_slice(dg);
+    let m = mac(secret, token, b"req", &[&f[..REQ_BODY]]);
+    f[REQ_BODY..].copy_from_slice(&m);
+    f
 }
-fn encode_rep(_secret: &[u8], _token: &str, _body: &[u8], _status: u8, _dg: &[u8; 32]) -> [u8; REP_SIZE] {
-    [0; REP_SIZE]
+
+/// The request in frame, or None (the connection is closed): the size, then the MAC, then the meaning.
+fn parse_req(secret: &[u8], token: &str, frame: &[u8]) -> Option<Req> {
+    if frame.len() != REQ_SIZE {
+        return None;
+    }
+    let (body, m) = frame.split_at(REQ_BODY);
+    if !ct_eq(m, &mac(secret, token, b"req", &[body])) {
+        return None;
+    }
+    let r = Req {
+        op: body[0],
+        z: body[1],
+        x: u32::from_be_bytes(body[2..6].try_into().ok()?),
+        y: u32::from_be_bytes(body[6..10].try_into().ok()?),
+        digest: body[10..42].try_into().ok()?,
+    };
+    let op_ok = (r.op == b'Q' && r.digest == ZERO) || r.op == b'B';
+    (op_ok && key_ok(r.z, r.x, r.y)).then_some(r)
 }
-fn parse_rep(_secret: &[u8], _token: &str, _body: &[u8], _frame: &[u8]) -> Option<(u8, [u8; 32])> {
-    None
+
+fn encode_rep(secret: &[u8], token: &str, body: &[u8], status: u8, dg: &[u8; 32]) -> [u8; REP_SIZE] {
+    let mut f = [0u8; REP_SIZE];
+    f[0] = status;
+    f[1..33].copy_from_slice(dg);
+    let m = mac(secret, token, b"rep", &[body, &f[..REP_BODY]]);
+    f[REP_BODY..].copy_from_slice(&m);
+    f
 }
+
+/// The (status, digest) of a reply to the request body, or None (wrong size, MAC or status).
+fn parse_rep(secret: &[u8], token: &str, body: &[u8], frame: &[u8]) -> Option<(u8, [u8; 32])> {
+    if frame.len() != REP_SIZE {
+        return None;
+    }
+    let (rb, m) = frame.split_at(REP_BODY);
+    if !ct_eq(m, &mac(secret, token, b"rep", &[body, rb])) {
+        return None;
+    }
+    (rb[0] <= FULL).then(|| (rb[0], rb[1..33].try_into().unwrap_or(ZERO)))
+}
+
 impl Ledger {
-    fn answer(&self, _op: u8, _key: Key, _dg: &[u8; 32]) -> Option<(u8, [u8; 32])> {
-        None
+    /// The answer to op on key, or None when the map's lock is poisoned (nothing is answered then).
+    fn answer(&self, op: u8, key: Key, dg: &[u8; 32]) -> Option<(u8, [u8; 32])> {
+        let t0 = Instant::now();
+        let Ok(mut m) = self.map.lock() else {
+            self.st.poisoned.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let out = if op == b'Q' {
+            match m.get(&key) {
+                Some(d) => (BOUND, *d),
+                None => (UNBOUND, ZERO),
+            }
+        } else if let Some(d) = m.get(&key) {
+            (BOUND, *d)
+        } else if m.len() >= self.cap {
+            self.st.full.fetch_add(1, Ordering::Relaxed);
+            (FULL, ZERO)
+        } else {
+            m.insert(key, *dg);
+            self.st.binds.fetch_add(1, Ordering::Relaxed);
+            (BOUND, *dg)
+        };
+        drop(m);
+        self.st.requests.fetch_add(1, Ordering::Relaxed);
+        self.st.service.add(t0.elapsed());
+        Some(out)
     }
+
     fn keys(&self) -> usize {
-        usize::MAX
+        self.map.lock().map(|m| m.len()).unwrap_or(0)
     }
+
+    #[cfg(test)]
     fn conns(&self) -> usize {
-        usize::MAX
+        self.conns.load(Ordering::SeqCst)
     }
+
+    #[cfg(test)]
     fn refused(&self) -> u64 {
-        0
+        self.st.refused.load(Ordering::SeqCst)
     }
-    fn poison_for_test(&self) {}
+
+    #[cfg(test)]
+    fn poison_for_test(&self) {
+        let _ = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _g = self.map.lock();
+                panic!("poisoning the ledger's map for a test");
+            })
+            .join()
+        });
+    }
+
+    /// The listener and every connection ended (the map is kept: the direct path still answers).
+    fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // wake the accept thread (it checks closed after each accept) and wait for it to drop the listener
+        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
+                                           Duration::from_millis(500));
+        let rx = self.accept_done.lock().ok().and_then(|mut g| g.take());
+        if let Some(rx) = rx {
+            let _ = rx.recv_timeout(Duration::from_secs(1));
+        }
+        if let Ok(mut s) = self.streams.lock() {
+            for (_, c) in s.drain() {
+                let _ = c.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn accept_loop(self: Arc<Self>, listener: TcpListener, done: mpsc::Sender<()>) {
+        for conn in listener.incoming() {
+            if self.closed.load(Ordering::SeqCst) {
+                break;
+            }
+            let s = match conn {
+                Ok(s) => s,
+                Err(_) => {
+                    // (out of descriptors and the like: not a spin)
+                    self.st.accept_errors.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            };
+            self.st.accepted.fetch_add(1, Ordering::Relaxed);
+            if self.conns.fetch_add(1, Ordering::SeqCst) >= self.max_conn {
+                self.conns.fetch_sub(1, Ordering::SeqCst);
+                self.st.refused.fetch_add(1, Ordering::Relaxed);
+                continue; // (dropped: closed)
+            }
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            if let (Ok(c), Ok(mut reg)) = (s.try_clone(), self.streams.lock()) {
+                reg.insert(id, c);
+            }
+            let me = Arc::clone(&self);
+            let spawned = std::thread::Builder::new()
+                .name("dem-ledger-conn".into())
+                .stack_size(CONN_STACK)
+                .spawn(move || {
+                    let _g = ConnGuard(&me, id);
+                    if catch_unwind(AssertUnwindSafe(|| me.serve(s))).is_err() {
+                        me.st.panics.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            if spawned.is_err() {
+                // the closure (and its guard) never ran: undo by hand
+                self.conns.fetch_sub(1, Ordering::SeqCst);
+                if let Ok(mut reg) = self.streams.lock() {
+                    reg.remove(&id);
+                }
+            }
+        }
+        self.accept_alive.store(false, Ordering::SeqCst);
+        drop(listener);
+        let _ = done.send(());
+    }
+
+    fn serve(&self, mut s: TcpStream) {
+        let _ = s.set_nodelay(true);
+        let _ = s.set_write_timeout(Some(self.t.frame));
+        let mut idle = self.t.first;
+        let mut buf = [0u8; REQ_SIZE];
+        loop {
+            match recv_frame(&mut s, &mut buf, idle, self.t.frame) {
+                Ok(true) => {}
+                _ => return,
+            }
+            let Some(r) = parse_req(&self.secret, &self.token, &buf) else {
+                self.st.bad_frames.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
+            let Some((status, dg)) = self.answer(r.op, (r.z, r.x, r.y), &r.digest) else { return };
+            let rep = encode_rep(&self.secret, &self.token, &buf[..REQ_BODY], status, &dg);
+            if s.write_all(&rep).is_err() {
+                return;
+            }
+            idle = self.t.idle;
+        }
+    }
 }
-fn start_ledger(_token: &str, _secret: [u8; 32], _cap: usize, _max_conn: usize, _t: Timeouts) -> io::Result<Arc<Ledger>> {
-    Err(io::Error::other("red"))
+
+/// Decrements the connection count and leaves the registry when its connection thread ends (a panic included).
+struct ConnGuard<'a>(&'a Arc<Ledger>, u64);
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = self.0.streams.lock() {
+            reg.remove(&self.1);
+        }
+        self.0.conns.fetch_sub(1, Ordering::SeqCst);
+    }
 }
-fn stop_ledger(_l: &Ledger) {}
-fn ask_inner(_port: u16, _secret: &[u8], _token: &str, _op: &[u8], _z: u8, _x: u32, _y: u32, _dg: &[u8],
-             _wait_s: f64, _direct: bool) -> Answer {
-    (ERROR, ZERO, "red".into())
+
+/// buf filled from s: the first byte within idle, the rest within frame. Ok(false): a clean end before any byte.
+fn recv_frame(s: &mut TcpStream, buf: &mut [u8], idle: Duration, frame: Duration) -> io::Result<bool> {
+    s.set_read_timeout(Some(idle))?;
+    let mut n = 0;
+    while n < buf.len() {
+        match s.read(&mut buf[n..]) {
+            Ok(0) if n == 0 => return Ok(false),
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(k) => {
+                if n == 0 {
+                    s.set_read_timeout(Some(frame))?;
+                }
+                n += k;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
 }
-const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
-    first: Duration::from_secs(5),
-    frame: Duration::from_secs(5),
-    idle: Duration::from_secs(600),
-};
-#[allow(dead_code)]
-fn _unused(_i: Instant) {}
+
+fn start_ledger(token: &str, secret: [u8; 32], cap: usize, max_conn: usize, t: Timeouts) -> io::Result<Arc<Ledger>> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let (tx, rx) = mpsc::channel();
+    let l = Arc::new(Ledger {
+        token: token.to_owned(),
+        secret,
+        pid: std::process::id(),
+        port,
+        cap,
+        max_conn,
+        t,
+        map: Mutex::new(HashMap::new()),
+        conns: AtomicUsize::new(0),
+        closed: AtomicBool::new(false),
+        accept_alive: AtomicBool::new(true),
+        streams: Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(0),
+        accept_done: Mutex::new(Some(rx)),
+        st: ServerStats::default(),
+    });
+    let me = Arc::clone(&l);
+    std::thread::Builder::new()
+        .name("dem-ledger".into())
+        .stack_size(ACCEPT_STACK)
+        .spawn(move || me.accept_loop(listener, tx))?;
+    Ok(l)
+}
+
+#[cfg(test)]
+fn stop_ledger(l: &Ledger) {
+    l.close();
+}
+
+// ---- the process's one ledger (the server's) and its one client connection ----
+
+static LEDGER: Mutex<Option<Arc<Ledger>>> = Mutex::new(None);
+
+struct Client {
+    pid: u32,
+    port: u16,
+    secret: [u8; 32],
+    stream: Option<TcpStream>,
+}
+
+/// The client slot: busy holds the pid of the caller using the connection (taken out of `client` meanwhile), so a
+/// forked child, which inherits a busy flag no thread of its own holds, takes it as free.
+struct ClientSlot {
+    busy: Option<u32>,
+    client: Option<Client>,
+}
+
+static SLOT: Mutex<ClientSlot> = Mutex::new(ClientSlot { busy: None, client: None });
+static SLOT_FREE: Condvar = Condvar::new();
+
+fn live_ledger() -> Option<Arc<Ledger>> {
+    LEDGER.lock().ok().and_then(|g| g.clone())
+}
+
+fn start_static(token: &str, secret: [u8; 32], cap: usize, max_conn: usize, t: Timeouts) -> io::Result<u16> {
+    stop_static(false);
+    let l = start_ledger(token, secret, cap, max_conn, t)?;
+    let port = l.port;
+    match LEDGER.lock() {
+        Ok(mut g) => *g = Some(l),
+        Err(_) => {
+            l.close();
+            return Err(io::Error::other("the ledger's slot is poisoned"));
+        }
+    }
+    Ok(port)
+}
+
+fn stop_static(keep_map: bool) {
+    let l = live_ledger();
+    if let Some(l) = &l {
+        l.close();
+    }
+    if !keep_map {
+        if let Ok(mut g) = LEDGER.lock() {
+            *g = None;
+        }
+    }
+    // the process's client connection is dropped too (tests start the next ledger on another port)
+    let mut g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    if g.busy.is_none() {
+        g.client = None;
+    }
+}
+
+fn status_err(detail: impl Into<String>) -> Answer {
+    CSTATS.errors.fetch_add(1, Ordering::Relaxed);
+    (ERROR, ZERO, detail.into())
+}
+
+fn status_timeout(detail: impl Into<String>) -> Answer {
+    CSTATS.timeouts.fetch_add(1, Ordering::Relaxed);
+    (TIMEOUT, ZERO, detail.into())
+}
+
+fn is_timeout(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+}
+
+/// The time left before deadline, never zero (None: none left).
+fn left(deadline: Instant) -> Option<Duration> {
+    let d = deadline.saturating_duration_since(Instant::now());
+    (!d.is_zero()).then_some(d)
+}
+
+/// One request's answer over the client's connection: one reconnect when a reused connection turns out dead.
+fn exchange(c: &mut Client, token: &str, req: &[u8; REQ_SIZE], deadline: Instant) -> Answer {
+    for _ in 0..2 {
+        let reused = c.stream.is_some();
+        let Some(t) = left(deadline) else { return status_timeout("ledger: no time left") };
+        if c.stream.is_none() {
+            CSTATS.connects.fetch_add(1, Ordering::Relaxed);
+            match TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, c.port)), t) {
+                Ok(s) => {
+                    let _ = s.set_nodelay(true);
+                    c.stream = Some(s);
+                }
+                Err(e) if is_timeout(&e) => return status_timeout("ledger: connect timed out"),
+                Err(e) => return status_err(format!("ledger: connect: {:?}", e.kind())),
+            }
+        }
+        let Some(s) = c.stream.as_mut() else { return status_err("ledger: no connection") };
+        let got = (|| -> io::Result<[u8; REP_SIZE]> {
+            s.set_write_timeout(Some(left(deadline).ok_or(ErrorKind::TimedOut)?))?;
+            s.write_all(req)?;
+            let mut rep = [0u8; REP_SIZE];
+            let mut n = 0;
+            while n < REP_SIZE {
+                s.set_read_timeout(Some(left(deadline).ok_or(ErrorKind::TimedOut)?))?;
+                match s.read(&mut rep[n..]) {
+                    Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                    Ok(k) => n += k,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(rep)
+        })();
+        match got {
+            Ok(rep) => {
+                return match parse_rep(&c.secret, token, &req[..REQ_BODY], &rep) {
+                    Some((st, dg)) => (st, dg, String::new()),
+                    None => {
+                        c.stream = None;
+                        status_err("ledger: a reply with a wrong MAC or status")
+                    }
+                };
+            }
+            Err(e) => {
+                c.stream = None;
+                if is_timeout(&e) {
+                    return status_timeout("ledger: timed out");
+                }
+                if reused {
+                    // (an idle connection the server closed: once more, new)
+                    CSTATS.reconnects.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                return status_err(format!("ledger: {:?}", e.kind()));
+            }
+        }
+    }
+    status_err("ledger: the connection was closed twice")
+}
+
+/// The socket path: the process's one connection, taken in turn by the deadline.
+fn socket_ask(port: u16, secret: [u8; 32], token: &str, req: &[u8; REQ_SIZE], deadline: Instant) -> Answer {
+    let me = std::process::id();
+    let mut client = {
+        let Ok(mut g) = SLOT.lock() else { return status_err("ledger: client slot poisoned") };
+        while g.busy.is_some_and(|p| p == me) {
+            let Some(t) = left(deadline) else { return status_timeout("ledger: client busy") };
+            g = match SLOT_FREE.wait_timeout(g, t) {
+                Ok((g, _)) => g,
+                Err(_) => return status_err("ledger: client slot poisoned"),
+            };
+        }
+        g.busy = Some(me);
+        g.client.take()
+    };
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let mut g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+            g.busy = None;
+            drop(g);
+            SLOT_FREE.notify_one();
+        }
+    }
+    let _release = Release;
+    // a connection of another process (inherited by fork), port or secret is never used: this one's, new
+    if !client.as_ref().is_some_and(|c| c.pid == me && c.port == port && c.secret == secret) {
+        client = Some(Client { pid: me, port, secret, stream: None });
+    }
+    let Some(mut c) = client else { return status_err("ledger: no client") };
+    let t0 = Instant::now();
+    let out = exchange(&mut c, token, req, deadline);
+    CSTATS.roundtrip.add(t0.elapsed());
+    if let Ok(mut g) = SLOT.lock() {
+        g.client = Some(c);
+    }
+    out
+}
+
+/// Arguments checked, then the direct path or the socket. Every failure is a status.
+#[allow(clippy::too_many_arguments)]
+fn ask_inner(port: u16, secret: &[u8], token: &str, op: &[u8], z: u8, x: u32, y: u32, dg: &[u8], wait_s: f64,
+             direct: bool) -> Answer {
+    CSTATS.requests.fetch_add(1, Ordering::Relaxed);
+    let op = match op {
+        [b'Q'] => b'Q',
+        [b'B'] => b'B',
+        _ => return status_err("ledger: op is b\"Q\" or b\"B\""),
+    };
+    let Ok(dg) = <[u8; 32]>::try_from(dg) else { return status_err("ledger: a digest is 32 bytes") };
+    if op == b'Q' && dg != ZERO {
+        return status_err("ledger: Q carries no digest");
+    }
+    if !key_ok(z, x, y) {
+        return status_err(format!("ledger: no key ({z}, {x}, {y})"));
+    }
+    if !(wait_s > 0.0) {
+        return status_timeout("ledger: no time to wait");
+    }
+    let deadline = Instant::now() + Duration::from_secs_f64(wait_s.min(WAIT_MAX_S));
+    if direct {
+        if let Some(l) = live_ledger() {
+            if l.pid == std::process::id() && l.token == token {
+                return match l.answer(op, (z, x, y), &dg) {
+                    Some((st, d)) => (st, d, String::new()),
+                    None => status_err("ledger: the map's lock is poisoned"),
+                };
+            }
+        }
+    }
+    let Ok(secret) = <[u8; 32]>::try_from(secret) else { return status_err("ledger: a secret is 32 bytes") };
+    if port == 0 {
+        return status_err("ledger: no port");
+    }
+    let req = encode_req(&secret, token, op, (z, x, y), &dg);
+    socket_ask(port, secret, token, &req, deadline)
+}
+
+// ---- Python ----
+
+/// Start this process's ledger for token (a running one is stopped first): the listener's port. secret: 32 random
+/// bytes (Python's secrets.token_bytes(32)); cap: keys at most (past it B answers FULL); max_conn: connections at once.
+#[pyfunction]
+pub fn dem_ledger_start(token: &str, secret: &[u8], cap: usize, max_conn: usize) -> PyResult<u16> {
+    let secret: [u8; 32] = secret.try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("dem_ledger_start: the secret is 32 bytes"))?;
+    if token.is_empty() || !token.is_ascii() {
+        return Err(pyo3::exceptions::PyValueError::new_err("dem_ledger_start: an ASCII token"));
+    }
+    Ok(start_static(token, secret, cap, max_conn, DEFAULT_TIMEOUTS)?)
+}
+
+/// (status, digest, detail) of op (b"Q" or b"B") on (z, x, y) under token within wait_s seconds. status: 0 BOUND
+/// (digest: the bound one), 1 UNBOUND, 2 FULL, 3 ERROR, 4 TIMEOUT (digest zeros; detail says why, never the secret).
+/// direct: the map itself when this is the starter's process and token; else (and with direct=False) the socket.
+#[pyfunction]
+#[pyo3(signature = (port, secret, token, op, z, x, y, digest, wait_s, direct=true))]
+#[allow(clippy::too_many_arguments)]
+pub fn dem_ledger_ask<'py>(py: Python<'py>, port: u16, secret: &[u8], token: &str, op: &[u8], z: u8, x: u32, y: u32,
+                           digest: &[u8], wait_s: f64, direct: bool) -> (u8, Bound<'py, PyBytes>, String) {
+    let (secret, token, op, digest) = (secret.to_vec(), token.to_owned(), op.to_vec(), digest.to_vec());
+    let (st, dg, detail) = py.detach(|| ask_inner(port, &secret, &token, &op, z, x, y, &digest, wait_s, direct));
+    (st, PyBytes::new(py, &dg), detail)
+}
+
+/// The server's and this process's client counters (no secret, no token).
+#[pyfunction]
+pub fn dem_ledger_stats(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let d = PyDict::new(py);
+    let l = live_ledger();
+    d.set_item("running", l.is_some())?;
+    if let Some(l) = &l {
+        let s = &l.st;
+        d.set_item("port", l.port)?;
+        d.set_item("starter", l.pid == std::process::id())?;
+        d.set_item("accept_alive", l.accept_alive.load(Ordering::SeqCst) && !l.closed.load(Ordering::SeqCst))?;
+        d.set_item("keys", l.keys())?;
+        d.set_item("cap", l.cap)?;
+        d.set_item("conns", l.conns.load(Ordering::SeqCst))?;
+        d.set_item("max_conn", l.max_conn)?;
+        for (k, a) in [("accepted", &s.accepted), ("refused", &s.refused), ("requests", &s.requests),
+                       ("binds", &s.binds), ("full", &s.full), ("bad_frames", &s.bad_frames),
+                       ("panics", &s.panics), ("poisoned", &s.poisoned), ("accept_errors", &s.accept_errors)] {
+            d.set_item(k, a.load(Ordering::Relaxed))?;
+        }
+        d.set_item("service_hist", s.service.get())?;
+    }
+    for (k, a) in [("client_requests", &CSTATS.requests), ("client_errors", &CSTATS.errors),
+                   ("client_timeouts", &CSTATS.timeouts), ("client_reconnects", &CSTATS.reconnects),
+                   ("client_connects", &CSTATS.connects)] {
+        d.set_item(k, a.load(Ordering::Relaxed))?;
+    }
+    d.set_item("client_roundtrip_hist", CSTATS.roundtrip.get())?;
+    d.set_item("hist_bounds_us", HIST_US.to_vec())?;
+    Ok(d)
+}
+
+/// The listener and its connections closed (tests). keep_map: the map stays for the direct path (the accept side
+/// stopped under a live map); else the ledger is gone.
+#[pyfunction]
+#[pyo3(signature = (keep_map=false))]
+pub fn dem_ledger_stop(py: Python<'_>, keep_map: bool) {
+    py.detach(|| stop_static(keep_map));
+}
+
+/// HMAC-SHA256(key, data) (the tests compare it with Python's hmac).
+#[pyfunction]
+pub fn dem_ledger_hmac<'py>(py: Python<'py>, key: &[u8], data: &[u8]) -> Bound<'py, PyBytes> {
+    PyBytes::new(py, &hmac_sha256(key, &[data]))
+}
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DEM_LEDGER_ABI", DEM_LEDGER_ABI)?;
+    m.add_function(wrap_pyfunction!(dem_ledger_start, m)?)?;
+    m.add_function(wrap_pyfunction!(dem_ledger_ask, m)?)?;
+    m.add_function(wrap_pyfunction!(dem_ledger_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(dem_ledger_stop, m)?)?;
+    m.add_function(wrap_pyfunction!(dem_ledger_hmac, m)?)?;
     Ok(())
 }
 
@@ -505,8 +1158,3 @@ mod tests {
         assert_eq!(ask_inner(port, &SECRET, TOKEN, b"Q", 9, 1, 1, &ZERO, 0.5, true).0, ERROR);
     }
 }
-
-fn start_static(_token: &str, _secret: [u8; 32], _cap: usize, _max_conn: usize, _t: Timeouts) -> io::Result<u16> {
-    Err(io::Error::other("red"))
-}
-fn stop_static(_keep_map: bool) {}
