@@ -220,6 +220,10 @@ local function warn(err)
   log('W', 'beamngEarth', 'ground cover: ' .. lastError)
 end
 
+-- A block without layers (server --surface off) was loaded: it has no bush layer, so the rebuild after a teleport or
+-- rebase leaves the bush floor out (Codex r1 P2 on #1574)
+function M.leaveLayers() bushSeen = false end
+
 -- Create the GroundCovers (once per level; the surface layers exist), the bush floor's when a block first lists its
 -- layer. materials (optional): the block's layers { { name, groundmodel }, ... }. Returns true if there are any.
 function M.ensure(materials)

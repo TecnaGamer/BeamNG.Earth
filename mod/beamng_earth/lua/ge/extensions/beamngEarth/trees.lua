@@ -41,7 +41,7 @@ M.FAR_ONLY = { conifer_clump = true, deciduous_clump = true, oak_west_clump = tr
 -- with a door on every house out to 300 m): the tile distance (m) beyond which a group is not shown
 -- rocks only over the fine ground (farfield.NEAR_RADII: L0 within 400 m): beyond it the coarser tiles round off the
 -- ridges and a rock placed on the real ground floated over the drawn one (Stelvio pass, the user's report 2026-10-17)
-M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, nz_shrub_north = 250, nz_shrub_south = 250, desert_shrub = 250, rock = 400, desert_rock = 400, slope_rock = 400, cliff = 1500, pylon = 1500, hvpole = 1000, gantry = 800, sub_breaker = 400, sub_mast = 1000, sub_support = 300,
+M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock = 400, desert_rock = 400, slope_rock = 400, cliff = 1500, pylon = 1500, hvpole = 1000, gantry = 800, sub_breaker = 400, sub_mast = 1000, sub_support = 300,
   sub_transformer = 500, sub_fence = 200, lamplens = 800, high_mast_light = 800, fr_lantern_light = 800, fr_wood_pole = 800, eu_wood_pole = 800, fr_lantern = 500, fr_j1 = 300, fr_j3 = 300, fr_j6 = 300, fr_j4_l = 400, fr_j4_r = 400, fr_signpost = 500, lampglow = 6000, rrcross = 300, rrcross_eu = 300, rrflash = 400,
   rrflash_eu = 400, rrgate = 400, rrgate_l = 400, rrgate_eu = 400, rrgate_eu_l = 400, rrbuffer = 400, rrwalk = 250, catmast = 700, catmast_eu = 700, catpost = 700, catpost_eu = 700, door = 120, hydrant = 200, bin = 200, bench = 200, bench_metal = 200, polelamp = 400,
   stop = 300, giveway = 300, signal = 500, signal_left = 500, fence = 150, wallsign_logistics = 800, wallsign_rentabox = 800, wallsign_lemon = 800, wallsign_turboburger = 500,
@@ -52,6 +52,10 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, nz_shrub_north = 250, nz_
 -- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
 -- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
 M.capsNow = M.GROUP_MAX_M
+-- New Zealand's shrub caps: not in GROUP_MAX_M until a tile naming one of these groups loads (addTile, once), so a place
+-- without them has the same caps list and the same per-tile work as before (Codex r1 P2 on #1574). Same 250 m as shrub.
+local NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250 }
+local nzCapsOn = false
 M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
 -- of the car count PROP_LEAD_S seconds of driving nearer (PROP_LEAD_MAX_M at most) for them: a door's 120 m is 2.4 s at
@@ -1462,6 +1466,22 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   -- the largest cap among its groups (the pass's quick reject: beyond it, band cannot change);
   -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
   -- always under the rings' largest finite boundary)
+  if not nzCapsOn and t.groups then
+    for i = 1, #t.groups do
+      if NZ_CAPS[t.groups[i]] then
+        nzCapsOn = true
+        for g, cap in pairs(NZ_CAPS) do
+          M.GROUP_MAX_M[g] = cap
+          if M.capsNow ~= M.GROUP_MAX_M then       -- (a prop distance level in force: the scaled cap, as setPropDistance)
+            local f = (M.PROP_SCALE[M.propDistance] or {}).shrub or 1.0
+            if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
+          end
+        end
+        for _, ot in pairs(tiles) do ot.maxCap = M.tileMaxCap(ot) end
+        break
+      end
+    end
+  end
   t.maxCap = M.tileMaxCap(t)
   -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
   -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always

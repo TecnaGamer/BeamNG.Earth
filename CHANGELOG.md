@@ -6,7 +6,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Added
 - Graphics settings should now let you adjust street lamp brightness, glow and beam width during a drive. All three default to 100% (thanks Maverick568, #1651). In-game verification is pending.
-- Groundwork for a New Zealand look, from thrashcardiom (GitHub #1574): the mod now carries New Zealand's tree models, a thick bush ground-cover floor, and wall and roof materials for its houses. Nothing in the game uses them yet, so you should not see a difference until the world server starts producing them in a later update.
+- Groundwork for a New Zealand look, from thrashcardiom (GitHub #1574): the mod now references the game's stock tree shapes for New Zealand, a thick bush ground-cover floor, and one new roof material. Nothing in the game uses them yet, so you should not see a difference until the world server starts producing them in a later update. The LINZ and Mapillary proportions behind the plan are development references for that later server work, not data this update uses.
 - A setting "Borrow game cores when behind" (Performance page; on by default, as before) lets players stop the world server from borrowing the game's CPU cores on top of its own core count, after a teleport or while driving with the world behind (GitHub #1643). Turning it off may keep the game smoother on busy CPUs but may make the world load more slowly, mostly at high speed; it takes effect when the world server restarts. Full priority loading is a separate setting and works as before. Not yet tested in a game.
 
 ### Improved
