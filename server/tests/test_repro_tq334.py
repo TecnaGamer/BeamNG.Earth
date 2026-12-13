@@ -686,10 +686,11 @@ class LedgerWitnessTest(unittest.TestCase):
         (dev, dev_complete), = self._make(None, K, lambda url: good, files)[0]
         self.assertTrue(dev_complete)
         try:
-            ((got, _),), stats = self._make(TOKEN, K, lambda url: good, files)
+            ((got, complete),), stats = self._make(TOKEN, K, lambda url: good, files)
         except Exception as e:      # (netfetch.BadResponse out of the cached-child shortcut)
             self.fail(f"the parent load raised {type(e).__name__}: {e}")
         self.assertEqual(got, dev, "not the lidar parent the ledger-bypassed read makes")
+        self.assertFalse(complete, "a body that is no answer (unbindable) let the parent be kept")
         self.assertNotIn("dem:ground12", stats, stats)
 
     def test_p2_2_unused_ancestor_is_raw_warming(self):
@@ -706,6 +707,60 @@ class LedgerWitnessTest(unittest.TestCase):
         got = self._make(TOKEN, key, answer, times=2)[0]
         self.assertEqual([c for _, c in got], [True, True], "an unused ancestor faulted the build")
         self.assertEqual({a for a, _ in got}, {dev[0][0]})
+
+    def _neighbour(self, tok):
+        """A valid z12 tile's ground filter and sample_raw12 (the raw z12 surface at a point of the neighbour east of
+        it) while that neighbour answers a truncated image, in tok's session: [(outcome, complete)], an outcome the
+        exception's name or the result's bytes."""
+        good = _tile(10.0)
+        nb = f"/12/{K[1] + 1}/{K[2]}."
+        x1 = (K[1] + 1.5) / 2 ** 12 * 360.0 - 180.0         # (the neighbour's middle)
+        with tempfile.TemporaryDirectory() as root, _token(tok), contextlib.ExitStack() as st:
+            if tok:
+                st.enter_context(_ledger(tok))
+            w = _reader(root, Scripted(lambda url: good[:-40] if nb in url else good))
+            w._coverage()
+            out = []
+            for fn in (lambda: w._ground12(K[1], K[2], np.full((512, 512), 10.0, np.float32)),
+                       lambda: w.sample_raw12(np.array([40.0]), np.array([x1]))):
+                with revisit.scope() as b:
+                    try:
+                        got = np.asarray(fn(), np.float32).tobytes()
+                    except Exception as e:
+                        got = type(e).__name__
+                out.append((got, b.complete))
+            return out
+
+    def test_r2_p2_1_malformed_neighbour_as_dev(self):
+        """Codex r2 P2-1: a z12 neighbour that answers a truncated image does in a tokened session what it does
+        without the ledger (dev's _raw12 decodes outside its FetchError handler: the BadResponse reaches the ground
+        filter and sample_raw12 alike); never a keepable build."""
+        dev = self._neighbour(None)
+        got = self._neighbour(TOKEN)
+        self.assertEqual([g for g, _ in got], [g for g, _ in dev])
+        self.assertEqual([c for _, c in got], [False, False])
+
+    def test_r2_p2_2_one_tile_keeps_one_failed_body(self):
+        """Codex r2 P2-2: 20 distinct malformed replies for one tile, read for presence only (never decoded by a
+        consumer): _bound's memo of the failed decode keeps at most the last body, not a chain of the earlier ones."""
+        import gc
+        import tracemalloc
+        mb = 1 << 20
+        with tempfile.TemporaryDirectory() as root, _token(), _ledger():
+            w = _reader(root, Scripted(lambda url: None))
+            tracemalloc.start()
+            try:
+                base = tracemalloc.get_traced_memory()[0]
+                for i in range(20):
+                    body = _webp(bytes([i + 1]) * mb)
+                    with revisit.scope():
+                        self.assertIs(w._bound(TOKEN, K, body), body)
+                    del body
+                gc.collect()
+                kept = tracemalloc.get_traced_memory()[0] - base
+            finally:
+                tracemalloc.stop()
+        self.assertLess(kept, 3 * mb, f"{kept / mb:.1f} MB kept for one tile")
 
 
 class MirrorBypassTest(unittest.TestCase):
