@@ -42,6 +42,7 @@ WINDOW_WET = (24, 6)
 VERSION = 1                 # snowstate.v: the message layout
 NATIVE = 624                # earthfast: snow_state / snow_preset / snow_regime
 NATIVE_RELIEF = 644         # earthfast: snow_band_table_relief
+LAKE_SOLID_MM = 150         # mm: ice thick enough to lock a standing lake surface and support a vehicle (LAKE_EDGES[3])
 
 CELL_DEG = weather.CELL_DEG     # the forcing's cell (~11 km): the weather's
 CACHE_MAX = 64
@@ -131,6 +132,66 @@ def _mm(v01):
     return round(v01 / 10.0, 1)
 
 
+def _trunc_div(a, b):
+    return -(abs(a) // b) if a < 0 else a // b
+
+
+def _ice_hours(recs, upto, z_cell):
+    n = min(int(upto) + 1, len(recs))
+    if n <= 0:
+        return []
+    t_col, zf_col = F["F_T2M"], F["F_ZFREEZE"]
+    z_c = int(z_cell)
+    out = []
+    for i in range(n):
+        row = recs[i]
+        raw_t = int(row[t_col])
+        t_c = 0 if raw_t == MISSING else raw_t
+        raw_zf = int(row[zf_col])
+        zf = -100_000 if raw_zf == MISSING else raw_zf
+        lap = min(max(_trunc_div(t_c * 1000, zf - z_c), 300), 800) if (t_c > 0 and zf > z_c + 50) else 550
+        out.append((t_c, lap))
+    return out
+
+
+def _ice_from_hours(hours, dz, snow_depth=0):
+    fdd = 0
+    for t_c, lap in hours:
+        fdd = max(0, fdd - (t_c + _trunc_div(-lap * dz, 1000)))
+    ice = (27 * math.isqrt(fdd // 24)) // 10
+    if snow_depth > 1000:
+        ice = (ice * 7) // 10
+    return int(ice)
+
+
+def lake_ice_mm(recs, upto, z_site, z_cell, snow_depth=0):
+    """Ice thickness (mm) at z_site through forcing row upto, matching native snow.rs lake_ice exactly."""
+    hours = _ice_hours(recs, upto, z_cell)
+    if not hours:
+        return 0
+    return _ice_from_hours(hours, int(z_site) - int(z_cell), snow_depth=snow_depth)
+
+
+def lake_freeze_z(recs, upto, z_cell, min_z=-500, max_z=6500, target_mm=LAKE_SOLID_MM):
+    """Lowest elevation (m in [min_z, max_z]) whose 10-day lake ice reaches target_mm, or None if nowhere."""
+    hours = _ice_hours(recs, upto, z_cell)
+    if not hours:
+        return None
+    z_c = int(z_cell)
+    if _ice_from_hours(hours, int(max_z) - z_c) < target_mm:
+        return None
+    if _ice_from_hours(hours, int(min_z) - z_c) >= target_mm:
+        return int(min_z)
+    lo, hi = int(min_z), int(max_z)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _ice_from_hours(hours, mid - z_c) >= target_mm:
+            hi = mid
+        else:
+            lo = mid + 1
+    return int(lo)
+
+
 def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="real", built=0, raw=None,
             winter=True, prev_banks=None):
     """The 'snowstate' message for a site (pure but for the kernel): recs [n, NF] int32, the current row `upto`, its
@@ -140,18 +201,23 @@ def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="r
     wet-road part only (conditions dry / damp / wet: snow.rs wet_only; no ground snow, bands or lake ice)."""
     fast.require(NATIVE, "snow state")
     lat_e2 = int(round(lat * 100))
-    g, roads, bands, lake = fast._ef.snow_state(np.ascontiguousarray(recs, np.int32), int(upto), int(z_site),
+    recs_arr = np.ascontiguousarray(recs, np.int32)
+    g, roads, bands, lake = fast._ef.snow_state(recs_arr, int(upto), int(z_site),
                                                 int(z_cell), lat_e2, int(built), 0, False, int(regime), int(prev_bin))
-    return _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, src, raw, winter, prev_banks)
+    freeze_z = lake_freeze_z(recs_arr, upto, z_cell) if winter else None
+    return _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, src, raw, winter, prev_banks,
+                          freeze_z=freeze_z)
 
 
-def _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, src, raw, winter, prev_banks):
+def _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, src, raw, winter, prev_banks,
+                   freeze_z=None, lake_share=None):
     names = fast._ef.snow_conditions()
     if not winter:
         roads = [[fast._ef.snow_wet_only(r[0])] + list(r[1:3]) + [fast._ef.snow_wet_only(r[3]), 0, 0] + list(r[6:])
                  for r in roads]
         g = [0] * 10 + list(g[10:])
         bands, lake = [], []
+        freeze_z, lake_share = None, None
     look = None
     if winter:
         import snowroad
@@ -182,6 +248,8 @@ def _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, s
             # lake ice at the site (plan 2.9; the 10-day window's memory only): freezing degree-days (degC day), ice
             # mm (2.7 sqrt(FDD) cm), whole days below 0 degC in a row
             "lake": [round(lake[0] / 100.0, 2), int(lake[1]), int(lake[2])] if lake else [],
+            **({"lakeFreezeZ": int(freeze_z)} if freeze_z is not None else {}),
+            **({"lakeShare": int(lake_share)} if lake_share is not None else {}),
             "credit": weather.CREDIT if src == "real" else "",
             # W3's road look (winterroad.lua): per plow class P0..P4 the paint shown and a deck's snow (0..1), the
             # bank bin 0..4 and its dirt 0..2; the sidewalks' [state, cover 0..8] by slot (main streets, residential
@@ -200,6 +268,14 @@ def preset_message(name, lat, lon, prev_bin=-1, raw=None, prev_banks=None):
     msg = message(recs, n - 1, 0, lat_e2 / 100.0, lon, z, z, regime, prev_bin, src=name, raw=raw,
                   prev_banks=prev_banks)
     msg["lat"], msg["lon"] = float(lat), float(lon)
+    if name in ("heavy", "deep"):
+        msg["lakeShare"] = 8
+        msg["lakeFreezeZ"] = -500
+        if msg.get("lake"):
+            msg["lake"] = [msg["lake"][0], max(int(msg["lake"][1]), LAKE_SOLID_MM), msg["lake"][2]]
+        if raw is not None and raw.get("lake"):
+            rl = raw["lake"]
+            raw["lake"] = [rl[0], max(int(rl[1]), LAKE_SOLID_MM), rl[2]]
     return msg
 
 
@@ -687,15 +763,19 @@ class Service:
                     point = native_call(shard.point, *cell, hour, int(z_site))
             except NativePanic as e:
                 pack.fail_shard(key, e)
+        freeze_z = None
         if point is None:
             g, roads, t, z_cell, regime = [0] * 12, [[0] * 8] * 10, 0, 0, 0
         else:
             t, z_cell, regime = (pack.h0 + hour) * 3600, info[0], info[5]
             g, roads = point
+            if g[0] > 0 or g[10] <= -300:
+                freeze_z = max(-500, int(round(int(z_site) + (int(g[10]) + 300) / 0.55)))
         if raw is not None:
             raw["site"] = (float(lat), float(lon), int(z_site))
             raw["pack_pending"] = pending
-        return _message_parts(g, roads, [], [], t, lat, lon, z_site, z_cell, regime, "pack", raw, True, None)
+        return _message_parts(g, roads, [], [], t, lat, lon, z_site, z_cell, regime, "pack", raw, True, None,
+                              freeze_z=freeze_z)
 
     def _synth_message(self, lat, lon, z_site, prev_bin, raw):
         """The snowstate of the synthetic field (roadstate.synth_records) at a site: the field's forcing at the

@@ -575,6 +575,19 @@ class WiringTest(unittest.TestCase):
         loop2.run_until_complete(svc2.field_task)
         self.assertEqual(calls, [[(1, 2)], None], "the cells' invalidation failed: every texture")
 
+    def test_cold_snow_cell_sets_lake_ice_share(self):
+        sf, f = FieldTest().field(-10.0, 0.2, 4, depth_m=0.3)
+        changed = FieldTest.run_ring(f, 39.875, -105.125, "near")
+        k = sf.cell_of(39.875, -105.125)
+        self.assertIn(k, changed)
+        self.assertEqual(f.cells[k].table.ice, 8)
+        # Warm rainless cell: no snow table, zero lake ice
+        sf2, f2 = FieldTest().field(20.0, 0.0, 0, depth_m=0.0)
+        FieldTest.run_ring(f2, 39.875, -105.125, "near")
+        k2 = sf2.cell_of(39.875, -105.125)
+        self.assertIsNone(f2.cells[k2].table)
+        self.assertEqual(f2.cells[k2].ice, 0)
+
 from types import SimpleNamespace  # noqa: E402
 
 

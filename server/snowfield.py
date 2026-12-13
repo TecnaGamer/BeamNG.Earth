@@ -157,7 +157,7 @@ class _Deferred(Exception):
 
 
 class _Cell:
-    __slots__ = ("key", "point", "ground", "table", "made", "states", "z_cell", "rows", "far", "gground")
+    __slots__ = ("key", "point", "ground", "table", "made", "states", "z_cell", "rows", "far", "gground", "ice")
 
     def __init__(self, key, point):
         self.key, self.point = key, point
@@ -169,6 +169,7 @@ class _Cell:
         self.states = []            # the bins' states (snowfield_table's, S-7)
         self.z_cell = None
         self.rows = None            # the last rows (logs)
+        self.ice = -1               # previous lake-ice share 0..8 (-1: none) for 15 % hysteresis
 
 
 class SnowField:
@@ -543,7 +544,7 @@ class SnowField:
                 continue
             g = self._ground(cell)
             if not g:
-                out[cell.key] = (None, [], None, None, now)
+                out[cell.key] = (None, [], None, None, now, -1)
                 continue
             zmin, zmax = g[7], g[8]
             k0, n = ef.snowfield_rows(zmin, zmax)
@@ -561,8 +562,15 @@ class SnowField:
                                                            today, k0, before, k0, cell.states, clear=clear,
                                                            k0_clear=k0)
             look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6])) for r in rows)
-            new = snowcover.Table(look, snowcover.NO_ROAD, 0) if any(r[1] > 0 or r[3] > 0 for r in look) else None
-            out[cell.key] = (new, states, int(z_cell), rows, now)
+            snowy_z = [int(r[0]) for r in look if r[1] > 0 or r[3] > 0]
+            if snowy_z:
+                ice_mm = snowmod.lake_ice_mm(recs, upto, snowy_z[len(snowy_z) // 2], int(z_cell))
+                ice_share = int(ef.snow_lake_share(ice_mm, cell.ice))
+                new = snowcover.Table(look, snowcover.NO_ROAD, ice_share)
+            else:
+                ice_share = 0 if cell.ice < 0 else int(ef.snow_lake_share(0, cell.ice))
+                new = None
+            out[cell.key] = (new, states, int(z_cell), rows, now, ice_share)
 
     def _ring_key(self, ring, lat, lon):
         return (cell_of(lat, lon), self._slot(ring))
@@ -670,11 +678,13 @@ class SnowField:
                 c = self.cells.pop(k, None)
                 if c is not None and c.table is not None:
                     changed.append(k)
-            for k, (table, states, z_cell, rows, made) in staged.get("tables", {}).items():
+            for k, val in staged.get("tables", {}).items():
+                table, states, z_cell, rows, made = val[:5]
+                ice = val[5] if len(val) > 5 else (table.ice if table is not None else -1)
                 c = self.cells.get(k)
                 if c is None:
                     continue
-                c.states, c.z_cell, c.rows, c.made = states, z_cell, rows, made
+                c.states, c.z_cell, c.rows, c.made, c.ice = states, z_cell, rows, made, ice
                 if table != c.table:
                     c.table = table
                     changed.append(k)

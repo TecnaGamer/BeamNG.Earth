@@ -218,6 +218,80 @@ def _running_median(v, n):
     return np.median(np.stack([p[i:i + len(v)] for i in range(n)]), axis=0)
 
 
+BRIDGE_STEP_M = 8.0         # m: step when following seacarve's outline past an unattached river endpoint to tiled water
+BRIDGE_MAX_STEPS = 32       # at most ~256 m of dry lake-rim bridge followed per endpoint
+_BRIDGE_ANGLES_RAD = np.array([0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0]) * (math.pi / 180.0)
+_BRIDGE_COS = dnp.cos(_BRIDGE_ANGLES_RAD)
+_BRIDGE_SIN = dnp.sin(_BRIDGE_ANGLES_RAD)
+
+
+def _fan_dirs(vx, vy):
+    """Unit direction candidates fanning out around `(vx, vy)`."""
+    return np.stack([vx * _BRIDGE_COS - vy * _BRIDGE_SIN,
+                     vx * _BRIDGE_SIN + vy * _BRIDGE_COS], -1)
+
+
+def _trace_bridge(frame, tail, out_dir, water_at, outline_at):
+    """Step from an unattached endpoint along an active seacarve `outline_at` corridor until hitting `water_at > 0`.
+    Returns extra ENU points in outward order ending in tiled water, or None."""
+    d_norm = float(dnp.hypot(out_dir[0], out_dir[1]))
+    if d_norm < 1e-6:
+        return None
+    dirs = _fan_dirs(float(out_dir[0]) / d_norm, float(out_dir[1]) / d_norm)
+    # Only engage if outline_at actually leads outward just ahead of the unattached endpoint.
+    p1 = tail[None, :] + dirs * BRIDGE_STEP_M
+    la, lo = _lalo(frame, p1)
+    w1 = np.asarray(water_at(la, lo)) > 0
+    if w1.any():
+        k = int(np.flatnonzero(w1)[0])
+        return [p1[k]]
+    o1 = np.asarray(outline_at(la, lo), bool)
+    if not o1.any():
+        return None
+    cur = np.asarray(tail, np.float64)
+    path = []
+    for _ in range(BRIDGE_MAX_STEPS):
+        cands = cur[None, :] + dirs * BRIDGE_STEP_M
+        la, lo = _lalo(frame, cands)
+        wc = np.asarray(water_at(la, lo)) > 0
+        if wc.any():
+            k = int(np.flatnonzero(wc)[0])
+            path.append(cands[k])
+            return path
+        oc = np.asarray(outline_at(la, lo), bool)
+        if not oc.any():
+            return None
+        k = int(np.flatnonzero(oc)[0])
+        nxt = cands[k]
+        step_v = nxt - cur
+        sn = float(dnp.hypot(step_v[0], step_v[1]))
+        if sn > 1e-6:
+            dirs = _fan_dirs(float(step_v[0]) / sn, float(step_v[1]) / sn)
+        path.append(nxt)
+        cur = nxt
+    return None
+
+
+def _extend_bridges(frame, xy, water_at, outline_at):
+    """Extend either endpoint of `xy` across a carved lake-rim bridge into `water_at > 0` when present."""
+    if outline_at is None or len(xy) < 2:
+        return xy
+    ela, elo = _lalo(frame, np.stack([xy[0], xy[-1]]))
+    w_ends = np.asarray(water_at(ela, elo)) > 0
+    pref = None
+    if not w_ends[0]:
+        tr = _trace_bridge(frame, xy[0], xy[0] - xy[1], water_at, outline_at)
+        if tr:
+            pref = np.asarray(tr[::-1], np.float64)
+    suff = None
+    if not w_ends[1]:
+        tr = _trace_bridge(frame, xy[-1], xy[-1] - xy[-2], water_at, outline_at)
+        if tr:
+            suff = np.asarray(tr, np.float64)
+    parts = [p for p in (pref, xy, suff) if p is not None and len(p)]
+    return np.concatenate(parts, axis=0) if len(parts) > 1 else xy
+
+
 def plan(frame, x, y, cell_water, water_at, dem_at, outline_at=None, radius=None, level_at=None, road_clear=None):
     """The River pieces around (x, y) in `frame`. cell_water(key) -> the water Features of a map-data cell
     or None (not at hand); water_at(lat, lon) -> depth > 0 where seacarve's tiles already are water;
@@ -256,6 +330,7 @@ def plan(frame, x, y, cell_water, water_at, dem_at, outline_at=None, radius=None
         xy = np.stack([np.asarray(e), np.asarray(n)], -1)
         if dnp.hypot(xy[:, 0] - x, xy[:, 1] - y).min() > r + PIECE_M:
             continue
+        xy = _extend_bridges(frame, xy, water_at, outline_at)
         pts, _ = _resample(xy, SPACING_M[kind])
         rivers.append(_nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at, road_clear))
     _confluences(rivers)
@@ -307,6 +382,18 @@ def _nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at=None, r
         cla, clo = _lalo(frame, centre)
         carved = np.asarray(level_at(cla, clo), np.float64)
         level = np.where(np.isfinite(carved), carved + CARVED_ABOVE_M, level)
+        if wet.any() and len(level) > 1:
+            # An overlapping endpoint in tiled water takes the adjacent carved mouth level (prevents DEM jumps).
+            for k in np.flatnonzero(wet):
+                if np.isfinite(carved[k]):
+                    continue
+                nbrs = []
+                if k > 0 and not wet[k - 1] and np.isfinite(carved[k - 1]):
+                    nbrs.append(float(carved[k - 1]))
+                if k + 1 < len(level) and not wet[k + 1] and np.isfinite(carved[k + 1]):
+                    nbrs.append(float(carved[k + 1]))
+                if nbrs:
+                    level[k] = min(nbrs) + CARVED_ABOVE_M
     # (a node far wider than its river's own median width measured into other water: a tributary's mouth probed
     # along the river it joins, 780 m for the 30 m Vitba at Vitebsk, GitHub #323)
     if len(width) >= 3:

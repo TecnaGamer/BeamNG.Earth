@@ -98,6 +98,13 @@ local madeAnchor = nil
 local phys = nil        -- { id, x, y, z } of the physics block
 local physStale = false -- tiles were made since it was: made again once a frame makes none
 M.created, M.nudges, M.physMade, M.riversMade, M.riverErrors = 0, 0, 0, 0, 0
+M.ICE_PREFIX = 'bngEarthIce_'
+M.ICE_MATERIALS_FILE = '/levels/beamng_earth/art/shapes/beamngEarth/main.materials.json'
+M.LAKE_SOLID_MM = 150
+M.iceMade = 0
+local madeIce = {}      -- key -> { id, path, t }
+local snowState = nil   -- latest snowstate (server snow.py)
+local iceMatLoaded = false
 M.RIVER_PREFIX = 'bngEarthRiver_'
 -- Rivers farther than RIVER_HIDE_M from the camera (their box) are hidden, shown again within RIVER_SHOW_M: each River
 -- is a WaterObject with its own per-frame render and reflection setup, ~18 % of the game's main thread at 70 mph on
@@ -122,19 +129,36 @@ local function removePhys()
   end
 end
 
+local function requestIceCollision(t)
+  local ok, roads = pcall(require, 'beamngEarth/roads')
+  if not ok or not roads or not roads.requestCollision then return end
+  if t then
+    local h = (t.size or 0) / 2
+    roads.requestCollision({ t.x - h, t.y - h, 0, t.x + h, t.y + h, 0 })
+  else
+    roads.requestCollision()
+  end
+end
+
 local function removeAll()
   bump()                    -- (first: a failing delete below leaves made as it was, still to reconcile)
   for _, m in pairs(made) do
     local o = m.id and scenetree.findObjectById(m.id)
     if o then o:delete() end
   end
+  local hadIce = false
+  for _, m in pairs(madeIce) do
+    local o = m.id and scenetree.findObjectById(m.id)
+    if o then o:delete(); hadIce = true end
+  end
   for _, id in pairs(madeRivers) do
     local o = scenetree.findObjectById(id)
     if o then o:delete() end
   end
-  made, madeRivers, riverData, madeAnchor = {}, {}, {}, nil
+  made, madeIce, madeRivers, riverData, madeAnchor = {}, {}, {}, {}, nil
   riverBox, riverHidden = {}, {}
   removePhys()
+  if hadIce then requestIceCollision() end
 end
 
 -- A River along a river's or stream's centreline (server riverlines.py): its nodes {x, y, z, width,
@@ -176,6 +200,31 @@ local function createRiver(key, r)
   madeRivers[key] = o:getId()
   riverData[key] = r
   M.riversMade = M.riversMade + 1
+end
+
+local function ensureIceMaterial()
+  if iceMatLoaded then return end
+  iceMatLoaded = true
+  if scenetree and scenetree.findObject and scenetree.findObject('bngEarthLakeIce') then return end
+  if loadJsonMaterialsFile then pcall(loadJsonMaterialsFile, M.ICE_MATERIALS_FILE) end
+end
+
+local function createIce(key, item)
+  if not exists(item.path) then return end
+  ensureIceMaterial()
+  local o = createObject('TSStatic')
+  o:setField('shapeName', 0, item.path)
+  o:setField('collisionType', 0, 'Visible Mesh Final')
+  o:setField('decalType', 0, 'None')
+  o:setField('dynamic', 0, 'true')
+  o:setPosition(vec3(item.t.x, item.t.y, item.t.z))
+  o.canSave = false
+  o:registerObject(M.ICE_PREFIX .. key)
+  if scenetree.MissionGroup then scenetree.MissionGroup:addObject(o) end
+  local id = (o.getID and o:getID()) or (o.getId and o:getId())
+  madeIce[key] = { id = id, path = item.path, t = item.t }
+  M.iceMade = M.iceMade + 1
+  requestIceCollision(item.t)
 end
 
 -- The tile of the server's set the point is in (the nearest centre if on an edge), or nil.
@@ -252,6 +301,34 @@ local function sameTile(a, b)
   return b and a.x == b.x and a.y == b.y and a.z == b.z and a.size == b.size and a.nx == b.nx and a.ny == b.ny
     and (a.depth or M.DEPTH_M / 2) == (b.depth or M.DEPTH_M / 2)
 end
+local function sameIce(a, b)
+  if a == nil and b == nil then return true end
+  if a == nil or b == nil then return false end
+  return a.path == b.path and sameTile(a.t, b.t)
+end
+
+-- Pure: geodetic surface level (m) encoded at the end of a lake tile key ("L256_0_1_35905" -> 3590.5), or nil.
+function M.tileLevel(key)
+  local dec = type(key) == 'string' and key:match('_(-?%d+)$')
+  return dec and tonumber(dec) / 10 or nil
+end
+
+-- Pure: should standing lake tile `key` hold solid frozen ice under `state`?
+function M.isLakeFrozen(key, state)
+  if type(state) ~= 'table' or state.winter == false then return false end
+  if type(key) ~= 'string' or key:sub(1, 1) ~= 'L' then return false end
+  if state.lakeFreezeZ ~= nil then
+    local lv = M.tileLevel(key) or tonumber(state.elevM)
+    if lv ~= nil then return lv >= tonumber(state.lakeFreezeZ) end
+  end
+  if (tonumber(state.lakeShare) or 0) >= 8 then return true end
+  if type(state.lake) == 'table' and (tonumber(state.lake[2]) or 0) >= M.LAKE_SOLID_MM then
+    local lv, elev = M.tileLevel(key), tonumber(state.elevM)
+    if lv == nil or elev == nil or math.abs(lv - elev) <= 150 then return true end
+  end
+  return false
+end
+
 local function sameRiver(a, b)
   if a == b then return true end
   if not a or not b or a.flow ~= b.flow or a.kind ~= b.kind or #a.nodes ~= #b.nodes then return false end
@@ -262,9 +339,19 @@ local function replan(protectionChanged)
   if not rawWant then return end
   bump()                    -- (first: want is published below before the deletes, which can throw)
   M.riversVersion = M.riversVersion + 1
+  local waterRaw, iceWant = {}, {}
+  local rawIce = rawWant.ice or {}
+  for key, t in pairs(rawWant.tiles) do
+    if rawIce[key] and M.isLakeFrozen(key, snowState) then
+      iceWant[key] = { path = rawIce[key], t = t }
+    else
+      waterRaw[key] = t
+    end
+  end
   want = { anchorId = rawWant.anchorId, shores = rawWant.shores,
-    tiles = waterguard.blocks(rawWant.tiles, segments, M.DEPTH_M / 2),
-    rivers = waterguard.rivers(rawWant.rivers, segments) }
+    tiles = waterguard.blocks(waterRaw, segments, M.DEPTH_M / 2),
+    rivers = waterguard.rivers(rawWant.rivers, segments),
+    ice = iceWant }
   -- Synchronous removal is intentional: roads.update runs before sea.update. No old deep fluid volume may
   -- survive until after the new tunnel collision has been published, even when creations span many frames.
   for key, m in pairs(made) do
@@ -272,6 +359,13 @@ local function replan(protectionChanged)
       local o = m.id and scenetree.findObjectById(m.id); if o then o:delete() end
       made[key] = nil
       fluidDirty = true
+    end
+  end
+  for key, m in pairs(madeIce) do
+    if not sameIce(m, want.ice[key]) then
+      local o = m.id and scenetree.findObjectById(m.id); if o then o:delete() end
+      madeIce[key] = nil
+      requestIceCollision(m.t)
     end
   end
   for key, id in pairs(madeRivers) do
@@ -348,8 +442,45 @@ function M.onMessage(msg)
       shores[tostring(r[1])] = { kind = r[2], nodes = r[3] }
     end
   end
-  rawWant = { anchorId = msg.anchorId, tiles = tiles, rivers = rivers, shores = shores }
+  local ice = {}
+  for k, v in pairs(type(msg.ice) == 'table' and msg.ice or {}) do
+    if type(v) == 'string' then ice[tostring(k)] = v end
+  end
+  rawWant = { anchorId = msg.anchorId, tiles = tiles, rivers = rivers, shores = shores, ice = ice }
   replan(false)
+end
+
+local function frozenDiffers(nextState)
+  if not rawWant or not rawWant.ice or not next(rawWant.ice) then return false end
+  for key in pairs(rawWant.tiles) do
+    if rawWant.ice[key] and M.isLakeFrozen(key, nextState) ~= (want and want.ice and want.ice[key] ~= nil or false) then
+      return true
+    end
+  end
+  return false
+end
+
+function M.setSnowState(msg)
+  local nextState = type(msg) == 'table' and msg or nil
+  local changed = frozenDiffers(nextState)
+  snowState = nextState
+  if changed then replan(false) end
+end
+
+function M.setSnow(s)
+  if s == nil and snowState ~= nil then
+    local changed = frozenDiffers(nil)
+    snowState = nil
+    if changed then replan(false) end
+  end
+end
+
+function M.onTeleport()
+  if snowState ~= nil then
+    local changed = frozenDiffers(nil)
+    snowState = nil
+    if changed then replan(false) end
+  end
 end
 
 -- The server's rivers (key -> { kind, flow, nodes = { {x, y, z, width, depth}, ... } }) and their anchor, or nil.
@@ -423,6 +554,14 @@ function M.update(anchorId, player)
         made[key] = nil
       end
     end
+    for key, m in pairs(madeIce) do
+      if not (want.ice and want.ice[key]) then
+        local o = m.id and scenetree.findObjectById(m.id)
+        if o then o:delete() end
+        madeIce[key] = nil
+        requestIceCollision(m.t)
+      end
+    end
     for key, id in pairs(madeRivers) do
       if not want.rivers[key] then
         local o = scenetree.findObjectById(id)
@@ -444,6 +583,14 @@ function M.update(anchorId, player)
         missing = true
         if n >= M.CREATE_PER_FRAME then break end
         createRiver(key, r)
+        n = n + 1
+      end
+    end
+    for key, item in pairs(want.ice or {}) do
+      if not madeIce[key] then
+        missing = true
+        if n >= M.CREATE_PER_FRAME then break end
+        createIce(key, item)
         n = n + 1
       end
     end
@@ -514,6 +661,7 @@ function M.transform(xf, newAnchorId, anchor)
   if want and want.anchorId ~= newAnchorId then
     M.riversVersion = M.riversVersion + 1
     for _, t in pairs(want.tiles) do mapTile(t) end
+    for _, item in pairs(want.ice or {}) do mapTile(item.t) end
     for _, r in pairs(want.rivers) do
       for _, n in ipairs(r.nodes) do n[1], n[2], n[3] = xf:apply(n[1], n[2], n[3]) end
     end
@@ -534,6 +682,12 @@ function M.transform(xf, newAnchorId, anchor)
       o:setPosition(vec3(t.x, t.y, t.z))
     end
   end
+  for key, m in pairs(madeIce) do
+    local w = want and want.ice and want.ice[key]
+    if not w or w.t ~= m.t then mapTile(m.t) end
+    local o = m.id and scenetree.findObjectById(m.id)
+    if o then o:setPosition(vec3(m.t.x, m.t.y, m.t.z)) end
+  end
   for _, id in pairs(madeRivers) do
     local o = scenetree.findObjectById(id)
     if o then o:delete() end
@@ -548,7 +702,11 @@ function M.transform(xf, newAnchorId, anchor)
   if rawWant and rawWant.anchorId ~= newAnchorId then
     for _, t in pairs(rawWant.tiles) do
       -- With no exclusions want shares these tables and they were already mapped above.
-      local shared = false; for _, w in pairs(want and want.tiles or {}) do if w == t then shared = true; break end end
+      local shared = false
+      for _, w in pairs(want and want.tiles or {}) do if w == t then shared = true; break end end
+      if not shared then
+        for _, item in pairs(want and want.ice or {}) do if item.t == t then shared = true; break end end
+      end
       if not shared then mapTile(t) end
     end
     for key, r in pairs(rawWant.rivers) do
@@ -571,6 +729,7 @@ end
 function M.clear()
   M.riversVersion = M.riversVersion + 1
   want, rawWant = nil, nil
+  snowState = nil
   removeAll()               -- (bumps setVer first)
 end
 
@@ -578,7 +737,8 @@ end
 function M.reset()
   bump()
   M.riversVersion = M.riversVersion + 1
-  want, rawWant, made, madeRivers, riverData, madeAnchor, phys, physStale = nil, nil, {}, {}, {}, nil, nil, false
+  want, rawWant, made, madeIce, madeRivers, riverData, madeAnchor, phys, physStale = nil, nil, {}, {}, {}, {}, nil, nil, false
+  snowState = nil
   guardOwners, guardRecords, segments, fluidDirty = {}, {}, {}, false
   riverBox, riverHidden = {}, {}
 end
@@ -588,23 +748,26 @@ function M.status()
   for _ in pairs(made) do n = n + 1 end
   local w = 0
   for _ in pairs(want and want.tiles or {}) do w = w + 1 end
+  local ic = 0
+  for _ in pairs(madeIce) do ic = ic + 1 end
   local rv = 0
   for _ in pairs(madeRivers) do rv = rv + 1 end
   local guards, owners = 0, 0
   for _ in pairs(guardRecords) do guards = guards + 1 end
   for _ in pairs(guardOwners) do owners = owners + 1 end
-  return { tiles = n, want = w, guards = guards, guardOwners = owners, created = M.created, nudges = M.nudges, physMade = M.physMade,
-    phys = phys and phys.z or nil, rivers = rv, riversMade = M.riversMade, riverErrors = M.riverErrors,
-    riversHidden = M.riversHidden }
+  return { tiles = n, want = w, ice = ic, iceMade = M.iceMade, guards = guards, guardOwners = owners, created = M.created,
+    nudges = M.nudges, physMade = M.physMade, phys = phys and phys.z or nil, rivers = rv, riversMade = M.riversMade,
+    riverErrors = M.riverErrors, riversHidden = M.riversHidden }
 end
 
 -- A reloaded module (extensions.reload) deletes the tiles (and the old WaterPlane) the old one left.
 do
   if scenetree and scenetree.findClassObjects then
-    for _, cls in ipairs({ 'WaterBlock', 'WaterPlane', 'River' }) do
+    for _, cls in ipairs({ 'WaterBlock', 'WaterPlane', 'River', 'TSStatic' }) do
       for _, name in ipairs(scenetree.findClassObjects(cls) or {}) do
         if tostring(name):sub(1, #M.PREFIX) == M.PREFIX or name == 'bngEarthSea' or name == M.PHYS_NAME
-            or tostring(name):sub(1, #M.RIVER_PREFIX) == M.RIVER_PREFIX then
+            or tostring(name):sub(1, #M.RIVER_PREFIX) == M.RIVER_PREFIX
+            or tostring(name):sub(1, #M.ICE_PREFIX) == M.ICE_PREFIX then
           local o = scenetree.findObject(name)
           if o then o:delete() end
         end

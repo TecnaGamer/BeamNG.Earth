@@ -295,4 +295,70 @@ do
   T.check(scans <= 2, 'and then it settles: ' .. scans)
 end
 
+-- W6 frozen standing lakes: lakes at or above lakeFreezeZ (or heavy preset) swap WaterBlocks + phys for ice TSStatics.
+do
+  local function iceStatics()
+    local r = {}
+    for _, o in pairs(S.objects) do
+      if o.class == 'TSStatic' and tostring(o.name):sub(1, #sea.ICE_PREFIX) == sea.ICE_PREFIX then r[o.name] = o end
+    end
+    return r
+  end
+
+  T.near(sea.tileLevel('L256_0_0_35905'), 3590.5, 1e-6, 'tileLevel parses positive decimetre elevation')
+  T.near(sea.tileLevel('L256_0_0_-20'), -2.0, 1e-6, 'tileLevel parses negative decimetre elevation')
+  T.check(sea.isLakeFrozen('L256_0_0_35905', { winter = true, lakeFreezeZ = 2500 }), 'alpine lake above freeze line freezes')
+  T.check(not sea.isLakeFrozen('L256_0_0_15000', { winter = true, lakeFreezeZ = 2500 }), 'valley lake below freeze line stays open')
+  T.check(not sea.isLakeFrozen('2048_0_0', { winter = true, lakeFreezeZ = -500, lakeShare = 8 }), 'sea tiles never freeze')
+  T.check(not sea.isLakeFrozen('L256_0_0_35905', { winter = false, lakeFreezeZ = 2500 }), 'winter=false keeps lakes liquid')
+  T.check(sea.isLakeFrozen('L256_0_0_100', { winter = true, lakeShare = 8 }), 'heavy preset freezes lakes')
+
+  sea.clear(); sea.setSnowState(nil); sea.update(10, player)
+  local pLake = { x = 0, y = 0, z = 3590.0, vx = 0, vy = 0, vz = 0 }
+  sea.onMessage({
+    type = 'sea', anchorId = 10,
+    tiles = { tile('L256_0_0_35905', 0, 0, 3590.5, 256) },
+    ice = { L256_0_0_35905 = '/art/lakeice_10_L256_0_0_35905.cdae' },
+  })
+  sea.update(10, pLake); sea.update(10, pLake)
+  T.check(blocks()[sea.PREFIX .. 'L256_0_0_35905'] ~= nil and physBlock() ~= nil, 'before freeze: liquid WaterBlock and phys')
+  T.check(count(iceStatics()) == 0, 'before freeze: no ice static yet')
+
+  sea.setSnowState({ winter = true, lakeFreezeZ = 2500, elevM = 3590 })
+  T.check(blocks()[sea.PREFIX .. 'L256_0_0_35905'] == nil and physBlock() == nil, 'on freeze: liquid WaterBlock and phys removed')
+  sea.update(10, pLake)
+  local ice = iceStatics()[sea.ICE_PREFIX .. 'L256_0_0_35905']
+  T.check(ice ~= nil and sea.status().ice == 1 and sea.status().tiles == 0, 'frozen lake spawns TSStatic ice sheet')
+  T.check(ice.fields['shapeName'] == '/art/lakeice_10_L256_0_0_35905.cdae' and ice.fields['collisionType'] == 'Visible Mesh Final',
+    'ice static binds colliding CDAE shape')
+
+  sea.update(10, pLake)
+  local realPairs, scans = pairs, 0
+  pairs = function(t) scans = scans + 1; return realPairs(t) end
+  sea.update(10, pLake)
+  pairs = realPairs
+  T.check(scans <= 2, 'settled frozen lake stays within scan budget: ' .. scans)
+
+  local shiftIce = { apply = function(_, x, y, z) return x - 100, y + 50, z - 2 end }
+  sea.transform(shiftIce, 11)
+  T.check(ice.pos.x == -100 and ice.pos.y == 50 and ice.pos.z == 3588.5, 'origin rebase shifts frozen lake static')
+
+  sea.onTeleport()
+  sea.update(11, pLake)
+  T.check(count(iceStatics()) == 0 and blocks()[sea.PREFIX .. 'L256_0_0_35905'] ~= nil, 'onTeleport clears stale snowState until arrival')
+
+  sea.setSnowState({ winter = true, lakeFreezeZ = 2500, elevM = 3590 })
+  sea.update(11, pLake)
+  T.check(count(iceStatics()) == 1, 'destination snowState re-freezes lake')
+  sea.clear()
+  sea.onMessage({ type = 'sea', anchorId = 12, tiles = { tile('L256_0_0_35905', 0, 0, 3590.5, 256) }, ice = { L256_0_0_35905 = '/art/lakeice_10_L256_0_0_35905.cdae' } })
+  sea.update(12, pLake)
+  T.check(count(iceStatics()) == 0 and blocks()[sea.PREFIX .. 'L256_0_0_35905'] ~= nil, 'clear drops previous server snowState')
+
+  sea.setSnowState({ winter = true, lakeFreezeZ = 4500, elevM = 3590 })
+  sea.update(12, pLake); sea.update(12, pLake)
+  T.check(count(iceStatics()) == 0 and blocks()[sea.PREFIX .. 'L256_0_0_35905'] ~= nil, 'thawing above lake restores WaterBlock')
+  sea.clear(); sea.setSnowState(nil); sea.update(12, pLake)
+end
+
 T.done('test_sea')

@@ -13285,9 +13285,9 @@ class Connection:
                                               low_roads_xy=low_roads if seatilesmod.LOW_ROADS_ON else None)
                              + seatilesmod.plan_lakes(frame, x, y, lambda la, lo: sea.lake_at(la, lo, False),
                                                       lake_ground))
-                    def carved(la, lo):     # the river beds' level (seacarve), NaN elsewhere
-                        lv = sea.water(la, lo, wait=False)[1]
-                        return np.where(sea.outline_at(la, lo), lv, np.nan)
+                    def carved(la, lo):     # the river/water level (seacarve), NaN on uncarved dry ground
+                        dp, lv, _ = sea.water(la, lo, wait=False)
+                        return np.where((dp > 0) | sea.outline_at(la, lo), lv, np.nan)
                     rivers = riverlinesmod.plan(frame, x, y, cell_water, tiled,
                                                 lambda la, lo: dem.sample(la, lo, riverlinesmod.DEM_ZOOM),
                                                 sea.outline_at, level_at=carved, road_clear=road_clear())
@@ -13303,14 +13303,26 @@ class Connection:
                         except Exception as e:      # (no fords' water rather than no rivers)
                             log.debug("ford water: %s: %s", type(e).__name__, e)
                     shores = seacarvemod.shore_plan(frame, x, y, sea)     # (the mod's shore sound)
-                    return tiles, rivers, shores, not missing[0] and sea.warm_asked == asked
-                tiles, rivers, shores, complete = await self.loop.run_in_executor(self.s.sea_pool, plan)
+                    snow_svc = getattr(self.s, "snow", None)
+                    ice = {}
+                    if snow_svc is not None and snow_svc.winter:
+                        import lakeice as lakeicemod
+
+                        def ice_ground(la, lo):
+                            return sea.carve(la, lo, lake_ground(la, lo))
+                        ice = lakeicemod.build(frame, tiles, lambda la, lo: sea.lake_at(la, lo, False),
+                                               ice_ground, self.s.out_dir, self.s.vfs_dir, aid)
+                    return tiles, rivers, shores, ice, not missing[0] and sea.warm_asked == asked
+                tiles, rivers, shores, ice, complete = await self.loop.run_in_executor(self.s.sea_pool, plan)
                 if complete and self.sea_checked is not None and self.sea_checked[:2] == (aid, sq):
                     self.sea_checked = (aid, sq, self.sea_checked[2], True)
-                msg = ([t.to_msg() for t in tiles], [r.to_msg() for r in rivers], shores)
+                msg = ([t.to_msg() for t in tiles], [r.to_msg() for r in rivers], shores, ice)
                 if self.sea_sent is None or self.sea_sent[0] != aid or self.sea_sent[1] != msg:
                     self.sea_sent = (aid, msg)
-                    self.send({"type": "sea", "anchorId": aid, "tiles": msg[0], "rivers": msg[1], "shores": msg[2]})
+                    payload = {"type": "sea", "anchorId": aid, "tiles": msg[0], "rivers": msg[1], "shores": msg[2]}
+                    if ice:
+                        payload["ice"] = ice
+                    self.send(payload)
             except Exception as e:      # offline, no map data: no water tiles
                 log.debug("sea tiles: %s: %s", type(e).__name__, e)
             finally:
