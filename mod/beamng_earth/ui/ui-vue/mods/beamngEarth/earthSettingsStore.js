@@ -175,6 +175,8 @@ export const settingsSchema = [
     name: "Experimental", label: "settings.page.experimental",
     intro: "settings.intro.experimental",
     items: [
+      { id: "expStorefronts", type: "bool", default: false, name: "Storefronts and business signs", desc: "Show fictional storefronts and category signs at mapped businesses, malls and shopping centers. The first visit to a shopping area can take longer.",
+        note: RESTART_NOTE },
       { id: "roadSigns", type: "bool", default: true, name: "settings.item.roadSigns.name", desc: "settings.item.roadSigns.desc",
         note: RESTART_NOTE },
       { id: "expNlRoadSigns", type: "bool", default: false, name: "settings.item.expNlRoadSigns.name", desc: "settings.item.expNlRoadSigns.desc",
