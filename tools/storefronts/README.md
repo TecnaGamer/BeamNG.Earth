@@ -52,11 +52,15 @@ With storefront streaming enabled, the server looks up branded OpenStreetMap sig
 
 The index contains recognized `advertising=totem` nodes from the global QLever OSM snapshot. Coverage depends on someone mapping the sign itself. It can be refreshed offline with `python tools/storefronts/index_totems.py server/data/storefront_totems.csv`. After publishing changed data, update `STOREFRONT_VERSION`. Index data © OpenStreetMap contributors, available under the [Open Database License](https://www.openstreetmap.org/copyright).
 
+Both index tools send their QLever queries through `qlever_fetch.py`, which uses the server's `netfetch` (fixed `qlever.dev` host, one request at a time, a 128 MiB cap on the response) instead of opening the URL directly. `netfetch` imports numpy, so run the index tools with the server Python environment (the installer's `.venv`), not a bare system Python.
+
 ## Validation
 
 ```sh
 python -m unittest discover -s tools/storefronts -p test_photo_match.py
 python tools/storefronts/test_wall_observations.py
+python -m unittest discover -s tools/storefronts -p test_qlever_fetch.py
+python tools/run_tests.py test_storefrontpack test_storefrontpack_limits
 python -m unittest discover -s server/tests -p test_buildings.py -k CustomModelSuppressionTest
 ```
 
@@ -114,3 +118,13 @@ the full model to the chosen frontage. Irregular footprints, mapped drive-throug
 frontages use the procedural generator with the pack's identity and sign. An omitted chain keeps
 the built-in behavior. An optional `sites` entry places an exact GLB using `file`, `lat`, `lon`,
 and `title`. Its optional `replaces` array lists local catalog filenames superseded while active.
+
+The archive is never opened inside the world server. A separate import process copies the archive to a private
+file while hashing it, reads only that copy, checks the central directory's size and entry count before the zip
+reader builds its entry list, checks the contents list and the manifest, unpacks the files and checks each model and
+sign. Only a folder that passed is published to the cache. A model's textures count against a budget of encoded bytes
+and decoded pixels, once for each material that uses them.
+
+On Linux and macOS the import process also has CPU-time, memory and file-size limits where the system accepts them
+(a refused limit is logged). On Windows it has none of these: it is limited by the 90 second deadline, after which it
+is killed, and by the directory pre-check only.

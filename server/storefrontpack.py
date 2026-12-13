@@ -11,13 +11,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
 import sys
 import tempfile
 import threading
 import time
 import zipfile
-import zlib
 
 _pinned = ContextVar("storefront_pack_pinned", default=False)
 
@@ -27,6 +27,7 @@ _lock = threading.RLock()
 _seen = {}
 _ASSET = re.compile(r"[a-z0-9_-]{1,100}\.(glb|png)")
 _MAX_SIZE = 256 << 20
+_PACK_DIR = "pack_v3_"         # v3: the folder also holds pack.json, written by the import worker
 _RESERVED = {"CON", "PRN", "NUL", "AUX"} | {f"{prefix}{i}" for prefix in ("COM", "LPT") for i in range(10)}
 
 
@@ -111,8 +112,12 @@ _MAX_VERTICES = 200_000
 _MAX_TRIANGLES = 200_000
 _MAX_TEXTURE_DIMENSION = 4096
 _MAX_TEXTURE_PIXELS = 16 << 20
+_MAX_TEXTURE_BYTES = 16 << 20       # encoded image bytes, counted for every material that uses an image
 _MAX_SIGN_PIXELS = 4096 * 4096
 _PACK_IMPORT_SECONDS = 90
+_MAX_ENTRIES = 6000
+_MAX_DIRECTORY_BYTES = _MAX_ENTRIES * 256       # central directory: a legal entry (name <= 104) is far smaller
+_WORKER_MEMORY = 4 << 30            # address space of the import process (POSIX)
 
 
 def _index(rows, index):
@@ -154,22 +159,38 @@ def _image_pixels(image):
 
 
 def _texture_budget(doc, chunk, materials):
+    """Budget the textures before any of them is decoded.
+
+    The model decoder copies and decodes an image once for every material that uses it, so the budgets count every
+    use. Encoded bytes are summed over all uses first, from the buffer view lengths alone; then each distinct image
+    is opened once for its dimensions, and its pixels are counted again for each further use."""
     import io
     from PIL import Image
-    pixels = 0
-    for index in materials:
+    uses = []
+    encoded = 0
+    for index in sorted(materials):
         material = _index(doc.get("materials", []), index)
         tex = material.get("pbrMetallicRoughness", {}).get("baseColorTexture")
         if tex is None:
             continue
         texture = _index(doc.get("textures", []), tex["index"])
-        image = _index(doc.get("images", []), texture["source"])
+        source = texture["source"]
+        image = _index(doc.get("images", []), source)
         if "uri" in image:
             # Pack GLBs must be self-contained without a second text encoding of image data.
             raise ValueError("Storefront GLB textures must be embedded buffer views")
         _, offset, length = _view_range(doc, chunk, image["bufferView"])
-        with Image.open(io.BytesIO(memoryview(chunk)[offset:offset + length])) as img:
-            pixels += _image_pixels(img)
+        encoded += length
+        if encoded > _MAX_TEXTURE_BYTES:
+            raise ValueError("Storefront GLB exceeds encoded texture budget")
+        uses.append((source, offset, length))
+    sizes = {}
+    pixels = 0
+    for source, offset, length in uses:
+        if source not in sizes:
+            with Image.open(io.BytesIO(memoryview(chunk)[offset:offset + length])) as img:
+                sizes[source] = _image_pixels(img)
+        pixels += sizes[source]
         if pixels > _MAX_TEXTURE_PIXELS:
             raise ValueError("Storefront GLB exceeds decoded texture budget")
 
@@ -276,12 +297,128 @@ def validate_asset(path):
         raise ValueError(f"Unreadable model {path.name}") from error
 
 
-def _validate_import(stage, names, result):
-    """Decode staged assets in a fresh, time-limited process; report only status."""
+def _limit_resources():
+    """Best effort, in the worker only: cap its CPU time, address space and file size (POSIX). Windows has no such
+    limits here; there only the parent's deadline and kill and the directory pre-check apply."""
+    log = logging.getLogger("earthd.storefronts")
     try:
-        for name in names:
-            validate_asset(stage / name)
-    except Exception as error:
+        import resource
+    except ImportError:
+        log.info("Storefront pack import: no resource limits on this platform (wall-clock deadline only)")
+        return
+    for name, limit in (("RLIMIT_CPU", _PACK_IMPORT_SECONDS), ("RLIMIT_AS", _WORKER_MEMORY),
+                        ("RLIMIT_FSIZE", _MAX_SIZE)):
+        try:
+            resource.setrlimit(getattr(resource, name), (limit, limit))
+        except (AttributeError, ValueError, OSError) as error:
+            log.warning("Storefront pack import: could not set %s: %s", name, error)
+
+
+def _sha256_of(path, checkpoint=lambda: None):
+    """The digest of a pack archive, read no further than the size limit allows (checkpoint: cancellation hook)."""
+    hasher, total = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            checkpoint()
+            total += len(block)
+            if total > _MAX_SIZE:
+                raise ValueError("Pack exceeds 256 MiB")
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def _copy_archive(path, copy, digest):
+    """Copy the archive into a private file, hashing the very bytes that are copied. Everything after this reads the
+    copy, so a change to path after this point cannot reach the parser."""
+    hasher, total = hashlib.sha256(), 0
+    with path.open("rb") as src, copy.open("wb") as dst:
+        for block in iter(lambda: src.read(1 << 20), b""):
+            total += len(block)
+            if total > _MAX_SIZE:
+                raise ValueError("Pack exceeds 256 MiB")
+            hasher.update(block)
+            dst.write(block)
+    if hasher.hexdigest() != digest:
+        raise ValueError("Pack changed during import")
+
+
+def _check_directory(stream):
+    """Refuse a zip whose central directory is too large before zipfile builds its entry list.
+
+    zipfile reads every entry the directory's byte size covers, whatever count the end record gives, so both the
+    declared count and the directory's size are limited. The end record is found the way zipfile finds it, with the
+    ZIP64 record when the 16 and 32-bit fields say so."""
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    start = max(0, size - (0xFFFF + 22))
+    stream.seek(start)
+    tail = stream.read()
+    at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or len(tail) - at < 22:
+        raise ValueError("BadZipFile: no end of central directory")
+    _, _, _, _, total, directory, _, _ = struct.unpack_from("<4s4H2LH", tail, at)
+    if total == 0xFFFF or directory == 0xFFFFFFFF:
+        position = start + at - 20
+        if position >= 0:
+            stream.seek(position)
+            locator = stream.read(20)
+            if locator[:4] == b"PK\x06\x07" and len(locator) == 20:
+                stream.seek(struct.unpack_from("<Q", locator, 8)[0])
+                record = stream.read(56)
+                if record[:4] != b"PK\x06\x06" or len(record) < 56:
+                    raise ValueError("BadZipFile: bad ZIP64 end record")
+                total, directory = struct.unpack_from("<QQ", record, 32)
+    if total > _MAX_ENTRIES or directory > _MAX_DIRECTORY_BYTES:
+        raise ValueError("Invalid storefront pack contents")
+
+
+def _extract_and_validate(path, stage, digest):
+    """The one place that opens an untrusted archive; it runs in the import worker, never in the server.
+
+    Copies the archive to a private file (checking its digest on the way), checks the directory size, then the
+    contents list, copies the assets into stage, checks each of them and the manifest, and leaves the manifest
+    beside the assets. Nothing is published from here."""
+    with tempfile.TemporaryDirectory(dir=stage.parent) as private:
+        copy = Path(private) / "pack.zip"
+        _copy_archive(path, copy, digest)
+        with copy.open("rb") as stream:
+            _check_directory(stream)
+            archive = zipfile.ZipFile(stream)
+            with archive:
+                files = archive.infolist()
+                if (len(files) > _MAX_ENTRIES or sum(f.file_size for f in files) > _MAX_SIZE
+                        or len({f.filename for f in files}) != len(files)
+                        or any(Path(f.filename).stem.upper() in _RESERVED for f in files)
+                        or any(f.filename != "pack.json" and not _ASSET.fullmatch(f.filename) for f in files)
+                        # Only regular files: a symlink or device entry carries its target as data.
+                        or any(stat.S_IFMT(f.external_attr >> 16) not in (0, stat.S_IFREG) for f in files)):
+                    raise ValueError("Invalid storefront pack contents")
+                try:
+                    manifest = archive.getinfo("pack.json")
+                except KeyError:
+                    raise ValueError("Storefront pack has no pack.json") from None
+                if manifest.file_size > _MAX_JSON_BYTES:
+                    raise ValueError("Oversized storefront manifest")
+                raw = archive.read(manifest)
+                data = json.loads(raw)
+                names = []
+                for f in files:
+                    if f.filename != "pack.json":
+                        names.append(f.filename)
+                        with archive.open(f) as src, (stage / f.filename).open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+    (stage / "pack.json").write_bytes(raw)
+    for name in names:
+        validate_asset(stage / name)
+    Pack(digest, stage, data)
+
+
+def _import_worker(path, stage, digest, result):
+    """Entry point of the import process: report only a status."""
+    _limit_resources()
+    try:
+        _extract_and_validate(path, stage, digest)
+    except BaseException as error:
         result.send((False, f"{type(error).__name__}: {error}"[:500]))
     else:
         result.send((True, ""))
@@ -289,13 +426,13 @@ def _validate_import(stage, names, result):
         result.close()
 
 
-def _validate_staged(stage, names):
-    if not names:
-        return
+def _import_staged(path, stage, digest):
+    """Open, check and unpack the archive in a fresh, resource- and time-limited process; the server only waits for
+    its status. On return stage holds the checked assets and pack.json."""
     from multiprocessing import get_context
     ctx = get_context("spawn")
     received, sent = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=_validate_import, args=(stage, names, sent))
+    worker = ctx.Process(target=_import_worker, args=(path, stage, digest, sent))
     try:
         worker.start()
         sent.close()
@@ -310,7 +447,10 @@ def _validate_staged(stage, names):
                 if remaining <= 0:
                     raise ValueError("Storefront pack validation timed out")
                 if received.poll(min(.04, remaining)):
-                    ok, error = received.recv()
+                    try:
+                        ok, error = received.recv()
+                    except (EOFError, OSError):
+                        ok, error = False, "Storefront pack import stopped early"
                     break
         if not ok:
             raise ValueError(error)
@@ -329,7 +469,7 @@ def _validate_staged(stage, names):
 def _import_lock(cache, digest, wait=95):
     """One cold extraction/validation per digest. Closing the descriptor also releases the lock on process exit."""
     # Leave the tiny lock file in place: unlinking it while another process waits can split the lock on Unix.
-    lock = cache / ("pack_v2_" + digest + ".lock")
+    lock = cache / (_PACK_DIR + digest + ".lock")
     deadline = time.monotonic() + wait
     import v2host
     import xproc
@@ -359,47 +499,40 @@ def _import_lock(cache, digest, wait=95):
         yield
 
 
+def _read_manifest(folder):
+    """The manifest of a validated pack folder, read within its size limit."""
+    with (folder / "pack.json").open("rb") as stream:
+        raw = stream.read(_MAX_JSON_BYTES + 1)
+    if len(raw) > _MAX_JSON_BYTES:
+        raise ValueError("Oversized storefront manifest")
+    return json.loads(raw)
+
+
 def _load(path, root):
+    """The pack for an archive. This process never opens the archive as a zip: it checks the file's size, hashes it
+    and, for a digest not yet published, has the import worker open, unpack and check it. Only a folder the worker
+    checked is published, and later loads read the published folder."""
     import xproc
 
     xproc.check_cancel()
-    with path.open("rb") as stream, zipfile.ZipFile(stream) as archive:
+    with path.open("rb") as stream:
         if os.fstat(stream.fileno()).st_size > _MAX_SIZE:
             raise ValueError("Pack exceeds 256 MiB")
-        stream.seek(0)
-        hasher = hashlib.sha256()
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            xproc.check_cancel()
-            hasher.update(block)
-        digest = hasher.hexdigest()
-        cache = root / "threedmr_cache"
-        dest = cache / ("pack_v2_" + digest)
-        files = archive.infolist()
-        if (len(files) > 6000 or sum(f.file_size for f in files) > _MAX_SIZE
-                or len({f.filename for f in files}) != len(files)
-                or any(Path(f.filename).stem.upper() in _RESERVED for f in files)
-                or any(f.filename != "pack.json" and not _ASSET.fullmatch(f.filename) for f in files)):
-            raise ValueError("Invalid storefront pack contents")
-        if archive.getinfo("pack.json").file_size > 4 << 20:
-            raise ValueError("Oversized storefront manifest")
-        data = json.loads(archive.read("pack.json"))
-        if not dest.is_dir():
-            cache.mkdir(parents=True, exist_ok=True)
-            with _import_lock(cache, digest):
-                # A different tile/server process may have atomically published while we waited.
-                if not dest.is_dir():
-                    with tempfile.TemporaryDirectory(dir=cache) as tmp:
-                        stage = Path(tmp) / "assets"
-                        stage.mkdir()
-                        for f in files:
-                            xproc.check_cancel()
-                            if f.filename != "pack.json":
-                                with archive.open(f) as src, (stage / f.filename).open("wb") as dst:
-                                    shutil.copyfileobj(src, dst)
-                        _validate_staged(stage, [f.filename for f in files if f.filename != "pack.json"])
-                        Pack(digest, stage, data)
-                        stage.rename(dest)
-    return Pack(digest, dest, data)
+    digest = _sha256_of(path, xproc.check_cancel)
+    cache = root / "threedmr_cache"
+    dest = cache / (_PACK_DIR + digest)
+    if not dest.is_dir():
+        cache.mkdir(parents=True, exist_ok=True)
+        with _import_lock(cache, digest):
+            # A different tile/server process may have atomically published while we waited.
+            if not dest.is_dir():
+                with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                    stage = Path(tmp) / "assets"
+                    stage.mkdir()
+                    _import_staged(path, stage, digest)
+                    Pack(digest, stage, _read_manifest(stage))
+                    stage.rename(dest)
+    return Pack(digest, dest, _read_manifest(dest))
 
 
 def snapshot(root):
@@ -435,8 +568,7 @@ def snapshot(root):
         # This is not a malformed pack. Keep the prior revision and retry on the next lookup.
         with _lock:
             return _seen.get(root, (None, None))[1]
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError, OverflowError, EOFError, zlib.error,
-            zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError, OverflowError, EOFError) as error:
         logging.getLogger("earthd.storefronts").warning("Could not load %s: %s", path, error)
         with _lock:
             pack = _seen.get(root, (None, None))[1]

@@ -11,7 +11,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "server"))
 sys.path.insert(0, str(HERE))
 import index_entrances  # noqa: E402
-import index_totems  # noqa: E402
 import netfetch  # noqa: E402
 import qlever_fetch  # noqa: E402
 
