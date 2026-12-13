@@ -801,6 +801,106 @@ do
     roads.update(gov, 2)
   end
 
+  -- non-finite keys (tq507, Codex PR #1630 r1 P2): a NaN car position (seen in game) makes every key NaN. Dev's
+  -- per-pop scan then takes the queue head with the +inf start key and asks for the 'mid' lane; the selection
+  -- must give the same picks and lanes (the governor never sees a NaN key's 'near'), so the frame keeps the
+  -- per-pop scan. 20 centred meshes, the car stopped (no orderDir), three admitted, the fourth refused.
+  do
+    local nkeys, madeN = {}, {}
+    for i = 1, 20 do
+      local k = (59 + i) .. '_0'
+      nkeys[i] = k
+      files['/t/n' .. i .. '.json'] = '{ chunks = { }, road = { shape = "/t/road_n' .. i .. '.cdae", pos = { 0, 0, 0 } } }'
+      roads.onTile({ anchorId = 2, key = k, path = '/t/n' .. i .. '.json', n = 0 }, 2)
+      tilesUp['2:' .. k].cx, tilesUp['2:' .. k].cy = 1000 - 40 * i, 0     -- (finite keys: the last queued is nearest)
+    end
+    local realCreateN = createObject
+    createObject = function(class)
+      local o = realCreateN(class)
+      if class == 'TSStatic' then madeN[#madeN + 1] = o end
+      return o
+    end
+    local g = { n = 0, lanes = {} }
+    function g:try(_, lane) self.n = self.n + 1; self.lanes[#self.lanes + 1] = tostring(lane); return self.n <= 3 end
+    function g:charge() end
+    function g:chargeMotion() end
+    local pos0 = still.pos
+    still.pos = vec3(0 / 0, 0 / 0, 0.5)
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 16, false
+    local ok, err = pcall(roads.update, g, 2)
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+    still.pos = pos0
+    createObject = realCreateN
+    local names = {}
+    for i, o in ipairs(madeN) do names[i] = (o.fields.shapeName or ''):match('road_(n%d+)') end
+    T.check(ok, 'NaN car position: the frame runs (' .. tostring(err) .. ')')
+    T.check(#names == 3 and names[1] == 'n1' and names[2] == 'n2' and names[3] == 'n3',
+      'NaN car position: three made from the queue head, as dev (' .. table.concat(names, ',') .. ')')
+    T.check(#g.lanes == 4 and g.lanes[1] == 'mid' and g.lanes[2] == 'mid' and g.lanes[3] == 'mid' and g.lanes[4] == 'mid',
+      "NaN car position: every pick asks for dev's 'mid' lane (" .. table.concat(g.lanes, ',') .. ')')
+    for i = 1, 20 do roads.onDrop({ anchorId = 2, key = nkeys[i] }) end
+    roads.update(gov, 2)
+  end
+
+  -- mixed keys: NaN (a tile centre gone NaN), 1e9 (a tile with no centre) and finite ones in one queue. The
+  -- pure order and the walk loop pop exactly what repeated nextWalk pops, with the same lanes, and nothing raises
+  -- (table.sort's "invalid order function" with an inconsistent comparator)
+  do
+    local mkeys, madeM, shapeOf = {}, {}, {}
+    for i = 1, 24 do
+      local k = (79 + i) .. '_0'
+      mkeys[i] = k
+      shapeOf['2:' .. k] = '/t/road_m' .. i .. '.cdae'
+      files['/t/m' .. i .. '.json'] = '{ chunks = { }, road = { shape = "' .. shapeOf['2:' .. k] .. '", pos = { 0, 0, 0 } } }'
+      roads.onTile({ anchorId = 2, key = k, path = '/t/m' .. i .. '.json', n = 0 }, 2)
+      local t = tilesUp['2:' .. k]
+      if i % 3 == 0 then t.cx, t.cy = 0 / 0, 0                -- NaN
+      elseif i % 3 == 1 then t.cx, t.cy = nil, nil            -- 1e9
+      else t.cx, t.cy = 30 * ((i * 7) % 11), 0 end            -- finite (with ties)
+    end
+    local wq
+    for i = 1, 60 do
+      local n, v = debug.getupvalue(roads._selBuild, i)
+      if not n then break end
+      if n == 'walkQ' then wq = v end
+    end
+    local copy, exp, expLanes = {}, {}, {}
+    for i, e in ipairs(wq) do copy[i] = e end
+    while #copy > 0 do
+      local i, k = roads.nextWalk(copy)
+      exp[#exp + 1] = copy[i].key
+      expLanes[#expLanes + 1] = (k and k > roads.NEAR_FIRST_M) and 'mid' or 'near'
+      table.remove(copy, i)
+    end
+    T.check(#exp == 24, 'mixed keys setup: 24 queued (' .. #exp .. ')')
+    local okO, ord = pcall(roads._selOrder, wq)
+    local sameO = okO and #ord == #exp
+    if sameO then for i = 1, #exp do if ord[i].key ~= exp[i] then sameO = false end end end
+    T.check(sameO, 'mixed NaN/1e9/finite keys: the pure order is the repeated nextWalk order (' .. tostring(okO or ord) .. ')')
+    local realCreateM = createObject
+    createObject = function(class)
+      local o = realCreateM(class)
+      if class == 'TSStatic' then madeM[#madeM + 1] = o end
+      return o
+    end
+    local g = { lanes = {} }
+    function g:try(_, lane) self.lanes[#self.lanes + 1] = tostring(lane); return true end
+    function g:charge() end
+    function g:chargeMotion() end
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 0, false
+    local ok, err = pcall(roads.update, g, 2)
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+    createObject = realCreateM
+    local sameM, sameL = ok and #madeM == #exp, ok and #g.lanes == #expLanes
+    if sameM then for i = 1, #exp do if madeM[i].fields.shapeName ~= shapeOf[exp[i]] then sameM = false end end end
+    if sameL then for i = 1, #expLanes do if g.lanes[i] ~= expLanes[i] then sameL = false end end end
+    T.check(ok, 'mixed NaN/1e9/finite keys: the frame runs (' .. tostring(err) .. ')')
+    T.check(sameM, 'mixed NaN/1e9/finite keys: the walk loop makes them in the repeated nextWalk order (' .. #madeM .. ' made)')
+    T.check(sameL, 'mixed NaN/1e9/finite keys: the same lanes as repeated nextWalk (' .. table.concat(g.lanes, ',') .. ')')
+    for i = 1, 24 do roads.onDrop({ anchorId = 2, key = mkeys[i] }) end
+    roads.update(gov, 2)
+  end
+
   -- shrink: a queue that got smaller between frames (drops) leaves no stale selection entries - every live
   -- mesh is made exactly once, in key order, and nothing nil or duplicated is popped
   do

@@ -3165,7 +3165,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   -- not change within the frame. The selection is built only once the frame has admitted more than one mesh - a
   -- single-import, budget-blocked or idle frame pays one linear scan, not a sort - and the car's position is read
   -- inside nextWalk / playerIn when there is work, not up front. Small queues keep the per-pop scan.)
-  local sortQ = false
+  local sortQ = false         -- (false: the per-pop scan; true: the selection is live; 'off': not this frame)
   local admitted = 0
   local forced = nil
   if #walkQ > 0 and sinceUrgent >= M.URGENT_EVERY_FRAMES and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
@@ -3181,7 +3181,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     -- shares with the far tiles while they wait)
     local idx, key, nearest = forced, nil, nil
     if not idx then
-      if sortQ then
+      if sortQ == true then
         idx, key = M._selPeek(nil)
       else
         idx, key, nearest = M.nextWalk(walkQ)
@@ -3194,22 +3194,24 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     -- tokens while due work waits, keeps them from the far tiles. Under the selection the remaining due entries
     -- are counted and updated on every removal, forced ones included: a removed mesh no longer reserves budget
     -- against the far tiles.)
-    local due = M.DUE and (sortQ and M._selDue() or (nearest ~= nil and nearest <= M.dueReach(lastSpeed)))
+    local due = M.DUE and (sortQ == true and M._selDue() or (nearest ~= nil and nearest <= M.dueReach(lastSpeed)))
     if due and not dueSaid and gov.setDue then gov:setDue(true); dueSaid = true end
     if not forced and not gov:try(kind, lane) then
       if due and gov.reserve then gov:reserve(kind) end
       break
     end
     -- (the selection is built when the frame's second mesh is admitted, not the first: until then the linear
-    -- scan is cheaper, and a frame that admits a single mesh never sorts)
-    if not sortQ and admitted >= 1 and #walkQ > M.WALK_SORT_MIN and M._playerNow() ~= nil then
-      M._selBuild()
-      sortQ = true
-      idx, key = M._selPeek()
-      if not idx then break end
+    -- scan is cheaper, and a frame that admits a single mesh never sorts. selBuild refuses a frame with no car,
+    -- a non-finite car position or a NaN key - 'off': this frame keeps the per-pop scan, as dev)
+    if sortQ == false and admitted >= 1 and #walkQ > M.WALK_SORT_MIN then
+      sortQ = M._selBuild() or 'off'
+      if sortQ == true then
+        idx, key = M._selPeek()
+        if not idx then break end
+      end
     end
     local q
-    if sortQ then
+    if sortQ == true then
       q = M._selPop()
     else
       q = table.remove(walkQ, idx)
@@ -3619,23 +3621,38 @@ end
 -- Pure: the entries of q in the selection's pop order (what the walk loop computes once a frame instead of
 -- scanning per pop), the queue's nearest (min rk of the non-behind entries), and the full-precision keys aligned
 -- with the order (keys: after the render/drive adjustments, the lane test). Exact key ties keep the queue's
--- order. The M.update loop's selBuild is this over walkQ, plus the removal bookkeeping (rev / posOf).
+-- order. The M.update loop's selBuild is this over walkQ, plus the removal bookkeeping (rev / posOf). A
+-- non-finite car position or any NaN key (a NaN car position has been seen in game): the order is the repeated
+-- nextWalk one itself, as selBuild refuses such a frame (NaN compares false both ways: no sort order exists).
 function M._selOrder(q)
   local p, dir = playerNow(), orderDir
   if not p or #q == 0 then return q, nil, nil end
   local n = #q
   local ord, ks, rs = {}, {}, {}
   local nearest = nil
+  local finite = p.x - p.x == 0 and p.y - p.y == 0
   for i = 1, n do
     local k, rk, behind = walkEntryKey(q[i], p, dir, i == 1)
     ord[i], ks[i], rs[i] = i, k, rk
+    if k ~= k or rk ~= rk then finite = false end
     if not behind and (not nearest or rk < nearest) then nearest = rk end
+  end
+  local out, keys = {}, {}
+  if not finite then
+    local live = {}
+    for i = 1, n do live[i] = q[i] end
+    local _, _, nearest0 = M.nextWalk(live)
+    while #live > 0 do
+      local i, k = M.nextWalk(live)
+      out[#out + 1], keys[#keys + 1] = live[i], k
+      table.remove(live, i)
+    end
+    return out, nearest0, keys
   end
   table.sort(ord, function(a, b)
     local ka, kb = ks[a], ks[b]
     return ka < kb or (ka == kb and a < b)      -- (exact ties by original queue order)
   end)
-  local out, keys = {}, {}
   for oi = 1, n do
     local i = ord[oi]
     out[oi], keys[oi] = q[i], ks[i]
@@ -3645,9 +3662,12 @@ end
 
 -- Builds the frame's selection over walkQ (called once a mesh has been admitted). Trims the scratch arrays to the
 -- live count first: a queue that shrank between frames (a drop, a teleport, a level reset) must not leave stale
--- entries for the sort to pick up.
+-- entries for the sort to pick up. Returns true when built; false (nothing kept) with no car, a non-finite car
+-- position or any NaN key: NaN compares false both ways, so no sort order matches dev's per-pop scan (which
+-- keeps the queue head with its +inf start key there, the 'mid' lane); that frame keeps the per-pop scan.
 selBuild = function()
   local p, dir = playerNow(), orderDir
+  if not p or p.x - p.x ~= 0 or p.y - p.y ~= 0 then return false end
   local n = #walkQ
   selN, selPos, peekPos = n, 1, nil
   -- (trim every scratch array to the live count, not just to #sel: after a selClear #sel is 0 and a longer
@@ -3661,6 +3681,7 @@ selBuild = function()
   for i = 1, n do
     local e = walkQ[i]
     local k, rk, behind = walkEntryKey(e, p, dir, i == 1)
+    if k ~= k or rk ~= rk then selClear(); return false end
     ordS[i], keyS[i], rkS[i] = i, k, rk
     rev[e] = i
     if not behind and rk <= selDueReach then dueN = dueN + 1; e.due = true else e.due = nil end
@@ -3676,6 +3697,7 @@ selBuild = function()
     posOf[e] = oi
   end
   M.selBuilt = (M.selBuilt or 0) + 1      -- (diagnostics; the tests: built at most once a frame)
+  return true
 end
 
 -- The selection's next entry as a walkQ index, with its full-precision ranking key (the lane test). Skips entries
