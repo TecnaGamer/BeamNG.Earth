@@ -354,6 +354,13 @@ class KeptFitTest(unittest.TestCase):
         self.assertIsNone(gg._occluder_stamps(md, [gg.mapcells.cell_of(48.8566, 2.3522)]))
         self.assertIsNotNone(gg._occluder_stamps(md, [self.key]))
 
+    def test_no_kept_fits_in_the_lands_departments_area(self):
+        # (Hong Kong's buildings take the Lands Department's heights once its records are on disk, as France's)
+        md = self._md()
+        md.hkbuildings = object()
+        self.assertIsNone(gg._occluder_stamps(md, [gg.mapcells.cell_of(22.3193, 114.1694)]))
+        self.assertIsNotNone(gg._occluder_stamps(md, [self.key]))
+
 
 class ReadyTest(unittest.TestCase):
     def setUp(self):

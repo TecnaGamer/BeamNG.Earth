@@ -827,6 +827,84 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(b.message()["areas"][0]["msg"], "")
         self.assertEqual(src.disk, set(cells))
 
+    def test_hong_kongs_measured_buildings_are_steps_of_their_own_as_frances_are(self):
+        """The Lands Department's heights (hkbuildings.py) follow bdtopo's flow: a step per buildings cell in Hong Kong,
+        counted under its own name and host in the estimate; one that cannot be had is short (the cell's map data
+        stored, asked again later) and done once the records are on disk."""
+        s = StubServer()
+
+        class Src:
+            def __init__(self):
+                self.disk, self.calls = set(), []
+                self.fail = netfetch.HostUnavailable("down", "u", "portal.csdi.gov.hk")
+
+            def wanted(self, key):
+                return True
+
+            def on_disk(self, key):
+                return tuple(key) in self.disk
+
+            def load(self, key, kind="demand", raise_errors=False):
+                self.calls.append((tuple(key), kind, raise_errors))
+                if self.fail is not None:
+                    raise self.fail
+                self.disk.add(tuple(key))
+        s.mapdata.hkbuildings = src = Src()
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        hk = [st for st in steps if st[0] == "hkbuildings"]
+        cells = sorted({st[1:4] for st in steps if st[0] == "cell"})
+        self.assertEqual(sorted(st[1:4] for st in hk), cells, "one per buildings cell")
+        p = a.plan(*BOX)
+        self.assertEqual(p["missing"], sum(1 for st in steps if st[0] in ("cell", "dem", "hkbuildings")))
+        self.assertIn(["portal.csdi.gov.hk", len(hk)], [[h, r] for h, r, _d in p["hosts"]])
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a.start()
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            a.close()
+        self.assertIn("Hong Kong's measured buildings:", a.message()["areas"][0]["msg"])
+        self.assertEqual({(c[1], c[2]) for c in src.calls}, {("predownload", True)})
+        self.assertEqual(len(s.mapdata.got), sum(1 for st in steps if st[0] == "cell"), "the cells' data stored")
+        src.fail = None
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(src.disk, set(cells))
+
+    def test_hkbuildings_load_says_why_for_a_saved_area(self):
+        """hkbuildings.Source.load(raise_errors=True) raises the request's error (the area's note says why); without
+        it None as before; on_disk tells a kept record set (an empty one too) without reading it."""
+        import hkbuildings
+        import mapcells
+
+        class Down:
+            def get(self, url, **kw):
+                raise netfetch.HostUnavailable("down", url, "portal.csdi.gov.hk")
+        with tempfile.TemporaryDirectory() as d:
+            src = hkbuildings.Source(d, Down())
+            key = mapcells.cell_of(22.2967, 114.2696)       # (in Hong Kong)
+            self.assertTrue(src.wanted(key))
+            with netfetch.stale_ok(True):
+                self.assertIsNone(src.load(key, "predownload"))
+                with self.assertRaises(netfetch.HostUnavailable):
+                    src.load(key, "predownload", raise_errors=True)
+            self.assertFalse(src.on_disk(key))
+
+    def test_the_stamp_names_both_measured_buildings_folders(self):
+        import mapdata as mapdatamod
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdatamod.MapData(d, fetcher=netfetch.Fetcher(offline=True))
+            self.addCleanup(md.close)
+            s = StubServer()
+            s.mapdata = md
+            a = areas.Areas(self.tmp.name, s)
+            area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
+            v = a.validity(area)
+            self.assertIsNotNone(v)
+            md.hkbuildings.dir = os.path.join(d, "hkbuildings", "v2")
+            self.assertNotEqual(a.validity(area), v)
+
     def test_a_queued_area_says_what_it_waits_for(self):
         """One area downloads at a time: one queued behind another says so, and a running one held by live play
         says that (GitHub #1573: "Queued" and nothing else)."""
