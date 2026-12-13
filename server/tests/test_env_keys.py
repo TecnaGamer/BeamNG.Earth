@@ -275,6 +275,7 @@ ENV_INVENTORY = {
     "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_JOBTRACE_RUN": (ROUTE, "jobtrace.py: the trace's run id, made by its first process and inherited by its workers; records only"),
     "BNGE_SHORT_CLIMB": (ROUTE, "roads.py (tq408, set by no start): GeoTracker's short-retry climb; only when a short road tile is built again, never what; stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_DEM_LEDGER_KEY": (ROUTE, "demledger.py (tq334): the session answer ledger's loopback port and per-start secret, set by earthd's start only with a token (whose keys are per start already) and inherited by its workers; which process answers, never what is kept; masked in reports by its name"),
     # --- keyed ---
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
     "BNGE_3DMR_NO_REPOSITION": (KEYED, "threedmr: skips the model's repositioning (model placement)"),
@@ -398,9 +399,10 @@ IGNORED_UNREAD = {
     "BNGE_SHARE_PORT": "retired (no reader left)",
     "BNGE_MCP_URL": "read by tools/mcp.py only (a dev tool, not the server)",
 }
-# Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one).
+# Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one
+# but BNGE_DEM_LEDGER_KEY, and only in a tokened session, whose keys are the start's own anyway).
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
-                       "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB"})
+                       "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
@@ -631,6 +633,24 @@ class BridgeLaneKeyTest(unittest.TestCase):
                 self.assertEqual(blockcache.env_key(), unset, value)
         with mock.patch.dict(os.environ, dict(base, BNGE_BRIDGE_LANE="0", BNGE_SOME_OUTPUT_SETTING="1"), clear=True):
             self.assertNotEqual(blockcache.env_key(), unset, "another BNGE_ setting still keyed")
+
+
+class DemLedgerKeyTest(unittest.TestCase):
+    """tq334's ledger variable (demledger.ENV, "port:secret", new each start) enters no terrain block or chunk key and no
+    place note's name: set or unset, one blockcache.env_key(), so a tokened start's notes are not a new set per start
+    and the secret is never in a key (design check P2-1)."""
+
+    def test_ledger_env_keys_as_unset(self):
+        import blockcache
+        import demledger
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+        for value in ("40000:" + "ab" * 32, "1:" + "00" * 32, ""):
+            with mock.patch.dict(os.environ, dict(base, **{demledger.ENV: value}), clear=True):
+                self.assertEqual(blockcache.env_key(), unset, value)
+                self.assertNotIn(demledger.ENV, repr(blockcache.env_key()))
+        self.assertIn(demledger.ENV, blockcache._ENV_IGNORED)
 
 
 class ElevationKeyTest(unittest.TestCase):
