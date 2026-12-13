@@ -134,6 +134,24 @@ class OuterCurbTest(unittest.TestCase):
             cosang = (d[1:] * d[:-1]).sum(1) / np.maximum(np.hypot(*d[1:].T) * np.hypot(*d[:-1].T), 1e-9)
             self.assertGreater(float(cosang.min()), 0.0, "no sharp turn: a rounded corner, not a stub")
 
+    def test_a_tangential_entry_gets_its_corner_outside_the_ring(self):
+        # a divided approach's one-way half joins the ring almost along it (GitHub #1702, Larnaca): 7.15 m along it is
+        # still on the ring, so the corner must end where the road is OUTER_JOIN_M past the ring's edge, not 7.15 m along
+        rs = ring_with_entries(entries=(0.0, math.pi / 2, math.pi))
+        del rs[3]                                           # (the radial entry at 0: the slip road below joins there)
+        s = np.arange(0.0, 62.0, 2.0)
+        slip = np.stack([11.7 + s * s / 80.0, -s, np.zeros(len(s))], 1)
+        rs.append(("slip", roads.Spec(4.0, "paved", True, "primary", True, dir=1), slip, 0.0))
+        f = islands.find(rs)[0]
+        runs = roundabouts.outer_curbs(f, rs, roads.offset_polyline, roads.densify)
+        self.assertTrue(runs)
+        for run in runs:
+            off = np.abs(np.hypot(run[:, 0], run[:, 1]) - 11.7)
+            self.assertGreater(float(off.min()), 3.15 - 0.1, "no curb inside the ring's carriageway")
+        ends = np.array([p for run in runs for p in (run[0, :2], run[-1, :2])])
+        to_slip = roundabouts._dist_to_line(ends, slip[:, :2])
+        self.assertTrue(np.any(np.abs(to_slip - 2.0) < 0.2), "a run still turns to meet the slip road's edge")
+
     def test_no_curb_without_a_town(self):
         _rs, _f, runs = self.runs(town=False)
         self.assertEqual(runs, [])
