@@ -35,6 +35,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Map-data pages from the French road service that come back malformed are now rejected instead of being saved as an empty area, and a page that fails once but succeeds on retry no longer marks the area as incomplete; this may reduce missing roads in France on slow connections.
 - Roads that OpenStreetMap still marks as under construction (or only proposed) near a railway should now be left out as intended, instead of being drawn as finished roads; a road still tagged construction in OpenStreetMap may be left out even if it is already open. Areas already built may keep the old look until they are rebuilt. Checked on one area by comparing the map data, not seen in a game yet; hard to confirm everywhere.
 - Railway level crossings, overhead line masts (with catenary switched on) and German signposts that OpenStreetMap maps should now also appear in busy road areas where a motorway or main road changes its number of lanes; such areas lost them before. Roads and railways near them are built again once after the update. Not seen in a game yet; found in a code review.
+- **Dense railway tiles whose lean track collider splits into extra parts should no longer build full-detail track collision.** When a tile's railway collision mesh split past 65,535 vertices into `railcol2` or `railcol3`, those overflow parts were created with visible-mesh collision and could leave the drawn `rail` meshes colliding when `railcol` itself was absent. All split railway collider parts now use `Collision Mesh` and keep the drawn track meshes visual-only. Covered by mod unit tests; not confirmed in the game yet.
 
 ### Behind the scenes
 - Road and lane data cached by earlier versions is rebuilt once after this update, and road and lane data from earlier versions should no longer be mixed with the new data. Not seen in a game yet; found in a code review.
@@ -68,8 +69,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 
 ### Behind the scenes
 - **Job trace (internal diagnostic tool, off by default).** Setting `BNGE_JOBTRACE` to an absolute folder makes the world server write a trace of its build jobs there, used to measure where world generation time goes. Nothing is traced or written unless it is set, and it does not change what is built.
-### Fixed
-- **Dense railway tiles whose lean track collider splits into extra parts should no longer build full-detail track collision.** When a tile's railway collision mesh split past 65,535 vertices into `railcol2` or `railcol3`, those overflow parts were created with visible-mesh collision and could leave the drawn `rail` meshes colliding when `railcol` itself was absent. All split railway collider parts now use `Collision Mesh` and keep the drawn track meshes visual-only. Covered by mod unit tests; not confirmed in the game yet.
 
 ## 1.11.2 beta (2026-12-06)
 
