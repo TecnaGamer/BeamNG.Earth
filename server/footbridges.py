@@ -173,10 +173,10 @@ def _open_railing(mesh, edge, height, outer, stations, posts, material):
         mesh.strip(c, d, 0., .05, v, material, up)
         mesh.strip(a, b, 0., .05, v, material, -up)
     if len(posts):
-        centres = np.column_stack([np.interp(posts, stations, edge[:, i]) for i in range(2)])
-        sideways = np.column_stack([np.interp(posts, stations, outer[:, i]) for i in range(2)])
+        centres = np.column_stack([dnp.interp(posts, stations, edge[:, i]) for i in range(2)])
+        sideways = np.column_stack([dnp.interp(posts, stations, outer[:, i]) for i in range(2)])
         sideways /= np.maximum(dnp.norm(sideways, axis=1), 1e-9)[:, None]
-        base = np.interp(posts, stations, height)
+        base = dnp.interp(posts, stations, height)
         mesh.boxes(centres, np.c_[sideways[:, 1], -sideways[:, 0]], sideways, r, r, base, base + PARAPET_H, material)
 
 
