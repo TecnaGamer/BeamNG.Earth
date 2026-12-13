@@ -136,12 +136,25 @@ M.TREE_GROUPS = {
   cypress = true, olive = true, holm_oak = true, leafoff_n = true, leafoff_s = true,
 }
 
--- Pure: whether an item in `near` distance collides (groups not in NO_COLLIDE, excluding saplings < TREE_SOLID_MIN_M).
-function M.itemCollidable(group, height)
+local SCALE_MIN, SCALE_MAX = 0.3, 2.5      -- (M.pick's scale limits: an item is drawn at its mesh's height times these)
+
+-- Pure: is a tree row of height h, drawn with a mesh meshH m tall (M.pick's third value), a sapling (not solid)? By
+-- the height it is DRAWN at, as M.pick scales it (h, held to SCALE_MIN .. SCALE_MAX of the mesh), not the row's:
+-- a 4.0 m regional poplar draws the 16.5 m mesh at the 0.3 floor, 4.95 m (tq507, Codex P2).
+function M.isSapling(h, meshH)
+  h, meshH = tonumber(h), tonumber(meshH)
+  if not h or not meshH then return false end
+  return math.max(SCALE_MIN * meshH, math.min(SCALE_MAX * meshH, h)) < M.TREE_SOLID_MIN_M
+end
+
+-- Pure: whether an item in `near` distance collides (groups not in NO_COLLIDE, excluding saplings: M.isSapling of the
+-- mesh M.pick gives the row; rank: the row's, 0 if nil).
+function M.itemCollidable(group, height, rank)
   if M.NO_COLLIDE[group or ''] then return false end
-  if M.TREE_GROUPS[group] then
-    local h = tonumber(height)
-    if h and h < M.TREE_SOLID_MIN_M then return false end
+  local h = tonumber(height)
+  if M.TREE_GROUPS[group] and h then
+    local _, _, meshH = M.pick(group, h, rank or 0)
+    if M.isSapling(h, meshH) then return false end
   end
   return true
 end
@@ -1098,7 +1111,7 @@ local function itemType(shape, solid)
 end
 
 -- The variant of a group for an item of height h: those within 0.8 .. 1.25 of it (else 0.6 .. 1.6), picked by the
--- item's rank; else the nearest. Returns shape, scale.
+-- item's rank; else the nearest. Returns shape, scale, the shape's height in the catalogue (m; M.isSapling).
 function M.pick(group, h, rank)
   local list = M.CATALOG[group] or M.CATALOG.deciduous
   if (clifftalus.enabled and clifftalus.isGroup(group)) then return clifftalus.pick(group, list, h, rank) end
@@ -1118,7 +1131,7 @@ function M.pick(group, h, rank)
     cands = { best }
   end
   local v = cands[math.floor(rank * 7919) % #cands + 1]
-  return v[1], math.max(0.3, math.min(2.5, h / v[2]))
+  return v[1], math.max(SCALE_MIN, math.min(SCALE_MAX, h / v[2])), v[2]
 end
 
 local GROUPS = { 'deciduous', 'conifer', 'shrub', 'rock' }
@@ -1215,18 +1228,23 @@ local function spellingFor(shape, v)
   return math.min(v, math.floor((basePop[shape] or 0) / split))
 end
 
--- The shape (the tile's variant) and scale of a tile's row i (cached: M.pick makes tables).
+-- The shape (the tile's variant) and scale of a tile's row i (cached: M.pick makes tables). A tree group's row drawn
+-- as a sapling (M.isSapling) is also marked in t.sapling (made with the first: nil in a tile with none).
 local function shapeOf(t, i)
   local s = t.shapes[i]
   if s then return s, t.scales[i] end
-  local f, b, sc = t.f, (i - 1) * t.s, nil
+  local f, b, sc, meshH = t.f, (i - 1) * t.s, nil, nil
   local g = (t.groups or GROUPS)[f[b + F_GROUP] + 1] or 'deciduous'
   if g == 'signal_left' and leftSignalReady == nil then
     local ok, made = pcall(staticLeftSignal)
     leftSignalReady = ok and made or false
     if not leftSignalReady then log('W', 'beamngEarth.trees', 'left signal shape: ' .. tostring(made)) end
   end
-  s, sc = M.pick(g, f[b + F_HEIGHT], f[b + F_RANK])
+  s, sc, meshH = M.pick(g, f[b + F_HEIGHT], f[b + F_RANK])
+  if M.TREE_GROUPS[g] and M.isSapling(f[b + F_HEIGHT], meshH) then
+    t.sapling = t.sapling or {}
+    t.sapling[i] = true
+  end
   if M.bareMap then s = M.bareMap(s, f[b + F_RANK]) end     -- (winter: baretrees.lua, nil otherwise)
   s = spelled(s, (M.ONE_SPELLING[g] or (g:sub(1, 5) == 'speed')) and 0 or spellingFor(s, t.variant))
   t.shapes[i], t.scales[i] = s, sc
@@ -2387,8 +2405,8 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
         end
         local solid = near and not noCollide
         if solid and isTree and r < want then
-          local h = tonumber(f[b + F_HEIGHT])
-          if h and h < M.TREE_SOLID_MIN_M then solid = false end
+          shapeOf(t, i)           -- (cached: the mesh and scale the item is made with, t.sapling by its drawn height)
+          if t.sapling and t.sapling[i] then solid = false end
         end
         if solid and rOn2 and r < want then
           local x, y = f[b + F_X], f[b + F_Y]

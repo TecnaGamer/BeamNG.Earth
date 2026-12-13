@@ -1472,4 +1472,22 @@ do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rock
   trees.REACH = false
   trees.clear()
 end
+
+do -- tq507 (a): a tree is a sapling by its DRAWN height (the picked mesh scaled as the item is made: M.pick's 0.3 floor),
+  -- not its row height. A 4.0 m poplar draws the 16.5 m mesh at 0.3 (4.95 m), a 4.0 m redwood the 38.1 m one (11.43 m):
+  -- both visible above the cutoff, so both keep dev's collision; a 3.2 m deciduous draws at 3.2 m and passes through.
+  T.check(trees.itemCollidable('poplar', 4.0, 0.1) and trees.itemCollidable('redwood', 4.0, 0.1),
+    'pure: a short row drawn above the cutoff collides')
+  T.check(not trees.itemCollidable('deciduous', 3.2, 0.1), 'pure: a row drawn below the cutoff does not')
+  trees.clear()
+  files['/t/drawn'] = '{ groups = { "poplar", "redwood", "deciduous" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 4.0, 0.1}, {1, 14, 10, 0, 0, 1, 4.0, 0.1}, {2, 18, 10, 0, 0, 1, 3.2, 0.1} } }'
+  trees.onTile({ anchorId = 42, key = 'drawn', path = '/t/drawn', n = 3 }, 42)
+  trees.update(42, { x = 14, y = 10 })
+  local solidAt = {}
+  for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
+  T.check(count() == 3 and solidAt[10] == true and solidAt[14] == true and solidAt[18] == false,
+    'update: the 4.95 m poplar and 11.43 m redwood collide, the 3.2 m deciduous does not')
+  trees.clear()
+end
 T.done('test_trees')
