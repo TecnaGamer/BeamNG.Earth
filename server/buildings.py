@@ -689,9 +689,10 @@ def custom_look(mat, rgb):
 
 def paint_look(mat, rgb):
     """A look key in LOOKS for material mat in a region's paint (Style.wall_paints, Style.roof_paints: constants of
-    three decimals at most; its roofs' photo colours too, drawn to three decimals), so the key is the colour itself. Not custom_look's: its first caller's colour stays under
-    a rounded key, and a paint there changed the bytes of a mapped colour rounding to it (Sydney's #d1d1cc after
-    Wellington's light grey: 218 or 217) by the order the buildings were planned in (Codex r1 on #1574)."""
+    three decimals at most; its roofs' photo colours too), drawn to three decimals, so the key is the colour itself.
+    Not custom_look's: its first caller's colour stays under a rounded key, and a paint there changed the bytes of a
+    mapped colour rounding to it (Sydney's #d1d1cc after Wellington's light grey: 218 or 217) by the order the
+    buildings were planned in (Codex r1 on #1574)."""
     key = f"{mat}|p_{rgb[0]:.3f}_{rgb[1]:.3f}_{rgb[2]:.3f}"
     if key not in LOOKS:
         LOOKS[key] = (mat, tuple(float(f"{v:.3f}") for v in rgb))
