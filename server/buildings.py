@@ -5708,8 +5708,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                         holes_.append(hr if _area2(hr) < 0 else hr[::-1])       # (clockwise: walls face the yard)
                 if holes_:
                     at = dict(at, _holes=holes_)
-            if len(pieces) > 1:         # (a piece takes its region's style before its own rules: Style.pieces; the tile's
-                                        # flags as dev reads them)
+            if len(pieces) > 1:         # (a piece: its region's style before its own rules, Style.pieces; the
+                                        # tile's flags as dev reads them)
                 at = dict(at, _piece=True)
             at0, mh0 = at, mh
             for ring in kept:           # (a long one on varied ground: its pieces, each on its own ground)
