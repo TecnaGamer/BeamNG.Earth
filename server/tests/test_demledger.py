@@ -25,6 +25,9 @@ import revisit  # noqa: E402
 
 TOKEN = "s" + "5a" * 12
 K = (12, 1194, 1550)
+# A loopback connect to a closed port is refused at once on Linux, but takes about 2 s on Windows before
+# ConnectionRefused, so ask() on a STOPPED listener with a wait <= 2 s reports TIMEOUT there. Linux stays exact.
+STOPPED_LISTENER_STATUSES = {demledger.ERROR, demledger.TIMEOUT} if sys.platform == "win32" else {demledger.ERROR}
 
 
 def _native_ok():
@@ -133,7 +136,7 @@ class DemLedgerTest(unittest.TestCase):
             fast._ef.dem_ledger_stop()
             os.environ[demledger.ENV] = env
             with mock.patch.object(demledger, "DIRECT", False):
-                self.assertEqual(demledger.ask(TOKEN, b"Q", K, demledger.ABSENT, 2.0)[0], demledger.ERROR)
+                self.assertIn(demledger.ask(TOKEN, b"Q", K, demledger.ABSENT, 2.0)[0], STOPPED_LISTENER_STATUSES)
 
     def test_w4_wrong_secret_is_an_error(self):
         with _ledger():
@@ -183,7 +186,7 @@ class DemLedgerTest(unittest.TestCase):
     def test_w4_first_error_warns_once_without_the_secret(self):
         with _ledger():
             secret = _env()[1]
-            os.environ[demledger.ENV] = f"1:{secret.hex()}"
+            os.environ[demledger.ENV] = f"{_env()[0]}:{bytes([1] * 32).hex()}"     # live port, wrong secret: instant ERROR
             with mock.patch.object(demledger, "DIRECT", False), self.assertLogs("earthd.demledger", "WARNING") as cm:
                 for _ in range(3):
                     self.assertEqual(demledger.ask(TOKEN, b"Q", K, demledger.ABSENT, 1.0)[0], demledger.ERROR)
@@ -349,7 +352,7 @@ class DemLedgerTest(unittest.TestCase):
         with _ledger():
             self.assertEqual(_sock_ask(b"B", K, a)[0], demledger.BOUND)
             fast._ef.dem_ledger_stop(keep_map=True)
-            self.assertEqual(_sock_ask(b"Q", K)[0], demledger.ERROR)
+            self.assertIn(_sock_ask(b"Q", K)[0], STOPPED_LISTENER_STATUSES)
             self.assertEqual(demledger.ask(TOKEN, b"B", (12, 1, 1), b, 2.0)[:2], (demledger.BOUND, b))
             self.assertEqual(demledger.ask(TOKEN, b"Q", K, demledger.ABSENT, 2.0)[:2], (demledger.BOUND, a))
             s = fast._ef.dem_ledger_stats()
