@@ -150,10 +150,12 @@ class SeatRetryTest(unittest.TestCase):
         s = _server()
         req, pre, late = object(), object(), object()
         s.block_pools, s.late_pool = {earthd.LANE_REQUEST: [req], earthd.LANE_PREFETCH: [pre]}, late
-        s.roads_need[KEY] = "seat"
+        s.hm[KEY], s.roads_need[KEY] = dict(SHORT), "seat"
         self.assertIs(s.block_pool(KEY, earthd.LANE_REQUEST, None), req)
         self.assertIs(s.block_pool(KEY, earthd.LANE_PREFETCH, None), late)    # (roads_refresh's replacement)
-        s.roads_need[KEY] = "roads"
+        s.hm[KEY] = dict(FULL)
+        self.assertIs(s.block_pool(KEY, earthd.LANE_PREFETCH, None), pre)
+        del s.hm[KEY]               # (evicted: roads_need outlives it and routes nothing, Codex r294-livelate P2 #2)
         self.assertIs(s.block_pool(KEY, earthd.LANE_PREFETCH, None), pre)
 
     def test_roads_refresh_honours_the_backoff(self):

@@ -32,7 +32,7 @@ package.loaded['beamngEarth/gps'] = {
   setRoute = function(points) dest = { lat = points[#points].lat, lon = points[#points].lon, name = 'route' } return true end,
   clear = function() dest = nil end,
   status = function() return dest and { lat = dest.lat, lon = dest.lon, name = dest.name, remaining = 1200, eta = 90,
-    off = 3.5, routeVersion = 7, legs = routeData.legs } end,
+    off = 3.5, routeVersion = 7, legs = routeData.legs, queue = dest.queue } end,
   route = function() return dest and routeData end,
 }
 
@@ -127,6 +127,9 @@ T.check(api.gpsSet(46.5, 8.0, 'Depot') and api.gps().name == 'Depot' and api.gps
 T.check(not api.gpsSet(91, 0), 'GPS: bad coordinates refused')
 T.check(api.has('gpsRoute') and api.gpsSetRoute({ { lat = 46.6, lon = 8.1 }, { lat = 46.7, lon = 8.2 } })
   and api.gps().lat == 46.7 and #api.gps().waypoints == 0, 'GPS route through a waypoint (gps.setRoute)')
+T.check(api.gps().queue == false, 'a route through waypoints: no queue')
+dest.queue = true      -- (the maps' stops: remaining and eta are to the next stop)
+T.check(api.gps().queue == true, 'gps(): the queue flag says remaining and eta are to waypoints[1]')
 api.gpsClear()
 T.check(api.gps() == nil, 'GPS cleared')
 T.check(api.notify('Load delivered', 3) and messages[1][1] == 'Load delivered', 'notify')

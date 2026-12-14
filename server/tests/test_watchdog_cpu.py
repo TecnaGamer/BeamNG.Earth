@@ -52,7 +52,7 @@ class WatchdogCpuTest(unittest.TestCase):
         self.pool.cpu.read = FakeCpu(self.rates, lambda: self.now)
         self.pool._pids = lambda: [101, 102]
         self.recycles = []
-        self.pool.recycle = lambda why: self.recycles.append(why) or True
+        self.pool.recycle = lambda why, fut=None: self.recycles.append(why) or True
         self.fut = running_future()
         self.pool._live[self.fut] = None
 
@@ -235,7 +235,12 @@ class RotatedPoolTest(unittest.TestCase):
                 self.assertTrue(p.recycle("test"))
             with self.assertRaises(BrokenProcessPool):
                 fut.result(timeout=30)                  # (its process killed: not left running for good)
-            self.assertEqual(p._retired, [])
+            with pools._L:          # (the rotated executor's processes killed too, tq259: cells in _old)
+                procs = [q for c in p._old for q in c.running()]
+            deadline = time.monotonic() + 30
+            while [q for q in procs if q.is_alive()] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual([q for q in procs if q.is_alive()], [], "a rotated executor's process left running")
             self.assertEqual(p.submit(abs, -2).result(timeout=60), 2)
         finally:
             p.shutdown()

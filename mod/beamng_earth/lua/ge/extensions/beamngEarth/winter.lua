@@ -44,8 +44,8 @@ M.SLOTS = {
   salt_wet   = { 0.72, 0.50, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   frost      = { 0.35, 0.28, 0.1, 1.5, 0, 'ICE' },
   black_ice  = { 0.18, 0.14, 0.1, 1.0, 0, 'ICE' },     -- (0.15 / 0.11 until grip pass 2b: 0.10 g, under VTI's 0.15-0.30)
-  ice        = { 0.12, 0.10, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
-  wet_ice    = { 0.07, 0.05, 0.1, 1.0, 0, 'ICE' },
+  ice        = { 0.14, 0.11, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
+  wet_ice    = { 0.13, 0.10, 0.2, 2.0, 0, 'ICE' },          -- (GitHub #1668: 0.07/0.05 stalled cars on gentle hills)
   slush      = { 0.40, 0.33, 0.6, 2.5, 0.002, 'SNOW', true },
   dusting    = { 0.42, 0.40, 0.4, 2.5, 0, 'SNOW' },
   loose      = { 0.38, 0.33, 0.6, 2.5, 0, 'SNOW', true },
@@ -53,7 +53,9 @@ M.SLOTS = {
   packed_icy = { 0.17, 0.13, 0.3, 1.0, 0, 'ICE' },
 }
 M.GRIT = { 0.25, 0.22 }      -- gritted ice / packed ice: at least this (Nordic minor roads)
-M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement temperature: most slippery near 0 degC
+M.GRIT_COND = { ice = true, black_ice = true, wet_ice = true, frost = true, packed_icy = true, packed = true }
+M.TRACK_BONUS = { wet_ice = { 0.04, 0.03 }, ice = { 0.02, 0.02 }, packed_icy = { 0.02, 0.02 } }
+M.ICE_WARM, M.ICE_COLD = { -1, 0.14 }, { -15, 0.22 }    -- ice by pavement temperature: most slippery near 0 degC
 -- CALIBRATION (2026-11-24, PC, stock pickup, its own tyres (all-season class), full ABS stops, the run's distance
 -- scaled to the exact speed; ~/bnge-tests/winter/w1/calib_runs.jsonl). Terrain carriageway (ASPHALT_OLD), W Colter St,
 -- Glendale AZ, flat; median of 3 (2 for the rest), m (ft):
@@ -147,7 +149,12 @@ function M.roadValues(row, cap)
   if not s then return nil end
   local st, sl = s[1], s[2]
   if cond == 'ice' then st, sl = M.iceFriction(row[3]) end
-  if row[6] == 1 and (cond == 'ice' or cond == 'black_ice' or cond == 'packed_icy' or cond == 'packed') then
+  local tb = M.TRACK_BONUS[cond]
+  if tb then
+    local tr = math.max(0, math.min(1, tonumber(row[7]) or 0))
+    st, sl = st + tb[1] * tr, sl + tb[2] * tr
+  end
+  if row[6] == 1 and M.GRIT_COND[cond] then
     st, sl = math.max(st, M.GRIT[1]), math.max(sl, M.GRIT[2])
   end
   local depth = s[7] and math.min(cap, (tonumber(row[2]) or 0) / 1000) or 0
@@ -227,7 +234,7 @@ local function envModels()
   return env and env.groundModels or nil
 end
 
--- The weather shown (wetlook.lua: its own model of the rain the weather shows; the setting 'Wet roads') and the real
+-- The weather shown (wetlook.lua: its own model of the rain the weather shows; the setting 'Wet road grip') and the real
 -- road (the snowstate): the wetter of the two, so a preset storm over a dry real road is wet, and a real wet road
 -- under a clear sky stays wet. Snow and ice (anything not a wet condition) keep priority over a shown wet.
 M.WET_RANK = { dry = 0, damp = 1, wet = 2, salt_wet = 3 }
@@ -267,16 +274,38 @@ function M.stableRow(list, c)
   return best
 end
 
+-- Pure: road row with its wet-film conditions (damp / wet / salt_wet, WET_RANK) dry; snow, slush, frost and ice kept
+-- (tq279, Codex P2): the server's rain history while the Weather page's Wet roads is off or another weather is shown.
+function M.dryFilm(row)
+  if type(row) ~= 'table' then return row end
+  local a, b = M.WET_RANK[row[1]], M.WET_RANK[row[4]]
+  if not ((a and a > 0) or (b and b > 0)) then return row end
+  local out = {}
+  for i = 1, 7 do out[i] = row[i] end
+  if a then out[1] = 'dry' end
+  if b then out[4] = 'dry' end
+  return out
+end
+
+-- Does the server's rain film reach the grip? weather.lua serverWetGrip: Wet roads on and the real weather shown (no
+-- weather extension: as before).
+function M.serverWet()
+  local w = rawget(_G, 'beamngEarth_weather') or package.loaded['beamngEarth/weather']
+  if type(w) ~= 'table' or type(w.serverWetGrip) ~= 'function' then return true end
+  return w.serverWetGrip() and true or false
+end
+
 -- The road row the slots follow now: { road row, bridge row } of the class under the car, or the forced condition's.
 local function rows()
   if forced then
-    local r = { forced, 30, -5, forced, 30, 0, 1 }
+    local r = { forced, 30, -5, forced, 30, 0, 0 }
     return r, r
   end
   local road, deck = nil, nil
   if state and type(state.roads) == 'table' then
     road = M.stableRow(state.roads, cls)
     deck = type(state.bridges) == 'table' and M.stableRow(state.bridges, cls) or nil
+    if not M.serverWet() then road, deck = M.dryFilm(road), M.dryFilm(deck) end
   end
   if shown then
     road = M.mergeShown(road, shown)

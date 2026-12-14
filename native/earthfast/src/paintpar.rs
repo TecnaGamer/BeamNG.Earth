@@ -344,6 +344,7 @@ pub fn tone_paint_sparse(img: &mut Array3<u8>, cover: &Cover, st: &Tone) {
                             let f = smax / sat;
                             for v in t.iter_mut() { *v = want + (*v - want) * f; }
                         }
+                        crate::roadtone::green_cast(&mut t, want, crate::roadtone::cast_margin(&tn, q));
                         for ch in 0..3 { c[ch] = flat[ch] + (t[ch] - flat[ch]) * share * cover; }
                     }
                 }

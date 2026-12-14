@@ -21,7 +21,7 @@ class TileOwnershipTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="bnge-tile-ownership-")
         self.s = earthd.Server(self.tmp.name, self.tmp.name)
-        self.s.schedule_prune = mock.Mock()
+        self.s._prune_again = mock.Mock()       # (prune's busy retry)
         self.s.queue_delete = mock.Mock()
         self.anchor = SimpleNamespace(id=1)
         self.s.anchors[1] = self.anchor
@@ -103,7 +103,7 @@ class TileOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(1, self.s.anchors)
         self.assertFalse(producer.done())
         self.assertTrue(self.s.matslots.owns(self.ck, self.name))
-        self.s.schedule_prune.assert_called_once_with(2)
+        self.s._prune_again.assert_called_once_with(2)
         self.s.queue_delete.assert_not_called()
         self.release.set()
         await asyncio.wait_for(waiter, 2)

@@ -39,7 +39,7 @@ const fullScript = source.split('<script setup>')[1].split('</script>')[0]
 new Function(fullScript.replace(/^import .*$/gm, '')) // Syntax-check the complete setup script without a Vue install.
 const handlers = fullScript.slice(fullScript.indexOf('// ---- search '), fullScript.indexOf('// ---- teleport '))
 
-function harness() {
+function harness(opts = {}) {
   let timerId = 0
   const timers = new Map(), unmount = [], calls = [], gps = []
   const ref = value => {
@@ -51,20 +51,21 @@ function harness() {
     } })
     return r
   }
+  const searchEl = ref(opts.searchEl || null), rootEl = ref(opts.rootEl || null)
   const query = ref(''), results = ref([]), searchMsg = ref('')
   const state = ref({ places: [], recent: [], player }), view = ref({ ...player, z: 10 }), follow = ref(true)
-  const document = { activeElement: null }
+  const document = { activeElement: opts.active || null, body: { tag: 'body' } }
   const nextTick = fn => Promise.resolve().then(fn || (() => {}))
   const factory = new Function('ref', 'computed', 'watch', 'onUnmounted', 'nextTick', 'setTimeout', 'clearTimeout',
     'engineLua', 'query', 'results', 'searchMsg', 'state', 'view', 'follow', 'sm', 'mm', 'w', 'h', 'screen',
-    'toArray', 'luaStr', 'document', 'searchEl', 'setGps', 'askTeleport',
-    handlers + '\nreturn { liveSearch, searchCategory, clearSearch, moveResult, previewResult, leaveResult, selectResult, onSearch, pickResult, searching, searchWide, resultIndex, hoverIndex, searchPreview, searchFocused, searchToolsVisible, searchPanelVisible, searchFocusOut };')
+    'toArray', 'luaStr', 'document', 'searchEl', 'rootEl', 'setGps', 'askTeleport', 'addStopAt',
+    handlers + '\nreturn { liveSearch, searchCategory, clearSearch, moveResult, previewResult, leaveResult, selectResult, onSearch, pickResult, searching, searchWide, resultIndex, hoverIndex, searchPreview, searchFocused, searchToolsVisible, searchPanelVisible, searchFocusOut, searchPicked, categoriesOpen };')
   const api = factory(ref, fn => ({ get value() { return fn() } }), (r, fn) => { r.watcher = fn },
     fn => unmount.push(fn), nextTick, (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId },
     id => timers.delete(id), (script, cb) => calls.push({ script, cb }), query, results, searchMsg, state, view,
     follow, sm, mm, ref(800), ref(600), () => ({ x: 300, y: 200 }), a => Array.isArray(a) ? a : [],
-    JSON.stringify, document, ref(null), (...args) => gps.push(args), () => {})
-  return { ...api, query, results, searchMsg, calls, gps, timers, unmount,
+    JSON.stringify, document, searchEl, rootEl, (...args) => gps.push(args), () => {}, () => {})
+  return { ...api, document, query, results, searchMsg, calls, gps, timers, unmount,
     tick: async () => { await nextTick(); await nextTick() },
     run: delay => { const job = [...timers].find(([, t]) => t.delay === delay); assert.ok(job, `timer ${delay}`); timers.delete(job[0]); job[1].fn() } }
 }
@@ -139,6 +140,71 @@ function harness() {
   assert.match(h.calls[2].script, /uiGeocode\("forest", true\)/)
   h.onSearch()
   assert.equal(h.calls.length, 3, 'repeated Enter while wider search runs cannot select old results')
+}
+{
+  // A picked result closes the chips panel over the GPS bar and keeps its name (tq284).
+  const h = harness()
+  h.searchFocused.value = true
+  h.query.value = 'portofino'; await h.tick()
+  assert.equal(h.searchToolsVisible.value, true)
+  h.categoriesOpen.value = true
+  h.pickResult({ ...nearby, name: 'Portofino Hotel' })
+  await h.tick()
+  assert.equal(h.query.value, 'Portofino Hotel', 'the name stays in the box')
+  assert.equal(h.searchToolsVisible.value, false, 'chips hidden after a pick')
+  assert.equal(h.searchPanelVisible.value, false)
+  assert.equal(h.searchFocused.value, false)
+  assert.equal(h.categoriesOpen.value, false)
+  h.pickResult({ ...nearby, name: 'Stop B' }, true)
+  assert.equal(h.searchToolsVisible.value, false, 'a stop pick hides them too')
+  h.searchFocused.value = true; h.searchPicked.value = false      // the input's focusin handler
+  assert.equal(h.searchToolsVisible.value, true, 'focus brings them back')
+  h.pickResult(nearby); await h.tick()
+  h.query.value = 'Test Circuit x'; await h.tick()                 // typing
+  assert.equal(h.searchPicked.value, false)
+  assert.equal(h.searchToolsVisible.value, true, 'typing brings them back')
+  h.pickResult(nearby); await h.tick()
+  h.clearSearch(); await h.tick()
+  assert.equal(h.searchPicked.value, false, 'clear resets')
+  assert.equal(h.query.value, '')
+  assert.equal(h.searchToolsVisible.value, false)
+  h.searchCategory(sm.QUICK[0]); await h.tick()
+  assert.equal(h.searchToolsVisible.value, true, 'a chip query shows the panel again')
+  assert.match(source, /@focusin="searchFocused = true; searchPicked = false"/, 'focusing the search clears the pick')
+}
+{
+  // Focus ownership after a pick (tq284 r2): the map root takes it, so Esc keeps working.
+  const mk = () => { const o = { blurs: 0, focuses: 0, blur() { o.blurs++; if (doc.activeElement === o) doc.activeElement = doc.body }, focus() { o.focuses++; doc.activeElement = o } }; return o }
+  let doc
+  const root = mk(), input = mk()
+  const row = { closest: sel => sel === '.search' ? row : null }
+  const other = { closest: () => null }
+  const escSrc = fullScript.slice(fullScript.indexOf('function onEscape()'), fullScript.indexOf('\n}\n', fullScript.indexOf('function onEscape()')) + 3)
+  const cases = [['input Enter', input], ['focused row', row], ['body', { tag: 'body' }], ['nothing', null], ['elsewhere (kept)', other]]
+  for (const [name, active] of cases) {
+    root.focuses = 0; input.blurs = 0
+    const h = harness({ searchEl: input, rootEl: root, active })
+    doc = h.document
+    if (name === 'body') doc.activeElement = doc.body
+    h.searchFocused.value = true; h.query.value = 'portofino'; await h.tick()
+    h.pickResult({ ...nearby, name: 'Portofino Hotel' }); await h.tick()
+    if (name === 'elsewhere (kept)') { assert.equal(root.focuses, 0, 'a focus outside the search stays'); assert.equal(doc.activeElement, other); continue }
+    assert.equal(root.focuses, 1, name + ': the map root takes the focus')
+    assert.equal(doc.activeElement, root, name + ': root is the active element')
+    assert.equal(h.query.value, 'Portofino Hotel', name + ': name stays')
+    assert.equal(h.searchToolsVisible.value, false, name + ': panel hidden')
+    if (name === 'input Enter') assert.equal(input.blurs, 1, 'the input is blurred')
+    // Escape reaches the root handler now and clears the search
+    const onEscape = new Function('playersPanel', 'selecting', 'layersPanel', 'target', 'results', 'searching', 'query', 'clearSearch', 'categoriesOpen', 'embedded', 'close',
+      escSrc + '\nreturn onEscape')({ value: false }, { value: false }, { value: false }, { value: null }, h.results, h.searching, h.query, h.clearSearch, h.categoriesOpen, true, () => {})
+    assert.equal(doc.activeElement, root)
+    onEscape()
+    assert.equal(h.query.value, '', name + ': Esc after the pick clears the search')
+    assert.equal(h.searchPicked.value, false)
+  }
+  const h = harness({ searchEl: input, rootEl: root })   // controller A / +Stop paths share pickResult
+  h.pickResult(nearby, true)
+  assert.match(source, /ref="rootEl"/)
 }
 console.log('mapsearch presentation, chips, navigation, stale responses, empty/error states and teardown: OK')
 

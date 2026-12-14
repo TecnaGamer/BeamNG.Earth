@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 import ioprofiler
+import jobtrace
 from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 
 _context = contextvars.ContextVar("earth_profile_job", default=None)
@@ -319,6 +320,8 @@ class _ProfiledSubmit:
         # (the revisit cache's build scopes: a task's faults count for the build that submitted it and for whoever takes
         # its result, not for every build of the process: revisit.task)
         import revisit
+        if jobtrace.ON:     # (BNGE_JOBTRACE: the task's plan waits count for the submitting thread's job; tq420 S0)
+            fn = jobtrace.carry(fn)
         fn, own = revisit.task(fn)
         return revisit.bind(self._submit(fn, *args, **kwargs), own)
 

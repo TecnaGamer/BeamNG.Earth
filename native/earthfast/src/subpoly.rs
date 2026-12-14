@@ -84,6 +84,70 @@ fn arc(lon: &[f64], lat: &[f64], buffered: bool) -> Vec<f64> {
     s
 }
 
+/// (695, tq259, Codex r259-roadfix #1) THE definition of where a mapped fraction f of a lon/lat ring lies on the same
+/// points projected (d: that line's arc, roadsys geom::Line's, its segment lengths summed in order): sub_polyline cuts
+/// at f * s[k-1] of the ring's arc s (`arc`, this module's metric), on segment i at u of it (np.interp: the last i with
+/// s[i] <= that, the ends clamped), so the same point of the projected line is at d[i] + u (d[i+1] - d[i]). The pool
+/// (sub_polyline) and roadsys (RoadsysSegments' ranges, roadsys._run_lines' stops) read a range end only through
+/// this, so the square's tunnel end and the pool part's end are one STATION. One point too, up to the projection's
+/// bend inside one segment (Codex r259c-roadfix #3): the pool projects the interpolated lon/lat (a point of the
+/// parallel / loxodrome between the two vertices), roadsys interpolates the projected chord. Along the line the two
+/// agree (3 mm on 11 km at 60 degrees, 1.1 cm on 19 km at 30); ACROSS it they part by at most L^2 tan|lat| / 8R at the segment's middle (L the segment's
+/// length, R the earth's radius): 3 cm on 1 km at 60 degrees, 4.2 m on an 11 km two-vertex leg there; over 1 m
+/// (tunnelrec.OWN_M, the squares' ROAD_MATCH_M) only on a single segment longer than sqrt(8R / tan|lat|): 5.4 km at
+/// 60 degrees, 3 km at 80, 9.4 km at 30. No remap removes it (the chord and the pool's curve are two lines); it is
+/// gated, not hidden: a portal whose owner point lies over OWN_M off its part's end owns nothing and the network
+/// stays on the legacy solve (tunnelrec._free_ends), a pool vertex over ROAD_MATCH_M off every stroke reads
+/// "unmatched" (the same fallback). A ring with no length (sub_polyline: its first point alone, no part) keeps f of
+/// the projected line; a NaN stays NaN.
+pub fn pool_station(s: &[f64], d: &[f64], f: f64) -> f64 {
+    let k = d.len();
+    if k == 0 {
+        return f64::NAN;
+    }
+    let dt = d[k - 1];
+    if s.len() != k || degenerate(k, s) {
+        return f * dt;
+    }
+    let sa = f * s[k - 1];
+    if sa.is_nan() {
+        return f64::NAN;
+    }
+    if sa <= s[0] {
+        return d[0];
+    }
+    if sa >= s[k - 1] {
+        return dt;
+    }
+    // (s[i] <= sa < s[i + 1]: a segment of length, as np.interp's search finds it)
+    let i = s.partition_point(|&v| v <= sa) - 1;
+    let u = (sa - s[i]) / (s[i + 1] - s[i]);
+    d[i] + u * (d[i + 1] - d[i])
+}
+
+/// The pool's arc of a lon/lat ring given as contiguous columns (NumPy's unbuffered mean), as sub_polyline reads it.
+pub fn pool_arc(lon: &[f64], lat: &[f64]) -> Vec<f64> {
+    if lon.len() < 2 {
+        return vec![0.0; lon.len()];
+    }
+    arc(lon, lat, false)
+}
+
+/// earthfast.pool_stations(ll (k, >= 2: lon, lat), xy (k, 2): the same points projected, fracs): pool_station of each
+/// fraction, m along xy (roadsys._run_lines' structure stops).
+#[pyfunction]
+pub fn pool_stations(ll: PyReadonlyArray2<'_, f64>, xy: PyReadonlyArray2<'_, f64>, fracs: Vec<f64>) -> PyResult<Vec<f64>> {
+    let r = Ring::of(&ll)?;
+    let p = xy.as_array();
+    if p.nrows() != r.k || p.ncols() != 2 {
+        return Err(PyValueError::new_err("pool_stations: xy (k, 2), the ring's points projected"));
+    }
+    let mut col = Vec::new();
+    let s = arc_of(&r, &mut col);
+    let line = roadsys::geom::Line::new((0..r.k).map(|i| [p[[i, 0]], p[[i, 1]]]).collect());
+    Ok(fracs.iter().map(|&f| pool_station(&s, &line.s, f)).collect())
+}
+
 /// Whether sub_polyline gives the ring's first point alone (ring[:1]): fewer than two points, or no length.
 fn degenerate(k: usize, s: &[f64]) -> bool {
     k < 2 || s[k - 1] <= 0.0

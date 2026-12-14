@@ -1,74 +1,173 @@
 //! Chunked restore on the server's restore executor. One find can overlap one write.
-//! All tile-cache publication and streamer wakes run on the loop.
+//! All tile-cache publication and streamer wakes run on the loop. Each restored slot is
+//! under a restore lease of its own (server/farowner.py): a chunk publishes a slot only
+//! while its lease still holds it, and the batch's end releases its own leases only.
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 type Obj<'py> = Bound<'py, PyAny>;
 
+/// The far slot lease interface (server/farowner.py FAR_LEASE_ABI), by name: the VERSION
+/// counter could not identify it (pr1588-fix numbered other kernels 682, Codex r259 #1).
+pub(super) const FAR_LEASE_ABI: u32 = 1;
+
+/// Does the server's Python speak this interface (Server.FAR_LEASE_ABI)? Checked FIRST by
+/// every entry that holds or reads lease state (here, renewal.rs, matslots reclaim_server,
+/// farstate reserve_restore, farselect pvs_reveal), before its arguments are read and before
+/// it changes anything: an older server with this module stops there with this message, not
+/// at a TypeError on its old call shape nor at a missing callback halfway through.
+pub(super) fn lease_abi(s: &Obj<'_>) -> PyResult<()> {
+    let have = s.getattr("FAR_LEASE_ABI").ok().and_then(|v| v.extract::<u32>().ok());
+    if have == Some(FAR_LEASE_ABI) {
+        return Ok(());
+    }
+    Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+        "earthfast speaks the far slot lease interface {FAR_LEASE_ABI}, the server's Python {}: \
+         install the server and its native module of one release",
+        have.map_or("none".to_string(), |v| v.to_string())
+    )))
+}
+
+/// The entry's arguments after the server, read only once lease_abi passed: a typed signature
+/// converted them before the body ran, so dev's Python (other call shapes: no `publish`, no
+/// `leases`, a list of keys) got a TypeError ahead of the named interface error, and its
+/// keys stayed reserved (tq259 r259 step 4).
+fn args<'py, const N: usize>(what: &str, args: &Bound<'py, PyTuple>) -> PyResult<[Obj<'py>; N]> {
+    let given = args.len();
+    args.iter().collect::<Vec<_>>().try_into().map_err(|_| {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "{what}() takes {} positional arguments but {} were given",
+            N + 1,
+            given + 1
+        ))
+    })
+}
+
+/// Every connection's streamer woken: one that fails (its wake gone, a closed loop) does not keep
+/// the others asleep (Codex r259b #4); the first error is returned after all were tried.
 fn wake(s: &Obj<'_>) -> PyResult<()> {
+    let mut first: Option<PyErr> = None;
     for c in s.getattr("connections")?.try_iter()? {
-        c?.getattr("wake")?.call_method0("set")?;
-    }
-    Ok(())
-}
-
-#[pyfunction]
-pub(super) fn restore_finished(
-    s: &Obj<'_>,
-    cks: &Obj<'_>,
-    future: &Obj<'_>,
-    log: &Obj<'_>,
-) -> PyResult<()> {
-    if !future.call_method0("cancelled")?.is_truthy()? {
-        let error = future.call_method0("exception")?;
-        if !error.is_none() {
-            log.call_method1("warning", ("far restore failed: %r", error))?;
+        if let Err(e) = c.and_then(|c| c.getattr("wake")?.call_method0("set").map(|_| ())) {
+            first.get_or_insert(e);
         }
     }
-    let pending = s.getattr("restoring")?;
-    for ck in cks.try_iter()? {
-        if pending.contains(ck?)? {
-            pending.call_method1("difference_update", (cks,))?;
-            return wake(s);
-        }
-    }
-    Ok(())
+    first.map_or(Ok(()), Err)
 }
 
+/// The batch's end (its future done): the leases no chunk published released (their
+/// slots go to the usual build; a lease that went already changes nothing).
 #[pyfunction]
-pub(super) fn restore_publish(
-    s: &Obj<'_>,
-    cks: &Obj<'_>,
-    infos: &Bound<'_, PyDict>,
-) -> PyResult<()> {
-    let loop_ = s.py().import("asyncio")?.call_method0("get_running_loop")?;
-    let pending = s.getattr("restoring")?;
-    let tiles = s.getattr("tiles")?;
-    let inflight = s.getattr("tile_inflight")?;
-    for ck in cks.try_iter()? {
-        let ck = ck?;
-        pending.call_method1("discard", (&ck,))?;
-        if let Some(info) = infos.get_item(&ck)? {
-            if !info.is_none() && !tiles.contains(&ck)? && !inflight.contains(&ck)? {
-                let f = loop_.call_method0("create_future")?;
-                f.call_method1("set_result", (info,))?;
-                s.call_method1("_tile_done", (ck, f))?;
+#[pyo3(signature = (s, *rest))]
+pub(super) fn restore_finished(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResult<()> {
+    lease_abi(s)?;
+    let [leases, future, log] = args::<3>("restore_finished", rest)?;
+    let leases = leases.cast::<PyDict>()?;
+    // release first, every lease even when one raises, then wake, then log (Codex r259b #4: a log
+    // call that raised left the leases held and the streamers asleep)
+    let mut released = false;
+    let mut first: Option<PyErr> = None;
+    for lease in leases.values() {
+        match s.call_method1("_far_release", (lease,)).and_then(|r| r.is_truthy()) {
+            Ok(r) => released |= r,
+            Err(e) => {
+                first.get_or_insert(e);
             }
         }
     }
-    wake(s)
+    // (a release that raised may have freed its slot before raising: woken too, a spare wake costs a pass)
+    if released || first.is_some() {
+        if let Err(e) = wake(s) {
+            first.get_or_insert(e);
+        }
+    }
+    let logged = (|| -> PyResult<()> {
+        if !future.call_method0("cancelled")?.is_truthy()? {
+            let error = future.call_method0("exception")?;
+            if !error.is_none() {
+                log.call_method1("warning", ("far restore failed: %r", error))?;
+            }
+        }
+        Ok(())
+    })();
+    match (first, logged) {
+        (Some(e), _) | (None, Err(e)) => Err(e),
+        (None, Ok(())) => Ok(()),
+    }
 }
 
+/// A chunk on the loop: each slot's restored record published (as a build's: _tile_done,
+/// which releases the lease first and publishes only if it still held the slot); a miss
+/// releases its lease (the usual build then). Every slot is handled, a slot whose publication
+/// raised has its lease released there, and the streamers are woken even when one slot's
+/// publication raises (the first error is returned after): a release that freed a slot must
+/// always wake the native restore_wait (Codex r259 #3).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn restore_batches<'py>(
-    s: &Obj<'py>,
-    anchor: &Obj<'py>,
-    tiles: &Bound<'py, PyList>,
-    loop_: &Obj<'py>,
-    globals: &Bound<'py, PyDict>,
-    first: usize,
-    chunk: usize,
-) -> PyResult<()> {
+#[pyo3(signature = (s, *rest))]
+pub(super) fn restore_publish(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResult<()> {
+    lease_abi(s)?;
+    let [cks, infos, leases] = args::<3>("restore_publish", rest)?;
+    let (cks, infos, leases) = (&cks, infos.cast::<PyDict>()?, leases.cast::<PyDict>()?);
+    let one = |ck: Obj<'_>, loop_: &Obj<'_>| -> PyResult<()> {
+        let Some(lease) = leases.get_item(&ck)? else {
+            return Ok(());
+        };
+        match infos.get_item(&ck)? {
+            Some(info) if !info.is_none() => {
+                let f = loop_.call_method0("create_future")?;
+                f.call_method1("set_result", (info,))?;
+                s.call_method1("_tile_done", (ck, f, lease))?;
+            }
+            _ => {
+                s.call_method1("_far_release", (lease,))?;
+            }
+        }
+        Ok(())
+    };
+    let mut first: Option<PyErr> = None;
+    match s.py().import("asyncio").and_then(|a| a.call_method0("get_running_loop")) {
+        Ok(loop_) => match cks.try_iter() {
+            Ok(it) => {
+                for ck in it {
+                    let ck = match ck {
+                        Ok(ck) => ck,
+                        Err(e) => {
+                            first.get_or_insert(e);
+                            continue;
+                        }
+                    };
+                    if let Err(e) = one(ck.clone(), &loop_) {
+                        first.get_or_insert(e);
+                        // its lease released now (still held if the publication raised before
+                        // _tile_done's release; by identity: a no-op once released): its waiters
+                        // go to a build at once, not behind the batch's later chunks (Codex r259b #4)
+                        if let Ok(Some(lease)) = leases.get_item(&ck) {
+                            if let Err(e) = s.call_method1("_far_release", (lease,)) {
+                                first.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => first = Some(e),
+        },
+        Err(e) => first = Some(e),
+    }
+    let woke = wake(s);
+    match first {
+        Some(e) => Err(e),
+        None => woke,
+    }
+}
+
+/// (s, anchor, tiles, loop, globals, first, chunk, publish)
+#[pyfunction]
+#[pyo3(signature = (s, *rest))]
+pub(super) fn restore_batches<'py>(s: &Obj<'py>, rest: &Bound<'py, PyTuple>) -> PyResult<()> {
+    lease_abi(s)?;
+    let [anchor, tiles, loop_, globals, first, chunk, publish] = args::<7>("restore_batches", rest)?;
+    let (anchor, loop_, publish) = (&anchor, &loop_, &publish);
+    let (tiles, globals) = (tiles.cast::<PyList>()?, globals.cast::<PyDict>()?);
+    let (first, chunk): (usize, usize) = (first.extract()?, chunk.extract()?);
     let py = s.py();
     let n = s.call_method0("fin_name_len")?;
     if !n.is_truthy()? || tiles.is_empty() {
@@ -186,14 +285,14 @@ pub(super) fn restore_batches<'py>(
         )?;
         loop_.call_method1(
             "call_soon_threadsafe",
-            (s.getattr("_restored")?, keys(&batch)?, infos),
+            (publish, keys(&batch)?, infos),
         )?;
         let Some(next) = next else {
             if at < tiles.len() {
                 loop_.call_method1(
                     "call_soon_threadsafe",
                     (
-                        s.getattr("_restored")?,
+                        publish,
                         keys(&tiles.get_slice(at, tiles.len()))?,
                         PyDict::new(py),
                     ),
@@ -207,6 +306,7 @@ pub(super) fn restore_batches<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("FAR_LEASE_ABI", FAR_LEASE_ABI)?;
     m.add_function(wrap_pyfunction!(restore_finished, m)?)?;
     m.add_function(wrap_pyfunction!(restore_publish, m)?)?;
     m.add_function(wrap_pyfunction!(restore_batches, m)?)

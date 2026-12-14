@@ -29,6 +29,7 @@ import dnp
 
 import cog as cogmod
 import lidarbc
+import netfetch
 import rangeread
 
 WORLDCOVER_RELEASE = "v200-2021"
@@ -52,6 +53,24 @@ COG_CACHE = 16                      # parsed COG headers kept in memory
 # (DEM) model, the canopy height is measured (DSM - DEM) instead of the Meta / WRI model's estimate (it saturates in
 # tall coastal forest). Same grid, same uint8 metres; the Meta raster stays where lidar has nothing.
 BC_CANOPY = os.environ.get("BNE_BC_CANOPY", "0") == "1"     # opt-in: ~36 MB of DSM + DEM a map cell (2026-10-28)
+_BC_IDENT = []
+
+
+def bc_ident():
+    """A short digest of LidarBC's DEM and DSM indexes (the files BNE_BC_CANOPY's blend reads: another index, another
+    blend; one unreadable, "x" in its place: the base canopy the blend then gives is not kept as the repaired one's), made
+    once a process. Codex r384-vegkey r3 P1."""
+    if not _BC_IDENT:
+        import hashlib
+        parts = []
+        for p in (lidarbc.INDEX_PATH, lidarbc.DSM_INDEX_PATH):
+            try:
+                with open(p, "rb") as fh:
+                    parts.append(hashlib.sha256(fh.read()).hexdigest()[:10])
+            except OSError:
+                parts.append("x")
+        _BC_IDENT.append("".join(parts))
+    return _BC_IDENT[0]
 BC_BAND = 512               # rows of the cell's canopy grid built at once
 
 
@@ -111,8 +130,9 @@ class Rasters:
         self._bc = None
         if lidar_dir is not None and BC_CANOPY:
             mb = 48 * 1024 * 1024           # (a cell's band of strips: ~15 MB a product)
-            self._bc = (lidarbc.LidarBC(lidar_dir, fetcher, tile_cache_bytes=mb),
-                        lidarbc.LidarBC(lidar_dir, fetcher, index_path=lidarbc.DSM_INDEX_PATH, tile_cache_bytes=mb))
+            self._bc = (lidarbc.LidarBC(lidar_dir, fetcher, tile_cache_bytes=mb, retry_index=True),
+                        lidarbc.LidarBC(lidar_dir, fetcher, index_path=lidarbc.DSM_INDEX_PATH, tile_cache_bytes=mb,
+                                        retry_index=True))
         self._cogs = OrderedDict()
         self._lock = threading.Lock()
 
@@ -181,14 +201,20 @@ class Rasters:
 
     def bc_canopy(self, cell, base):
         """base (the Meta / WRI canopy Raster of the cell, or None) with LidarBC's measured canopy heights put in
-        where lidar covers it; (raster, lidar files used). Network failures raise netfetch.FetchError."""
+        where lidar covers it; (raster, lidar files used). Network failures raise netfetch.FetchError, and so does an
+        index that cannot be read (the base canopy it would give is not the blend: never kept under bc_ident's key,
+        which hashed the files apart from this read; Codex r384-vegkey r4 P1)."""
         if self._bc is None:
             return base, []
         dem, dsm = self._bc
-        s, w, n, e = dsm._index()[4]
-        clat, clon = cell_center(cell)
-        if not (s <= clat <= n and w <= clon <= e):
-            return base, []
+        for r in (dsm, dem):            # (the DSM's bounds first: a cell outside them needs no DEM index)
+            if not r.index_ok():        # (once read, kept for the process: no later read can fail)
+                raise netfetch.FetchError(f"LidarBC index unreadable ({r._index_path}): no canopy blend")
+            if r is dsm:
+                s, w, n, e = dsm._index()[4]
+                clat, clon = cell_center(cell)
+                if not (s <= clat <= n and w <= clon <= e):
+                    return base, []
         nz = 1 << cell.z
         size = 2 * MERC_HALF / nz
         px = 2 * MERC_HALF / (1 << (CHM_FILE_Z + 15))       # the CHM files' pixel (z17 Web Mercator, 1.194 m)
