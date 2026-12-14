@@ -270,6 +270,12 @@ def _leaf_share(code, share):
                                                            np.ascontiguousarray(share, np.float64)))
 
 
+def _leaf_typed(code):
+    """Where the forests' leaf codes give a leaf type (needle-, broad- or mixed-leaved: natural_leaf_share's prior, not
+    the region's share, chose conifer or broadleaf): nz_groups keeps that choice."""
+    return (np.asarray(code, np.uint8) & 3) != 0
+
+
 def _leaf_groups(group, code, lat):
     """The groups after the forests' leaf cycle (natural_leaf_groups): evergreen broadleaves holm oaks; with
     BNE_NATURAL_LEAF=season the deciduous broadleaves bare in their winter (leafoff_n / leafoff_s)."""
@@ -877,8 +883,9 @@ class Vegetation:
                          riparian=None if near_water is None else near_water[jj, ii])
         if code is not None:
             group = _leaf_groups(group, code, tlat)
-        if _near_nz(tlat, tlon):
-            group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42))
+        if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
+            group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42),
+                             None if code is None else _leaf_typed(code))
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
@@ -1033,10 +1040,11 @@ class Vegetation:
             group = np.where(generic, reg, group).astype(np.uint8)
             if code is not None:
                 group = np.where(generic, _leaf_groups(group, code, lat), group).astype(np.uint8)
-            if _near_nz(lat, lon):          # (New Zealand's own trees, as the canopy's; known: the map's leaf type)
+            if _near_nz(lat, lon):          # (New Zealand's own trees, as the canopy's; the tree's or its forest's leaf
+                said = known if code is None else known | _leaf_typed(code)        # type kept, as it chose)
                 u_nz = np.asarray(ef.natural_hash(np.ascontiguousarray(x, np.float64),
                                                   np.ascontiguousarray(y, np.float64), [56, 57]))
-                group = np.where(generic, self._nz(group, lat, lon, lcls, u_nz[:, 0], u_nz[:, 1], known), group) \
+                group = np.where(generic, self._nz(group, lat, lon, lcls, u_nz[:, 0], u_nz[:, 1], said), group) \
                     .astype(np.uint8)
         gsrc = np.where(known, natural.S_MAPPED, natural.S_PRIOR)
         if code is not None:
