@@ -68,10 +68,7 @@ class MirrorPruneFixTest(unittest.TestCase):
             called = []
             md._mirror_prune = lambda: called.append(1)
 
-            fake_proc = mock.Mock()
-            fake_proc.name = "SpawnPoolWorker-3"
-            with mock.patch("multiprocessing.current_process", return_value=fake_proc), \
-                    mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
+            with mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
                     mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9):
                 with mock.patch("threading.Thread") as th_cls:
                     th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
@@ -85,18 +82,103 @@ class MirrorPruneFixTest(unittest.TestCase):
                     md._mirror_note(1024)
                     self.assertEqual(len(called), 1)
 
-    def test_unpack_uses_open_read_and_releases_small_mapping(self):
+    def test_unpack_uses_open_read_and_held_large_view_survives_unlink(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as td:
             p = os.path.join(td, mapdata.PACK_FILE)
-            arr = np.arange(16, dtype=np.int32)
-            hdr, _ = mapdata._pack(p, {"a": arr})
+            small = np.arange(16, dtype=np.int32)
+            big = np.arange(100000, dtype=np.int32)  # over MIRROR_SMALL: stays a mapped view
+            hdr, _ = mapdata._pack(p, {"a": small, "big": big})
             with mock.patch.object(mapdata.revisitpack, "_open_read", wraps=mapdata.revisitpack._open_read) as m_open:
                 view = mapdata._unpack(p, hdr)
             self.assertEqual(m_open.call_count, 1)
-            np.testing.assert_array_equal(view["a"], arr)
+            self.assertTrue(view["a"].flags.writeable)  # the small one is a copy
+            self.assertFalse(view["big"].flags.writeable)  # the big one is the mapping
             os.remove(p)
             self.assertFalse(os.path.exists(p))
+            np.testing.assert_array_equal(view["big"], big)
+            np.testing.assert_array_equal(view["a"], small)
+
+    @unittest.skipUnless(os.name == "nt", "delete-while-mapped is a Windows question (F6)")
+    def test_windows_delete_while_mapped(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, mapdata.PACK_FILE)
+            big = np.arange(100000, dtype=np.int32)
+            hdr, _ = mapdata._pack(p, {"big": big})
+            view = mapdata._unpack(p, hdr)
+            os.remove(p)  # must not raise PermissionError with the view kept
+            np.testing.assert_array_equal(view["big"], big)
+            del view
+
+    def _entry(self, d, nbytes, mt, ok=True, name=None):
+        d.mkdir(parents=True)
+        (d / (name or mapdata.PACK_FILE)).write_bytes(b"x" * nbytes)
+        if ok:
+            (d / "ok").write_text("1", encoding="ascii")
+            os.utime(d / "ok", (mt, mt))
+
+    def test_tmp_folder_is_neither_counted_nor_touched(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                self._entry(mroot / "a", 60000, 1000.0)
+                self._entry(mroot / "b.1.2.tmp", 90000, 1.0)  # a writer's work in progress, even with its ok
+                self.assertEqual(mapdata.prune_mirror(td), 0)  # 60 KB of 100 KB counted
+                self.assertTrue((mroot / "b.1.2.tmp" / "ok").exists())
+                self._entry(mroot / "c", 60000, 2000.0)
+                self.assertEqual(mapdata.prune_mirror(td), 1)  # now 120 KB: the oldest goes
+                self.assertFalse((mroot / "a").exists())
+                self.assertTrue((mroot / "b.1.2.tmp" / "pack.bin").exists())
+
+    def test_dec_orphan_is_swept_first(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                self._entry(mroot / "old", 40000, 1000.0)
+                self._entry(mroot / "dec", 70000, 0, ok=False, name="roads.zst")
+                self.assertEqual(mapdata.prune_mirror(td), 1)
+                self.assertFalse((mroot / "dec").exists())
+                self.assertTrue((mroot / "old").exists())
+
+    def test_future_stamp_does_not_block_runtime_prune(self):
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            mark = Path(td) / "mapdata-mirror" / ".pruned"
+            mark.parent.mkdir(parents=True)
+            mark.write_bytes(b"")
+            os.utime(mark, (time.time() + 86400, time.time() + 86400))
+            md = object.__new__(mapdata.MapData)
+            md.cache_dir = td
+            called = []
+            md._mirror_prune = lambda: called.append(1)
+            with mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
+                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
+                    mock.patch("threading.Thread") as th_cls:
+                th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
+                md._mirror_note(1024)
+            self.assertEqual(called, [1])
+            self.assertLessEqual(os.path.getmtime(mark), time.time() + 5)  # re-stamped with now
+
+    def test_prune_mirror_touches_the_stamp(self):
+        with tempfile.TemporaryDirectory() as td:
+            mapdata.prune_mirror(td)
+            self.assertTrue((Path(td) / "mapdata-mirror" / ".pruned").exists())
+
+    def test_eviction_never_enters_a_subfolder(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            outside = Path(td) / "outside"
+            outside.mkdir()
+            (outside / "keep.bin").write_bytes(b"k")
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(mroot / "a", 60000, 1000.0)
+                try:
+                    os.symlink(outside, mroot / "a" / "j", target_is_directory=True)
+                except (OSError, NotImplementedError):
+                    self.skipTest("no symlinks")
+                mapdata.prune_mirror(td)
+            self.assertTrue((outside / "keep.bin").exists())
 
     def _truncated_pack(self, td):
         """A pack: a large kept (mapped) array, then one whose header offset is past the end of the file."""

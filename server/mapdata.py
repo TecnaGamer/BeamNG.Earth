@@ -1941,7 +1941,7 @@ class MapData:
             MapData._mirror_written, MapData._mirror_pruned = 0, now
         mark = os.path.join(self.cache_dir, "mapdata-mirror", ".pruned")
         try:
-            if time.time() - os.path.getmtime(mark) < MIRROR_PRUNE_S:
+            if 0 <= time.time() - os.path.getmtime(mark) < MIRROR_PRUNE_S:  # (a future stamp is stale)
                 return
         except OSError:
             pass
@@ -2523,9 +2523,9 @@ def _remove_mirror_entry(dpath):
     for fn in sorted(names, key=lambda x: (x != "ok", x)):
         p = os.path.join(dpath, fn)
         try:
-            if os.path.isdir(p) and not os.path.islink(p):
-                _remove_mirror_entry(p)
-            else:
+            # (files only, never into a subfolder: mirror folders have none, and a Windows junction looks like a
+            # real folder to isdir/islink)
+            if not os.path.isdir(p):
                 os.remove(p)
         except OSError:
             pass
@@ -2548,6 +2548,13 @@ def prune_mirror(cache_dir):
     (only subtracting bytes actually freed on disk, and counting/sweeping orphaned pack.bin folders whose 'ok' was
     unlinked earlier while a Windows mapping held pack.bin)."""
     root = os.path.join(cache_dir, "mapdata-mirror")
+    try:  # (the walk below is the one the runtime gate wants: a start prune holds the workers' walks off for a while)
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, ".pruned"), "ab"):
+            pass
+        os.utime(os.path.join(root, ".pruned"))
+    except OSError:
+        pass
     entries, total = [], 0
     for dirpath, dirnames, filenames in os.walk(root):
         if dirpath.endswith(".tmp"):
