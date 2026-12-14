@@ -86,9 +86,12 @@ def _worker(args):
         key = mapcells.CellKey(z, x, y)
         row = {"cell": [z, x, y]}
         try:
-            parts, cands, names = rz.lidar_inputs(key)
+            f0 = lidarz.thread_faults()     # (before the inputs' read: a short read of them refuses the cell too)
+            inputs = parts, cands, names = rz.lidar_inputs(key)
             if not parts or not names:
                 continue                    # (nothing a player's server would read)
+            if lidarz.thread_faults() != f0:    # (keyed on a short read: neither a record made before nor a new one)
+                raise lidarz.Refused(f"cell {key}: its inputs were read short: no record")
             ikey = lidarz.item_key((z, x, y), lidarz.inputs_digest(key, parts, cands, names))
             path = record_path(cache, vk, (z, x, y), ikey)
             row.update(key=ikey, path=path, decks=len(parts), candidates=len(cands))
@@ -96,11 +99,19 @@ def _worker(args):
             if os.path.exists(path):
                 with open(path, "rb") as f:
                     old = f.read()
-            if old is not None and lidarz.record_ok(rz, old):
+            reuse = False
+            if old is not None:
+                fr = lidarz.thread_faults()
+                # (reused only on a clean replay: one that read the DEM short is not trusted, digest same or not)
+                reuse = lidarz.record_ok(rz, old) and lidarz.thread_faults() == fr
+            if reuse:
                 row["made"] = False         # (made before from the same inputs, and the DEM where it read it the same)
             else:
                 r0, b0 = rz.stats["requests"], rz.stats["bytes"]
-                got, rec, ikey2 = lidarz.record_for(rz, key)
+                # (measured along the inputs keyed above, not read again; lidarz.Refused when the measuring read
+                # something short: left out, no work record written. The inputs' read was checked clean above; the
+                # baseline is taken now, so a discarded replay's faults do not refuse a clean measure)
+                got, rec, ikey2 = lidarz.record_for(rz, key, inputs, since=lidarz.thread_faults())
                 if ikey2 != ikey:
                     raise RuntimeError("the cell's inputs changed during its build")
                 if not same_lines(got, lidarz.decode(rec)[0]):
@@ -251,7 +262,12 @@ def main():
     import cdn
     import netfetch
     if "BNGE_DEM_CDN" not in os.environ:    # (the DEM packs' release from the switch file, as a player's server)
-        os.environ["BNGE_DEM_CDN"] = cdn.dem_release(netfetch.Fetcher(), a.cache) or "off"
+        rel = cdn.dem_release(netfetch.Fetcher(), a.cache)
+        os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the spawned workers read it at their import of mtrelease)
+        # (this process imported mtrelease above, with no release yet: the same pin here, as earthd does, or this
+        # lkey (dem.source_cache_id) is not the workers' and no place is packed)
+        import mtrelease
+        mtrelease.MT_CDN_RELEASE = rel
     stats = []
     for name, s, w, n, e in places:
         st = build_place(a, re.sub(r"\s+", " ", name), (s, w, n, e), seed)

@@ -102,7 +102,7 @@ class SurveyInputTest(unittest.TestCase):
 
             def fetch(*args, **kwargs):
                 calls.append(1)
-                return {"features": [ign([[3, 44, 8], [3.001, 44, 9]])]}
+                return {"type": "FeatureCollection", "features": [ign([[3, 44, 8], [3.001, 44, 9]])]}
 
             provider._get_json = fetch
             got = provider.lines("ign", key)

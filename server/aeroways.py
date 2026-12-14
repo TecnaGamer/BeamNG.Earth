@@ -273,7 +273,7 @@ def _fillets(ways, runways):
     In the native module alone (earthfast 678's aero_fillets, aerofillets.rs; a quarter of an airport's cold cost was here,
     the user, 2026-11-17). A line of one point is no line (_feats_pads never makes one)."""
     import fast
-    fast.require(678, "taxiway fillets (aero_fillets)")
+    fast.require(702, "taxiway fillets (aero_fillets)")
     native = fast._ef.aero_fillets
     ways = [(xy, h) for xy, h in ways if len(xy) >= 2]
     runways = [(xy, h) for xy, h in runways if len(xy) >= 2]

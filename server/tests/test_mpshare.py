@@ -256,6 +256,40 @@ class HubTest(unittest.TestCase):
         self.assertEqual(self.wire[0], [], "an empty bucket: nothing yet")
         self.assertGreater(wait, 0.0)
 
+    def test_no_plan_sharing_in_an_endpoint_session(self):
+        """Round 2 #16: an endpoint session (per-start keys, no verified heights release) shares no plans: no hello,
+        nothing marked for upload, no pack fetched or read."""
+        from unittest import mock
+        import bakepack
+        os.makedirs(os.path.join(self.dirs[0], mpshare.SUBDIR), exist_ok=True)
+        open(os.path.join(self.dirs[0], mpshare.SUBDIR, "active"), "w").close()
+        self.assertTrue(mpshare.active(self.dirs[0]))
+        with mock.patch.multiple(revisit, _endpoint=[(True, "s" + "0" * 24)], _switches=[], _code=[]):
+            self.assertFalse(self.hubs[0].hello())
+            self.assertFalse(mpshare.active(self.dirs[0]))
+            self.assertIsNone(bakepack.find(self.dirs[0], "k", {}))
+            with mock.patch.dict(bakepack._sync, {"busy": False, "at": float("-inf")}):
+                self.assertEqual(bakepack.sync(self.dirs[0], object(), object(), 0.0, 0.0, "w1s1", now=1e9), [])
+
+    def test_plugin_relays_only_between_plans_codes(self):
+        """Round 2 #16: the plugin relays between two players only when both said a plans code (none said: none)."""
+        import shutil as _sh
+        import subprocess
+        lj = _sh.which("luajit")
+        if lj is None:
+            self.skipTest("no luajit")
+        main = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            "beammp", "Server", "BeamNGEarth", "main.lua")
+        lua = (f"local G = dofile({json.dumps(main)})\n"
+               "G.players[1] = {lat = 0, lon = 0}; G.players[2] = {lat = 0, lon = 0}\n"
+               "G.sh.seen[1] = {codes = {}}; G.sh.seen[2] = {codes = {}}\n"
+               "local none = G.nearShare(1, 2)\n"
+               "G.sh.seen[1].codes.plans = 'aaaaaaaaaaaaaaaa'; G.sh.seen[2].codes.plans = 'aaaaaaaaaaaaaaaa'\n"
+               "io.write(tostring(none), ' ', tostring(G.nearShare(1, 2)))\n")
+        out = subprocess.run([lj, "-e", lua], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), "false true", out.stderr)
+
+
 
 class OwnerTest(unittest.TestCase):
     def test_stable_and_weighted(self):

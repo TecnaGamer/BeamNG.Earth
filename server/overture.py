@@ -28,6 +28,7 @@ outline in every cell); everything else is whole (a building or road segment tha
 cell edge is listed in every cell it touches, `own` marks the one cell that owns it).
 """
 import hashlib
+import jobtrace
 import json
 import logging
 import os
@@ -986,7 +987,7 @@ class Reader:
         err = None
         for f in futs:
             try:
-                f.result()
+                jobtrace.fut_result("f_overture", f) if jobtrace.ON else f.result()
             except Exception as e:      # re-raised below, after the others finished
                 err = err or e
         if err is not None:

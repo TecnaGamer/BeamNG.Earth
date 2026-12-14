@@ -68,15 +68,19 @@ def nts_box(sheet):
 
 
 class LidarBC:
-    def __init__(self, cache_dir, fetcher, index_path=INDEX_PATH, block=None, tile_cache_bytes=TILE_CACHE_BYTES):
+    def __init__(self, cache_dir, fetcher, index_path=INDEX_PATH, block=None, tile_cache_bytes=TILE_CACHE_BYTES,
+                 retry_index=False):
         """block: the disk cache's block size (rangeread; None: its default, 256 kB). A sparse reader (a point every
-        ~100 m) uses small blocks, so a sample row costs ~16 kB, not the 36 rows around it."""
+        ~100 m) uses small blocks, so a sample row costs ~16 kB, not the 36 rows around it. retry_index: an index read
+        that failed is not kept (index_ok() False, read again next time; maprasters' canopy blend: Codex r384-vegkey r4
+        P1), else no lidar for the process."""
         self.cache_dir, self.fetcher, self.block = cache_dir, fetcher, block
         self._lock = threading.Lock()
         self._cogs = OrderedDict()
         self._tiles = cogmod.TileCache(tile_cache_bytes)
         self._index_path = index_path
         self._idx = None
+        self._retry_index = retry_index
         self.stats = {"tiles": 0, "empty": 0, "files": 0}
 
     # --- the index ------------------------------------------------------------------------------------------------
@@ -85,21 +89,30 @@ class LidarBC:
             with self._lock:
                 if self._idx is None:
                     sheets = []
+                    failed = False
                     try:
                         with gzip.open(self._index_path, "rt", encoding="utf-8") as f:
                             doc = json.load(f)
                         files, sheets = doc["files"], doc.get("sheets", [])
-                    except (OSError, ValueError, KeyError) as e:
+                    except (OSError, EOFError, ValueError, KeyError) as e:      # (EOFError: a cut-short gzip)
                         log.warning("LidarBC index unavailable (%s): BC lidar off", e)
                         files = []
+                        failed = True
                     keys = [r[0] for r in files]
                     epsg = np.array([r[1] for r in files], np.int64)
                     box = np.array([r[2:6] for r in files], np.float64).reshape(-1, 4)
                     year = np.array([r[6] for r in files], np.int64)
                     # the index's overall lat / lon box (a cheap test before projecting anything)
                     ll = self._latlon_box(sheets) if files else (0.0, 0.0, 0.0, 0.0)
+                    if failed and self._retry_index:
+                        return (keys, epsg, box, year, ll)      # (not kept: index_ok() stays False)
                     self._idx = (keys, epsg, box, year, ll)
         return self._idx
+
+    def index_ok(self):
+        """Is the index read (and kept)? False after a failed read of a retry_index reader."""
+        self._index()
+        return self._idx is not None
 
     @staticmethod
     def _latlon_box(sheets):

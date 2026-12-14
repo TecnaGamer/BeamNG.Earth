@@ -5,12 +5,13 @@
 use super::decode::{self, AudioInfo, Failure, Stereo, OUTPUT_RATE};
 use super::{
     http::{Attempt, TcpTransport, Transport},
-    limits::{Cancel, GLOBAL},
+    limits::{Cancel, Limits, Slot as Permit, GLOBAL},
 };
 use crate::urlrule::{Resolver, SystemResolver};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
 
 pub const PREBUFFER_FRAMES: usize = OUTPUT_RATE as usize * 3 / 2;
 pub const PCM_CAPACITY: usize = OUTPUT_RATE as usize * 2;
@@ -61,10 +62,51 @@ pub struct Slot {
     // A reconnection gets a fresh cancellation flag but shares the rolling dial budget.
     slot_id: Arc<()>,
     shared: Option<Arc<Shared>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Slot {
+    /// Create a queue for a synchronous decoder. Live workers use `spawn`
+    /// to reserve capacity before allocating the queue or starting a thread.
     pub fn connect(&mut self) -> SlotWorker {
+        let cancel = Arc::new(Cancel::for_slot(self.slot_id.clone()));
+        self.new_worker(cancel, None)
+    }
+
+    /// Start a live worker, returning WouldBlock while a previous generation
+    /// is still retiring or all global radio permits are in use.
+    pub fn spawn(
+        &mut self,
+        name: String,
+        run: impl FnOnce(SlotWorker) + Send + 'static,
+    ) -> io::Result<()> {
+        self.spawn_with_limits(name, run, &GLOBAL)
+    }
+
+    pub(super) fn spawn_with_limits(
+        &mut self,
+        name: String,
+        run: impl FnOnce(SlotWorker) + Send + 'static,
+        limits: &'static Mutex<Limits>,
+    ) -> io::Result<()> {
+        if self.thread.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "radio worker retiring"));
+        }
+        let cancel = Arc::new(Cancel::for_slot(self.slot_id.clone()));
+        let permit = Arc::new(Permit::acquire(limits, cancel.clone())?);
+        let worker = self.new_worker(cancel, Some(permit.clone()));
+        let thread = thread::Builder::new()
+            .name(name)
+            .spawn(move || {
+                let _permit = permit;
+                run(worker);
+            })
+            .map_err(io::Error::other)?;
+        self.thread = Some(thread);
+        Ok(())
+    }
+
+    fn new_worker(&mut self, cancel: Arc<Cancel>, permit: Option<Arc<Permit<'static>>>) -> SlotWorker {
         self.stop();
         let shared = Arc::new(Shared {
             buffer: Mutex::new(Buffer {
@@ -74,16 +116,18 @@ impl Slot {
                 eof: false,
             }),
             space: Condvar::new(),
-            cancel: Arc::new(Cancel::for_slot(self.slot_id.clone())),
+            cancel,
         });
         self.shared = Some(Arc::clone(&shared));
-        SlotWorker { shared }
+        SlotWorker { shared, permit }
     }
 
     pub fn stop(&mut self) {
         if let Some(shared) = self.shared.take() {
             shared.cancel.stop();
-            shared.lock().state = State::Idle;
+            let mut b = shared.lock();
+            b.state = State::Idle;
+            b.pcm = VecDeque::new();
             shared.space.notify_one();
         }
     }
@@ -185,6 +229,7 @@ impl Drop for Slot {
 /// `fail` for connection setup errors and `run` once audio bytes are ready.
 pub struct SlotWorker {
     shared: Arc<Shared>,
+    permit: Option<Arc<Permit<'static>>>,
 }
 
 impl SlotWorker {
@@ -199,6 +244,10 @@ impl SlotWorker {
         resolver: R,
         request_quota: u32,
     ) -> io::Result<Attempt<'static, T, R>> {
+        if let Some(permit) = &self.permit {
+            permit.cancel.check()?;
+            return Ok(Attempt::with_permit(transport, resolver, request_quota, permit.clone()));
+        }
         Attempt::with_limits(
             transport,
             resolver,
@@ -237,7 +286,7 @@ impl SlotWorker {
         if reason == Failure::EndOfStream && b.state == State::Playing && !b.pcm.is_empty() {
             b.eof = true;
         } else {
-            b.pcm.clear();
+            b.pcm = VecDeque::new();
             b.state = State::Failed(reason);
         }
     }
@@ -299,7 +348,7 @@ impl Drop for SlotWorker {
         let mut b = self.shared.lock();
         if !b.eof && !matches!(b.state, State::Idle | State::Failed(_)) {
             b.state = State::Failed(Failure::Cancelled);
-            b.pcm.clear();
+            b.pcm = VecDeque::new();
         }
     }
 }
@@ -393,6 +442,7 @@ mod tests {
         // a retune: the old tap belongs to a stopped generation and pulls silence
         let _fresh = slot.connect();
         assert!(!tap.is_current(&slot));
+        assert_eq!(tap.0.lock().pcm.capacity(), 0);
         assert_eq!(tap.try_pull(&mut out), Some(0));
         assert_eq!(out, [[0.0; 2]; 4]);
         drop(w);

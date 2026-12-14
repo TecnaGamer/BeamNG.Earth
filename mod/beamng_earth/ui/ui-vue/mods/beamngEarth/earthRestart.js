@@ -28,7 +28,8 @@ export function restartView(r, nameOf, more) {
   if (!r.restartable) {
     return { show: true, busy: false, button: false, level: failed ? "warn" : "info",
       text: failed || `Restart BeamNG.Earth to apply: ${list}.`,
-      note: failed ? `Waiting for a restart: ${list}.` : "This world server cannot restart itself (it was not started by the BeamNG.Earth app)." }
+      // (r.relaunch: the server reads another user folder's settings, core.restartState: only a full relaunch applies)
+      note: failed ? `Waiting for a restart: ${list}.` : (typeof r.relaunch === "string" && r.relaunch) || "This world server cannot restart itself (it was not started by the BeamNG.Earth app)." }
   }
   return { show: true, busy: false, button: true, level: failed ? "warn" : "info",
     text: failed || `Waiting for a world server restart: ${list}.`,

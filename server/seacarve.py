@@ -33,12 +33,16 @@ from polygon import Path
 import mapcells
 import natural
 import pacer
+import revisit
 import cache as cachemod
 import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 20                # (20: no river beds carved along underground rivers, riverlines.underground)
+VERSION = 21                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+                            # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
+                            # fault was lost before _waters): every raster built again. Only the folder's name reads
+                            # VERSION: no other key, digest or plan input changes)
 SEA_E = 0.0                 # m: the sea surface (the DEMs' heights are above mean sea level)
 DEPTH_SLOPE = 0.15          # floor depth per metre from the shoreline (1 : 6.7)
 DEPTH_CAP = 6.0             # m: the floor's depth away from the shore without bathymetry (Chesapeake mean
@@ -280,6 +284,12 @@ def _concat_feats(feats):
                   np.concatenate(po), np.concatenate(kind), np.concatenate(depth))
 
 
+def dem_provenance():
+    """dem.provenance_id (a function: dem is imported only where lakes are carved)."""
+    import dem
+    return dem.provenance_id()
+
+
 def _merc(lat, lon, z=PX_ZOOM):
     """Fractional Web-Mercator pixel coordinates (256 px tiles) at zoom z."""
     lat = np.clip(np.asarray(lat, np.float64), -mapcells.MAX_LAT, mapcells.MAX_LAT)
@@ -431,6 +441,7 @@ class SeaCarver:
         self._land = OrderedDict()      # (x, y) -> raster without the sea's bathymetry (land_raster)
         self._pre = OrderedDict()       # (x, y) -> such a cell's state before its sea floor (_build, _finish)
         self._band_short = set()        # (x, y) built without a neighbour's depth bands (natural.py): not kept
+        self._heights_short = set()     # (x, y) whose _mem / _land entry read short heights: each lookup faults
         self._full_ex = None            # (land_raster's background builds with it)
         self._prefetch_ex = None        # (prefetch_full's)
         self._full_asked = set()
@@ -445,9 +456,24 @@ class SeaCarver:
             return None
         try:
             return self.md.cell(key, layers=("water",)).layers.get("water")
-        except Exception as e:          # offline / fetch refused: no water there for now
+        except Exception as e:          # offline / fetch refused: no water there for now (not kept, rule K)
             log.warning("sea: no water data for %s (%s)", key, e)
+            revisit.fault(here=True)
             return None
+
+    def _waters(self, keys):
+        """[_water(k)] of keys side by side (FETCH_THREADS), each read's faults (in its pool thread) replayed in this
+        thread, the cell build's (rule K: MapData's fallbacks fault the reader's thread only)."""
+        def one(k):
+            f0 = revisit.thread_faults()
+            w = self._water(k)
+            return w, revisit.thread_faults() - f0
+        with ThreadPoolExecutor(FETCH_THREADS, thread_name_prefix="sea-water") as ex:
+            got = list(ex.map(one, keys))
+        for _, n in got:
+            for _ in range(n):
+                revisit.fault(here=True)
+        return [w for w, _ in got]
 
     def raster(self, x, y):
         """(depth, level) of cell (x, y): (CELL_PX + 2)² float32 each, pixel [j, i] centred on z16 pixel
@@ -468,7 +494,7 @@ class SeaCarver:
                 hit = self._mem.get(k)
                 if hit is not None and (hit[1] or now - hit[2] < BATHY_RETRY_S):
                     return _short(hit)
-            r, complete = self._load(x, y)
+            r, complete, short = self._load(x, y)
             if not complete:
                 _short((r, False))
             with self._lock:
@@ -478,7 +504,24 @@ class SeaCarver:
                     self._mem.popitem(last=False)
                 self._land.pop(k, None)
                 self._full_asked.discard(k)
+                self._mark_short(k, short)
             return r
+
+    def _mark_short(self, k, short):
+        """(under self._lock) Cell k's entry now in _mem / _land read short heights or not. A short one (built in
+        whatever thread: a land_raster background build, a prefetch) makes every reader short (_replay), not only its
+        builder: tq187 review round 2 #2, a planning thread used a background build's short lake levels and kept its
+        output as complete."""
+        if short:
+            self._heights_short.add(k)
+        else:
+            self._heights_short.discard(k)
+
+    def _replay(self, k):
+        """The fault of cell k's short heights, in the reader's thread (see _mark_short)."""
+        if k in self._heights_short:
+            import revisit
+            revisit.fault(here=True)
 
     def land_raster(self, x, y):
         """(raster, full) of cell (x, y) without waiting for the sea's bathymetry (NOAA's server: 1-22 s a request, two
@@ -492,10 +535,12 @@ class SeaCarver:
             hit = self._mem.get(k)
             if hit is not None and (hit[1] or now - hit[2] < BATHY_RETRY_S):
                 self._mem.move_to_end(k)
+                self._replay(k)
                 return hit[0], bool(hit[1])     # (without its bathymetry: not full, water() asks raster() by the sea)
             got = self._land.get(k)
             if got is not None:
                 self._land.move_to_end(k)
+                self._replay(k)
                 return got, False
             # (the cell's own lock, raster()'s: the warm loop's or a far tile's raster() and this never build one
             # cell at once, each the whole of it; the second takes the first's)
@@ -507,12 +552,15 @@ class SeaCarver:
             with self._lock:
                 hit = self._mem.get(k)
                 if hit is not None and (hit[1] or time.monotonic() - hit[2] < BATHY_RETRY_S):
+                    self._replay(k)
                     return hit[0], bool(hit[1])
                 got = self._land.get(k)
                 if got is not None:
+                    self._replay(k)
                     return got, False
-            r, complete = self._load(x, y, with_bathy=False)
+            r, complete, short = self._load(x, y, with_bathy=False)
             with self._lock:
+                self._mark_short(k, short)
                 if complete:                    # (no sea in it: whole, and kept as raster() keeps it)
                     self._mem[k] = (r, True, time.monotonic())
                     self._mem.move_to_end(k)
@@ -568,7 +616,10 @@ class SeaCarver:
 
     def _path(self, x, y):
         rel = getattr(self.md, "release", "x")
-        lakes = "lakes" if self.dem is not None else "sea"
+        # (a lake's and river's levels come from the heights: their cells keyed by the heights' provenance, an endpoint
+        # session's per start, dem.provenance_id; the sea alone reads no heights. tq187 review #2: the endpoint's and
+        # the pinned release's cells shared one folder)
+        lakes = f"lakes-{dem_provenance()}" if self.dem is not None else "sea"
         lakes += natural.sea_key()      # (BNE_NATURAL_BATHY: the depth bands' cells their own folder)
         return os.path.join(self.dir, str(rel), lakes, str(x), f"{y}.npz") if self.dir else None
 
@@ -579,7 +630,7 @@ class SeaCarver:
             try:
                 got = _open_raw(raw)
                 cachemod.touch_once(raw)        # (recent for the start-up prune: cache.prune_dir, RAW_MB)
-                return got, True
+                return got, True, False
             except (OSError, ValueError) as e:      # (a damaged file: the npz, or a build, again)
                 log.debug("sea: %s: %s", raw, e)
         if p and os.path.exists(p):
@@ -589,9 +640,9 @@ class SeaCarver:
                 r = got[0]
                 if r is not None:       # (outside the read: its raw copy failing to write is no damaged cell file)
                     self._second_use(x, y, raw, r)
-                return _in_blocks(r), True
-        r = self._build(x, y, with_bathy)
-        complete = r is None or r[3]
+                return _in_blocks(r), True, False
+        r, short = self._build(x, y, with_bathy)
+        complete = (r is None or r[3]) and not short     # (heights read short: used, not kept, tq187 review #2)
         if r is not None:
             r = (np.round(r[0] * 100.0).astype(np.float32) / 100.0, r[1], r[2])   # as the file gives back
         if p and complete:              # an incomplete raster (no bathymetry yet) is built again later
@@ -606,7 +657,7 @@ class SeaCarver:
             staging.replace_cached(tmp, p)
             if r is not None:
                 self._second_use(x, y, raw, r)
-        return _in_blocks(r), complete
+        return _in_blocks(r), complete, short
 
     def _second_use(self, x, y, raw, r):
         """The uncompressed raster (memory-mapped, shared) written only once this process needs the cell a second time
@@ -620,16 +671,30 @@ class SeaCarver:
             seen.add((x, y))
 
     def _build(self, x, y, with_bathy=True):
+        """((depth, level, outline, complete) or None, short): short when its heights read anything short (a stand-in
+        for a failed elevation tile: its faults in this thread, dem._replay), then used, never kept (tq187 review #2)."""
         if with_bathy:
             with self._lock:
                 pre = self._pre.pop((x, y), None)
             if pre is not None:
-                return self._finish(*pre, with_bathy=True)
+                return self._finish(*pre, with_bathy=True), False
+        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
+        r, pre = self._build_cell(x, y, with_bathy)
+        short = (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0
+        if pre is not None and not short:
+            with self._lock:
+                self._pre[(x, y)] = pre
+                while len(self._pre) > LAND_CELLS:
+                    self._pre.popitem(last=False)
+        return r, short
+
+    def _build_cell(self, x, y, with_bathy):
+        """_build's work: (its answer, the bathymetry-less steps kept for the full build or None)."""
         own = self._water((mapcells.ZOOM, x, y))
         if own is None or not (self._sea_rows(own).size
                                or (self.dem is not None and (self._lake_rows(own).size
                                                              or self._river_rows(own).size))):
-            return None                 # no water in the cell itself: nothing to carve here
+            return None, None           # no water in the cell itself: nothing to carve here
         n = CELL_PX + 2 * PAD_PX
         ox, oy = x * CELL_PX - PAD_PX, y * CELL_PX - PAD_PX      # z16 pixel of the raster's corner
         sea = np.zeros((n, n), bool)
@@ -637,8 +702,7 @@ class SeaCarver:
         lake = np.full((n, n), -1, np.int32)
         lake_ids = []
         around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
-        with ThreadPoolExecutor(FETCH_THREADS, thread_name_prefix="sea-water") as ex:     # (side by side)
-            got = dict(zip(around, ex.map(lambda d: self._water((mapcells.ZOOM, x + d[0], y + d[1])), around)))
+        got = dict(zip(around, self._waters([(mapcells.ZOOM, x + dx, y + dy) for dx, dy in around])))    # (side by side)
         got[(0, 0)] = own
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
@@ -721,14 +785,12 @@ class SeaCarver:
                 outline &= ~wide
         if self.dem is not None:        # streams and the rivers the DEM does not flatten: their lines
             self._carve_lines(x, y, ox, oy, n, px, depth, level, outline)
+        pre = None
         if not with_bathy and sea.any():
             # (kept for the build with the bathymetry, land_raster's in the background: only the sea's floor is left to
-            # do, not the whole cell twice)
-            with self._lock:
-                self._pre[(x, y)] = (sea.copy(), depth.copy(), level.copy(), outline.copy(), ox, oy, n, px)
-                while len(self._pre) > LAND_CELLS:
-                    self._pre.popitem(last=False)
-        return self._finish(sea, depth, level, outline, ox, oy, n, px, with_bathy)
+            # do, not the whole cell twice; _build keeps it unless its heights read short)
+            pre = (sea.copy(), depth.copy(), level.copy(), outline.copy(), ox, oy, n, px)
+        return self._finish(sea, depth, level, outline, ox, oy, n, px, with_bathy), pre
 
     def _finish(self, sea, depth, level, outline, ox, oy, n, px, with_bathy):
         """_build's last steps: the sea's floor (with its bathymetry when with_bathy and it can be had), the outline
@@ -1293,6 +1355,8 @@ class SeaCarver:
             else:
                 with self._lock:
                     r = self._land.get((int(kx), int(ky)))
+                    if r is not None:
+                        self._replay((int(kx), int(ky)))
                 if r is None:
                     later.append((int(kx), int(ky)))
                     known[(cx == kx) & (cy == ky)] = False
@@ -1351,6 +1415,8 @@ class SeaCarver:
         for kx, ky in _cells_of(cx, cy):
             with self._lock:            # (the outlines are the same without the sea's bathymetry: land_raster)
                 land = self._land.get((int(kx), int(ky)))
+                if land is not None:
+                    self._replay((int(kx), int(ky)))
             if land is None and not self.ready(kx, ky):
                 later.append((kx, ky))
                 continue

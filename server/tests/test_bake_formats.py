@@ -183,6 +183,10 @@ class PackTest(unittest.TestCase):
             key = tuple(int(v) for v in os.path.basename(p)[:-4].split("_"))
             w.add(bakepack.plans_key(sig, key), open(p, "rb").read())
         w.close({**g.shared._bake_expect()})
+        expect = g.shared._bake_expect()
+        self.assertEqual(expect.get("facts_format"), roads.FACTS_FORMAT, "a baked plan is matched on its facts format")
+        self.assertFalse(bakepack._matches(type("P", (), {"meta": {**expect, "facts_format": -1}})(), expect),
+                         "a pack made with other facts: not read")
         os.environ[plancache.RUN_ENV] = "player"         # (a player's first visit: nothing planned, the pack)
         md = FakeMD(f)
         b = grading.Grader(FRAME, md, lambda la, lo: 10.0 + 0.0 * np.asarray(la))

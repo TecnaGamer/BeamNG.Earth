@@ -601,6 +601,21 @@ fn invalid_stream_targets_and_unlocated_global_rows_cannot_create_local_stations
     });
     assert_eq!(db.stations.len(), 1);
     assert!(db.stations[0].urls.is_empty());
+    // The https mount's redirect to plain http is a downgrade: the mount is dropped (and counted).
+    let downgrade = streamtheworld::Probe {
+        status: 302,
+        location: Some("http://example.com/stream".into()),
+    };
+    let mounts_down = [MountProbe {
+        probe: &downgrade,
+        ..mounts[0]
+    }];
+    let db = built(&BuildInputs {
+        fcc: &rows,
+        mounts: &mounts_down,
+        ..Default::default()
+    });
+    assert_eq!(db.stations.len(), 1);
     let ok = streamtheworld::Probe {
         status: 302,
         location: Some("/relative".into()),

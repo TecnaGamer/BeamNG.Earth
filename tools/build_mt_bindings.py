@@ -10,7 +10,12 @@ If-Match that ETag: a copy's size, head and ETag alone do not prove which releas
 
 --mirrors: the hosts to hash (mtarchive.HOSTS, all by default). Each copy is read AHEAD ranges of CHUNK at a time on
 connections kept open (one per reading thread: ~4 x one range's speed). Exit status 3 when archives were to be hashed
-and none got a mirror bound (a run that bound nothing is a failure).
+and none got a mirror bound (a run that bound nothing is a failure; with no entry at all nothing is written). Exit
+status 2, nothing hashed or written, for a list any client would refuse (dem.check_release_list: the client's own
+checks and size cap), for a --names the list does not hold, for a binding the client would not read whole as built
+(mtarchive.bindings_of, BINDINGS_MAX_BYTES), and for a binding of no entry (nothing asked: an empty binding withdraws
+every archive, so it is never built; a deliberate withdrawal is published by hand, HOSTING.md). Run with the
+project's Python.
 
 --merge keeps an older binding's entries whose MD5 and size are still the list's (a new release re-hashes only the
 archives that changed). Published as <CDN>/dem/mapterhorn/archives.json ({"format": 1, "archives": {name: {"md5",
@@ -100,8 +105,8 @@ def hash_copy(url, size, chunk=CHUNK, ahead=4):
     body, etag, total = _get(url, 0, first)
     if total != size:
         raise Changed(f"{url}: {total} bytes, the list says {size}")
-    if not etag:
-        raise Changed(f"{url}: no ETag (cannot be pinned)")
+    if not mtarchive.strong_etag(etag):      # (the client binds a copy by one strong ETag alone: mtarchive._ETAG)
+        raise Changed(f"{url}: ETag {etag or 'none'} is not one strong ETag (cannot be pinned)")
     md5.update(body)
     offs = list(range(first, size, chunk))
     t = time.time()
@@ -120,6 +125,44 @@ def hash_copy(url, size, chunk=CHUNK, ahead=4):
                 print(f"  {url}: {done / 1e9:.1f} / {size / 1e9:.1f} GB, "
                       f"{done / 1e6 / max(1e-3, time.time() - t):.0f} MB/s", file=sys.stderr, flush=True)
     return md5.hexdigest(), etag
+
+
+def _refuse(what):
+    print(what, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def check_list(body, where):
+    """The document of the file list body when every client would accept it (dem.check_release_list for the version
+    it names: the client's own checks, its size cap included; Codex r205n), else exit status 2: a binding of a list
+    every client refuses binds nothing it reads, after TiB of hashing."""
+    import dem
+    import fast
+    import mtrelease
+    try:
+        version = None
+        if len(body) <= mtarchive.LIST_MAX_BYTES:       # (past it: check_release_list refuses it unparsed)
+            doc = mtarchive._loads(body)
+            version = doc.get("version") if isinstance(doc, dict) else None
+            if not mtrelease.release_ok(version):
+                raise ValueError("missing or invalid list version")
+        return dem.check_release_list(body, version)[0]
+    except (ValueError, fast.NativeMissing) as e:
+        _refuse(f"--list {where}: {e}: every client would reject this list, nothing bound")
+
+
+def check_binding(data, out):
+    """Exit status 2 unless every client reads the binding file data as out, whole (mtarchive.bindings_of, the
+    client's parser, and its cap mtarchive.BINDINGS_MAX_BYTES): never publish entries the client leaves out."""
+    if len(data) > mtarchive.BINDINGS_MAX_BYTES:
+        _refuse(f"binding of {len(data)} bytes is past the client's cap of {mtarchive.BINDINGS_MAX_BYTES} "
+                "(mtarchive.BINDINGS_MAX_BYTES): not written")
+    try:
+        ok = mtarchive.bindings_of(data) == out
+    except ValueError:
+        ok = False
+    if not ok:
+        _refuse("the client would not read this binding as built (mtarchive.bindings_of): not written")
 
 
 def main():
@@ -141,11 +184,15 @@ def main():
     mirrors = [(m, h) for m, h in zip(mtarchive.MIRRORS, mtarchive.HOSTS) if h in hosts]
     if a.list.startswith(("http://", "https://")):
         with urllib.request.urlopen(urllib.request.Request(a.list, headers={"User-Agent": UA}), timeout=60) as r:
-            doc = json.loads(r.read())
+            body = r.read(mtarchive.LIST_MAX_BYTES + 1)
     else:
         with open(a.list, "rb") as f:
-            doc = json.loads(f.read())
+            body = f.read(mtarchive.LIST_MAX_BYTES + 1)
+    doc = check_list(body, a.list)
     arcs = {v["name"]: v for v in mtarchive.archives_of(doc).values()}
+    missing = sorted(set(a.names or ()) - set(arcs))
+    if missing:     # (a typo, or an archive not in this release: refused before any hashing; Codex r205o P2-2)
+        _refuse(f"--names {' '.join(missing)[:200]}: not among the list's {len(arcs)} regional archives: nothing bound")
     out = {}
     if a.merge and os.path.exists(a.merge):
         with open(a.merge, "rb") as f:
@@ -177,9 +224,19 @@ def main():
                 new += 1
                 out[it["name"]] = {"md5": it["md5"], "size": it["size"], "mirrors": bound}
             print(json.dumps({"name": it["name"], "size": it["size"], "bound": sorted(bound)}))
+    if not out:
+        # (an empty binding withdraws every archive at each player's next refresh: never the product of a run, a filter
+        # that matched nothing or a run that bound nothing; a deliberate withdrawal is the hand-written
+        # {"format": 1, "archives": {}}, HOSTING.md. Codex r205o P2-2)
+        print("no archive bound: an empty binding would withdraw every archive; nothing written (a withdrawal is "
+              'published by hand as {"format": 1, "archives": {}})', file=sys.stderr)
+        raise SystemExit(3 if todo else 2)
+    data = json.dumps({"format": 1, "list_version": doc.get("version"), "archives": out}, indent=1,
+                      sort_keys=True).encode()
+    check_binding(data, out)
     tmp = a.out + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"format": 1, "list_version": doc.get("version"), "archives": out}, f, indent=1, sort_keys=True)
+    with open(tmp, "wb") as f:
+        f.write(data)
     os.replace(tmp, a.out)
     print(json.dumps({"archives": len(out), "bound_now": new, "asked": len(todo), "out": a.out}))
     if todo and not new:

@@ -79,6 +79,7 @@ ELEVATION = {
                      "2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
 }
 WEATHER_ID = "wx:open-meteo"
+IMS_ID = "wx:noaa-ims"
 
 # The overlay's short names (the user, 2026-10-18: "trim down the amount of text we use to credit a single source").
 # The full wordings above stay the attribution of record: hello.attribution (the settings page) and CREDITS.md.
@@ -102,6 +103,7 @@ SHORT = {
     "dem:hrdem": "NRCan HRDEM (OGL-Canada)", "dem:lidarbc": "LidarBC (OGL-BC)",
     "dem:hkdtm": "HK Gov CEDD LiDAR (DATA.GOV.HK, CSDI)",
     WEATHER_ID: "Open-Meteo",
+    IMS_ID: "NOAA IMS",
 }
 # Every other source that built what is near the player (the user, 2026-10-18: "show all sources", not only those
 # that ask for credit): the map data's datasets (the cells' provenance), land cover, canopy, sea depth, bridge types,
@@ -126,8 +128,10 @@ FEATURES = {
     # (winterpacks.py: the winter looks' packs; the consumer names them where it used them)
     "land:esa-cci-lc": "ESA Land Cover CCI", "land:jrc-gsw": "EC JRC/Google (Global Surface Water)",
 }
-# (the full wordings of features whose licences name each provider: hello.attribution / CREDITS.md)
+# Full attributions for sources with specific credit wording (hello.attribution / CREDITS.md).
 LONG = {
+    IMS_ID: "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis "
+            "(G02156, Version 1). NSIDC. DOI 10.7265/N52R3PMC. Subset: daily 1 km snow cover.",
     "roadz:hk": "Road and bridge heights in Hong Kong: Road Network of the Transport Department and 2020 LiDAR of the "
                 "Civil Engineering and Development Department, (c) Government of the Hong Kong SAR, from DATA.GOV.HK "
                 "and the CSDI Portal, data changed",
@@ -168,7 +172,7 @@ GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation
           ("air", "Airports", "Far airports"), ("wx", "Weather", "Far weather"),
           ("grav", "Gravity", "Far gravity"), ("climate", "Climate", "Far climate")]
 # Display order of the ids (unknown ones follow, by name)
-ORDER = ([f"img:{n}" for n in IMAGERY] + [f"dem:{n}" for n in ELEVATION] + list(FEATURES) + [WEATHER_ID])
+ORDER = ([f"img:{n}" for n in IMAGERY] + [f"dem:{n}" for n in ELEVATION] + list(FEATURES) + [WEATHER_ID, IMS_ID])
 
 
 # Imagery.render's counts that are no source: the fallback colour, the relit and colour-matched shares, the leaf-off

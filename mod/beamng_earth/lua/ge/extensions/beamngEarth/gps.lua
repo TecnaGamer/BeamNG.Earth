@@ -13,6 +13,10 @@
 -- coordinates; at most MAX_VIA). Each is reached within ARRIVE_M of it, in order: a message, the API's
 -- waypointReached event, and the re-routes from then on leave it out. The destination is not arrived at while a
 -- waypoint is still ahead (a round trip ends where it starts).
+-- The maps' stops (M.setQueue, tq266) are a queue of plain destinations instead: the route goes to the first stop
+-- only, which is arrived at by the same rule as the destination (M.arrived); then, once, the next one is planned
+-- (a message, waypointReached, autodrive stops there with the brakes). routeArrived only at the destination.
+-- Messages and API events fire after the check (a listener may set or clear the GPS, and that stays).
 local M = {}
 
 M.MAX_VIA = 10          -- (server routing.MAX_VIA)
@@ -69,6 +73,41 @@ M.AUTO_DAMAGE = 20000
 
 local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
+local chained = false   -- the waypoints are the maps' queue (M.setQueue): the route goes to vias[1] only
+-- The GPS state's revision (the maps' writes are made from one, settings.uiMapRoute): every change of the destination
+-- or the stops moves it on. It is epoch * 2^32 + count. epoch: a random id drawn once per fresh load, 1 .. 2^14 - 1,
+-- mixed from os.time, os.clock, a new table's address and math.random (the shared PRNG is not reseeded); count: 0, 1,
+-- 2... from there, no clock in it. A codeswap (globals kept) goes on from the global copy, so the new load is past the
+-- old one. A Ctrl+L (drops every global) draws a new epoch, so a revision a page kept from an earlier load is never
+-- taken by the new one, however many changes either made. The residual: two loads drawing the same epoch (1 in 16383
+-- per reload) while the new load's count equals the page's. A count reaching 2^32 draws another epoch (not the same
+-- one). Below 2^46 (7.04e13): under 1e14, so the game's JSON (%.14g) carries it to the page exactly, and under 2^53.
+local REV_G, EPOCHS, COUNTS = 'beamngEarthGpsRev', 2 ^ 14 - 1, 2 ^ 32
+local function drawEpoch(avoid)
+  local addr = tonumber((tostring({}):match('0x(%x+)')) or '0', 16) or 0
+  local h = 0
+  for _, v in ipairs({ os.time() or 0, os.clock() * 1e6, addr, math.random() * COUNTS, avoid or 0 }) do
+    h = (h * 31 + math.floor(v) % COUNTS) % 4294967291
+  end
+  local e = h % EPOCHS + 1
+  if e == avoid then e = e % EPOCHS + 1 end
+  return e
+end
+local function nextRev(r)
+  if r % COUNTS == COUNTS - 1 then return drawEpoch(math.floor(r / COUNTS)) * COUNTS end
+  return r + 1
+end
+local stopsRev
+do
+  local prior = tonumber(rawget(_G, REV_G))
+  stopsRev = (prior and prior >= COUNTS and prior < (EPOCHS + 1) * COUNTS and prior == math.floor(prior))
+    and nextRev(prior) or drawEpoch() * COUNTS
+end
+rawset(_G, REV_G, stopsRev)
+local function changed()
+  stopsRev = nextRev(stopsRev)
+  rawset(_G, REV_G, stopsRev)
+end
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
 local routeVersion = 0
 local routeError = nil
@@ -280,27 +319,39 @@ local function requestRoute(player)
   local veh = playerVeh()
   local d = veh and veh.getDirectionVector and veh:getDirectionVector()
   local b = d and M.compass(d.x, d.y)
-  local via = nil
-  if #vias > 0 then
+  local to, via = chained and vias[1] or dest, nil    -- (the maps' queue: to its first stop, alone)
+  if not chained and #vias > 0 then
     via = {}
     for k, w in ipairs(vias) do via[k] = { w.lat, w.lon } end
   end
-  if c.requestRoute(nextId, player.lat, player.lon, dest.lat, dest.lon, b, via) then
+  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via) then
     pendingId, lastRequest, routedAvoid = nextId, os.clock(), avoidHighways()
   end
 end
 
-function M.setDestination(lat, lon, name)
-  lat, lon = tonumber(lat), tonumber(lon)
-  if not lat or not lon then return false end
-  dest = { lat = lat, lon = lon, name = name }
+-- a latitude and longitude: numbers (not NaN), in range (tq255, Codex r250a: NaN passed the < and > checks)
+local function placeOk(lat, lon)
+  return lat ~= nil and lon ~= nil and lat == lat and lon == lon and math.abs(lat) <= 90 and math.abs(lon) <= 180
+end
+
+-- A new leg: the planned route, its request and the car's place on it start again (planned at the next update).
+-- Autodrive stays on and takes the new leg (as on dev); it stops with the brakes only at a stop reached and when a map
+-- edit changes the active stop (setStops).
+local function newLeg()
   autoFinished = nil
-  vias = {}
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails = nil, 0
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
+end
+
+function M.setDestination(lat, lon, name)
+  lat, lon = tonumber(lat), tonumber(lon)
+  if not placeOk(lat, lon) then return false end
+  dest, vias, chained = { lat = lat, lon = lon, name = name }, {}, false
+  newLeg()
+  changed()
   return true
 end
 
@@ -310,8 +361,9 @@ function M.routeStops(points)
   if type(points) ~= 'table' then return nil, 'no points' end
   local out = {}
   for _, p in ipairs(points) do
+    if #out >= M.MAX_VIA + 1 then return nil, 'at most ' .. (M.MAX_VIA + 1) .. ' points' end   -- (before the rest)
     local lat, lon = tonumber(type(p) == 'table' and (p.lat or p[1])), tonumber(type(p) == 'table' and (p.lon or p[2]))
-    if not lat or not lon or lat < -90 or lat > 90 or lon < -180 or lon > 180 then return nil, 'bad coordinates' end
+    if not placeOk(lat, lon) then return nil, 'bad coordinates' end
     out[#out + 1] = { lat = lat, lon = lon, name = type(p.name) == 'string' and p.name or (type(p[3]) == 'string' and p[3]) or nil }
   end
   if #out == 0 then return nil, 'no points' end
@@ -319,15 +371,31 @@ function M.routeStops(points)
   return out
 end
 
--- The GPS through waypoints: points as M.routeStops takes them, the last the destination. True, or false and why.
-function M.setRoute(points)
+local function setStops(points, queue)
   local stops, why = M.routeStops(points)
   if not stops then return false, why end
+  local was = chained and vias[1]       -- the maps' queue's active stop (this leg's end), if one
   local last = table.remove(stops)
   if not M.setDestination(last.lat, last.lon, last.name) then return false, 'bad coordinates' end
-  vias = stops
+  vias, chained = stops, queue and #stops > 0
+  -- A map edit that moved or removed the active stop: Autodrive stops there with the brakes, as at a stop reached (the
+  -- car's old path would drive on toward it while the new leg plans). Any other new destination (an API one, the
+  -- finder, a map click with no stops, an edit of a later stop) keeps it on and it takes the new leg, as on dev.
+  -- (moved: by over 1e-9 degrees, 0.1 mm; the page's copy came through the game's %.14g JSON and may differ below)
+  local now = chained and vias[1] or dest
+  if auto and queue and was and (math.abs(now.lat - was.lat) > 1e-9 or math.abs(now.lon - was.lon) > 1e-9) then
+    M.setAutodrive(false, true)
+  end
   return true
 end
+-- The GPS through waypoints (the API, one route): points as M.routeStops takes them, the last the destination. True,
+-- or false and why.
+function M.setRoute(points) return setStops(points, false) end
+-- The maps' stops: the same points as a queue of plain destinations, driven to one after another (tq266).
+function M.setQueue(points) return setStops(points, true) end
+
+-- The GPS state's revision: changes whenever the destination or the stops ahead do (set, passed, cleared, arrived).
+function M.stopsRev() return stopsRev end
 
 -- The waypoints still ahead: { { lat, lon, name }... } (a copy).
 function M.waypoints()
@@ -338,8 +406,9 @@ end
 
 function M.clear()
   surfaceGap=false
-  if auto then M.setAutodrive(false) end
-  vias = {}
+  if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
+  vias, chained = {}, false
+  changed()
   dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
   downloadProgress = nil
   clearArrows()
@@ -367,7 +436,8 @@ function M.status()
            autodrive = auto, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
            avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
-           waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil }
+           waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil,
+           queue = chained or nil, stopsRev = stopsRev }  -- (queue: remaining, eta and the route are to the next stop)
 end
 
 -- The planned route for the map: { version, points = {{lat, lon}...}, dist, dur, elev = {{distM, elevM}...} } or nil.
@@ -1317,8 +1387,26 @@ function M.backtracking(least, remaining, speed)
   return remaining - least > M.BACKTRACK_M and speed > M.BACKTRACK_MPS, least
 end
 
--- Every frame (anchor: the current geodesy anchor; player: {x, y, lat, lon}): the route kept to the destination.
-function M.update(anchor, player)
+-- A message or an API event, fired after this check (flushEvents): a listener may set or clear the GPS then without
+-- pulling the state from under the check, and what it set stays (tq257, Codex r250b P2 #4).
+local events = {}
+local function defer(kind, a, b) events[#events + 1] = { kind, a, b } end
+local function flushEvents()
+  if #events == 0 then return end
+  local q = events
+  events = {}
+  for _, ev in ipairs(q) do
+    if ev[1] == 'message' then
+      if ui_message then pcall(ui_message, ev[2], 5, 'beamngEarthGps') end
+    else
+      local api = rawget(_G, 'beamngEarth_api')
+      if api and api._event then pcall(api._event, ev[2], ev[3]) end
+    end
+  end
+end
+
+-- Every check (anchor: the current geodesy anchor; player: {x, y, lat, lon}): the route kept to the destination.
+local function step(anchor, player)
   if not dest or not anchor or not player then return end
   local now = os.clock()
   if now - lastCheck < M.CHECK_S then return end
@@ -1345,6 +1433,7 @@ function M.update(anchor, player)
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
         avoided = r.avoided, steps = r.steps }
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
+        progress, progressS = 1, nil       -- (the car's place on the old route is not one on this one)
         autoForce = true
       else
         routeError = r.error or 'no route'
@@ -1358,27 +1447,37 @@ function M.update(anchor, player)
     requestRoute(player)
   end
 
-  -- the next waypoint reached: passed on (the route through it stays; re-routes leave it out from now on)
-  while vias[1] do
+  -- the next waypoint of a through route reached: passed on (the route through it stays; re-routes leave it out)
+  while not chained and vias[1] do
     local wx, wy = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0)
     if math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) >= M.ARRIVE_M then break end
     local w = table.remove(vias, 1)
-    if ui_message then pcall(ui_message, 'Waypoint: ' .. (w.name or 'reached'), 5, 'beamngEarthGps') end
-    local api = rawget(_G, 'beamngEarth_api')
-    if api and api._event then
-      pcall(api._event, 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
-    end
+    changed()
+    defer('message', 'Waypoint: ' .. (w.name or 'reached'))
+    defer('event', 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
   end
-  local tx, ty = anchor:geodeticToEnu(dest.lat, dest.lon, 0)
+  local stop = chained and vias[1] or nil     -- the maps' queue: its first stop is this leg's end, arrived as a destination
+  local goal = stop or dest
+  local tx, ty = anchor:geodeticToEnu(goal.lat, goal.lon, 0)
   local dx, dy = tx - player.x, ty - player.y
   local dist = math.sqrt(dx * dx + dy * dy)
   info = { dist = dist, bearing = M.bearing(player.x, player.y, tx, ty), remaining = dist }
-  local ahead = #vias > 0             -- (a waypoint still ahead: not arrived, steered toward it without a route)
+  local ahead = not stop and #vias > 0   -- (a through route's waypoint still ahead: not arrived, steered toward it)
   if ahead then tx, ty = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0) end
   local function arrive()
-    if ui_message then pcall(ui_message, 'Arrived: ' .. (dest.name or 'destination'), 5, 'beamngEarthGps') end
-    local api = rawget(_G, 'beamngEarth_api')      -- (the modding API's event: other mods' jobs end here)
-    if api and api._event then pcall(api._event, 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name }) end
+    if stop then          -- the queue's stop reached: the one move to the next entry (planned at the next check)
+      table.remove(vias, 1)
+      chained = #vias > 0
+      defer('message', 'Stop: ' .. (stop.name or 'reached'))
+      defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
+      if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
+      clearArrows()       -- (its arrows go with it: the next leg may get no plan and no graph node to set new ones)
+      newLeg()
+      changed()
+      return
+    end
+    defer('message', 'Arrived: ' .. (dest.name or 'destination'))
+    defer('event', 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name })   -- (other mods' jobs end here)
     -- Finish with the stock brakes and parking brake rather than releasing the controls and coasting.
     -- Manual cancellation still releases control immediately; a local path ending is not arrival.
     if auto then M.setAutodrive(false, true) end
@@ -1473,6 +1572,12 @@ function M.update(anchor, player)
   if not ahead and final then approach(dist) end
 end
 
+function M.update(anchor, player)
+  if not dest then return end      -- (no destination: nothing per frame; a check's events are flushed by that check)
+  step(anchor, player)
+  if events[1] ~= nil then flushEvents() end    -- (between checks the queue is empty: one field test, no call)
+end
+
 -- The level ended: the arrows went with it (the destination and its route stay for the next level start).
 function M.reset()
   signalWaitAt, signalWaitSince = nil, nil
@@ -1492,7 +1597,7 @@ do
   local carry = rawget(_G, M.CARRY)
   if carry ~= nil then
     rawset(_G, M.CARRY, nil)
-    if type(carry) == 'table' then pcall(M.setRoute, carry) end
+    if type(carry) == 'table' then pcall(carry.queue and M.setQueue or M.setRoute, carry) end   -- (queue: the maps')
   end
 end
 

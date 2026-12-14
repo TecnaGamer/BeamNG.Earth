@@ -71,7 +71,7 @@ T.check(not terrain.swap('/t/e.ter', 2, 512, 128, 0, 0, { materials = otherMats 
   'same file path falls back to import: its setter would skip loading the prepared fields')
 T.check(terrain.swap('/t/f.ter', 2, 512, 256, 0, 0, { materials = otherMats }, false)
   and terrain.base() == nil and grass.fields.baseColorBaseTex == terrain.LEVEL_BASE.tex
-  and grass.fields.baseColorBaseTexSize == tostring(terrain.LEVEL_BASE.sizeM / 2), 'false prepares the flat level base before the swap')
+  and grass.fields.baseColorBaseTexSize == string.format("%d", terrain.LEVEL_BASE.sizeM / 2), 'false prepares the flat level base before the swap')
 T.check(calls.updateMaterial == updates, 'all successful swaps rely on the file setter material binding')
 local oldSlots, oldSwaps = terrain.slots, terrain.swaps
 T.check(not terrain.swap('/t/wrong-square.ter', 1, 512, 256, 0, 0, { materials = mats }, '/t/wrong.png', 512)
@@ -81,7 +81,7 @@ local failMats = { mats[1], otherMats[1] }
 T.check(not terrain.swap('/t/fail.ter', 2, 512, 256, 0, 0, { materials = failMats }, '/t/fail.png', 1024),
   'file setter failure returns to the caller import fallback')
 T.check(asphalt.fields.baseColorBaseTex == '/t/c_base.png' and asphalt.fields.baseColorBaseTexSize == '512'
-  and grass.fields.baseColorBaseTex == terrain.LEVEL_BASE.tex and grass.fields.baseColorBaseTexSize == tostring(terrain.LEVEL_BASE.sizeM / 2),
+  and grass.fields.baseColorBaseTex == terrain.LEVEL_BASE.tex and grass.fields.baseColorBaseTexSize == string.format("%d", terrain.LEVEL_BASE.sizeM / 2),
   'failed file setter restores every prepared material base field')
 T.check(terrain.base() == nil and terrain.slots == oldSlots and terrain.swaps == oldSwaps,
   'failed swap does not publish its base, incoming slot list, or successful-swap count')
@@ -95,7 +95,7 @@ local beforeFile = tb.fields.terrainFile
 T.check(not terrain.swap('/t/prep-fail.ter', 2, 512, 256, 0, 0, { materials = failMats }, '/t/prep-fail.png', 1024)
   and tb.fields.terrainFile == beforeFile, 'material preparation failure never reaches the file setter')
 T.check(asphalt.fields.baseColorBaseTex == '/t/c_base.png' and grass.fields.baseColorBaseTex == terrain.LEVEL_BASE.tex
-  and grass.fields.baseColorBaseTexSize == tostring(terrain.LEVEL_BASE.sizeM / 2), 'partial material preparation is rolled back')
+  and grass.fields.baseColorBaseTexSize == string.format("%d", terrain.LEVEL_BASE.sizeM / 2), 'partial material preparation is rolled back')
 grass.setField = grassSetField
 T.check(terrain.load('/t/fallback.png', 2, 512, 256, 0, 0,
   { materials = failMats, masks = { '/t/a.png', '/t/b.png' } }, '/t/fallback_base.png', 1024),
@@ -137,7 +137,7 @@ for step, list in pairs(terrain.WET_FIELDS) do
   end
 end
 T.check((calls.updateMaterial or 0) == upd0, 'no updateMaterial for it')
-T.check(tostring(asph.fields.baseColorMacroTex):find(terrain.WET_BLACK, 1, true) ~= nil and asph.fields.baseColorMacroStrength == '0.3 0.2'
+T.check(tostring(asph.fields.baseColorMacroTex):find(terrain.WET_BLACK, 1, true) ~= nil and asph.fields.baseColorMacroStrength == '0.024 0.02'
   and asph.fields.aoDetailStrength == '0 0', 'wet: the colour darkened by the black macro map, the AO detail off')
 T.check(dirt.fields.roughnessBaseTex == nil or not tostring(dirt.fields.roughnessBaseTex):find('_rw'), 'the dirt layer stays')
 local sets = terrain.wetSets

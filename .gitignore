@@ -50,3 +50,4 @@ native/weathersynth/assets/thunder_grains.bin
 native/weathersynth/assets/tex_bank.bin
 server/earthfast.FAST-BUILD-do-not-commit
 *.prof
+native/dempack/target/

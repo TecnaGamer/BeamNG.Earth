@@ -281,7 +281,7 @@ class LanesTest(unittest.TestCase):
         self.assertGreaterEqual(len(st.lanes), 10)
         self.assertTrue(any(l["oneway"] for l in st.lanes))
         self.assertGreaterEqual(len(st.mouths), 1)
-        self.assertTrue(st.passages and all(r["id"] in bs.PASSAGE_IDS for r in st.passages))
+        self.assertTrue(st.passages and all(r["id"] for r in st.passages))     # (the station's own: tq410, no global set)
 
     def test_lane_blocked(self):
         st = only("hk_terminal")
@@ -357,19 +357,18 @@ class LanesTest(unittest.TestCase):
         halves = [self.bm.lane_chunks([st], b) for b in ((-500, -500, 0, 500), (0, -500, 500, 500))]
         self.assertEqual(sum(map(len, halves)), len(chunks))                              # every one in exactly one tile
 
-    def test_a_passage_is_asphalt_in_the_road_mesh_whatever_the_map_says(self):
+    def test_a_passage_keeps_the_maps_surface_in_the_road_facts(self):
+        # (tq410: a found station's lane was asphalt here, by a process-wide set the road jobs filled in job order; the
+        # road facts read no station state now. The real-find form: test_tq410_passage_keys.SurfaceTest.)
         import roads
 
         class Feats:
             ids = ["road-a", "road-b"]
             attrs = {"osm_surface": ["paving_stones", "paving_stones"]}
             rules = {}
-        bs.PASSAGE_IDS.add("road-a")
-        try:
-            self.assertEqual(roads._map_surface_value(Feats, 0), "asphalt")
-            self.assertEqual(roads._map_surface_value(Feats, 1), "paving_stones")
-        finally:
-            bs.PASSAGE_IDS.discard("road-a")
+        only("hk_terminal")
+        self.assertEqual(roads._map_surface_value(Feats, 0), "paving_stones")
+        self.assertEqual(roads._map_surface_value(Feats, 1), "paving_stones")
 
 
 class YardPolishTest(unittest.TestCase):
@@ -430,46 +429,18 @@ class YardPolishTest(unittest.TestCase):
     def test_yard_lanes_are_wide_and_the_exits_funnel(self):
         st = only("hk_terminal")
         self.assertTrue(all(l["core"] >= 3.2 for l in st.lanes))
-        self.assertGreaterEqual(bs.PASSAGE_W_ONEWAY_M, 6.5)
         polys = self.by.yard_polys(st)
         mx, my = st.mouths[0]
         self.assertTrue(any(bs.contains(r, np.array([mx, my])) or bs.dist_to_path(r, (mx, my), True) < 1.5 for r in polys))
         wide = [r for r in polys if len(r) == 4 and abs(bs.area(r) - self.by.MOUTH_FUNNEL_M * self.by.MOUTH_WIDTH_M) < 1.0]
         self.assertGreaterEqual(len(wide), 1)                                      # a 12 x 10 m funnel at an exit
 
-    def test_passage_widths_apply_to_specs_made_before_the_station_was_found(self):
+    # (test_passage_widths_apply_to_specs_made_before_the_station_was_found went with roads._passage_widths, tq410: a
+    # station's lane keeps the map's spec, test_tq410_passage_keys.SurfaceTest.test_a_found_service_lane_keeps_its_spec)
+
+    def test_roads_of_a_passage_have_a_carriageway(self):
         import roads
-
-        class F:
-            ids = ["a", "b"]
-        Sp = roads.Spec
-        base = Sp(4.0, "cobble", False, "service", True, 2.5, None, None, None, 0, None, "paving_stones", False)
-        other = Sp(4.0, "paved", False, "service", False, 2.5, None, None, None, 0, None, "asphalt", False)
-        bs.PASSAGE_IDS.update({"a"})
-        try:
-            got = roads._passage_widths(F(), [base, other])
-        finally:
-            bs.PASSAGE_IDS.discard("a")
-        self.assertEqual(got[0].width, bs.PASSAGE_W_ONEWAY_M)
-        self.assertEqual((got[0].kind, got[0].surf), ("paved", "asphalt"))
-        self.assertEqual(got[1].width, 4.0)                    # a road outside the station keeps its own
-        self.assertEqual(roads._passage_widths(F(), [base, other])[0].width, 4.0)      # no station known: untouched
-
-    def test_roads_of_a_passage_are_drawn_wide(self):
-        import roads
-
-        class Sp:
-            cls, oneway, width = "service", True, 4.0
-
-            def _replace(self, **kw):
-                o = Sp()
-                o.width = kw["width"]
-                return o
-        bs.PASSAGE_IDS.add("lane-x")
-        try:
-            self.assertGreater(roads.carriageway("service", "paved", False, None, True, None), 0.0)
-        finally:
-            bs.PASSAGE_IDS.discard("lane-x")
+        self.assertGreater(roads.carriageway("service", "paved", False, None, True, None), 0.0)
 
     def test_platform_edges_follow_the_outline_not_a_staircase(self):
         import geodesy

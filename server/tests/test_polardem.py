@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cog as cogmod  # noqa: E402
 import polardem  # noqa: E402
+import revisit  # noqa: E402
 
 
 class FakeCog:
@@ -92,6 +94,109 @@ class PolarDemTest(unittest.TestCase):
         np.testing.assert_array_equal(d.sample(np.array([89.99, 87.0]), np.array([0.0, 20.0]), 30), [0.0, 0.0])
         self.assertFalse(d.covers([89.9], [0.0]))
         self.assertTrue(Fake(plane, self.all_files()).covers([-89.9], [0.0]))
+
+
+class Failing(Fake):
+    """Fake with some listed files failing: their open raises (a layout the validation refuses, cogmod.CogError, as
+    PolarDem._cog does), or their window read does (a range read gone bad)."""
+
+    def __init__(self, fn, existing, bad=(), bad_read=()):
+        super().__init__(fn, existing)
+        self.bad, self.bad_read = set(bad), set(bad_read)
+
+    def _cog(self, name, level, cpd, kind="demand"):
+        if name in self.bad:
+            raise cogmod.CogError(f"Copernicus {name}: unexpected layout")
+        c = super()._cog(name, level, cpd)
+        if name in self.bad_read:
+            def broken(*a):
+                raise OSError("range read failed")
+            c.read_window = broken
+        return c
+
+
+class PolarFaultTest(unittest.TestCase):
+    """tq440 P: a LISTED file that fails (validation or a window read) is a fault of the build that sampled it (its
+    heights stand in as 0 m and must not be kept); no file listed there stays the canonical 0 m with no fault."""
+    X = polardem.file_name(-87, 10)
+    Y = polardem.file_name(-87, 11)
+
+    def sampled(self, d, lat, lon, **kw):
+        with revisit.scope() as b:
+            h = d.sample(np.asarray(lat, np.float64), np.asarray(lon, np.float64), 30, **kw)
+        return h, b.n
+
+    def test_polar_listed_file_failure_faults(self):
+        for kw in ({"bad": {self.X}}, {"bad_read": {self.X}}):
+            h, n = self.sampled(Failing(plane, {self.X}, **kw), [-86.5], [10.5])
+            self.assertGreater(n, 0, kw)
+            np.testing.assert_array_equal(h, [0.0])
+        h, n = self.sampled(Failing(plane, {self.X, self.Y}, bad={self.X}), [-86.5, -86.5], [10.5, 11.5])
+        self.assertGreater(n, 0, "one of two listed files failed: the mosaic is short")
+
+    def test_polar_unavailable_returns_none_with_fault(self):
+        import dem
+        from types import SimpleNamespace
+
+        def down():
+            raise OSError("tile list unreachable")
+        me = SimpleNamespace(polar=lambda: SimpleNamespace(sample=lambda *a, **k: down()))
+        with revisit.scope() as b:
+            got = dem.Dem._polar_heights(me, np.array([-86.5]), np.array([10.5]), 12)
+        self.assertIsNone(got)
+        self.assertGreater(b.n, 0)
+        with revisit.scope() as b2:          # (the cached-only path asks the disk only: a miss there is no fault)
+            got = dem.Dem._polar_heights(me, np.array([-86.5]), np.array([10.5]), 12, cached_only=True)
+        self.assertIsNone(got)
+        self.assertEqual(b2.n, 0)
+
+    def test_polar_corrupt_listed_tile_decode_error_faults_once(self):
+        """Codex impl P2: a listed tile whose Deflate decode raises zlib.error (or struct.error, ValueError,
+        IndexError on corrupt data) escaped the per-file handler and aborted the sampling: now that file's pixels
+        stand in as 0 m with one fault, the other file's window is kept, no coverage stays 0 m with none."""
+        import struct
+        import zlib
+        for err in (zlib.error("invalid stored block lengths"), struct.error("unpack requires a buffer"),
+                    ValueError("cannot reshape"), IndexError("tile 7")):
+            with self.subTest(type(err).__name__):
+                d = Failing(plane, {self.X, self.Y}, bad_read={self.X})
+                real = d._cog
+
+                def cog(name, level, cpd, kind="demand", real=real, err=err):
+                    c = real(name, level, cpd, kind)
+                    if name == self.X:
+                        def corrupt(*a):
+                            raise err
+                        c.read_window = corrupt
+                    return c
+                d._cog = cog
+                lat, lon = [-86.5, -86.5, 89.99], [10.5, 11.5, 0.0]
+                h, n = self.sampled(d, lat, lon)
+                self.assertEqual(n, 1, "one fault for the failed file")
+                self.assertEqual(h[0], 0.0)
+                np.testing.assert_allclose(h[1], plane(np.array(-86.5), np.array(11.5)), atol=1e-3)
+                self.assertEqual(h[2], 0.0)
+        h, n = self.sampled(Failing(plane, set()), [89.99], [0.0])
+        self.assertEqual((h.tolist(), n), ([0.0], 0))
+
+    # -- guards: pass before and after --------------------------------------------------------------------------
+    def test_polar_no_listed_file_zero_no_fault(self):
+        h, n = self.sampled(Failing(plane, set(), bad={self.X}), [-86.5, 89.99], [10.5, 0.0])
+        np.testing.assert_array_equal(h, [0.0, 0.0])
+        self.assertEqual(n, 0)
+
+    def test_polar_one_of_two_fails_keeps_good_window(self):
+        lat, lon = [-86.5, -86.5], [10.5, 11.5]
+        h, _n = self.sampled(Failing(plane, {self.X, self.Y}, bad={self.X}), lat, lon)
+        np.testing.assert_allclose(h[1], plane(np.array(lat[1]), np.array(lon[1])), atol=1e-3)
+        self.assertEqual(h[0], 0.0)
+
+    def test_polar_cached_only_unchanged(self):
+        h, n = self.sampled(Failing(plane, {self.X, self.Y}, bad={self.X}), [-86.5, -86.5], [10.5, 11.5],
+                            cached_only=True)
+        self.assertEqual(n, 0, "cached only: a file not on disk is no fault (the caller asks again with fetches)")
+        self.assertTrue(np.isnan(h[0]) or h[0] == 0.0)
+        np.testing.assert_allclose(h[1], plane(np.array(-86.5), np.array(11.5)), atol=1e-3)
 
 
 if __name__ == "__main__":

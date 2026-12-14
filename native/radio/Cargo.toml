@@ -24,7 +24,7 @@ default = []
 db = ["dep:serde", "dep:serde_json"]
 # The stream client and decoder (weathersynth live-serve): HTTP/1.1 over rustls (the ring provider, webpki-roots'
 # Mozilla roots), our own playlist / HLS / TS readers, symphonia for MP3, AAC (ADTS), Ogg Vorbis and FLAC.
-stream = ["dep:rustls", "dep:ring", "dep:webpki-roots", "dep:symphonia"]
+stream = ["dep:rustls", "dep:ring", "dep:webpki-roots", "dep:symphonia", "dep:libc", "dep:windows-sys"]
 # Test and measurement only: stream::fixture, an offline transport that serves files from memory and resolves every
 # name to one fixed address. Never in a release build (weathersynth's `radio-fixture`; tools/build_weathersynth.py
 # checks the packaged binary refuses the fixture flags).
@@ -50,6 +50,12 @@ webpki-roots = { version = "=1.0.11", optional = true }
 # No default features: no opt-simd (rustfft), no ID3 / APE readers, no wav / mkv / adpcm / pcm. MPL-2.0 (file-level
 # copyleft: the crates are used unmodified from crates.io).
 symphonia = { version = "=0.6.1", default-features = false, features = ["mp3", "aac", "ogg", "vorbis", "flac"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "=0.2.190", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"], optional = true }
 
 [[example]]
 # Links one TLS client config and the decoders for the size report (S0_DEPS.md): no network, no files.

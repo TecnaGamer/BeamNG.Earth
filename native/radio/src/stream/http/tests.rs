@@ -12,8 +12,8 @@ const ZERO: Duration = Duration::ZERO;
 fn sec(n: u64) -> Duration {
     Duration::from_secs(n)
 }
-type Piece = (Duration, Cursor<Vec<u8>>);
-type Reply = VecDeque<Piece>;
+pub(in crate::stream) type Piece = (Duration, Cursor<Vec<u8>>);
+pub(in crate::stream) type Reply = VecDeque<Piece>;
 
 fn plain(data: impl Into<Vec<u8>>) -> Reply {
     [(ZERO, Cursor::new(data.into()))].into()
@@ -23,23 +23,24 @@ fn parts(data: &[(Duration, &[u8])]) -> Reply {
         .map(|(time, b)| (*time, Cursor::new(b.to_vec())))
         .collect()
 }
-fn ok(data: &[u8]) -> Reply {
+pub(in crate::stream) fn ok(data: &[u8]) -> Reply {
     let mut bytes =
         format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).into_bytes();
     bytes.extend(data);
     plain(bytes)
 }
-fn redirect(location: &str) -> Reply {
+pub(in crate::stream) fn redirect(location: &str) -> Reply {
     plain(format!(
         "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
     ))
 }
 #[derive(Clone)]
-struct Script(Rc<Events>);
+pub(in crate::stream) struct Script(Rc<Events>);
 struct Events {
     now: Cell<Instant>,
     replies: RefCell<VecDeque<Reply>>,
     answers: RefCell<VecDeque<Vec<IpAddr>>>,
+    local: RefCell<Vec<(IpAddr, u8)>>,
     queries: RefCell<Vec<String>>,
     dials: RefCell<Vec<CheckedAddr>>,
     names: RefCell<Vec<String>>,
@@ -50,11 +51,12 @@ struct Events {
     cancel_during_wait: RefCell<Option<Arc<Cancel>>>,
 }
 impl Script {
-    fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
+    pub(in crate::stream) fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
         Self(Rc::new(Events {
             now: Cell::new(Instant::now()),
             replies: RefCell::new(replies.into_iter().collect()),
             answers: Default::default(),
+            local: Default::default(),
             queries: Default::default(),
             dials: Default::default(),
             names: Default::default(),
@@ -70,11 +72,22 @@ impl Script {
         self.0.now.set(end.min(deadline));
         before(end, deadline).map(|_| ())
     }
-    fn attempt<'a>(&self, limits: &'a Mutex<Limits>, quota: u32) -> Attempt<'a, Self, Self> {
+    pub(in crate::stream) fn attempt<'a>(&self, limits: &'a Mutex<Limits>, quota: u32) -> Attempt<'a, Self, Self> {
         Attempt::with_limits(self.clone(), self.clone(), quota, limits, Arc::default()).unwrap()
+    }
+
+    pub(in crate::stream) fn requests(&self) -> Vec<String> {
+        self.0.requests.borrow().iter().map(|r| String::from_utf8(r.clone()).unwrap()).collect()
     }
 }
 impl Resolver for Script {
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+        for &(ip, prefix) in self.0.local.borrow().iter() {
+            report(ip, prefix);
+        }
+        Ok(())
+    }
+
     fn resolve(
         &self,
         name: &str,
@@ -112,7 +125,7 @@ impl Transport for Script {
         })
     }
 }
-struct Memory {
+pub(in crate::stream) struct Memory {
     script: Script,
     reply: Reply,
 }
@@ -198,7 +211,7 @@ fn each_redirect_rechecks_its_trimmed_location_and_tls_identity() {
     let s = Script::new([
         redirect(" \t../index\t"),
         redirect("//Other.example/live "),
-        redirect("http://cdn.example/final"),
+        redirect("https://cdn.example/final"),
         ok(b"data"),
     ]);
     assert_eq!(fetch(&s, BodyKind::Stream).unwrap(), b"data");
@@ -211,7 +224,7 @@ fn each_redirect_rechecks_its_trimmed_location_and_tls_identity() {
             "cdn.example."
         ]
     );
-    assert_eq!(*s.0.names.borrow(), ["radio.example", "other.example"]);
+    assert_eq!(*s.0.names.borrow(), ["radio.example", "other.example", "cdn.example"]);
     let requests: Vec<_> =
         s.0.requests
             .borrow()
@@ -229,7 +242,7 @@ fn redirect_refusals_stop_before_any_forbidden_dial() {
         "file:///stream",
         "http://10.1.2.3/",
         "#loop",
-        "http://mixed.example/",
+        "https://mixed.example/",
     ] {
         let s = Script::new([redirect(location)]);
         s.0.answers.borrow_mut().extend([
@@ -252,6 +265,108 @@ fn redirect_refusals_stop_before_any_forbidden_dial() {
         assert_eq!(fetch(&s, BodyKind::Stream).is_ok(), hops == 5);
         assert_eq!(s.0.requests.borrow().len(), 6);
     }
+}
+
+#[test]
+fn playlist_deadlines_expire_despite_regular_body_progress() {
+    let data = [b'x'; 1024];
+    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 6144\r\n\r\n";
+    let drip = || parts(&[
+        (sec(2), head),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+    ]);
+    let redirected = || {
+        let mut hop = redirect("/redirected");
+        hop.front_mut().unwrap().0 = sec(4);
+        hop
+    };
+    for kind in [BodyKind::Playlist, BodyKind::M3u8] {
+        let s = Script::new([redirected(), drip()]);
+        let start = s.now();
+        assert_eq!(fetch(&s, kind).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(s.now() - start, PLAYLIST_TIME);
+    }
+    let s = Script::new([redirected(), drip()]);
+    let limits = Mutex::default();
+    let mut a = s.attempt(&limits, 2);
+    let start = s.now();
+    let mut response = a.get(&url(), BodyKind::Stream).unwrap();
+    let mut prefix = vec![0; 2048];
+    response.read_exact(&mut prefix).unwrap();
+    assert_eq!(s.now() - start, sec(24));
+    let error = response.into_playlist(playlist::Format::M3u8, prefix).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(s.now() - start, PLAYLIST_TIME);
+    assert_eq!(s.requests().len(), 2);
+}
+
+#[test]
+fn discovery_deadline_is_shared_by_redirects_and_later_candidates() {
+    let delayed = |seconds| parts(&[(sec(seconds), b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")]);
+    let s = Script::new([redirect("/next"), delayed(5), delayed(5), delayed(5), delayed(5), delayed(5), delayed(5)]);
+    let limits = Mutex::default();
+    let mut a = s.attempt(&limits, 100);
+    a.start_discovery();
+    for n in 0..5 {
+        let candidate = url().join(&format!("/candidate{n}")).unwrap();
+        let mut response = a.get(&candidate, BodyKind::Stream).unwrap();
+        assert_eq!(response.read(&mut [0]).unwrap(), 0);
+    }
+    assert_eq!(a.get(&url(), BodyKind::Stream).err().unwrap().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(s.requests().len(), 7);
+}
+
+#[test]
+fn https_redirect_downgrade_stops_before_dns_and_dial() {
+    let s = Script::new([redirect("/next"), redirect("http://cdn.example/final")]);
+    let e = fetch(&s, BodyKind::Stream).unwrap_err();
+    assert_eq!(e.get_ref().unwrap().downcast_ref(), Some(&UrlError::Downgrade));
+    assert_eq!(*s.0.queries.borrow(), ["radio.example.", "radio.example."]);
+    assert_eq!(s.0.dials.borrow().len(), 1);
+    assert_eq!(s.requests().len(), 2);
+}
+
+#[test]
+fn a_fresh_interface_snapshot_can_refuse_an_idle_connection() {
+    let s = Script::new([ok(b"first")]);
+    let limits = Mutex::default();
+    let mut attempt = s.attempt(&limits, 2);
+    let response = attempt.get(&url(), BodyKind::Playlist).unwrap();
+    assert_eq!(response.into_bytes().unwrap(), b"first");
+    s.0.local.borrow_mut().push(("8.8.8.1".parse().unwrap(), 24));
+    let error = attempt.get(&url(), BodyKind::Playlist).err().unwrap();
+    assert_eq!(error.get_ref().unwrap().downcast_ref(), Some(&UrlError::NonPublic));
+    assert_eq!(s.requests().len(), 1);
+    assert_eq!(s.0.dials.borrow().len(), 1);
+}
+
+#[test]
+fn established_audio_can_continue_past_the_discovery_deadline() {
+    let data = [b'x'; 1024];
+    let s = Script::new([parts(&[
+        (ZERO, b"HTTP/1.1 200 OK\r\nContent-Length: 5120\r\n\r\n"),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+        (sec(9), &data),
+    ])]);
+    let limits = Mutex::default();
+    let mut a = s.attempt(&limits, 1);
+    a.start_discovery();
+    let start = s.now();
+    let mut response = a.get(&url(), BodyKind::Stream).unwrap();
+    response.read_exact(&mut [0; 1024]).unwrap();
+    response.start_audio().unwrap();
+    let mut rest = Vec::new();
+    response.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest.len(), 4096);
+    assert_eq!(s.now() - start, sec(45));
 }
 
 #[test]
@@ -1028,12 +1143,16 @@ fn decoder_failure_bans_requested_and_tokenized_redirect_urls() {
 }
 
 #[test]
-fn rapid_retune_releases_permit_while_old_get_is_stalled() {
+fn rapid_retune_keeps_admission_while_old_dns_is_stalled() {
     use crate::stream::slot::Slot as MixerSlot;
     use std::{sync::mpsc, thread};
 
     struct StalledDns(mpsc::Sender<()>, mpsc::Receiver<()>);
     impl Resolver for StalledDns {
+        fn local_addresses(&self, _: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+            Ok(())
+        }
+
         fn resolve(
             &self,
             _: &str,
@@ -1046,33 +1165,53 @@ fn rapid_retune_releases_permit_while_old_get_is_stalled() {
             Ok(())
         }
     }
+    static LIMITS: std::sync::LazyLock<Mutex<Limits>> = std::sync::LazyLock::new(Mutex::default);
     let mut slot = MixerSlot::default();
+    let mut another = MixerSlot::default();
     let other = Script::new([]);
-    let _a = Attempt::with_transport(other.clone(), other.clone(), 1).unwrap();
-    let _b = Attempt::with_transport(other.clone(), other, 1).unwrap();
-    let mut blocked = Vec::new();
-    for i in 0..8 {
-        let worker = slot.connect();
-        let (ready, started) = mpsc::channel();
-        let (release, wait) = mpsc::channel();
-        let handle = thread::spawn(move || {
+    let _a = other.attempt(&LIMITS, 1);
+    let _b = other.attempt(&LIMITS, 1);
+    let (ready, started) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    slot.spawn_with_limits(
+        "stalled fixture".into(),
+        move |worker| {
             let script = Script::new([]);
             let mut a = worker
                 .http_attempt_with(script.clone(), StalledDns(ready, wait), 2)
                 .unwrap();
-            let url = StreamUrl::parse(&format!("https://station{i}.example/live")).unwrap();
-            let error = a.get(&url, BodyKind::Stream).err().unwrap();
+            let error = a.get(&url(), BodyKind::Stream).err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
             assert!(script.0.dials.borrow().is_empty());
-        });
-        started.recv_timeout(sec(2)).unwrap();
-        blocked.push((release, handle));
-    }
+            finished.send(()).unwrap();
+        },
+        &LIMITS,
+    ).unwrap();
+    started.recv_timeout(sec(2)).unwrap();
+    let old_tap = slot.tap().unwrap();
     slot.stop();
-    for (release, handle) in blocked {
-        release.send(()).unwrap();
-        handle.join().unwrap();
+    for _ in 0..8 {
+        for pending in [&mut slot, &mut another] {
+            let result = pending.spawn_with_limits("must wait".into(), |_| panic!("extra worker"), &LIMITS);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert!(pending.tap().is_none());
+        }
     }
+    assert_eq!(old_tap.try_status().unwrap().buffered_frames, 0);
+    release.send(()).unwrap();
+    done.recv_timeout(sec(2)).unwrap();
+    let (replacement, ran) = mpsc::channel();
+    let end = Instant::now() + sec(2);
+    while let Err(e) = slot.spawn_with_limits("replacement".into(), {
+        let replacement = replacement.clone();
+        move |_| replacement.send(()).unwrap()
+    }, &LIMITS) {
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        assert!(Instant::now() < end);
+        thread::yield_now();
+    }
+    ran.recv_timeout(sec(2)).unwrap();
 }
 
 fn xs(state: &mut u64) -> u64 {
@@ -1200,6 +1339,7 @@ fn every_wire_request_is_charged_to_the_host_across_slots_and_reopens() {
     assert_eq!(s.0.dials.borrow().len(), 1, "the hops reused the socket");
     assert!(s.now() < t0 + sec(60), "three requests: within the ceiling, no wait");
     drop(a);
+    s.wait_until(t0 + sec(35));
     let mut b = s.attempt(&limits, 100);
     b.set_request_ceiling(3);
     assert_eq!(b.get(&url(), BodyKind::M3u8).unwrap().into_bytes().unwrap(), b"y");

@@ -21,11 +21,18 @@ PASSES = 3                  # planning passes: cells short of something in one a
 SERVER = os.path.join(os.path.dirname(HERE), "server")
 sys.path.insert(0, SERVER)
 import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
-# (what it plans goes to other players: never with Hong Kong's measured heights or terrain, roadz.hk_cell, nor
-# Switzerland's cut cells, roadz.tlm_tags)
-os.environ["BNE_ROADZ_HK"] = "off"
-os.environ["BNE_HKDTM"] = "off"
-os.environ["BNE_ROADZ_TLM"] = "off"
+
+
+def _recording_store(orig_store, rec):
+    """PlanCache.store, each plan it persisted also noted in rec (what it takes past persist is passed through)."""
+    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False, **kwargs):
+        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist, **kwargs)
+        if ok and persist:
+            rec.write(json.dumps({"plans": [int(k) for k in key], "sig": self.signature,
+                                  "path": self._path(key)}) + "\n")
+            rec.flush()
+        return ok
+    return store
 
 
 def _worker(args):
@@ -47,14 +54,6 @@ def _worker(args):
     orig_store = plancache.PlanCache.store
     orig_facts = roads._facts_store
 
-    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False):
-        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist)
-        if ok and persist:
-            rec.write(json.dumps({"plans": [int(k) for k in key], "sig": self.signature,
-                                  "path": self._path(key)}) + "\n")
-            rec.flush()
-        return ok
-
     def facts(feats, kind, extra, data):
         orig_facts(feats, kind, extra, data)
         cid = feats.__dict__.get("_bnge_cell")
@@ -62,7 +61,7 @@ def _worker(args):
             rec.write(json.dumps({"facts": kind, "extra": extra, "cell": cid[0], "versions": cid[2],
                                   "data": data}) + "\n")
             rec.flush()
-    plancache.PlanCache.store = store
+    plancache.PlanCache.store = _recording_store(orig_store, rec)
     roads._facts_store = facts
     lat0, lon0 = cells[0][3], cells[0][4]
     g, _ = bw._s.anchor(1, lat0, lon0)
@@ -94,7 +93,24 @@ def _worker(args):
     return json.loads(json.dumps(md.versions(), sort_keys=True))
 
 
+def prepare_env(environ=None):
+    """The run's switches, put into environ (os.environ) at the run's start (Codex r279-flip3 #5: at import they leaked
+    into every test process that imports this module, turning the build switches on for the tests after it): what it
+    plans goes to other players, so never with Hong Kong's measured heights or terrain (roadz.hk_cell) nor
+    Switzerland's cut cells (roadz.tlm_tags); and the Experimental switches on by default as a default player's
+    launcher gives them (experimental.DEFAULT_ON, one set by hand kept). Called before any planning module is imported
+    (they read the switches at import) and before the pool starts (its spawned workers inherit the environment)."""
+    import experimental
+    environ = os.environ if environ is None else environ
+    environ["BNE_ROADZ_HK"] = "off"
+    environ["BNE_HKDTM"] = "off"
+    environ["BNE_ROADZ_TLM"] = "off"
+    experimental.apply_defaults(environ)
+    return environ
+
+
 def main():
+    prepare_env()                   # (first: before any planning import and the pool)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bbox", help="S,W,N,E")
     ap.add_argument("--cache")

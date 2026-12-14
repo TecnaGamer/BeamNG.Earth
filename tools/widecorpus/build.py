@@ -20,6 +20,7 @@ npyguard.apply()
 import numpy as np
 
 import blockworker as bw
+import common
 import dem
 import earthd
 import furniture
@@ -147,6 +148,7 @@ def build(place, cache, out, radius, offline):
     orig_gate = netfetch.shared_gate
     netfetch.shared_gate = lambda host, policy, d=None: orig_gate(host, replace(policy, shared=True), d)
     import fsspec, duckdb  # fail at startup if source data cannot be read
+    common.pin_dem_cdn(cache, offline)      # (before the Dem: its release is read at construction; tq477)
     bw.init(str(cache), offline, True, True, True, True, None, logging.WARNING, False, True)
     lat, lon = place["lat"], place["lon"]
     frame = geodesy.EnuFrame(lat, lon)

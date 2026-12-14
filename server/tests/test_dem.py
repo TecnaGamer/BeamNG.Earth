@@ -69,7 +69,7 @@ class FakeFetcher:
     def __init__(self, allow=1000):
         self.calls, self.allow = [], allow
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import netfetch
         if url.endswith("/download_urls.json"):      # (no file list here: every tile asked)
             raise netfetch.HostUnavailable("no coverage list in this test")
@@ -95,7 +95,7 @@ class TerrariumFetcher:
     def __init__(self, mapterhorn_fails=False):
         self.calls, self.mapterhorn_fails = [], mapterhorn_fails
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import io
         import netfetch
         from PIL import Image
@@ -157,7 +157,7 @@ class MirrorTest(unittest.TestCase):
 class LidarDepthFetcher(TerrariumFetcher):
     """Mapterhorn with lidar to z14 (height = 100 + zoom, the whole tile) and nothing at z15 (404)."""
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import io
         import netfetch
         from PIL import Image
@@ -201,11 +201,55 @@ class CoverageTest(unittest.TestCase):
     def test_index(self):
         self.assertEqual(demmod.coverage_index(self.DOC), {(10, 22): 16, (11, 22): 13})
 
+    def test_malformed_z6_entry_is_a_bad_list(self):
+        """Codex r205m P2-2: a z6 entry the native parser would misread (a zoom no JSON integer in range: 1e999 its
+        int(inf) OverflowError, a float or a string truncated or parsed, a tile out of z6's range) makes the list
+        malformed (ValueError, checked before any conversion: the normal fallback); an entry without max_zoom is left
+        out as before, a name the parser does not key (planet, 4 parts) is not looked at."""
+        import json
+        it = self.DOC["items"][1]
+        for raw in ("1e999", "-1e999", "Infinity", "NaN", "16.0", "7.5", '"16"', "true", "null", "[]", "{}", "31",
+                    "-1", "1" + "0" * 30):
+            body = json.dumps(dict(self.DOC, items=[dict(it, max_zoom="Z")])).replace('"Z"', raw)
+            with self.assertRaises(ValueError, msg=raw):
+                demmod.read_file_list(body.encode(), demmod.MT_RELEASE)
+        for name in ("6-a-22.pmtiles", "6-64-22.pmtiles", "6-10-99999999999.pmtiles", "6-1_0-22.pmtiles",
+                     "6-\u0661-22.pmtiles", "6- 10-22.pmtiles", "6--22.pmtiles", "6-000000010-22.pmtiles"):
+            body = json.dumps(dict(self.DOC, items=[dict(it, name="N")])).replace('"N"', f'"{name}"')
+            with self.assertRaises(ValueError, msg=name):
+                demmod.read_file_list(body.encode(), demmod.MT_RELEASE)
+        ok = [{"name": "planet.pmtiles", "max_zoom": "x"}, {"name": "6-1-2-3.pmtiles", "max_zoom": 1e300},
+              {"name": "6-12-22.pmtiles"}, {"name": "6-010-22.pmtiles", "max_zoom": 30}, it]
+        self.assertEqual(demmod.coverage_index({"items": ok}), {(10, 22): 16})
+        self.assertEqual(demmod.coverage_index({"items": [dict(it, max_zoom=0), dict(it, name="6-63-0.pmtiles")]}),
+                         {(10, 22): 0, (63, 0): 16})
+
+    def test_malformed_pinned_list_falls_back_to_the_live_list(self):
+        """Codex r205m P2-2: the CDN's list with a max_zoom of 1e999 is unusable (one warning), the live list read."""
+        import json
+        import netfetch
+        bad = json.dumps(self.DOC).replace('"max_zoom": 16', '"max_zoom": 1e999').encode()
+        good = json.dumps(self.DOC).encode()
+
+        class F:
+            calls = []
+
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
+                self.calls.append(url)
+
+                class R:
+                    body = bad if url == PINNED_LIST else good
+                return R()
+        with netfetch.stale_ok():
+            body, _doc, idx = demmod.fetch_file_list(F(), demmod.MT_RELEASE, None)
+        self.assertEqual((body, idx), (good, {(10, 22): 16, (11, 22): 13}))
+        self.assertEqual(F.calls, [PINNED_LIST, demmod.COVERAGE_URL])
+
     def test_unlisted_tiles_are_not_asked(self):
         import json
 
         class Fetcher(LidarDepthFetcher):
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if url.endswith("/download_urls.json"):
                     self.calls.append(url)
 
@@ -234,13 +278,51 @@ class CoverageTest(unittest.TestCase):
             demmod._coverage.update(saved)
 
 
+    def test_oversized_list_is_never_read_nor_saved(self):
+        """Codex r205k P2-1: a file list past mtarchive.LIST_MAX_BYTES, on disk or from either host, is no list (a
+        failed read; the older copy on disk kept and not replaced)."""
+        import json
+        import netfetch
+        big = json.dumps(self.DOC).encode() + b" " * demmod.mtarchive.LIST_MAX_BYTES
+
+        class Big(LidarDepthFetcher):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
+                if url.endswith("/download_urls.json"):
+                    self.calls.append(url)
+                    if max_bytes is not None and len(big) > max_bytes:
+                        raise netfetch.TooLarge(f"{url}: body past {max_bytes} bytes", url, "host")
+
+                    class R:
+                        body = big
+                    return R()
+                return super().get(url, kind=kind, headers=headers)
+        with netfetch.stale_ok(), self.assertRaises(netfetch.TooLarge):
+            demmod.fetch_file_list(Big(), demmod.MT_RELEASE, None)
+        saved = dict(demmod._coverage)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "mapterhorn", demmod.MT_RELEASE, "download_urls.json")
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb") as fh:
+                    fh.write(big)                       # (fresh, valid but for its size)
+                demmod._coverage.clear()
+                demmod._coverage.update(index=None, at=-1e18, failed=False, lock=saved["lock"])
+                f = Big()
+                self.assertIsNone(demmod.Dem(d, fetcher=f)._coverage(), "neither the copy nor an answer")
+                self.assertEqual(f.calls, [PINNED_LIST, demmod.COVERAGE_URL])
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), big, "nothing saved over it")
+        finally:
+            demmod._coverage.clear()
+            demmod._coverage.update(saved)
+
     def test_stale_list_kept_when_refresh_fails(self):
         """A list on disk older than COVERAGE_MAX_AGE_S is still used when the refresh fails (offline, the host down, a
         frozen test cache): plans don't change with whether one download worked."""
         import json
 
         class Down(LidarDepthFetcher):
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if url.endswith("/download_urls.json"):
                     self.calls.append(url)
                     raise OSError("offline")
@@ -278,7 +360,7 @@ class CoverageTest(unittest.TestCase):
         class Site(LidarDepthFetcher):
             answer = netfetch.Offline
 
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if url.endswith("/download_urls.json"):
                     self.calls.append(url)
                     a = self.answer
@@ -359,7 +441,7 @@ class CoverageTest(unittest.TestCase):
                 self.assertFalse(reader._listed(14, 0, 0))
                 self.assertEqual(reader._archive_items()[(10, 22)]["md5"], item["md5sum"])
             self.assertTrue(build.complete)
-            fetcher.get.assert_called_once_with(PINNED_LIST, kind="demand")
+            fetcher.get.assert_called_once_with(PINNED_LIST, kind="demand", max_bytes=demmod.mtarchive.LIST_MAX_BYTES)
 
             # A fresh release snapshot serves both hot callers even while a refresh holds the lock.
             lock = mock.MagicMock()
@@ -393,7 +475,8 @@ class CoverageTest(unittest.TestCase):
                     self.assertTrue(reader.coarse_at(0, 0))
                 self.assertTrue(build.complete)
                 self.assertEqual(fetcher.get.call_args_list,
-                                 [mock.call(url, kind="demand") for url in (PINNED_LIST, demmod.COVERAGE_URL)])
+                                 [mock.call(url, kind="demand", max_bytes=demmod.mtarchive.LIST_MAX_BYTES)
+                                  for url in (PINNED_LIST, demmod.COVERAGE_URL)])
                 self.assertEqual(Path(reader._src_dir(demmod.MAPTERHORN), "download_urls.json").read_bytes(), good)
 
     def test_list_from_another_release_cannot_supply_archives_or_depths(self):
@@ -556,7 +639,7 @@ class NoWriteTest(unittest.TestCase):
         import netfetch
 
         class F(TerrariumFetcher):
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if "/9/" in url:
                     self.calls.append(url)
                     raise netfetch.NotFound(url)
@@ -602,7 +685,7 @@ class PackFetcher(TerrariumFetcher):
         import netfetch
         return netfetch.miss_alive(path, None)
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import netfetch
         import tilepack
         if "/dem/mapterhorn/" not in url:
@@ -726,7 +809,7 @@ class TileSetFetcher:
         self.calls = []
         self.lock = threading.Lock()
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import io
         import netfetch
         from PIL import Image
@@ -874,22 +957,91 @@ class LidarProbeTest(_Quiet):
                         self.assertEqual(got["new"][1], 0, f"{case}: answered from the disk")
         self.assertLess(saved_new, saved_old)
 
-    def test_the_z12_tile_byte_identical(self):
-        # (the whole ground-filtered z12 tile, lidar or not, made with the old and the new test)
-        for kids in ("both", "second", "none"):
-            have = {"both": {0, 1}, "second": {1}, "none": set()}[kids]
-            x, y = 1200, 1500
-            kid = {(13, 2 * x, 2 * y): 0, (13, 2 * x + 1, 2 * y + 1): 1}
-            ex = lambda z, x_, y_: z <= 12 or kid.get((z, x_, y_)) in have     # noqa: E731
-            tiles = {}
-            for name in ("old", "new"):
-                dem = demmod.Dem(os.path.join(self.tmp.name, f"{name}-{kids}"), fetcher=TileSetFetcher(ex),
-                                 fetch_workers=2)
-                if name == "old":
-                    dem._lidar = lambda x_, y_, dem=dem: _old_lidar(dem, x_, y_)
-                tiles[name] = np.array(dem._make_tile0((12, x, y)))
-                dem.probe_pool.shutdown(wait=True)
-            self.assertEqual(tiles["old"].tobytes(), tiles["new"].tobytes(), kids)
+class Class12Test(unittest.TestCase):
+    def test_bundled_class_map_matches_default_release(self):
+        self.assertEqual(demmod.CLASS12_RELEASE, demmod.mtrelease.MT_RELEASE)
+
+    def test_source_key_tracks_only_the_applicable_class_map_sha(self):
+        cache_id = demmod._source_cache_id
+        self.addCleanup(cache_id.cache_clear)
+        pinned, alternate = demmod.CLASS12_RELEASE, "0.0.14"
+        pinned_id, alternate_id = cache_id(pinned, True), cache_id(alternate, True)
+        cache_id.cache_clear()
+        with mock.patch.object(demmod, "_class12_sha", return_value="f" * 64) as sha:
+            self.assertEqual(cache_id(alternate, True), alternate_id)
+            sha.assert_not_called()
+            self.assertNotEqual(cache_id(pinned, True), pinned_id)
+
+    def test_known_classes_skip_z13_probes(self):
+        cases = {
+            (12, 2322, 1255): "holes",       # Riga
+            (12, 3420, 1764): "holes",       # Taichung
+            (12, 920, 1822): "ground",       # Mexico City
+            (12, 2, 0): "holes",             # synthetic D below
+            (11, 1161, 627): "holes",        # centre tile near Riga (P)
+            (11, 460, 911): "raw",           # centre tile near Mexico City (G)
+            (13, 1840, 3644): "holes",       # deeper archive remains hole-filled
+        }
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", None):
+            dem = demmod.Dem(root, fetcher=FakeFetcher())
+            data = np.full((512, 512), 100, np.float32)
+            data[200, 200] = 0
+            table = bytearray(dem._class12)
+            table[0] |= 2 << 4
+            with (mock.patch.object(demmod, "_class12_decoded", return_value=bytes(table)),
+                  mock.patch.object(dem, "_download", return_value=b"fixture"),
+                  mock.patch.object(dem, "_decode", return_value=data),
+                  mock.patch.object(dem, "_lidar", side_effect=AssertionError("unexpected z13 probe")),
+                  mock.patch.object(dem, "_ground12", return_value="ground") as ground):
+                for key, expected in cases.items():
+                    with self.subTest(key=key):
+                        got = dem._make_tile0(key)
+                        if expected == "ground":
+                            self.assertEqual(got, "ground")
+                        elif expected == "raw":
+                            self.assertIs(got, data)
+                        else:
+                            filled = demmod.fill_holes(data, demmod.hole_px(key[0], key[2]))
+                            self.assertEqual(got.tobytes(), filled.tobytes())
+                ground.assert_called_once()
+                dem.ground_filter = False
+                self.assertIs(dem._make_tile0((12, 920, 1822)), data)
+
+    def test_class_zero_or_missing_map_uses_legacy_probe(self):
+        cases = {
+            (12, 796, 882): (796, 882),       # class 0 at 71°N
+            (11, 398, 441): (797, 883),       # class 0 at the z12 centre
+        }
+        data = np.full((512, 512), 100, np.float32)
+        data[200, 200] = 0
+        with tempfile.TemporaryDirectory() as root:
+            for release in (demmod.CLASS12_RELEASE, "0.0.14"):
+                with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", release):
+                    dem = demmod.Dem(root, fetcher=FakeFetcher())
+                self.assertEqual(dem._class12 is not None, release == demmod.CLASS12_RELEASE)
+                for key, centre in cases.items():
+                    for has_lidar in (True, False):
+                        with (self.subTest(release=release, key=key, has_lidar=has_lidar),
+                              mock.patch.object(dem, "_download", return_value=b"fixture"),
+                              mock.patch.object(dem, "_decode", return_value=data),
+                              mock.patch.object(dem, "_lidar", return_value=has_lidar) as probe,
+                              mock.patch.object(dem, "_ground12", return_value="ground") as ground):
+                            got = dem._make_tile0(key)
+                            probe.assert_called_once_with(*centre)
+                            if has_lidar:
+                                filled = demmod.fill_holes(data, demmod.hole_px(key[0], key[2]))
+                                np.testing.assert_array_equal(got, filled)
+                                ground.assert_not_called()
+                            elif key[0] == 12:
+                                self.assertEqual(got, "ground")
+                                ground.assert_called_once_with(*centre, data)
+                            else:
+                                self.assertIs(got, data)
+                                ground.assert_not_called()
+
+    def test_decoder_rejects_invalid_frame(self):
+        with self.assertRaises(ValueError):
+            demmod.fast._ef.dem_class12(b"bad class12 frame")
 
 
 @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)
@@ -977,35 +1129,39 @@ class SingleFlightTest(_Quiet):
 class ReleaseIsolationTest(unittest.TestCase):
     def test_distinct_release_paths_on_case_insensitive_filesystems(self):
         with tempfile.TemporaryDirectory() as root:
-            folders = set()
+            folders, mirrors = set(), set()
             for pin in ("1.0", "1.0.", "1.0-RC", "1.0-rc", "1.0-Rc"):
                 with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", pin):
                     reader = demmod.Dem(root, fetcher=FakeFetcher())
                     folder = Path(reader._src_dir(demmod.MAPTERHORN)).name
                     self.assertEqual(demmod.mapterhorn_cache_prefix(), f"dem/mapterhorn/{folder}/")
-                    self.assertIn(folder, Path(reader._mirror_path((12, 0, 0))).parts)
+                    mirror = Path(reader._mirror_path((12, 0, 0)))
+                    self.assertEqual(mirror.parts[-5], demmod.source_cache_id())
+                    mirrors.add(mirror.parts[-5])
                     self.assertTrue(demmod.mt_cdn_base(pin).endswith("/" + pin))
                     folders.add(folder.rstrip(".").casefold())
             self.assertEqual(len(folders), 5)
+            self.assertEqual(len(mirrors), 5)
 
     def test_standin_neighbour_prevents_ground_mirror_until_pinned(self):
-        key = (12, 700, 1500)
-        missing = (12, 701, 1500)
+        key = (12, 920, 1822)
+        missing = (12, 921, 1822)
         src = demmod.MAPTERHORN
         fake = TerrariumFetcher()
-        tile = fake.get(src["url"].format(z=12, x=700, y=1500)).body
+        tile = fake.get(src["url"].format(z=12, x=920, y=1822)).body
         fake.calls.clear()
 
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(demmod._coverage, release=None):
-            old = demmod.Dem(root, fetcher=fake)
-            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.12"):
+                old = demmod.Dem(root, fetcher=fake)
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", demmod.CLASS12_RELEASE):
                 new = demmod.Dem(root, fetcher=fake)
-            mirror = Path(root, "decoded", f"v{demmod.DECODED_VERSION}m3", new.release)
-            self.assertIn(mirror, Path(new._mirror_path(key)).parents)
+                self.assertEqual(Path(new._mirror_path(key)).parts[-5], demmod.source_cache_id())
+            self.assertNotEqual(old._mirror_path(key), new._mirror_path(key))
             old._mirror_put(key, np.full((512, 512), 900, np.float32))
             # The same neighbour in both historical layouts. Neither can complete the new ground tile.
             for folder in (Path(root, "mapterhorn"), Path(root, "mapterhorn", old.release)):
-                path = folder / "12/701/1500.webp"
+                path = folder / "12/921/1822.webp"
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b"wrong release")
             old_miss = old._miss(src, *missing)
@@ -1014,9 +1170,9 @@ class ReleaseIsolationTest(unittest.TestCase):
             self.assertFalse(new.has(*missing))
             self.assertNotEqual(old._raw_lock(old._mkey(src, *key)), new._raw_lock(new._mkey(src, *key)))
 
-            # A matching regional list rules out deeper children here. All but one of the nine inputs are pinned.
-            for x in range(699, 702):
-                for y in range(1499, 1502):
+            # All but one of the nine inputs are pinned.
+            for x in range(919, 922):
+                for y in range(1821, 1824):
                     if (12, x, y) != missing:
                         path = Path(new._path(src, 12, x, y))
                         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1028,14 +1184,14 @@ class ReleaseIsolationTest(unittest.TestCase):
                     with demmod.revisit.scope() as build:
                         new.tiles([key])
                     self.assertFalse(build.complete)
-                self.assertEqual(fake.calls, [src["url"].format(z=12, x=701, y=1500)])
+                self.assertEqual(fake.calls, [src["url"].format(z=12, x=921, y=1822)])
                 self.assertFalse(Path(new._mirror_path(key)).exists())
                 self.assertFalse(Path(new._path(src, *missing)).exists())
                 Path(new._path(src, *missing)).write_bytes(tile)
                 with mock.patch.object(demmod, "SHORT_RETRY_S", -1), demmod.revisit.scope() as build:
                     result = new.tiles([key])[key]
                 self.assertTrue(build.complete)
-                np.testing.assert_array_equal(result, np.full((512, 512), 800, np.float32))
+                np.testing.assert_array_equal(result, np.full((512, 512), 1020, np.float32))
                 self.assertTrue(Path(new._mirror_path(key)).is_file())
 
     def test_endpoint_answers_and_misses_only_fault_their_readers(self):

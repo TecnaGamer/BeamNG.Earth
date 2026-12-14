@@ -74,7 +74,8 @@ class RoadState:
 
     def __init__(self, svc, dem, field=None, clock=None, sample=None, surface=None):
         self.svc, self.dem, self.surface = svc, dem, surface
-        self.field = FIELD if field is None else (field or None)
+        self.pack = getattr(svc, "pack", None)
+        self.field = None if self.pack is not None else (FIELD if field is None else (field or None))
         self.clock = clock or time.monotonic
         self.sample = sample
         self.lock = threading.Lock()
@@ -200,6 +201,10 @@ class RoadState:
         import revisit
         import roads
         import weather
+        cell_of = weather.cell
+        if self.pack is not None:
+            from snowfield import pack_cell_of
+            cell_of = pack_cell_of
         sites = {k: self.sites[k] for k in halo if k in self.sites}
         self.sites = sites.copy()
         missing = [k for k in halo if k not in sites]
@@ -218,7 +223,7 @@ class RoadState:
                     built, complete = [0] * len(batch), True
             for k, la, lo, z, urban in zip(batch, lat, lon, heights, built):
                 band, aspect = _ef().roadstate_site(*z, ASPECT_STEP_M, la >= 0)
-                sites[k] = (weather.cell(la, lo), band, aspect, int(urban))
+                sites[k] = (cell_of(la, lo), band, aspect, int(urban))
                 if complete and read.complete and np.isfinite(z).all():
                     self.sites[k] = sites[k]
         return sites
@@ -244,6 +249,8 @@ class RoadState:
         return recs, upto, z, round(lat * 100), regime, (hour, upto, digest, z, round(lat * 100), regime), complete
 
     def _outputs(self, sites, utc):
+        if self.pack is not None:
+            return self._pack_outputs(sites, self.pack.hour(utc))
         by_cell = {}
         for cell, *key in set(sites.values()):
             by_cell.setdefault(cell, []).append(tuple(key))
@@ -276,6 +283,47 @@ class RoadState:
         self.fail_at = {k: v for k, v in self.fail_at.items() if k[0] in by_cell and k[1] == int(utc // 3600)}
         return outputs
 
+    def _pack_outputs(self, sites, hour):
+        from snowpack import NativePanic, native_call
+
+        zero = [0] * _ef().ROADSTATE_NL
+        if hour is None:
+            self.keys = {}
+            return {}
+        by_cell = {}
+        for cell, *key in sorted(set(sites.values())):
+            by_cell.setdefault(cell, []).append(tuple(key))
+        confirmed = set(self.sites.values())
+        kept, outputs = {}, {}
+        pack = self.pack
+        token = (pack.identity, hour)
+        for cell, keys in by_cell.items():
+            due = []
+            for key in keys:
+                site = (cell, *key)
+                if (site, token) in self.keys:
+                    outputs[site] = kept[site, token] = self.keys[site, token]
+                else:
+                    due.append(key)
+            if not due:
+                continue
+            shard_key = pack.shard_of(*cell)
+            shard = pack.shard(shard_key)
+            try:
+                results = native_call(shard.road_levels, *cell, hour, due) if shard is not None else None
+            except NativePanic as e:
+                pack.fail_shard(shard_key, e)
+                shard, results = None, None
+            if results is not None:
+                self.stats["evals"] += len(due)
+            for i, key in enumerate(due):
+                site = (cell, *key)
+                result = outputs[site] = results[i] if results is not None else (zero, zero, 0)
+                if site in confirmed and (shard is not None or shard_key not in pack.refs):
+                    kept[site, token] = result
+        self.keys = kept
+        return outputs
+
     @staticmethod
     @lru_cache(maxsize=16)
     def _halo(order):
@@ -303,15 +351,23 @@ class RoadState:
         near = set().union(*held.values(), *patches.values())
         order = tuple(sorted(near))
         halo = self._halo(order)
-        sites = self._sites(halo)
-        outputs = self._outputs(sites, utc)
         sec = int(utc) % 3600
         zero = [0] * ef.ROADSTATE_NL
-        index = {site: i for i, site in enumerate(outputs)}
-        positions = {k: i for i, k in enumerate(halo)}
-        offsets = [self._edge_offset(k, sites[k][0]) for k in halo] if self.field == "edge" else None
-        smooth = ef.roadstate_targets(halo, list(outputs.values()), [index.get(self.sites.get(k), len(index)) for k in halo],
-                                      sec, [positions[k] for k in order], offsets)
+        expired = self.pack is not None and self.pack.hour(utc) is None
+        if self.pack is not None and int(utc // 3600) >= self.pack.h0 + self.pack.hours:
+            sec = 3599       # the held hour has already finished its display transition
+        if expired:
+            self.keys = {}
+            smooth = [zero + zero + [0, ef.ROADSTATE_WET_STEPS]] * len(order)
+        else:
+            sites = self._sites(halo)
+            outputs = self._outputs(sites, utc)
+            index = {site: i for i, site in enumerate(outputs)}
+            positions = {k: i for i, k in enumerate(halo)}
+            offsets = [self._edge_offset(k, sites[k][0]) for k in halo] if self.field == "edge" else None
+            smooth = ef.roadstate_targets(
+                halo, list(outputs.values()), [index.get(self.sites.get(k), len(index)) for k in halo],
+                sec, [positions[k] for k in order], offsets)
         ordinary = set().union(*(p for c, p in patches.items() if c not in cover))
         players = sorted({p.tile for p in poses.values()})
         with self.lock:
@@ -321,7 +377,7 @@ class RoadState:
         covered = set().union(*(patches[c] for c in cover if c in patches)) - ordinary
         n = len(zero)
         valid = [row[-1] == ef.ROADSTATE_WET_STEPS for row in smooth]
-        urgent = [k in covered and ok for k, ok in zip(order, valid)]
+        urgent = [expired or (k in covered and ok) for k, ok in zip(order, valid)]
         # The hourly key always uses the current canonical vector. The clock,
         # cover and budget only select the presentation to deliver.
         delivery = [row[:n] if u or self.field or sec >= ef.roadstate_delay_s(*k, DELAY_MAX_S)

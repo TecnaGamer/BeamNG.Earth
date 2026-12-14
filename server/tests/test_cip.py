@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -182,6 +184,47 @@ class Archive(unittest.TestCase):
         self.assertIsNone(cip.layer_arrays(r, KEY, "places"))                     # (a section it lacks)
         self.assertIsNone(cip.layer_arrays(r, mapcells.CellKey(14, 1, 1), "roads.9"))   # (outside its coverage)
         self.assertEqual(cip.side_json(r, "t:rail", KEY), {"ways": []})
+
+    def test_builder_packs_lidar_from_roadz_path(self):
+        import netfetch
+        import roads
+        import roadz
+        tools = Path(__file__).resolve().parents[2] / "tools"
+        with mock.patch.dict(os.environ), mock.patch.object(sys, "path", [str(tools), *sys.path]):
+            import build_cip
+
+        rz = roadz.RoadZ(self.tmp, None)
+        md = SimpleNamespace(osm_fuel_path=lambda key: os.path.join(self.tmp, "fuel.json"))
+        builder = SimpleNamespace(cache=self.tmp, md=md, layers=(), only=None, online=False, lidar="have")
+        modes = ((True, "lidar", 33), (False, "lidar-nogaps", 44))
+        gaps = b'[["way", [1, 2], [3, 4]]]'
+        lonlat = np.array([KEY.bounds()[:2], KEY.center()[::-1]])
+        with mock.patch.object(roadz, "DE_ON", False):
+            for with_gaps, _, height in modes:
+                with mock.patch.object(roads, "LIDAR_GAPS_ON", with_gaps):
+                    path = rz._path("lidar", KEY)
+                    lines = roadz.Lines.build([(lonlat, [height, height + 1], 1, "", "")], corrected=True)
+                    lines.save(path)
+                    Path(path + ".gaps.json").write_bytes(gaps if with_gaps else b"[]")
+            with mock.patch.object(roadz, "PROVIDER", rz):
+                sections, lacks = build_cip.Builder.cell(builder, KEY)
+            self.assertEqual(lacks, [])
+            self.assertEqual(set(sections), {"z:lidar", "z:lidar.gaps", "z:lidar-nogaps", "z:lidar-nogaps.gaps"})
+
+            for with_gaps, src, height in modes:
+                with self.subTest(src=src), mock.patch.object(roads, "LIDAR_GAPS_ON", with_gaps):
+                    release, build = self._build({KEY: sections})
+                    client_cache = os.path.join(self.tmp, src)
+                    reader = cip.Reader(client_cache, netfetch.Fetcher(offline=True), release,
+                                        base=os.path.join(self.tmp, "out"), build=build)
+                    client = roadz.RoadZ(client_cache, None)
+                    path = client._path("lidar", KEY)
+                    with (mock.patch.object(cip, "any_reader", return_value=reader),
+                          mock.patch.object(client, "_lidar", return_value=None) as measure):
+                        got = client.lines("lidar", KEY)
+                    measure.assert_not_called()
+                    self.assertEqual(got.z.tolist(), [height, height + 1])
+                    self.assertEqual(Path(path + ".gaps.json").read_bytes(), gaps if with_gaps else b"[]")
 
     def test_mapdata_reads_the_build(self):
         """MapData._build gives a layer's cell file arrays from the build (no source asked), has() sees a fetched cell's

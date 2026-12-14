@@ -35,6 +35,20 @@ class PrewarmTest(unittest.TestCase):
             shape = cdae.decode(Path(d, "prewarm.cdae").read_bytes())
             self.assertEqual([m["name"] for m in shape["materials"]], mats, "a triangle each: none left out")
 
+    def test_no_prefix_literal_is_a_material(self):
+        # roadmesh's V2_ORDER_PATCH "bne_wear_patch" is a draw-order prefix, not a material: prewarmed, it logged
+        # "[NO-MATERIAL] ... bne_wear_patch" (orange NO TEXTURE in compat_check on 0.40.6; tq296)
+        import json
+        mats = prewarm.materials()
+        self.assertNotIn("bne_wear_patch", mats)
+        have = set()
+        for f in (Path(__file__).resolve().parents[2] / "mod").rglob("*.materials.json"):
+            for k, v in json.loads(f.read_text()).items():
+                have.add(k)
+                if isinstance(v, dict):
+                    have.update((v.get("name", k), v.get("mapTo", k)))
+        self.assertEqual([m for m in mats if m.startswith("bne_") and m not in have], [])
+
     def test_a_road_tiles_shapes_are_covered(self):
         import blockworker
         f = features([[(-300, 100), (300, 100)], [(120, -100), (120, 300)]], ["secondary", "residential"])

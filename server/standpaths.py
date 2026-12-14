@@ -185,7 +185,7 @@ def build(items, kinds, lanes, pads, blocks=(), paved=(), aprons=()):
     In the native module alone (earthfast 678's sp_build, standpaths.rs; the user, 2026-11-17: "directly port
     standpaths.build whole")."""
     import fast
-    fast.require(678, "stand lead-ins (sp_build)")
+    fast.require(702, "stand lead-ins (sp_build)")
     sp = fast._ef.sp_build
     n = len(items)
     f = lambda a, shape: np.ascontiguousarray(np.asarray(a, np.float64).reshape(shape))

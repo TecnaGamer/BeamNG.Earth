@@ -140,12 +140,13 @@ def _m_trace(rnd, frames, width):
     return out
 
 
-def python_edge_trace(steps, seed):
-    """lua/edgeguard_trace.lua's schedule through modsim.EdgeGuard."""
+def python_edge_trace(steps, seed, grace=False):
+    """lua/edgeguard_trace.lua's schedule through modsim.EdgeGuard (grace: its grace mode, the 'G' lines)."""
     rnd = Rng(seed)
     g = modsim.EdgeGuard()
     clock = 0.0
     f = (lambda v: f"{v:.9f}")
+    b = (lambda v: "-" if v is None else "1" if v else "0")
     out = []
     for i in range(1, steps + 1):
         clock = clock + 0.05 + rnd() * 0.2
@@ -170,11 +171,26 @@ def python_edge_trace(steps, seed):
         elif gr < 0.8:
             ground = 3 + rnd() * 6
         z = 1000 + (rnd() - 0.5) * 40
-        mode, setv, rescue, _ = g.step(clock, px, py, z, vx, vy, box, ground)
-        out.append(" ".join(str(v) for v in (
-            "E", i, mode, f(setv[0]) if setv else "-", f(setv[1]) if setv else "-",
-            f(rescue[0]) if rescue else "-", f(rescue[1]) if rescue else "-", f(rescue[2]) if rescue else "-",
-            f(g.last_ground_z) if g.last_ground_z is not None else "-", g.holds, g.rescues)))
+        if grace:
+            r = rnd()
+            if r < 0.08:
+                g.start_grace(px, py, box if rnd() < 0.5 else None)
+                if rnd() < 0.8:
+                    g.grace["manualAt"] = clock         # (edgeguard.update: the player resumed)
+            elif r < 0.1:
+                g.new_frame()
+            elif g.grace is not None:
+                g.grace["m"] = g.grace["m"] + rnd() * 40   # (update: the distance driven)
+        mode, setv, rescue, pause, edge = g.step(clock, px, py, z, vx, vy, box, ground)
+        ig = "-"
+        if grace and pause and not edge:
+            ig = "1" if g.in_grace(box) else "0"
+        row = ["G" if grace else "E", i, mode, f(setv[0]) if setv else "-", f(setv[1]) if setv else "-",
+               f(rescue[0]) if rescue else "-", f(rescue[1]) if rescue else "-", f(rescue[2]) if rescue else "-",
+               f(g.last_ground_z) if g.last_ground_z is not None else "-", g.holds, g.rescues]
+        if grace:
+            row.append(f"{b(pause)} {b(edge)} {ig} {'1' if g.grace is not None else '0'}")
+        out.append(" ".join(str(v) for v in row))
     return out
 
 
@@ -407,6 +423,37 @@ class ModSimTest(unittest.TestCase):
         self.assertGreater(int(last[-2]), 50)           # guard pauses
         self.assertGreater(int(last[-1]), 50)           # rescues (rate-limited)
         self.assertGreater(sum(1 for ln in py if ln.split()[3] == "-" and ln.split()[2] == "hold"), 50)
+
+    def test_edgeguard_port_matches_lua_grace(self):
+        """The stallfix edge rules (tq187) the same in the port: resumes by hand with RESUME_REACT_S and the 3-sample
+        braking exemption, EDGE_STOP_M and creep pauses (a pause even in a grace), inGrace by distance driven and box."""
+        res = subprocess.run([LUAJIT, str(EDGE_TRACE), str(modsim.MOD_DIR.parent), "40000", str(SEED), "grace"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lua = res.stdout.splitlines()
+        seen = {"brake": 0, "react": 0, "creep": 0}
+        real = modsim.EdgeGuard.edge_soon
+
+        def counted(d_edge, s, ps, dt, manual, react):
+            got = real(d_edge, s, ps, dt, manual, react)
+            if not got and real(d_edge, s, ps, dt, False, False):
+                seen["react" if react else "brake"] += 1
+            if got and s <= modsim.EDGE["PAUSE_MIN_SPEED"]:
+                seen["creep"] += 1
+            return got
+        with mock.patch.object(modsim.EdgeGuard, "edge_soon", staticmethod(counted)):
+            py = python_edge_trace(40000, SEED, grace=True)
+        self.assertEqual(len(lua), len(py))
+        for i, (a, b) in enumerate(zip(lua, py)):
+            self.assertEqual(a, b, f"line {i}: lua {a!r} python {b!r}")
+        rows = [ln.split() for ln in py]
+        hold = [r for r in rows if r[2] == "hold" and r[11] != "-"]
+        self.assertGreater(sum(1 for r in hold if r[11] == "0"), 10)                # no pause in the reaction time
+        self.assertGreater(sum(1 for r in hold if r[12] == "1"), 50)                # the edge rule's pauses
+        self.assertGreater(sum(1 for r in rows if r[13] == "1"), 5)                 # in a grace
+        self.assertGreater(sum(1 for r in rows if r[13] == "0"), 20)                # out of it (box, distance)
+        for k in ("brake", "react", "creep"):
+            self.assertGreater(seen[k], 0, k)
 
     def test_farfield_port_matches_lua(self):
         self.far_port(True)

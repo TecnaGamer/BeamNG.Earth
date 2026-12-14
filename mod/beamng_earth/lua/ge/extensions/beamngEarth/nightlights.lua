@@ -19,8 +19,8 @@ M.MATERIALS = {
   bne_bld_sky = { '1 1 1', 200 },
   bne_bld_skywin = { '1 1 1', 200 },     -- (the same walls with day windows: the far packs' sky style)
   -- the street lamps' lenses (furniture.py G_LENS; tools/build_lamp_lens.py): sodium-warm, bright
-  bne_lamp_lens = { '1 0.66 0.33', 4000 },
-  bne_fr_glass = { '1 0.68 0.12', 900 },
+  bne_lamp_lens = { '1 0.66 0.33', 4000, streetLamp = true },
+  bne_fr_glass = { '1 0.68 0.12', 900, streetLamp = true },
   -- the Eiffel Tower's lamps (server landmarks.py, on its lattice: its iron stays dark): its gold lighting since 1985,
   -- sodium-warm points of light all night, static (no sparkle: the hourly light show is not drawn)
   bne_lm_lamp = { '1 0.72 0.36', 1500 },
@@ -39,7 +39,7 @@ M.MATERIALS = {
 -- windows', kept the skyline's lamps too bright, 2026-11-08)
 M.GLOW_NITS = { 20400, 7970, 3020, 1160, 454, 169, 66.6, 26 }
 for k, nits in ipairs(M.GLOW_NITS) do
-  M.MATERIALS['bne_lamp_glow' .. (k - 1)] = { M.MATERIALS.bne_lamp_lens[1], nits }
+  M.MATERIALS['bne_lamp_glow' .. (k - 1)] = { M.MATERIALS.bne_lamp_lens[1], nits, streetLamp = true }
 end
 -- the airfield lights' glow balls (tools/build_airfield_lights.py: server airfieldlights.py's rows in the groups
 -- afl_<colour>, the same balls as the lamps' glow at 0.9 of their size, bne_afl_<colour>0 ..; AFL_SCALE there): each
@@ -163,6 +163,9 @@ M.APRON_SHARE = 0.4
 M.APRON_NEAR_M = 450
 M.APRON_AROUND_M = 200
 
+local brightnessScale, glowScale, beamScale = 1, 1, 1
+local lampGlowEnabled
+local aflEnabled            -- the airfield lights' groups shown (AFL_GROUPS: on at night)
 local lastCheck = -1e9
 local shown = {}         -- material name -> the factor and nits set (set again only when they change)
 local shownMap = {}      -- material name -> the emissive map set (none: its materials.json's, M.MAPS' first)
@@ -195,7 +198,8 @@ end
 -- day a map stays: the glow is off, and the evening's comes back at dusk with the glow.)
 local function apply(night, step)
   for name, glow in pairs(M.MATERIALS) do
-    local want = night and (glow[1] .. '|' .. glow[2]) or 'off'
+    local nits = glow.streetLamp and glow[2] * glowScale or glow[2]
+    local want = night and (glow[1] .. '|' .. nits) or 'off'
     local maps = M.MAPS[name]
     local map = night and maps and maps[step] or nil
     if map == (shownMap[name] or (maps and maps[1])) then map = nil end
@@ -204,8 +208,8 @@ local function apply(night, step)
       if m then
         local ok = pcall(function()
           if map then m:setField('emissiveMap', 0, map) end
-          m:setField('emissiveFactor', 0, night and glow[1] or '0 0 0')
-          m:setField('emissiveIntensityNits', 0, tostring(night and glow[2] or -1))
+          m:setField('emissiveFactor', 0, night and nits > 0 and glow[1] or '0 0 0')
+          m:setField('emissiveIntensityNits', 0, tostring(night and nits or -1))
           m:flush()
           m:reload()
         end)
@@ -218,15 +222,19 @@ local function apply(night, step)
       end
     end
   end
-  if night ~= M.night then
-    -- the lamps' far glow (trees.lua's lampglow group, off by day), the apron pools' and the airfield lights' (NIGHT_GROUPS,
-    -- AFL_GROUPS: one refresh)
+  -- the lamps' far glow and the apron pools' (NIGHT_GROUPS: trees.lua's lampglow and apron_glow groups, off by day and
+  -- with the glow setting at 0), the airfield lights' (AFL_GROUPS: on at night)
+  local showLampGlow = night and glowScale > 0
+  if showLampGlow ~= lampGlowEnabled then
     local okt, trees = pcall(require, 'beamngEarth/trees')
-    if okt and trees.setGroupEnabled then
-      local on = {}
-      for _, g in ipairs(M.NIGHT_GROUPS) do on[#on + 1] = g end
-      for _, g in ipairs(M.AFL_GROUPS) do on[#on + 1] = g end
-      pcall(trees.setGroupEnabled, on, night)
+    if okt and pcall(trees.setGroupEnabled, M.NIGHT_GROUPS, showLampGlow) then
+      lampGlowEnabled = showLampGlow
+    end
+  end
+  if night ~= aflEnabled then
+    local okt, trees = pcall(require, 'beamngEarth/trees')
+    if okt and pcall(trees.setGroupEnabled, M.AFL_GROUPS, night) then
+      aflEnabled = night
     end
   end
   M.night = night
@@ -246,9 +254,10 @@ function M.onRows(key, items, groups)
   for _, r in ipairs(items) do
     if type(r) == 'table' and groupsById[r[1]] and r[2] and r[3] and r[4] then
       local g = groupsById[r[1]]
-      -- (x, y, z, yaw, a lantern's, a road high mast's, a mapped lamp's own profile, an apron mast's)
+      -- (x, y, z, yaw, a lantern's, a road high mast's, a mapped lamp's own profile, an apron mast's; the apron masts are
+      -- not street lamps: the street lights' brightness and beam settings leave them)
       out[#out + 1] = { r[2], r[3], r[4], r[5], g == 'fr_lantern_light', g == 'high_mast_light', LENS_PROFILE[g],
-                        g == 'apron_mast_light' }
+                        g == 'apron_mast_light', streetLamp = g ~= 'apron_mast_light' }
     end
   end
   lenses[key] = #out > 0 and out or nil
@@ -333,19 +342,49 @@ local function newLight()
   return o:getID()
 end
 
+local function applyProfile(e, l, o)
+  local L = l[8] and M.APRON_MAST or l[6] and M.HIGH_MAST or l[5] and M.LANTERN or (l[7] and M[l[7]]) or M.LIGHT
+  local intensity = L.brightness * (l.streetLamp and brightnessScale or 1)
+  local beam = l.streetLamp and beamScale or 1
+  if e.profile ~= L or e.intensity ~= intensity or e.beam ~= beam then
+    for field, value in pairs({ range = L.range, innerAngle = L.inner * beam, outerAngle = math.min(175, L.outer * beam),
+                                brightness = intensity, color = L.color }) do
+      o:setField(field, 0, tostring(value))
+    end
+    e.profile, e.intensity, e.beam = L, intensity, beam
+  end
+  return L
+end
+
+local function refreshStreetLights()
+  for _, e in ipairs(pool) do
+    if e.at and e.at.streetLamp then
+      local o = scenetree.findObjectById(e.id)
+      if o then applyProfile(e, e.at, o) end
+    end
+  end
+end
+
+function M.setBrightness(percent)
+  brightnessScale = percent / 100
+  refreshStreetLights()
+end
+
+function M.setBeam(percent)
+  beamScale = percent / 100
+  refreshStreetLights()
+end
+
+function M.setGlow(percent)
+  glowScale = percent / 100
+  lastCheck = -1e9
+end
+
 local function place(e, l)
   local o = scenetree.findObjectById(e.id)
   if not o then return end
   if l then
-    local L = l[8] and M.APRON_MAST or l[6] and M.HIGH_MAST or l[5] and M.LANTERN or (l[7] and M[l[7]]) or M.LIGHT
-    -- Reapply on reuse: a light previously serving a lantern can serve a stock lamp.
-    if e.profile ~= L then
-      for field, value in pairs({ range = L.range, innerAngle = L.inner, outerAngle = L.outer,
-                                  brightness = L.brightness, color = L.color }) do
-        o:setField(field, 0, tostring(value))
-      end
-      e.profile = L
-    end
+    local L = applyProfile(e, l, o)
     if l[4] then                                        -- (its forward, local y: down, tilted toward the road)
       local a, t = math.rad(l[4]), math.rad(L.tilt)
       local c, s = math.cos(a), math.sin(a)
@@ -421,6 +460,8 @@ end
 
 -- A new level or session: the materials are new (applied again at the next check), the lights gone.
 function M.reset()
+  lampGlowEnabled = nil
+  aflEnabled = nil
   M.night, M.nightStep, lastCheck, lastLights, shown, shownMap = nil, nil, -1e9, -1e9, {}, {}
   for _, e in ipairs(pool) do
     local o = scenetree.findObjectById(e.id)
