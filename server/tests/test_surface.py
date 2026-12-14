@@ -887,7 +887,7 @@ class ServerSurfaceTest(unittest.TestCase):
         s = self.make(surface=self.NorthGrass())
         a = s.new_anchor(LAT, LON)
         info = s.make_heightmap(a, 0.0, 0.0, None)
-        self.assertEqual(info["layers"], sf.mask_names(info["heightmap"][:-4]))
+        self.assertEqual(info["layers"], sf.mask_names(info["heightmap"][:-4])[:sf.BUSH], "no bush: no bush mask")
         self.assertTrue(info["surfaceComplete"])
         grass = np.array(Image.open(os.path.join(s.out_dir, info["layers"][sf.GRASS])))
         dirt = np.array(Image.open(os.path.join(s.out_dir, info["layers"][sf.DIRT])))

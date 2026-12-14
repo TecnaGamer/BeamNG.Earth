@@ -1542,14 +1542,24 @@ def mask_names(stem):
     return [f"{stem}_m{i}.png" for i in range(len(MATERIALS))]
 
 
+def message_materials(layers):
+    """MATERIALS as far as a block's masks go (write_masks: no bush mask without bush), for the terrain message: its
+    fallback without the .ter's own list names every material given (earthd.Connection.terrain_msg)."""
+    return MATERIALS[:len(layers)] if layers else MATERIALS
+
+
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
-    atomically. Returns the file names (in out_dir), in MATERIALS order."""
+    atomically. Returns the file names (in out_dir), in MATERIALS order: without the bush layer's (the last) where no
+    sample is bush (every block outside New Zealand: the 20 masks it had before, no empty one to encode and write; the
+    rewriters, photo_lawns and snow_layers, never make bush, and the message lists only these: message_materials)."""
     fast.require(564, "terrain layer masks")
     idx = np.asarray(idx, np.uint8)
     if south_first:
         idx = idx[::-1]
     names = mask_names(stem)
+    if not (idx == BUSH).any():
+        names = names[:BUSH]
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
         with staging.staged_write(path) as tmp:
