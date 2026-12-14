@@ -681,5 +681,143 @@ class TunnelCoverClampTest(unittest.TestCase):
         self.assertEqual(got[1], max(base[1] - 6.0, 107.0), "over the covered section: not below its cover")
 
 
+
+class NonAuthoritativeBlockTest(unittest.TestCase):
+    """Codex r2 #6: a terrain block built on short airport ground (an unloaded grader, a group planned on a short DEM
+    read) is installed but not final: _build flags it (info["airportsComplete"] False, NOT finish's boolean, which is
+    False for plans short on every first visit too), _hm_done marks it for a rebuild on the seat backoff (never sooner
+    than the grader's own retry), at most AIR_RETRY_MAX times, and the repaint of the block in use waits until the car
+    is (almost) stopped: the smoothing can move the ground by metres."""
+
+    def _state(self, grader, tmp):
+        from types import SimpleNamespace
+        import heightmap
+        return SimpleNamespace(md=None, surface=None, sea=None, widths=None, airports=grader, cache_dir=tmp,
+                               dem=SimpleNamespace(sample=lambda la, lo, zoom: np.full(np.shape(la), 10.0)),
+                               regional_poles="europe", anchor=lambda *a: (None, heightmap.ChunkCache()))
+
+    def test_build_flags_a_short_airport_read(self):
+        import tempfile
+        import blockworker
+        import heightmap
+
+        def fail():
+            raise OSError("not on disk")
+        for grader, short in ((airportgrade.AirportGrader(None, PlaneDem(), loader=fail), True),
+                              (airportgrade.AirportGrader(one_runway(45.0, 7.0), PlaneDem()), False)):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(blockworker, "_s", self._state(grader, tmp)):
+                with revisit.scope():
+                    info = blockworker._build(1, 7.0, 7.0, 14, 1 / 256, 0.0, 0.0, heightmap.CHUNK * 2, tmp, "b.png")
+            if short:
+                self.assertIs(info.get("airportsComplete"), False)
+            else:
+                self.assertNotIn("airportsComplete", info)
+
+    def _server(self):
+        from collections import OrderedDict
+        import earthd
+        s = earthd.Server.__new__(earthd.Server)
+        s.hm, s.hm_inflight, s.hm_removing = OrderedDict(), {}, {}
+        s.roads_rebuild, s.roads_need = set(), {}
+        s.evict_heightmaps = lambda **kw: None
+        s.retire_terrain = lambda *a: None
+        return s
+
+    @staticmethod
+    def _done(s, key, **kw):
+        import concurrent.futures
+        import earthd
+        f = concurrent.futures.Future()
+        f.set_result(dict({"zoom": 15, "seconds": 0.0, "zBase": 0.0, "maxHeight": 1.0, "q": 1 / 256}, **kw))
+        with mock.patch.object(earthd.Server, "_base_snow_recheck", lambda *a: None):
+            earthd.Server._hm_done(s, key, f)
+        return s.hm[key]
+
+    def test_hm_done_marks_an_airport_retry(self):
+        import time
+        import earthd
+        s = self._server()
+        key = (1, 0, 0)
+        t0 = time.monotonic()
+        info = self._done(s, key, airportsComplete=False)
+        self.assertIn(key, s.roads_rebuild)
+        self.assertEqual(s.roads_need[key], "airports")
+        self.assertGreaterEqual(info["airRetryAt"], t0 + airportgrade.demmod.SHORT_RETRY_S)
+        self.assertFalse(earthd.Server.air_retry_due(s, key, info, now=t0))
+        self.assertTrue(earthd.Server.air_retry_due(s, key, info, now=info["airRetryAt"]))
+        later = earthd.Server.air_retry_due(s, key, info, now=info["airRetryAt"])
+        self.assertTrue(later)
+        for _ in range(earthd.AIR_RETRY_MAX - 1):
+            info = self._done(s, key, airportsComplete=False)
+        self.assertIn(key, s.roads_rebuild, "AIR_RETRY_MAX builds: still asked again")
+        with self.assertLogs("earthd", "ERROR"):
+            info = self._done(s, key, airportsComplete=False)
+        self.assertNotIn(key, s.roads_rebuild, "given up: the live block stays")
+        self.assertFalse(earthd.Server.air_retry_due(s, key, info, now=t0 + 1e9))
+        info = self._done(s, key)          # a whole build: the count is over
+        self.assertNotIn(key, getattr(s, "air_tries", {}))
+        self.assertNotIn(key, s.roads_rebuild)
+        # a short seat AND short airports: the seat's need (its retry builds everything again)
+        self._done(s, key, airportsComplete=False, seatComplete=False)
+        self.assertEqual(s.roads_need[key], "seat")
+
+    def test_a_short_block_is_built_again_off_the_request_lane(self):
+        """terrain(): the cached short block serves the mod's request; a prefetch builds it again once due."""
+        import asyncio
+        from types import SimpleNamespace
+        import earthd
+        s = self._server()
+        s.hm_pool, s.block_pools = None, None
+        builds = []
+
+        def make(*a):
+            builds.append(1)
+            return {"zoom": 15, "seconds": 0.0, "zBase": 0.0, "maxHeight": 1.0, "q": 1 / 256,
+                    **({"airportsComplete": False} if len(builds) == 1 else {})}
+        s.make_heightmap = make
+        anchor = SimpleNamespace(id=1)
+
+        async def run():
+            first = await s.terrain(anchor, 0, 0)
+            self.assertIs(await s.terrain(anchor, 0, 0), first)
+            self.assertIs(await s.terrain(anchor, 0, 0, lane=earthd.LANE_PREFETCH), first, "not due yet")
+            s.hm[(1, 0, 0)]["airRetryAt"] = 0.0
+            second = await s.terrain(anchor, 0, 0, lane=earthd.LANE_PREFETCH)
+            self.assertNotIn("airportsComplete", second)
+        with mock.patch.object(earthd.Server, "_base_snow_recheck", lambda *a: None):
+            asyncio.run(run())
+        self.assertEqual(len(builds), 2)
+
+    def test_the_block_in_use_is_repainted_only_with_the_car_stopped(self):
+        from types import SimpleNamespace
+        import geodesy
+        import earthd
+        key = (1, 0, 0)
+        s = SimpleNamespace(roads_rebuild={key}, roads_need={key: "airports"}, mapdata=SimpleNamespace(),
+                            hm_committed=[key], hm={key: {"airportsComplete": False, "airRetryAt": 0.0}},
+                            anchors={1: SimpleNamespace(frame=geodesy.EnuFrame(45.0, 7.0), stale=(), swap_gate=None)},
+                            layout=SimpleNamespace(block=1024))
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.s, c.roads_busy = s, False
+        spawned = []
+
+        def spawn(coro):
+            spawned.append(1)
+            coro.close()
+        c.spawn = spawn
+        c.vel = (25.0, 0.0)                  # 56 mph: the ground must not move under it
+        earthd.Connection.roads_refresh(c, 1)
+        self.assertEqual(spawned, [])
+        self.assertIn(key, s.roads_rebuild)
+        c.vel = (0.2, 0.1)
+        s.hm[key]["airRetryAt"] = 1e18       # stopped but not due
+        earthd.Connection.roads_refresh(c, 1)
+        self.assertEqual(spawned, [])
+        s.hm[key]["airRetryAt"] = 0.0
+        earthd.Connection.roads_refresh(c, 1)
+        self.assertEqual(spawned, [1])
+        self.assertNotIn(key, s.roads_rebuild)
+
+
 if __name__ == "__main__":
     unittest.main()
