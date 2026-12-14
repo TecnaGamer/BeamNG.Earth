@@ -38,7 +38,8 @@ log = logging.getLogger("earthd.bcortho")
 INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lidarbc_ortho_index.json.gz")
 BASE_URL = lidarbc.BASE_URL
 URL = BASE_URL + "#orthophoto"        # imagery's Source.url: the bucket's host (netfetch's policy), never fetched as is
-ATTRIBUTION = "Contains information licensed under the Open Government Licence - British Columbia (LidarBC orthophotos)"
+# (no licence claimed: OGL-BC is LidarBC's lidar licence, and no record found puts these orthophotos under it; 2026-12-14)
+ATTRIBUTION = "LidarBC orthophotos, (c) Province of British Columbia, data changed"
 CHUNK = 256                 # output texels rendered per pass (bounded memory: a 200 m square of 10 cm pixels)
 COGS = 64
 TILE_CACHE_BYTES = 384 * 1024 * 1024
