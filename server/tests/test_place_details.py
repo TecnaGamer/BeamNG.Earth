@@ -208,7 +208,7 @@ class Lookup(unittest.TestCase):
     def test_one_damaged_tile_keeps_the_healthy_results(self):
         # (Codex r1 P2: a struct.error / zlib.error from one tile threw away the whole batch)
         c2 = mapcells.cell_of(10.0, 10.0)
-        for bad in (b"\x1f\x8b\x08\x00garbage", _f(3, 2, _f(15, 0, 2) + _f(1, 2, b"place") + _f(4, 2, _f(3, 1, b"\x00" * 3)))):
+        for bad in (b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x07", _f(3, 2, _f(15, 0, 2) + _f(1, 2, b"place") + _f(4, 2, _f(3, 1, b"\x00" * 3)))):
             self.disk[(c2.z, c2.x, c2.y)] = bad
             found, missing = self.lk.find([("p1", LAT, LON), ("p7", 10.0, 10.0)])
             self.assertEqual([d["name"] for d in found], ["Two Chairs"])

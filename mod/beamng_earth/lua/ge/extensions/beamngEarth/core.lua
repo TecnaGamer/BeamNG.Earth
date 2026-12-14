@@ -1374,7 +1374,6 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
-    M._apiCaps = nil
     M._setCloudCtl(false)
     st.roadPatch = nil
     if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
@@ -1443,7 +1442,8 @@ local function onMessage(msg)
     roads.setSession(msg.sessionId)   -- the road / building tiles' pooled shape files belong to this server
     lastHello = {}           -- the server's version and options, for the reports' hardware.json
     for k, v in pairs(msg) do if k ~= 'attribution' and type(v) ~= 'table' then lastHello[k] = v end end
-    M._apiCaps = nil     -- (the optional APIs the connected app lists in its hello: api.has; this connection only)
+    M._apiCaps = nil     -- (the optional APIs the connected app lists in its hello: api.has. Each hello replaces them; a queued
+                         -- old '_disconnected' must not clear a newer connection's, and api.lua asks net.isReady() first)
     if type(msg.apiCaps) == 'table' then
       M._apiCaps = {}
       for i, v in ipairs(msg.apiCaps) do
