@@ -346,6 +346,36 @@ class BoundaryTest(unittest.TestCase):
         np.testing.assert_array_equal(pair, np.r_[s, n], "either cell, alone or together: the same bits")
         self.assertLess(abs(float(s[0]) - float(n[0])), 0.01, "one surface across the boundary")
 
+    def test_overlapping_zones_fold_in_id_order(self):
+        """Review F8 (P3) on #1588 unit G: two groups' smoothing zones overlap (groups only PROTECT_M apart can be 1.9 km
+        within each other's reach), so the second surface weighs on ground the first one changed. Deterministic as a
+        fixed fold in the groups' id order of per-group pure functions (each Surface from the raw DEM), whichever cell
+        or point a grader is asked first."""
+        both = boundary_world(north_m=600.0)
+        ap = fx.airport(1, "KBND", BOUNDARY - 0.01, RW_LON, 100)
+        north = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(
+            [fx.runway(102, ap, BOUNDARY + 600.0 / _K, RW_LON, 90.0, 3000.0)], fx.RUNWAY_COLS))
+        la, lo = np.array([self.PS, self.PN]), np.array([MID_LON, MID_LON])
+        z = {k: self.z(airportgrade.AirportGrader(db, self.dem), la, lo)
+             for k, db in (("both", both), ("south", boundary_world()), ("north", north))}
+        self.assertTrue(np.all(z["both"] != z["south"]) and np.all(z["both"] != z["north"]),
+                        "(both zones weigh at the boundary)")
+        firsts = ([(self.PN, MID_LON)], [(self.PS, MID_LON)], [(BOUNDARY + 600.0 / _K, RW_LON + 0.01)],
+                  [(BOUNDARY - SOUTH_M / _K, RW_LON + 0.01), (self.PN, MID_LON)])
+        for first in firsts:
+            ag = airportgrade.AirportGrader(both, self.dem)
+            for a, o in first:
+                self.z(ag, a, o)
+            np.testing.assert_array_equal(self.z(ag, la, lo), z["both"], f"asked {first} first")
+        ag = airportgrade.AirportGrader(both, self.dem)
+        groups = ag._groups(la, lo)
+        self.assertEqual([[r.id for r in g] for g in groups], [[101], [102]], "(id order)")
+        zs = self.dem.fn(la, lo)
+        for g in groups:
+            zs = ag._entry(g)[1].apply(la, lo, zs)
+        want = runwaygeom.apply([p for g in groups for p in ag._entry(g)[0]], la, lo, zs)[0]
+        np.testing.assert_array_equal(z["both"], want, "surface 101, then 102, then the plans")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,9 @@ planned once (runwaygeom.plan_group) and cached by their runway ids and the data
 profile samples the DEM at PLAN_ZOOM_M pixels (dem.zoom_for at the group's first runway), whichever block,
 tile or process asks first, so every process grades a runway the same way and the physics block and the
 mesh tiles meet. Points away from every plan's box keep the DEM bit for bit (runwaygeom.apply).
+Two groups' plans never overlap, but their smoothing zones can (groups PROTECT_M apart reach 950 m each): a point's
+height is a fixed fold, in the groups' id order, of per-group pure functions (each group's Surface, made from the raw
+DEM, then every plan), so it is the same whichever group, cell or point was asked first (review F8 on #1588 unit G).
 """
 import dataclasses
 import hashlib
