@@ -612,5 +612,34 @@ class MalformedEndsTest(unittest.TestCase):
         self.assertEqual(runwaygeom.plan_group([rw], boom), [], "plan_group leaves it out")
 
 
+
+class RowIdTest(unittest.TestCase):
+    """Codex r2 #9 on #1588 unit G: a runway row whose id is past what an int64 (and a float, exactly) holds made
+    _derive's id index raise OverflowError, which no refresh, load or startup handler caught. Such a row (or one with no
+    id) is left out, logged once per parse; an older parsed pickle holding one is parsed again from its CSV files."""
+
+    def csvs(self, *ids):
+        ap = af.airport(1, "KBOX", 45.0, 7.0)
+        rows = [af.runway(i, ap, 45.0 + 0.05 * k, 7.0, 90.0, 2000.0) for k, i in enumerate(ids)]
+        return af.to_csv([ap], af.AIRPORT_COLS), af.to_csv(rows, af.RUNWAY_COLS)
+
+    def test_oversized_and_missing_ids_left_out(self):
+        with self.assertLogs("earthd.airports", "WARNING") as cm:
+            db = airports.AirportDB.from_csv(*self.csvs(101, 9223372036854775808, "", 2 ** 53 + 1, 102))
+        self.assertEqual([r.id for r in db.runways], [101, 102])
+        self.assertEqual(db.stats["skip_bad_id"], 3)
+        self.assertEqual(len(cm.output), 1, "logged once")
+
+    def test_old_pickle_with_an_oversized_id_parsed_again(self):
+        import pickle
+        db = airports.AirportDB.from_csv(*self.csvs(101))
+        db.runways = [replace(db.runways[0], id=2 ** 63)]
+        with tempfile.TemporaryDirectory() as d:
+            st = airports.Store.__new__(airports.Store)
+            with open(os.path.join(d, f"parsed.v{airports.Store.PARSED_V}.pickle"), "wb") as f:
+                pickle.dump(db, f)
+            self.assertIsNone(st._parsed(d), "refused: the CSV files are parsed again")
+
+
 if __name__ == "__main__":
     unittest.main()
