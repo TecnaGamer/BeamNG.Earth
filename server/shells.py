@@ -34,39 +34,63 @@ SLIT_M2 = 1e-4          # m2: a loop enclosing less is a T-junction's slit, not 
 stats = {"meshes": 0, "loops": 0, "tris_in": 0, "tris_added": 0, "fanned": 0}
 
 
-def _weld(P):
-    q = np.round(np.asarray(P, np.float64) / WELD_M).astype(np.int64)
-    _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
-    return first, inv.ravel()
+def _weld(P, T):
+    # A road's solid triangles may use only a small part of the combined pavement and overlay mesh.
+    used = np.zeros(len(P), bool)
+    used[T] = True
+    vertices = np.flatnonzero(used)
+    q = np.round(P[vertices] / WELD_M).astype(np.int64)
+    x, y, z = q.T
+    order = np.lexsort((z, y, x))
+    ordered = q[order]
+    first = np.r_[True, np.any(ordered[1:] != ordered[:-1], axis=1)]
+    inv = np.full(len(P), -1, np.int64)
+    inv[vertices[order]] = np.cumsum(first) - 1
+    return inv
+
+
+def _edge_order(H):
+    """Stable grouping of half-edges by their unordered vertex pair."""
+    a, b = H.T
+    low, high = np.minimum(a, b), np.maximum(a, b)
+    order = np.lexsort((high, low))
+    low, high = low[order], high[order]
+    starts = np.flatnonzero(np.r_[True, (low[1:] != low[:-1]) | (high[1:] != high[:-1])])
+    return order, starts
 
 
 def loops(P, T):
     """The boundary loops of the mesh: [list of original vertex indices, in the half-edges' direction]. Pure."""
+    P = np.asarray(P, np.float64).reshape(-1, 3)
     T = np.asarray(T, np.int64).reshape(-1, 3)
-    if not len(T):
-        return []
-    first, inv = _weld(P)
+    return _loops(T, _weld(P, T)) if len(T) else []
+
+
+def _loops(T, inv):
     Tw = inv[T]
     ok = (Tw[:, 0] != Tw[:, 1]) & (Tw[:, 1] != Tw[:, 2]) & (Tw[:, 0] != Tw[:, 2])
     T, Tw = T[ok], Tw[ok]
+    if not len(T):
+        return []
     H = np.concatenate([Tw[:, [0, 1]], Tw[:, [1, 2]], Tw[:, [2, 0]]])
     Ho = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
     # the open half-edges: per edge, its uses one way less the other way's (a manifold edge's one use; an edge three
     # faces share, the one left over), so every vertex has as many going out as coming in and every walk closes
-    key = np.sort(H, 1)
-    sgn = np.where(H[:, 0] < H[:, 1], 1, -1)
-    _, inv_e = np.unique(key, axis=0, return_inverse=True)
-    inv_e = inv_e.ravel()
-    sur = np.bincount(inv_e, weights=sgn).astype(np.int64)
-    s_e = sur[inv_e]
+    order, starts = _edge_order(H)
+    direction = np.where(H[order, 0] < H[order, 1], 1, -1)
+    counts = np.diff(np.r_[starts, len(H)])
+    groups = np.repeat(np.arange(len(starts)), counts)
+    surplus = np.add.reduceat(direction, starts)[groups]
+    candidates = np.flatnonzero(surplus * direction > 0)
+    if not len(candidates):
+        return []
+    # Keep the first surplus occurrences of each edge in their original direction and order.
+    groups = groups[candidates]
+    ranks = np.arange(len(candidates))
+    starts = np.r_[True, groups[1:] != groups[:-1]]
+    ranks -= np.maximum.accumulate(np.where(starts, ranks, 0))
     pick = np.zeros(len(H), bool)
-    order = np.argsort(inv_e, kind="stable")
-    seen = {}
-    for h in order.tolist():                    # each edge's surplus taken from its half-edges going its way
-        e = int(inv_e[h])
-        if s_e[h] != 0 and np.sign(s_e[h]) == sgn[h] and seen.get(e, 0) < abs(int(s_e[h])):
-            pick[h] = True
-            seen[e] = seen.get(e, 0) + 1
+    pick[order[candidates[ranks < np.abs(surplus[candidates])]]] = True
     H, Ho = H[pick], Ho[pick]
     nxt = {}
     for (a, c), (oa, _oc) in zip(H.tolist(), Ho.tolist()):
@@ -93,16 +117,20 @@ def open_loops(P, T):
     enclosing under SLIT_M2 (its loops' Newell vectors summed) is a T-junction's slit, a long edge along shorter ones,
     no gap. The mesh's real openings. Pure."""
     P = np.asarray(P, np.float64).reshape(-1, 3)
-    ls = loops(P, T)
+    T = np.asarray(T, np.int64).reshape(-1, 3)
+    if not len(T):
+        return []
+    inv = _weld(P, T)
+    ls = _loops(T, inv)
     if not ls:
         return []
-    _first, inv = _weld(P)
     # a loop with no edge used by a single face is faces sharing edges the wrong way round (an edge three or four
     # faces meet at, a flipped face): no gap, nothing to see through
-    Tw = inv[np.asarray(T, np.int64).reshape(-1, 3)]
-    key = np.sort(np.concatenate([Tw[:, [0, 1]], Tw[:, [1, 2]], Tw[:, [2, 0]]]), 1)
-    u, cnt = np.unique(key, axis=0, return_counts=True)
-    single = {tuple(x) for x in u[cnt == 1].tolist()}
+    Tw = inv[T]
+    H = np.concatenate([Tw[:, [0, 1]], Tw[:, [1, 2]], Tw[:, [2, 0]]])
+    order, starts = _edge_order(H)
+    unique = order[starts[np.diff(np.r_[starts, len(H)]) == 1]]
+    single = {tuple(x) for x in np.sort(H[unique], axis=1).tolist()}
 
     def has_single(loop):
         w = inv[np.asarray(loop)]

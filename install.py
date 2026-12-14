@@ -295,8 +295,9 @@ def ensure_mods_not_disabled(user_dir):
     return True
 
 
-def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False):
-    """Copy the mod into the user folder. Returns 'current', 'enabled' (current, but it had been turned off in the
+def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, env=None):
+    """Copy the mod into the user folder (env: the start's environment with its cliff choice frozen, the caller's
+    cliffsettings.frozen_env; default this process's: no choice frozen means the defaults, never a read here). Returns 'current', 'enabled' (current, but it had been turned off in the
     game's mod list), 'updated', 'installed', 'kept' or None (dry run); quiet: no messages but the notes (the launcher
     prints one status line); game_running: the game is open (its settings are not touched: ensure_mods_not_disabled)."""
     def note(msg):
@@ -315,7 +316,7 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False):
     if enabled:
         say("Mod: it had been turned off in the game's mod list (a BeamMP server does that); turned it back on.")
     try:
-        todo = modtextures.plan(env=dict(os.environ, BNGE_USER_DIR=user_dir))
+        todo = modtextures.plan(env=dict(os.environ if env is None else env, BNGE_USER_DIR=user_dir))
     except modtextures.TexturesError as e:
         fail(f"the mod's textures cannot be made: {e}")
     made = modtextures.generated(todo)
@@ -607,6 +608,26 @@ def load_config():
         return {}
 
 
+def freeze_cliff_choice(user_dir, settings=None, env=None):
+    """This start's environment with its cliff choice frozen (cliffsettings.frozen_env: from settings when given, else
+    the settings file of user_dir read once), handed explicitly to the texture plan (install_mod) and the cliff
+    preparation, so they share one choice and neither reads the file (tq259 round 7, Codex r259f #2, r259g F2). env:
+    the server's base environment (launcher.server_base_env: BNGE_SERVER_ENV's BNE_CLIFFS is the child's, tq259 round
+    8, Codex r259j #6), default this process's; never changed, a copy of it when the cliffs are off. When the reader
+    cannot load, the defaults are published (CHOICES_ENV "{}", cliffsettings.choices({})): no inherited choice, in
+    CHOICES_ENV or in the restart page's START_ENV values, can be taken instead (tq259 round 9, Codex r259n P3 #6)."""
+    env = dict(os.environ if env is None else env)
+    try:
+        server = os.path.join(ROOT, "server")
+        if server not in sys.path:
+            sys.path.insert(0, server)
+        import cliffsettings
+        return cliffsettings.frozen_env(dict(env, BNGE_USER_DIR=user_dir), settings)
+    except Exception:
+        env["BNGEARTH_CLIFF_CHOICES"] = "{}"        # (cliffsettings.CHOICES_ENV: the defaults; env is canonical: a
+        return env                                  # copy of os.environ or of server_base_env, upper-case on Windows)
+
+
 def main():
     ap = argparse.ArgumentParser(description=f"Install BeamNG.Earth {version()}: the mod into BeamNG.drive and "
                                              "the companion server's Python packages into .venv.")
@@ -624,11 +645,12 @@ def main():
     say(f"BeamNG.Earth {version()} installer")
     say("")
     user_dir = choose_user_dir(args)
+    env = freeze_cliff_choice(user_dir)
     try:
-        install_mod(user_dir, args.yes, args.dry_run)
+        install_mod(user_dir, args.yes, args.dry_run, env=env)
         if not args.dry_run:
             import cliffstock
-            cliffstock.prepare_enabled(args.game_dir, user_dir, diagnostic=say)
+            cliffstock.prepare_enabled(args.game_dir, user_dir, env=env, diagnostic=say)
     except OSError as e:
         fail(f"could not copy the mod: {e}\n  Close BeamNG.drive if it is running and try again.")
     if args.no_venv:

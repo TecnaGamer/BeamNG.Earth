@@ -215,7 +215,7 @@ class OwnerTest(unittest.TestCase):
         import earthd
         import inspect
         main = inspect.getsource(earthd.main)
-        self.assertLess(main.index("fast.gpu_owner()"), main.index("argparse.ArgumentParser"),
+        self.assertLess(main.index("fast.gpu_owner()"), main.index("earthargs.build_parser("),
                         "before anything starts a process")
 
 

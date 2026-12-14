@@ -41,6 +41,7 @@ import threading
 import time
 import zipfile
 
+import jobtrace
 import revisitpack
 
 ON = os.environ.get("BNE_REVISIT", "on") != "off"
@@ -71,11 +72,14 @@ _orphan_sites = {}
 class Build:
     """One build's faults (scope / begin): fault() in the thread it runs in and in the pool tasks it submitted or whose
     results it took (task). complete: none, and no fault of the process's (an uncovered thread's) meanwhile, and
-    nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then."""
-    __slots__ = ("n", "lidar", "standin", "orphans0", "sites", "until")
+    nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then. local: a
+    memo's own scope (scope(local=True)), no build: it holds back no fault of the process's (_uncovered)."""
+    # (jt: BNGE_JOBTRACE's fault sites, set only with the trace on: jobtrace.fault_sites)
+    __slots__ = ("n", "lidar", "standin", "orphans0", "sites", "until", "local", "jt")
 
     def __init__(self):
         self.n = self.lidar = self.standin = 0
+        self.local = False
         self.orphans0 = _orphans[0]
         self.sites = {} if SITES else None
         self.until = None
@@ -158,17 +162,101 @@ def scoped_call(fn, *a, **k):
         return fn(*a, **k), b
 
 
+def apart(fn, drop=None):
+    """fn() in a build scope of its own that this thread's open scopes do not see while it runs; then its faults are
+    theirs too (as if said in them), but for drop(fn's result) of its n (faults that result says were its own alone:
+    tq532, a content built inside its skin's scope, short of its picnic tables only). A raise: all of them. No build
+    scope open here: fn() as it is."""
+    st = _stack()
+    if _uncovered(st):
+        return fn()
+    saved = st[:]
+    del st[:]
+    b = begin()
+    res, ok = None, False
+    try:
+        res = fn()
+        ok = True
+        return res
+    finally:
+        st[:] = saved
+        d = 0
+        if ok and drop is not None:
+            try:
+                d = max(0, min(int(drop(res) or 0), b.n))
+            except Exception:
+                d = 0
+        n = b.n - d
+        for x in saved:
+            x.n += n
+            x.lidar += b.lidar
+            if b.until is not None:
+                x.until = _min_until(x.until, b.until)
+        if jobtrace.ON and (n or b.lidar):     # (BNGE_JOBTRACE: the faults handed on, at this call's file:line)
+            jobtrace.fault_sites(saved, (Build, _Task), n + b.lidar)
+
+
 def all_complete(builds):
-    """Every Build of builds (None: not checked) complete."""
-    return all(b is None or b.complete for b in builds)
+    """Every Build of builds complete (saveable; None: no fault record, not complete)."""
+    return all(saveable(b) for b in builds)
+
+
+def saveable(b):
+    """Rule K (tq265): bytes a render made may be kept for reuse (a revisit item, a memo) only with its fault record,
+    complete: b its Build (scope / begin / received). None (not checked) is not saveable."""
+    return b is not None and b.complete
+
+
+def record(b):
+    """b's fault record as plain numbers (n, lidar, until): what a value made in b's scope carries across a handoff
+    (stamp; read back with received / taken): the faults of the process's uncovered threads meanwhile count
+    (Build.complete)."""
+    return int(b.n + (_orphans[0] - b.orphans0)), int(b.lidar), b.until
+
+
+class Stamped(tuple):
+    """A tuple result with its fault record (stamp): .revisit_faults pickles with it (a pool process's result)."""
+
+
+def stamp(obj, b):
+    """Rule K round 2 (tq265), carry: obj (a value made in b's scope that crosses into another: a pool process's
+    result, a memo entry, a Built handed to a later render) with b's record (record); a tuple becomes a Stamped.
+    The consumer takes it (received) inside the scope that keeps what it shapes."""
+    if type(obj) is tuple:
+        obj = Stamped(obj)
+    obj.revisit_faults = record(b)
+    return obj
+
+
+def taken(rec):
+    """A Build of a value's record rec (record; None: a value with no record, short: not checked is not kept), its
+    faults also this thread's open scopes' (take): call it where the value is taken, inside the consuming scope."""
+    n, lidar, until = (1, 0, None) if rec is None else rec
+    own = _Task()
+    own.n, own.lidar, own.until = int(n), int(lidar), until
+    take(own)
+    b = Build()
+    b.n, b.lidar, b.until = own.n, own.lidar, own.until
+    return b
+
+
+def received(obj):
+    """taken(obj's record): obj made in another scope or process (stamp: obj.revisit_faults)."""
+    return taken(getattr(obj, "revisit_faults", None))
 
 
 class scope:
-    """with scope() as b: a build's scope (begin / end); b.complete after it."""
-    __slots__ = ("b",)
+    """with scope() as b: a build's scope (begin / end); b.complete after it. local=True: a memo's own scope round
+    a read it keeps only when whole (tunnellids, tq433): it counts the faults, but in a thread no build scope covers
+    they are still the process's at once, as with no scope (_uncovered)."""
+    __slots__ = ("b", "local")
+
+    def __init__(self, local=False):
+        self.local = local
 
     def __enter__(self):
         self.b = begin()
+        self.b.local = self.local
         return self.b
 
     def __exit__(self, *exc):
@@ -188,6 +276,11 @@ def _site():
     return "<".join(out) or "?"
 
 
+def _uncovered(st):
+    """No build scope covers this thread: none open, or only memos' own (scope(local=True))."""
+    return not st or all(getattr(b, "local", False) for b in st)
+
+
 def fault(lidar=False, here=False, standin=False):
     """Something a build read failed or was not there yet (lidar: built on the lidar rule for want of the lidar): the
     builds whose scope this thread is in are not kept (and the thread's own count: thread_faults, thread_lidar_faults).
@@ -203,6 +296,9 @@ def fault(lidar=False, here=False, standin=False):
     else:
         _tl.lidar = getattr(_tl, "lidar", 0) + 1
     st = getattr(_tl, "stack", None)
+    orphan = not (lidar or here) and _uncovered(st)
+    if orphan:                      # (the process's before any site lookup: another thread's build sees it at once)
+        _orphans[0] += 1
     if st:
         site = _site() if SITES else None
         for b in st:
@@ -214,8 +310,9 @@ def fault(lidar=False, here=False, standin=False):
                     b.standin += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
-    elif not (lidar or here):
-        _orphans[0] += 1
+    if jobtrace.ON and st:          # (BNGE_JOBTRACE, tq457: its caller's file:line in each scope's sites, plan_end)
+        jobtrace.fault_sites(st, (Build, _Task))
+    if orphan:
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())
             n = _orphan_sites[k] = _orphan_sites.get(k, 0) + 1
@@ -226,7 +323,9 @@ def fault(lidar=False, here=False, standin=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    __slots__ = ("n", "lidar", "standin", "sites", "until")
+    # (jt: BNGE_JOBTRACE's, set only with the trace on: its faults' sites (jobtrace.fault_sites) and its wait's name
+    # (.kind), one slot: 8 bytes a task with the trace off)
+    __slots__ = ("n", "lidar", "standin", "sites", "until", "jt")
 
     def __init__(self):
         self.n = self.lidar = self.standin = 0
@@ -244,7 +343,7 @@ def expires(until):
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
     carry the time)."""
     st = getattr(_tl, "stack", None)
-    if not st:
+    if _uncovered(st):
         fault()
         return
     for b in st:
@@ -256,6 +355,8 @@ def task(fn):
     own (_Task), whose faults go to every thread that takes its result (bind: a shared download's other waiters)."""
     carried = tuple(getattr(_tl, "stack", None) or ())
     own = _Task()
+    if jobtrace.ON:                 # (BNGE_JOBTRACE, tq449: its result's wait named by its function, bind)
+        own.jt = jobtrace.task_sites(fn)
 
     def run(*a, **k):
         st = _stack()
@@ -274,9 +375,15 @@ def task(fn):
 
 
 def take(own):
-    """This thread took a result of a task with faults own (task): its scopes have them too (and its expiry)."""
+    """This thread took a result of a task with faults own (task): its scopes have them too (and its expiry), and its
+    ordinary faults are its own count's (thread_faults: what this thread made with the result is short too, whatever
+    scope is open, none included. tq456 F0: the keep tests read the thread's count, and a pool's fault never reached
+    it). Its lidar rule faults stay the scopes' only, as before: a neighbour on the lidar rule is no input of what the
+    taker makes (gradesep's spans, the cell's facts: tq411 decision D1)."""
     if not (own.n or own.lidar or own.until is not None):
         return
+    if own.n:
+        _tl.n = getattr(_tl, "n", 0) + own.n
     st = getattr(_tl, "stack", None)
     if not st:
         return
@@ -290,20 +397,29 @@ def take(own):
         if b.sites is not None and own.sites:
             for k, v in own.sites.items():
                 b.sites[k] = b.sites.get(k, 0) + v
+    if jobtrace.ON:                 # (BNGE_JOBTRACE, tq457: own's fault sites in these scopes too, as its counts)
+        jobtrace.take_sites(st, own, (Build, _Task))
 
 
 def bind(fut, own):
-    """fut (a concurrent.futures.Future of task's fn) hands own's faults to whoever takes its result or exception."""
+    """fut (a concurrent.futures.Future of task's fn) hands own's faults to whoever takes its result or exception.
+    BNGE_JOBTRACE (tq449): a plan window's thread blocked on it is in an f_<fn> wait (jobtrace.bound_wait)."""
     result, exception = fut.result, fut.exception
 
     def res(timeout=None):
         try:
+            if jobtrace.ON:
+                return jobtrace.bound_wait(getattr(getattr(own, "jt", None), "kind", None) or "f_job", fut,
+                                           result, timeout)
             return result(timeout)
         finally:
             take(own)
 
     def exc(timeout=None):
         try:
+            if jobtrace.ON:
+                return jobtrace.bound_wait(getattr(getattr(own, "jt", None), "kind", None) or "f_job", fut,
+                                           exception, timeout)
             return exception(timeout)
         finally:
             take(own)
@@ -341,10 +457,13 @@ def carry(n, lidar=0, standin=0):
         _tl.standin = getattr(_tl, "standin", 0) + standin
     if lidar:
         _tl.lidar = getattr(_tl, "lidar", 0) + lidar
-    for b in getattr(_tl, "stack", None) or ():
+    st = getattr(_tl, "stack", None) or ()
+    for b in st:
         b.n += n
         b.standin += standin
         b.lidar += lidar
+    if jobtrace.ON and st and (n or lidar):     # (BNGE_JOBTRACE, tq457: this call's file:line, its n + lidar faults)
+        jobtrace.fault_sites(st, (Build, _Task), n + lidar)
 
 
 def faults():
@@ -474,6 +593,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
+                "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
+                                            # nothing reads it, a leftover value keys as unset: the default's items)
                 "BNE_ROADSHAPE_DEBUG",      # (v2 P2a's fork records written beside the build: nothing built reads them)
                 "BNE_ROADSURF_V3_DEBUG",    # (v3 S1's lane graphs written beside the build: nothing built reads them)
                 # (which process makes a cell's plans and road stage: the same plans, earthd.Server.plan_first,
@@ -486,6 +607,9 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 # (where the home cells' lane graphs and the decoded roads layers are kept and when they are written:
                 # the same graphs and layers either way, roadsurf3.LANES_DISK, roadlayercache.ASYNC)
                 "BNE_LANES_DISK", "BNE_ROADS_DEC_ASYNC",
+                # (a reader of a layer whose ranges another thread is making waits for them, roads.RANGES_WAIT_S:
+                # the maker's rows, ranges and facts either way; tq518's byte guard on and off)
+                "BNE_RANGES_WAIT",
                 # (where a cell's inputs are read from: its CIP cell holds the arrays its sources give, bit for bit,
                 # cip.py; the weekly data builds a CIP build pins are keyed as such, MapData.versions(). Proof: the
                 # portcheck corpus's plans and facts and the sessions' tiles identical with it on and the sources gone)
@@ -530,7 +654,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_ROADSYS_TUNNELS", "BNE_MT_ENDPOINT")
+ON_ONLY = ("BNE_MT_ENDPOINT",)
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
@@ -725,6 +849,10 @@ def keyed_env(k):
 # BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 654): legacy per tunnel: each tunnel range on a terrain target line's
 # stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
 # the tunnel at the point (a feature can be several tunnels: I-395's motorway).
+# BNE_ROADSYS_TUNNELS RETIRED (tq259 round 14, 2026-12-03, after Codex r259k: THE CUT): the record-built tunnels are
+# removed from the server (tunnelrec.py, roadsys.TUNNELS, the record's pins, portals and holes): every tunnel is
+# TunnelProfiles' own solve. The switch is read by nothing and is no build switch (NOT_SWITCHES); it has no version
+# (its .rst plan key part is gone with it: no output had it with the switch off). The notes 1-5 above are history.
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
@@ -735,6 +863,43 @@ def keyed_env(k):
 # filter's cut where that cut is the road's own embankment (grading._Planner._embank_obs, earthfast embank_lift).
 # BNE_ROADSYS=surface 14 (M5 round 8): a kept deck end wholly or not at all, never on a link; the embankment in the plans'
 # ground itself (embankfield through plan_elev, BNE_ROADSYS_EMBANK=on), not in the plans' obs.
+# BNE_ROADSYS 5 (tq238, earthfast 686, QP_FORMAT 9): a crossing's floor held over the whole crossed face (685 changed
+# the heights and left this at 4), its face floors at matching points of the two roads (a skewed crossing).
+# BNE_ROADSYS 6 (tq238 F2, earthfast 686): the crossed faces' edges are holds of a dropped deck end too (square.rs
+# SqStroke.floors, chain_heights' holds): the drop stops at the face's near edge, not at the crossing's centre.
+# (Cut in tq259 r15, Codex r259m P2-2: the holds were not derived from the face constraints the solve admitted.)
+# BNE_ROADSYS 7 (tq240 S1, earthfast 687): the ground at a floor's lower road is dug to the profile also inside the
+# reach of that road's own structure end (square.rs dig_w); a deck end's abutment ground is the dug one (chain_heights).
+# BNE_ROADSYS 8 (tq240, earthfast 688): not round a deck end at a tunnel's mouth (square.rs keep), and a deck end's
+# abutment ground is the plans' again (687's chain_heights end dig taken out: decks brought down onto lanes under them).
+# BNE_ROADSYS 9 (tq240 Codex r240c, earthfast 689): the kept deck ends found after the solve (square.rs keep_ends: own
+# tunnel's mouth, or a deck-tunnel joint at a node), the record mouth's dig never kept away (dig_w = max), SQ_FORMAT 4.
+# BNE_ROADSYS 11 (tq252, earthfast 690; 10 is roads-worse-fix's, tq238 B: whichever lands second renumbers): no dig
+# credited to a floor at a deck's landing (prof.rs landing_dig, QP_FORMAT 10), dig pins tapered at most 8 % (R2).
+# (R2 cut in tq259 r15, Codex r259m P2-1: the pins take the plans' 12 m taper again.)
+# BNE_ROADSYS 15 (tq255, Codex r252r; earthfast 694): pins_near's members a property of the line, not of the query box
+# (a line that can dig is one member wherever the box cuts it, ordered by its identity); the landing's knot bounds also
+# where only the face is in it. Renumbering: roads-worse-fix holds earthfast 693 / BNE_ROADSYS 14 / SQ_FORMAT 5; the
+# branch landing second takes numbers above the other's.
+# (tq259 r15, Codex r259m: R2, the face-edge holds and 15's line membership cut (membership back to the per-run rule
+# and byte dedup; P2-3: identity membership counted a seam packet both squares emit twice). Kept vs 11: R1, the
+# landing's knot bounds (QP_FORMAT 11). Output differs from 87485f12d's; 15 stays a branch number, the merge takes 17,
+# a number no build of either branch keyed.)
+# BNE_ROADSYS 16 (tq259 Codex r238c / d259, earthfast 695; roads-general-rule renumbers above, 17): a portal at the
+# mapped tunnel end (rule P's move shelved), each part end a portal only where it owns the record's portal, the stub
+# rule in the record, one legacy question per tunnel range, nodes over 16 arms keep nothing, floors in the square key.
+# (tq259 rounds 13-18 keep this 16, no new number; round 18 cut the joint floor rule: the floor is dev's in every mode)
+# BNE_ROADSYS 15 (tq257 Codex r238b, earthfast 694; roads-general-rule renumbers above, 16): one pairing rule at a
+# node (the active mouths by the legacy flags first, then a maximum matching of deck arms to mouth arms), one legacy
+# question per tunnel end (feature just inside it, its mapped point), the ramp hand-over only with traffic passing.
+# BNE_ROADSYS 14 (tq255 Codex r238a #3, earthfast 693): a tunnel flagged legacy takes its mapped mouth's keep (each keep
+# entry tagged with its tunnel), a crossing low at a record mouth's station stays a crossing low (SQ_FORMAT 5).
+# BNE_ROADSYS 13 (tq255 Codex r238a, earthfast 692; 10 was B, 11 / 12 are roads-general-rule / waterfloor): a joint is one
+# deck arm and one tunnel arm (most opposite first, one-way flow passing), a ground road keeps only handing over to that
+# deck, a side tunnel no longer hides a portal (tunnel_goes_on), a loop's ends read per end.
+# BNE_ROADSYS 17 (tq265 friday merge of roads-general-rule's 15 and roads-worse-fix's 16, earthfast 697): both change
+# the heights output; 17 was never keyed by a build of either branch. BNE_ROADSYS_TUNNELS dropped (the record-built
+# tunnels removed in roads-worse-fix round 14: NOT_SWITCHES there). No tunnel plan key.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -783,11 +948,15 @@ ROADSYS_STRUCTURES_VERSION = 2
 # Surface 17 scopes the terrain ceiling and the drawn deck inputs to their contributing geometry.
 # Surface 18 uses canonical end-cell skews and discovers wide decks across cell boundaries.
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
-ROADSYS_SURFACE_VERSION = 24
+# 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
+# a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
+ROADSYS_SURFACE_VERSION = 25
+# BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
+# disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_TUNNELS": 5}
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSYS_EMBANK": 1}
 
 
 def keyed_value(k, v):
@@ -880,7 +1049,15 @@ _formats = {}               # kind -> its current format marker (format_marker),
 
 
 def switches_key():
-    """A hash of the build switches (BNE_*) alone, once per process: code_key's without the code."""
+    """A hash of the build switches (BNE_*) alone, once per process: code_key's without the code.
+
+    Its one consumer (tq279 audit): generation()["switches"], written to this computer's <cache>/revisit/generations.json
+    and matched by older() (the stale fallback: an older generation's items shown only under the same switches). Nothing
+    shared reads it: the decision archives' vkey_doc and earthd's plans "sw" take plans_switches_key, the baked packs and
+    BeamMP shares bakepack.switches (both without PLAN_NEUTRAL). A PLAN_NEUTRAL switch whose default changes moves it (and
+    code_key, which every release moves anyway) for the local cache only: the first start after such an update finds no
+    older generation of the same switches to show while it rebuilds. Kept: its items (catenary, wear strips, signs in the
+    tiles) are other output, never a stand-in."""
     return _switch_keys()[0]
 
 
@@ -1070,15 +1247,34 @@ def generation():
     import blockcache
     import plancache
     g = {"code": code_key(), "block": blockcache._code_id(), "plans": plancache.plans_format(),
-         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version())}
+         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version()),
+         "names": sorted(k for k in os.environ if keyed_env(k))}
     g["id"] = hashlib.sha1(repr((g["code"], g["block"], g["plans"])).encode()).hexdigest()[:16]
     return g
 
 
+# (tq259 round 15, Codex r259o-roadfix B1) The plan-format parts of RETIRED outputs (plancache.plans_format once
+# appended them; no code makes those outputs any more): "rst" (".rst1" - ".rst7", BNE_ROADSYS_TUNNELS, the road system's
+# tunnel record, removed in round 14). A generation whose plans carry one is never an older version to show: its road
+# tiles and terrain blocks (their stored hole masks) are the retired output's. Add a part here when its output goes.
+RETIRED_PLAN_PARTS = ("rst",)
+
+
+def retired(gen):
+    """Does generation gen carry a key part of an output this code no longer makes: a retired plan part
+    (RETIRED_PLAN_PARTS) or, when its record names its build switches ("names"), one retired since (NOT_SWITCHES)?"""
+    toks = str(gen.get("plans", "")).split(".")
+    if any(re.fullmatch(re.escape(p) + r"\d*", t) for p in RETIRED_PLAN_PARTS for t in toks):
+        return True
+    names = gen.get("names")
+    return isinstance(names, list) and any(n in NOT_SWITCHES for n in names)
+
+
 def readable(gen, kind):
-    """Can this code (and the mod) read generation gen's items of kind?"""
+    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()):
+    every older item read goes through here (_alias for each kind, blockcache.Build.stale_hit for a block)."""
     r = gen.get("read") or {}
-    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version()
+    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and not retired(gen)
 
 
 def _gens_path(cache_dir):
@@ -1118,18 +1314,22 @@ def register(cache_dir, now=None):
 
 def older(cache_dir, now=None):
     """The generations a stale scope may fall back to: those of the file that are not this one, were the server's own
-    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most. [] with the switch off, the
-    revisit cache off or a pinned world."""
+    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most; never a retired one
+    (retired(): a key part of an output no code makes, whatever the override). [] with the switch off, the revisit cache
+    off or a pinned world."""
     if not (STALE_ON and ON):
         return []
     now = time.time() if now is None else now
     cur = generation()
     keep_s = stale_days() * 86400.0
     # (BNGE_STALE_ANY_SWITCHES: tests only, a generation of other build switches counts too: a real change of
-    # the roads and the ground to swap, made with a switch instead of an update)
+    # the roads and the ground to swap, made with a switch instead of an update. Only one whose record names its
+    # switches, none retired: a record written before generations named theirs is of unknown switches, and a switch
+    # retired since keys as unset here, so its generation's items are an output nothing makes now; tq259 round 15)
     any_switches = bool(os.environ.get("BNGE_STALE_ANY_SWITCHES"))
     gens = [g for g in _read_gens(cache_dir)
-            if g["id"] != cur["id"] and (any_switches or g["switches"] == cur["switches"]) and now - g["t"] <= keep_s]
+            if g["id"] != cur["id"] and not retired(g) and now - g["t"] <= keep_s
+            and (g["switches"] == cur["switches"] or (any_switches and isinstance(g.get("names"), list)))]
     gens.sort(key=lambda g: -g["t"])
     return gens[:STALE_GENS]
 
@@ -1404,19 +1604,46 @@ def _decode(raw):
     return blobs, meta
 
 
-def _write_sides(path, kind, blobs):
-    """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side): their names."""
+def _write_sides(path, kind, blobs, put):
+    """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side), then put(side) (the
+    record's append, which declares them): their names. The side files the record does not declare are removed
+    first (a record of before that declared one is then a miss); its own are written before the record, as on dev:
+    a record there means its files are (a record appended before its texture replaced the one of before let a
+    failure or a stop between serve the old texture under the new record: a pending photo as corrected, Codex r276f
+    P1). A failure after some of its own were written removes those (the key a miss, never an earlier record beside
+    files that are not its own: a masked store that failed before its record left its mask beside an earlier
+    maskless one, Codex r276c P2). A stop in that gap still leaves the record of before beside the new files: an
+    inherited residual (the mask then is placed by the bulk restore, which checks sides by existence)."""
     side = [n for n in SIDE_NAMES if n in blobs] if kind in SIDE_KINDS else []
-    for n in side:          # (before the record: a record there means its files are)
-        b = blobs[n]
-        if isinstance(b, Side):
-            if os.path.abspath(b.path) != os.path.abspath(_side(path, n)):
-                _link_or_copy(b.path, _side(path, n))
-        else:
-            st = f"{_side(path, n)}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(st, "wb") as f:
-                f.write(b)
-            os.replace(st, _side(path, n))
+    if kind in SIDE_KINDS:
+        for n in SIDE_NAMES:
+            if n not in blobs:
+                try:
+                    os.remove(_side(path, n))
+                except FileNotFoundError:
+                    pass
+    wrote = []
+    try:
+        for n in side:
+            b = blobs[n]
+            if isinstance(b, Side):
+                if os.path.abspath(b.path) != os.path.abspath(_side(path, n)):
+                    _link_or_copy(b.path, _side(path, n))
+                    wrote.append(n)
+            else:
+                st = f"{_side(path, n)}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(st, "wb") as f:
+                    f.write(b)
+                os.replace(st, _side(path, n))
+                wrote.append(n)
+        put(side)
+    except BaseException:
+        for n in wrote:
+            try:
+                os.remove(_side(path, n))
+            except OSError:
+                pass
+        raise
     return side
 
 
@@ -1438,9 +1665,10 @@ def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=No
     try:
         if kind in SIDE_KINDS and any(n in blobs for n in SIDE_NAMES):
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        side = _write_sides(path, kind, blobs)
-        inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
-        revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+        def put(side):
+            inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
+            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+        _write_sides(path, kind, blobs, put)
         if where is not None:
             _note(cache_dir, kind, k, where, code)
         return True

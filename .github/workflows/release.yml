@@ -431,7 +431,15 @@ jobs:
 
           Steam must be running. Closing the game stops the server. See the README for details.
           EOF
-          { echo; echo "---"; echo; python3 tools/release_notes.py --launch-only "$v"; } >> notes.md
+          # the release's own CHANGELOG section (the TLDR table, the changes) and the launch steps: the notes were left off
+          # 1.11.1 by hand (the user, 2026-12-05: "make sure you don't miss adding the change log again"). A version with no
+          # CHANGELOG section keeps the short notes above and says so in the run (a warning), it never blocks the release.
+          if python3 tools/release_notes.py "$v" > full-notes.md 2> full-notes.err; then
+            mv full-notes.md notes.md
+          else
+            echo "::warning::CHANGELOG.md has no section for $v ($(tail -n 1 full-notes.err)); the release has only the short notes, add the changelog by hand"
+            { echo; echo "---"; echo; python3 tools/release_notes.py --launch-only "$v"; } >> notes.md
+          fi
           gh release create "v$v" out/linux/* out/windows/* dist/BeamNG.Earth-BeamMP-Server-*.zip --target "$GITHUB_SHA" --title "BeamNG.Earth $v" \
             --notes-file notes.md --generate-notes $pre
 

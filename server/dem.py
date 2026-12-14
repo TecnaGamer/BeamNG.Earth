@@ -34,6 +34,7 @@ import contextlib
 from functools import lru_cache
 import hashlib
 import io
+import jobtrace
 import json
 import logging
 import math
@@ -632,7 +633,11 @@ def _xkind(kind):
 
 
 class Unpinned(netfetch.Deferred):
-    """Only an unversioned endpoint could supply a requested persistent tile."""
+    """Only an unversioned endpoint could supply a requested persistent tile. A Deferred, so it never faults a build
+    (netfetch.FetchError: no revisit.fault for a Deferred); but asking again at once cannot change it (retry_soon:
+    areas._step skips the step for this pass instead of waiting on it as on a busy host; GitHub #1627)."""
+    retry_soon = False
+    area_why = "unpinned (read during play only)"   # (areas.reason: the saved area's note)
 
 
 class DemUnavailable(IOError):
@@ -1557,7 +1562,7 @@ class Dem:
     def _wait(futs):
         for f in futs:
             try:
-                f.result()
+                jobtrace.fut_result("f_dem_probe", f) if jobtrace.ON else f.result()
             except Exception:
                 pass
 
@@ -2032,7 +2037,7 @@ class Dem:
         if progress:
             progress(done, len(keys))
         for k, fut in futs.items():
-            out[k] = fut.result()[0]        # (its faults are this reader's: revisit.bind)
+            out[k] = (jobtrace.fut_result("f_dem", fut) if jobtrace.ON else fut.result())[0]  # (faults: revisit.bind)
             done += 1
             if progress:
                 progress(done, len(keys))
@@ -2140,28 +2145,48 @@ class Dem:
         return [np.asarray(got[k], np.float32) for k in keys]
 
     def deep_at(self, lat, lon):
-        """Per point: does a Mapterhorn tile deeper than GLOBAL_ZOOM (national lidar) cover it on disk? (Its heights then
-        are no ground filter's: grading's road embankments leave it alone.) The fine tiles a plan's own samples read
-        were fetched before it asks; each tile's answer kept per process."""
+        """Per point: has the pinned Mapterhorn release a tile deeper than GLOBAL_ZOOM (national lidar) over it? (Its
+        heights then are no ground filter's: grading's road embankments leave it alone.) Asked as the fine tiles are
+        made (dem_source, dem_deepest): z16 down to z13 through _download (disk, memory, archive or network; None: not
+        in the file list, or a 404), the first tile there answers; the fine sample that read them before leaves no
+        request. Never which raw files this disk holds (tq534: the same map gave a 2 m road embankment on a cold cache
+        and none on a warm one, under one plan key). A failed probe faults the reading build (its point read as no
+        lidar) and is not kept; each clean answer kept per (release, tile) for the process. In an endpoint session
+        (revisit.endpoint_session: the live endpoint, no pinned release) no answer is authoritative (a remembered miss
+        about to expire says None, the endpoint a moment later bytes: Codex e1): never kept, and the reading build is
+        faulted (a short read, as _partial's unpinned stand-in elsewhere), so no line or plan made on it is kept."""
         lat = np.asarray(lat, np.float64).ravel()
         lon = np.asarray(lon, np.float64).ravel()
         out = np.zeros(len(lat), bool)
-        memo = self.__dict__.setdefault("_deep_memo", {})
-        for z in range(GLOBAL_ZOOM + 1, max(MAX_ZOOM, FINE_ZOOM) + 1):
-            n = 2 ** z
-            xs = np.floor((lon + 180.0) / 360.0 * n).astype(np.int64)
-            ys = np.floor((1.0 - dnp.arcsinh(dnp.tan(np.radians(np.clip(lat, -MAX_LAT, MAX_LAT)))) / math.pi) / 2.0
-                          * n).astype(np.int64)
-            for k in sorted(set(zip(xs.tolist(), ys.tolist()))):
-                key = (z, k[0] % n, k[1])
+        unpinned = revisit.endpoint_session()
+        if unpinned and len(lat):
+            revisit.fault(here=True)
+        memo = {} if unpinned else self.__dict__.setdefault("_deep_memo", {})
+        rel = self.release
+        top = max(MAX_ZOOM, FINE_ZOOM)
+        n = 2 ** top
+        xs = np.floor((lon + 180.0) / 360.0 * n).astype(np.int64)
+        ys = np.floor((1.0 - dnp.arcsinh(dnp.tan(np.radians(np.clip(lat, -MAX_LAT, MAX_LAT)))) / math.pi) / 2.0
+                      * n).astype(np.int64)
+        for k in sorted(set(zip(xs.tolist(), ys.tolist()))):
+            x, y = k[0] % n, k[1]
+            for z in range(top, GLOBAL_ZOOM, -1):
+                key = (rel, z, x >> (top - z), y >> (top - z))
                 got = memo.get(key)
                 if got is None:
-                    got = os.path.exists(self._path(MAPTERHORN, *key))
-                    if len(memo) > 65536:
-                        memo.clear()
-                    memo[key] = got
+                    with revisit.scope(local=True) as rd:
+                        try:
+                            got = self._download(MAPTERHORN, *key[1:]) is not None
+                        except netfetch.FetchError:
+                            revisit.fault(here=True)        # (read short: the build is not kept)
+                            got = False
+                    if rd.inputs_complete and not unpinned:
+                        if len(memo) > 65536:
+                            memo.clear()
+                        memo[key] = got
                 if got:
                     out |= (xs == k[0]) & (ys == k[1])
+                    break
         return out
 
     def sample_raw12(self, lat, lon):
@@ -2212,4 +2237,6 @@ class Dem:
             return out
         except (netfetch.FetchError, OSError, ValueError) as e:
             log.warning("polar DEM unavailable (%s): sea level there", e)
+            if not cached_only:         # (sea level standing in: not kept; cached-only asks again with fetches. tq440 P)
+                revisit.fault(here=True)
             return None

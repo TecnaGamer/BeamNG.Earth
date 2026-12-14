@@ -546,7 +546,7 @@ class SeatReadTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(blockworker, "_s", state), \
                 patch.object(blockworker, "_frame_grader", return_value=None), \
                 patch.object(blockworker, "_bridges", view), patch.object(roadsys, "CEIL", True), \
-                patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr: view(None, fr, None)), \
+                patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr, gs: view(None, fr, None)), \
                 patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
                 patch.object(blockworker, "_tunnel_holes", side_effect=lambda a, f, e, k, x, y, idx, info, g: idx):
             def build(cache, out, reset=True):
@@ -758,7 +758,10 @@ class DeckBoundaryTest(unittest.TestCase):
     def test_old_binary_fails_before_selected_read(self):
         with patch.object(fast._ef, "VERSION", 669), \
                 patch.object(fast._ef, "roadsys_reads", side_effect=TypeError("unexpected keyword features")) as read:
-            with self.assertRaisesRegex(fast.NativeMissing, "roadsys_reads"):
+            # (669 is under both floors: deck_tops' roadsys_decks one, SURFACE_KERNEL (697 since the friday merge), is
+            # checked first, the roadsys_reads(features=) 670 one after it; either way before any read)
+            with self.assertRaisesRegex(fast.NativeMissing, r"roadsys_(decks|reads)\b.* needs .* version (670|%d) "
+                                        % roadsys.SURFACE_KERNEL):
                 roadsys.deck_tops(self.frame, (0., 0., 1., 1.), SimpleNamespace(cell_fn=lambda k: []),
                                   None, (0., 0., 1., 1.), ["deck"])
             read.assert_not_called()

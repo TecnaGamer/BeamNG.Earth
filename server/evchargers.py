@@ -53,8 +53,8 @@ def _ev_candidates(f):
     got = f.__dict__.get("_ev_candidates")
     if got is not None:
         return got
-    cid = f.__dict__.get("_bnge_cell")
     import roads
+    cid = roads._fact_cell(f.__dict__)     # (None for a stand-in: its rows are not the real cell's, neither read nor kept)
     mk = (cid, "ev_candidates") if cid is not None else None
     if mk is not None:
         with roads._FACTS_LOCK:

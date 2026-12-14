@@ -268,7 +268,7 @@ class TwinKeepTest(unittest.TestCase):
             for at in (0, -1):
                 inner = (fid.endswith("#1") and at == -1) or (fid.endswith("#2") and at == 0)
                 portals[(fid, tuple(np.round(xy[at], 3)))] = not inner
-        out = {s[0]: np.asarray(s[2]) for s in grading._twin_trimmed(secs, None, portals)}
+        out = {s[0]: np.asarray(s[2]) for s in grading._twin_trimmed(secs, portals)}
         self.assertAlmostEqual(float(out["a#1"][:, 0].min()), 3.0, msg="a cut back to b's deeper portal, as before")
         for fid, x in (("a#1", 40.0), ("a#2", 40.0), ("b#1", 55.0), ("b#2", 55.0)):
             self.assertTrue(np.isclose(out[fid][:, 0], x).any(), f"{fid} keeps its join at {x}: no gap there")

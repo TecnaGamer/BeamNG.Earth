@@ -33,7 +33,10 @@ pub fn half_of(r: &Row) -> f64 {
 
 pub fn aerial_name(r: &Row) -> String { format!("{:.6}_{:.6}_{}.jpg", r.lat, r.lon, half_of(r) as i64) }
 
-pub struct Opts<'a> { pub against: Option<&'a Path>, pub top: usize, pub title: String, pub miles: f64, pub px: usize }
+pub struct Opts<'a> { pub against: Option<&'a Path>, /// the baseline's rows, read once with the target's (main's issues_pair)
+                     pub against_rows: Vec<Row>, pub top: usize, pub title: String, pub miles: f64, pub px: usize,
+                     /// the tiles' audit version (their stamp's)
+                     pub audit: String }
 
 /// packs: the scan's; before: the --against state's (its built scene shown between the aerial and this one's).
 pub fn write(scan: &Path, rows: &[Row], o: &Opts, packs: &mut Packs, mut before: Option<&mut Packs>) -> Result<String, String> {
@@ -49,9 +52,9 @@ table{{border-collapse:collapse;margin:8px 0}}td,th{{border:1px solid #ccc;paddi
     let tiles = std::fs::read_dir(scan.join("tiles")).map(|r| r.filter_map(|e| e.ok())
         .filter(|e| e.path().extension().map_or(false, |x| x == "tsv")).count()).unwrap_or(0);
     let per_mile = o.miles.is_finite() && o.miles > 0.0;
-    let _ = write!(h, "<p>{} tiles scanned{}; {} issues (scanner version {}). Severity: <span class=s3>critical</span> (a car is \
+    let _ = write!(h, "<p>{} tiles scanned{}; {} issues (scanner version {}, audit version {}). Severity: <span class=s3>critical</span> (a car is \
 stopped, falls or is thrown), <span class=s2>major</span> (felt or seen at once), <span class=s1>minor</span>.</p>",
-        tiles, if per_mile { format!(", {:.2} miles of road", o.miles) } else { String::new() }, rows.len(), crate::SCAN_VERSION);
+        tiles, if per_mile { format!(", {:.2} miles of road", o.miles) } else { String::new() }, rows.len(), crate::SCAN_VERSION, esc(&o.audit));
     // by kind
     let mut by: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
     for r in rows { by.entry(r.kind.as_str()).or_default()[r.sev.min(3) as usize] += 1; }
@@ -67,10 +70,10 @@ stopped, falls or is thrown), <span class=s2>major</span> (felt or seen at once)
     h.push_str("</table>");
     // before / after
     if let Some(a_dir) = o.against {
-        let a = crate::read_issues(a_dir);
+        let a: &[Row] = &o.against_rows;
         let (ta, tb) = (crate::scanned(a_dir), crate::scanned(scan));
         let both = |t: &str| ta.contains(t) && tb.contains(t);
-        let (pairs, _) = rank::compare(&a, rows, &both);
+        let (pairs, _) = rank::compare(a, rows, &both);
         let mut list: Vec<(&str, &Row, Option<&Row>, Option<&Row>)> = Vec::new();
         for &(i, j) in &pairs {
             let st = match (i, j) { (Some(i), Some(j)) => rank::status(&a[i], &rows[j]), (None, Some(_)) => "new", _ => "gone" };

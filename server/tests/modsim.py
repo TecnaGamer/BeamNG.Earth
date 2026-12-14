@@ -1439,6 +1439,10 @@ class FarField:
         # 4. imports (hidden); a tile's own imagery material first, as its own unit
         imported = False
         while True:
+            # (farfield.lua, PR #1625: a blocked or heavy frame refuses every unit - the loop is left before the
+            # material step, whose satmat.ref runs without a try when the material exists)
+            if getattr(gov, "blocked", False) or getattr(gov, "heavy_frame", None) == getattr(gov, "frame", False):
+                break
             inst = self._peek(cam)
             if inst is None:
                 break

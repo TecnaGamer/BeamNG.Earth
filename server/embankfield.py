@@ -189,10 +189,12 @@ class Field:
         allp = np.concatenate([p for _s, p, _h in rows])
         la, lo, _u = fr.enu_to_geodetic(allp[:, 0], allp[:, 1], 0.0)
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        # (the fine heights first: their tiles' making asks the release the same z16..z13 tiles deep_at does, so its
+        # answer then costs no request; deep_at reads the release, never the disk, tq534)
+        fine = np.asarray(self.dem.sample(la, lo, grading.PROFILE_ZOOM), np.float64)
         deep = np.asarray(self.dem.deep_at(la, lo), bool)
         if bool(deep.all()):
             return []
-        fine = np.asarray(self.dem.sample(la, lo, grading.PROFILE_ZOOM), np.float64)
         raw = np.asarray(self.dem.sample_raw12(la, lo), np.float64)
         pre = np.flatnonzero(~deep & np.isfinite(raw) & (raw - fine > EMBANK_CUT_MIN - EMBANK_MATCH_M))
         if not len(pre):

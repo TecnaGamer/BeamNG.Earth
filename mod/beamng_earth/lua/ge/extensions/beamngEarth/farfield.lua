@@ -183,6 +183,17 @@ local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_miss
 local seqN = 0          -- arrival counter of far_tile messages
 local serial = 0        -- object name counter
 local clock = 0         -- s, transition clock (advanced by update)
+
+-- (TRACE_TAIL, tq527: a traced teleport run's far-swap lines, at most one a second each; off = one boolean test where
+-- the line already runs. On: require('beamngEarth/farfield').setTraceTail(true) from run_lua, teleport_time.py --trace-tail)
+local traceTail = false
+local traceGroupAt, traceNoAt, traceNoSeen = -1e9, -1e9, {}
+local traceBase = false -- true: the next update takes the governor's refusal counts as the baseline
+function M.setTraceTail(on)
+  traceTail = on == true
+  traceGroupAt, traceNoAt, traceNoSeen, traceBase = -1e9, -1e9, {}, traceTail
+end
+local frameN = 0        -- update calls (the peekImport candidate list is built once per this)
 local materialChecked = false
 local nearVisual = 'terrain' -- 'terrain' | 'mesh' | 'detail' (server hello; survives forget(): a server setting)
 local rawView = false        -- detail mode, dev tools: the tiles are the ground (the block hidden by core)
@@ -734,22 +745,30 @@ M.PREVIEW_LIFT_MIN_M = 5
 -- (0.03 drew the lifted tiles' skirts as dark lines on hillsides as the 3D map's detail steps came, Rapid City
 -- 2026-11-07; a coarse tile showing through in places is the lesser evil)
 M.PREVIEW_LIFT_EYE_SHARE = 0.008    -- at most this share of the eye's height (never seen from up there)
-local preview = {on = false, eye = 0}
+-- (on: the requested mode, the only thing the frame reads (previewPending / previewGroup); owed: a shutdown's tile
+-- cleanup not yet finished. Kept apart (tq263 r263d): a shutdown that throws part way turns the preview off at once,
+-- so the frames between attempts preview no new tile and show no hidden one again, and only the cleanup is retried)
+local preview = {on = false, eye = 0, owed = false}
 
 function M.setPreview(on, eye)
-  on = on and true or false
   preview.eye = tonumber(eye) or 0
-  if on == preview.on then return end
-  preview.on = on
-  if not on then          -- (back to the swap's own rule: previewed tiles hidden until their group starts)
-    for _, inst in pairs(pending) do
-      if inst.preview then
-        local o = getObj(inst)
-        if o then setHidden(o, true); writePos(o, inst, 0) end
-        inst.hidden, inst.off, inst.preview = true, 0, nil
-      end
+  if on then preview.on, preview.owed = true, false return end   -- (tiles still previewed are wanted again)
+  if not preview.on and not preview.owed then return end         -- (the closed map: nothing owed, no tile walk)
+  preview.on, preview.owed = false, true
+  -- (back to the swap's own rule: previewed tiles hidden until their group starts. Each field is recorded right
+  -- after the engine call that made it true and before the next one (tq263 r263e): a failing writePos leaves the tile
+  -- known hidden (a group start shows it again, refresh) and still flagged, so a retry redoes it and a reopened
+  -- preview takes it again (previewGroup / previewPending reconsider a flagged tile that is hidden))
+  for _, inst in pairs(pending) do
+    if inst.preview then
+      local o = getObj(inst)
+      if o then setHidden(o, true) end
+      inst.hidden = true
+      if o then writePos(o, inst, 0) end
+      inst.off, inst.preview = 0, nil
     end
   end
+  preview.owed = false
 end
 
 local function previewGroup(g)
@@ -765,12 +784,11 @@ local function previewGroup(g)
   end
   for _, key in ipairs(g.add) do
     local a = pending[key]
-    if a and a.loaded and not a.failed and not a.preview and visibleCover(coverOf(a)) then
+    if a and a.loaded and not a.failed and (not a.preview or a.hidden) and visibleCover(coverOf(a)) then
       local o = getObj(a)
-      if o then
-        writePos(o, a, lift)
-        setHidden(o, false)
-        a.off, a.hidden, a.preview = lift, false, true
+      if o then          -- (each field recorded after its own call: a failing setHidden leaves the lift known)
+        writePos(o, a, lift); a.off = lift
+        setHidden(o, false); a.hidden, a.preview = false, true
       end
     end
   end
@@ -781,15 +799,46 @@ end
 local function previewPending()
   local lift = max(M.PREVIEW_LIFT_MIN_M, min(200, preview.eye * M.PREVIEW_LIFT_EYE_SHARE * 0.5))
   for _, a in pairs(pending) do
-    if a.loaded and not a.failed and not a.preview and not a.prefetch and visibleCover(coverOf(a)) then
+    if a.loaded and not a.failed and (not a.preview or a.hidden) and not a.prefetch and visibleCover(coverOf(a)) then
       local o = getObj(a)
       if o then
-        writePos(o, a, lift)
-        setHidden(o, false)
-        a.off, a.hidden, a.preview = lift, false, true
+        writePos(o, a, lift); a.off = lift
+        setHidden(o, false); a.hidden, a.preview = false, true
       end
     end
   end
+end
+
+local function traceGroup(g)
+  if clock - traceGroupAt < 1 then return end
+  traceGroupAt = clock
+  local missing = 0
+  for _, key in ipairs(g.add) do
+    local a = pending[key]
+    if a then
+      if not a.loaded and not a.failed then missing = missing + 1 end
+    elseif not live[key] then missing = missing + 1 end
+  end
+  log('I', 'beamngEarth', string.format('tail group %s adds=%d removes=%d: %d tiles not loaded', tostring(g.id), #g.add,
+    #g.remove, missing))
+end
+
+local function traceRefused(gov)
+  if clock - traceNoAt < 1 then return end
+  traceNoAt = clock
+  local parts = {}
+  for k, n in pairs(gov.stats and gov.stats.no or {}) do
+    local d = n - (traceNoSeen[k] or 0)
+    traceNoSeen[k] = n
+    if d > 0 then parts[#parts + 1] = k .. '=+' .. d end
+  end
+  table.sort(parts)
+  log('I', 'beamngEarth', 'tail far load refused: ' .. (next(parts) and table.concat(parts, ' ') or 'no new counts'))
+end
+
+local function traceBaseline(gov) -- (the governor persists across teleports: counts before the trace are not its refusals)
+  traceBase = false
+  for k, n in pairs(gov.stats and gov.stats.no or {}) do traceNoSeen[k] = n end
 end
 
 local function groupReady(g)
@@ -1464,13 +1513,101 @@ end
 ------------------------------------------------------------------------------------------
 -- per frame
 
+-- The camera-order key of a queued tile: distance squared, by its size on screen in mesh mode, outside the
+-- view cone VIEW_PENALTY times as far (squared here), so what is on screen fills first (server/farfield.py
+-- view_distance, the same cone).
+local function pickKey(inst, cam, fx, fy, cosmax, screen, pen2, cov2)
+  local dx = max(inst.x0 - cam.x, 0, cam.x - inst.x1)
+  local dy = max(inst.y0 - cam.y, 0, cam.y - inst.y1)
+  local d = dx * dx + dy * dy
+  if screen then
+    -- by its size on screen (2026-11-13): distance over edge, so the coarse tiles of the horizon come with the
+    -- near ones of the same apparent size instead of after every near tile; a tile under the shown block
+    -- (hidden or sunk there) after the seen ones
+    local s = max(inst.x1 - inst.x0, inst.y1 - inst.y0, 1)
+    d = d / (s * s)
+    if d == 0 then d = 1e-6 * (s * s) / 65536 end   -- (tiles round the camera: finest first, as by distance)
+    if coverOf(inst) == 'interior' then d = (d + 1) * cov2 end
+  end
+  if cosmax and d > 0 then
+    local cx, cy = (inst.x0 + inst.x1) / 2 - cam.x, (inst.y0 + inst.y1) / 2 - cam.y
+    local r = sqrt(cx * cx + cy * cy)
+    if r > inst.x1 - inst.x0 and (cx * fx + cy * fy) / r < cosmax then d = d * pen2 end
+  end
+  return d
+end
+
+-- One camera-order scan a frame, not one per import. Within an update the camera, the shown block and the
+-- queue's membership do not change (only an imported tile's own `queued` flag), so the best-first order is
+-- fixed for the frame: buildPick keeps the PICK_KEEP best and each import pops the next (popPick re-checks it
+-- still qualifies). The old rescan per import made a frame importing I of n queued tiles pay n*(I+1) key
+-- computations - after a teleport (400+ tiles queued) into the loading cover's large budget, thousands of
+-- them a frame, on top of the imports themselves. The candidate storage (pickD/pickInst) is reused across
+-- scans: no tables are allocated per frame, and a blocked frame (heavy/quiet: the governor refuses every
+-- unit) skips the scan entirely - the queue head is returned unranked, the caller's first try breaks.
+-- PICK_KEEP 16, not 64: the insertion sort's worst case (a queue in reverse camera order) is n*(K-1) shifts a
+-- scan, paid also by a frame that then imports nothing - 400 tiles: ~5.9k shifts at 16, ~23k at 64. A frame
+-- importing more than 16 tiles rescans (the kept list runs out), still far below the old rescan per import.
+M.PICK_KEEP = 16
+local pickD, pickInst, pickN, pickPos, pickFrame = {}, {}, 0, 1, -1
+local pickBuilds = 0          -- scans done (M._pickBuilds: diagnostics/tests - one per frame at most)
+local pickShifts = 0          -- insertion-sort moves, all scans (M._pickShifts: tests - the cost bound)
+local function buildPick(cam)
+  pickN, pickPos, pickFrame = 0, 1, frameN
+  pickBuilds = pickBuilds + 1
+  local fx, fy = cam.fx or 0, cam.fy or 0
+  local fn = sqrt(fx * fx + fy * fy)
+  local cosmax
+  if fn > 0.2 then
+    fx, fy = fx / fn, fy / fn
+    local half = deg(atan(tan(rad(cam.fovDeg or 60) / 2) * 16 / 9)) + M.VIEW_MARGIN_DEG
+    cosmax = math.cos(rad(min(half, M.VIEW_MAX_DEG)))
+  end
+  local pen2 = M.VIEW_PENALTY * M.VIEW_PENALTY
+  local cov2 = M.COVERED_PENALTY * M.COVERED_PENALTY
+  local screen = M.SCREEN_ORDER and blockShown()   -- (mesh mode: the tiles are the near ground, nearest first)
+  for i = mH, mT do
+    local inst = mainQ[i]
+    if pending[inst.key] == inst and inst.queued then
+      local d = pickKey(inst, cam, fx, fy, cosmax, screen, pen2, cov2)
+      -- the PICK_KEEP smallest, ascending (ties keep the scan order, as the old rescan's `d < bd` did). Only a
+      -- finite key is eligible, as in the old rescan (bd started at huge): a camera at math.huge (or NaN)
+      -- selects nothing rather than importing in scan order
+      if d < huge and (pickN < M.PICK_KEEP or d < pickD[pickN]) then
+        if pickN < M.PICK_KEEP then pickN = pickN + 1 end
+        local p = pickN
+        while p > 1 and pickD[p - 1] > d do
+          pickD[p], pickInst[p] = pickD[p - 1], pickInst[p - 1]
+          p = p - 1
+        end
+        pickShifts = pickShifts + (pickN - p)
+        pickD[p], pickInst[p] = d, inst
+      end
+    end
+  end
+end
+
+function M._pickBuilds() return pickBuilds end
+function M._pickShifts() return pickShifts end
+
+local function popPick()
+  while pickPos <= pickN do
+    local inst = pickInst[pickPos]
+    -- (the cursor stays on a tile until its spawn attempt clears queued: after its material step a
+    -- still-queued tile is the next candidate again, so a farther tile cannot take the mesh slot over it)
+    if pending[inst.key] == inst and inst.queued then return inst end
+    pickPos = pickPos + 1
+  end
+  return nil
+end
+
 -- The next tile to import: group tiles in the server's order, then prefetch tiles. Mesh mode
 -- (cam given): the queued group tile nearest the camera instead. The near ground IS these tiles
 -- there, and after a rebase (or a teleport) hundreds of tiles queue up faster than the budget
 -- imports them (~0.7 textured tiles per frame): in server order the ground the car drives onto
 -- would wait behind distant tiles for seconds (the old anchor's or a coarser tile showing
 -- meanwhile). Terrain mode keeps the server's order (v1.2).
-local function peekImport(cam)
+local function peekImport(cam, gov)
   while mH <= mT do
     local inst = mainQ[mH]
     if pending[inst.key] == inst and inst.queued then break end
@@ -1479,44 +1616,15 @@ local function peekImport(cam)
   end
   if mH <= mT then
     if not meshLayout() or not cam then return mainQ[mH], true end
-    -- nearest the camera first; outside its view cone a tile counts VIEW_PENALTY times as far (squared here), so
-    -- what is on screen fills first (server/farfield.py view_distance, the same cone)
-    local fx, fy = cam.fx or 0, cam.fy or 0
-    local fn = sqrt(fx * fx + fy * fy)
-    local cosmax
-    if fn > 0.2 then
-      fx, fy = fx / fn, fy / fn
-      local half = deg(atan(tan(rad(cam.fovDeg or 60) / 2) * 16 / 9)) + M.VIEW_MARGIN_DEG
-      cosmax = math.cos(rad(min(half, M.VIEW_MAX_DEG)))
+    -- (a blocked frame (heavy/quiet) refuses every unit: return the head unranked, skip the ranked scan)
+    if gov and (gov.blocked or (gov.isHeavyFrame and gov:isHeavyFrame())) then return mainQ[mH], true end
+    if pickFrame ~= frameN then buildPick(cam) end
+    local inst = popPick()
+    if not inst and pickN > 0 then     -- the kept list ran out mid-frame: scan again for the rest
+      buildPick(cam)
+      inst = popPick()
     end
-    local pen2 = M.VIEW_PENALTY * M.VIEW_PENALTY
-    local cov2 = M.COVERED_PENALTY * M.COVERED_PENALTY
-    local screen = M.SCREEN_ORDER and blockShown()   -- (mesh mode: the tiles are the near ground, nearest first)
-    local best, bd = nil, huge
-    for i = mH, mT do
-      local inst = mainQ[i]
-      if pending[inst.key] == inst and inst.queued then
-        local dx = max(inst.x0 - cam.x, 0, cam.x - inst.x1)
-        local dy = max(inst.y0 - cam.y, 0, cam.y - inst.y1)
-        local d = dx * dx + dy * dy
-        if screen then
-          -- by its size on screen (2026-11-13): distance over edge, so the coarse tiles of the horizon come with the
-          -- near ones of the same apparent size instead of after every near tile; a tile under the shown block
-          -- (hidden or sunk there) after the seen ones
-          local s = max(inst.x1 - inst.x0, inst.y1 - inst.y0, 1)
-          d = d / (s * s)
-          if d == 0 then d = 1e-6 * (s * s) / 65536 end   -- (tiles round the camera: finest first, as by distance)
-          if coverOf(inst) == 'interior' then d = (d + 1) * cov2 end
-        end
-        if cosmax and d > 0 then
-          local cx, cy = (inst.x0 + inst.x1) / 2 - cam.x, (inst.y0 + inst.y1) / 2 - cam.y
-          local r = sqrt(cx * cx + cy * cy)
-          if r > inst.x1 - inst.x0 and (cx * fx + cy * fy) / r < cosmax then d = d * pen2 end
-        end
-        if d < bd then best, bd = inst, d end
-      end
-    end
-    return best, true
+    return inst, true
   end
   while pH <= pT do
     local inst = preQ[pH]
@@ -1554,10 +1662,24 @@ end
 
 -- The shown tile containing (x, y) in `set` (live, or old with anchor a: keys 'a/L_i_j'), finest
 -- level first, from the exact level up: at most MAX_LEVEL - exactLevel + 1 table lookups.
+-- (the live set's key of each level kept while the player stays in its cell: no number formatting a frame for the
+-- exactMiss metric, tq263. Cells 0 are not kept: floor can give -0, which formats as '-0' but compares equal to 0.)
+local liveKeys = {}            -- level -> { ix, iy, key }
 local function shownAt(set, sess, a, x, y)
   for l = exactLevel, M.MAX_LEVEL do
     local s = lattice.L0 * 2 ^ l
-    local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)
+    local ix, iy = floor(x / s), floor(y / s)
+    local k
+    local c = a == nil and ix ~= 0 and iy ~= 0 and liveKeys[l]
+    if c and c[1] == ix and c[2] == iy then
+      k = c[3]
+    else
+      k = l .. '_' .. ix .. '_' .. iy
+      if a == nil and ix ~= 0 and iy ~= 0 then
+        local e = liveKeys[l]
+        if e then e[1], e[2], e[3] = ix, iy, k else liveKeys[l] = { ix, iy, k } end
+      end
+    end
     local inst = set[a ~= nil and oldKey(sess, a, k) or k]
     if inst and inst.shown and not inst.failed and not inst.doomed then return inst end
   end
@@ -1613,8 +1735,10 @@ function M.takeSlowUnit() local s = slowLast; slowLast = nil; return s end
 
 function M.update(gov, dt, cam, player, urgentImports)
   clock = clock + min(max(dt or 0, 0), M.MAX_DT)
+  frameN = frameN + 1
   local now = gov.clock
   local units = 0
+  if traceBase then traceBaseline(gov) end
 
   -- 1. motion: finish crossovers that are over, then move what moves (time based, always runs)
   local t0 = now()
@@ -1631,7 +1755,8 @@ function M.update(gov, dt, cam, player, urgentImports)
 
   -- 2. start swap groups whose adds are all loaded, in order; groups sharing a key wait for the
   --    earlier one to finish
-  local busy = {}
+  -- (no swap group, the usual steady state: no busy / kept tables made a frame, tq263)
+  local busy = #groups > 0 and {} or nil
   for _, g in ipairs(groups) do
     if g.state == 'run' then
       for _, k in ipairs(g.add) do busy[k] = true end
@@ -1640,6 +1765,7 @@ function M.update(gov, dt, cam, player, urgentImports)
   end
   local stop = false
   if preview.on then previewPending() end
+  if #groups > 0 then busy = busy or {} end
   for _, g in ipairs(groups) do
     if g.state == 'wait' and preview.on then previewGroup(g) end
     if g.state == 'wait' then
@@ -1662,6 +1788,7 @@ function M.update(gov, dt, cam, player, urgentImports)
         else
           stop = true -- out of budget: keep the order, try again next frame
         end
+      elseif traceTail and not blocked then traceGroup(g)
       end
       if g.state ~= 'done' then
         for _, k in ipairs(g.add) do busy[k] = true end
@@ -1669,9 +1796,11 @@ function M.update(gov, dt, cam, player, urgentImports)
       end
     end
   end
-  local kept = {}
-  for _, g in ipairs(groups) do if g.state ~= 'done' then kept[#kept + 1] = g end end
-  groups = kept
+  if #groups > 0 then
+    local kept = {}
+    for _, g in ipairs(groups) do if g.state ~= 'done' then kept[#kept + 1] = g end end
+    groups = kept
+  end
 
   -- 3. far_removes whose earlier adds are all shown
   if rH <= rT then
@@ -1704,7 +1833,10 @@ function M.update(gov, dt, cam, player, urgentImports)
   local imported = false
   if slowWait > 0 then slowWait = slowWait - 1 end
   while slowWait == 0 or urgentImports or rebaseFill do
-    local inst, main = peekImport(cam)
+    -- (a blocked frame (heavy/quiet) refuses every unit: leave the loop before the material step - its
+    -- satmat.ref runs without a try when the material already exists)
+    if gov and (gov.blocked or (gov.isHeavyFrame and gov:isHeavyFrame())) then break end
+    local inst, main = peekImport(cam, gov)
     if not inst or (slowWait > 0 and not main) then break end
     if inst.material and not inst.mat and not inst.matFailed then
       if not satmat.exists(inst.material) then
@@ -1725,7 +1857,10 @@ function M.update(gov, dt, cam, player, urgentImports)
       end
     else
       local kind = kindOf(inst)
-      if not gov:try(kind, 'far') then break end
+      if not gov:try(kind, 'far') then
+        if traceTail then traceRefused(gov) end
+        break
+      end
       local t1 = now()
       local ok, err = pcall(spawn, inst)
       if not ok then
@@ -1958,7 +2093,14 @@ function M.anchorId() return anchorId end
 function M.counters() return counters end -- read-only
 -- The import queue and whether the anchor's tile list is complete, without stats()'s walk over every tile (core's
 -- hitch lines and the status bar's loading line: a frame after a hitch should not add to it).
-function M.brief() return { queued = nQueued, done = doneReceived } end
+function M.brief(withLive)
+  local n
+  if withLive then
+    n = 0
+    for _ in pairs(live) do n = n + 1 end
+  end
+  return { queued = nQueued, done = doneReceived, live = n }
+end
 
 -- Every tile instance with an object (pending, live and previous anchors'; not the delete queue).
 function M.eachTile(fn)
