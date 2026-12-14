@@ -1431,6 +1431,8 @@ class Server:
         _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
         # runways graded in (--airports on: main() loads the OurAirports copy before the worker processes)
         self.airports = airportgrademod.AirportGrader(airports_db, self.dem) if airports_db is not None else None
+        if self.airports is not None:   # (a group planned again: geotiles withheld short are due at once, #6d)
+            self.airports.on_replan.append(self._air_replanned)
         self.airports_db = airports_db  # (also the road rules' country where no border says: navgraph.country_at)
         self.regional_poles = regional_poles
         if regional_poles != "off":
@@ -2670,6 +2672,25 @@ class Server:
                     reader=md.overture if md is not None else None)
             return pn
 
+    # Geotiles built on short airport ground (Codex r2 #6d): withheld (None: the trackers ask again), never memoised,
+    # built again once demmod.SHORT_RETRY_S passed or the server's grader planned a group again (_air_replanned). Only
+    # an AIRPORT short read withholds (airportgrade.short_reads(); blockworker.AirShort from the pool): a tile short of
+    # a DEM read is served and kept as on dev, so a place whose DEM stays short keeps its turbines, plants, traffic.
+    def _air_withheld(self, what):
+        due = self.__dict__.get("_air_held", {}).get(what)
+        return due is not None and time.monotonic() < due
+
+    def _air_hold(self, what):
+        held = self.__dict__.setdefault("_air_held", {})
+        if len(held) >= 4096:
+            held.clear()
+        held[what] = time.monotonic() + demmod.SHORT_RETRY_S
+        return None
+
+    def _air_replanned(self):
+        """AirportGrader.on_replan: every withheld geotile due at once."""
+        self.__dict__.get("_air_held", {}).clear()
+
     def build_turbines_geo(self, gx, gy):
         """Mapped wind turbines through the existing geotile tracker, without building distant roads.
 
@@ -2686,6 +2707,9 @@ class Server:
         cached = memo.get(key)
         if cached is not None and os.path.exists(path):
             return cached
+        if self._air_withheld(("turbines", key)):
+            return None
+        short0 = airportgrademod.short_reads()
         clat, clon, south, west, north, east = geotiles.info(gx, gy, TURBINE_Z)
         frame = geotiles.frame(gx, gy, TURBINE_Z)
         # (the drawn ones only: rows_for_features leaves a small one out, and a count short of the features below was
@@ -2704,6 +2728,8 @@ class Server:
             rows = windturbines.rows_for_features(frame, features, elev, collide=False)
             if len(rows) != len(features):     # unavailable heights retry; never memoize a partial farm
                 return None
+            if airportgrademod.short_reads() != short0:
+                return self._air_hold(("turbines", key))
         pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
         data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "turbines": rows}
         tmp = staging.tmp_for(path)
@@ -2730,6 +2756,9 @@ class Server:
         cached = memo.get(key)
         if cached is not None and os.path.exists(path):
             return cached
+        if self._air_withheld(("plants", key)):
+            return None
+        short0 = airportgrademod.short_reads()
         clat, clon, south, west, north, east = geotiles.info(gx, gy, PLANT_Z)
         frame = geotiles.frame(gx, gy, PLANT_Z)
         plants = powerplants.stream_plants(south, west, north, east,
@@ -2743,6 +2772,8 @@ class Server:
             rows = powerplants.geotile_rows(frame, plants, elev)
             if rows is None:                    # (heights not there yet: asked again, never kept partial)
                 return None
+            if airportgrademod.short_reads() != short0:
+                return self._air_hold(("plants", key))
         pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
         data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "plants": rows}
         tmp = staging.tmp_for(path)
@@ -3195,6 +3226,8 @@ class Server:
         if got is not None and all(os.path.exists(os.path.join(self.out_dir, n))
                                    for n in [os.path.basename(got[0])] + list(got[4].values())):
             return got
+        if self._air_withheld(("far", kind, gx, gy)):
+            return None
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
         t0 = time.perf_counter()
         # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
@@ -3210,6 +3243,8 @@ class Server:
         e[0], e[1] = e[0] + 1, e[1] + dt
         (log.info if kind == "bldpack" else log.debug)("far geotile %s %s: %.2f s (queue + build)", kind,
                                                        geotiles.key(gx, gy, z), dt)
+        if isinstance(got, blockworker.AirShort):
+            return self._air_hold(("far", kind, gx, gy))
         if got is not None:
             if len(memo) > self.FAR_GEO_KEPT:
                 memo.clear()
@@ -3224,8 +3259,12 @@ class Server:
         got = memo.get((gx, gy, far))
         if got is not None and os.path.exists(os.path.join(self.out_dir, os.path.basename(got[0]))):
             return got
+        if self._air_withheld(("traffic", gx, gy, far)):
+            return None
         lh, mph, _buried, _lamps, _country, gzoom = self.geo_rules(gx, gy, distanttraffic.Z)
         got = self.far_bld_pool.submit(blockworker.traffic_geo, gx, gy, gzoom, self.out_dir, self.vfs_dir, lh, mph, far).result()
+        if isinstance(got, blockworker.AirShort):
+            return self._air_hold(("traffic", gx, gy, far))
         if got is not None:
             if len(memo) >= 512:
                 memo.clear()

@@ -4683,16 +4683,35 @@ def _bldhz_key(gx, gy):
     return (f"hz={bldhz.FORMAT}",) + (tuple(src.sig(gx, gy)) if src is not None else ("none",))
 
 
+class AirShort(tuple):
+    """A geotile result (far_geo, traffic_geo) built on SHORT AIRPORT ground (this thread's airportgrade.short_reads()
+    moved: an unloaded grader, a group planned on a short DEM read): earthd.Server withholds it (None, no session memo)
+    and asks again later (Codex r2 #6d). A result short of anything else is a plain tuple, served as on dev."""
+
+
+def _air_short(res, short0):
+    """res, an AirShort when this thread read short airport ground since short0 (airportgrade.short_reads())."""
+    import airportgrade
+    if res is None or airportgrade.short_reads() == short0:
+        return res
+    return AirShort(res)
+
+
 def traffic_geo(gx, gy, gzoom, out_dir, vfs_dir, left_hand=False, mph=True, far=False):
-    """Visual traffic routes, independent of the AI graph and of the far buildings (distanttraffic.py)."""
+    """Visual traffic routes, independent of the AI graph and of the far buildings (distanttraffic.py). An AirShort
+    when built on short airport ground (_air_short)."""
+    import airportgrade
     import distanttraffic
     if _s.md is None:
         return None
+    short0 = airportgrade.short_reads()
     elev = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gzoom))
     urban = _s.surface.urban if _s.surface is not None else None
     data = distanttraffic.tile(_s.md, gx, gy, elev, urban, _s.widths, left_hand, mph, major_only=far,
                                bridge_source=lambda frame: _far_bridges(frame, gzoom, elev))
-    return distanttraffic.write(out_dir, vfs_dir, data, "traffic_far" if far else "traffic") if data is not None else None
+    if data is None:
+        return None
+    return _air_short(distanttraffic.write(out_dir, vfs_dir, data, "traffic_far" if far else "traffic"), short0)
 
 
 def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
@@ -4701,7 +4720,8 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
     SKY_Z square; "brfar": the bridge decks of a BRIDGE_Z square as a piece per road geotile under it), built in its own
     frame (gzoom its DEM zoom, lamp_region its rules) or from the revisit cache (no anchor in the key). Written as
     <prefix>_<key>.json (+ its shapes); returns (vfs path of the JSON, count, frame (lat, lon), pivot, {what: shape
-    file name}) or None when its cells are not at hand yet."""
+    file name}) or None when its cells are not at hand yet; an AirShort when built on short airport
+    ground (_air_short)."""
     import json
     import buildings as buildingsmod
     import geotiles
@@ -4726,6 +4746,8 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
         _far_geo_stats["hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), frame_ll, float(extra.get("pivot", 0.0)),
                 dict(extra.get("shapes") or {}))
+    import airportgrade
+    short0 = airportgrade.short_reads()
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         res = _far_geo_build(kind, tile, gzoom, out_dir, vfs_dir, lamp_region)
     if res is None:
@@ -4748,7 +4770,7 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
             revisit.store(_s.cache_dir, kind, k, blobs, {"n": int(n), "pivot": pivot, "shapes": shapes}, where=wh)
         except Exception as ex:          # (not kept rather than no tile)
             log.debug("revisit: far geotile %s %s not kept: %s: %s", kind, tile.key, type(ex).__name__, ex)
-    return f"{vfs_dir}/{names['json']}", int(n), frame_ll, pivot, shapes
+    return _air_short((f"{vfs_dir}/{names['json']}", int(n), frame_ll, pivot, shapes), short0)
 
 
 _far_geo_stats = {"built": 0, "hits": 0}
