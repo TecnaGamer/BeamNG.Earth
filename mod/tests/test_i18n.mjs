@@ -485,6 +485,56 @@ for (const [label, failure] of [
   })
 }
 
+test("statistics switches keep an English name and disclosure, and cannot turn on without readable ones", () => {
+  // (Codex r1 P2-1 on #1484 slice a) an incomplete English catalog showed "—" for both and the switch still sent
+  // uiSet("telemetry", true)
+  const ids = ["telemetry", "telemetryPerf", "telemetryNet"]
+  const incomplete = { ...en }
+  for (const id of ids) {
+    delete incomplete[`settings.item.${id}.name`]
+    delete incomplete[`settings.item.${id}.desc`]
+  }
+  const ui = createTranslator(manifest, incomplete)
+  ui.load("pl-PL", pl)
+  ui.select("pl-PL")
+  const calls = []
+  const build = criticalText => new Function("ref", "computed", "t", "criticalText", "confirmationShown", "consentNeeded",
+    "readable", "window", withoutImports("earthSettingsStore.js") +
+    "\nreturn { config, settingText, onSwitchChange, switchLocked, categoryNamed }")
+    (ref, computed, ui.t, criticalText, () => false, () => false, i18nCore.readable,
+     { bngApi: { engineLua: script => calls.push(script) } })
+  const sets = value => calls.filter(script => script.includes(`uiSet("telemetry", ${value})`)).length
+  const store = build(ui.critical)
+  const items = store.categoryNamed("Interface").items
+  const telemetry = items.find(item => item.id === "telemetry")
+  for (const id of ids) {
+    const item = items.find(entry => entry.id === id)
+    assert.equal(store.settingText(item.name), en[item.name], item.name)
+    assert.equal(store.settingText(item.desc), en[item.desc], item.desc)
+  }
+  store.config.value.telemetry = false
+  assert.equal(store.switchLocked(telemetry), false)
+  store.onSwitchChange(telemetry, true)
+  assert.equal(sets(true), 1, "with the English disclosure shown the switch works")
+
+  const blank = build(() => "")
+  blank.config.value.telemetry = false
+  assert.equal(blank.switchLocked(telemetry), true)
+  blank.onSwitchChange(telemetry, true)
+  assert.equal(blank.config.value.telemetry, false)
+  assert.equal(sets(true), 1, "no readable name or disclosure: the switch stays off")
+  blank.config.value.telemetry = true
+  assert.equal(blank.switchLocked(telemetry), false, "a switch that is on can always be turned off")
+  blank.onSwitchChange(telemetry, false)
+  assert.equal(sets(false), 1)
+
+  const full = createTranslator(manifest, en)
+  full.load("pl-PL", pl)
+  full.select("pl-PL")
+  assert.equal(build(full.critical).settingText("settings.item.telemetry.desc"), pl["settings.item.telemetry.desc"],
+    "a readable translation is kept")
+})
+
 test("a temporarily unavailable selected language recovers without changing the preference again", async t => {
   let recover = false
   const host = runtime(t, { fetchCatalog: locale => locale === "en" ? response(en) :
