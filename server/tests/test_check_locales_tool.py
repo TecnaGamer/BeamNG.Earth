@@ -49,10 +49,24 @@ class MissingEnglishReferences(unittest.TestCase):
                     entries.pop(key, None)
                 self.assertIn(f"missing English key: {key}", self.issues(catalogs))
 
-    def test_every_english_key_is_seen_where_the_code_names_it(self):
-        # (so deleting any of them from every catalog fails the check, not only the four witnesses)
-        _, explicit = cl.references(self.catalogs["en"])
-        self.assertEqual(sorted(self.catalogs["en"].keys() - explicit), [])
+    def test_a_whole_namespace_gone_from_every_catalog_fails(self):
+        # (Codex r2 finding 7 on #1484 slice a: the namespaces came from English itself, so deleting all four enginePatch.*
+        # keys while enginepatches.lua still names them in PURPOSE_KEYS passed; the coverage is computed after deletion)
+        for namespace in sorted({key.split(".")[0] for key in self.catalogs["en"]}):
+            with self.subTest(namespace=namespace):
+                catalogs = copy.deepcopy(self.catalogs)
+                deleted = sorted(key for key in catalogs["en"] if key.split(".")[0] == namespace)
+                for entries in catalogs.values():
+                    for key in deleted:
+                        entries.pop(key, None)
+                issues = set(self.issues(catalogs))
+                self.assertEqual([key for key in deleted if f"missing English key: {key}" not in issues], [])
+
+    def test_an_english_namespace_must_be_listed(self):
+        catalogs = copy.deepcopy(self.catalogs)
+        for entries in catalogs.values():
+            entries["newArea.title"] = "New area"
+        self.assertIn("English namespace not in tools/check_locales.py NAMESPACES: newArea", self.issues(catalogs))
 
     def test_an_unused_key_still_fails(self):
         catalogs = copy.deepcopy(self.catalogs)
@@ -92,10 +106,24 @@ class KeyLiterals(unittest.TestCase):
             "t(`map.cacheMode.${mode}`)",
             "stored(\"beamngEarth.map.cacheMode\", \"summary\")",
             "bngApi.engineLua('local l = { title = i18n.t(\"hud.altitude.title\") }')",
+            # (Codex r2 finding 7: a translation call inside a template literal's ${...} is still a use)
+            "const label = `${t('map.missing')}: ${n > 1 ? t(\"map.many\", { n }) : '}'}`",
         ])
         self.assertEqual(self.keys(text, ".js"), {"map.cacheMode.imagery", "settings.item.telemetry.name",
                                                    "settings.item.telemetry.desc", "map.stops.duplicate",
-                                                   "hud.altitude.title"})
+                                                   "hud.altitude.title", "map.missing", "map.many"})
+
+    def test_a_wrapped_route_list_is_no_key(self):
+        # (Codex r2 P3 on #1484 slice a) a *_ROUTES value wrapped onto the following lines
+        text = "\n".join([
+            "const BROWSER_ROUTES = new Set([",
+            "  \"menu.beammp.servers\",",
+            "  \"menu.beammp.direct\",",
+            "])",
+            "const label = t('menu.afterTheList')",
+            "const other = \"menu.notARoute\"",
+        ])
+        self.assertEqual(self.keys(text, ".js"), {"menu.afterTheList", "menu.notARoute"})
 
     def test_a_key_outside_the_known_namespaces_counts_in_a_translation_call(self):
         text = "t('mapp.typo'); translatedNotice(\"hudd.x\"); other('mapp.notACall')"
@@ -126,6 +154,10 @@ class Placeholders(unittest.TestCase):
                             cl.validate("Going to {destination}", "en"))
         self.assertEqual(cl.validate("Jadę do {destination}", "pl-PL"), cl.validate("Going to {destination}", "en"))
         self.assertEqual(cl.validate("Unter 15 % Kraftstoff, 20% weniger", "de-DE"), cl.validate("Below 15 %", "en"))
+        # (Codex r2 P3: positional and length-modified conversions are placeholders too)
+        for stray in ("%ld", "%1$s", "%2$.1f", "%lld", "%zu", "%hhd"):
+            self.assertNotEqual(cl.validate("Jadę do {destination} " + stray, "pl-PL"),
+                                cl.validate("Going to {destination}", "en"), stray)
 
     def test_the_report_names_it(self):
         catalogs = shipped()
