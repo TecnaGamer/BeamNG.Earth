@@ -505,7 +505,10 @@ class Vegetation:
         self.md = md
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
-        self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
+        # the cells' folder: the format and the palettes' / maps' digest (vegclass.digest) both in its name, so a
+        # palette or map edit reads a folder of its own and no process ever deletes one another may be writing
+        # (an obsolete folder goes with prune(), the server's start alone)
+        self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}-{vegclass.digest()}") if cache_dir else None
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
         self._lock = threading.Lock()
@@ -715,7 +718,7 @@ class Vegetation:
                 "widths": widths,
                 "urban": self.surface is not None, "dem": dem_id,
                 "canopy": mapdata._source("canopy", "")[1],       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
-                "palettes": vegclass.digest()}      # (the vegetation palettes' / maps' digest: a palette or NVIS edit rebuilds)
+                "palettes": vegclass.digest()}      # (the palettes' / maps' digest, as in dir: the geotiles' trees key, cell_ident)
 
     def _folder(self):
         """The cells' folder name for the inputs now (_ident: a hash of them; "-ep-<token>" in an elevation endpoint

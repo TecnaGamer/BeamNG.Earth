@@ -78,12 +78,12 @@ def tile_digest(country, tag="both"):
     return h.hexdigest()[:12]
 
 
-# digests of the code before the Australian change (the commit before it)
-EXTRAS_BEFORE = {"US": "f5ec247294e9", "CA": "6b1361a72e34", "GB": "7e9ccbfa3740", "IE": "7e9ccbfa3740",
-                 "DE": "3c90b5be6d76", "FR": "e4b720256095", "SE": "04624072f282", "NZ": "d0985d8c974b",
-                 "JP": "3f927168353f", "NL": "3c90b5be6d76", "BR": "03581d188a8f", None: "03581d188a8f"}
-TILE_BEFORE = {"US": "47a09edfe70b", "CA": "47a09edfe70b", None: "47a09edfe70b", "GB": "d8babb4d4756",
-               "DE": "d8babb4d4756", "NZ": "d8babb4d4756", "JP": "d8babb4d4756", "FR": "d8babb4d4756"}
+# digests of upstream dev's code without the Australian change (dev 5efcc20b, the last merge: the same on dev and here)
+EXTRAS_BEFORE = {"US": "42c7141beecd", "CA": "42e5af57c847", "GB": "10773d37f245", "IE": "10773d37f245",
+                 "DE": "05a19fd2898b", "FR": "f6cde82f9d67", "SE": "84863f08afec", "NZ": "93665ee86aae",
+                 "JP": "57bfa70bc4d1", "NL": "05a19fd2898b", "BR": "6f10dcc00bd0", None: "8975b35957b5"}
+TILE_BEFORE = {"US": "19828d821499", "CA": "19828d821499", None: "19828d821499", "GB": "12af22245472",
+               "DE": "12af22245472", "NZ": "12af22245472", "JP": "12af22245472", "FR": "12af22245472"}
 
 
 class OtherCountriesTest(unittest.TestCase):
