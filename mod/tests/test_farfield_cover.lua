@@ -90,6 +90,16 @@ local function run(n, pts, cam, each)
 end
 local function shownTile(k) local t = farfield._tile(k); return t ~= nil and t.shown and drawnBy(t, t.x0, t.y0) end
 local function oldKept(a, k) local o = farfield._old(a, k); return o ~= nil and not o.doomed end
+local function boxIn(a, z, x, y)
+  local q = geotile.quad(a, z, x, y)
+  return math.min(q[1][1], q[2][1], q[3][1], q[4][1]), math.min(q[1][2], q[2][2], q[3][2], q[4][2]),
+    math.max(q[1][1], q[2][1], q[3][1], q[4][1]), math.max(q[1][2], q[2][2], q[3][2], q[4][2])
+end
+-- A far_tile of a local tile's message with its box at (x, y) (not on its key's grid: a box straddling another's edge).
+local function lmsgPos(aid, key, l, x, y)
+  return { type = 'far_tile', anchorId = aid, key = key, level = l, pos = { x, y, 60 }, err = 1,
+    shape = '/temp/beamngEarth/t/cv_' .. aid .. '_' .. key .. '_p.cdae', state = 'group' }
+end
 
 ------------------------------------------------------------------------------------------
 -- P1-1 (Codex design review of DESIGN-COVER v2, P1-1): two adjacent global tiles' AABBs overlap, so their sum passes
@@ -117,6 +127,96 @@ do
   T.check(shownTile(K) and shownTile(J), 'p1-1: K and J shown')
   T.check(holes == 0, 'p1-1: ground in O\'s northern strip in every frame (' .. holes .. ' of 10 frames without)')
   T.check(oldKept(1, O) and farfield.counters().oldCovered == covered, 'p1-1: O not dropped as covered')
+end
+
+------------------------------------------------------------------------------------------
+-- t4c (FABLE-C9-standin-recheck section 3, ported from test_farfield_c9): a stand-in made by the missing-add timeout
+-- (R = a global tile, -R with its add never sent), then a rebase: R is carried to anchor 2. An anchor-2 tile N over the
+-- east half of O (an anchor-1 tile straddling R's west edge) and 1 m more: O stays (R is not counted with N). The leak
+-- half: N2 covers R whole after the switch: R, still a stand-in, is dropped (it was left out of standIns at the switch
+-- and kept for the session).
+do
+  reset('mesh')
+  local RX, RY = 294, 381
+  local a = geodesy.newAnchor(geotile.centre(10, RX, RY))
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local RK = tile(gmsg(a, 1, 10, RX, RY)).key
+  swap(1, 1, { RK })
+  run(3, {})
+  T.check(shownTile(RK), 't4c: R shown')
+  local rx0 = boxIn(a, 10, RX, RY)
+  local _, ky0, _, ky1 = boxIn(a, 11, 2 * RX, 2 * RY + 1)
+  local s = lattice.L0 * 4
+  local oy = (ky0 + ky1) / 2
+  local O = tile(lmsgPos(1, '2_77_77', 2, rx0 - s / 2, oy - s / 2)).key
+  swap(1, 5, { O })
+  run(3, {})
+  T.check(shownTile(O), 't4c: O shown')
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.5
+  swap(1, 6, { 'm11_never' }, { RK })
+  farfield.onDone({ type = 'far_done', anchorId = 1 })
+  run(60, {}, nil, function() local R = farfield._tile(RK); return R ~= nil and R.standIn end)
+  farfield.MISSING_WAIT_S = wait
+  local R = farfield._tile(RK)
+  T.check(R ~= nil and R.standIn, 't4c: R a stand-in (missing-add timeout)')
+  local covered = farfield.counters().oldCovered
+  local pts = { { rx0 - s / 4, oy } }
+  farfield.switchAnchor(2, true, BLK, 'sA', a)
+  local holes = run(5, pts)
+  local N = tile(lmsgPos(2, '2_78_77', 2, rx0 - 1, oy - s / 2)).key
+  swap(2, 2, { N })
+  holes = holes + run(20, pts)
+  T.check(shownTile(N), 't4c: N shown')
+  T.check(holes == 0, 't4c: ground in O\'s outer half in every frame (' .. holes .. ')')
+  T.check(farfield.counters().oldCovered == covered and oldKept(1, O), 't4c: O not dropped as covered')
+  -- the leak half
+  local dropped = farfield.counters().standInsDropped or 0
+  local x0, y0 = boxIn(a, 10, RX, RY)
+  local N2 = tile(lmsgPos(2, '7_90_90', 7, x0 - 100, y0 - 100)).key
+  swap(2, 3, { N2 }, { N })
+  holes = run(10, pts)
+  T.check(holes == 0 and shownTile(N2), 't4c: N2 shown, ground in O\'s outer half throughout (' .. holes .. ')')
+  T.check(farfield._tile(RK) == nil and (farfield.counters().standInsDropped or 0) == dropped + 1,
+    't4c: R dropped once covered after the switch (no leak)')
+end
+
+------------------------------------------------------------------------------------------
+-- t4d: a LOCAL stand-in straddled by an old tile (dev's route, one anchor object): O (anchor 1) straddles the west edge
+-- of R (an anchor-2 local tile made a stand-in by the missing-add timeout); K, an anchor-2 tile over O's east half,
+-- lies inside R. R + K summed 100% of O (R's area counts twice: K is inside it), so O went and its west half had no
+-- ground. A loaded main tile P that no group names keeps the sweep waiting (as a slow tile does).
+do
+  reset('mesh')
+  local a = geodesy.newAnchor(45, 10)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local s2 = lattice.L0 * 4
+  local rx0, ry0 = 5 * 2 * s2, 5 * 2 * s2 -- R = 3_5_5
+  local O = tile(lmsgPos(1, '2_77_77', 2, rx0 - s2 / 2, ry0 + s2 / 2)).key
+  swap(1, 1, { O })
+  run(3, {})
+  T.check(shownTile(O), 't4d: O shown')
+  farfield.switchAnchor(2, true, BLK, 'sA', a)
+  local pts = { { rx0 - s2 / 4, ry0 + s2 } }
+  local R = tile(lmsg(2, 3, 5, 5)).key
+  local P = tile(lmsg(2, 3, 20, 20)).key
+  swap(2, 1, { R })
+  local holes = run(5, pts)
+  T.check(shownTile(R) and farfield._pending(P) ~= nil and farfield._pending(P).loaded, 't4d: R shown, P loaded')
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.5
+  swap(2, 2, { '2_10_10' }, { R }) -- (its add never sent: inside R)
+  farfield.onDone({ type = 'far_done', anchorId = 2 })
+  holes = holes + run(60, pts, nil, function() local r = farfield._tile(R); return r ~= nil and r.standIn end)
+  farfield.MISSING_WAIT_S = wait
+  T.check(farfield._tile(R) ~= nil and farfield._tile(R).standIn, 't4d: R a stand-in (missing-add timeout)')
+  local covered = farfield.counters().oldCovered
+  local K = tile(lmsgPos(2, '2_10_11', 2, rx0, ry0 + s2 / 2)).key
+  swap(2, 3, { K })
+  holes = holes + run(20, pts)
+  T.check(shownTile(K), 't4d: K shown')
+  T.check(holes == 0, 't4d: ground in O\'s west half in every frame (' .. holes .. ')')
+  T.check(farfield.counters().oldCovered == covered and oldKept(1, O), 't4d: O not dropped as covered')
 end
 
 T.done('test_farfield_cover')
