@@ -2250,7 +2250,7 @@ if __name__ == "__main__":
 
 
 class StandpathsKernel(unittest.TestCase):
-    """standpaths.build (earthfast 678's sp_build, standpaths.rs, its one implementation) on scenes that take every branch
+    """standpaths.build (earthfast 702's sp_build, standpaths.rs, its one implementation) on scenes that take every branch
     (rows, spines, lenses, connectors, the trimmed spines, the final straights) gives the fixed result recorded when the
     Python it replaced still ran beside it and agreed to the bit (2026-12-01): a digest of every point, role, radius,
     found run and row."""

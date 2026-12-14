@@ -892,7 +892,7 @@ class LaneStands(unittest.TestCase):
 
 
 class GateKernels(unittest.TestCase):
-    """parkedaircraft's hottest geometry (earthfast 678's pa_area, pa_pip, pa_seg_dist, pa_bridge, pagates.rs, its one
+    """parkedaircraft's hottest geometry (earthfast 702's pa_area, pa_pip, pa_seg_dist, pa_bridge, pagates.rs, its one
     implementation): known answers, and digests of random rings and bridges recorded when the Python it replaced still ran
     beside it and agreed to the bit (2026-12-01)."""
     WANT = {

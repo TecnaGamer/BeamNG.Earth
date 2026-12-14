@@ -553,7 +553,7 @@ class AirfieldGround(unittest.TestCase):
 
 
 class FilletsKernel(unittest.TestCase):
-    """aeroways._fillets (earthfast 678's aero_fillets, aerofillets.rs, its one implementation) gives the fixed rings recorded
+    """aeroways._fillets (earthfast 702's aero_fillets, aerofillets.rs, its one implementation) gives the fixed rings recorded
     when the Python it replaced still ran beside it and agreed to the bit (2026-12-01): ways ending on ways, on a runway,
     crossing a runway at a vertex, a shallow exit, a bent joined way; a one-point line is no line."""
     WANT = {
