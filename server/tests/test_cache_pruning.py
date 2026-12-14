@@ -240,6 +240,52 @@ class MirrorPruneFixTest(unittest.TestCase):
                 self.assertEqual(called, [1])
                 self.assertLess(mapdata.MapData._mirror_written, thr)
 
+    def test_killed_walk_leaves_no_completion_stamp_and_its_claim_expires(self):
+        # (Codex r1 P2 on our take of #1660: the stamp was touched before the walk, so a pool worker that exited
+        # before its daemon thread's walk held every other process off with nothing pruned.)
+        import time
+        lease_s = getattr(mapdata, "MIRROR_LEASE_S", 300.0)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "mapdata-mirror"
+            called = []
+            md, stack = self._note_env(td, called)              # the worker exits before its walk: nothing walked
+            with stack:
+                md._mirror_note(1)
+                self.assertEqual(called, [1])
+                self.assertFalse((root / ".pruned").exists(), "no completion stamp without a finished walk")
+                self.assertTrue((root / ".pruning").exists(), "the walk claimed")
+                mapdata.MapData._mirror_written = mapdata.MIRROR_MB * 1e6   # another process, within the lease
+                mapdata.MapData._mirror_pruned = -1e9
+                mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
+                md._mirror_note(1)
+                self.assertEqual(called, [1])
+                old = time.time() - lease_s - 1                 # the dead worker's claim expired: taken over
+                os.utime(root / ".pruning", (old, old))
+                mapdata.MapData._mirror_pruned = -1e9
+                mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
+                md._mirror_note(1)
+                self.assertEqual(called, [1, 1])
+
+    def test_finished_walk_stamps_and_releases(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                self._entry(root / "a", 60000, 1000.0)
+                self._entry(root / "b", 60000, 2000.0)
+                (root / ".pruning").write_bytes(b"")            # a fresh claim: earthd's start prune walks anyway
+                self.assertEqual(mapdata.prune_mirror(td), 1)
+            self.assertTrue((root / ".pruned").exists())
+            self.assertFalse((root / ".pruning").exists())
+            # a runtime walk that finishes leaves the same: stamped, released
+            called = []
+            md, stack = self._note_env(td, called, prune=lambda: mapdata.prune_mirror(td))
+            os.remove(root / ".pruned")
+            with stack:
+                md._mirror_note(1)
+            self.assertEqual(called, [1])
+            self.assertTrue((root / ".pruned").exists())
+            self.assertFalse((root / ".pruning").exists())
+
     def test_orphan_republished_during_eviction_is_whole_or_missed(self):
         # (Codex r1 P2 on our take of #1660: the eviction's listing of an orphan (roads.zst, no ok) goes stale when a
         # writer publishes a complete entry in its place; the new roads.zst was removed and the new ok kept, so
