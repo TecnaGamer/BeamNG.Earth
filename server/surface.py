@@ -161,7 +161,9 @@ def classify(classes, u, square, lat=None, lon=None):
                                            dmath.tan(math.radians(rock_deg)),
                                            (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
     out = materials(ROCK_SLOPE_DEG)
-    if lat is not None:             # (New Zealand's forest floor: its bush, without grass)
+    # (New Zealand's forest floor: its bush, without grass. A block whose latitudes all lie north or south of the box
+    # skips the per-sample test: most of the world, at two reductions; NaN takes the per-sample path)
+    if lat is not None and lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
         nz = _in_nz(lat, lon)
         steep = nz & (classes == TREE_CLASS) & (out == ROCK)
         if steep.any():             # (its bush holds on up to NZ_BUSH_ROCK_DEG)
@@ -1501,9 +1503,9 @@ def paint_natural(idx, lat, lon, land):
     import natural
     mats = {"rock": ROCK, "loose": LOOSE, "sand": SAND, "snow": SNOW, "mud": MUD, "grass": GRASS, "forest": FOREST,
             "bare": (DIRT, DUSTY, LOOSE, ROCK, SAND)}     # (the land cover's open ground: no vegetation, snow or water)
-    if np.size(lat) and bool(_in_nz(np.mean(lat), np.mean(lon))):
-        mats["forest"] = BUSH           # (New Zealand's mapped woods: its bush floor)
-        mats["forest_all"] = (FOREST, BUSH)     # (a block over the box's edge keeps both trees' ground free of glacier ice)
+    # (a glacier's ice over neither tree-cover floor: classify gives each sample its own, so a block over NZ_BOX's line
+    # holds both, whichever side its middle lies; no other cell holds BUSH, so elsewhere nothing changes)
+    mats["forest_all"] = (FOREST, BUSH)
     return natural.paint_ground(idx, lat, lon, land, mats, grid_affine_coef(lat, lon))
 
 
