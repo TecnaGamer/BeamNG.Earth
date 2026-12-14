@@ -1392,12 +1392,12 @@ function M.transform(xf, newAnchor)
       setTransform(inst)
       return
     end
-    local s = inst.x1 - inst.x0
-    -- footprint: AABB of the moved corners (slightly larger than the turned square)
+    local sx, sy = inst.x1 - inst.x0, inst.y1 - inst.y0
+    -- footprint: AABB of the moved corners (slightly larger than the turned box; a piece's box is not square)
     local ax, ay = xf:apply(inst.x0, inst.y0, inst.z)
-    local bx_, by_ = xf:apply(inst.x0 + s, inst.y0, inst.z)
-    local cx, cy = xf:apply(inst.x0, inst.y0 + s, inst.z)
-    local dx, dy = xf:apply(inst.x0 + s, inst.y0 + s, inst.z)
+    local bx_, by_ = xf:apply(inst.x0 + sx, inst.y0, inst.z)
+    local cx, cy = xf:apply(inst.x0, inst.y0 + sy, inst.z)
+    local dx, dy = xf:apply(inst.x0 + sx, inst.y0 + sy, inst.z)
     inst.x0, inst.y0 = min(ax, bx_, cx, dx), min(ay, by_, cy, dy)
     inst.x1, inst.y1 = max(ax, bx_, cx, dx), max(ay, by_, cy, dy)
     inst.x, inst.y, inst.z = xf:apply(inst.x, inst.y, inst.z)
