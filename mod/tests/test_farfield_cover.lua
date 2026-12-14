@@ -571,6 +571,58 @@ do
 end
 
 ------------------------------------------------------------------------------------------
+-- C10a (DESIGN-SLICE13 section 4, the fence): G, O's replacement, received and loading; the far_remove of O queues
+-- behind it; G is sent again (far_missing) before it shows. The new copy keeps the first one's fence: O waits for G
+-- (the new copy's later seq let the removal pass: O doomed with G not drawn). Then `+G`: G shown, then O gone.
+do
+  rebased({ { 2, 10, 10 } })
+  local O = '2_10_10'
+  local pts = { { 10752, 10752 } }
+  hold = true
+  local G = tile(lmsg(2, 2, 10, 10)).key
+  far_remove(1, O)
+  tile(lmsg(2, 2, 10, 10)) -- the re-send
+  local holes = run(20, pts)
+  T.check(holes == 0 and oldKept(1, O), 'c10a: O drawn while G (re-sent) loads (' .. holes .. ' bare frames)')
+  hold = false
+  swap(2, 1, { G })
+  holes = holes + run(20, pts)
+  T.check(shownTile(G), 'c10a: G shown')
+  T.check(not oldKept(1, O), 'c10a: O gone once G is shown')
+  T.check(holes == 0, 'c10a: ground at O\'s area in every frame (' .. holes .. ')')
+end
+
+------------------------------------------------------------------------------------------
+-- C9 (idle cost; DESIGN-SLICE13 section 4, the memo): a loaded main tile P no group names pins the sweep; G owed;
+-- O2's far_remove queued behind P. After a few frames, 120 idle frames read no pending tile's seq, fenceSeq or
+-- prefetch (step 3's fence comes from the memo, the gate from the counter) and run no pass.
+do
+  rebased({ { 2, 10, 10 }, { 2, 30, 30 } })
+  local O2 = '2_30_30'
+  local P = tile(lmsg(2, 2, 50, 50)).key
+  run(5, {})
+  lateGroup(1, { '1_21_21' }, {})
+  T.check(owed('1_21_21') ~= nil and farfield._pending(P) ~= nil, 'c9: setup: G owed, P pending')
+  far_remove(1, O2)
+  run(3, {})
+  T.check(oldKept(1, O2), 'c9: setup: O2\'s removal waits behind P')
+  local inst = farfield._pending(P)
+  local F = { seq = true, fenceSeq = true, prefetch = true }
+  local shadow, reads = {}, 0
+  for f in pairs(F) do shadow[f] = inst[f]; inst[f] = nil end
+  setmetatable(inst, {
+    __index = function(_, k) if F[k] then reads = reads + 1; return shadow[k] end end,
+    __newindex = function(t, k, v) if F[k] then shadow[k] = v else rawset(t, k, v) end end })
+  local p0, b0 = ctr('sweepPartial'), ctr('sweepBoxTests')
+  run(120, {})
+  setmetatable(inst, nil)
+  for f in pairs(F) do inst[f] = shadow[f] end
+  T.check(reads == 0, 'c9: 120 idle frames read no pending tile\'s seq / fenceSeq / prefetch (' .. reads .. ')')
+  T.check(ctr('sweepPartial') == p0 and ctr('sweepBoxTests') == b0, 'c9: no pass')
+  T.check(oldKept(1, O2), 'c9: O2 still waits behind P')
+end
+
+------------------------------------------------------------------------------------------
 -- C17 (cost): 2000 old tiles, 300 loaded main tiles no group names, 1 owed key, far_done, 600 frames of tiles and
 -- swaps: no pass while main tiles are pending; once they show, one pass of at most 2000 box tests; 600 idle frames: none.
 do
@@ -609,9 +661,11 @@ end
 ------------------------------------------------------------------------------------------
 -- Owed fuzz: seeded ops (tiles, swaps naming adds never sent, current / old far_removes, far_done, frames, rebases with
 -- and without an anchor object, teleports, a session change, clear); after each: no owed key in `live`, every owed box
--- valid (four finite numbers, x0 < x1, y0 < y1) or everywhere, the withdrawn count equals a walk.
+-- valid (four finite numbers, x0 < x1, y0 < y1) or everywhere, the withdrawn count equals a walk, the pending fence memo
+-- (pendMin, nil = to walk) equals a walk of the pending main tiles' fences. A quarter of the tiles are prefetch ones.
 do
   T.check(farfield._owedAll ~= nil, 'fuzz: farfield._owedAll exists')
+  T.check(farfield._pendMin ~= nil, 'fuzz: farfield._pendMin exists')
   local seed = 4242
   local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return math.floor(seed / 65536) % n + 1 end
   local GK = { { 294, 381 }, { 295, 380 }, { 295, 381 } }
@@ -643,15 +697,20 @@ do
       end
     end
     if w ~= nW then bad = bad + 1; print('fuzz: withdrawn ' .. w .. ' vs counted ' .. nW .. ' after ' .. op) end
+    local m, walk = (farfield._pendMin or function() return -1, -2 end)()
+    if m ~= nil and m ~= walk then
+      bad = bad + 1; print('fuzz: pendMin ' .. tostring(m) .. ' vs walk ' .. tostring(walk) .. ' after ' .. op)
+    end
   end
   for _ = 1, 1500 do
     local op = rnd(20)
     local name
     if op <= 5 then
       local k, g = anyKey()
-      if g then tile(gmsg(A[ai], aid, 10, g[1], g[2])) else
+      local o = { state = rnd(4) == 1 and 'prefetch' or 'group' }
+      if g then tile(gmsg(A[ai], aid, 10, g[1], g[2], o)) else
         local l, i, j = k:match('^(%d+)_(%d+)_(%d+)$')
-        tile(lmsg(aid, tonumber(l), tonumber(i), tonumber(j)))
+        tile(lmsg(aid, tonumber(l), tonumber(i), tonumber(j), o))
       end
       name = 'tile'
     elseif op <= 9 then
