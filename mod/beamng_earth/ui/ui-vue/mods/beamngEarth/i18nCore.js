@@ -65,7 +65,13 @@ export function validMessage(value, source = value) {
     categories.includes(form) && validText(text) && parameters(text) === expected)
 }
 
-const readable = (text, key) => typeof text === "string" && text.trim() !== key && /[\p{L}\p{N}]/u.test(text)
+// Readable: a letter or digit once invisible characters are removed (default-ignorables, which include the Hangul
+// fillers U+115F, U+1160, U+3164 and U+FFA0: \p{L} letters that show nothing). Punctuation, symbols, marks and spaces
+// alone are not readable. The Lua side has the same rule (i18n.lua M.readable); disclosures and consent copy use it.
+const invisible = /[\p{Default_Ignorable_Code_Point}ᅟᅠㅤﾠ]/gu
+export function readable(text, key) {
+  return typeof text === "string" && text.trim() !== key && /[\p{L}\p{N}]/u.test(text.replace(invisible, ""))
+}
 
 export function renderCritical(template, params) {
   if (!validText(template) || !readable(template)) return ""

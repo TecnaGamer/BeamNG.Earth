@@ -1,7 +1,8 @@
 import { computed, ref, watch } from "vue"
 import { useSettings } from "@/services/settings"
-import { createTranslator, localeChain, localeRegistry, renderCritical } from "./i18nCore.js"
+import { createTranslator, localeChain, localeRegistry, renderCritical, readable } from "./i18nCore.js"
 import catalogManifest from "./locales/catalogs.json"
+export { readable }
 
 const manifest = localeRegistry(catalogManifest)
 

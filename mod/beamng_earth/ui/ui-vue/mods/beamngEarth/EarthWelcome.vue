@@ -77,7 +77,7 @@
 </template>
 
 <script setup>
-import { t, direction, confirmationShown } from "./i18n.js"
+import { t, direction, confirmationShown, readable } from "./i18n.js"
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watchPostEffect } from "vue"
 import { openLink } from "./earthSettingsStore.js"
 
@@ -91,12 +91,12 @@ const REPLY_TIMEOUT_MS = 4000
 let timer = null
 let closed = false
 
-// Keep this disclosure usable even when every catalog request fails. A catalog text with no letter or digit (only
-// punctuation) is not a disclosure: the built-in English one is shown instead.
+// Keep this disclosure usable even when every catalog request fails. A catalog text with no visible letter or digit
+// (only punctuation, or an invisible filler such as U+3164) is not a disclosure: the built-in English one is shown
+// instead (i18nCore readable, the rule the Lua side shares).
 function translated(key) {
   const text = t(key)
-  const trimmed = typeof text === "string" ? text.trim() : ""
-  return trimmed && trimmed !== key && /[\p{L}\p{N}]/u.test(trimmed) ? text : ""
+  return readable(text, key) ? text : ""
 }
 const welcomeTitle = computed(() => translated("welcome.welcomeToBeamNGEarth"))
 const consentCopy = computed(() => ({

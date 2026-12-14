@@ -280,11 +280,53 @@ function M.literal(text)
   return (text:gsub('<[bB][rR]%s*/?>', '\n'):gsub('[&<>%[%]{}]', LITERAL))
 end
 
+-- Code points that show no wording: invisible (default-ignorables, the Hangul fillers included), spaces, punctuation,
+-- symbols, combining marks, private use. Any other code point outside ASCII counts as a letter or digit. (Pairs.)
+local UNREADABLE = {
+  0x0080, 0x00BF, 0x00D7, 0x00D7, 0x00F7, 0x00F7, 0x0300, 0x036F, 0x0483, 0x0489, 0x0591, 0x05C7, 0x0600, 0x061F,
+  0x064B, 0x065F, 0x115F, 0x1160, 0x1680, 0x1680, 0x17B4, 0x17B5, 0x180B, 0x180F, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF,
+  0x2000, 0x209F, 0x20A0, 0x20FF, 0x2190, 0x2BFF, 0x2E00, 0x2E7F, 0x3000, 0x3004, 0x3008, 0x3020, 0x3030, 0x3030,
+  0x303D, 0x303F, 0x3164, 0x3164, 0xD800, 0xF8FF, 0xFE00, 0xFE6F, 0xFEFF, 0xFEFF, 0xFF01, 0xFF0F, 0xFF1A, 0xFF20,
+  0xFF3B, 0xFF40, 0xFF5B, 0xFF65, 0xFFA0, 0xFFA0, 0xFFF0, 0xFFFF, 0x1BCA0, 0x1BCA3, 0x1D173, 0x1D17A, 0x1F000, 0x1FAFF,
+  0xE0000, 0x1FFFFF,
+}
+local function visible(cp)
+  for i = 1, #UNREADABLE, 2 do
+    if cp >= UNREADABLE[i] and cp <= UNREADABLE[i + 1] then return false end
+  end
+  return true
+end
+
+-- Readable: a letter or digit that is not a filler or an invisible character (the Vue rule: i18nCore.js readable).
+-- The text is decoded as UTF-8; a malformed byte counts as nothing. Stops at the first readable character.
+function M.readable(text)
+  if type(text) ~= 'string' then return false end
+  if text:find('%w') then return true end
+  local i, n = 1, #text
+  while i <= n do
+    local b = text:byte(i)
+    local size, cp = 1, nil
+    if b >= 0xF0 and b <= 0xF4 then size, cp = 4, b - 0xF0
+    elseif b >= 0xE0 and b < 0xF0 then size, cp = 3, b - 0xE0
+    elseif b >= 0xC2 and b < 0xE0 then size, cp = 2, b - 0xC0 end
+    if cp then
+      for j = i + 1, i + size - 1 do
+        local c = text:byte(j)
+        if not c or c < 0x80 or c > 0xBF then cp, size = nil, j - i; break end
+        cp = cp * 64 + (c - 0x80)
+      end
+    end
+    if cp and cp >= 0x80 and visible(cp) then return true end
+    i = i + size
+  end
+  return false
+end
+
 -- Native confirmation dialogs carry their own English disclosure and action labels.
 function M.critical(key, params, fallback)
   local text = M.t(key, params, fallback)
   local line = text:match('^%s*(.-)%s*$')
-  if line == key or line == '—' or line == '–' or not line:find('[%w\128-\255]') then return fallback end
+  if line == key or line == '—' or line == '–' or not M.readable(line) then return fallback end
   if params then
     for _, value in pairs(params) do
       if not text:find(tostring(value), 1, true) then return fallback end
