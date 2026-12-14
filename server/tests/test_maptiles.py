@@ -565,6 +565,87 @@ class TileFilesTest(unittest.TestCase):
         self.assertTrue(os.path.exists(old_sat))
         self.assertEqual(maptiles.prune(self.root, keep=0, gap_s=0), 4, "prune never removes the format file")
 
+    def test_sat_files_swept_when_the_chain_changes(self):
+        # (Codex r1 finding 5 on #1613: a final "sat" tile built before a new source joined the chain was kept for good;
+        # the mod asks only for missing files and the server returns a file that is there, so the new source never
+        # showed. The format file names the chain's digest; another one sweeps the old files once.)
+        def put(p, mtime):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(b"x")
+            os.utime(p, (mtime, mtime))
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        da = maptiles.chain_digest(["bngs2", "eox2016"])
+        db = maptiles.chain_digest(["flanders", "bngs2", "eox2016"])
+        self.assertNotEqual(da, db)
+        self.assertEqual(len(da), 12)
+        self.assertNotEqual(da, maptiles.chain_digest(["eox2016", "bngs2"]), "the chain's order counts")
+        t0 = time.time()
+        sat = maptiles.tile_path(self.root, "sat", 17, 1, 2)
+        others = [maptiles.tile_path(self.root, "map", 12, 1, 2), maptiles.tile_path(self.root, "labels", 12, 1, 2),
+                  maptiles.prov_path(self.root, 17, 1, 4)]
+        put(sat, t0 - 100)
+        for p in others:
+            put(p, t0 - 100)
+        with open(marker, "w") as f:
+            f.write(f"{maptiles.SAT_FORMAT} {da}")
+        self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=da), 0, "the same chain: kept")
+        self.assertTrue(os.path.exists(sat))
+        self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 1, "another chain: swept")
+        self.assertFalse(os.path.exists(sat))
+        self.assertTrue(all(os.path.exists(p) for p in others), "stand-ins and the other layers never touched")
+        with open(marker) as f:
+            self.assertEqual(f.read(), f"{maptiles.SAT_FORMAT} {db}", "the marker names the new chain")
+        put(sat, t0 - 100)
+        self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 0, "once")
+        self.assertTrue(os.path.exists(sat))
+        # an older marker without a digest (a bare "3", written before) reads as another chain: swept once
+        with open(marker, "w") as f:
+            f.write(str(maptiles.SAT_FORMAT))
+        self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 1, "a bare format number: swept")
+        put(sat, t0 - 100)
+        self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 0, "a bare one: swept once")
+        # a marker that cannot be read (garbage, a folder): swept, never kept as if it matched
+        for bad in (b"\xff\xfe junk", b"3 " + db.encode() + b" extra", b""):
+            with open(marker, "wb") as f:
+                f.write(bad)
+            put(sat, t0 - 100)
+            self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 1, bad)
+        os.remove(marker)
+        os.mkdir(marker)
+        self.addCleanup(lambda: os.path.isdir(marker) and os.rmdir(marker))
+        put(sat, t0 - 100)
+        self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 1, "a folder as the marker: swept")
+        self.assertTrue(all(os.path.exists(p) for p in others))
+
+    def test_tile_files_sweep_with_the_map_chain_s_digest(self):
+        # TileFiles' sweep (the first request) uses the map's own chain (MapTiles.chain_digest), not the ground's
+        mt = maptiles.MapTiles(FakeImagery(chain=("bngs2", "eox2016")))
+        self.assertEqual(mt.chain_digest(), maptiles.chain_digest(["bngs2", "eox2016"]))
+        old = time.time() - 100
+        sat = maptiles.tile_path(self.root, "sat", 17, 1, 2)
+        os.makedirs(os.path.dirname(sat))
+        with open(sat, "wb") as f:
+            f.write(b"x")
+        os.utime(sat, (old, old))
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        with open(marker, "w") as f:
+            f.write(f"{maptiles.SAT_FORMAT} {maptiles.chain_digest(['eox2016'])}")
+        tf = maptiles.TileFiles(mt, self.root, self.ready, workers=1)
+        self.addCleanup(tf.close)
+        tf.request([("map", 3, 1, 1)])
+        want = f"{maptiles.SAT_FORMAT} {mt.chain_digest()}"
+        deadline = time.monotonic() + 5
+        got = None
+        while time.monotonic() < deadline:
+            with open(marker) as f:
+                got = f.read()
+            if got == want and not os.path.exists(sat):
+                break
+            time.sleep(0.02)
+        self.assertFalse(os.path.exists(sat), "the old chain's tile swept")
+        self.assertEqual(got, want)
+
     @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
     def test_sweep_never_leaves_the_folder(self):
         # (review of a9a978a9: a numeric entry linked elsewhere was walked and every older file there deleted)
