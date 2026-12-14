@@ -11,13 +11,20 @@ import sys
 _ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 _CATALOGS = _ROOT / "mod/beamng_earth/ui/ui-vue/mods/beamngEarth/locales"
 _PLACEHOLDER = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
+# What catalog text must not hand a console or a native dialog (Codex r1 P2 2/3 on #1484): C0 controls but tab and
+# newline (ESC starts an ANSI sequence: a clear-screen erased the update disclosure; CR overwrites a line; NUL ends a
+# dialog's text early and subprocess refuses it), DEL, C1 (CSI, NEL), lone surrogates (no encoder takes them: zenity's
+# argument raised UnicodeEncodeError), bidi embeddings, overrides and isolates, and the line/paragraph separators.
+_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+# (the keys the launcher uses)
+_LAUNCHER_KEYS = ("launcher.",)
 
 
 def _read(path):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
         return result if isinstance(result, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):      # (RecursionError: JSON nested too deep)
         return {}
 
 
@@ -70,7 +77,10 @@ def _system_locale():
 
 
 def _parameters(value):
-    if not isinstance(value, str) or not value.strip() or set(_PLACEHOLDER.sub("", value)) & set("{}"):
+    """The placeholders of usable catalog text, or None (not text, blank, a stray brace or an unsafe character: that
+    key falls back to English, and English text like that is not used at all)."""
+    if not isinstance(value, str) or not value.strip() or set(_PLACEHOLDER.sub("", value)) & set("{}") \
+            or _UNSAFE.search(value):
         return None
     return set(_PLACEHOLDER.findall(value))
 
@@ -103,7 +113,7 @@ class Translator:
         self.messages = {}
         for key, text in self.english.items():
             signature = _parameters(text)
-            if not key.startswith("launcher.") or signature is None:
+            if not isinstance(key, str) or not key.startswith(_LAUNCHER_KEYS) or signature is None:
                 continue
             self.messages[key] = next((catalog[key] for catalog in catalogs if
                                        _parameters(catalog.get(key)) == signature), text)
@@ -134,7 +144,7 @@ class Translator:
         def substitute(match):
             value = params.get(match[1])
             if type(value) in (str, int) or (type(value) is float and math.isfinite(value)):
-                return str(value)
+                return _UNSAFE.sub("?", str(value))     # (a path or a server's text: no control or lone surrogate)
             return "—"
 
         return _PLACEHOLDER.sub(substitute, value)
