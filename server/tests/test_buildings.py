@@ -493,6 +493,34 @@ class NewZealandStyleTest(unittest.TestCase):
             if want is not None:
                 self.assertAlmostEqual(slab[:, 2].min(), want, places=6)
 
+    def ell_house(self, roof, **at):
+        ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+        for k in range(400):
+            s = bld.plan(ell, dict({"class": "house", "seed_id": f"e{k}", "roof_shape": roof}, **at), 0,
+                         *self.WELLINGTON)
+            if s.eave:
+                break
+        self.assertTrue(s.hf, "an L-shaped house's roof is on its outline")
+        s.eave = 0.9
+        return s, ell
+
+    def test_far_outline_roofs_keep_their_eaves(self):
+        """Codex r1 P2-5: the far mesh dropped the whole outer roof strip with the soffit (the roof 0.9 m smaller each
+        side when the LOD swapped). Only the soffit goes."""
+        for roof in ("hipped", "gabled"):
+            for skel in (True, False):
+                with self.subTest(roof=roof, skel=skel):
+                    s, ell = self.ell_house(roof)
+                    s.skel = skel
+                    looks = bld._Looks(s.seed)
+                    m = bld.Mesh()
+                    bld._roof(m, s, ell, 3.0, looks, lite=True)
+                    P, _uv, _t, M, _c = m.arrays()
+                    P = np.asarray(P)
+                    np.testing.assert_allclose(P[:, :2].min(0), (-0.9, -0.9), atol=0.05)
+                    np.testing.assert_allclose(P[:, :2].max(0), (14.9, 13.9), atol=0.05)
+                    self.assertNotIn(looks[bld.SOFFIT_MAT][0], np.asarray(M).tolist(), "no soffit")
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
