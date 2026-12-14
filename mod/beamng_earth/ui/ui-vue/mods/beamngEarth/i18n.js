@@ -87,9 +87,10 @@ function load(locale) {
 async function applyLocale(retriesLeft = CATALOG_RETRIES) {
   clearRetry()
   const request = ++shared.sequence
-  const tag = preference.value === "auto" ? gameLocale.value : preference.value
   const ready = await readyLocalization()
   if (request !== shared.sequence) return
+  // (after the list is read: a saved choice it lacks has just become automatic)
+  const tag = preference.value === "auto" ? gameLocale.value : preference.value
   let loaded = false
   if (ready) {
     const chain = localeChain(tag, registry.value)
