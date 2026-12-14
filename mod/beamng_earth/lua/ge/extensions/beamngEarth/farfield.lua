@@ -918,7 +918,7 @@ local function owe(key, box)
   local e = owed[key]
   if e then
     if e.withdrawn then e.withdrawn = nil; nWithdrawn = nWithdrawn - 1; sweepDirty = true end
-    if e.every and box and not box.every then
+    if box and not box.every and e.every then -- (box first: groupReady owes each missing key every frame, no box read)
       e.every, e[1], e[2], e[3], e[4] = nil, box[1], box[2], box[3], box[4]
       sweepDirty = true
     end
