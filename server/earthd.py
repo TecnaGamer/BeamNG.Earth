@@ -120,6 +120,7 @@ import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
 import places as placesmod  # noqa: E402
+import placedetails as placedetailsmod  # noqa: E402
 import runtimeprofiler
 import streamleases
 import pools as poolsmod  # noqa: E402
@@ -10241,6 +10242,44 @@ class Connection:
             return
         self.send({"type": "towns_result", "id": rid, "towns": rows, "complete": complete})
 
+    def _place_lookup(self):
+        """The place details' lookup over the places archive's tiles on disk (placedetails.py), made once; None
+        without map data or when the cells come from parquet (no tiles to read the details back from)."""
+        md = self.s.mapdata
+        pmt = getattr(md, "pmtiles", None) if md is not None else None
+        if pmt is None:
+            return None
+        lk = getattr(self.s, "_place_lookup", None)
+        if lk is None or lk[0] is not pmt:      # (a new reader: a new release; the lookup keys its tiles by it too)
+            arch = pmt.archive("places")
+            lk = self.s._place_lookup = (pmt, placedetailsmod.Lookup(
+                functools.partial(placedetailsmod.tile_on_disk, arch), release=lambda: getattr(pmt, "release", "")))
+        return lk[1]
+
+    async def place_details(self, msg):
+        """The modding API's place details {"id", "places": [{"id", "lat", "lon"}]} -> place_details_result {"id",
+        "details", "missing", "error"} (placedetails.py; api.placeDetails in the mod): the address, phones,
+        websites, socials, brand and category path of places an add-on got from api.places, read back from the
+        place tiles on disk. One answer, nothing fetched for it."""
+        rid = msg.get("id")
+        wanted, why = placedetailsmod.request(msg)
+        if wanted is None:
+            self.send({"type": "place_details_result", "id": rid, "details": [], "missing": [], "error": why})
+            return
+        lookup = self._place_lookup()
+        if lookup is None:
+            self.send({"type": "place_details_result", "id": rid, "details": [], "missing": [w[0] for w in wanted],
+                       "error": "no place tiles (BeamNG.Earth's roads are off, or BNGE_MAP_SOURCE=parquet)"})
+            return
+        try:
+            found, missing = await asyncio.get_running_loop().run_in_executor(self.s.api_pool, lookup.find, wanted)
+        except Exception as e:
+            log.info("place_details: %s: %s", type(e).__name__, e)
+            self.send({"type": "place_details_result", "id": rid, "details": [], "missing": [w[0] for w in wanted],
+                       "error": f"{type(e).__name__}"})
+            return
+        self.send({"type": "place_details_result", "id": rid, "details": found, "missing": missing})
+
     async def ground(self, msg):
         """The modding API's ground heights {"id", "anchorId", "pts": [x, y, ...]} (game coordinates of that anchor's
         frame) -> ground_result {"id", "anchorId", "z": [m or false, ...], "error"?}: the land's height there in the
@@ -11181,6 +11220,8 @@ class Connection:
             self.spawn(self.places(msg))
         elif kind == "towns":                   # the modding API's towns round a point (placenames.py; api.towns)
             self.spawn(self.towns(msg))
+        elif kind == "place_details":           # the modding API's place details (placedetails.py; api.placeDetails)
+            self.spawn(self.place_details(msg))
         elif kind == "ground":                  # the modding API's ground heights past the block (ground.lua)
             self.spawn(self.ground(msg))
         elif kind == "map_focus":              # the 3D map flying: where the view will end (map3d.flyHint)

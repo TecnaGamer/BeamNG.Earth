@@ -54,8 +54,8 @@ extensions = { hook = function(name, info) hooks[#hooks + 1] = { name, info } en
 
 local api = require('beamngEarth/api')
 
-T.check(api.version() == 1 and select(2, api.version()) == 13,
-  'version 1.13 (groundHeight, frameChange; 1.12 contentChanged ...; 1.9-1.11 taken by open pull requests)')
+T.check(api.version() == 1 and select(2, api.version()) == 14,
+  'version 1.14 (placeDetails; 1.13 groundHeight, frameChange; 1.12 contentChanged ...; 1.9-1.11 held, unused)')
 T.check(api.has('groundHeight') and api.has('frameChange'), '1.13 features')
 T.check(api.has('pose') and api.has('events') and not api.has('flying'), 'features')
 T.check(api.earthVersion() == '1.8.2-beta', 'the app version from the server hello')
@@ -501,6 +501,49 @@ do
   api.towns(1, 2, function(r) late = r end)
   api.onUpdate(api.PLACES_TIMEOUT_S + 1)
   T.check(late and late.error == 'timed out' and late.towns and #late.towns == 0, 'towns: timed out once')
+end
+
+-- 1.14: place details for rows an api.places answer gave (the app's place_details_result, server placedetails.py;
+-- evengineer1ng, #1566)
+do
+  api._reset()
+  sent = {}
+  T.check(api.has('placeDetails') and select(2, api.version()) >= 14, 'placeDetails: has()')
+  local got = nil
+  local row = { id = 'p1', name = 'Glebe\'s Barber Shop', category = 'personal_or_beauty_service', lat = 45.40,
+    lon = -75.69, confidence = 0.99, open = '' }
+  local did = api.placeDetails({ row, { id = 'p2', lat = '45.41', lon = -75.68 } }, function(r) got = r end)
+  local dq = sent[#sent]
+  T.check(did and dq.type == 'place_details' and dq.id == did and #dq.places == 2 and dq.places[1].id == 'p1'
+    and dq.places[1].name == nil and dq.places[2].lat == 45.41, 'placeDetails: only id, lat, lon sent')
+  api._onPlaceDetails({ id = did + 100, details = {} })
+  T.check(got == nil, 'placeDetails: another request\'s answer not ours')
+  api._onPlaceDetails({ id = did, details = { { id = 'p1', name = 'Glebe\'s Barber Shop',
+    address = { freeform = '738 Bank St' }, phones = { '+16134060705' } } }, missing = { 'p2' } })
+  T.check(got and got.details[1].address.freeform == '738 Bank St' and got.missing[1] == 'p2' and got.error == nil,
+    'placeDetails: the answer')
+  got = nil
+  api._onPlaceDetails({ id = did, details = {} })
+  T.check(got == nil, 'placeDetails: one answer only')
+  local tooMany = {}
+  for i = 1, api.DETAILS_MAX + 1 do tooMany[i] = { id = 'p' .. i, lat = 1, lon = 2 } end
+  local n2, why2 = api.placeDetails(tooMany, print)
+  T.check(n2 == nil and why2:find('at most'), 'placeDetails: too many refused')
+  T.check(api.placeDetails({}, print) == nil, 'placeDetails: none refused')
+  T.check(api.placeDetails({ row }) == nil, 'placeDetails: no callback refused')
+  local n3, why3 = api.placeDetails({ { id = 'p1', lat = 1 } }, print)
+  T.check(n3 == nil and why3:find('place 1'), 'placeDetails: a row without lon refused')
+  connected = false
+  T.check(api.placeDetails({ row }, print) == nil, 'placeDetails: not connected')
+  connected = true
+  local dlate = {}
+  api.placeDetails({ row }, function(r) dlate[#dlate + 1] = r error('a broken callback') end)
+  api.onUpdate(api.DETAILS_TIMEOUT_S - 1)
+  T.check(#dlate == 0, 'placeDetails: not timed out yet')
+  api.onUpdate(2)
+  T.check(#dlate == 1 and dlate[1].error == 'timed out' and #dlate[1].details == 0, 'placeDetails: timed out once')
+  api.onUpdate(api.DETAILS_TIMEOUT_S * 2)
+  T.check(#dlate == 1, 'placeDetails: only once')
 end
 
 T.done('test_api')
