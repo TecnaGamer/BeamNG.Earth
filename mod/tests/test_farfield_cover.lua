@@ -536,6 +536,39 @@ do
   T.check(oldKept(1, P), 'c14b: P held by JK\'s box (its far end)')
   T.check(not oldKept(1, Q), 'c14b: Q swept')
 end
+-- C14b's far_remove half: the server far_removes P (anchor 1) while JK is owed: the entry is consumed, P kept.
+do
+  local _, P = turnedPiece()
+  lateGroup(1, { 'm10_294_381' }, {})
+  local held = ctr('owedHeld')
+  far_remove(1, P)
+  run(10, {})
+  T.check(oldKept(1, P), 'c14b far_remove: P kept (its far end under JK\'s box)')
+  T.check(ctr('owedHeld') == held + 1, 'c14b far_remove: owedHeld + 1 (' .. (ctr('owedHeld') - held) .. ')')
+end
+
+------------------------------------------------------------------------------------------
+-- C10c (DESIGN-COVER v2; DESIGN-SLICE13 section 2, step 3): the far_remove of an old tile O under an owed box G (the
+-- server counts G shown, so its regroup removes O) is consumed and O kept: it is G's only ground until G is shown or a
+-- swap removes G. Then `+X/-G` with X shown: O swept.
+do
+  rebased({ { 2, 10, 10 } })
+  local O, G = '2_10_10', '1_21_21'
+  local pts = { { 11008, 11008 } }
+  local holes = lateGroup(1, { G }, {}, pts)
+  T.check(owed(G) ~= nil and oldKept(1, O), 'c10c: setup: G owed, O held by the pass')
+  local held = ctr('owedHeld')
+  far_remove(1, O)
+  holes = holes + run(30, pts)
+  T.check(holes == 0, 'c10c: ground at G\'s area in every frame after O\'s far_remove (' .. holes .. ')')
+  T.check(oldKept(1, O), 'c10c: O kept (its far_remove consumed)')
+  T.check(ctr('owedHeld') == held + 1, 'c10c: owedHeld + 1 (' .. (ctr('owedHeld') - held) .. ')')
+  local X = tile(lmsg(2, 1, 20, 21)).key -- beside G, inside O
+  swap(2, 2, { X }, { G })
+  run(10, {})
+  T.check(shownTile(X) and owed(G) == nil, 'c10c: X shown, G no longer owed')
+  T.check(not oldKept(1, O), 'c10c: O swept')
+end
 
 ------------------------------------------------------------------------------------------
 -- C17 (cost): 2000 old tiles, 300 loaded main tiles no group names, 1 owed key, far_done, 600 frames of tiles and
