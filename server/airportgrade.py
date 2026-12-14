@@ -123,8 +123,13 @@ class AirportGrader:
         rw0 = min(group, key=lambda r: r.id)
         zoom = demmod.zoom_for(rw0.center[0], PLAN_ZOOM_M)
         raw = lambda la, lo: self.dem.sample(la, lo, zoom)
-        surf = airportsmooth.Surface(group, raw)
-        p = runwaygeom.plan_group(group, lambda la, lo: surf.apply(la, lo, raw(la, lo)))   # (fitted on the smoothed)
+        try:
+            surf = airportsmooth.Surface(group, raw)
+        except airportsmooth.GridTooLarge as e:     # (a pure function of the rows: the same in every process)
+            log.warning("airports: no smoothing for %s: %s", ", ".join(sorted({r.airport_ident for r in group})), e)
+            surf = None
+        ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
+        p = runwaygeom.plan_group(group, ground)                    # (fitted on the smoothed ground)
         with self._lock:
             self._surfaces[key] = surf
             self._plans[key] = p

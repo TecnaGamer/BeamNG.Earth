@@ -88,6 +88,10 @@ CREDIT = "Airports: OurAirports (public domain)"
 # reach's rectangle grown a little (tangent planes of the cell and of the runway differ by cm: a group found where its
 # weight is 0 changes no bit); SMOOTH_FIND_M: the runways asked (in_cell's margin: the widest reach plus shoulder).
 REACH_PAD_M = 5.0
+# A row longer than this is neither graded nor smoothed nor counted in the searches' radius (AirportDB._half_max, which
+# widens every query in the world): Edwards' 11.9 km lakebed runway (KEDW 04R/22L) is the longest real one; a surveyed
+# row (0, 0) to (6, 6) without length_ft is ~940 km (#1588 Codex r1 #10).
+MAX_LENGTH_M = 12000.0
 SMOOTH_FIND_M = airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + runwaygeom.shoulder_width(1e9, True) + REACH_PAD_M
 LICENCE = "Public Domain (OurAirports: \"All data is released to the Public Domain, and comes with no " \
           "guarantee of accuracy or fitness for use.\")"
@@ -525,8 +529,19 @@ class AirportDB:
         self._mid_lat = self._mid[self._mid_order, 0]
         self._hp_order = np.argsort(self._hp[:, 0], kind="stable")
         self._hp_lat = self._hp[self._hp_order, 0]
-        self._half_max = float(self._half.max()) if n else 0.0
+        self._derive()
+
+    def _derive(self):
+        """The state computed from the rows and the memos, set by __init__ and again by __setstate__: unpickling (the
+        parsed copy an earlier version kept, Store._parsed) runs no __init__ (#1588 unit G review F1)."""
+        self._ok = np.isfinite(self._half) & (self._half <= MAX_LENGTH_M / 2)       # graded at all (MAX_LENGTH_M)
+        self._half_max = float(self._half[self._ok].max()) if self._ok.any() else 0.0
         self._cells = {}                                # in_cell memo: (key, margin, quality, closed) -> runways
+        self._group_of = {}                             # group memo: (quality, closed) -> {runway id: group's ids}
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._derive()
 
     def _near_mid(self, lat, lon, r_m):
         """Indices of the runways whose midpoint may be within r_m (all of them when no box helps)."""
@@ -599,7 +614,7 @@ class AirportDB:
                 if self._qual[i] <= q and (include_closed or not self._closed[i])]
 
     def _select(self, min_quality, include_closed):
-        m = self._qual <= QUALITIES.index(min_quality)
+        m = (self._qual <= QUALITIES.index(min_quality)) & self._ok
         if not include_closed:
             m &= ~self._closed
         return m
@@ -748,7 +763,7 @@ class AirportDB:
         2026-11-04: 33 MB of 36-45 MB traced in each)."""
         import copy
         c = copy.copy(self)
-        c.airports, c.helipads, c._by_airport, c._cells = {}, [], {}, {}
+        c.airports, c.helipads, c._by_airport, c._cells, c._group_of = {}, [], {}, {}, {}
         c._hp = np.zeros((0, 2))
         c._hp_order = np.zeros(0, np.int64)
         c._hp_lat = np.zeros(0)

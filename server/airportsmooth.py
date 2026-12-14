@@ -18,6 +18,14 @@ SIGMA_M = 120.0                 # m: about the blur's Gaussian sigma (three box 
 FLAT_K = 0.25                   # the full zone: this x the longest runway past any runway's pavement ...
 FLAT_MIN_M, FLAT_MAX_M = 150.0, 700.0       # ... within these (a farm strip's yard to a hub's terminal aprons)
 RAMP_M = 250.0                  # m: then back to the DEM over this
+# The grid's cells at most (#1588 Codex r1 #10): about five times the largest real group's (83k, 2026-12), ~3 MB for z and
+# ~30 MB at the build's peak; an 11.9 km runway (airports.MAX_LENGTH_M) at 45 degrees needs ~250k. Checked before any
+# array is made: a group over it gets no surface (its strips only, airportgrade).
+MAX_GRID_CELLS = 400_000
+
+
+class GridTooLarge(ValueError):
+    """A group's smoothing grid over MAX_GRID_CELLS (or not finite): no surface for it."""
 
 
 def full_m(geoms):
@@ -60,14 +68,22 @@ class Surface:
             e, n, _ = self.frame.geodetic_to_enu(la, lo, 0.0)
             corners.append(np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], 1))
         c = np.concatenate(corners)
+        if not np.isfinite(c).all():
+            raise GridTooLarge(f"{self.geoms[0].key}: a corner not finite")
         self.e0 = float(np.floor(c[:, 0].min() / GRID_M) * GRID_M)
         self.n0 = float(np.floor(c[:, 1].min() / GRID_M) * GRID_M)
-        nx = int(np.ceil((c[:, 0].max() - self.e0) / GRID_M)) + 1
-        ny = int(np.ceil((c[:, 1].max() - self.n0) / GRID_M)) + 1
+        fx, fy = (float(c[:, 0].max()) - self.e0) / GRID_M, (float(c[:, 1].max()) - self.n0) / GRID_M
+        if not (fx + 1.0) * (fy + 1.0) <= MAX_GRID_CELLS:      # (floats first: a 940 km row overflows nothing here)
+            raise GridTooLarge(f"{self.geoms[0].key}: {fx:.0f} x {fy:.0f} cells")
+        nx = int(np.ceil(fx)) + 1
+        ny = int(np.ceil(fy)) + 1
+        if nx * ny > MAX_GRID_CELLS:
+            raise GridTooLarge(f"{self.geoms[0].key}: {nx} x {ny} cells")
         ee, nn = np.meshgrid(self.e0 + GRID_M * np.arange(nx), self.n0 + GRID_M * np.arange(ny))
         la, lo, _ = self.frame.enu_to_geodetic(ee.ravel(), nn.ravel(), np.zeros(ee.size))
         z = np.asarray(sample(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).reshape(ny, nx)
-        z = np.where(np.isfinite(z), z, np.nanmedian(z) if np.isfinite(z).any() else 0.0)
+        fin = np.isfinite(z)                # (the fill: the median of the finite samples; nanmedian counted inf)
+        z = np.where(fin, z, float(np.median(z[fin])) if fin.any() else 0.0)
         r = max(1, int(round(SIGMA_M / GRID_M)))
         for _ in range(3):
             z = _box(_box(z, r, 1), r, 0)
