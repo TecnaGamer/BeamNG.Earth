@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import airportfixtures as fx  # noqa: E402
 import airportgrade  # noqa: E402
+import revisit  # noqa: E402
 import runwaygeom  # noqa: E402
 
 
@@ -71,8 +72,7 @@ class AirportGradeTest(unittest.TestCase):
         groups = self.ag._groups(la, lo)
         zs = z
         for g in groups:
-            self.ag.plans_for(g)
-            zs = self.ag._surfaces[frozenset(r.id for r in g)].apply(la, lo, zs)
+            zs = self.ag._entry(g)[1].apply(la, lo, zs)
         want = runwaygeom.apply([p for g in groups for p in self.ag.plans_for(g)], la, lo, zs)[0]
         np.testing.assert_array_equal(out, want)
         # a smaller box over the same runway: same heights there, no new plans
@@ -167,6 +167,82 @@ class LargeBoxTest(unittest.TestCase):
         self.assertEqual(len(ag._groups(la, lo)), 2)
         with mock.patch.object(airportgrade, "MAX_BOX_GROUPS", 1), self.assertLogs("earthd.airportgrade", "WARNING"):
             self.assertEqual(airportgrade.AirportGrader(db, PlaneDem())._groups(la, lo), [])
+
+
+class FaultyDem(PlaneDem):
+    """PlaneDem whose samples are stand-ins (revisit.fault(), as dem.Dem when a tile download fails) while bad."""
+
+    def __init__(self):
+        super().__init__()
+        self.bad = True
+
+    def sample(self, lat, lon, zoom, progress=None):
+        if self.bad:
+            revisit.fault()
+        return super().sample(lat, lon, zoom, progress)
+
+
+class NoMemoFailureTest(unittest.TestCase):
+    """Codex r1 #8 / review F4 on #1588 unit G: a group planned on a DEM read that failed is never kept as if whole.
+    Its (plans, surface) pair stays short: every reader's build is short too (revisit.fault(here=True)) and after
+    dem.SHORT_RETRY_S the next reader plans again. In a caller's scope and in a thread no build scope covers."""
+
+    def setUp(self):
+        self.db = fx.db()
+        self.la, self.lo = AirportGradeTest.grid(None, 45.0, 7.0)
+        self.now = [1000.0]
+        p = mock.patch.object(airportgrade, "_clock", lambda: self.now[0])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _apply(self, ag, dem):
+        return ag.apply(self.la, self.lo, dem.fn(self.la, self.lo))
+
+    def _check(self, run):
+        dem = FaultyDem()
+        ag = airportgrade.AirportGrader(self.db, dem)
+        self.assertFalse(run(lambda: self._apply(ag, dem)), "planned on a stand-in: short")
+        plans = ag.stats["plans"]
+        self.assertGreater(plans, 0)
+        dem.bad = False
+        self.now[0] += 1.0
+        self.assertFalse(run(lambda: self._apply(ag, dem)), "a reader of the short pair is short too")
+        self.assertEqual(ag.stats["plans"], plans, "within SHORT_RETRY_S: not planned again")
+        self.now[0] += airportgrade.demmod.SHORT_RETRY_S + 1.0
+        good = run(lambda: self._apply(ag, dem))
+        self.assertTrue(good, "planned again on the whole DEM: complete")
+        self.assertEqual(ag.stats["plans"], 2 * plans)
+        self.assertTrue(run(lambda: self._apply(ag, dem)), "the whole pair kept")
+        self.assertEqual(ag.stats["plans"], 2 * plans)
+        fresh = FaultyDem()
+        fresh.bad = False
+        np.testing.assert_array_equal(self._apply(ag, dem),
+                                      self._apply(airportgrade.AirportGrader(self.db, fresh), fresh),
+                                      "the same bits as a grader that never saw the failure")
+
+    def test_in_a_caller_scope(self):
+        def run(fn):
+            with revisit.scope() as b:
+                fn()
+            return b.inputs_complete
+        self._check(run)
+
+    def test_in_a_bare_thread(self):
+        import threading
+
+        def run(fn):
+            out = []
+
+            def go():
+                self.assertFalse(getattr(revisit._tl, "stack", None), "(no build scope covers the thread)")
+                n0 = revisit.thread_faults()
+                fn()
+                out.append(revisit.thread_faults() == n0)
+            t = threading.Thread(target=go)
+            t.start()
+            t.join()
+            return out[0]
+        self._check(run)
 
 
 if __name__ == "__main__":
