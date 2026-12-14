@@ -11,11 +11,13 @@ import sys
 _ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 _CATALOGS = _ROOT / "mod/beamng_earth/ui/ui-vue/mods/beamngEarth/locales"
 _PLACEHOLDER = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
-# What catalog text must not hand a console or a native dialog (Codex r1 P2 2/3 on #1484): C0 controls but tab and
-# newline (ESC starts an ANSI sequence: a clear-screen erased the update disclosure; CR overwrites a line; NUL ends a
-# dialog's text early and subprocess refuses it), DEL, C1 (CSI, NEL), lone surrogates (no encoder takes them: zenity's
-# argument raised UnicodeEncodeError), bidi embeddings, overrides and isolates, and the line/paragraph separators.
-_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+# What catalog text must not hand a console or a native dialog (Codex r1 P2 2/3 on #1484): C0 controls but newline
+# (ESC starts an ANSI sequence: a clear-screen erased the update disclosure; CR overwrites a line; NUL ends a dialog's
+# text early and subprocess refuses it; a tab is up to 8 columns, so the limits below do not bound a console's rows:
+# 18-character rows of ".", 9 tabs and 8 spaces filled 80 columns each and scrolled the update disclosure away, Codex r3
+# P2 on #1484), DEL, C1 (CSI, NEL), lone surrogates (no encoder takes them: zenity's argument raised
+# UnicodeEncodeError), bidi embeddings, overrides and isolates, and the line/paragraph separators.
+_UNSAFE = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 # (the keys the launcher uses: its own, and the engine patches' purposes in its failed-patch warning, launcher.py
 # ENGINE_PATCHES: without them every warning showed a dash for the purpose, Codex r1 P3 on #1484)
 _LAUNCHER_KEYS = ("launcher.", "enginePatch.")
