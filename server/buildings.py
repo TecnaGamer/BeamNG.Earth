@@ -1753,7 +1753,6 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if style.eaves and (home or cls in HOUSE_CLASSES) and roof in EAVE_ROOFS and not (shed or barn or part) \
             and _hash01(seed, "eaves") < style.eaves[0]:
         eave = style.eaves[1] + (style.eaves[2] - style.eaves[1]) * _hash01(seed, "eave width")
-        porch = False       # (dev's porch roof crossed a wide eave's slope: none under one, Codex r1-r4 on #1574)
     spec = Spec(ring=ring, floors=nf, floor_h=floor_h, height=h, roof=roof, roof_mat=roof_mat, facade=facade,
                 band=band, shop=shop and not shed and nf >= 1, plain=plain, seed=seed, min_h=0.0, wall=wall,
                 windows=windows, steeple=(church and area < 2500 and roof not in DOME_ROOFS and not part
@@ -2669,6 +2668,12 @@ def drawn_eave_spec(spec, ring):
     return spec
 
 
+def has_porch(spec):
+    """Whether spec's porch is drawn (and its door on the deck): not under wide eaves its roof draws (drawn_eave_spec on
+    the ring _roof draws, the one decision for both): dev's porch roof crossed their slope (Codex r1-r5 on #1574)."""
+    return bool(spec.porch) and not (spec.eave and drawn_eave_spec(spec, drawn_ring(spec)).eave)
+
+
 def _soffit(m, inner, outer, mat):
     """The underside of an overhang between two matching runs of 3D points, inner at the walls and outer at the roof's
     edge, both counter-clockwise seen from above: a strip facing down, SOFFIT_DOWN_M under the roof's own face."""
@@ -3421,7 +3426,7 @@ def build(specs_and_ground, lite=False):
             _steeple(m, spec, z_eave, mat_idx)
         if spec.stoop and not lite:
             _stoop(m, spec, ring, gmin, gmax, mat_idx)
-        if spec.porch and spec.door and not lite:
+        if spec.door and not lite and has_porch(spec):
             _porch(m, spec, gmax, mat_idx)
         if spec.sign is not None and spec.roof == "flat" and not lite:
             if spec.windows is False:           # a big box: over its storefront band (_plain_wall_with_windows)
@@ -6323,7 +6328,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 rows.extend(fence)
         p = a + d * (Le * f) + out * DOOR_OUT_M
         gd = door_ground(spec, edge, Le * f, gmax) if spec.stoop else gmax     # a stoop's door: over its own ground
-        base = gd + (STOOP_H if spec.stoop else 0.0) + (PORCH_DECK_M if spec.porch else 0.0)   # (the deck / stoop)
+        base = gd + (STOOP_H if spec.stoop else 0.0) + (PORCH_DECK_M if has_porch(spec) else 0.0)   # (the deck / stoop)
         if spec.fr_house:
             continue                    # the regional model contains its own fitted front door
         rows.append([G_DOOR, round(float(p[0]), 2), round(float(p[1]), 2), round(base, 2),

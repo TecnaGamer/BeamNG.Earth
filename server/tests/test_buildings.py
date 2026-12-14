@@ -548,10 +548,10 @@ class NewZealandStyleTest(unittest.TestCase):
                     if h is not None:
                         at["height"] = h
                     s = bld.plan(rect(0, 0, 8, 12), at, 0, *self.WELLINGTON)
-                    porches += bool(s.porch)
-                    if s.eave:
+                    porches += bld.has_porch(s)
+                    if bld.drawn_eave_spec(s, bld.drawn_ring(s)).eave:     # (the eave its roof draws)
                         eaved += 1
-                        self.assertFalse(s.porch, (k, h, roof))
+                        self.assertFalse(bld.has_porch(s), (k, h, roof))
         self.assertGreater(eaved, 1000)
         self.assertGreater(porches, 20, "houses without wide eaves keep theirs")
 
@@ -736,7 +736,7 @@ class ElsewhereParityTest(unittest.TestCase):
                                                                                "skillion")[k % 4],
                                              "height": (4.6, 5.0, 5.3, 5.6, 6.0)[k % 5], "seed_id": f"porch-{k}"},
                          0, -41.31, 174.78)
-            if not s.porch or s.eave:     # (wide-eaved houses have none: test_a_wide_eaved_house_has_no_porch)
+            if not bld.has_porch(s):      # (wide-eaved houses have none: test_a_wide_eaved_house_has_no_porch)
                 continue
             ring = bld.drawn_ring(s)
             edges = [float(np.hypot(*(ring[(i + 1) % len(ring)] - ring[i]))) for i in range(len(ring))]
@@ -758,7 +758,7 @@ class ElsewhereParityTest(unittest.TestCase):
         notched = np.array([(0, 0), (16, 0), (16, 3.8), (8.6, 3.8), (8.6, 1.8), (7.4, 1.8), (7.4, 3.8), (0, 3.8)],
                            np.float64)
         road = (np.array([(-20.0, -8.0), (40.0, -8.0)]), 3.0)
-        for ring in (notched, notched[::-1].copy()):
+        for ring in (notched, bld.clean_ring(np.vstack([notched, notched[:1]])[::-1])):     # (as tile_buildings has it)
             at = {"class": "house", "roof_shape": "skillion", "height": 5.181, "seed_id": "porch-2"}
             got = bld.plan(ring, dict(at), 0, -41.31, 174.78)
             want = self.dev.plan(ring, dict(at), 0, -41.31, 174.78)
