@@ -108,10 +108,14 @@ class AirportGrader:
         """The groups whose ground can reach the points: their map cells' (AirportDB.groups_in_cell), or for a box over
         MAX_CELLS cells (a far tile) the file's every group that can reach it (groups_in_box: a superset, which changes
         no bit), at most MAX_BOX_GROUPS of them (past it no airport ground, logged). The box's longitudes are the
-        points' shortest arc (a batch either side of 180 degrees is not the whole latitude band, review F3)."""
+        points' shortest arc (a batch either side of 180 degrees is not the whole latitude band, review F3). A box past
+        the map cells' Mercator limit takes groups_in_box too: a point there has no map cell, so alone it found no group
+        and beside a point inside the limit it found that point's last row's (Codex r2 #2)."""
         la0, la1 = float(np.min(lat)), float(np.max(lat))
         lo0, lo1 = lon_arc(lon)
         try:
+            if la1 > mapcells.MAX_LAT or la0 < -mapcells.MAX_LAT:
+                raise ValueError("past the map cells' latitude limit")
             keys = mapcells.cells_for_bbox(la0, lo0, la1, lo1, max_cells=MAX_CELLS)
         except ValueError:
             got = self.db.groups_in_box(la0, lo0, la1, lo1, cap=MAX_BOX_GROUPS)
