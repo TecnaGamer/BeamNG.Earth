@@ -102,6 +102,10 @@ do
   T.check(calls == before + 2, 'the language changed: translated again')
   sr.text(r)
   T.check(calls == before + 2, 'and kept again')
+  -- (Codex r2 P3 on #1484 slice a) the catalog read again under the same language (English text before): again
+  i18n.revision = (i18n.revision or 0) + 1
+  sr.text(r)
+  T.check(calls == before + 3, 'a new catalog revision: translated again')
   i18n.t, i18n.language = realT, realLanguage
 end
 for _, case in ipairs({
