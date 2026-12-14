@@ -153,7 +153,7 @@ end
 | function | returns |
 |---|---|
 | `version()` | `major, minor` (1, 14) |
-| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13), `'placeDetails'` (1.14) |
+| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13), `'placeDetails'` (1.14: true only once the connected app says it answers it, its hello's `apiCaps`) |
 | `earthVersion()` | the app's version (`"1.8.2-beta"`) once connected, else nil |
 | `connected()` | the BeamNG.Earth app connected |
 | `inWorld()` | the BeamNG.Earth level loaded |
@@ -509,7 +509,10 @@ end
 ```
 
 `places` is a list of rows from a `places` answer (or of `{id, lat, lon}`), at most 20 (`api.DETAILS_MAX`). The
-callback hears once: `{details, missing, error}`.
+callback hears once: `{details, missing, error}`. The call returns `nil, 'Companion server not connected'` when the
+request could not be sent (no callback follows), and `nil, 'the app is older than this mod'` beside a BeamNG.Earth app
+that does not answer it: `has('placeDetails')` is true only once the connected app's hello lists it (`apiCaps`, an
+optional hello field; the protocol stays 4), so ask `has()` after the app connected, not only at load.
 
 - `details`: in the order asked, each `{id, name, category, taxonomy, hierarchy, brand, address, phones, websites,
   socials, emails, open, confidence, sources}`. `taxonomy` is Overture's most specific category (`barber`, where
@@ -518,11 +521,14 @@ callback hears once: `{details, missing, error}`.
   `{freeform, locality, postcode, region, country}` (`''` where not known); `phones`, `websites`, `socials`, `emails`
   at most 4 each (links only `http(s)`); `sources` `{dataset, license}` each, for your credits.
 - `missing`: the ids not found in a place tile on disk. Nothing is downloaded for this call: a place the player has
-  not been near, or a world whose map cells came from the parquet copies (`BNGE_MAP_SOURCE=parquet`), has none.
+  not been near, or a world whose map cells came from the parquet copies (`BNGE_MAP_SOURCE=parquet`), has none; a
+  place of a map cell the app has as a baked or compact copy, without Overture's place tile beside it, is missing too.
+- `sources`' `license` may be `''` (Overture's list does not always name one).
 - One answer, at once (a tile decodes in ~30 ms, and the app keeps the last 24): no `pending`, no paging. An answer
   that never comes is heard after `api.DETAILS_TIMEOUT_S` (30 s) with `error` `'timed out'`.
 - The text is Overture's as it is: cleaned of control characters and capped at 200 characters, but not checked.
-  Show it as text, never as markup, and let the player open a link rather than opening it for them.
+  Show it as text, never as markup, and let the player open a link rather than opening it for them. Every value is
+  a string (or a list of strings), `confidence` a number or nil.
 
 Version numbers 1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9 (one of them will
 be 1.10). 1.11 was held for #1566; its place details came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So

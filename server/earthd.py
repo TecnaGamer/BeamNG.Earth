@@ -199,6 +199,9 @@ import snow as snowmod  # noqa: E402
 import liveaudio as liveaudiomod  # noqa: E402
 
 PROTOCOL = 4
+# the modding API calls (api.lua) this server answers since 1.14, in its hello (an optional field, protocol unchanged):
+# the mod's api.has() is false for them beside an older server, which ignores their messages
+API_CAPS = ("placeDetails",)
 SEND_BUFFER_MAX = 32 * 1024 * 1024  # pending JSON control bytes per transport; reconcile on reconnect (PR #817 had 8 MiB:
                                     # more room for a teleport's burst before a reconnect)
 WATERGUARD_VERSION = 1
@@ -10956,7 +10959,8 @@ class Connection:
                  # mod pins its level's world to its live connection's and holds on another, releasepin.lua)
                  "overtureRelease": _overture_release(),
                  "farFormat": self.s.far_format, "material": farfield.MATERIAL,
-                 "nearVisual": self.s.near_visual, "attribution": self.s.attribution()}
+                 "nearVisual": self.s.near_visual, "attribution": self.s.attribution(),
+                 "apiCaps": list(API_CAPS)}
             self.cloudctl = msg.get("cloudCtl") == 1
             if self.cloudctl:
                 m["clouds"] = self.clouds_flag()

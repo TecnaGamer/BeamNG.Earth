@@ -51,7 +51,8 @@
 -- fromOldFrameDir carry what an add-on kept in game coordinates across the last onBeamNGEarthRebased exactly.
 -- Place details (1.14, has('placeDetails'); evengineer1ng, #1566): api.placeDetails(places, callback) asks for the
 -- address, phones, websites, socials, brand and category path of up to 20 places an api.places answer gave (one
--- answer, from the place tiles on disk: nothing is downloaded for it).
+-- answer, from the place tiles on disk: nothing is downloaded for it). It needs the app to answer it too: has() is
+-- true only once the connected app's hello lists it in apiCaps (an older app ignores the message).
 local M = {}
 
 M.MAJOR, M.MINOR = 1, 14
@@ -64,6 +65,11 @@ local EVENTS = { worldReady = 'onBeamNGEarthWorldReady', teleported = 'onBeamNGE
   routeArrived = 'onBeamNGEarthRouteArrived', addonOptions = 'onBeamNGEarthAddonOptions',
   waypointReached = 'onBeamNGEarthWaypointReached', rebased = 'onBeamNGEarthRebased',
   contentChanged = 'onBeamNGEarthContentChanged' }
+
+-- (features the companion app must answer, from 1.14: has() is true only when the last hello's apiCaps lists them, so
+-- a new mod beside an older app says no instead of sending requests that only ever time out. Earlier features are
+-- not here: every app of their protocol answers them)
+local COMPANION = { placeDetails = true }
 
 local function core() return rawget(_G, 'beamngEarth_core') end
 local function state()
@@ -82,9 +88,21 @@ end
 
 -- The API's version: major (a change that can break callers), minor (additions).
 function M.version() return M.MAJOR, M.MINOR end
+-- (the connected app's hello lists name in apiCaps)
+local function appHas(name)
+  local c = core()
+  local h = c and c.serverHello and c.serverHello()
+  local caps = type(h) == 'table' and h.apiCaps
+  if type(caps) ~= 'table' then return false end
+  for _, v in ipairs(caps) do if v == name then return true end end
+  return false
+end
 -- Whether this API has a feature: 'pose', 'place', 'teleport', 'gps', 'notify', 'events', ... ('places', 'buildings'
--- since 1.4; docs/ADDONS.md lists them all).
-function M.has(name) return FEATURES[name] == true end
+-- since 1.4; docs/ADDONS.md lists them all). 'placeDetails' (1.14) only once the app says it answers it (apiCaps).
+function M.has(name)
+  if FEATURES[name] ~= true then return false end
+  return not COMPANION[name] or appHas(name)
+end
 -- BeamNG.Earth's app version ("1.8.2-beta"), once its app is connected; nil before.
 function M.earthVersion()
   local c = core()
@@ -593,7 +611,8 @@ local detailReqs, detailReqId = {}, 0
 -- hierarchy = { 'lifestyle_services', ... }, brand = { name, wikidata }, address = { freeform, locality, postcode,
 -- region, country }, phones, websites, socials, emails, open, confidence, sources = { { dataset, license } } }... }
 -- in the order asked, missing = { id... } (not in a place tile on disk), error }. Returns the request's id, or nil
--- and why.
+-- and why: 'Companion server not connected' (also when the message could not be sent), 'the app is older than this
+-- mod' (its hello does not list placeDetails in apiCaps), or a bad argument.
 function M.placeDetails(places, callback)
   if type(callback) ~= 'function' then return nil, 'no callback' end
   if type(places) ~= 'table' or #places == 0 then return nil, 'no places' end
@@ -608,9 +627,14 @@ function M.placeDetails(places, callback)
   end
   local net = mod('net')
   if not (net and M.connected()) then return nil, 'Companion server not connected' end
+  if not appHas('placeDetails') then return nil, 'the app is older than this mod' end
   detailReqId = detailReqId + 1
+  -- (net.send is false while the transport is not ready, after a reconnect before the hello: the message dropped,
+  -- so no request is kept to time out later)
+  if net.send({ type = 'place_details', id = detailReqId, places = rows }) ~= true then
+    return nil, 'Companion server not connected'
+  end
   detailReqs[detailReqId] = { fn = callback, t = clock }
-  net.send({ type = 'place_details', id = detailReqId, places = rows })
   return detailReqId
 end
 

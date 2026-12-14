@@ -996,6 +996,7 @@
   "hello": {
    "fields": {
     "airTrafficTest": {"type": "bool", "optional": true},
+    "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails); api.has() is false for them without it. Optional: protocol stays 4"},
     "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},
     "cliffs": {"type": "dict", "optional": true},
     "runtimeProfiler": {"type": "int", "optional": true},
