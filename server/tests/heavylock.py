@@ -11,10 +11,12 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
                     worker processes) takes it before its first test, so the wait in the queue is no test's time
     held(what)      a context: the lock taken for its body (unless this process or its starter holds it), given back
                     after it if it was taken there (drivability's measure_all / measure_guarded: whoever calls them)
+    free_gb()       GB the machine can still commit: a run holding the lock sizes its workers by it (#564)
 
 A lock and not workers bounded by the memory free when each run starts: two runs starting together read the same free
 memory, and a run's workers reach their peak minutes after it started, so the later run's reading was the earlier's
-ramp, not its peak. The lock is the operating system's (msvcrt.locking on Windows, flock elsewhere) on one file in the
+ramp, not its peak. Once a run holds the lock, no other heavy run's workers are coming: then it sizes its own by the
+memory free (free_gb), which other programs hold too (#564). The lock is the operating system's (msvcrt.locking on Windows, flock elsewhere) on one file in the
 temporary folder: released with the process however it ends (a kill, a crash), with no holder record to go stale. The
 holder's pid, run and start time are written beside it (.who) for the waiters' message. BNGE_HEAVY_LOCK_PATH: another
 file.
@@ -213,6 +215,33 @@ def held(what, out=sys.stderr):
     finally:
         if mine:
             release()
+
+
+def free_gb():
+    """GB of memory the machine can still give: on Windows the commit charge left under its limit (physical memory and
+    the paging file; a process that cannot commit fails with "The paging file is too small", #564), elsewhere
+    /proc/meminfo's MemAvailable. A heavy run sizes its workers by it once it holds the lock (drivability.site_jobs):
+    the lock keeps other heavy runs out, not other programs."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                        ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                        ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                        ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                        ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+        st = Status()
+        st.dwLength = ctypes.sizeof(st)
+        if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(st)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return st.ullAvailPageFile / 2 ** 30
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 2 ** 20
+    raise OSError("/proc/meminfo has no MemAvailable")
 
 
 def turn(what, out=sys.stderr):
