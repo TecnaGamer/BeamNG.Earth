@@ -739,6 +739,24 @@ do
 end
 
 ------------------------------------------------------------------------------------------
+-- C20 (Codex round 1 P3 on slice 3): the owed boxes are tested in the order they were owed, so the counters are the
+-- same for the same input. Old O, 8 adds of one late group never sent: G inside O and 7 far away; G named first, a
+-- pass tests 1 box for O, named last 8 (the hash walk of `owed` gave a count that depended on the keys' slots).
+for _, first in ipairs({ true, false }) do
+  rebased({ { 2, 10, 10 } })
+  local G, add = '1_21_21', {}
+  for i = 201, 207 do add[#add + 1] = '1_' .. i .. '_200' end
+  if first then table.insert(add, 1, G) else add[#add + 1] = G end
+  local p0, b0 = ctr('sweepPartial'), ctr('sweepBoxTests')
+  lateGroup(1, add, {})
+  local want = first and 1 or 8
+  local tag = 'c20 (G ' .. (first and 'first' or 'last') .. ')'
+  T.check(farfield.stats().groups == 0 and oldKept(1, '2_10_10'), tag .. ': setup: the group ran, O held')
+  T.check(ctr('sweepPartial') - p0 == 1, tag .. ': one pass (' .. (ctr('sweepPartial') - p0) .. ')')
+  T.check(ctr('sweepBoxTests') - b0 == want, tag .. ': ' .. want .. ' box tests (' .. (ctr('sweepBoxTests') - b0) .. ')')
+end
+
+------------------------------------------------------------------------------------------
 -- Owed fuzz: seeded ops (tiles, swaps naming adds never sent, current / old far_removes, far_done, frames, rebases with
 -- and without an anchor object, teleports, a session change, clear); after each: no owed key in `live`, every owed box
 -- valid (four finite numbers, x0 < x1, y0 < y1) or everywhere, the withdrawn count equals a walk, the pending fence memo
@@ -746,6 +764,7 @@ end
 do
   T.check(farfield._owedAll ~= nil, 'fuzz: farfield._owedAll exists')
   T.check(farfield._pendMin ~= nil, 'fuzz: farfield._pendMin exists')
+  T.check(farfield._owedList ~= nil, 'fuzz: farfield._owedList exists')
   local seed = 4242
   local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return math.floor(seed / 65536) % n + 1 end
   local GK = { { 294, 381 }, { 295, 380 }, { 295, 381 } }
@@ -777,6 +796,17 @@ do
       end
     end
     if w ~= nW then bad = bad + 1; print('fuzz: withdrawn ' .. w .. ' vs counted ' .. nW .. ' after ' .. op) end
+    if farfield._owedList then -- (the owe-order list: its live entries are exactly the map's)
+      local n, nl = 0, 0
+      for _ in pairs(tbl) do n = n + 1 end
+      for _, e in ipairs(farfield._owedList()) do
+        if not e.dead then
+          nl = nl + 1
+          if tbl[e.key] ~= e then bad = bad + 1; print('fuzz: owedList entry not owed after ' .. op .. ': ' .. tostring(e.key)) end
+        end
+      end
+      if nl ~= n then bad = bad + 1; print('fuzz: owedList ' .. nl .. ' vs owed ' .. n .. ' after ' .. op) end
+    end
     local m, walk = (farfield._pendMin or function() return -1, -2 end)()
     if m ~= nil and m ~= walk then
       bad = bad + 1; print('fuzz: pendMin ' .. tostring(m) .. ' vs walk ' .. tostring(walk) .. ' after ' .. op)
