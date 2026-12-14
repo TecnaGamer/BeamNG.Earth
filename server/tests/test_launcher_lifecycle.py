@@ -108,7 +108,7 @@ class GroundSourceEnvTest(unittest.TestCase):
         _env, said = self.env_after({}, {"BNE_GEN_GROUND": "off"}, fail=True)
         self.assertIn("aerial photos", said[-1], "the state in force, not the default's")
         _env, said = self.env_after({}, {}, fail=True)
-        self.assertTrue(said[-1].endswith("generated."))
+        self.assertIn("generated textures", said[-1])
 
 
 class WindowsGameHelpersTest(unittest.TestCase):

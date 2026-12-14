@@ -333,8 +333,8 @@ do  -- the update notice's status line (catalog or server text) never reaches an
   for _, k in ipairs({ 'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoCollapse', 'WindowFlags_NoSavedSettings',
     'WindowFlags_NoTitleBar' }) do rawset(ui_imgui, k, 0) end   -- (the stub's flags are functions: no sum)
   local line = 'Fehler: 100% %s %n %d'
-  serverSend({ type = 'update', latest = '9.9.9', current = '1.0.0', url = '' })
-  serverSend({ type = 'update_status', state = 'error', text = line })
+  serverSend({ type = 'update', latest = '9.9.9', current = '1.0.0', url = '', checkedDownload = true })
+  serverSend({ type = 'update_status', state = 'error', text = line, offerVersion = '9.9.9' })
   T.check(pumpUntil(function() return uiShows('100%% %%s') end, 200), 'update notice: the status line is drawn')
   local fmtSink = false
   for _, f in ipairs(formats) do if f:find(line, 1, true) then fmtSink = true end end

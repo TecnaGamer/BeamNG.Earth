@@ -653,7 +653,7 @@ docstring; for the .exe run `tools/build_bootloader.py` first: a bootloader buil
 false positives); GitHub Actions (`.github/workflows/release.yml`) builds both and publishes the release `v<VERSION>`
 whenever `main` gets a `VERSION` without one. Release zip of the source: `python3 tools/package.py`.
 
-BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages. Each language's catalog covers all 1,122 shared keys of the in-game interface; anything missing falls back to English. The launcher and the Add-ons page are still in English. [Localization guide](docs/LOCALIZATION.md)
+BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages. Each language's catalog covers all 1,210 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
 
 Tests: `cd server && python3 -m unittest discover -s tests -t tests` and
 `cd mod/tests && for f in test_*.lua; do luajit $f; done` (no luajit: `pip install lupa`, then

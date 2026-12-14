@@ -18,7 +18,7 @@ PARAM = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 PRINTF = re.compile(r"%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?(?:hh|h|ll|l|L|j|z|t)?[sdiouxXeEfFgGcqaA%]")
 # The catalogs' namespaces (a key's first part), listed here and not taken from English: a namespace deleted from every
 # catalog must still be recognised where the code names its keys (report() flags an English namespace missing here).
-NAMESPACES = frozenset("addons airtraffic common enginePatch hud map map3d menu multiplayer navigation profiler report "
+NAMESPACES = frozenset("addons airtraffic common enginePatch hud launcher map map3d menu multiplayer navigation profiler report "
                        "restart settings update weather welcome".split())
 FORMS = set("zero one two few many other".split())
 REQUIRED_FORMS = {

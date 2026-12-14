@@ -1926,13 +1926,13 @@ local function onMessage(msg)
     -- a newer version on GitHub (server updates.py): said once a session in game, and on the settings page
     if type(msg.latest) == 'string' then
       updateInfo = { current = tostring(msg.current or ''), latest = msg.latest, url = tostring(msg.url or ''),
-        dev = msg.dev == true }     -- (a development build: devbuild.lua)
+        dev = msg.dev == true, checkedDownload = msg.checkedDownload == true }
     end
   elseif t == 'update_status' then
     -- the "Update now" download (server selfupdate.py): progress, ready, error; shown in the update notice
-    if updateInfo then
+    if updateInfo and net.isCurrent(msg) and msg.offerVersion == updateInfo.latest then
       updateInfo.status = { state = tostring(msg.state or ''), text = tostring(msg.text or ''),
-        done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
+        offerChanged = msg.reason == 'offer_changed', done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
       if msg.state == 'ready' or msg.state == 'error' then updateHidden = false end
     end
   elseif t == 'app_paths' then
@@ -2772,6 +2772,12 @@ function M._updateNoticeCopy(info)
   end
   local status = info.status
   local text = status and (status.checking and copy.checking or status.text)
+  if status and status.offerChanged then
+    if not copy.offerChanged then
+      copy.offerChanged = i18n.critical('launcher.update.offerChanged', nil, status.text)
+    end
+    text = copy.offerChanged
+  end
   local progress = text and text ~= '' and status.state == 'progress' and status.total > 0
   local done = progress and math.floor(status.done / 1048576) or nil
   local total = progress and math.floor(status.total / 1048576) or nil
@@ -2804,10 +2810,11 @@ local function drawUpdateNotice()
       end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
-    if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
+    if updateInfo.checkedDownload and not (us and (us.state == 'progress' or us.state == 'ready'))
+      and net.isConnected() then
       if im.Button(copy.update) then
         updateInfo.status = { state = 'progress', checking = true, text = copy.checking, done = 0, total = 0 }
-        net.send({ type = 'update_now' })
+        net.send({ type = 'update_now', version = updateInfo.latest })
       end
       im.SameLine()
     end
