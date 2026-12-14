@@ -16,8 +16,12 @@ local crossover = require('beamngEarth/crossover')
 local BLK = { cx = 100000, cy = 0 } -- the terrain block far away: terrain mode covers none of these tiles
 
 local hold = false -- true: the governor refuses every import (the tiles received stay unloaded)
+local noReveal = false -- true: the governor refuses every reveal (swap starts, removals)
 local gov = { clock = function() return 0 end }
-function gov:try(kind) return not hold or kind == 'reveal' or kind == 'retex' end
+function gov:try(kind)
+  if noReveal and kind == 'reveal' then return false end
+  return not hold or kind == 'reveal' or kind == 'retex'
+end
 function gov:charge() end
 function gov:chargeMotion() end
 
@@ -56,7 +60,7 @@ local function swap(aid, id, add, remove)
 end
 local function reset(mode)
   farfield.clear()
-  bad, known, hold, crossover.CROSS = {}, {}, false, 0
+  bad, known, hold, noReveal, crossover.CROSS = {}, {}, false, false, 0
   farfield.setNearVisual(mode or 'terrain')
 end
 -- The instance's box holds (x, y) and its object is drawn (not deleted, not hidden).
@@ -685,6 +689,53 @@ do
   T.check(farfield.stats().groups == 0, 'c16b: the original group ran (late)')
   T.check(owed(J) == nil, 'c16b: J not owed again by the late run')
   T.check(not oldKept(1, O) and farfield.stats().old == 0, 'c16b: O swept (' .. farfield.stats().old .. ' old kept)')
+end
+
+------------------------------------------------------------------------------------------
+-- C19 (Codex round 1 P2 on slice 3): a frame whose governor refuses reveals must not test owed boxes. 536 owed keys
+-- (user report #1's count, far from O), the due far_remove of old O (under none of them), a later pending tile P, the
+-- governor refusing every reveal for 120 frames: no owed box field read, sweepBoxTests unchanged (step 3 tested all
+-- 536 boxes each frame before asking the governor: 64,320 reads). Reveals allowed again: O removed.
+do
+  rebased({ { 2, 10, 10 } })
+  local O = '2_10_10'
+  local add = {}
+  for i = 0, 535 do add[#add + 1] = '0_' .. (1000 + i) .. '_1000' end
+  swap(2, 1, add)
+  far_done(2)
+  run(1, {})
+  local tbl = farfield._owedAll and farfield._owedAll() or {}
+  local n = 0
+  for _ in pairs(tbl) do n = n + 1 end
+  T.check(n == 536 and farfield.stats().groups == 1, 'c19: setup: 536 owed, the group waiting (' .. n .. ')')
+  far_remove(1, O)
+  tile(lmsg(2, 2, 50, 50)) -- P: a later pending tile (the removal is due before it)
+  noReveal = true
+  local F = { [1] = true, [2] = true, [3] = true, [4] = true, every = true }
+  local reads = 0
+  for _, e in pairs(tbl) do
+    local shadow = {}
+    for f in pairs(F) do shadow[f] = e[f]; e[f] = nil end
+    setmetatable(e, {
+      __index = function(_, k) if F[k] then reads = reads + 1; return shadow[k] end end,
+      __newindex = function(t, k, v) if F[k] then shadow[k] = v else rawset(t, k, v) end end })
+  end
+  local b0 = ctr('sweepBoxTests')
+  run(120, {})
+  T.check(reads == 0, 'c19: 120 blocked frames read no owed box (' .. reads .. ' reads)')
+  T.check(ctr('sweepBoxTests') == b0, 'c19: sweepBoxTests unchanged while blocked (' .. (ctr('sweepBoxTests') - b0) .. ')')
+  T.check(oldKept(1, O), 'c19: O kept while reveals are refused')
+  noReveal = false
+  run(1, {})
+  T.check(not oldKept(1, O), 'c19: O removed once a reveal is allowed')
+  T.check(ctr('sweepBoxTests') - b0 <= 536, 'c19: one hold test of at most 536 boxes (' .. (ctr('sweepBoxTests') - b0) .. ')')
+  for _, e in pairs(tbl) do
+    local mt = getmetatable(e)
+    if mt then
+      setmetatable(e, nil)
+      for f in pairs(F) do e[f] = mt.__index(e, f) end
+    end
+  end
 end
 
 ------------------------------------------------------------------------------------------
