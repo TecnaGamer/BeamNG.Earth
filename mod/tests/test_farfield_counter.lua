@@ -1,4 +1,4 @@
--- luajit mod/tests/test_farfield_c9.lua  (tq387 C9: the pending counter, then the carried-orphan residual groups)
+-- luajit mod/tests/test_farfield_counter.lua  (tq387 C9 stage 1: the pending main-tile counter equals a full walk; an idle frame does no walk)
 -- Stage 1: pendingMainCount is an O(1) counter of the main (not prefetch) tiles in `pending`, kept at every write of
 -- `pending` and of a pending tile's `prefetch`; it equals a full walk after any sequence of messages, frames, anchor
 -- switches (with global tiles carried), clears and colour replacements; and a frame where the sweep waits on a carried
@@ -64,7 +64,7 @@ FS.fileExists = function(_, p) return not bad[p] end
 -- 1. the counter equals a full walk after every operation (verdict test 11; DESIGN-C9 section 6)
 do
   local seed = 12345
-  local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n + 1 end
+  local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return math.floor(seed / 65536) % n + 1 end -- (the high bits: the low bits of this LCG cycle with a short period)
   local LOCALS = {}
   for i = 0, 3 do for j = 0, 2 do LOCALS[#LOCALS + 1] = { 0, i, j } end end
   local aid, ai, sess, rev = 1, 1, 'sA', 0
