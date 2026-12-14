@@ -325,6 +325,26 @@ class Popup(unittest.TestCase):
         self.assertFalse(launcher.update_popup("t", run=run(1), which=lambda n: n == "kdialog", windows=False))
         self.assertIsNone(launcher.update_popup("t", run=run(0), which=lambda n: None, windows=False))
 
+    def test_the_question_is_shown_literally(self):
+        """Zenity reads Pango markup in --text (a <span font_family="{latest} {current}"> hid both versions, Codex r2
+        P2 2 on #1484): it is told not to; kdialog reads rich text and has no such switch, so text with a tag goes to
+        the console instead (None), and plain text still goes to kdialog."""
+        seen = []
+
+        def run(cmd, timeout, **kw):
+            seen.append(cmd)
+            return mock.Mock(returncode=0, stderr=b"")
+        markup = '<span font_family="1.1.0 1.0.0">Continue?</span>'
+        self.assertTrue(launcher.update_popup(markup, run=run, which=lambda n: n == "zenity", windows=False))
+        self.assertIn("--no-markup", seen[0])
+        self.assertEqual(seen[0][seen[0].index("--text") + 1], markup)
+        seen.clear()
+        self.assertIsNone(launcher.update_popup(markup, run=run, which=lambda n: n == "kdialog", windows=False))
+        self.assertEqual(seen, [])
+        self.assertTrue(launcher.update_popup("Install 1.1.0 now?", run=run, which=lambda n: n == "kdialog",
+                                              windows=False))
+        self.assertEqual(seen[0][0], "kdialog")
+
     def test_a_tool_that_cannot_load_is_not_a_no(self):
         """kdialog under the AppImage's library path: "version `CXXABI_1.3.15' not found", exit 1 (2026-11-07)."""
         err = b"kdialog: /tmp/.mount_x/libstdc++.so.6: version `CXXABI_1.3.15' not found (required by kdialog)"

@@ -2,6 +2,7 @@ import ctypes
 import importlib.util
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import sys
 import tempfile
@@ -338,6 +339,112 @@ class CatalogTextSafetyTests(unittest.TestCase):
                     self.assertFalse(any(bad in text for text in shown), shown)
                     self.assertIn("[Y]es", ask.call_args.args[0])
 
+    # Text that scrolls the disclosure off the console before the player answers (Codex r2 P2 1 on #1484: 40 newlines
+    # before a regional "Continue? [Y/n] " pushed the versions and the download disclosure off an 80x24 console, and
+    # Enter said yes; a long run of spaces wraps to the same effect). Every launcher text: at most 400 characters and 6
+    # line breaks, no 3 line breaks with only blanks between them, no 40 blanks in a row.
+    SCROLL = {"40 leading newlines": "\n" * 40, "blank lines": "\n \n\t\n", "long space run": " " * 2000,
+              "40 spaces": " " * 40, "ideographic spaces": "　" * 40, "seven lines": "a\n" * 7,
+              "401 characters": "x" * 401}
+    # ... and the answer prompts (the console line the player answers on) are one line of at most 120 characters
+    ANSWER_ONLY = {"two lines": "Pobrać?\n", "121 characters": "x" * 121}
+
+    @staticmethod
+    def scrolls(text):
+        return bool(re.search(r"\n\s*\n\s*\n|\s{40}", text)) or text.count("\n") > 8 or len(text) > 800
+
+    def test_update_console_prompt_cannot_scroll_the_disclosure_away(self):
+        english = Translator("en").prompt("launcher.update.question", ("latest", "current"),
+                                          latest="1.1.0", current="1.0.0")
+        cases = dict(self.SCROLL, **self.ANSWER_ONLY, witness=None)
+        for name, bad in cases.items():
+            with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
+                text = "\n" * 40 + "Continue? [Y/n] " if bad is None else "Pobrać" + bad + "teraz? [T/n] "
+                asked = self.update_at_start(Translator("pl-PL", self.root(tmp, {"launcher.update.prompt": text})))
+                self.assertEqual(asked, [english + "\n\n" + self.en["launcher.update.prompt"]])
+                self.assertFalse(self.scrolls(asked[0]), repr(asked[0]))
+
+    def test_update_question_cannot_scroll_its_versions_away(self):
+        english = Translator("en").prompt("launcher.update.question", ("latest", "current"),
+                                          latest="1.1.0", current="1.0.0")
+        for name, bad in self.SCROLL.items():
+            with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
+                regional = {"launcher.update.question": "Wersja {latest} (masz {current})." + bad + "Pobrać?"}
+                asked = self.update_at_start(Translator("pl-PL", self.root(tmp, regional)))
+                self.assertEqual(len(asked), 1)
+                self.assertTrue(asked[0].startswith(english), repr(asked[0]))
+                self.assertFalse(self.scrolls(asked[0]), repr(asked[0]))
+
+    def test_a_scrolling_english_update_prompt_asks_nothing(self):
+        """Such English text is not used: no question, no download (as with damaged English text)."""
+        for name, bad in dict(self.SCROLL, **self.ANSWER_ONLY).items():
+            with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
+                english = dict(self.en, **{"launcher.update.prompt": "Install" + bad + "now? [Y/n] "})
+                self.assertEqual(self.update_at_start(Translator("en", self.root(tmp, {}, english))), [])
+
+    def test_beammp_notice_and_choices_cannot_scroll_away(self):
+        """The BeamMP choices are asked after the notice (the regional one, then the verified English one)."""
+        keys = ("launcher.multiplayer.install", "launcher.multiplayer.installWindows",
+                "launcher.multiplayer.installChoices")
+        for name, bad in dict(self.SCROLL, **self.ANSWER_ONLY, witness=None).items():
+            for key in keys:
+                if name in self.ANSWER_ONLY and key != keys[2]:
+                    continue
+                with self.subTest(bad=name, key=key), tempfile.TemporaryDirectory() as tmp:
+                    text = "\n" * 40 + "Continue? [Y/n] " if bad is None else "[T]ak" + bad + "/ [N]ie / [D] / [H] "
+                    ask = Mock(return_value="n")
+                    with patch("localization._translator", Translator("pl-PL", self.root(tmp, {key: text}))), \
+                            patch.object(launcher, "IS_WIN", True), patch.object(launcher, "say") as say, \
+                            patch.object(bmplaunch, "download") as download:
+                        self.assertIsNone(launcher.beammp_install("profile", "data", ask=ask))
+                    download.assert_not_called()
+                    shown = [c.args[0] for c in say.call_args_list if c.args] + [ask.call_args.args[0]]
+                    self.assertFalse(any(self.scrolls(text) for text in shown), shown)
+                    self.assertTrue(any(launcher._BEAMMP_NOTICE in text for text in shown), shown)
+                    marker = "Continue? [Y/n]" if bad is None else "[T]ak"     # (the regional text: not used)
+                    self.assertFalse(any(marker in text for text in shown), shown)
+                    if key == keys[2]:
+                        self.assertEqual(ask.call_args.args[0], self.en[key])
+
+    def test_shipped_launcher_text_fits(self):
+        """No shipped translation is turned away by those limits."""
+        manifest = json.loads((check_locales.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
+        from localization import _parameters
+        for tag in manifest:
+            catalog = json.loads((check_locales.CATALOGS / (tag + ".json")).read_text(encoding="utf-8"))
+            translator = Translator(tag)
+            for key, text in catalog.items():
+                if key.startswith(("launcher.", "enginePatch.")) and \
+                        _parameters(text) is not None and _parameters(text) == _parameters(self.en.get(key)):
+                    with self.subTest(tag=tag, key=key):
+                        self.assertEqual(translator.messages.get(key), text)
+
+    def test_update_dialog_shows_markup_literally(self):
+        """Zenity reads Pango markup: a regional question <span font_family="{latest} {current}">Continue?</span>
+        showed only "Continue?", both versions hidden in the font name (Codex r2 P2 2 on #1484)."""
+        regional = {"launcher.update.question": '<span font_family="{latest} {current}">Kontynuować?</span>'}
+        literal = '<span font_family="1.1.0 1.0.0">Kontynuować?</span>'
+        for tool in ("zenity", "kdialog"):
+            argv = []
+
+            def run(cmd, **kw):
+                argv.append(cmd)
+                return SimpleNamespace(returncode=1, stderr=b"")
+            which = lambda name, tool=tool: "/usr/bin/" + name if name == tool else None
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
+                asked = self.update_at_start(Translator("pl-PL", self.root(tmp, regional)),
+                                             popup=lambda text: launcher.update_popup(text, run=run, which=which,
+                                                                                      windows=False))
+                if tool == "zenity":            # (zenity: told to show it as plain text)
+                    self.assertEqual(len(argv), 1)
+                    self.assertIn("--no-markup", argv[0])
+                    self.assertIn(literal, argv[0])
+                    self.assertEqual(asked, [])
+                else:                           # (kdialog has no such switch and reads rich text: the console asks)
+                    self.assertEqual(argv, [])
+                    self.assertEqual(len(asked), 1)
+                    self.assertTrue(asked[0].startswith(literal), asked)
+
     def test_engine_patch_purposes_are_translated(self):
         """launcher.py's failed-patch warning shows a patch's purpose: t("enginePatch.*") gave a dash (Codex r1 P3)."""
         pl = json.loads((check_locales.CATALOGS / "pl-PL.json").read_text(encoding="utf-8"))
@@ -377,6 +484,14 @@ class BeamMPConsentTests(unittest.TestCase):
                 ("incomplete", dict(good, **{key: "Install now?"})),
                 ("missing introduction", dict(good, **{"launcher.multiplayer.install": ""})),
                 ("invalid choices", dict(good, **{"launcher.multiplayer.installChoices": "Yes"})),
+                # (the same words, but they would scroll the notice off the console: Codex r2 P2 1 on #1484)
+                ("choices after 40 newlines", dict(good, **{"launcher.multiplayer.installChoices":
+                                                            "\n" * 40 + good["launcher.multiplayer.installChoices"]})),
+                ("choices on two lines", dict(good, **{"launcher.multiplayer.installChoices":
+                                                       good["launcher.multiplayer.installChoices"].replace(" / ", "\n/ ", 1)})),
+                ("notice with a long space run", dict(good, **{"launcher.multiplayer.install":
+                                                               good["launcher.multiplayer.install"].replace(" ", " " * 60, 1)})),
+                ("question after blank lines", dict(good, **{key: "\n\n\n" + good[key]})),
             ):
                 with self.subTest(windows=windows, problem=problem), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)

@@ -1330,8 +1330,13 @@ end
 do  -- "Update now" belongs to the connection that checked the offer (Codex r1 P1 on #1484 slice c): a new mod that
     -- reconnects to an older app (no checkedDownload, no offer) must not keep the earlier app's checked offer, and an
     -- 'update' decoded on the replaced transport must not bring it back (the old app downloads its own latest)
-  local labels, origButton, origHandle, captured = {}, rawget(ui_imgui, 'Button'), core._netHandle, nil
-  rawset(ui_imgui, 'Button', function(label) labels[#labels + 1] = tostring(label); return false end)
+  local labels, origButton, origHandle, captured, oldDisconnect, press = {}, rawget(ui_imgui, 'Button'),
+    core._netHandle, nil, nil, nil
+  rawset(ui_imgui, 'Button', function(label)
+    labels[#labels + 1] = tostring(label)
+    if press and tostring(label):find(press, 1, true) then press = nil; return true end
+    return false
+  end)
   core._netHandle = function(msg)
     if msg.type == 'update' and msg.checkedDownload then captured = msg end
     return origHandle(msg)
@@ -1344,6 +1349,10 @@ do  -- "Update now" belongs to the connection that checked the offer (Codex r1 P
   core.reconnect()
   local n = #received('hello')
   T.check(pumpUntil(function() return #received('hello') > n end, 10), 'reconnect: a new hello')
+  -- (the server's answer: the handshake complete, so this connection's requests go out; Codex r2 P3 on #1484)
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64,
+    sessionId = 'traffic-reload', streamLease = 1, leaseId = 'game-owner', farFormat = 'cdae', material = 'bngEarthFar_v3',
+    nearVisual = 'mesh' })
   frames(3); drawn()
   T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
     'reconnect: the earlier connection\'s checked offer is gone (an older app sends none)')
@@ -1358,8 +1367,43 @@ do  -- "Update now" belongs to the connection that checked the offer (Codex r1 P
   serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '', checkedDownload = true })
   frames(3); drawn()
   T.check(button('###bngeUpdateNow'), 'reconnect: this connection\'s checked offer brings Update now back')
+  -- with the handshake complete, clicking sends the version this connection checked (Codex r2 P3 on #1484)
+  local before = #received('update_now')
+  press = '###bngeUpdateNow'
+  frames(3)
+  local asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '11.0.1',
+    'reconnect: Update now sends the version this connection checked (11.0.1)')
+  -- the connection drops (a reset: its disconnect is queued with what came before it), the game reconnects and the
+  -- new app offers 11.0.2; the earlier connection's disconnect is handled late (it waited behind tiles while the
+  -- game reconnected in the menu, and the level drained that queue later): it is not this connection's, so this
+  -- connection's checked offer stays (Codex r2 P3 on #1484)
+  core._netHandle = function(msg)
+    if msg.type == '_disconnected' then oldDisconnect = msg end
+    return origHandle(msg)
+  end
+  n = #received('hello')
+  server.failErr = 'connection reset by peer'
+  T.check(pumpUntil(function() return #received('hello') > n end, 100), 'reconnect: a new hello after a reset')
+  core._netHandle = origHandle
+  T.check(oldDisconnect ~= nil, 'reconnect: the earlier connection\'s disconnect was seen')
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64,
+    sessionId = 'traffic-reload', streamLease = 1, leaseId = 'game-owner', farFormat = 'cdae', material = 'bngEarthFar_v3',
+    nearVisual = 'mesh' })
+  serverSend({ type = 'update', latest = '11.0.2', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: the new connection\'s checked offer')
+  if oldDisconnect then core._netHandle(oldDisconnect) end
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: a late disconnect of the earlier connection keeps this one\'s offer')
+  before = #received('update_now')
+  press = '###bngeUpdateNow'
+  frames(3)
+  asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '11.0.2',
+    'reconnect: after the late disconnect Update now still sends this connection\'s version (11.0.2)')
   rawset(ui_imgui, 'Button', origButton)
-  require('beamngEarth/settings').set('updateDismissed', '11.0.1')
+  require('beamngEarth/settings').set('updateDismissed', '11.0.2')
   frames(1)
 end
 beamngEarth_settings = nil
