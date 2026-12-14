@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync, readdirSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import test from "node:test"
 import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
@@ -188,14 +188,19 @@ function deferred() {
   return { promise, resolve }
 }
 
-function runtime(t, { fetchCatalog, bridge, catalogsManifest = manifest } = {}) {
+// The locale list (catalogs.json) is served here, not through fetchCatalog, and is not in `requested`.
+// manifestFetch replaces its response.
+function runtime(t, { fetchCatalog, bridge, manifestFetch } = {}) {
   const descriptor = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/i18n.js", import.meta.url)
   const vue = "data:text/javascript,export const ref=x=>({value:x});export const computed=f=>({get value(){return f()}});export const watch=()=>()=>{}"
   const raw = readFileSync(descriptor, "utf-8")
+  const serveManifest = manifestFetch ?? (() => response(manifest))
   const source = raw.replace('from "vue"', 'from "' + vue + '"')
     .replace(/import \{ useSettings \}[^\n]+/, 'const useSettings = () => ({values:{}})')
     .replace('"./i18nCore.js"', JSON.stringify(new URL("./i18nCore.js", descriptor).href))
-    .replace(/import catalogManifest[^\n]+/, 'const catalogManifest = ' + JSON.stringify(catalogsManifest))
+    // (a static JSON import, as BeamNG's module loader evaluates it: JSON.parse of the file while dependencies load)
+    .replace(/import catalogManifest[^\n]+/, manifestFetch ? 'const catalogManifest = JSON.parse("{")'
+      : 'const catalogManifest = ' + JSON.stringify(manifest))
     .replace('fetch(ROOT', 'globalThis.__earthFetch(ROOT')
     .replaceAll("performance.now()", "globalThis.__earthNow()")
     .replaceAll("setTimeout(", "globalThis.__earthSetTimeout(")
@@ -221,6 +226,7 @@ function runtime(t, { fetchCatalog, bridge, catalogsManifest = manifest } = {}) 
   }
   globalThis.__earthFetch = (url, options) => {
     const locale = url.split("/").at(-1).slice(0, -5)
+    if (locale === "catalogs") return serveManifest(options)
     requested.push(locale)
     return fetchCatalog ? fetchCatalog(locale, options) : response(locale === "en" ? en : pl)
   }
@@ -430,7 +436,39 @@ test("an English catalog with no usable entry is read again, then the requested 
   assert.equal(ui.t("settings.language.label"), "Język interfejsu")
 })
 
-const settle =() => new Promise(resolve => setImmediate(resolve))
+test("a damaged locale list keeps the interface loading in English, then recovers the language", async t => {
+  // (Codex r1 finding 5 on #1484 slice a) a catalogs.json truncated to "{" stopped i18n.js, the settings store and
+  // every route page importing it before any fallback ran
+  let recover = false
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    manifestFetch: () => recover ? response(manifest)
+      : { ok: true, json: async () => { throw new SyntaxError("Expected property name or '}' in JSON") } },
+  })
+  const ui = await host.copy()
+  await ui.setGameLocale("pl_PL")
+  assert.deepEqual(ui.languageOptions.value.map(option => option.value), ["en"])
+  assert.equal(ui.localizationReport().active, "en")
+  assert.equal(ui.t("settings.language.label"), "Interface language")
+  assert.match(ui.localizationReport().issues.join("\n"), /catalogs/)
+  recover = true
+  host.advance()
+  await settle()
+  await ui.setGameLocale("pl_PL")
+  assert.deepEqual(ui.languageOptions.value.map(option => option.value).sort(), Object.keys(manifest).sort())
+  assert.equal(ui.localizationReport().active, "pl-PL")
+  assert.equal(ui.t("settings.language.label"), "Język interfejsu")
+  assert.deepEqual(host.requested, ["en", "pl-PL"])
+})
+
+test("no UI module imports a JSON file (BeamNG's loader parses it before any fallback can run)", () => {
+  const folder = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/", import.meta.url)
+  for (const name of readdirSync(folder).filter(name => /\.(js|vue)$/.test(name))) {
+    assert.doesNotMatch(readFileSync(new URL(name, folder), "utf8"), /^\s*import\b[^\n]*\.json["']/m, name)
+  }
+})
+
+function settle() { return new Promise(resolve => setImmediate(resolve)) }
 
 for (const [label, failure] of [
   ["404", () => ({ ok: false, status: 404 })],
