@@ -1,6 +1,7 @@
 """airportgrade: runways graded into a DEM sampler. Away from airports the DEM bit for bit; on a runway the
 graded field (runwaygeom), the same whichever box asks first (plans per group, cached); the wrapped DEM
 (far tiles) gives the same heights as apply."""
+import ast
 import sys
 import unittest
 from pathlib import Path
@@ -1253,6 +1254,203 @@ class PolicySplitTest(unittest.TestCase):
         self.assertNotEqual(k1, k2)
         self.assertNotEqual(farrestore.key(k1, 256, 20), farrestore.key(k2, 256, 20))
 
+
+
+# ---- THE REGISTRY (design2 review finding 3; third option, step 7) -------------------------------------------------
+# Every kept item of the revisit cache, found by its call sites (ast, not a grep of literals), and its airport policy.
+# Policies: "R"    its key holds the whole snapshot's ground rules (blockworker._ground_rules / Server.ground_rules:
+#                  the airport snapshot is in them), so it is built again when the weekly OurAirports snapshot changes;
+#           "tag"  its key holds the exact per-group airport tag of the box it really reads (blockworker._airport_area,
+#                  _far_key / _far_global_key's last part, Server._far_tex_tag), or inherits one through its base key;
+#           "none" it reads no airport ground (the reason says why).
+# CHAIN-HOLDING KINDS ARE R: a kind that keeps anything a bridge chain solved (the chains read airport ground anywhere
+# along a bridge, outside every box) may never be "tag": no box's tag covers what a chain read.
+AIRPORT_POLICY = {}
+
+# The call sites, (file, the function they stand in (dotted, "<module>" at the top), op, kind): a new site of a known
+# kind must be listed here too, so a new store or key is looked at once. revisit.store / .key / .format_key and
+# farrestore.keep / .key (farfin: farrestore.KIND).
+STORE_SITES = set()
+
+
+def _server_dir():
+    return Path(__file__).resolve().parents[1]
+
+
+_REGISTRY_OPS = {"revisit": ("store", "key", "format_key"), "farrestore": ("keep", "key")}
+
+
+def _module_consts(tree):
+    """{NAME: "text"} of a module's top-level string constants (KIND = "paint")."""
+    out = {}
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    out[t.id] = n.value.value
+    return out
+
+
+def _calls_named(tree, name):
+    """Every call of the plain function name in tree."""
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name]
+
+
+def _function(tree, name):
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
+            return n
+    return None
+
+
+def _revisit_tile_kinds(trees):
+    """blockworker._revisit_tile's kind is its callers' first argument: each a literal, or "<non-literal>"."""
+    out = set()
+    for c in _calls_named(trees["blockworker.py"], "_revisit_tile"):
+        a = c.args[0] if c.args else None
+        out.add(a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else "<non-literal>")
+    return out
+
+
+def _far_geo_kinds(trees):
+    """blockworker.far_geo's kind: those far_geo_zoom knows (any other raises KeyError there) and FAR_GEO's."""
+    out = set()
+    fn = _function(trees["blockworker.py"], "far_geo_zoom")
+    for n in ast.walk(fn) if fn is not None else ():
+        if isinstance(n, ast.Dict):
+            out |= {k.value if isinstance(k, ast.Constant) else "<non-literal>" for k in n.keys}
+    for n in trees["blockworker.py"].body:
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FAR_GEO" for t in n.targets):
+            out |= {k.value if isinstance(k, ast.Constant) else "<non-literal>" for k in n.value.keys}
+    return out or {"<unresolved>"}
+
+
+# A site whose kind is a variable, (file, function): how its kinds are found (from the code, not written down here).
+_VARIABLE_KIND_SITES = {("blockworker.py", "_revisit_tile"): _revisit_tile_kinds,
+                        ("blockworker.py", "far_geo"): _far_geo_kinds}
+
+
+class _SiteFinder(ast.NodeVisitor):
+    def __init__(self, aliases):
+        self.aliases, self.stack, self.out = aliases, [], []
+
+    def _scoped(self, node):
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _scoped
+
+    def visit_Call(self, node):
+        f = node.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in self.aliases:
+            mod = self.aliases[f.value.id]
+            if f.attr in _REGISTRY_OPS[mod]:
+                self.out.append((".".join(self.stack) or "<module>", mod, f.attr, node))
+        self.generic_visit(node)
+
+
+def _parsed_server():
+    trees = {}
+    for p in sorted(_server_dir().glob("*.py")):
+        trees[p.name] = ast.parse(p.read_text(encoding="utf-8"), str(p))
+    return trees
+
+
+def _registry_scan():
+    """(sites, problems): sites [(file, function, op, kind, call node)] of every revisit store/key/format_key and
+    farrestore keep/key call in server/*.py; problems: what the scan cannot follow (a from-import of those names, a
+    variable kind no resolver knows)."""
+    trees = _parsed_server()
+    consts = {f: _module_consts(t) for f, t in trees.items()}
+    fin_kind = consts.get("farrestore.py", {}).get("KIND", "<unresolved farrestore.KIND>")
+    sites, problems = [], []
+    for fname, tree in trees.items():
+        aliases = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name in _REGISTRY_OPS:
+                        aliases[a.asname or a.name] = a.name
+            elif isinstance(n, ast.ImportFrom) and n.module in _REGISTRY_OPS:
+                for a in n.names:
+                    if a.name in _REGISTRY_OPS[n.module] or a.name == "*":
+                        problems.append(f"{fname}:{n.lineno}: from {n.module} import {a.name} (call it as "
+                                        f"{n.module}.{a.name}, so the registry test sees it)")
+        if fname in _REGISTRY_OPS:
+            aliases.setdefault(fname[:-3], fname[:-3])     # (its own module name is not imported in itself)
+        finder = _SiteFinder(aliases)
+        finder.visit(tree)
+        for qual, mod, op, call in finder.out:
+            if mod == "farrestore":
+                kinds = {fin_kind}
+            else:
+                i = 1 if op == "store" else 0
+                e = next((kw.value for kw in call.keywords if kw.arg == "kind"),
+                         call.args[i] if len(call.args) > i else None)
+                if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                    kinds = {e.value}
+                elif isinstance(e, ast.Name) and e.id in consts[fname]:
+                    kinds = {consts[fname][e.id]}
+                elif (fname, qual) in _VARIABLE_KIND_SITES:
+                    kinds = _VARIABLE_KIND_SITES[(fname, qual)](trees)
+                else:
+                    problems.append(f"{fname}:{call.lineno} {qual}: {mod}.{op} with a kind the test cannot follow "
+                                    f"({ast.unparse(e) if e is not None else None}): add a resolver to "
+                                    f"_VARIABLE_KIND_SITES")
+                    continue
+            for kind in sorted(kinds):
+                sites.append((fname, qual, f"{mod}.{op}", kind, call))
+    return sites, problems
+
+
+class StoreRegistryTest(unittest.TestCase):
+    """The registry (design2 review finding 3, the third option's step 7): EVERY revisit kind kept in server/*.py,
+    found by its call sites (revisit.store / key / format_key, farrestore.keep / key; ast, variable kinds followed
+    to their callers), is listed in AIRPORT_POLICY with a policy ("R", "tag", "none") and a one-line reason, and every
+    call site in STORE_SITES. A new store or key, or a new kind, fails here until someone writes down whether it reads
+    airport ground and how its key moves with it. Chain-holding kinds are R."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sites, cls.problems = _registry_scan()
+
+    def test_the_scan_follows_every_site(self):
+        self.assertEqual(self.problems, [])
+        self.assertGreater(len(self.sites), 30)        # (the scan found the sites at all: about 50 at this writing)
+        for kinds in (_revisit_tile_kinds(_parsed_server()), _far_geo_kinds(_parsed_server())):
+            self.assertFalse({k for k in kinds if k.startswith("<")}, kinds)
+
+    def test_every_site_is_listed(self):
+        found = {s[:4] for s in self.sites}
+        missing = sorted(found - STORE_SITES)
+        self.assertEqual(missing, [], "call sites not in STORE_SITES (list them, and their kind in AIRPORT_POLICY)")
+        stale = sorted(STORE_SITES - found)
+        self.assertEqual(stale, [], "STORE_SITES entries no call site matches any more (take them out)")
+
+    def test_every_kind_has_a_policy(self):
+        kinds = {s[3] for s in self.sites}
+        self.assertEqual(sorted(kinds - set(AIRPORT_POLICY)), [], "kinds with no airport policy")
+        self.assertEqual(sorted(set(AIRPORT_POLICY) - kinds), [], "policies for kinds nothing keeps any more")
+        for kind, (policy, reason) in AIRPORT_POLICY.items():
+            self.assertIn(policy, ("R", "tag", "none"), kind)
+            self.assertTrue(isinstance(reason, str) and reason.strip() and "\n" not in reason, kind)
+
+    def test_policies_show_in_the_keys(self):
+        """Each key site of an R kind names the ground rules; of a tag kind, a tag function (farfin: its base key's,
+        PolicySplitTest checks it moves with the tag)."""
+        tagfns = ("_airport_area", "_far_key", "_far_global_key", "_far_tex_tag")
+        bad = []
+        for fname, qual, op, kind, call in self.sites:
+            if op.endswith(".store") or op.startswith("farrestore.") or kind not in AIRPORT_POLICY:
+                continue
+            text = ast.unparse(call)
+            policy = AIRPORT_POLICY[kind][0]
+            if policy == "R" and "ground_rules" not in text:
+                bad.append((fname, call.lineno, kind, "R without ground_rules"))
+            if policy == "tag" and kind != "farfin" and not any(t in text for t in tagfns):
+                bad.append((fname, call.lineno, kind, "tag without a tag function"))
+        self.assertEqual(bad, [])
 
 if __name__ == "__main__":
     unittest.main()
