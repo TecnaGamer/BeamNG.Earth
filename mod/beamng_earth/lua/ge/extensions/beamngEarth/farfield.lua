@@ -1896,9 +1896,13 @@ local function underOwed(o)
   end
   return false, tests
 end
--- Step 3: the far_remove r of an old tile under an owed box is consumed and the tile kept (true).
+-- Step 3: the far_remove r of an old tile under an owed box is consumed and the tile kept (true). Asked only once the
+-- governor allows the reveal (a blocked frame tests no box); its box tests count in sweepBoxTests.
 local function owedHolds(r)
-  if not (r.oldKey and next(owed) ~= nil and old[r.oldKey] == r.inst and underOwed(r.inst)) then return false end
+  if not (r.oldKey and next(owed) ~= nil and old[r.oldKey] == r.inst) then return false end
+  local held, tests = underOwed(r.inst)
+  counters.sweepBoxTests = (counters.sweepBoxTests or 0) + tests
+  if not held then return false end
   counters.owedHeld = (counters.owedHeld or 0) + 1
   oldHeld = true
   return true
@@ -2008,9 +2012,9 @@ function M.update(gov, dt, cam, player, urgentImports)
     while rH <= rT and (removals[rH].seq < due or removals[rH].inst.doomed) do
       local r = removals[rH]
       if r.inst.doomed then -- (nothing to do)
-      elseif owedHolds(r) then -- (kept)
+      elseif not gov:try('reveal') then break -- (before the owed boxes: a blocked frame tests none)
+      elseif owedHolds(r) then -- (kept: the reveal granted goes unused)
       else
-        if not gov:try('reveal') then break end
         local t1 = now()
         if r.oldKey then
           if old[r.oldKey] == r.inst then old[r.oldKey] = nil; oldCount = oldCount - 1 end
