@@ -124,18 +124,25 @@ export function chooseLanguage(value) {
   if (typeof value !== "string") return
   if (value !== "auto" && !Object.hasOwn(registry.value, value)) return
   // Route only registered locale identifiers to Lua and serialize successive writes.
+  const write = ++shared.writes
   const save = () => new Promise(resolve => {
     const api = window.bngApi
     if (!api?.engineLua) return resolve(false)
-    const timeout = setTimeout(() => resolve(false), 3000)
+    let late = false
+    const timeout = setTimeout(() => {
+      late = true
+      resolve(false)
+    }, 3000)
     const finish = result => {
       clearTimeout(timeout)
+      // A save Lua confirms after the deadline (a backgrounded game) still holds there: shown here too, unless a
+      // newer choice has replaced it since.
+      if (late && result === true && write === shared.writes) void receivePreference(value)
       resolve(result === true)
     }
     try { api.engineLua(`beamngEarth_settings and beamngEarth_settings.uiSetLanguage("${value}")`, finish) }
     catch { finish(false) }
   })
-  shared.writes++
   let applied
   shared.persistence = shared.persistence.then(save).then(ok => {
     if (ok) applied = receivePreference(value)
