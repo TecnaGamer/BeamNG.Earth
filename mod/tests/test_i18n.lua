@@ -5,9 +5,10 @@ os.time = function() return clock end
 Lua = { getSelectedLanguage = function() return game end }
 local messages = {
   ['catalogs.json'] = {en = {name = 'English'}, pl = {name = 'Polski'}, ['pl-PL'] = {name = 'Polski (PL)', aliases = {'pl'}}},
-  ['en.json'] = {greeting = 'Hello {name}', base = 'English', files = {one = '{count} file', other = '{count} files'}},
-  ['pl.json'] = {base = 'Po polsku'},
-  ['pl-PL.json'] = {greeting = 'Cześć {name}', base = 'Niepoprawne {value}',
+  ['en.json'] = {['test.greeting'] = 'Hello {name}', ['test.base'] = 'English',
+    ['test.files'] = {one = '{count} file', other = '{count} files'}},
+  ['pl.json'] = {['test.base'] = 'Po polsku'},
+  ['pl-PL.json'] = {['test.greeting'] = 'Cześć {name}', ['test.base'] = 'Niepoprawne {value}',
     files = {one = '{count} plik', few = '{count} pliki', many = '{count} plików', other = '{count} pliku'}},
 }
 function jsonReadFile(path)
@@ -24,15 +25,15 @@ end
 local i18n = require('beamngEarth/i18n')
 assert(i18n.preference() == 'auto')
 assert(i18n.language() == 'pl-PL')
-assert(i18n.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
-assert(i18n.t('base') == 'Po polsku')
+assert(i18n.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+assert(i18n.t('test.base') == 'Po polsku')
 for count, expected in pairs({[1] = 'plik', [2] = 'pliki', [5] = 'plików', [21] = 'plików', [22] = 'pliki'}) do
-  assert(i18n.t('files', { count = count }) == count .. ' ' .. expected)
+  assert(i18n.t('test.files', { count = count }) == count .. ' ' .. expected)
 end
-assert(i18n.t('greeting') == 'Cześć —')
+assert(i18n.t('test.greeting') == 'Cześć —')
 assert(i18n.setPreference('en') and writes == 1)
 assert(not i18n.setPreference('../no'))
-assert(i18n.t('base') == 'English')
+assert(i18n.t('test.base') == 'English')
 local reloaded = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
 assert(reloaded.preference() == 'en')
 assert(reloaded.setPreference('auto'))
@@ -43,8 +44,8 @@ game = 'pl_PL'
 local polish, english = messages['pl-PL.json'], messages['en.json']
 messages['pl-PL.json'] = false
 local damaged = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
-assert(damaged.t('greeting', { name = 'Łódź' }) == 'Hello Łódź')
-assert(damaged.t('missing') == '—')
+assert(damaged.t('test.greeting', { name = 'Łódź' }) == 'Hello Łódź')
+assert(damaged.t('test.missing') == '—')
 assert(#damaged.report().issues == 2)
 local failedReads = reads['pl-PL.json']
 messages['pl-PL.json'] = polish
@@ -53,44 +54,59 @@ assert(reads['pl-PL.json'] == failedReads)
 clock = clock + 3
 damaged.gameLanguageChanged()
 assert(reads['pl-PL.json'] == failedReads + 1)
-assert(damaged.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+assert(damaged.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 -- (Codex r1 P2-9 on #1484) a nonempty regional catalog with no usable message is a failed read, not a loaded one:
 -- English now, and the file is read again after the cooldown
-messages['pl-PL.json'] = { greeting = 'Cześć {user}', base = 'Złe {value}', files = 'pliki', unknown = 'x' }
+messages['pl-PL.json'] = { ['test.greeting'] = 'Cześć {user}', ['test.base'] = 'Złe {value}', ['test.files'] = 'pliki',
+  unknown = 'x' }
 local unusable = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
-assert(unusable.t('greeting', { name = 'Łódź' }) == 'Hello Łódź')
+assert(unusable.t('test.greeting', { name = 'Łódź' }) == 'Hello Łódź')
 local unusableReads = reads['pl-PL.json']
 messages['pl-PL.json'] = polish
 clock = clock + 3
 unusable.gameLanguageChanged()
 assert(reads['pl-PL.json'] == unusableReads + 1, 'an unusable catalog is read again after the cooldown')
-assert(unusable.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+assert(unusable.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 messages['en.json'] = false
 local missingBase = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
-assert(missingBase.t('greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
+assert(missingBase.t('test.greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
 messages['en.json'] = english
 clock = clock + 3
 missingBase.gameLanguageChanged()
-assert(missingBase.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+assert(missingBase.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 -- (Codex r1 finding 4 on #1484 slice a) English needs a usable message of its own: a nonempty English catalog with none
 -- is a failed read, read again after the cooldown, and the selected language is then checked against the recovered one
-messages['en.json'] = { greeting = false }
+messages['en.json'] = { ['test.greeting'] = false }
 local unusableBase = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
-assert(unusableBase.t('greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
+assert(unusableBase.t('test.greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
 local unusableBaseReads, unusableRegionalReads = reads['en.json'], reads['pl-PL.json']
 messages['en.json'] = english
 clock = clock + 3
 unusableBase.gameLanguageChanged()
 assert(reads['en.json'] == unusableBaseReads + 1, 'an unusable English catalog is read again after the cooldown')
 assert(reads['pl-PL.json'] > unusableRegionalReads, 'the selected language is read again against the recovered English')
-assert(unusableBase.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+assert(unusableBase.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+-- (Codex r2 finding 3 on #1484 slice a) a host's error reply is no English catalog either: its entries must have the
+-- catalogs' key form (as in Vue's i18nCore), not only a well-formed string checked against itself
+for _, reply in ipairs({ { error = 'temporary' }, { 'temporary' }, { ['Error message'] = 'x', ['test.'] = 'x',
+  ['Test.help'] = 'x', ['test..help'] = 'x', ['test.help.'] = 'x', ['test.h-lp'] = 'x' } }) do
+  messages['en.json'] = reply
+  local hostError = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+  assert(hostError.t('test.greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
+  local hostErrorReads = reads['en.json']
+  messages['en.json'] = english
+  clock = clock + 3
+  hostError.gameLanguageChanged()
+  assert(reads['en.json'] == hostErrorReads + 1, 'an English host error reply is read again after the cooldown')
+  assert(hostError.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+end
 
 local manifest = messages['catalogs.json']
 messages['catalogs.json'] = nil
 local boot = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
 assert(boot.language() == 'en' and not boot.setPreference('pl-PL'))
 local missingReads, revision = reads['catalogs.json'], boot.revision
-for _ = 1, 25 do assert(boot.t('base') == 'English') end
+for _ = 1, 25 do assert(boot.t('test.base') == 'English') end
 assert(reads['catalogs.json'] == missingReads and boot.revision == revision)
 clock = clock + 3
 messages['catalogs.json'] = {en = false, ['pl-PL'] = {name = 'Polish'}}
@@ -100,7 +116,7 @@ messages['catalogs.json'] = manifest
 assert(boot.language() == 'en')
 clock = clock + 3
 assert(boot.language() == 'pl-PL' and boot.revision > revision)
-assert(boot.setPreference('pl-PL') and boot.t('greeting', {name = 'city'}) == 'Cześć city')
+assert(boot.setPreference('pl-PL') and boot.t('test.greeting', {name = 'city'}) == 'Cześć city')
 local readsOnRecovery = reads['pl-PL.json']
 clock = clock + 3
 boot.gameLanguageChanged()
@@ -135,11 +151,11 @@ for _, case in ipairs(regional) do
   for _, form in pairs(counts) do forms[form] = '{count}/' .. form end
   forms.other = '{count}/other'
   messages['catalogs.json'][tag] = {name = tag, aliases = aliases}
-  messages[tag .. '.json'] = {files = forms}
+  messages[tag .. '.json'] = {['test.files'] = forms}
 end
-messages['es-ES.json'].base = 'Sibling'
-messages['pt-BR.json'].base = 'Sibling'
-messages['zh-Hans.json'].base = 'Sibling'
+messages['es-ES.json']['test.base'] = 'Sibling'
+messages['pt-BR.json']['test.base'] = 'Sibling'
+messages['zh-Hans.json']['test.base'] = 'Sibling'
 
 local multilingual = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
 assert(multilingual.setPreference('auto'))
@@ -149,10 +165,10 @@ for _, case in ipairs(regional) do
   multilingual.gameLanguageChanged()
   assert(multilingual.language() == tag, gameTag)
   for count, form in pairs(counts) do
-    assert(multilingual.t('files', {count = count}) == count .. '/' .. form, tag .. '/' .. count)
+    assert(multilingual.t('test.files', {count = count}) == count .. '/' .. form, tag .. '/' .. count)
   end
   if tag == 'es-419' or tag == 'pt-PT' or tag == 'zh-Hant' then
-    assert(multilingual.t('base') == 'English', tag)
+    assert(multilingual.t('test.base') == 'English', tag)
   end
 end
 assert(multilingual.setPreference('pt-PT'))
@@ -172,7 +188,9 @@ for _, text in ipairs({'Hello', 'Łódź', '日本語', 'Привет', 'مرح�
 end
 for _, text in ipairs({'', '   ', '—', '…', ' ... !!! ', '\226\128\139', '\227\133\164', '\225\133\159\225\133\160',
   '\239\190\160', '\194\173', '\239\187\191', '\226\160\128', '\240\159\153\130', '\227\133\164\226\128\139 \194\173',
-  '\255\254', '\204\129\204\129'}) do
+  '\255\254', '\204\129\204\129',
+  -- (Codex r2 finding 1: U+30FB KATAKANA MIDDLE DOT x3, U+3099 a combining mark, U+00B7, U+2E3A, U+FF5E)
+  '\227\131\187\227\131\187\227\131\187', '\227\130\153', '\194\183', '\226\184\186', '\239\189\158'}) do
   assert(not multilingual.readable(text), text)
 end
 assert(not multilingual.readable(nil) and not multilingual.readable(3))
@@ -181,6 +199,14 @@ for _, shown in ipairs({'…', '\226\128\139', '\227\133\164', ' — ', '\226\12
   guarded.t = function() return shown end
   assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Kept 90 days', shown)
 end
+for _, shown in ipairs({'\227\131\187\227\131\187\227\131\187', '\227\130\153',
+  -- (Codex r2 finding 2: the untranslated key with an invisible or blank suffix or prefix is still the key)
+  'report.upload.privacy\226\128\139', '\239\187\191report.upload.privacy', 'report.upload.privacy\227\128\128',
+  ' report.upload.privacy\194\173 '}) do
+  guarded.t = function() return shown end
+  assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Kept 90 days', shown)
+end
+assert(not guarded.readable('welcome.x\226\128\139', 'welcome.x') and guarded.readable('welcome.x', 'other.key'))
 guarded.t = function() return 'Przechowywane 90 dni' end
 assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Przechowywane 90 dni')
 guarded.t = function() return '保存期間は90日' end

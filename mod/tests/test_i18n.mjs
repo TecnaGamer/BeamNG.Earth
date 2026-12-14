@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
-import { spawnSync } from "node:child_process"
 import test from "node:test"
 import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 import * as i18nCore from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
@@ -84,10 +83,22 @@ test("one readability rule: a letter or digit that is not a filler or an invisib
     assert.equal(readable(text), false, JSON.stringify(text))
   }
   assert.equal(readable("settings.x", "settings.x"), false, "the key itself is not a translation")
+  // (Codex r2 finding 1: Japanese punctuation and a lone combining mark show no wording either; Lua agrees on every code
+  // point, server/tests/test_i18n_readable.py)
+  for (const text of ["・・・", "\u3099", "\u00b7", "\u2e3a", "\uff5e"]) assert.equal(readable(text), false, text)
+  // (Codex r2 finding 2: the untranslated key with an invisible or blank prefix or suffix is still the key)
+  for (const text of ["welcome.x\u200b", "\ufeffwelcome.x", "welcome.x\u3000", " welcome.x\u00ad "]) {
+    assert.equal(readable(text, "welcome.x"), false, JSON.stringify(text))
+  }
+  assert.equal(readable("welcome.x", "other.key"), true)
   const ui = createTranslator({ en: {}, "pl-PL": {} }, { "test.privacy": "Kept 90 days" })
   assert.equal(ui.load("pl-PL", { "test.privacy": "ㅤ" }), true)
   ui.select("pl-PL")
   assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Kept 90 days")
+  for (const text of ["・・・", "test.privacy\u200b"]) {
+    ui.load("pl-PL", { "test.privacy": text })
+    assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Kept 90 days", JSON.stringify(text))
+  }
   ui.load("pl-PL", { "test.privacy": "Przechowywane 90 dni" })
   assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Przechowywane 90 dni")
 })
@@ -105,28 +116,14 @@ test("Polish CLDR rules and the language of the fallback message", () => {
   assert.equal(ui.t("hud.loading.files", { count: 22 }), "downloading 22 files")
 })
 
-test("the quality gate requires every registered locale to be complete", () => {
-  // (Codex r1 P3 on #1484: the gate required only pl-PL)
-  const root = new URL("../../", import.meta.url)
-  const gate = readFileSync(new URL("tools/quality_gate.py", root), "utf-8")
+test("the quality gate requires every registered locale and runs the validator's and the readability tests", () => {
+  // (Codex r1 P3 on #1484: the gate required only pl-PL; r2 P3: the validator's mutation tests were spawned from here
+  // through "python3" and passed silently without it, so the gate runs them itself with its own Python, as it runs the
+  // Lua/Vue readability agreement test, Codex r2 finding 1)
+  const gate = readFileSync(new URL("../../tools/quality_gate.py", import.meta.url), "utf-8")
   assert.match(gate, /"tools\/check_locales\.py", "--require-all"/)
-  const run = spawnSync(process.env.PYTHON || "python3", ["tools/check_locales.py", "--require-all", "--format", "json"],
-    { cwd: root, encoding: "utf-8" })
-  if (run.error?.code === "ENOENT") return
-  assert.equal(run.status, 0, run.stdout + run.stderr)
-  const result = JSON.parse(run.stdout)
-  assert.deepEqual(Object.keys(result.locales).sort(), Object.keys(manifest).sort())
-  for (const locale of Object.values(result.locales)) assert.deepEqual(locale.missing, [])
-})
-
-test("the locale validator's own tests pass: deleted used keys in any code form, exact placeholders", () => {
-  // (Codex r1 finding 7 and P3 on #1484: keys used through lookup tables and wrappers, a stray %s; the quality gate
-  // runs this file, so the Python mutation tests run with it)
-  const root = new URL("../../", import.meta.url)
-  const run = spawnSync(process.env.PYTHON || "python3", ["-B", "server/tests/test_check_locales_tool.py"],
-    { cwd: root, encoding: "utf-8" })
-  if (run.error?.code === "ENOENT") return
-  assert.equal(run.status, 0, run.stdout + run.stderr)
+  const modules = /MODULES = \(([\s\S]*?)\n\)/.exec(gate)?.[1] ?? ""
+  for (const name of ["test_check_locales_tool", "test_i18n_readable"]) assert.match(modules, new RegExp(`"${name}"`), name)
 })
 
 test("all bundled Polish messages load without fallback", () => {
@@ -642,12 +639,13 @@ test("English startup retries are bounded and unmount cancels the next retry", a
 test("welcome: a catalog consent text with no letter or digit is replaced by the built-in English one", () => {
   // (Codex r1 P2-2 on #1484) a punctuation-only telemetry summary must not pass as the disclosure the player agrees to;
   // (Codex r1 P2-3 on slice a) nor an invisible one: U+3164 (Hangul Filler) is a \p{L} letter that shows nothing
+  // (Codex r2 finding 2) nor the untranslated key with a zero-width space after it
   const raw = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthWelcome.vue", import.meta.url), "utf-8")
   const script = raw.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "")
   const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
                            "watchPostEffect", "setInterval", "clearInterval", "confirmationShown", "window", "Date",
                            "readable", `${script}\nreturn { get copy() { return consentCopy.value } }`)
-  const garbage = { "welcome.beamNGEarthCanSendSmall": "ㅤ", "welcome.anonymousStatistics": "—?—",
+  const garbage = { "welcome.beamNGEarthCanSendSmall": "welcome.beamNGEarthCanSendSmall\u200b", "welcome.anonymousStatistics": "—?—",
     "welcome.everythingWeCollectAndWhy": " ... !!! ", "welcome.performanceData": "​ㅤ­",
     "welcome.usageStatistics": "Statystyki 2" }
   const view = run(key => garbage[key] ?? "—", value => ({ value }), value => value,
