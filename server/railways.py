@@ -624,12 +624,13 @@ SEG_HITS_PAIRS = 1 << 18    # segment pairs _seg_hits tests at once (its arrays 
 
 
 def _seg_hits(a, b):
-    """Arc positions along polyline a where it crosses polyline b (proper segment intersections). Every segment of b
-    at once per run of a's segments, the hits in the order the loop over both gave them (a's segment, then b's), the
-    same products per pair. Pure."""
+    """Arc positions in (a segment, b segment) order. Cull disjoint runs for large products."""
     n, m = len(a) - 1, len(b) - 1
     if n < 1 or m < 1:
         return []
+    if n * m > SEG_HITS_PAIRS:
+        fast.require(700, "rail_seg_hits")
+        return fast._ef.rail_seg_hits(np.asarray(a, np.float64), np.asarray(b, np.float64))
     out = []
     sa = _arc(a)
     q, t = b[:-1], b[1:] - b[:-1]

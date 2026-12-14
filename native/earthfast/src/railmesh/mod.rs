@@ -2,6 +2,7 @@
 //! Read ground in the same batches, keep original part indices across retries, and publish
 //! furniture and crossing ownership only after accepting the mesh.
 mod furniture;
+mod hits;
 mod mesh;
 mod obstacles;
 mod profile;
@@ -762,6 +763,7 @@ fn rail_tile_mesh<'p>(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rail_visible_runs, m)?)?;
     m.add_function(wrap_pyfunction!(rail_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(hits::rail_seg_hits, m)?)?;
     m.add_function(wrap_pyfunction!(rail_left, m)?)?;
     obstacles::register(m)?;
     furniture::register(m)?;
