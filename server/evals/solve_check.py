@@ -199,6 +199,9 @@ def one(name, anchor, at, aid, cache, answers=None):
 
 
 def run(js, cache, timeout, answers=None, log=print):
+    if os.path.join(SERVER, "tests") not in sys.path:
+        sys.path.insert(0, os.path.join(SERVER, "tests"))
+    import runguard
     out = {}
     for name, anchor, at, aid in js:
         t0 = time.time()
@@ -207,8 +210,10 @@ def run(js, cache, timeout, answers=None, log=print):
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=SERVER)
             line = [ln for ln in p.stdout.splitlines() if ln.startswith("SOLVE_CHECK ")]
+            crash = runguard.crash_name(p.returncode)
             r = json.loads(line[-1][len("SOLVE_CHECK "):]) if line else dict(
-                status="error", failures=[(p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]])
+                status="error", failures=["crashed: %s" % crash] if crash else
+                [(p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]])
         except subprocess.TimeoutExpired:
             r = dict(status="timeout", failures=["no result in %.0f s" % timeout])
         r.setdefault("seconds", round(time.time() - t0, 1))
@@ -241,6 +246,8 @@ def main(argv=None):
     js = junctions(a.junctions, set(a.only.split(",")) if a.only else None)
     sys.path.insert(0, os.path.join(SERVER, "tests"))
     import heavylock
+    import runguard
+    runguard.guard()            # (a junction's process crashes silently, named below, and ends with this one, #568)
     with heavylock.held("solve_check: %d eval areas" % len(js)):
         got = run(js, a.cache, a.timeout, a.answers)
     if a.out:
