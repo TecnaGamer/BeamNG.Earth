@@ -1,9 +1,10 @@
-"""One definition of "readable" catalog text for both runtimes (Codex r2 finding 1 on #1484 slice a): Lua's
-i18n.readable and Vue's i18nCore readable must agree on EVERY code point 0..0x10FFFF (surrogates excluded), both on
-"is a letter or digit that shows" and on "is blank" (invisible or a space: dropped before a text is compared with its
-own key, finding 2). Lua runs in LuaJIT through lupa, the Vue module in Node; both read the tables that
-tools/gen_i18n_readable.mjs generates from Node's Unicode data, and those files must be what it generates today
-(checked when this Node has the files' Unicode version; Python's unicodedata has no Default_Ignorable_Code_Point).
+"""One definition of the catalog text rules for both runtimes (Codex r2 finding 1, r3 findings 2 and 3 on #1484 slice
+a): Lua's i18n.lua and Vue's i18nCore.js must agree on EVERY code point 0..0x10FFFF (surrogates excluded) for every rule
+they share: readable (a letter or digit that shows), blank (shows nothing), the key comparison's strip (all but letters,
+digits and ".", so nothing can disguise an untranslated key) and a language tag's trim (ASCII spaces). Lua runs in
+LuaJIT through lupa, the Vue module in Node; both read the tables that tools/gen_i18n_readable.mjs generates from Node's
+Unicode data, and those files must be what it generates today (checked when this Node has the files' Unicode version;
+Python's unicodedata has no Default_Ignorable_Code_Point).
 
 Run: cd server && python -m unittest tests.test_i18n_readable (the quality gate runs it)."""
 import os
@@ -19,7 +20,9 @@ CORE = ROOT / "mod/beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 GENERATOR = ROOT / "tools/gen_i18n_readable.mjs"
 GATE = os.environ.get("BNGE_QUALITY_GATE") == "1"
 
-# Both sides print "<readable ranges>|<blank ranges>", each range "first-last" (decimal), comma separated.
+# Both sides print, "|" separated, the code points that are: readable (a letter or digit that shows); blank (shows
+# nothing: not visible); stripped when a text is compared with its key (all but letters, digits and "."); kept by a
+# language tag's trim (as "<cp>en" still normalizes). Each range "first-last" (decimal), comma separated.
 LUA = r"""
 local i18n = require('beamngEarth/i18n')
 local char, floor = string.char, math.floor
@@ -39,11 +42,13 @@ local function ranges(test)
   return table.concat(out, ',')
 end
 return ranges(function(s) return i18n.readable(s) end) .. '|'
-  .. ranges(function(s) return not i18n.readable('a' .. s, 'a') end)
+  .. ranges(function(s) return not i18n.visible(s) end) .. '|'
+  .. ranges(function(s) return i18n.untranslated('a' .. s, 'a') end) .. '|'
+  .. ranges(function(s) return i18n.normalize(s .. 'en') ~= '' end)
 """
 
 NODE = r"""
-const { readable } = await import(process.argv[1])
+const { readable, visible, untranslated, normalizeLocale } = await import(process.argv[1])
 function ranges(test) {
   const out = []
   let start = -1
@@ -54,8 +59,12 @@ function ranges(test) {
   }
   return out.join(",")
 }
-process.stdout.write(ranges(s => readable(s)) + "|" + ranges(s => !readable("a" + s, "a")))
+process.stdout.write([ranges(s => readable(s)), ranges(s => !visible(s)), ranges(s => untranslated("a" + s, "a")),
+  ranges(s => normalizeLocale(s + "en") !== "")].join("|"))
 """
+
+
+PREDICATES = ("readable", "blank", "key strip", "tag trim")
 
 
 def node():
@@ -94,12 +103,14 @@ def parse(text):
 class Agreement(unittest.TestCase):
     def test_lua_and_vue_agree_on_every_code_point(self):
         lua, js = lua_ranges().split("|"), node_ranges().split("|")
-        for name, left, right in (("readable", lua[0], js[0]), ("blank", lua[1], js[1])):
+        self.assertEqual(len(lua), len(PREDICATES))
+        self.assertEqual(len(js), len(PREDICATES))
+        for name, left, right in zip(PREDICATES, lua, js):
             with self.subTest(name):
                 self.assertEqual(parse(left), parse(right))
 
     def test_the_rule(self):
-        readable, blank = (parse(part) for part in lua_ranges().split("|"))
+        readable, blank, strip, tag = (parse(part) for part in lua_ranges().split("|"))
 
         def within(table, cp):
             return any(first <= cp <= last for first, last in table)
@@ -109,12 +120,24 @@ class Agreement(unittest.TestCase):
         # (finding 1: U+30FB KATAKANA MIDDLE DOT is punctuation, U+3099 a combining mark; the Hangul fillers are \p{L}
         # letters that show nothing; U+200B, U+00AD, U+FEFF invisible; spaces and symbols)
         for cp in (0x30FB, 0x3099, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x200B, 0xAD, 0xFEFF, 0x20, 0x3000, 0x2014, 0x2026,
-                   0x1F642, 0x2800, 0xE000, 0xD800):
+                   0x1F642, 0x2800, 0xE000):
             self.assertFalse(within(readable, cp), hex(cp))
-        for cp in (0x200B, 0xAD, 0xFEFF, 0x3164, 0x20, 0x09, 0xA0, 0x3000, 0x2060, 0xE0001):
+        # (r3 finding 2/3: U+2800 braille blank and NBSP show nothing; controls neither)
+        for cp in (0x200B, 0xAD, 0xFEFF, 0x3164, 0x20, 0x09, 0xA0, 0x3000, 0x2060, 0xE0001, 0x2800, 0x01, 0x7F):
             self.assertTrue(within(blank, cp), hex(cp))
-        for cp in (0x41, 0x2E, 0x30FB, 0x3099):
+        # symbols and punctuation show: an ordinary translation may be only "%" or "°"
+        for cp in (0x41, 0x2E, 0x25, 0xB0, 0x2192, 0x2014, 0x30FB, 0x3099):
             self.assertFalse(within(blank, cp), hex(cp))
+        # the key comparison keeps letters, digits and "." only: anything else can never disguise a key
+        for cp in (0x2800, 0x200B, 0xA0, 0x20, 0x21, 0x301, 0x3164, 0x2014):
+            self.assertTrue(within(strip, cp), hex(cp))
+        for cp in (0x2E, 0x41, 0x7A, 0x30, 0x141, 0x65E5):
+            self.assertFalse(within(strip, cp), hex(cp))
+        # a language tag is trimmed of ASCII spaces only (Lua's %s)
+        for cp in (0x20, 0x09, 0x0A, 0x0B, 0x0C, 0x0D):
+            self.assertTrue(within(tag, cp), hex(cp))
+        for cp in (0xA0, 0x3000, 0xFEFF, 0x2028, 0x85):
+            self.assertFalse(within(tag, cp), hex(cp))
 
 
 class Generated(unittest.TestCase):

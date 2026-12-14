@@ -89,7 +89,9 @@ assert(unusableBase.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź
 -- (Codex r2 finding 3 on #1484 slice a) a host's error reply is no English catalog either: its entries must have the
 -- catalogs' key form (as in Vue's i18nCore), not only a well-formed string checked against itself
 for _, reply in ipairs({ { error = 'temporary' }, { 'temporary' }, { ['Error message'] = 'x', ['test.'] = 'x',
-  ['Test.help'] = 'x', ['test..help'] = 'x', ['test.help.'] = 'x', ['test.h-lp'] = 'x' } }) do
+  ['Test.help'] = 'x', ['test..help'] = 'x', ['test.help.'] = 'x', ['test.h-lp'] = 'x' },
+  -- (Codex r3 finding 3) a catalog whose only text is blank (NBSP, U+2800 braille blank, U+3000) is none either
+  { ['test.greeting'] = '\194\160' }, { ['test.base'] = '\226\160\128' }, { ['test.base'] = ' \227\128\128' } }) do
   messages['en.json'] = reply
   local hostError = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
   assert(hostError.t('test.greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
@@ -130,6 +132,21 @@ messages['catalogs.json'] = manifest
 clock = clock + 3
 assert(recovery.language() == 'pl-PL' and recovery.preference() == 'pl-PL' and writes == beforeWrites)
 assert(recovery.setPreference('auto'))
+
+-- (Codex r3 finding 3 on #1484 slice a) a locale list naming a language with a blank name is no list (as in Vue's
+-- validLocaleList): English meanwhile, the saved choice kept, the list read again
+for _, name in ipairs({' ', '\194\160', '\226\160\128', '\227\128\128', '\226\128\139'}) do
+  saved = {language = 'pl-PL'}
+  messages['catalogs.json'] = {en = {name = 'English'}, ['pl-PL'] = {name = name}}
+  local blankName = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+  assert(blankName.language() == 'en' and blankName.preference() == 'pl-PL', 'blank name ' .. name)
+  local blankReads = reads['catalogs.json']
+  messages['catalogs.json'] = manifest
+  clock = clock + 3
+  assert(blankName.language() == 'pl-PL' and blankName.preference() == 'pl-PL', 'recovered ' .. name)
+  assert(reads['catalogs.json'] == blankReads + 1)
+end
+saved = {language = 'auto'}
 
 local regional = {
   {'de-DE', 'de_DE', {}, {[0] = 'other', [1] = 'one', [2] = 'other'}},
@@ -211,4 +228,45 @@ guarded.t = function() return 'Przechowywane 90 dni' end
 assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Przechowywane 90 dni')
 guarded.t = function() return '保存期間は90日' end
 assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == '保存期間は90日')
+-- (Codex r3 findings 2 and 3 on #1484 slice a) two rules, the same as Vue's (i18nCore visible / untranslated):
+-- blank = nothing that shows (spaces incl. NBSP and U+3000, controls, invisible code points, fillers, U+2800 braille
+-- blank); the untranslated key = the text's letters, digits and dots are the key's, whatever else surrounds them
+assert(type(guarded.visible) == 'function' and type(guarded.untranslated) == 'function')
+for _, text in ipairs({'', ' ', '\194\160', '\226\160\128', '\227\128\128', '\226\128\139\239\187\191',
+  '\227\133\164', '\t\n', '\1', '\194\160\226\160\128 '}) do
+  assert(not guarded.visible(text), 'blank: ' .. text)
+end
+assert(not guarded.visible(nil) and not guarded.visible(3))
+for _, text in ipairs({'%', '\194\176', '\226\134\146', '\226\128\148', 'km/h', 'a', ' \194\183 '}) do
+  assert(guarded.visible(text), 'visible: ' .. text)
+end
+for _, disguise in ipairs({'\226\160\128', '\226\128\139', '\194\160', ' ', '\227\128\128', '!', '\204\129',
+  '\226\160\128\226\160\128'}) do
+  for _, text in ipairs({'welcome.x' .. disguise, disguise .. 'welcome.x'}) do
+    assert(guarded.untranslated(text, 'welcome.x'), 'untranslated: ' .. text)
+    assert(not guarded.readable(text, 'welcome.x'), 'not readable: ' .. text)
+  end
+end
+for _, text in ipairs({'welcome.y', 'Witaj', 'welcomex', 'welcome.x.y', ''}) do
+  assert(not guarded.untranslated(text, 'welcome.x'), text)
+end
+for _, shown in ipairs({'report.upload.privacy\226\160\128', '\226\160\128report.upload.privacy',
+  'report.upload.privacy\194\160', 'report.upload.privacy\226\128\139'}) do
+  guarded.t = function() return shown end
+  assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Kept 90 days', shown)
+end
+-- an ordinary key accepts a symbol-only translation, a critical text does not; a blank one is no message at all
+game, saved = 'pl_PL', nil
+local polishBase = messages['pl-PL.json']['test.base']
+messages['pl-PL.json']['test.base'] = '%'
+local symbols = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(symbols.language() == 'pl-PL')
+assert(symbols.t('test.base') == '%', 'a symbol-only translation is a translation')
+assert(symbols.critical('test.base', nil, 'English') == 'English', 'but not a disclosure')
+messages['pl-PL.json']['test.base'] = '\194\160'
+local blankValue = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(blankValue.t('test.base') == 'Po polsku', 'a blank translation falls back (pl, then English)')
+messages['pl-PL.json']['test.base'] = polishBase
+-- a language tag is trimmed of ASCII spaces only (Vue's normalizeLocale does the same)
+assert(guarded.normalize(' pl_PL\t') == 'pl-pl' and guarded.normalize('\194\160pl-PL') == '')
 print('test_i18n: preference, regional fallback, plural rules and catalog recovery passed')
