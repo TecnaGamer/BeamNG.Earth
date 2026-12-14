@@ -585,6 +585,7 @@ do
   T.check(not api.has('placeDetails'), 'placeDetails: no hello yet: has() false')
   -- connected but the hello not here yet: not an older app, just not connected (Codex r1 P2)
   ready = false
+  T.check(not api.has('placeDetails'), 'placeDetails: awaiting the hello: has() false (the last connection\'s caps are not this one\'s)')
   local n3, why3 = api.placeDetails({ row }, print)
   T.check(n3 == nil and why3 == 'Companion server not connected', 'placeDetails: awaiting the hello: not connected, not older')
   ready = true

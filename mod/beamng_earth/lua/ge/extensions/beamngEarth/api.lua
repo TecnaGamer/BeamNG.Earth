@@ -91,6 +91,8 @@ function M.version() return M.MAJOR, M.MINOR end
 -- (the connected app's hello lists name in apiCaps)
 local function appHas(name)
   local c = core()
+  local net = mod('net')
+  if not (net and net.isReady and net.isReady()) then return false end     -- (the capabilities are the current hello's)
   local caps = c and c.apiCaps and c.apiCaps()
   if type(caps) ~= 'table' then return false end
   for _, v in ipairs(caps) do if v == name then return true end end

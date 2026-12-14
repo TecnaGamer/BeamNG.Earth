@@ -1442,13 +1442,15 @@ local function onMessage(msg)
     roads.setSession(msg.sessionId)   -- the road / building tiles' pooled shape files belong to this server
     lastHello = {}           -- the server's version and options, for the reports' hardware.json
     for k, v in pairs(msg) do if k ~= 'attribution' and type(v) ~= 'table' then lastHello[k] = v end end
-    M._apiCaps = nil     -- (the optional APIs the connected app lists in its hello: api.has. Each hello replaces them; a queued
-                         -- old '_disconnected' must not clear a newer connection's, and api.lua asks net.isReady() first)
-    if type(msg.apiCaps) == 'table' then
-      M._apiCaps = {}
-      for i, v in ipairs(msg.apiCaps) do
-        if i > 32 then break end
-        if type(v) == 'string' and #v <= 32 then M._apiCaps[#M._apiCaps + 1] = v end
+    if net.isCurrent(msg) then   -- (a queued hello of a replaced transport must not touch the current connection's list)
+      M._apiCaps = nil           -- (the optional APIs the connected app lists in its hello: api.has; each current hello replaces
+                                 -- them, a queued old '_disconnected' does not clear them, and api.lua asks net.isReady() first)
+      if type(msg.apiCaps) == 'table' then
+        M._apiCaps = {}
+        for i, v in ipairs(msg.apiCaps) do
+          if i > 32 then break end
+          if type(v) == 'string' and #v <= 32 then M._apiCaps[#M._apiCaps + 1] = v end
+        end
       end
     end
     -- road tiles belong to the session that sent them: a restarted server (anchor ids start again
