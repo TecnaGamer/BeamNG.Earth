@@ -355,5 +355,83 @@ class BlockworkerAreaKeyTest(unittest.TestCase):
                           fn.__name__)
 
 
+class PinnedSnapshotTest(unittest.TestCase):
+    """Review F6 on #1588 unit G: one airport snapshot per run. earthd's main process passes the generation it loaded
+    in every worker pool's init args; blockworker.load_airports loads exactly that generation (Store.load_gen); a
+    worker that cannot gets a grader that faults every read (its builds short: not kept, built again), never one that
+    grades on the bare DEM beside siblings graded on the snapshot."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_the_run_generation_is_loaded(self):
+        import airports
+        import blockworker
+        db = one_runway(45.0, 7.0)
+        asked = []
+
+        def load_gen(s, gen):
+            asked.append(gen)
+            return db
+
+        def load(s, **kw):
+            raise AssertionError("a pinned worker reads no pointer")
+        with mock.patch.object(airports.Store, "load_gen", load_gen, create=True), \
+                mock.patch.object(airports.Store, "load", load):
+            g = blockworker.load_airports(self.tmp.name, PlaneDem(), "20261206T000000Z-abc")
+        self.assertEqual(asked, ["20261206T000000Z-abc"])
+        self.assertIsInstance(g, airportgrade.AirportGrader)
+        self.assertEqual([r.id for r in g.db.runways], [r.id for r in db.runways])
+
+    def test_true_still_reads_the_pointer(self):
+        """airports=True (a caller with no run generation: tools, tests): the copy the pointer names, as before."""
+        import airports
+        import blockworker
+        db = one_runway(45.0, 7.0)
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
+            g = blockworker.load_airports(self.tmp.name, PlaneDem(), True)
+        self.assertIsInstance(g, airportgrade.AirportGrader)
+
+    def test_a_generation_not_loadable_faults(self):
+        import blockworker
+        dem = PlaneDem()
+        with self.assertLogs("earthd.blockworker", "WARNING"):
+            g = blockworker.load_airports(self.tmp.name, dem, "20261206T000000Z-gone")
+        self.assertIsNotNone(g, "not None: None grades on the bare DEM")
+        self.assertIsInstance(g, airportgrade.Unloaded)
+        la = np.array([45.0, 45.001])
+        lo = np.array([7.0, 7.001])
+        z = dem.sample(la, lo, 15)
+        with revisit.scope() as b:
+            out = g.apply(la, lo, z)
+        self.assertFalse(b.inputs_complete, "the build that read it is short")
+        np.testing.assert_array_equal(out, z)
+        with revisit.scope() as b:
+            self.assertEqual(g.runway_pads(la, lo), [])
+            self.assertEqual(g.tile_chunks(None, 0, 0, None, None), [])
+        self.assertFalse(b.inputs_complete)
+        with revisit.scope() as b:
+            np.testing.assert_array_equal(g.wrap(dem).sample(la, lo, 15), z)
+        self.assertFalse(b.inputs_complete)
+        self.assertIsNone(g.db)
+        tag = airportgrade.area_tags(g, la, lo)
+        self.assertEqual(tag[:2], ("apa", airportgrade.GROUND_V), "a key no loaded worker's item has")
+        self.assertNotEqual(tag, airportgrade.area_tags(airportgrade.AirportGrader(one_runway(45.0, 7.0), dem), la, lo))
+
+    def test_earthd_passes_the_generation(self):
+        """Static: earthd's main_async loads the airports before any worker pool is made and passes its generation in
+        their init args (no pool's initargs read the bare --airports switch)."""
+        import inspect
+        import earthd
+        src = inspect.getsource(earthd.main_async)
+        self.assertNotIn('args.airports == "on", args.sea', src)
+        self.assertIn("airports_gen", src)
+        first_pool = min(i for i in (src.find("initializer=blockworker.init"), src.find("initializer=blockworker.init_late"))
+                         if i >= 0)
+        self.assertLess(src.index(".loaded_gen"), first_pool, "the generation is known before the first pool")
+
+
 if __name__ == "__main__":
     unittest.main()

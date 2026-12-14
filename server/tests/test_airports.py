@@ -303,9 +303,58 @@ class StoreTest(unittest.TestCase):
         db = self.store.load()
         self.assertEqual(len(self.tr.calls), 4)
         self.assertIn(999, [x.id for x in db.runways])
-        self.assertEqual(len(self.gens()), 1)
-        self.assertNotEqual(self.gens(), old)           # the old generation is gone
+        # the previous generation stays (a run pinned to it: its workers load exactly it, #1588 review F6)
+        self.assertEqual(len(self.gens()), 2)
+        self.assertIn(old[0], self.gens())
         self.assertTrue(all(c[1].get("Accept-Encoding") for c in self.tr.calls[2:]))
+
+    def add_runway(self, rid):
+        a, r, aps = af.world()
+        self.tr.files["runways.csv"] = r + af.to_csv([af.runway(rid, aps["KTST"], 45.01, 7.0, 90.0, 1200.0)],
+                                                     af.RUNWAY_COLS).split(b"\n", 1)[1]
+
+    def test_refresh_keeps_one_previous_generation(self):
+        """A refresh keeps the generation it replaced (a run pinned to it), and deletes the older ones (review F6)."""
+        self.store.load()
+        g1 = self.store.loaded_gen
+        self.clock.t += 8 * DAY
+        self.add_runway(998)
+        self.store.load()
+        g2 = self.store.loaded_gen
+        self.assertNotEqual(g1, g2)
+        self.assertEqual(self.gens(), sorted([g1, g2]))
+        self.clock.t += 8 * DAY
+        self.add_runway(997)
+        self.store.load()
+        g3 = self.store.loaded_gen
+        self.assertEqual(self.gens(), sorted([g2, g3]), "the one before the previous is gone")
+        self.assertEqual(self.store.pointer()["gen"], g3)
+
+    def test_load_gen_exact(self):
+        """Store.load_gen(gen): exactly that generation (no refresh, no pointer read): a worker of a run pinned to it
+        grades on the same runways as the main process even after another process refreshed (review F6). A gen not on
+        disk, or not a plain folder name: AirportsUnavailable."""
+        self.store.load()
+        g1 = self.store.loaded_gen
+        self.clock.t += 8 * DAY
+        self.add_runway(999)
+        self.store.load()
+        g2 = self.store.loaded_gen
+        n = len(self.tr.calls)
+        off = airports.Store(self.tmp.name, netfetch.Fetcher(offline=True), wall=self.clock)
+        self.clock.t += 30 * DAY                        # stale: load_gen still fetches nothing
+        old = off.load_gen(g1)
+        self.assertNotIn(999, [x.id for x in old.runways])
+        self.assertEqual(off.loaded_gen, g1)
+        self.assertIn(999, [x.id for x in off.load_gen(g2).runways])
+        self.assertEqual(off.loaded_gen, g2)
+        self.assertEqual(len(self.tr.calls), n)
+        for bad in ("19990101T000000Z-nope", "../" + g1, "", ".", "..", g1 + "/"):
+            with self.assertRaises(airports.AirportsUnavailable, msg=repr(bad)):
+                off.load_gen(bad)
+        os.remove(os.path.join(off.root, g1, "runways.csv"))
+        with self.assertRaises(airports.AirportsUnavailable):
+            airports.Store(self.tmp.name, netfetch.Fetcher(offline=True), wall=self.clock).load_gen(g1)
 
     def test_same_content_moves_the_check_time_only(self):
         self.store.load()
