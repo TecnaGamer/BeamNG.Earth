@@ -88,25 +88,10 @@ MARK_LOOK = {"white": {"m": "line_runway_white", "tl": 6.4, "p": 2},      # mod:
              "yellow": {"m": "line_runway_yellow", "tl": 6.4, "p": 2}}
 
 
-# The airport ground in a cell's road plans' key (#1588 Codex r1 F2: the tunnel planner reads the graded and smoothed
-# ground, blockworker's tunnel_raw). ACTIVE: this process's AirportGrader, None with airports off; set where it is made
-# (blockworker.load_airports in the road and block processes, earthd's Server in the main one), so every process keys a
-# cell alike. GROUND_V: raise it when the same runway rows grade or smooth other ground (runwaygeom, airportsmooth).
-ACTIVE = None
+# GROUND_V: raise it when the same runway rows grade or smooth other ground (runwaygeom, airportsmooth): the far and
+# anchor items' area tag (area_tags). (No road plan reads the airport ground: the tunnels' raw ground leaves it out,
+# blockworker.ground(airports=False); #1588 unit G.)
 GROUND_V = 1
-TAGS_KEPT = 65536           # cells whose tag a grader remembers (then forgets them all)
-
-
-def cell_tags(key):
-    """The plans' tag of map cell key (plancache._revisit_key, beside roadz.hk_tags): () with airports off or where no
-    runway group's ground reaches the cell (AirportDB.groups_in_cell: the graded strip and the smoothing's reach), so
-    those cells keep the key they had; else ("apg", GROUND_V, digest of the reaching groups' runway rows): a snapshot
-    that changes only other airports keeps the cell's plans."""
-    ag = ACTIVE
-    if ag is None:
-        return ()
-    d = ag.cell_digest(key)
-    return () if d is None else ("apg", GROUND_V, d)
 
 
 class AirportGrader:
@@ -117,20 +102,7 @@ class AirportGrader:
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
         self._lock = threading.Lock()
-        self._tags = {}                 # (z, x, y) -> cell_digest
         self.stats = {"plans": 0, "graded_calls": 0}
-
-    def cell_digest(self, key):
-        """sha1 (12 hex) of the runway rows (every field, in the groups' and their grading order) of the groups whose
-        ground reaches cell key, or None when none does. Memoised: the plans' key asks it often."""
-        k = (int(key[0]), int(key[1]), int(key[2]))
-        if k in self._tags:
-            return self._tags[k]
-        d = _digest(self.db.groups_in_cell(k))
-        if len(self._tags) >= TAGS_KEPT:
-            self._tags.clear()
-        self._tags[k] = d
-        return d
 
     def _groups(self, lat, lon):
         """The groups whose ground can reach the points: their map cells' (AirportDB.groups_in_cell), or for a box over
