@@ -321,6 +321,29 @@ T.check(tb.lastImport.sq == 2.0 and tb.lastImport.maxH == 3500, 'importMaps squa
 T.check(pumpUntil(function() return calls.safeTeleport == 2 end, 10), 'teleport placement')
 T.near(veh.pos.z, 1181, 1e-9, 'placed at groundZ + 1')
 
+do  -- the update notice's status line (catalog or server text) never reaches an ImGui format: TextWrapped('%s', s)
+    -- hands s to the native call as its format, so a '%' in it would be read (Codex r1 P2 on #1484)
+  local formats, wrapPushed, origWrapped, origPush = {}, 0, rawget(ui_imgui, 'TextWrapped'),
+    rawget(ui_imgui, 'PushTextWrapPos')
+  rawset(ui_imgui, 'TextWrapped', function(fmt, ...)
+    formats[#formats + 1] = select('#', ...) > 0 and tostring(select(1, ...)) or fmt
+    uiText[#uiText + 1] = formats[#formats]
+  end)
+  rawset(ui_imgui, 'PushTextWrapPos', function() wrapPushed = wrapPushed + 1 end)
+  for _, k in ipairs({ 'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoCollapse', 'WindowFlags_NoSavedSettings',
+    'WindowFlags_NoTitleBar' }) do rawset(ui_imgui, k, 0) end   -- (the stub's flags are functions: no sum)
+  local line = 'Fehler: 100% %s %n %d'
+  serverSend({ type = 'update', latest = '9.9.9', current = '1.0.0', url = '' })
+  serverSend({ type = 'update_status', state = 'error', text = line })
+  T.check(pumpUntil(function() return uiShows('100%% %%s') end, 200), 'update notice: the status line is drawn')
+  local fmtSink = false
+  for _, f in ipairs(formats) do if f:find(line, 1, true) then fmtSink = true end end
+  T.check(not fmtSink and wrapPushed > 0, 'update notice: the status line is drawn unformatted and still wrapped')
+  rawset(ui_imgui, 'TextWrapped', origWrapped); rawset(ui_imgui, 'PushTextWrapPos', origPush)
+  require('beamngEarth/settings').set('updateDismissed', '9.9.9')   -- (later window checks see no notice)
+  frames(1)
+end
+
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
   T.check(received('hello')[1].deckGuard == 1, 'hello.deckGuard: the server sends deck_spans')
