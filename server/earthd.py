@@ -10945,7 +10945,10 @@ class Connection:
                 if note:
                     m["memoryNote"] = note[1]
             if self.s.imagery is not None:      # the world map credits the sources its view shows
-                m["imageryCredits"] = self.s.imagery.credits_by_area()
+                # (from the map's own chain, map_imagery: with the generated ground on the ground's is Sentinel-2 alone
+                # while the map draws the whole chain; Codex r1 finding 6 on #1613. "attribution": the ground's.)
+                im = self.s.map_tiles.imagery if self.s.map_tiles is not None else self.s.imagery
+                m["imageryCredits"] = im.credits_by_area()
                 m["otherCredits"] = self.s.attribution_rest()
             if msg.get("waterguard") == WATERGUARD_VERSION:
                 m["waterguard"] = WATERGUARD_VERSION
