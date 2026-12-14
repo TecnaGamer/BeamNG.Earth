@@ -331,6 +331,12 @@ def nz_groups(group, lat, lon, lcls, u, town_u, leaf=None):
     return out
 
 
+def _near_nz(lat, lon):
+    """Whether any point is inside NZ_BOX: elsewhere nz_groups changes nothing, and its hashes are not made."""
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    return lat.size > 0 and bool(_in_box(lat, lon, NZ_BOX).any())
+
+
 def _in_box(lat, lon, box):
     return (lat >= box[0]) & (lat <= box[2]) & (lon >= box[1]) & (lon <= box[3])
 
@@ -871,7 +877,8 @@ class Vegetation:
                          riparian=None if near_water is None else near_water[jj, ii])
         if code is not None:
             group = _leaf_groups(group, code, tlat)
-        group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42))
+        if _near_nz(tlat, tlon):
+            group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42))
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
@@ -1026,11 +1033,11 @@ class Vegetation:
             group = np.where(generic, reg, group).astype(np.uint8)
             if code is not None:
                 group = np.where(generic, _leaf_groups(group, code, lat), group).astype(np.uint8)
-            # (New Zealand's own trees, as the canopy's; known and generic: the map's leaf type)
-            u_nz = np.asarray(ef.natural_hash(np.ascontiguousarray(x, np.float64), np.ascontiguousarray(y, np.float64),
-                                              [56, 57]))
-            group = np.where(generic, self._nz(group, lat, lon, lcls, u_nz[:, 0], u_nz[:, 1], known), group) \
-                .astype(np.uint8)
+            if _near_nz(lat, lon):          # (New Zealand's own trees, as the canopy's; known: the map's leaf type)
+                u_nz = np.asarray(ef.natural_hash(np.ascontiguousarray(x, np.float64),
+                                                  np.ascontiguousarray(y, np.float64), [56, 57]))
+                group = np.where(generic, self._nz(group, lat, lon, lcls, u_nz[:, 0], u_nz[:, 1], known), group) \
+                    .astype(np.uint8)
         gsrc = np.where(known, natural.S_MAPPED, natural.S_PRIOR)
         if code is not None:
             gsrc = np.where(~known & (code != 0), natural.S_MAPPED, gsrc)
@@ -1123,9 +1130,11 @@ class Vegetation:
         size = 1.2 + 1.8 * _hash01(GI, GJ, 24)
         n = len(lon)
         group = regional(np.full(n, G_SHRUB, np.uint8), size, lat, lon, cls, _hash01(GI, GJ, 25))
-        u_nz = _hash01(GI, GJ, 41)
+        if _near_nz(lat, lon):
+            u_nz = _hash01(GI, GJ, 41)
+            group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
         return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.full(n, KIND_BUSH, np.uint8), nz_groups(group, lat, lon, cls, u_nz, u_nz),
+                     np.full(n, KIND_BUSH, np.uint8), group,
                      _hash01(GI, GJ, 26).astype(np.float32), (_hash01(GI, GJ, 27) * 360.0).astype(np.float32),
                      (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32))
 
@@ -1248,7 +1257,7 @@ class Vegetation:
         size = 0.4 + 1.6 * dnp.sq(_hash01(GI[sel], GJ[sel], 14))
         group = regional(np.where(rock[sel], G_ROCK, G_SHRUB), size, lat[sel], lon[sel], cls[sel],
                          _hash01(GI[sel], GJ[sel], 18)) if n else None
-        if n:
+        if n and _near_nz(lat[sel], lon[sel]):
             u_nz = _hash01(GI[sel], GJ[sel], 41)
             group = nz_groups(group, lat[sel], lon[sel], cls[sel], u_nz, u_nz)
         return Items(lon[sel], lat[sel], size.astype(np.float32), (size * 0.6).astype(np.float32),
@@ -2022,8 +2031,9 @@ def farm_foliage(feats, chm, blocked, bounds=None):
         lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
     group = np.full(len(lon), G_SHRUB, np.uint8)
     group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
-    u_nz = (np.asarray(u, np.float64) * 7919.0) % 1.0
-    group = nz_groups(group, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u_nz, u_nz)
+    if _near_nz(lat, lon):
+        u_nz = (np.asarray(u, np.float64) * 7919.0) % 1.0
+        group = nz_groups(group, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u_nz, u_nz)
     return Items(lon, lat, height, (0.4 * height).astype(np.float32),
                  np.full(len(lon), KIND_BUSH, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
 
