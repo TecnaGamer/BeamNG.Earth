@@ -963,7 +963,8 @@ local function dropCoveredOld(adds)
     if hit and not o.doomed and o.grp == nil then
       local area = 0
       for _, l in pairs(live) do
-        if l.shown and not l.failed and l.grp == nil and not l.global and not l.polyBox then
+        -- (not a stand-in: shown tiles lie inside it, so its area would count twice - tq387 C9 H3)
+        if l.shown and not l.failed and l.grp == nil and not standIns[l] and not l.global and not l.polyBox then
           local w = min(l.x1, o.x1) - max(l.x0, o.x0)
           local h = min(l.y1, o.y1) - max(l.y0, o.y0)
           if w > 0 and h > 0 then area = area + w * h end
@@ -1516,6 +1517,9 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
   end
   doneReceived = false
   missingAsked, missingOut, standIns = {}, nil, {}
+  -- (a carried global stand-in stays one: else it counts with the shown tiles inside it as cover again (tq387 C9 H3)
+  -- and is never dropped once covered. `live` holds only the carried globals here.)
+  for _, inst in pairs(live) do if inst.standIn then standIns[inst] = true end end
   if blk then
     setBlock(blk.cx, blk.cy, blk)
     for _, inst in pairs(old) do applyCover(inst, false) end
