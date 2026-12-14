@@ -1047,8 +1047,10 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     """Build and write the block (heightmap PNG name in out_dir, its surface masks beside it, and the
     .ter ter_name if given). fuel_pads: the gas station pads around it (the server's: _take_pads). Returns the info
     dict of earthd's make_heightmap (without seconds / zoom / base)."""
+    import airportgrade
     _take_pads(fuel_pads)
     _pin_zoom(hm_zoom)
+    short0 = airportgrade.short_reads()     # (a short airport read in this build: not final, Codex r2 #6)
     started = time.time()       # (the server's "queue" stage: from its submit to here, wall clock across processes)
     t0 = time.perf_counter()
     g, chunks = _s.anchor(aid, lat, lon)
@@ -1194,6 +1196,10 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
         info["seatComplete"] = False
+    if not provisional and airportgrade.short_reads() != short0:
+        # its airport ground was short (an unloaded grader, a group planned on a short DEM read): the server installs
+        # it and builds it again (earthd _hm_done: "airports"); NOT finish's boolean, False for plans short too
+        info["airportsComplete"] = False
     info["started"], info["finished"] = started, time.time()
     return info
 

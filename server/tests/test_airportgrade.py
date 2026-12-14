@@ -779,11 +779,14 @@ class NonAuthoritativeBlockTest(unittest.TestCase):
 
         async def run():
             first = await s.terrain(anchor, 0, 0)
+            await asyncio.sleep(0)                  # (its _hm_done: a done callback)
             self.assertIs(await s.terrain(anchor, 0, 0), first)
             self.assertIs(await s.terrain(anchor, 0, 0, lane=earthd.LANE_PREFETCH), first, "not due yet")
             s.hm[(1, 0, 0)]["airRetryAt"] = 0.0
             second = await s.terrain(anchor, 0, 0, lane=earthd.LANE_PREFETCH)
+            await asyncio.sleep(0)
             self.assertNotIn("airportsComplete", second)
+            self.assertIs(s.hm[(1, 0, 0)], second)
         with mock.patch.object(earthd.Server, "_base_snow_recheck", lambda *a: None):
             asyncio.run(run())
         self.assertEqual(len(builds), 2)

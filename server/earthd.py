@@ -753,6 +753,13 @@ SEAT_INPUT_MIN_S = 30.0
 # a repaint of the block in use (Connection.roads_refresh / pads_refresh) that failed or was abandoned: its mark back, asked
 # again after REPAINT_RETRY_S, doubling to REPAINT_RETRY_MAX_S (Server.repaint_failed; Codex stallfix #7: the old short
 # revision stayed for good)
+# A block built on short airport ground (airportsComplete False: an unloaded worker's, a runway group planned on a short
+# DEM read; Codex r2 #6) is built again on the seat's backoff, never sooner than the grader's own retry (AIR_RETRY_MIN_S
+# after dem.SHORT_RETRY_S), at most AIR_RETRY_MAX times (then one error line; the live block stays, the disk never has
+# it). The block in use is repainted only with the car below AIR_REPAINT_MAX_V: the smoothing moves the ground by metres.
+AIR_RETRY_MIN_S = 31
+AIR_RETRY_MAX = 6
+AIR_REPAINT_MAX_V = 1.0         # m/s (2.2 mph)
 REPAINT_RETRY_S = 5           # (whole seconds, doubled by an integer shift: repaint_retry_s)
 REPAINT_RETRY_MAX_S = 120
 
@@ -5160,6 +5167,7 @@ class Server:
                               ground=False):
         name, ter_name = names
         keep = {}
+        short0 = airportgrademod.short_reads()  # (a short airport read in this build: blockworker._build's flag)
         g = None if provisional else self.grader_for(anchor)
         c0 = time.thread_time()
         grade_s = [0.0, 0.0]            # wall, this thread's CPU (the rest: waiting for map data, the interpreter)
@@ -5277,6 +5285,8 @@ class Server:
                                     False)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
+        if not provisional and airportgrademod.short_reads() != short0:
+            info["airportsComplete"] = False
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 
@@ -6612,8 +6622,7 @@ class Server:
         # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
         # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
         # roads_refresh, tq187)
-        if cached is not None and not force and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
-                                                 or not Server.seat_retry_due(self, key, cached)):
+        if cached is not None and not force and (lane == LANE_REQUEST or not Server.short_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
             return cached
         fut = self.hm_inflight.get(key)
@@ -6638,6 +6647,23 @@ class Server:
                 pool, make, anchor, cx, cy, progress, lane, time.perf_counter())
             fut.add_done_callback(lambda f, t=time.monotonic(): self._hm_done(key, f, t))
         return await asyncio.shield(fut)
+
+    def short_retry_due(self, key, info):
+        """Is a cached block built short (its deck seat: seat_retry_due; its airport ground: air_retry_due) due to be
+        built again? False for a whole one."""
+        if info.get("seatComplete") is False:
+            return Server.seat_retry_due(self, key, info)
+        if info.get("airportsComplete") is False:
+            return Server.air_retry_due(self, key, info)
+        return False
+
+    def air_retry_due(self, key, info=None, now=None):
+        """May block key, built on short airport ground (airportsComplete False), be built again now (airRetryAt:
+        _hm_done; never once AIR_RETRY_MAX builds were short)?"""
+        info = self.hm.get(key) if info is None else info
+        if not info or info.get("airportsComplete") is not False:
+            return True
+        return (time.monotonic() if now is None else now) >= info.get("airRetryAt", 0.)
 
     def seat_retry_due(self, key, info=None, now=None):
         """May block key, built with a short deck seat (seatComplete False), be built again now? Once its backoff is
@@ -6684,9 +6710,26 @@ class Server:
                          key, n, seat_retry_s(n))
         else:
             tries.pop(key, None)
+        air = getattr(self, "air_tries", None)
+        if air is None:
+            air = self.air_tries = {}
+        air_short = info.get("airportsComplete") is False
+        if air_short:
+            now = time.monotonic()
+            n = air[key][0] + 1 if key in air else 1
+            air[key] = [n, now]
+            if n > AIR_RETRY_MAX:
+                info["airRetryAt"] = float("inf")
+                air_short = False               # (given up: the live block stays; the disk never had it)
+                if n == AIR_RETRY_MAX + 1:
+                    log.error("block %s: its airport ground still short after %d builds: kept as it is", key, n - 1)
+            else:
+                info["airRetryAt"] = now + max(AIR_RETRY_MIN_S, seat_retry_s(n))
+        else:
+            air.pop(key, None)
         # (its roads and land cover painted once their cells are here: Connection.roads_refresh. A first visit's blocks
         # came before the land cover and kept bare dirt for good, no grass, Harz 2026-10-27, GitHub #316)
-        if any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
+        if air_short or any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
             if key not in self.roads_rebuild:
                 log.info("block %s built before its map cells were here (roads %s, surface %s): painted again later",
                          key, info.get("roadsComplete"), info.get("surfaceComplete"))
@@ -6694,7 +6737,7 @@ class Server:
             # (a block without its roads is painted again once they are here, not once the land cover is too: a cell
             # whose land cover was slow or never came kept the roads of the block grass and dirt under their markings
             # for good, Discord 2026-11-09, the Tomei at Kaisei; the land cover then repaints it again when it comes)
-            self.roads_need[key] = ("seat" if info.get("seatComplete") is False else
+            self.roads_need[key] = ("seat" if info.get("seatComplete") is False else "airports" if air_short else
                                     "roads" if info.get("roadsComplete") is False else "landcover")
         else:
             self.roads_rebuild.discard(key)
@@ -12928,7 +12971,10 @@ class Connection:
         need = s.roads_need.get(key, "landcover")
         if need == "seat" and not Server.seat_retry_due(s, key):
             return                          # (backing off: _hm_done)
-        if need != "seat" and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
+        if need == "airports" and (not Server.air_retry_due(s, key) or
+                                   math.hypot(*getattr(self, "vel", (0.0, 0.0))) > AIR_REPAINT_MAX_V):
+            return                          # (backing off, or the car moving: its ground would move under it)
+        if need not in ("seat", "airports") and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
                    for k in cells):
             return                          # (not here yet: asked again at the next pose)
         self.roads_busy, self.roads_key = True, key
