@@ -433,5 +433,42 @@ class PinnedSnapshotTest(unittest.TestCase):
         self.assertLess(src.index(".loaded_gen"), first_pool, "the generation is known before the first pool")
 
 
+class TunnelCoverClampTest(unittest.TestCase):
+    """#1588 unit G, the drop (the user, 2026-12-14): the tunnel solve reads no airport ground, so a covered section
+    under a runway or apron is solved on the DEM; where the airport ground (graded strip, smoothing) comes down below
+    that section's roof, the roof would show. ground() should clamp the airport ground to the roof plus a margin over
+    the covered sections only (never where no tunnel is covered, never above the DEM's own ground there).
+
+    NOT BUILT: it needs a design call (written down in ~/bnge-aiops/handoffs/tq1588-g-impl.md, "clamp"): ground() has
+    no covered-section roof today. The covered sections are the tunnel chain store's solve (blockworker.tunnel_profiles
+    / earthd tunnels_of: per process, on demand, cells round the query), so a clamp read from them makes the terrain
+    depend on which chains a process happened to solve first unless every ground() batch solves the chains reaching it
+    (cost on every block near an airport); the alternative (the mapped tunnel ways' footprint: the airport ground never
+    below the pre-airport ground over a tunnel) leaves a hump in a runway over Sepulveda-like tunnels. The stand-in seam
+    below (st.tunnel_cover: the lowest ground the covered sections allow, -inf elsewhere) is the contract a build of
+    either option must meet."""
+
+    @unittest.expectedFailure
+    def test_airport_ground_kept_over_a_covered_section(self):
+        import types
+        import blockworker
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+
+        class Lower:
+            def apply(self, la, lo, z):
+                return np.asarray(z, np.float64) - 6.0       # an apron cut 6 m into a hill
+        la = np.array([45.0, 45.0005, 45.001])
+        lo = np.array([7.0, 7.0, 7.0])
+        z = np.array([110.0, 110.0, 110.0])
+        floor = np.array([-np.inf, 107.0, -np.inf])         # a covered section under the middle point: roof + margin
+        blockworker._s = types.SimpleNamespace(airports=Lower(), lids=None, sea=None,
+                                               tunnel_cover=lambda la, lo: floor)
+        got = blockworker.ground(None, la, lo, z, yards=False)
+        base = blockworker.ground(None, la, lo, z, yards=False, airports=False)
+        np.testing.assert_array_equal(got[[0, 2]], base[[0, 2]] - 6.0, "no tunnel: the airport ground")
+        self.assertEqual(got[1], max(base[1] - 6.0, 107.0), "over the covered section: not below its cover")
+
+
 if __name__ == "__main__":
     unittest.main()

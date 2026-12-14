@@ -2438,12 +2438,11 @@ class LockTest(unittest.TestCase):
 
 
 class AirportTagTest(unittest.TestCase):
-    """Codex r1 F2 on #1588: the tunnel planner reads the airport ground (blockworker: tunnel_raw = ground(...), which
-    applies the runway grading and the smoothing round it), so a cell whose ground the airports change keeps its plans
-    under a key that names that ground: --airports, the OurAirports rows of the groups that reach the cell (their
-    smoothing's reach: test_airportsmooth.BoundaryTest's rule) and the airport ground's version. Every other cell keeps
-    dev's key. The seam: airportgrade.ACTIVE, the process's AirportGrader or None (airports off), read by the plans'
-    key like roadz's and roadsurf's settings (every process keys a cell alike); airportgrade.GROUND_V."""
+    """#1588 unit G, the drop (the user, 2026-12-14): the tunnel solve reads no airport ground (blockworker's and
+    earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
+    so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
+    too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 114 and FACTS_FORMAT 35 stay."""
 
     def setUp(self):
         import airportgrade
@@ -2458,16 +2457,15 @@ class AirportTagTest(unittest.TestCase):
         self.key_reach = (south.z, south.x, south.y - 1)            # north of the boundary: the smoothing's reach only
         self.key_out = (south.z, south.x, south.y - 2)              # wholly past the reach
         self.key_far = tuple(mapcells.cell_of(44.0, 6.0))           # no airport near
+        self.cells = (self.key_in, self.key_reach, self.key_out, self.key_far)
 
     def grader(self, **kw):
         return self.ag_mod.AirportGrader(self.world(**kw), self.dem)
 
-    def key(self, grader, k, ground_v=0, pc=None):
-        """The plans' revisit key of cell k with grader the process's airports (None: off); ground_v added to the
-        airport ground's version."""
-        v = getattr(self.ag_mod, "GROUND_V", 1) + ground_v
-        with mock.patch.object(self.ag_mod, "ACTIVE", grader, create=True), \
-                mock.patch.object(self.ag_mod, "GROUND_V", v, create=True):
+    def key(self, grader, k, pc=None):
+        """The plans' revisit key of cell k with grader the process's airports (None: off), set wherever a process
+        could keep it (the old seam airportgrade.ACTIVE included: nothing reads it)."""
+        with mock.patch.object(self.ag_mod, "ACTIVE", grader, create=True):
             return (pc or self.pc)._revisit_key(k)
 
     def dev_key(self, k):
@@ -2479,26 +2477,23 @@ class AirportTagTest(unittest.TestCase):
                                   (int(k[0]), int(k[1]), int(k[2])), *roadz.hk_tags(k), *roadz.tlm_tags(k),
                                   *roadsurf.cell_tags(k))
 
-    def test_cells_the_airport_ground_reaches(self):
-        on, moved = self.grader(), self.grader(length_m=3010.0)
-        for name, k in (("the runway's cell", self.key_in), ("a cell the smoothing alone reaches", self.key_reach)):
-            off_k = self.key(None, k)
-            self.assertEqual(off_k, self.dev_key(k), f"{name}, airports off: dev's key")
-            self.assertNotEqual(self.key(on, k), off_k, f"{name}: airports on and off are other plans")
-            self.assertNotEqual(self.key(moved, k), self.key(on, k), f"{name}: a runway end moved, other plans")
-            self.assertNotEqual(self.key(on, k, ground_v=1), self.key(on, k), f"{name}: GROUND_V + 1, other plans")
-            self.assertEqual(self.key(self.grader(), k), self.key(on, k), f"{name}: the same rows, the same key")
+    def test_the_per_cell_tag_is_gone(self):
+        for name in ("ACTIVE", "cell_tags", "TAGS_KEPT"):
+            self.assertFalse(hasattr(self.ag_mod, name), f"airportgrade.{name}")
+        self.assertFalse(hasattr(self.ag_mod.AirportGrader, "cell_digest"))
+        self.assertFalse(hasattr(plancache, "airport_tags"))
 
-    def test_other_cells_keep_devs_key(self):
+    def test_every_cell_keeps_devs_key(self):
         on, moved = self.grader(), self.grader(length_m=3010.0)
-        for name, k in (("a cell past the reach", self.key_out), ("a cell with no airport near", self.key_far)):
+        for k in self.cells:
             want = self.dev_key(k)
-            got = {self.key(None, k), self.key(on, k), self.key(moved, k), self.key(on, k, ground_v=1)}
-            self.assertEqual(got, {want}, f"{name}: dev's key whatever the airports")
+            self.assertEqual({self.key(None, k), self.key(on, k), self.key(moved, k)}, {want},
+                             f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and a cell past every airfield's reach keeps the very key dev
-        gave it (literals made on dev d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*)."""
+        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and cells keep the very key dev gave them (literals made on dev
+        d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
+        formula above."""
         import revisit
         import roads
         self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
@@ -2510,11 +2505,11 @@ class AirportTagTest(unittest.TestCase):
             for grader in (None, self.grader(), self.grader(length_m=3010.0)):
                 for k, h in sorted(want.items()):
                     self.assertEqual(self.key(grader, k), h, f"cell {k}, airports {'on' if grader else 'off'}")
+                for k in (self.key_in, self.key_reach):
+                    self.assertEqual(self.key(grader, k), self.dev_key(k))
 
-    def test_tagged_cells_refuse_baked_and_shared_plans(self):
-        """Baked packs, the decision archives and other players' plans are keyed by the session's format, not per cell,
-        and are made without this process's airport ground: a tagged cell takes none of them and shares none (the
-        F2 option (b): PLANS_FORMAT stays 114); an untagged cell still asks the packs."""
+    def test_cells_near_a_runway_take_baked_and_shared_plans(self):
+        """A runway's cells ask the packs and are shared and taken from other players, as on dev."""
         import bakepack
         import mpshare
         on = self.grader()
@@ -2524,68 +2519,131 @@ class AirportTagTest(unittest.TestCase):
             asked.append(a[1])
             return None
         with mock.patch.object(self.ag_mod, "ACTIVE", on, create=True), \
-                mock.patch.object(bakepack, "find", find), mock.patch.object(bakepack, "packs", lambda d: []), \
-                mock.patch.object(self.pc, "_decided", lambda k: None):
+                mock.patch.object(bakepack, "find", find), mock.patch.object(bakepack, "packs", lambda d: []):
             for k in (self.key_in, self.key_reach):
-                self.assertTrue(mpshare.local_only(k), f"cell {k}: neither shared nor taken from another player")
-                self.assertIsNone(self.pc._baked(k))
-                self.assertFalse(self.pc.has(k))
-            self.assertEqual(asked, [], "a tagged cell asks no baked pack")
-            self.assertFalse(mpshare.local_only(self.key_out))
-            self.pc._baked(self.key_out)
-            self.assertEqual(len(asked), 1, "a cell past the reach still asks the packs")
-        with mock.patch.object(self.ag_mod, "ACTIVE", None, create=True):
-            self.assertFalse(mpshare.local_only(self.key_in), "airports off: shared as on dev")
+                self.assertFalse(mpshare.local_only(k), f"cell {k}: shared as on dev")
+                self.pc._baked(k)
+        self.assertEqual(len(asked), 2, "each runway cell asks the packs")
 
-    def test_the_workers_set_active(self):
-        """blockworker.load_airports (the road and block processes) makes its grader the process's ACTIVE, and None
-        when there is no OurAirports copy (earthd's Server does the same in the main process)."""
+    def test_the_workers_set_no_seam(self):
+        """blockworker.load_airports makes a grader and sets no plans seam (airportgrade.ACTIVE is gone)."""
         import airports
         import blockworker
         db = self.world()
-        with mock.patch.object(self.ag_mod, "ACTIVE", None, create=True):
-            with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
-                g = blockworker.load_airports(self.dir, self.dem)
-            self.assertIsNotNone(g)
-            self.assertIs(self.ag_mod.ACTIVE, g)
-            full = self.ag_mod.AirportGrader(db, self.dem)      # (earthd's Server: the whole snapshot, not lean())
-            for k in (self.key_in, self.key_reach, self.key_out):
-                self.assertEqual(g.cell_digest(k), full.cell_digest(k), f"cell {k}: the worker's tag = the main one's")
-
-            def gone(s, **kw):
-                raise airports.AirportsUnavailable("no copy")
-            with mock.patch.object(airports.Store, "load", gone):
-                self.assertIsNone(blockworker.load_airports(self.dir, self.dem))
-            self.assertIsNone(self.ag_mod.ACTIVE)
-
-    def test_unrelated_runway_rows_do_not_move_the_key(self):
-        """A snapshot whose only change is an airport elsewhere (a second group, past this cell's reach) keeps this
-        cell's plans."""
-        import airports
-        from test_airportsmooth import fx, BOUNDARY, RW_LON, SOUTH_M
-        ap = fx.airport(1, "KBND", BOUNDARY - 0.01, RW_LON, 100)
-        far_ap = fx.airport(2, "KFAR", 44.0, 6.0, 100)
-        rows = [fx.runway(101, ap, BOUNDARY - SOUTH_M / 111320.0, RW_LON, 90.0, 3000.0),
-                fx.runway(201, far_ap, 44.0, 6.0, 90.0, 1200.0)]
-        both = self.ag_mod.AirportGrader(airports.AirportDB.from_csv(fx.to_csv([ap, far_ap], fx.AIRPORT_COLS),
-                                                                     fx.to_csv(rows, fx.RUNWAY_COLS)), self.dem)
-        self.assertNotEqual(self.key(both, self.key_in), self.key(None, self.key_in), "(the cell is tagged)")
-        self.assertEqual(self.key(both, self.key_in), self.key(self.grader(), self.key_in))
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
+            g = blockworker.load_airports(self.dir, self.dem)
+        self.assertIsNotNone(g)
+        self.assertFalse(hasattr(self.ag_mod, "ACTIVE"))
 
     def test_the_hubs_share_store_follows(self):
-        """earthd's share_store (the BeamMP hub's PlanCache: its has / _revisit_key) keys a cell as the road processes'."""
+        """earthd's share_store (the BeamMP hub's PlanCache) keys every cell as dev, airports on or off."""
         import earthd
-        on = self.grader()
-        for grader in (None, on):
+        for grader in (None, self.grader()):
             srv = SimpleNamespace(cache_dir=self.dir, road_widths=None, sea=None, mapdata=None, airports=grader)
             hub = earthd.Server.share_store(srv)
-            for k in (self.key_in, self.key_reach, self.key_out):
+            for k in self.cells:
                 self.assertEqual(self.key(grader, k, pc=hub), self.key(grader, k),
                                  f"airports {'on' if grader else 'off'}, cell {k}: the hub's key = the processes'")
-        srv = SimpleNamespace(cache_dir=self.dir, road_widths=None, sea=None, mapdata=None, airports=on)
-        hub = earthd.Server.share_store(srv)
-        self.assertNotEqual(self.key(on, self.key_in, pc=hub), self.key(None, self.key_in, pc=hub),
-                            "the hub's key names the airport ground too")
+                self.assertEqual(self.key(grader, k, pc=hub), hub._revisit_key(k))
+
+
+class AirportPlanGuardTest(unittest.TestCase):
+    """Static guard of the drop (#1588 unit G, the user 2026-12-14): no planning path reaches the airport grader.
+    (1) the planning modules (plans, cell facts, the tunnel solve, the plans' sharing and archives) name no airport
+    module nor any airport state; (2) every ground the tunnel solve reads (an assignment to tunnel_raw, or to a tunnel
+    chain store's raw) is ground(..., airports=False), and every ground(..., yards=False) call (the tunnels' raw ground)
+    leaves the airports out too; (3) blockworker.ground(..., airports=False) never calls the process's grader."""
+
+    PLANNING = ("grading", "roads", "roadsys", "plancache", "mpshare", "decisions", "bakepack", "gradesep", "portals",
+                "deckseat", "deckspans", "tunnellids", "roadz", "roadshape", "roadsmooth", "roadstate", "railways",
+                "sharehelper")
+    AIRPORT_MODULES = {"airportgrade", "airportsmooth", "airports", "runwaygeom", "runwaymarks"}
+
+    @staticmethod
+    def tree(mod):
+        import ast
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[1] / f"{mod}.py"
+        return ast.parse(path.read_text(encoding="utf-8"), str(path))
+
+    def test_planning_modules_name_no_airport(self):
+        import ast
+        for mod in self.PLANNING:
+            hits = []
+            for node in ast.walk(self.tree(mod)):
+                if isinstance(node, ast.Import):
+                    hits += [a.name for a in node.names if a.name.split(".")[0] in self.AIRPORT_MODULES]
+                elif isinstance(node, ast.ImportFrom):
+                    if (node.module or "").split(".")[0] in self.AIRPORT_MODULES:
+                        hits.append(node.module)
+                elif isinstance(node, ast.Name) and ("airport" in node.id.lower() or "runway" in node.id.lower()):
+                    hits.append(node.id)
+                elif isinstance(node, ast.Attribute) and ("airport" in node.attr.lower()
+                                                          or "runway" in node.attr.lower()):
+                    hits.append(node.attr)
+                elif isinstance(node, ast.Constant) and node.value in self.AIRPORT_MODULES:
+                    hits.append(node.value)         # (sys.modules.get("airportgrade"), importlib)
+            self.assertEqual(hits, [], f"{mod}.py reaches the airports")
+
+    @staticmethod
+    def _ground_calls(node):
+        import ast
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call):
+                f = n.func
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+                if name == "ground":
+                    yield n
+
+    @staticmethod
+    def _kw(call, name):
+        import ast
+        for k in call.keywords:
+            if k.arg == name:
+                return k.value.value if isinstance(k.value, ast.Constant) else k.value
+        return None
+
+    def test_the_tunnels_ground_leaves_the_airports_out(self):
+        import ast
+        seen = 0
+        for mod in ("blockworker", "earthd"):
+            tree = self.tree(mod)
+            for c in self._ground_calls(tree):
+                if self._kw(c, "yards") is False:
+                    self.assertIs(self._kw(c, "airports"), False,
+                                  f"{mod}.py:{c.lineno}: ground(yards=False) is the tunnels' raw ground")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Attribute) and t.attr in ("tunnel_raw", "raw") and \
+                                isinstance(node.value, ast.Lambda):
+                            calls = list(self._ground_calls(node.value))
+                            if t.attr == "tunnel_raw":
+                                self.assertTrue(calls, f"{mod}.py:{node.lineno}: tunnel_raw is ground(...)")
+                            for c in calls:
+                                seen += 1
+                                self.assertIs(self._kw(c, "airports"), False,
+                                              f"{mod}.py:{node.lineno}: the tunnels' ground with the airports")
+        self.assertEqual(seen, 5, "blockworker: the anchor's and the frame grader's tunnel_raw and tunnel_profiles' "
+                                  "raw; earthd: grader_for's tunnel_raw and tunnels_of's raw")
+
+    def test_ground_without_airports_never_calls_the_grader(self):
+        import blockworker
+
+        class Boom:
+            def apply(self, *a, **kw):
+                raise AssertionError("the airport grader called")
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+        blockworker._s = SimpleNamespace(airports=Boom(), lids=None, sea=None)
+        la, lo = np.array([45.0, 45.001]), np.array([7.0, 7.001])
+        z = np.array([100.0, 101.0])
+        got = blockworker.ground(None, la, lo, z, yards=False, airports=False)
+        blockworker._s = SimpleNamespace(airports=None, lids=None, sea=None)
+        np.testing.assert_array_equal(got, blockworker.ground(None, la, lo, z, yards=False))
+        with self.assertRaises(AssertionError):
+            blockworker._s = SimpleNamespace(airports=Boom(), lids=None, sea=None)
+            blockworker.ground(None, la, lo, z, yards=False)        # (the guard is discriminating)
 
 
 if __name__ == "__main__":
