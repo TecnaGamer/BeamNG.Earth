@@ -439,6 +439,104 @@ class NewZealandStyleTest(unittest.TestCase):
         sydney = self.plans(where=(-33.87, 151.21))
         self.assertLess(self.single(sydney), 0.4)
 
+    def test_attached_school_elsewhere_keeps_its_big_box(self):
+        """Codex r1 P2-1 on S1 of #1574: the attached-roof branch's own `low` overwrote the one-storey flag, so a
+        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption)."""
+        s = bld.plan(rect(0, 0, 30, 50), {"class": "school", "num_floors": 1, "seed_id": "s1"}, 1, -33.87, 151.21)
+        self.assertEqual(s.roof, "flat")
+        self.assertIs(s.windows, False, "dev's windowless panel walls")
+        self.assertTrue(str(s.wall).startswith(bld.PANEL + "|"), s.wall)
+
+
+def _dev_buildings():
+    """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
+    region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
+    import subprocess
+    import types
+    ref = os.environ.get("BNGE_PARITY_REF", "origin/dev")
+    try:
+        src = subprocess.run(["git", "show", f"{ref}:server/buildings.py"], cwd=Path(bld.__file__).parent,
+                             capture_output=True, text=True, check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    mod = types.ModuleType("buildings_parity_ref")
+    mod.__file__ = bld.__file__
+    sys.modules[mod.__name__] = mod
+    try:
+        exec(compile(src, f"{ref}:server/buildings.py", "exec"), mod.__dict__)
+    except Exception:           # (a ref whose buildings.py no longer loads with today's modules)
+        sys.modules.pop(mod.__name__, None)
+        return None
+    return mod
+
+
+class ElsewhereParityTest(unittest.TestCase):
+    """Outside New Zealand, plan() and the meshes are what origin/dev makes (S1 of #1574, Codex r1)."""
+    PLACES = ((-33.87, 151.21), (-37.81, 144.96), (-27.47, 153.03), (-33.9, 172.7), (-40.0, 179.5), (-43.95, -176.56),
+              (-18.14, 178.44), (40.71, -74.0), (51.5, -0.12), (35.68, 139.69), (52.52, 13.4))
+    ELL = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev = _dev_buildings()
+        if cls.dev is None:
+            raise unittest.SkipTest("no origin/dev buildings.py to compare with")
+
+    def cases(self):
+        rings = (rect(0, 0, 10, 15), rect(0, 0, 30, 50), rect(0, 0, 6, 16), rect(0, 0, 4, 6), self.ELL)
+        attrs = ({"class": ""}, {"class": "house"}, {"class": "school", "num_floors": 1}, {"class": "retail"},
+                 {"class": "warehouse"}, {"class": "house", "facade_material": "wood", "facade_color": "#d1d1cc"},
+                 {"class": "house", "roof_material": "metal"}, {"class": "house", "roof_shape": "skillion",
+                                                               "roof_direction": 0, "roof_height": 2.6},
+                 {"class": "", "roof_shape": "gabled", "height": 4.6}, {"class": "apartments"})
+        k = 0
+        for where in self.PLACES:
+            for ring in rings:
+                for at in attrs:
+                    for neighbours in (0, 1):
+                        k += 1
+                        yield ring, dict(at, seed_id=f"p{k}"), neighbours, where, dict(town=k % 5 == 0,
+                                                                                       dense=k % 3 == 0)
+
+    def assert_same_spec(self, got, want, msg):
+        for name in self.dev.Spec.__slots__:
+            g, w = getattr(got, name, None), getattr(want, name, None)
+            if isinstance(w, np.ndarray) or isinstance(g, np.ndarray):
+                np.testing.assert_array_equal(np.asarray(g), np.asarray(w), err_msg=f"{name} {msg}")
+            elif isinstance(w, float) and isinstance(g, float) and math.isnan(w):
+                self.assertTrue(math.isnan(g), f"{name} {msg}")
+            else:
+                self.assertEqual(g, w, f"{name} {msg}")
+            if name in ("roof_mat", "facade", "wall") and isinstance(w, str):
+                self.assertEqual(bld._Looks(got.seed)[g], self.dev._Looks(want.seed)[w], f"{name}'s bytes {msg}")
+        self.assertIsNone(got.eave, msg)
+
+    def assert_same_mesh(self, got, want, msg):
+        for lite in (False, True):
+            a, b = bld.build([(got, 0.0, 0.0)], lite), self.dev.build([(want, 0.0, 0.0)], lite)
+            self.assertEqual(a is None, b is None, msg)
+            if a is None:
+                continue
+            for x, y in zip(a[:4], b[:4]):
+                np.testing.assert_array_equal(np.asarray(x), np.asarray(y), err_msg=f"lite={lite} {msg}")
+            used = np.unique(np.asarray(a[3])).tolist()
+            self.assertEqual([a[4][i] for i in used], [b[4][i] for i in used], msg)
+
+    def run_cases(self):
+        n = 0
+        for ring, at, neighbours, where, kw in self.cases():
+            msg = (at, neighbours, where, kw, ring.tolist())
+            got = bld.plan(ring, dict(at), neighbours, *where, cover=0.6 if kw["dense"] else 0.3, **kw)
+            want = self.dev.plan(ring, dict(at), neighbours, *where, **kw)
+            self.assert_same_spec(got, want, msg)
+            if n % 4 == 0:      # (a quarter of them drawn: the meshes cost the time)
+                self.assert_same_mesh(got, want, msg)
+            n += 1
+        self.assertGreater(n, 1000)
+
+    def test_plans_and_meshes_match_dev(self):
+        self.run_cases()
+
 
 class PlanTest(unittest.TestCase):
     def test_hut_above_the_tree_line_is_stone(self):
