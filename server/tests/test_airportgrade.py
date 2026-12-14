@@ -1116,11 +1116,13 @@ class ReplanChunksTest(unittest.TestCase):
         cc = self._cache()
         bc = blockcache.Build.__new__(blockcache.Build)
         bc.seat, bc.chunks, bc.drops0 = None, cc, cc.drops
+        bc.base, bc.pads = "base", "pads"
+        bc._keys = lambda: ("base", "pads")       # (a stand-in Build: its inputs did not change during the build)
         with revisit.scope() as bc.scope:
             pass
         self.assertIsNone(bc._short({}, {}, None, [(0, 0)]))
         cc.drop_dirty()
-        self.assertIsNotNone(bc._short({}, {}, None, [(0, 0)]))
+        self.assertIn("dropped", bc._short({}, {}, None, [(0, 0)]) or "")
 
     def _state(self, grader, cc, tmp, order):
         from types import SimpleNamespace
@@ -1199,10 +1201,17 @@ class PolicySplitTest(unittest.TestCase):
         rules = ("rules", self.bw._ground_rules())
         br = self._far_geo_key("brfar", 45.0, 7.02)
         self.assertIn(rules, br)
-        self.assertFalse([p for p in br if isinstance(p, tuple) and p[:1] == ("apa",)], "brfar: no area tag")
+        # (far_geo spreads the area tag into its key, *_airport_area(...): its () leaves dev's key as it was)
+        self.assertNotIn("apa", br, "brfar: no area tag")
         sky = self._far_geo_key("bldsky", 45.0, 7.02)
         self.assertNotIn(rules, sky)
-        self.assertTrue([p for p in sky if isinstance(p, tuple) and p[:1] == ("apa",)], "bldsky: the area tag")
+        self.assertNotIn("rules", sky)
+        import geotiles
+        z = self.bw.far_geo_zoom("bldsky")
+        tile = geotiles.geobox(*geotiles.tile_of(45.0, 7.02, z), z)
+        tag = self.bw._airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)
+        self.assertEqual(tag[:2], ("apa", airportgrade.GROUND_V), "the skyline square meets the runway's ground")
+        self.assertEqual(tuple(sky[-len(tag):]), tag, "bldsky: the area tag")
 
     def test_the_far_tags_are_the_keys_last_parts(self):
         import farfield as ff
