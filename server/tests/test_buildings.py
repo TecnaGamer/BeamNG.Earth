@@ -471,6 +471,28 @@ class NewZealandStyleTest(unittest.TestCase):
         self.assertEqual(len(got[0] | got[256]), 1, got)
 
 
+    def test_a_porch_roof_clears_the_door(self):
+        """Codex r1 P2-4: under a low wide eave the porch roof came down to 2.15-2.33 m, across the front door (its
+        top 2.55 m: the deck and the 2.2 m door model). It stays over the door; without wide eaves at dev's 3.05 m."""
+        s = bld.plan(rect(0, 0, 8, 12), {"class": "house", "height": 4.6, "roof_shape": "gabled",
+                                         "seed_id": "porch-2"}, 0, *self.WELLINGTON)
+        self.assertTrue(s.porch and s.eave)
+        ring = bld.drawn_ring(s)
+        edges = [float(np.hypot(*(ring[(i + 1) % len(ring)] - ring[i]))) for i in range(len(ring))]
+        edge = int(np.argmax(edges))
+        door_top = bld.PORCH_DECK_M + 2.2
+        for eave, want in ((s.eave, None), (None, bld.PORCH_DECK_M + bld.PORCH_H_M)):
+            s.door, s.eave = (edge, edges[edge] / 2), eave
+            looks = bld._Looks(s.seed)
+            m = bld.Mesh()
+            bld._porch(m, s, 0.0, looks)
+            P, _uv, _t, M, _c = m.arrays()
+            P, M = np.asarray(P), np.asarray(M)
+            slab = P[np.asarray(m.arrays()[2])[M == looks[s.roof_mat][0]].ravel()]
+            self.assertGreaterEqual(slab[:, 2].min(), door_top, eave)
+            if want is not None:
+                self.assertAlmostEqual(slab[:, 2].min(), want, places=6)
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
