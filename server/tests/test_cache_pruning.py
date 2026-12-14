@@ -66,10 +66,17 @@ class MirrorPruneFixTest(unittest.TestCase):
             md = object.__new__(mapdata.MapData)
             md.cache_dir = td
             called = []
-            md._mirror_prune = lambda: called.append(1)
+            real = md._mirror_prune
+            md._mirror_prune = lambda: (called.append(1), real())
+            # (a pool worker's process, as multiprocessing names it: the old MainProcess-only exclusion read
+            # multiprocessing.current_process() at call time, so restoring it fails this test)
+            worker = mock.Mock()
+            worker.name = "ForkPoolWorker-3"
 
             with mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
-                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9):
+                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
+                    mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True), \
+                    mock.patch("multiprocessing.current_process", return_value=worker):
                 with mock.patch("threading.Thread") as th_cls:
                     th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
                     md._mirror_note(1024)
@@ -79,6 +86,7 @@ class MirrorPruneFixTest(unittest.TestCase):
                     # Immediate second trigger from another worker respects the shared .pruned stamp.
                     mapdata.MapData._mirror_written = mapdata.MIRROR_MB * 1e6
                     mapdata.MapData._mirror_pruned = -1e9
+                    mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
                     md._mirror_note(1024)
                     self.assertEqual(len(called), 1)
 
@@ -151,9 +159,11 @@ class MirrorPruneFixTest(unittest.TestCase):
             md = object.__new__(mapdata.MapData)
             md.cache_dir = td
             called = []
-            md._mirror_prune = lambda: called.append(1)
+            real = md._mirror_prune
+            md._mirror_prune = lambda: (called.append(1), real())     # (a walk that finishes)
             with mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
                     mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
+                    mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True), \
                     mock.patch("threading.Thread") as th_cls:
                 th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
                 md._mirror_note(1024)
