@@ -96,7 +96,8 @@ class Translator:
         ):
             return None
         text = self.t(key, **params)
-        return text if text.strip() != key and any(c.isalnum() for c in text) else None
+        # (a NUL ends a native dialog's text early: Windows shows the prefix and still returns Yes; Linux's argv refuses it)
+        return text if text.strip() != key and any(c.isalnum() for c in text) and "\0" not in text else None
 
     def english_disclosure(self, key, expected):
         """Check the actual English source, even when a regional translation can be rendered."""

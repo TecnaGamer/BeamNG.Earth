@@ -161,6 +161,20 @@ class BeamMPConsentTests(unittest.TestCase):
                     expected = translator.prompt("launcher.multiplayer.noticeUnavailable") or launcher._BEAMMP_REFUSAL
                     self.say.assert_called_with(expected)
 
+    def test_prompt_with_an_embedded_nul_is_refused(self):
+        """A NUL ends a native dialog's text early (Windows shows the prefix and still returns Yes); Codex r1 on #1484."""
+        key = "launcher.multiplayer.installWindows"
+        good = json.loads((check_locales.CATALOGS / "en.json").read_text(encoding="utf-8"))
+        from localization import _parameters
+        names = _parameters(good[key])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("catalogs.json", "en.json"):
+                (root / name).write_bytes((check_locales.CATALOGS / name).read_bytes())
+            self.assertTrue(Translator("en", root).prompt(key, required=tuple(names), **{n: "abc" for n in names}))
+            (root / "en.json").write_text(json.dumps(dict(good, **{key: good[key] + "\0 (hidden)"})), encoding="utf-8")
+            self.assertIsNone(Translator("en", root).prompt(key, required=tuple(names), **{n: "abc" for n in names}))
+
     def test_damaged_regional_catalog_uses_verified_english(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
