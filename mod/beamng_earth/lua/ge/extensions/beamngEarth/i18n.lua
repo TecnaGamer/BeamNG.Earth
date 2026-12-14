@@ -7,7 +7,7 @@ local retryAt, validated = {}, {}
 local diagnostics, issues = false, {}
 local initialized, nextManifestRead, nextCatalogRead = false, 0, nil
 local RETRY_S = 3
-local usable    -- (below: a regional catalog has at least one message English accepts)
+local usable    -- (below: a catalog has at least one message English accepts; English is checked against itself)
 
 local function issue(message)
   if issues[message] then return end
@@ -61,12 +61,13 @@ local function refresh(now, changed)
       end
     end
   end
-  -- A regional catalog with no message English accepts is a failed read (read again after RETRY_S), not a loaded
-  -- one; English is read first so the check has its source.
+  -- A catalog with no usable message is a failed read (read again after RETRY_S), not a loaded one: a regional
+  -- catalog needs a message English accepts, English one well-formed message of its own. English is read first, so a
+  -- regional catalog is only ever checked against an English catalog that passed.
   local function load(tag)
     if catalogs[tag] or now < (retryAt[tag] or 0) then return end
     local catalog = read(root .. tag .. '.json')
-    if type(catalog) == 'table' and next(catalog) and (tag == 'en' or usable(catalog, catalogs.en)) then
+    if type(catalog) == 'table' and next(catalog) and usable(catalog, tag == 'en' and catalog or catalogs.en) then
       catalogs[tag], retryAt[tag], changed = catalog, nil, true
       if tag == 'en' then validated = {} end
     else
@@ -214,7 +215,8 @@ local function messageSignature(value)
   return expected
 end
 
--- (the same test as M.t's, stopping at the first message that passes)
+-- (the same test as M.t's, stopping at the first message that passes; usable(en, en) is true when one English
+-- message is well formed)
 usable = function(catalog, english)
   if type(english) ~= 'table' then return false end
   for key, template in pairs(catalog) do

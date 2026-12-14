@@ -1,6 +1,8 @@
 const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const placeholder = /\{([a-zA-Z][a-zA-Z0-9_]*)\}/g
 const categories = ["zero", "one", "two", "few", "many", "other"]
+// The catalogs' key form (tools/check_locales.py KEY): "area.name", dotted, ASCII
+const messageKey = /^[a-z][a-zA-Z0-9]*(?:\.[a-zA-Z0-9]+)+$/
 
 export function normalizeLocale(tag) {
   if (typeof tag !== "string" || !/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i.test(tag.trim())) return ""
@@ -108,7 +110,11 @@ export function createTranslator(manifest, english) {
       issue("Invalid catalog: " + locale)
     } else {
       for (const [key, message] of Object.entries(entries)) {
-        if (locale !== "en" && (!owns(base, key) || !validMessage(message, base[key]))) {
+        // (English has no catalog to be checked against: its keys must have the catalogs' form, so a host's
+        // {error: "temporary"} is no English catalog and is read again)
+        if (!messageKey.test(key)) {
+          issue("Invalid message key: " + locale + "/" + key)
+        } else if (locale !== "en" && (!owns(base, key) || !validMessage(message, base[key]))) {
           issue("Invalid or unknown message: " + locale + "/" + key)
         } else if (validMessage(message)) {
           valid[key] = message
