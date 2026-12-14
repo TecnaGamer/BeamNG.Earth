@@ -358,8 +358,19 @@ class BoundaryTest(unittest.TestCase):
         la, lo = np.array([self.PS, self.PN]), np.array([MID_LON, MID_LON])
         z = {k: self.z(airportgrade.AirportGrader(db, self.dem), la, lo)
              for k, db in (("both", both), ("south", boundary_world()), ("north", north))}
-        self.assertTrue(np.all(z["both"] != z["south"]) and np.all(z["both"] != z["north"]),
-                        "(both zones weigh at the boundary)")
+        # (at the boundary 102's weight is 1, the flat of its zone: its fold replaces what 101 made, so "both" is
+        # "north" there by design; both zones weigh, the later partly, on its ramp: a line south of the boundary)
+        line_la = BOUNDARY - np.arange(0.0, 900.0, 10.0) / _K
+        line_lo = np.full(line_la.shape, MID_LON)
+        sa = airportgrade.AirportGrader(both, self.dem)
+        ws = {g[0].id: sa._entry(g)[1].weight(line_la, line_lo) for g in sa._groups(line_la, line_lo)}
+        # (a weight under float resolution, 1e-5 at the ramp's foot, changes no bit: such points left out)
+        part = (ws[101] > 0.0) & (ws[102] > 0.01) & (ws[102] < 0.99)
+        self.assertTrue(part.any(), "(the zones overlap with 102 on its ramp)")
+        zl = {k: self.z(airportgrade.AirportGrader(db, self.dem), line_la[part], line_lo[part])
+              for k, db in (("both", both), ("south", boundary_world()), ("north", north))}
+        self.assertTrue(np.all(zl["both"] != zl["south"]) and np.all(zl["both"] != zl["north"]),
+                        "(both zones weigh where 102 is on its ramp)")
         firsts = ([(self.PN, MID_LON)], [(self.PS, MID_LON)], [(BOUNDARY + 600.0 / _K, RW_LON + 0.01)],
                   [(BOUNDARY - SOUTH_M / _K, RW_LON + 0.01), (self.PN, MID_LON)])
         for first in firsts:
