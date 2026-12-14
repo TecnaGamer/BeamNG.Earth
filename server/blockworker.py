@@ -1694,7 +1694,7 @@ def _airport_area_cell(z, x, y):
     import mapcells
     w, s, e, n = mapcells.CellKey(int(z), int(x), int(y)).bounds()
     dla = AIRPORT_AREA_PAD_M / 111000.0
-    dlo = dla / max(math.cos(math.radians(min(89.0, max(abs(s), abs(n)) + dla))), 1e-6)
+    dlo = dla / max(dmath.cos(math.radians(min(89.0, max(abs(s), abs(n)) + dla))), 1e-6)
     return airportgrade.area_tags(ag, np.array([s - dla, n + dla]), np.array([w - dlo, e + dlo]))
 
 
