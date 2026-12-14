@@ -1847,15 +1847,35 @@ end
 -- The last slow unit since the previous call (nil: none), for the perf hitch line (core noteHitch).
 function M.takeSlowUnit() local s = slowLast; slowLast = nil; return s end
 
--- The sweep with keys owed: one pass over `old`; a tile meeting no owed box goes (in arrival order), the rest stay.
-local function sweepOwed()
+-- An old tile meeting an owed box (the sweep's pass, a far_remove in step 3); also the box tests made.
+local function underOwed(o)
+  local tests = 0
+  for _, e in pairs(owed) do
+    tests = tests + 1
+    if e.every or (o.x0 < e[3] and e[1] < o.x1 and o.y0 < e[4] and e[2] < o.y1) then return true, tests end
+  end
+  return false, tests
+end
+-- Step 3: the far_remove r of an old tile under an owed box is consumed and the tile kept (true).
+local function owedHolds(r)
+  if not (r.oldKey and next(owed) ~= nil and old[r.oldKey] == r.inst and underOwed(r.inst)) then return false end
+  counters.owedHeld = (counters.owedHeld or 0) + 1
+  oldHeld = true
+  return true
+end
+-- The sweep (step 5): nothing owed, every old tile goes (dev's sweep). Else one pass over `old`: a tile meeting no
+-- owed box goes (in arrival order), the rest stay.
+local function sweep()
+  if next(owed) == nil then
+    for _, inst in pairs(old) do doom(inst, false) end
+    old, oldCount, oldFrames = {}, 0, {}
+    oldHeld = false
+    return
+  end
   local drop, kept, tests = {}, 0, 0
   for k, o in pairs(old) do
-    local held = false
-    for _, e in pairs(owed) do
-      tests = tests + 1
-      if e.every or (o.x0 < e[3] and e[1] < o.x1 and o.y0 < e[4] and e[2] < o.y1) then held = true; break end
-    end
+    local held, n = underOwed(o)
+    tests = tests + n
     if held then kept = kept + 1 else drop[#drop + 1] = { k = k, o = o } end
   end
   table.sort(drop, function(a, b) return a.o.seq < b.o.seq end)
@@ -1940,12 +1960,16 @@ function M.update(gov, dt, cam, player, urgentImports)
     groups = kept
   end
 
-  -- 3. far_removes whose earlier adds are all shown
+  -- 3. far_removes whose earlier adds are all shown (an entry whose tile is already doomed pops whatever is pending).
+  --    An old tile under an owed box stays: the entry is consumed, the tile kept in `old` (`removing` stays set, a
+  --    second far_remove is refused) until a sweep pass frees it (its key shown, removed or withdrawn).
   if rH <= rT then
     local due = minPendingSeq()
-    while rH <= rT and removals[rH].seq < due do
+    while rH <= rT and (removals[rH].seq < due or removals[rH].inst.doomed) do
       local r = removals[rH]
-      if not r.inst.doomed then
+      if r.inst.doomed then -- (nothing to do)
+      elseif owedHolds(r) then -- (kept)
+      else
         if not gov:try('reveal') then break end
         local t1 = now()
         if r.oldKey then
@@ -2038,17 +2062,11 @@ function M.update(gov, dt, cam, player, urgentImports)
 
   -- 5. after a rebase: once far_done came and everything received is shown, the previous anchor's
   --    tiles go (progressively, through the delete queue)
-  --    An owed key's box holds the old tiles under it (sweepOwed); with nothing owed, all go. Again once something
+  --    An owed key's box holds the old tiles under it (sweep); with nothing owed, all go. Again once something
   --    changed (sweepDirty) while some are held (oldHeld): the gate's booleans are an idle frame's whole cost.
   if (rebaseFill or (oldHeld and sweepDirty)) and doneReceived and #groups == 0 and pendingMainCount() == 0
       and pendingMainConfirmed() then
-    if next(owed) == nil then
-      for _, inst in pairs(old) do doom(inst, false) end
-      old, oldCount, oldFrames = {}, 0, {}
-      oldHeld = false
-    else
-      sweepOwed()
-    end
+    sweep()
     rebaseFill, sweepDirty = false, false
   end
 
