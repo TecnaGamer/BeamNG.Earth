@@ -151,4 +151,26 @@ assert(multilingual.language() == 'pt-PT')
 assert(multilingual.literal('a <b>{{x}}</b> [b]y[/b] & z<br><br>next<br/>line') ==
   'a &lt;b&gt;&#123;&#123;x&#125;&#125;&lt;/b&gt; &#91;b&#93;y&#91;/b&#93; &amp; z\n\nnext\nline')
 assert(multilingual.literal(nil) == nil and multilingual.literal('plain') == 'plain')
+-- (Codex r1 P2-2 on #1484 slice a) one readability rule, the Vue one's (i18nCore readable): a letter or digit that is
+-- not a filler or an invisible character; any non-ASCII byte is not enough (… or a zero-width space let a privacy
+-- disclosure vanish while Send stayed usable)
+assert(type(multilingual.readable) == 'function', 'i18n.readable')
+for _, text in ipairs({'Hello', 'Łódź', '日本語', 'Привет', 'مرحبا', '2', ' a '}) do
+  assert(multilingual.readable(text), text)
+end
+for _, text in ipairs({'', '   ', '—', '…', ' ... !!! ', '\226\128\139', '\227\133\164', '\225\133\159\225\133\160',
+  '\239\190\160', '\194\173', '\239\187\191', '\226\160\128', '\240\159\153\130', '\227\133\164\226\128\139 \194\173',
+  '\255\254', '\204\129\204\129'}) do
+  assert(not multilingual.readable(text), text)
+end
+assert(not multilingual.readable(nil) and not multilingual.readable(3))
+local guarded = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+for _, shown in ipairs({'…', '\226\128\139', '\227\133\164', ' — ', '\226\128\166\226\128\139'}) do
+  guarded.t = function() return shown end
+  assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Kept 90 days', shown)
+end
+guarded.t = function() return 'Przechowywane 90 dni' end
+assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == 'Przechowywane 90 dni')
+guarded.t = function() return '保存期間は90日' end
+assert(guarded.critical('report.upload.privacy', nil, 'Kept 90 days') == '保存期間は90日')
 print('test_i18n: preference, regional fallback, plural rules and catalog recovery passed')

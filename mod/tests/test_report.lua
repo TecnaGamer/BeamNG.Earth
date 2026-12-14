@@ -151,6 +151,21 @@ report.onUpdate()
 T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report')
 T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
   'the English privacy disclosure remains visible')
+-- (Codex r1 P2-2 on #1484 slice a) an ellipsis, a zero-width space or a Hangul filler is no more readable than the em dash
+for _, unreadable in ipairs({'…', '\226\128\139', '\227\133\164'}) do
+  i18n.t = function(key, params, fallback)
+    if key == 'report.upload.position' then return 'Location without coordinates' end
+    if key:find('report.upload.', 1, true) == 1 then return unreadable end
+    return translate(key, params, fallback)
+  end
+  shown = {}
+  clicks = { [unreadable .. '###bngeSendGo'] = true }
+  report.onUpdate()
+  T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report: ' .. unreadable)
+  T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
+    'the English privacy disclosure replaces an unreadable one: ' .. unreadable)
+end
+clicks = {}
 clicks['Exact location: 39.28000, -76.59000###bngeSendLoc'] = false
 clicks['Send###bngeSendGo'] = true
 report.onUpdate()

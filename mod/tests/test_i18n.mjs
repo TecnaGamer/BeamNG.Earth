@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import test from "node:test"
 import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
+import * as i18nCore from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 
 import { restartView } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/earthRestart.js"
 import { title as plantTitle } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/mapplants.js"
@@ -59,6 +60,25 @@ test("a regional catalog with no usable message is a failed load (English, read 
   assert.equal(ui.t("test.greeting", { name: "Ola" }), "Hello Ola")
   assert.equal(ui.load("pl-PL", { "test.greeting": "Witaj {name}", "test.help": [1] }), true)
   assert.equal(ui.t("test.greeting", { name: "Ola" }), "Witaj Ola")
+})
+
+test("one readability rule: a letter or digit that is not a filler or an invisible character", () => {
+  // (Codex r1 P2-2/P2-3 on #1484 slice a) U+3164 (Hangul Filler) is a letter to \p{L} but shows nothing; disclosures
+  // and the welcome copy use this rule, the Lua side has the same one (i18n.readable)
+  const { readable } = i18nCore
+  assert.equal(typeof readable, "function", "i18nCore exports readable")
+  for (const text of ["Hello", "Łódź", "日本語", "Привет", "مرحبا", "2", " a "]) assert.equal(readable(text), true, text)
+  for (const text of ["", "   ", "—", "…", " ... !!! ", "​", "ㅤ", "ᅟᅠ", "ﾠ", "­", "﻿",
+    "⠀", "\u{1F642}", "ㅤ​ ­", undefined, null, 3]) {
+    assert.equal(readable(text), false, JSON.stringify(text))
+  }
+  assert.equal(readable("settings.x", "settings.x"), false, "the key itself is not a translation")
+  const ui = createTranslator({ en: {}, "pl-PL": {} }, { "test.privacy": "Kept 90 days" })
+  assert.equal(ui.load("pl-PL", { "test.privacy": "ㅤ" }), true)
+  ui.select("pl-PL")
+  assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Kept 90 days")
+  ui.load("pl-PL", { "test.privacy": "Przechowywane 90 dni" })
+  assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Przechowywane 90 dni")
 })
 
 test("Polish CLDR rules and the language of the fallback message", () => {
@@ -499,19 +519,23 @@ test("English startup retries are bounded and unmount cancels the next retry", a
 })
 
 test("welcome: a catalog consent text with no letter or digit is replaced by the built-in English one", () => {
-  // (Codex r1 P2-2 on #1484) a punctuation-only telemetry summary must not pass as the disclosure the player agrees to
+  // (Codex r1 P2-2 on #1484) a punctuation-only telemetry summary must not pass as the disclosure the player agrees to;
+  // (Codex r1 P2-3 on slice a) nor an invisible one: U+3164 (Hangul Filler) is a \p{L} letter that shows nothing
   const raw = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthWelcome.vue", import.meta.url), "utf-8")
   const script = raw.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "")
   const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
                            "watchPostEffect", "setInterval", "clearInterval", "confirmationShown", "window", "Date",
-                           `${script}\nreturn { get copy() { return consentCopy.value } }`)
-  const garbage = { "welcome.beamNGEarthCanSendSmall": " ... !!! ", "welcome.anonymousStatistics": "—?—",
+                           "readable", `${script}\nreturn { get copy() { return consentCopy.value } }`)
+  const garbage = { "welcome.beamNGEarthCanSendSmall": "ㅤ", "welcome.anonymousStatistics": "—?—",
+    "welcome.everythingWeCollectAndWhy": " ... !!! ", "welcome.performanceData": "​ㅤ­",
     "welcome.usageStatistics": "Statystyki 2" }
   const view = run(key => garbage[key] ?? "—", value => ({ value }), value => value,
                    fn => ({ get value() { return fn() } }), () => {}, () => {}, fn => fn(), () => () => {},
-                   () => 1, () => {}, () => false, {}, { now: () => 0 })
+                   () => 1, () => {}, () => false, {}, { now: () => 0 }, i18nCore.readable)
   assert.match(view.copy.summary, /Choose whether and what to send/)
   assert.equal(view.copy.heading, "Anonymous statistics")
+  assert.equal(view.copy.policy, "Everything we collect and why")
+  assert.equal(view.copy.performance, "Performance data")
   assert.equal(view.copy.usage, "Statystyki 2", "a readable translation is kept")
 })
 
@@ -541,7 +565,7 @@ test("welcome Escape closes without consent before or after a privacy reply and 
   const slots = [...template.matchAll(/data-consent-text="(\w+)"[^>]*>\s*\{\{ consentCopy\.(\w+) \}\}/g)]
   const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
                            "watchPostEffect", "setInterval", "clearInterval", "confirmationShown", "window", "Date",
-                           `${script}
+                           "readable", `${script}
 return { rootEl, privacy, escape: ${escape}, drive: ${drive}, map: ${map},
     get copy() { return consentCopy.value }, get ready() { return disclosureReady.value } }`)
   function mountWelcome() {
@@ -550,7 +574,8 @@ return { rootEl, privacy, escape: ${escape}, drive: ${drive}, map: ${map},
       removeEventListener: () => { keydown = null } }
     const view = run(ui.t, ref, value => value, computed, fn => { mount = fn }, fn => { unmount = fn },
                      fn => fn(), fn => { postRender = fn; return () => { postRender = null } },
-                     fn => { tick = fn; return 1 }, () => { tick = null }, ui.confirmationShown, win, { now: () => now })
+                     fn => { tick = fn; return 1 }, () => { tick = null }, ui.confirmationShown, win, { now: () => now },
+                     ui.readable)
     const nodes = new Map()
     view.rootEl.value = { isConnected: true, focus() {}, getClientRects: () => [{}],
       querySelector: selector => nodes.get(selector.match(/="([^"]+)"/)[1]) }
