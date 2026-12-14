@@ -11,6 +11,7 @@ local farfield = require('beamngEarth/farfield')
 farfield.SPARE_MAX = 0
 local geodesy = require('beamngEarth/geodesy')
 local lattice = require('beamngEarth/lattice')
+local geotile = require('beamngEarth/geotile')
 local crossover = require('beamngEarth/crossover')
 
 local BLK = { cx = 100000, cy = 0 } -- the terrain block far away: terrain mode covers none of these tiles
@@ -365,6 +366,65 @@ do
   far_done(2)
   local holes = run(5, { centre(2, 10, 10) })
   T.check(not oldKept(1, '2_10_10') and holes > 0, 'F7 PIN: with no tile nor swap, the sweep takes O (a hole, as on dev)')
+end
+
+------------------------------------------------------------------------------------------
+-- F9 (Codex round 1 P1 on slice 4): a CARRIED failed-add stand-in is no cover for a neighbour. test_farfield_cover
+-- s1-p1's geometry: anchor (84, 0.4), mesh, P = m9_262_15 and its four edge neighbours shown; the western neighbour
+-- R = m9_261_15 split into its four children, m10_523_30 failing: R a stand-in. Rebase to (84, 0.35) (the switch
+-- empties `standIns`, R stays live with its `standIn` flag). Then P split, m10_525_31 never sent; far_done(2); the
+-- missing-add timeout makes P a stand-in. The sum over P's box (turned-quad AABBs) is 97.282% without R, 103.125% with
+-- R's 5.842%: counting R retired P and the missing child's centre had no ground. Red on c17999757: 240 of 240 bare.
+local function gmsg(a, aid, z, x, y, opts)
+  opts = opts or {}
+  local cl, cn = geotile.centre(z, x, y)
+  local q = geotile.quad(a, z, x, y)
+  local k = 'm' .. z .. '_' .. x .. '_' .. y
+  return { type = 'far_tile', anchorId = aid, key = k, level = 14 - z, pos = { 0, 0, 640 }, err = 4,
+    frame = { cl, cn }, shape = opts.shape or ('/temp/beamngEarth/t/fa_' .. aid .. '_' .. k .. '.cdae'),
+    state = 'group', poly = { q[1][1], q[1][2], q[2][1], q[2][2], q[3][1], q[3][2], q[4][1], q[4][2] } }
+end
+do
+  reset('mesh')
+  local a, b = geodesy.newAnchor(84, 0.4), geodesy.newAnchor(84, 0.35)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local L = {}
+  for _, xy in ipairs({ { 262, 15 }, { 261, 15 }, { 263, 15 }, { 262, 14 }, { 262, 16 } }) do
+    L[#L + 1] = tile(gmsg(a, 1, 9, xy[1], xy[2])).key
+  end
+  local P, R = L[1], L[2]
+  swap(1, 1, L)
+  run(12, {})
+  for _, k in ipairs(L) do T.check(shownTile(k), 'F9 setup: ' .. k .. ' shown') end
+  local RK = {}
+  for _, xy in ipairs({ { 522, 30 }, { 523, 30 }, { 522, 31 }, { 523, 31 } }) do
+    local m = gmsg(a, 1, 10, xy[1], xy[2])
+    if xy[1] == 523 and xy[2] == 30 then bad[m.shape] = true end
+    RK[#RK + 1] = tile(m).key
+  end
+  swap(1, 2, RK, { R })
+  run(12, {})
+  local r = farfield._tile(R)
+  T.check(r ~= nil and r.standIn and not r.doomed, 'F9 setup: R a stand-in over its failed child m10_523_30')
+  farfield.transform(a:worldTransformTo(b, 0, 0, 0), b)
+  farfield.switchAnchor(2, true, BLK, 'sA', b)
+  T.check(farfield._tile(R) == r and r.standIn, 'F9 setup: R carried, its standIn flag kept')
+  local PK = { 'm10_525_31' } -- (never sent)
+  for _, xy in ipairs({ { 524, 30 }, { 525, 30 }, { 524, 31 } }) do PK[#PK + 1] = tile(gmsg(b, 2, 10, xy[1], xy[2])).key end
+  local lat, lon = geotile.centre(10, 525, 31)
+  local x, y = b:geodeticToWorld(lat, lon, 0)
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.5
+  local p = farfield._tile(P)
+  swap(2, 3, PK, { P })
+  far_done(2)
+  local holes = run(60, { { x, y } })
+  farfield.MISSING_WAIT_S = wait
+  T.check(p ~= nil and p.standIn == true, 'F9 setup: P made a stand-in (missing-add timeout)')
+  holes = holes + run(240, { { x, y } })
+  T.check(holes == 0, 'F9: ground at the missing child\'s centre (' .. string.format('%.2f, %.2f', x, y)
+    .. ') in every frame (' .. holes .. ' bare)')
+  T.check(farfield._tile(P) == p and p ~= nil and not p.doomed, 'F9: P kept as a stand-in (the carried R not counted as cover)')
 end
 
 T.done('test_farfield_failedadd')
