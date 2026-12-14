@@ -190,6 +190,56 @@ class MirrorPruneFixTest(unittest.TestCase):
                 mapdata.prune_mirror(td)
             self.assertTrue((outside / "keep.bin").exists())
 
+    def _note_env(self, td, called, prune=None):
+        """A MapData on cache td whose prune thread runs inline (prune: its walk, default a stand-in that records
+        only), with the class's mirror counters patched fresh."""
+        import contextlib
+        md = object.__new__(mapdata.MapData)
+        md.cache_dir = td
+        md._mirror_prune = lambda: (called.append(1), prune and prune())
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6))
+        stack.enter_context(mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9))
+        stack.enter_context(mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True))
+        th_cls = stack.enter_context(mock.patch("threading.Thread"))
+        th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
+        return md, stack
+
+    def test_suppressed_prune_keeps_the_write_credit(self):
+        # (Codex r1 P2 on our take of #1660: each process reset its count before the shared stamp's check, so a
+        # suppressed walk threw the credit away and none reached the threshold again: 2.55 GB kept.)
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            mark = Path(td) / "mapdata-mirror" / ".pruned"
+            mark.parent.mkdir(parents=True)
+            mark.write_bytes(b"")                                   # fresh: another process walked just now
+            called, clock, stats = [], [1000.0], []
+            md, stack = self._note_env(td, called)
+            real_getmtime = os.path.getmtime
+
+            def getmtime(p):
+                if os.path.basename(p) in (".pruned", ".pruning"):
+                    stats.append(p)
+                return real_getmtime(p)
+            thr = mapdata.MIRROR_MB * 1e6 / 8
+            with stack, mock.patch.object(mapdata.time, "monotonic", side_effect=lambda: clock[0]), \
+                    mock.patch("os.path.getmtime", side_effect=getmtime):
+                mapdata.MapData._mirror_written = thr
+                md._mirror_note(1)
+                self.assertEqual(called, [])
+                self.assertGreaterEqual(mapdata.MapData._mirror_written, thr, "the credit kept")
+                n = len(stats)
+                self.assertGreater(n, 0)
+                clock[0] += 10.0
+                md._mirror_note(1)                                  # the stamp still fresh: not even looked at
+                self.assertEqual((called, len(stats)), ([], n))
+                old = time.time() - 2 * mapdata.MIRROR_PRUNE_S
+                os.utime(mark, (old, old))
+                clock[0] += mapdata.MIRROR_PRUNE_S
+                md._mirror_note(1)                                  # the stamp aged out: the kept credit walks
+                self.assertEqual(called, [1])
+                self.assertLess(mapdata.MapData._mirror_written, thr)
+
     def test_orphan_republished_during_eviction_is_whole_or_missed(self):
         # (Codex r1 P2 on our take of #1660: the eviction's listing of an orphan (roads.zst, no ok) goes stale when a
         # writer publishes a complete entry in its place; the new roads.zst was removed and the new ok kept, so
