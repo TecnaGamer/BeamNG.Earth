@@ -639,7 +639,16 @@ class MapCreditsHelloTest(test_server.ServerHarness):
         m, _ = self.c.until(lambda m: m["type"] == "hello", timeout=10)
         return m
 
+    def setUp(self):
+        super().setUp()
+        # the generated ground's chain (genground.chain of the default chain: Sentinel-2 alone), as --ground generated
+        # sets it (earthd main)
+        self.server.imagery.close()
+        self.server.imagery = test_server.FakeImagery(os.path.join(self.tmp.name, "cache", "imagery"),
+                                                      chain=genground.chain(imagery.DEFAULT_CHAIN))
+
     def test_map_chain_credits(self):
+        self.assertNotIn("flanders", [s_.name for s_ in self.server.imagery.chain])
         ground = self.server.imagery.credits_by_area()
         line = self.server.attribution()
         flanders = imagery.SOURCES["flanders"]

@@ -646,6 +646,126 @@ class TileFilesTest(unittest.TestCase):
         self.assertFalse(os.path.exists(sat), "the old chain's tile swept")
         self.assertEqual(got, want)
 
+    def _old_sat(self, z=17, x=1, y=2, age=100):
+        p = maptiles.tile_path(self.root, "sat", z, x, y)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(b"x")
+        t = time.time() - age
+        os.utime(p, (t, t))
+        return p
+
+    def test_start_sweep_before_any_request(self):
+        # (Codex r1 P2-1 on slice M: a view whose tiles were all cached never asked for one, so the sweep never ran.)
+        # start_sweep (the server's start): the old chain's marker is withdrawn before it returns, the files go on a
+        # thread, with no tile asked for.
+        from unittest import mock
+        mt = maptiles.MapTiles(FakeImagery(chain=("bngs2", "eox2016")))
+        sat = self._old_sat()
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        old = maptiles.chain_digest(["eox2016"])
+        with open(marker, "w") as f:
+            f.write(f"{maptiles.SAT_FORMAT} {old}")
+        gate, real = threading.Event(), maptiles.sweep_sat
+
+        def held(*a, **k):
+            gate.wait(5)
+            return real(*a, **k)
+        with mock.patch.object(maptiles, "sweep_sat", held):
+            tf = maptiles.TileFiles(mt, self.root, self.ready, workers=1)
+            self.addCleanup(tf.close)
+            tf.start_sweep()
+            self.assertEqual(maptiles._read_marker(marker), (0, None), "withdrawn at once: never valid for chain A")
+            self.assertTrue(os.path.exists(sat))
+            gate.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (os.path.exists(sat) or
+                                                   maptiles._read_marker(marker) != (3, mt.chain_digest())):
+                time.sleep(0.02)
+        self.assertFalse(os.path.exists(sat), "swept without any request")
+        self.assertEqual(maptiles._read_marker(marker), (maptiles.SAT_FORMAT, mt.chain_digest()))
+        self.assertEqual(tf.stats["built"] + tf.stats["had"], 0)
+
+    def test_a_failed_delete_leaves_the_migration_pending(self):
+        # (Codex r1 P2-3 on slice M: a tile another process held open was kept and the new marker written anyway, so
+        # the old tile stayed for good.)
+        from unittest import mock
+        db = maptiles.chain_digest(["flanders", "eox2016"])
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        for fd in (True, False):
+            if fd and not maptiles._DIR_FD:
+                continue
+            with open(marker, "w") as f:
+                f.write(f"{maptiles.SAT_FORMAT} {maptiles.chain_digest(['eox2016'])}")
+            held, free = self._old_sat(17, 1, 2), self._old_sat(17, 1, 3)
+            real_unlink, real_remove = os.unlink, os.remove
+
+            def busy(path, *a, real=None, **k):
+                if str(path).endswith("2.jpg"):
+                    raise PermissionError(13, "in use")
+                return real(path, *a, **k)
+            with mock.patch.object(maptiles, "_DIR_FD", fd), \
+                    mock.patch("os.unlink", lambda p, *a, **k: busy(p, *a, real=real_unlink, **k)), \
+                    mock.patch("os.remove", lambda p, *a, **k: busy(p, *a, real=real_remove, **k)):
+                self.assertEqual(maptiles.sweep_sat(self.root, time.time(), gap_s=0, digest=db), 1)
+            self.assertTrue(os.path.exists(held))
+            self.assertFalse(os.path.exists(free))
+            self.assertEqual(maptiles._read_marker(marker), (0, None), "not published: retried")
+            with mock.patch.object(maptiles, "_DIR_FD", fd):
+                self.assertEqual(maptiles.sweep_sat(self.root, time.time(), gap_s=0, digest=db), 1, "the retry")
+            self.assertFalse(os.path.exists(held))
+            self.assertEqual(maptiles._read_marker(marker), (maptiles.SAT_FORMAT, db))
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0, "a folder root can still read")
+    def test_an_unreadable_folder_leaves_the_migration_pending(self):
+        from unittest import mock
+        db = maptiles.chain_digest(["flanders", "eox2016"])
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        self._old_sat(17, 1, 2)
+        locked = os.path.dirname(self._old_sat(16, 5, 6))
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o755)
+        for fd in (True, False):
+            if fd and not maptiles._DIR_FD:
+                continue
+            with mock.patch.object(maptiles, "_DIR_FD", fd):
+                maptiles.sweep_sat(self.root, time.time(), gap_s=0, digest=db)
+            self.assertEqual(maptiles._read_marker(marker), (0, None), f"a column not read: not published (fd={fd})")
+
+    def test_an_interrupted_migration_is_swept_again(self):
+        # (Codex r1 P2-4 on slice M: marker A, chain B's sweep stopped half way while a B tile was written; a restart
+        # with chain A found marker A valid and kept the B tile.) The marker is withdrawn before the first delete, so
+        # any later start sweeps again: every file written before it, whichever chain wrote it.
+        da = maptiles.chain_digest(["eox2016"])
+        db = maptiles.chain_digest(["flanders", "eox2016"])
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        with open(marker, "w") as f:
+            f.write(f"{maptiles.SAT_FORMAT} {da}")
+        for i in range(3):
+            self._old_sat(17, 1, i)
+
+        def killed(_s):
+            raise SystemExit("server stopped")
+        with self.assertRaises(SystemExit):
+            maptiles.sweep_sat(self.root, time.time(), gap_s=1, sleep=killed, digest=db)
+        b_tile = self._old_sat(17, 2, 9, age=-1)       # chain B's tile, written during its sweep
+        self.assertEqual(maptiles._read_marker(marker), (0, None), "never valid for A (or B) half way")
+        self.assertEqual(maptiles.sweep_sat(self.root, time.time() + 5, gap_s=0, digest=da), 3, "restarted with A")
+        self.assertFalse(os.path.exists(b_tile), "B's tile does not survive under A")
+        self.assertEqual(maptiles._read_marker(marker), (maptiles.SAT_FORMAT, da))
+
+    def test_marker_parsing_edges(self):
+        db = maptiles.chain_digest(["flanders", "eox2016"])
+        marker = os.path.join(self.root, maptiles.FORMAT_FILE)
+        # (Codex r1 P3: a matching prefix padded past the 64 bytes read, then garbage, was accepted)
+        with open(marker, "w") as f:
+            f.write(f"{maptiles.SAT_FORMAT} {db}" + " " * 70 + "junk")
+        self.assertEqual(maptiles._read_marker(marker), (0, None))
+        # (Codex r1 P3: a root that is not there yet: made and marked, so the tiles written next are not swept later)
+        missing = os.path.join(self.root, "not-yet")
+        self.assertEqual(maptiles.sweep_sat(missing, time.time(), gap_s=0, digest=db), 0)
+        self.assertEqual(maptiles._read_marker(os.path.join(missing, maptiles.FORMAT_FILE)), (maptiles.SAT_FORMAT, db))
+
     @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
     def test_sweep_never_leaves_the_folder(self):
         # (review of a9a978a9: a numeric entry linked elsewhere was walked and every older file there deleted)
