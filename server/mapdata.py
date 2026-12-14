@@ -1925,34 +1925,31 @@ class MapData:
     # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
     # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
     _mirror_written = MIRROR_MB * 1e6
-    _mirror_pruned = -1e9
+    _mirror_pruned = -1e9               # (time.monotonic of this process's last look at the shared stamp)
+    _mirror_wait = MIRROR_PRUNE_S       # (seconds after it before the next look)
     _mirror_lock = threading.Lock()
 
     def _mirror_note(self, nbytes):
         """Count what this process wrote; every MIRROR_MB / 8 of it, cut the mirror back to MIRROR_MB. A shared
-        .pruned stamp in mapdata-mirror serializes the walk across processes (worker pools write most layers in a
-        session, so skipping non-MainProcess writers let the mirror grow unbounded across long runs)."""
+        stamp in mapdata-mirror serializes the walk across processes (_mirror_claim; worker pools write most layers
+        in a session, so skipping non-MainProcess writers let the mirror grow unbounded across long runs). A walk the
+        stamp holds off keeps the count (it walks once the stamp ages out: Codex r1 P2 on our take of #1660), and the
+        stamp is looked at once per _mirror_wait, not per write."""
         if MIRROR_MB <= 0:
             return
         with MapData._mirror_lock:
             MapData._mirror_written += nbytes
             now = time.monotonic()
-            if MapData._mirror_written < MIRROR_MB * 1e6 / 8 or now - MapData._mirror_pruned < MIRROR_PRUNE_S:
+            if (MapData._mirror_written < MIRROR_MB * 1e6 / 8
+                    or now - MapData._mirror_pruned < MapData._mirror_wait):
                 return
-            MapData._mirror_written, MapData._mirror_pruned = 0, now
-        mark = os.path.join(self.cache_dir, "mapdata-mirror", ".pruned")
-        try:
-            if 0 <= time.time() - os.path.getmtime(mark) < MIRROR_PRUNE_S:  # (a future stamp is stale)
+            MapData._mirror_pruned, MapData._mirror_wait = now, MIRROR_PRUNE_S
+        wait = _mirror_claim(os.path.join(self.cache_dir, "mapdata-mirror"))
+        with MapData._mirror_lock:
+            if wait > 0:
+                MapData._mirror_wait = max(1.0, wait)
                 return
-        except OSError:
-            pass
-        try:
-            os.makedirs(os.path.dirname(mark), exist_ok=True)
-            with open(mark, "ab"):
-                pass
-            os.utime(mark)
-        except OSError:
-            pass
+            MapData._mirror_written = 0
         threading.Thread(target=self._mirror_prune, daemon=True, name="mapdata-mirror-prune").start()
 
     def _mirror_prune(self):
@@ -2512,6 +2509,26 @@ def _unpack(path, header):
     if mm is not None and not kept:
         mm.close()
     return out
+
+
+def _mirror_claim(root):
+    """The runtime walk's gate: 0 when this process may walk the mirror now (the stamp taken), else the seconds
+    until the shared .pruned stamp ages out (a future stamp is stale)."""
+    mark = os.path.join(root, ".pruned")
+    try:
+        age = time.time() - os.path.getmtime(mark)
+        if 0 <= age < MIRROR_PRUNE_S:
+            return MIRROR_PRUNE_S - age
+    except OSError:
+        pass
+    try:
+        os.makedirs(root, exist_ok=True)
+        with open(mark, "ab"):
+            pass
+        os.utime(mark)
+    except OSError:
+        pass
+    return 0.0
 
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
