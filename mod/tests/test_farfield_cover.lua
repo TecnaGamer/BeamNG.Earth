@@ -495,13 +495,14 @@ for _, withOwed in ipairs({ false, true }) do
   rebased({ { 3, 0, 0 }, { 3, 3, 0 } })
   local O1, O2 = '3_0_0', '3_3_0'
   local pts = { { 1024, 1024 }, { 3 * 2048 + 1024, 1024 } }
+  local passes = ctr('sweepPartial') -- (the counters run on across tests)
   tile(lmsg(2, 3, 0, 0))
   local holes = run(5, pts)
   if withOwed then holes = holes + lateGroup(1, { '3_10_10' }, {}, pts) else far_done(2) end
   holes = holes + run(240, pts)
   T.check(holes == 0, tag .. 'ground at O1 and O2 in every frame (' .. holes .. ')')
   T.check(oldKept(1, O1) and oldKept(1, O2), tag .. 'O1 and O2 kept')
-  T.check(farfield._rebaseFill() == true and ctr('sweepPartial') == 0, tag .. 'rebaseFill on, no pass')
+  T.check(farfield._rebaseFill() == true and ctr('sweepPartial') == passes, tag .. 'rebaseFill on, no pass')
 end
 
 ------------------------------------------------------------------------------------------
