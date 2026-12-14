@@ -141,12 +141,22 @@ local pending = {}      -- key -> instance received but not shown yet (current a
 local nPendMain = 0     -- the main (not prefetch) instances in `pending`: kept at every write of `pending` (pendSet,
                         -- switchAnchor's recount, forget) and of a pending instance's `prefetch` (onSwap), so the
                         -- sweep's gate does not walk `pending` a frame (tq387 C9)
--- Every write of `pending[key]` goes through here (the counter).
+-- A pending tile's fence: a far_remove received after it waits for it (its seq; a re-sent copy keeps the first copy's,
+-- onTile). pendMin: the least fence of the main tiles in `pending` (huge: none), nil = to walk (minPendingSeq): kept
+-- at every write of `pending` and of a pending `prefetch`, so a far_remove waiting behind a tile walks nothing a frame.
+local pendMin = nil
+-- Every write of `pending[key]` goes through here (the counter, the memo).
 local function pendSet(key, inst)
   local prev = pending[key]
-  if prev and not prev.prefetch then nPendMain = nPendMain - 1 end
+  if prev and not prev.prefetch then
+    nPendMain = nPendMain - 1
+    if pendMin and (prev.fenceSeq or prev.seq) == pendMin then pendMin = nil end
+  end
   pending[key] = inst
-  if inst and not inst.prefetch then nPendMain = nPendMain + 1 end
+  if inst and not inst.prefetch then
+    nPendMain = nPendMain + 1
+    if pendMin then pendMin = min(pendMin, inst.fenceSeq or inst.seq) end
+  end
 end
 local live = {}         -- key -> shown instance (current anchor), covered or not
 function M.debugLive() return live end      -- (tests: .claude/devtools/floattrees.py, the ground under the trees)
@@ -741,12 +751,22 @@ end
 ------------------------------------------------------------------------------------------
 -- swap groups
 
-local function minPendingSeq()
+-- The least fence of the pending main tiles by a walk (the memo's source; tests).
+local function walkPendMin()
   local m = huge
   for _, inst in pairs(pending) do
-    if not inst.prefetch and inst.seq < m then m = inst.seq end
+    if not inst.prefetch then
+      local f = inst.fenceSeq or inst.seq
+      if f < m then m = f end
+    end
   end
   return m
+end
+-- A far_remove received at seq s is due once s < this (every add received before it shown): the memo, walked once
+-- after an invalidation.
+local function minPendingSeq()
+  if pendMin == nil then pendMin = walkPendMin() end
+  return pendMin
 end
 
 -- Every add loaded (or failed). An add never received makes the group wait (no hole). Once the server said far_done
@@ -1219,6 +1239,8 @@ function M.onTile(msg)
   local inst = newInst(msg, seqN)
   inst.session = session
   if inst.material then counters.textured = counters.textured + 1 end
+  -- (a removal queued behind the first copy still waits for this one: the fence stays the first copy's)
+  if prev then inst.fenceSeq = prev.fenceSeq or prev.seq end
   pendSet(key, inst)
   nQueued = nQueued + 1
   if inst.prefetch then
@@ -1238,6 +1260,7 @@ function M.onSwap(msg)
     if p and p.prefetch then -- a prefetched tile is needed now: import it with the group's tiles
       p.prefetch = false
       nPendMain = nPendMain + 1
+      if pendMin then pendMin = min(pendMin, p.fenceSeq or p.seq) end
       if p.queued then mT = mT + 1; mainQ[mT] = p end
     end
   end
@@ -1550,6 +1573,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     old, oldCount, lossy, oldFrames = {}, 0, {}, {}
   end
   pending, live = loading, globals
+  pendMin = nil
   nPendMain = 0 -- (recounted: once a switch, over the carried tiles only)
   for _, inst in pairs(loading) do if not inst.prefetch then nPendMain = nPendMain + 1 end end
   if newAnchor and newAnchor ~= anchorObj then
@@ -2146,7 +2170,7 @@ function M.forget()
   end
   objSlot = {}
   pending, live, old, oldCount, lossy, doomed, moving = {}, {}, {}, 0, {}, {}, {}
-  nPendMain = 0
+  nPendMain, pendMin = 0, nil
   oldFrames, under.level, under.old, under.miss = {}, nil, false, false
   anchorObj = nil
   mainQ, mH, mT, preQ, pH, pT, nQueued = {}, 1, 0, {}, 1, 0, 0
@@ -2294,6 +2318,7 @@ end
 function M._tile(key) return live[key] end
 function M._pending(key) return pending[key] end
 function M._pendingMain() return nPendMain, walkPendingMain() end -- (counter, full walk)
+function M._pendMin() return pendMin, walkPendMin() end -- (memo, nil = to walk; full walk)
 function M._rebaseFill() return rebaseFill end
 function M._owed(key) return owed[key] end
 function M._owedAll() return owed, nWithdrawn end
