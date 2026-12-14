@@ -275,4 +275,48 @@ do
     'c18: stand-in R kept (a doomed D is not cover)')
 end
 
+------------------------------------------------------------------------------------------
+-- C14a (DESIGN-COVER v2 slice 1): a rebase turns a piece's box (from msg.poly, h = 3 w) by 20 degrees; its new box
+-- holds the four moved corners (transform took the width for the height: the y extent was undersized). A square
+-- tile's new box is bit-identical to the old formula's.
+do
+  reset('mesh')
+  local a = geodesy.newAnchor(45, 10)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local PK = tile({ type = 'far_tile', anchorId = 1, key = 'pc_7', level = 2, pos = { 1000, 2000, 60 }, err = 1,
+    shape = '/temp/beamngEarth/t/cv_1_pc_7.cdae', state = 'group',
+    poly = { 1000, 2000, 1100, 2000, 1100, 2300, 1000, 2300 } }).key
+  local Q = tile(lmsg(1, 2, 1, 1)).key
+  swap(1, 1, { PK, Q })
+  run(3, {})
+  T.check(shownTile(PK) and shownTile(Q), 'c14a: piece and square shown')
+  local p, q = farfield._tile(PK), farfield._tile(Q)
+  T.check(p.x0 == 1000 and p.y0 == 2000 and p.x1 == 1100 and p.y1 == 2300, 'c14a: piece box from its polygon')
+  local th = math.rad(20)
+  local c, sn = math.cos(th), math.sin(th)
+  local xf = geodesy.transformOf({ c, -sn, 0, sn, c, 0, 0, 0, 1 }, { 37.5, -12.25, 0 })
+  -- the square's box by the old formula (s = x1 - x0 for both axes)
+  local qx0, qy0, qx1 = q.x0, q.y0, q.x1
+  local s = qx1 - qx0
+  local ex0, ey0, ex1, ey1 = math.huge, math.huge, -math.huge, -math.huge
+  for _, cc in ipairs({ { qx0, qy0 }, { qx0 + s, qy0 }, { qx0, qy0 + s }, { qx0 + s, qy0 + s } }) do
+    local x, y = xf:apply(cc[1], cc[2], q.z)
+    ex0, ey0, ex1, ey1 = math.min(ex0, x), math.min(ey0, y), math.max(ex1, x), math.max(ey1, y)
+  end
+  local corners = {}
+  for _, cc in ipairs({ { 1000, 2000 }, { 1100, 2000 }, { 1000, 2300 }, { 1100, 2300 } }) do
+    local x, y = xf:apply(cc[1], cc[2], p.z)
+    corners[#corners + 1] = { x, y }
+  end
+  farfield.transform(xf, nil)
+  local held = 0
+  for _, cc in ipairs(corners) do
+    if p.x0 <= cc[1] + 1e-9 and cc[1] - 1e-9 <= p.x1 and p.y0 <= cc[2] + 1e-9 and cc[2] - 1e-9 <= p.y1 then
+      held = held + 1
+    end
+  end
+  T.check(held == 4, 'c14a: the turned piece box holds its four moved corners (' .. held .. ' of 4)')
+  T.check(q.x0 == ex0 and q.y0 == ey0 and q.x1 == ex1 and q.y1 == ey1, 'c14a: square box bit-identical to the old formula')
+end
+
 T.done('test_farfield_cover')
