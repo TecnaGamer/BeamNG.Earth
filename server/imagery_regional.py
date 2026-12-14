@@ -83,7 +83,7 @@ REGIONAL = {
               "((c) IGN Espana), data changed",
               (27.60, -18.20, 43.80, 4.40), "xyz", False),
     "netherlands": ("https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg",
-                    "Beeldmateriaal.nl / PDOK (CC BY 4.0), data changed", (50.75, 3.35, 53.56, 7.23), "xyz", True),
+                    "Beeldmateriaal.nl / PDOK (CC BY 4.0, not verified for this layer), data changed", (50.75, 3.35, 53.56, 7.23), "xyz", True),
     "luxembourg": ("https://wmts1.geoportail.lu/opendata/wmts/ortho_latest/GLOBAL_WEBMERCATOR_4_V3/{z}/{x}/{y}.jpeg",
                    "geoportail.lu orthophoto (CC0)", (49.44, 5.73, 50.19, 6.53), "xyz", False),
     "austria": ("https://maps.wien.gv.at/basemap/bmaporthofoto30cm/normal/google3857/{z}/{y}/{x}.jpeg",
@@ -104,8 +104,8 @@ REGIONAL = {
     "poland": ("https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMS/HighResolution?LAYERS=Raster&" + WMS_4326,
                "Ortofotomapa (c) GUGiK, geoportal.gov.pl", (49.00, 14.12, 54.84, 24.15), "export", False),
     "czechia": ("https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO_WM/MapServer/tile/{z}/{y}/{x}",
-                "Ortofoto (c) CUZK, 2026 (CC BY 4.0), data changed (reprojected, "
-                "colour-corrected and blended)", (48.55, 12.09, 51.06, 18.86), "xyz", False),
+                "Ortofoto (c) CUZK, 2026 (CC BY 4.0), data changed (re-encoded for the map; "
+                "reprojected and processed for terrain)", (48.55, 12.09, 51.06, 18.86), "xyz", False),
     "estonia": ("https://tiles.maaamet.ee/tm/tms/1.0.0/foto@GMC/{z}/{x}/{ty}.jpg", "Ortofoto: Republic of Estonia Land and "
                 "Spatial Development Board (Maa- ja Ruumiamet) 2026 (open data licence, "
                 "https://geoportaal.maaruum.ee/opendata-licence), data changed",

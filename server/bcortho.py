@@ -1,7 +1,7 @@
 """British Columbia's lidar-programme orthophotos (LidarBC), 10-15 cm, as an imagery source (imagery.py "bcortho").
 
 Why (Vancouver Island, 2026-10-23): outside the regional services the ground had Sentinel-2's 10 m.
-The Province publishes the orthophotos flown with its lidar (Open Government Licence - British Columbia) as GeoTIFFs
+The Province publishes the orthophotos flown with its lidar (licence not confirmed: OGL-BC covers the lidar) as GeoTIFFs
 in https://nrs.objectstore.gov.bc.ca/gdwuts/<NTS>/<sheet>/<year>/orthophoto/. Only the streamable ones are indexed
 (lidarbc_ortho_index.json.gz, tools/build_lidarbc_index.py --ortho): JPEG-compressed (2016: 10 cm, 2019 / 2020:
 15 cm; the 2020 files tiled with overviews) and the 2020 50 cm mosaics with overviews. The uncompressed 2019 files
