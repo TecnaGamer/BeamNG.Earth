@@ -283,18 +283,52 @@ class Lookup:
                 self._tiles.popitem(last=False)
         return got
 
+    def _tags(self, key, pid):
+        try:
+            tile = self._tile(key)
+        except LookupError:
+            return None
+        return tile.get(pid) if tile else None
+
     def find(self, wanted):
-        """(details in the order asked, missing ids) for [(id, lat, lon), ...] (request's)."""
+        """(details in the order asked, missing ids) for [(id, lat, lon), ...] (request's). A place not in its own
+        cell's tile is looked for in the tiles across a nearby edge or corner too (_near_cells: api.places rounds
+        positions to 6 decimals, which can move a place at its tile's edge into the next one), on disk only."""
         found, missing = [], []
         for pid, lat, lon in wanted:
             c = mapcells.cell_of(lat, lon)
-            try:
-                tile = self._tile((c.z, c.x, c.y))
-            except LookupError:
-                tile = None
-            tags = tile.get(pid) if tile else None
+            own = (c.z, c.x, c.y)
+            tags = self._tags(own, pid)
+            if tags is None:
+                for key in _near_cells(lat, lon, own):
+                    tags = self._tags(key, pid)
+                    if tags is not None:
+                        break
             if tags is None:
                 missing.append(pid)
             else:
                 found.append(details(tags))
         return found, missing
+
+
+EDGE_DEG = 1e-6     # (places.py rounds lat / lon to 6 decimals: at most 5e-7 off, so 1e-6 reaches the cell it was in)
+
+
+def _near_cells(lat, lon, own):
+    """The cells (z, x, y) of the four points EDGE_DEG off lat, lon diagonally that are not `own`, sorted: none away
+    from an edge, one across an edge, up to three at a corner (ids are unique: the first one with the place wins)."""
+    near = set()
+    for dlat in (-EDGE_DEG, EDGE_DEG):
+        la = lat + dlat
+        if abs(la) > mapcells.MAX_LAT:
+            continue
+        for dlon in (-EDGE_DEG, EDGE_DEG):
+            lo = lon + dlon
+            if lo > 180.0:
+                lo -= 360.0
+            elif lo < -180.0:
+                lo += 360.0
+            c = mapcells.cell_of(la, lo)
+            if (c.z, c.x, c.y) != own:
+                near.add((c.z, c.x, c.y))
+    return sorted(near)
