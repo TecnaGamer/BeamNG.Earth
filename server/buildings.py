@@ -687,6 +687,17 @@ def custom_look(mat, rgb):
     return key
 
 
+def paint_look(mat, rgb):
+    """A look key in LOOKS for material mat in a region's paint (Style.wall_paints, Style.roof_paints: constants of
+    three decimals at most, so the key is the colour itself). Not custom_look's: its first caller's colour stays under
+    a rounded key, and a paint there changed the bytes of a mapped colour rounding to it (Sydney's #d1d1cc after
+    Wellington's light grey: 218 or 217) by the order the buildings were planned in (Codex r1 on #1574)."""
+    key = f"{mat}|p_{rgb[0]:.3f}_{rgb[1]:.3f}_{rgb[2]:.3f}"
+    if key not in LOOKS:
+        LOOKS[key] = (mat, tuple(float(f"{v:.3f}") for v in rgb))
+    return key
+
+
 class _Looks:
     """name -> (material index, RGBA bytes) for one building (its hashed brightness jitter)."""
 
@@ -698,6 +709,9 @@ class _Looks:
             mat, c = LOOKS[name]
         elif name.startswith("bne_fr_house_") and "|c_" in name:
             mat, rgb = name.split("|c_", 1)
+            c = tuple(float(v) for v in rgb.split("_"))
+        elif "|p_" in name:                 # (paint_look's: the colour is its key)
+            mat, rgb = name.split("|p_", 1)
             c = tuple(float(v) for v in rgb.split("_"))
         elif name.startswith("custom|") or ("|c_" in name):
             mat = name.split("|")[0]
@@ -1530,7 +1544,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         if kind is not None:
             tints = style.wall_tints
             if style.wall_paints:
-                wall = custom_look(kind, weighted(style.wall_paints, _hash01(seed, "wc"))[1])
+                wall = paint_look(kind, weighted(style.wall_paints, _hash01(seed, "wc"))[1])
             elif style.wood and kind == SIDING:   # chalets: stained wood
                 wall = f"{SIDING}|w{int(_hash01(seed, 'wc') * len(WOOD_TINTS))}"
             elif tints is not None:
@@ -1643,7 +1657,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         if style.roof_paints:           # (the region's painted steel)
             steels = [e for e in style.roof_paints if e[1] != ROOF_TILES]
             _w, mat, tint = weighted(steels, _hash01(seed, "roof"))
-            roof_mat = custom_look(mat, tint)
+            roof_mat = paint_look(mat, tint)
         else:
             roof_mat = f"{ROOF_METAL}|{int(_hash01(seed, 'roof') * len(ROOF_TINTS[ROOF_METAL]))}"
     elif rmat == "copper":
@@ -1675,7 +1689,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         roof_mat = membrane_look(seed, style)       # (no photo to read the roof's colour from: genground)
     elif style.roof_paints and roof != "flat" and not part:     # (the region's roof colours, sheds' too)
         _w, mat, tint = weighted(style.roof_paints, _hash01(seed, "roof"))
-        roof_mat = custom_look(mat, tint)
+        roof_mat = paint_look(mat, tint)
     elif roof == "flat" or barn or shed:
         roof_mat = ROOF_FLAT if roof == "flat" else ROOF_METAL
         roof_mat = f"{roof_mat}|{int(_hash01(seed, 'roof') * len(ROOF_TINTS[roof_mat]))}"
@@ -1709,7 +1723,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif style.wood:
             facade = f"{SIDING}|w{int(_hash01(seed, 'wc') * len(WOOD_TINTS))}"
         elif style.wall_paints:         # (the region's paints on its garages and sheds too)
-            facade = custom_look(SIDING, weighted(style.wall_paints, _hash01(seed, "wc"))[1])
+            facade = paint_look(SIDING, weighted(style.wall_paints, _hash01(seed, "wc"))[1])
         else:
             facade = f"{SIDING}|{int(_hash01(seed, 'sc') * (len(tints) - 2))}"
     # a front porch (the photos of Lancaster, Ocean City, Frederick, Moab: most houses have one): pitched-roof
