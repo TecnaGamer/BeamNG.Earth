@@ -1,3 +1,4 @@
+import { READABLE, BLANK } from "./i18nReadable.js"
 const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const placeholder = /\{([a-zA-Z][a-zA-Z0-9_]*)\}/g
 const categories = ["zero", "one", "two", "few", "many", "other"]
@@ -67,12 +68,20 @@ export function validMessage(value, source = value) {
     categories.includes(form) && validText(text) && parameters(text) === expected)
 }
 
-// Readable: a letter or digit once invisible characters are removed (default-ignorables, which include the Hangul
-// fillers U+115F, U+1160, U+3164 and U+FFA0: \p{L} letters that show nothing). Punctuation, symbols, marks and spaces
-// alone are not readable. The Lua side has the same rule (i18n.lua M.readable); disclosures and consent copy use it.
-const invisible = /[\p{Default_Ignorable_Code_Point}ᅟᅠㅤﾠ]/gu
+// Readable: a letter or digit that shows, and (given the key) not the untranslated key itself once blank code points
+// are removed. One definition shared with Lua (i18n.lua M.readable): both read the tables tools/gen_i18n_readable.mjs
+// generates from Unicode data (readable = letters and digits minus invisible ones such as the Hangul fillers; blank =
+// invisible code points and spaces), and server/tests/test_i18n_readable.py checks they agree on every code point.
+// Disclosures and consent copy use it.
+const characterClass = pairs => {
+  const out = []
+  for (let i = 0; i < pairs.length; i += 2) out.push(`\\u{${pairs[i].toString(16)}}-\\u{${pairs[i + 1].toString(16)}}`)
+  return `[${out.join("")}]`
+}
+const letter = new RegExp(characterClass(READABLE), "u")
+const blank = new RegExp(characterClass(BLANK), "gu")
 export function readable(text, key) {
-  return typeof text === "string" && text.trim() !== key && /[\p{L}\p{N}]/u.test(text.replace(invisible, ""))
+  return typeof text === "string" && (typeof key !== "string" || text.replace(blank, "") !== key) && letter.test(text)
 }
 
 export function renderCritical(template, params) {

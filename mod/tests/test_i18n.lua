@@ -9,7 +9,7 @@ local messages = {
     ['test.files'] = {one = '{count} file', other = '{count} files'}},
   ['pl.json'] = {['test.base'] = 'Po polsku'},
   ['pl-PL.json'] = {['test.greeting'] = 'Cześć {name}', ['test.base'] = 'Niepoprawne {value}',
-    files = {one = '{count} plik', few = '{count} pliki', many = '{count} plików', other = '{count} pliku'}},
+    ['test.files'] = {one = '{count} plik', few = '{count} pliki', many = '{count} plików', other = '{count} pliku'}},
 }
 function jsonReadFile(path)
   if path == '/settings/beamngEarth-language.json' then return saved end
