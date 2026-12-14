@@ -161,8 +161,9 @@ class _State:
         _railways.COARSE_AT = self.dem.coarse_at
         # (and no separation in the ground under a rail bridge: railways.flat_rail_crossing)
         _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
-        # runways graded in (--airports on): the copy the server loaded, never refreshed here
-        self.airports = load_airports(cache_dir, self.dem) if airports else None
+        # runways graded in (--airports on): the copy the server loaded (airports: its generation, or True: the
+        # pointer's), never refreshed here
+        self.airports = load_airports(cache_dir, self.dem, airports) if airports else None
         md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
         if md is not None:
             md.dem = self.dem       # (gradesep's ground)
@@ -281,17 +282,25 @@ SIGNALS_MARGIN_M = 60.0         # m around a road tile its junctions' mapped tra
 WATER_BED_M = 0.05           # ground carved deeper than this under the water gets the bed layer (MUD)
 
 
-def load_airports(cache_dir, dem):
-    """An airportgrade.AirportGrader over the OurAirports copy in the cache (no download), or None."""
+def load_airports(cache_dir, dem, gen=True):
+    """An airportgrade.AirportGrader over the OurAirports copy in the cache (no download). gen: the generation the
+    run's main process loaded (earthd passes Store.loaded_gen in the init args): exactly that one (Store.load_gen), or
+    when it cannot be loaded an airportgrade.Unloaded, whose reads fault every build (short, built again: never ground
+    on the bare DEM beside siblings graded on the snapshot; #1588 review F6). gen True (a caller with no run
+    generation): the copy the pointer names, None when there is none."""
     import airportgrade
     import airports as airportsmod
+    store = airportsmod.Store(cache_dir, netfetch.Fetcher(offline=True))
     try:
-        db = airportsmod.Store(cache_dir, netfetch.Fetcher(offline=True)).load(
-            max_age=float("inf"))
+        db = store.load(max_age=float("inf")) if gen is True else store.load_gen(gen)
     except (airportsmod.AirportsUnavailable, OSError, ValueError) as e:
-        log.warning("airports: no runway grading (%s)", e)
         airportgrade.ACTIVE = None
-        return None
+        if gen is True:
+            log.warning("airports: no runway grading (%s)", e)
+            return None
+        log.warning("airports: the run's snapshot %s not loaded (%s): this process's builds that read airport "
+                    "ground are short", gen, e)
+        return airportgrade.Unloaded(str(e))
     grader = airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
     airportgrade.ACTIVE = grader    # (the plans' key: airportgrade.cell_tags)
     return grader

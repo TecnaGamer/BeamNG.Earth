@@ -968,9 +968,12 @@ class Store:
                  "error": None, "source": self.base_url, "last_modified": modified, "rows": rows,
                  "bytes": {n: len(bodies[n]) for n in FILES}, "wire_bytes": wire, "version": VERSION}
             self._write_pointer(p)
-            for d in os.listdir(self.root):         # older generations and stale temp dirs
+            # older generations and stale temp dirs; the one this replaced stays: a run pinned to it (its workers
+            # load exactly it, Store.load_gen; #1588 review F6) may still start a worker
+            keep = {gen, old.get("gen") if old else None}
+            for d in os.listdir(self.root):
                 full = os.path.join(self.root, d)
-                if d != gen and os.path.isdir(full):
+                if d not in keep and os.path.isdir(full):
                     shutil.rmtree(full, ignore_errors=True)
             self._db = (gen, db)
             log.info("airports: OurAirports %s: %d airports, %d runways, %d helipads (%.1f MB on the wire)",
@@ -995,10 +998,31 @@ class Store:
                 log.warning("airports: refresh failed (%s); using the copy from %s", e,
                             time.strftime("%Y-%m-%d", time.gmtime(p.get("downloaded", 0))))
                 p = self.pointer() or p
+        return self._load_dir(p["gen"])
+
+    @property
+    def loaded_gen(self):
+        """The generation of the copy load / load_gen returned last (None before): earthd's main process passes it to
+        its workers (blockworker.load_airports), so a run grades on one snapshot."""
+        return self._db[0] if self._db is not None else None
+
+    def load_gen(self, gen):
+        """The AirportDB of generation gen exactly: no pointer read, no refresh (a worker of a run pinned to it, #1588
+        review F6). AirportsUnavailable when gen is not a plain folder name or its files are not all on disk (a
+        refresh keeps only the previous generation)."""
+        if not isinstance(gen, str) or not gen or gen.startswith(".") or "/" in gen or "\\" in gen or \
+                os.sep in gen or not all(os.path.isfile(os.path.join(self.root, gen, n)) for n in FILES):
+            raise AirportsUnavailable(f"OurAirports: generation {gen!r} is not on disk")
+        try:
+            return self._load_dir(gen)
+        except (OSError, ValueError, EOFError) as e:
+            raise AirportsUnavailable(f"OurAirports: generation {gen!r}: {type(e).__name__}: {e}") from e
+
+    def _load_dir(self, gen):
         with self._lock:
-            if self._db is not None and self._db[0] == p["gen"]:
+            if self._db is not None and self._db[0] == gen:
                 return self._db[1]
-            d = os.path.join(self.root, p["gen"])
+            d = os.path.join(self.root, gen)
             db = self._parsed(d)
             if db is None:
                 with open(os.path.join(d, "airports.csv"), "rb") as f:
@@ -1007,7 +1031,7 @@ class Store:
                     r = f.read()
                 db = AirportDB.from_csv(a, r)
                 self._keep_parsed(d, db)
-            self._db = (p["gen"], db)
+            self._db = (gen, db)
             return db
 
     # The parsed snapshot, pickled next to its CSV files: the server's main process and every worker parsed the

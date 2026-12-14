@@ -13851,6 +13851,16 @@ async def main_async(args, restart=None):
     except Exception as e:
         log.info("lidarz: prune: %s: %s", type(e).__name__, e)
     roadsurfmod.mark_run_start()                # (likewise: the photo's road surfaces made before it are this run's)
+    airports_db = None
+    airports_gen = False            # (the workers' airports init arg: this copy's generation, False with none)
+    if args.airports == "on":       # before any worker pool is made: they load exactly this copy (#1588 review F6)
+        try:
+            airports_store = airportsmod.Store(args.cache_dir, net)
+            airports_db = airports_store.load()
+            airports_gen = airports_store.loaded_gen
+            log.info("airports: %s (generation %s)", airports_db.summary(), airports_gen)
+        except airportsmod.AirportsUnavailable as e:
+            log.warning("airports: no runway grading (%s)", e)
     lean = getattr(args, "tier", None) in ("lean", "emergency") and LEAN_POOLS
     # (the compact layout: the lean tiers', and the small tier's (SMALL_COMPACT): a block process for both lanes, the far
     # buildings in the road processes, those replaced every budget.tasks_per_child() jobs)
@@ -13885,7 +13895,7 @@ async def main_async(args, restart=None):
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on",
                           warm_q.path if isinstance(warm_q, v2host.WarmBoard) else warm_q,
-                          logging.getLogger().level, args.airports == "on", args.sea == "on", 0,
+                          logging.getLogger().level, airports_gen, args.sea == "on", 0,
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on",
                           args.regional_poles)), warm_q))
         if args.near_visual == "detail" and photo_process():
@@ -13895,7 +13905,7 @@ async def main_async(args, restart=None):
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on", None,
-                          logging.getLogger().level, args.airports == "on", args.sea == "on", 0,
+                          logging.getLogger().level, airports_gen, args.sea == "on", 0,
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on"))
         far_n = max(args.workers, getattr(args, "far_max", args.workers))
         far_base = min(args.workers, FAR_DRIVE)
@@ -13907,19 +13917,12 @@ async def main_async(args, restart=None):
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
-                                logging.getLogger().level, args.airports == "on", args.sea == "on", NICE_FAR,
+                                logging.getLogger().level, airports_gen, args.sea == "on", NICE_FAR,
                                 roadsmod.ROADS_IN_GROUND))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
         far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)
                     if FAR_ELASTIC and far_n > far_base else poolsmod.RespawningPool("far tile", far_n, **far_kw))
-    airports_db = None
-    if args.airports == "on":       # before any worker process starts: they read this copy
-        try:
-            airports_db = airportsmod.Store(args.cache_dir, net).load()
-            log.info("airports: %s", airports_db.summary())
-        except airportsmod.AirportsUnavailable as e:
-            log.warning("airports: no runway grading (%s)", e)
     road_pool = None
     # (bound once: the small tier's compact layout on the local SlotPool route takes its jobs by class, smallorder.py)
     small_order = smallordermod.wanted(getattr(args, "tier", None), compact, v2host.ON, ROAD_SLOTS)
@@ -13932,7 +13935,7 @@ async def main_async(args, restart=None):
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
+                      airports_gen, args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
                       False, args.regional_poles),
             **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0))
     make_fast_pool = None
@@ -13942,7 +13945,7 @@ async def main_async(args, restart=None):
                 "fast pre-cache", n, mp_context=ctx, initializer=blockworker.init,
                 initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                           args.surface == "on", None, logging.getLogger().level,
-                          args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
+                          airports_gen, args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
                           False, args.regional_poles))
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
@@ -13950,7 +13953,7 @@ async def main_async(args, restart=None):
             "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
+                      airports_gen, args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
     late_pool = None
     if road_pool is not None and not compact and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
@@ -13958,7 +13961,7 @@ async def main_async(args, restart=None):
             "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
+                      airports_gen, args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
                       args.gas_stations == "on", args.regional_poles))
     log.info("startup: preparing world folders and services")
     server = Server(args.user_dir, args.cache_dir, max(args.workers, getattr(args, "far_max", args.workers)), kfun, args.hysteresis,

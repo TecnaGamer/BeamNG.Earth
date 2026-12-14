@@ -71,6 +71,8 @@ def area_tags(grader, lat, lon):
     and where no group reaches: those keys stay as they were."""
     if grader is None:
         return ()
+    if grader.db is None:           # (Unloaded: a key no loaded worker's item has; its builds are short anyway)
+        return ("apa", GROUND_V, "unloaded")
     lat = np.asarray(lat, np.float64)
     lon = np.asarray(lon, np.float64)
     if lat.size == 0:
@@ -295,6 +297,32 @@ class AirportGrader:
             with self._lock:
                 self._mark_cache[rw.id] = m
         return m
+
+    def wrap(self, dem):
+        return GradedRunwayDem(dem, self)
+
+
+class Unloaded:
+    """The grader of a worker that could not load its run's airport snapshot (blockworker.load_airports; #1588 review
+    F6): every read faults its build (short: not kept, built again later), never ground on the bare DEM kept beside
+    its siblings' graded on the snapshot. The ground it returns is the DEM's."""
+    db = None
+
+    def __init__(self, why=""):
+        self.why = why
+        self.stats = {"plans": 0, "graded_calls": 0}
+
+    def apply(self, lat, lon, z):
+        revisit.fault(here=True)
+        return z
+
+    def tile_chunks(self, frame, tx, ty, elev, tile_bbox):
+        revisit.fault(here=True)
+        return []
+
+    def runway_pads(self, lat, lon):
+        revisit.fault(here=True)
+        return []
 
     def wrap(self, dem):
         return GradedRunwayDem(dem, self)
