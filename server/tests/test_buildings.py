@@ -536,6 +536,25 @@ class NewZealandStyleTest(unittest.TestCase):
             bld.LOOKS.update(snap)
         self.assertEqual(got[0], got[1])
 
+    def test_a_wide_eaved_house_has_no_porch(self):
+        """Codex r4 on #1574 S1: dev's porch roof (3.05-3.23 m) under S1's wide eave crossed the house's roof (8 x 12 m
+        gabled, seed porch-2, mapped height 5.181 m: the roof 3.177 m 0.5 m out). A house with wide eaves has no
+        porch, whichever wall its door is on (doors() places it on a porch's wall only)."""
+        porches = eaved = 0
+        for k in range(300):
+            for h in (4.6, 5.181, 5.6, 6.0, None):
+                for roof in ("gabled", "hipped", "skillion"):
+                    at = {"class": "house", "roof_shape": roof, "seed_id": f"porch-{k}"}
+                    if h is not None:
+                        at["height"] = h
+                    s = bld.plan(rect(0, 0, 8, 12), at, 0, *self.WELLINGTON)
+                    porches += bool(s.porch)
+                    if s.eave:
+                        eaved += 1
+                        self.assertFalse(s.porch, (k, h, roof))
+        self.assertGreater(eaved, 1000)
+        self.assertGreater(porches, 20, "houses without wide eaves keep theirs")
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
