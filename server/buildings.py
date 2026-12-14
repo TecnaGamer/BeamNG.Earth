@@ -1162,6 +1162,13 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if attrs.get("pier"):           # a quay structure alongside one (ships.pier_alongside): a low deck
         return ships.pier_spec(ring, seed)
     style = region_style(lat, lon)
+    # a long footprint's piece (ground_pieces': tile_buildings' _piece) where the region has its own rules: nothing of
+    # its tile's coverage (town, dense, cover, alpine's), which differs on either side of a tile seam: the pieces of
+    # one building one height (Codex r1/r2 on #1574: a step of 3 m at the seam). Elsewhere as before
+    piece = bool(attrs.get("_piece"))
+    if piece and style.one_storey is not None:
+        town = dense = alpine = False
+        cover = None
     _, _, hl, hw = oriented_box(ring)
     box_fill = area / max(4 * hl * hw, 1e-6)
     cls = (attrs.get("class") or "").lower()
@@ -1184,7 +1191,6 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     centre = cover > style.core if cover is not None else dense
     # (not a long footprint's piece, ground_pieces': each tile has its own coverage, the pieces one building, Codex r1
     # on #1574: a warehouse 5.1 m on one side of a tile seam, 4.2 m on the other)
-    piece = bool(attrs.get("_piece"))
     home = style.one_storey is not None and not (part or garage or church or terminal or piece) \
         and cls in HOME_CLASSES \
         and str(attrs.get("subtype") or "") in ("", "residential") \
