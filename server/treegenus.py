@@ -28,17 +28,44 @@ def _number(z, key):
     return float(a)
 
 
+def _headers(path):
+    """Each needed member's .npy header read from the archive without its data (Codex r1 P2 on slice A: np.load
+    allocates what a header declares before any check): counts uint16 SHAPE, north / west / res 0-d numbers, no object
+    arrays; else a ValueError. A missing file raises FileNotFoundError."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = set(zf.namelist())
+            missing = sorted(k for k in ("counts", "north", "west", "res") if k + ".npy" not in names)
+            if missing:
+                raise ValueError(f"treegenus: {os.path.basename(path)} has no {missing}")
+            for key in ("counts", "north", "west", "res"):
+                with zf.open(key + ".npy") as f:
+                    version = np.lib.format.read_magic(f)
+                    if version == (1, 0):
+                        shape, _, dtype = np.lib.format.read_array_header_1_0(f)
+                    elif version == (2, 0):
+                        shape, _, dtype = np.lib.format.read_array_header_2_0(f)
+                    else:
+                        raise ValueError(f"treegenus: {key} is .npy version {version}")
+                if dtype.hasobject:
+                    raise ValueError(f"treegenus: {key} is an object array")
+                if key == "counts":
+                    if dtype != np.dtype(np.uint16) or tuple(shape) != SHAPE:
+                        raise ValueError(f"treegenus: counts are {dtype} {shape}, not uint16 {SHAPE}")
+                elif tuple(shape) != () or dtype.kind not in "iuf":
+                    raise ValueError(f"treegenus: {key} is {dtype} {shape}, not a number")
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"treegenus: {os.path.basename(path)} is not an npz archive ({e})") from None
+
+
 def _read_layout(path):
-    """(north, west, res) of the archive, checked (Codex r1 P3 on #1545): read with allow_pickle=False (an object
-    array is refused, never unpickled), the members counts, north, west and res there, counts uint16 SHAPE and the
-    corner CORNER; else a ValueError. A missing file raises FileNotFoundError (never a silent "no say" over Europe)."""
+    """(north, west, res) of the archive, checked (Codex r1 P3 and P2 on #1545): the members' headers first
+    (_headers), then the three numbers read with allow_pickle=False (the counts are not decoded here: only by the
+    cache's decode) and the corner must be CORNER; else a ValueError. A missing file raises FileNotFoundError (never
+    a silent "no say" over Europe)."""
+    _headers(path)
     with np.load(path, allow_pickle=False) as z:
-        missing = {"counts", "north", "west", "res"} - set(z.files)
-        if missing:
-            raise ValueError(f"treegenus: {os.path.basename(path)} has no {sorted(missing)}")
-        counts = z["counts"]
-        if counts.dtype != np.uint16 or counts.shape != SHAPE:
-            raise ValueError(f"treegenus: counts are {counts.dtype} {counts.shape}, not uint16 {SHAPE}")
         corner = tuple(_number(z, k) for k in ("north", "west", "res"))
     if corner != CORNER:
         raise ValueError(f"treegenus: north, west, res {corner}, not {CORNER}")
