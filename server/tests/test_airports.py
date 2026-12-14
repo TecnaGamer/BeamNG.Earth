@@ -576,5 +576,41 @@ class BoundsTest(unittest.TestCase):
         self.assertEqual((again._cells, again._group_of), ({}, {}), "a loaded copy starts with empty memos")
 
 
+
+class MalformedEndsTest(unittest.TestCase):
+    """Codex r2 #8 on #1588 unit G: surveyed ends (0, -0.085) and (0, 179.905) without length_ft measure ~1,113 m in the
+    le end's tangent plane (under MAX_LENGTH_M) but 12,756 km in the midpoint's (runwaygeom.geometry): the profile fit
+    asked ~4.25 M DEM samples and a dense ~5.8 TB matrix. The endpoint chord bounds the selection (also for a loaded
+    pickle: _derive), and runwaygeom.plan refuses a length past MAX_PLAN_LENGTH_M before allocating anything."""
+
+    def db(self):
+        ap = af.airport(1, "KBAD", 0.0, -0.085)
+        row = af.runway(101, ap, 0.0, -0.085, 90.0, 1000.0, headings=False, length_ft="")
+        row["he_latitude_deg"], row["he_longitude_deg"] = "0.00000000", "179.90500000"
+        return airports.AirportDB.from_csv(af.to_csv([ap], af.AIRPORT_COLS), af.to_csv([row], af.RUNWAY_COLS))
+
+    def test_far_ends_never_selected(self):
+        import pickle
+        db = self.db()
+        self.assertEqual(len(db.runways), 1, "(the row parses: its le-plane length passes)")
+        self.assertLess(db.runways[0].length_m, airports.MAX_LENGTH_M)
+        w, s, e, n = mapcells.CellKey(10, 767, 511).bounds()
+        for d in (db, pickle.loads(pickle.dumps(db))):
+            self.assertFalse(d._select("derived", True).any(), "the endpoint chord is 20,000 km")
+            self.assertEqual(d.groups_in_box(s, w, n, e), [], "z10/767/511 holds the midpoint")
+            self.assertEqual(d.group(d.runways[0]), [d.runways[0]], "graded with nothing")
+
+    def test_plan_refuses_before_allocating(self):
+        def boom(la, lo):
+            raise AssertionError(f"the DEM asked for {np.size(la)} samples")
+        rw = self.db().runways[0]
+        with self.assertRaises(runwaygeom.TooLong):
+            runwaygeom.plan(rw, boom)
+        bad = replace(rw, he=replace(rw.he, lat=float("nan")))
+        with self.assertRaises(runwaygeom.TooLong):
+            runwaygeom.plan(bad, boom)
+        self.assertEqual(runwaygeom.plan_group([rw], boom), [], "plan_group leaves it out")
+
+
 if __name__ == "__main__":
     unittest.main()
