@@ -3,11 +3,12 @@
 The tools prove that a port step changed no output: they build the frozen corpus (corpus.json) with one tree of the
 server, again with another, and compare the two outputs exactly.
 
-  build.py    the plans and cell facts of every corpus place's map cells, in-process (plancmp, factcmp)
+  build.py    the plans and cell facts of every corpus place's map cells, in-process (plancmp, factcmp); with
+              --tiles K=N also the N served road geotiles nearest each place (geocmp)
   farfail.py  replay imagery outages and recovery on local and global far tiles (independent of the corpus cache)
   session.py  a real server session per place in the players' layout (the launcher's options, the mod's hello):
               every message and every file a message names (tilecmp, blkcmp, farcmp, msgcmp), and the run's plans
-  plancmp.py  factcmp.py  tilecmp.py  blkcmp.py  farcmp.py  msgcmp.py: compare two outputs (exit 0: identical,
+  plancmp.py  factcmp.py  geocmp.py  tilecmp.py  blkcmp.py  farcmp.py  msgcmp.py: compare two outputs (exit 0: identical,
               1: something differs, 2: items only on one side)
 
 Caches. The corpus cache is a folder of its own (never the player's ~/.cache/beamng-earth, never a folder of links
@@ -342,8 +343,9 @@ class Report:
         return 0
 
 
-def compare_trees(a, b, sub, rep, select=None):
-    """Compare the files under a/sub and b/sub by relative path into rep (select: a predicate on the path)."""
+def compare_trees(a, b, sub, rep, select=None, optional=None):
+    """Compare the files under a/sub and b/sub by relative path into rep (select: a predicate on the path;
+    optional: a predicate on paths that may exist on one side only, which is then not reported)."""
     def listing(root):
         got = {}
         base = os.path.join(root, sub)
@@ -358,8 +360,9 @@ def compare_trees(a, b, sub, rep, select=None):
         rep.item(sub, ["no files on either side"])
     for rel in sorted(set(la) & set(lb)):
         rep.item(rel, file_diff(la[rel], lb[rel]))
-    rep.only("A", sorted(set(la) - set(lb)))
-    rep.only("B", sorted(set(lb) - set(la)))
+    skip = optional or (lambda rel: False)
+    rep.only("A", sorted(r for r in set(la) - set(lb) if not skip(r)))
+    rep.only("B", sorted(r for r in set(lb) - set(la) if not skip(r)))
     return rep
 
 
@@ -454,7 +457,7 @@ def comparison_places(a, b, sub, selected):
             folder = os.path.join(root, sub)
             if os.path.isdir(folder):
                 names.update(os.listdir(folder))
-    kind = "build" if sub in ("plans", "facts") else "session"
+    kind = "build" if sub in ("plans", "facts", "tiles") else "session"
     for name in sorted(names):
         for root in (a, b):
             if os.path.exists(os.path.join(root, f"{kind}-{name}.pending")):

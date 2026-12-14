@@ -1236,12 +1236,16 @@ impl FarState {
                 .map(|(k, t)| (st.ck(ga, aid, k), t.obj.clone_ref(py))).collect()
         };
         let tiles = s.getattr("tiles")?;
+        let owner = s.getattr("far_owner")?;
         let mut cands = Vec::new();
         let pairs = PyList::empty(py);
         for (ck, t) in keys {
             let ckt = ck_tuple(py, &ck)?;
             let Some(info) = opt(tiles.call_method1("get", (&ckt,))?) else { continue };
-            if info.getattr("material")?.is_none() || info.getattr("stale")?.is_truthy()? {
+            // (a stale record's re-render is asked already, unless a writer holds the slot: it may
+            // have read the old view, Server.far_stale asks again for it, farowner O6)
+            if info.getattr("material")?.is_none()
+                || (info.getattr("stale")?.is_truthy()? && !owner.contains(&ckt)?) {
                 continue;
             }
             pairs.append((&info, t.bind(py)))?;
@@ -1255,8 +1259,7 @@ impl FarState {
             if !sh?.is_truthy()? {
                 continue;
             }
-            info.setattr("stale", true)?;
-            s.call_method("retex_request", (ckt,), Some(&kw))?;
+            s.call_method("far_stale", (ckt, &info), Some(&kw))?;
             n += 1;
         }
         if n > 0 {

@@ -9,13 +9,22 @@ _POOLS = {}                 # map_only -> the pool its reads run on (_neighbours
 _POOL_LOCK = threading.Lock()
 
 
-def neighbours_hook(md, key):
+def _mixed(joins, lays):
+    """Fault the reader (revisit.fault(here=True)) when a layer of lays is of another join generation than joins (the
+    owner's _bnge_joins; None: not checked): two generations read together are not kept (tq456 D, tq503)."""
+    if joins is not None and any(f is not None and f.__dict__.get("_bnge_joins", joins) != joins for f in lays):
+        import revisit
+        revisit.fault(here=True)
+
+
+def neighbours_hook(md, key, joins=None):
     """The callable a cell's roads layer carries (roads.lane_flow): the roads layers of the eight cells round it
     (_neighbours), held weakly: handed back while the map data (or a caller) still has them, asked again once gone; a
     cell without one is not asked again. A plain list made every layer keep its neighbours alive, and those theirs, so
     no roads layer a server process decoded was ever freed by MapData's memory cap (GitHub #893: 270 cells driven three
     times at MEM_MB 192, 647 layers alive for the 175 it kept and 500 MB of private memory, still growing; now 180 for
-    180 and 241 MB, flat, in the same time)."""
+    180 and 241 MB, flat, in the same time). joins: the owner's join generation (mapdata._joins): a cell asked for whose
+    layer is of another (one held from before the run's builds changed) faults the reader."""
     keys = _neighbour_keys(key)
     names = [str(k) for k in keys]
     # per mode (the build's roads, where the 3D solve put them in plan, or the map's own to the solve: roads.map_only,
@@ -31,18 +40,33 @@ def neighbours_hook(md, key):
         lock, refs = by_mode[bool(roads.in_map_only())]
         with lock:
             got = [r() if r is not None and r is not _UNREAD else None for r in refs]
-            todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and got[i] is None))
+            # (a held stand-in past its time, or a layer marked short since STAND_IN_S, asked for, is read again:
+            # mapdata._layer_stale; tq440 A, tq456 C1)
+            todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and (got[i] is None or
+                    _layer_stale(got[i]))))
                     and (want is None or names[i] in want)]
             if todo:
                 for i, f in zip(todo, _neighbours(md, key, [keys[i] for i in todo])):
                     got[i] = f
                     refs[i] = weakref.ref(f) if f is not None else None
-            return got
+        # (a stand-in asked for, fresh or held, faults its reader on every read: its first taker's fault was the
+        # pool task's, a held one had none; tq503 R1)
+        asked = [f for i, f in enumerate(got) if want is None or names[i] in want]
+        if any(f is not None and "_bnge_fallback" in f.__dict__ for f in asked):
+            import revisit
+            revisit.fault(here=True)
+        _mixed(joins, asked)
+        return got
     run.names = names
     return run
 
 
 _UNREAD = object()
+
+
+def _layer_stale(f):
+    import mapdata
+    return mapdata._layer_stale(f)
 
 
 def _neighbour_keys(key):
@@ -71,4 +95,7 @@ def _neighbours(md, key, keys=None):
                 return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
     futs = [pool.submit(read, k) for k in keys]
+    import jobtrace
+    if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: a plan window's wait for them named, not the bound future's f_read)
+        return [jobtrace.fut_result("f_neighbour_cells", f) for f in futs]
     return [f.result() for f in futs]

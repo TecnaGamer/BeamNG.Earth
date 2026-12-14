@@ -1,0 +1,623 @@
+{
+ "_about": "Real data.geopf.fr WFS 2.0.0 GetFeature answers (BDTOPO_V3 troncon_de_route / batiment, OUTPUTFORMAT application/json), captured 2026-12-10 for tq457: bbox 2.350,48.856,2.351,48.8566 (Paris) COUNT=3 (roads) / 2 (buildings) STARTINDEX 0, 3, 6 / 0, 2; empty: bbox -4.00,46.00,-3.99,46.01 (sea). An unknown TYPENAMES answers HTTP 400 application/xml ows:ExceptionReport (bad_typename_400).",
+ "bad_typename_400": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ows:ExceptionReport xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:ows=\"http://www.opengis.net/ows/1.1\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" version=\"2.0.0\" xsi:schemaLocation=\"http://www.opengis.net/ows/1.1 https://data.geopf.fr/wfs/schemas/ows/1.1.0/owsAll.xsd\">\n  <ows:Exception exceptionCode=\"InvalidParameterValue\" locator=\"typeName\">\n    <ows:ExceptionText>Feature type BDTOPO_V3:no_such_layer unknown</ows:ExceptionText>\n  </ows:Exception>\n</ows:ExceptionReport>\n",
+ "bat_empty": {
+  "crs": null,
+  "features": [],
+  "numberMatched": 0,
+  "numberReturned": 0,
+  "timeStamp": "2026-12-10T10:03:16.741Z",
+  "totalFeatures": 0,
+  "type": "FeatureCollection"
+ },
+ "bat_full": {
+  "crs": {
+   "properties": {
+    "name": "urn:ogc:def:crs:EPSG::4326"
+   },
+   "type": "name"
+  },
+  "features": [
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       [
+        [
+         2.35067098,
+         48.85634116,
+         54.1
+        ],
+        [
+         2.35032787,
+         48.85642294,
+         54.1
+        ],
+        [
+         2.35026891,
+         48.85634167,
+         54.1
+        ],
+        [
+         2.35042367,
+         48.85628136,
+         54.1
+        ],
+        [
+         2.35050447,
+         48.85625032,
+         54.1
+        ],
+        [
+         2.35056473,
+         48.85622726,
+         54.1
+        ],
+        [
+         2.35061768,
+         48.85624374,
+         54.1
+        ],
+        [
+         2.35067098,
+         48.85634116,
+         54.1
+        ]
+       ]
+      ]
+     ],
+     "type": "MultiPolygon"
+    },
+    "geometry_name": "geometrie",
+    "id": "batiment.28898666",
+    "properties": {
+     "altitude_maximale_toit": null,
+     "altitude_minimale_toit": 54.1,
+     "construction_legere": false,
+     "hauteur": 16.8,
+     "materiaux_de_la_toiture": "30",
+     "materiaux_des_murs": "12",
+     "nature": "Indifférenciée",
+     "nombre_d_etages": 7,
+     "nombre_de_logements": 14,
+     "usage_1": "Résidentiel"
+    },
+    "type": "Feature"
+   },
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       [
+        [
+         2.35042367,
+         48.85628136,
+         -1000
+        ],
+        [
+         2.35041294,
+         48.85626781,
+         -1000
+        ],
+        [
+         2.35049238,
+         48.85623676,
+         -1000
+        ],
+        [
+         2.35050447,
+         48.85625032,
+         -1000
+        ],
+        [
+         2.35042367,
+         48.85628136,
+         -1000
+        ]
+       ]
+      ]
+     ],
+     "type": "MultiPolygon"
+    },
+    "geometry_name": "geometrie",
+    "id": "batiment.28898667",
+    "properties": {
+     "altitude_maximale_toit": null,
+     "altitude_minimale_toit": null,
+     "construction_legere": false,
+     "hauteur": null,
+     "materiaux_de_la_toiture": null,
+     "materiaux_des_murs": null,
+     "nature": "Indifférenciée",
+     "nombre_d_etages": null,
+     "nombre_de_logements": null,
+     "usage_1": "Indifférencié"
+    },
+    "type": "Feature"
+   }
+  ],
+  "links": [
+   {
+    "href": "https://data.geopf.fr/wfs/wfs?PROPERTYNAME=geometrie%2Cnature%2Cusage_1%2Cconstruction_legere%2Cnombre_d_etages%2Cnombre_de_logements%2Cmateriaux_des_murs%2Cmateriaux_de_la_toiture%2Chauteur%2Caltitude_minimale_toit%2Caltitude_maximale_toit&REQUEST=GetFeature&BBOX=2.350000%2C48.856000%2C2.351000%2C48.856600%2CCRS%3A84&SORTBY=cleabs&OUTPUTFORMAT=application%2Fjson&SRSNAME=CRS%3A84&VERSION=2.0.0&TYPENAMES=BDTOPO_V3%3Abatiment&COUNT=2&SERVICE=WFS&STARTINDEX=2",
+    "rel": "next",
+    "title": "next page",
+    "type": "application/json"
+   }
+  ],
+  "numberMatched": 3,
+  "numberReturned": 2,
+  "timeStamp": "2026-12-10T10:03:14.357Z",
+  "totalFeatures": 3,
+  "type": "FeatureCollection"
+ },
+ "bat_last": {
+  "crs": {
+   "properties": {
+    "name": "urn:ogc:def:crs:EPSG::4326"
+   },
+   "type": "name"
+  },
+  "features": [
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       [
+        [
+         2.34962251,
+         48.85658998,
+         55.1
+        ],
+        [
+         2.35026891,
+         48.85634167,
+         55.1
+        ],
+        [
+         2.35032787,
+         48.85642294,
+         55.1
+        ],
+        [
+         2.35067098,
+         48.85634116,
+         55.1
+        ],
+        [
+         2.3506723,
+         48.85634476,
+         55.1
+        ],
+        [
+         2.35074028,
+         48.85646744,
+         55.1
+        ],
+        [
+         2.35075361,
+         48.8564918,
+         55.1
+        ],
+        [
+         2.35082159,
+         48.85661448,
+         55.1
+        ],
+        [
+         2.35086823,
+         48.85669927,
+         55.1
+        ],
+        [
+         2.3508502,
+         48.85672436,
+         55.1
+        ],
+        [
+         2.34993526,
+         48.8569757,
+         55.1
+        ],
+        [
+         2.34977758,
+         48.85694247,
+         55.1
+        ],
+        [
+         2.34960855,
+         48.85661689,
+         55.1
+        ],
+        [
+         2.34962251,
+         48.85658998,
+         55.1
+        ]
+       ],
+       [
+        [
+         2.35063373,
+         48.85659637,
+         55.1
+        ],
+        [
+         2.3505471,
+         48.85643852,
+         55.1
+        ],
+        [
+         2.35035982,
+         48.85648337,
+         55.1
+        ],
+        [
+         2.35034205,
+         48.85648777,
+         55.1
+        ],
+        [
+         2.35007001,
+         48.85655374,
+         55.1
+        ],
+        [
+         2.35010205,
+         48.85660698,
+         55.1
+        ],
+        [
+         2.35010606,
+         48.85661329,
+         55.1
+        ],
+        [
+         2.35013011,
+         48.8566521,
+         55.1
+        ],
+        [
+         2.35013277,
+         48.85665751,
+         55.1
+        ],
+        [
+         2.35016485,
+         48.85670804,
+         55.1
+        ],
+        [
+         2.35043278,
+         48.85664385,
+         55.1
+        ],
+        [
+         2.35045192,
+         48.85663945,
+         55.1
+        ],
+        [
+         2.35063373,
+         48.85659637,
+         55.1
+        ]
+       ],
+       [
+        [
+         2.35065335,
+         48.85666213,
+         55.1
+        ],
+        [
+         2.35054401,
+         48.85668672,
+         55.1
+        ],
+        [
+         2.35056671,
+         48.85672462,
+         55.1
+        ],
+        [
+         2.35067339,
+         48.85669462,
+         55.1
+        ],
+        [
+         2.35065335,
+         48.85666213,
+         55.1
+        ]
+       ]
+      ]
+     ],
+     "type": "MultiPolygon"
+    },
+    "geometry_name": "geometrie",
+    "id": "batiment.28898719",
+    "properties": {
+     "altitude_maximale_toit": null,
+     "altitude_minimale_toit": 55.1,
+     "construction_legere": false,
+     "hauteur": 17.8,
+     "materiaux_de_la_toiture": null,
+     "materiaux_des_murs": null,
+     "nature": "Indifférenciée",
+     "nombre_d_etages": 1,
+     "nombre_de_logements": 0,
+     "usage_1": "Résidentiel"
+    },
+    "type": "Feature"
+   }
+  ],
+  "links": [
+   {
+    "href": "https://data.geopf.fr/wfs/wfs?PROPERTYNAME=geometrie%2Cnature%2Cusage_1%2Cconstruction_legere%2Cnombre_d_etages%2Cnombre_de_logements%2Cmateriaux_des_murs%2Cmateriaux_de_la_toiture%2Chauteur%2Caltitude_minimale_toit%2Caltitude_maximale_toit&REQUEST=GetFeature&BBOX=2.350000%2C48.856000%2C2.351000%2C48.856600%2CCRS%3A84&SORTBY=cleabs&OUTPUTFORMAT=application%2Fjson&SRSNAME=CRS%3A84&VERSION=2.0.0&TYPENAMES=BDTOPO_V3%3Abatiment&COUNT=2&SERVICE=WFS&STARTINDEX=0",
+    "rel": "previous",
+    "title": "previous page",
+    "type": "application/json"
+   }
+  ],
+  "numberMatched": 3,
+  "numberReturned": 1,
+  "timeStamp": "2026-12-10T10:03:24.256Z",
+  "totalFeatures": 3,
+  "type": "FeatureCollection"
+ },
+ "road_empty": {
+  "crs": null,
+  "features": [],
+  "numberMatched": 0,
+  "numberReturned": 0,
+  "timeStamp": "2026-12-10T10:03:07.136Z",
+  "totalFeatures": 0,
+  "type": "FeatureCollection"
+ },
+ "road_full": {
+  "crs": {
+   "properties": {
+    "name": "urn:ogc:def:crs:EPSG::4326"
+   },
+   "type": "name"
+  },
+  "features": [
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       2.35109998,
+       48.85680485,
+       34.3
+      ],
+      [
+       2.35087593,
+       48.85640972,
+       34.6
+      ],
+      [
+       2.35081189,
+       48.85629875,
+       34.7
+      ],
+      [
+       2.35068936,
+       48.85606965,
+       35
+      ]
+     ],
+     "type": "LineString"
+    },
+    "geometry_name": "geometrie",
+    "id": "troncon_de_route.13428",
+    "properties": {
+     "cpx_numero": null,
+     "fictif": false,
+     "nom_collaboratif_gauche": "PL DE L'HOTEL DE VILLE - ESPLANADE DE LA LIBERATION",
+     "position_par_rapport_au_sol": "0"
+    },
+    "type": "Feature"
+   },
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       2.35068936,
+       48.85606965,
+       35
+      ],
+      [
+       2.34949423,
+       48.85649395,
+       36
+      ]
+     ],
+     "type": "LineString"
+    },
+    "geometry_name": "geometrie",
+    "id": "troncon_de_route.13429",
+    "properties": {
+     "cpx_numero": null,
+     "fictif": false,
+     "nom_collaboratif_gauche": "QU DE GESVRES",
+     "position_par_rapport_au_sol": "0"
+    },
+    "type": "Feature"
+   },
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       2.35068936,
+       48.85606965,
+       35
+      ],
+      [
+       2.35117261,
+       48.8558978,
+       34.6
+      ]
+     ],
+     "type": "LineString"
+    },
+    "geometry_name": "geometrie",
+    "id": "troncon_de_route.14111",
+    "properties": {
+     "cpx_numero": null,
+     "fictif": false,
+     "nom_collaboratif_gauche": "QU DE L'HOTEL DE VILLE",
+     "position_par_rapport_au_sol": "0"
+    },
+    "type": "Feature"
+   }
+  ],
+  "links": [
+   {
+    "href": "https://data.geopf.fr/wfs/wfs?PROPERTYNAME=geometrie%2Cposition_par_rapport_au_sol%2Ccpx_numero%2Cnom_collaboratif_gauche%2Cfictif&REQUEST=GetFeature&BBOX=2.350000%2C48.856000%2C2.351000%2C48.856600%2CCRS%3A84&SORTBY=cleabs&OUTPUTFORMAT=application%2Fjson&SRSNAME=CRS%3A84&VERSION=2.0.0&TYPENAMES=BDTOPO_V3%3Atroncon_de_route&COUNT=3&SERVICE=WFS&STARTINDEX=3",
+    "rel": "next",
+    "title": "next page",
+    "type": "application/json"
+   }
+  ],
+  "numberMatched": 5,
+  "numberReturned": 3,
+  "timeStamp": "2026-12-10T10:02:49.955Z",
+  "totalFeatures": 5,
+  "type": "FeatureCollection"
+ },
+ "road_last": {
+  "crs": {
+   "properties": {
+    "name": "urn:ogc:def:crs:EPSG::4326"
+   },
+   "type": "name"
+  },
+  "features": [
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       2.35080061,
+       48.85589129,
+       35
+      ],
+      [
+       2.35078797,
+       48.8559218,
+       35
+      ],
+      [
+       2.35068936,
+       48.85606965,
+       35
+      ]
+     ],
+     "type": "LineString"
+    },
+    "geometry_name": "geometrie",
+    "id": "troncon_de_route.15800401",
+    "properties": {
+     "cpx_numero": null,
+     "fictif": false,
+     "nom_collaboratif_gauche": "PONT D'ARCOLE",
+     "position_par_rapport_au_sol": "0"
+    },
+    "type": "Feature"
+   },
+   {
+    "geometry": {
+     "coordinates": [
+      [
+       2.35116139,
+       48.85570438,
+       30.2
+      ],
+      [
+       2.35109549,
+       48.85574269,
+       30.2
+      ],
+      [
+       2.35090508,
+       48.85581991,
+       30
+      ],
+      [
+       2.35055604,
+       48.85594032,
+       29.4
+      ],
+      [
+       2.35004574,
+       48.85609494,
+       29.4
+      ],
+      [
+       2.34955283,
+       48.85627663,
+       29.4
+      ],
+      [
+       2.34905975,
+       48.8564709,
+       28.8
+      ],
+      [
+       2.34855766,
+       48.85662196,
+       28.6
+      ],
+      [
+       2.34776304,
+       48.85684247,
+       28.6
+      ],
+      [
+       2.34699435,
+       48.85705952,
+       28.4
+      ]
+     ],
+     "type": "LineString"
+    },
+    "geometry_name": "geometrie",
+    "id": "troncon_de_route.17111923",
+    "properties": {
+     "cpx_numero": null,
+     "fictif": false,
+     "nom_collaboratif_gauche": "VOI GEORGES POMPIDOU",
+     "position_par_rapport_au_sol": "0"
+    },
+    "type": "Feature"
+   }
+  ],
+  "links": [
+   {
+    "href": "https://data.geopf.fr/wfs/wfs?PROPERTYNAME=geometrie%2Cposition_par_rapport_au_sol%2Ccpx_numero%2Cnom_collaboratif_gauche%2Cfictif&REQUEST=GetFeature&BBOX=2.350000%2C48.856000%2C2.351000%2C48.856600%2CCRS%3A84&SORTBY=cleabs&OUTPUTFORMAT=application%2Fjson&SRSNAME=CRS%3A84&VERSION=2.0.0&TYPENAMES=BDTOPO_V3%3Atroncon_de_route&COUNT=3&SERVICE=WFS&STARTINDEX=0",
+    "rel": "previous",
+    "title": "previous page",
+    "type": "application/json"
+   }
+  ],
+  "numberMatched": 5,
+  "numberReturned": 2,
+  "timeStamp": "2026-12-10T10:02:56.181Z",
+  "totalFeatures": 5,
+  "type": "FeatureCollection"
+ },
+ "road_past_end": {
+  "crs": null,
+  "features": [],
+  "links": [
+   {
+    "href": "https://data.geopf.fr/wfs/wfs?PROPERTYNAME=geometrie%2Cposition_par_rapport_au_sol%2Ccpx_numero%2Cnom_collaboratif_gauche%2Cfictif&REQUEST=GetFeature&BBOX=2.350000%2C48.856000%2C2.351000%2C48.856600%2CCRS%3A84&SORTBY=cleabs&OUTPUTFORMAT=application%2Fjson&SRSNAME=CRS%3A84&VERSION=2.0.0&TYPENAMES=BDTOPO_V3%3Atroncon_de_route&COUNT=3&SERVICE=WFS&STARTINDEX=3",
+    "rel": "previous",
+    "title": "previous page",
+    "type": "application/json"
+   }
+  ],
+  "numberMatched": 5,
+  "numberReturned": 0,
+  "timeStamp": "2026-12-10T10:02:58.589Z",
+  "totalFeatures": 5,
+  "type": "FeatureCollection"
+ }
+}

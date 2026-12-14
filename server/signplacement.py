@@ -82,7 +82,8 @@ class Context:
 
     def _near(self, lo, hi):
         self._load_footprints()
-        return np.flatnonzero(np.all(self.lo <= hi, axis=1) & np.all(self.hi >= lo, axis=1))
+        return np.flatnonzero((self.lo[:, 0] <= hi[0]) & (self.lo[:, 1] <= hi[1])
+                              & (self.hi[:, 0] >= lo[0]) & (self.hi[:, 1] >= lo[1]))
 
     def clear(self, point, pad=0.15):
         p = np.asarray(point)[:2]

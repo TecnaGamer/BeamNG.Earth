@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,7 @@ import enginepatch  # noqa: E402
 import launcher  # noqa: E402
 
 GCPATCH = ROOT / "tools/gcpatch"
-REF_BUILD_ID = "1ec1c227b48210ede9094f925c42793bffe35aef"     # BeamNG.drive 0.40.6 Linux (the signatures' reference)
+REF_BUILD_ID = "1ec1c227b48210ede9094f925c42793bffe35aef"     # BeamNG.drive 0.40.6.0.312033 Linux (Steam build 26758896; the signatures' reference)
 REF = {"terfast": {"bounds": "0x1735dc0", "mats": "0x1735c00", "vb": "0x1734b30", "xform": "0x12b00d0",
                    "mats_tail": "0x1733c30", "get_transform": "0x80cd80", "vb_scan": "0x1734c55",
                    "vb_body": "0x1734c61", "vb_after": "0x1734d72"},
@@ -98,6 +99,74 @@ class LinuxSignatures(unittest.TestCase):
         out = subprocess.run([sys.executable, str(GCPATCH / "mksigs.py"), self.bin], capture_output=True, text=True,
                              check=True, timeout=600).stdout
         self.assertEqual(out, (GCPATCH / "bngearth_sigs.h").read_text())
+
+
+class StaleLibrary(unittest.TestCase):
+    """launcher.gcpatch_stale_source: a source checkout's tools/gcpatch/build library older than its sources is named
+    (2026-12-05: a 2026-11-14 build reported texkeep / terfast off on 0.40.6.0.312033, the signatures' own build)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="bnge_stale_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.src = os.path.join(self.root, "tools", "gcpatch")
+        os.makedirs(os.path.join(self.src, "build"))
+        os.makedirs(os.path.join(self.root, "gcpatch"))
+        self.lib = os.path.join(self.src, "build", launcher.GCPATCH_NAME)
+        self.bundled = os.path.join(self.root, "gcpatch", launcher.GCPATCH_NAME)
+        for p in (self.lib, self.bundled):
+            Path(p).write_bytes(b"\x7fELF")
+        for n in ("bngearth_texkeep.c", "bngearth_sigs.h", "README.md", "test_sigs.c"):
+            Path(self.src, n).write_text("x")
+        p = mock.patch.object(launcher, "ROOT", self.root)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def age(self, path, t):
+        os.utime(path, (t, t))
+
+    def test_newer_library_is_current(self):
+        for n in os.listdir(self.src):
+            if os.path.isfile(os.path.join(self.src, n)):
+                self.age(os.path.join(self.src, n), 1000)
+        self.age(self.lib, 2000)
+        self.assertIsNone(launcher.gcpatch_stale_source(self.lib))
+
+    def test_older_library_names_the_newest_source(self):
+        for n in os.listdir(self.src):
+            if os.path.isfile(os.path.join(self.src, n)):
+                self.age(os.path.join(self.src, n), 1000)
+        self.age(os.path.join(self.src, "bngearth_sigs.h"), 3000)
+        self.age(self.lib, 2000)
+        self.assertEqual(launcher.gcpatch_stale_source(self.lib), os.path.join(self.src, "bngearth_sigs.h"))
+
+    def test_only_patch_sources_count(self):          # (a README or the offline test is not in the library)
+        for n in os.listdir(self.src):
+            if os.path.isfile(os.path.join(self.src, n)):
+                self.age(os.path.join(self.src, n), 1000)
+        self.age(os.path.join(self.src, "README.md"), 3000)
+        self.age(os.path.join(self.src, "test_sigs.c"), 3000)
+        self.age(self.lib, 2000)
+        self.assertIsNone(launcher.gcpatch_stale_source(self.lib))
+
+    def test_bundled_library_is_never_stale(self):
+        self.age(self.bundled, 1)
+        self.assertIsNone(launcher.gcpatch_stale_source(self.bundled))
+
+    def test_gcpatch_lib_says_so_and_still_preloads(self):
+        os.unlink(self.bundled)
+        self.age(os.path.join(self.src, "bngearth_sigs.h"), 1000)
+        self.age(os.path.join(self.src, "bngearth_texkeep.c"), 3000)      # the newest source
+        self.age(self.lib, 1)
+        said = []
+        with mock.patch.object(launcher, "data_dir", return_value=os.path.join(self.root, "data")), \
+                mock.patch.object(launcher, "problem", side_effect=lambda m, h=None: said.append((m, h))):
+            got = launcher.gcpatch_lib()
+        self.assertEqual(got, os.path.join(self.root, "data", "gcpatch", launcher.GCPATCH_NAME))
+        self.assertEqual(len(said), 1)
+        self.assertIn("older than its source", said[0][0])
+        self.assertIn("bngearth_texkeep.c", said[0][0])           # the newest source's basename
+        self.assertEqual(Path(got).read_bytes(), Path(self.lib).read_bytes())   # the copy is the (stale) library, as before
+        self.assertIn("tools/gcpatch/build.sh", said[0][1])
 
 
 class PatchState(unittest.TestCase):

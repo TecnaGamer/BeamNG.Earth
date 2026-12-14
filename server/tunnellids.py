@@ -237,7 +237,7 @@ def lid_z(lids, x, y):
 
 class Lids:
     """The lids of the map cells around any points, from mapdata's roads layer and the raw DEM (raw(lat, lon) -> m:
-    the planning zoom's, grading.PROFILE_ZOOM, in every process alike), each cell's once."""
+    the planning zoom's, grading.PROFILE_ZOOM, in every process alike), each cell's once (kept from whole reads only)."""
 
     def __init__(self, md, raw):
         self.md, self.raw = md, raw
@@ -263,12 +263,23 @@ class Lids:
                 if got is not None:
                     self.cells.move_to_end(key)
                     return got
-            try:
-                got = self._build(key)
-            except Exception as e:      # (no lids this time; asked again next time, not remembered)
-                import logging
-                logging.getLogger("earthd.tunnellids").debug("tunnel lids of %s: %s: %s", key, type(e).__name__, e)
-                return 0.0, 0.0, []
+            # (tq433: kept only from a build whose reads were whole, Rule K; a short or failed one is this ask's alone,
+            # its faults its asker's scopes' too: none open, the process's at once, as they were: a local scope.
+            # tq537: whole is the scope's own inputs complete (rd.inputs_complete: its reads' faults, lidar faults and
+            # untils, its pool tasks' taken too), not revisit.saveable: a fault of the process's from another thread
+            # meanwhile is no input of these lids and kept them out, so the next ask built the cell again, in that
+            # source's cooldown on the stand-in roads: no lid there. As mapdata._lane_context, tq523 r1)
+            import revisit
+            with revisit.scope(local=True) as rd:
+                try:
+                    got = self._build(key)
+                except Exception as e:  # (no lids this time; asked again next time, not remembered)
+                    import logging
+                    logging.getLogger("earthd.tunnellids").debug("tunnel lids of %s: %s: %s", key, type(e).__name__, e)
+                    revisit.fault()
+                    got = (0.0, 0.0, [])
+            if not rd.inputs_complete:
+                return got
         with self.lock:
             self.cells[key] = got
             while len(self.cells) > CELLS_KEPT:

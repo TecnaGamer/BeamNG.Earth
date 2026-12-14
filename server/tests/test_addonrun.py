@@ -273,5 +273,82 @@ class OptionsTest(unittest.TestCase):
         self.assertEqual(addons.parse_options(man["options"])[0]["default"], 3)
 
 
+class DamagedZipTest(unittest.TestCase):
+    """tq273 (Codex r273, r273b P2): a mod zip whose compressed data is damaged (zlib.error, EOFError, LZMAError,
+    ZstdError) is not a usable zip; a damaged manifest alone leaves the mod's code listed (the list must not go
+    blank)."""
+
+    def zip_with(self, files, deflate, method=zipfile.ZIP_DEFLATED, skip=0):
+        """The zip's bytes with deflate's compressed data (past skip header bytes: 9 for LZMA's) replaced by 0xff."""
+        import struct
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", method) as z:
+            for n, data in files.items():
+                z.writestr(n, data)
+        raw = b.getvalue()
+        zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo(deflate)
+        n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+        at = zi.header_offset + 30 + n + m + skip
+        k = zi.compress_size - skip
+        return raw[:at] + b"\xff" * k + raw[at + k:]
+
+    def methods(self):
+        """(name, compression, header bytes kept): DEFLATE, LZMA, and Zstandard where this Python has it (3.14)."""
+        out = [("deflate", zipfile.ZIP_DEFLATED, 0), ("lzma", zipfile.ZIP_LZMA, 9)]
+        if hasattr(zipfile, "ZIP_ZSTANDARD"):
+            out.append(("zstd", zipfile.ZIP_ZSTANDARD, 0))
+        return out
+
+    def test_damaged_manifest(self):
+        d = tempfile.mkdtemp(prefix="modcode_")
+        for name, method, skip in self.methods():
+            with self.subTest(name):
+                p = os.path.join(d, name + ".zip")
+                with open(p, "wb") as f:
+                    f.write(self.zip_with({"lua/ge/extensions/m/core.lua": b"x",
+                                           addons.MANIFEST: json.dumps({"options": []}) * 40}, addons.MANIFEST,
+                                          method, skip))
+                with self.assertRaises(Exception):
+                    zipfile.ZipFile(p).read(addons.MANIFEST)
+                c = addonrun.mod_code(p)
+                self.assertEqual(c["extensions"], ["m_core"], "its code is still known")
+                self.assertIsNone(c["manifest"])
+
+
+class Round7AddonEnvTest(unittest.TestCase):
+    """tq259 round 7 (Codex r259f-ecore #1): an add-on's extra variables cannot replace the runner's parent guard, in
+    any case variant (Windows keeps the last-inserted of a case-folded name)."""
+
+    def test_parent_guard_not_replaced(self):
+        import childenv
+
+        class P:
+            pid = 4242
+
+            def poll(self):
+                return None
+        with tempfile.TemporaryDirectory() as folder:
+            r = addonrun.Runner(folder)
+            d = r.dir("x1")
+            os.makedirs(d)
+            with open(os.path.join(d, "x1.py"), "w") as f:
+                f.write("")
+            for name, win in (("bngearth_parent", True), ("Bngearth_Parent", True), ("BNGEARTH_PARENT", True),
+                              ("BNGEARTH_PARENT", False)):
+                with mock.patch.object(r, "installed", return_value={"file": "x1.py"}), \
+                        mock.patch.object(r, "running", return_value=False), \
+                        mock.patch.object(childenv, "WIN", win), \
+                        mock.patch.object(addonrun.subprocess, "Popen", return_value=P()) as popen:
+                    r.start("x1", (), extra_env={name: "", "MY_OPT": "1"})
+                env = popen.call_args.kwargs["env"]
+                seen = {}
+                for k, v in env.items():
+                    seen[k.upper() if win else k] = v
+                self.assertEqual(seen["BNGEARTH_PARENT"], str(os.getpid()), name)
+                self.assertEqual(seen["MY_OPT"], "1")
+                ups = [k.upper() for k in env] if win else list(env)
+                self.assertEqual(len(ups), len(set(ups)), name)
+
+
 if __name__ == "__main__":
     unittest.main()
