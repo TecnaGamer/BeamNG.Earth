@@ -290,8 +290,11 @@ def load_airports(cache_dir, dem):
             max_age=float("inf"))
     except (airportsmod.AirportsUnavailable, OSError, ValueError) as e:
         log.warning("airports: no runway grading (%s)", e)
+        airportgrade.ACTIVE = None
         return None
-    return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
+    grader = airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
+    airportgrade.ACTIVE = grader    # (the plans' key: airportgrade.cell_tags)
+    return grader
 
 
 def _rss_mb():

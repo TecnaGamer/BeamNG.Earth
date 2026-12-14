@@ -191,8 +191,10 @@ def local_only(cell):
     Switzerland's cut cells: plancache keys them apart)? They are neither shared nor taken from another player, whose
     plans of the cell are made without it (sharehelper: those sources off) and would be kept under the tagged key.
     (Germany's measured decks are in the map data's versions, which the share's key holds.)"""
+    import plancache
     import roadz
-    return bool(roadz.hk_cell(cell) or roadz.tlm_tags(cell))
+    # (and a cell the airport ground reaches, plancache.airport_tags: other players' plans of it are keyed per session)
+    return bool(roadz.hk_cell(cell) or roadz.tlm_tags(cell) or plancache.airport_tags(cell))
 
 
 # --- the main process's side --------------------------------------------------------------------------------------

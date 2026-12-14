@@ -2548,6 +2548,9 @@ class AirportTagTest(unittest.TestCase):
                 g = blockworker.load_airports(self.dir, self.dem)
             self.assertIsNotNone(g)
             self.assertIs(self.ag_mod.ACTIVE, g)
+            full = self.ag_mod.AirportGrader(db, self.dem)      # (earthd's Server: the whole snapshot, not lean())
+            for k in (self.key_in, self.key_reach, self.key_out):
+                self.assertEqual(g.cell_digest(k), full.cell_digest(k), f"cell {k}: the worker's tag = the main one's")
 
             def gone(s, **kw):
                 raise airports.AirportsUnavailable("no copy")

@@ -20,6 +20,7 @@ import hashlib
 import io
 import os
 import shutil
+import sys
 import threading
 import time
 import zipfile
@@ -139,6 +140,14 @@ PLANS_FORMAT = 114    # 114: a tunnel portal's ground reads its cells' own corre
                       #     grades and DEM extensions
                       # 11: pass roads with two lanes graded as mountain roads again (the Stelvio); 10: worn dirt roads (PR #677: damage, lean, 2 m vertices, 2.5 m smoothing of minor dirt); 9: roundabout rings level across (RING_LEVEL_ON); 8: PR #753 (a deck end's approaches rise with it, slip roads tied to their overpass road); 7: PR #471 and #686 lanes (wider / narrower roads graded); 6: the dip under a deck takes its ends on their embankments (#684's fill); 5: one half width a bridge (each was appended twice: under-deck ground and carriageways read the wrong bridge's); 4: junction pads, steep side-road ramps, rail bridges the DEM predates (PR #482/#671); 3:
                       # bridge ends on embankments (#694), the ground under decks (#698), junction corridors (#682)
+
+
+def airport_tags(key):
+    """airportgrade.cell_tags(key) when this process has loaded airportgrade (it alone sets ACTIVE), else (): cell
+    key's plans made on airport ground (#1588 Codex r1 F2). Such a cell takes no baked, decided or shared plan (they
+    are keyed per session, not per cell) and shares none: PLANS_FORMAT stays."""
+    ag = sys.modules.get("airportgrade")
+    return ag.cell_tags(key) if ag is not None else ()
 
 
 def plans_format():
@@ -322,7 +331,8 @@ class PlanCache:
         import roadsurf
         return revisit.format_key("plans", plans_format(), *self.persist[1],
                                   (int(key[0]), int(key[1]), int(key[2])), *roadz.hk_tags(key), *roadz.tlm_tags(key),
-                                  *roadsurf.cell_tags(key))     # (the photo's road surfaces round it: other kinds)
+                                  *roadsurf.cell_tags(key),     # (the photo's road surfaces round it: other kinds)
+                                  *airport_tags(key))           # (the airport ground reaching it: other tunnel ground)
 
     def _where(self, key):
         """revisit.where of cell key's plans (the map's cache view), or None."""
@@ -394,7 +404,7 @@ class PlanCache:
             return True
         import bakepack
         import roadsurf
-        if roadsurf.cell_tags(key):
+        if roadsurf.cell_tags(key) or airport_tags(key):
             return False
         import roadz
         if roadz.hk_cell(key) or roadz.tlm_tags(key):     # (Switzerland's heights: no pack or archive has them)
@@ -417,9 +427,10 @@ class PlanCache:
         """A baked pack's plans of cell key (bakepack.py: made offline for this map data and signature), or None."""
         import roadsurf
         import roadz
-        if self.persist is None or roadz.hk_cell(key) or roadsurf.cell_tags(key) or roadz.tlm_tags(key):
-            return None             # (packs are made without Hong Kong's data, the photo's road surfaces and the Swiss
-                                    # measured heights)
+        if self.persist is None or roadz.hk_cell(key) or roadsurf.cell_tags(key) or roadz.tlm_tags(key) \
+                or airport_tags(key):
+            return None             # (packs are made without Hong Kong's data, the photo's road surfaces, the Swiss
+                                    # measured heights and this process's airport ground)
         import io
         import bakepack
         got = bakepack.find(self.persist[0], bakepack.plans_key(self.signature, key), self._bake_expect())
@@ -491,7 +502,7 @@ class PlanCache:
             provenance = None
             import roadz
             # (Hong Kong's heights and Switzerland's cut cells stay on this computer: mpshare.local_only)
-            shared = not (roadz.hk_cell(key) or roadz.tlm_tags(key))
+            shared = not (roadz.hk_cell(key) or roadz.tlm_tags(key) or airport_tags(key))
             if persist:
                 with self._lock:
                     v0 = self._planned_with.pop((int(key[0]), int(key[1]), int(key[2])), None)
