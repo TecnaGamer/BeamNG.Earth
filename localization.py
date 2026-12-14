@@ -16,8 +16,9 @@ _PLACEHOLDER = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 # dialog's text early and subprocess refuses it), DEL, C1 (CSI, NEL), lone surrogates (no encoder takes them: zenity's
 # argument raised UnicodeEncodeError), bidi embeddings, overrides and isolates, and the line/paragraph separators.
 _UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\u202a-\u202e\u2066-\u2069]")
-# (the keys the launcher uses)
-_LAUNCHER_KEYS = ("launcher.",)
+# (the keys the launcher uses: its own, and the engine patches' purposes in its failed-patch warning, launcher.py
+# ENGINE_PATCHES: without them every warning showed a dash for the purpose, Codex r1 P3 on #1484)
+_LAUNCHER_KEYS = ("launcher.", "enginePatch.")
 
 
 def _read(path):
