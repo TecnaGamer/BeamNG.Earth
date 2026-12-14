@@ -204,8 +204,10 @@ T.check(trees.capsNow.nz_shrub_north == trees.capsNow.shrub and trees.capsNow.nz
 T.check(trees.debugTiles()['3:0_0'].maxCap == 300, 'far: the tile takes the scaled cap')
 trees.setPropDistance('farther')
 T.check(trees.capsNow.nz_shrub_north == 350, 'farther: 350, as shrub')
-trees.setPropDistance('normal')
-T.check(trees.capsNow.nz_shrub_north == 250, 'normal: 250')
+trees.setPropDistance('far')
 trees.clear()
+T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.capsNow.nz_shrub_north == nil
+  and trees.capsNow.shrub == 300, 'clear under far: the NZ caps gone from the registry and the scaled table')
+trees.setPropDistance('normal')
 
 T.done('test_propdistance')

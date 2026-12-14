@@ -1519,16 +1519,8 @@ class ElsewhereParityTest(unittest.TestCase):
                     veg.write_tile(dn, "v", 1, tx, ty, rn, flat=True)
                     self.dev.write_tile(dd, "v", 1, tx, ty, rd, flat=True)
                     name = f"veg_1_{tx}_{ty}.flat.json"
-                    import json
-                    with open(os.path.join(dn, name)) as fh:
-                        jn = json.load(fh)
-                    with open(os.path.join(dd, name)) as fh:
-                        jd = json.load(fh)
-                    self.assertEqual(jn.pop("groups"), list(self.dev.BASE_GROUPS) + [
-                        "nz_broadleaf", "nz_evergreen", "nz_pine", "nz_palm", "nz_shrub_north", "nz_shrub_south",
-                        "nz_broadleaf_clump"], "the header: dev's groups, New Zealand's appended")
-                    jd.pop("groups")
-                    self.assertEqual(jn, jd, (lat, lon, tx, ty))
+                    with open(os.path.join(dn, name), "rb") as fh, open(os.path.join(dd, name), "rb") as gh:
+                        self.assertEqual(fh.read(), gh.read(), (lat, lon, tx, ty, "the file, header too"))
         self.assertEqual(tiles, 3 * len(self.PLACES))
 
     def test_natural_groups_keep_their_names(self):
@@ -1570,3 +1562,73 @@ class ElsewhereParityTest(unittest.TestCase):
                 np.testing.assert_array_equal(getattr(a, fld), getattr(b, fld), err_msg=f"{lat}, {lon}: {fld}")
             same = np.array_equal(a.group, b.group)
             self.assertEqual(same, (lat, lon) != (-41.0, 175.5), (lat, lon))     # (Wellington's hedges: NZ's bushes)
+
+    def files(self, lat, lon, k=None):
+        """Our and the base's flat tile files (parsed) of one tile at (lat, lon): the cell's item k's."""
+        import json
+        key, md, dem = self.place(lat, lon)
+        out = []
+        for mod in (veg, self.dev):
+            v = mod.Vegetation(md, None)
+            v.dem = dem
+            it = v.cell(key)
+            frame = geodesy.EnuFrame(lat, lon)
+            e, n, _ = frame.geodetic_to_enu(it.lat, it.lon, np.zeros(len(it)))
+            j = len(it) // 2 if k is None else k
+            tx, ty = int(np.floor(e[j] / veg.TILE)), int(np.floor(n[j] / veg.TILE))
+            rows = mod.tile_items(frame, tx, ty, v, lambda c: True, lambda la, lo: np.full(np.shape(la), 12.0),
+                                  as_json=True)
+            with tempfile.TemporaryDirectory() as d:
+                mod.write_tile(d, "v", 1, tx, ty, rows, flat=True)
+                with open(os.path.join(d, f"veg_1_{tx}_{ty}.flat.json")) as fh:
+                    out.append(json.load(fh))
+        return out
+
+    @staticmethod
+    def named(js):
+        """A flat tile file's rows with their group decoded by the header's names."""
+        s, f, names = js["stride"], js["flat"], js["groups"]
+        return [[names[int(f[i])]] + f[i + 1:i + s] for i in range(0, len(f), s)]
+
+    def test_new_zealand_header_names_only_its_groups(self):
+        """A tile names New Zealand's groups only where it has an item of one ("" in the others' places, the list
+        cut after its last name): the mod registers the NZ shrub caps from the header, no row read (Codex r1 P2-2)."""
+        nz, _ = self.files(-36.85, 174.76)
+        names = nz["groups"]
+        used = {int(g) for g in nz["flat"][::nz["stride"]]}
+        self.assertTrue(used & set(range(veg.G_NZ_BROADLEAF, veg.G_NZ_BROADLEAF_CLUMP + 1)))
+        for g in range(veg.G_NZ_BROADLEAF, veg.G_NZ_BROADLEAF_CLUMP + 1):
+            if g < len(names):
+                self.assertEqual(names[g], veg.GROUPS[g] if g in used else "", g)
+            else:
+                self.assertNotIn(g, used)
+        self.assertNotEqual(names[-1], "")
+        self.assertEqual(names[:26], list(self.dev.BASE_GROUPS))
+        for row in self.named(nz):
+            self.assertIn(row[0], veg.GROUPS)
+
+    def test_tile_groups(self):
+        from unittest import mock
+        import natural
+        base = list(self.dev.BASE_GROUPS)
+        with mock.patch.object(natural, "VEG_ON", False):
+            self.assertEqual(veg.tile_groups(()), base, "elsewhere: the base's header")
+            self.assertEqual(veg.tile_groups([0, 3, veg.G_VINE_ROW]), base)
+            self.assertEqual(veg.tile_groups([veg.G_NZ_SHRUB_SOUTH]), base + [""] * 5 + ["nz_shrub_south"])
+        with mock.patch.object(natural, "VEG_ON", True):
+            got = veg.tile_groups([1])
+            self.assertEqual(got, base + [""] * 7 + list(veg.NATURAL_GROUPS), "natural: their numbers kept")
+            self.assertEqual([got[g] for g in range(veg.G_OAK, veg.G_LEAFOFF_S + 1)], list(veg.NATURAL_GROUPS))
+
+    def test_natural_on_rows_by_name_as_on_the_base(self):
+        """With the natural switches' groups in the lists the numbers move (seven NZ slots before them): the rows by
+        name, and every other number, are the base's (Codex r1 P3)."""
+        from unittest import mock
+        import natural
+        with mock.patch.object(natural, "VEG_ON", True):
+            for lat, lon in ((39.29, -76.58), (21.31, -157.86), (-43.95, -176.56)):
+                ours, base = self.files(lat, lon)
+                self.assertEqual(len(ours["groups"]), len(veg.GROUPS))
+                self.assertEqual(self.named(ours), self.named(base), (lat, lon))
+                self.assertEqual({k: v for k, v in ours.items() if k not in ("groups", "flat")},
+                                 {k: v for k, v in base.items() if k not in ("groups", "flat")})
