@@ -389,6 +389,7 @@ end
 -- Pure: the thunder class (0..3) of a weather message (storm.lua's: the WMO code, the lightning potential, CAPE with
 -- rain), none in a message scaled below THUNDER_MIN_K (scaleMsg's noThunder).
 M.THUNDER_MIN_K = 0.25
+local i18n = require('beamngEarth/i18n')
 local storm = require('beamngEarth/storm')
 local trafficwind = require('beamngEarth/trafficwind')   -- (the game's simple_traffic cars take more of the same wind)
 function M.thunderOf(msg)
@@ -718,6 +719,30 @@ function M.describe(code)
   return '?'
 end
 
+local CONDITION_KEYS = {
+  ["clear"] = 'settings.weather.preset.clear',
+  ["overcast"] = 'settings.weather.preset.overcast',
+  ["fog"] = 'settings.weather.preset.fog',
+  ["freezing rain"] = 'settings.weather.preset.freezingRain',
+  ["sleet"] = 'settings.weather.preset.sleet',
+  ["thunderstorm"] = 'settings.weather.preset.thunderstorm',
+  ["snow"] = 'settings.weather.preset.snow',
+  ["rain"] = 'settings.weather.preset.rain',
+  ["drizzle"] = 'settings.weather.preset.drizzle',
+  ["mainly clear"] = 'weather.condition.mainlyClear',
+  ["partly cloudy"] = 'weather.condition.partlyCloudy',
+  ["freezing drizzle"] = 'weather.condition.freezingDrizzle',
+  ["thunderstorm with hail"] = 'weather.condition.thunderstormWithHail',
+  ["snow showers"] = 'weather.condition.snowShowers',
+  ["showers"] = 'weather.condition.showers',
+}
+
+local function describeWeather(code)
+  local description = M.describe(code)
+  local key = CONDITION_KEYS[description]
+  return key and i18n.t(key, nil, description) or description
+end
+
 -- The presets (the Weather page, the radial menu and a BeamMP server's G.WEATHER, through mpsession): each a weather
 -- message like the world server's real one (WMO code, cloud cover %, wind m/s, visibility m, rain mm/h, snow cm/h,
 -- hail cm/h, sea-level temperature C), so every player with the same preset gets the same weather. The six of the
@@ -1013,10 +1038,10 @@ local function envCall(fn, ...)
   return ok
 end
 
-local function notify(text)
+local function notify(text, key)
   log('W', 'beamngEarth', 'weather: ' .. text)
   local gh = rawget(_G, 'guihooks')
-  if gh and gh.trigger then pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth weather', msg = text }) end
+  if gh and gh.trigger then pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.t('weather.menu.title', nil, 'BeamNG.Earth weather'), msg = i18n.t(key, nil, text) }) end
 end
 
 local function levelInfo()
@@ -1790,7 +1815,8 @@ local function switchToManual()
   log('I', 'beamngEarth', 'weather: the change came from' .. tostring(p.by))
   notify('Weather set to Off because it was changed'
     .. (p.bwm and ' (BWM_Weather is changing the weather: set it to Clear with automatic weather off to keep real weather)' or '')
-    .. '. Choose Real or a preset on the Weather page of the BeamNG.Earth settings (or Weather in the radial menu) to go back.')
+    .. '. Choose Real or a preset on the Weather page of the BeamNG.Earth settings (or Weather in the radial menu) to go back.',
+    p.bwm and 'weather.menu.changedByBwm' or 'weather.menu.changedExternally')
 end
 
 -- A fixed view distance's fog in every weather mode (real weather's apply takes it into its own density too; manual or
@@ -2370,6 +2396,35 @@ function M.radialChoice(id)
   return {}
 end
 
+local PRESET_KEYS = {
+  clear = 'settings.weather.preset.clear',
+  fewclouds = 'settings.weather.preset.fewClouds',
+  cloudy = 'settings.weather.preset.cloudy',
+  overcast = 'settings.weather.preset.overcast',
+  drizzle = 'settings.weather.preset.drizzle',
+  rain = 'settings.weather.preset.rain',
+  heavyrain = 'settings.weather.preset.heavyRain',
+  storm = 'settings.weather.preset.thunderstorm',
+  fog = 'settings.weather.preset.fog',
+  lightsnow = 'settings.weather.preset.lightSnow',
+  snow = 'settings.weather.preset.snow',
+  blizzard = 'settings.weather.preset.blizzard',
+  sleet = 'settings.weather.preset.sleet',
+  freezingrain = 'settings.weather.preset.freezingRain',
+  hail = 'settings.weather.preset.hailShower',
+}
+local function presetLabel(id, fallback)
+  local key = PRESET_KEYS[id]
+  if not key then return fallback end
+  return i18n.t(key, nil, fallback)
+end
+
+local function radialLabel(id, fallback)
+  if id == 'real' then return i18n.t('settings.option.realweather', nil, fallback) end
+  if id == 'manual' then return i18n.t('settings.option.off', nil, fallback) end
+  return presetLabel(id, fallback)
+end
+
 local function choose(id, label)
   local st = rawget(_G, 'beamngEarth_settings')
   for _, kv in ipairs(M.radialChoice(id)) do
@@ -2379,8 +2434,10 @@ local function choose(id, label)
   end
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger then
-    pcall(gh.trigger, 'toastrMsg', { type = 'info', title = 'BeamNG.Earth weather', msg = 'Weather: ' .. label
-      .. (preset and ' (the server sets the weather in this session)' or '') })
+    local fallback = 'Weather: ' .. label .. (preset and ' (the server sets the weather in this session)' or '')
+    local key = preset and 'weather.menu.serverChoice' or 'weather.menu.choice'
+    pcall(gh.trigger, 'toastrMsg', { type = 'info', title = i18n.t('weather.menu.title', nil, 'BeamNG.Earth weather'),
+      msg = i18n.t(key, { weather = label }, fallback) })
   end
 end
 M._radialSelect = choose     -- (tests)
@@ -2395,15 +2452,15 @@ function M.onQuickAccessLoaded()
   if not (qa and qa.addEntry) then return end
   qa.addEntry({ level = M.RADIAL_PARENT, uniqueID = 'beamngEarthWeatherRing', generator = function(entries)
     if not S.inOurLevel then return end
-    table.insert(entries, { title = 'Weather', icon = 'weather', ['goto'] = M.RADIAL_LEVEL, uniqueID = 'beamngEarthWeather',
-      categoryOrder = 25, desc = 'BeamNG.Earth: real weather, a preset or off' })
+    table.insert(entries, { title = i18n.t('settings.item.weatherMode.name', nil, 'Weather'), icon = 'weather', ['goto'] = M.RADIAL_LEVEL, uniqueID = 'beamngEarthWeather',
+      categoryOrder = 25, desc = i18n.t('weather.menu.description', nil, 'BeamNG.Earth: real weather, a preset or off') })
   end })
   qa.addEntry({ level = M.RADIAL_LEVEL, uniqueID = 'beamngEarthWeatherChoices', generator = function(entries)
     if not S.inOurLevel then return end
     for i, r in ipairs(M.RADIAL) do
-      local id, label = r[1], r[2]
+      local id, label = r[1], radialLabel(r[1], r[2])
       table.insert(entries, { title = label .. (isCurrent(id) and ' *' or ''), icon = r[3], priority = i,
-        uniqueID = 'beamngEarthWeather_' .. id, desc = 'Weather: ' .. label,
+        uniqueID = 'beamngEarthWeather_' .. id, desc = i18n.t('weather.menu.choice', { weather = label }, 'Weather: ' .. label),
         onSelect = function() choose(id, label) return { 'hide' } end })
     end
   end })
@@ -2411,20 +2468,33 @@ end
 
 -- One line for the BeamNG.Earth window (the weather shown, and where it comes from).
 local function sourceText()
-  if mode == 'manual' then return 'off' .. (S.switched and ', changed in the game' or '') end
-  if preset then return 'server: ' .. preset.preset end
-  if mode == 'preset' then return 'preset: ' .. (M.PRESET_LABELS[choice.preset] or choice.preset) end
-  return 'real'
+  if mode == 'manual' then
+    if S.switched then return i18n.t('weather.source.changed', nil, 'off, changed in the game') end
+    return i18n.t('weather.source.off', nil, 'off')
+  end
+  if preset then
+    return i18n.t('weather.source.server', { weather = presetLabel(preset.preset, preset.preset) }, 'server: ' .. preset.preset)
+  end
+  if mode == 'preset' then
+    local fallback = M.PRESET_LABELS[choice.preset] or choice.preset
+    return i18n.t('weather.source.preset', { weather = presetLabel(choice.preset, fallback) }, 'preset: ' .. fallback)
+  end
+  return i18n.t('weather.source.real', nil, 'real')
 end
 function M.statusLine()
   local m = shownMsgOf() or lastMsg
-  local head = 'Weather (' .. sourceText() .. ')'
-  if not m then return head .. ': no data yet' end
+  local source = sourceText()
+  if not m then return i18n.t('weather.status.noData', { source = source }, 'Weather (' .. source .. '): no data yet') end
   local w = m.wind or {}
-  local t = tonumber(m.tempC) or tonumber(m.slTempC) or 0
-  return string.format('%s: %.0f C, %s, wind %.0f m/s from %s, visibility %s', head, t,
-    (m.preset and M.PRESET_LABELS[m.preset] and M.PRESET_LABELS[m.preset]:lower()) or M.describe(m.code),
-    tonumber(w.ms) or 0, M.compass(w.fromDeg), m.visM and string.format('%.0f km', m.visM / 1000) or '?')
+  local temperature = string.format('%.0f', tonumber(m.tempC) or tonumber(m.slTempC) or 0)
+  local speed = string.format('%.0f', tonumber(w.ms) or 0)
+  local direction = M.compass(w.fromDeg)
+  local visibility = m.visM and string.format('%.0f km', m.visM / 1000) or '?'
+  local english = M.PRESET_LABELS[m.preset]
+  local condition = english and presetLabel(m.preset, english:lower()) or describeWeather(m.code)
+  return i18n.t('weather.status.conditions', {
+    source = source, temp = temperature, speed = speed, condition = condition, direction = direction, visibility = visibility,
+  }, string.format('Weather (%s): %s C, %s, wind %s m/s from %s, visibility %s', source, temperature, condition, speed, direction, visibility))
 end
 
 -- The weather message shown (code, cover, wind, tempC, ...; with the weather Off the real one) as a plain table, unlike

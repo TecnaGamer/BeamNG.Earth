@@ -244,8 +244,9 @@ local function warnOnce(key, text)
   log('W', 'beamngEarth', text)
 end
 
-local function setStatus(text)
+local function setStatus(text, key, params)
   st.status = text
+  st.statusMessage = key and {key = key, params = params} or nil
   log('I', 'beamngEarth', text)
 end
 
@@ -291,7 +292,7 @@ local function startTeleport()
   if choice == levelinfo.RANDOM and net.isConnected() then
     st.randomStart = { id = nextId(), t0 = st.clock }
     net.send({ type = 'random_place', id = st.randomStart.id })
-    setStatus('Picking a random place...')
+    setStatus('Picking a random place...', "settings.status.pickPlace")
     return true
   end
   return defaultStart()
@@ -303,11 +304,11 @@ end
 -- player's anchor, mpsession.adoptAnchor).
 local function requestAnchor(lat, lon, purpose, cx, cy, place)
   if not net.isConnected() then
-    setStatus('Companion server not connected (127.0.0.1:' .. net.PORT .. ')')
+    setStatus('Companion server not connected (127.0.0.1:' .. net.PORT .. ')', "settings.status.notConnected", {port = tostring(net.PORT)})
     return false
   end
   if st.releaseHold then      -- (a server of other map data than this level's world: nothing is asked of it)
-    setStatus(M._releaseHoldText())
+    setStatus(M._releaseHoldText(), 'hud.mapDataChanged.hold')
     return false
   end
   local id = nextId()
@@ -923,7 +924,7 @@ function M.failAnchorLoad(kind, detail)
   st.pending, st.teleportRetry = nil, nil
   st.loadingFault = kind
   loadprogress.start(st.clock)
-  setStatus('Ground load failed: ' .. tostring(detail))
+  setStatus('Ground load failed: ' .. tostring(detail), "settings.status.groundLoadFailed", {detail = tostring(detail)})
   if guihooks and guihooks.trigger then
     pcall(guihooks.trigger, 'Message', { ttl = 20, category = 'bngEarthGround', icon = 'warning',
       msg = M._anchorload.failure(kind) })
@@ -1371,7 +1372,7 @@ local function onMessage(msg)
       userPath = (FS and FS.getUserPath) and FS:getUserPath() or nil,
       deckGuard = M._deckguard.PROTO,  -- (it slows the car before a bridge whose road tile is late: 'deck_spans')
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
-    setStatus('Connected to companion server')
+    setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
     M._setCloudCtl(false)
     st.roadPatch = nil
@@ -1399,7 +1400,7 @@ local function onMessage(msg)
     ambience.clear()
     require('beamngEarth/liveaudio').reset()    -- (the pre-recorded weather sounds back at once)
     M._trafficvisuals.session(nil, false)
-    setStatus('Disconnected from companion server: ' .. tostring(msg.error))
+    setStatus('Disconnected from companion server: ' .. tostring(msg.error), "settings.status.disconnected", {detail = tostring(msg.error)})
   elseif t == 'runtime_profiler_pong' then
     require('beamngEarth/profiler').pong(msg)
   elseif t == 'runtime_profiler' then
@@ -1462,7 +1463,7 @@ local function onMessage(msg)
       log('W', 'beamngEarth', 'memory: ' .. msg.memoryNote)
       local gh = rawget(_G, 'guihooks')
       if gh and gh.trigger then
-        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: not enough memory', msg = msg.memoryNote,
+        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = require('beamngEarth/i18n').critical('hud.memoryWarning.title', nil, 'BeamNG.Earth: not enough memory'), msg = msg.memoryNote,
           config = { timeOut = 30000 } })
       end
     end
@@ -1582,6 +1583,7 @@ local function onMessage(msg)
     end
   elseif t == 'status' then
     st.status = tostring(msg.text)
+    st.statusMessage = nil
     -- the server's network note ("Offline - using cached data" / "Degraded: ..."): the banner shows it
     st.serverNote, st.serverNoteDetail = banner.noteOf(msg.text)
     -- v1.4 M0: the server's far-tile backlog (desired - shown) rides on every status; nil from a
@@ -2631,7 +2633,7 @@ local function updateBanner(dt)
   -- connected and said hello, yet the server does not answer terrain requests (not merely late: answering above)
   i.stuck = (i.session and net.isConnected() and not answering) and true or false
   local lp = st.loadProgress
-  i.download = (lp and lp.anchorId == st.anchorId) and loadprogress.downloadText(lp.net) or nil
+  i.downloadNet = (lp and lp.anchorId == st.anchorId) and lp.net or nil
   banner.update(dt, i)
 end
 
@@ -2749,6 +2751,36 @@ function M.openPage(url)
   if openWebBrowser then pcall(openWebBrowser, url) end
   return false
 end
+-- One bounded cache for the ImGui notice. Retry missing catalogs before comparing their revision.
+function M._updateNoticeCopy(info)
+  local i18n = require('beamngEarth/i18n')
+  i18n.language()
+  local copy = M._updateNoticeCache
+  if not copy or copy.revision ~= i18n.revision or copy.latest ~= info.latest or copy.current ~= info.current
+    or copy.dev ~= info.dev then
+    local versions = { latest = tostring(info.latest), current = tostring(info.current) }
+    local fallback = string.format(info.dev and 'BeamNG.Earth development build %s is available (you have %s).'
+      or 'BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current)
+    copy = { revision = i18n.revision, latest = info.latest, current = info.current, dev = info.dev,
+      release = i18n.critical(info.dev and 'update.devAvailable' or 'update.available', versions, fallback),
+      update = i18n.critical('update.now', nil, 'Update now') .. '###bngeUpdateNow',
+      releases = i18n.critical('update.openReleases', nil, 'Open releases page') .. '###bngeReleasePage',
+      dismiss = i18n.critical('update.dismiss', nil, 'Dismiss') .. '###bngeUpdateDismiss',
+      checking = i18n.critical('update.checking', nil, 'Asking GitHub...') }
+    M._updateNoticeCache = copy
+  end
+  local status = info.status
+  local text = status and (status.checking and copy.checking or status.text)
+  local progress = text and text ~= '' and status.state == 'progress' and status.total > 0
+  local done = progress and math.floor(status.done / 1048576) or nil
+  local total = progress and math.floor(status.total / 1048576) or nil
+  if copy.statusText ~= text or copy.done ~= done or copy.total ~= total then
+    copy.statusText, copy.done, copy.total = text, done, total
+    copy.statusLine = progress and string.format('%s %d of %d MB', text, done, total) or text
+  end
+  return copy
+end
+
 local function drawUpdateNotice()
   if updateHidden or not updateInfo or settings.get('updateDismissed') == tostring(updateInfo.latest) then return end
   local im = ui_imgui
@@ -2761,25 +2793,22 @@ local function drawUpdateNotice()
   local flags = im.WindowFlags_AlwaysAutoResize + im.WindowFlags_NoCollapse + im.WindowFlags_NoSavedSettings
     + im.WindowFlags_NoTitleBar
   if im.Begin('BeamNG.Earth update##beamngEarthUpdate', nil, flags) then
-    im.Text(string.format('BeamNG.Earth %s%s is available (you have %s).', updateInfo.dev and 'development build ' or '',
-      tostring(updateInfo.latest), tostring(updateInfo.current)))
+    local copy = M._updateNoticeCopy(updateInfo)
+    im.TextUnformatted(copy.release)
     local us = updateInfo.status
-    if us and us.text ~= '' then
-      if us.state == 'progress' and us.total > 0 then
-        im.Text(string.format('%s %d of %d MB', us.text, math.floor(us.done / 1048576), math.floor(us.total / 1048576)))
-      else
-        im.TextWrapped(us.text)
-      end
+    if copy.statusLine and copy.statusLine ~= '' then
+      if copy.total then im.TextUnformatted(copy.statusLine)
+      else im.TextWrapped('%s', copy.statusLine) end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
     if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
-      if im.Button('Update now') then
-        updateInfo.status = { state = 'progress', text = 'Asking GitHub...', done = 0, total = 0 }
+      if im.Button(copy.update) then
+        updateInfo.status = { state = 'progress', checking = true, text = copy.checking, done = 0, total = 0 }
         net.send({ type = 'update_now' })
       end
       im.SameLine()
     end
-    if im.Button('Open releases page') then
+    if im.Button(copy.releases) then
       local url = (updateInfo.url ~= '' and updateInfo.url) or M.RELEASES_URL
       -- the server opens it (the game's openWebBrowser does nothing in the native Linux build); the game's own
       -- call only without a server
@@ -2787,7 +2816,7 @@ local function drawUpdateNotice()
       updateHidden = true
     end
     im.SameLine()
-    if im.Button('Dismiss') then settings.set('updateDismissed', tostring(updateInfo.latest)) end
+    if im.Button(copy.dismiss) then settings.set('updateDismissed', tostring(updateInfo.latest)) end
   end
   im.End()
 end
@@ -3850,7 +3879,7 @@ teleportTo = function(lat, lon, name, kind, heading)
   st.startHeading, st.headingFor = nil, nil   -- (only "Where you left off" sets the car's heading: the start's, below)
   lat, lon = tonumber(lat), tonumber(lon)
   if not lat or not lon or lat < -90 or lat > 90 or lon < -180 or lon > 180 then
-    setStatus('Teleport: invalid lat/lon')
+    setStatus('Teleport: invalid lat/lon', "settings.status.invalidTeleportCoordinates")
     return false
   end
   ui.setLatLon(lat, lon)
@@ -3879,7 +3908,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     -- placement before that (the level start's flat ground) or another request never uses it (Codex on 2ffc2fcc)
     local h = places.validHeading(heading)
     st.headingFor = h and st.pending and { requestId = st.pending.requestId, heading = h } or nil
-    setStatus(string.format('Preparing terrain at %.5f, %.5f ...', lat, lon))
+    setStatus(string.format('Preparing terrain at %.5f, %.5f ...', lat, lon), "settings.status.prepareTerrain", {coordinates = string.format('%.5f, %.5f', lat, lon)})
     loadprogress.reset()
     loadprogress.start(st.clock)        -- the bar says "Loading" from now (loadprogress.lua)
     parking.onTeleport()
@@ -4314,7 +4343,8 @@ M._restart = M._srvrestart.new()
 M._relpin = require('beamngEarth/releasepin')
 M._relpinState = M._relpin.new()
 function M._releaseHoldText()
-  return 'The world server uses other map data than this level was built with: load the level again'
+  return require('beamngEarth/i18n').critical('hud.mapDataChanged.hold', nil,
+    'The world server uses other map data than this level was built with: load the level again')
 end
 -- A server of another map data release than this level's world (releasepin.lua, st.releaseHold): the world stays as it
 -- is (no anchor, no resync, the block does not follow: old roads never meet new terrain) and the player is told to
@@ -4323,13 +4353,14 @@ function M._releaseMismatch(serverRelease)
   local pin = M._relpin.pinned(M._relpinState)
   log('W', 'beamngEarth', string.format("the world server reads map data %s, this level's world %s: held (load the "
     .. 'level again)', tostring(serverRelease or M._relpin.NONE), tostring(pin)))
-  setStatus(M._releaseHoldText())
+  setStatus(M._releaseHoldText(), 'hud.mapDataChanged.hold')
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger and M._releaseToasted ~= st.sessionId then
     M._releaseToasted = st.sessionId
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: map data changed',
-      msg = 'The world server now uses other map data than this level was built with. Load the level again to '
-        .. 'continue building the world.', config = { timeOut = 30000 } })
+    local i18n = require('beamngEarth/i18n')
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.critical('hud.mapDataChanged.title', nil, 'BeamNG.Earth: map data changed'),
+      msg = i18n.critical('hud.mapDataChanged.reload', nil, 'The world server now uses other map data than this level was built with. Load the level again to '
+        .. 'continue building the world.'), config = { timeOut = 30000 } })
   end
 end
 M._restartCtx = {}

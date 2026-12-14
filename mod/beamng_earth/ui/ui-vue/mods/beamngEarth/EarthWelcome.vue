@@ -2,7 +2,7 @@
   <!-- A one-time welcome (the user, 2026-10-15: "add a 1 time popup with info about this project"): what it is,
        the companion server, the keys, credits. Shown once per WELCOME_VERSION by settings.lua; again from the
        settings page's "Show welcome". -->
-  <div class="earth-welcome" @keydown.esc.stop="done" tabindex="-1" ref="rootEl">
+  <div class="earth-welcome" :dir="direction" @keydown.esc.stop.prevent="dismiss" tabindex="-1" ref="rootEl">
     <div class="card">
       <div class="head">
         <svg class="globe" viewBox="0 0 48 48" aria-hidden="true">
@@ -13,88 +13,113 @@
                 stroke-linecap="round"/>
         </svg>
         <div>
-          <div class="title">Welcome to BeamNG.Earth</div>
-          <div class="sub">Drive anywhere on the real Earth.</div>
+          <div class="title">{{ welcomeTitle || "Welcome to BeamNG.Earth" }}</div>
+          <div v-if="welcomeTitle" class="sub">{{ t('welcome.driveAnywhereOnTheReal') }}</div>
         </div>
       </div>
 
-      <div class="server" :class="{ ok: connected, bad: connected === false }">
+      <div v-if="welcomeTitle" class="server" :class="{ ok: connected, bad: connected === false }">
         <span class="dot"></span>
-        <span v-if="connected">World server connected: the world is building around you.</span>
-        <span v-else-if="connected === false">World server not running. Start it with <b>run_server</b> (Windows)
-          or <b>run_server.sh</b> (Linux) from the BeamNG.Earth folder, then come back.</span>
-        <span v-else>Checking the world server…</span>
+        <span v-if="connected">{{ t('welcome.worldServerConnectedTheWorld') }}</span>
+        <span v-else-if="connected === false">{{ t('welcome.worldServerNotRunningStart') }} <b>{{ t('welcome.runServer') }}</b> {{ t('welcome.windowsOr') }} <b>{{ t('welcome.runServerSh') }}</b> {{ t('welcome.linuxFromTheBeamNGEarth') }}</span>
+        <span v-else>{{ t('welcome.checkingTheWorldServer') }}</span>
       </div>
 
-      <div class="cols">
+      <div v-if="welcomeTitle" class="cols">
         <div class="col">
-          <div class="h">How it works</div>
-          <p>A small companion program on your PC builds the world as you drive: real terrain, roads, buildings,
-            trees, water and aerial photos, from open map data. Keep it running while you play.</p>
-          <p>A place you visit for the first time takes a few seconds to appear; after that it comes from the cache.</p>
-          <div class="h">Getting around</div>
+          <div class="h">{{ t('welcome.howItWorks') }}</div>
+          <p>{{ t('welcome.aSmallCompanionProgramOn') }}</p>
+          <p>{{ t('welcome.aPlaceYouVisitFor') }}</p>
+          <div class="h">{{ t('welcome.gettingAround') }}</div>
           <ul>
-            <li><b>M</b>: the world map. Search an address, right-click to teleport, left-click to set a GPS route.</li>
-            <li><b>Autodrive</b> on the GPS bar: the car drives the route by itself.</li>
-            <li><b>Places</b> on the map: save spots and jump back to them.</li>
+            <li><b>M</b>{{ t('welcome.theWorldMapSearchAn') }}</li>
+            <li><b>{{ t('welcome.autodrive') }}</b> {{ t('welcome.onTheGPSBarThe') }}</li>
+            <li><b>{{ t('welcome.places') }}</b> {{ t('welcome.onTheMapSaveSpots') }}</li>
           </ul>
         </div>
         <div class="col">
-          <div class="h">Help make it better</div>
+          <div class="h">{{ t('welcome.helpMakeItBetter') }}</div>
           <ul>
-            <li><b>Ctrl+Shift+E</b>: report a problem here (a screenshot, the place and your frame rate are saved as a
-              ready-to-post issue).</li>
-            <li><b>Ctrl+Shift+Y</b>: record a 30-second performance profile.</li>
+            <li><b>{{ t('welcome.ctrlShiftE') }}</b>{{ t('welcome.reportAProblemHereA') }}</li>
+            <li><b>{{ t('welcome.ctrlShiftY') }}</b>{{ t('welcome.recordA30SecondPerformance') }}</li>
           </ul>
-          <div class="h">Settings</div>
-          <p>Pause menu → Mods → <b>BeamNG.Earth</b>: view distance, weather and sky, grass, the download cache.</p>
-          <div class="h">Data</div>
-          <p class="small">Imagery, elevation and map data from open sources: USGS, USDA NAIP, state and national
-            mapping agencies, Copernicus Sentinel-2 (ESA WorldCover, EOX), Overture Maps / OpenStreetMap contributors, Mapterhorn.
-            The sources in use are credited on screen while you drive.</p>
-          <p class="small preview">A beta: expect some rough edges. Thanks for trying it!</p>
+          <div class="h">{{ t('welcome.settings') }}</div>
+          <p>{{ t('welcome.pauseMenuMods') }} <b>BeamNG.Earth</b>{{ t('welcome.viewDistanceWeatherAndSky') }}</p>
+          <div class="h">{{ t('welcome.data') }}</div>
+          <p class="small">{{ t('welcome.imageryElevationAndMapData') }}</p>
+          <p class="small preview">{{ t('welcome.aBetaExpectSomeRough') }}</p>
         </div>
       </div>
 
       <!-- The telemetry choice (the user, 2026-11-08: "give all players a popup and let them choose before playing";
-           TELEMETRY.md): nothing is sent until a button below saves it. The boxes start as this computer's region says
+           TELEMETRY.md): a button saves the displayed choice. The boxes start as this computer's region says
            (settings.uiPrivacy: nothing ticked in the EU / EEA and a few other places, performance unticked in some). -->
       <div class="privacy" :class="{ ask: privacy.needed }">
-        <div class="h">Anonymous statistics<span v-if="privacy.needed" class="badge">your choice</span></div>
-        <p class="small">BeamNG.Earth can send small anonymous reports to our server every 5 minutes. They never say who
-          or where you are: no name, account, address, coordinates or places. They show how many people play, keep the
-          free map services from being overloaded, and tell us what makes the game slow or crash. Choose what to send;
-          you can change it any time in settings.
-          <a href="#" @click.prevent="openLink(DOC_URL)">Everything we collect and why</a></p>
-        <label class="tick"><input type="checkbox" @change="touch" v-model="privacy.telemetry"/>
-          <span><b>Usage statistics</b>: a random install id, the app version, your operating system, whether the game
-            and BeamMP are running. Unticked: nothing at all is sent.</span></label>
+        <div class="h"><span data-consent-text="heading">{{ consentCopy.heading }}</span><span v-if="privacy.needed" class="badge">{{ translated('welcome.yourChoice') || "your choice" }}</span></div>
+        <p class="small"><span data-consent-text="summary">{{ consentCopy.summary }}</span>
+          <a href="#" @click.prevent="openLink(DOC_URL)" data-consent-text="policy">{{ consentCopy.policy }}</a></p>
+        <label class="tick"><input type="checkbox" @change="touch" v-model="privacy.telemetry" :disabled="!disclosureReady"/>
+          <span><b data-consent-text="usage">{{ consentCopy.usage }}</b><span data-consent-text="usageDetails">{{ consentCopy.usageDetails }}</span></span></label>
         <label class="tick sub" :class="{ off: !privacy.telemetry }">
-          <input type="checkbox" @change="touch" v-model="privacy.perf" :disabled="!privacy.telemetry"/>
-          <span><b>Performance data</b>: frame rate and hitches, world-building speed, your CPU / GPU model and
-            settings, the kind of area (city, rural, ...) and error codes.</span></label>
+          <input type="checkbox" @change="touch" v-model="privacy.perf" :disabled="!disclosureReady || !privacy.telemetry"/>
+          <span><b data-consent-text="performance">{{ consentCopy.performance }}</b><span data-consent-text="performanceDetails">{{ consentCopy.performanceDetails }}</span></span></label>
         <label class="tick sub" :class="{ off: !privacy.telemetry }">
-          <input type="checkbox" @change="touch" v-model="privacy.net" :disabled="!privacy.telemetry"/>
-          <span><b>Network load</b>: how many requests went to each map-data service.</span></label>
+          <input type="checkbox" @change="touch" v-model="privacy.net" :disabled="!disclosureReady || !privacy.telemetry"/>
+          <span><b data-consent-text="network">{{ consentCopy.network }}</b><span data-consent-text="networkDetails">{{ consentCopy.networkDetails }}</span></span></label>
       </div>
 
       <div class="btns">
-        <button class="btn" @click="openMap">Open the map</button>
-        <button class="btn primary" @click="done">Start driving</button>
+        <button class="btn" @click="openMap" :disabled="!disclosureReady" data-consent-text="map">{{ consentCopy.map }}</button>
+        <button class="btn primary" @click="done" :disabled="!disclosureReady" data-consent-text="drive">{{ consentCopy.drive }}</button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, nextTick } from "vue"
+import { t, direction, confirmationShown } from "./i18n.js"
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watchPostEffect } from "vue"
 import { openLink } from "./earthSettingsStore.js"
 
 const DOC_URL = "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/TELEMETRY.md"
 const rootEl = ref(null)
 const connected = ref(null)
 const privacy = reactive({ needed: false, telemetry: false, perf: false, net: false })
+const privacyLoaded = ref(false)
+const disclosureReady = ref(false)
+const REPLY_TIMEOUT_MS = 4000
 let timer = null
+let closed = false
+
+// Keep this disclosure usable even when every catalog request fails.
+function translated(key) {
+  const text = t(key)
+  const trimmed = text.trim()
+  return trimmed && trimmed !== "—" && trimmed !== key ? text : ""
+}
+const welcomeTitle = computed(() => translated("welcome.welcomeToBeamNGEarth"))
+const consentCopy = computed(() => ({
+  heading: translated("welcome.anonymousStatistics") || "Anonymous statistics",
+  summary: translated("welcome.beamNGEarthCanSendSmall") ||
+    "BeamNG.Earth can send small anonymous reports to our server every 5 minutes. " +
+    "They never say who or where you are: no name, account, address, coordinates or places. " +
+    "They show how many people play, keep the free map services from being overloaded, and tell us what makes the game slow or crash. " +
+    "Choose whether and what to send. You can change it any time in settings.",
+  policy: translated("welcome.everythingWeCollectAndWhy") || "Everything we collect and why",
+  usage: translated("welcome.usageStatistics") || "Usage statistics",
+  usageDetails: translated("welcome.aRandomInstallIdThe") || ": a random install id, the app version, your operating system, whether the game and BeamMP are running. Unticked: nothing at all is sent.",
+  performance: translated("welcome.performanceData") || "Performance data",
+  performanceDetails: translated("welcome.frameRateAndHitchesWorld") || ": frame rate and hitches, world-building speed, your CPU / GPU model and settings, the kind of area (city, rural, ...) and error codes.",
+  network: translated("welcome.networkLoad") || "Network load",
+  networkDetails: translated("welcome.howManyRequestsWentTo") || ": how many requests went to each map-data service.",
+  map: translated("welcome.openTheMap") || "Open the map",
+  drive: translated("welcome.startDriving") || "Start driving",
+}))
+
+function disclosureIsRendered() {
+  return !closed && privacyLoaded.value && confirmationShown(rootEl.value, consentCopy.value, "data-consent-text")
+}
+const stopDisclosure = watchPostEffect(() => { disclosureReady.value = disclosureIsRendered() })
 
 function engineLua(script, cb) {
   if (window.bngApi && window.bngApi.engineLua) window.bngApi.engineLua(script, cb)
@@ -102,41 +127,78 @@ function engineLua(script, cb) {
 // the boxes as settings.uiPrivacy says; asked again each second until the server's hello named the region, unless
 // the player already clicked one
 let privacyKnown = false, privacyTouched = false
+let privacyRequest = 0, privacyDeadline = 0
 function touch() { privacyTouched = true }
 function loadPrivacy() {
-  if (privacyKnown || privacyTouched) return
+  const now = Date.now()
+  if (closed || privacyKnown || privacyTouched || now < privacyDeadline) return
+  const request = ++privacyRequest
+  privacyDeadline = now + REPLY_TIMEOUT_MS
   engineLua("beamngEarth_settings and beamngEarth_settings.uiPrivacy and beamngEarth_settings.uiPrivacy() or nil", p => {
-    if (!p || privacyTouched) return
+    if (closed || request !== privacyRequest || Date.now() >= privacyDeadline) return
+    privacyDeadline = 0
+    if (!p || privacyKnown || privacyTouched) return
     privacyKnown = !!p.known
     privacy.needed = !!p.needed
     privacy.telemetry = p.telemetry === true
     privacy.perf = p.perf === true
     privacy.net = p.net === true
+    privacyLoaded.value = true
   })
 }
+let mapRequest = 0, mapDeadline = 0
 function poll() {
+  const now = Date.now()
+  if (closed || now < mapDeadline) return
+  const request = ++mapRequest
+  mapDeadline = now + REPLY_TIMEOUT_MS
   engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", s => {
+    if (closed || request !== mapRequest || Date.now() >= mapDeadline) return
+    mapDeadline = 0
     connected.value = s ? !!s.connected : false
   })
 }
-// marks the welcome seen, saves the telemetry choice and goes back to driving (or to the map)
-function finish(state) {
-  const t = privacy.telemetry === true
-  const choice = `{telemetry = ${t}, perf = ${t && privacy.perf === true}, net = ${t && privacy.net === true}}`
+
+function stopWaiting() {
+  if (timer !== null) clearInterval(timer)
+  timer = null
+  window.removeEventListener?.("keydown", onKeyDown, true)
+  stopDisclosure?.()
+}
+
+function close(state, choice = "") {
+  if (closed) return
+  closed = true
+  stopWaiting()
   engineLua(`if beamngEarth_settings and beamngEarth_settings.uiWelcomeDone then beamngEarth_settings.uiWelcomeDone(${choice}) end; ` +
             `if beamngEarth_settings and beamngEarth_settings.navigate then beamngEarth_settings.navigate('${state}') ` +
             `else guihooks.trigger('ChangeState', {state = '${state}'}) end`)
 }
-function done() { finish("play") }
-function openMap() { finish("beamngEarthMap") }
+// Only the buttons record consent, and only while the current disclosure is visible.
+function confirm(state) {
+  if (!disclosureReady.value || !disclosureIsRendered()) return
+  const enabled = privacy.telemetry === true
+  close(state, `{telemetry = ${enabled}, perf = ${enabled && privacy.perf === true}, net = ${enabled && privacy.net === true}}`)
+}
+function dismiss() { close("play") }
+function done() { confirm("play") }
+function openMap() { confirm("beamngEarthMap") }
+
+function onKeyDown(event) {
+  if (event.key !== "Escape" || closed) return
+  event.preventDefault()
+  event.stopPropagation()
+  dismiss()
+}
 
 onMounted(() => {
+  window.addEventListener?.("keydown", onKeyDown, true)
   poll()
   loadPrivacy()
   timer = setInterval(() => { poll(); loadPrivacy() }, 1000)
-  nextTick(() => rootEl.value && rootEl.value.focus())
+  nextTick(() => { if (!closed) rootEl.value?.focus() })
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { closed = true; stopWaiting() })
 </script>
 
 <style scoped>
