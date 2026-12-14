@@ -405,8 +405,11 @@ def done_future(v=None):
 
 
 def far_server(pool):
-    return SimpleNamespace(far_bld_pool=pool, mapdata=object(), out_dir="/o", vfs_dir="/v",
-                           geo_rules=lambda gx, gy, z: (True, False, 0, "lamps", "xx", 13))
+    s = SimpleNamespace(far_bld_pool=pool, mapdata=object(), out_dir="/o", vfs_dir="/v", airports=None,
+                        geo_rules=lambda gx, gy, z: (True, False, 0, "lamps", "xx", 13))
+    s._air_withheld = earthd.Server._air_withheld.__get__(s)     # (the real ones: nothing held without airports)
+    s._air_hold = earthd.Server._air_hold.__get__(s)
+    return s
 
 
 class CallSitesTest(unittest.TestCase):
