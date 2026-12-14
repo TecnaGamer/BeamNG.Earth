@@ -72,6 +72,17 @@ def check_grid(w, h, px, py, x0, y0, res):
     return k, w // k, h // k
 
 
+def grid(w, h, scale, tie, res):
+    """check_grid's (k, output width, output height) from the GeoTIFF's ModelPixelScaleTag and ModelTiepointTag: one
+    tiepoint (6 values: raster i, j, k, model x, y, z), the origin taken from both halves (x - i * sx, y + j * sy: a
+    tiepoint anchored elsewhere than pixel (0, 0) moves the grid; Codex r1 P2 on slice A), else a ValueError."""
+    if len(tie) != 6:
+        raise ValueError(f"build_leaftype_cci: {len(tie)} tiepoint values, not one tiepoint (6)")
+    sx, sy = float(scale[0]), float(scale[1])
+    i, j, x, y = float(tie[0]), float(tie[1]), float(tie[3]), float(tie[4])
+    return check_grid(w, h, sx, sy, x - i * sx, y + j * sy, res)
+
+
 def _cuts(start, n, k):
     """The local offsets where a run of n source pixels from start begins each output pixel's part (np.add.reduceat's
     indices), and the first output pixel."""
@@ -125,7 +136,7 @@ def main(path, res=0.05, out=OUT):
             raise ValueError(f"build_leaftype_cci: {page.dtype} {page.shape}, not one band of uint8 classes")
         scale = page.tags["ModelPixelScaleTag"].value
         tie = page.tags["ModelTiepointTag"].value
-        k, ow, oh = check_grid(w, h, float(scale[0]), float(scale[1]), float(tie[3]), float(tie[4]), res)
+        k, ow, oh = grid(w, h, scale, tie, res)
         print(f"{w} x {h} px, {k} per output pixel; tiled: {page.is_tiled}", flush=True)
         c = Counts(ow, oh)
         n = 0
