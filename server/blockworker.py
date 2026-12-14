@@ -285,7 +285,7 @@ WATER_BED_M = 0.05           # ground carved deeper than this under the water ge
 def load_airports(cache_dir, dem, gen=True):
     """An airportgrade.AirportGrader over the OurAirports copy in the cache (no download). gen: the generation the
     run's main process loaded (earthd passes Store.loaded_gen in the init args): exactly that one (Store.load_gen), or
-    when it cannot be loaded an airportgrade.Unloaded, whose reads fault every build (short, built again: never ground
+    when it cannot be loaded an AirportGrader in its unloaded mode, whose reads fault every build (short, built again: never ground
     on the bare DEM beside siblings graded on the snapshot; #1588 review F6). gen True (a caller with no run
     generation): the copy the pointer names, None when there is none."""
     import airportgrade
@@ -298,8 +298,9 @@ def load_airports(cache_dir, dem, gen=True):
             log.warning("airports: no runway grading (%s)", e)
             return None
         log.warning("airports: the run's snapshot %s not loaded (%s): this process's builds that read airport "
-                    "ground are short", gen, e)
-        return airportgrade.Unloaded(str(e))
+                    "ground are short until it loads (tried again every %.0f s)", gen, e, demmod.SHORT_RETRY_S)
+        # (unloaded: one grader that loads gen later, Codex r2 #6; Store.hold keeps gen on disk while the run lives)
+        return airportgrade.AirportGrader(None, dem, loader=lambda: store.load_gen(gen).lean(), why=str(e))
     return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
 
 
