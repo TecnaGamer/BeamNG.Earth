@@ -1327,6 +1327,41 @@ do
   T.check(not core._netq.urgent._connected and not core._netq.urgent._disconnected,
     'ownership snapshots remain ordered after incoming tile messages')
 end
+do  -- "Update now" belongs to the connection that checked the offer (Codex r1 P1 on #1484 slice c): a new mod that
+    -- reconnects to an older app (no checkedDownload, no offer) must not keep the earlier app's checked offer, and an
+    -- 'update' decoded on the replaced transport must not bring it back (the old app downloads its own latest)
+  local labels, origButton, origHandle, captured = {}, rawget(ui_imgui, 'Button'), core._netHandle, nil
+  rawset(ui_imgui, 'Button', function(label) labels[#labels + 1] = tostring(label); return false end)
+  core._netHandle = function(msg)
+    if msg.type == 'update' and msg.checkedDownload then captured = msg end
+    return origHandle(msg)
+  end
+  local function drawn() labels = {}; frames(1) end
+  local function button(id) for _, l in ipairs(labels) do if l:find(id, 1, true) then return true end end return false end
+  serverSend({ type = 'update', latest = '11.0.0', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(captured ~= nil and button('###bngeUpdateNow'), 'reconnect: Update now for the checked offer before')
+  core.reconnect()
+  local n = #received('hello')
+  T.check(pumpUntil(function() return #received('hello') > n end, 10), 'reconnect: a new hello')
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'reconnect: the earlier connection\'s checked offer is gone (an older app sends none)')
+  core._netHandle = origHandle
+  if captured then core._netHandle(captured) end   -- (an 'update' decoded on the replaced transport, handled late)
+  frames(3); drawn()
+  T.check(not button('###bngeUpdateNow'), 'reconnect: a stale update message does not bring Update now back')
+  serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '' })   -- (an older app's offer)
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'reconnect: an older app\'s update (no checkedDownload) offers the releases page only')
+  serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: this connection\'s checked offer brings Update now back')
+  rawset(ui_imgui, 'Button', origButton)
+  require('beamngEarth/settings').set('updateDismissed', '11.0.1')
+  frames(1)
+end
 beamngEarth_settings = nil
 
 core.onExtensionUnloaded()
