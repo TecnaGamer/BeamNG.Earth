@@ -301,7 +301,9 @@ class BeamMPConsentTests(unittest.TestCase):
                 yes = "y" + yes
             answers = ["y", "yes", yes]
             if tag in ("pt-BR", "pt-PT"):
-                answers += ["s", "  SIM  "]
+                answers += ["  SIM  "]
+            if tag in ("es-ES", "es-419"):
+                answers += ["si", " SÍ "]           # (typed without the accent too)
             for answer in answers:
                 for windows in (True, False):
                     with self.subTest(tag=tag, answer=answer, windows=windows):
@@ -320,10 +322,14 @@ class BeamMPConsentTests(unittest.TestCase):
             negative = prompt.split("[N]", 1)[1].split("/", 1)[0].strip()
             if tag == "en":
                 negative = "n" + negative
+            # (a bare "s" is no yes in any language: Portuguese "sim" or Spanish "sí" is typed out, as an English
+            # player could mean "skip"; Enter and anything unrecognised skip too)
             for answer in ("n", "no", negative, negative.upper(), f"  {negative.upper()}  ", negative.lower(),
-                           "", "   ", "maybe", EOFError()):
+                           "", "   ", "maybe", "s", " S ", "skip", EOFError()):
                 for windows in (True, False):
                     with self.subTest(tag=tag, answer=answer, windows=windows):
+                        self.download.reset_mock()
+                        self.build_linux.reset_mock()
                         self.assertIsNone(self.ask(tag, answer, windows))
                         self.download.assert_not_called()
                         self.build_linux.assert_not_called()
