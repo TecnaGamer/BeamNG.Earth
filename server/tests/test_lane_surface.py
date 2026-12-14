@@ -67,6 +67,25 @@ def test_overlapping_carriageways_at_one_level_go_from_one_surface_to_the_other_
     assert (np.diff(z[between]) > 0).all()
 
 
+def test_a_trench_s_end_at_a_covered_section_is_an_end_the_road_crossing_the_cover_its_own():
+    # (a trunk's open trench floor goes on into a covered tube section, a plan no lane surface reads (rank -1); a road
+    # crosses the cover 5.8 m higher, its carriageway's edge reaching to 9 m past the trench's end. Carried on past its
+    # end into the covered section, the floor held the edge of that road's carriageway at its own height: a 5.3 m step
+    # on the solved line of Porte Maillot's bb5e4cb6, #546)
+    trench = grading.Plan(np.c_[np.linspace(0.0, 60.0, 13), np.zeros(13)], np.full(13, 32.0), 11.6, road_half=8.6)
+    trench.rank = 6
+    trench.cut = np.tile([10.0, np.nan, np.nan, 10.0, np.nan, np.nan], (12, 1))     # (its cutting's walls, 10 m off)
+    cover =grading.Plan(np.array([[-4.0, 0.0], [0.0, 0.0]]), np.full(2, 31.9), 11.6, road_half=8.6)
+    cover.rank = -1
+    over = grading.Plan(np.c_[np.full(21, -18.0), np.linspace(-50.0, 50.0, 21)], np.full(21, 37.8), 13.9,
+                        road_half=10.9)
+    over.rank = 5
+    x = np.linspace(-14.0, -9.0, 21)
+    z, share = _at([trench, cover, over], np.c_[x, np.zeros_like(x)])
+    assert np.allclose(share, 1.0)
+    assert np.allclose(z, 37.8, atol=0.01), z
+
+
 def test_a_road_s_carriageway_is_its_own_whatever_a_neighbour_s_core_reaches_over_it():
     # (#317, Porte Maillot: the Peripherique's ground carriageway, 6.55 m half, and a trunk 1.66 m higher, 13.1 m off,
     # its 11.6 m core reaching 6 m over the other's: by depth in the cores the first's right wheel track, 5.8 m off its
