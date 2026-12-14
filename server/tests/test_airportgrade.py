@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -110,6 +111,62 @@ class AirportGradeTest(unittest.TestCase):
         la, lo = self.grid(45.0, 7.0, half=0.004, n=41)
         src = self.ag.wrap(self.dem)
         np.testing.assert_array_equal(src.sample(la, lo, 15), self.ag.apply(la, lo, self.dem.fn(la, lo)))
+
+
+_K = 111320.0
+
+
+def one_runway(lat, lon, rid=101, more=()):
+    """An AirportDB of a 3 km runway heading 090 with its le end at (lat, lon); more: further (id, lat, lon) rows."""
+    import airports
+    ap = fx.airport(1, "KBOX", lat, lon, 100)
+    rows = [fx.runway(rid, ap, lat, lon, 90.0, 3000.0)] + [fx.runway(i, ap, a, o, 90.0, 3000.0) for i, a, o in more]
+    return airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+
+
+class LargeBoxTest(unittest.TestCase):
+    """Codex r1 #3 / review F3 on #1588 unit G: a batch over MAX_CELLS map cells (a far tile) asks the file for every
+    group whose ground can reach its box (AirportDB.groups_in_box), not its corners' and centre's cells; a batch
+    straddling the antimeridian takes its short longitude arc; past MAX_BOX_GROUPS no airport ground (logged)."""
+
+    def test_z10_grid_vertex_as_alone(self):
+        import mapcells
+        c14 = mapcells.cell_of(45.0, 7.0)
+        w, s, e, n = mapcells.CellKey(10, c14.x >> 4, c14.y >> 4).bounds()
+        la, lo = np.meshgrid(np.linspace(n, s, 65), np.linspace(w, e, 65), indexing="ij")
+        vla, vlo = float(la[16, 16]), float(lo[16, 16])           # a quarter point of the tile
+        db = one_runway(vla - 520.0 / _K, vlo - 1500.0 / (_K * np.cos(np.radians(vla))))
+        dem = PlaneDem()
+        grid = airportgrade.AirportGrader(db, dem).apply(la, lo, dem.fn(la, lo))
+        pla, plo = np.array([vla]), np.array([vlo])
+        alone = airportgrade.AirportGrader(db, dem).apply(pla, plo, dem.fn(pla, plo))
+        self.assertNotEqual(float(alone[0]), float(dem.fn(vla, vlo)), "(500 m beside the pavement: smoothed)")
+        self.assertEqual(float(grid[16, 16]), float(alone[0]), "the vertex in the tile's grid as alone")
+
+    def test_antimeridian_short_arc(self):
+        """Points either side of 180 deg (Taveuni): the runway 600 m away is found; one in the same latitude band
+        at lon 0 is not planned (the box from -179.99 to 179.99 went round the world)."""
+        lat = -16.8
+        db = one_runway(lat - 600.0 / _K, 179.97, more=[(201, lat, 0.0)])
+        dem = PlaneDem()
+        ag = airportgrade.AirportGrader(db, dem)
+        la = np.array([lat, lat, lat + 0.3])
+        lo = np.array([179.99, -179.99, 179.99])
+        self.assertEqual([[r.id for r in g] for g in ag._groups(la, lo)], [[101]])
+        ag.apply(la, lo, dem.fn(la, lo))
+        self.assertEqual(ag.stats["plans"], 1, "only the runway near the points planned")
+        ids = [[r.id for r in g] for g in db.groups_in_box(lat - 0.1, 179.9, lat + 0.1, -179.9)]
+        self.assertEqual(ids, [[101]], "a box given wrapped (west 179.9 to east -179.9)")
+
+    def test_cap(self):
+        import mapcells
+        db = one_runway(45.0, 7.0, more=[(201, 45.2, 7.2)])
+        ag = airportgrade.AirportGrader(db, PlaneDem())
+        la, lo = np.meshgrid(np.linspace(44.8, 45.4, 9), np.linspace(6.8, 7.4, 9), indexing="ij")
+        self.assertRaises(ValueError, mapcells.cells_for_bbox, 44.8, 6.8, 45.4, 7.4, max_cells=airportgrade.MAX_CELLS)
+        self.assertEqual(len(ag._groups(la, lo)), 2)
+        with mock.patch.object(airportgrade, "MAX_BOX_GROUPS", 1), self.assertLogs("earthd.airportgrade", "WARNING"):
+            self.assertEqual(airportgrade.AirportGrader(db, PlaneDem())._groups(la, lo), [])
 
 
 if __name__ == "__main__":
