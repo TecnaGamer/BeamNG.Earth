@@ -138,6 +138,16 @@ M.GLOBAL_FAR = 1        -- hello.globalFar: global far tiles placed here (server
 M.GLOBAL_AID = 0        -- the anchor id of a global tile's instance (it belongs to none)
 
 local pending = {}      -- key -> instance received but not shown yet (current anchor)
+local nPendMain = 0     -- the main (not prefetch) instances in `pending`: kept at every write of `pending` (pendSet,
+                        -- switchAnchor's recount, forget) and of a pending instance's `prefetch` (onSwap), so the
+                        -- sweep's gate does not walk `pending` a frame (tq387 C9)
+-- Every write of `pending[key]` goes through here (the counter).
+local function pendSet(key, inst)
+  local prev = pending[key]
+  if prev and not prev.prefetch then nPendMain = nPendMain - 1 end
+  pending[key] = inst
+  if inst and not inst.prefetch then nPendMain = nPendMain + 1 end
+end
 local live = {}         -- key -> shown instance (current anchor), covered or not
 function M.debugLive() return live end      -- (tests: .claude/devtools/floattrees.py, the ground under the trees)
 local old = {}          -- 'anchorId/key' -> shown instance of a previous anchor
@@ -1001,7 +1011,7 @@ local function startGroup(g, cam)
       local cur = live[key]
       if a.retexture and a.failed and cur then
         -- A color update must not open a hole when its replacement fails.
-        pending[key] = nil
+        pendSet(key, nil)
         doom(a, true)
       else
         if cur and not seen[cur] then rems[#rems + 1], seen[cur] = cur, true end
@@ -1085,7 +1095,7 @@ local function startGroup(g, cam)
   -- 2. apply
   if unknown then log('W', 'beamngEarth', 'far_swap ' .. tostring(g.id) .. ': unknown tile ' .. unknown) end
   for _, a in ipairs(adds) do
-    pending[a.key] = nil
+    pendSet(a.key, nil)
     if a.queued then a.queued = false; nQueued = nQueued - 1 end -- failed before its import
     live[a.key] = a
     a.shown = true
@@ -1154,7 +1164,7 @@ function M.onTile(msg)
   local inst = newInst(msg, seqN)
   inst.session = session
   if inst.material then counters.textured = counters.textured + 1 end
-  pending[key] = inst
+  pendSet(key, inst)
   nQueued = nQueued + 1
   if inst.prefetch then
     pT = pT + 1; preQ[pT] = inst
@@ -1172,6 +1182,7 @@ function M.onSwap(msg)
     local p = pending[k]
     if p and p.prefetch then -- a prefetched tile is needed now: import it with the group's tiles
       p.prefetch = false
+      nPendMain = nPendMain + 1
       if p.queued then mT = mT + 1; mainQ[mT] = p end
     end
   end
@@ -1193,7 +1204,7 @@ function M.onRemove(msg)
   end
   local p = pending[key]
   if p then -- prefetch eviction (or an add withdrawn before it was shown)
-    pending[key] = nil
+    pendSet(key, nil)
     doom(p, true)
     return
   end
@@ -1472,6 +1483,8 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     old, oldCount, lossy, oldFrames = {}, 0, {}, {}
   end
   pending, live = loading, globals
+  nPendMain = 0 -- (recounted: once a switch, over the carried tiles only)
+  for _, inst in pairs(loading) do if not inst.prefetch then nPendMain = nPendMain + 1 end end
   if newAnchor and newAnchor ~= anchorObj then
     anchorObj = newAnchor
     for _, inst in pairs(globals) do
@@ -1654,10 +1667,27 @@ function M.hasWork()
   return nQueued > 0 or #doomed > 0 or rH <= rT or hasWaitingGroups() or satmat.hasDeletes() or satmat.hasRetex()
 end
 
-local function pendingMainCount()
+-- The main (not prefetch) tiles in `pending`: the counter (no walk). walkPendingMain: the same by a full walk (the
+-- sweep's confirmation, tests).
+local function pendingMainCount() return nPendMain end
+local function walkPendingMain()
   local n = 0
   for _, inst in pairs(pending) do if not inst.prefetch then n = n + 1 end end
   return n
+end
+local driftLogged = false
+-- The sweep may run (the counter says 0): one walk confirms it, at most once a sweep. A mismatch (a write of `pending`
+-- that missed the counter) logs once, takes the walk's count and holds the sweep (a false 0 would sweep early).
+local function pendingMainConfirmed()
+  local n = walkPendingMain()
+  if n == nPendMain then return true end
+  if not driftLogged then
+    driftLogged = true
+    log('W', 'beamngEarth', string.format('far pending counter drift: %d counted, %d pending (resynced)', nPendMain, n))
+  end
+  counters.pendDrift = (counters.pendDrift or 0) + 1
+  nPendMain = n
+  return n == 0
 end
 
 -- The shown tile containing (x, y) in `set` (live, or old with anchor a: keys 'a/L_i_j'), finest
@@ -1900,7 +1930,7 @@ function M.update(gov, dt, cam, player, urgentImports)
 
   -- 5. after a rebase: once far_done came and everything received is shown, the previous anchor's
   --    tiles go (progressively, through the delete queue)
-  if rebaseFill and doneReceived and #groups == 0 and pendingMainCount() == 0 then
+  if rebaseFill and doneReceived and #groups == 0 and pendingMainCount() == 0 and pendingMainConfirmed() then
     for _, inst in pairs(old) do doom(inst, false) end
     old, oldCount, oldFrames = {}, 0, {}
     rebaseFill = false
@@ -1982,6 +2012,7 @@ function M.forget()
   end
   objSlot = {}
   pending, live, old, oldCount, lossy, doomed, moving = {}, {}, {}, 0, {}, {}, {}
+  nPendMain = 0
   oldFrames, under.level, under.old, under.miss = {}, nil, false, false
   anchorObj = nil
   mainQ, mH, mT, preQ, pH, pT, nQueued = {}, 1, 0, {}, 1, 0, 0
@@ -2127,6 +2158,8 @@ end
 -- for tests
 function M._tile(key) return live[key] end
 function M._pending(key) return pending[key] end
+function M._pendingMain() return nPendMain, walkPendingMain() end -- (counter, full walk)
+function M._rebaseFill() return rebaseFill end
 function M._oldId(a, key, s) local inst = old[oldKey(s or session, a, key)]; return inst and inst.id end
 function M._old(a, key, s) return old[oldKey(s or session, a, key)] end
 function M._clock() return clock end
