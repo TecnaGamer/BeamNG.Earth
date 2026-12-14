@@ -206,10 +206,13 @@ local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_miss
 -- owed box stay through the sweep (and a far_remove, step 3) until the key is shown, a swap removes it, or its
 -- withdrawal ends (`withdrawn`: a far_remove of the key, held to the next far_done, onDone). Never a key in `live`.
 local owed = {}
--- The owed entries in the order they were owed (e.key; e.dead once no longer owed): every walk of the obligations goes
--- in this order (the box tests and the switch's carry are then the same for the same input). Dead entries are dropped
--- at the next owe() once they pass 16 and half the list, or all at once when nothing is owed.
+-- The owed entries in the order they were owed (e.key; e.idx its place; e.dead once no longer owed): every walk of the
+-- obligations goes in this order (the box tests and the switch's carry are then the same for the same input). Append
+-- only within an epoch (DESIGN-COVER v3.1 section 5, 6c): an entry keeps its index, a dead one is never revived (owe()
+-- of its key appends a new one), so an old tile's memo (the index tested so far, sweep) stays a proof. The list is
+-- rebuilt only with a new epoch: a switch, clear, or nothing owed any more (all dead).
 local owedList, nOwedDead = {}, 0
+local epoch = 0         -- bumped whenever owedList is rebuilt or old tiles' boxes move: every old tile's memo resets
 local nWithdrawn = 0    -- owed entries with `withdrawn` (onDone walks owedList only when > 0)
 -- A swap group older than a current-anchor far_remove of one of its adds never owes that key (nor takes its
 -- withdrawal back): the server dropped it after that swap. swapN numbers the swaps (g.n); goneAt[key] = swapN at the
@@ -924,15 +927,11 @@ local function owe(key, box)
     end
     return
   end
-  if nOwedDead > 16 and nOwedDead * 2 > #owedList then -- (compaction: never during a walk of owedList)
-    local live = {}
-    for _, d in ipairs(owedList) do if not d.dead then live[#live + 1] = d end end
-    owedList, nOwedDead = live, 0
-  end
   e = box or owedBox(key)
   e.key = key
   owed[key] = e
   owedList[#owedList + 1] = e
+  e.idx = #owedList
   sweepDirty = true
 end
 local function unowe(key)
@@ -940,7 +939,7 @@ local function unowe(key)
   if not e then return end
   if e.withdrawn then nWithdrawn = nWithdrawn - 1 end
   owed[key], e.dead, nOwedDead = nil, true, nOwedDead + 1
-  if next(owed) == nil then owedList, nOwedDead = {}, 0 end
+  if next(owed) == nil then owedList, nOwedDead, epoch = {}, 0, epoch + 1 end
   sweepDirty = true
 end
 
@@ -1365,7 +1364,7 @@ function M.onDone(msg)
       if e.withdrawn and not e.dead then owed[e.key], e.dead, nOwedDead = nil, true, nOwedDead + 1 end
     end
     nWithdrawn = 0
-    if next(owed) == nil then owedList, nOwedDead = {}, 0 end
+    if next(owed) == nil then owedList, nOwedDead, epoch = {}, 0, epoch + 1 end
   end
 end
 
@@ -1671,6 +1670,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     end
   end
   owed, owedList, nOwedDead, nWithdrawn, goneAt = {}, {}, 0, 0, {}
+  epoch = epoch + 1
   for _, key in ipairs(carried) do owe(key, not newAnchor and { every = true } or nil) end
   sweepDirty = true
   if not keepOld then oldHeld = false end
@@ -2245,7 +2245,7 @@ function M.forget()
   slowWait, rebaseFill = 0, false
   missingAsked, missingOut, standIns = {}, nil, {}
   owed, nWithdrawn, oldHeld, sweepDirty, goneAt = {}, 0, false, false, {}
-  owedList, nOwedDead = {}, 0
+  owedList, nOwedDead, epoch = {}, 0, epoch + 1
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
@@ -2390,6 +2390,7 @@ function M._rebaseFill() return rebaseFill end
 function M._owed(key) return owed[key] end
 function M._owedAll() return owed, nWithdrawn end
 function M._owedList() return owedList end
+function M._owedIndex(key) local e = owed[key]; return e and e.idx end
 function M._removals() return rT - rH + 1 end -- (far_remove entries queued)
 function M._sweepState() return oldHeld, sweepDirty end
 function M._oldId(a, key, s) local inst = old[oldKey(s or session, a, key)]; return inst and inst.id end
