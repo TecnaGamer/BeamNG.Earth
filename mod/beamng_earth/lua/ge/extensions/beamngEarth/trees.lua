@@ -52,6 +52,12 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock 
 -- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
 -- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
 M.capsNow = M.GROUP_MAX_M
+-- New Zealand's shrub caps (server vegetation.nz_groups): not in GROUP_MAX_M until a tile holding an item of one of
+-- these groups loads (addTile, once; a header naming them is not enough: every vegetation tile's names all the groups),
+-- so elsewhere the caps list and the band work are as before (Codex r1 P2 on #1574). Same 250 m as shrub.
+M.NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250 }
+local NZ_CAP_GROUPS = { 'nz_shrub_north', 'nz_shrub_south' }
+local nzCapsOn = false
 M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
 -- of the car count PROP_LEAD_S seconds of driving nearer (PROP_LEAD_MAX_M at most) for them: a door's 120 m is 2.4 s at
@@ -763,12 +769,14 @@ for group, a in pairs(require('beamngEarth/europeStopAssets')) do
   M.ONE_SPELLING[group] = true
 end
 -- The prop draw distance (settings propDistance; tq383 stage 1, opt-in): the class of each capped group it scales,
--- by what the object is (never a place). Only groups GROUP_MAX_M holds here, at module load, with a cap under 1000 m;
+-- by what the object is (never a place). Only groups GROUP_MAX_M holds here, at module load, with a cap under 1000 m
+-- (and New Zealand's shrubs, M.NZ_CAPS, registered with their first tile and scaled then as setPropDistance would);
 -- every other group (rocks, talus, town signs, the round speed signs, lamp glow, caps of 1000 m or more, anything
 -- registered later) keeps its base cap at every level. Factors and the ladder are proposals (fable-r4 Part 2).
 M.PROP_CLASS = {
   tuft = 'ground', fern = 'ground',
   shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
+  nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
   hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
@@ -1437,6 +1445,21 @@ function M.tileMaxCap(t)
   return mc
 end
 
+-- New Zealand's shrub caps into GROUP_MAX_M (once): scaled at once if a prop distance level is in force (as
+-- setPropDistance), and every tile's quick-reject radius made again.
+local function registerNzCaps()
+  nzCapsOn = true
+  for _, g in ipairs(NZ_CAP_GROUPS) do
+    local cap = M.NZ_CAPS[g]
+    M.GROUP_MAX_M[g] = cap
+    if M.capsNow ~= M.GROUP_MAX_M then
+      local f = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0
+      if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
+    end
+  end
+  for _, ot in pairs(tiles) do ot.maxCap = M.tileMaxCap(ot) end
+end
+
 local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   local key = geo and ('g:' .. tostring(tileKey)) or (anchorId .. ':' .. tostring(tileKey))
   local old = tiles[key]
@@ -1460,7 +1483,12 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   t.furn = tostring(tileKey):match('^[pg]g%d') ~= nil or tostring(tileKey):match('^p') ~= nil  -- (street furniture, rails)
   -- the largest cap among its groups (the pass's quick reject: beyond it, band cannot change);
   -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
-  -- always under the rings' largest finite boundary)
+  -- always under the rings' largest finite boundary), New Zealand's shrubs' with the first tile holding one
+  if not nzCapsOn and t.groups then
+    for _, g in ipairs(NZ_CAP_GROUPS) do
+      if M.tileHasGroup(t, g) then registerNzCaps(); break end
+    end
+  end
   t.maxCap = M.tileMaxCap(t)
   -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
   -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
