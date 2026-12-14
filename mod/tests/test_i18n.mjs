@@ -47,6 +47,19 @@ test("regional fallback, invalid patterns, invalid catalogs and deduplicated dia
   assert.equal(ui.t("test.help"), "Pomoc")
 })
 
+test("a regional catalog with no usable message is a failed load (English, read again later)", () => {
+  // (Codex r1 P2-9 on #1484) i18n.js marks a catalog loaded, and never fetches it again, only when load() is true
+  const locales = { en: {}, "pl-PL": {} }
+  const source = { "test.greeting": "Hello {name}", "test.help": "Help" }
+  const ui = createTranslator(locales, source)
+  ui.select("pl-PL")
+  assert.equal(ui.load("pl-PL", {}), false)
+  assert.equal(ui.load("pl-PL", { "test.greeting": "Witaj {user}", "test.help": [1], "test.unknown": "x" }), false)
+  assert.equal(ui.t("test.greeting", { name: "Ola" }), "Hello Ola")
+  assert.equal(ui.load("pl-PL", { "test.greeting": "Witaj {name}", "test.help": [1] }), true)
+  assert.equal(ui.t("test.greeting", { name: "Ola" }), "Witaj Ola")
+})
+
 test("Polish CLDR rules and the language of the fallback message", () => {
   const ui = createTranslator(manifest, en)
   ui.load("pl-PL", pl)

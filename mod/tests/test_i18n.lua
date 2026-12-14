@@ -54,6 +54,17 @@ clock = clock + 3
 damaged.gameLanguageChanged()
 assert(reads['pl-PL.json'] == failedReads + 1)
 assert(damaged.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+-- (Codex r1 P2-9 on #1484) a nonempty regional catalog with no usable message is a failed read, not a loaded one:
+-- English now, and the file is read again after the cooldown
+messages['pl-PL.json'] = { greeting = 'Cześć {user}', base = 'Złe {value}', files = 'pliki', unknown = 'x' }
+local unusable = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(unusable.t('greeting', { name = 'Łódź' }) == 'Hello Łódź')
+local unusableReads = reads['pl-PL.json']
+messages['pl-PL.json'] = polish
+clock = clock + 3
+unusable.gameLanguageChanged()
+assert(reads['pl-PL.json'] == unusableReads + 1, 'an unusable catalog is read again after the cooldown')
+assert(unusable.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 messages['en.json'] = false
 local missingBase = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
 assert(missingBase.t('greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
