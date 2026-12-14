@@ -988,7 +988,9 @@ local function dropCoveredStandIns()
     else
       local area, need = 0, (r.x1 - r.x0) * (r.y1 - r.y0)
       for _, l in pairs(live) do
-        if l ~= r and not standIns[l] and l.shown and not l.failed and l.grp == nil and not l.doomed
+        -- (l.standIn: a stand-in carried across a switch is out of `standIns` but no cover either - Codex round 1 P1 on
+        -- slice 4, test_farfield_failedadd F9)
+        if l ~= r and not standIns[l] and not l.standIn and l.shown and not l.failed and l.grp == nil and not l.doomed
             and l.x0 < r.x1 and r.x0 < l.x1 and l.y0 < r.y1 and r.y0 < l.y1 then
           area = area + (min(l.x1, r.x1) - max(l.x0, r.x0)) * (min(l.y1, r.y1) - max(l.y0, r.y0))
         end
