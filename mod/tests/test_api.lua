@@ -13,8 +13,9 @@ local geodesy = require('beamngEarth/geodesy')
 
 local connected = true
 local sent = {}
+local sendOk = true        -- (net.send's answer: false while the transport is not ready, the message dropped)
 package.loaded['beamngEarth/net'] = { isConnected = function() return connected end,
-  send = function(m) sent[#sent + 1] = m end }
+  send = function(m) sent[#sent + 1] = m return sendOk end }
 local where = nil
 package.loaded['beamngEarth/statusbar'] = { location = function() return where end }
 local went = {}
@@ -39,10 +40,11 @@ package.loaded['beamngEarth/gps'] = {
 local anchor = geodesy.newAnchor(45.0, 7.0)
 local st = { inOurLevel = true, anchor = anchor, player = nil, pending = nil }
 local ground = true
+local hello = { appVersion = '1.8.2-beta', apiCaps = { 'placeDetails' } }
 beamngEarth_core = {
   _state = function() return st end,
   groundReady = function() return ground end,
-  serverHello = function() return { appVersion = '1.8.2-beta' } end,
+  serverHello = function() return hello end,
 }
 local dirV = vec3(0, 1, 0)
 local veh = { getDirectionVector = function() return dirV end }
@@ -544,6 +546,42 @@ do
   T.check(#dlate == 1 and dlate[1].error == 'timed out' and #dlate[1].details == 0, 'placeDetails: timed out once')
   api.onUpdate(api.DETAILS_TIMEOUT_S * 2)
   T.check(#dlate == 1, 'placeDetails: only once')
+end
+
+-- (ours, Codex F12 on #1566) a send the transport dropped is refused at once, with no request kept for a later
+-- 'timed out'; has('placeDetails') and the call need the app's hello to list it (apiCaps: an older app ignores the
+-- message, so its add-on would only ever hear 'timed out')
+do
+  api._reset()
+  sent = {}
+  local row = { id = 'p1', lat = 45.40, lon = -75.69 }
+  local heard = {}
+  sendOk = false
+  local n, why = api.placeDetails({ row }, function(r) heard[#heard + 1] = r end)
+  sendOk = true
+  T.check(n == nil and why == 'Companion server not connected', 'placeDetails: a dropped send refused')
+  api.onUpdate(api.DETAILS_TIMEOUT_S * 2)
+  T.check(#heard == 0, 'placeDetails: a dropped send kept no request (no later timed out)')
+  local okId = api.placeDetails({ row }, function(r) heard[#heard + 1] = r end)
+  T.check(okId ~= nil, 'placeDetails: sent once the transport takes it')
+
+  local caps = hello.apiCaps
+  hello.apiCaps = nil
+  local n0 = #sent
+  local n2, why2 = api.placeDetails({ row }, print)
+  T.check(not api.has('placeDetails') and n2 == nil and why2 == 'the app is older than this mod' and #sent == n0,
+    'placeDetails: an app whose hello has no apiCaps: has() false, refused, nothing sent')
+  hello.apiCaps = { 'somethingElse' }
+  T.check(not api.has('placeDetails'), 'placeDetails: not in apiCaps: has() false')
+  hello.apiCaps = 'placeDetails'
+  T.check(not api.has('placeDetails'), 'placeDetails: apiCaps not a list: has() false')
+  T.check(api.has('places') and api.has('towns'), 'the other features do not depend on apiCaps')
+  hello.apiCaps = caps
+  T.check(api.has('placeDetails'), 'placeDetails: listed in apiCaps: has() true')
+  local saved = beamngEarth_core.serverHello
+  beamngEarth_core.serverHello = function() return nil end
+  T.check(not api.has('placeDetails'), 'placeDetails: no hello yet: has() false')
+  beamngEarth_core.serverHello = saved
 end
 
 T.done('test_api')
