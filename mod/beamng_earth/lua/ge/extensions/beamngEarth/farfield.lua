@@ -368,6 +368,7 @@ local function newInst(msg, seq)
       x0, y0, x1, y1 = min(x0, px), min(y0, py), max(x1, px), max(y1, py)
     end
     inst.x0, inst.y0, inst.x1, inst.y1 = x0, y0, x1, y1
+    inst.polyBox = true -- (an AABB of a turned polygon, not its footprint: dropCoveredOld counts no such tile)
   end
   local z, gx, gy = M.parseGlobal(msg.key)
   if z and type(msg.frame) == 'table' then
@@ -947,6 +948,10 @@ end
 -- current-anchor tiles (shown at their true height, not failed, not in a crossover) cover
 -- completely goes at once. Safe: the current anchor's covered area never shrinks (every swap group
 -- replaces its own footprint). Called with the tiles that just settled.
+-- Only plain local squares count (exact and disjoint in the current frame): a global tile's or a piece's box is the
+-- AABB of a turned quad, larger than its footprint, and two adjacent ones overlap: their sum passed 100% of an old tile
+-- whose strip neither covered (Codex P1-1 on DESIGN-COVER v2, 107.4%; test_farfield_cover p1-1). Such an old tile
+-- leaves by its far_remove, the sweep, or local tiles over all of it.
 local function dropCoveredOld(adds)
   if oldCount == 0 or not meshLayout() or #adds == 0 then return end
   local drop = {}
@@ -958,7 +963,7 @@ local function dropCoveredOld(adds)
     if hit and not o.doomed and o.grp == nil then
       local area = 0
       for _, l in pairs(live) do
-        if l.shown and not l.failed and l.grp == nil then
+        if l.shown and not l.failed and l.grp == nil and not l.global and not l.polyBox then
           local w = min(l.x1, o.x1) - max(l.x0, o.x0)
           local h = min(l.y1, o.y1) - max(l.y0, o.y0)
           if w > 0 and h > 0 then area = area + w * h end
