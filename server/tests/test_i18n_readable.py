@@ -7,6 +7,7 @@ Unicode data, and those files must be what it generates today (checked when this
 Python's unicodedata has no Default_Ignorable_Code_Point).
 
 Run: cd server && python -m unittest tests.test_i18n_readable (the quality gate runs it)."""
+import json
 import os
 import shutil
 import subprocess
@@ -18,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 EXTENSIONS = ROOT / "mod/beamng_earth/lua/ge/extensions"
 CORE = ROOT / "mod/beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 GENERATOR = ROOT / "tools/gen_i18n_readable.mjs"
+TABLES_JS = ROOT / "mod/beamng_earth/ui/ui-vue/mods/beamngEarth/i18nReadable.js"
+TABLES_LUA = EXTENSIONS / "beamngEarth/i18nReadable.lua"
 GATE = os.environ.get("BNGE_QUALITY_GATE") == "1"
 
 # Both sides print, "|" separated, the code points that are: readable (a letter or digit that shows); blank (shows
@@ -65,6 +68,15 @@ process.stdout.write([ranges(s => readable(s)), ranges(s => !visible(s)), ranges
 
 
 PREDICATES = ("readable", "blank", "key strip", "tag trim")
+
+# The generator's check() on given contents ({"js", "lua"} on stdin), printed (an exception is a failed run).
+CHECK = r"""
+const g = await import(process.argv[1])
+let input = ""
+for await (const chunk of process.stdin) input += chunk
+const { js, lua } = JSON.parse(input)
+console.log(g.check(js, lua))
+"""
 
 
 def node():
@@ -146,6 +158,36 @@ class Generated(unittest.TestCase):
         if run.returncode == 2:
             self.skipTest(run.stdout.strip())
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    # (Codex r3 finding 5 on #1484 slice a) a Windows checkout (core.autocrlf=true) must not fail the check: the
+    # comparison ignores line endings, and .gitattributes pins LF for both files anyway
+    def check(self, js, lua):
+        run = subprocess.run([node(), "--input-type=module", "-e", CHECK, GENERATOR.as_uri()], capture_output=True,
+                             text=True, encoding="utf-8", timeout=300, input=json.dumps({"js": js, "lua": lua}))
+        if run.returncode:
+            raise AssertionError(run.stderr)
+        return int(run.stdout.strip().splitlines()[-1])
+
+    def test_a_crlf_checkout_is_still_fresh(self):
+        js, lua = (path.read_text(encoding="utf-8") for path in (TABLES_JS, TABLES_LUA))
+        crlf = lambda text: text.replace("\n", "\r\n")
+        result = self.check(crlf(js), crlf(lua))
+        if result == 2:
+            self.skipTest("this Node's Unicode version is not the files'")
+        self.assertEqual(result, 0, "CRLF line endings are no change")
+        self.assertEqual(self.check(crlf(js), crlf(lua.replace("readable = {", "readable = {\n    1, 1,", 1))), 1,
+                         "a changed table is out of date")
+        self.assertEqual(self.check(crlf(js.replace("export const UNICODE", "export const VERSION", 1)), crlf(lua)), 1,
+                         "a file without its Unicode version is out of date, not unchecked")
+
+    def test_both_files_are_checked_out_with_lf(self):
+        git = shutil.which("git")
+        if not git or not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
+        for path in (TABLES_JS, TABLES_LUA):
+            run = subprocess.run([git, "check-attr", "eol", "--", str(path.relative_to(ROOT))], cwd=ROOT,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertTrue(run.stdout.strip().endswith("eol: lf"), run.stdout + run.stderr)
 
 
 if __name__ == "__main__":
