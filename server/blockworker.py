@@ -193,8 +193,6 @@ class _State:
         self.bridges = {}           # (unused since the chain stores: _chain_store)
         self.tunnels = {}           # (unused since the chain stores: _chain_store)
         self.lock = threading.Lock()
-        if self.airports is not None:   # (a group planned again whole, the snapshot loaded: Codex r2 #7)
-            self.airports.on_replan.append(lambda: _drop_dirty_chunks(self))
         self.want = []              # (grader, cell key) to plan, most urgent first
         self.cv = threading.Condition()
         # the caches a worker over its memory ceiling drops between jobs (budget.maybe_shed: small machines)
@@ -287,8 +285,7 @@ WATER_BED_M = 0.05           # ground carved deeper than this under the water ge
 def load_airports(cache_dir, dem, gen=True):
     """An airportgrade.AirportGrader over the OurAirports copy in the cache (no download). gen: the generation the
     run's main process loaded (earthd passes Store.loaded_gen in the init args): exactly that one (Store.load_gen), or
-    when it cannot be loaded an AirportGrader in its unloaded mode, whose reads fault every build (short, built again: never ground
-    on the bare DEM beside siblings graded on the snapshot; #1588 review F6). gen True (a caller with no run
+    when it cannot be loaded it raises (its pool is made again: never ground on other rows than its siblings'). gen True (a caller with no run
     generation): the copy the pointer names, None when there is none."""
     import airportgrade
     import airports as airportsmod
@@ -299,10 +296,8 @@ def load_airports(cache_dir, dem, gen=True):
         if gen is True:
             log.warning("airports: no runway grading (%s)", e)
             return None
-        log.warning("airports: the run's snapshot %s not loaded (%s): this process's builds that read airport "
-                    "ground are short until it loads (tried again every %.0f s)", gen, e, demmod.SHORT_RETRY_S)
-        # (unloaded: one grader that loads gen later, Codex r2 #6; Store.hold keeps gen on disk while the run lives)
-        return airportgrade.AirportGrader(None, dem, loader=lambda: store.load_gen(gen).lean(), why=str(e))
+        log.error("airports: this worker cannot load the run's snapshot %s (%s): it does not start", gen, e)
+        raise
     return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
 
 
@@ -854,27 +849,6 @@ def airport_free(elev):
     return free
 
 
-def _drop_dirty_chunks(state):
-    """AirportGrader.on_replan in a worker: every anchor's dirty chunks dropped (they hold the short airport ground;
-    the next block computes them again rather than pasting them beside the recovered ground, Codex r2 #7)."""
-    with state.lock:
-        caches = list(state.chunks.values())
-    for c in caches:
-        c.drop_dirty()
-
-
-def _refresh_airports(holder, frame, cx, cy, half):
-    """Before a block's grid (Codex r2 #7): its holder's grader plans the due short groups reaching the block's
-    square (corners and centre: map cells of its box) again, so their dirty chunks go before any is pasted."""
-    air = airports_of(holder)
-    if air is None:
-        return
-    xs = np.array([cx - half, cx + half, cx - half, cx + half, cx], np.float64)
-    ys = np.array([cy - half, cy - half, cy + half, cy + half, cy], np.float64)
-    la, lo, _ = frame.enu_to_geodetic(xs, ys, np.zeros(5))
-    air.refresh_short(la, lo)
-
-
 def airports_of(holder):
     """holder's airport grader (the worker's state or earthd.Server's), None without one or inside airport_free."""
     return None if getattr(_no_airports, "on", False) else getattr(holder, "airports", None)
@@ -1070,10 +1044,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     """Build and write the block (heightmap PNG name in out_dir, its surface masks beside it, and the
     .ter ter_name if given). fuel_pads: the gas station pads around it (the server's: _take_pads). Returns the info
     dict of earthd's make_heightmap (without seconds / zoom / base)."""
-    import airportgrade
     _take_pads(fuel_pads)
     _pin_zoom(hm_zoom)
-    short0 = airportgrade.short_reads()     # (a short airport read in this build: not final, Codex r2 #6)
     started = time.time()       # (the server's "queue" stage: from its submit to here, wall clock across processes)
     t0 = time.perf_counter()
     g, chunks = _s.anchor(aid, lat, lon)
@@ -1081,10 +1053,6 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     if provisional:             # (earthd.Server.make_provisional's ground: no road plans, tunnels, arches or sea floor)
         g, chunks = None, None
     frame = geodesy.EnuFrame(lat, lon)
-    drops = None
-    if not provisional:         # (due short airport groups planned again first, their dirty chunks dropped: #7)
-        _refresh_airports(_s, frame, cx, cy, size * heightmap.SQUARE / 2)
-        drops = (chunks, getattr(chunks, "drops", 0)) if chunks is not None else None
     keep = {}
     grade_s = [0.0]
     part_s = {"dem": 0.0, "sea": 0.0, "tunnels": 0.0}  # (the rest of "heights": the stages' log, 2026-10-30)
@@ -1223,12 +1191,6 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
         info["seatComplete"] = False
-    if not provisional and (airportgrade.short_reads() != short0 or
-                            (drops is not None and drops[0].drops != drops[1])):
-        # its airport ground was short (an unloaded grader, a group planned on a short DEM read), or dirty chunks were
-        # dropped while it was built (it may have pasted one: #7): the server installs it and builds it again
-        # (earthd _hm_done: "airports"); NOT finish's boolean, False for plans short too
-        info["airportsComplete"] = False
     info["started"], info["finished"] = started, time.time()
     return info
 
@@ -4720,35 +4682,16 @@ def _bldhz_key(gx, gy):
     return (f"hz={bldhz.FORMAT}",) + (tuple(src.sig(gx, gy)) if src is not None else ("none",))
 
 
-class AirShort(tuple):
-    """A geotile result (far_geo, traffic_geo) built on SHORT AIRPORT ground (this thread's airportgrade.short_reads()
-    moved: an unloaded grader, a group planned on a short DEM read): earthd.Server withholds it (None, no session memo)
-    and asks again later (Codex r2 #6d). A result short of anything else is a plain tuple, served as on dev."""
-
-
-def _air_short(res, short0):
-    """res, an AirShort when this thread read short airport ground since short0 (airportgrade.short_reads())."""
-    import airportgrade
-    if res is None or airportgrade.short_reads() == short0:
-        return res
-    return AirShort(res)
-
-
 def traffic_geo(gx, gy, gzoom, out_dir, vfs_dir, left_hand=False, mph=True, far=False):
-    """Visual traffic routes, independent of the AI graph and of the far buildings (distanttraffic.py). An AirShort
-    when built on short airport ground (_air_short)."""
-    import airportgrade
+    """Visual traffic routes, independent of the AI graph and of the far buildings (distanttraffic.py)."""
     import distanttraffic
     if _s.md is None:
         return None
-    short0 = airportgrade.short_reads()
     elev = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gzoom))
     urban = _s.surface.urban if _s.surface is not None else None
     data = distanttraffic.tile(_s.md, gx, gy, elev, urban, _s.widths, left_hand, mph, major_only=far,
                                bridge_source=lambda frame: _far_bridges(frame, gzoom, elev))
-    if data is None:
-        return None
-    return _air_short(distanttraffic.write(out_dir, vfs_dir, data, "traffic_far" if far else "traffic"), short0)
+    return distanttraffic.write(out_dir, vfs_dir, data, "traffic_far" if far else "traffic") if data is not None else None
 
 
 def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
@@ -4757,8 +4700,7 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
     SKY_Z square; "brfar": the bridge decks of a BRIDGE_Z square as a piece per road geotile under it), built in its own
     frame (gzoom its DEM zoom, lamp_region its rules) or from the revisit cache (no anchor in the key). Written as
     <prefix>_<key>.json (+ its shapes); returns (vfs path of the JSON, count, frame (lat, lon), pivot, {what: shape
-    file name}) or None when its cells are not at hand yet; an AirShort when built on short airport
-    ground (_air_short)."""
+    file name}) or None when its cells are not at hand yet."""
     import json
     import buildings as buildingsmod
     import geotiles
@@ -4785,8 +4727,6 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
         _far_geo_stats["hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), frame_ll, float(extra.get("pivot", 0.0)),
                 dict(extra.get("shapes") or {}))
-    import airportgrade
-    short0 = airportgrade.short_reads()
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         res = _far_geo_build(kind, tile, gzoom, out_dir, vfs_dir, lamp_region)
     if res is None:
@@ -4809,7 +4749,7 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
             revisit.store(_s.cache_dir, kind, k, blobs, {"n": int(n), "pivot": pivot, "shapes": shapes}, where=wh)
         except Exception as ex:          # (not kept rather than no tile)
             log.debug("revisit: far geotile %s %s not kept: %s: %s", kind, tile.key, type(ex).__name__, ex)
-    return _air_short((f"{vfs_dir}/{names['json']}", int(n), frame_ll, pivot, shapes), short0)
+    return f"{vfs_dir}/{names['json']}", int(n), frame_ll, pivot, shapes
 
 
 _far_geo_stats = {"built": 0, "hits": 0}

@@ -155,8 +155,6 @@ class ChunkCache:
         self.geo = OrderedDict()                # (kx, ky) lattice chunk -> ((CHUNK, CHUNK) lat, (CHUNK, CHUNK) lon)
         self.dirty = set()                      # chunks computed in a build that read something short (blockcache.py:
                                                 # never kept on disk, nor any block made with them)
-        self.drops = 0                          # drop_dirty calls that dropped a chunk (a build that saw it move may
-                                                # have pasted one: blockcache._short, blockworker._build)
         self.lock = threading.Lock()
 
     def get(self, k):
@@ -192,19 +190,6 @@ class ChunkCache:
     def mark_dirty(self, ks):
         with self.lock:
             self.dirty.update(k for k in ks if k in self.chunks)
-
-    def drop_dirty(self):
-        """Every dirty chunk forgotten (an airport group planned again whole, an unloaded grader loaded: they hold the
-        short ground, Codex r2 #7); the clean ones stay. Returns how many went."""
-        with self.lock:
-            n = len(self.dirty)
-            for k in self.dirty:
-                self.chunks.pop(k, None)
-                self.geo.pop(k, None)
-            self.dirty.clear()
-            if n:
-                self.drops += 1
-            return n
 
     def any_dirty(self, ks):
         with self.lock:

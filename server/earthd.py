@@ -753,13 +753,6 @@ SEAT_INPUT_MIN_S = 30.0
 # a repaint of the block in use (Connection.roads_refresh / pads_refresh) that failed or was abandoned: its mark back, asked
 # again after REPAINT_RETRY_S, doubling to REPAINT_RETRY_MAX_S (Server.repaint_failed; Codex stallfix #7: the old short
 # revision stayed for good)
-# A block built on short airport ground (airportsComplete False: an unloaded worker's, a runway group planned on a short
-# DEM read; Codex r2 #6) is built again on the seat's backoff, never sooner than the grader's own retry (AIR_RETRY_MIN_S
-# after dem.SHORT_RETRY_S), at most AIR_RETRY_MAX times (then one error line; the live block stays, the disk never has
-# it). The block in use is repainted only with the car below AIR_REPAINT_MAX_V: the smoothing moves the ground by metres.
-AIR_RETRY_MIN_S = 31
-AIR_RETRY_MAX = 6
-AIR_REPAINT_MAX_V = 1.0         # m/s (2.2 mph)
 REPAINT_RETRY_S = 5           # (whole seconds, doubled by an integer shift: repaint_retry_s)
 REPAINT_RETRY_MAX_S = 120
 
@@ -1431,8 +1424,6 @@ class Server:
         _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
         # runways graded in (--airports on: main() loads the OurAirports copy before the worker processes)
         self.airports = airportgrademod.AirportGrader(airports_db, self.dem) if airports_db is not None else None
-        if self.airports is not None:   # (a group planned again: geotiles withheld short are due at once, #6d)
-            self.airports.on_replan.append(self._air_replanned)
         self.airports_db = airports_db  # (also the road rules' country where no border says: navgraph.country_at)
         self.regional_poles = regional_poles
         if regional_poles != "off":
@@ -2672,30 +2663,6 @@ class Server:
                     reader=md.overture if md is not None else None)
             return pn
 
-    # Geotiles built on short airport ground (Codex r2 #6d): withheld (None: the trackers ask again), never memoised,
-    # built again once demmod.SHORT_RETRY_S passed or the server's grader planned a group again (_air_replanned). Only
-    # an AIRPORT short read withholds (airportgrade.short_reads(); blockworker.AirShort from the pool): a tile short of
-    # a DEM read is served and kept as on dev, so a place whose DEM stays short keeps its turbines, plants, traffic.
-    def _air_withheld(self, what):
-        due = self.__dict__.get("_air_held", {}).get(what)
-        return due is not None and time.monotonic() < due
-
-    def _air_hold(self, what):
-        held = self.__dict__.setdefault("_air_held", {})
-        if len(held) >= 4096:
-            held.clear()
-        held[what] = time.monotonic() + demmod.SHORT_RETRY_S
-        return None
-
-    def _air_replanned(self):
-        """AirportGrader.on_replan: every withheld geotile due at once, every anchor's dirty chunks dropped (they hold
-        the short ground: the next block computes them again, Codex r2 #7)."""
-        self.__dict__.get("_air_held", {}).clear()
-        for a in list(self.__dict__.get("anchors", {}).values()):
-            chunks = getattr(a, "chunks", None)
-            if chunks is not None:
-                chunks.drop_dirty()
-
     def build_turbines_geo(self, gx, gy):
         """Mapped wind turbines through the existing geotile tracker, without building distant roads.
 
@@ -2712,9 +2679,6 @@ class Server:
         cached = memo.get(key)
         if cached is not None and os.path.exists(path):
             return cached
-        if self._air_withheld(("turbines", key)):
-            return None
-        short0 = airportgrademod.short_reads()
         clat, clon, south, west, north, east = geotiles.info(gx, gy, TURBINE_Z)
         frame = geotiles.frame(gx, gy, TURBINE_Z)
         # (the drawn ones only: rows_for_features leaves a small one out, and a count short of the features below was
@@ -2733,8 +2697,6 @@ class Server:
             rows = windturbines.rows_for_features(frame, features, elev, collide=False)
             if len(rows) != len(features):     # unavailable heights retry; never memoize a partial farm
                 return None
-            if airportgrademod.short_reads() != short0:
-                return self._air_hold(("turbines", key))
         pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
         data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "turbines": rows}
         tmp = staging.tmp_for(path)
@@ -2761,9 +2723,6 @@ class Server:
         cached = memo.get(key)
         if cached is not None and os.path.exists(path):
             return cached
-        if self._air_withheld(("plants", key)):
-            return None
-        short0 = airportgrademod.short_reads()
         clat, clon, south, west, north, east = geotiles.info(gx, gy, PLANT_Z)
         frame = geotiles.frame(gx, gy, PLANT_Z)
         plants = powerplants.stream_plants(south, west, north, east,
@@ -2777,8 +2736,6 @@ class Server:
             rows = powerplants.geotile_rows(frame, plants, elev)
             if rows is None:                    # (heights not there yet: asked again, never kept partial)
                 return None
-            if airportgrademod.short_reads() != short0:
-                return self._air_hold(("plants", key))
         pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
         data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "plants": rows}
         tmp = staging.tmp_for(path)
@@ -3231,8 +3188,6 @@ class Server:
         if got is not None and all(os.path.exists(os.path.join(self.out_dir, n))
                                    for n in [os.path.basename(got[0])] + list(got[4].values())):
             return got
-        if self._air_withheld(("far", kind, gx, gy)):
-            return None
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
         t0 = time.perf_counter()
         # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
@@ -3248,8 +3203,6 @@ class Server:
         e[0], e[1] = e[0] + 1, e[1] + dt
         (log.info if kind == "bldpack" else log.debug)("far geotile %s %s: %.2f s (queue + build)", kind,
                                                        geotiles.key(gx, gy, z), dt)
-        if isinstance(got, blockworker.AirShort):
-            return self._air_hold(("far", kind, gx, gy))
         if got is not None:
             if len(memo) > self.FAR_GEO_KEPT:
                 memo.clear()
@@ -3264,12 +3217,8 @@ class Server:
         got = memo.get((gx, gy, far))
         if got is not None and os.path.exists(os.path.join(self.out_dir, os.path.basename(got[0]))):
             return got
-        if self._air_withheld(("traffic", gx, gy, far)):
-            return None
         lh, mph, _buried, _lamps, _country, gzoom = self.geo_rules(gx, gy, distanttraffic.Z)
         got = self.far_bld_pool.submit(blockworker.traffic_geo, gx, gy, gzoom, self.out_dir, self.vfs_dir, lh, mph, far).result()
-        if isinstance(got, blockworker.AirShort):
-            return self._air_hold(("traffic", gx, gy, far))
         if got is not None:
             if len(memo) >= 512:
                 memo.clear()
@@ -5211,12 +5160,7 @@ class Server:
                               ground=False):
         name, ter_name = names
         keep = {}
-        short0 = airportgrademod.short_reads()  # (a short airport read in this build: blockworker._build's flag)
         g = None if provisional else self.grader_for(anchor)
-        drops0 = None
-        if not provisional:     # (due short airport groups planned again first, their dirty chunks dropped: #7)
-            blockworker._refresh_airports(self, anchor.frame, cx, cy, self.layout.block * heightmap.SQUARE / 2)
-            drops0 = anchor.chunks.drops
         c0 = time.thread_time()
         grade_s = [0.0, 0.0]            # wall, this thread's CPU (the rest: waiting for map data, the interpreter)
         part_s = {"dem": 0.0, "sea": 0.0, "tunnels": 0.0}  # (the rest of "heights": the stages' log, 2026-10-30)
@@ -5333,8 +5277,6 @@ class Server:
                                     False)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
-        if not provisional and (airportgrademod.short_reads() != short0 or anchor.chunks.drops != drops0):
-            info["airportsComplete"] = False    # (short airport ground, or dirty chunks dropped meanwhile: #7)
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 
@@ -6670,7 +6612,8 @@ class Server:
         # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
         # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
         # roads_refresh, tq187)
-        if cached is not None and not force and (lane == LANE_REQUEST or not Server.short_retry_due(self, key, cached)):
+        if cached is not None and not force and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
+                                                 or not Server.seat_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
             return cached
         fut = self.hm_inflight.get(key)
@@ -6695,23 +6638,6 @@ class Server:
                 pool, make, anchor, cx, cy, progress, lane, time.perf_counter())
             fut.add_done_callback(lambda f, t=time.monotonic(): self._hm_done(key, f, t))
         return await asyncio.shield(fut)
-
-    def short_retry_due(self, key, info):
-        """Is a cached block built short (its deck seat: seat_retry_due; its airport ground: air_retry_due) due to be
-        built again? False for a whole one."""
-        if info.get("seatComplete") is False:
-            return Server.seat_retry_due(self, key, info)
-        if info.get("airportsComplete") is False:
-            return Server.air_retry_due(self, key, info)
-        return False
-
-    def air_retry_due(self, key, info=None, now=None):
-        """May block key, built on short airport ground (airportsComplete False), be built again now (airRetryAt:
-        _hm_done; never once AIR_RETRY_MAX builds were short)?"""
-        info = self.hm.get(key) if info is None else info
-        if not info or info.get("airportsComplete") is not False:
-            return True
-        return (time.monotonic() if now is None else now) >= info.get("airRetryAt", 0.)
 
     def seat_retry_due(self, key, info=None, now=None):
         """May block key, built with a short deck seat (seatComplete False), be built again now? Once its backoff is
@@ -6758,26 +6684,9 @@ class Server:
                          key, n, seat_retry_s(n))
         else:
             tries.pop(key, None)
-        air = getattr(self, "air_tries", None)
-        if air is None:
-            air = self.air_tries = {}
-        air_short = info.get("airportsComplete") is False
-        if air_short:
-            now = time.monotonic()
-            n = air[key][0] + 1 if key in air else 1
-            air[key] = [n, now]
-            if n > AIR_RETRY_MAX:
-                info["airRetryAt"] = float("inf")
-                air_short = False               # (given up: the live block stays; the disk never had it)
-                if n == AIR_RETRY_MAX + 1:
-                    log.error("block %s: its airport ground still short after %d builds: kept as it is", key, n - 1)
-            else:
-                info["airRetryAt"] = now + max(AIR_RETRY_MIN_S, seat_retry_s(n))
-        else:
-            air.pop(key, None)
         # (its roads and land cover painted once their cells are here: Connection.roads_refresh. A first visit's blocks
         # came before the land cover and kept bare dirt for good, no grass, Harz 2026-10-27, GitHub #316)
-        if air_short or any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
+        if any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
             if key not in self.roads_rebuild:
                 log.info("block %s built before its map cells were here (roads %s, surface %s): painted again later",
                          key, info.get("roadsComplete"), info.get("surfaceComplete"))
@@ -6785,7 +6694,7 @@ class Server:
             # (a block without its roads is painted again once they are here, not once the land cover is too: a cell
             # whose land cover was slow or never came kept the roads of the block grass and dirt under their markings
             # for good, Discord 2026-11-09, the Tomei at Kaisei; the land cover then repaints it again when it comes)
-            self.roads_need[key] = ("seat" if info.get("seatComplete") is False else "airports" if air_short else
+            self.roads_need[key] = ("seat" if info.get("seatComplete") is False else
                                     "roads" if info.get("roadsComplete") is False else "landcover")
         else:
             self.roads_rebuild.discard(key)
@@ -13032,10 +12941,7 @@ class Connection:
         need = s.roads_need.get(key, "landcover")
         if need == "seat" and not Server.seat_retry_due(s, key):
             return                          # (backing off: _hm_done)
-        if need == "airports" and (not Server.air_retry_due(s, key) or
-                                   math.hypot(*getattr(self, "vel", (0.0, 0.0))) > AIR_REPAINT_MAX_V):
-            return                          # (backing off, or the car moving: its ground would move under it)
-        if need not in ("seat", "airports") and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
+        if need != "seat" and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
                    for k in cells):
             return                          # (not here yet: asked again at the next pose)
         self.roads_busy, self.roads_key = True, key
@@ -13970,7 +13876,6 @@ async def main_async(args, restart=None):
             airports_store = airportsmod.Store(args.cache_dir, net)
             airports_db = airports_store.load()
             airports_gen = airports_store.loaded_gen
-            airports_store.hold(airports_gen)   # (.inuse now and every INUSE_TOUCH_S: no refresh prunes it, Codex r2 #6)
             log.info("airports: %s (generation %s)", airports_db.summary(), airports_gen)
         except airportsmod.AirportsUnavailable as e:
             log.warning("airports: no runway grading (%s)", e)

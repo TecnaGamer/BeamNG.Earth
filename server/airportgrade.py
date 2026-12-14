@@ -88,8 +88,6 @@ def area_tags(grader, lat, lon):
     and where no group reaches: those keys stay as they were."""
     if grader is None:
         return ()
-    if not grader._ready():         # (unloaded: a key no loaded worker's item has; its builds are short anyway)
-        return ("apa", GROUND_V, "unloaded")
     lat = np.asarray(lat, np.float64)
     lon = np.asarray(lon, np.float64)
     if lat.size == 0:
@@ -111,76 +109,16 @@ MARK_LOOK = {"white": {"m": "line_runway_white", "tl": 6.4, "p": 2},      # mod:
 GROUND_V = 1
 
 
-_tl = threading.local()
-
-
-def short_reads():
-    """This thread's count of short airport reads (an unloaded grader's, or a group planned on a short DEM read): a
-    build that saw it move read ground that is not final (blockworker._build: info["airportsComplete"]; Codex r2 #6)."""
-    return getattr(_tl, "n", 0)
-
-
-def _short_read():
-    _tl.n = getattr(_tl, "n", 0) + 1
-    revisit.fault(here=True)
-
-
 class AirportGrader:
-    """db None with a loader: the UNLOADED mode (a worker that could not load its run's snapshot; review F6, Codex r2
-    #6): every read faults its build and counts a short read, returning the DEM; a read dem.SHORT_RETRY_S after the
-    last try calls the loader again, and once it returns the DB this same object grades. on_replan: callables run
-    when the mode ends or a SHORT group is planned again (#7: the callers drop what they built from the short ground)."""
-
-    def __init__(self, db, dem, loader=None, why=""):
+    def __init__(self, db, dem):
         self.db, self.dem = db, dem
-        self._loader, self.why = loader, why
-        self._tried = _clock()          # (the unloaded mode's last load try)
-        self.on_replan = []
         self._plans = {}                # frozenset of runway ids -> ([Plan], Surface or None, short since or None)
         self._group_locks = {}          # frozenset of runway ids -> the lock its planning holds
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
         self._crowd = {}                # frozenset of runway ids -> crowded (CROWD_MAX), logged once
         self._lock = threading.Lock()
-        self._load_lock = threading.Lock()
         self.stats = {"plans": 0, "graded_calls": 0}
-
-    @property
-    def unloaded(self):
-        return self.db is None
-
-    def _ready(self):
-        """True when the DB is at hand; in the unloaded mode, a try of the loader when SHORT_RETRY_S passed since the
-        last (one thread tries; the others read short meanwhile). False: the caller reads short (_short_read)."""
-        if self.db is not None:
-            return True
-        if self._loader is None or _clock() - self._tried <= demmod.SHORT_RETRY_S or \
-                not self._load_lock.acquire(blocking=False):
-            return False
-        try:
-            if self.db is not None:
-                return True
-            self._tried = _clock()
-            try:
-                db = self._loader()
-            except Exception as e:      # (the loader's every failure: AirportsUnavailable, OSError, ValueError...)
-                self.why = str(e)
-                log.warning("airports: the run's snapshot still not loaded (%s): tried again in %.0f s", e,
-                            demmod.SHORT_RETRY_S)
-                return False
-            self.db = db
-            log.warning("airports: the run's snapshot loaded after all: this process grades from now on")
-        finally:
-            self._load_lock.release()
-        self._replanned()
-        return True
-
-    def _replanned(self):
-        for f in list(self.on_replan):
-            try:
-                f()
-            except Exception:
-                log.exception("airports: an on_replan hook failed")
 
     def _groups(self, lat, lon):
         """The groups whose ground can reach the points: their map cells' (AirportDB.groups_in_cell), or for a box over
@@ -240,12 +178,12 @@ class AirportGrader:
                 with self._lock:
                     e = self._plans.get(key)
                 if e is None or (e[2] is not None and _clock() - e[2] > demmod.SHORT_RETRY_S):
-                    return self._plan(key, group, again=e is not None)   # (its faults said in this scope already)
+                    return self._plan(key, group)       # (its faults said in this thread's scopes already)
         if e[2] is not None:
-            _short_read()
+            revisit.fault(here=True)
         return e[0], e[1]
 
-    def _plan(self, key, group, again=False):
+    def _plan(self, key, group):
         rw0 = min(group, key=lambda r: r.id)
         zoom = demmod.zoom_for(rw0.center[0], PLAN_ZOOM_M)
         raw = lambda la, lo: self.dem.sample(la, lo, zoom)
@@ -265,36 +203,13 @@ class AirportGrader:
             self.stats["plans"] += 1
         log.info("airports: planned %s (%d runway(s))%s", ", ".join(sorted({r.airport_ident for r in group})),
                  len(group), "" if short is None else " short of the DEM: planned again later")
-        if short is not None:
-            _tl.n = getattr(_tl, "n", 0) + 1        # (the fault is in this thread's scopes already)
-        if again and short is None:
-            self._replanned()
         return p, surf
-
-    def refresh_short(self, lat, lon):
-        """Before a block assembles its grid (Codex r2 #7, design2 3.2): an unloaded grader tries its loader when due,
-        and the SHORT groups that can reach the points whose SHORT_RETRY_S passed are planned again now, so on_replan
-        drops the dirty chunks before the grid pastes any. Reads nothing short itself: a group still not due, or
-        unloaded still, is left to the block's own reads (they fault and count)."""
-        lat = np.asarray(lat, np.float64)
-        lon = np.asarray(lon, np.float64)
-        if lat.size == 0 or not self._ready():
-            return
-        for g in self._groups(lat, lon):
-            key = frozenset(r.id for r in g)
-            with self._lock:
-                e = self._plans.get(key)
-            if e is not None and e[2] is not None and _clock() - e[2] > demmod.SHORT_RETRY_S:
-                self._entry(g)
 
     def apply(self, lat, lon, z):
         """z (the DEM at lat, lon) with the runways near graded in; z itself when there are none."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
         if lat.size == 0:
-            return z
-        if not self._ready():
-            _short_read()
             return z
         groups = self._groups(lat, lon)
         if not groups:
@@ -312,9 +227,6 @@ class AirportGrader:
         ({"m", "w", "tl", "p", "n": [[x, y, z], ...]}): every stroke near a runway touching the tile's
         map-data cells, cut into MARK_PIECE_M pieces, each in the tile of its midpoint; z from elev (the
         graded ground) at nodes MARK_NODE_M apart. tile_bbox(tx, ty) -> (x0, y0, x1, y1)."""
-        if not self._ready():
-            _short_read()
-            return []
         box = tile_bbox(tx, ty)
         x0, y0, x1, y1 = box
         la, lo, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), np.zeros(4))
@@ -363,9 +275,6 @@ class AirportGrader:
         end and RUNWAY_PAD_SHOULDER_M wider each side than the runway, painted in like the gas stations' forecourts
         (surface.Surface.extra_pads: the ground's asphalt layer and the photo). Only the markings were drawn: where
         the photo is soft or pale the runway looked unpaved (Tallinn, GitHub #337)."""
-        if not self._ready():
-            _short_read()
-            return []
         out = []
         for g in self._groups(lat, lon):
             for rw in g:

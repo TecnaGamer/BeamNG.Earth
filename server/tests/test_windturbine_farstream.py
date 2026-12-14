@@ -23,11 +23,8 @@ LAT, LON = 41.1397814, -104.9978882
 class TurbineFarBuildTest(unittest.TestCase):
     def server(self, directory, height=1800.0):
         sample = mock.Mock(side_effect=lambda la, lo, zoom: np.full(np.shape(la), height))
-        s = SimpleNamespace(out_dir=directory, vfs_dir="/isolated", sid="isolated-session", dem=SimpleNamespace(sample=sample),
-                            ground=mock.Mock(side_effect=lambda frame, la, lo, z: z), airports=None)
-        s._air_withheld = earthd.Server._air_withheld.__get__(s)     # (the real ones: nothing held without airports)
-        s._air_hold = earthd.Server._air_hold.__get__(s)
-        return s
+        return SimpleNamespace(out_dir=directory, vfs_dir="/isolated", sid="isolated-session", dem=SimpleNamespace(sample=sample),
+                               ground=mock.Mock(side_effect=lambda frame, la, lo, z: z))
 
     def test_empty_cell_never_samples_dem(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(windturbines, "near", return_value=()):
