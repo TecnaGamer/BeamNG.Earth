@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import test from "node:test"
 import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 
@@ -71,6 +72,20 @@ test("Polish CLDR rules and the language of the fallback message", () => {
   ui.load("pl-PL", {})
   assert.equal(ui.t("hud.loading.files", { count: 1 }), "downloading 1 file")
   assert.equal(ui.t("hud.loading.files", { count: 22 }), "downloading 22 files")
+})
+
+test("the quality gate requires every registered locale to be complete", () => {
+  // (Codex r1 P3 on #1484: the gate required only pl-PL)
+  const root = new URL("../../", import.meta.url)
+  const gate = readFileSync(new URL("tools/quality_gate.py", root), "utf-8")
+  assert.match(gate, /"tools\/check_locales\.py", "--require-all"/)
+  const run = spawnSync(process.env.PYTHON || "python3", ["tools/check_locales.py", "--require-all", "--format", "json"],
+    { cwd: root, encoding: "utf-8" })
+  if (run.error?.code === "ENOENT") return
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  const result = JSON.parse(run.stdout)
+  assert.deepEqual(Object.keys(result.locales).sort(), Object.keys(manifest).sort())
+  for (const locale of Object.values(result.locales)) assert.deepEqual(locale.missing, [])
 })
 
 test("all bundled Polish messages load without fallback", () => {
