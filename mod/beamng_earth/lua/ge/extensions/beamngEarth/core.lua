@@ -1319,6 +1319,17 @@ function M._setCloudCtl(on)
   if w and w.setCloudCtl then w.setCloudCtl(on) end
 end
 
+-- "Update now" only for a checked offer of the connection in use (Codex r1 P1 on #1484): the app that checked it went
+-- with its connection, and an older app reached next sends none (its handler downloads its own latest, not the version
+-- the notice shows). The notice stays (the releases page); a download in flight went with its app. A field: the
+-- 200-local limit.
+function M._forgetCheckedOffer()
+  if not updateInfo then return end
+  updateInfo.checkedDownload = false
+  local us = updateInfo.status
+  if us and us.state == 'progress' then updateInfo.status = nil end
+end
+
 local function onMessage(msg)
   local t = msg.type
   if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
@@ -1333,6 +1344,7 @@ local function onMessage(msg)
   end
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
+    M._forgetCheckedOffer()
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
     -- slotsHeld: the pooled shape slots our objects hold, if the server is the one that sent them (a reconnect)
     local leaseSession, leaseId = net.lease()
@@ -1374,6 +1386,7 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
+    M._forgetCheckedOffer()
     M._setCloudCtl(false)
     st.roadPatch = nil
     if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
@@ -1924,7 +1937,9 @@ local function onMessage(msg)
     credits.onMessage(msg)
   elseif t == 'update' then
     -- a newer version on GitHub (server updates.py): said once a session in game, and on the settings page
-    if type(msg.latest) == 'string' then
+    -- (not one decoded on a replaced transport: that app's checked offer is not this connection's; an older app
+    -- downloads its own latest whatever version the notice shows, Codex r1 P1 on #1484)
+    if type(msg.latest) == 'string' and net.isCurrent(msg) then
       local was = updateInfo
       updateInfo = { current = tostring(msg.current or ''), latest = msg.latest, url = tostring(msg.url or ''),
         dev = msg.dev == true, checkedDownload = msg.checkedDownload == true }
