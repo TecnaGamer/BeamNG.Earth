@@ -363,6 +363,27 @@ class NoMemoFailureTest(unittest.TestCase):
             return out[0]
         self._check(run)
 
+    def test_an_uncovered_reader_faults_the_process(self):
+        """(design3 B, the rootcause check's P3) A reader of a short pair in a thread no build scope covers: its short
+        read is the process's (as a DEM read's is), not its thread's alone: fault(here=True) reached no build."""
+        import threading
+        dem = FaultyDem()
+        ag = airportgrade.AirportGrader(self.db, dem)
+        with revisit.scope():
+            self._apply(ag, dem)                # (planned short)
+        dem.bad = False
+        self.now[0] += 1.0
+        got = []
+
+        def go():
+            n0 = revisit._orphans[0]
+            self._apply(ag, dem)
+            got.append(revisit._orphans[0] - n0)
+        t = threading.Thread(target=go)
+        t.start()
+        t.join()
+        self.assertGreater(got[0], 0)
+
 
 class AreaTagTest(unittest.TestCase):
     """Review F5 on #1588 unit G: the items built on ground() but kept apart from the blocks (blockworker: anchor road
@@ -783,6 +804,96 @@ class ChainStoreGroundTest(unittest.TestCase):
             self.bw.airport_free(self.bw._elev_stage1)(np.array([1.0]), np.array([2.0]))
             self.assertFalse(getattr(self.bw._no_airports, "on", False), "the flag restored")
         self.assertEqual(seen, ["AIR"])
+
+
+class GroupBoundsTest(unittest.TestCase):
+    """design3 change D and Codex r3 #10-#13."""
+
+    def setUp(self):
+        self.dem = PlaneDem()
+
+    def test_the_crowd_bit_is_in_the_area_tag(self):
+        """#10: a remote strip, outside the item's box but inside CROWD_M of the local runway, crowds the local group
+        out of all airport ground; the area tag of a box on the local runway changes with it (the same local rows)."""
+        la, lo = np.array([45.0, 45.001]), np.array([7.0, 7.001])
+        with mock.patch.object(airportgrade, "CROWD_MAX", 2):
+            calm = airportgrade.AirportGrader(one_runway(45.0, 7.0, more=((102, 45.0, 7.15),)), self.dem)
+            crowd = airportgrade.AirportGrader(one_runway(45.0, 7.0, more=((102, 45.0, 7.15), (103, 45.02, 7.15))),
+                                               self.dem)
+            z = self.dem.sample(la, lo, 15)
+            self.assertFalse(np.array_equal(calm.apply(la, lo, z), z), "graded")
+            np.testing.assert_array_equal(crowd.apply(la, lo, z), z, "crowded: no airport ground")
+            self.assertEqual([[r.id for r in g] for g in calm.db.groups_in_box(45.0, 7.0, 45.001, 7.001)],
+                             [[r.id for r in g] for g in crowd.db.groups_in_box(45.0, 7.0, 45.001, 7.001)],
+                             "(the same local rows: the remote strips are outside the box)")
+            self.assertNotEqual(airportgrade.area_tags(calm, la, lo), airportgrade.area_tags(crowd, la, lo))
+
+    def test_a_group_over_the_size_bound_gets_no_ground(self):
+        """#13: a connected group of more than MAX_GROUP_RUNWAYS runways is not planned (the hostile-input bound on
+        plan_group's pairwise fitting; the real file's largest group has 8)."""
+        import airports
+        self.assertEqual(airportgrade.MAX_GROUP_RUNWAYS, 32)
+        ap = fx.airport(1, "KBIG", 45.0, 7.0, 100)
+        rows = [fx.runway(200 + i, ap, 45.0 + 0.0009 * i, 7.0, 90.0, 3000.0) for i in range(33)]
+        db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        g = airportgrade.AirportGrader(db, self.dem)
+        la, lo = np.array([45.0, 45.01]), np.array([7.01, 7.01])
+        self.assertEqual(len(db.group(db.runways[0])), 33, "(one connected group)")
+        z = self.dem.sample(la, lo, 15)
+        with self.assertLogs("earthd.airportgrade", "WARNING"):
+            np.testing.assert_array_equal(g.apply(la, lo, z), z)
+        self.assertEqual(g.stats["plans"], 0, "never planned")
+
+    def test_a_pole_inside_the_reach(self):
+        """#11: a 3 km east-west runway centred 500 m from the South Pole: a point 50 m from the pole toward its centre
+        (450 m off its centreline, inside the smoothing) finds the group alone as beside the centre."""
+        import airports
+        c_la = -90.0 + 500.0 / 111195.0
+        le = airports._offset(c_la, 0.0, 270.0, 1500.0)
+        he = airports._offset(c_la, 0.0, 90.0, 1500.0)
+        ap = fx.airport(1, "NZSP", c_la, 0.0, 9000)
+        row = fx.runway(101, ap, le[0], le[1], airports._bearing(le[0], le[1], he[0], he[1]), 3000.0)
+        row["he_latitude_deg"], row["he_longitude_deg"] = f"{he[0]:.8f}", f"{he[1]:.8f}"
+        db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv([row], fx.RUNWAY_COLS))
+        self.assertEqual(len(db.runways), 1)
+        group = db.group(db.runways[0])
+        p_la = -90.0 + 50.0 / 111195.0
+        box = db.influence_box(group)
+        self.assertTrue(airports.in_box(box, np.array([p_la]), np.array([0.0])).all(), box)
+        self.assertEqual(box[0], -90.0)
+        self.assertEqual(box[3], 360.0)
+        g = airportgrade.AirportGrader(db, self.dem)
+        alone = g._groups(np.array([p_la]), np.array([0.0]))
+        both = g._groups(np.array([p_la, c_la]), np.array([0.0, 0.0]))
+        self.assertEqual([[r.id for r in x] for x in alone], [[101]])
+        self.assertEqual([[r.id for r in x] for x in alone], [[r.id for r in x] for x in both])
+
+    def test_an_older_parsed_copy_is_not_read(self):
+        """#12: dev's parser (v4) kept rows G's parser drops (an id past MAX_ROW_ID; a missing id as 0): a v4 copy of a
+        snapshot holds other runways than its CSV. The parsed format is 5: the CSV is parsed again."""
+        import json
+        import pickle
+        import tempfile
+        import airports
+        self.assertEqual(airports.Store.PARSED_V, 5)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        csv_db = one_runway(45.0, 7.0)
+        ap = fx.airport(1, "KBOX", 45.0, 7.0, 100)
+        a_csv = fx.to_csv([ap], fx.AIRPORT_COLS)
+        r_csv = fx.to_csv([fx.runway(101, ap, 45.0, 7.0, 90.0, 3000.0)], fx.RUNWAY_COLS)
+        store = airports.Store(tmp.name, None)
+        d = os.path.join(store.root, "g1")
+        os.makedirs(d)
+        for n, b in (("airports.csv", a_csv), ("runways.csv", r_csv)):
+            with open(os.path.join(d, n), "wb") as f:
+                f.write(b)
+        with open(os.path.join(d, "parsed.v4.pickle"), "wb") as f:
+            pickle.dump(one_runway(45.0, 7.0, rid=2 ** 54 // 2 ** 20, more=((102, 45.01, 7.0),)), f)
+        with open(store.pointer_path, "w") as f:
+            json.dump({"gen": "g1", "checked": store.wall(), "downloaded": store.wall()}, f)
+        got = store.load(max_age=float("inf"))
+        self.assertEqual([r.id for r in got.runways], [r.id for r in csv_db.runways])
 
 
 class FartexWholeTest(unittest.TestCase):
