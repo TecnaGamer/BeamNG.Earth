@@ -1602,4 +1602,22 @@ do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MAT
     'update: 3.5 m olives collide, the 3.2 m deciduous does not')
   trees.clear()
 end
+do -- the NZ shrub caps cost other places nothing: registered when a tile holding an nz_shrub item loads (Codex r1 P2 on
+  -- #1574; S2: every vegetation tile's header names all the groups, so the header alone does not register them)
+  trees.clear()
+  trees.onRows(41, 'p1_0', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
+  local legacy = trees.bandCapsNow()
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'legacy tiles only: no NZ cap entries')
+  trees.onRows(41, 'p1_1', { { 2, 300, 400, 0, 0, 1, 2.2, 0.0 } }, { 'nz_shrub_north', 'nz_shrub_south', 'door' })
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'a tile naming the NZ groups without an item of them: no NZ cap entries')
+  T.check(#trees.bandCapsNow() == #legacy and trees.debugTiles()['41:p1_1'].maxCap == 120, 'band caps as before; maxCap the door cap')
+  trees.onRows(41, 'p1_2', { { 2, 300, 600, 0, 0, 1, 1.0, 0.0 } }, { 'shrub', 'nz_shrub_north', 'nz_shrub_south' })
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250,
+    'a tile with an nz_shrub item brings both caps (250 m, as shrub)')
+  T.check(#trees.bandCapsNow() == #legacy + 2, 'band caps grow only then')
+  T.check(trees.debugTiles()['41:p1_1'].maxCap == 250, 'the tiles already in take the new caps (maxCap)')
+  trees.clear()
+end
 T.done('test_trees')
