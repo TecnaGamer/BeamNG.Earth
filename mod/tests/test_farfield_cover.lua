@@ -220,6 +220,55 @@ do
 end
 
 ------------------------------------------------------------------------------------------
+-- s1-p1 (Codex round 1 P1 on slice 1): a carried global stand-in must not be dropped by AABB sums over its missing
+-- child. Anchor (84, 0.4), mesh: parent R = m9_262_15 and its four edge neighbours shown; R replaced by its children
+-- with m10_525_31 never sent: R a stand-in at the missing-add timeout. Rebase to (84, 0.35): the global boxes are
+-- AABBs of quads turned in the new frame, so the children and neighbours overlap R's box past 100% (100.19%). A local
+-- 0_0_0 elsewhere settles: R must stay drawn over the missing child's centre. (dev and 517a5d4bf: 0 of 10 frames bare;
+-- with the stand-in registered again at the switch: 10 of 10.)
+do
+  reset('mesh')
+  local a, b = geodesy.newAnchor(84, 0.4), geodesy.newAnchor(84, 0.35)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local m = gmsg(a, 1, 9, 262, 15)
+  m.level = 5
+  local R = tile(m).key
+  local function add(list, z, x, y)
+    local g = gmsg(a, 1, z, x, y)
+    g.level = 14 - z
+    list[#list + 1] = tile(g).key
+  end
+  local L = { R }
+  add(L, 9, 261, 15); add(L, 9, 263, 15); add(L, 9, 262, 14); add(L, 9, 262, 16)
+  swap(1, 1, L)
+  run(12, {})
+  for _, k in ipairs(L) do T.check(shownTile(k), 's1-p1: ' .. k .. ' shown') end
+  local K = { 'm10_525_31' } -- (never sent)
+  add(K, 10, 524, 30); add(K, 10, 525, 30); add(K, 10, 524, 31)
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.5
+  swap(1, 2, K, { R })
+  farfield.onDone({ type = 'far_done', anchorId = 1 })
+  run(60, {}, nil, function() local r = farfield._tile(R); return r ~= nil and r.standIn end)
+  farfield.MISSING_WAIT_S = wait
+  T.check(farfield._tile(R) ~= nil and farfield._tile(R).standIn, 's1-p1: R a stand-in (missing-add timeout)')
+  farfield.transform(a:worldTransformTo(b, 0, 0, 0), b)
+  farfield.switchAnchor(2, true, BLK, 'sA', b)
+  local lat, lon = geotile.centre(10, 525, 31)
+  local x, y = b:geodeticToWorld(lat, lon, 0)
+  T.check(drawnAt(x, y), 's1-p1: ground at the missing child\'s centre after the rebase')
+  local dropped = farfield.counters().standInsDropped or 0
+  local N = tile(lmsg(2, 0, 0, 0)).key
+  run(3, {})
+  swap(2, 3, { N })
+  local holes = run(10, { { x, y } })
+  T.check(shownTile(N), 's1-p1: unrelated local N shown')
+  T.check(holes == 0, 's1-p1: ground at the missing child\'s centre in every frame (' .. holes .. ' of 10 without)')
+  T.check(shownTile(R) and (farfield.counters().standInsDropped or 0) == dropped,
+    's1-p1: stand-in R kept over its missing child')
+end
+
+------------------------------------------------------------------------------------------
 -- C18 (model; DESIGN-COVER v2 slice 1): a live tile already doomed (its object leaving) is not cover. No route makes
 -- one on this tree (settle, slice 6, will): the test flags it. D over the west half of O (an old tile) / of R (a
 -- stand-in), flagged doomed, then E over the east half shown: D + E summed 100%.
