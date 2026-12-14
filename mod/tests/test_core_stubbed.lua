@@ -344,6 +344,53 @@ do  -- the update notice's status line (catalog or server text) never reaches an
   frames(1)
 end
 
+do  -- "Update now" downloads only the version the notice shows (PR #1484 slice c; Codex r1 P2-7)
+  local labels, press = {}, nil
+  local origButton = rawget(ui_imgui, 'Button')
+  rawset(ui_imgui, 'Button', function(label)
+    labels[#labels + 1] = tostring(label)
+    if press and tostring(label):find(press, 1, true) then press = nil; return true end
+    return false
+  end)
+  local function drawn() labels = {}; frames(1) end
+  local function button(id) for _, l in ipairs(labels) do if l:find(id, 1, true) then return true end end return false end
+  local function shows(text) for _, t in ipairs(uiText) do if tostring(t):find(text, 1, true) then return true end end end
+  local before = #received('update_now')
+  -- an older server (no checkedDownload) does not check the version: the releases page only
+  serverSend({ type = 'update', latest = '10.0.0', current = '1.0.0', url = '' })
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'update notice: no Update now when the server does not pin the version')
+  serverSend({ type = 'update', latest = '10.0.0', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'update notice: Update now when the server pins the version')
+  press = '###bngeUpdateNow'
+  frames(3)
+  local asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '10.0.0', 'update_now carries the version the notice shows')
+  -- a status for another version, or one without a version, is not this notice's
+  serverSend({ type = 'update_status', state = 'error', text = 'status-of-another-version', offerVersion = '9.0.0' })
+  serverSend({ type = 'update_status', state = 'error', text = 'status-without-a-version' })
+  frames(3); drawn()
+  T.check(not shows('status-of-another-version') and not shows('status-without-a-version'),
+    'update notice: statuses of other versions are not shown')
+  -- the release changed: the server says so and offers the new one; the notice keeps saying why it changed
+  serverSend({ type = 'update_status', state = 'error', text = 'server-offer-changed', offerVersion = '10.0.0',
+    reason = 'offer_changed' })
+  serverSend({ type = 'update', latest = '10.0.1', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(shows('10.0.1') and shows('The available BeamNG.Earth version changed'),
+    'update notice: the new version is shown with the reason it changed')
+  T.check(button('###bngeUpdateNow'), 'update notice: the new version can be chosen')
+  press = '###bngeUpdateNow'
+  frames(3)
+  asked = received('update_now')
+  T.check(asked[#asked].version == '10.0.1', 'update_now carries the newly shown version')
+  rawset(ui_imgui, 'Button', origButton)
+  require('beamngEarth/settings').set('updateDismissed', '10.0.1')
+  frames(1)
+end
+
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
   T.check(received('hello')[1].deckGuard == 1, 'hello.deckGuard: the server sends deck_spans')

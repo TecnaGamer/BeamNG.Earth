@@ -563,5 +563,67 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(selfupdate.prune_old("1.8.3", me, remove=lambda p: None), [])
 
 
+class UpdateNowTest(unittest.TestCase):
+    """earthd's update_now: the in-game "Update now" downloads only the version the notice showed (PR #1484)."""
+    def connection(self):
+        import asyncio
+        from types import SimpleNamespace
+        import earthd
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.s = SimpleNamespace(ui_pool=None, net=FakeNet())
+        c.out = []
+        c.send = c.out.append
+        c.check_update = mock.AsyncMock()
+        return c, asyncio.run
+
+    def test_a_request_without_a_version_downloads_nothing_and_says_why(self):
+        """A mod older than this app (the launcher's --keep-mod, or a game that kept its Lua) sends update_now without
+        the version it showed: nothing is downloaded, and its notice says why (Codex r1 P2-7 on #1484)."""
+        c, run = self.connection()
+        with mock.patch.object(selfupdate, "download") as download:
+            run(c.update_now(None))
+        download.assert_not_called()
+        self.assertEqual(len(c.out), 1)
+        self.assertEqual((c.out[0]["type"], c.out[0]["state"], c.out[0].get("reason")),
+                         ("update_status", "error", "mod_too_old"))
+        self.assertIn("older than the app", c.out[0]["text"])
+        self.assertIn("Nothing was downloaded", c.out[0]["text"])
+
+    def test_a_malformed_version_downloads_nothing(self):
+        for value in ("", "latest", "1.0.0/../x", ["1.0.0"], 1, True):
+            with self.subTest(value=value):
+                c, run = self.connection()
+                with mock.patch.object(selfupdate, "download") as download:
+                    run(c.update_now(value))
+                download.assert_not_called()
+                self.assertEqual([m["state"] for m in c.out], ["error"])
+
+    def test_the_shown_version_is_pinned_and_every_status_names_it(self):
+        c, run = self.connection()
+        with mock.patch.object(selfupdate, "download", return_value=("9.9.9-beta", "/x/BeamNG.Earth-9.9.9-beta.exe")) \
+                as download, mock.patch.object(selfupdate, "packaged_path", return_value="/x/BeamNG.Earth-1.0.0.exe"):
+            run(c.update_now("9.9.9-beta"))
+        self.assertEqual(download.call_args.kwargs["expected_version"], "9.9.9-beta")
+        self.assertEqual([m["state"] for m in c.out], ["progress", "ready"])
+        self.assertTrue(all(m["offerVersion"] == "9.9.9-beta" for m in c.out))
+
+    def test_a_changed_release_downloads_nothing_and_offers_the_current_one(self):
+        c, run = self.connection()
+        with mock.patch.object(selfupdate, "download", side_effect=selfupdate.UpdateOfferChanged(selfupdate.OFFER_CHANGED)):
+            run(c.update_now("9.9.9-beta"))
+        self.assertEqual((c.out[-1]["state"], c.out[-1]["reason"], c.out[-1]["offerVersion"]),
+                         ("error", "offer_changed", "9.9.9-beta"))
+        c.check_update.assert_awaited_once()
+
+    def test_an_unexpected_error_is_logged_readably(self):
+        import earthd
+        c, run = self.connection()
+        with mock.patch.object(selfupdate, "download", side_effect=RuntimeError("boom")), \
+                self.assertLogs(earthd.log, "WARNING") as logs:
+            run(c.update_now("9.9.9-beta"))
+        self.assertEqual([r.getMessage() for r in logs.records], ["update now: RuntimeError: boom"])
+        self.assertEqual(c.out[-1]["text"], "RuntimeError: boom")
+
+
 if __name__ == "__main__":
     unittest.main()
