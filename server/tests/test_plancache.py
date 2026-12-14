@@ -1133,9 +1133,11 @@ class RoadStageTest(unittest.TestCase):
         with revisit.scope() as b1:
             pl._deck_patches(decks)
         state["hook"] = None
+        # (the decks' kept geometry: the ground=False entries, keyed (cell, ground, mode). The fork's patches read the
+        # cells whole too, on the map's own ranges ((cell, True, "@map")), each its own entry and mark: not the route's)
         after = {"memo": set(pl.__dict__["_dg_memo"]), "faulted": set(pl.__dict__["_dg_faulted"]),
-                 "marked": sorted({k[0] for k in pl.__dict__.get("enu_short", {})}),
-                 "kept": sorted({k[0] for k in pl.enu_cache}), "alone": pl.__dict__["_dg_stats"]["alone"]}
+                 "marked": sorted({k[0] for k in pl.__dict__.get("enu_short", {}) if not k[1]}),
+                 "kept": sorted({k[0] for k in pl.enu_cache if not k[1]}), "alone": pl.__dict__["_dg_stats"]["alone"]}
         with revisit.scope() as b2:
             pl._deck_patches({A: decks[A]})
         return {"X": str(X), "Y": str(Y), "A": A, "B": B, "D": [d[0] for d in D], "primed": primed, "prime_n": b0.n, "fired": state["fired"],
@@ -1432,7 +1434,8 @@ class RoadStageTest(unittest.TestCase):
             result = real(planner, cells, seen)
             if st["broken"] and seen is not None:
                 st["broken"] = False
-                planner.enu_cache.pop((str(west), False), None)
+                for k in [k for k in planner.enu_cache if k[:2] == (str(west), False)]:    # (cell, ground, mode)
+                    planner.enu_cache.pop(k, None)
             return result
         for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
                                  (grading._Planner, "_decks_in", discover)):
