@@ -2247,10 +2247,10 @@ TRACK_MAX_S = 2.0           # ... or this long after its last pass, or something
 class JsonRows(str):
     """tile_items' rows already as their JSON text (as_json; write_tile writes it as is); n: how many; audio, biome:
     the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); nz: the NZ_IDS
-    its items use (tile_groups)."""
+    its items use (tile_groups; None: not known, every name listed)."""
     n = 0
     stride = 8
-    nz = ()
+    nz = None
     audio = ()
     biome = (0, 0)
 
@@ -2285,6 +2285,7 @@ def _no_items(as_json, lat, lon):
     if not as_json:
         return []
     out = JsonRows("[]")
+    out.nz = ()
     out.audio, out.biome = _ambience([], [], [], [], [], lat, lon)
     return out
 
@@ -2576,7 +2577,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     with open(tmp, "w") as f:
         # (the tile's sound: the forest cloud's nodes and biome, ambience.lua; tile_items as_json's rows carry them)
         sound = {"audio": rows.audio, "biome": rows.biome} if isinstance(rows, JsonRows) else {}
-        names = tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows))
+        names = (groups_list() if isinstance(rows, JsonRows) and rows.nz is None
+                 else tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows)))
         if geo is not None:             # (the tile's frame and pivot: the mod places it, geotile.lua)
             sound = dict(sound, frame=list(geo["frame"]), pivot=geo["pivot"])
         if flat:
