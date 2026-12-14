@@ -619,11 +619,14 @@ def _dev_buildings():
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
     import subprocess
     import types
-    ref = os.environ.get("BNGE_PARITY_REF", "origin/dev")
+    explicit = os.environ.get("BNGE_PARITY_REF")
+    ref = explicit or "origin/dev"
     try:
         src = subprocess.run(["git", "show", f"{ref}:server/buildings.py"], cwd=Path(bld.__file__).parent,
                              capture_output=True, text=True, check=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
+        if explicit:            # (a ref asked for by name: its absence is a failure, not a skip)
+            raise
         return None
     mod = types.ModuleType("buildings_parity_ref")
     mod.__file__ = bld.__file__
@@ -632,6 +635,8 @@ def _dev_buildings():
         exec(compile(src, f"{ref}:server/buildings.py", "exec"), mod.__dict__)
     except Exception:           # (a ref whose buildings.py no longer loads with today's modules)
         sys.modules.pop(mod.__name__, None)
+        if explicit:
+            raise
         return None
     return mod
 
@@ -689,8 +694,9 @@ class ElsewhereParityTest(unittest.TestCase):
             self.assertEqual(a is None, b is None, msg)
             if a is None:
                 continue
-            for x, y in zip(a[:4], b[:4]):
+            for x, y in zip(a[:4] + a[5:], b[:4] + b[5:]):         # (and the vertex colours' bytes)
                 np.testing.assert_array_equal(np.asarray(x), np.asarray(y), err_msg=f"lite={lite} {msg}")
+            self.assertEqual(len(a), len(b), msg)
             used = np.unique(np.asarray(a[3])).tolist()
             self.assertEqual([a[4][i] for i in used], [b[4][i] for i in used], msg)
 
