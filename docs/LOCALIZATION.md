@@ -43,7 +43,7 @@ Labels in the host game's HUD app library and input binding screen have their ow
 
 ## Add a language
 
-1. Add a file named for the locale, such as `pt-BR.json`.
+1. Add a file named for the locale, such as `pt-BR.json`. The name must be a plain language tag: letters and digits in hyphen-separated parts, starting with a two- or three-letter language code. The launcher ignores a `catalogs.json` entry whose name has dots, slashes, spaces or underscores, or is a Windows device name such as `con`, and uses English instead.
 2. Register it in `catalogs.json` with its name in that language and its direction (`ltr` or `rtl`). Declare an optional alias for an engine locale that should use that translation. For example, the supported alias `pl` resolves to `pl-PL`. A separate general-purpose `pl` catalog can take over that alias in the future.
 3. Add the entries you can translate. A partial file is enough to make the language selectable.
 4. For the HUD library and controls, put a complete game-owned catalog in the corresponding game locale folder and record its exact folder name in the manifest's `gameLocale` field.
