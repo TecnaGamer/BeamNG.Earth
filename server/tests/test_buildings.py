@@ -523,6 +523,20 @@ class NewZealandStyleTest(unittest.TestCase):
                     n = np.cross(b - a, c - a)
                     self.assertFalse((n[:, 2] < -0.3 * np.linalg.norm(n, axis=1)).any(), "no soffit: none faces down")
 
+    def test_outline_skillion_eaves_follow_its_plane(self):
+        """Codex r1 P2-6: a mapped skillion (direction 0, rise 2.6 m over the L's 13 m) on the outline: its high edge's
+        eave took the wall's 5.60 m, a flat lip. The eave carries the plane on, to 5.78 m 0.9 m out."""
+        s, ell = self.ell_house("skillion", roof_direction=0, roof_height=2.6)
+        for lite in (False, True):
+            looks = bld._Looks(s.seed)
+            m = bld.Mesh()
+            bld._roof(m, s, ell, 3.0, looks, lite=lite)
+            P, _uv, T, M, _c = m.arrays()
+            P, T, M = np.asarray(P), np.asarray(T), np.asarray(M)
+            self.assertAlmostEqual(P[:, 2].max(), 5.78, places=6, msg=lite)
+            roof = np.unique(T[M == looks[s.roof_mat][0]].ravel())
+            np.testing.assert_allclose(P[roof, 2], 5.6 - 0.2 * P[roof, 1], atol=1e-6, err_msg=str(lite))
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
