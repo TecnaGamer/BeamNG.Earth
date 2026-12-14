@@ -8124,6 +8124,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 690: specs.rs link_w, a link of two lanes or more at its class's lane width, RoadRules without LINK_M (fork #485);
     // roadnet::widthlanes::width_rejected's third answer, twin (a one-way road's mapped width its lanes reject, kept
     // for a twin to cap), and RoadRules.road_specs' re-width of one no twin pairs: its lanes' width (fork #496)
-    m.add("VERSION", 690)?;
+    // 691: planset::plan_pack's lk, a plan's end carried on past only into a piece of its own road: a covered tube
+    // section or another road's end there is no carrying on (fork #546: Porte Maillot bb5e4cb6)
+    m.add("VERSION", 691)?;
     Ok(())
 }
