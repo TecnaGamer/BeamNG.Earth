@@ -1011,5 +1011,146 @@ class FartexWholeTest(unittest.TestCase):
         self.assertLess(src.index("revisitmod.received(built)"), src.index("tex_whole = revisitmod.saveable(f0)"))
 
 
+
+class ReplanChunksTest(unittest.TestCase):
+    """Codex r2 #7 (design2 3.2): a short build's chunks stay in the anchor's ChunkCache (dirty) and the next build
+    pasted them beside the recovered airport ground. Now: when a group is planned again whole or an unloaded grader
+    loads (on_replan) every dirty chunk is dropped (ChunkCache.drop_dirty, the worker's caches and the server's
+    anchors'); a block first plans again the due short groups that reach it (AirportGrader.refresh_short) BEFORE its
+    grid is assembled; a drop during a build (it may have pasted a chunk dropped since) flags the block
+    airportsComplete False (#6c: built again) and the disk does not keep it."""
+
+    def setUp(self):
+        self.now = [1000.0]
+        p = mock.patch.object(airportgrade, "_clock", lambda: self.now[0])
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def _cache():
+        import heightmap
+        cc = heightmap.ChunkCache()
+        z = np.zeros((heightmap.CHUNK, heightmap.CHUNK))
+        cc.put((0, 0), z)
+        cc.put((1, 0), z)
+        cc.mark_dirty([(1, 0)])
+        return cc
+
+    def test_drop_dirty_leaves_clean_chunks(self):
+        cc = self._cache()
+        self.assertEqual(cc.drops, 0)
+        self.assertEqual(cc.drop_dirty(), 1)
+        self.assertIsNone(cc.get((1, 0)))
+        self.assertIsNotNone(cc.get((0, 0)))
+        self.assertFalse(cc.any_dirty([(0, 0), (1, 0)]))
+        self.assertEqual(cc.drops, 1)
+        self.assertEqual(cc.drop_dirty(), 0, "nothing dirty: nothing dropped")
+        self.assertEqual(cc.drops, 1, "(a drop that dropped nothing mixes nothing)")
+
+    def test_refresh_short_plans_a_due_group_again(self):
+        la, lo = AirportGradeTest.grid(None, 45.0, 7.0)
+        dem = FaultyDem()
+        ag = airportgrade.AirportGrader(fx.db(), dem)
+        hooks = []
+        ag.on_replan.append(lambda: hooks.append(1))
+        with revisit.scope():
+            ag.apply(la, lo, dem.fn(la, lo))           # planned short
+        plans = ag.stats["plans"]
+        dem.bad = False
+        n0 = airportgrade.short_reads()
+        with revisit.scope() as b:
+            ag.refresh_short(la, lo)                  # not due yet: nothing planned, nothing read short
+        self.assertTrue(b.inputs_complete)
+        self.assertEqual((ag.stats["plans"], hooks, airportgrade.short_reads()), (plans, [], n0))
+        self.now[0] += airportgrade.demmod.SHORT_RETRY_S + 1.0
+        with revisit.scope() as b:
+            ag.refresh_short(la, lo)
+        self.assertTrue(b.inputs_complete)
+        self.assertEqual(ag.stats["plans"], 2 * plans, "due: planned again before the block's grid")
+        self.assertEqual(len(hooks), 1, "on_replan once")
+        self.assertEqual(airportgrade.short_reads(), n0)
+        with revisit.scope() as b:
+            ag.apply(la, lo, dem.fn(la, lo))
+        self.assertTrue(b.inputs_complete, "the block's reads are whole now")
+
+    def test_refresh_short_loads_an_unloaded_grader(self):
+        db = one_runway(45.0, 7.0)
+        ag = airportgrade.AirportGrader(None, PlaneDem(), loader=lambda: db)
+        hooks = []
+        ag.on_replan.append(lambda: hooks.append(1))
+        self.now[0] += airportgrade.demmod.SHORT_RETRY_S + 1.0
+        ag.refresh_short(np.array([45.0]), np.array([7.0]))
+        self.assertIs(ag.db, db)
+        self.assertEqual(hooks, [1])
+
+    def test_the_worker_drops_its_dirty_chunks_on_replan(self):
+        import inspect
+        import threading
+        from types import SimpleNamespace
+        import blockworker
+        cc = self._cache()
+        blockworker._drop_dirty_chunks(SimpleNamespace(chunks={7: cc}, lock=threading.Lock()))
+        self.assertIsNone(cc.get((1, 0)))
+        self.assertIn("on_replan.append", inspect.getsource(blockworker._State.__init__))
+
+    def test_the_server_drops_its_anchors_dirty_chunks_on_replan(self):
+        from types import SimpleNamespace
+        import earthd
+        s = earthd.Server.__new__(earthd.Server)
+        cc = self._cache()
+        s.anchors = {1: SimpleNamespace(chunks=cc)}
+        earthd.Server._air_replanned(s)
+        self.assertIsNone(cc.get((1, 0)))
+        self.assertIsNotNone(cc.get((0, 0)))
+
+    def test_the_disk_refuses_a_block_whose_chunks_were_dropped_meanwhile(self):
+        import blockcache
+        cc = self._cache()
+        bc = blockcache.Build.__new__(blockcache.Build)
+        bc.seat, bc.chunks, bc.drops0 = None, cc, cc.drops
+        with revisit.scope() as bc.scope:
+            pass
+        self.assertIsNone(bc._short({}, {}, None, [(0, 0)]))
+        cc.drop_dirty()
+        self.assertIsNotNone(bc._short({}, {}, None, [(0, 0)]))
+
+    def _state(self, grader, cc, tmp, order):
+        from types import SimpleNamespace
+
+        def sample(la, lo, zoom):
+            order.append("dem")
+            return np.full(np.shape(la), 10.0)
+        return SimpleNamespace(md=None, surface=None, sea=None, widths=None, airports=grader, cache_dir=tmp,
+                               dem=SimpleNamespace(sample=sample), regional_poles="europe",
+                               anchor=lambda *a: (None, cc))
+
+    def test_build_refreshes_first_and_flags_a_drop_during_it(self):
+        import tempfile
+        import blockworker
+        import heightmap
+        for drop_mid, flagged in ((False, False), (True, True)):
+            order = []
+            cc = self._cache()
+            grader = airportgrade.AirportGrader(one_runway(45.0, 7.0), PlaneDem())
+            grader.refresh_short = lambda la, lo: order.append("refresh")
+            apply0 = grader.apply
+
+            def apply(la, lo, z, cc=cc, drop_mid=drop_mid):
+                if drop_mid:
+                    cc.mark_dirty([(0, 0)])
+                    cc.drop_dirty()                     # another thread's replan, mid-build
+                return apply0(la, lo, z)
+            grader.apply = apply
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(blockworker, "_s", self._state(grader, cc, tmp, order)):
+                with revisit.scope():
+                    info = blockworker._build(1, 7.0, 7.0, 14, 1 / 256, 0.0, 0.0, heightmap.CHUNK * 2, tmp, "b.png")
+            self.assertEqual(order[0], "refresh", "the due groups planned again before the grid")
+            if flagged:
+                self.assertIs(info.get("airportsComplete"), False)
+            else:
+                self.assertNotIn("airportsComplete", info)
+
+
 if __name__ == "__main__":
     unittest.main()
