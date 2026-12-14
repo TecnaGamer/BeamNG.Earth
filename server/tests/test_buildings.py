@@ -737,6 +737,55 @@ class ElsewhereParityTest(unittest.TestCase):
         self.assertEqual(got[0][1][:3], (217, 217, 212), "dev's bytes")
 
 
+    def test_new_zealand_pieces_plan_as_dev(self):
+        """Codex r3 on #1574 S1: a long footprint's piece (tile_buildings' _piece) is planned on dev's code path, byte
+        for byte, inside New Zealand too: its tile's coverage, shared walls and town flags read as dev reads them, none
+        of the region's rules (they read the tile, which differs either side of a seam)."""
+        rings = (rect(0, 0, 24, 15), rect(0, 0, 24, 8), rect(0, 0, 25, 30), rect(0, 0, 24, 15)[::-1].copy(),
+                 rect(3, 1, 22, 12))
+        k = 0
+        for where in ((-41.29, 174.78), (-36.85, 174.76), (-43.53, 172.62)):
+            for ring in rings:
+                for at in ({"class": ""}, {"class": "house"}, {"class": "retail"}, {"class": "", "height": 4.0}):
+                    for neighbours in (0, 1, 2):
+                        for town, dense, cover in ((False, False, 0.25), (True, False, 0.05), (False, True, 0.6)):
+                            k += 1
+                            a = dict(at, seed_id=f"q{k}", _piece=True)
+                            got = bld.plan(ring, dict(a), neighbours, *where, town=town, dense=dense, cover=cover)
+                            want = self.dev.plan(ring, dict(a), neighbours, *where, town=town, dense=dense)
+                            msg = (a, neighbours, where, town, dense, ring.tolist())
+                            self.assert_same_spec(got, want, msg)
+                            if k % 6 == 0:
+                                self.assert_same_mesh(got, want, msg)
+        self.assertGreater(k, 500)
+
+    def tile_pieces(self, mod, feats, frame):
+        flat = lambda la, lo: np.zeros(np.shape(la))    # noqa: E731
+        out = {}
+        for x0 in (0, 256):
+            items = mod.tile_buildings(frame, x0, 0, x0 + 256, 256, [feats], flat)
+            out[x0] = sorted((round(s.height, 3), s.floors, s.roof, s.roof_mat, s.facade, s.wall) for s, _, _ in items
+                             if abs(float(np.ptp(s.ring[:, 1])) - 8.0) < 0.5)
+        return out
+
+    def test_new_zealand_seam_pieces_are_devs(self):
+        """Codex r3: a flat 264 x 8 m footprint across x = 256 between two 240 x 100 m neighbours: dev's row-house
+        rule reads the pieces' shared walls (12.6 m both sides); S1 cleared `dense` for pieces (12.6 m and 6.6 m)."""
+        import geodesy
+        f = geodesy.EnuFrame(-41.29, 174.78)
+
+        def ll(x, y, w, d, rev=False):
+            e = np.array([x, x + w, x + w, x, x]); n = np.array([y, y, y + d, y + d, y])
+            la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
+            r = np.stack([lo, la], 1)
+            return r[::-1] if rev else r
+        for rev in (False, True):
+            b = Feats(["W", "A", "B"], [ll(8, 120, 264, 8, rev), ll(0, 0, 240, 100), ll(270, 0, 240, 100)],
+                      **{"class": ["", "", ""]})
+            got, want = self.tile_pieces(bld, b, f), self.tile_pieces(self.dev, b, f)
+            self.assertTrue(got[0] and got[256], got)
+            self.assertEqual(got, want, rev)
+
 class PlanTest(unittest.TestCase):
     def test_hut_above_the_tree_line_is_stone(self):
         # the user, 2026-10-14: Mount Whitney's stone summit shelter was a plain grey box
