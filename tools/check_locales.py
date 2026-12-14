@@ -123,6 +123,8 @@ def host_report(manifest, issues):
 def report(directory=CATALOGS, required=()):
     issues = []
     manifest = read_object(directory / "catalogs.json", issues)
+    if required == "all":
+        required = tuple(manifest)
     if "en" not in manifest:
         issues.append("catalogs.json: English (en) must be registered")
     names = {tag.lower() for tag in manifest}
@@ -197,8 +199,10 @@ def main():
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--require", action="append", default=[], metavar="LOCALE",
                         help="fail if this locale is incomplete (repeat for multiple locales)")
+    parser.add_argument("--require-all", action="store_true",
+                        help="fail if any locale registered in catalogs.json is incomplete")
     args = parser.parse_args()
-    result = report(required=args.require)
+    result = report(required="all" if args.require_all else args.require)
     if args.format == "json":
         print(json.dumps(result, indent=2))
     else:
