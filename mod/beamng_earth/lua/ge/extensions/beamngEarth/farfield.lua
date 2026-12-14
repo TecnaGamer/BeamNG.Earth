@@ -1518,9 +1518,10 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
   end
   doneReceived = false
   missingAsked, missingOut, standIns = {}, nil, {}
-  -- (a carried global stand-in stays one: else it counts with the shown tiles inside it as cover again (tq387 C9 H3)
-  -- and is never dropped once covered. `live` holds only the carried globals here.)
-  for _, inst in pairs(live) do if inst.standIn then standIns[inst] = true end end
+  -- (a carried global stand-in is NOT registered again: in the new frame the global boxes are AABBs of turned quads,
+  -- their sum passes 100% of its box over a child still missing and it went with no ground there (Codex round 1 P1
+  -- on slice 1, test_farfield_cover s1-p1). As on dev it then stays until a swap names its key, a teleport or another
+  -- session (a leak, not a hole); dropCoveredOld counts no global tile, so it is not cover there either.)
   if blk then
     setBlock(blk.cx, blk.cy, blk)
     for _, inst in pairs(old) do applyCover(inst, false) end

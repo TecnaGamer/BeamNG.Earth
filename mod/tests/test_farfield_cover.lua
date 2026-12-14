@@ -132,9 +132,10 @@ end
 ------------------------------------------------------------------------------------------
 -- t4c (FABLE-C9-standin-recheck section 3, ported from test_farfield_c9): a stand-in made by the missing-add timeout
 -- (R = a global tile, -R with its add never sent), then a rebase: R is carried to anchor 2. An anchor-2 tile N over the
--- east half of O (an anchor-1 tile straddling R's west edge) and 1 m more: O stays (R is not counted with N). The leak
--- half: N2 covers R whole after the switch: R, still a stand-in, is dropped (it was left out of standIns at the switch
--- and kept for the session).
+-- east half of O (an anchor-1 tile straddling R's west edge) and 1 m more: O stays (R is not counted with N). Then N2
+-- covers R whole after the switch: ground stays at O's outer half. (The leak half, R dropped once covered, is gone: it
+-- held only by registering a carried stand-in again at the switch, which dropped one over a missing child - s1-p1. R
+-- stays for the session, as on dev.)
 do
   reset('mesh')
   local RX, RY = 294, 381
@@ -170,15 +171,12 @@ do
   T.check(shownTile(N), 't4c: N shown')
   T.check(holes == 0, 't4c: ground in O\'s outer half in every frame (' .. holes .. ')')
   T.check(farfield.counters().oldCovered == covered and oldKept(1, O), 't4c: O not dropped as covered')
-  -- the leak half
-  local dropped = farfield.counters().standInsDropped or 0
+  -- N2 over R whole (R stays: not registered again at the switch, see s1-p1)
   local x0, y0 = boxIn(a, 10, RX, RY)
   local N2 = tile(lmsgPos(2, '7_90_90', 7, x0 - 100, y0 - 100)).key
   swap(2, 3, { N2 }, { N })
   holes = run(10, pts)
   T.check(holes == 0 and shownTile(N2), 't4c: N2 shown, ground in O\'s outer half throughout (' .. holes .. ')')
-  T.check(farfield._tile(RK) == nil and (farfield.counters().standInsDropped or 0) == dropped + 1,
-    't4c: R dropped once covered after the switch (no leak)')
 end
 
 ------------------------------------------------------------------------------------------
