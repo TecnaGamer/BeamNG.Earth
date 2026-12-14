@@ -464,5 +464,68 @@ class BandTest(unittest.TestCase):
             self.assertTrue(set(want.tolist()) <= set(c.tolist()), (qlat, qlon, r))
             self.assertTrue((np.diff(c) > 0).all())
 
+
+def bounds_world():
+    """A real-sized runway (KTST 101, 3 km), Edwards' 11.9 km lakebed row (KEDW 801) and a hostile surveyed row from
+    (0, 0) to (6, 6) without length_ft (BAD 901, ~940 km: Codex r1 #10 on #1588)."""
+    A = af.airport(1, "KTST", 45.0, 7.0, 330)
+    E = af.airport(8, "KEDW", 34.9, -117.9, 2300)
+    B = af.airport(9, "BAD", 3.0, 3.0, 0, type="small_airport")
+    rows = [af.runway(101, A, 45.0, 6.99, 90.0, 3000.0),
+            af.runway(801, E, 34.86, -117.95, 45.0, 11900.0),
+            af.runway(901, B, 0.0, 0.0, 45.0, 1000.0, length_ft="")]
+    rows[2]["he_latitude_deg"], rows[2]["he_longitude_deg"] = "6.0", "6.0"
+    return af.to_csv([A, E, B], af.AIRPORT_COLS), af.to_csv(rows, af.RUNWAY_COLS)
+
+
+class BoundsTest(unittest.TestCase):
+    """Codex r1 #10 / review F1 and F8 on #1588 unit G: a row longer than MAX_LENGTH_M is neither graded nor smoothed
+    nor counted in the searches' radius (_half_max); the parsed snapshot an earlier version kept (unpickling runs no
+    __init__) gets the same derived state and empty memos."""
+
+    def setUp(self):
+        self.db = airports.AirportDB.from_csv(*bounds_world())
+
+    def test_max_length_is_edwards(self):
+        self.assertEqual(airports.MAX_LENGTH_M, 12000.0)
+
+    def test_hostile_row_is_not_selected(self):
+        bad = next(r for r in self.db.runways if r.id == 901)
+        self.assertGreater(bad.length_m, 900e3, "(the row is parsed: a surveyed row ~940 km long)")
+        self.assertLessEqual(self.db._half_max, airports.MAX_LENGTH_M / 2)
+        self.assertEqual([r.id for _d, r in self.db.near(3.0, 3.0, 5000.0)], [])
+        self.assertEqual(self.db.in_cell(mapcells.cell_of(3.0, 3.0)), [])
+        self.assertEqual(self.db.groups_in_cell(mapcells.cell_of(3.0, 3.0)), [])
+
+    def test_edwards_stays(self):
+        edw = next(r for r in self.db.runways if r.id == 801)
+        lat, lon = edw.center
+        self.assertEqual([[r.id for r in g] for g in self.db.groups_in_cell(mapcells.cell_of(lat, lon))], [[801]])
+
+    def test_parsed_pickle_from_before_gets_the_derived_state(self):
+        import pickle
+        old = airports.AirportDB.__new__(airports.AirportDB)
+        old.__dict__.update({k: v for k, v in self.db.__dict__.items() if k not in ("_ok", "_group_of")})
+        old._half_max = float(self.db._half.max())          # an earlier version's: over every row
+        old._cells = {}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, f"parsed.v{airports.Store.PARSED_V}.pickle"), "wb") as f:
+                pickle.dump(old, f, protocol=pickle.HIGHEST_PROTOCOL)   # (as Store._keep_parsed wrote it)
+            db = airports.Store(cache_dir=d)._parsed(d)
+        self.assertIsInstance(db, airports.AirportDB)
+        self.assertLessEqual(db._half_max, airports.MAX_LENGTH_M / 2, "the length bound holds on a kept copy")
+        rw = next(r for r in db.runways if r.id == 101)
+        self.assertEqual([r.id for r in db.group(rw)], [101])
+        lat, lon = rw.center
+        self.assertEqual([[r.id for r in g] for g in db.groups_in_cell(mapcells.cell_of(lat, lon))], [[101]])
+        self.assertEqual(db.groups_in_cell(mapcells.cell_of(3.0, 3.0)), [])
+        lean = db.lean()
+        self.assertEqual((lean._cells, lean._group_of), ({}, {}), "lean(): empty memos of its own")
+        self.assertIsNot(lean._group_of, db._group_of)
+        self.assertEqual([r.id for r in lean.group(rw)], [101])
+        again = pickle.loads(pickle.dumps(db))
+        self.assertEqual((again._cells, again._group_of), ({}, {}), "a loaded copy starts with empty memos")
+
+
 if __name__ == "__main__":
     unittest.main()

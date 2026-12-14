@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import unittest
+import unittest.mock
 
 import numpy as np
 
@@ -83,6 +84,56 @@ class SmoothTest(unittest.TestCase):
     def test_deterministic(self):
         s2 = asm.Surface([_Rw()], self.dem)
         self.assertTrue(np.array_equal(self.s.z, s2.z))
+
+
+class GridBoundTest(unittest.TestCase):
+    """Codex r1 #10 / review F8 on #1588 unit G: the smoothing grid is bounded before anything is allocated (a group
+    over MAX_GRID_CELLS gets no surface, its strips only); a non-finite DEM sample takes the finite median."""
+
+    def surface(self, length, heading_deg=45.0, sample=None):
+        h = math.radians(heading_deg)
+        g = runwaygeom.Geometry("x", 45.0, 7.0, math.sin(h), math.cos(h), length, 45.0, 7.5, 140.0, 60.0, 0.0, None,
+                                True)
+        with unittest.mock.patch.object(runwaygeom, "geometry", lambda rw: g):
+            return asm.Surface([_Rw()], sample or RollingDem.fn)
+
+    def test_bound(self):
+        self.assertEqual(asm.MAX_GRID_CELLS, 400_000)
+
+    def test_hostile_group_allocates_nothing(self):
+        with unittest.mock.patch.object(asm.np, "meshgrid", side_effect=AssertionError("allocated")):
+            with self.assertRaises(asm.GridTooLarge):
+                self.surface(940e3)
+            with self.assertRaises(asm.GridTooLarge):
+                self.surface(float("nan"))
+
+    def test_edwards_sized_runway_gets_its_surface(self):
+        s = self.surface(11900.0)
+        self.assertLessEqual(s.z.size, asm.MAX_GRID_CELLS)
+        self.assertTrue(np.isfinite(s.z).all())
+
+    def test_infinite_samples_take_the_finite_median(self):
+        def sample(la, lo):
+            z = RollingDem.fn(la, lo)
+            z[::2] = np.inf                 # (more than half of the finite-or-inf samples: nanmedian gave inf)
+            z[1::5] = np.nan
+            return z
+        s = self.surface(1000.0, sample=sample)
+        self.assertTrue(np.isfinite(s.z).all(), "no inf in the median nor in the blurred grid")
+
+    def test_grader_without_a_surface_grades_the_strips(self):
+        """A group over the budget: its plans fitted on the DEM, no smoothing; the same heights in any order."""
+        db = boundary_world()
+        dem = RollingDem()
+        with unittest.mock.patch.object(asm, "MAX_GRID_CELLS", 100):
+            ag = airportgrade.AirportGrader(db, dem)
+            la = np.array([BOUNDARY - SOUTH_M / _K, BOUNDARY - (SOUTH_M + 700.0) / _K])
+            lo = np.array([MID_LON, MID_LON])
+            z = ag.apply(la, lo, dem.fn(la, lo))
+            plans = ag.plans_for(db.groups_in_cell(mapcells.cell_of(float(la[0]), MID_LON))[0])
+        want = runwaygeom.apply(plans, la, lo, dem.fn(la, lo))[0]
+        np.testing.assert_array_equal(z, want, "the strips graded on the DEM, no smoothing")
+        np.testing.assert_array_equal(z[1:], dem.fn(la, lo)[1:], "700 m off the pavement: the DEM")
 
 
 class BoundaryTest(unittest.TestCase):
