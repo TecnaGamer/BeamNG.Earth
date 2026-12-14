@@ -90,8 +90,8 @@ TOKENS = {
                       re.S),
 }
 # The translation calls (t, i18n.t, notice, translatedNotice, translate, the welcome page's translated, criticalText,
-# i18n.critical): their first literal is a key whatever its namespace.
-CALL = re.compile(r"\b(?:t|notice|translatedNotice|translate|translated|critical|criticalText)\(\s*$")
+# i18n.critical, i18n.label): their first literal is a key whatever its namespace.
+CALL = re.compile(r"\b(?:t|notice|translatedNotice|translate|translated|critical|criticalText|label)\(\s*$")
 # Not message keys although catalog-shaped: game route names ("menu.beammp.servers") held in an UPPER_CASE *_ROUTE(S)
 # constant, and file names ("report.json").
 ROUTE = re.compile(r"\b[A-Z][A-Z0-9_]*ROUTES?\s*=")

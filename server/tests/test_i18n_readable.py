@@ -47,7 +47,8 @@ end
 return ranges(function(s) return i18n.readable(s) end) .. '|'
   .. ranges(function(s) return not i18n.visible(s) end) .. '|'
   .. ranges(function(s) return i18n.untranslated('a' .. s, 'a') end) .. '|'
-  .. ranges(function(s) return i18n.normalize(s .. 'en') ~= '' end)
+  .. ranges(function(s) return i18n.normalize(s .. 'en') ~= '' end) .. '|'
+  .. ranges(function(s) return i18n.normalize(s .. 'EN' .. s) == 'en' end)
 """
 
 NODE = r"""
@@ -63,11 +64,11 @@ function ranges(test) {
   return out.join(",")
 }
 process.stdout.write([ranges(s => readable(s)), ranges(s => !visible(s)), ranges(s => untranslated("a" + s, "a")),
-  ranges(s => normalizeLocale(s + "en") !== "")].join("|"))
+  ranges(s => normalizeLocale(s + "en") !== ""), ranges(s => normalizeLocale(s + "EN" + s) === "en")].join("|"))
 """
 
 
-PREDICATES = ("readable", "blank", "key strip", "tag trim")
+PREDICATES = ("readable", "blank", "key strip", "tag accepts", "tag trims")
 
 # The generator's check() on given contents ({"js", "lua"} on stdin), printed (an exception is a failed run).
 CHECK = r"""
@@ -122,7 +123,7 @@ class Agreement(unittest.TestCase):
                 self.assertEqual(parse(left), parse(right))
 
     def test_the_rule(self):
-        readable, blank, strip, tag = (parse(part) for part in lua_ranges().split("|"))
+        readable, blank, strip, tag, trimmed = (parse(part) for part in lua_ranges().split("|"))
 
         def within(table, cp):
             return any(first <= cp <= last for first, last in table)
@@ -150,6 +151,11 @@ class Agreement(unittest.TestCase):
             self.assertTrue(within(tag, cp), hex(cp))
         for cp in (0xA0, 0x3000, 0xFEFF, 0x2028, 0x85):
             self.assertFalse(within(tag, cp), hex(cp))
+        # (Codex r4 P3) "tag accepts" only says "<cp>en" parses, which cannot tell trimming "a" from accepting "aen":
+        # the exact output of "<cp>EN<cp>" is "en" for the trimmed code points and for no other (a letter makes "aENa"
+        # a different tag, so it is not "en")
+        self.assertEqual(trimmed, [(9, 13), (32, 32)])
+        self.assertTrue(within(tag, 0x61) and not within(trimmed, 0x61))
 
 
 class Generated(unittest.TestCase):

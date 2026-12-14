@@ -129,6 +129,12 @@ class KeyLiterals(unittest.TestCase):
         text = "t('mapp.typo'); translatedNotice(\"hudd.x\"); other('mapp.notACall')"
         self.assertEqual(self.keys(text, ".js"), {"mapp.typo", "hudd.x"})
 
+    def test_i18n_label_is_a_translation_call(self):
+        # (Codex r4 P3) the ImGui label form: its first argument is a key whatever its namespace, so a key under an
+        # unknown namespace (a typo) is scanned and then reported missing; other calls named label are no use
+        text = "im.Button(i18n.label('buttonz.go', nil, 'Go') .. '###go'); other('buttonz.notACall')"
+        self.assertEqual(self.keys(text, ".lua"), {"buttonz.go"})
+
     def test_vue_template_expressions_only(self):
         text = "\n".join([
             "<template>",
