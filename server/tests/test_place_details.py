@@ -7,6 +7,7 @@ once, says why when it cannot (bad request, no tiles)."""
 import asyncio
 import gzip
 import json
+import math
 import struct
 import sys
 import types
@@ -208,6 +209,109 @@ class Lookup(unittest.TestCase):
         rel[0] = "2026-11-12.0"
         self.assertEqual([d["name"] for d in lk.find([("p1", LAT, LON)])[0]], ["Two Chairs Coffee"], "new release: read")
         self.assertEqual(self.reads.count(self.key), 2)
+
+
+class EdgeTest(unittest.TestCase):
+    """(ours, review F11 on #1566) api.places rounds lat / lon to 6 decimals (places.py), so a place within ~5e-7
+    degrees of its z14 tile's edge comes back with a position in the next tile: its details must still be found in
+    the tile it came from (the neighbours across the edge or corner are read too, from disk only, sorted, and only
+    when the own tile does not have it)."""
+    Z = mapcells.ZOOM
+
+    def setUp(self):
+        self.reads = []
+        self.disk = {}
+
+        def tile_bytes(z, x, y):
+            self.reads.append((z, x, y))
+            return self.disk.get((z, x, y))
+        self.lk = pd.Lookup(tile_bytes)
+        c = mapcells.cell_of(LAT, 0.05)
+        self.x, self.y = c.x, c.y               # (column 8194 at z14: its west edge is 0.0439453125)
+        lon0, _, _, self.north = c.bounds()
+        self.assertEqual((self.x, lon0), (8194, 0.0439453125))
+        self.disk[(self.Z, self.x, self.y)] = mvt_layer("place", [overture_tags("p1", "On The Edge")])
+
+    def names(self, lat, lon):
+        found, missing = self.lk.find([("p1", lat, lon)])
+        return [d["name"] for d in found], missing
+
+    def test_west_edge(self):
+        c = mapcells.cell_of(LAT, 0.043945)       # 0.0439453125 rounded to 6 decimals: one column west
+        self.assertEqual(c.x, self.x - 1)
+        self.assertEqual(self.names(LAT, 0.043945), (["On The Edge"], []))
+
+    def test_north_edge(self):
+        lat = math.floor(self.north * 1e6 + 1) / 1e6    # the edge rounded up: one row north, within 1e-6
+        self.assertEqual(mapcells.cell_of(lat, 0.05).y, self.y - 1)
+        self.assertEqual(self.names(lat, 0.05), (["On The Edge"], []))
+
+    def test_south_edge(self):
+        c = mapcells.cell_of(LAT, 0.05)
+        south = c.bounds()[1]
+        self.disk = {(self.Z, self.x, self.y + 1): mvt_layer("place", [overture_tags("p1", "South Of It")])}
+        lat = math.floor(south * 1e6 + 1) / 1e6         # the edge rounded up: this row, the place one row south
+        self.assertEqual(mapcells.cell_of(lat, 0.05).y, self.y)
+        self.assertEqual(self.names(lat, 0.05), (["South Of It"], []))
+
+    def test_corner(self):
+        lat = math.floor(self.north * 1e6 + 1) / 1e6
+        own = mapcells.cell_of(lat, 0.043945)
+        self.assertEqual((own.x, own.y), (self.x - 1, self.y - 1))
+        self.assertEqual(self.names(lat, 0.043945), (["On The Edge"], []))
+        self.assertEqual(self.reads[0], (self.Z, self.x - 1, self.y - 1), "its own tile first")
+        self.assertEqual(self.reads[1:], sorted(self.reads[1:]), "then the others, sorted")
+        self.assertLessEqual(len(self.reads), 4)
+
+    def test_antimeridian(self):
+        """A place at 179.9999996 E comes back as 180.0, which is column 0: the tile at column 2**z - 1 is read too."""
+        n = 1 << self.Z
+        c = mapcells.cell_of(LAT, 179.9999)
+        self.assertEqual(c.x, n - 1)
+        self.disk = {(self.Z, n - 1, c.y): mvt_layer("place", [overture_tags("p1", "Date Line")])}
+        self.assertEqual(mapcells.cell_of(LAT, 180.0).x, 0)
+        self.assertEqual(self.names(LAT, 180.0), (["Date Line"], []))
+
+    def test_inside_reads_one_tile(self):
+        """1e-5 degrees inside the tile (~1 m) a place not there is missing after one read: no neighbour is asked."""
+        self.assertEqual(self.lk.find([("p9", LAT, 0.0439453125 + 1e-5)]), ([], ["p9"]))
+        self.assertEqual(self.reads, [(self.Z, self.x, self.y)])
+
+    def test_found_in_own_tile_reads_no_neighbour(self):
+        self.assertEqual(self.names(LAT, 0.0439453125), (["On The Edge"], []))
+        self.assertEqual(self.reads, [(self.Z, self.x, self.y)])
+
+
+class TileOnDisk(unittest.TestCase):
+    """(ours) tile_on_disk reads pmtiles.Archive's own names (the reader's memory, then the tile's file; never the
+    network): kept out of pmtiles.py so the revisit cache's source closure (code_key) does not move."""
+
+    def test_memory_then_disk_never_network(self):
+        import tempfile
+        import pmtiles
+        with tempfile.TemporaryDirectory() as root:
+            mem = {}
+
+            class Reader:
+                release = "2026-11-12.0"
+
+                def mem_get(self, k):
+                    return mem.get(k)
+
+                def __getattr__(self, name):            # (anything else, a fetch: the test fails)
+                    raise AssertionError(f"tile_on_disk used reader.{name}")
+            r = Reader()
+            r.root = root
+            arch = pmtiles.Archive(r, "places")
+            self.assertIsNone(pd.tile_on_disk(arch, 14, 1, 2), "neither: None")
+            path = arch._tile_path(14, 1, 2)
+            Path(path).parent.mkdir(parents=True)
+            Path(path).write_bytes(b"disk")
+            self.assertEqual(pd.tile_on_disk(arch, 14, 1, 2), b"disk")
+            Path(path).write_bytes(b"")
+            self.assertEqual(pd.tile_on_disk(arch, 14, 1, 2), b"", "an empty tile is b'', not None")
+            mem[("places", (14, 1, 2))] = b"mem"
+            self.assertEqual(pd.tile_on_disk(arch, 14, 1, 2), b"mem", "memory first")
 
 
 class Earthd(unittest.TestCase):
