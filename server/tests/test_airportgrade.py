@@ -1265,12 +1265,100 @@ class PolicySplitTest(unittest.TestCase):
 #           "none" it reads no airport ground (the reason says why).
 # CHAIN-HOLDING KINDS ARE R: a kind that keeps anything a bridge chain solved (the chains read airport ground anywhere
 # along a bridge, outside every box) may never be "tag": no box's tag covers what a chain read.
-AIRPORT_POLICY = {}
+AIRPORT_POLICY = {
+    # R: the key holds ("rules", ...) of the whole snapshot (blockcache.ground_rules takes the airports)
+    "roads": ("R", "anchor road tile: its bridge chains read airport ground anywhere along a bridge (the split)"),
+    "brfar": ("R", "far bridge decks, anchor and geotile keys: whole chains on airport ground (the split)"),
+    "roadsg": ("R", "road geotile: roads and their chains on the ground; key holds the server's or _ground_rules()"),
+    "rskin": ("R", "road skin on the block ground; key holds ('rules', _ground_rules())"),
+    "signs": ("R", "sign posts stood on the ground; key holds ('rules', _ground_rules())"),
+    "vegg": ("R", "vegetation geotile on the ground; key holds ('rules', _ground_rules())"),
+    "basephoto": ("R", "block base photo (shade, pads); key holds ('rules', Server.ground_rules) since dev"),
+    # tag: the exact per-group airport tag of the box it reads
+    "fargeo": ("tag", "far terrain on its tile's lattice: _far_key / _far_global_key's area tag"),
+    "far": ("tag", "anchor far tile (geometry + texture): _far_tile_key holds _far_key's area tag"),
+    "fartex": ("tag", "far texture's rock and snow come from its geometry's grid: Server._far_tex_tag (Codex r2 #4)"),
+    "farfin": ("tag", "finished far tile: inherits the tag through its base key (fargeo / far key; PolicySplitTest)"),
+    "bldfar": ("tag", "far buildings' feet in the tile box: _airport_area over the box (+ 250 m pad)"),
+    "bldsky": ("tag", "skyline buildings' feet in the square: _airport_area over the box (+ 250 m pad)"),
+    "bldpack": ("tag", "far geotile building pack's feet in tile.box: _airport_area (far_geo)"),
+    "bldhz": ("tag", "far geotile horizon buildings' feet in tile.box: _airport_area (far_geo)"),
+    # none: reads no airport ground
+    "plans": ("none", "road plans on plan_elev (DEM + lids); tunnel grounds airports=False (AirportPlanGuardTest)"),
+    "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
+    "cellfacts": ("none", "per-cell road specs and level ranges from map data + lidar answers; no heights"),
+    "paint": ("none", "2D photo paint parts from the cells' map data (roads, lots, urban, widths); no heights"),
+    "sunfit": ("none", "shade fit: its key digests the raw DEM nodes it reads (dem.sample), not the airport ground"),
+}
 
 # The call sites, (file, the function they stand in (dotted, "<module>" at the top), op, kind): a new site of a known
 # kind must be listed here too, so a new store or key is looked at once. revisit.store / .key / .format_key and
 # farrestore.keep / .key (farfin: farrestore.KIND).
-STORE_SITES = set()
+STORE_SITES = {
+    ('blockworker.py', '_far_tile_key', 'revisit.key', 'far'),
+    ('blockworker.py', '_geo_content', 'revisit.store', 'roadsg'),
+    ('blockworker.py', '_geo_content_key', 'revisit.key', 'roadsg'),
+    ('blockworker.py', '_geo_skin', 'revisit.store', 'rskin'),
+    ('blockworker.py', '_keep_fin', 'farrestore.keep', 'farfin'),
+    ('blockworker.py', '_keep_fin', 'farrestore.key', 'farfin'),
+    ('blockworker.py', '_keep_fin_global', 'farrestore.keep', 'farfin'),
+    ('blockworker.py', '_keep_fin_global', 'farrestore.key', 'farfin'),
+    ('blockworker.py', '_keep_fin_global', 'revisit.key', 'fargeo'),
+    ('blockworker.py', '_revisit_tile', 'revisit.store', 'bldfar'),
+    ('blockworker.py', '_revisit_tile', 'revisit.store', 'bldsky'),
+    ('blockworker.py', '_revisit_tile', 'revisit.store', 'brfar'),
+    ('blockworker.py', '_revisit_tile', 'revisit.store', 'roads'),
+    ('blockworker.py', '_revisit_tile', 'revisit.store', 'signs'),
+    ('blockworker.py', '_roads_tile_cached', 'revisit.key', 'roads'),
+    ('blockworker.py', '_skin_key', 'revisit.key', 'rskin'),
+    ('blockworker.py', '_square_disk.load', 'revisit.key', 'rssq'),
+    ('blockworker.py', '_square_disk.save', 'revisit.key', 'rssq'),
+    ('blockworker.py', '_square_disk.save', 'revisit.store', 'rssq'),
+    ('blockworker.py', 'far_bridge_tile', 'revisit.key', 'brfar'),
+    ('blockworker.py', 'far_buildings_tile', 'revisit.key', 'bldfar'),
+    ('blockworker.py', 'far_geo', 'revisit.key', 'bldfar'),
+    ('blockworker.py', 'far_geo', 'revisit.key', 'bldhz'),
+    ('blockworker.py', 'far_geo', 'revisit.key', 'bldpack'),
+    ('blockworker.py', 'far_geo', 'revisit.key', 'bldsky'),
+    ('blockworker.py', 'far_geo', 'revisit.key', 'brfar'),
+    ('blockworker.py', 'far_geo', 'revisit.store', 'bldfar'),
+    ('blockworker.py', 'far_geo', 'revisit.store', 'bldhz'),
+    ('blockworker.py', 'far_geo', 'revisit.store', 'bldpack'),
+    ('blockworker.py', 'far_geo', 'revisit.store', 'bldsky'),
+    ('blockworker.py', 'far_geo', 'revisit.store', 'brfar'),
+    ('blockworker.py', 'far_geometry', 'revisit.key', 'fargeo'),
+    ('blockworker.py', 'far_geometry', 'revisit.store', 'fargeo'),
+    ('blockworker.py', 'far_global_geometry', 'revisit.key', 'fargeo'),
+    ('blockworker.py', 'far_global_geometry', 'revisit.store', 'fargeo'),
+    ('blockworker.py', 'far_restore_find', 'farrestore.key', 'farfin'),
+    ('blockworker.py', 'far_restore_find', 'revisit.key', 'fargeo'),
+    ('blockworker.py', 'far_tile', 'revisit.store', 'far'),
+    ('blockworker.py', 'signs_tile', 'revisit.key', 'signs'),
+    ('blockworker.py', 'skyline_tile', 'revisit.key', 'bldsky'),
+    ('blockworker.py', 'veg_geo', 'revisit.key', 'vegg'),
+    ('blockworker.py', 'veg_geo', 'revisit.store', 'vegg'),
+    ('earthd.py', 'Server._base_keep', 'revisit.store', 'basephoto'),
+    ('earthd.py', 'Server._make_tile', 'farrestore.keep', 'farfin'),
+    ('earthd.py', 'Server._make_tile', 'farrestore.key', 'farfin'),
+    ('earthd.py', 'Server.base_revisit_key', 'revisit.key', 'basephoto'),
+    ('earthd.py', 'Server.keep_texture', 'revisit.store', 'fartex'),
+    ('earthd.py', 'Server.retexture', 'farrestore.keep', 'farfin'),
+    ('earthd.py', 'Server.retexture', 'farrestore.key', 'farfin'),
+    ('earthd.py', 'Server.tex_key', 'revisit.key', 'fartex'),
+    ('farrestore.py', 'keep', 'revisit.store', 'farfin'),
+    ('farrestore.py', 'key', 'revisit.key', 'farfin'),
+    ('genground.py', '_fit_store', 'revisit.store', 'sunfit'),
+    ('genground.py', 'fit_disk_key', 'revisit.key', 'sunfit'),
+    ('mpshare.py', 'Hub._keep', 'revisit.store', 'plans'),
+    ('paintlist.py', '_Set._shared', 'revisit.key', 'paint'),
+    ('paintlist.py', '_Set._shared', 'revisit.store', 'paint'),
+    ('plancache.py', 'PlanCache._decided', 'revisit.store', 'plans'),
+    ('plancache.py', 'PlanCache._revisit_key', 'revisit.format_key', 'plans'),
+    ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
+    ('roads.py', '_facts_baked', 'revisit.store', 'cellfacts'),
+    ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
+    ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
+}
 
 
 def _server_dir():
