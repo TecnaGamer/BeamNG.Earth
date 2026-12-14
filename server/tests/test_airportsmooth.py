@@ -136,6 +136,133 @@ class GridBoundTest(unittest.TestCase):
         np.testing.assert_array_equal(z[1:], dem.fn(la, lo)[1:], "700 m off the pavement: the DEM")
 
 
+_PCELL = mapcells.cell_of(0.5, 10.0)
+_PW, _PS = _PCELL.bounds()[0], _PCELL.bounds()[1]   # the probe's z14 corner (its cell's south-west one) at lat ~0.5
+
+
+def _at(e, n):
+    """lat, lon e m east and n m north of the probe's corner (a local plane: fine over a few km)."""
+    return _PS + n / _K, _PW + e / (_K * math.cos(math.radians(_PS)))
+
+
+def symmetry_world(third=False, more=()):
+    """Codex r1 #1 on #1588 unit G (the design's probe): runway 101, 3 km heading 135, centred 1131 m west and south of
+    a z14 corner; runway 102, 400 m heading 090, centred on the corner. Their strips' boxes overlap (one group), but
+    102's search (its length / 2 + 2 x (MAX_REACH + PROTECT_M)) did not reach 101's centreline 1600 m away. third:
+    runway 103, 400 m heading 090, 1 km east of the corner: related to 102 only. more: further (id, e, n, heading,
+    length) rows."""
+    ap = fx.airport(1, "KSYM", _PS, _PW, 100)
+    d = 1500.0 / math.sqrt(2.0)
+    rows = [fx.runway(101, ap, *_at(-1131.0 - d, -1131.0 + d), 135.0, 3000.0),
+            fx.runway(102, ap, *_at(-200.0, 0.0), 90.0, 400.0)]
+    if third:
+        rows.append(fx.runway(103, ap, *_at(800.0, 0.0), 90.0, 400.0))
+    for rid, e, n, h, length in more:
+        rows.append(fx.runway(rid, ap, *_at(e, n), h, length))
+    return airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+
+
+def _ids(groups):
+    return [[r.id for r in g] for g in groups]
+
+
+class GroupSymmetryTest(unittest.TestCase):
+    """Codex r1 #1 (P1) on #1588 unit G: a runway's grading group is the connected component of runwaygeom.groups' box
+    overlap, found from any of its runways alike (a search radius that reaches every related runway from either side,
+    and a pair test evaluated in id order: review F2), so the cells round a corner and a point's batch-mates never
+    change a height."""
+
+    def rw(self, db, rid):
+        return next(r for r in db.runways if r.id == rid)
+
+    def test_group_is_the_same_from_either_runway(self):
+        db = symmetry_world()
+        self.assertEqual(_ids(runwaygeom.groups(db.runways)), [[101, 102]], "(one group: their boxes overlap)")
+        self.assertEqual(sorted(r.id for r in db.group(self.rw(db, 101))), [101, 102])
+        self.assertEqual(sorted(r.id for r in db.group(self.rw(db, 102))), [101, 102])
+        fresh = symmetry_world()
+        self.assertEqual(sorted(r.id for r in fresh.group(self.rw(fresh, 102))), [101, 102], "(asked first from 102)")
+
+    def test_chain_of_three(self):
+        db = symmetry_world(third=True)
+        self.assertEqual(_ids(runwaygeom.groups(db.runways)), [[101, 102, 103]])
+        for rid in (103, 102, 101):
+            fresh = symmetry_world(third=True)
+            self.assertEqual(sorted(r.id for r in fresh.group(self.rw(fresh, rid))), [101, 102, 103], rid)
+
+    def test_corner_cells_agree(self):
+        db = symmetry_world()
+        z, x, y = _PCELL
+        cells = [mapcells.CellKey(z, x + dx, y + dy) for dx in (-1, 0) for dy in (0, 1)]
+        got = {tuple(k): _ids(db.groups_in_cell(k)) for k in cells}
+        self.assertIn([[101, 102]], got.values())
+        for k, g in got.items():
+            self.assertIn(g, ([], [[101, 102]]), f"cell {k}: the whole group or none")
+
+    def z(self, ag, pts):
+        la = np.array([_at(e, n)[0] for e, n in pts])
+        lo = np.array([_at(e, n)[1] for e, n in pts])
+        return ag.apply(la, lo, RollingDem.fn(la, lo))
+
+    def test_point_bits(self):
+        """(-+1.1 cm, 550 m) from the corner: two cells; alone, as a pair and with a point 3 km away: the same bits."""
+        ag = airportgrade.AirportGrader(symmetry_world(), RollingDem())
+        w, e, far = (-0.011, 550.0), (0.011, 550.0), (3000.0, 2500.0)
+        self.assertNotEqual(mapcells.cell_of(*_at(*w)), mapcells.cell_of(*_at(*e)))
+        alone = np.r_[self.z(ag, [w]), self.z(ag, [e])]
+        np.testing.assert_array_equal(self.z(ag, [w, e]), alone, "alone or as a pair")
+        np.testing.assert_array_equal(self.z(ag, [w, e, far])[:2], alone, "with a point 3 km away")
+        self.assertLess(abs(float(alone[0] - alone[1])), 0.01, "one surface across the corner's meridian")
+
+    def test_order_of_asking(self):
+        pts = [(-0.011, 550.0), (0.011, 550.0), (-300.0, -0.011), (-300.0, 0.011), (400.0, 300.0)]
+        a = airportgrade.AirportGrader(symmetry_world(), RollingDem())
+        b = airportgrade.AirportGrader(symmetry_world(), RollingDem())
+        za = np.concatenate([self.z(a, [p]) for p in pts])
+        zb = np.concatenate([self.z(b, [p]) for p in reversed(pts)])[::-1]
+        np.testing.assert_array_equal(za, zb, "two graders, the cells asked in opposite orders")
+
+    def test_pair_test_in_id_order(self):
+        """Review F2: a distance that differed by its arguments' order (another libm, another CPU) gives one answer
+        from either start: the pair is measured from its smaller id."""
+        real = airports._hav
+
+        def lopsided(lat0, lon0, lat, lon):         # "far apart" seen from the more northern runway only
+            d = real(lat0, lon0, lat, lon)
+            return np.where(np.asarray(lat) < lat0, np.inf, d)
+        for start in (101, 102):
+            db = symmetry_world()
+            with unittest.mock.patch.object(airports, "_hav", lopsided):
+                a = sorted(r.id for r in db.group(self.rw(db, start)))
+                db2 = symmetry_world()
+                b = sorted(r.id for r in db2.group(self.rw(db2, 203 - start)))
+            self.assertEqual(start in b, (203 - start) in a, f"membership symmetric ({a} / {b})")
+
+    def test_polar_rule_in_the_pair_test(self):
+        """Poleward of POLAR_LAT the lon boxes degenerate: two runways both past it are related whatever their
+        distance (review F2: written into the pair test, so either side gives it)."""
+        ap = fx.airport(1, "POLE", 85.5, 0.0, 100)
+        rows = [fx.runway(1, ap, 85.5, 0.0, 90.0, 1000.0), fx.runway(2, ap, -85.5, 90.0, 90.0, 1000.0),
+                fx.runway(3, ap, 80.0, 0.0, 90.0, 1000.0)]
+        db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        self.assertTrue(db._related(0, 1) and db._related(1, 0))
+        self.assertFalse(db._related(0, 2) or db._related(2, 0))
+        self.assertEqual([r.id for r in db.group(db.runways[0])], [1], "(related, not one group: their boxes apart)")
+
+    def test_fidelity_against_every_pair(self):
+        """30 runways scattered over 24 km (random lengths and headings): each one's group is its component of
+        runwaygeom.groups over all of them, from every start."""
+        rng = np.random.default_rng(1588)
+        more = [(300 + i, float(rng.uniform(-12000, 12000)), float(rng.uniform(-12000, 12000)),
+                 float(rng.uniform(0, 180)), float(rng.choice([300.0, 800.0, 1500.0, 3000.0]))) for i in range(30)]
+        db = symmetry_world(third=True, more=more)
+        want = {r.id: sorted(o.id for o in g) for g in runwaygeom.groups(db.runways) for r in g}
+        self.assertGreater(max(len(v) for v in want.values()), 3, "(some groups chain several runways)")
+        for r in db.runways:
+            fresh = symmetry_world(third=True, more=more)
+            self.assertEqual(sorted(o.id for o in fresh.group(self.rw(fresh, r.id))), want[r.id], r.id)
+
+
 class BoundaryTest(unittest.TestCase):
     """Codex r1 F1 on #1588: a 3 km runway SOUTH_M south of a z14 boundary. Its smoothing reaches FLAT_MAX_M + RAMP_M
     (950 m) past the pavement, but the cell north of the boundary found its runway groups by the strip's footprint
