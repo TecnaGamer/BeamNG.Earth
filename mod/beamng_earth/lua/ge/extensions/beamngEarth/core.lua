@@ -1374,6 +1374,7 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
+    M._apiCaps = nil
     M._setCloudCtl(false)
     st.roadPatch = nil
     if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
@@ -1442,6 +1443,14 @@ local function onMessage(msg)
     roads.setSession(msg.sessionId)   -- the road / building tiles' pooled shape files belong to this server
     lastHello = {}           -- the server's version and options, for the reports' hardware.json
     for k, v in pairs(msg) do if k ~= 'attribution' and type(v) ~= 'table' then lastHello[k] = v end end
+    M._apiCaps = nil     -- (the optional APIs the connected app lists in its hello: api.has; this connection only)
+    if type(msg.apiCaps) == 'table' then
+      M._apiCaps = {}
+      for i, v in ipairs(msg.apiCaps) do
+        if i > 32 then break end
+        if type(v) == 'string' and #v <= 32 then M._apiCaps[#M._apiCaps + 1] = v end
+      end
+    end
     -- road tiles belong to the session that sent them: a restarted server (anchor ids start again
     -- at 1) never drops the old session's tiles, so they stayed forever (2026-10-11: meshes of four
     -- sessions in the scene, some built by older code)
@@ -4066,6 +4075,14 @@ function M.serverHello()
   if not lastHello then return nil end
   local c = {}
   for k, v in pairs(lastHello) do c[k] = v end
+  return c
+end
+
+-- The optional APIs the connected app answers (its hello's apiCaps; nil before a hello and after a disconnect).
+function M.apiCaps()
+  if not M._apiCaps then return nil end
+  local c = {}
+  for i, v in ipairs(M._apiCaps) do c[i] = v end
   return c
 end
 

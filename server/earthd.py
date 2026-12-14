@@ -1541,6 +1541,9 @@ class Server:
         # the modding API's places (places.py): their own thread, so an add-on asking often never holds up the status
         # bar's names or the 3D map's labels on place_pool
         self.api_pool = ThreadPoolExecutor(1, thread_name_prefix="api-places")
+        # place details (placedetails.py): disk reads only, a thread of their own so a places follow-up's tile fetch on
+        # api_pool never holds up an answer that is already on disk
+        self.details_pool = ThreadPoolExecutor(1, thread_name_prefix="place-details")
         self._place_names_lock = threading.Lock()
         # (a thread per helper slot too: a far thread waits for its tile's builder, here or on a helper)
         self.cache_dir = cache_dir
@@ -10264,7 +10267,10 @@ class Connection:
         "details", "missing", "error"} (placedetails.py; api.placeDetails in the mod): the address, phones,
         websites, socials, brand and category path of places an add-on got from api.places, read back from the
         place tiles on disk. One answer, nothing fetched for it."""
-        rid = msg.get("id")
+        rid = placedetailsmod.request_id(msg)
+        if rid is None:                 # no integer id to answer to: the protocol's reply could not be matched
+            log.info("place_details: no integer request id: dropped")
+            return
         wanted, why = placedetailsmod.request(msg)
         if wanted is None:
             self.send({"type": "place_details_result", "id": rid, "details": [], "missing": [], "error": why})
@@ -10275,7 +10281,7 @@ class Connection:
                        "error": "no place tiles (BeamNG.Earth's roads are off, or BNGE_MAP_SOURCE=parquet)"})
             return
         try:
-            found, missing = await asyncio.get_running_loop().run_in_executor(self.s.api_pool, lookup.find, wanted)
+            found, missing = await asyncio.get_running_loop().run_in_executor(self.s.details_pool, lookup.find, wanted)
         except Exception as e:
             log.info("place_details: %s: %s", type(e).__name__, e)
             self.send({"type": "place_details_result", "id": rid, "details": [], "missing": [w[0] for w in wanted],

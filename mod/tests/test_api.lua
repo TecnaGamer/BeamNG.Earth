@@ -14,7 +14,8 @@ local geodesy = require('beamngEarth/geodesy')
 local connected = true
 local sent = {}
 local sendOk = true        -- (net.send's answer: false while the transport is not ready, the message dropped)
-package.loaded['beamngEarth/net'] = { isConnected = function() return connected end,
+local ready = true        -- (net.isReady: the hello handshake done on this connection)
+package.loaded['beamngEarth/net'] = { isConnected = function() return connected end, isReady = function() return ready end,
   send = function(m) sent[#sent + 1] = m return sendOk end }
 local where = nil
 package.loaded['beamngEarth/statusbar'] = { location = function() return where end }
@@ -45,6 +46,7 @@ beamngEarth_core = {
   _state = function() return st end,
   groundReady = function() return ground end,
   serverHello = function() return hello end,
+  apiCaps = function() return type(hello.apiCaps) == 'table' and hello.apiCaps or nil end,
 }
 local dirV = vec3(0, 1, 0)
 local veh = { getDirectionVector = function() return dirV end }
@@ -578,10 +580,15 @@ do
   T.check(api.has('places') and api.has('towns'), 'the other features do not depend on apiCaps')
   hello.apiCaps = caps
   T.check(api.has('placeDetails'), 'placeDetails: listed in apiCaps: has() true')
-  local saved = beamngEarth_core.serverHello
-  beamngEarth_core.serverHello = function() return nil end
+  local saved = beamngEarth_core.apiCaps
+  beamngEarth_core.apiCaps = function() return nil end
   T.check(not api.has('placeDetails'), 'placeDetails: no hello yet: has() false')
-  beamngEarth_core.serverHello = saved
+  -- connected but the hello not here yet: not an older app, just not connected (Codex r1 P2)
+  ready = false
+  local n3, why3 = api.placeDetails({ row }, print)
+  T.check(n3 == nil and why3 == 'Companion server not connected', 'placeDetails: awaiting the hello: not connected, not older')
+  ready = true
+  beamngEarth_core.apiCaps = saved
 end
 
 T.done('test_api')

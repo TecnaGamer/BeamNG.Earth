@@ -279,8 +279,15 @@ local function warned(pat)
   return false
 end
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's1', farFormat = 'cdae',
-  material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test' })
+  material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test',
+  apiCaps = { 'placeDetails', 7, string.rep('x', 40) } })
 T.check(pumpUntil(function() return #received('prepare_anchor') == 1 end), 'auto-teleport requested in our level')
+do -- the hello's apiCaps reach api.has (Codex r1 P1 on #1566: the scalar-only hello snapshot dropped the list)
+  local caps = core.apiCaps()
+  T.check(caps and #caps == 1 and caps[1] == 'placeDetails', 'hello: apiCaps kept (strings only, bounded), not just scalars')
+  caps[1] = 'x'
+  T.check(core.apiCaps()[1] == 'placeDetails', 'hello: apiCaps() hands out a copy')
+end
 do -- the level start's teleport is the first recent place (places.lua; no file API here: memory only)
   local r = require('beamngEarth/places').recentList()[1]
   T.check(r and r.kind == 'start' and r.lat == 36.596718 and r.lon == -118.169991,

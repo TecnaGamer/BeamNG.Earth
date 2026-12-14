@@ -91,8 +91,7 @@ function M.version() return M.MAJOR, M.MINOR end
 -- (the connected app's hello lists name in apiCaps)
 local function appHas(name)
   local c = core()
-  local h = c and c.serverHello and c.serverHello()
-  local caps = type(h) == 'table' and h.apiCaps
+  local caps = c and c.apiCaps and c.apiCaps()
   if type(caps) ~= 'table' then return false end
   for _, v in ipairs(caps) do if v == name then return true end end
   return false
@@ -626,7 +625,7 @@ function M.placeDetails(places, callback)
     rows[i] = { id = p.id, lat = lat, lon = lon }
   end
   local net = mod('net')
-  if not (net and M.connected()) then return nil, 'Companion server not connected' end
+  if not (net and M.connected() and net.isReady and net.isReady()) then return nil, 'Companion server not connected' end
   if not appHas('placeDetails') then return nil, 'the app is older than this mod' end
   detailReqId = detailReqId + 1
   -- (net.send is false while the transport is not ready, after a reconnect before the hello: the message dropped,

@@ -98,6 +98,7 @@ class Request(unittest.TestCase):
                           ({"places": ["a"]}, "a place must be {id, lat, lon}"),
                           ({"places": [{"id": "a", "lat": "x", "lon": 1}]}, "bad coordinates"),
                           ({"places": [{"id": "a", "lat": 89.9, "lon": 1}]}, "bad coordinates"),
+                          ({"places": [{"id": "a", "lat": 10 ** 400, "lon": 1}]}, "bad coordinates"),
                           ({"places": [{"id": "a", "lat": float("nan"), "lon": 1}]}, "bad coordinates"),
                           ({"places": [{"id": "", "lat": 1, "lon": 1}]}, "bad place id"),
                           ({"places": [{"id": 7, "lat": 1, "lon": 1}]}, "bad place id"),
@@ -105,6 +106,13 @@ class Request(unittest.TestCase):
             got, why = pd.request(msg)
             self.assertIsNone(got, msg)
             self.assertEqual(why, want, msg)
+
+
+class RequestId(unittest.TestCase):
+    def test_only_an_integer_answers(self):
+        self.assertEqual(pd.request_id({"id": 7}), 7)
+        for bad in ({}, {"id": "7"}, {"id": None}, {"id": True}, {"id": 1.5}, {"id": {"a": 1}}, {"id": [1]}):
+            self.assertIsNone(pd.request_id(bad), bad)
 
 
 class Decode(unittest.TestCase):
@@ -123,6 +131,12 @@ class Decode(unittest.TestCase):
         raw = mvt_layer("place", [overture_tags("p1", "A")])
         with self.assertRaises(ValueError):
             pd.decode_tile(raw[:len(raw) // 2])
+
+    def test_short_fixed_width_values(self):
+        # a double / float field cut short is a damaged tile (ValueError), not a struct.error
+        for blob in (_f(3, 1, b"\x00" * 3), _f(2, 5, b"\x00" * 2)):
+            with self.assertRaises(ValueError):
+                pd._value(blob)
 
 
 class Details(unittest.TestCase):
@@ -190,6 +204,15 @@ class Lookup(unittest.TestCase):
     def test_damaged_tile_is_missing(self):
         self.disk[self.key] = b"\x1f\x8bgarbage"
         self.assertEqual(self.lk.find([("p1", LAT, LON)]), ([], ["p1"]))
+
+    def test_one_damaged_tile_keeps_the_healthy_results(self):
+        # (Codex r1 P2: a struct.error / zlib.error from one tile threw away the whole batch)
+        c2 = mapcells.cell_of(10.0, 10.0)
+        for bad in (b"\x1f\x8b\x08\x00garbage", _f(3, 2, _f(15, 0, 2) + _f(1, 2, b"place") + _f(4, 2, _f(3, 1, b"\x00" * 3)))):
+            self.disk[(c2.z, c2.x, c2.y)] = bad
+            found, missing = self.lk.find([("p1", LAT, LON), ("p7", 10.0, 10.0)])
+            self.assertEqual([d["name"] for d in found], ["Two Chairs"])
+            self.assertEqual(missing, ["p7"])
 
     def test_empty_tile(self):
         self.disk[self.key] = b""
@@ -284,7 +307,7 @@ class EdgeTest(unittest.TestCase):
 
 class TileOnDisk(unittest.TestCase):
     """(ours) tile_on_disk reads pmtiles.Archive's own names (the reader's memory, then the tile's file; never the
-    network): kept out of pmtiles.py so the revisit cache's source closure (code_key) does not move."""
+    network): kept out of pmtiles.py so the revisit cache's source closure (code_key) does not move (earthd.py's edit still moves blockcache._code_id: held for the release)."""
 
     def test_memory_then_disk_never_network(self):
         import tempfile
@@ -320,7 +343,7 @@ class Earthd(unittest.TestCase):
         c = object.__new__(earthd.Connection)
         sent = []
         c.send = sent.append
-        c.s = types.SimpleNamespace(mapdata=mapdata, api_pool=None)
+        c.s = types.SimpleNamespace(mapdata=mapdata, details_pool=None)
         return c, sent
 
     def test_answer(self):
@@ -348,6 +371,11 @@ class Earthd(unittest.TestCase):
         c, sent = self.conn(types.SimpleNamespace(pmtiles=None))
         asyncio.run(c.place_details({"id": 2, "places": [{"id": "p1", "lat": LAT, "lon": LON}]}))
         self.assertIn("parquet", sent[-1]["error"])
+        n = len(sent)
+        for bad in (None, "4", True, 2.5):          # no integer id to answer to: dropped, nothing sent
+            asyncio.run(c.place_details({"id": bad, "places": [{"id": "p1", "lat": LAT, "lon": LON}]}))
+        asyncio.run(c.place_details({"places": [{"id": "p1", "lat": LAT, "lon": LON}]}))
+        self.assertEqual(len(sent), n)
         asyncio.run(c.place_details({"id": 3}))
         self.assertEqual((sent[-1]["error"], sent[-1]["details"]), ("no places asked", []))
 

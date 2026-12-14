@@ -521,7 +521,7 @@ optional hello field; the protocol stays 4), so ask `has()` after the app connec
   `{freeform, locality, postcode, region, country}` (`''` where not known); `phones`, `websites`, `socials`, `emails`
   at most 4 each (links only `http(s)`); `sources` `{dataset, license}` each, for your credits.
 - `missing`: the ids not found in a place tile on disk. Nothing is downloaded for this call: a place the player has
-  not been near, or a world whose map cells came from the parquet copies (`BNGE_MAP_SOURCE=parquet`), has none; a
+  not been near (one that was read lately may still answer from memory after its file is gone), or a world whose map cells came from the parquet copies (`BNGE_MAP_SOURCE=parquet`), has none; a
   place of a map cell the app has as a baked or compact copy, without Overture's place tile beside it, is missing too.
 - `sources`' `license` may be `''` (Overture's list does not always name one).
 - One answer, at once (a tile decodes in ~30 ms, and the app keeps the last 24): no `pending`, no paging. An answer

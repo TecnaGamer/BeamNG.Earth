@@ -24,6 +24,7 @@ import math
 import re
 import struct
 import threading
+import zlib
 from collections import OrderedDict
 
 import mapcells
@@ -41,6 +42,12 @@ _EMAIL = re.compile(r"^[^@\s\"'<>]+@[^@\s\"'<>]+\.[^@\s\"'<>]+$")
 
 
 # --- the request ----------------------------------------------------------------------------------------------
+def request_id(msg):
+    """The request's correlation id when it is the protocol's integer (a bool is not one), else None."""
+    rid = msg.get("id")
+    return rid if isinstance(rid, int) and not isinstance(rid, bool) else None
+
+
 def request(msg):
     """([(id, lat, lon), ...], None) or (None, why)."""
     rows = msg.get("places")
@@ -55,7 +62,7 @@ def request(msg):
         pid = r.get("id")
         try:
             lat, lon = float(r.get("lat")), float(r.get("lon"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None, "bad coordinates"
         if not isinstance(pid, str) or not pid or len(pid) > ID_MAX:
             return None, "bad place id"
@@ -109,8 +116,12 @@ def _value(b):
         if f == 1 and t == 2:
             return v.decode("utf-8", "replace")
         if f == 2 and t == 5:
+            if len(v) != 4:
+                raise ValueError("truncated float")
             return struct.unpack("<f", v)[0]
         if f == 3 and t == 1:
+            if len(v) != 8:
+                raise ValueError("truncated double")
             return struct.unpack("<d", v)[0]
         if f in (4, 5) and t == 0:
             return v
@@ -275,7 +286,7 @@ class Lookup:
             return None
         try:
             got = decode_tile(raw)
-        except (ValueError, OSError, EOFError) as e:      # (a damaged tile file: as if missing)
+        except (ValueError, OSError, EOFError, struct.error, zlib.error) as e:      # (a damaged tile file: as if missing)
             raise LookupError(f"place tile {key}: {e}") from e
         with self._lock:
             self._tiles[key] = got
