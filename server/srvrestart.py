@@ -3,8 +3,8 @@ we add a button to restart the server without having to close beamng"): the sett
 
 Some settings are read only when the server starts: the Experimental page's switches (experimental.py: BNE_* build
 switches the launcher puts in the server's environment, read at import in every process), the ground grid (the
-terrain block's square, heightmap.SQUARE), the ground's source (generated or the aerial photos, genground.ON), the cores, the priority and the 3dmr.eu models (cpupin.apply_player_settings)
-and the caches' sizes for Max RAM (memwatch.status restart). The flow:
+terrain block's square, heightmap.SQUARE), the ground's source (generated or the aerial photos, genground.ON), the cores, the priority, the borrowed game cores and the 3dmr.eu models
+(cpupin.apply_player_settings) and the caches' sizes for Max RAM (memwatch.status restart). The flow:
 
   1. the server tells the mod, in its hello, the start-time values of those settings (start_view: as applied at this
      start), the ones set by hand that the page cannot change (fixed) and whether a supervisor will start it again
@@ -38,7 +38,7 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
 SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
-SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr")
+SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
 # default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
@@ -57,23 +57,22 @@ def view(settings, environ=None):
     import experimental
     d = settings if isinstance(settings, dict) else {}
     out = {}
+    # (every value read by the one grammar of saved values, experimental.saved_bool / saved_enum / file_version, as the
+    # mod's settings.lua M.validate reads it: the number 2 is not the choice "2", "false" is a false; Codex r279-flip3 #1)
     grid = d.get("groundGrid")
-    if grid is None and str(d.get("quality", "")) in cpupin.LIGHT_GROUND_PRESETS:
+    if grid is None and experimental.saved_enum(d.get("quality"), cpupin.LIGHT_GROUND_PRESETS):
         grid = "2"
-    out["groundGrid"] = "2" if str(grid) == "2" else "1"
+    out["groundGrid"] = "2" if experimental.saved_enum(grid, ("2",)) else "1"
     out["groundSource"] = ground_source(d)
-    cores = str(d.get("serverCores", "auto"))
-    out["serverCores"] = cores if cores in cpupin.CORE_CHOICES else "auto"
-    core_class = str(d.get("serverCoreClass", "auto"))
-    out["serverCoreClass"] = core_class if core_class in cpupin.CORE_CLASSES else "auto"
-    out["serverPriority"] = "normal" if str(d.get("serverPriority", "low")) == "normal" else "low"
-    out["models3dmr"] = d.get("models3dmr") is not False
-    try:
-        version = int(d.get("version") or 1)
-    except (TypeError, ValueError, OverflowError):
-        version = 1
+    out["serverCores"] = experimental.saved_enum(d.get("serverCores"), cpupin.CORE_CHOICES) or "auto"
+    out["serverCoreClass"] = experimental.saved_enum(d.get("serverCoreClass"), cpupin.CORE_CLASSES) or "auto"
+    out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
+    out["models3dmr"] = experimental.saved_bool(d.get("models3dmr")) is not False
+    out[cpupin.LEND_KEY] = cpupin.lends(d)      # ("Borrow game cores when behind": cpupin.apply_player_settings)
     for sid in experimental.IDS:
-        out[sid] = d.get(sid) is True and version >= experimental.SINCE_VERSION.get(sid, 0)
+        # (the one rule: the default-on switches and the v5 migration too; the value in effect, a dependent switch off
+        # with Winter off whatever its own choice, as the mod compares it: Codex r279-weather P2)
+        out[sid] = experimental.effective(d, sid)
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
@@ -82,13 +81,12 @@ def view(settings, environ=None):
 
 def ground_source(settings):
     """The Ground setting of a settings file's dict: "photos" only when a file of GROUND_SOURCE_SINCE or newer says so,
-    else "generated"."""
+    else "generated". The version by the one reader, experimental.file_version (Codex r279-flip3 #1: int("5.0") failed
+    here while the mod read 5)."""
+    import experimental
     d = settings if isinstance(settings, dict) else {}
-    try:
-        version = int(d.get("version") or 1)
-    except (TypeError, ValueError, OverflowError):
-        version = 1
-    return "photos" if version >= GROUND_SOURCE_SINCE and d.get("groundSource") == "photos" else "generated"
+    photos = experimental.saved_enum(d.get("groundSource"), ("photos",))
+    return "photos" if photos and experimental.file_version(d) >= GROUND_SOURCE_SINCE else "generated"
 
 
 def _source_of(value):
@@ -130,17 +128,28 @@ def supervisor_part(settings, env, base_env):
     import experimental
     d = settings if isinstance(settings, dict) else {}
     v = view(d, env)
-    wanted = experimental.env_for(d)
     fixed = []
-    for sid, feature_env, _needs in experimental.FEATURES:
-        if any(base_env.get(k) or env.get(k) != wanted.get(k) for k in feature_env):
+    for sid, feature_env, needs in experimental.FEATURES:
+        # (what experimental.apply sets for the file: its own value, its needed switch as in effect in env, a fixed
+        # parent's too: BNE_WINTER=on by hand keeps the children the page chose, Codex r279-round2 P2)
+        want = feature_env if experimental.value(d, sid) and (
+            needs is None or experimental.env_value(env, needs)) else {}
+        gate = experimental.GATES.get(sid)
+        if any(base_env.get(k) or env.get(k) != want.get(k) for k in feature_env):
             fixed.append(sid)
+        elif needs in fixed and not experimental.env_value(env, needs):
+            fixed.append(sid)   # (its needed switch off by hand: the page cannot turn it on either)
+        elif gate is not None and not gate(env):
+            fixed.append(sid)   # (its runtime gate shut by hand, BNE_WINTER=heavy / BNE_WINTER_ROADS=off: off, fixed)
     if base_env.get(GROUND_ENV) or _grid_of(env.get(GROUND_ENV)) != v["groundGrid"]:
         fixed.append("groundGrid")      # (by hand, or a dev's BNGE_SERVER_ENV square other than the page's)
     if base_env.get(GEN_GROUND_ENV) or _source_of(env.get(GEN_GROUND_ENV)) != v["groundSource"]:
         fixed.append("groundSource")    # (BNE_GEN_GROUND set by hand: the page cannot change it)
     import cliffsettings
-    values = {sid: v[sid] for sid in experimental.IDS}
+    # (every switch as in effect in the environment the server starts with: a fixed one as it runs, Codex r277 #5; a
+    # dependent one under its parent as in effect, fixed or not, r279-weather / r279-round2: the client compares the
+    # page's choices to these, a child of a fixed-on Winter by its own choice)
+    values = {sid: experimental.env_effective(env, sid) for sid in experimental.IDS}
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
     return {"values": values, "fixed": fixed}
@@ -182,6 +191,11 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
     except ValueError:
         given = {}
     fixed = {k for k in hand if k in out}
+    if not isinstance(given, dict) or not isinstance(given.get("values"), dict):
+        # (no supervisor's view, earthd run by hand: the switches as this process's environment has them, not the
+        # file's wish, which nothing applied; Codex r277 #5: a default-on switch would show on while it runs off)
+        for sid in experimental.IDS:
+            out[sid] = experimental.env_effective(environ, sid)
     if isinstance(given, dict):
         values = given.get("values")
         if isinstance(values, dict):

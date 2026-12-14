@@ -37,11 +37,16 @@ def _geometry_identity():
 
 def choices(settings):
     """Normalize saved controls, including presets from before these controls existed."""
-    detail = settings.get("cliffDetail", PRESET_DETAIL.get(str(settings.get("quality")), "normal"))
-    return dict(naturalCliffs=settings.get("naturalCliffs") is not False,
-                cliffRoadCuts=settings.get("cliffRoadCuts") is not False,
-                cliffDetail=detail if isinstance(detail, str) and detail in DETAILS else "normal",
-                cliffTextures="4k" if settings.get("cliffTextures") == "4k" else "bundled")
+    # (the one grammar of saved values, experimental.saved_bool / saved_enum, as the mod's settings.lua reads the file:
+    # "false" and 0 are off, Codex r279-flip3 #1; a null is a missing key, as in the mod's Lua table)
+    from experimental import saved_bool, saved_enum
+    detail = settings.get("cliffDetail")
+    if detail is None:
+        detail = PRESET_DETAIL.get(saved_enum(settings.get("quality"), tuple(PRESET_DETAIL)), "normal")
+    return dict(naturalCliffs=saved_bool(settings.get("naturalCliffs")) is not False,
+                cliffRoadCuts=saved_bool(settings.get("cliffRoadCuts")) is not False,
+                cliffDetail=saved_enum(detail, DETAILS) or "normal",
+                cliffTextures="4k" if saved_enum(settings.get("cliffTextures"), ("4k",)) else "bundled")
 
 
 def available(env=None):

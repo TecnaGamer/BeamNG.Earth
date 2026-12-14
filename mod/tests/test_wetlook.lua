@@ -282,6 +282,24 @@ do
   package.loaded['beamngEarth/roads'] = nil
   package.loaded['beamngEarth/winter'] = nil
 end
+-- Codex r279-round2 P2: the old look's puddles from the server's road wetness are drawn under a preset, but aquaplaning
+-- (puddleRefGrip) takes only the water the grip may use: none of the server's rows while serverWet says no
+do
+  W.reset()
+  W.setV2(false)
+  local allow = false
+  package.loaded['beamngEarth/winter'] = { setShown = function() end, serverWet = function() return allow end,
+    _state = function() return { roads = { {}, {}, { 'wet' } } }, 2 end, place = function() return 1 end }
+  for _ = 1, 3 do W.update(W.CHECK_S, 0, true, true) end
+  check(W.puddleRefShown() < 255, 'clear preset, server rows wet: the old look still draws its puddles')
+  check(W.puddleRefGrip() == 255, 'clear preset: no puddle water for aquaplaning')
+  allow = true
+  W.update(W.CHECK_S, 0, true, true)
+  check(W.puddleRefGrip() == W.puddleRefShown() and W.puddleRefGrip() < 255, 'real rain shown: the same water for both')
+  W.reset()
+  check(W.puddleRefGrip() == 255, 'reset: none')
+  package.loaded['beamngEarth/winter'] = nil
+end
 -- Codex on 17fb1d0e: a 5-25 km teleport (under winter.PLACE_M) from a wet road to a dry one. The origin's state is
 -- dropped when the teleport starts (winter.onTeleport: neither the look nor the grip keeps it) and the destination's,
 -- the first state after it, is a new place: shown at once, not dried from the origin's over DRY_S.

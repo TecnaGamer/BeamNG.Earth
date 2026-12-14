@@ -23,6 +23,29 @@ p = sr.pending({ groundGrid = '2', expAiTunnels = true, serverCores = 'auto' }, 
 T.check(#p == 1 and p[1] == 'expAiTunnels', 'set by hand in the server\'s environment (startFixed): never pending')
 p = sr.pending({ groundGrid = '2' }, start, false, order, {})
 T.check(#p == 1, 'startFixed as Lua\'s empty table: nothing left out')
+-- a dependent switch (settings.NEEDS; values as in effect, settings.effectiveValues: Codex r279-weather P2)
+local wOrder = { 'expWinter', 'expLeafCycle', 'expLocalSnow' }
+local wNeeds = { expLeafCycle = 'expWinter', expLocalSnow = 'expWinter' }
+local wStart = { expWinter = true, expLeafCycle = true, expLocalSnow = true }
+p = sr.pending({ expWinter = false, expLeafCycle = false, expLocalSnow = false }, wStart, false, wOrder, {}, wNeeds)
+T.check(#p == 1 and p[1] == 'expWinter', 'Winter off: Winter pending, its rows (off in effect) not named too')
+p = sr.pending({ expWinter = true, expLeafCycle = false, expLocalSnow = true }, wStart, false, wOrder, {}, wNeeds)
+T.check(#p == 1 and p[1] == 'expLeafCycle', 'Winter on: a dependent row\'s own change is pending')
+local offStart = { expWinter = false, expLeafCycle = false, expLocalSnow = false }
+p = sr.pending({ expWinter = false, expLeafCycle = false, expLocalSnow = false }, offStart, false, wOrder, {}, wNeeds)
+T.check(#p == 0, 'Winter off at the start and now: a dependent row\'s saved choice is no restart')
+p = sr.pending({ expWinter = true, expLeafCycle = true, expLocalSnow = false }, offStart, false, wOrder, {}, wNeeds)
+T.check(#p == 1 and p[1] == 'expWinter', 'Winter on again: Winter pending, the rows it brings back covered by it')
+-- (Codex r279-round2 P2) Winter fixed on by hand: a saved Winter off hides nothing and makes no row pending
+p = sr.pending({ expWinter = false, expLeafCycle = true, expLocalSnow = true }, wStart, false, wOrder, { 'expWinter' }, wNeeds)
+T.check(#p == 0, 'Winter fixed on: the page\'s Winter off leaves the rows in effect, none pending')
+p = sr.pending({ expWinter = false, expLeafCycle = false, expLocalSnow = true }, wStart, false, wOrder, { 'expWinter' }, wNeeds)
+T.check(#p == 1 and p[1] == 'expLeafCycle', 'Winter fixed on: a row\'s own change is pending')
+p = sr.pending({ expWinter = true, expLeafCycle = true, expLocalSnow = true }, offStart, false, wOrder, { 'expWinter' }, wNeeds)
+T.check(#p == 0, 'Winter fixed off: the rows stay off in effect, no restart offered')
+p = sr.pending({ roadSigns = false, expNlRoadSigns = true }, { roadSigns = true, expNlRoadSigns = true }, false,
+  { 'roadSigns', 'expNlRoadSigns' }, { 'roadSigns' }, { expNlRoadSigns = 'roadSigns' })
+T.check(#p == 0, 'Road signs fixed on: the Dutch signs by their own choice')
 
 local function ctx(t, over)
   local c = { clock = t, inLevel = true, resyncReady = false, worldReady = false, mp = false }

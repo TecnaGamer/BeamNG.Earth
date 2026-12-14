@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from checks import Terrain, audit_input, boundary_rings, fragments, lane_metrics, outline_metrics
+from checks import SAG_VERSION, Terrain, audit_input, boundary_rings, fragments, lane_metrics, outline_metrics
 from common import HERE, REVAMPED, digest, places, read, save
 from compare import historical, isolate, pair, ranking, store_definition, worst_places, TILE_FIELDS, LANE_FIELDS, UNITS
 
@@ -239,7 +239,7 @@ class CorpusChecks(unittest.TestCase):
                 row=dict(env=env,identity=identity,snapshot="fixed",code="code",error=error if key in env else None,
                          finished=[] if key in env else ["tile"])
                 if not env:
-                    row["tiles"]={"tile":{"metrics":{**dict.fromkeys(TILE_FIELDS|LANE_FIELDS,0),"lane_samples":10},"seconds":1}}
+                    row["tiles"]={"tile":{"metrics":{**dict.fromkeys(TILE_FIELDS|LANE_FIELDS,0),"lane_samples":10,"profile_sag_version":SAG_VERSION},"seconds":1}}
                 save(folder/"trials"/(digest(env)[:16]+".json"),row)
             evidence=dict(id=p["id"],status="confirmed",identity=identity,snapshot="fixed",code="code",
                           sufficient_set=[key],candidate_error=error,initial_error=error,
@@ -265,7 +265,7 @@ class CorpusChecks(unittest.TestCase):
                 store_definition(root,code)
                 for label,env in conf.items():
                     metrics=dict.fromkeys(TILE_FIELDS | LANE_FIELDS,0)
-                    tile=dict(metrics={**metrics,"step4":n,"lane_samples":5},seconds=1.)
+                    tile=dict(metrics={**metrics,"step4":n,"lane_samples":5,"profile_sag_version":SAG_VERSION},seconds=1.)
                     save(root/p["id"]/(label+".json"),dict(tiles={"tile":tile},code=code,snapshot="equal",env=env,
                          id=p["id"],identity=digest([digest([p,30,code]),env])))
             results=historical(new,old,manifest)
@@ -287,7 +287,7 @@ class CorpusChecks(unittest.TestCase):
             for label,env in configs.items():
                 delta=10 if needed.issubset(env) else 0
                 metrics=dict.fromkeys(TILE_FIELDS | LANE_FIELDS,0)
-                tile={"metrics":{**metrics,"step4":delta,"lane_samples":10},"seconds":1}
+                tile={"metrics":{**metrics,"step4":delta,"lane_samples":10,"profile_sag_version":SAG_VERSION},"seconds":1}
                 save(run/place["id"]/(label+".json"),dict(id=place["id"],env=env,tiles={"tile":tile},
                      code=code,snapshot="frozen",identity=digest([digest([place,radius,code]),env])))
             return True

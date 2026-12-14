@@ -135,10 +135,11 @@ def build_parser(spec, home=None, parser_class=argparse.ArgumentParser):
     ap.add_argument("--pin", choices=("on", "off"), default="on",
                     help="Linux and Windows: the server on the last quarter of the physical cores and the game on "
                          "the rest (cpupin.py; default on; BNGE_SERVER_CORES=<n> for n cores)")
-    ap.add_argument("--load-boost", choices=("on", "off"), default="on",
+    ap.add_argument("--load-boost", choices=("on", "off"), default=None,
                     help="Linux or Windows with --pin on: after a teleport, while the player waits for the world, the server may "
                          "also use half of the game's cores (at idle priority) until the far field is done or the "
-                         "player moves (cpupin.boosted; default on)")
+                         "player moves (cpupin.boosted; default: the settings page's Borrow game cores when behind, "
+                         "else on; given, it beats the page)")
     ap.add_argument("--sched", choices=("auto", "idle", "normal"), default="auto",
                     help="Linux: idle scheduling (the server runs only on CPU time the game leaves) or normal; auto "
                          "(default): idle unless the server has cores of its own (--pin)")

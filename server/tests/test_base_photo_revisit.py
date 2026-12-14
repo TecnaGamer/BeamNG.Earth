@@ -198,6 +198,26 @@ class BasePhotoRevisitTest(unittest.TestCase):
         self.assertNotIn("standin", [c[0] for c in calls])
         self.assertNotIn("paint", [c[0] for c in calls], "the revisit threads never paint")
 
+    def test_stale_revisit_never_takes_a_photo_painted_before_the_road_tone_cast(self):
+        """tq340 (Codex r340dry P2 #3): in the opt-in stale revisit an older generation's photo is looked up under its
+        code and the same other parts; a generation painted before the road tones' green-cast cap (no paint part in its
+        key) is never the stand-in, so a block's old-toned photo is never shown beside a current one."""
+        srv = fake_server(self.tmp.name)
+        a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        old_gen = {"id": "g698", "code": "old-code", "read": dict(revisit.READ_FORMAT, mod=revisit.mod_version())}
+        with mock.patch.object(revisit, "code_key", return_value="old-code"), \
+                mock.patch.object(earthd, "BASE_PAINT_PARTS", ()):
+            old_key = srv.base_revisit_key(a1, 0.0, 0.0)            # (what that generation stored its photo under)
+        with revisit.stale([old_gen]):
+            bk = srv.base_revisit_key(a1, 0.0, 0.0)
+            alts = revisit._stale_alts("basephoto", bk)
+        self.assertEqual([g for g, _ in alts], ["g698"])
+        self.assertNotIn(old_key, [k for _, k in alts])
+        # (without the part the old photo is the stand-in: the seam the part closes)
+        with mock.patch.object(earthd, "BASE_PAINT_PARTS", ()), revisit.stale([old_gen]):
+            bk0 = srv.base_revisit_key(a1, 0.0, 0.0)
+            self.assertIn(old_key, [k for _, k in revisit._stale_alts("basephoto", bk0)])
+
     def test_off(self):
         revisit.ON = False
         srv = fake_server(self.tmp.name)

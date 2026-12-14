@@ -295,6 +295,38 @@ do
 end
 trees.REACH = false
 
+-- the restore flag on the REACH path is kept by the SOLID_M distance, not the speed's reach radius: a tile behind
+-- the car within reachRadius but past SOLID_M has every item past SOLID_M too (the late points cover those), so
+-- the flag must not stay set there
+do
+  trees.REACH = true
+  local realRoads = package.loaded['beamngEarth/roads']
+  local dir = { x = 1, y = 0 }
+  package.loaded['beamngEarth/roads'] = {
+    behindDir = function() return dir end,
+    behindBy = function(p, d, cx, cy, half)
+      return -((cx - p.x) * d.x + (cy - p.y) * d.y) - half * (math.abs(d.x) + math.abs(d.y))
+    end,
+    requestCollision = function() end,
+    requestLate = function() end }
+  files['/t/rst.json'] = '{ groups = {}, items = { {0, 128, 128, 5, 0, 1, 12, 0.1} } }'
+  trees.onTile({ anchorId = 11, key = '0_0', path = '/t/rst.json', n = 1 }, 11)
+  local t = trees.debugTiles()['11:0_0']
+  -- 30 m/s: reachRadius 240 m. The tile behind the car by 44 m, within SOLID_M: the flag set
+  trees.update(11, { x = 300, y = 128, vx = 30, vy = 0, speed = 30 })
+  T.check(t.restore == true, 'reach: behind within SOLID_M (44 m): restore set')
+  -- behind by 214 m: within the speed radius (240) but past SOLID_M + hysteresis: cleared, not stale
+  trees.update(11, { x = 470, y = 128, vx = 30, vy = 0, speed = 30 })
+  T.check(t.restore == nil, 'reach: behind within reachRadius but past SOLID_M (214 m): restore cleared')
+  -- and back within SOLID_M: set again
+  trees.update(11, { x = 300, y = 128, vx = 30, vy = 0, speed = 30 })
+  T.check(t.restore == true, 'reach: back within SOLID_M: restore set again')
+  package.loaded['beamngEarth/roads'] = realRoads
+  trees.REACH = false
+  trees.onDrop({ anchorId = 11, key = '0_0' })
+  trees.update(11, { x = 50, y = 50 })
+end
+
 trees.onDrop({ anchorId = 1, key = '0_0' })
 trees.update(1, { x = 50, y = 50 })
 T.check(count() == 0 and trees.status().tiles == 0 and forests == 1, 'dropped: its items removed, its Forest kept')
@@ -514,6 +546,118 @@ for i = 1, 3 do trees.update(9, { x = 50, y = 50 }); seen[i] = count() end
 T.check(seen[1] == 0 and seen[2] == 0 and seen[3] == 1, 'the third update makes the item')
 trees.EVERY_N = 1
 trees.clear()
+
+-- the pass's quick reject: a tile scanned once whose every state-changing distance (the rings' boundaries, its
+-- groups' caps, the solid radius) lies beyond the car's and the view's reach is not scanned again - a drive's
+-- ~5,500 tiles are not all looked at every EVERY_N-th frame. Its settled far state is kept exactly: driving
+-- away in steps thins it at the ring boundaries as before, a big jump scans every tile that pass.
+trees.clear()
+tile('0_0', 4, 50)                       -- at (128, 128); car at (50, 50): all 50 made (want 1.0)
+tile('40_0', 4, 50)                      -- at (10368, 128): far, want 0.2: its first 20 ranks made
+trees.update(3, { x = 50, y = 50 })
+trees.update(3, { x = 50, y = 50 })
+T.check(count() == 70, 'near tile full, far tile at its far rank: ' .. count())
+trees.scanSkipped = 0
+trees.update(3, { x = 63, y = 50 })      -- 13 m: a pass runs (over RECHECK_M); the far tile is beyond 1500+512
+T.check(trees.scanSkipped == 1 and count() == 70, 'the far tile is not scanned again: skipped=' .. tostring(trees.scanSkipped))
+for x = 76, 3000, 13 do trees.update(3, { x = x, y = 50 }) end   -- away in 13 m steps (under the jump guard)
+T.check(count() == 40, 'the near tile thinned to its far rank at the 1500 m boundary, the far one kept: ' .. count())
+trees.update(3, { x = 50, y = 50 })      -- a ~3 km jump in one pass: every tile scanned (the guard), refilled
+T.check(count() == 70, 'a big jump scans all tiles, the near one refilled: ' .. count())
+trees.update(3, { x = 50, y = 50 }, { x = 10368, y = 128 })   -- the camera looks at the far tile
+T.check(count() == 100, 'the tile under the view is scanned and shown, not skipped: ' .. count())
+trees.setFoci({ { x = 10368, y = 128, r = 100, trees = true } })
+trees.scanSkipped = 0
+trees.update(3, { x = 50, y = 50 })      -- a focus within SOLID_M of the far tile: it is scanned (solid for it)
+T.check(trees.scanSkipped == 0, 'a tile near a collision focus is not skipped: skipped=' .. tostring(trees.scanSkipped))
+T.check(solidCount() == count() and count() == 70, '... and its shown items collide for the focus: solid=' .. solidCount() .. ' of ' .. count())
+trees.setFoci({})
+trees.clear()
+
+-- a resent tile (same key, new rows, the old items kept) starts without the quick-reject flag and is scanned
+-- again: a row's rank changed past the far threshold loses its item, which a skipped scan would have left standing
+trees.clear()
+tile('40_0', 4, 50)                      -- far at (10368, 128), car at (50, 50): want 0.2, its first 20 ranks made
+trees.update(3, { x = 50, y = 50 })
+T.check(count() == 20, 'the far tile at its far rank: ' .. count())
+T.check(trees.debugTiles()['3:40_0'].farScan == true, 'a row pass completed beyond every boundary: farScan set')
+local resend = {}
+for i = 0, 49 do resend[#resend + 1] = { 0, i, 10, 5, 0, 1, 4, i == 10 and 0.3 or i / 50 / 2 } end   -- row 10: rank 0.10 -> 0.30
+trees.onRows(3, '40_0', resend, {})
+T.check(trees.debugTiles()['3:40_0'].farScan == nil, 'the resent payload starts without the flag')
+trees.scanSkipped = 0
+trees.update(3, { x = 56, y = 50 })      -- a pass (over RECHECK_M), no jump
+T.check(trees.scanSkipped == 0 and count() == 19,
+  'the resent tile is scanned again and the new rows applied: ' .. count() .. ' skipped=' .. tostring(trees.scanSkipped))
+T.check(trees.debugTiles()['3:40_0'].farScan == true, '... and the flag set again once its pass completed')
+trees.clear()
+
+-- returning from a distant free camera to the car (view nil): the tile the camera was on was shown in full, but
+-- its last completed pass was not a far one, so it is scanned again and thinned - not skipped with a stale state
+trees.clear()
+tile('40_0', 4, 50)
+trees.update(3, { x = 50, y = 50 }, { x = 10368, y = 128 })   -- the camera on the far tile: all 50 shown
+T.check(count() == 50, 'the tile under the distant view shown in full: ' .. count())
+trees.scanSkipped = 0
+trees.update(3, { x = 56, y = 50 })      -- the camera back at the car (view nil), 6 m on: a pass, no jump
+T.check(count() == 20 and trees.scanSkipped == 0,
+  'view nil again: the tile is scanned (its last pass was not far) and thinned to its far rank: ' .. count()
+  .. ' skipped=' .. tostring(trees.scanSkipped))
+T.check(solidCount() == 0, '... and nothing collides (no focus, the car far): solid=' .. solidCount())
+-- ... and once it is settled far (farScan set), a focus coming within SOLID_M of it still keeps it scanned
+trees.setFoci({ { x = 10368, y = 128, r = 100, trees = true } })
+trees.scanSkipped = 0
+trees.update(3, { x = 62, y = 50 })
+T.check(trees.scanSkipped == 0 and solidCount() == count() and count() == 20,
+  'a focus within SOLID_M of a settled far tile: scanned, its items solid: skipped=' .. tostring(trees.scanSkipped)
+  .. ' solid=' .. solidCount() .. ' of ' .. count())
+trees.setFoci({})
+trees.clear()
+
+-- a jump whose first pass runs out of rows budget: the tile left untouched that pass (not pending, its shown
+-- still the old near target) is scanned next pass, not skipped - its last completed pass was near, not far
+trees.clear()
+tile('0_0', 4, 50)                       -- at (128, 128) and tile('1_0') at (384, 128): both near the car
+tile('1_0', 4, 50)
+trees.update(3, { x = 50, y = 50 })
+T.check(count() == 100, 'both near tiles in full: ' .. count())
+local savedRows = trees.ROWS_PER_FRAME
+trees.ROWS_PER_FRAME = 0                 -- the first ordered tile uses the rows budget, the rest wait untouched
+trees.update(3, { x = 50, y = 3050 })     -- a ~3 km jump: every tile scanned that pass (the guard)...
+T.check(count() == 70, '... the nearest thinned, the budget then stopped the pass: ' .. count())
+trees.ROWS_PER_FRAME = savedRows
+trees.scanSkipped = 0
+trees.update(3, { x = 56, y = 3050 })     -- no jump now: the left-over tile is scanned, not skipped
+T.check(count() == 40 and trees.scanSkipped == 1,
+  'the tile left untouched by the budgeted pass is scanned next pass: ' .. count()
+  .. ' skipped=' .. tostring(trees.scanSkipped))
+trees.clear()
+
+-- with REACH on, the cutoff accounts for the effective collision radius at speed and its hysteresis: a tile
+-- beyond the rings' radius but within reachRadius of the fast car is near (its items solid), not skipped
+do
+  local realRoads = package.loaded['beamngEarth/roads']
+  package.loaded['beamngEarth/roads'] = { behindDir = function() return nil end,
+    behindBy = function() return 0 end, requestCollision = function() end, requestLate = function() end }
+  trees.REACH = true
+  local savedLead = trees.SOLID_LEAD_S
+  trees.SOLID_LEAD_S = 40                  -- reachRadius(60 m/s) = 2400 m
+  trees.clear()
+  tile('9_0', 4, 50)                      -- at (2432, 128): 2254 m from the car at (50, 50), beyond 1500+512
+  trees.update(3, { x = 50, y = 50, speed = 0 })    -- parked: reachR = SOLID_M, the tile far
+  T.check(count() == 20, 'parked: the far tile at its far rank: ' .. count())
+  local ft9 = trees.debugTiles()['3:9_0']
+  T.check(ft9.farScan == true and ft9.near == false, '... farScan set, not near')
+  trees.scanSkipped = 0
+  trees.update(3, { x = 56, y = 50, speed = 60 })   -- 60 m/s: reachR 2400 m reaches the tile (2254 m)
+  T.check(trees.scanSkipped == 0 and count() == 20 and solidCount() == count(),
+    'REACH at speed: the tile within reachRadius is not skipped, its items solid: skipped='
+    .. tostring(trees.scanSkipped) .. ' solid=' .. solidCount())
+  trees.SOLID_LEAD_S = savedLead
+  trees.REACH = false
+  package.loaded['beamngEarth/roads'] = realRoads
+  trees.clear()
+end
 
 -- origin rebase: a tile's Forest takes the rebase's transform and its items stay until the new anchor's tiles over it
 -- are filled (2026-10-17: every tree went at a rebase and came back over ~25 s)
@@ -1198,6 +1342,32 @@ do -- PROP_LEAD_S: at speed the furniture tiles ahead count nearer for the group
   trees.dropKey('7:p1_0')
   trees.update(7, { x = 130, y = 128 })
 end
+do -- the furniture cap's own boundary and the speed lead's boundaries (GROUP_MAX_M vs capD; PROP_LEAD_MIN_MS, PROP_LEAD_MAX_M)
+  trees.onRows(7, 'p1_0', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })   -- (a door's GROUP_MAX_M: 120)
+  local function doors() local n = 0; for it in pairs(items) do if it.m.p.x == 300 and it.m.p.y == 128 then n = n + 1 end end; return n end
+  local recheck = trees.RECHECK_M
+  trees.RECHECK_M = 0        -- (the 1 m steps below: every update a pass)
+  -- at rest the cap is the tile's distance itself: at the cap shown, past it not
+  trees.update(7, { x = 136, y = 128 })      -- (the tile's near edge 120 m off)
+  T.check(doors() == 1, 'at rest, a door tile at its 120 m cap: shown')
+  trees.update(7, { x = 135, y = 128 })      -- (121 m)
+  T.check(doors() == 0, 'at rest, past the cap (121 m): not shown')
+  -- the lead starts only above PROP_LEAD_MIN_MS (12 m/s)
+  trees.PROP_LEAD_S = 4
+  trees.update(7, { x = 100, y = 128, vx = 12, vy = 0, speed = 12 })     -- (156 m out; 12 is not over 12: no lead)
+  T.check(doors() == 0, 'at exactly PROP_LEAD_MIN_MS: no lead, 156 m: not shown')
+  trees.update(7, { x = 100, y = 128, vx = 13, vy = 0, speed = 13 })     -- (lead 52: capD 104)
+  T.check(doors() == 1, 'just over PROP_LEAD_MIN_MS: lead 52 m, capD 104 within the cap: shown')
+  -- the lead saturates at PROP_LEAD_MAX_M (400 m); it does not grow with speed beyond it
+  trees.update(7, { x = -250, y = 128, vx = 100, vy = 0, speed = 100 }) -- (506 m out; lead 400: capD 106)
+  T.check(doors() == 1, '100 m/s: lead 400 m (100 * 4), capD 106: shown')
+  trees.update(7, { x = -300, y = 128, vx = 120, vy = 0, speed = 120 }) -- (556 m out; lead capped at 400: capD 156)
+  T.check(doors() == 0, '120 m/s: lead still 400 m (not 480), capD 156 past the cap: not shown')
+  trees.RECHECK_M = recheck
+  trees.PROP_LEAD_S = 0
+  trees.dropKey('7:p1_0')
+  trees.update(7, { x = 130, y = 128 })
+end
 T.check(trees.spareWanted(trees.FRAME_MS, false) == 0, 'driving spares can be disabled')
 do
   local ground = require('beamngEarth/terrainpatch')
@@ -1260,4 +1430,265 @@ do -- the NVIS palettes' groups (server vegetation.GROUPS 12 .. 15), vanilla sha
   T.check(source:find("WCA .. 'trees/trees_shrub'", 1, true), 'scrub: its stock materials folder is preloaded')
 end
 
+
+do -- A late old-anchor tile and an interrupted drop still reach the retirement pass.
+  trees.clear()
+  local player = { x = 50, y = 50 }
+  local rows = {{0, 10, 10, 0, 0, 1, 12, 0}, {0, 11, 10, 0, 0, 1, 12, 0}}
+  trees.onRows(4, '0_0', rows, {'deciduous'})
+  trees.update(4, player)
+  trees.onRows(3, '1_0', rows, {'deciduous'})
+  trees.update(4, player)
+  T.check(count() == 2 and trees.status().tiles == 1, 'retire a late tile from an old anchor')
+  local savedBudget = trees.PER_FRAME
+  trees.PER_FRAME = 1
+  trees.dropKey('4:0_0')
+  trees.update(4, player)
+  T.check(count() == 1 and trees.status().tiles == 1, 'retain the pending drop when the budget is spent')
+  trees.update(4, player)
+  T.check(count() == 0 and trees.status().tiles == 0, 'finish the interrupted drop in the next pass')
+  trees.PER_FRAME = savedBudget
+end
+
+do -- Repeated groups reuse their rules, and only eligible rows ask whether they are hidden.
+  trees.clear()
+  local oldBarrier, checks, hiddenChecks = trees.isBarrier, 0, 0
+  trees.isBarrier = function(g) checks = checks + 1; return oldBarrier(g) end
+  trees.hiders.test = function() hiddenChecks = hiddenChecks + 1; return false end
+  local rows = {}
+  for i = 1, 30 do
+    rows[i] = {i > 10 and i <= 20 and 1 or 0, i, 2, 0, 0, 1, 12, i > 20 and 2 or 0}
+  end
+  trees.onRows(32, '0_0', rows, {'deciduous', 'conifer'})
+  trees.update(32, { x = 0, y = 0 })
+  T.check(checks == 2 and hiddenChecks == 20 and count() == 20,
+    'resolve two groups across three runs and check visibility only for the twenty eligible rows')
+  trees.isBarrier, trees.hiders.test = oldBarrier, nil
+  trees.clear()
+end
+
+do -- Refresh the tiles with changed groups, including an earlier index of a repeated group name.
+  trees.clear()
+  local player = { x = 128, y = 128 }
+  local row = {{0, 10, 10, 0, 0, 1, 12, 0}}
+  trees.onRows(32, '0_0', row, {'deciduous', 'deciduous'})
+  trees.onRows(32, '1_0', row, {'conifer'})
+  trees.update(32, player)
+  T.check(count() == 2 and trees.setGroupEnabled({'deciduous'}, false), 'disable a displayed group')
+  local tiles = trees.debugTiles()
+  T.check(tiles['32:0_0'].pending and not tiles['32:1_0'].pending, 'refresh only the tile with the changed group')
+  trees.update(32, player)
+  T.check(count() == 1, 'other groups stay displayed')
+  trees.setGroupEnabled({'deciduous'}, true)
+  trees.update(32, player)
+  T.check(count() == 2, 'the changed group can be enabled again')
+  trees.clear()
+end
+
+do -- A visual-only group (the lamp halos) never asks for a collision rebuild; a solid one does (Codex r1 on #1651).
+  trees.clear()
+  local asked = 0
+  local saved = package.loaded['beamngEarth/roads']
+  package.loaded['beamngEarth/roads'] = { requestCollision = function() asked = asked + 1 end }
+  trees.setGroupEnabled({'lampglow'}, false)
+  T.check(asked == 0, 'lamp halos off: no collision request (' .. asked .. ')')
+  trees.setGroupEnabled({'lampglow'}, true)
+  trees.setGroupEnabled({'rock'}, false)
+  T.check(asked == 1, 'rocks off: one collision request (' .. asked .. ')')
+  trees.setGroupEnabled({'rock'}, true)
+  package.loaded['beamngEarth/roads'] = saved
+  trees.clear()
+end
+
+do -- The Rocks toggle reads no rows in its callback: a tile whose names list rock is flagged, its rows left to the pass.
+  trees.clear()
+  local rows = {}
+  for i = 1, 200 do rows[i] = {2, i, 10, 0, 0, 1, 12, 0} end           -- (deciduous only; rock is only named)
+  trees.onRows(33, '0_0', rows, {'rock', 'desert_rock', 'deciduous'})
+  trees.onRows(33, '1_0', {{0, 10, 10, 0, 0, 1, 12, 0}}, {'conifer'})
+  local tiles = trees.debugTiles()
+  local a, b = tiles['33:0_0'], tiles['33:1_0']
+  local reads, real = 0, a.f
+  a.f = setmetatable({}, { __index = function(_, k) reads = reads + 1; return real[k] end })
+  T.check(trees.setGroupEnabled({'rock', 'desert_rock'}, false), 'rocks off')
+  a.f = real
+  T.check(reads == 0, 'the rocks callback reads no rows: ' .. reads)
+  T.check(a.pending == true and not b.pending, 'the tile naming rock is flagged, the one without is not')
+  for _ = 1, 30 do trees.update(33, { x = 128, y = 128 }) end
+  T.check(count() > 0 and not a.pending, 'the budgeted pass still runs the flagged tile')
+  trees.setGroupEnabled({'rock', 'desert_rock'}, true)
+  trees.clear()
+end
+
+do -- saplings below TREE_SOLID_MIN_M stay pass-through while mature trees, rocks and road furniture stay collidable
+  T.check(trees.TREE_SOLID_MIN_M == 4.5, 'sapling collision cutoff matches expected default')
+  T.check(not trees.itemCollidable('deciduous', 3.0) and not trees.itemCollidable('birch', 4.49),
+    'saplings below cutoff do not collide')
+  T.check(trees.itemCollidable('juniper', 2.6) and not trees.itemCollidable('conifer', 3.8),
+    'a small conifer sapling below cutoff does not collide; a juniper bush at its own size does (tq507 d)')
+  T.check(trees.itemCollidable('deciduous', 4.5) and trees.itemCollidable('conifer', 12.0),
+    'trees at or above cutoff still collide')
+  T.check(trees.itemCollidable('rock', 0.6) and trees.itemCollidable('jersey', 0.88)
+    and trees.itemCollidable('dp_bollard', 0.95) and trees.itemCollidable('stop', 3.0),
+    'rocks, barriers, bollards and signs keep collision regardless of height')
+  T.check(not trees.itemCollidable('shrub', 5.0), 'NO_COLLIDE shrubs stay non-solid at any height')
+
+  trees.clear()
+  files['/t/saplings'] = '{ groups = { "deciduous", "birch", "juniper", "rock", "jersey" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.2, 0.1}, '
+    .. '{0, 14, 10, 0, 0, 1, 8.3, 0.1001}, '      -- (rank 0.1001: the 8.3 m aspen, as the 3.2 m sapling's)
+    .. '{1, 18, 10, 0, 0, 1, 3.5, 0.2}, '
+    .. '{2, 22, 10, 0, 0, 1, 2.6, 0.3}, '
+    .. '{3, 26, 10, 0, 0, 1, 0.8, 0.4}, '
+    .. '{4, 30, 10, 0, 0, 1, 0.88, 0.5} } }'
+  trees.onTile({ anchorId = 42, key = 'sap', path = '/t/saplings', n = 6 }, 42)
+  trees.update(42, { x = 15, y = 10 })
+  T.check(count() == 6 and solidCount() == 4,
+    'near player: 2 saplings stay non-solid while tall tree, juniper bush, rock and jersey collide (' .. solidCount() .. ')')
+  local seenSap, seenTall = nil, nil
+  for it in pairs(items) do
+    if it.m.p.x == 10 then seenSap = it.d end
+    if it.m.p.x == 14 then seenTall = it.d end
+  end
+  T.check(seenSap and seenTall and seenSap ~= seenTall
+    and seenSap.fields.shapeFile == seenTall.fields.shapeFile
+    and seenSap.fields.collidable == '0' and seenTall.fields.collidable == '1',
+    'sapling and same-shape mature tree use separate non-solid vs solid datablocks')
+
+  trees.REACH = true
+  trees.onTile({ anchorId = 42, key = 'sap', path = '/t/saplings', n = 6 }, 42)
+  trees.update(42, { x = 15, y = 10, speed = 0 })
+  T.check(solidCount() == 4, 'REACH preserves sapling non-collision while keeping solid items collidable')
+  trees.REACH = false
+  trees.clear()
+end
+
+do -- tq507 (a): a tree is a sapling by its DRAWN height (the picked mesh scaled as the item is made: M.pick's 0.3 floor),
+  -- not its row height. A 4.0 m poplar draws the 16.5 m mesh at 0.3 (4.95 m), a 4.0 m redwood the 38.1 m one (11.43 m):
+  -- both visible above the cutoff, so both keep dev's collision; a 3.2 m deciduous draws at 3.2 m and passes through.
+  T.check(trees.itemCollidable('poplar', 4.0, 0.1) and trees.itemCollidable('redwood', 4.0, 0.1),
+    'pure: a short row drawn above the cutoff collides')
+  T.check(not trees.itemCollidable('deciduous', 3.2, 0.1), 'pure: a row drawn below the cutoff does not')
+  trees.clear()
+  files['/t/drawn'] = '{ groups = { "poplar", "redwood", "deciduous" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 4.0, 0.1}, {1, 14, 10, 0, 0, 1, 4.0, 0.1}, {2, 18, 10, 0, 0, 1, 3.2, 0.1} } }'
+  trees.onTile({ anchorId = 42, key = 'drawn', path = '/t/drawn', n = 3 }, 42)
+  trees.update(42, { x = 14, y = 10 })
+  local solidAt = {}
+  for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
+  T.check(count() == 3 and solidAt[10] == true and solidAt[14] == true and solidAt[18] == false,
+    'update: the 4.95 m poplar and 11.43 m redwood collide, the 3.2 m deciduous does not')
+  trees.clear()
+end
+
+do -- tq507 (b): a tile sent again under the same key keeps its Forest items by row index. A solid item whose row
+  -- is now a sapling stays solid, as on dev (nothing re-made, no rebuild asked): re-made, its collider would go only
+  -- at a rebuild boxed at the new row's position. A sapling sent again mature asks the rebuild round it. A tile sent
+  -- again unchanged re-makes and asks nothing.
+  local realRoads = package.loaded['beamngEarth/roads']
+  local reqs = {}
+  package.loaded['beamngEarth/roads'] = { behindDir = function() return nil end, behindBy = function() return 0 end,
+    requestCollision = function(d) reqs[#reqs + 1] = d or false end, requestLate = function() end }
+  trees.clear()
+  local function send(h, x, car)
+    files['/t/swap'] = '{ groups = { "deciduous" }, items = { {0, ' .. (x or 10) .. ', 12, 0, 0, 1, ' .. h .. ', 0.1} } }'
+    trees.onTile({ anchorId = 42, key = 'swap', path = '/t/swap', n = 1 }, 42)
+    trees.update(42, car or { x = 14, y = 10 })
+  end
+  local function only() local it = next(items); return it end
+  send(8.3)
+  T.check(count() == 1 and solidCount() == 1 and #reqs > 0, '(a mature tree near the car: solid, rebuild asked)')
+  local first = only()
+  reqs = {}
+  send(8.3)
+  T.check(count() == 1 and solidCount() == 1 and #reqs == 0 and only() == first,
+    'sent again unchanged: nothing re-made, no rebuild asked')
+  send(3.2)
+  T.check(count() == 1 and solidCount() == 1 and #reqs == 0 and only() == first,
+    'sent again as a sapling while solid: nothing re-made, no rebuild asked, still solid (as on dev)')
+  trees.clear()
+  reqs = {}
+  send(3.2)
+  T.check(count() == 1 and solidCount() == 0, '(a sapling near the car, first sent: not solid)')
+  reqs = {}
+  send(3.2)
+  T.check(count() == 1 and solidCount() == 0 and #reqs == 0, 'the sapling sent again unchanged: no rebuild asked')
+  send(8.3)
+  local b = reqs[#reqs]
+  T.check(count() == 1 and solidCount() == 1 and type(b) == 'table' and b[1] <= 10 and b[4] >= 10
+    and b[2] <= 12 and b[5] >= 12, 'sent again mature: solid, the rebuild asked round it')
+  -- the moved replacement (Codex r2 P2b): a solid tree at (14,12), the car at (10,12); the row is sent again as a
+  -- 3.2 m sapling at (110,12). The old item stays where it was, drawn and solid: no collider without its tree, and
+  -- no rebuild asked
+  trees.clear()
+  reqs = {}
+  local car = { x = 10, y = 12 }
+  send(8.3, 14, car)
+  first = only()
+  T.check(count() == 1 and solidCount() == 1 and first.m.p.x == 14 and #reqs > 0, '(the solid tree at (14,12))')
+  reqs = {}
+  send(3.2, 110, car)
+  local it = only()
+  T.check(count() == 1 and solidCount() == 1 and it == first and it.m.p.x == 14 and it.m.p.y == 12 and #reqs == 0,
+    'moved replacement: the solid tree stays drawn at (14,12), no rebuild asked, no invisible collider')
+  trees.clear()
+  package.loaded['beamngEarth/roads'] = realRoads
+end
+
+do -- tq507 (c): the cutoff through update: a deciduous row of 4.49 m (the 8.3 m mesh at 0.54) passes through, one of
+  -- 4.50 m collides (drawn heights are the rows' own here: no float step at the boundary)
+  trees.clear()
+  files['/t/edge'] = '{ groups = { "deciduous" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 4.49, 0.1}, {0, 14, 10, 0, 0, 1, 4.50, 0.1} } }'
+  trees.onTile({ anchorId = 42, key = 'edge', path = '/t/edge', n = 2 }, 42)
+  trees.update(42, { x = 12, y = 10 })
+  local solidAt = {}
+  for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
+  T.check(count() == 2 and solidAt[10] == false and solidAt[14] == true, 'update: 4.49 m not solid, 4.50 m solid')
+  trees.clear()
+end
+
+do -- tq507 (b2, Codex r3 P2): a tile of solid trees sent again unchanged costs what it did on dev: a row whose live
+  -- item is already solid keeps it without the sapling test, so the scan picks no mesh for it (M.pick: shapeOf's cache
+  -- is the tile's, empty after a resend). 40 mature rows near the car, all solid; sent again, 0 picks.
+  trees.clear()
+  local rows = {}
+  for k = 0, 39 do
+    rows[#rows + 1] = '{0, ' .. (4 + (k % 8) * 2) .. ', ' .. (6 + math.floor(k / 8) * 2) .. ', 0, 0, 1, 8.3, 0.1}'
+  end
+  files['/t/many'] = '{ groups = { "deciduous" }, items = { ' .. table.concat(rows, ', ') .. ' } }'
+  local function send()
+    trees.onTile({ anchorId = 42, key = 'many', path = '/t/many', n = 40 }, 42)
+    trees.update(42, { x = 10, y = 10 })
+  end
+  send()
+  T.check(count() == 40 and solidCount() == 40, '(40 mature trees near the car: all solid)')
+  local realPick, picks = trees.pick, 0
+  trees.pick = function(...) picks = picks + 1; return realPick(...) end
+  send()
+  trees.pick = realPick
+  T.check(count() == 40 and solidCount() == 40 and picks == 0,
+    'sent again unchanged: still 40 solid, no mesh picked for a kept solid item (picks: ' .. picks .. ')')
+  trees.clear()
+end
+
+do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MATURE tree (the olive, 4.3 m; the juniper
+  -- bush, 2.6 m), not a sapling: its rows keep dev's collision, so no group's ordinary rows all pass through. A 3.2 m
+  -- deciduous row (the 8.3 m aspen scaled down) is still a sapling.
+  T.check(trees.itemCollidable('olive', 3.5, 0.1) and trees.itemCollidable('mediterranean', 3.5, 0.1)
+    and trees.itemCollidable('juniper', 2.6, 0.1) and trees.itemCollidable('juniper', 3.0, 0.1),
+    'pure: olive, a mediterranean row drawn as the olive, and junipers collide')
+  T.check(not trees.itemCollidable('deciduous', 3.2, 0.1) and not trees.itemCollidable('conifer', 3.8, 0.1),
+    'pure: a scaled-down tall mesh is still a sapling')
+  trees.clear()
+  files['/t/olive'] = '{ groups = { "olive", "mediterranean", "deciduous" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.5, 0.1}, {1, 14, 10, 0, 0, 1, 3.5, 0.1}, {2, 18, 10, 0, 0, 1, 3.2, 0.1} } }'
+  trees.onTile({ anchorId = 42, key = 'olive', path = '/t/olive', n = 3 }, 42)
+  trees.update(42, { x = 14, y = 10 })
+  local solidAt = {}
+  for it in pairs(items) do solidAt[it.m.p.x] = it.d.fields.collidable == '1' end
+  T.check(count() == 3 and solidAt[10] == true and solidAt[14] == true and solidAt[18] == false,
+    'update: 3.5 m olives collide, the 3.2 m deciduous does not')
+  trees.clear()
+end
 T.done('test_trees')

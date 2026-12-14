@@ -2282,3 +2282,156 @@ class SpawnSitesTest(unittest.TestCase):
         self.assertEqual(sorted(k[1] for k in s if k[2] == "_spawn_native_game"), ["direct_start", "start_game"])
         self.assertEqual(len(s[("launcher.py", "start_game", "_spawn_native_game")]), 1)
         self.assertEqual(len(s[("launcher.py", "direct_start", "_spawn_native_game")]), 1)
+
+
+class ServerStoppedMessageTest(unittest.TestCase):
+    """The stop line names a crash kind from a fixed table; the log's own text (player names, paths, places,
+    addresses, ids) is never shown."""
+    TAIL = " See its log for details; restart BeamNG.Earth to reconnect."
+    MAX = 260
+
+    def say_for(self, code, log_text, path=None):
+        with tempfile.TemporaryDirectory() as d:
+            if path is None:
+                path = os.path.join(d, "server.log")
+                with open(path, "wb") as f:
+                    f.write(log_text)
+            elif path != "":
+                path = os.path.join(d, path)
+            server = mock.Mock(returncode=code, log_path=path or None)
+            server.poll.return_value = code
+            with mock.patch.object(launcher, "say") as say, mock.patch.object(launcher, "game_alive", return_value=True):
+                self.assertFalse(launcher.wait_for_game(None, server))
+        text = say.call_args[0][0]
+        self.assertLessEqual(len(text), self.MAX, text)
+        return text
+
+    def sign(self, log_text, code=1):
+        text = self.say_for(code, log_text)
+        self.assertTrue(text.endswith(self.TAIL), text)
+        return text[:-len(self.TAIL)].split(". ", 1)[1]
+
+    def test_windows_access_violation(self):
+        log = (b"2026-12-05 18:00:00,000 INFO server: ok\nWindows fatal exception: access violation\n\n"
+               b"Thread 0x00001a2c (most recent call first):\n  File \"C:\\Users\\Bob\\server\\x.py\", line 3 in run\n")
+        self.assertEqual(self.say_for(3221225477, log),
+                         "The world server stopped (exit code 3221225477: access violation (Windows)). Its log's last "
+                         "crash sign: access violation (Windows)." + self.TAIL)
+
+    def test_kinds_from_the_table(self):
+        cases = [
+            (b"Windows fatal exception: stack overflow\n", "stack overflow (Windows)"),
+            (b"Windows fatal exception: code 0xc0000409\n", "fast fail (Windows)"),
+            (b"Windows fatal exception: code 0xDEADBEEF\n", "unrecognised Windows exception"),
+            (b"Windows fatal exception: Bob was here\n", "unrecognised Windows exception"),
+            (b"Fatal Python error: Segmentation fault\n\nCurrent thread 0x7f (most recent call first):\n",
+             "Python fatal error: Segmentation fault"),
+            (b"Fatal Python error: Alice's save at /home/alice\n", "Python fatal error"),
+            (b"thread 'tile-worker-alice' panicked at src/lib.rs:10:5:\nindex out of bounds\n", "Rust panic"),
+            (b"memory allocation of 1048576 bytes failed\n", "out of memory (Rust allocation failed)"),
+            (b"fatal runtime error: stack overflow\n", "Rust fatal runtime error"),
+            (b"Traceback (most recent call last):\n  File \"/home/alice/s.py\", line 1, in <module>\n    f()\n"
+             b"ValueError: player Alice at 40.7128,-74.0060\n", "Python traceback (ValueError)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n"
+             b"sqlite3.OperationalError: database /home/alice/cache.db is locked\n",
+             "Python traceback (sqlite3.OperationalError)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1\nMemoryError\n", "out of memory (Python MemoryError)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1\nAliceSmithError: hi\n",
+             "Python traceback (exception not named)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1\n", "Python traceback (exception not named)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1\n" + b"A" * 70 + b"Error: x\n",
+             "Python traceback (exception not named)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1\nstruct.error: unpack requires 4 bytes\n",
+             "Python traceback (struct.error)"),
+            (b"Traceback (most recent call last):\n  File \"x.py\", line 1\nException: Alice\n",
+             "Python traceback (Exception)"),
+        ]
+        for log, label in cases:
+            with self.subTest(label=label, log=log[:40]):
+                self.assertEqual(self.sign(b"INFO start\n" + log), f"Its log's last crash sign: {label}.")
+
+    def test_unknown_windows_codes_never_shown(self):
+        """Only fixed labels: a code from the log not in the table is never echoed (the exit code is the OS's own)."""
+        for code_text in (b"0xDEADBEEF", b"0xdeadbeef", b"0x12345678", b"0xC0000005 Bob"):
+            with self.subTest(code=code_text):
+                text = self.say_for(1, b"INFO start\nWindows fatal exception: code " + code_text + b"\n")
+                for s in ("DEADBEEF", "deadbeef", "12345678", "0x", "Bob"):
+                    self.assertNotIn(s, text)
+                self.assertIn("Its log's last crash sign: unrecognised Windows exception.", text)
+        text = self.say_for(3735928559, b"Windows fatal exception: code 0xDEADBEEF\n")
+        self.assertTrue(text.startswith("The world server stopped (exit code 3735928559). "), text)
+        self.assertNotIn("DEADBEEF", text.upper())
+
+    def test_clipped_first_line_of_the_tail_is_skipped(self):
+        """The 64 KB tail starting inside a line: that line's end is not a crash header (here it would read as one)."""
+        head = b"x" * 100 + b" Windows fatal exception: access violation"
+        log = head + b"\n" + b"y" * (launcher._LOG_TAIL - len(b"Windows fatal exception: access violation") - 1)
+        self.assertEqual(self.sign(log), "No crash sign recognised in its log.")
+        body = (b"Windows fatal exception: access violation\n" + b"w" * launcher._LOG_TAIL)[:launcher._LOG_TAIL - 1]
+        log = b"z" * 1000 + b"\n" + body + b"\n"            # (the tail starts right at a line's start: it counts)
+        self.assertEqual(self.sign(log), "Its log's last crash sign: access violation (Windows).")
+
+    def test_the_last_sign_counts(self):
+        log = (b"thread 'main' panicked at src/a.rs:1:1:\nboom\nTraceback (most recent call last):\n  File \"x\"\n"
+               b"KeyError: 'Alice'\nDuring handling of the above exception, another exception occurred:\n\n"
+               b"Traceback (most recent call last):\n  File \"y\"\nOSError: [Errno 28] /home/alice\n")
+        self.assertEqual(self.sign(log), "Its log's last crash sign: Python traceback (OSError).")
+
+    def test_private_text_never_shown(self):
+        secrets = ["Alice", "alice", "Bob", "Carol", "3f2b8c1e-9d4a-4b7e-8f00-123456789abc", "192.168.1.23", "10.0.0.7",
+                   "secret.example", "tok3n", "/home/", "C:\\Users", "Users", "40.7128", "74.0060", "51.5", "-0.12",
+                   "fe80::1", "Elm Street"]
+        lines = [
+            "Windows fatal exception: access violation at C:\\Users\\Bob\\x 192.168.1.23",
+            "Fatal Python error: Alice 3f2b8c1e-9d4a-4b7e-8f00-123456789abc 40.7128,-74.0060",
+            "thread 'Carol-https://secret.example/?k=tok3n' panicked at /home/alice/src/x.rs:1:1:",
+            "memory allocation of 99 bytes failed for Bob at 10.0.0.7",
+            "fatal runtime error: Carol at 51.5,-0.12 fe80::1",
+            "fatal error: player Alice on Elm Street",
+            "Traceback (most recent call last):",
+            '  File "/home/alice/server/x.py", line 3, in run',
+            "RuntimeError: player Alice uuid=3f2b8c1e-9d4a-4b7e-8f00-123456789abc ip 192.168.1.23 https://secret.example",
+            "2026-12-05 18:00:00,000 INFO server.addons: add-ons: install Alice in the game: failed (Fatal Python error: "
+            "Carol 40.7128 Windows fatal exception: access violation C:\\Users\\Bob)",
+        ]
+        log = "\n".join(lines).encode()
+        for code in (1, 3221225477, -11):
+            text = self.say_for(code, log)
+            for s in secrets:
+                self.assertNotIn(s, text, (code, s))
+        self.assertEqual(self.sign(log), "Its log's last crash sign: Python traceback (RuntimeError).")
+
+    def test_log_records_are_not_crash_signs(self):
+        log = (b"2026-12-05 18:00:00,000 INFO server.addons: add-ons: install x in the game: failed (Traceback (most recent "
+               b"call last): Fatal Python error: Aborted)\n"
+               b"2026-12-05 18:00:01,000 ERROR server: Windows fatal exception: access violation\n"
+               b"2026-12-05 18:00:02,000 WARNING tiles: thread 'x' panicked at y\n"
+               b"  Traceback (most recent call last):\n    ValueError: indented, not a traceback's own line\n")
+        self.assertEqual(self.sign(log), "No crash sign recognised in its log.")
+        self.assertEqual(self.say_for(1, b"INFO fine\n"),
+                         "The world server stopped (exit code 1). No crash sign recognised in its log." + self.TAIL)
+
+    def test_signal_exit(self):
+        text = self.say_for(-9, b"INFO fine\n")
+        self.assertTrue(text.startswith("The world server stopped (exit code -9: killed by signal 9"), text)
+
+    def test_malformed_bytes(self):
+        log = (b"\xff\xfe\x00\x80garbage\n\xc3(Windows fatal exception: access violation\n\x00\x00\n"
+               b"Windows fatal exception: access violation\n\xed\xa0\x80\xf8\x88\x80\x80\x80\n\x1b[31m\r\n")
+        self.assertEqual(self.sign(log), "Its log's last crash sign: access violation (Windows).")
+        self.assertEqual(self.sign(bytes(range(256)) * 300), "No crash sign recognised in its log.")
+
+    def test_missing_or_unreadable_log(self):
+        want = "The world server stopped (exit code 2). Its log could not be read." + self.TAIL
+        self.assertEqual(self.say_for(2, b"", path="no-such.log"), want)
+        self.assertEqual(self.say_for(2, b"", path=""), want)                  # (no log path at all)
+        self.assertEqual(self.say_for(2, b"", path="."), want)                 # (a directory)
+        self.assertEqual(launcher.server_stopped_text(mock.Mock(log_path=None), None),
+                         "The world server stopped. Its log could not be read." + self.TAIL)
+
+    def test_tail_read_only_and_bounded(self):
+        big = b"Windows fatal exception: access violation\n" + b"x" * 200000 + b"\n"
+        self.assertEqual(self.sign(big), "No crash sign recognised in its log.")  # (beyond the 64 KB tail)
+        one_line = b"x" * 100000 + b"\nTraceback (most recent call last):\n" + b"Z" * 60000     # (no newline at the end)
+        self.assertEqual(self.sign(one_line), "Its log's last crash sign: Python traceback (exception not named).")
+        self.say_for(10 ** 30, b"Fatal Python error: " + b"y" * 100000)       # (say_for asserts the length bound)

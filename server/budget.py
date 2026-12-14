@@ -20,7 +20,14 @@ TINY_GB = 13.0              # ... and below this (an 8 or 12 GB PC) its smaller 
 # decoding them again (sampled on a Steam Deck, 2026-10-20)
 SMALL_DEM_TILES = 192       # decoded 512² float32 DEM tiles (1 MB each)
 SMALL_WALL_CELLS = 12       # cells of building walls for the street widths (roadwidth.WALL_CELLS, 48)
-SMALL_MAPDATA_MB = 160      # decoded map data layers (mapdata.MEM_MB, 256): a road tile's cells still fit
+SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 until 2026-12-10): a road tile's cells fit, and so
+                            # do the layers of the neighbouring ones. At 160 a cold Paris re-decoded 20,000 layers in 15 minutes
+                            # (a Steam Deck's decode_s 1,622 -> 739, settled -38 %; a PC small arm -43 %), at 384 the server's
+                            # peak the same (tq473 knee, 160/256/384/512: 512 only +300 MB for little more). The desktop tier
+                            # never keeps less (apply: max with it). Only a Steam Deck (14.8 GB) is measured: from SMALL_BIG_GB of RAM
+                            # (a machine of 13.0 up to, not including, 14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
+SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
+SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
 TINY_DEM_TILES = 128
 TINY_MAPDATA_MB = 128       # (a Baltimore road tile's cells: ~124 MB)
 SMALL_ROAD_PROCESSES = 2    # road-tile processes (earthd ROAD_PROCESSES; with one the road tiles never caught up)
@@ -419,7 +426,8 @@ def apply(is_small=None):
         dem.MEM_TILES = EMERGENCY_DEM_TILES if emergency else LEAN_DEM_TILES if leanest else \
             TINY_DEM_TILES if tiny else SMALL_DEM_TILES
         mapdata.MEM_MB = EMERGENCY_MAPDATA_MB if emergency else LEAN_MAPDATA_MB if leanest else \
-            TINY_MAPDATA_MB if tiny else SMALL_MAPDATA_MB
+            TINY_MAPDATA_MB if tiny else \
+            SMALL_MAPDATA_MB if gb is not None and gb >= SMALL_BIG_GB else SMALL_LOW_MAPDATA_MB
         roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
         import roads
         roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
@@ -447,17 +455,25 @@ def apply(is_small=None):
             farfield.TEX_DEFAULT[cells] = tuple(min(t, far_tex) for t in tex)
     else:
         sizes = desktop_sizes()
-        if sizes:           # (the desktop tier by the RAM limit: a 32 GB PC: ~315 DEM tiles, 160 MB of map data)
+        if sizes:           # (the desktop tier by the RAM limit: a 32 GB PC: ~315 DEM tiles, the small tier's 384 MB of map data at least)
             import dem
             import mapdata
             dem.MEM_TILES = min(dem.MEM_TILES, sizes[0])
-            mapdata.MEM_MB = sizes[1]       # (the limit's: 384 at the 24 GB cap, above the module's 256)
+            mapdata.MEM_MB = max(sizes[1], SMALL_MAPDATA_MB)    # (the limit's: 384 at the 24 GB cap; never below the small tier's)
         import dem
         if dem.MIRROR_ZSTD:     # (a packed mirror's tiles are each process's own: dem.PACKED_MEM_TILES)
             dem.MEM_TILES = min(dem.MEM_TILES, dem.PACKED_MEM_TILES)
     if os.environ.get("BNGE_DEM_MEM_TILES"):        # (A/B: decoded DEM tiles kept per process)
         import dem
         dem.MEM_TILES = int(os.environ["BNGE_DEM_MEM_TILES"])
+    if os.environ.get("BNGE_MAPDATA_MB"):           # (A/B: decoded map-data layers MB kept per process)
+        import mapdata
+        try:
+            mb = int(os.environ["BNGE_MAPDATA_MB"])
+        except ValueError:              # (malformed: ignored, the tier's value stays)
+            mb = 0
+        if mb > 0:
+            mapdata.MEM_MB = mb
     # every machine: a desktop's server held 13-17 GB in its eleven processes (1-1.5 GB a worker, mostly freed memory
     # its 40-65 threads' arenas kept), next to the game; a 32 GB PC with 4 cores swapped (GitHub #496, 2026-10-30)
     _malloc_small()
@@ -716,17 +732,33 @@ def maybe_shed(ceiling=True, collect=True):
     return True
 
 
+_jt = None      # (BNGE_JOBTRACE) the trace's module once a shed found it loaded: its flag tested, no lookup after
+
+
+def _jobtrace():
+    """The trace's module if it is loaded (budget imports nothing of the server's), kept for the next sheds."""
+    global _jt
+    _jt = sys.modules.get("jobtrace")
+    return _jt
+
+
 def _shed(mb, why, collect=True):
     """The registered caches dropped and the memory given back (maybe_shed, the idle shed). collect: a full garbage
     collection first (not in the server's own process: its event loop would wait for it)."""
     global shed_count
     import gc
     import logging
+    jt = _jt or _jobtrace()
+    if jt and jt.ON:                    # (BNGE_JOBTRACE, tq457: this shed, and the cells this process was planning)
+        jt.shed(why, mb)
     for fn in list(_shedders):
         try:
             fn()
         except Exception:
             pass
+    r = _retire
+    if r is not None and r[3] and r[0] == os.getpid():
+        r[2] = True                     # (a retire request met: answered by this shed, whatever its reason)
     if collect:
         gc.collect()
     trim()
@@ -876,6 +908,122 @@ def _tree_struct():
 # holds at least the target (the server's limit shared out by process) and SHED_FLOOR_MB, at most every ASKED_MIN_S.
 ASKED_MIN_S = 20.0
 _asked_seen = 0
+# ... and the processes of a replaced (retired) executor (memwatch: its pool sampled on another executor than before)
+# in RETIRE_SLOTS records after it, (pid, birth, time) each, newest over oldest: such a process still runs its queued
+# jobs for 40-90 s beside its replacement, holding all it had (1.4-1.6 GB at the peak of a small machine's first visit,
+# tq444); it drops its caches once, between jobs, as for the epoch above. The birth (proc_birth) is read with the
+# sample the executor was seen in, not when the request is written: a process given the pid since (the old one gone)
+# has another birth and never answers it. A request met is kept pending (over the floor later, a shed's cooldown)
+# until a shed has run in that process (_shed). Nothing of it with the shed controls off (shed_on).
+RETIRE_SLOTS = 16
+_retire_next = 0
+_retire = None              # this process's [pid, birth, answered, pending] (made again in a forked child: its pid)
+
+
+def shed_on():
+    """Whether any of the shed controls is on (SHED_MB, LOW_FREE_GB, TREE_MB): off, the retire requests are neither
+    tracked (memwatch) nor looked for (shed_asked)."""
+    return bool(SHED_MB or LOW_FREE_GB or TREE_MB)
+
+
+def _win_birth(pid, handle=None):
+    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None. handle: one the caller
+    holds open for it (a multiprocessing Process's sentinel: its pid not reused while open), read through, not closed."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE      # (64-bit handles)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    own = handle is None
+    h = k32.OpenProcess(0x1000, False, int(pid)) if own else int(handle)     # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        t = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+        if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+            return None
+        return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
+    finally:
+        if own:
+            k32.CloseHandle(h)
+
+
+def proc_birth(pid, handle=None):
+    """A process's birth, an int naming it with its pid (another process given the pid later has another), or None:
+    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time (through
+    handle when given: _win_birth)."""
+    try:
+        if sys.platform == "win32":
+            return _win_birth(pid, handle)
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            return int(fh.read().rsplit(b")", 1)[1].split()[19])     # (fields from the 3rd, after the name)
+    except Exception:
+        return None
+
+
+def _retire_struct():
+    """A retire record: pid, birth, time.time() of the write (a slot's size: _retire_at)."""
+    global _RETIRE_REC
+    if _RETIRE_REC is None:
+        import struct
+        _RETIRE_REC = struct.Struct("<qqd")
+        assert _RETIRE_REC.size == _tree_struct().size
+    return _RETIRE_REC
+
+
+_RETIRE_REC = None
+
+
+def _retire_at(k):
+    """Byte offset of retire record k in the block (after the slots and the watchdog's header)."""
+    return (TREE_SLOTS + 1 + k) * _tree_struct().size
+
+
+def shed_retired(procs):
+    """The server's main process: the processes of a replaced executor ((pid, birth) each, read with its sample;
+    a None birth skipped) are asked to drop their caches once, between jobs. False without the block."""
+    global _retire_next
+    shm = _tree_attach()
+    if shm is None:
+        return False
+    import time
+    st, now = _retire_struct(), time.time()
+    try:
+        for pid, birth in procs:
+            if birth is None:
+                continue
+            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), int(birth), now)
+            _retire_next += 1
+        return True
+    except Exception:
+        return False
+
+
+def _retired_ask(shm, mb):
+    """A worker: the reason when a record names it (its pid and birth: proc_birth) and no shed has run in it since it
+    met it (pending: _shed answers it) and it holds SHED_FLOOR_MB, else None."""
+    global _retire
+    pid = os.getpid()
+    r = _retire
+    if r is None or r[0] != pid:        # (first look, or forked: the parent's state is not this one's)
+        r = _retire = [pid, proc_birth(pid), False, False]
+    if r[2] or r[1] is None:
+        return None
+    if not r[3]:
+        st = _retire_struct()
+        try:
+            r[3] = any(p == pid and b == r[1]
+                       for p, b, _t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
+        except Exception:
+            return None
+        if not r[3]:
+            return None
+    if mb < SHED_FLOOR_MB:
+        return None                     # (kept: it may hold more after its next job)
+    return "its pool replaced: it finishes its jobs and exits"
 
 
 def shed_ask(target_mb):
@@ -896,21 +1044,22 @@ def shed_ask(target_mb):
 
 def shed_asked(mb):
     """A worker holding mb: the reason when the watchdog asked for a shed it has not answered and mb is over its
-    target, else None (the epoch is taken as seen either way)."""
+    target, else None (the epoch is taken as seen either way); or when its executor was replaced (_retired_ask)."""
     global _asked_seen
     shm = _tree_attach() if os.environ.get(TREE_ENV) else None
     if shm is None:
         return None
+    retired = _retired_ask(shm, mb) if shed_on() else None
     st = _tree_struct()
     try:
         epoch, target, _t = st.unpack_from(shm.buf, TREE_SLOTS * st.size)
     except Exception:
-        return None
+        return retired
     if epoch <= _asked_seen:
-        return None
+        return retired
     _asked_seen = epoch
     if mb < max(SHED_FLOOR_MB, target):
-        return None
+        return retired
     return f"the server over its memory limit, this process over {target:.0f} MB"
 
 
@@ -920,7 +1069,7 @@ def tree_init():
     global _tree_shm, _tree_owner
     try:
         from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1) * _tree_struct().size
+        size = (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size
         _tree_shm = shared_memory.SharedMemory(create=True, size=size)
         _tree_shm.buf[:size] = bytes(size)
         _tree_owner = True

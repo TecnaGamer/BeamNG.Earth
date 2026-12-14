@@ -15,7 +15,7 @@
 -- Grip (the user, 2026-11-26: "grip should follow the weather shown in game", "yes, plus deep-water aquaplaning"):
 -- the own model's wetness (the rain shown, not the snowstate, which winter.lua has itself) as a road condition, dry /
 -- damp / wet (M.gripCond), handed to winter.lua at its changes only (setShown: its ground-model retune, the wetter of it
--- and the real road, its AI margins); with the setting 'Wet roads' (weather.lua WET_GRIP) on, whether or not the wet
+-- and the real road, its AI margins); with the setting 'Wet road grip' (weather.lua WET_GRIP) on, whether or not the wet
 -- look is. The puddles shown (their alpha step) and the rain's water film go to aquaplane.lua (the player's car).
 --
 -- Not here: the city carriageways are terrain under the aerial photo (the layer bngEarthGroundAsphalt; winter
@@ -315,6 +315,7 @@ local known = nil         -- name -> class of the materials seen (nil: not scann
 local classes = {}        -- name -> class or false: M.classOf of every material name met (a rescan classifies new ones only)
 local timer, rescan = 0, 0
 local puddle = 0          -- the puddles' step applied
+local gripPuddle = 0      -- the puddles' step of the water the grip may use (puddleRefGrip: aquaplane.lua)
 local grip = nil          -- the grip condition handed to winter.lua (nil dry)
 local road, roadPlace = nil, nil    -- W1's road wetness shown (M.roadStep) and winter.place's place it is for
 M.writes, M.source = 0, 'none'
@@ -685,6 +686,12 @@ function M.update(dt, rainMmH, on, gripOn, src, env)
   local w, wsrc = M.wetOf(on, road, own)
   M.source = wsrc
   setPuddles(step or M.puddleStep(w))
+  -- (aquaplaning's water: the old look's server road wetness only while the server's rain film may set the grip,
+  -- winter.serverWet / weather.serverWetGrip; else the own model's, the rain shown. The puddles drawn keep the raw rows.
+  -- The new look's step is the wet state of the weather shown already. Codex r279-round2 P2)
+  local wm = package.loaded['beamngEarth/winter']
+  if step or road == nil or not (wm and wm.serverWet) or wm.serverWet() then gripPuddle = step or M.puddleStep(w)
+  else gripPuddle = M.puddleStep((M.wetOf(on, nil, own))) end
   local k = M.levelStep(w, level)
   if k ~= level then
     startLevel(k)
@@ -753,10 +760,13 @@ function M.roadWetness() return road end      -- (W1's road wetness shown, nil: 
 function M.grip() return grip end
 -- The puddles' alpha threshold shown now (255: none; aquaplane.lua's water depth in them).
 function M.puddleRefShown() return refOf(puddle) end
+-- The puddles' threshold of the water the grip may use (aquaplane.lua; 255: none): puddleRefShown's, but the old look's
+-- server road wetness left out while the server's rain film may not set the grip (a preset, a guest, Codex r279-round2).
+function M.puddleRefGrip() return refOf(math.min(gripPuddle, puddle)) end
 
 -- The level goes: nothing to restore (the materials load again with the next level); state cleared.
 function M.reset()
-  own, level, queue, orig, known, timer, rescan, puddle = 0, 0, nil, {}, nil, 0, 0, 0
+  own, level, queue, orig, known, timer, rescan, puddle, gripPuddle = 0, 0, nil, {}, nil, 0, 0, 0, 0
   classes = {}
   road, roadPlace = nil, nil
   look, horizon, env = nil, { timer = 0, city = nil, pending = nil }, nil   -- (the material and the level info load again)

@@ -22,9 +22,11 @@ import logging
 import os
 import shutil
 import threading
+import time
 
 import numpy as np
 
+import jobtrace
 import mapgeom
 
 log = logging.getLogger("earthd.roadlayercache")
@@ -185,6 +187,7 @@ def _unblob(table, raw):
 def load(d, want, stamp_of):
     """The Features kept in folder d under key want, or None. stamp_of(cell string) -> the stamp now of a neighbour
     cell's layer file (None: not there)."""
+    t0 = time.perf_counter() if jobtrace.ON else None
     try:
         with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
             got, head = fh.readline().rstrip("\n"), fh.read()
@@ -200,6 +203,8 @@ def load(d, want, stamp_of):
             return None
         f = decode(_unblob(head["arrays"], raw), head["meta"])
         os.utime(os.path.join(d, "ok"))             # (read: the last to go, as the mirror's)
+        if t0 is not None:
+            jobtrace.ms_rlc(time.perf_counter() - t0, head["size"])
         return f
     except FileNotFoundError:
         return None

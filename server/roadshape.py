@@ -1272,12 +1272,8 @@ def _cell_ground(store, key):
         rings = roadsmod.ground_parts(feats, i)
         if placed is not None and placed[i]:
             # (on the map's line, as the decks are: roads.BridgeProfiles._cell_entries' rule and its memo on the
-            # features, a pure function of them)
-            memo = feats.__dict__.setdefault("_unplaced_ground", {})
-            got = memo.get(i)
-            if got is None:
-                got = memo[i] = lanesections.unplaced(feats, i, rings)
-            rings = got
+            # features: roads.unplaced_ground)
+            rings = roadsmod.unplaced_ground(feats, i)
         if rings:
             out.append((str(feats.ids[i]), mapgeom.enu_rings(feats, store.frame, rings)))
     return out

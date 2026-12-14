@@ -584,12 +584,14 @@ def water_classes(frame, x0, y0, size, px, md):
     return np.asarray(im, np.uint8)
 
 
-def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None):
-    """(road_classes, water_classes) of a photo square: the snow's per-texel map knowledge (each None when unknown)."""
+def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None, pads=None):
+    """(road_classes, water_classes) of a photo square: the snow's per-texel map knowledge (each None when unknown).
+    pads: the gas station / bus yard / runway pads [(lat, lon)] drawn (a far tile's snapshot, earthd.Server.tile_pads:
+    the one its photo and keys have, tq276); None: the surface's own (surface.road_mask)."""
     import revisit
     road = water = None
     try:
-        road = road_classes(frame, x0, y0, size, px, surface, widths)
+        road = road_classes(frame, x0, y0, size, px, surface, widths, pads)
     except Exception as e:      # (the snow unplowed there: not kept, rule K)
         import logging
         logging.getLogger("earthd.snowcover").debug("snow road mask: %s: %s", type(e).__name__, e)
@@ -603,18 +605,18 @@ def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None):
     return road, water
 
 
-def road_classes(frame, x0, y0, size, px, surface, widths=None):
+def road_classes(frame, x0, y0, size, px, surface, widths=None, pads=None):
     """The road slot per texel (px x px uint8: 0 none, 1 + zone * 5 + class) of a photo over [x0, x0 + size]^2: with
     W3 (snowroad.ON) the carriageways by plow class and zone (snowroad.photo_mask), else PHOTO_ROAD_CLASS's lanes on
     all paved ground (surface.road_mask's carriageways, lots and pads, without the curb corners); None (no surface,
-    texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads)."""
+    texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads). pads: as masks'."""
     if surface is None:
         return None
     import snowroad
     if snowroad.ON:
-        return snowroad.photo_mask(frame, x0, y0, size, px, surface, widths)
+        return snowroad.photo_mask(frame, x0, y0, size, px, surface, widths, pads)
     import surface as surfacemod
-    m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False)
+    m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False, pads=pads)
     if m is None:
         return None
     return np.where(np.asarray(m) >= ROAD_MASK_ON, PHOTO_ROAD_CLASS, 0).astype(np.uint8)

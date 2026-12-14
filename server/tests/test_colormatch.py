@@ -930,14 +930,38 @@ class FieldScaleTest(unittest.TestCase):
             a = np.clip(0.5 + cls.d16[r:r + 512] / 2, 0, 1)[..., None]
             cls.raw[r:r + 512] = ds.to_srgb(cls.img[r:r + 512] * (1 + a * (GAIN - 1)))
 
+    @staticmethod
+    def ref_work(rgb, g, lut_in, lut_out):
+        """The reference workload of test_per_tile_cost, owned by the test (nothing in colormatch can change its cost):
+        apply's bulk per-pixel work on one tile (a LUT gather, the gain, the 16-bit LUT back, the gain-1 mask)."""
+        x = lut_in[rgb] * g
+        out = lut_out[np.minimum(x * 65535 + 0.5, 65535).astype(np.uint16)]
+        same = (g == 1).all(-1)
+        out[same] = rgb[same]
+        return out
+
     def apply16(self, timing=None):
         out = np.empty_like(self.raw)
         M = cm.MARGIN
         pad = np.pad(self.raw, ((M, M), (M, M), (0, 0)), mode="edge")
+        if timing is not None:
+            rng = np.random.default_rng(7)
+            ref_g = np.ones((256, 256, 3), np.float32)        # (gain 1 on one side, as a tile the feather ends in)
+            ref_g[:, 128:] = rng.uniform(0.7, 1.4, (256, 128, 3))
+            ref_luts = (((np.arange(256) / 255.0) ** 2.2).astype(np.float32),
+                        np.rint(np.linspace(0, 255, 65536)).astype(np.uint8))
         for ty in range(16):
             for tx in range(16):
                 t = self.raw[ty * 256:(ty + 1) * 256, tx * 256:(tx + 1) * 256]
                 mg = (lambda ty=ty, tx=tx: pad[ty * 256:ty * 256 + 256 + 2 * M, tx * 256:tx * 256 + 256 + 2 * M])
+                if timing is not None:
+                    # (the reference beside every tile, at the same moment: what this machine's numpy costs right now)
+                    ref = math.inf
+                    for _ in range(3):
+                        t0 = time.thread_time()
+                        self.ref_work(t, ref_g, *ref_luts)
+                        ref = min(ref, time.thread_time() - t0)
+                    timing.setdefault("ref", []).append(ref)
                 best = math.inf
                 for _ in range(3 if timing is not None else 1):
                     # (this thread's CPU time: apply is numpy in the calling thread. Wall time measured the machine's
@@ -1001,17 +1025,40 @@ class FieldScaleTest(unittest.TestCase):
     def test_per_tile_cost(self):
         """§7 test 9 (loose): < 10 ms of CPU per 256 px tile (the median; any one tile < 25 ms), unchanged tiles ~0.
         CPU time of the applying thread, not wall time: wall time failed the gates' loaded parallel passes (a max of
-        ~10.8 ms with medians of 7.9 / 3.6, 2026-11-05; a median of 11.6 ms in the mini PC lane)."""
+        ~10.8 ms with medians of 7.9 / 3.6, 2026-11-05; a median of 11.6 ms in the mini PC lane).
+        CPU time still depends on the machine: a slower CPU, or a loaded one (shared caches and memory bandwidth, the
+        SMT sibling), costs more for the same work (the band median 4.5 -> 7.5 ms here beside 4 busy loops, tq348). So
+        the limits hold as they are on a machine as fast as the dev PC, and grow with a reference workload timed beside
+        every tile (ref_work: owned by the test, so no change to colormatch moves it), but only up to SCALE_CAP: a 3x
+        slower apply (band median 11.8-13.1 ms alone, 13.3-18.8 beside 4 busy loops) fails at every allowed scale
+        even when the reference and the apply move differently. A reference beyond TOO_SLOW fails, saying so: no
+        verdict from a machine that busy, rather than limits loose enough to pass a regression.
+        This is an ABSOLUTE budget with a bounded load allowance (at most x1.1), as it always was: not a relative
+        regression detector. A 2x slower apply passes on this PC (band ~8 ms), and a 3x one would on a host 25% faster
+        (Codex r348b); catching those across hosts would need a relative bound, out of scope for this flake fix."""
         t = {}
         self.apply16(t)
+        self.check_per_tile(t)
+
+    REF_MS = 3.6        # ref_work per tile on the dev PC (Ryzen 7 5800XT): 3.0-3.3 ms idle, ~3.9 the game running
+    SCALE_CAP = 1.1     # the limits grow at most this much: 10 ms x 1.1 = 11, under a 3x apply's 11.8 at its fastest
+    TOO_SLOW = 2.0      # a reference over 7.2 ms (3.6 the most seen; ~4.2 expected with the game): too loaded to judge
+
+    def check_per_tile(self, t):
+        ref = 1000 * float(np.median(t.pop("ref")))
         ms = {k: 1000 * float(np.max(v)) for k, v in t.items()}
         med = {k: round(1000 * float(np.median(v)), 2) for k, v in t.items()}
-        print(f"\nper-tile ms at z16 (median): {med}, max {ms}")
-        self.assertLess(med["band"], 10.0)
-        self.assertLess(med.get("smooth", 0), 10.0)
-        self.assertLess(ms["band"], 25.0)
-        self.assertLess(ms.get("smooth", 0), 25.0)
-        self.assertLess(med.get("same", 0), 0.5)
+        scale = ref / self.REF_MS
+        grow = min(max(1.0, scale), self.SCALE_CAP)
+        print(f"\nper-tile ms at z16 (median): {med}, max {ms}; reference {ref:.2f} ms (x{scale:.2f}): "
+              f"limits x{grow:.2f}")
+        self.assertLess(scale, self.TOO_SLOW, f"the machine is too loaded (or slow) to judge a per-tile cost: the "
+                        f"reference work took {ref:.2f} ms a tile, {scale:.2f}x the dev PC's {self.REF_MS} ms")
+        self.assertLess(med["band"], 10.0 * grow)
+        self.assertLess(med.get("smooth", 0), 10.0 * grow)
+        self.assertLess(ms["band"], 25.0 * grow)
+        self.assertLess(ms.get("smooth", 0), 25.0 * grow)
+        self.assertLess(med.get("same", 0), 0.5 * grow)
 
 
 # --- 7. --colormatch off ----------------------------------------------------------------------

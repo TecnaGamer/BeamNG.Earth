@@ -1,5 +1,6 @@
 """buildings: footprints become closed walls and a roof, heights predicted where the data has none,
 deterministic, every triangle facing out."""
+import http.client
 import json
 import math
 import os
@@ -17,11 +18,73 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings as bld  # noqa: E402
 import cdae  # noqa: E402
+import revisit  # noqa: E402
 import threedmr  # noqa: E402
 
 
 def rect(x, y, w, d):
     return np.array([(x, y), (x + w, y), (x + w, y + d), (x, y + d)], np.float64)
+
+
+# --- reference: build_parts before PR #1693 (each building's coarse mesh built on its own and joined), kept verbatim to
+# check the batched coarse mesh gives the same bytes
+def _old_build_parts(specs_and_ground, lite=False, max_verts=bld.MAX_MESH_VERTS, with_lod=False):
+    parts, cur, cur_lite, n = [], [], [], 0
+    if not isinstance(specs_and_ground, (list, tuple)):
+        specs_and_ground = list(specs_and_ground)
+    prepared = None
+    if any(item[0].fr_house for item in specs_and_ground) and max_verts == bld.MAX_MESH_VERTS:
+        import francehouse_mesh
+        prepared = francehouse_mesh.prepared_parts(specs_and_ground, lite, with_lod, max_verts)
+
+    def flush():
+        if cur:
+            mesh = bld._concat(cur)
+            parts.append(mesh + (bld._concat(cur_lite) if cur_lite else None,) if with_lod and not lite else mesh)
+
+    for i, item in enumerate(specs_and_ground):
+        one = prepared[i][0] if prepared is not None else bld.build([item], lite)
+        if one is None:
+            continue
+        if cur and n + len(one[0]) > max_verts:
+            flush()
+            cur, cur_lite, n = [], [], 0
+        cur.append(one)
+        n += len(one[0])
+        if with_lod and not lite:
+            o = prepared[i][1] if prepared is not None else bld.build([item], lite=True)
+            if o is not None:
+                cur_lite.append(o)
+    flush()
+    return parts
+
+
+def _lod_corpus(cases, seed=1693):
+    """Fixed-seed tiles of rectangles and L shapes: mixed classes, heights, floors, roofs and ground."""
+    rng = np.random.default_rng(seed)
+    classes = ("", "house", "commercial", "industrial", "garage", "shed", "apartments", "office", "bridge", "church",
+               "retail", "school", "detached")
+    roofs = (None, "flat", "gabled", "hipped", "pyramidal", "skillion")
+    for _ in range(cases):
+        items = []
+        for k in range(int(rng.integers(1, 12))):
+            x, y = k * 40. + rng.uniform(-3., 3.), rng.uniform(-50., 50.)
+            w, d = rng.uniform(4., 30., 2)
+            ring = rect(x, y, w, d)
+            if rng.random() < .3:
+                ring = np.array([(x, y), (x + w, y), (x + w, y + d / 2), (x + w / 2, y + d / 2), (x + w / 2, y + d),
+                                 (x, y + d)], np.float64)
+            attrs = {"class": classes[int(rng.integers(len(classes)))]}
+            if rng.random() < .7:
+                attrs["height"] = float(rng.uniform(2.5, 40.))
+            if rng.random() < .4:
+                attrs["num_floors"] = int(rng.integers(1, 9))
+            roof = roofs[int(rng.integers(len(roofs)))]
+            if roof is not None:
+                attrs["roof_shape"] = roof
+            gmin = float(rng.uniform(-5., 5.))
+            items.append((bld.plan(ring, attrs, lat=35.0, lon=-85.0), gmin, gmin + float(rng.uniform(0., 2.))))
+        yield items
 
 
 class PolygonTest(unittest.TestCase):
@@ -977,6 +1040,58 @@ class SplitTest(unittest.TestCase):
             self.assertEqual(shape["names"][1:], [f"detail{int(bld.BLD_LOD_PX)}", "detail2"])
             self.assertEqual(len(shape["meshes"]), 2)
 
+    def test_batched_coarse_shape_matches_individual_meshes(self):
+        import shells
+
+        classes = ("house", "commercial", "industrial", "garage", "shed", "apartments", "office", "bridge")
+        items = [(bld.plan(rect(i * 30, 0, 20, 12), {"class": cls, "height": 12.3}, lat=35.0, lon=-85.0),
+                  -.4, .5) for i, cls in enumerate(classes)]
+        for watertight in (False, True):
+            with self.subTest(watertight=watertight), mock.patch.object(shells, "ON", watertight):
+                expected = bld._concat([bld.build([item], lite=True) for item in items])
+                with mock.patch.object(bld, "build", wraps=bld.build) as build:
+                    (part,) = bld.build_parts(items, with_lod=True)
+                coarse_calls = [call for call in build.call_args_list if call.kwargs.get("lite") is True]
+                self.assertEqual(len(coarse_calls), len(items) if watertight else 1)
+                for i, (before, after) in enumerate(zip(expected, part[6])):
+                    if i == 4:  # material names
+                        self.assertEqual(before, after)
+                    else:
+                        self.assertEqual((before.shape, before.dtype), (after.shape, after.dtype))
+                        self.assertEqual(before.tobytes(), after.tobytes())
+
+    def _same_part(self, new, old):
+        self.assertEqual(len(new), len(old))
+        for i, (a, b) in enumerate(zip(new, old)):
+            if i == 4:                                      # (the material list)
+                self.assertEqual(a, b)
+            elif i == 6 and (a is None or b is None):       # (no coarse mesh)
+                self.assertIs(a, b)
+            elif i == 6:
+                self._same_part(a, b)
+            else:
+                self.assertEqual((a.shape, a.dtype), (b.shape, b.dtype), i)
+                self.assertEqual(a.tobytes(), b.tobytes(), i)
+
+    def test_build_parts_equal_the_old_per_building_coarse_meshes(self):
+        # PR #1693 batched coarse (LOD) meshes: the same parts, bytes and dtypes as joining each building's own,
+        # with the parts split by the vertex budget too; watertight shells keep the per-building path
+        import shells
+
+        for watertight, cases in ((False, 40), (True, 6)):
+            for case, items in enumerate(_lod_corpus(cases, seed=1693 + watertight)):
+                with self.subTest(watertight=watertight, case=case), mock.patch.object(shells, "ON", watertight):
+                    one = bld.build(items)
+                    budgets = [bld.MAX_MESH_VERTS] + ([max(1, len(one[0]) // 3)] if one is not None else [])
+                    for max_verts in budgets:
+                        new = bld.build_parts(items, max_verts=max_verts, with_lod=True)
+                        old = _old_build_parts(items, max_verts=max_verts, with_lod=True)
+                        self.assertEqual(len(new), len(old))
+                        for a, b in zip(new, old):
+                            self._same_part(a, b)
+                        self.assertEqual(len(bld.build_parts(items, lite=True, max_verts=max_verts)),
+                                         len(_old_build_parts(items, lite=True, max_verts=max_verts)))
+
 
 def _round(x, y, r=15.0, n=48):
     a = np.linspace(0, 2 * np.pi, n, endpoint=False)
@@ -1755,6 +1870,30 @@ class OverRoadTest(unittest.TestCase):
 
             _items, custom_none = bld.road_tile_items(self.f, 0, 0, MD(), ground, cache_dir=None)
             self.assertEqual(custom_none, [], "no cache_dir: geo-search skipped")
+
+    def test_a_model_whose_info_failed_faults_the_tile(self):
+        # (tq515: model_position raising - its 3dmr.eu record not fetched or unusable, a reply cut short - leaves the
+        # model out of this tile, as before, and the tile built without it is not kept: revisit.fault, built again)
+        b = Feats(["H"], [self.ll(100, 100, 12, 10)], **{"class": ["house"], "height": [6.0]})
+
+        class MD:
+            def cell(self, key, layers=None, kind=None):
+                return type("C", (), {"layers": {"buildings": b}})()
+
+        mlat, mlon, _ = self.f.enu_to_geodetic(50.0, 60.0, 0.0)
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        for err in (ValueError("3dmr info 24: not a usable record"), http.client.IncompleteRead(b"<osm", 4096)):
+            def model_position(mid, cache_dir, iface=None, timeout=30.0):
+                if mid == 24:
+                    raise err
+                return (float(mlat), float(mlon), False, "api")
+
+            with self.subTest(err=err), tempfile.TemporaryDirectory() as d, \
+                    mock.patch("threedmr.region_ids", return_value=[24, 25]), \
+                    mock.patch("threedmr.model_position", side_effect=model_position), revisit.scope() as sc:
+                _items, custom = bld.road_tile_items(self.f, 0, 0, MD(), ground, cache_dir=d)
+            self.assertEqual([c["id"] for c in custom], [25])
+            self.assertFalse(sc.complete)
 
     def test_geotile_box_owns_its_buildings(self):
         # (tile_buildings' own=: a geotile's quad overlaps its neighbours' bounding boxes; without its exact ownership a
@@ -3266,6 +3405,74 @@ class ModelBridgeAlignTest(unittest.TestCase):
         self.assertEqual(got[0]["source"], "api")
         self.assertIs(got[1], custom[1])
         self.assertIs(got[2], custom[2], "a player's own model stays where they put it")
+
+    def test_align_of_a_short_roads_cell_is_not_kept_for_the_next_tile(self):
+        """tq533: two tiles in one worker process. Tile 1 reads the model's roads cell short (a parquet stand-in,
+        its fault said as mapdata._cell_collect says it; a row replayed short in the level ranges; a stand-in or
+        short-marked layer); its alignment is returned, its fault in its build's scope, but not kept in _ALIGN_MEMO:
+        tile 2, its roads whole, gets the clean alignment, its build complete. Before, tile 2 took tile 1's from the
+        memo with no fault (the degraded position baked into kept bytes)."""
+        import time
+        import geodesy
+        f = geodesy.EnuFrame(-31.9635, 115.8469)
+        key = (54, -31.9631, 115.8479)
+        clean = np.c_[np.arange(-82.0, 119.0, 4.0) + 100.0, np.full(51, 50.0)]      # (18 m on along the deck)
+
+        class Layer:
+            pass
+
+        def standin_cell(_k):           # (mapdata._cell_collect: a _bnge_fallback layer, revisit.fault(here=True))
+            lay = Layer()
+            lay.__dict__["_bnge_fallback"] = time.monotonic()
+            revisit.fault(here=True)
+            return lay
+
+        def lidar_cell(_k):             # (a roads layer on the lidar rule: fault(lidar=True))
+            lay = Layer()
+            lay.__dict__["_lidar_rule"] = True
+            revisit.fault(lidar=True)
+            return lay
+
+        def unsaid_standin(_k):         # (a stand-in whose fault was said elsewhere: its mark alone)
+            lay = Layer()
+            lay.__dict__["_bnge_fallback"] = time.monotonic()
+            return lay
+
+        def unsaid_short(_k):           # (a layer marked short, roads._mark)
+            lay = Layer()
+            lay.__dict__["_bnge_short"] = [time.monotonic()]
+            return lay
+
+        def replayed_lines(_frame, _layers, _box):      # (a short row replayed in level_ranges: roads._replay)
+            revisit.fault(here=True)
+            return []
+
+        cases = [("stand-in", standin_cell, None), ("lidar rule", lidar_cell, None),
+                 ("short row", lambda k: Layer(), replayed_lines), ("stand-in mark", unsaid_standin, None),
+                 ("short mark", unsaid_short, None)]
+        for name, cell1, lines1 in cases:
+            with self.subTest(name):
+                bld._ALIGN_MEMO.clear()
+                with mock.patch.object(bld, "mapped_bridge_lines",
+                                       side_effect=lines1 or (lambda *_a: [])):        # (short: no bridge seen)
+                    with revisit.scope() as b1:
+                        x1, y1 = bld.bridge_align(f, self.FP, (100.0, 50.0), key, cell1)
+                self.assertAlmostEqual(x1, 100.0, delta=0.01, msg="tile 1: its degraded answer returned")
+                if name in ("stand-in", "lidar rule", "short row"):
+                    self.assertFalse(b1.complete, "tile 1: its fault in its build's scope")
+                kept1 = dict(bld._ALIGN_MEMO)
+                with mock.patch.object(bld, "mapped_bridge_lines", return_value=[clean]):
+                    with revisit.scope() as b2:
+                        x2, y2 = bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: Layer())
+                self.assertAlmostEqual(x2, 118.0, delta=1.0, msg="tile 2: the clean alignment")
+                self.assertAlmostEqual(y2, 50.0, delta=0.5)
+                self.assertEqual(kept1, {}, "tile 1's short alignment not kept")
+                self.assertTrue(b2.complete)
+                self.assertEqual(len(bld._ALIGN_MEMO), 1, "tile 2's clean alignment kept")
+                with mock.patch.object(bld, "mapped_bridge_lines", return_value=[]) as lines:
+                    self.assertEqual(bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: Layer()), (x2, y2))
+                    self.assertEqual(lines.call_count, 0, "tile 3 takes tile 2's from the memo")
+        bld._ALIGN_MEMO.clear()
 
     def test_a_footbridge_s_ends_on_the_ground_when_no_road_crosses(self):
         """Perth's Elizabeth Quay Bridge (id 55): no road bridge under it, its deck was leaned onto the ground at its

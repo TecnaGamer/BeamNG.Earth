@@ -902,7 +902,9 @@ class ServerMessagesTest(test_server.ServerHarness):
         b = until(lambda m: m["type"] == "anchor_ready")
         c.send({"type": "commit_anchor", "anchorId": b["anchorId"]})
         c.send({"type": "commit_terrain", "anchorId": b["anchorId"], "cx": 0, "cy": 0})
-        self.pose(b["anchorId"], 0, 0)
+        # (held: as the mod sends farfield.heldAnchors() in every pose, the server keeps the first anchor's files, whose
+        # textures are read below; without it the harness's 0.5 s prune_delay raced the reading, tq371)
+        self.pose(b["anchorId"], 0, 0, held=[aid])
         until(lambda m: m["type"] == "far_done" and m["anchorId"] == b["anchorId"], 120)
         seen += c.drain(0.3)
         kinds = {m["type"] for m in seen}

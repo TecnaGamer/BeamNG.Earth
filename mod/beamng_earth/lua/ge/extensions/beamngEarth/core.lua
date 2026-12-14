@@ -399,7 +399,9 @@ local function loadBlock(tr, aid)
   if warn then warnOnce('height', 'terrain height scale: ' .. warn) end
   local layers = (type(tr.layers) == 'table' and type(tr.materials) == 'table')
     and { masks = tr.layers, materials = tr.materials } or nil -- server --surface on (surface.py)
-  if layers then groundcover.ensure() end
+  -- (the bush state follows the block only once it is installed: a failed import keeps the block in use and its floor)
+  local bushWas = groundcover.layerState()
+  if layers then groundcover.ensure(layers.materials) end
   -- Detail mode: the block's photo (server write_base; or its stand-in, write_quick_base: the far tiles' textures of
   -- its ground), else the level's flat base (false). nil (left as it was) kept the block before's photo on the
   -- materials, drawn on this block where it had moved: the ground of 128 m or more away, its painted roads beside the
@@ -418,6 +420,7 @@ local function loadBlock(tr, aid)
   local ter = M.TER_SWAP and type(tr.ter) == 'string'
   if ter and terrain.swap(tr.ter, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize)) then
     M._rewetDrop(tr.ter)
+    if not layers then groundcover.leaveLayers() end
     st.blockLoads = (st.blockLoads or 0) + 1      -- (M.groundSerial)
     roads.terrainSwapped()      -- its collision follows by itself next frame: no other rebuild meanwhile
     groundcover.afterBlockChange()
@@ -432,9 +435,12 @@ local function loadBlock(tr, aid)
   -- every block import / move drops all the grass on it; rebuild it before this frame is drawn
   groundcover.afterBlockChange()
   if ok then
+    if not layers then groundcover.leaveLayers() end
     st.blockLoads = (st.blockLoads or 0) + 1
     M._blockPhotoInstalled(base)
     st.blockMsg = tr
+  else
+    groundcover.restoreLayers(bushWas)
   end
   return ok, err
 end
@@ -753,7 +759,9 @@ local function finishRebase()
   local oldAnchor = st.anchor
   st.anchor, st.anchorId, st.anchorKey = rb.newAnchor, msg.anchorId, msg.anchorKey
   st.koppen = tonumber(msg.koppen) or st.koppen    -- (a rebase nearby: the same climate when not sent)
-  if type(msg.leaf) == 'table' then st.leaf = msg.leaf end
+  -- the leaf calendar: every anchor_ready carries it while the server's BNE_LEAF_CYCLE is on; a rebase that lacks it (its
+  -- lookup failed) keeps the one taken, a resync (a new server session, perhaps restarted with Leaf cycle off) does not
+  if type(msg.leaf) == 'table' then st.leaf = msg.leaf elseif rb.purpose == 'resync' then st.leaf = nil end
   st.anchorSession, st.resync = st.sessionId, false
   mpanchor.announceOwn(st.anchor.lat, st.anchor.lon)
   M._apiRebased(oldAnchor, rb.purpose)
@@ -1381,7 +1389,8 @@ local function onMessage(msg)
     M._memoryInfo = nil
     -- (the settings page's "Restart world server": the server's start-time values went with it; a restart under way
     -- now waits for the new server, srvrestart.lua)
-    st.startSettings, st.startFixed, st.restartable = nil, nil, false
+    -- (a user-folder mismatch is the connection's: the next server may use the game's folder, Codex r279-flip3 #4)
+    st.startSettings, st.startFixed, st.restartable, st.userDirMismatch = nil, nil, false, nil
     M._srvrestart.disconnected(M._restart, st.clock)
     M._relpin.disconnected(M._relpinState)     -- (a level started from now on is pinned by the next server's hello)
     st.serverNote, st.serverNoteDetail, st.terrainErrorAt = nil, nil, nil
@@ -3063,9 +3072,9 @@ function M._psum.sample()
   if okS and sc then s.buildings = sc.buildings; loaded.roadTiles = sc.tiles; loaded.buildings = sc.buildings end
   local okR, rs = pcall(roads.status)
   if okR and rs then s.roadsQueued = (rs.queued or 0) + (rs.walksQueued or 0); loaded.farBuildings = rs.farBuildings end
-  local okT, ts = pcall(trees.status)
-  if okT and ts then loaded.trees = ts.items end
-  local okF, fs = pcall(farfield.stats)
+  local okT, items = pcall(trees.itemCount)
+  if okT then loaded.trees = items end
+  local okF, fs = pcall(farfield.brief, true)
   if okF and fs then loaded.farTiles = fs.live end
   local P = rawget(_G, 'beamngEarth_parking') or package.loaded['beamngEarth/parking']
   local okP, ps = pcall(function() return P and P.status() end)
@@ -3643,7 +3652,10 @@ end
 -- The state the connection holds, kept over a level's start / end (resetState): the hello comes at the main menu, so
 -- the server's start-time settings and its restart capability (the settings page's "Restart world server") must
 -- outlive the level that starts after it, or the page never offers the button (the user, 2026-11-15).
-M._CONN_KEYS = { 'sessionId', 'nextRequestId', 'mapPort', 'startSettings', 'startFixed', 'restartable' }
+-- (userDirMismatch: the server's profile mismatch is the connection's, as its restart capability: a level start on the
+-- same socket keeps it; a disconnect clears it, core's onDisconnect. Codex r279-round2 P2)
+M._CONN_KEYS = { 'sessionId', 'nextRequestId', 'mapPort', 'startSettings', 'startFixed', 'restartable',
+  'userDirMismatch' }
 function M._resetKeepingConnection()
   local keep = {}
   for _, k in ipairs(M._CONN_KEYS) do keep[k] = st[k] end
@@ -4024,6 +4036,14 @@ function M.serverHello()
   return c
 end
 
+-- The once-per-second drive sample needs only these fields. Full snapshots stay at the profile endpoints.
+function M.profileSample()
+  local p, far = st.player, farfield.brief(true)
+  far.done = nil
+  return { lat = p and p.lat, lon = p and p.lon, far = far, trees = trees.itemCount(),
+    sea = sea.status().tiles, pacerWait = M._pacer.stats().wait }
+end
+
 function M.status()
   return dumps({ net = net.state(), lastError = net.lastError, session = st.sessionId, active = st.active,
     inOurLevel = st.inOurLevel, nearVisual = nearVisual, rawView = rawView, terrainRendered = terrain.isRenderEnabled(),
@@ -4333,6 +4353,9 @@ function M.restartServer()
   if not st.restartable then
     return false, 'this world server was not started by the BeamNG.Earth app: restart it by hand'
   end
+  -- (the server reads a different user folder's settings file: a restart would start it with that file again, so a
+  -- choice made here stays pending; close the game and BeamNG.Earth and start again, Codex r277 #6)
+  if st.userDirMismatch then return false, M.RELAUNCH_TEXT end
   -- (the key the server wrote in our own folder: only the game can ask, server srvrestart.write_key)
   local key = M.restartKey()
   if not key then
@@ -4343,13 +4366,29 @@ function M.restartServer()
   log('I', 'beamngEarth', 'world server restart asked (the settings page)')
   return true
 end
--- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's; order: theirs),
--- whether the button can be offered, and a restart under way.
-function M.restartState(values, order)
+M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.'
+-- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's, as in effect;
+-- order: theirs; needs: settings.NEEDS),
+-- whether the button can be offered (never while this connection's server reads another user folder's settings file:
+-- the page shows relaunch, the full relaunch it needs; restartServer refuses too, Codex r279-flip3 #4), and a restart
+-- under way.
+function M.restartState(values, order, needs)
   local r, sr = M._restart, M._srvrestart
   local mem = M._memoryInfo
-  return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed),
-    restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil,
+  -- (fixedParents: each needed switch the page cannot change (hello.startFixed) -> its running value: the page shows a
+  -- dependent row by it, not by the saved choice; srvrestart.pending compares alike, Codex r279-round2 P2)
+  local fp = {}
+  for _, k in pairs(type(st.startFixed) == 'table' and st.startFixed or {}) do
+    for _, need in pairs(needs or {}) do
+      if need == k and type(st.startSettings) == 'table' and type(st.startSettings[k]) == 'boolean' then
+        fp[k] = st.startSettings[k]
+      end
+    end
+  end
+  return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
+    fixedParents = fp,
+    restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
+    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end

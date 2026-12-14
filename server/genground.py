@@ -441,6 +441,11 @@ def tree_floor(frame, x0, y0, size, px, veg, missing):
             continue
         try:
             cells.append(veg.cell(k))
+            short = getattr(veg, "is_short", None)
+            if short is not None and short(k) and not gave_up(k, TREES_LAYER):
+                # (built short of an input: drawn, and the photo pending (GEN_PENDING) until it is built again, past
+                # vegetation.SHORT_RETRY_S, data_ready's ask; Codex r384-vegkey r2 P2)
+                missing.append((k, TREES_LAYER))
         except Exception as e:  # (unreadable: as not built)
             log.debug("genground: trees of %s: %s: %s", k, type(e).__name__, e)
             missing.append((k, TREES_LAYER))

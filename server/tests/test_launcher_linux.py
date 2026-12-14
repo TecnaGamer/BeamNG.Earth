@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -647,9 +648,13 @@ class WaitForGameTest(unittest.TestCase):
         GAME_RESTART_WINDOW_S and is gone was closed: GAME_CLOSED_S (the launcher sat 30 s after the player closed)."""
         for runs, want in ((10, launcher.GAME_GONE_S), (600, launcher.GAME_CLOSED_S)):
             clock = [0.0]
+            me = threading.get_ident()
 
             def fake_sleep(s):
-                clock[0] += 1.0
+                # (time.sleep is patched for the whole process: only this thread's sleeps move the clock, not a
+                # stray thread an earlier test left running, the train-8 gate's 261 s)
+                if threading.get_ident() == me:
+                    clock[0] += 1.0
             with self.subTest(runs=runs), mock.patch.object(launcher, "IS_WIN", False), \
                     mock.patch.object(launcher.time, "monotonic", side_effect=lambda: clock[0]), \
                     mock.patch.object(launcher.time, "sleep", side_effect=fake_sleep), \

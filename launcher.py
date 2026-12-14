@@ -732,17 +732,23 @@ def ground_square_setting(user_dir, settings=None):
 def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py: the BNE_* build switches the player turned
     on) into env, the server's environment, before it starts: its modules read them at import, in every process alike.
-    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); one set by hand
-    stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
+    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); a default-on switch
+    (experimental.DEFAULT_ON) adds its on-values unless the file says off; one set by hand stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
         ids = experimental.apply(env, user_dir, d=settings)
-    except Exception as e:      # (an unreadable file: the defaults)
-        say(f"The experimental settings were not read ({type(e).__name__}: {e}); they stay off.")
-        return []
+    except Exception as e:      # (an unreadable file: the defaults, the default-on switches too)
+        say(f"The experimental settings were not read ({type(e).__name__}: {e}); the defaults apply.")
+        try:
+            import experimental
+            experimental.apply_defaults(env)
+            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
+        except Exception as e2:     # (experimental itself not importable: nothing can apply them)
+            say(f"The experimental switches could not be set up ({type(e2).__name__}: {e2}); they are all off.")
+            return []
     if ids:
         say("Experimental features on (the settings page): " + ", ".join(ids))
     return ids
@@ -1592,11 +1598,34 @@ def sandboxed_game(exe):
                for p in ((".var", "app"), ("snap",)))
 
 
+def gcpatch_stale_source(lib):
+    """In a source checkout: the newest tools/gcpatch/bngearth_*.c / .h modified after `lib` (a library built before
+    its sources changed), else None. A bundle's library (ROOT/gcpatch, built by the release workflow) is never
+    stale. (2026-12-05: a 2026-11-14 build left in tools/gcpatch/build reported texkeep and terfast "not applied" on
+    the very game build the current signatures match; the 1.11.1 plan's P1 chased a signature drift that was not there.)"""
+    src_dir = os.path.join(ROOT, "tools", "gcpatch")
+    if os.path.dirname(os.path.dirname(lib)) != src_dir:
+        return None
+    try:
+        built = os.path.getmtime(lib)
+        srcs = [os.path.join(src_dir, n) for n in os.listdir(src_dir)
+                if n.startswith("bngearth_") and n.endswith((".c", ".h"))]
+        newest = max(((os.path.getmtime(p), p) for p in srcs), default=None)
+    except OSError:
+        return None
+    return newest[1] if newest and newest[0] > built else None
+
+
 def gcpatch_lib():
     """A copy of the gcpatch library outside the bundle (an AppImage's files go when it closes), or None."""
     for src in (os.path.join(ROOT, "gcpatch", GCPATCH_NAME),
                 os.path.join(ROOT, "tools", "gcpatch", "build", GCPATCH_NAME)):
         if os.path.isfile(src):
+            stale = gcpatch_stale_source(src)
+            if stale:          # (said, not refused: the old build may still be what a test wants)
+                problem(f"The engine patch library {src} is older than its source {os.path.basename(stale)}: its "
+                        "status lines may not describe the current code.",
+                        "Rebuild it: sh tools/gcpatch/build.sh")
             dst = os.path.join(data_dir(), "gcpatch", GCPATCH_NAME)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if not os.path.isfile(dst) or open(dst, "rb").read() != open(src, "rb").read():
@@ -2473,6 +2502,121 @@ def game_launcher_running():
     return '"BeamNG.drive.exe"' in (r.stdout or b"").decode("utf-8", errors="replace")
 
 
+# The world server's stop line names what its log shows of a crash with a label from these tables, never the log's own
+# text (it can hold player names, paths, places, addresses, ids). Only lines that start the way a crash report starts
+# count (never a log record: those start with their time), from the log's last 64 KB.
+_LOG_TAIL = 64 * 1024
+_WIN_FATAL = ("access violation", "stack overflow", "int divide by zero", "float divide by zero", "float overflow",
+              "page error", "in page error", "illegal instruction")     # (Python's faulthandler on Windows)
+_PY_FATAL = ("Segmentation fault", "Aborted", "Bus error", "Floating-point exception", "Floating point exception",
+             "Illegal instruction")                                    # (Python's faulthandler on Linux)
+_NTSTATUS = {0xC0000005: "access violation (Windows)", 0xC00000FD: "stack overflow (Windows)",
+             0xC0000409: "fast fail (Windows)", 0xC0000017: "out of memory (Windows)",
+             0xC0000374: "heap corruption (Windows)", 0xC000013A: "stopped by Ctrl+C (Windows)"}
+_KNOWN_EXCEPTIONS = frozenset(
+    {n for n, v in vars(__import__("builtins")).items() if isinstance(v, type) and issubclass(v, BaseException)} | {
+        "sqlite3.OperationalError", "sqlite3.DatabaseError", "sqlite3.IntegrityError", "sqlite3.ProgrammingError",
+        "urllib.error.URLError", "urllib.error.HTTPError", "http.client.HTTPException", "ssl.SSLError",
+        "json.decoder.JSONDecodeError", "struct.error", "zlib.error", "duckdb.IOException", "duckdb.OutOfMemoryException",
+        "duckdb.InvalidInputException", "duckdb.InternalException", "numpy.core._exceptions._ArrayMemoryError",
+        "numpy._core._exceptions._ArrayMemoryError", "pyarrow.lib.ArrowInvalid", "pyarrow.lib.ArrowMemoryError"})
+_OOM_EXCEPTIONS = ("MemoryError", "_ArrayMemoryError", "OutOfMemoryException", "ArrowMemoryError")
+_TRACEBACK = "Traceback (most recent call last):"
+_TRACEBACK_OWN = ("Traceback (", "During handling of the above exception", "The above exception was the direct cause")
+
+
+def _exception_label(lines, i):
+    """The label of the traceback whose header is lines[i]: its exception's class name when that is a known one."""
+    for line in lines[i + 1:]:
+        if not line or line[0].isspace() or line.startswith(_TRACEBACK_OWN):
+            continue
+        name = line.split(":", 1)[0].rstrip()
+        if name not in _KNOWN_EXCEPTIONS:         # (a fixed set: only its names are ever shown)
+            break
+        if name.endswith(_OOM_EXCEPTIONS):
+            return f"out of memory (Python {name.rsplit('.', 1)[-1]})"
+        return f"Python traceback ({name})"
+    return "Python traceback (exception not named)"
+
+
+def _crash_label(lines, i):
+    """The label of lines[i] when it starts a crash report, else None."""
+    line = lines[i].rstrip()
+    if line.startswith(_TRACEBACK):
+        return _exception_label(lines, i)
+    if line.startswith("Windows fatal exception:"):
+        kind = line.split(":", 1)[1].strip()
+        if kind in _WIN_FATAL:
+            return f"{kind} (Windows)"
+        m = re.fullmatch(r"code 0x([0-9a-fA-F]{8})", kind)
+        return _NTSTATUS.get(int(m.group(1), 16) if m else None, "unrecognised Windows exception")
+    if line.startswith("Fatal Python error:"):
+        kind = line.split(":", 1)[1].strip()
+        return f"Python fatal error: {kind}" if kind in _PY_FATAL else "Python fatal error"
+    if re.match(r"thread '.*' (?:\(\d+\) )?panicked at", line):
+        return "Rust panic"
+    if re.match(r"memory allocation of \d+ bytes failed", line):
+        return "out of memory (Rust allocation failed)"
+    if line.startswith("fatal runtime error:"):
+        return "Rust fatal runtime error"
+    if re.match(r"(?i)fatal error\b", line):
+        return "fatal error"
+    return None
+
+
+def log_crash_sign(path):
+    """(readable, label): the label of the last crash report in a server log's last 64 KB (None when none is
+    recognised); readable False when the log cannot be read. Never any of the log's text."""
+    if not path:
+        return False, None
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            start = max(0, f.tell() - _LOG_TAIL)
+            f.seek(max(0, start - 1))
+            data = f.read(_LOG_TAIL + (1 if start else 0))
+    except (OSError, TypeError, ValueError):
+        return False, None
+    if start:               # (the tail's first line from its start only: a clipped one could look like a header)
+        cut = data.find(b"\n")
+        data = data[cut + 1:] if cut >= 0 else b""
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        label = _crash_label(lines, i)
+        if label:
+            return True, label
+    return True, None
+
+
+def exit_code_label(code):
+    """What a world server exit code says by itself (killed by a signal, a Windows crash status), or None."""
+    if not isinstance(code, int):
+        return None
+    if code < 0:
+        try:
+            return f"killed by signal {-code} ({signal.Signals(-code).name})"
+        except ValueError:
+            return f"killed by signal {-code}"
+    return _NTSTATUS.get(code)
+
+
+def server_stopped_text(server, code):
+    """The console line for a world server that exited by itself: its exit code and the kind of its log's last crash
+    report (a fixed label: log_crash_sign)."""
+    text = "The world server stopped"
+    if code is not None:
+        why = exit_code_label(code)
+        text += f" (exit code {code}{': ' + why if why else ''})"
+    readable, label = log_crash_sign(getattr(server, "log_path", None))
+    if not readable:
+        text += ". Its log could not be read."
+    elif label:
+        text += f". Its log's last crash sign: {label}."
+    else:
+        text += ". No crash sign recognised in its log."
+    return text + " See its log for details; restart BeamNG.Earth to reconnect."
+
+
 def wait_for_game(proc, server=None):
     """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
     deadline = time.monotonic() + GAME_START_S
@@ -2480,8 +2624,9 @@ def wait_for_game(proc, server=None):
     started, dialog_seen, said = False, False, False
     gone_since = dialog_closed_since = first_seen = None
     while True:
-        if server is not None and server.poll() is not None:
-            say("The world server stopped. See its log for details; restart BeamNG.Earth to reconnect.")
+        code = server.poll() if server is not None else None
+        if server is not None and code is not None:
+            say(server_stopped_text(server, code))
             return False
         now = time.monotonic()
         direct_alive = proc is not None and proc.poll() is None

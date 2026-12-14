@@ -23,6 +23,15 @@ OSRM_URL = "https://routing.openstreetmap.de/routed-car/route/v1/driving/{coords
 # Waypoints between the start and the destination (GitHub #935 / #886: a charging stop, a route with several stops):
 # OSRM's own intermediate coordinates, at most MAX_VIA of them (one request for the whole trip, the FOSSGIS fair use).
 MAX_VIA = 10
+# The most an OSRM answer may be, on the wire and decoded (netfetch.Fetcher.get max_bytes), checked before any JSON
+# decode: a larger one is refused (netfetch.TooLarge) and the route fails like any other fetch failure, not asked
+# again. Before, a gzip answer could decode to 256 MiB (netfetch.GZIP_MAX_BYTES) and a plain one had no limit (Codex
+# r323 P1-1). Sizes (estimates, not measured with this URL): NY->LA, 4,497 km with 34,642 vertices and 1,747
+# intersections (docs/research/2026-10-10-long-distance-gps.md), is ~1.9 MB as geojson (the vertices twice: overview
+# and steps) = ~0.4 KB/km; an 8.6 km Paris route is 36 KB = 4.1 KB/km. 16 MiB (the user's choice)
+# is ~40,000 km of route at the NY->LA density but only ~4,100 km at the Paris (dense city) density; NY->LA itself
+# is ~1.9 MB, far under it.
+OSRM_MAX_BYTES = 16 * 1024 * 1024
 SIMPLIFY_M = 4.0
 MAX_POINTS = 6000
 ATTRIBUTION = "Routing: OSRM (FOSSGIS), data (c) OpenStreetMap contributors (ODbL)"
@@ -383,9 +392,11 @@ def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=
 def _osrm(lat0, lon0, lat1, lon1, net, bearing, via=()):
     if bearing is not None:
         try:
-            return parse(json.loads(net.get(url(lat0, lon0, lat1, lon1, bearing, via), kind="demand")
-                                    .body.decode("utf-8")))
+            return parse(json.loads(net.get(url(lat0, lon0, lat1, lon1, bearing, via), kind="demand",
+                                            max_bytes=OSRM_MAX_BYTES).body.decode("utf-8")))
         except (ValueError, netfetch.FetchFailed) as e:   # no road that way near the start (OSRM: 400 NoSegment,
-            if isinstance(e, netfetch.FetchFailed) and e.status != 400:      # a car across a field): any direction
+            if isinstance(e, netfetch.FetchFailed) and (    # a car across a field): any direction. An answer too
+                    e.status != 400 or isinstance(e, netfetch.TooLarge)):    # large: the route fails, not asked again
                 raise
-    return parse(json.loads(net.get(url(lat0, lon0, lat1, lon1, via=via), kind="demand").body.decode("utf-8")))
+    return parse(json.loads(net.get(url(lat0, lon0, lat1, lon1, via=via), kind="demand",
+                                    max_bytes=OSRM_MAX_BYTES).body.decode("utf-8")))

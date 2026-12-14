@@ -300,7 +300,7 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
 def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py) into env before the server starts, as the
     app's launcher does (launcher.experimental_env): its modules read them at import, in every process alike. Returns
-    the ids turned on ([] when the file cannot be read: the defaults)."""
+    the ids turned on (the defaults' when the file cannot be read)."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
@@ -308,7 +308,12 @@ def experimental_env(user_dir, env, settings=None):
         import experimental
         return experimental.apply(env, user_dir, d=settings)
     except Exception:
-        return []
+        try:                    # (the defaults, the default-on switches too: experimental.DEFAULT_ON)
+            import experimental
+            experimental.apply_defaults(env)
+            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
+        except Exception:
+            return []
 
 
 def server_log_path(rotate=True):

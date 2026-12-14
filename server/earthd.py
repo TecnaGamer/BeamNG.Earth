@@ -68,6 +68,7 @@ import errno  # noqa: E402
 import glob  # noqa: E402
 import functools  # noqa: E402
 import itertools  # noqa: E402
+import jobtrace  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
@@ -125,6 +126,7 @@ import runtimeprofiler
 import streamleases
 import pools as poolsmod  # noqa: E402
 import v2host  # noqa: E402
+import smallorder as smallordermod  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
 import srvrestart as srvrestartmod  # noqa: E402
@@ -489,7 +491,20 @@ def base_ao_vfs(px):
 # place visited before keeps the photo the older code made. blockworker.base_photo and genground.py are in the code key.
 # 3 (2026-11-27, earthfast 650): the packed copy's mips in integers (bc7.mips: the far textures' chain, no longer the
 # float one; within one sRGB step, other bytes), so a kept photo of the float chain is never shown beside new ones
-BASE_PHOTO_VERSION = 3
+# 4 (2026-12-04, tq279): one snow spec per photo job (SNOW_LIVE); the older path read the snow again for the render after
+# its key's, and could keep a snowy photo under the dry key (Codex P1 on the weather defaults): those entries never taken
+BASE_PHOTO_VERSION = 4
+# The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
+# changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
+# (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
+# photo painted before the road tones' green-cast cap (earthfast 699) next to one painted after. A part no older
+# generation wrote: their photos are never a stand-in. Of the stale-served kinds (revisit.STALE_KINDS: roadsg, rskin,
+# vegg, signs, basephoto) only basephoto holds painted road pixels; far textures and terrain blocks are not stale-served.
+# A named part, not a BASE_PHOTO_VERSION bump: two branches bumping the same number would alias each other.
+BASE_PAINT_PARTS = (("paint", "road-tone-cast-v1"),)
+# (a base photo helper's snow argument not given: read now, Server.base_snow. Every photo job hands its one snapshot on:
+# _base_photo, _base_kept_photo, base_refresh; None is a snapshot of no snow)
+SNOW_LIVE = object()
 BASE_AO = 251                   # its flat value (tools/make_level_assets.py)
 GRAPHICS_SCALE = (0.5, 3.0)     # the 'graphics' message's scales are clamped to this (Connection.set_graphics)
 # Screen-space LOD (the mod's lodPx setting, the 'graphics' message; Connection.view): tau is clamped to LOD_PX_MAX; the
@@ -642,6 +657,14 @@ VIEW_ANCHOR_Q = 1 / 32          # the 3D map's view-only anchors' height quantum
 # s a road tile's job may run before it counts as hung and its processes are restarted, unless they still use CPU
 # (busy: waited for on, up to pools.HUNG_CEILING_X times this; central London's first visit, 2026-11-13)
 ROAD_TILE_TIMEOUT_S = float(os.environ.get("BNGE_ROAD_TILE_TIMEOUT", "") or 300.0)
+# BNGE_LIVE_LATE=1: a live road geotile's rebuild after a short build goes to the late pool (retry_live: its lidar
+# waited for, a fresh planning state), as 1.11.0 did. Off by default (tq294): there it queued behind late jobs of up to
+# LATE_TIMEOUT_S and held one of the tracker's BUILD_PER_POSE slots meanwhile, four such waits starving every tile the
+# mod lacked (the loading line stuck at 94-97 %); a swap's rebuilds keep that route (build_roads_geo). Scheduling only:
+# the road pool runs the same job with the same arguments as a first build; its content is LateWork's kept copy once
+# there (blockworker._geo_content reads the revisit cache first), and a short result is never kept, so which pool runs
+# it enters no key and no kept byte.
+LIVE_LATE = os.environ.get("BNGE_LIVE_LATE") == "1"
 # s past ROAD_TILE_TIMEOUT_S a road process's job may run before its pool's watchdog restarts the processes (pools
 # hung_s): the road tiles' own wait recycles first; this catches jobs whose waiters have no timeout (GitHub #1058)
 ROAD_HUNG_EXTRA_S = 60.0
@@ -796,6 +819,16 @@ def sharing_machine():
     return False
 
 
+def _first_fanout_closed(anchor, gate, cpus=None, lanes=None):
+    """(Server.plan_first) 0, its cells left to the block's process, and one line saying which gate kept them: switch_off
+    (BNE_FIRST_FANOUT=off), no_grading, no_run (no run plan cache), no_lanes (no other worker process), few_cpus
+    (server_threads under FIRST_FANOUT_CPUS), sharing_off (sharing_machine false: the default since 2026-11-13).
+    A log line only (tq420 S0): nothing about the gate changes."""
+    log.info("anchor %s: first block's cells not handed out: gate %s (cpus %s, lanes %s)", getattr(anchor, "id", "?"),
+             gate, "?" if cpus is None else cpus, "?" if lanes is None else lanes)
+    return 0
+
+
 def v2_warm_dir():
     """BNE_V2_HOST: this server's folder for the block lanes' WarmBoard files (system temp, removed at exit)."""
     global _V2_WARM_DIR
@@ -818,13 +851,14 @@ _V2_WARM_DIR = None
 ROAD_SLOTS = os.environ.get("BNGE_ROAD_SLOTS", "on").lower() not in ("off", "0", "false", "no")
 
 
-def v2_pool(name, n, cls, lane=None, slots=False, **kwargs):
+def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
     """A worker process pool of n processes: pools.RespawningPool (slots: a pools.SlotPool of n single-process pools,
-    its jobs in order), or with BNE_V2_HOST (v2host.py) a pools.SlotPool whose jobs the Rust scheduler starts by class
-    and deadline (cls: its lane's own class; lane: the lane's name)."""
+    its jobs in order; classed too: smallorder.ClassedSlotPool, its jobs by class), or with BNE_V2_HOST (v2host.py) a
+    pools.SlotPool whose jobs the Rust scheduler starts by class and deadline (cls: its lane's own class; lane: the
+    lane's name)."""
     if not v2host.ON:
         if slots:
-            return poolsmod.SlotPool(None, name, n, **kwargs)
+            return (smallordermod.ClassedSlotPool if classed else poolsmod.SlotPool)(None, name, n, **kwargs)
         return poolsmod.RespawningPool(name, n, **kwargs)
     return poolsmod.SlotPool(v2host.sched(), name, n, cls=cls, lane=lane or name, **kwargs)
 
@@ -1095,6 +1129,21 @@ def warm_cell_key(frame, key, x, y, vx, vy):
     if v > 1.0 and dx * vx + dy * vy < 0:
         d *= WARM_BEHIND_K
     return d
+
+
+def warm_first(keys, n_own, first):
+    """keys (warm_roads' cells in order) with those of first (the bridge-ahead lane's cells, (z, x, y)) that are listed
+    after the car's own n_own cells moved up to just after them, in first's order; the same cells, nothing added."""
+    want = []
+    for c in first:
+        c = tuple(int(v) for v in c)
+        if c not in want:
+            want.append(c)
+    rest = keys[n_own:]
+    up = [k for c in want for k in rest if tuple(k) == c]
+    if not up:
+        return keys
+    return keys[:n_own] + up + [k for k in rest if k not in up]
 
 
 def ahead_points(x, y, vx, vy, tree=None):
@@ -2518,7 +2567,12 @@ class Server:
             return None
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
         import geotiles
-        anchor = self.anchors.get(aid) or (self.anchors[max(self.anchors)] if self.anchors else None)
+        if aid is not None and getattr(getattr(self, "road_pool", None), "submit_soon_lazy", None) is not None:
+            # (the classed road processes: the captured anchor looked up once; pruned meanwhile, nothing: never under
+            # the newest's tag, which a prune between two reads would give, tq435 H2)
+            anchor = self.anchors.get(aid)
+        else:
+            anchor = self.anchors.get(aid) or (self.anchors[max(self.anchors)] if self.anchors else None)
         if anchor is None:
             return None
         zoom = anchor.zooms[0]
@@ -2526,7 +2580,10 @@ class Server:
             # (in a road tile process: here they took the server's one interpreter from the far textures and plans)
             t0, waited = time.perf_counter(), []
             fut, i = self._veg_geo_job(anchor, zoom, gx, gy, flat)
-            got = poolsmod.result_running(fut, None, waited)
+            try:
+                got = poolsmod.result_running(fut, None, waited)
+            except concurrent.futures.CancelledError:
+                return None             # (a teleport dropped its batch queued, smallorder.py: asked for again if wanted)
             n = len(got)
             got = got[i]
             if time.perf_counter() - t0 > ROAD_GEO_SLOW_S:
@@ -2560,6 +2617,9 @@ class Server:
         road tiles for its ~10 ms of work, and the trees fell behind the car (533 tree tiles pending, 22 s each,
         2026-11-08)."""
         submit = getattr(self.road_pool, "submit_low_lazy", None)
+        soon = getattr(self.road_pool, "submit_soon_lazy", None)
+        if soon is not None:                # (the small tier's road processes: the trees' bounded lane, smallorder.py)
+            submit = functools.partial(soon, tag=anchor.id)
         st = Server.stale_of(self, anchor)      # (an older version's trees with its ground, where there are)
         vfn = revisitmod.StaleJob(blockworker.veg_geo_many, st) if st else blockworker.veg_geo_many
         if submit is None:                  # (a plain executor: one tile a job)
@@ -2576,9 +2636,22 @@ class Server:
                         if self._veg_jobs.get(key, (None, None))[1] is tiles:
                             del self._veg_jobs[key]
                         return (a.id, a.lat, a.lon, zoom, list(tiles), self.out_dir, self.vfs_dir, flat), {}
-                job = self._veg_jobs[key] = (submit(vfn, make_args), tiles)
+                job = (submit(vfn, make_args), tiles)
+                if job[0].cancelled():      # (a late submit for an anchor a teleport left, smallorder: no joins)
+                    return job[0], 0
+                self._veg_jobs[key] = job
             job[1].append((gx, gy))
             return job[0], len(job[1]) - 1
+
+    def forget_left_veg_jobs(self, aid):
+        """A teleport left anchor aid (Connection.abandon_old, the classed road processes): its trees batches dropped
+        while queued (cancelled) leave _veg_jobs (they never reached make_args, which removes a batch's record)."""
+        jobs = getattr(self, "_veg_jobs", None)
+        if not jobs:
+            return
+        with self._veg_job_lock:
+            for key in [k for k, job in jobs.items() if k[0] == aid and job[0].cancelled()]:
+                del jobs[key]
 
     def place_names(self):
         """The status bar's town / state / country lookup (placenames.PlaceNames), made at its first use: it shares the
@@ -3102,11 +3175,12 @@ class Server:
 
     FAR_GEO_KEPT = 20000        # far geotiles of this session remembered (build_far_geo: sent again from the files)
 
-    def build_far_geo(self, kind, gx, gy):
+    def build_far_geo(self, kind, gx, gy, owner=None):
         """blockworker.far_geo in the far buildings' process: far geotile (gx, gy) of kind ("bldfar", "bldsky",
         "brfar"), anchor-free (its own place's rules and DEM zoom); one built before in this session comes from its
         files. (vfs path, n, frame, pivot, shapes) or None (its cells not at hand yet). Worker threads
-        (vegetation.Tracker geo)."""
+        (vegetation.Tracker geo). owner: the anchor whose pose asked for it (the small tier's classed road processes
+        drop it when a teleport leaves that anchor; never in the job's arguments)."""
         if self.far_bld_pool is None or self.mapdata is None:
             return None
         import geotiles
@@ -3118,8 +3192,13 @@ class Server:
             return got
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
         t0 = time.perf_counter()
-        got = self.far_bld_pool.submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir,
-                                       lamps).result()
+        # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
+        far = getattr(self.far_bld_pool, "submit_far", None)
+        submit = functools.partial(far, owner) if far is not None else self.far_bld_pool.submit
+        try:
+            got = submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir, lamps).result()
+        except concurrent.futures.CancelledError:
+            return None                 # (a teleport dropped it queued: asked for again on a later pose if wanted)
         dt = time.perf_counter() - t0
         st = self.__dict__.setdefault("_far_geo_time", {})      # kind -> [n, s] (far_geo_summary)
         e = st.setdefault(kind, [0, 0.0])
@@ -3306,12 +3385,20 @@ class Server:
         # (an anchor shown from an older version: that version's content and skin, or nothing yet (None: asked again),
         # never the current one's beside it: Connection.stale_run)
         st = Server.stale_of(self, anchor)
+        jst = jobtrace.ON and bool(st)      # (BNGE_JOBTRACE: st is the stage sums past a slow tile, below)
         job = revisitmod.StaleJob(blockworker.roads_geo, st, only=True) if st else blockworker.roads_geo
         lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
         pending = getattr(anchor, "short_geo", None)
         if pending is None:
             pending = anchor.short_geo = OrderedDict()
         pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None
+        if not LIVE_LATE and getattr(anchor, "swap_gate", None) is None:
+            # (tq294: never waits behind the late work; LIVE_LATE. Inside a swap (swap_gate: set before the barrier
+            # clears anchor.stale, cleared once the mod committed or the swap was given up) 1.11.0's route: a road
+            # process's memory replays a short plan for the skin and exact deck, which a swap withholds, so the swap
+            # could only time out and roll back; a late process starts each job from the disk (late_job). Codex
+            # r294-livelate P2 #1)
+            pool = None
         if pool is not None:
             job = functools.partial(blockworker.retry_live, job)
         pool = pool or self.road_pool
@@ -3368,6 +3455,11 @@ class Server:
                     pending.popitem(last=False)
             else:
                 pending.pop((gx, gy), None)
+        if jobtrace.ON:     # (BNGE_JOBTRACE: this tile's result, its passes' digests)
+            jobtrace.roadgeo(res, aid, gx, gy, stale=jst, swap=getattr(anchor, "swap_gate", None) is not None,
+                             late=pool is not self.road_pool, content=content, skin=skin, exact=exact,
+                             queue=waited[0] if waited else 0.0, wall=time.perf_counter() - t0,
+                             vfs_dir=self.vfs_dir, out_dir=self.out_dir)
         return res
 
     def geo_content_key(self, gx, gy):
@@ -3580,6 +3672,15 @@ class Server:
             if len(res) > 3:            # (a revisit cache hit has no report: nothing marked)
                 Server.keep_fuel_tried(self, res[3])
             return res[:2]
+        # (in a revisit scope of its own, as the road processes' roads/roadsg builds: a fault met here - a cold 3dmr.eu
+        # search that failed, a model whose info failed - is this tile's, not the process's, which held back keeping
+        # every build running in the other threads; the tile itself is not kept in this mode, Codex round 1 tq515)
+        with revisitmod.scope():
+            return Server._roads_tile_here(self, aid, anchor, tx, ty)
+
+    def _roads_tile_here(self, aid, anchor, tx, ty):
+        """build_roads_tile without a road process pool: the tile built in this thread (its revisit scope there)."""
+        import poleprofiles
         self.mapdata.warm(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None,
                                               1 + seacarvemod.LINE_CELLS if self.sea is not None else 0))
         cells = [self.mapdata.cell(k, layers=("roads",), kind="demand").layers.get("roads")
@@ -3904,13 +4005,13 @@ class Server:
             import picnic
             land_fn = lambda key: self.mapdata.cell(key, layers=("land_use",), kind="demand").layers.get("land_use")
             bld_fn = lambda key: self.mapdata.cell(key, layers=("buildings",), kind="demand").layers.get("buildings")
-            osm = getattr(self.mapdata, "picnic_osm", None)
+            osm, pend = getattr(self.mapdata, "picnic_osm", None), []
             try:
-                props.extend(picnic.rows(anchor.frame, infra_fn, land_fn, box, elev,
-                                         (lambda keys: osm.cells(keys, wait=False)) if osm is not None else None,
+                props.extend(picnic.rows(anchor.frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend),
                                          bld_fn))
             except Exception as ex:
                 log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+            picnic.pending_fault(pend)      # (cells still being read: the tile's scope short, tq532)
             import busfurniture
             import shelters
             try:                        # (not under a bus station's roof, nor in its bays: it has its own)
@@ -4266,6 +4367,8 @@ class Server:
                 if again:
                     log.info("osm fuel: cell %s brought %d stations: road tiles %s again", k, len(rows), sorted(again))
                     roads.again(again)
+                    if jobtrace.ON:     # (BNGE_JOBTRACE: tiles built again, and why)
+                        jobtrace.emit("invalidate", cause="fuel", n=len(again), geo=bool(geo))
 
     def keep_fuel_pads(self, pads):
         """Keep the road tile's pads and refresh the material layers of the affected blocks."""
@@ -4341,16 +4444,18 @@ class Server:
             z = emb.apply(la, lo, z)
         return self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
 
-    def ground(self, frame, la, lo, z, grader=None):
+    def ground(self, frame, la, lo, z, grader=None, yards=True):
         """blockworker.ground here: runways graded in, the sea floor carved, the land off the roads roughened (off the
-        built roads' sides with grader, the Grader that grades it after this)."""
+        built roads' sides with grader, the Grader that grades it after this); yards=False: the bus stations' yards
+        left out (the tunnels' raw ground, as blockworker.ground's)."""
         z = np.asarray(z, np.float64) + gradingmod.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                                  grader)
         if self.airports is not None:
             z = self.airports.apply(la, lo, z)
         if getattr(self, "lids", None) is not None:
             z = self.lids.apply(la, lo, z)
-        z = blockworker._level_yards_of(self, z, la, lo)
+        if yards:
+            z = blockworker._level_yards_of(self, z, la, lo)
         if self.sea is not None:
             z = self.sea.carve(la, lo, z)
         return z
@@ -4375,7 +4480,7 @@ class Server:
                 grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
                 grader.water = self.sea.water if self.sea is not None else None
                 grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
-                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
                 grader.dem = self.dem                # (its urgent lane: _plan_missing)
                 grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
                 anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
@@ -4404,9 +4509,15 @@ class Server:
         all of them itself, once the provisional block was out, on one interpreter lock: 4 cells' 23 CPU-s took it
         20 s of a cold Fells Point visit's 30 s while the other processes waited for them (2026-11-13). It and the
         road tiles read the plans from the run's plan cache (plancache claim: they wait for the cell's planner). A
-        cell no process is free for is planned by the block's process as before. BNE_FIRST_FANOUT=off: none."""
-        if not FIRST_FANOUT or not self.grading or not os.environ.get(plancachemod.RUN_ENV):
-            return 0
+        cell no process is free for is planned by the block's process as before. BNE_FIRST_FANOUT=off: none.
+        Returns the cells tried (as before); logs once a call which gate kept them (_first_fanout_closed), or how many
+        were submitted (tq420 S0: the gate was silent, and is closed by default since sharing_machine went off)."""
+        if not FIRST_FANOUT:
+            return _first_fanout_closed(anchor, "switch_off")
+        if not self.grading:
+            return _first_fanout_closed(anchor, "no_grading")
+        if not os.environ.get(plancachemod.RUN_ENV):
+            return _first_fanout_closed(anchor, "no_run")
         bp = self.block_pools
         lanes = []                  # (pool, processes)
         if len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]:
@@ -4414,18 +4525,20 @@ class Server:
         if self.road_pool is not None:
             lanes.append((self.road_pool, int(getattr(self.road_pool, "workers", 1) or 1)))
         if not lanes:
-            return 0
+            return _first_fanout_closed(anchor, "no_lanes")
         # (not on a machine whose server has few threads: the cells' planners would only take them from the provisional
         # block, which starts now too. A Steam Deck's server on 4 threads: the provisional block 1.1 s later
         # (9.4 for 8.3 s) in two pairs, the graded one no sooner, 2026-11-13. Its road stages are shared all the same)
         cpus = server_threads()
-        if cpus < FIRST_FANOUT_CPUS or not sharing_machine():
-            return 0
+        if cpus < FIRST_FANOUT_CPUS:
+            return _first_fanout_closed(anchor, "few_cpus", cpus, len(lanes))
+        if not sharing_machine():
+            return _first_fanout_closed(anchor, "sharing_off", cpus, len(lanes))
         half = self.layout.block * heightmap.SQUARE / 2
         keys = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half)
         # (not more at once than half of those threads: the provisional block and the far field start now too)
         room = max(1, cpus // 2)
-        n = 0
+        n = sent = 0
         for pool, procs in lanes:
             for _ in range(procs):
                 if n >= len(keys) or n >= room:
@@ -4436,15 +4549,21 @@ class Server:
                     fut = pool.submit(blockworker.plan_first, anchor.id, anchor.lat, anchor.lon,
                                       (int(k[0]), int(k[1]), int(k[2])), self.out_dir)
                     fut.add_done_callback(lambda f: f.cancelled() or f.exception())    # (its plans are read from disk)
+                    sent += 1
                 except Exception as e:      # (the block's process plans it)
                     log.debug("first block's cell %s not handed out: %s: %s", k, type(e).__name__, e)
-        log.info("anchor %d: %d of the first block's %d cells handed to worker processes", anchor.id, n, len(keys))
+        # (n: the cells tried, the return as before; sent: the submissions that went through. A worker can still skip a
+        # cell another process planned or is planning: blockworker.plan_first)
+        log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
+                 "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
-    def warm_roads(self, anchor, x, y, vx, vy, tree=None):
+    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
-        time-to-reach tree (reach.Tree): along its most probable path instead."""
+        time-to-reach tree (reach.Tree): along its most probable path instead. first: map cells (z, x, y) of the
+        bridge-ahead lane's tiles (Connection.bridge_lane): those of them already listed move up to just after the car's
+        own (the first point's) cells; none is added (only the order of the same plans changes)."""
         g = self.grader_for(anchor)
         if g is None:
             return
@@ -4454,6 +4573,7 @@ class Server:
         steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
         ahead = tree.points_at(steps) if tree is not None else \
             [(x + vx * t, y + vy * t) for t in steps]
+        n_own = None                    # (keys of the first point: the car's own cells)
         for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
             la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
             la, lo = float(la), float(lo)
@@ -4465,6 +4585,10 @@ class Server:
             for k in near:
                 if k not in keys:
                     keys.append(k)
+            if n_own is None:
+                n_own = len(keys)
+        if first and n_own is not None:
+            keys = warm_first(keys, n_own, first)
         import roadz        # (their lidar read ahead, nearest the player first: no plan waits for it, roadz.prefetch)
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
@@ -4785,8 +4909,11 @@ class Server:
     def block_pool(self, key, lane, progress):
         """The process pool block key's build goes to (None: built in this process). A short seat's replacement goes
         to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
-        late work (tq187)."""
-        if (lane != LANE_REQUEST and getattr(self, "roads_need", {}).get(key) == "seat"
+        late work (tq187). Decided on the cached block itself (a short seat in hm now), not on roads_need, which outlives
+        the block (eviction, an anchor's pruning, a swap's pops): a first build or a swap's rebuild of a block once short
+        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2)."""
+        cached = getattr(self, "hm", {}).get(key) if lane != LANE_REQUEST and progress is None else None
+        if (cached is not None and cached.get("seatComplete") is False
                 and getattr(self, "late_pool", None) is not None):
             return self.late_pool
         return self.block_pools[lane][0] if self.block_pools and progress is None else None
@@ -4846,7 +4973,7 @@ class Server:
         key = (anchor.id, cx, cy)
         pool = Server.block_pool(self, key, lane, progress)
         try:
-            if pool is not None:
+            while pool is not None:
                 self.hm_stage[key] = "the block process"
                 submitted, submitted_pc = time.time(), time.perf_counter()
                 # (one block process for both lanes, a lean tier: a prefetched block waits for the requested ones)
@@ -4855,22 +4982,48 @@ class Server:
                 # ends, Connection.stale_run, and this one is built)
                 st = () if key in getattr(anchor, "stale_fresh", ()) else Server.stale_of(self, anchor)
                 info = None
-                for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
-                    if pool is getattr(self, "late_pool", None):
-                        job = functools.partial(blockworker.retry_live, job)
-                    with self.writing_block(key) as names:
-                        pfut = self.hm_proc[key] = submit(
-                            job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
-                            self.layout.block, self.out_dir, *names,
-                            fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
-                        try:
-                            info = poolsmod.result_running(pfut, None, abandon=gone)
-                        finally:
-                            self.hm_proc.pop(key, None)
-                    if info is not None:
-                        break
-                    Server.stale_wait_swap(self, anchor, cx, cy, gone)
-                    submitted, submitted_pc = time.time(), time.perf_counter()
+                # (a short seat's rebuild in the late pool (block_pool): waited for ROAD_TILE_TIMEOUT_S at most, its
+                # processes recycled past it, and given up on while queued once the short block it replaces left hm
+                # (a swap's pops: a request for the block would join this build, terrain()); then built once in the
+                # block process. Unbounded before: a request joined it behind late jobs of up to LATE_TIMEOUT_S, Codex
+                # r294-livelate P2 #2)
+                late = pool is getattr(self, "late_pool", None)
+                try:
+                    for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
+                        if late:
+                            job = functools.partial(blockworker.retry_live, job)
+                        with self.writing_block(key) as names:
+                            pfut = self.hm_proc[key] = submit(
+                                job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
+                                self.layout.block, self.out_dir, *names,
+                                fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
+                            try:
+                                if late:
+                                    info = poolsmod.result_running(
+                                        pfut, ROAD_TILE_TIMEOUT_S, abandon=lambda: gone() or key not in self.hm,
+                                        pool=pool, what=f"block {key}'s seat rebuild")
+                                else:
+                                    info = poolsmod.result_running(pfut, None, abandon=gone)
+                            except concurrent.futures.TimeoutError as e:
+                                # (recycled on this job before it is cancelled: build_roads_geo's order)
+                                if hasattr(pool, "recycle"):
+                                    pool.recycle(f"block {key}'s seat rebuild hung: {str(e) or 'no answer'}", fut=pfut)
+                                pfut.cancel()
+                                raise
+                            finally:
+                                self.hm_proc.pop(key, None)
+                        if info is not None:
+                            break
+                        Server.stale_wait_swap(self, anchor, cx, cy, gone)
+                        submitted, submitted_pc = time.time(), time.perf_counter()
+                except (poolsmod.Abandoned, concurrent.futures.TimeoutError, poolsmod.BrokenProcessPool) as e:
+                    if not late or gone():
+                        raise
+                    why = str(e) or ("its short block left the cache" if isinstance(e, poolsmod.Abandoned) else "no answer")
+                    log.warning("block %s: its seat rebuild in the late pool given up on (%s: %s): built in the block "
+                                "process", key, type(e).__name__, why)
+                    pool = self.block_pools[lane][0] if self.block_pools else None
+                    continue
                 if "started" in info:   # (waiting for the lane's process: a block before it, its road plans ahead)
                     started, finished = info.pop("started"), info.pop("finished", None)
                     info["stages"] = {"pre": submitted_pc - t0, "queue": max(0.0, started - submitted),
@@ -4906,8 +5059,9 @@ class Server:
         these two threads, the next blocks' kept photos behind it)."""
         t1 = time.perf_counter()
         photo = []
-        name, _bk = Server._base_from_revisit(self, anchor, cx, cy, photo)
-        return name, photo, time.perf_counter() - t1
+        snow = Server.base_snow(self, anchor, cx, cy)       # (its key's snow, handed on: _base_photo)
+        name, _bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
+        return name, photo, time.perf_counter() - t1, snow
 
     def _revisit_base_pool(self):
         """The threads that take blocks' final photos from the revisit cache (base_kept; a file read and a JPEG decode,
@@ -5186,7 +5340,8 @@ class Server:
                 def setup(t):
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
-                    t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+                    t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
+                                                       yards=False)
                     if g is not None:
                         t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
                         t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731
@@ -5255,25 +5410,37 @@ class Server:
         kw = {"rev": rev} if rev else {}
         # (an anchor shown from an older version: that version's photo where this one has none yet, painted again
         # behind it as a stale one, base_refresh)
+        # ONE snow snapshot for the whole job: its revisit key, its render (here or in the block process), the store
+        # and the .ter's snow layer (the 4th of the result, _snow_layers). The generation first: a change published
+        # after it leaves the photo stale (_snow_block_since). Read again for the render, a field update between the
+        # lookup and the render kept a snowy photo under the dry key (Codex P1, tq279)
+        gen0 = getattr(self, "snow_gen", 0)
+        snow = Server.base_snow(self, anchor, cx, cy)
         bk = None
         if not rev:
-            name, bk = Server._base_from_revisit(self, anchor, cx, cy, photo)
+            name, bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
             if name is not None:
-                return name, photo, time.perf_counter() - t1
+                Server._base_snow_note(self, name, gen0)
+                return name, photo, time.perf_counter() - t1, snow
         f0 = revisitmod.begin()             # (this photo's own faults: revisit.scope)
         try:
             ck = {"canopy_out": canopies} if genground.ON else {}
-            name = self._base_elsewhere(anchor, cx, cy, pool, photo, plain, **ck, **kw) if pool is not None else None
+            name = self._base_elsewhere(anchor, cx, cy, pool, photo, plain, **ck, **kw, snow=snow) \
+                if pool is not None else None
             if name is None:
                 del canopies[:]
                 with self.imagery.urgent() if urgent and hasattr(self.imagery, "urgent") else contextlib.nullcontext():
-                    name = self.write_base(anchor, cx, cy, photo=photo, quick=quick, **ck, **kw)
+                    name = self.write_base(anchor, cx, cy, photo=photo, quick=quick, **ck, **kw, snow=snow)
         finally:
             revisitmod.end(f0)
+        if name is not None and aid is not None and Server._snow_block_since(self, gen0, (aid, cx, cy)):
+            self.base_stale.add((aid, cx, cy))      # (its snow changed since the snapshot: not kept, base_refresh)
+        if name is not None:
+            Server._base_snow_note(self, name, gen0)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
                             (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
-        return name, photo, time.perf_counter() - t1
+        return name, photo, time.perf_counter() - t1, snow
 
     # A block's finished base photo kept in the revisit cache (kind "basephoto": the photo file and the game's packed
     # copy, linked in): a place loaded again in a fresh server process took it from there instead of painting it again.
@@ -5281,8 +5448,9 @@ class Server:
     # stage: the map cells read cold), 14-58 s for the whole photo, and the BC7 pack of a Deck's CPU after it (game perf
     # report 2026-11-12, #6). Kept only when final: nothing still to come (base_pending), not stale, every map cell
     # under it on disk and nothing read short meanwhile (revisit.faults).
-    def base_revisit_key(self, anchor, cx, cy):
-        """The revisit key of the block's finished base photo, or None (revisit off, no imagery)."""
+    def base_revisit_key(self, anchor, cx, cy, snow=SNOW_LIVE):
+        """The revisit key of the block's finished base photo, or None (revisit off, no imagery). snow: the photo job's
+        snapshot (base_snow; SNOW_LIVE: read now)."""
         import season as seasonmod
         im = self.imagery
         if not revisitmod.ON or im is None or not hasattr(im, "chain") or not hasattr(anchor, "lat"):
@@ -5293,12 +5461,14 @@ class Server:
                                   heightmap.SQUARE, BASE_RENDER_PX, self.base_px,
                                   BASE_AO, [s.name for s in im.chain], self.tone, im.leaf_on,
                                   seasonmod.season_key(im.season_mode, float(anchor.lat)),
-                                  *snowcovermod.key_parts(Server.base_snow(self, anchor, cx, cy)),
+                                  *snowcovermod.key_parts(Server.base_snow(self, anchor, cx, cy)
+                                                          if snow is SNOW_LIVE else snow),
                                   self.tex_modes, roadsmod.ROADS_IN_GROUND, bool(self.buildings),
                                   self.mapdata.versions() if self.mapdata is not None else None,
                                   self.road_widths is not None, self.surface is not None, anchor.zooms[0],
                                   terraincache.PHOTO_EXT, terraincache.NO_PACK, ("rules", Server.ground_rules(self)),
                                   ("pads", Server._base_pad_digest(self, anchor, cx, cy)),
+                                  *BASE_PAINT_PARTS,
                                   *((("genground", vegetationmod.VERSION, getattr(self, "veg", None) is not None,
                                       ("shade", genground.SHADE_VERSION, getattr(self, "dem", None) is not None),
                                       genground.block_fade_key()),)
@@ -5424,6 +5594,38 @@ class Server:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
 
+    def _base_snow_note(self, name, gen0):
+        """Photo name was made with the snow of generation gen0 (any thread): the terrain publication (_hm_done, on the
+        event loop, where snow_changed runs) checks it again (_base_snow_recheck). A change published after the photo's
+        own last check but before the block is in hm (snow_changed walks hm only) was lost (Codex r279-round2 P2)."""
+        gens = getattr(self, "base_snow_gens", None)
+        if gens is None:
+            gens = self.base_snow_gens = {}
+        gens[name] = int(gen0)
+        while len(gens) > 4096:                     # (names never published: the oldest dropped)
+            gens.pop(next(iter(gens)))
+
+    def _base_snow_recheck(self, key, info):
+        """(event loop) Block key enters hm with info: its photo stale (base_stale) when the snow changed for it after the
+        generation the photo was made with (_base_snow_note). Called as Server._base_snow_recheck(self, ...)."""
+        gens = getattr(self, "base_snow_gens", None)
+        name = info.get("base") if isinstance(info, dict) else None
+        if not gens or not name:
+            return
+        g = gens.pop(name, None)
+        if g is not None and Server._snow_block_since(self, g, key):
+            self.base_stale.add(key)
+
+    def _snow_block_since(self, gen0, key):
+        """Did block key's photo look change after snow generation gen0 (read before the photo job's snapshot)? A
+        generation no longer kept counts as a change. Called as Server._snow_block_since(self, ...)."""
+        hist = getattr(self, "snow_hist", None) or {}
+        for g in range(int(gen0) + 1, int(getattr(self, "snow_gen", 0)) + 1):
+            h = hist.get(g)
+            if h is None or Server._snow_block_changed(self, h[0], h[1], key):
+                return True
+        return False
+
     def _snow_since(self, gen0, ck, info):
         """Did far tile ck's snow look change after snow generation gen0 (its render's, submitted then: it read that
         state or a later one)? A generation no longer kept counts as a change."""
@@ -5481,17 +5683,19 @@ class Server:
         log.info("snowy roads changed: road skins again for %d connections", n)
         return n
 
-    def snow_masks(self, anchor, tile, px, snow):
+    def snow_masks(self, anchor, tile, px, snow, pads):
         """A near far tile's paved ground (plow classes) and mapped water for its snow (snowcover.masks over its
-        texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse."""
+        texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse. pads: the
+        render's pad rings (_pad_rings of its tile_pads snapshot), never the pads kept since (tq276)."""
         if snow is None or isinstance(tile, farfield.GTile):
             return None, None
         node = tile.base if isinstance(tile, farfield.Piece) else tile
-        x, y, _, _ = node.bbox
         if not surfacemod.far_photo_roads(node.size, px):
             return None, None
+        x, y, _, _ = node.bbox
         return snowcovermod.masks(anchor.frame, *imagerymod.gutter_square(x, y, node.size, px), px,
-                                  self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata)
+                                  self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
+                                  pads=list(pads or ()))
 
     def far_snow(self, anchor, tile):
         """The snow a far tile's texture is made with (snowcover.spec_for_square over tile_where's square; None while
@@ -5513,15 +5717,15 @@ class Server:
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([cx - h, cx + h]), np.array([cy - h, cy + h]), np.zeros(2))
         return surf.pad_digest(float(min(la)), float(max(la)), float(min(lo)), float(max(lo))).hex()
 
-    def _base_from_revisit(self, anchor, cx, cy, photo, rev=0, stale=True):
+    def _base_from_revisit(self, anchor, cx, cy, photo, rev=0, stale=True, snow=SNOW_LIVE):
         """The block's final photo from the revisit cache (_base_revisited; rev: under base_name's rev name, for a block
         in use whose photo the engine watches), in this anchor's stale scope (an older version's marks it stale, as
         _base_photo did; stale False: the current version's alone, base_refresh): (file name or None, its revisit key
-        or None)."""
+        or None). snow: the job's snapshot (the key's; the check after the read takes the live one)."""
         aid = getattr(anchor, "id", None)
         with revisitmod.stale(Server.stale_of(self, anchor, 0.0) if stale else ()):
             revisitmod.take_stale_hit()
-            bk = self.base_revisit_key(anchor, cx, cy)
+            bk = self.base_revisit_key(anchor, cx, cy, snow=snow)
             if bk is None:
                 return None, None
             name = self._base_revisited(anchor, cx, cy, bk, photo, rev)
@@ -5646,7 +5850,7 @@ class Server:
         if os.path.exists(path):
             revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
 
-    def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None):
+    def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
         """write_base in a block process (blockworker.base_photo): the file name, or None when it lacked an imagery
         tile on disk or failed (then rendered here). With the imagery analyses on, from this process's finished tiles
         on disk (tex["fin"], Imagery.finished_only: as write_base here would render it); one not finished yet fails
@@ -5655,21 +5859,23 @@ class Server:
         of PNG and 2 x 5.6 MB of the game's packed copy a block, 2026-11-04)."""
         im = self.imagery
         ck = {"canopy_out": canopy_out} if canopy_out is not None else {}
+        if snow is SNOW_LIVE:
+            snow = Server.base_snow(self, anchor, cx, cy)
         if self.deshadow is not None or self.colormatch is not None:
             name = self._base_in(anchor, cx, cy, pool, photo,
                                  {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}, rev,
-                                 **ck)
+                                 **ck, snow=snow)
             if name is not None or not plain:
                 return name
-        return self._base_in(anchor, cx, cy, pool, photo, None, rev, **ck)
+        return self._base_in(anchor, cx, cy, pool, photo, None, rev, **ck, snow=snow)
 
-    def _base_in(self, anchor, cx, cy, pool, photo, fin, rev=0, canopy_out=None):
+    def _base_in(self, anchor, cx, cy, pool, photo, fin, rev=0, canopy_out=None, *, snow):
         size = self.layout.block * heightmap.SQUARE
         key = (anchor.id, cx, cy)
         name = self.base_name(key, rev)
         im = self.imagery
         tex = {"chain": [s.name for s in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "snow": Server.base_snow(self, anchor, cx, cy)}
+               "season_mode": im.season_mode, "snow": snow}
         if fin:
             tex["fin"] = fin
         Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
@@ -5834,7 +6040,8 @@ class Server:
                 info["seconds"] = time.perf_counter() - t0
                 info["zoom"] = anchor.hm_zoom
                 return info
-            info["base"], photo, info["stages"]["baseRender"] = base.result()
+            got = base.result()
+            info["base"], photo, info["stages"]["baseRender"] = got[:3]
             info["stages"]["baseWait"] = time.perf_counter() - t1
             if not info["base"] and getattr(base, "kept", False):
                 # (a kept photo that could not be read, done between the checks above: its stand-in, as a skipped one's)
@@ -5846,7 +6053,7 @@ class Server:
                     surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0])
                 except Exception as e:
                     log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
-                Server._snow_layers(self, anchor, cx, cy, info)
+                Server._snow_layers(self, anchor, cx, cy, info, got[3] if len(got) > 3 else None)
         elif (anchor.id, cx, cy) in self.base_skipped and self.near_visual == "detail" and self.imagery is not None:
             # a block built ahead (a fast player's prefetch, not waited on yet) gets its stand-in before it is ready:
             # made after it, the mod could take the block first and show the level's green base until it came (a
@@ -5874,7 +6081,7 @@ class Server:
         info["zoom"] = anchor.hm_zoom
         return info
 
-    def _photo_lawns(self, key, ter, layers, rgb, info=None):
+    def _photo_lawns(self, key, ter, layers, rgb, info=None, snow=None):
         if key in self.hm_committed:            # (in use since it was asked for: its .ter is the engine's, _base_later)
             return
         try:
@@ -5883,13 +6090,12 @@ class Server:
             log.info("photo lawns %s: %s", key, e)
         anchor = self.anchors.get(key[0]) if info is not None else None
         if anchor is not None and key not in self.hm_committed:
-            Server._snow_layers(self, anchor, key[1], key[2], info)
+            Server._snow_layers(self, anchor, key[1], key[2], info, snow)
 
-    def _snow_layers(self, anchor, cx, cy, info):
+    def _snow_layers(self, anchor, cx, cy, info, spec):
         """Winter: the block's samples under deep snow to the snow layer (surface.snow_layers), from the snow its photo
-        was made with (base_snow) at the block's own heights (its .ter). Before the game reads the block, as the lawns.
-        Called as Server._snow_layers(self, ...)."""
-        spec = Server.base_snow(self, anchor, cx, cy)
+        was made with (spec: the photo job's snapshot, _base_photo's 4th; never a sample of its own) at the block's own
+        heights (its .ter). Before the game reads the block, as the lawns. Called as Server._snow_layers(self, ...)."""
         if spec is None or not info.get("ter") or not info.get("layers") or info.get("zBase") is None:
             return 0
         try:
@@ -5941,7 +6147,9 @@ class Server:
         """A block sent without its photo (not done BASE_WAIT_S after its heights): the photo, once rendered, onto the block's entry (later
         terrain_ready answers) and to the mod (block_base: the block in use takes it now, a ready one at its commit)."""
         try:
-            name, photo, _ = fut.result()
+            got = fut.result()
+            name, photo = got[0], got[1]
+            snow = got[3] if len(got) > 3 else None     # (the photo's snow: its .ter's snow layer, _snow_layers)
         except Exception:
             return
         conns = [c for c in list(self.connections) if getattr(c, "loop", None) is not None]
@@ -5958,13 +6166,14 @@ class Server:
             self.note_base(key, name)
             if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
                 info["base"] = name
+                Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
                 if photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
                     # lawns only where the photo is green (_finish_heightmap), in time for a block not committed
                     # yet (the mod reads its .ter at the commit); off the event loop (7.6 s of a Steam Deck's loop in
                     # a drive). Never a block in use: the engine watches its .ter, reloaded it when patched here and
                     # froze in its TextureCooker (a pads refresh's block whose photo came a second after it, Billings
                     # 2026-11-11: "File changed [hm_2_0_384_5.ter]", the game hung)
-                    self.quick_pool.submit(self._photo_lawns, key, info["ter"], info["layers"], photo[0], info)
+                    self.quick_pool.submit(self._photo_lawns, key, info["ter"], info["layers"], photo[0], info, snow)
             for c in list(self.connections):    # (the mod drops another anchor's)
                 c.send({"type": "block_base", "anchorId": key[0], "cx": key[1], "cy": key[2],
                         "base": f"{self.vfs_dir}/{name}", "baseSize": size})
@@ -6222,7 +6431,7 @@ class Server:
         self.base_stale.add(key)
         return True
 
-    def write_base(self, anchor, cx, cy, pool=None, rev=0, photo=None, quick=False, canopy_out=None):
+    def write_base(self, anchor, cx, cy, pool=None, rev=0, photo=None, quick=False, canopy_out=None, snow=SNOW_LIVE):
         """Detail mode: the block footprint's aerial photo (base_px² PNG, row 0 = north, the same imagery
         chain and corrections as the far tiles), the drawn block's base colour. The game would pack it into
         BC7 on its main thread (1.5 s for a new 1024² photo); terraincache writes that packed texture into
@@ -6233,11 +6442,13 @@ class Server:
         of a fresh place's 22 s photo on a Deck, before the car could be placed; 2026-10-23); rendered again in full
         once the graded block is in (base_refresh), as for a lazy imagery source.
         With the generated ground on, its canopy version (the forest floor's fade through the packed texture's mips,
-        genground.fade_weights) goes into canopy_out (None: there is none)."""
+        genground.fade_weights) goes into canopy_out (None: there is none). snow: the photo job's snapshot (SNOW_LIVE:
+        read now)."""
         size = self.layout.block * heightmap.SQUARE
         x0, y0 = cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M
         quick = quick and not self._photo_data_cached(anchor, x0, y0, size)
-        snow = Server.base_snow(self, anchor, cx, cy)
+        if snow is SNOW_LIVE:
+            snow = Server.base_snow(self, anchor, cx, cy)
         t0 = time.perf_counter()
         try:
             pending = set()
@@ -6457,6 +6668,7 @@ class Server:
                  info["zBase"], info["maxHeight"], round(1 / info["q"]))
         old = self.hm.get(key)
         self.hm[key] = info
+        Server._base_snow_recheck(self, key, info)  # (a snow change between the photo's check and now: Codex r279-round2)
         if old and old.get("ter") != info.get("ter"):
             self.retire_terrain(block_files(old))
         tries = getattr(self, "seat_tries", None)
@@ -6553,6 +6765,10 @@ class Server:
         last two committed ones, the last two handed to the mod, or `fresh` (the terrain
         just built: a request about to be answered, or the prefetch the mod asks for next)."""
         keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
+        # (and a block being built again (a short seat's retry): its cached revision stays until the new one replaces it
+        # in _hm_done, as a repaint's does; evicted, a request for it joined the rebuild, in the late pool for a short
+        # seat, Codex r294-livelate P2 #2)
+        keep |= set(getattr(self, "hm_inflight", ()))
         if fresh is not None:
             keep.add(fresh)
         # The first terrain of an anchor no connection has committed yet: anchor_ready
@@ -6757,7 +6973,7 @@ class Server:
         stem = os.path.splitext(name)[0]
         out = [os.path.join(self.out_dir, name), os.path.join(self.out_dir, stem + ".dds"),
                os.path.join(self.out_dir, stem + "_road.dds")]
-        out += [os.path.join(self.out_dir, f"{stem}_r{r}.dds") for r in range(1, rev + 1)]
+        out += [os.path.join(self.out_dir, f"{stem}_r{r}{x}.dds") for r in range(1, rev + 1) for x in ("", "_road")]
         import cliffsettings
         if cliffsettings.SETTINGS.natural:  # (a cliff-coloured shape's photo revisions: Server.retexture, BNE_CLIFFS)
             out += [os.path.join(self.out_dir, f"{stem}_r{r}.cdae") for r in range(1, rev + 1)]
@@ -7254,6 +7470,12 @@ class Server:
         ck = self.far_ck(anchor.id, tile.key)
         path = os.path.join(self.out_dir, self.tile_name(*ck))
         snow = self.far_snow(anchor, tile)     # (one spec: the texture's key and its render, here or in the worker)
+        pads_snap = []          # (the pads round the node's square, taken once when a render needs them: tile_pads)
+
+        def tile_pads():        # (one snapshot per render, here and in the worker alike: its keys and paint, tq276)
+            if not pads_snap:
+                pads_snap.append(self.tile_pads(anchor, node, px_t))
+            return pads_snap[0]
         done = None             # (texture file, bytes, sources used) when the worker rendered it (blockworker.far_tile)
         geo = None              # the geometry's future while this thread renders the texture
         coarse = None           # (Built, done) of a coarse cover's tile (coarse_texture)
@@ -7340,7 +7562,7 @@ class Server:
                        "mask": (os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
                                 self.road_mask_px(lvl)) if self.road_masks else None,
                        "chain": [s.name for s in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                       "season_mode": im.season_mode, "pads": self.tile_pads(anchor, tile, px_t), **self.gen_far_tex(),
+                       "season_mode": im.season_mode, "pads": tile_pads(), **self.gen_far_tex(),
                        "snow": snow}
                 if analyses and not raw_quick:
                     tex["fin"] = {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}
@@ -7399,6 +7621,7 @@ class Server:
         material = texture = used = None
         tex_bytes = 0
         tex_whole = False       # (the texture kept or rendered here with a complete fault record: the piece memo's, rule K)
+        tk = mask_here = None   # (its fartex key and this render's road mask: the piece memo's, Codex r276a P2b)
         pending = set() if self.colormatch is not None or self.deshadow is not None else None
         part = self.piece_parts.get((anchor.id, node.key)) if node is not tile else None
         if done is not None:
@@ -7408,9 +7631,13 @@ class Server:
             material = self.matslots.take(ck)
             self.degraded.discard(ck)
             self.imagery_worker += 1
-        elif part is not None and part.get("tex") is not None:      # the node's texture, another piece's
+        elif part is not None and part.get("tex") is not None and \
+                part["tex"][4] == self.tex_key(anchor, tile, px_t, snow, pads=tile_pads()):
+            # the node's texture, another piece's, when it is this one's now too: its key (the pad snapshot, Codex
+            # r276a P2b) and its road mask with it (put_road_mask: its own or none)
             texture = self.texture_name(*ck, self.tex_rev.get(ck, 0))
-            data, tex_bytes, used, was = part["tex"]
+            data, tex_bytes, used, was, _tk, mask_data = part["tex"]
+            surfacemod.put_road_mask(os.path.join(self.out_dir, texture), mask_data)
             self.write_file(os.path.join(self.out_dir, texture), data)
             if was:             # (the photos it waits for: the sibling's too, analyses off as well)
                 pending = set(pending or ()) | set(was)
@@ -7420,13 +7647,13 @@ class Server:
             try:
                 px = px_t
                 texture = self.texture_name(*ck, self.tex_rev.get(ck, 0))
-                tk = self.tex_key(anchor, tile, px, snow)
+                pads = None if is_global else tile_pads()
+                tk = self.tex_key(anchor, tile, px, snow, pads=pads)
                 hit = revisitmod.load(self.cache_dir, "fartex", tk)
                 if hit is not None:         # (rendered in this place before: the revisit cache)
                     blobs, extra = hit
-                    if "mask.dds" in blobs:         # (kept files: hard-linked, nothing written)
-                        revisitmod.place(blobs["mask.dds"],
-                                         os.path.join(self.out_dir, surfacemod.road_mask_name(texture)))
+                    # (kept files: hard-linked, nothing written; the entry's mask or none, never a file left before)
+                    mask_here = surfacemod.put_road_mask(os.path.join(self.out_dir, texture), blobs.get("mask.dds"))
                     revisitmod.place(blobs["tex.dds"], os.path.join(self.out_dir, texture))
                     tex_bytes, used = int(extra["tex_bytes"]), extra["used"]
                     tex_whole = True            # (kept: whole)
@@ -7452,12 +7679,15 @@ class Server:
                             geo_wait = time.perf_counter() - w0
                         # (its grid's faults, wherever it was made: the rock and snow drawn from it, rule K)
                         revisitmod.received(built)
-                        tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, built.grid, texture, snow)
+                        masks = []
+                        tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, built.grid, texture, snow,
+                                                             pads=pads, masks=masks)
+                        mask_here = masks[0] if masks else None
                     finally:
                         revisitmod.end(f0)
                     tex_whole = revisitmod.saveable(f0)
                     tex_b = f0
-                    self.keep_texture(tk, texture, tex_bytes, used, pending, f0)
+                    self.keep_texture(tk, texture, tex_bytes, used, pending, f0, mask=mask_here)
                 material = self.matslots.take(ck)
                 self.degraded.discard(ck)
             except imagerymod.ImageryError as e:
@@ -7475,6 +7705,7 @@ class Server:
                     material = self.matslots.take(ck)
                     texture = self.texture_name(*ck, self.tex_rev.get(ck, 0))
                     fallback_rgb = farfield.palette_fallback_rgb(getattr(built, "grid", None))
+                    surfacemod.put_road_mask(os.path.join(self.out_dir, texture), None)     # (no mask)
                     tex_bytes = imagerymod.write_dds(os.path.join(self.out_dir, texture), fallback_rgb,
                                                      imagerymod.FAR_SRGB)
         if geo is not None:             # (a revisit hit, or no imagery)
@@ -7485,9 +7716,14 @@ class Server:
         if node is not tile:            # a piece: its node cut to its global tile
             if part is None:
                 tex = None
-                if material is not None and ck not in self.degraded and tex_whole:
+                if material is not None and ck not in self.degraded and tex_whole and tk is not None:
                     with open(os.path.join(self.out_dir, texture), "rb") as fh:
-                        tex = (fh.read(), tex_bytes, used, frozenset(pending or ()))
+                        data = fh.read()
+                    mask_data = None
+                    if mask_here is not None:       # (this render's mask: handed on with the photo)
+                        with open(mask_here, "rb") as fh:
+                            mask_data = fh.read()
+                    tex = (data, tex_bytes, used, frozenset(pending or ()), tk, mask_data)
                 self.piece_parts[(anchor.id, node.key)] = {"built": built, "tex": tex}
                 while len(self.piece_parts) > PIECE_PARTS:
                     self.piece_parts.popitem(last=False)
@@ -7550,10 +7786,11 @@ class Server:
                 info.stale = True
         return info
 
-    def tex_key(self, anchor, tile, px, snow=None):
+    def tex_key(self, anchor, tile, px, snow=None, pads=None):
         """The revisit cache's key of a far tile's texture rendered here (revisit.py): a global tile's names no anchor
         (any anchor's, any session's); a piece's is its node's (the same texture). snow: the spec it is rendered with
-        (far_snow; None: no snow, no key part)."""
+        (far_snow; None: no snow, no key part). pads: the render's pad snapshot (tile_pads; None: none, the same part
+        as []; a global tile paints none, no part), tq276."""
         import season as seasonmod
         im = self.imagery
         sn = snowcovermod.key_parts(snow)
@@ -7577,15 +7814,16 @@ class Server:
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,
                               self.road_widths is not None, self.surface is not None, self.layout.cells,
-                              anchor.zooms[max(tile.level, 0)], *gen, *sn)
+                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)))
 
-    def keep_texture(self, tk, texture, tex_bytes, used, pending, f0):
+    def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region
         still to come (pending), nothing it read failed (f0: its revisit.Build, the render's scope or a far-tile
         process's, revisit.received; None, no fault record: not kept, rule K). One whose only corrections to come are colour-match / de-shadow regions
         is kept with them (extra "pending": kept_pending gives them back; the tile is then rendered again when they
         are ready, as one rendered now): the global far tiles waited on regions that were still queued at every
-        visit, and their textures were rendered twice each time (2026-11-12)."""
+        visit, and their textures were rendered twice each time (2026-11-12). mask: the render's road mask file
+        (finish_tile_texture's masks, surface.put_road_mask; None: it has none), kept beside it (Codex r276a P1)."""
         if not revisitmod.ON or not revisitmod.saveable(f0):
             return
         regions = []
@@ -7596,9 +7834,8 @@ class Server:
             regions.append([v if isinstance(v, str) else int(v) for v in rk])
         try:
             blobs = {"tex.dds": revisitmod.Side(os.path.join(self.out_dir, texture))}     # (linked in, not copied)
-            mp = os.path.join(self.out_dir, surfacemod.road_mask_name(texture))
-            if os.path.exists(mp):
-                blobs["mask.dds"] = revisitmod.Side(mp)
+            if mask is not None:        # (the render's own road mask, put_road_mask's path: none, no side)
+                blobs["mask.dds"] = revisitmod.Side(mask)
             extra = {"tex_bytes": int(tex_bytes), "used": {str(n): int(c) for n, c in (used or {}).items()}}
             if regions:
                 extra["pending"] = sorted(regions, key=str)
@@ -7650,8 +7887,50 @@ class Server:
     def restore_far(self, anchor, tiles, loop, leases):
         """Restore executor: the batch's tiles found and written, each chunk published on the loop by _restored."""
         fast.require_far_lease("restore_batches")
+        publish = functools.partial(self._restored, leases)
+        tiles, padded = self.restore_padless(anchor, tiles)
+        if padded:          # (their leases released on the loop, as a chunk's tiles not found: the usual build)
+            loop.call_soon_threadsafe(publish, padded, {})
         fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK,
-                                 functools.partial(self._restored, leases))
+                                 publish)
+
+    def restore_padless(self, anchor, tiles):
+        """Restore executor: (the tiles the bulk restore may put back, the slots (far_ck) of the rest). Its spec
+        (native restore_tiles.rs) carries no pads, so it finds only renders made with none (surface.pads_key: None
+        as []); a tile with pads round it now is left to the usual build, which keys and paints the pads it has now
+        (Codex r276a P2: a restored no-pad tile stood beside a fresh one with pads). The pads are looked for over the
+        widest square of the sizes the restore may publish (restore_tiles.rs prepare's: a coarser texture's gutter
+        reaches farther, ~8.5 m at 256 px of a 256 m tile, ~2 m at 1024; the squares nest), the coarsest size whose
+        texels draw pads (tile_pads not None; Codex r276b P2). A global tile paints none.
+        A kept tile's road mask at the revision it is restored to (a failed render's, never published: a cliff
+        shape write that failed after the mask) is removed first, so the restore's photo stands with the entry's
+        own mask or none (Codex r276b P2); one not removed goes to the usual build too."""
+        keep, padded = [], []
+        empty = surfacemod.pads_key(None)
+        for t in tiles:
+            if not isinstance(t, farfield.GTile):
+                ck = self.far_ck(anchor.id, t.key)
+                base = self.tile_tex_px(anchor, t)
+                pxs = sorted([base] + [base << k for k in (1, 2) if base << k <= farpvsmod.UP_PX_MAX]
+                             + [base >> k for k in (1, 2, 3) if base >> k >= farrestoremod.MIN_PX])
+                snap = None
+                for px in pxs:          # (coarsest first: its square holds the finer ones')
+                    snap = self.tile_pads(anchor, t, px)
+                    if snap is not None:
+                        break
+                if surfacemod.pads_key(snap) != empty:
+                    padded.append(ck)
+                    continue
+                if self.road_masks:
+                    try:
+                        surfacemod.put_road_mask(os.path.join(
+                            self.out_dir, self.texture_name(*ck, self.tex_rev.get(ck, 0))), None)
+                    except OSError as e:
+                        log.debug("far restore: %s: mask not removed: %s", t.key, e)
+                        padded.append(ck)
+                        continue
+            keep.append(t)
+        return keep, padded
 
     def _restored(self, leases, cks, infos):
         """Event loop: a restore chunk's tiles: the ones put back into the tile cache (as a build's: _tile_done) while
@@ -7666,18 +7945,23 @@ class Server:
             f.write(data)
         staging.replace(tmp, path)
 
-    def finish_tile_texture(self, anchor, tile, px, photo, grid, texture, snow=None):
-        """snow: the spec the texture is made with (far_snow, the one its tex_key holds; None: none)."""
+    def finish_tile_texture(self, anchor, tile, px, photo, grid, texture, snow=None, pads=None, masks=None):
+        """snow: the spec the texture is made with (far_snow, the one its tex_key holds; None: none). pads: the
+        render's pad snapshot (tile_pads, the one its tex_key holds; None: none): painted into the photo and its road
+        mask, never the pads kept since (tq276). masks: a list given gets the road mask's path (write_road_mask:
+        None, none), what keep_texture keeps beside it."""
+        masks = [] if masks is None else masks
         path = os.path.join(self.out_dir, texture)
+        pads = self._pad_rings(pads)
         if isinstance(photo, imagerymod.FarPhoto):
             frame, x0, y0, size = self.tile_where(anchor, tile)
             rock = rockfacemod.tile_inputs(frame, x0, y0, size, px, grid)
-            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow))
+            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads))
             if isinstance(tile, farfield.GTile):
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not surfacemod.far_photo_roads(size, px):
                 node = tile.base if isinstance(tile, farfield.Piece) else tile
-                self.write_road_mask(anchor, node, px, texture)
+                masks.append(self.write_road_mask(anchor, node, px, texture, pads))
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not (PAINT_WORKER and self.far_pool is not None and self.surface is not None):
                 node = tile.base if isinstance(tile, farfield.Piece) else tile
@@ -7685,25 +7969,26 @@ class Server:
                 sq = imagerymod.gutter_square(x, y, node.size, px)
                 layers = None
                 try:
-                    layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths)
+                    layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths,
+                                                            pads=pads)
                 except Exception as e:      # (no roads painted: not kept, rule K)
                     log.debug("road faces of %s: %s", node.key, e)
                     revisitmod.fault(here=True)
-                self.write_road_mask(anchor, node, px, texture)
+                masks.append(self.write_road_mask(anchor, node, px, texture, pads))
                 return photo.write(path, rock, imagerymod.FAR_SRGB, paint=layers, snow=sl)
             rgb = photo.shade(rock)
         else:
             rgb = self.rock_faces(anchor, tile, px, photo, grid)
         if not isinstance(tile, farfield.GTile):
             node = tile.base if isinstance(tile, farfield.Piece) else tile
-            rgb = self.road_faces(anchor, node, px, rgb)
-            self.write_road_mask(anchor, node, px, texture)
+            rgb = self.road_faces(anchor, node, px, rgb, pads)
+            masks.append(self.write_road_mask(anchor, node, px, texture, pads))
         if snow is not None:        # (winter: after the roads, as the FarPhoto paths and the blocks)
             frame, x0, y0, size = self.tile_where(anchor, tile)
             g = None if grid is None else np.asarray(grid, np.float64)
             rgb = snowcovermod.apply_kept(snow, rgb, frame, *imagerymod.gutter_square(x0, y0, size, px), g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
-                                          *self.snow_masks(anchor, tile, px, snow))
+                                          *self.snow_masks(anchor, tile, px, snow, pads))
         return genground.write_far_dds(path, rgb, imagerymod.FAR_SRGB)
 
     def rock_faces(self, anchor, tile, px, rgb, grid):
@@ -7723,14 +8008,18 @@ class Server:
 
     def tile_pads(self, anchor, tile, px):
         """The gas station and runway pads round a far tile's photo square (surface._square_pads) for the far-tile
-        process that paints its roads (blockworker._far_tile_), or None where its texels are too coarse for roads;
-        blockworker.PADS_SHORT if they failed, (PADS_SHORT, the others) if only the runways did."""
+        process that paints its roads (blockworker._far_tile_), or None where its texels are too coarse for roads
+        and no road mask is drawn; blockworker.PADS_SHORT if they failed, (PADS_SHORT, the others) if only the runways
+        did. One snapshot per far-tile render (tq276): the render (here or in the far-tile process, its road mask
+        too) paints it and both texture keys hold it (tex_key, blockworker._far_tile_key: surface.pads_key), so a
+        render made before a station's road tile published its pads is not kept as the one made after."""
         if not roadsmod.ROADS_IN_GROUND or self.surface is None:
             return None
         try:
             x0, y0, _, _ = tile.bbox
             sq = imagerymod.gutter_square(x0, y0, tile.size, px)
-            if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL:
+            if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL and \
+                    not (self.road_masks and self.road_mask_px(tile.level)):
                 return None
             return surfacemod._square_pads(anchor.frame, *sq, self.surface, strict=True)
         except surfacemod.PadsShort as e:   # (the runways failed: the others painted, the render not kept, rule K)
@@ -7742,12 +8031,26 @@ class Server:
             revisitmod.fault(here=True)
             return blockworker.PADS_SHORT
 
-    def road_faces(self, anchor, tile, px, rgb):
+    @staticmethod
+    def _pad_rings(pads):
+        """A tile_pads snapshot as the rings painted ([]: none); a short one (blockworker.PADS_SHORT, alone or with
+        the rings collected before the runways failed) is a fault of this render's scope (rule K)."""
+        if isinstance(pads, str):
+            revisitmod.fault(here=True)
+            return []
+        if isinstance(pads, tuple) and pads and pads[0] == blockworker.PADS_SHORT:
+            revisitmod.fault(here=True)
+            return list(pads[1] or ())
+        return list(pads or ())
+
+    def road_faces(self, anchor, tile, px, rgb, pads=None):
         """The far tile's photo with the carriageways painted in (roads.ROADS_IN_GROUND, surface.paint_square: the
-        near ring the drawn block does not cover); as it was otherwise or if that fails."""
+        near ring the drawn block does not cover); as it was otherwise or if that fails. pads: the render's snapshot
+        (tile_pads; None: none), never the pads kept since (tq276)."""
         if not roadsmod.ROADS_IN_GROUND:
             return rgb
         try:
+            rings = self._pad_rings(pads)
             x0, y0, _, _ = tile.bbox
             sq = imagerymod.gutter_square(x0, y0, tile.size, px)
             if PAINT_WORKER and self.far_pool is not None and self.surface is not None and \
@@ -7757,13 +8060,12 @@ class Server:
                 # was 44-153 sample-s a visit beside the event loop (expo-baseline 2026-11-12)
                 try:
                     out, n, lidar = self.far_pool.submit(blockworker.far_paint, anchor.lat, anchor.lon, *sq, rgb,
-                                                         surfacemod._square_pads(anchor.frame, *sq,
-                                                                                 self.surface)).result()
+                                                         rings).result()
                     revisitmod.carry(n, lidar)          # (what the paint read short: this texture is not kept)
                     return out
                 except Exception as e:      # (a pool in trouble: painted here)
                     log.debug("road faces of %s in a far-tile process: %s: %s", tile.key, type(e).__name__, e)
-            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths)
+            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths, pads=rings)
         except Exception as e:          # the photo as it is (not kept: rule K)
             log.debug("road faces of %s: %s", tile.key, e)
             revisitmod.fault(here=True)
@@ -7773,23 +8075,28 @@ class Server:
         """The road mask's edge for a near level (farfield.NEAR_MASK_PX), or 0 (none)."""
         return farfield.NEAR_MASK_PX.get(level - self.layout.exact_level, 0)
 
-    def write_road_mask(self, anchor, tile, px, texture):
+    def write_road_mask(self, anchor, tile, px, texture, pads=None):
         """The near tile's road mask beside its texture (self.road_masks: mesh mode; surface.road_mask, over the
         photo's square with its gutter, at road_mask_px), written before the texture (the mod looks for it when it
-        sets the texture)."""
+        sets the texture). pads: the render's snapshot (tile_pads; None: none), as its texture's (tq276). The mask's
+        path, or None: none (surface.put_road_mask removes an earlier render's: Codex r276a P1)."""
         mpx = self.road_mask_px(tile.level)
-        if not self.road_masks or not mpx:
-            return
+        if not self.road_masks or not mpx:      # (none ever at this level: road_masks and its px are the server's)
+            return None
+        mask = None
         try:
             x0, y0, _, _ = tile.bbox
             mask = surfacemod.road_mask(anchor.frame, *imagerymod.gutter_square(x0, y0, tile.size, px), mpx,
-                                        self.surface, self.road_widths)
-            if mask is not None:
-                imagerymod.write_dds(os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
-                                     np.repeat(mask[..., None], 3, axis=2))
+                                        self.surface, self.road_widths, pads=self._pad_rings(pads))
         except Exception as e:          # the tile without its asphalt layer (not kept: rule K)
             log.debug("road mask of %s: %s", tile.key, e)
             revisitmod.fault(here=True)
+        try:
+            return surfacemod.put_road_mask(os.path.join(self.out_dir, texture), mask)
+        except Exception as e:          # (not written or not removed: not kept, rule K)
+            log.debug("road mask of %s: %s: %s", tile.key, type(e).__name__, e)
+            revisitmod.fault(here=True)
+            return None
 
     def _tile_geometry(self, anchor, tile):
         """Geometry for direct builds and photo-driven cliff refreshes, without retaining meshes in RAM. The Built
@@ -7873,6 +8180,9 @@ class Server:
             self.far_ck(anchor.id, tile.key), 0))
         pending = set()
         snow = self.far_snow(anchor, tile)     # (one spec: the texture and its key)
+        # (one pad snapshot for the render, wherever it is made, and its key: tq276; a global tile paints none)
+        pads = None if isinstance(tile, farfield.GTile) else \
+            self.tile_pads(anchor, tile.base if isinstance(tile, farfield.Piece) else tile, px)
         # (a global tile sharpened from a small texture, the coarse cover's or a hidden one's (farpvs.py): in a far-tile
         # process like its first build, not in this interpreter)
         upgrade = isinstance(tile, farfield.GTile) and (prev.coarse or 0 < (prev.tex_px or 0) < px)
@@ -7909,7 +8219,7 @@ class Server:
                    "mask": (os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
                             self.road_mask_px(tile.level)) if self.road_masks else None,
                    "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                   "season_mode": im.season_mode, "pads": self.tile_pads(anchor, tile, px), **self.gen_far_tex(),
+                   "season_mode": im.season_mode, "pads": pads, **self.gen_far_tex(),
                    "snow": snow}
             lvl = tile.level
             got = self.far_pool.submit(blockworker.far_tile, anchor.id, anchor.lat, anchor.lon, tile,
@@ -7928,8 +8238,11 @@ class Server:
             ck = self.far_ck(anchor.id, tile.key)
             texture = self.texture_name(*ck, prev.rev + 1)
             revisitmod.taken(prev.grid_faults)      # (the grid's record: the rock and snow drawn from it)
-            tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, prev.grid, texture, snow)
-        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, tex_bytes, used, pending, f0)
+            masks = []
+            tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, prev.grid, texture, snow, pads=pads,
+                                                 masks=masks)
+        self.keep_texture(self.tex_key(anchor, tile, px, snow, pads=pads), texture, tex_bytes, used, pending, f0,
+                          mask=masks[0] if masks else None)
         sources = prev.credits
         if self.credits is not None:        # the new texture's sources (the corrected one names S2 too)
             frame, x0, y0, s = self.tile_where(anchor, tile)
@@ -8967,7 +9280,15 @@ BAKE_FETCH = os.environ.get("BNGE_BAKE_FETCH", "off") == "on"   # the data repo'
 # there are any (the user, 2026-11-02: no cloud baking while world gen changes daily; local packs, BeamMP servers, later)
 CATCHUP_MORE_S = 10.0       # s behind all along before the catch-up boost lends half the game's cores
 HOLD_BOOST_CALM_S = 2.0     # s after an edge hold ends before its boost does (Connection.hold_boost)
-CATCHUP_LEND_SHARE = float(os.environ.get("BNGE_CATCHUP_LEND", "0.25"))     # of the game's cores (cpupin.boosted)
+
+
+def _catchup_lend_share(environ):
+    """The catch-up's share of the game's cores (cpupin.boosted) by BNGE_CATCHUP_LEND (0: none; the settings page's
+    "Borrow game cores when behind" off sets it, cpupin.apply_player_settings)."""
+    return float(environ.get("BNGE_CATCHUP_LEND", "0.25"))
+
+
+CATCHUP_LEND_SHARE = _catchup_lend_share(os.environ)  # (read again at the start: start_cores, after the page's choice)
 CATCHUP_LEND_AT_NORMAL = os.environ.get("BNGE_CATCHUP_LEND_NORMAL", "0") == "1"   # ... also at normal priority
 BELOW_GAME = True               # (main: the server below the game's priority, --nice > 0; tests: as by default)
 CATCHUP_MIN_MS = 8.0        # m/s: only while driving (a parked player's work waits as before)
@@ -10462,11 +10783,25 @@ class Connection:
             self.wake.set()
 
     def build_far_geo(self, kind):
-        """The far geotile tracker's build(gx, gy) of kind (Server.build_far_geo)."""
-        return lambda gx, gy: self.s.build_far_geo(kind, gx, gy)
+        """The far geotile tracker's build(gx, gy) of kind (Server.build_far_geo), its jobs owned by this pose's anchor
+        (the small tier's classed road processes drop them when a teleport leaves it)."""
+        a = self.active         # (the pose's anchor, made per pose: not the one when the tracker's thread runs)
+        return lambda gx, gy: self.s.build_far_geo(kind, gx, gy, owner=a)
 
-    def build_veg_geo(self, gx, gy):
-        """Server.build_veg_geo in this mod's format (veg_flat): the geotile tracker's worker threads."""
+    @property
+    def build_veg_geo(self):
+        """The trees geotile tracker's build(gx, gy) (earthfast pose.rs reads this per pose). On the small tier's
+        classed road processes: for the anchor of the pose that asked, read now, not when the tracker's thread runs
+        (after a teleport's commit that would be the new place's; they drop a left anchor's batches, tq435 G2). Every
+        other route: build_veg_geo_at_run, as before (tq435 H1)."""
+        if getattr(getattr(self.s, "road_pool", None), "submit_soon_lazy", None) is None:
+            return self.build_veg_geo_at_run
+        a = self.active
+        return lambda gx, gy: self.s.build_veg_geo(gx, gy, flat=self.veg_flat, aid=a)
+
+    def build_veg_geo_at_run(self, gx, gy):
+        """Server.build_veg_geo in this mod's format (veg_flat): the geotile tracker's worker threads, at the anchor
+        active when the thread runs."""
         return self.s.build_veg_geo(gx, gy, flat=self.veg_flat, aid=self.active)
 
     SHARE_TICK_S = 2.0
@@ -11320,16 +11655,47 @@ class Connection:
                 st["busy"] = False
         threading.Thread(target=run, name="preload-place", daemon=True).start()
 
-    def abandon_old(self, aid):
+    def abandon_old(self, aid, seq=None):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
-        on it (BeamMP: a player still there); the road plans warmed ahead for it are dropped too."""
-        if any(c is not self and (getattr(c, "active", None) == aid or aid in getattr(c, "anchor_pins", ()))
-               for c in list(self.s.connections)):
+        on it (BeamMP: a player still there); the road plans warmed ahead for it are dropped too. seq: the prepare
+        request that departs it (its rollback, unabandon_old; None: the newest). On the small tier's classed road
+        processes the queued far geotiles and trees batches of aid go, and those of the anchors this connection left by
+        an ordinary rebase that no connection is on, pins or prepares (their in-flight tracker requests outlive the
+        rebase: note_rebase; tq435)."""
+        if seq is None:
+            seq = getattr(self, "_prep_seq", 0)
+        guarded = any(c is not self and (getattr(c, "active", None) == aid or aid in getattr(c, "anchor_pins", ()))
+                      for c in list(self.s.connections))
+        left = getattr(getattr(self.s, "road_pool", None), "place_left", None)
+        stale = []
+        if left is not None:
+            held = set()
+            for c in list(self.s.connections):
+                held.add(getattr(c, "active", None))
+                held.add(getattr(c, "preparing_aid", None))
+                held.update(getattr(c, "anchor_pins", ()))
+            rebased = self.__dict__.get("rebased_from", set())
+            stale = sorted(a for a in rebased if a != aid and a not in held)
+            rebased.difference_update(stale)
+        gone = {} if self.__dict__.get("abandoned_from") is None else self.abandoned_from
+        for a in stale:                 # (the pool only: their other work was never paused)
+            gone[a] = (seq, False)
+        if not guarded:
+            Server.set_abandoned(self.s, add=[aid])
+            gone[aid] = (seq, True)
+            with self.s.warm_cv:
+                self.s.warm_want = []
+        if gone:
+            self.abandoned_from = gone
+        drop = stale + ([] if guarded else [aid])
+        if left is not None and drop:   # (the small tier's road processes: queued far geotiles and trees, smallorder)
+            n = left(drop)
+            for a in drop:
+                Server.forget_left_veg_jobs(self.s, a)
+            if n:
+                log.info("teleport: anchors %s: %d queued far geotile and trees jobs dropped", drop, n)
+        if guarded:
             return
-        Server.set_abandoned(self.s, add=[aid])
-        self.abandoned_from = (getattr(self, "abandoned_from", None) or []) + [aid]
-        with self.s.warm_cv:
-            self.s.warm_want = []
         got = self.s.__dict__.pop("v2_cancelled", None)
         if got is not None:             # (BNE_V2_HOST: its scheduler jobs, set_abandoned)
             log.info("teleport: anchor %d's queued work dropped (scheduler: %d queued jobs dropped, %d running "
@@ -11337,12 +11703,46 @@ class Connection:
             return
         log.info("teleport: anchor %d's queued work dropped", aid)
 
-    def unabandon_old(self):
-        """The teleport did not happen (never committed, failed): the old place's work goes on."""
-        aids = getattr(self, "abandoned_from", None)
-        if aids:
-            Server.set_abandoned(self.s, remove=aids)
-            self.abandoned_from = None
+    def unabandon_old(self, seq=None):
+        """The teleport did not happen (never committed, failed): the old place's work goes on. seq: the prepare
+        request that failed. The newest one (or None) puts back every place left (the mod stays where it is); an
+        older, superseded one only the places it departed and no later request departed again (A->B, then A->C
+        before B is ready: B failing must not reopen A while C is pending; Codex tq435 round 2). True when nothing
+        stays departed."""
+        gone = self.__dict__.get("abandoned_from")
+        if not gone:
+            return True
+        if isinstance(gone, (list, tuple, set)):
+            gone = {a: (None, True) for a in gone}
+        if seq is None or seq == getattr(self, "_prep_seq", 0):
+            back = dict(gone)
+        else:
+            back = {a: v for a, v in gone.items() if v[0] == seq}
+        if back:
+            server = [a for a, v in back.items() if v[1]]
+            if server:
+                Server.set_abandoned(self.s, remove=server)
+            pool_back = getattr(getattr(self.s, "road_pool", None), "place_back", None)
+            if pool_back is not None:   # (the small tier's road processes take the old places' submits again)
+                pool_back(list(back))
+            rebased = [a for a, v in back.items() if not v[1]]
+            if rebased:                 # (still left by a rebase: the next teleport's sweep again)
+                self.__dict__.setdefault("rebased_from", set()).update(rebased)
+        rest = {a: v for a, v in gone.items() if a not in back}
+        self.abandoned_from = rest or None
+        return not rest
+
+    def note_rebase(self, old_aid, aid):
+        """commit_anchor: this connection moves from old_aid to aid. old_aid is remembered for the next teleport's
+        sweep (abandon_old: its far geotiles and trees still queued there); aid, live again, takes its submits on the
+        classed road processes (place_back: a swept anchor committed again, the 3D map's car frame)."""
+        rebased = self.__dict__.setdefault("rebased_from", set())
+        rebased.discard(aid)
+        if old_aid is not None and old_aid != aid and old_aid not in getattr(self.s, "abandoned", ()):
+            rebased.add(old_aid)        # (not a teleport's departure: that one was dropped and stays left)
+        back = getattr(getattr(self.s, "road_pool", None), "place_back", None)
+        if back is not None:
+            back([aid])
 
     async def prepare_anchor(self, msg):
         """Every first-ground preparation has progress and a terminal reply, including setup/finalization errors."""
@@ -11371,8 +11771,9 @@ class Connection:
         except Exception as e:
             log.exception("anchor request %s failed during %s", req, progress["stage"])
             if not progress["done"]:
-                self.teleport_pending = False
-                self.unabandon_old()
+                # (a superseded request's failure keeps the departures a later one holds, and its pause: G3)
+                if self.unabandon_old(progress.get("seq")) or progress.get("seq") == getattr(self, "_prep_seq", 0):
+                    self.teleport_pending = False
                 self.wake.set()
                 self.send({"type": "anchor_error", "requestId": req, "stage": progress["stage"],
                            "error": f"{type(e).__name__}: {e}"})
@@ -11482,7 +11883,7 @@ class Connection:
                 teleport = True
                 self.teleport_pending, self.teleport_t0 = True, time.monotonic()
                 log.debug("teleport to %.5f, %.5f: the old place's work paused", lat, lon)
-                self.abandon_old(old.id)
+                self.abandon_old(old.id, progress.get("seq"))
                 # the cores lent from the request on, not from the first block's arrival: that block is most of
                 # the wait (16.9 s in Baltimore on a Steam Deck, the server on its own 4 CPUs, 2026-10-20)
                 self.boost_t0 = time.monotonic()
@@ -11491,7 +11892,7 @@ class Connection:
         # left Wichita Falls's graded first block building 67 s on, Abilene's waiting 61 s behind it, 2026-11-11)
         prev = getattr(self, "preparing_aid", None)
         if prev is not None and prev != self.active and teleport:
-            self.abandon_old(prev)
+            self.abandon_old(prev, progress.get("seq"))
         anchor = self.s.new_anchor(lat, lon)
         self._pin_anchor(anchor.id, progress)
         anchor.ramp = teleport
@@ -11591,7 +11992,7 @@ class Connection:
         except Exception as e:          # (no class: the mod keeps the full cycle)
             log.warning("koppen at the anchor: %s", e)
         import leafcycle
-        if leafcycle.ON:                # BNE_LEAF_CYCLE: the place's leaf calendar (baretrees.lua: each tree's dates)
+        if leafcycle.enabled():         # BNE_LEAF_CYCLE with Winter: the place's leaf calendar (baretrees.lua: each tree's dates)
             try:
                 ready["leaf"] = leafcycle.anchor_leaf(lat, gz, ready.get("koppen"))
             except Exception as e:      # (none: the bare trees by the season's amount)
@@ -11809,6 +12210,7 @@ class Connection:
             self._commit_unpin(aid)
             return
         old = self.s.anchors.get(self.active)
+        Connection.note_rebase(self, old.id if old is not None else None, aid)     # (tq435: the classed road processes)
         if old is not None:
             # Tiles of the old anchor stay visible (the mod moves them); track their
             # footprints in the new frame so they are removed once covered.
@@ -12027,6 +12429,7 @@ class Connection:
         self.send(msg)
 
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        self._lane_msg = msg            # (this pose's message: bridge_lane, in _pose_refresh of the same pose)
         self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
@@ -12047,8 +12450,9 @@ class Connection:
     def _pose_refresh(self, aid, tree):
         self.maybe_prefetch()
         self.send_ready_set()
+        first = self.bridge_lane(aid, tree)
         if aid == self.active and self.following:
-            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
+            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first)
             self.s.warm_imagery(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.download_ahead(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
@@ -12177,23 +12581,30 @@ class Connection:
                 # behind it and came late, 2026-11-05)
                 pool = getattr(s, "photo_pool", None) or (s.block_pools[LANE_PREFETCH][0] if s.block_pools else None)
                 rev = next(s.base_rev)
+                # (one snow snapshot for the refresh: its key, its render and its store, as _base_photo's; the
+                # generation first)
+                gen0, snow = getattr(s, "snow_gen", 0), Server.base_snow(s, anchor, key[1], key[2])
                 # (its final photo kept in the revisit cache, this version's: taken, not painted again; a block built
                 # again whose photo was skipped (a fast player's prefetch) had it painted again every time)
-                name, _bk = await self.loop.run_in_executor(s.hm_pool, s._base_from_revisit, anchor, key[1], key[2],
-                                                            [], rev, False)
+                name, _bk = await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                    s._base_from_revisit, anchor, key[1], key[2], [], rev, False, snow=snow))
                 kept = name is not None
                 # (each step's own faults, in the thread it runs in: revisit.scoped_call)
-                bk, f0 = (s.base_revisit_key(anchor, key[1], key[2]) if not kept else None), []
+                bk, f0 = (s.base_revisit_key(anchor, key[1], key[2], snow=snow) if not kept else None), []
                 if pool is not None and not kept:
                     # (in the block process: from the finished tiles with the analyses on; they were all rendered
                     # here, 121 of a warm 8 min drive at 150 mph, beside the event loop, 2026-11-04)
-                    name, b = await self.loop.run_in_executor(s.hm_pool, revisitmod.scoped_call, s._base_elsewhere,
-                                                              anchor, key[1], key[2], pool, [], False, rev)
+                    name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, [], False, rev,
+                        snow=snow))
                     f0.append(b)
                 if name is None and not kept:
-                    name, b = await self.loop.run_in_executor(s.hm_pool, revisitmod.scoped_call, s.write_base, anchor,
-                                                              key[1], key[2], pool, rev)
+                    name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
                     f0.append(b)
+                if name is not None and not kept and Server._snow_block_since(s, gen0, key):
+                    s.base_stale.add(key)       # (its snow changed since the snapshot: not kept, painted again)
+                    bk = None
                 info = s.hm.get(key)
                 if info is None:
                     return
@@ -12709,6 +13120,57 @@ class Connection:
             finally:
                 d.busy = False
         self.spawn(run())
+
+    def bridge_lane(self, aid, tree):
+        """The bridge-ahead lane (deckspans.lane_pick, tq304): a bridge's road tile on the car's predicted path within
+        deckspans.LANE_S, not yet sent, named in this pose's deckWait when the mod's guard waits on nothing, so the road
+        tracker (tracker_pose, right after this in the same pose: host/pose.rs connection_pose) starts it before older
+        queued tiles (its deck_first rank); returns the map cells of the first LANE_MAX such tiles for warm_roads'
+        order, or None. Called from _pose_refresh, after the reach tree is grown (_pose_blocks). The route it picks from
+        is this pose's own: roads.geo_wanted on the frame, focus, velocity and tree road_geo gets right after (the tree
+        dropped below reach.MIN_V as there; its tile keys are kept per tree, so road_geo's ask is then a lookup); the
+        rule of what it may start is deckspans' (LANE_ON's comment). Scheduling only: the message's other fields, the
+        tracker and every job argument are as without it; off (None, the message untouched) by BNGE_BRIDGE_LANE=0, with
+        no deck guard / map data / snapshot, for another anchor, while not following, on the map, during a teleport,
+        in any generation swap or stale state (deckspans.swap_busy on the tracker, this anchor and this connection:
+        from stale_swap's terrain staging on, Codex r304b), while the guard waits on a tile or while the ground is
+        built."""
+        msg = self.__dict__.pop("_lane_msg", None)
+        d = getattr(self, "decks", None)
+        lane = getattr(d, "lane", None)
+        if msg is None or lane is None or not deckspansmod.LANE_ON or not self.deck_guard \
+                or self.s.mapdata is None or aid != self.active or not self.following or self.map_view \
+                or self.map_open or getattr(self, "teleport_pending", False):
+            return None
+        tr = self.roads
+        if not getattr(tr, "geo", False):
+            return None
+        try:
+            jobs = self.__dict__.get("lane_jobs")
+            if jobs is None:
+                jobs = self.lane_jobs = deckspansmod.LaneJobs()
+            inflight = jobs.inflight(tr)
+            guard = bool(deckspansmod.wait_keys(msg.get("deckWait")))
+            x, y = self.focus
+            vx, vy = self.vel
+            v = math.hypot(vx, vy)
+            frame = self.s.anchors[aid].frame
+            route_tree = tree if v >= reachmod.MIN_V else None      # (road_geo's own rule)
+
+            def car():
+                return roadsmod.geo_wanted(frame, x, y, vx, vy, route_tree)
+            path = deckspansmod.lane_path(tree, x, y, vx, vy, deckspansmod.LANE_S * v)
+            clock = getattr(tr, "clock", None) or time.monotonic
+            key, plan = deckspansmod.lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, self.terrain_wait > 0,
+                                               clock(), inflight, anchor=self.s.anchors[aid], conn=self)
+        except Exception as e:          # (no lane: today's order)
+            log.debug("bridge lane: %s: %s", type(e).__name__, e)
+            return None
+        if key is not None:
+            msg["deckWait"] = [geotilesmod.key(*key)]
+            jobs.named(key)
+            d.stats["lane"] = d.stats.get("lane", 0) + 1
+        return [geotilesmod.tile_cell(*k) for k in plan] or None
 
     def sea_tiles(self, aid, x, y):
         """Send the mod the water tiles around the player (seatiles.plan and plan_lakes; its sea.lua),
@@ -13475,9 +13937,14 @@ async def main_async(args, restart=None):
         except airportsmod.AirportsUnavailable as e:
             log.warning("airports: no runway grading (%s)", e)
     road_pool = None
+    # (bound once: the small tier's compact layout on the local SlotPool route takes its jobs by class, smallorder.py)
+    small_order = smallordermod.wanted(getattr(args, "tier", None), compact, v2host.ON, ROAD_SLOTS)
     if ctx is not None and args.roads == "on" and args.road_processes > 0:
+        if small_order:
+            log.info("road processes: road tiles first, a trees batch soon, far geotiles after (the small tier)")
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
-            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, mp_context=ctx, initializer=blockworker.init,
+            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, classed=small_order, mp_context=ctx,
+            initializer=blockworker.init,
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
@@ -13555,6 +14022,8 @@ async def main_async(args, restart=None):
         if mapdata is not None:
             budget.register_shed(mapdata.clear_memory)
         budget.register_shed(rangeread.clear_memory)
+        import roadcorners          # (its entries pin road cells the map data let go: 645 MB at the floor, tq444)
+        budget.register_shed(roadcorners.clear_memory)
     if hasattr(getattr(server.far_pool, "local", server.far_pool), "want"):
         getattr(server.far_pool, "local", server.far_pool).want = server.far_limit     # (ElasticPool: extras on a boost)
     server.update_check = args.update_check == "on"
@@ -13598,12 +14067,10 @@ async def main_async(args, restart=None):
     memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool]
                            for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p])])
     memwatchmod.start()
-    server.boost_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus)
-                         if getattr(args, "load_boost", "on") == "on" else None)
-    # (a driving player's catch-up lends less: half the game's cores for the whole of a 150 mph drive took its frame
-    # rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02)
-    server.catchup_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus, CATCHUP_LEND_SHARE)
-                           if server.boost_cpus else None) or server.boost_cpus
+    if jobtrace.ON:     # (BNGE_JOBTRACE: this process's memory census, a "mem" record every jobtrace.CENSUS_S)
+        jobtrace.census_start(server)
+    server.boost_cpus, server.catchup_cpus = lend_sets(getattr(args, "load_boost", "on"), server.server_cpus,
+                                                       server.game_cpus)
 
     async def net_log():
         while True:
@@ -13945,9 +14412,11 @@ def prune_own_caches(cache_dir, started=None):
                 log.info("cache: %s: %d older version folders removed (%.2f GB)", sub, n, freed / 1e9)
         except Exception as e:
             log.warning("cache: %s's older versions not removed: %s", sub, e)
-    try:        # (past endpoint sessions' lake cells and lidar fits: each start keys its own; round 2 #17)
+    try:        # (past endpoint sessions' lake cells, lidar fits and tree cells: each start keys its own; round 2 #17)
         n, freed = cachemod.prune_endpoint_namespaces([os.path.join(cache_dir, "seacarve"),
-                                                       os.path.join(cache_dir, "roadz")], revisitmod.endpoint_token())
+                                                       os.path.join(cache_dir, "roadz"),
+                                                       os.path.join(cache_dir, "vegetation")],
+                                                      revisitmod.endpoint_token())
         if n:
             log.info("cache: %d past endpoint sessions' folders removed (%.2f GB)", n, freed / 1e9)
     except Exception as e:
@@ -14117,6 +14586,16 @@ def fast_pool_size(cpus=None, gb=None, free=None):
     return max(2, min(FAST_POOL_MAX, cpus - FAST_POOL_KEEP, int(gb / FAST_POOL_GB), by_free))
 
 
+def lend_sets(load_boost, server_cpus, game_cpus):
+    """(the teleport's boost set, the catch-up's set) of the game's cores the server may borrow (cpupin.boosted), both
+    None with --load-boost off (also the settings page's "Borrow game cores when behind" off: start_cores) or nothing
+    to lend. The catch-up lends less (CATCHUP_LEND_SHARE): half the game's cores for the whole of a 150 mph drive
+    took its frame rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02."""
+    boost = cpupin.boosted(server_cpus, game_cpus) if load_boost == "on" else None
+    catchup = (cpupin.boosted(server_cpus, game_cpus, CATCHUP_LEND_SHARE) if boost else None) or boost
+    return boost, catchup
+
+
 def START_GUARD():
     """Started right after start_cores (launcher.run_server sets it: the packaged app's parent watch, a thread)."""
 
@@ -14135,6 +14614,11 @@ def start_cores(args):
     (tq259: cpupin.start_split puts the split on the whole process; a thread already running would keep every CPU).
     Logs nothing (the log is not set up yet): run() says what was chosen (args.chosen, args.settings_error,
     args.cpu_split and cpupin.describe())."""
+    global CATCHUP_LEND_SHARE
+    # (--load-boost as given, None when not: given, it beats the page's "Borrow game cores when behind"; until the
+    # page's choice is read, and when that read fails, the default on)
+    given_boost = getattr(args, "load_boost", None)
+    args.load_boost = given_boost or "on"
     if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
         import budget as _b
         os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
@@ -14154,9 +14638,11 @@ def start_cores(args):
         else:
             os.environ.pop("BNGE_USER_DIR", None)
         # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
+        lend_hand = cpupin.lend_by_hand(os.environ, given_boost)    # (before apply_player_settings sets it)
         args.hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
                                      ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
-                                     ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE))
+                                     ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE),
+                                     (cpupin.LEND_KEY, lend_hand))
                      if on]
         # (the file read once: the split and the restart page's start-time view, srvrestart.start_view, see one read;
         # under a supervisor its read, passed in cpupin.SNAPSHOT_ENV ({} of a failed one too), and no read here: one
@@ -14164,7 +14650,13 @@ def start_cores(args):
         snap = cpupin.start_snapshot()
         os.environ.pop(cpupin.SNAPSHOT_ENV, None)       # (this start's alone: never inherited by what it starts)
         args.settings_file = cpupin.settings_file(args.user_dir) if snap is None else snap
-        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file)
+        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file,
+                                                              load_boost=given_boost)
+        # ("Borrow game cores when behind" off, GitHub #1643: no teleport boost either, as --load-boost off, and
+        # LEND_ENV=0 from apply_player_settings; a lend set by hand, either of them, and the page changes nothing)
+        if not lend_hand and not cpupin.lends(args.settings_file):
+            args.load_boost = "off"
+        CATCHUP_LEND_SHARE = _catchup_lend_share(os.environ)
     except Exception as e:          # (the defaults then)
         args.settings_error = e
     args.cpu_split = cpupin.NO_SPLIT

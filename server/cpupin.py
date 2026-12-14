@@ -681,9 +681,33 @@ def start_snapshot(environ=None):
     return d if isinstance(d, dict) else {}
 
 
+# The settings page's "Borrow game cores when behind" (GitHub #1643, tq498; on by default: as before): off, the server
+# lends itself none of the game's cores, neither the teleport's half boost (earthd --load-boost off, start_cores) nor
+# the catch-up lend while a driving player is behind (LEND_ENV=0, apply_player_settings), unless either was set by hand
+# (lend_by_hand: then the page changes nothing). Full priority loading (teleportPriority, full_split) is a choice of
+# its own and stays as it is
+LEND_KEY = "serverBorrowCores"
+LEND_ENV = "BNGE_CATCHUP_LEND"          # (earthd.CATCHUP_LEND_SHARE: the catch-up's share of the game's cores, 0 none)
+
+
+def lend_by_hand(environ, load_boost=None):
+    """The lend set by hand (LEND_ENV in environ with any value, or earthd's --load-boost given: load_boost not None):
+    it beats the page's "Borrow game cores when behind", which then changes nothing, and the restart page shows the
+    setting as fixed (earthd.start_cores)."""
+    return environ.get(LEND_ENV) is not None or load_boost is not None
+
+
+def lends(d):
+    """The settings page's "Borrow game cores when behind" of a settings file's dict: False only for an off by the one
+    grammar of saved values (experimental.saved_bool: false, "false", 0); anything else, a file without the key (one
+    from before the setting) or no file, True: the default, as before."""
+    from experimental import saved_bool
+    return not isinstance(d, dict) or saved_bool(d.get(LEND_KEY)) is not False
+
+
 def player_settings(user_dir, d=None):
-    """{"cores": n, "priority": "normal", "models3dmr": False} of the player's choices on the settings page (absent:
-    "auto" / "low" / on, or no settings file). d: the file as settings_file read it (earthd.start_cores: one read for
+    """{"cores": n, "priority": "normal", "models3dmr": False, "lend": False} of the player's choices on the settings
+    page (absent: "auto" / "low" / on, or no settings file). d: the file as settings_file read it (earthd.start_cores: one read for
     the split and the restart page's start-time view), else it is read now."""
     out = {}
     if d is None:
@@ -692,21 +716,24 @@ def player_settings(user_dir, d=None):
         d = settings_file(user_dir)
     if not isinstance(d, dict):
         return out
-    cores = str(d.get("serverCores", "auto"))
-    if cores in CORE_CHOICES:
+    # (every value by the one grammar of saved values, as the mod's settings.lua reads the same file: experimental.
+    # saved_bool / saved_enum; Codex r279-flip3 #1: "false" was on here and off in the mod, the number 4 a core count)
+    from experimental import saved_bool, saved_enum
+    cores = saved_enum(d.get("serverCores"), CORE_CHOICES) or "auto"
+    if cores != "auto":
         out["cores"] = int(cores)
-    if str(d.get("serverPriority", "low")) == "normal":
+    if saved_enum(d.get("serverPriority"), ("normal",)):
         out["priority"] = "normal"
-    core_class = str(d.get("serverCoreClass", "auto"))     # (the page's "World server CPU core type", tq256)
-    if core_class in CORE_CLASSES[1:]:
+    core_class = saved_enum(d.get("serverCoreClass"), CORE_CLASSES[1:])     # (the page's "World server CPU core type")
+    if core_class:
         out["core_class"] = core_class
-    if d.get("teleportPriority") is True:
+    if saved_bool(d.get("teleportPriority")) is True:
         out["teleport_full"] = True
-    if d.get("telemetry") is False:                 # (the settings page's Anonymous usage statistics: telemetry.py)
+    if saved_bool(d.get("telemetry")) is False:     # (the settings page's Anonymous usage statistics: telemetry.py)
         out["telemetry"] = False
     # (its sub-switches and the welcome page's choice: telemetry.py sends nothing before the choice was made)
     for key in ("telemetryPerf", "telemetryNet"):
-        if d.get(key) is False:
+        if saved_bool(d.get(key)) is False:
             out[key] = False
     try:
         n = int(d.get("telemetryChoice") or 0)
@@ -717,9 +744,12 @@ def player_settings(user_dir, d=None):
     env = os.environ.get("BNGE_TELEPORT_FULL")      # (tests: the setting either way for this run)
     if env in ("0", "1"):
         out["teleport_full"] = env == "1"
-    if d.get("models3dmr") is False:
+    if saved_bool(d.get("models3dmr")) is False:
         out["models3dmr"] = False
-    ram = str(d.get("maxRamGb", "auto"))       # the settings page's Max RAM for BeamNG.Earth (budget.SETTING_ENV)
+    if not lends(d):
+        out["lend"] = False
+    ram = d.get("maxRamGb")                    # the settings page's Max RAM for BeamNG.Earth (budget.SETTING_ENV)
+    ram = ram if isinstance(ram, str) else "auto"   # (an enum of strings in the mod: the number 4 is not "4")
     try:
         if ram != "auto" and 0 < float(ram) < 1e6:
             out["max_ram_gb"] = float(ram)
@@ -728,17 +758,19 @@ def player_settings(user_dir, d=None):
     # the Low / Medium presets' lighter ground (heightmap.ground_square); a file from before the setting existed follows
     # its quality preset, as the mod's settings do (settings.lua: a knob a file lacks takes its preset's value)
     grid = d.get("groundGrid")
-    if grid is None and str(d.get("quality", "")) in LIGHT_GROUND_PRESETS:
+    if grid is None and saved_enum(d.get("quality"), LIGHT_GROUND_PRESETS):
         grid = "2"
-    if str(grid) == "2":
+    if saved_enum(grid, ("2",)):
         out["ground_square"] = "2"
     return out
 
 
-def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
+def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None, load_boost=None):
     """The settings page's choices (player_settings) applied where the player set nothing by hand: the cores as
     BNGE_SERVER_CORES in environ (default os.environ; split reads it), the core type as BNGE_SERVER_CORE_CLASS, "normal" priority as niceness 0 when nice is
-    still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled). Returns (the
+    still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled), no game cores
+    borrowed as LEND_ENV=0 (earthd.CATCHUP_LEND_SHARE; earthd.start_cores turns --load-boost off for it too) unless
+    the lend was set by hand (lend_by_hand; load_boost: earthd's --load-boost as given, None when not). Returns (the
     niceness to use, [what changed] for the log)."""
     environ = os.environ if environ is None else environ
     chosen, notes = player_settings(user_dir, d), []
@@ -757,6 +789,9 @@ def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
     if chosen.get("models3dmr") is False and not environ.get("BNE_3DMR"):
         environ["BNE_3DMR"] = "off"            # (threedmr.enabled; the worker processes inherit it)
         notes.append("no 3dmr.eu models")
+    if chosen.get("lend") is False and not lend_by_hand(environ, load_boost):
+        environ[LEND_ENV] = "0"                 # (no catch-up lend; read by earthd after this, start_cores)
+        notes.append("no game cores borrowed")
     return nice, notes
 
 # --- the split, put on the whole server process once at its start (tq259) ----------------------------------------------
