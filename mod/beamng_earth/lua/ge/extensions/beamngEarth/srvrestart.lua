@@ -125,11 +125,20 @@ local PHASE_KEYS = {
   loading = 'restart.phase.loading', done = 'restart.phase.done',
 }
 
--- The line for the banner and the settings page (nil when nothing is under way); held: the car is held now.
+-- The line for the banner and the settings page (nil when nothing is under way); held: the car is held now. Asked
+-- every frame: a failure's line (a parameter substituted into its catalog text) is kept on r for its reason and the
+-- language (Codex r1 P3 on #1484: 1,000 translations in 1,000 frames).
 function M.text(r, held)
   local ph = r.phase
   if not ph then return nil end
-  if ph == 'failed' then return i18n.t('restart.failedDetail', { error = tostring(r.error) }, 'World server restart: ' .. tostring(r.error)) end
+  if ph == 'failed' then
+    local why, language = tostring(r.error), i18n.language()
+    if r.failedText == nil or r.failedFor ~= why or r.failedLanguage ~= language then
+      r.failedText = i18n.t('restart.failedDetail', { error = why }, 'World server restart: ' .. why)
+      r.failedFor, r.failedLanguage = why, language
+    end
+    return r.failedText
+  end
   local key = PHASE_KEYS[ph]
   if not key then return nil end
   local t = i18n.t(key, nil, M.TEXT[ph])
