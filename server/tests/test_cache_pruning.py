@@ -180,6 +180,58 @@ class MirrorPruneFixTest(unittest.TestCase):
                 mapdata.prune_mirror(td)
             self.assertTrue((outside / "keep.bin").exists())
 
+    def _outside(self, td):
+        """A folder outside the mirror that looks like an orphaned entry (payload, no 'ok')."""
+        outside = Path(td) / "outside"
+        outside.mkdir()
+        (outside / "survey.npy").write_bytes(b"s" * 50000)
+        (outside / "notes.txt").write_bytes(b"n")
+        return outside
+
+    def test_walk_never_enters_a_junction(self):
+        # (Codex r1 P1 on our take of #1660: os.walk descends a Windows junction, islink False; its target looked
+        # like an orphan and was deleted. On Linux a real folder stands in, named a junction by the link predicate.)
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(mroot / "14" / "1" / "a", 60000, 1000.0)
+                j = mroot / "14" / "j"
+                j.mkdir(parents=True)
+                (j / "survey.npy").write_bytes(b"s" * 50000)
+                (j / "notes.txt").write_bytes(b"n")
+                real = getattr(mapdata, "_is_link", lambda p, st=None: False)
+                with mock.patch.object(mapdata, "_is_link", create=True,
+                                       side_effect=lambda p, st=None: Path(p) == j or real(p, st)):
+                    mapdata.prune_mirror(td)
+            self.assertTrue((j / "survey.npy").exists())
+            self.assertTrue((j / "notes.txt").exists())
+            self.assertFalse((mroot / "14" / "1" / "a").exists())    # the real entry still pruned
+
+    def test_walk_never_enters_a_symlinked_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            outside = self._outside(td)
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(mroot / "14" / "1" / "a", 60000, 1000.0)
+                try:
+                    os.symlink(outside, mroot / "14" / "s", target_is_directory=True)
+                except (OSError, NotImplementedError):
+                    self.skipTest("no symlinks")
+                mapdata.prune_mirror(td)
+            self.assertTrue((outside / "survey.npy").exists())
+            self.assertTrue((outside / "notes.txt").exists())
+
+    def test_linked_mirror_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            outside = self._outside(td)
+            try:
+                os.symlink(outside, Path(td) / "mapdata-mirror", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("no symlinks")
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self.assertEqual(mapdata.prune_mirror(td), 0)
+            self.assertEqual(sorted(os.listdir(outside)), ["notes.txt", "survey.npy"])   # nothing written either
+
     def _truncated_pack(self, td):
         """A pack: a large kept (mapped) array, then one whose header offset is past the end of the file."""
         import numpy as np
