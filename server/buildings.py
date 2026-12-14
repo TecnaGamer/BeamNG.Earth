@@ -2727,7 +2727,7 @@ def _skel_roof(m, spec, ring, z_eave, rm, fac, soffit=None):
     facade's plain colour, as a box house's gable). A hipped one overhangs its walls by EAVE_M, or a house's own wide
     eaves (Spec.eave), as the box roofs do (eave_ring: the slopes carried on down and out to an eave line outside the
     walls, the same top). Wide eaves a gabled one or one eave_ring cannot take gets from _outline_eaves; soffit, their
-    underside's material (None: not drawn, nor the eaves _outline_eaves adds)."""
+    underside's material (None: not drawn, the far meshes; the eaves themselves are)."""
     fast.require(180, "skeleton_roof")
     k = dmath.tan(math.radians(roof_pitch(spec)))
     holes = [np.ascontiguousarray(np.asarray(h, np.float64)[:, :2]) for h in spec.holes or ()]
@@ -2755,15 +2755,16 @@ def _skel_roof(m, spec, ring, z_eave, rm, fac, soffit=None):
                                                                            np.float64), (ng, 1)), fac)
     tri = np.ascontiguousarray(np.asarray(tri, np.float64)[:3 * len(grad), :3])
     m.tris(tri, fast._ef.skeleton_roof_uv(tri, np.ascontiguousarray(grad, np.float64), float(ROOF_UV_M)), rm)
-    if spec.eave and soffit is not None:
+    if spec.eave:
         r = np.asarray(ring, np.float64)[:, :2]
         if len(r) > 3 and np.allclose(r[0], r[-1]):
             r = r[:-1]
         if _area2(r) < 0:
             r = r[::-1]
         if overhung:            # (the roof already reaches its eave line: the underside only)
-            _soffit(m, [(float(x), float(y), float(z_eave)) for x, y in r],
-                    [(float(x), float(y), float(z_eave - d * k)) for x, y in eave_ring(r, d)], soffit)
+            if soffit is not None:
+                _soffit(m, [(float(x), float(y), float(z_eave)) for x, y in r],
+                        [(float(x), float(y), float(z_eave - d * k)) for x, y in eave_ring(r, d)], soffit)
             return True
         gables = np.asarray(gab, np.float64)[:3 * ng, :3].reshape(ng, 3, 3) if ng else np.zeros((0, 3, 3))
         pts = []
@@ -2815,7 +2816,7 @@ def skillion_rise(spec, ring):
 
 def _hf_roof(m, spec, ring, z_eave, rm, fac, soffit=None):
     """A heightfield roof (Spec.hf) over ring and the walls' tops up to it (fast.heightfield_roof): no overhang but a
-    house's wide eaves (Spec.eave, soffit their underside's material; None: not drawn)."""
+    house's wide eaves (Spec.eave, soffit their underside's material; None: not drawn, the far meshes)."""
     fast.require(176, "heightfield_roof")
     r = np.asarray(ring, np.float64)[:, :2]
     if len(r) > 3 and np.allclose(r[0], r[-1]):
@@ -2859,7 +2860,7 @@ def _hf_roof(m, spec, ring, z_eave, rm, fac, soffit=None):
         if (za - z_eave > 0.02 or zb - z_eave > 0.02) and not (tall and max(za, zb) - z_eave >= SLOPE_WALL_RISE_M):
             m.quad((ax, ay, z_eave), (bx, by, z_eave), (bx, by, zb), (ax, ay, za),
                    (0, 0.995), (0.02, 0.995), (0.02, 0.999), (0, 0.999), fac)
-    if spec.eave and soffit is not None:
+    if spec.eave:
         pts = [q for ax, ay, za, bx, by, zb in walls.tolist() for q in ((ax, ay, za), (bx, by, zb))]
         _outline_eaves(m, spec, pts, z_eave, k, rm, soffit)
 

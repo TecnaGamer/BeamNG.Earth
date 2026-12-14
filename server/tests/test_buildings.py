@@ -515,11 +515,13 @@ class NewZealandStyleTest(unittest.TestCase):
                     looks = bld._Looks(s.seed)
                     m = bld.Mesh()
                     bld._roof(m, s, ell, 3.0, looks, lite=True)
-                    P, _uv, _t, M, _c = m.arrays()
-                    P = np.asarray(P)
+                    P, _uv, T, _m, _c = m.arrays()
+                    P, T = np.asarray(P), np.asarray(T)
                     np.testing.assert_allclose(P[:, :2].min(0), (-0.9, -0.9), atol=0.05)
                     np.testing.assert_allclose(P[:, :2].max(0), (14.9, 13.9), atol=0.05)
-                    self.assertNotIn(looks[bld.SOFFIT_MAT][0], np.asarray(M).tolist(), "no soffit")
+                    a, b, c = (P[T[:, i]] for i in range(3))      # (the soffit's white is the gables' material too)
+                    n = np.cross(b - a, c - a)
+                    self.assertFalse((n[:, 2] < -0.3 * np.linalg.norm(n, axis=1)).any(), "no soffit: none faces down")
 
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
