@@ -641,5 +641,61 @@ class RowIdTest(unittest.TestCase):
             self.assertIsNone(st._parsed(d), "refused: the CSV files are parsed again")
 
 
+class DuplicateIdTest(unittest.TestCase):
+    """Codex r2 #10 on #1588 unit G: two runway rows sharing an id (A and B far apart, B beside runway 102) made the
+    id index and the group memo order-dependent: a search from 102 met B and published {101B, 102} under id 101, and a
+    later query for A read B's group. The parse keeps one row per id (the first by id, then the row's every field), so
+    the DB is the same in either file order; an older parsed pickle with a duplicate id is parsed again."""
+
+    def rows(self):
+        a, b = af.airport(1, "KAAA", 45.0, 7.0), af.airport(2, "KBBB", 47.0, 9.0)
+        ra = af.runway(101, a, 45.0, 7.0, 90.0, 2000.0)
+        rb = af.runway(101, b, 47.0, 9.0, 90.0, 2000.0)
+        rc = af.runway(102, b, 47.0005, 9.0, 90.0, 2000.0)          # overlaps B (55 m north, parallel)
+        return [a, b], [ra, rb, rc]
+
+    def db(self, order):
+        aps, rws = self.rows()
+        return airports.AirportDB.from_csv(af.to_csv(aps, af.AIRPORT_COLS),
+                                           af.to_csv([rws[i] for i in order], af.RUNWAY_COLS))
+
+    @staticmethod
+    def sig(groups):
+        return [[(o.id, o.airport_ident, o.le.lat, o.le.lon) for o in g] for g in groups]
+
+    def test_one_row_per_id_in_either_order(self):
+        d1, d2 = self.db((0, 1, 2)), self.db((1, 0, 2))
+        self.assertEqual([r.id for r in d1.runways], [101, 102])
+        self.assertEqual(self.sig([d1.runways]), self.sig([d2.runways]), "the same row kept whichever comes first")
+        self.assertEqual(d1.stats["skip_duplicate_id"], 1)
+        with self.assertLogs("earthd.airports", "WARNING") as cm:
+            self.db((1, 0, 2))
+        self.assertEqual(len(cm.output), 1, "logged once")
+
+    def test_groups_the_same_in_either_order_and_query_order(self):
+        cells = [mapcells.cell_of(47.0, 9.01), mapcells.cell_of(45.0, 7.01)]     # B's (with 102), then A's
+        out = []
+        for order in ((0, 1, 2), (1, 0, 2)):
+            for qs in (cells, cells[::-1]):
+                db = self.db(order)
+                got = [self.sig(db.groups_in_cell(k)) for k in qs]
+                if qs is not cells:
+                    got.reverse()
+                for rw in db.runways:                              # each runway's group holds that runway itself
+                    self.assertIn(rw, db.group(rw))
+                out.append(got)
+        self.assertTrue(all(o == out[0] for o in out), out)
+
+    def test_old_pickle_with_a_duplicate_id_parsed_again(self):
+        import pickle
+        db = self.db((0, 1, 2))
+        db.runways = [db.runways[0], replace(db.runways[1], id=db.runways[0].id)]
+        with tempfile.TemporaryDirectory() as d:
+            st = airports.Store.__new__(airports.Store)
+            with open(os.path.join(d, f"parsed.v{airports.Store.PARSED_V}.pickle"), "wb") as f:
+                pickle.dump(db, f)
+            self.assertIsNone(st._parsed(d), "refused: the CSV files are parsed again")
+
+
 if __name__ == "__main__":
     unittest.main()
