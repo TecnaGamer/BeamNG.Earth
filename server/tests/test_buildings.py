@@ -560,6 +560,39 @@ class NewZealandStyleTest(unittest.TestCase):
                 got[x0] = {(round(s.height, 3), s.floors, s.roof) for s in pieces}
             self.assertEqual(len(got[0] | got[256]), 1, (rev, got))
 
+    def test_a_porch_roof_meets_no_roof_slope(self):
+        """Codex r2 P2-B: the porch roof kept over the door (2.70-2.88 m) sat inside the house roof's wide eave (2.775 m
+        0.10 m out, 2.597 m 0.50 m out). Over the slab's whole depth the house roof is either over it or under it."""
+        s = bld.plan(rect(0, 0, 8, 12), {"class": "house", "height": 4.6, "roof_shape": "gabled",
+                                         "seed_id": "porch-2"}, 0, *self.WELLINGTON)
+        ring = bld.drawn_ring(s)
+        edges = [float(np.hypot(*(ring[(i + 1) % len(ring)] - ring[i]))) for i in range(len(ring))]
+        s.door = (int(np.argmax(edges)), max(edges) / 2)
+        looks = bld._Looks(s.seed)
+        pm, rm = bld.Mesh(), bld.Mesh()
+        bld._porch(pm, s, 0.0, looks)
+        bld._roof(rm, s, s.ring, float(s.height), looks)
+        P, _uv, T, M, _c = (np.asarray(a) if i != 4 else a for i, a in enumerate(pm.arrays()))
+        slab = P[np.unique(T[M == looks[s.roof_mat][0]].ravel())]
+        lo_z, hi_z = slab[:, 2].min(), slab[:, 2].max()
+        self.assertGreaterEqual(lo_z, bld.PORCH_DECK_M + 2.2, "over the door")
+        R, _uv, RT, _m, _c = (np.asarray(a) if i != 4 else a for i, a in enumerate(rm.arrays()))
+        tri = R[RT]
+        (x0, y0), (x1, y1) = slab[:, :2].min(0) + 0.01, slab[:, :2].max(0) - 0.01
+        hits = 0
+        for x in np.linspace(x0, x1, 41):
+            for y in np.linspace(y0, y1, 41):
+                a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+                d = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+                ok = np.abs(d) > 1e-9
+                l1 = np.where(ok, ((b[:, 1] - c[:, 1]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (y - c[:, 1])) / np.where(ok, d, 1), -1)
+                l2 = np.where(ok, ((c[:, 1] - a[:, 1]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (y - c[:, 1])) / np.where(ok, d, 1), -1)
+                inside = ok & (l1 >= 0) & (l2 >= 0) & (l1 + l2 <= 1)
+                for z in (l1 * a[:, 2] + l2 * b[:, 2] + (1 - l1 - l2) * c[:, 2])[inside]:
+                    hits += 1
+                    self.assertFalse(lo_z - 1e-6 < z < hi_z + 1e-6, (x, y, z, lo_z, hi_z))
+        self.assertGreater(hits, 0, "the eave reaches over the slab")
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
