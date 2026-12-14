@@ -2798,7 +2798,9 @@ local function drawUpdateNotice()
     local us = updateInfo.status
     if copy.statusLine and copy.statusLine ~= '' then
       if copy.total then im.TextUnformatted(copy.statusLine)
-      else im.TextWrapped('%s', copy.statusLine) end
+      else    -- (TextUnformatted: TextWrapped's native format would read a catalog's % sequences)
+        im.PushTextWrapPos(0); im.TextUnformatted(copy.statusLine); im.PopTextWrapPos()
+      end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
     if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
