@@ -24,9 +24,10 @@ class UpdateAtStart(unittest.TestCase):
         self.started, self.downloads = [], []
 
     def go(self, answer="", got=NEWER, packaged=True, args=None, fail=None, popup=None):
-        def download(net, current, path, progress):
+        def download(net, current, path, progress, expected_version=None):
             if fail:
                 raise fail
+            self.assertEqual(expected_version, got["latest"])    # (the version the player said yes to, pinned)
             self.downloads.append(current)
             progress(50, 100)
             return got["latest"], "/x/BeamNG.Earth-new.exe"
@@ -57,6 +58,15 @@ class UpdateAtStart(unittest.TestCase):
                                                        check=lambda current, net: NEWER, popup=lambda _: True, start=handover))
         self.assertEqual(download.call_args.kwargs["expected_version"], NEWER["latest"])
         handover.assert_not_called()
+
+    def test_an_injected_download_gets_the_approved_version_too(self):
+        """The pinned version reaches whichever download runs, not only the default one."""
+        seen = []
+        self.assertTrue(launcher.update_at_start(
+            argparse.Namespace(no_update_check=False), packaged=True, check=lambda current, net: NEWER,
+            popup=lambda _: True, start=lambda: True,
+            download=lambda net, current, path, progress, **kw: seen.append(kw) or ("1.1.0", "/x/new.exe")))
+        self.assertEqual(seen, [{"expected_version": "1.1.0"}])
 
     def test_unavailable_or_invalid_question_never_reaches_popup_console_or_download(self):
         for english in (None, "{", "{}", json.dumps({
@@ -116,7 +126,7 @@ class UpdateAtStart(unittest.TestCase):
             r = launcher.update_at_start(argparse.Namespace(no_update_check=False), ask=lambda q: "y",
                                          popup=lambda text: True, packaged=True,
                                          check=lambda current, net: {"current": "1.0.0", "latest": "1.1.0"},
-                                         download=lambda net, cur, p, prog: ("1.1.0", "/d/My.AppImage"),
+                                         download=lambda net, cur, p, prog, expected_version: (expected_version, "/d/My.AppImage"),
                                          start=lambda path: started.append(path) or True)
         self.assertTrue(r)
         self.assertEqual(started, ["/d/My.AppImage"])
