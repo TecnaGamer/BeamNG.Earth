@@ -107,6 +107,9 @@ GROUP_C = (max(lim.strip_end for lim in runwaygeom.LIMITS.values())
                  MAX_WIDTH_M / 2 + runwaygeom.shoulder_width(MAX_WIDTH_M, True) + 10.0)
            + 2.0 * (runwaygeom.B_MAX + runwaygeom.PROTECT_M))
 SMOOTH_FIND_M = airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + runwaygeom.shoulder_width(1e9, True) + REACH_PAD_M
+# groups_in_box: past the longest half runway, how far a runway's ground can reach from its midpoint (the smoothing's
+# rectangle, reach past the ends and the pavement's half width: hypot <= the sum; the strip footprint inside GROUP_C).
+BOX_GROW_M = 2.0 * (airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + REACH_PAD_M) + GROUP_C
 LICENCE = "Public Domain (OurAirports: \"All data is released to the Public Domain, and comes with no " \
           "guarantee of accuracy or fitness for use.\")"
 
@@ -776,6 +779,38 @@ class AirportDB:
         if len(self._cells) >= 4096:
             self._cells.clear()
         self._cells[memo] = tuple(tuple(g) for g in out)
+        return out
+
+    def groups_in_box(self, la0, lo0, la1, lo1, min_quality="derived", include_closed=False, cap=None):
+        """The grading groups whose ground can reach the lat/lon box (west lo0 to east lo1; lo1 < lo0 crosses the
+        antimeridian), each whole, ordered by their first runway's id: the groups of every selected runway whose
+        midpoint lies in the box grown by BOX_GROW_M + the longest half runway (one latitude band, then a longitude
+        mask; every longitude near a pole). A superset of what the box's cells give (groups_in_cell): a group found
+        where its ground does not reach changes no bit (airportgrade). For a batch over too many map cells (a far
+        tile, #1588 Codex r1 #3). None when more than cap groups."""
+        la0, la1 = sorted((float(la0), float(la1)))
+        dlat = math.degrees((self._half_max + BOX_GROW_M) / EARTH_R) * 1.001 + 1e-9
+        i0 = int(np.searchsorted(self._mid_lat, la0 - dlat, side="left"))
+        i1 = int(np.searchsorted(self._mid_lat, la1 + dlat, side="right"))
+        c = self._mid_order[i0:i1]
+        top = max(abs(la0), abs(la1)) + dlat
+        width = (float(lo1) - float(lo0)) % 360.0
+        if top < 89.0:
+            dlon = dlat / dmath.cos(math.radians(top))
+            if width + 2 * dlon < 360.0:
+                c = c[((self._mid[c, 1] - (float(lo0) - dlon)) % 360.0) <= width + 2 * dlon]
+        sel = self._select(min_quality, include_closed)
+        seen, out = set(), []
+        for i in np.sort(c[sel[c]]).tolist():
+            rw = self.runways[i]
+            if rw.id in seen:
+                continue
+            g = self.group(rw, min_quality, include_closed)
+            seen |= {o.id for o in g}
+            out.append(g)
+            if cap is not None and len(out) > cap:
+                return None
+        out.sort(key=lambda g: min(o.id for o in g))
         return out
 
     def _reach_meets(self, key, group):

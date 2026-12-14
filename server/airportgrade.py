@@ -29,7 +29,23 @@ import runwaymarks
 log = logging.getLogger("earthd.airportgrade")
 
 PLAN_ZOOM_M = 2.0           # m: the DEM pixels a runway's profile is fitted on (z15 almost everywhere)
-MAX_CELLS = 64              # a box spanning more map-data cells (a far tile) asks only its corners' cells
+MAX_CELLS = 64              # a box spanning more map-data cells (a far tile) asks the file (AirportDB.groups_in_box)
+# ... for at most this many runway groups (#1588 review F3: <= 19 runways in any 0.35 degree box worldwide, 96 in 1.4
+# degrees, 2026-12); past it the box gets no airport ground (a far level coarser than a city's airports)
+MAX_BOX_GROUPS = 64
+
+
+def lon_arc(lon):
+    """(west, east): the shortest longitude arc holding every lon (east < west when it crosses 180 degrees)."""
+    lo0, lo1 = float(np.min(lon)), float(np.max(lon))
+    if lo1 - lo0 <= 180.0:
+        return lo0, lo1
+    u = np.unique(np.asarray(lon, np.float64))
+    gaps = np.diff(u)
+    k = int(np.argmax(gaps))
+    if float(gaps[k]) <= float(u[0]) + 360.0 - float(u[-1]):      # the widest gap is across 180: no wrap
+        return lo0, lo1
+    return float(u[k + 1]), float(u[k])
 # Markings as road-tile chunks (roads.build_tile's format; the road mesh draws them like the lane lines)
 MARK_PIECE_M = 50.0         # strokes cut into pieces this long, each in the tile of its midpoint
 MARK_NODE_M = 10.0          # ... with a node this often (they follow the graded ground)
@@ -88,17 +104,21 @@ class AirportGrader:
         return d
 
     def _groups(self, lat, lon):
+        """The groups whose ground can reach the points: their map cells' (AirportDB.groups_in_cell), or for a box over
+        MAX_CELLS cells (a far tile) the file's every group that can reach it (groups_in_box: a superset, which changes
+        no bit), at most MAX_BOX_GROUPS of them (past it no airport ground, logged). The box's longitudes are the
+        points' shortest arc (a batch either side of 180 degrees is not the whole latitude band, review F3)."""
         la0, la1 = float(np.min(lat)), float(np.max(lat))
-        lo0, lo1 = float(np.min(lon)), float(np.max(lon))
+        lo0, lo1 = lon_arc(lon)
         try:
             keys = mapcells.cells_for_bbox(la0, lo0, la1, lo1, max_cells=MAX_CELLS)
-        except ValueError:          # a very large box: its corners' and centre's cells (within the map cells' rows)
-            if la0 > mapcells.MAX_LAT or la1 < -mapcells.MAX_LAT:
+        except ValueError:
+            got = self.db.groups_in_box(la0, lo0, la1, lo1, cap=MAX_BOX_GROUPS)
+            if got is None:
+                log.warning("airports: over %d runway groups in the box %.4f,%.4f to %.4f,%.4f: no airport ground",
+                            MAX_BOX_GROUPS, la0, lo0, la1, lo1)
                 return []
-            m = mapcells.MAX_LAT - 1e-9
-            la0, la1 = max(la0, -m), min(la1, m)
-            keys = list(dict.fromkeys(mapcells.cell_of(a, o) for a, o in
-                                      ((la0, lo0), (la0, lo1), (la1, lo0), (la1, lo1), ((la0 + la1) / 2, (lo0 + lo1) / 2))))
+            return got
         out = {}
         for k in keys:
             for g in self.db.groups_in_cell(k):
