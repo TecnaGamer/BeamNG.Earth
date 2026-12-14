@@ -178,6 +178,8 @@ end
 -- covered (standInsDropped + 1) and its slot is reported once. Red on daee3b8f4: R was doomed at F1 (no stand-in to
 -- drop) and the failed G in live goes in this swap's rems (its slot 9/21 reported now, not R's 8/20).
 do
+  -- the server writes slot 9 again for serial 22: the pooled path (the same as G's) now exists
+  bad[f1.G.shape] = nil
   local G2 = tile(slot(lmsg(1, 3, 5, 5), 9, 22))
   local dropped = ctr('standInsDropped')
   swap(1, 3, { G2.key })
