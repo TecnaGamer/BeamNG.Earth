@@ -2437,5 +2437,153 @@ class LockTest(unittest.TestCase):
         xproc.release(self.lock)
 
 
+class AirportTagTest(unittest.TestCase):
+    """Codex r1 F2 on #1588: the tunnel planner reads the airport ground (blockworker: tunnel_raw = ground(...), which
+    applies the runway grading and the smoothing round it), so a cell whose ground the airports change keeps its plans
+    under a key that names that ground: --airports, the OurAirports rows of the groups that reach the cell (their
+    smoothing's reach: test_airportsmooth.BoundaryTest's rule) and the airport ground's version. Every other cell keeps
+    dev's key. The seam: airportgrade.ACTIVE, the process's AirportGrader or None (airports off), read by the plans'
+    key like roadz's and roadsurf's settings (every process keys a cell alike); airportgrade.GROUND_V."""
+
+    def setUp(self):
+        import airportgrade
+        from test_airportsmooth import BOUNDARY, MID_LON, SOUTH_M, RollingDem, boundary_world
+        self.ag_mod, self.dem, self.world = airportgrade, RollingDem(), boundary_world
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.pc = plancache.PlanCache(os.path.join(self.dir, "plans", "test"), "w0s0")
+        self.pc.persist = (self.dir, (plancache.FRAMES, "w0s0", None))
+        south = mapcells.cell_of(BOUNDARY - SOUTH_M / 111320.0, MID_LON)
+        self.key_in = tuple(south)                                  # the runway's own cell
+        self.key_reach = (south.z, south.x, south.y - 1)            # north of the boundary: the smoothing's reach only
+        self.key_out = (south.z, south.x, south.y - 2)              # wholly past the reach
+        self.key_far = tuple(mapcells.cell_of(44.0, 6.0))           # no airport near
+
+    def grader(self, **kw):
+        return self.ag_mod.AirportGrader(self.world(**kw), self.dem)
+
+    def key(self, grader, k, ground_v=0, pc=None):
+        """The plans' revisit key of cell k with grader the process's airports (None: off); ground_v added to the
+        airport ground's version."""
+        v = getattr(self.ag_mod, "GROUND_V", 1) + ground_v
+        with mock.patch.object(self.ag_mod, "ACTIVE", grader, create=True), \
+                mock.patch.object(self.ag_mod, "GROUND_V", v, create=True):
+            return (pc or self.pc)._revisit_key(k)
+
+    def dev_key(self, k):
+        """The key dev made (no airport part)."""
+        import revisit
+        import roadsurf
+        import roadz
+        return revisit.format_key("plans", plancache.plans_format(), *self.pc.persist[1],
+                                  (int(k[0]), int(k[1]), int(k[2])), *roadz.hk_tags(k), *roadz.tlm_tags(k),
+                                  *roadsurf.cell_tags(k))
+
+    def test_cells_the_airport_ground_reaches(self):
+        on, moved = self.grader(), self.grader(length_m=3010.0)
+        for name, k in (("the runway's cell", self.key_in), ("a cell the smoothing alone reaches", self.key_reach)):
+            off_k = self.key(None, k)
+            self.assertEqual(off_k, self.dev_key(k), f"{name}, airports off: dev's key")
+            self.assertNotEqual(self.key(on, k), off_k, f"{name}: airports on and off are other plans")
+            self.assertNotEqual(self.key(moved, k), self.key(on, k), f"{name}: a runway end moved, other plans")
+            self.assertNotEqual(self.key(on, k, ground_v=1), self.key(on, k), f"{name}: GROUND_V + 1, other plans")
+            self.assertEqual(self.key(self.grader(), k), self.key(on, k), f"{name}: the same rows, the same key")
+
+    def test_other_cells_keep_devs_key(self):
+        on, moved = self.grader(), self.grader(length_m=3010.0)
+        for name, k in (("a cell past the reach", self.key_out), ("a cell with no airport near", self.key_far)):
+            want = self.dev_key(k)
+            got = {self.key(None, k), self.key(on, k), self.key(moved, k), self.key(on, k, ground_v=1)}
+            self.assertEqual(got, {want}, f"{name}: dev's key whatever the airports")
+
+    def test_far_cells_keep_devs_pinned_key(self):
+        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and a cell past every airfield's reach keeps the very key dev
+        gave it (literals made on dev d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*)."""
+        import revisit
+        import roads
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
+        want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
+                (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
+        self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
+        with mock.patch.object(revisit, "format_marker", lambda kind, fmt: f"fmt:{kind}:{fmt}:pinned"), \
+                mock.patch.object(plancache, "plans_format", lambda: "114.35"):
+            for grader in (None, self.grader(), self.grader(length_m=3010.0)):
+                for k, h in sorted(want.items()):
+                    self.assertEqual(self.key(grader, k), h, f"cell {k}, airports {'on' if grader else 'off'}")
+
+    def test_tagged_cells_refuse_baked_and_shared_plans(self):
+        """Baked packs, the decision archives and other players' plans are keyed by the session's format, not per cell,
+        and are made without this process's airport ground: a tagged cell takes none of them and shares none (the
+        F2 option (b): PLANS_FORMAT stays 114); an untagged cell still asks the packs."""
+        import bakepack
+        import mpshare
+        on = self.grader()
+        asked = []
+
+        def find(*a, **kw):
+            asked.append(a[1])
+            return None
+        with mock.patch.object(self.ag_mod, "ACTIVE", on, create=True), \
+                mock.patch.object(bakepack, "find", find), mock.patch.object(bakepack, "packs", lambda d: []), \
+                mock.patch.object(self.pc, "_decided", lambda k: None):
+            for k in (self.key_in, self.key_reach):
+                self.assertTrue(mpshare.local_only(k), f"cell {k}: neither shared nor taken from another player")
+                self.assertIsNone(self.pc._baked(k))
+                self.assertFalse(self.pc.has(k))
+            self.assertEqual(asked, [], "a tagged cell asks no baked pack")
+            self.assertFalse(mpshare.local_only(self.key_out))
+            self.pc._baked(self.key_out)
+            self.assertEqual(len(asked), 1, "a cell past the reach still asks the packs")
+        with mock.patch.object(self.ag_mod, "ACTIVE", None, create=True):
+            self.assertFalse(mpshare.local_only(self.key_in), "airports off: shared as on dev")
+
+    def test_the_workers_set_active(self):
+        """blockworker.load_airports (the road and block processes) makes its grader the process's ACTIVE, and None
+        when there is no OurAirports copy (earthd's Server does the same in the main process)."""
+        import airports
+        import blockworker
+        db = self.world()
+        with mock.patch.object(self.ag_mod, "ACTIVE", None, create=True):
+            with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
+                g = blockworker.load_airports(self.dir, self.dem)
+            self.assertIsNotNone(g)
+            self.assertIs(self.ag_mod.ACTIVE, g)
+
+            def gone(s, **kw):
+                raise airports.AirportsUnavailable("no copy")
+            with mock.patch.object(airports.Store, "load", gone):
+                self.assertIsNone(blockworker.load_airports(self.dir, self.dem))
+            self.assertIsNone(self.ag_mod.ACTIVE)
+
+    def test_unrelated_runway_rows_do_not_move_the_key(self):
+        """A snapshot whose only change is an airport elsewhere (a second group, past this cell's reach) keeps this
+        cell's plans."""
+        import airports
+        from test_airportsmooth import fx, BOUNDARY, RW_LON, SOUTH_M
+        ap = fx.airport(1, "KBND", BOUNDARY - 0.01, RW_LON, 100)
+        far_ap = fx.airport(2, "KFAR", 44.0, 6.0, 100)
+        rows = [fx.runway(101, ap, BOUNDARY - SOUTH_M / 111320.0, RW_LON, 90.0, 3000.0),
+                fx.runway(201, far_ap, 44.0, 6.0, 90.0, 1200.0)]
+        both = self.ag_mod.AirportGrader(airports.AirportDB.from_csv(fx.to_csv([ap, far_ap], fx.AIRPORT_COLS),
+                                                                     fx.to_csv(rows, fx.RUNWAY_COLS)), self.dem)
+        self.assertNotEqual(self.key(both, self.key_in), self.key(None, self.key_in), "(the cell is tagged)")
+        self.assertEqual(self.key(both, self.key_in), self.key(self.grader(), self.key_in))
+
+    def test_the_hubs_share_store_follows(self):
+        """earthd's share_store (the BeamMP hub's PlanCache: its has / _revisit_key) keys a cell as the road processes'."""
+        import earthd
+        on = self.grader()
+        for grader in (None, on):
+            srv = SimpleNamespace(cache_dir=self.dir, road_widths=None, sea=None, mapdata=None, airports=grader)
+            hub = earthd.Server.share_store(srv)
+            for k in (self.key_in, self.key_reach, self.key_out):
+                self.assertEqual(self.key(grader, k, pc=hub), self.key(grader, k),
+                                 f"airports {'on' if grader else 'off'}, cell {k}: the hub's key = the processes'")
+        srv = SimpleNamespace(cache_dir=self.dir, road_widths=None, sea=None, mapdata=None, airports=on)
+        hub = earthd.Server.share_store(srv)
+        self.assertNotEqual(self.key(on, self.key_in, pc=hub), self.key(None, self.key_in, pc=hub),
+                            "the hub's key names the airport ground too")
+
+
 if __name__ == "__main__":
     unittest.main()
