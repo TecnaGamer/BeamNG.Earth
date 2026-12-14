@@ -177,15 +177,113 @@ class LargeBoxTest(unittest.TestCase):
         north = np.array([-lim + 200.0 / _K])           # (the northern side too: no runway there, untouched)
         self.assertEqual(airportgrade.AirportGrader(db, dem)._groups(north, plo), [])
 
-    def test_cap(self):
+    def test_box_keeps_the_groups_a_point_meets(self):
+        """A box batch keeps a group only when one of its points lies in the group's influence box (no cap)."""
         import mapcells
         db = one_runway(45.0, 7.0, more=[(201, 45.2, 7.2)])
         ag = airportgrade.AirportGrader(db, PlaneDem())
         la, lo = np.meshgrid(np.linspace(44.8, 45.4, 9), np.linspace(6.8, 7.4, 9), indexing="ij")
         self.assertRaises(ValueError, mapcells.cells_for_bbox, 44.8, 6.8, 45.4, 7.4, max_cells=airportgrade.MAX_CELLS)
-        self.assertEqual(len(ag._groups(la, lo)), 2)
-        with mock.patch.object(airportgrade, "MAX_BOX_GROUPS", 1), self.assertLogs("earthd.airportgrade", "WARNING"):
-            self.assertEqual(airportgrade.AirportGrader(db, PlaneDem())._groups(la, lo), [])
+        self.assertEqual([[r.id for r in g] for g in ag._groups(la, lo)], [], "no point in either group's box")
+        pla = np.array([44.8, 45.0 + 300.0 / _K])
+        plo = np.array([6.8, 7.0 + 1500.0 / (_K * np.cos(np.radians(45.0)))])
+        self.assertEqual([[r.id for r in g] for g in ag._groups(pla, plo)], [[101]])
+        self.assertFalse(hasattr(airportgrade, "MAX_BOX_GROUPS"), "the cap is gone")
+
+
+class BatchIndependenceTest(unittest.TestCase):
+    """Codex r2 #1 on #1588 unit G (the third option, review F5): a point's height never depends on its batch. No group
+    cap: a box batch keeps a group only when one of its points lies in the group's influence box (AirportDB.
+    influence_box: a superset of every point its smoothing or strips change); a far sampler coarser than anchor L4 /
+    global z13 reads the bare DEM and keeps the airports-off key (an integer rule: no platform cos); a group crowded by
+    over CROWD_MAX selected runways within CROWD_M (a hostile file) gets no ground anywhere."""
+
+    LAT, LON = 45.0, 7.0
+
+    def test_many_strips_elsewhere_in_the_batch(self):
+        """Codex's witness: a runway 520 m south of a vertex; 64 strips 10 km apart further west in the same batch."""
+        lat, lon = self.LAT, self.LON
+        k = _K * np.cos(np.radians(lat))
+        more = [(200 + 8 * i + j, lat + (i - 3.5) * 10000.0 / _K, lon - (2 + j) * 10000.0 / k)
+                for i in range(8) for j in range(8)]
+        db = one_runway(lat - 520.0 / _K, lon - 1500.0 / k, more=more)
+        dem = PlaneDem()
+        v = (np.array([lat]), np.array([lon]))
+        alone = airportgrade.AirportGrader(db, dem).apply(*v, dem.fn(*v))
+        self.assertNotEqual(float(alone[0]), float(dem.fn(*v)[0]), "(500 m beside the pavement: smoothed)")
+        bla = np.array([lat, lat - 40000.0 / _K, lat + 40000.0 / _K])
+        blo = np.array([lon, lon - 100000.0 / k, lon - 100000.0 / k])
+        ag = airportgrade.AirportGrader(db, dem)
+        both = ag.apply(bla, blo, dem.fn(bla, blo))
+        self.assertEqual(float(both[0]), float(alone[0]), "the vertex in a batch with 65 groups as alone")
+        self.assertEqual(ag.stats["plans"], 1, "only the group whose influence box holds a point is planned")
+
+    def _group_db(self, lat, lon, hdg):
+        import airports
+        ap = fx.airport(1, "KBOX", lat, lon, 100)
+        rows = [fx.runway(101, ap, lat, lon, hdg, 3000.0), fx.runway(102, ap, lat, lon, (hdg + 60.0) % 360.0, 2000.0)]
+        return airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+
+    def test_influence_box_holds_every_changed_point(self):
+        """Rotated runways (their rectangles' corners), past 80 degrees, past POLAR_LAT and either side of 180: every
+        point the smoothing weighs or the grader changes lies in the group's influence box."""
+        import airports
+        import airportsmooth
+        rng = np.random.default_rng(7)
+        for lat, lon, hdg in ((45.0, 7.0, 37.0), (81.5, 20.0, 123.0), (84.6, -60.0, 63.0), (-16.8, 179.99, 90.0),
+                              (-16.8, -179.97, 300.0), (60.0, 179.5, 45.0)):
+            db = self._group_db(lat, lon, hdg)
+            g = db.group(db.runways[0])
+            self.assertEqual(sorted(r.id for r in g), [101, 102])
+            box = db.influence_box(g)
+            geo = runwaygeom.geometry(db.runways[0])
+            s = rng.uniform(-2500.0, geo.length + 2500.0, 6000)
+            t = rng.uniform(-2500.0, 2500.0, 6000)
+            la, lo = geo.latlon(s, t)
+            lo = (lo + 180.0) % 360.0 - 180.0
+            surf = airportsmooth.Surface(g, lambda a, o: np.full(np.shape(a), 100.0))
+            w = surf.weight(la, lo) > 0.0
+            dem = PlaneDem()
+            z = dem.fn(la, lo)
+            changed = airportgrade.AirportGrader(db, dem).apply(la, lo, z) != z
+            inside = airports.in_box(box, la, lo)
+            self.assertTrue(w.any() and changed.any(), (lat, lon))
+            self.assertFalse((w & ~inside).any(), ("weighed outside the box", lat, lon, hdg))
+            self.assertFalse((changed & ~inside).any(), ("changed outside the box", lat, lon, hdg))
+            self.assertFalse(inside.all(), ("the box is not the world", lat, lon))
+
+    def test_level_rule(self):
+        self.assertTrue(airportgrade.graded_level(4))
+        self.assertTrue(airportgrade.graded_level(-2))
+        self.assertFalse(airportgrade.graded_level(5))
+        self.assertTrue(airportgrade.graded_zoom(airportgrade.MIN_GRADED_ZOOM))
+        self.assertFalse(airportgrade.graded_zoom(airportgrade.MIN_GRADED_ZOOM - 1))
+        self.assertIsInstance(airportgrade.MAX_GRADED_LEVEL, int)
+        self.assertIsInstance(airportgrade.MIN_GRADED_ZOOM, int)
+
+    def _crowd(self, n):
+        """101 and n of three runways 8-10 km off (each its own group), within CROWD_M of 101's middle."""
+        k = _K * np.cos(np.radians(self.LAT))
+        spots = [(301, self.LAT + 8000.0 / _K, self.LON), (302, self.LAT - 8000.0 / _K, self.LON),
+                 (303, self.LAT, self.LON + 10000.0 / k)]
+        return one_runway(self.LAT, self.LON, more=spots[:n])
+
+    def test_crowded_group_gets_no_ground(self):
+        v = (np.array([self.LAT - 400.0 / _K]), np.array([self.LON + 1500.0 / (_K * np.cos(np.radians(self.LAT)))]))
+        dem = PlaneDem()
+        z = dem.fn(*v)
+        self.assertEqual(airportgrade.CROWD_MAX, 64)
+        self.assertEqual(airportgrade.CROWD_M, 20000.0)
+        self.assertEqual(len(self._crowd(3).group(self._crowd(3).runways[0])), 1, "(101 alone in its group)")
+        with mock.patch.object(airportgrade, "CROWD_MAX", 3):
+            ok = airportgrade.AirportGrader(self._crowd(2), dem).apply(*v, z)
+            self.assertNotEqual(float(ok[0]), float(z[0]), "CROWD_MAX runways within CROWD_M: graded")
+            ag = airportgrade.AirportGrader(self._crowd(3), dem)
+            with self.assertLogs("earthd.airportgrade", "WARNING") as cm:
+                self.assertEqual(float(ag.apply(*v, z)[0]), float(z[0]), "one more: no airport ground")
+                ag.apply(*v, z)
+        self.assertEqual(len([m for m in cm.output if "crowded" in m]), 1, "logged once a group")
+        self.assertEqual(ag.stats["plans"], 0)
 
 
 class FaultyDem(PlaneDem):
@@ -354,6 +452,34 @@ class BlockworkerAreaKeyTest(unittest.TestCase):
         far = mapcells.cell_of(46.5, 7.0)
         self.assertEqual(self.bw._far_global_key(14, far.x, far.y, 15, 16, "lay")[-1], True)
         self.assertEqual(self.bw._far_global_key(14, c.x, c.y, 15, 16, "lay")[-1][:1], ("apa",))
+
+    def test_coarse_levels_take_the_airports_off_key_and_the_bare_dem(self):
+        """Codex r2 #1 / review F5: past anchor L4 and coarser than global z13 the far terrain reads the bare DEM, so
+        its key is the airports-off key (dev's False), beside a runway too; the finer ones keep the area tag."""
+        import farfield as ff
+        import mapcells
+        lay = ff.Layout(64, 1024, mesh=True)
+        key = lambda level: self.bw._far_key(45.0, 7.02, ff.Tile(level, 0, 0), 17, 1 / 64, None, True, lay)  # noqa
+        off5 = key(5)
+        self.ns.airports = airportgrade.AirportGrader(self.db, PlaneDem())
+        self.assertEqual(key(airportgrade.MAX_GRADED_LEVEL)[-1][:1], ("apa",))
+        self.assertEqual(key(5), off5, "L5 beside a runway: the airports-off key")
+        self.assertIs(key(5)[-1], False)
+        c = mapcells.cell_of(45.0, 7.02)
+        zf = airportgrade.MIN_GRADED_ZOOM
+        self.assertEqual(self.bw._far_global_key(zf, c.x >> (14 - zf), c.y >> (14 - zf), 15, 16, "lay")[-1][:1],
+                         ("apa",))
+        self.assertIs(self.bw._far_global_key(zf - 1, c.x >> (15 - zf), c.y >> (15 - zf), 15, 16, "lay")[-1], False)
+        self.ns.dem = object()
+        self.assertIs(self.bw._far_dem(False), self.ns.dem, "a coarse sampler: the bare DEM")
+        self.assertIsInstance(self.bw._far_dem(True), airportgrade.GradedRunwayDem)
+        self.ns.airports = None
+        self.assertIs(self.bw._far_dem(True), self.ns.dem)
+        here = Path(__file__).resolve().parents[1]
+        for name in ("blockworker.py", "earthd.py"):          # (static: every far sampler goes through the rule)
+            for line in (here / name).read_text().splitlines():
+                if ".wrap(" in line:
+                    self.assertTrue("graded_zoom" in line or "def _far_dem" in line or "graded" in line, (name, line))
 
     def test_area_box(self):
         self.assertEqual(self.bw._airport_area(45.0, 7.02, -100.0, -100.0, 100.0, 100.0), ())
