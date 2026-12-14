@@ -2362,6 +2362,7 @@ function M._rebaseFill() return rebaseFill end
 function M._owed(key) return owed[key] end
 function M._owedAll() return owed, nWithdrawn end
 function M._owedList() return owedList end
+function M._removals() return rT - rH + 1 end -- (far_remove entries queued)
 function M._sweepState() return oldHeld, sweepDirty end
 function M._oldId(a, key, s) local inst = old[oldKey(s or session, a, key)]; return inst and inst.id end
 function M._old(a, key, s) return old[oldKey(s or session, a, key)] end

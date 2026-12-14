@@ -757,6 +757,27 @@ for _, first in ipairs({ true, false }) do
 end
 
 ------------------------------------------------------------------------------------------
+-- C21 (Codex round 1 P3 note on slice 3: the doomed-head pop had no direct test): the far_remove of old O1 waits
+-- behind a pending tile P (loaded, no group names it); C, an anchor-2 tile over all of O1, is shown and dooms O1
+-- (dropCoveredOld). The removal entry at the head, its tile doomed, pops at once though it is not due (P still pending).
+do
+  rebased({ { 2, 10, 10 }, { 2, 30, 30 } })
+  local O1 = '2_10_10'
+  local P = tile(lmsg(2, 2, 50, 50)).key
+  far_remove(1, O1)
+  run(3, {})
+  T.check(farfield._removals ~= nil, 'c21: farfield._removals exists')
+  local nr = farfield._removals or function() return -1 end
+  T.check(nr() == 1 and oldKept(1, O1), 'c21: setup: O1\'s removal waits behind P (' .. nr() .. ')')
+  local C = tile(lmsg(2, 2, 10, 10)).key
+  swap(2, 1, { C })
+  run(3, {})
+  T.check(shownTile(C) and not oldKept(1, O1), 'c21: C shown, O1 doomed by it')
+  T.check(farfield._pending(P) ~= nil, 'c21: P still pending (the entry is not due)')
+  T.check(nr() == 0, 'c21: the doomed head entry popped (' .. nr() .. ' left)')
+end
+
+------------------------------------------------------------------------------------------
 -- Owed fuzz: seeded ops (tiles, swaps naming adds never sent, current / old far_removes, far_done, frames, rebases with
 -- and without an anchor object, teleports, a session change, clear); after each: no owed key in `live`, every owed box
 -- valid (four finite numbers, x0 < x1, y0 < y1) or everywhere, the withdrawn count equals a walk, the pending fence memo
