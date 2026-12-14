@@ -2533,13 +2533,17 @@ def _is_link(path, st=None):
 
 def _remove_mirror_entry(dpath):
     """Evict a mirror folder (unlinking 'ok' so readers stop using it, plus any unmapped payload files) and return
-    whatever bytes remain on disk (e.g. a pack.bin still mapped on Windows, swept once unmapped)."""
+    whatever bytes remain on disk (e.g. a pack.bin still mapped on Windows, swept once unmapped).
+    'ok' is unlinked first and again last, listed or not: a writer may rename a complete entry into dpath after the
+    listing (its payload then unlinked here by the stale names), and the last unlink takes its 'ok' too, so the folder
+    ends whole (published after the last unlink) or missed (made again), never an 'ok' without its payload (Codex r1
+    P2 on our take of #1660; all writers publish by renaming a .tmp folder)."""
+    ok = os.path.join(dpath, "ok")
     try:
         names = os.listdir(dpath)
     except OSError:
         return 0
-    for fn in sorted(names, key=lambda x: (x != "ok", x)):
-        p = os.path.join(dpath, fn)
+    for p in [ok] + [os.path.join(dpath, fn) for fn in sorted(names) if fn != "ok"] + [ok]:
         try:
             # (files only, never into a subfolder: mirror folders have none, and a Windows junction looks like a
             # real folder to isdir/islink)
