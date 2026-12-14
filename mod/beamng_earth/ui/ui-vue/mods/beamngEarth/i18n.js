@@ -131,12 +131,12 @@ function saved(write, value) {
 }
 
 // After a failed or timed-out save, Lua's own answer is what it has saved (an earlier late save may hold there). Only
-// the answer to the latest write counts, and only while no confirmation has arrived since it was asked.
+// the answer to the latest write counts; Lua answers after handling that write, so its answer is authoritative as of
+// it and supersedes any older write's late confirmation (in either arrival order).
 function reconcile(write) {
-  const confirmed = shared.savedWrite
   try {
     window.bngApi?.engineLua?.("beamngEarth_settings and beamngEarth_settings.uiLanguagePreference()", value => {
-      if (typeof value === "string" && shared.savedWrite === confirmed && shared.writes === write) void receivePreference(value)
+      if (typeof value === "string" && shared.writes === write) void saved(write, value)
     })
   } catch { shared.translator.issue("Could not read the language preference") }
 }
