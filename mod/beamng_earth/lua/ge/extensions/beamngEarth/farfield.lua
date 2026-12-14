@@ -911,11 +911,17 @@ local function owedBox(key)
   if z and anchorObj then return { quadBox(anchorObj, z, gx, gy) } end
   return { every = true }
 end
--- (idempotent; owing a withdrawn key again takes the withdrawal back: only a swap newer than the far_remove does, goneFor)
+-- (idempotent; owing a withdrawn key again takes the withdrawal back: only a swap newer than the far_remove does, goneFor;
+-- a box given for a key owed everywhere narrows that entry in place, keeping its owedList place (a failed piece's
+-- footprint: Codex round 1 P2 on slice 4, test_farfield_failedadd F10); a dead entry is never in `owed`)
 local function owe(key, box)
   local e = owed[key]
   if e then
     if e.withdrawn then e.withdrawn = nil; nWithdrawn = nWithdrawn - 1; sweepDirty = true end
+    if e.every and box and not box.every then
+      e.every, e[1], e[2], e[3], e[4] = nil, box[1], box[2], box[3], box[4]
+      sweepDirty = true
+    end
     return
   end
   if nOwedDead > 16 and nOwedDead * 2 > #owedList then -- (compaction: never during a walk of owedList)
