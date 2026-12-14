@@ -1620,4 +1620,25 @@ do -- the NZ shrub caps cost other places nothing: registered when a tile holdin
   T.check(trees.debugTiles()['41:p1_1'].maxCap == 250, 'the tiles already in take the new caps (maxCap)')
   trees.clear()
 end
+do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass through, as every tree group's (Codex r1
+  -- P2-1 on the S2 take of #1574); grown ones collide; the far clump is no tree item (FAR_ONLY)
+  for _, g in ipairs({ 'nz_broadleaf', 'nz_evergreen', 'nz_pine', 'nz_palm' }) do
+    T.check(trees.TREE_GROUPS[g] == true, g .. ': a tree group')
+    T.check(not trees.itemCollidable(g, 3.5), g .. ': a 3.5 m sapling does not collide')
+    T.check(trees.itemCollidable(g, 12.0), g .. ': a 12 m tree collides')
+  end
+  trees.clear()
+  files['/t/nzsap'] = '{ groups = { "nz_pine", "nz_pine" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.5, 0.1}, {1, 14, 10, 0, 0, 1, 13.0, 0.2} } }'
+  trees.onTile({ anchorId = 43, key = 'nzsap', path = '/t/nzsap', n = 2 }, 43)
+  trees.update(43, { x = 12, y = 10 })
+  local sap, tall
+  for it in pairs(items) do
+    if it.m.p.x == 10 then sap = it.d end
+    if it.m.p.x == 14 then tall = it.d end
+  end
+  T.check(count() == 2 and sap and tall and sap.fields.collidable == '0' and tall.fields.collidable == '1',
+    'update: the 3.5 m nz_pine in collision range passes through, the 13 m one collides')
+  trees.clear()
+end
 T.done('test_trees')
