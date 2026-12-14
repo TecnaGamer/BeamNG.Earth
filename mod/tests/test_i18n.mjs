@@ -483,6 +483,23 @@ test("English startup retries are bounded and unmount cancels the next retry", a
   assert.deepEqual(host.requested, ["en", "en", "en", "en"])
 })
 
+test("welcome: a catalog consent text with no letter or digit is replaced by the built-in English one", () => {
+  // (Codex r1 P2-2 on #1484) a punctuation-only telemetry summary must not pass as the disclosure the player agrees to
+  const raw = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthWelcome.vue", import.meta.url), "utf-8")
+  const script = raw.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "")
+  const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
+                           "watchPostEffect", "setInterval", "clearInterval", "confirmationShown", "window", "Date",
+                           `${script}\nreturn { get copy() { return consentCopy.value } }`)
+  const garbage = { "welcome.beamNGEarthCanSendSmall": " ... !!! ", "welcome.anonymousStatistics": "—?—",
+    "welcome.usageStatistics": "Statystyki 2" }
+  const view = run(key => garbage[key] ?? "—", value => ({ value }), value => value,
+                   fn => ({ get value() { return fn() } }), () => {}, () => {}, fn => fn(), () => () => {},
+                   () => 1, () => {}, () => false, {}, { now: () => 0 })
+  assert.match(view.copy.summary, /Choose whether and what to send/)
+  assert.equal(view.copy.heading, "Anonymous statistics")
+  assert.equal(view.copy.usage, "Statystyki 2", "a readable translation is kept")
+})
+
 test("welcome Escape closes without consent before or after a privacy reply and during catalog recovery", async t => {
   let recover = false
   let now = 0
