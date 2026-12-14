@@ -158,6 +158,25 @@ class LargeBoxTest(unittest.TestCase):
         ids = [[r.id for r in g] for g in db.groups_in_box(lat - 0.1, 179.9, lat + 0.1, -179.9)]
         self.assertEqual(ids, [[101]], "a box given wrapped (west 179.9 to east -179.9)")
 
+    def test_past_the_mercator_limit_as_alone(self):
+        """Codex r2 #2: a 3 km runway (heading 090) 300 m equatorward of the southern Mercator limit; a point 200 m
+        past the limit (no map cell) is smoothed alone as in a batch with a point 50 m inside the limit (its last map
+        row found the runway; alone, cells_for_bbox gave no cell and so no group)."""
+        import mapcells
+        lim = -mapcells.MAX_LAT
+        rla = lim + 300.0 / _K
+        lon = 7.0
+        db = one_runway(rla, lon - 1500.0 / (_K * np.cos(np.radians(rla))))
+        dem = PlaneDem()
+        pla, plo = np.array([lim - 200.0 / _K]), np.array([lon])
+        alone = airportgrade.AirportGrader(db, dem).apply(pla, plo, dem.fn(pla, plo))
+        bla, blo = np.array([pla[0], lim + 50.0 / _K]), np.array([lon, lon])
+        both = airportgrade.AirportGrader(db, dem).apply(bla, blo, dem.fn(bla, blo))
+        self.assertNotEqual(float(both[0]), float(dem.fn(pla, plo)[0]), "(500 m beside the pavement: smoothed)")
+        self.assertEqual(float(alone[0]), float(both[0]), "past the limit: alone as in the batch")
+        north = np.array([-lim + 200.0 / _K])           # (the northern side too: no runway there, untouched)
+        self.assertEqual(airportgrade.AirportGrader(db, dem)._groups(north, plo), [])
+
     def test_cap(self):
         import mapcells
         db = one_runway(45.0, 7.0, more=[(201, 45.2, 7.2)])
