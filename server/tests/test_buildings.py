@@ -543,6 +543,27 @@ class ElsewhereParityTest(unittest.TestCase):
     def test_plans_and_meshes_match_dev(self):
         self.run_cases()
 
+    def test_after_new_zealand_too(self):
+        """Codex r1 P2-2: the NZ paints in the process-wide look registry under a mapped colour's rounded key (light
+        grey 0.82, 0.82, 0.80 and #d1d1cc) made a Sydney house's bytes depend on which was planned first."""
+        for i in range(400):
+            bld.plan(rect(0, 0, 10, 15), {"class": "", "seed_id": f"b{i}"}, i % 2, -41.31, 174.78)
+            bld.plan(rect(0, 0, 4, 6), {"class": "", "seed_id": f"b{i}"}, 0, -41.31, 174.78)
+        self.run_cases()
+
+    def test_planning_order(self):
+        sydney = {"class": "house", "facade_material": "wood", "facade_color": "#d1d1cc", "seed_id": "b3"}
+        got = []
+        for first in (False, True):
+            bld.LOOKS.clear()
+            bld.LOOKS.update(self.looks)
+            if first:
+                bld.plan(rect(0, 0, 10, 15), {"class": "", "seed_id": "b12"}, 0, -41.31, 174.78)
+            s = bld.plan(rect(0, 0, 10, 15), dict(sydney), 0, -33.87, 151.21)
+            got.append(bld._Looks(s.seed)[s.wall])
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(got[0][1][:3], (217, 217, 212), "dev's bytes")
+
 
 class PlanTest(unittest.TestCase):
     def test_hut_above_the_tree_line_is_stone(self):
