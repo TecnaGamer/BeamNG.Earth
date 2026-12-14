@@ -427,4 +427,35 @@ do
   T.check(farfield._tile(P) == p and p ~= nil and not p.doomed, 'F9: P kept as a stand-in (the carried R not counted as cover)')
 end
 
+------------------------------------------------------------------------------------------
+-- F10 (Codex round 1 P2 on slice 4): a failed PIECE narrows its earlier `every` obligation to its footprint. F3's
+-- geometry: anchor 1's O (2_10_10) and Q (2_12_10), a rebase; anchor 2 swaps in a piece (key '1_21_21_c10_0_0': no box
+-- from its key) never sent yet, far_done(2), one frame: the piece is owed everywhere (every old tile held). Then its
+-- far_tile arrives (poly: 1_21_21's square, inside O) and its import fails: it is owed with its footprint, so O stays
+-- and Q is swept. Red on c17999757: owe() kept the `every` entry and ignored the box (O and Q both retained).
+do
+  rebased({ { 2, 10, 10 }, { 2, 12, 10 } })
+  local key = '1_21_21_c10_0_0'
+  local x0, y0, x1, y1 = keyBoxOf(1, 21, 21)
+  swap(2, 1, { key })
+  far_done(2)
+  run(1, {})
+  local e = owed(key)
+  T.check(e ~= nil and e.every == true, 'F10 setup: the missing piece owed everywhere')
+  local m = { type = 'far_tile', anchorId = 2, key = key, level = 1, pos = { x0, y0, 100 }, err = 1,
+    shape = '/temp/beamngEarth/t/fa_2_' .. key .. '.cdae', state = 'group', poly = { x0, y0, x1, y0, x1, y1, x0, y1 } }
+  bad[m.shape] = true
+  tile(m)
+  local holes = run(240, { centre(1, 21, 21) })
+  T.check(holes == 0, 'F10: ground at the failed piece\'s centre in every frame (' .. holes .. ' bare)')
+  T.check(farfield._tile(key) == nil and farfield._pending(key) == nil, 'F10: the failed piece neither live nor pending')
+  T.check(owed(key) == e and boxIs(e, x0, y0, x1, y1), 'F10: the same owed entry narrowed to the piece\'s footprint')
+  local n = (oldKept(1, '2_10_10') and 1 or 0) + (oldKept(1, '2_12_10') and 1 or 0)
+  T.check(oldKept(1, '2_10_10') and not oldKept(1, '2_12_10'), 'F10: O kept, Q (outside the piece) swept (' .. n
+    .. ' old tiles retained, want 1)')
+  local live = 0
+  for _, d in ipairs(farfield._owedList()) do if not d.dead then live = live + 1 end end
+  T.check(live == 1, 'F10: one live entry in the owe-order list (' .. live .. ')')
+end
+
 T.done('test_farfield_failedadd')
