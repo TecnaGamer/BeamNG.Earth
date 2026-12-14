@@ -659,6 +659,35 @@ do
 end
 
 ------------------------------------------------------------------------------------------
+-- C16b (Codex round 1 P1 on slice 3): the withdrawal of J ends at the next far_done; the swap that first named J,
+-- still waiting (J missing), must not owe J again afterwards (it did: groupReady and the late startGroup owed J anew,
+-- and O stayed for good). J is owed from the first frame, sent again (far_missing), far_removed (withdrawn: O kept),
+-- then far_done: once the original group runs late O is swept (dev: 0 old tiles kept).
+do
+  local a = geodesy.newAnchor(geotile.centre(10, 294, 381))
+  rebased({ { 2, 0, 0 } }, a)
+  local O, J = '2_0_0', 'm10_294_381' -- O inside J's box
+  local pts = { { 512, 512 } }
+  swap(2, 1, { J })
+  far_done(2)
+  local holes = run(1, pts)
+  T.check(owed(J) ~= nil and farfield.stats().groups == 1, 'c16b: J owed, its group waiting')
+  farfield.takeMissing()
+  tile(gmsg(a, 2, 10, 294, 381)) -- the far_missing re-send
+  far_remove(2, J)
+  holes = holes + run(5, pts)
+  T.check(owed(J) ~= nil and owed(J).withdrawn and oldKept(1, O), 'c16b: J withdrawn, O kept')
+  T.check(holes == 0, 'c16b: ground at J\'s area until the next far_done (' .. holes .. ')')
+  far_done(2)
+  run(5, {})
+  T.check(owed(J) == nil, 'c16b: J not owed again by the waiting group after the withdrawal ended')
+  run(1200, {})
+  T.check(farfield.stats().groups == 0, 'c16b: the original group ran (late)')
+  T.check(owed(J) == nil, 'c16b: J not owed again by the late run')
+  T.check(not oldKept(1, O) and farfield.stats().old == 0, 'c16b: O swept (' .. farfield.stats().old .. ' old kept)')
+end
+
+------------------------------------------------------------------------------------------
 -- Owed fuzz: seeded ops (tiles, swaps naming adds never sent, current / old far_removes, far_done, frames, rebases with
 -- and without an anchor object, teleports, a session change, clear); after each: no owed key in `live`, every owed box
 -- valid (four finite numbers, x0 < x1, y0 < y1) or everywhere, the withdrawn count equals a walk, the pending fence memo
