@@ -859,6 +859,22 @@ def airport_free(elev):
     return free
 
 
+def airport_aware(elev):
+    """elev(la, lo) reading the airport ground whatever the thread's airport_free state: a bridge chain store's ground
+    (_chain_store), whose first solve may run nested inside a tunnel's bore fit (a profile pin's solve) and is kept
+    for every later reader (Codex r3 #4: tunnel-first gave airport-free bridge heights, bridge-first airport-aware
+    ones). Its tag is elev's: the same ground as dev's, the same memo keys."""
+    def aware(la, lo):
+        was = getattr(_no_airports, "on", False)
+        _no_airports.on = False
+        try:
+            return elev(la, lo)
+        finally:
+            _no_airports.on = was
+    aware.tag = getattr(elev, "tag", getattr(elev, "__name__", ""))
+    return aware
+
+
 def airports_of(holder):
     """holder's airport grader (the worker's state or earthd.Server's), None without one or inside airport_free."""
     return None if getattr(_no_airports, "on", False) else getattr(holder, "airports", None)
@@ -1222,6 +1238,8 @@ def _chain_store(name, cls, elev, setup=None):
             p.PROFILE_OFF = True
             if inner is not None:
                 inner(p)
+    if elev is not None:        # (the store's airport mode at its own boundary, whoever asks first: Codex r3 #4)
+        elev = airport_free(elev) if cls is roadsmod.TunnelProfiles else airport_aware(elev)
     ps = _st()          # (the server's own process too: _profile_pins under BNE_ROADSHAPE=profile)
     with ps.lock:
         stores = ps.__dict__.setdefault("chain_stores", {})
@@ -1268,11 +1286,17 @@ def sample_at_zoom(la, lo):
 def _elev_stage1(la, lo):
     """BNE_ROADSHAPE=profile (P3b): the physics ground as the road tiles' elev, lifted under roads, graded by the plans'
     first stage alone (no approach pins): the bridge chains' solves read it, the pins are made from them. The DEM at
-    each point's own zoom (stage_zoom). In the server's own process too (_st: its grading's PROFILE_PINS)."""
-    z = sample_at_zoom(la, lo)
-    g = _frame_grader(_PIN_FRAME) if _st().grading else None
-    z = ground(None, la, lo, z, g)
-    return g.apply(la, lo, z, gradingmod.ROAD_LIFT, pinned=False) if g is not None else z
+    each point's own zoom (stage_zoom). In the server's own process too (_st: its grading's PROFILE_PINS). Airport-
+    aware whatever the thread's airport_free state (roadsys.pins_near takes it outside any chain store: Codex r3 #4)."""
+    was = getattr(_no_airports, "on", False)
+    _no_airports.on = False
+    try:
+        z = sample_at_zoom(la, lo)
+        g = _frame_grader(_PIN_FRAME) if _st().grading else None
+        z = ground(None, la, lo, z, g)
+        return g.apply(la, lo, z, gradingmod.ROAD_LIFT, pinned=False) if g is not None else z
+    finally:
+        _no_airports.on = was
 
 
 _PIN_FRAME = geodesy.EnuFrame(0.0, 0.0)     # (any frame: a Grader's heights are its planners', anchor-free)
