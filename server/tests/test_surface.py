@@ -182,6 +182,29 @@ def _valley(cols, square, step_deg):
     return np.concatenate([[0.0], np.cumsum(square * np.tan(np.radians(step_deg)))])[:cols]
 
 
+def _message(info, materials=None):
+    """The block's terrain message as earthd.Connection.terrain_msg makes it (materials None) or as the native call
+    makes it with `materials` (PARITY_REF's terrain_msg passed its surface.MATERIALS): a stand-in server, no far cover."""
+    import types
+    from unittest import mock
+    conn = earthd.Connection.__new__(earthd.Connection)
+    conn.s = types.SimpleNamespace(vfs_dir="v", layout=types.SimpleNamespace(block=1024), note_base=lambda k, b: None)
+    key = ("a1", 0.0, 0.0)
+    if materials is not None:
+        return earthd.fast._ef.terrain_message(conn, key, dict(info), heightmap.SQUARE, materials)
+    with mock.patch.object(earthd.Connection, "far_cover", lambda self, k, i: {}):
+        return earthd.Connection.terrain_msg(conn, key, dict(info))
+
+
+def _mask_files(d):
+    """{file name: bytes} of the masks in folder d."""
+    out = {}
+    for n in sorted(os.listdir(d)):
+        with open(os.path.join(d, n), "rb") as f:
+            out[n] = f.read()
+    return out
+
+
 class NewZealandBushTest(unittest.TestCase):
     """New Zealand's bush floor (S3 of PR #1574, thrashcardiom): WorldCover tree cover inside NZ_BOX is the bush layer
     (bngEarthGroundBush: no grass, ferns and bush plants, groundcover.lua), and stays bush up to NZ_BUSH_ROCK_DEG."""
@@ -263,6 +286,33 @@ class NewZealandBushTest(unittest.TestCase):
         got = sf.classify(np.full(lat.shape, 10, np.uint8), np.zeros(lat.shape), 2.0, lat, lon)
         np.testing.assert_array_equal(got, np.where(lon <= 179.0, sf.BUSH, sf.FOREST))
         self.assertTrue((lon > 179.0).any() and (lon <= 179.0).any())
+
+    def test_a_bush_block_writes_and_sends_its_bush_mask(self):
+        """A block with bush samples writes the bush layer's mask (the last of 21) and its terrain message lists it,
+        with or without the .ter's own list ("mats"); every listed mask is on disk (terrain.lua drops all layers when
+        one is missing)."""
+        n = 32
+        lat, lon = _block(-41.2830, 174.7600, n, n)
+        classes = np.full((n, n), 10, np.uint8)
+        classes[: n // 2] = 30
+        idx = sf.classify(classes, np.zeros((n, n)), 2.0, lat, lon)
+        self.assertEqual(sorted(np.unique(idx).tolist()), [sf.GRASS, sf.BUSH])
+        with tempfile.TemporaryDirectory() as d:
+            names = sf.write_masks(idx, d, "hm_1_0_0")
+            self.assertEqual(names, sf.mask_names("hm_1_0_0"))
+            self.assertEqual(len(names), len(sf.MATERIALS))
+            bush = np.array(Image.open(os.path.join(d, names[sf.BUSH])))
+            self.assertTrue(((bush == 255) == (idx == sf.BUSH)).all())
+            _, used = sf.write_ter(d, "t.ter", np.zeros((n, n), np.uint16), idx)
+            info = {"heightmap": "hm_1_0_0.png", "zBase": 0.0, "maxHeight": 64.0, "q": 1 / 1024, "layers": names,
+                    "ter": "t.ter"}
+            for with_mats in (True, False):
+                msg = _message(dict(info, mats=used) if with_mats else info)
+                self.assertIn(f"v/{names[sf.BUSH]}", msg["layers"], with_mats)
+                self.assertIn(["bngEarthGroundBush", "DIRT"], msg["materials"], with_mats)
+                self.assertEqual(len(msg["layers"]), len(msg["materials"]))
+                for m in msg["layers"]:
+                    self.assertTrue(os.path.exists(os.path.join(d, m[2:])), m)
 
     def test_wellington_block(self):
         """Golden: a 32 x 32 block at 2 m in Wellington's town belt (the byte guard's corpus has no NZ place). Its heights
@@ -374,6 +424,25 @@ class ElsewhereParityTest(unittest.TestCase):
                 self.assertEqual(a[1], b[1])
                 with open(os.path.join(d, "a.ter"), "rb") as fa, open(os.path.join(d, "b.ter"), "rb") as fb:
                     self.assertEqual(fa.read(), fb.read())
+
+    def test_masks_and_message_match(self):
+        """A block with no bush writes PARITY_REF's 20 masks, the same bytes, and sends the same terrain message, with
+        the .ter's own list ("mats") and without it (the message's fallback lists every mask written)."""
+        n = len(self.dev.MATERIALS)
+        rng = np.random.default_rng(1574)
+        for k in range(4):
+            idx = rng.integers(0, n, (64, 64)).astype(np.uint8)
+            idx[rng.random((64, 64)) < 0.5] = sf.GRASS
+            with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+                got = sf.write_masks(idx, a, "hm_1_0_0", south_first=bool(k % 2))
+                want = self.dev.write_masks(idx, b, "hm_1_0_0", south_first=bool(k % 2))
+                self.assertEqual(got, want)
+                self.assertEqual(_mask_files(a), _mask_files(b))
+                _, used = sf.write_ter(a, "t.ter", np.zeros((64, 64), np.uint16), idx)
+            info = {"heightmap": "hm_1_0_0.png", "zBase": 0.0, "maxHeight": 64.0, "q": 1 / 1024, "ter": "t.ter"}
+            for extra in ({"mats": used}, {}):
+                self.assertEqual(_message(dict(info, layers=got, **extra)),
+                                 _message(dict(info, layers=want, **extra), self.dev.MATERIALS), extra)
 
     def test_natural_ground_matches(self):
         """paint_natural (a glacier over loose ground, a meadow and the forest floor; a bare-rock polygon) as
