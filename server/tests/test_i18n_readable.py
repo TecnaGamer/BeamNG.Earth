@@ -9,6 +9,7 @@ Run: cd server && python -m unittest tests.test_i18n_readable (the quality gate 
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -65,7 +66,14 @@ def node():
 
 
 def lua_ranges():
-    from lupa import luajit21
+    try:
+        from lupa import luajit21
+    except ImportError:
+        if GATE:
+            raise
+        print("test_i18n_readable: lupa is not installed (pip install lupa==2.8): the Lua side is NOT checked",
+              file=sys.stderr)
+        raise unittest.SkipTest("lupa is not installed: the Lua side is NOT checked")
     lua = luajit21.LuaRuntime()
     lua.globals().package.path = str(EXTENSIONS) + "/?.lua;" + lua.globals().package.path
     return lua.execute(LUA)

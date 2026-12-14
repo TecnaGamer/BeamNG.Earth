@@ -5,7 +5,7 @@ key nothing uses still fails, and a translation's placeholders must match Englis
 named placeholder included). The scanner itself: comments, route names, file names and Vue's static attributes are no
 message keys. (Codex r1 finding 7 and P3 on #1484.)
 
-Run: python3 -B server/tests/test_check_locales_tool.py (test_i18n.mjs runs it in the quality gate)."""
+Run: python3 -B server/tests/test_check_locales_tool.py (the quality gate runs it: tools/quality_gate.py MODULES)."""
 import copy
 import json
 import sys
