@@ -113,8 +113,9 @@ export function createTranslator(manifest, english) {
     }
     if (locale === "en") base = valid
     messages.set(locale, valid)
+    // (a catalog with no usable message is a failed load, so i18n.js reads it again after its cooldown)
     return entries !== null && typeof entries === "object" && !Array.isArray(entries)
-      && (locale !== "en" || Object.keys(valid).length > 0)
+      && Object.keys(valid).length > 0
   }
 
   function select(tag) {

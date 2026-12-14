@@ -7,6 +7,7 @@ local retryAt, validated = {}, {}
 local diagnostics, issues = false, {}
 local initialized, nextManifestRead, nextCatalogRead = false, 0, nil
 local RETRY_S = 3
+local usable    -- (below: a regional catalog has at least one message English accepts)
 
 local function issue(message)
   if issues[message] then return end
@@ -60,20 +61,26 @@ local function refresh(now, changed)
       end
     end
   end
+  -- A regional catalog with no message English accepts is a failed read (read again after RETRY_S), not a loaded
+  -- one; English is read first so the check has its source.
+  local function load(tag)
+    if catalogs[tag] or now < (retryAt[tag] or 0) then return end
+    local catalog = read(root .. tag .. '.json')
+    if type(catalog) == 'table' and next(catalog) and (tag == 'en' or usable(catalog, catalogs.en)) then
+      catalogs[tag], retryAt[tag], changed = catalog, nil, true
+      if tag == 'en' then validated = {} end
+    else
+      retryAt[tag] = now + RETRY_S
+      issue((type(catalog) == 'table' and next(catalog) and 'Catalog has no usable message: '
+        or 'Could not read catalog: ') .. tag)
+    end
+  end
   local function add(tag)
     if not tag or seen[tag] then return end
     seen[tag] = true
     chain[#chain + 1] = tag
-    if not catalogs[tag] and now >= (retryAt[tag] or 0) then
-      local catalog = read(root .. tag .. '.json')
-      if catalog and next(catalog) then
-        catalogs[tag], retryAt[tag], changed = catalog, nil, true
-        if tag == 'en' then validated = {} end
-      else
-        retryAt[tag] = now + RETRY_S
-        issue('Could not read catalog: ' .. tag)
-      end
-    end
+    if tag ~= 'en' then load('en') end
+    load(tag)
     local retry = retryAt[tag]
     if retry and (not nextCatalogRead or retry < nextCatalogRead) then nextCatalogRead = retry end
   end
@@ -205,6 +212,19 @@ local function messageSignature(value)
     if signature(text) ~= expected then return nil end
   end
   return expected
+end
+
+-- (the same test as M.t's, stopping at the first message that passes)
+usable = function(catalog, english)
+  if type(english) ~= 'table' then return false end
+  for key, template in pairs(catalog) do
+    local source = english[key]
+    if source ~= nil and type(template) == type(source) then
+      local actual = messageSignature(template)
+      if actual ~= nil and actual == messageSignature(source) then return true end
+    end
+  end
+  return false
 end
 
 function M.t(key, params, emergency)
