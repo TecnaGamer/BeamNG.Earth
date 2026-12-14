@@ -1369,8 +1369,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif neighbours >= 1:
             # attached: flat in the US (a pitched roof would show its gable to the neighbour); old European towns
             # are gabled (the ridge on the long axis: a narrow deep house shows its gable to the street)
-            low = (nf or (h or 0) / FLOOR_M or 3) <= 6
-            roof = "gabled" if (style.attached and low and not industrial and not shop
+            # (its own name: `low` is the region's one-storey flag, read again for schools' windows)
+            few_floors = (nf or (h or 0) / FLOOR_M or 3) <= 6
+            roof = "gabled" if (style.attached and few_floors and not industrial and not shop
                                 and _hash01(seed, "attached roof") < style.attached) else "flat"
         elif barn:
             roof = "gabled"

@@ -481,6 +481,12 @@ class ElsewhereParityTest(unittest.TestCase):
         cls.dev = _dev_buildings()
         if cls.dev is None:
             raise unittest.SkipTest("no origin/dev buildings.py to compare with")
+        cls.looks = dict(bld.LOOKS)     # (the looks registered here leave with the class: the others' order as before)
+
+    @classmethod
+    def tearDownClass(cls):
+        bld.LOOKS.clear()
+        bld.LOOKS.update(cls.looks)
 
     def cases(self):
         rings = (rect(0, 0, 10, 15), rect(0, 0, 30, 50), rect(0, 0, 6, 16), rect(0, 0, 4, 6), self.ELL)
