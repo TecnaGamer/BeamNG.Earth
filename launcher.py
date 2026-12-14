@@ -3021,9 +3021,12 @@ def update_popup(text, run=None, which=None, windows=None):
         except Exception:
             return None
     which, run = which or shutil.which, run or subprocess.run
-    for cmd in (["zenity", "--question", "--title", title, "--text", text, "--no-wrap"],
+    # (shown as it is: zenity reads Pango markup in --text unless told not to, and kdialog, which has no such switch,
+    # reads text with a tag as rich text: a catalog's <span font_family="{latest} {current}">Continue?</span> showed
+    # only "Continue?", both versions hidden; such text goes to the console, Codex r2 P2 on #1484)
+    for cmd in (["zenity", "--question", "--no-markup", "--title", title, "--text", text, "--no-wrap"],
                 ["kdialog", "--title", title, "--yesno", text]):
-        if not which(cmd[0]):
+        if not which(cmd[0]) or (cmd[0] == "kdialog" and "<" in text):
             continue
         try:
             # (clean_env: under the AppImage's own library path kdialog could not load its Qt libraries and exited 1,
