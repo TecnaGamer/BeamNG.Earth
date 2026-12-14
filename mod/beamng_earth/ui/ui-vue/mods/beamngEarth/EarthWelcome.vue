@@ -91,11 +91,12 @@ const REPLY_TIMEOUT_MS = 4000
 let timer = null
 let closed = false
 
-// Keep this disclosure usable even when every catalog request fails.
+// Keep this disclosure usable even when every catalog request fails. A catalog text with no letter or digit (only
+// punctuation) is not a disclosure: the built-in English one is shown instead.
 function translated(key) {
   const text = t(key)
-  const trimmed = text.trim()
-  return trimmed && trimmed !== "—" && trimmed !== key ? text : ""
+  const trimmed = typeof text === "string" ? text.trim() : ""
+  return trimmed && trimmed !== key && /[\p{L}\p{N}]/u.test(trimmed) ? text : ""
 }
 const welcomeTitle = computed(() => translated("welcome.welcomeToBeamNGEarth"))
 const consentCopy = computed(() => ({
