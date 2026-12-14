@@ -96,6 +96,37 @@ class Fetcher:
             {"attributes": {"TILE_NAME": "7SE12A", "URL": URL}, "geometry": {"rings": [ring]}}]}).encode())
 
 
+class ArcgisTest(unittest.TestCase):
+    """The pages of an ArcGIS query (arcgis): kept only when they are the shape asked for."""
+
+    @staticmethod
+    def pages(*bodies):
+        it = iter(bodies)
+        return lambda url: next(it)
+
+    def test_the_pages_join(self):
+        a, b, c = ({"id": 1}, {"id": 2}, {"id": 3})
+        got = hklidar.arcgis(self.pages({"features": [a, b], "exceededTransferLimit": True}, {"features": [c]}), "u", {})
+        self.assertEqual(got, [a, b, c])
+        self.assertEqual(hklidar.arcgis(self.pages({"features": []}), "u", {}), [])
+
+    def test_a_page_of_the_wrong_shape_raises_with_nothing_returned(self):
+        ok = {"features": [{"id": 1}], "exceededTransferLimit": True}
+        for bad in ([], "x", {}, {"features": None}, {"features": "ab"}, {"features": [1]}, {"features": {"a": 1}},
+                    {"error": {"code": 400}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                hklidar.arcgis(self.pages(ok, bad), "u", {})
+
+    def test_more_features_than_asked_or_than_the_cap_raise(self):
+        with mock.patch.object(hklidar, "PAGE", 2), self.assertRaises(ValueError):
+            hklidar.arcgis(self.pages({"features": [{}, {}, {}]}), "u", {})
+        more = {"features": [{}, {}], "exceededTransferLimit": True}
+        with mock.patch.object(hklidar, "PAGE", 2):
+            self.assertEqual(len(hklidar.arcgis(self.pages(more, {"features": [{}]}), "u", {}, 5)), 3)
+            with self.assertRaises(ValueError):
+                hklidar.arcgis(self.pages(more, {"features": [{}]}), "u", {}, 2)
+
+
 class SheetsTest(unittest.TestCase):
     def test_index_by_box(self):
         f = Fetcher()
