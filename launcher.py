@@ -3449,8 +3449,9 @@ def beammp_install(user_dir, dd, ask=None):
         say("  Not installed, and not asked again. To use multiplayer later, turn on \"Start BeamMP with BeamNG.Earth\"")
         say("  in the game: Pause menu, Mods, BeamNG.Earth.")
         return None
-    # A translated refusal or any other unrecognized input must leave setup untouched.
-    if answer not in ("y", "yes", "ja", "s", "sí", "oui", "はい", "예", "tak", "sim", "да", "是"):
+    # A translated refusal or any other unrecognized input must leave setup untouched. Only "y" and whole words are
+    # a yes: a bare "s" (Portuguese "sim", Spanish "sí") could be an English player's "skip" (the user, 2026-12-14).
+    if answer not in ("y", "yes", "ja", "sí", "si", "oui", "はい", "예", "tak", "sim", "да", "是"):
         say(t("launcher.multiplayer.skipInstall"))
         return None
     import install
