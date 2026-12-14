@@ -12,6 +12,8 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
     held(what)      a context: the lock taken for its body (unless this process or its starter holds it), given back
                     after it if it was taken there (drivability's measure_all / measure_guarded: whoever calls them)
     free_gb()       GB the machine can still commit: a run holding the lock sizes its workers by it (#564)
+    room(gb, what)  a worker about to build a site waits while the machine can't commit what the site still needs
+                    (#572)
 
 A lock and not workers bounded by the memory free when each run starts: two runs starting together read the same free
 memory, and a run's workers reach their peak minutes after it started, so the later run's reading was the earlier's
@@ -242,6 +244,53 @@ def free_gb():
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) / 2 ** 20
     raise OSError("/proc/meminfo has no MemAvailable")
+
+
+def own_gb():
+    """GB this process holds of what free_gb counts: on Windows its commit (private bytes), elsewhere its resident set."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + \
+                [(n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                                "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        c = Counters()
+        c.cb = ctypes.sizeof(c)
+        if not k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return c.PagefileUsage / 2 ** 30
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2 ** 30
+
+
+def room(gb, what, out=sys.stderr, held=None):
+    """Wait while the machine can't commit what a site still needs: gb at its peak, less held, what the process that
+    builds it already holds (by default this one, own_gb: a pool's worker keeps its last site's memory, which the next
+    reuses; 0 for a process yet to start). Then returns the seconds it waited. A pool is sized once, by the memory free when it starts (drivability.site_jobs); this check covers what
+    others take after that (an eval build's sides, a test run beside it, another program). 047b2919's sites and a
+    drivability run died of std::bad_alloc with 56-68 GB of RAM free and 5.7 GB of commit (#572). Bounded by the run's
+    own time limit."""
+    t0 = time.monotonic()
+    said = None
+    while True:
+        need = gb - (own_gb() if held is None else held)
+        free = free_gb()
+        if free >= need:
+            if said is not None:
+                print("memory: %s goes on after %.0f s (%.1f GB free)" % (what, time.monotonic() - t0, free),
+                      file=out, flush=True)
+            return time.monotonic() - t0
+        if said is None or time.monotonic() - said >= SAY_S:
+            print("memory: %s waits: %.1f GB free to commit, it needs %.1f GB more" % (what, free, need),
+                  file=out, flush=True)
+            said = time.monotonic()
+        time.sleep(WAIT_S)
 
 
 def turn(what, out=sys.stderr):

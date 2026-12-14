@@ -1,5 +1,5 @@
 {
- "_measured_on": "8cfd9f4cb2b7",
+ "_measured_on": "05c54a29a962",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -295,15 +295,25 @@
   }
  },
  "dc_capitol_crossing_1083": {
-  "steps": 5,
+  "steps": 7,
   "parts": {
    "bridge:07c9b0e6-db11-491b-a91d-955981528c9f": {
     "step_m": 0.0857,
     "grade": 0.0399,
     "lift_g": 0.2862
    },
+   "ground:3119f604-28fd-419e-9d93-f1be4de0fe31": {
+    "step_m": 0.1096,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
    "ground:3bb984a7-b7b9-44dd-a06a-2f2e233ea3c8": {
     "step_m": 0.1817,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:8de3d046-3ac9-4dac-a4a0-d791c5cf566b": {
+    "step_m": 0.1063,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -532,7 +542,7 @@
     "lift_g": 0.0367
    },
    "ground:f222a26e-6b74-4b4e-9143-6899669082af": {
-    "step_m": 4.759,
+    "step_m": 4.7551,
     "grade": 0.012,
     "lift_g": 0.1226
    },
@@ -594,7 +604,7 @@
   }
  },
  "paris_maillot_ax_1083": {
-  "steps": 32,
+  "steps": 30,
   "parts": {
    "bridge:ea7bf85b-5eee-46fc-9922-321e0b735929": {
     "step_m": 0.0404,
@@ -642,12 +652,12 @@
     "lift_g": 0.1111
    },
    "ground:72eac86d-9efa-4504-8ba0-5466d4c990a5": {
-    "step_m": 0.3115,
+    "step_m": 0.3092,
     "grade": 0.0447,
     "lift_g": 0.1963
    },
    "ground:90b3b3be-760e-4d9e-b0bb-0335a286025c": {
-    "step_m": 0.4587,
+    "step_m": 0.4585,
     "grade": 0.0416,
     "lift_g": 0.1989
    },
@@ -659,7 +669,7 @@
    "ground:d089f4da-9aa6-4eaa-afc3-c06ae6afab1e": {
     "step_m": 0.1425,
     "grade": 0.1007,
-    "lift_g": 0.2772
+    "lift_g": 0.2784
    },
    "ground:da1aa8fd-9aed-4ebe-be04-e7aafe17c43a": {
     "step_m": 0.1402,
@@ -669,7 +679,7 @@
    "ground:eeb16a87-89c1-4324-9a78-0b3ad5899a87": {
     "step_m": 0.04,
     "grade": 0.0621,
-    "lift_g": 0.2132
+    "lift_g": 0.2105
    },
    "tunnel:14fa10e8-9393-49fa-8172-dcf80f4ece0a.7659568": {
     "step_m": 0.0444,
@@ -692,14 +702,14 @@
     "lift_g": 0.3338
    },
    "tunnel:d089f4da-9aa6-4eaa-afc3-c06ae6afab1e.7570880": {
-    "step_m": 0.0412,
-    "grade": 0.0509,
-    "lift_g": 0.2756
+    "step_m": 0.0411,
+    "grade": 0.051,
+    "lift_g": 0.2769
    },
    "tunnel:ea7bf85b-5eee-46fc-9922-321e0b735929.0": {
     "step_m": 0.0406,
     "grade": 0.0284,
-    "lift_g": 0.2223
+    "lift_g": 0.2221
    },
    "tunnel:ee5ecbaf-b833-49da-b3ad-b70b49e5fe92.0": {
     "step_m": 0.0311,
@@ -709,7 +719,7 @@
    "tunnel:eeb16a87-89c1-4324-9a78-0b3ad5899a87.0": {
     "step_m": 0.0401,
     "grade": 0.0426,
-    "lift_g": 0.2105
+    "lift_g": 0.2079
    },
    "tunnel:eeb16a87-89c1-4324-9a78-0b3ad5899a87.5426112": {
     "step_m": 0.0411,
@@ -1073,7 +1083,7 @@
   }
  },
  "vienna_a23_1083": {
-  "steps": 10,
+  "steps": 12,
   "parts": {
    "bridge:28b927b9-f784-426e-9940-5203d45563b4": {
     "step_m": 0.0409,
@@ -1096,7 +1106,7 @@
     "lift_g": 0.1955
    },
    "ground:a2f92c75-b1bc-4d47-8afa-f96b96bd2209": {
-    "step_m": 0.1545,
+    "step_m": 0.2691,
     "grade": 0.0259,
     "lift_g": 0.1104
    },
@@ -1106,14 +1116,14 @@
     "lift_g": 0.4015
    },
    "ground:ce590ac8-ef29-4688-af6d-2bb2052cc5f3": {
-    "step_m": 0.1879,
+    "step_m": 0.1851,
     "grade": 0.0512,
     "lift_g": 0.1712
    },
    "tunnel:5caf4045-43ac-4ea5-a4fb-bda3bfb05a95.1923184": {
-    "step_m": 0.0428,
-    "grade": 0.0386,
-    "lift_g": 0.3246
+    "step_m": 0.0435,
+    "grade": 0.0416,
+    "lift_g": 0.2562
    },
    "tunnel:c1614c39-5953-4fb7-aeab-0298934d8803.0": {
     "step_m": 0.0422,
@@ -1277,12 +1287,12 @@
   }
  },
  "vienna_suedtiroler_1083": {
-  "steps": 4,
+  "steps": 2,
   "parts": {
    "bridge:19582d0c-f16b-46e9-8a72-eef94ebcba25": {
-    "step_m": 0.1944,
-    "grade": 0.0631,
-    "lift_g": 0.7234
+    "step_m": 0.0372,
+    "grade": 0.0423,
+    "lift_g": 0.3634
    },
    "bridge:56a2dde7-7a8e-4139-ac21-caf76e41afb5": {
     "step_m": 0.04,
@@ -1300,7 +1310,7 @@
     "lift_g": 0.2006
    },
    "ground:7469740e-37de-468c-b396-d43ed9d3fe46": {
-    "step_m": 0.1586,
+    "step_m": 0.164,
     "grade": 0.0154,
     "lift_g": 0.1221
    },
