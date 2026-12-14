@@ -1257,6 +1257,13 @@ function M.onRemove(msg)
     end
     return
   end
+  -- (an owed key withdrawn: its box keeps holding the old tiles under it until the next far_done, when the server's
+  -- new batch is pending, drawn or owed in turn - the withdrawal contract, DESIGN-SLICE13 section 3)
+  local e = owed[key]
+  if e and not e.withdrawn then
+    e.withdrawn, nWithdrawn, sweepDirty = true, nWithdrawn + 1, true
+    missingAsked[key] = nil
+  end
   local p = pending[key]
   if p then -- prefetch eviction (or an add withdrawn before it was shown)
     pendSet(key, nil)
@@ -1271,7 +1278,12 @@ function M.onRemove(msg)
 end
 
 function M.onDone(msg)
-  if msg.anchorId == anchorId then doneReceived, sweepDirty = true, true end
+  if msg.anchorId ~= anchorId then return end
+  doneReceived, sweepDirty = true, true
+  if nWithdrawn > 0 then -- (the withdrawals' hold ends here)
+    for key, e in pairs(owed) do if e.withdrawn then owed[key] = nil end end
+    nWithdrawn = 0
+  end
 end
 
 -- far_retex: point the tile's material at its re-rendered texture (time-sliced in update). The shown
