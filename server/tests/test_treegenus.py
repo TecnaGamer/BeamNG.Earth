@@ -109,6 +109,52 @@ class HardeningTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.load(os.path.join(self.tmp.name, "none.npz"))
 
+    def raw_npz(self, members):
+        """An npz written member by member: each (shape, dtype descr, payload bytes), so a header may declare more
+        than the member holds."""
+        import io
+        import zipfile
+        p = os.path.join(self.tmp.name, "raw.npz")
+        with zipfile.ZipFile(p, "w") as zf:
+            for key, (shape, descr, payload) in members.items():
+                b = io.BytesIO()
+                np.lib.format.write_array_header_1_0(b, {"descr": descr, "fortran_order": False, "shape": shape})
+                zf.writestr(key + ".npy", b.getvalue() + payload)
+        return p
+
+    def test_oversized_header_refused_before_allocation(self):
+        """(Codex r1 P2 on slice A) a counts member declaring ten times the resolution (7, 9000, 15600: 1.97 GB) is
+        refused on its header; no member is materialised."""
+        scalar = ((), "<f8", np.float64(0).tobytes())
+        p = self.raw_npz({"counts": ((7, 9000, 15600), "<u2", b"\0" * 64),
+                          "north": ((), "<f8", np.float64(72.0).tobytes()),
+                          "west": ((), "<f8", np.float64(-32.0).tobytes()),
+                          "res": ((), "<f8", np.float64(0.05).tobytes()), "level": scalar})
+        with mock.patch.object(np.lib.format, "read_array", side_effect=AssertionError("materialised")):
+            with self.assertRaises(ValueError):
+                self.load(p)
+
+    def test_layout_read_without_the_counts(self):
+        """The layout check reads the counts' header only: the counts themselves are decoded once, for the cache."""
+        shapes = []
+        real = np.lib.format.read_array
+
+        def spy(*a, **k):
+            r = real(*a, **k)
+            shapes.append(r.shape)
+            return r
+        p = self.npz(**self.good())
+        with mock.patch.object(np.lib.format, "read_array", spy):
+            tg._read_layout(p)
+        self.assertNotIn(tg.SHAPE, shapes)
+
+    def test_not_a_zip_refused(self):
+        p = os.path.join(self.tmp.name, "junk.npz")
+        with open(p, "wb") as f:
+            f.write(b"not a zip")
+        with self.assertRaises(ValueError):
+            self.load(p)
+
     def test_points_of_different_lengths_refused(self):
         with self.assertRaises(ValueError):
             tg.shares(np.array([50.0, 51.0]), np.array([10.0]))

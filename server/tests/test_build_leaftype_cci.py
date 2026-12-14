@@ -106,6 +106,33 @@ class GridTest(unittest.TestCase):
                 builder.check_grid(*args)
 
 
+class TiepointTest(unittest.TestCase):
+    """(Codex r1 P2 on slice A) the origin comes from both halves of the GeoTIFF tiepoint (raster i, j and model x, y):
+    a tiepoint anchored at another pixel than (0, 0) moves the grid."""
+    PX = 1 / 360
+
+    def grid(self, tie, w=129600, h=64800):
+        return builder.grid(w, h, (self.PX, self.PX, 0.0), tie, 0.05)
+
+    def test_zero_anchor(self):
+        self.assertEqual(self.grid((0, 0, 0, -180.0, 90.0, 0)), (18, 7200, 3600))
+
+    def test_shifted_grid_refused(self):
+        with self.assertRaises(ValueError):
+            self.grid((18, 0, 0, -180.0, 90.0, 0))          # (its west edge at 180.05 W)
+        with self.assertRaises(ValueError):
+            self.grid((0, 36, 0, -180.0, 90.0, 0))          # (its north edge at 90.1 N)
+
+    def test_nonzero_anchor_on_the_global_grid(self):
+        self.assertEqual(self.grid((18, 36, 0, -180.0 + 18 * self.PX, 90.0 - 36 * self.PX, 0)), (18, 7200, 3600))
+
+    def test_one_tiepoint_only(self):
+        with self.assertRaises(ValueError):
+            self.grid((0, 0, 0, -180.0, 90.0, 0, 10, 10, 0, -179.0, 89.0, 0))
+        with self.assertRaises(ValueError):
+            self.grid((0, 0, 0, -180.0))
+
+
 class OutputTest(unittest.TestCase):
     def test_default_name_is_the_2015_map(self):
         self.assertEqual(os.path.basename(builder.OUT), "leaftype_cci_2015.png")

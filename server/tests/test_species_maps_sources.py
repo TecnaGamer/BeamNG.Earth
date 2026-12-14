@@ -93,6 +93,20 @@ class CreditsTest(unittest.TestCase):
             self.assertIn(i, credits.FEATURES)
         self.assertNotIn("leaf:cci", credits.FEATURES)
 
+    def test_lc100_modified_product_wording(self):
+        """(Codex r1 P2 on slice A) leaftype_2019.png is a modified LC100 product (the forest types counted into two
+        shares): the LC100 manual's attribution for that is "Contains modified Copernicus Service information 2020",
+        in the full credit and CREDITS.md; the overlay's short label stays."""
+        wording = "Contains modified Copernicus Service information 2020"
+        self.assertEqual(credits.FEATURES["leaf:lc100"], "Copernicus Land Cover 100 m")
+        self.assertTrue(credits.full_label("leaf:lc100").startswith(wording), credits.full_label("leaf:lc100"))
+        text = (ROOT / "CREDITS.md").read_text(encoding="utf-8")
+        row = [line for line in text.splitlines() if "3939050" in line and "leaftype_2019.png" in line]
+        self.assertEqual(len(row), 1)
+        self.assertIn(f'"{credits.full_label("leaf:lc100")}"', row[0])
+        bare = row[0].replace(wording, "")
+        self.assertNotIn("Copernicus Service information 2020", bare, "no unmodified-product wording left")
+
 
 if __name__ == "__main__":
     unittest.main()
