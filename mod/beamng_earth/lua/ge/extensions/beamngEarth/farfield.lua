@@ -206,7 +206,11 @@ local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_miss
 -- owed box stay through the sweep (and a far_remove, step 3) until the key is shown, a swap removes it, or its
 -- withdrawal ends (`withdrawn`: a far_remove of the key, held to the next far_done, onDone). Never a key in `live`.
 local owed = {}
-local nWithdrawn = 0    -- owed entries with `withdrawn` (onDone walks `owed` only when > 0)
+-- The owed entries in the order they were owed (e.key; e.dead once no longer owed): every walk of the obligations goes
+-- in this order (the box tests and the switch's carry are then the same for the same input). Dead entries are dropped
+-- at the next owe() once they pass 16 and half the list, or all at once when nothing is owed.
+local owedList, nOwedDead = {}, 0
+local nWithdrawn = 0    -- owed entries with `withdrawn` (onDone walks owedList only when > 0)
 -- A swap group older than a current-anchor far_remove of one of its adds never owes that key (nor takes its
 -- withdrawal back): the server dropped it after that swap. swapN numbers the swaps (g.n); goneAt[key] = swapN at the
 -- far_remove, kept while groups wait (emptied by the next swap with none waiting, a switch, clear).
@@ -908,20 +912,29 @@ local function owedBox(key)
   return { every = true }
 end
 -- (idempotent; owing a withdrawn key again takes the withdrawal back: only a swap newer than the far_remove does, goneFor)
-local function owe(key)
+local function owe(key, box)
   local e = owed[key]
   if e then
     if e.withdrawn then e.withdrawn = nil; nWithdrawn = nWithdrawn - 1; sweepDirty = true end
     return
   end
-  owed[key] = owedBox(key)
+  if nOwedDead > 16 and nOwedDead * 2 > #owedList then -- (compaction: never during a walk of owedList)
+    local live = {}
+    for _, d in ipairs(owedList) do if not d.dead then live[#live + 1] = d end end
+    owedList, nOwedDead = live, 0
+  end
+  e = box or owedBox(key)
+  e.key = key
+  owed[key] = e
+  owedList[#owedList + 1] = e
   sweepDirty = true
 end
 local function unowe(key)
   local e = owed[key]
   if not e then return end
   if e.withdrawn then nWithdrawn = nWithdrawn - 1 end
-  owed[key] = nil
+  owed[key], e.dead, nOwedDead = nil, true, nOwedDead + 1
+  if next(owed) == nil then owedList, nOwedDead = {}, 0 end
   sweepDirty = true
 end
 
@@ -1320,8 +1333,11 @@ function M.onDone(msg)
   if msg.anchorId ~= anchorId then return end
   doneReceived, sweepDirty = true, true
   if nWithdrawn > 0 then -- (the withdrawals' hold ends here)
-    for key, e in pairs(owed) do if e.withdrawn then owed[key] = nil end end
+    for _, e in ipairs(owedList) do
+      if e.withdrawn and not e.dead then owed[e.key], e.dead, nOwedDead = nil, true, nOwedDead + 1 end
+    end
     nWithdrawn = 0
+    if next(owed) == nil then owedList, nOwedDead = {}, 0 end
   end
 end
 
@@ -1622,12 +1638,12 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
   -- far_done covers their area); another session owes nothing
   local carried = {}
   if sameSession then
-    for key, e in pairs(owed) do
-      if not e.withdrawn and M.parseGlobal(key) then carried[#carried + 1] = key end
+    for _, e in ipairs(owedList) do -- (in owe order)
+      if not e.dead and not e.withdrawn and M.parseGlobal(e.key) then carried[#carried + 1] = e.key end
     end
   end
-  owed, nWithdrawn, goneAt = {}, 0, {}
-  for _, key in ipairs(carried) do owed[key] = newAnchor and owedBox(key) or { every = true } end
+  owed, owedList, nOwedDead, nWithdrawn, goneAt = {}, {}, 0, 0, {}
+  for _, key in ipairs(carried) do owe(key, not newAnchor and { every = true } or nil) end
   sweepDirty = true
   if not keepOld then oldHeld = false end
   missingAsked, missingOut, standIns = {}, nil, {}
@@ -1890,9 +1906,11 @@ function M.takeSlowUnit() local s = slowLast; slowLast = nil; return s end
 -- An old tile meeting an owed box (the sweep's pass, a far_remove in step 3); also the box tests made.
 local function underOwed(o)
   local tests = 0
-  for _, e in pairs(owed) do
-    tests = tests + 1
-    if e.every or (o.x0 < e[3] and e[1] < o.x1 and o.y0 < e[4] and e[2] < o.y1) then return true, tests end
+  for _, e in ipairs(owedList) do -- (in owe order)
+    if not e.dead then
+      tests = tests + 1
+      if e.every or (o.x0 < e[3] and e[1] < o.x1 and o.y0 < e[4] and e[2] < o.y1) then return true, tests end
+    end
   end
   return false, tests
 end
@@ -2199,6 +2217,7 @@ function M.forget()
   slowWait, rebaseFill = 0, false
   missingAsked, missingOut, standIns = {}, nil, {}
   owed, nWithdrawn, oldHeld, sweepDirty, goneAt = {}, 0, false, false, {}
+  owedList, nOwedDead = {}, 0
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
@@ -2342,6 +2361,7 @@ function M._pendMin() return pendMin, walkPendMin() end -- (memo, nil = to walk;
 function M._rebaseFill() return rebaseFill end
 function M._owed(key) return owed[key] end
 function M._owedAll() return owed, nWithdrawn end
+function M._owedList() return owedList end
 function M._sweepState() return oldHeld, sweepDirty end
 function M._oldId(a, key, s) local inst = old[oldKey(s or session, a, key)]; return inst and inst.id end
 function M._old(a, key, s) return old[oldKey(s or session, a, key)] end
