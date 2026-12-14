@@ -1620,6 +1620,29 @@ class ElsewhereParityTest(unittest.TestCase):
             self.assertEqual(got, base + [""] * 7 + list(veg.NATURAL_GROUPS), "natural: their numbers kept")
             self.assertEqual([got[g] for g in range(veg.G_OAK, veg.G_LEAFOFF_S + 1)], list(veg.NATURAL_GROUPS))
 
+    def test_header_marks_its_sparse_names(self):
+        """A tile naming a New Zealand group says its header names them only with an item (nzp: 1), so the mod may
+        register the NZ caps by name; a tile elsewhere has no marker (the base's file), nor a header of every name
+        (a JsonRows not made by _tile_rows) (Codex r2 P2-2)."""
+        import json
+        nz, _ = self.files(-36.85, 174.76)
+        self.assertEqual(nz.get("nzp"), 1)
+        self.assertEqual(list(nz)[:2], ["groups", "nzp"])
+        elsewhere, _ = self.files(21.31, -157.86)
+        self.assertNotIn("nzp", elsewhere)
+        rows = veg.JsonRows("[[%d,1.0,2.0,3.0,0.0,1.0,1.0,0.5]]" % veg.G_DECIDUOUS)
+        rows.n = 1
+        with tempfile.TemporaryDirectory() as d:
+            for flat in (False, True):
+                veg.write_tile(d, "v", 1, 0, 0, rows, flat=flat)
+                with open(os.path.join(d, "veg_1_0_0" + (".flat" if flat else "") + ".json")) as fh:
+                    js = json.load(fh)
+                self.assertEqual(js["groups"], veg.groups_list())
+                self.assertNotIn("nzp", js, "a header of every name: no marker")
+            veg.write_tile(d, "v", 1, 0, 0, [[veg.G_NZ_PINE, 1.0, 2.0, 3.0, 0.0, 1.0, 1.0, 0.5]])
+            with open(os.path.join(d, "veg_1_0_0.json")) as fh:
+                self.assertEqual(json.load(fh).get("nzp"), 1, "list rows too")
+
     def test_natural_on_rows_by_name_as_on_the_base(self):
         """With the natural switches' groups in the lists the numbers move (seven NZ slots before them): the rows by
         name, and every other number, are the base's (Codex r1 P3)."""
@@ -1685,3 +1708,7 @@ class NzLeafPriorTest(unittest.TestCase):
         self.assertGreater(self.pine_share(self.mapped(natural.LEAF_NEEDLE)), 0.75, "needleleaved forest: pines")
         self.assertLess(self.pine_share(self.mapped(natural.LEAF_BROAD)), 0.2)
         self.assertLess(self.pine_share(self.mapped(0)), 0.3, "untyped: the latitude mix")
+
+    def test_cells_from_before_the_fix_not_read(self):
+        """Cells built while New Zealand still dropped the leaf prior (the S2 draft's VERSION 34) are not read."""
+        self.assertGreaterEqual(veg.VERSION, 35)

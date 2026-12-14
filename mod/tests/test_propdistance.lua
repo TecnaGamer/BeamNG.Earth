@@ -196,7 +196,7 @@ trees.setDistance('normal')
 
 -- New Zealand's shrub caps registered while 'far' is in force (their first tile): the scaled cap, as shrub's
 trees.setPropDistance('far')
-files['/t/nz'] = '{ groups = { "shrub", "nz_shrub_north", "nz_shrub_south" }, items = { {1, 128, 128, 0, 0, 1, 1.0, 0.0} } }'
+files['/t/nz'] = '{ groups = { "shrub", "nz_shrub_north", "nz_shrub_south" }, nzp = 1, items = { {1, 128, 128, 0, 0, 1, 1.0, 0.0} } }'
 trees.onTile({ anchorId = 3, key = '0_0', path = '/t/nz', n = 1 }, 3)
 T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250, 'nz: base caps registered')
 T.check(trees.capsNow.nz_shrub_north == trees.capsNow.shrub and trees.capsNow.nz_shrub_south == trees.capsNow.shrub

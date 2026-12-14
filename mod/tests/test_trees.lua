@@ -1621,21 +1621,40 @@ do -- the NZ shrub caps cost other places nothing: registered from the header of
   T.check(scans == 0, 'a 1000-row tile elsewhere: no row scan for NZ groups (' .. scans .. ')')
   T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil
     and #trees.bandCapsNow() == #legacy, 'tiles elsewhere: no NZ cap entries, band caps as before')
+  -- a header naming every group without the marker (a tile from the S2 draft kept by a stale revisit, a JsonRows
+  -- whose groups the server did not know): the name alone registers nothing, the rows decide (Codex r2 P2-2)
+  local full = {}
+  for i, g in ipairs(hawaii) do full[i] = g end
+  for _, g in ipairs({ 'nz_broadleaf', 'nz_evergreen', 'nz_pine', 'nz_palm', 'nz_shrub_north', 'nz_shrub_south',
+    'nz_broadleaf_clump' }) do full[#full + 1] = g end
+  local function veg(key, groups, rowsTxt, nzp)
+    local names = {}
+    for i, g in ipairs(groups) do names[i] = '"' .. g .. '"' end
+    files['/t/' .. key] = '{ groups = { ' .. table.concat(names, ', ') .. ' }, ' .. (nzp and 'nzp = 1, ' or '')
+      .. 'items = { ' .. rowsTxt .. ' } }'
+    trees.onTile({ anchorId = 41, key = key, path = '/t/' .. key, n = 1 }, 41)
+  end
+  veg('h1', full, '{0, 300, 700, 0, 0, 1, 9.0, 0.1}, {0, 310, 700, 0, 0, 1, 9.0, 0.2}')
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'Hawaii, every name and deciduous rows, no marker: no NZ caps')
   local nz = {}
   for i, g in ipairs(hawaii) do nz[i] = g end
   for _ = 1, 4 do nz[#nz + 1] = '' end
   nz[#nz + 1] = 'nz_shrub_north'
-  trees.onRows(41, 'p1_2', { { 30, 300, 600, 0, 0, 1, 1.0, 0.0 } }, nz)
-  T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250,
-    'a tile naming nz_shrub_north brings both caps (250 m, as shrub)')
+  scans = 0
+  trees.tileHasGroup = function(...) scans = scans + 1; return realHas(...) end
+  veg('n1', nz, '{30, 300, 600, 0, 0, 1, 1.0, 0.0}', true)
+  trees.tileHasGroup = realHas
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250 and scans == 0,
+    'a marked NZ tile naming nz_shrub_north brings both caps (250 m, as shrub), no row scan (' .. scans .. ')')
   T.check(#trees.bandCapsNow() == #legacy + 2, 'band caps grow only then')
   trees.clear()
   T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
     'clear: the NZ caps gone, the registry as at load')
   trees.onRows(41, 'p1_3', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
   T.check(#trees.bandCapsNow() == #legacy, 'clear: band caps as before')
-  trees.onRows(41, 'p1_4', { { 30, 300, 600, 0, 0, 1, 1.0, 0.0 } }, nz)
-  T.check(trees.GROUP_MAX_M.nz_shrub_south == 250, 'after clear: the next NZ tile registers them again')
+  veg('h2', full, '{31, 300, 700, 0, 0, 1, 1.0, 0.1}')
+  T.check(trees.GROUP_MAX_M.nz_shrub_south == 250, 'no marker, an nz_shrub_south row: the rows register them')
   trees.clear()
 end
 
