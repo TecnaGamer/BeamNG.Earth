@@ -978,5 +978,38 @@ class SessionMemoWithholdTest(unittest.TestCase):
         self.assertIn("on_replan.append(self._air_replanned)", inspect.getsource(earthd.Server.__init__))
 
 
+
+class FartexWholeTest(unittest.TestCase):
+    """Codex r2 #6e (design2 table, test only): a far tile's geometry built on short airport ground carries the fault
+    in its record (far_geometry stamps its scope's), and the server's texture render takes it (received(built)) into
+    the scope whose saveable() is tex_whole: the texture is not kept as fartex, not handed to a sibling piece whole."""
+
+    def test_short_airport_geometry_is_not_whole(self):
+        import inspect
+        from types import SimpleNamespace
+        import blockworker
+        import earthd
+
+        def geometry(*a):
+            airportgrade._short_read()
+            return SimpleNamespace()
+        with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir="unused")), \
+                mock.patch.object(blockworker, "_far_key", lambda *a: ("k",)), \
+                mock.patch.object(blockworker, "_far_geometry", geometry), \
+                mock.patch.object(revisit, "key", lambda *a: "k"), \
+                mock.patch.object(revisit, "load", lambda *a: None), \
+                mock.patch.object(revisit, "ON", False):
+            built = blockworker.far_geometry(1, 45.0, 7.0, None, 14, 1 / 256, 15, False, None)
+        self.assertGreaterEqual(built.revisit_faults[0], 1)
+        f0 = revisit.begin()
+        try:
+            revisit.received(built)
+        finally:
+            revisit.end(f0)
+        self.assertFalse(revisit.saveable(f0))
+        src = inspect.getsource(earthd.Server)
+        self.assertLess(src.index("revisitmod.received(built)"), src.index("tex_whole = revisitmod.saveable(f0)"))
+
+
 if __name__ == "__main__":
     unittest.main()
