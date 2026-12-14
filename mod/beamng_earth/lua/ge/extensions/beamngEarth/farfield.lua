@@ -891,7 +891,7 @@ end
 -- Stand-ins (groupReady's timeout): shown tiles the server counts as gone, kept over a missing add's footprint.
 local standIns = {}     -- instance -> true
 
--- Drop every stand-in that shown tiles (not stand-ins, settled, not failed) cover whole now. Their footprints do not
+-- Drop every stand-in that shown tiles (not stand-ins, settled, not failed, not doomed) cover whole now. Their footprints do not
 -- overlap each other (a selection tiles the plane once), so the covered area is the sum of the overlaps.
 local function dropCoveredStandIns()
   if next(standIns) == nil then return end
@@ -902,7 +902,7 @@ local function dropCoveredStandIns()
     else
       local area, need = 0, (r.x1 - r.x0) * (r.y1 - r.y0)
       for _, l in pairs(live) do
-        if l ~= r and not standIns[l] and l.shown and not l.failed and l.grp == nil
+        if l ~= r and not standIns[l] and l.shown and not l.failed and l.grp == nil and not l.doomed
             and l.x0 < r.x1 and r.x0 < l.x1 and l.y0 < r.y1 and r.y0 < l.y1 then
           area = area + (min(l.x1, r.x1) - max(l.x0, r.x0)) * (min(l.y1, r.y1) - max(l.y0, r.y0))
         end
@@ -964,7 +964,8 @@ local function dropCoveredOld(adds)
       local area = 0
       for _, l in pairs(live) do
         -- (not a stand-in: shown tiles lie inside it, so its area would count twice - tq387 C9 H3)
-        if l.shown and not l.failed and l.grp == nil and not standIns[l] and not l.global and not l.polyBox then
+        if l.shown and not l.failed and l.grp == nil and not l.doomed and not standIns[l] and not l.global
+            and not l.polyBox then
           local w = min(l.x1, o.x1) - max(l.x0, o.x0)
           local h = min(l.y1, o.y1) - max(l.y0, o.y0)
           if w > 0 and h > 0 then area = area + w * h end
