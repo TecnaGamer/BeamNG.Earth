@@ -2,6 +2,7 @@
 graded field (runwaygeom), the same whichever box asks first (plans per group, cached); the wrapped DEM
 (far tiles) gives the same heights as apply."""
 import ast
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -506,6 +507,184 @@ class BlockworkerAreaKeyTest(unittest.TestCase):
             k = self._key_src(fn)
             self.assertNotIn("_airport_area", k, fn.__name__)
             self.assertIn('("rules", _ground_rules())', k, fn.__name__)
+
+
+class RunFileTest(unittest.TestCase):
+    """#1588 unit G design3 (A): airport availability is a per-RUN constant. earthd's main process loads the snapshot
+    before any worker pool (a deadline, airports.RUN_LOAD_S: past it, or on any failure, no airports for the run: dev's
+    airports-off keys), writes the runways it loaded ONCE to a run-private file (airports.write_run) and passes its
+    path and sha256 in every pool's init args; a worker grades on exactly those rows, or does not start (a loud error,
+    never bare ground beside graded siblings, never an automatic 'off')."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dem = PlaneDem()
+
+    def test_a_worker_grades_on_mains_rows(self):
+        import airports
+        import blockworker
+        db = one_runway(45.0, 7.0, more=((102, 45.004, 7.0),))
+        path, sha = airports.write_run(self.tmp.name, db.lean())
+        self.assertEqual(os.path.dirname(path), airports.run_dir(self.tmp.name))
+        self.assertRegex(os.path.basename(path), rf"^{os.getpid()}-\d+\.pickle$")
+        with mock.patch.object(airports.Store, "load", side_effect=AssertionError("a run worker reads no pointer")):
+            g = blockworker.load_airports(self.tmp.name, self.dem, (path, sha))
+        self.assertIsInstance(g, airportgrade.AirportGrader)
+        want = airportgrade.AirportGrader(db.lean(), PlaneDem())
+        self.assertEqual([r.id for r in g.db.runways], [r.id for r in db.runways])
+        la = np.array([45.0, 45.0005, 45.002, 45.03])
+        lo = np.array([7.0, 7.0005, 7.01, 7.03])
+        z = self.dem.sample(la, lo, 15)
+        np.testing.assert_array_equal(g.apply(la, lo, z), want.apply(la, lo, z))
+        self.assertEqual(airportgrade.area_tags(g, la, lo), airportgrade.area_tags(want, la, lo))
+
+    def test_a_bad_hash_raises_loudly(self):
+        import airports
+        import blockworker
+        path, sha = airports.write_run(self.tmp.name, one_runway(45.0, 7.0).lean())
+        with self.assertLogs("earthd.blockworker", "ERROR"), self.assertRaises(ValueError):
+            blockworker.load_airports(self.tmp.name, self.dem, (path, "0" * 64))
+        with open(path, "ab") as f:
+            f.write(b"x")
+        with self.assertLogs("earthd.blockworker", "ERROR"), self.assertRaises(ValueError):
+            blockworker.load_airports(self.tmp.name, self.dem, (path, sha))
+
+    def test_a_missing_file_raises_loudly(self):
+        import airports
+        import blockworker
+        gone = os.path.join(airports.run_dir(self.tmp.name), "1-1.pickle")
+        with mock.patch.object(airports, "RUN_READ_WAIT_S", 0.0), \
+                self.assertLogs("earthd.blockworker", "ERROR"), self.assertRaises(OSError):
+            blockworker.load_airports(self.tmp.name, self.dem, (gone, "0" * 64))
+
+    def test_not_an_airport_table_raises(self):
+        import hashlib
+        import pickle
+        import airports
+        import blockworker
+        os.makedirs(airports.run_dir(self.tmp.name))
+        path = os.path.join(airports.run_dir(self.tmp.name), f"{os.getpid()}-1.pickle")
+        body = pickle.dumps({"not": "a db"})
+        with open(path, "wb") as f:
+            f.write(body)
+        with self.assertLogs("earthd.blockworker", "ERROR"), self.assertRaises(TypeError):
+            blockworker.load_airports(self.tmp.name, self.dem, (path, hashlib.sha256(body).hexdigest()))
+
+    def test_every_mode_is_explicit(self):
+        """True (dev's 'the pointer's copy') is no mode: a caller states POINTER (tools: the pointer's copy, None
+        with a warning when there is none) or passes the run file. Anything else raises."""
+        import airports
+        import blockworker
+        for bad in (True, 1, "20261206T000000Z-abc", ("a",), None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                blockworker.load_airports(self.tmp.name, self.dem, bad)
+        db = one_runway(45.0, 7.0)
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
+            g = blockworker.load_airports(self.tmp.name, self.dem, blockworker.AIRPORTS_POINTER)
+        self.assertIsInstance(g, airportgrade.AirportGrader)
+        with self.assertLogs("earthd.blockworker", "WARNING"):
+            self.assertIsNone(blockworker.load_airports(self.tmp.name, self.dem, blockworker.AIRPORTS_POINTER))
+
+    def test_sweep_removes_dead_runs_only(self):
+        import subprocess
+        import airports
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        d = airports.run_dir(self.tmp.name)
+        os.makedirs(d)
+        names = [f"{p.pid}-100.pickle", f"{p.pid}-100.pickle.tmp", f"{os.getpid()}-100.pickle", "notes.txt"]
+        for n in names:
+            open(os.path.join(d, n), "wb").close()
+        airports.sweep_runs(self.tmp.name)
+        self.assertEqual(sorted(os.listdir(d)), sorted(names[2:]))
+
+    def test_load_for_run(self):
+        import hashlib
+        import airports
+        db = one_runway(45.0, 7.0)
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
+            got, run = airports.load_for_run(self.tmp.name, None)
+        self.assertIs(got, db)
+        path, sha = run
+        with open(path, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), sha)
+        self.assertEqual([r.id for r in airports.read_run(path, sha).runways], [r.id for r in db.runways])
+        self.assertEqual(airports.read_run(path, sha).airports, {}, "the lean copy: runways only")
+
+    def test_past_the_deadline_the_run_has_no_airports(self):
+        """The user (2026-12-14): a cold start waits at most RUN_LOAD_S for the snapshot; past it airports are off
+        for the run (the download finishes in its thread, for the next run)."""
+        import threading
+        import airports
+        self.assertEqual(airports.RUN_LOAD_S, 20.0)
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(s, **kw):
+            go.wait(10)
+            return one_runway(45.0, 7.0)
+        with mock.patch.object(airports.Store, "load", slow), self.assertLogs("earthd.airports", "WARNING"):
+            self.assertEqual(airports.load_for_run(self.tmp.name, None, deadline_s=0.1), (None, False))
+        d = airports.run_dir(self.tmp.name)
+        self.assertEqual([n for n in (os.listdir(d) if os.path.isdir(d) else []) if n.endswith(".pickle")], [])
+
+    def test_a_failure_means_no_airports(self):
+        import airports
+
+        def fail(s, **kw):
+            raise airports.AirportsUnavailable("offline")
+        with mock.patch.object(airports.Store, "load", fail), self.assertLogs("earthd.airports", "WARNING"):
+            self.assertEqual(airports.load_for_run(self.tmp.name, None), (None, False))
+        db = one_runway(45.0, 7.0)
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db), \
+                mock.patch.object(airports, "write_run", side_effect=OSError("disk full")), \
+                self.assertLogs("earthd.airports", "WARNING"):
+            self.assertEqual(airports.load_for_run(self.tmp.name, None), (None, False))
+
+    def test_earthd_passes_the_run_file(self):
+        """Static: earthd's main_async loads the airports (load_for_run) before any worker pool is made and passes the
+        run file in every pool's init args (7 initargs, 8 pools: the block lanes share one call site); no pool reads
+        the bare --airports switch or a generation."""
+        import inspect
+        import earthd
+        src = inspect.getsource(earthd.main_async)
+        self.assertNotIn('args.airports == "on", args.sea', src)
+        self.assertNotIn("airports_gen", src)
+        self.assertNotIn("loaded_gen", src)
+        first_pool = min(i for i in (src.find("initializer=blockworker.init"), src.find("initializer=blockworker.init_late"))
+                         if i >= 0)
+        self.assertLess(src.index("airportsmod.load_for_run("), first_pool, "the run file exists before the first pool")
+        self.assertEqual(src.count("airports_run, args.sea"), 7)
+
+    def test_every_caller_states_its_mode(self):
+        """Static: no call of blockworker.init / init_late / _State / load_airports in server/ or tools/ passes a
+        literal True (or nothing, for load_airports) as its airports mode."""
+        root = Path(__file__).resolve().parents[2]
+        pos = {"init": 8, "init_late": 8, "_State": 6, "load_airports": 2}
+        bad = []
+        for f in list((root / "server").rglob("*.py")) + list((root / "tools").rglob("*.py")):
+            try:
+                tree = ast.parse(f.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                name = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+                if name not in pos:
+                    continue
+                if name in ("init", "init_late") and not (isinstance(n.func, ast.Attribute) and getattr(
+                        n.func.value, "id", "") in ("bw", "blockworker")):
+                    continue
+                arg = next((k.value for k in n.keywords if k.arg == "airports"), None)
+                if arg is None and len(n.args) > pos[name]:
+                    arg = n.args[pos[name]]
+                if (arg is None and name == "load_airports") or (
+                        isinstance(arg, ast.Constant) and arg.value is True):
+                    bad.append(f"{f.relative_to(root)}:{n.lineno}")
+        self.assertEqual(bad, [])
 
 
 class TunnelCoverClampTest(unittest.TestCase):
