@@ -2541,6 +2541,7 @@ def groups_list():
 
 
 NZ_IDS = tuple(range(G_NZ_BROADLEAF, G_NZ_BROADLEAF_CLUMP + 1))     # New Zealand's groups (nz_groups, CLUMP_OF)
+NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it has an item of one (write_tile, trees.lua)
 
 
 def _nz_used(group):
@@ -2578,21 +2579,25 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     with open(tmp, "w") as f:
         # (the tile's sound: the forest cloud's nodes and biome, ambience.lua; tile_items as_json's rows carry them)
         sound = {"audio": rows.audio, "biome": rows.biome} if isinstance(rows, JsonRows) else {}
-        names = (groups_list() if isinstance(rows, JsonRows) and rows.nz is None
-                 else tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows)))
+        known = not (isinstance(rows, JsonRows) and rows.nz is None)
+        names = (tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows)) if known
+                 else groups_list())
+        # (nzp: this header names New Zealand's groups only where the tile has an item of one, tile_groups: the mod
+        # registers the NZ caps by name only then. Only in a tile naming one: a tile elsewhere is the file as before)
+        mark = {"nzp": NZ_SPARSE} if known and any(names[g] for g in NZ_IDS if g < len(names)) else {}
         if geo is not None:             # (the tile's frame and pivot: the mod places it, geotile.lua)
             sound = dict(sound, frame=list(geo["frame"]), pivot=geo["pivot"])
         if flat:
             # (a tile with vines: TILT_STRIDE, the rows' pitch and roll after FLAT_STRIDE's; an older mod skips them)
             stride = (getattr(rows, "stride", FLAT_STRIDE) if isinstance(rows, JsonRows)
                       else len(rows[0]) if rows else FLAT_STRIDE)
-            head = dict({"groups": names}, **sound, stride=stride, flat=[])
+            head = dict({"groups": names}, **mark, **sound, stride=stride, flat=[])
             f.write(json.dumps(head, separators=(",", ":"))[:-3] + flat_json(rows) + "}")
         elif isinstance(rows, JsonRows):  # (tile_items as_json: the items' text, as json.dumps writes them)
-            head = dict({"groups": names}, **sound, items=[])
+            head = dict({"groups": names}, **mark, **sound, items=[])
             f.write(json.dumps(head, separators=(",", ":"))[:-3] + rows + "}")
         else:
-            f.write(json.dumps({"groups": names, "items": rows}, separators=(",", ":")))  # the C encoder
+            f.write(json.dumps(dict({"groups": names}, **mark, items=rows), separators=(",", ":")))  # the C encoder
     staging.replace(tmp, path)
     return f"{vfs_dir}/{name}", rows.n if isinstance(rows, JsonRows) else len(rows)
 
