@@ -132,7 +132,8 @@ function M.text(r, held)
   local ph = r.phase
   if not ph then return nil end
   if ph == 'failed' then
-    local why, language = tostring(r.error), i18n.language()
+    -- (the catalog revision too: a catalog read again under the same language, English text before it)
+    local why, language = tostring(r.error), i18n.language() .. '#' .. tostring(i18n.revision or 0)
     if r.failedText == nil or r.failedFor ~= why or r.failedLanguage ~= language then
       r.failedText = i18n.t('restart.failedDetail', { error = why }, 'World server restart: ' .. why)
       r.failedFor, r.failedLanguage = why, language
