@@ -833,3 +833,42 @@ test("remount refreshes catalog contents shared by existing components and ignor
   assert.equal(host.requested.filter(locale => locale === "en").length, 2)
   stopAgain()
 })
+
+test("a preference Lua saves after the 3 s deadline is applied, unless a newer choice replaced it", async t => {
+  // (Codex r1 finding 6 on #1484 slice a) a backgrounded game delivered the reply late: Lua had pl-PL, Vue kept en
+  const saves = []
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    bridge: (command, callback) => { if (command.includes("uiSetLanguage")) saves.push(callback) },
+  })
+  const ui = await host.copy()
+  await ui.setGameLocale("en_US")
+  const choice = ui.chooseLanguage("pl-PL")
+  await settle()
+  host.advance()
+  host.advance()
+  await choice
+  assert.equal(ui.preference.value, "auto")
+  assert.equal(ui.localizationReport().active, "en")
+  saves[0](true)
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "pl-PL")
+  assert.equal(ui.localizationReport().active, "pl-PL")
+  // a late reply for a choice the player has since replaced changes nothing
+  const superseded = ui.chooseLanguage("de-DE")
+  await settle()
+  host.advance()
+  host.advance()
+  await superseded
+  const newer = ui.chooseLanguage("en")
+  await settle()
+  saves[2](true)
+  await newer
+  saves[1](true)
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "en")
+  assert.equal(ui.localizationReport().active, "en")
+  assert.equal(saves.length, 3)
+})
