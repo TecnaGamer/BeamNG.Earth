@@ -330,6 +330,25 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.gens(), sorted([g2, g3]), "the one before the previous is gone")
         self.assertEqual(self.store.pointer()["gen"], g3)
 
+    def test_refresh_keeps_a_generation_in_use(self):
+        """A run's generation stamped .inuse (earthd main: at load and every INUSE_TOUCH_S) within INUSE_KEEP_S
+        survives two changed refreshes, so a replacement worker still loads it (Codex r2 #6); a stamp older than
+        INUSE_KEEP_S protects nothing."""
+        self.store.load()
+        g1 = self.store.loaded_gen
+        for n in (998, 997):
+            self.store.touch_inuse(g1)          # (the run's main, still up)
+            self.clock.t += 8 * DAY
+            self.add_runway(n)
+            self.store.touch_inuse(g1)
+            self.store.load()
+        self.assertIn(g1, self.gens(), "the pinned run's generation is kept")
+        self.assertIsNotNone(airports.Store(self.tmp.name, self.fetcher, wall=self.clock).load_gen(g1))
+        self.clock.t += airports.INUSE_KEEP_S + 1      # the run ended: no stamp since
+        self.add_runway(996)
+        self.store.load(max_age=0)
+        self.assertNotIn(g1, self.gens(), "an old stamp keeps nothing")
+
     def test_load_gen_exact(self):
         """Store.load_gen(gen): exactly that generation (no refresh, no pointer read): a worker of a run pinned to it
         grades on the same runways as the main process even after another process refreshed (review F6). A gen not on
