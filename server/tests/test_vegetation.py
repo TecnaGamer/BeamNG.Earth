@@ -1402,13 +1402,16 @@ class TiedCapTest(unittest.TestCase):
         self.assertIn("vegetation.py", revisit.source_closure(os.path.dirname(os.path.abspath(veg.__file__))))
 
 
+PARITY_BASE = "5efcc20b0"      # origin/dev before S2 of #1574 (fixed: the checks keep their meaning once S2 is on dev)
+
+
 def _dev_vegetation():
-    """origin/dev's vegetation.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): S2
-    of #1574 must leave every place outside New Zealand as it was, but for the tiles' group list."""
+    """The pre-S2 vegetation.py (PARITY_BASE; BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, or
+    the base commit missing from this clone): S2 of #1574 must leave every place outside New Zealand as it was."""
     import subprocess
     import types
     explicit = os.environ.get("BNGE_PARITY_REF")
-    ref = explicit or "origin/dev"
+    ref = explicit or PARITY_BASE
     try:
         src = subprocess.run(["git", "show", f"{ref}:server/vegetation.py"], cwd=Path(veg.__file__).parent,
                              capture_output=True, text=True, check=True, timeout=60).stdout
@@ -1430,8 +1433,8 @@ def _dev_vegetation():
 
 
 class ElsewhereParityTest(unittest.TestCase):
-    """Outside New Zealand the cells, the tiles' rows and the tile files are origin/dev's, but for the group list in
-    the files' header (seven names appended; S2 of #1574): Hawaii, Australia, the Pacific's islands round NZ_BOX
+    """Outside New Zealand the cells, the tiles' rows and the tile files are the pre-S2 base's (PARITY_BASE; S2 of
+    #1574): Hawaii, Australia, the Pacific's islands round NZ_BOX
     (Chatham east of the antimeridian, Norfolk, Lord Howe, Fiji), the box's edges, the rest of the world."""
     PLACES = ((39.29, -76.58), (21.31, -157.86), (22.07, -159.5), (-33.87, 151.21), (-42.88, 147.33),
               (-43.95, -176.56), (-29.03, 167.95), (-31.55, 159.08), (-18.14, 178.44), (-33.7, 172.7),
@@ -1442,7 +1445,7 @@ class ElsewhereParityTest(unittest.TestCase):
     def setUpClass(cls):
         cls.dev = _dev_vegetation()
         if cls.dev is None:
-            raise unittest.SkipTest("no origin/dev vegetation.py to compare with")
+            raise unittest.SkipTest(f"no {PARITY_BASE} vegetation.py to compare with")
 
     def place(self, lat, lon):
         """A map-data stand-in at (lat, lon): a forest canopy of hashed crowns over mixed land cover, a road, a
