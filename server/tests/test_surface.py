@@ -140,6 +140,266 @@ def _glob(lay, used):
     return lut[lay]
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# origin/dev before S3 of PR #1574 (S0's level and mod assets in, no New Zealand surface): the surface every place outside
+# New Zealand keeps. Pinned, not origin/dev: once S3 is on dev, dev would compare with itself. A later deliberate change
+# of the ground elsewhere moves this pin (or sets BNGE_PARITY_REF).
+PARITY_REF = "5efcc20b0"
+
+
+def _pinned(name):
+    """server/<name>.py at PARITY_REF (BNGE_PARITY_REF: another ref) as a module of its own, or None when that commit is
+    not here (no git, a git archive, a shallow clone). A ref asked for by name that cannot be read fails, and so does a
+    pinned module that no longer loads with today's modules."""
+    import subprocess
+    import types
+    explicit = os.environ.get("BNGE_PARITY_REF")
+    ref = explicit or PARITY_REF
+    try:
+        src = subprocess.run(["git", "show", f"{ref}:server/{name}.py"], cwd=ROOT, capture_output=True, text=True,
+                             check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        if explicit:
+            raise
+        return None
+    mod = types.ModuleType(f"{name}_parity_ref")
+    mod.__file__ = os.path.join(ROOT, "server", f"{name}.py")
+    sys.modules[mod.__name__] = mod
+    exec(compile(src, f"{ref}:server/{name}.py", "exec"), mod.__dict__)
+    return mod
+
+
+def _block(lat0, lon0, rows, cols, square=2.0):
+    """(lat, lon) of a rows x cols lattice `square` m apart, row 0 at lat0 (north), column 0 at lon0 (west)."""
+    r, c = np.mgrid[0:rows, 0:cols].astype(np.float64)
+    return lat0 - r * square / sf.M_PER_DEG, lon0 + c * square / (sf.M_PER_DEG * np.cos(np.radians(lat0)))
+
+
+def _valley(cols, square, step_deg):
+    """Heights rising east by one step of step_deg[x] degrees after column x: the slope classify measures at a column
+    is the mean of the tangents of the steps either side (the one step at an edge)."""
+    return np.concatenate([[0.0], np.cumsum(square * np.tan(np.radians(step_deg)))])[:cols]
+
+
+class NewZealandBushTest(unittest.TestCase):
+    """New Zealand's bush floor (S3 of PR #1574, thrashcardiom): WorldCover tree cover inside NZ_BOX is the bush layer
+    (bngEarthGroundBush: no grass, ferns and bush plants, groundcover.lua), and stays bush up to NZ_BUSH_ROCK_DEG."""
+
+    def test_new_zealand_bush_has_no_grass(self):
+        """No grass under the trees of New Zealand's bush."""
+        classes = np.array([[10, 30], [10, 20]], np.uint8)
+        u = np.zeros((2, 2))
+        nz = sf.classify(classes, u, 1.0, np.full((2, 2), -35.6), np.full((2, 2), 174.0))
+        self.assertEqual(nz.tolist(), [[sf.BUSH, sf.GRASS], [sf.BUSH, sf.DUSTY]])
+        for lat, lon in ((-33.9, 151.2), (52.0, 5.0)):
+            got = sf.classify(classes, u, 1.0, np.full((2, 2), lat), np.full((2, 2), lon))
+            self.assertEqual(got.tolist(), [[sf.FOREST, sf.GRASS], [sf.FOREST, sf.DUSTY]], "elsewhere as before")
+        self.assertEqual(sf.MATERIALS[sf.BUSH], ("bngEarthGroundBush", "DIRT"))
+        import vegetation
+        if hasattr(vegetation, "NZ_BOX"):       # (S2 of #1574, the bush's trees: one box for both)
+            self.assertEqual(sf.NZ_BOX, vegetation.NZ_BOX)
+
+    def test_new_zealands_bush_stays_on_steep_ground(self):
+        """Tree cover in New Zealand is bush up to NZ_BUSH_ROCK_DEG, rock past it; other ground and other countries
+        are rock from ROCK_SLOPE_DEG as before."""
+        n = 8
+        x = np.tile(np.arange(n) * 2.0, (n, 1))
+        tree, grass = np.full((n, n), 10, np.uint8), np.full((n, n), 30, np.uint8)
+        nz = (np.full((n, n), -35.6), np.full((n, n), 174.0))
+        au = (np.full((n, n), -33.9), np.full((n, n), 151.2))
+        deg = lambda d: x * np.tan(np.radians(d))   # noqa: E731
+        for d, want in ((27.0, sf.BUSH), (42.0, sf.BUSH), (49.0, sf.BUSH), (52.0, sf.ROCK), (70.0, sf.ROCK)):
+            self.assertTrue((sf.classify(tree, deg(d), 2.0, *nz) == want).all(), d)
+        self.assertTrue((sf.classify(grass, deg(42.0), 2.0, *nz) == sf.ROCK).all(), "open ground")
+        self.assertTrue((sf.classify(tree, deg(42.0), 2.0, *au) == sf.ROCK).all(), "elsewhere")
+        self.assertTrue((sf.classify(tree, deg(27.0), 2.0, *au) == sf.FOREST).all())
+
+    def test_appended_and_handled_like_the_forest_floor(self):
+        """BUSH is a new index at the end (blockcache keeps blocks' index maps: the 20 before mean what they meant), and
+        every land-cover rule that takes the forest floor takes the bush too."""
+        self.assertEqual(sf.BUSH, len(sf.MATERIALS) - 1)
+        self.assertEqual(sf.BUSH, 20)
+        for rule in (sf.VERGE_FROM, sf.SNOW_FROM, sf.FOLD_FROM):
+            self.assertIn(sf.FOREST, rule)
+            self.assertIn(sf.BUSH, rule)
+
+    def test_the_level_and_the_mod_have_every_layer(self):
+        """S0's level TerrainMaterials (with the server's ground models), terrain.lua's looks and groundcover.lua's bush
+        layer name what the server lists."""
+        import json
+        lua = os.path.join(ROOT, "mod", "beamng_earth", "lua", "ge", "extensions", "beamngEarth")
+        with open(os.path.join(ROOT, "mod", "beamng_earth", "levels", "beamng_earth", "art", "terrains",
+                               "main.materials.json")) as f:
+            level = json.load(f)
+        with open(os.path.join(lua, "terrain.lua")) as f:
+            terrain = f.read()
+        with open(os.path.join(lua, "groundcover.lua")) as f:
+            groundcover = f.read()
+        for name, model in sf.MATERIALS:
+            with self.subTest(name):
+                self.assertEqual(level.get(name, {}).get("class"), "TerrainMaterial")
+                self.assertEqual(level[name].get("groundmodelName"), model)
+                self.assertIn(f"  {name} = ", terrain)
+        self.assertIn("  bngEarthGroundBush = look(", terrain)
+        self.assertIn("M.BUSH = 'bngEarthGroundBush'", groundcover)
+
+    def test_box_edges(self):
+        """NZ_BOX's edges are inclusive and lie in the open sea; the islands around it keep the forest floor (the
+        Chatham Islands too, east of the antimeridian: left for later, as in S1's buildings)."""
+        inside = ((-34.0, 172.7), (-47.6, 167.8), (-41.3, 166.0), (-41.3, 179.0), (-34.43, 172.68), (-47.0, 167.8),
+                  (-45.03, 168.66), (-36.85, 174.76), (-41.29, 174.78))
+        outside = ((-33.999, 172.7), (-47.601, 167.8), (-41.3, 165.999), (-41.3, 179.001), (-40.0, 179.5),
+                   (-40.0, 180.0), (-40.0, -180.0), (-43.95, -176.56), (-29.03, 167.95), (-29.25, -177.9),
+                   (-18.14, 178.44), (-54.5, 158.9), (-42.88, 147.33), (19.7, -155.5), (41.3, 174.78),
+                   (-41.3, -174.78), (float("nan"), 174.0), (-41.3, float("nan")))
+        for points, want in ((inside, sf.BUSH), (outside, sf.FOREST)):
+            lat = np.array([[p[0] for p in points]])
+            lon = np.array([[p[1] for p in points]])
+            got = sf.classify(np.full(lat.shape, 10, np.uint8), np.zeros(lat.shape), 2.0, lat, lon)
+            self.assertEqual(got[0].tolist(), [want] * len(points), points)
+        # one block over the box's line: each sample by its own position
+        lat, lon = _block(-41.3, 178.9995, 4, 40)
+        got = sf.classify(np.full(lat.shape, 10, np.uint8), np.zeros(lat.shape), 2.0, lat, lon)
+        np.testing.assert_array_equal(got, np.where(lon <= 179.0, sf.BUSH, sf.FOREST))
+        self.assertTrue((lon > 179.0).any() and (lon <= 179.0).any())
+
+    def test_wellington_block(self):
+        """Golden: a 32 x 32 block at 2 m in Wellington's town belt (the byte guard's corpus has no NZ place). Its heights
+        rise east: columns 0-15 at 0 and 30 deg (column 8 measures (tan 0 + tan 30) / 2 = 0.29), 16-23 at 45 deg
+        (column 16 measures (tan 30 + tan 45) / 2 = 0.79: past tan 35 = 0.70, under tan 50 = 1.19), 24-31 at 60 deg
+        (column 24 measures (tan 45 + tan 60) / 2 = 1.37, past tan 50). Rows 0-7 and 24-31 tree cover, 8-11 grassland,
+        12-15 shrubland, 16-21 built-up, 22-23 cropland (WorldCover 10, 30, 20, 50, 40), no water (no sandy shore)."""
+        n, sq = 32, 2.0
+        lat, lon = _block(-41.2830, 174.7600, n, n, sq)
+        u = np.tile(_valley(n, sq, [0.0] * 8 + [30.0] * 8 + [45.0] * 8 + [60.0] * 7), (n, 1))
+        classes = np.zeros((n, n), np.uint8)
+        trees = (slice(0, 8), slice(24, 32))
+        classes[trees[0]] = classes[trees[1]] = 10
+        classes[8:12], classes[12:16], classes[16:22], classes[22:24] = 30, 20, 50, 40
+        got = sf.classify(classes, u, sq, lat, lon)
+
+        gentle, steep, cliff = slice(0, 16), slice(16, 24), slice(24, 32)
+        want = np.full((n, n), sf.ROCK, np.uint8)      # open ground from 35 deg, everything from 50
+        for s in trees:
+            want[s, gentle] = sf.BUSH        # tree cover in NZ: the bush floor, not the forest floor
+            want[s, steep] = sf.BUSH         # 45 deg: rock elsewhere, bush in NZ (under NZ_BUSH_ROCK_DEG)
+            want[s, cliff] = sf.ROCK         # 60 deg: rock in NZ too
+        want[8:12, gentle] = sf.GRASS        # Wellington's climate (Cfb) is not arid: grass, not dry grass
+        want[12:16, gentle] = sf.DUSTY       # shrubland, as everywhere
+        lawn = sf.lawns(lat[16:22, gentle], lon[16:22, gentle])
+        want[16:22, gentle] = np.where(lawn, sf.LAWN, sf.DIRT)      # built-up: yards by the world-fixed lawn noise
+        want[22:24, gentle] = sf.CROP
+        self.assertEqual(got.dtype, np.uint8)
+        np.testing.assert_array_equal(got, want)
+        self.assertTrue(lawn.any())
+
+        # the same block in Hobart (outside the box): dev's ground, the forest floor and rock from 35 deg
+        tas = sf.classify(classes, u, sq, *_block(-42.8830, 147.3300, n, n, sq))
+        for s in trees:
+            self.assertTrue((tas[s, gentle] == sf.FOREST).all() and (tas[s, 16:] == sf.ROCK).all())
+
+        # the block's .ter lists the bush (in MATERIALS order, the level's dirt last) and its stand-in photo is olive
+        import l0roads
+        with tempfile.TemporaryDirectory() as d:
+            _, used = sf.write_ter(d, "w.ter", np.zeros((n, n), np.uint16), got)
+            _, _, names = l0roads.read_ter(os.path.join(d, "w.ter"))
+        self.assertEqual(used, [sf.GRASS, sf.DUSTY, sf.ROCK, sf.LAWN, sf.CROP, sf.BUSH, sf.DIRT])
+        self.assertEqual(names, [sf.MATERIALS[i][0] for i in used])
+        pal = l0roads.ground_palette(names, -41.283, 174.76, True)
+        self.assertEqual(pal[-2].tolist(), [62, 70, 42], "the bush floor's stand-in colour: dark olive")
+        self.assertEqual(pal[-1].tolist(), [126, 118, 102], "the level's dirt, as before")
+
+
+class ElsewhereParityTest(unittest.TestCase):
+    """Outside New Zealand the ground is what PARITY_REF makes, byte for byte (S3 of PR #1574): the land-cover
+    materials, the natural ground, the .ter, the layer fold, the stand-in photo's colours."""
+    PLACES = ((-33.87, 151.21), (-37.81, 144.96), (-42.88, 147.33), (-29.03, 167.95), (-33.9, 172.7), (-40.0, 179.5),
+              (-43.95, -176.56), (-18.14, 178.44), (-54.5, 158.9), (19.7, -155.5), (40.71, -74.0), (51.5, -0.12),
+              (35.68, 139.69), (52.52, 13.4), (36.1, -115.2), (46.0, 7.75), (-41.3, -174.78), (41.3, 174.78))
+    CLASSES = np.array([0, 10, 10, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100, 7], np.uint8)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev = _pinned("surface")
+        cls.dev_l0 = _pinned("l0roads")
+        if cls.dev is None or cls.dev_l0 is None:
+            raise unittest.SkipTest(f"commit {PARITY_REF} not here to compare with")
+
+    def block(self, k, lat0, lon0, n=40, sq=2.0):
+        """A block of 5 x 5-sample patches of every class (shores, yards, tree cover) on slopes of 0-70 deg."""
+        rng = np.random.default_rng(1574 + k)
+        classes = np.kron(rng.choice(self.CLASSES, (n // 5, n // 5)), np.ones((5, 5), np.uint8)).astype(np.uint8)
+        angles = np.array([0.0, 0.0, 20.0, 34.0, 36.0, 45.0, 49.0, 51.0, 70.0])
+        u = _valley(n, sq, rng.choice(angles, n - 1))[None, :] + _valley(n, sq, rng.choice(angles, n - 1))[:, None]
+        return classes, u, _block(lat0, lon0, n, n, sq)
+
+    def test_classify_matches(self):
+        seen = set()
+        for k, (lat0, lon0) in enumerate(self.PLACES):
+            classes, u, (lat, lon) = self.block(k, lat0, lon0)
+            got = sf.classify(classes, u, 2.0, lat, lon)
+            want = self.dev.classify(classes, u, 2.0, lat, lon)
+            self.assertEqual(got.dtype, want.dtype)
+            np.testing.assert_array_equal(got, want, err_msg=str((lat0, lon0)))
+            self.assertFalse((got == sf.BUSH).any())
+            seen |= set(np.unique(want[classes == 10]).tolist())
+            np.testing.assert_array_equal(sf.classify(classes, u, 2.0), self.dev.classify(classes, u, 2.0))
+        self.assertLessEqual({sf.FOREST, sf.ROCK}, seen, "tree cover on gentle and steep ground")
+
+    def test_tables_ter_fold_and_colours_match(self):
+        n = len(self.dev.MATERIALS)
+        self.assertEqual(sf.MATERIALS[:n], self.dev.MATERIALS, "the persisted indices")
+        for name in ("VERGE_FROM", "SNOW_FROM", "FOLD_FROM"):
+            self.assertEqual(tuple(m for m in getattr(sf, name) if m != sf.BUSH), getattr(self.dev, name), name)
+        self.assertEqual(sf.LOOKALIKE, self.dev.LOOKALIKE)
+        import l0roads
+        self.assertEqual({k: v for k, v in l0roads.GROUND_RGB.items() if k != "bngEarthGroundBush"},
+                         self.dev_l0.GROUND_RGB)
+        names = [m for m, _ in self.dev.MATERIALS]
+        for lat, lon, known in ((51.5, -0.12, True), (36.1, -115.2, False), (-33.87, 151.21, False)):
+            np.testing.assert_array_equal(l0roads.ground_palette(names, lat, lon, known),
+                                          self.dev_l0.ground_palette(names, lat, lon, known))
+        rng = np.random.default_rng(1574)
+        for k in range(6):
+            idx = rng.integers(0, n, (64, 64)).astype(np.uint8)
+            idx[rng.random((64, 64)) < 0.6] = sf.GRASS
+            land = idx.copy()
+            np.testing.assert_array_equal(sf.fold_layers(idx.copy(), land, 1.0),
+                                          self.dev.fold_layers(idx.copy(), land, 1.0))
+            self.assertEqual(sf.used_materials(idx), self.dev.used_materials(idx))
+            with tempfile.TemporaryDirectory() as d:
+                a = sf.write_ter(d, "a.ter", np.zeros((64, 64), np.uint16), idx)
+                b = self.dev.write_ter(d, "b.ter", np.zeros((64, 64), np.uint16), idx)
+                self.assertEqual(a[1], b[1])
+                with open(os.path.join(d, "a.ter"), "rb") as fa, open(os.path.join(d, "b.ter"), "rb") as fb:
+                    self.assertEqual(fa.read(), fb.read())
+
+    def test_natural_ground_matches(self):
+        """paint_natural (a glacier over loose ground, a meadow and the forest floor; a bare-rock polygon) as
+        PARITY_REF paints it, at every place."""
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from unittest import mock
+        import natural
+        from test_natural import feats
+        for lat0, lon0 in self.PLACES:
+            lat, lon = np.meshgrid(np.linspace(lat0 + 0.001, lat0, 101), np.linspace(lon0, lon0 + 0.001, 101),
+                                   indexing="ij")
+            idx = np.full(lat.shape, sf.LOOSE, np.uint8)
+            idx[:12, :] = sf.GRASS
+            idx[:, 85:] = sf.FOREST
+
+            def box(s, w, n_, e):
+                return [(lon0 + w, lat0 + s), (lon0 + w, lat0 + n_), (lon0 + e, lat0 + n_), (lon0 + e, lat0 + s),
+                        (lon0 + w, lat0 + s)]
+            f = feats(3, [box(0.0006, 0.0006, 0.00099, 0.00099), box(0.0, 0.0002, 0.00099, 0.0004)],
+                      ["glacier", "bare_rock"], [{}, {}], [None, None])
+            with mock.patch.multiple(natural, GROUND=True, CLIFFS=False):
+                got = sf.paint_natural(idx.copy(), lat, lon, [f])
+                want = self.dev.paint_natural(idx.copy(), lat, lon, [f])
+            np.testing.assert_array_equal(got, want, err_msg=str((lat0, lon0)))
+            self.assertTrue((want == sf.SNOW).any() and (want[:, 85:] == sf.FOREST).all(), (lat0, lon0))
+
+
 class CompactTerTest(unittest.TestCase):
     def test_the_ter_lists_only_the_materials_used(self):
         # each material a .ter lists costs the swap's first draw ~20 ms (in-game probes 2026-10-18)
