@@ -1097,15 +1097,16 @@ local function startGroup(g, cam)
     local r = live[key]
     if r and not seen[r] then rems[#rems + 1], seen[r] = r, true end
   end
-  local adds, unknown, missing = {}, nil, {}
+  local adds, unknown, missing, failedAdds = {}, nil, {}, nil
   for _, key in ipairs(g.add) do
     local a = pending[key]
     if a then
       local cur = live[key]
-      if a.retexture and a.failed and cur then
-        -- A color update must not open a hole when its replacement fails.
-        pendSet(key, nil)
-        doom(a, true)
+      if a.failed then
+        -- A failed add is no ground (tq387 slice 4): it never enters live, and the same key's live copy (healthy or a
+        -- stand-in) is not replaced: it still draws the key (a failed retexture replacement is this case too).
+        failedAdds = failedAdds or {}
+        failedAdds[#failedAdds + 1] = a
       else
         if cur and not seen[cur] then rems[#rems + 1], seen[cur] = cur, true end
         adds[#adds + 1] = a
@@ -1115,14 +1116,22 @@ local function startGroup(g, cam)
       missing[#missing + 1] = key
     end
   end
-  -- (an add still missing at the timeout: the removed tiles over it stay, stand-ins, until shown tiles cover them)
-  if #missing > 0 then
+  -- (an add still missing at the timeout, or failed: the removed tiles over it stay, stand-ins, until shown tiles cover
+  -- them)
+  if #missing > 0 or failedAdds then
     for _, key in ipairs(missing) do if not goneFor(g, key) then owe(key) end end
     local boxes, any = {}, false
     for _, key in ipairs(missing) do
       local x0, y0, x1, y1 = keyBox(key)
       if not x0 then any = true; break end
       boxes[#boxes + 1] = { x0, y0, x1, y1 }
+    end
+    -- a failed add's own box (a piece's poly AABB, a global's quad AABB), only when no live copy of its key is kept
+    if failedAdds and not any then
+      for _, a in ipairs(failedAdds) do
+        local cur = live[a.key]
+        if not cur or seen[cur] then boxes[#boxes + 1] = { a.x0, a.y0, a.x1, a.y1 } end
+      end
     end
     local kept = {}
     for _, r in ipairs(rems) do
@@ -1204,6 +1213,17 @@ local function startGroup(g, cam)
   if next(owed) then
     for _, a in ipairs(adds) do unowe(a.key) end
     for _, key in ipairs(g.remove) do if not live[key] then unowe(key) end end
+  end
+  -- a failed add leaves pending, its slot reported once (doom -> instGone); with no live copy of its key left it is
+  -- owed with its own box (a global key: owedBox, its quad box in the current anchor): the old tiles under it stay
+  if failedAdds then
+    for _, a in ipairs(failedAdds) do
+      pendSet(a.key, nil)
+      doom(a, true)
+      if not live[a.key] and not goneFor(g, a.key) then
+        owe(a.key, not M.parseGlobal(a.key) and { a.x0, a.y0, a.x1, a.y1 } or nil)
+      end
+    end
   end
   local isVis = {}
   for _, r in ipairs(visRems) do isVis[r] = true end
