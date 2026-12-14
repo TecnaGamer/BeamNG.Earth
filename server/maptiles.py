@@ -34,6 +34,7 @@ HTTP (GET only, one request per connection):
 No Google or Cesium tiles; every source is credited by imagery.attribution().
 """
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -144,6 +145,11 @@ PROV_RETRY_S = (10.0, 30.0, 60.0, 120.0, 300.0)
 # The "sat" files' format: 2 since stand-ins are kept apart (PROV_DIR). Files of an older one (no FORMAT_FILE, or a
 # smaller number) may be stand-ins written as the tile for good: deleted once, a file at a time (sweep_sat), and the
 # map asks for them again. 3 (2026-11-23): every older file may hold EOX 2023 pixels (CC BY-NC-SA): deleted the same way.
+# The file also names the map's chain ("3 <chain_digest>", since 2026-12-14): a "sat" tile is final for the chain it was
+# built from, and neither the mod (it asks only for missing files) nor the server (TileFiles._build) builds a file that
+# is there again, so a source that joined the chain later (a new regional row, a changed --imagery) never showed where
+# a tile was cached (Codex r1 finding 5 on #1613). Another digest, or none (a bare "3" written before), sweeps the same
+# way, once.
 SAT_FORMAT = 3
 FORMAT_FILE = ".format"
 # The folder the tiles are written to, under the game's temp folder (the mod's settings.MAP_TILES_DIR and the map's
@@ -271,31 +277,51 @@ def _sat_tiles_paths(root, visit):
                             continue
 
 
-def _marker_format(marker):
-    """The number in a format marker file, 0 when it is missing, unreadable or not a regular file: opened without
-    following a link or blocking on a FIFO (O_NOFOLLOW | O_NONBLOCK where the system has them), then checked on the
-    open descriptor, so a file swapped in between is never followed or waited on."""
+def chain_digest(names):
+    """The map chain's digest in the format file: sha1 of its source names in chain order, 12 hex digits."""
+    return hashlib.sha1("\n".join(names).encode("utf-8")).hexdigest()[:12]
+
+
+_DIGEST = re.compile(r"[0-9a-f]{12}\Z")
+
+
+def _read_marker(marker):
+    """(number, chain digest or None) in a format marker file ("3 <digest>", or a bare number written before); (0, None)
+    when it is missing, unreadable, garbled or not a regular file (so it is swept: never kept as if it matched): opened
+    without following a link or blocking on a FIFO (O_NOFOLLOW | O_NONBLOCK where the system has them), then checked on
+    the open descriptor, so a file swapped in between is never followed or waited on."""
     if not hasattr(os, "O_NOFOLLOW") and _is_link(marker):
-        return 0
+        return 0, None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(marker, flags)
     except OSError:
-        return 0
+        return 0, None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return 0
-        return int(os.read(fd, 32).strip() or 0)
-    except (OSError, ValueError):
-        return 0
+            return 0, None
+        parts = os.read(fd, 64).decode("ascii").split()
+        if len(parts) == 1:
+            return int(parts[0]), None
+        if len(parts) == 2 and _DIGEST.match(parts[1]):
+            return int(parts[0]), parts[1]
+        return 0, None
+    except (OSError, ValueError):       # (UnicodeDecodeError is a ValueError)
+        return 0, None
     finally:
         os.close(fd)
 
 
-def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep):
+def _marker_format(marker):
+    """The number in a format marker file (_read_marker), 0 when it is missing or unreadable."""
+    return _read_marker(marker)[0]
+
+
+def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep, digest=None):
     """The "sat" tile files under root (<root>/<z>/<x>/<y>.jpg, digits: not the other layers' or PROV_DIR's) last
     written before `before` (unix s) deleted, a file at a time gap_s apart (the game's file watcher never sees a burst),
-    when root's FORMAT_FILE is older than SAT_FORMAT; then FORMAT_FILE says SAT_FORMAT. The number deleted. Nothing
+    when root's FORMAT_FILE is older than SAT_FORMAT or, given the map chain's `digest` (chain_digest), names another
+    chain or none; then FORMAT_FILE says SAT_FORMAT and the digest. The number deleted. Nothing
     outside root: a root that is a symlink, junction or other reparse point is refused, such a folder or file inside
     is skipped (_sat_tiles_fd, _sat_tiles_paths)."""
     # (the root checked before anything under it is opened: a linked root's marker is outside it, and a FIFO there
@@ -303,7 +329,8 @@ def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep):
     if _is_link(root) or not os.path.isdir(root):
         return 0
     marker = os.path.join(root, FORMAT_FILE)
-    if _marker_format(marker) >= SAT_FORMAT:
+    have, have_digest = _read_marker(marker)
+    if have >= SAT_FORMAT and (digest is None or have_digest == digest):
         return 0
     n = 0
 
@@ -329,7 +356,7 @@ def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep):
     try:
         tmp = f"{marker}.{threading.get_ident()}.tmp"
         with open(tmp, "w") as f:
-            f.write(str(SAT_FORMAT))
+            f.write(f"{SAT_FORMAT} {digest}" if digest else str(SAT_FORMAT))
         os.replace(tmp, marker)
     except OSError as e:
         log.debug("map tiles format file: %s", e)
@@ -416,6 +443,10 @@ class MapTiles:
         self.imagery = imagery
         self.kind = kind
         self.stats = {"served": 0, "missing": 0, "failed": 0, "bad": 0}
+
+    def chain_digest(self):
+        """The digest of the chain the "sat" tiles are built from (the format file's: sweep_sat)."""
+        return chain_digest([s.name for s in self.imagery.chain])
 
     def order(self, z):
         chain = list(self.imagery.chain)
@@ -630,9 +661,11 @@ class TileFiles:
 
         def run():
             try:
-                k = sweep_sat(self.root, self.started)
+                cd = getattr(self.maptiles, "chain_digest", None)
+                k = sweep_sat(self.root, self.started, digest=cd() if cd is not None else None)
                 if k:
-                    log.info("map tiles: %d files of an older format removed (built again when shown)", k)
+                    log.info("map tiles: %d files of an older format or imagery chain removed (built again when shown)",
+                             k)
                 k = prune(self.root)
                 if k:
                     log.info("map tiles: %d old files removed (at most %d kept)", k, MAX_FILES)
