@@ -245,5 +245,115 @@ class NoMemoFailureTest(unittest.TestCase):
         self._check(run)
 
 
+class AreaTagTest(unittest.TestCase):
+    """Review F5 on #1588 unit G: the items built on ground() but kept apart from the blocks (blockworker: anchor road
+    tiles, far buildings, bridges, far geometry) carry ONE area tag in their keys: the digest of the runway groups
+    whose ground can reach their box (airportgrade.area_tags), () with airports off and where none reaches, so those
+    keys stay as they were; a snapshot that changes only other airports keeps them."""
+
+    LAT, LON = 45.0, 7.0
+
+    def db(self, length=3000.0, other=3000.0):
+        import airports
+        ap = fx.airport(1, "KBOX", self.LAT, self.LON, 100)
+        far = fx.airport(2, "KFAR", self.LAT + 1.0, self.LON, 100)
+        rows = [fx.runway(101, ap, self.LAT, self.LON, 90.0, length),
+                fx.runway(201, far, self.LAT + 1.0, self.LON, 90.0, other)]
+        return airports.AirportDB.from_csv(fx.to_csv([ap, far], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+
+    def tag(self, db, la, lo):
+        ag = None if db is None else airportgrade.AirportGrader(db, PlaneDem())
+        return airportgrade.area_tags(ag, np.asarray(la, np.float64), np.asarray(lo, np.float64))
+
+    def box(self, north_m, half_m=200.0):
+        """A box half_m round the point north_m north of the runway's middle."""
+        c = self.LAT + north_m / _K
+        dlo = half_m / (_K * np.cos(np.radians(self.LAT)))
+        mid = self.LON + 1500.0 / (_K * np.cos(np.radians(self.LAT)))
+        return [c - half_m / _K, c + half_m / _K], [mid - dlo, mid + dlo]
+
+    def test_off_and_far_keep_no_tag(self):
+        self.assertEqual(self.tag(None, *self.box(0.0)), ())
+        self.assertEqual(self.tag(self.db(), *self.box(20000.0)), (), "20 km off: no group reaches")
+        self.assertEqual(self.tag(self.db(), [], []), ())
+
+    def test_near_tagged_by_its_groups_alone(self):
+        near = self.tag(self.db(), *self.box(900.0))
+        self.assertEqual(near[:2], ("apa", airportgrade.GROUND_V))
+        self.assertEqual(self.tag(self.db(other=2500.0), *self.box(900.0)), near, "another airport changed: kept")
+        self.assertNotEqual(self.tag(self.db(length=2500.0), *self.box(900.0)), near, "its runway changed: moved")
+
+    def test_superset_of_any_batch_inside(self):
+        """Every group a batch inside the box grades by (its cells' or the box query's) is in the tag."""
+        import airports
+        db = self.db()
+        la, lo = self.box(700.0, half_m=3000.0)
+        tagged = {frozenset(r.id for r in g) for g in db.groups_in_box(la[0], lo[0], la[1], lo[1])}
+        ag = airportgrade.AirportGrader(db, PlaneDem())
+        for f in (0.1, 0.5, 0.9):
+            pla = np.array([la[0] + f * (la[1] - la[0])])
+            plo = np.array([lo[0] + f * (lo[1] - lo[0])])
+            for g in ag._groups(pla, plo):
+                self.assertIn(frozenset(r.id for r in g), tagged)
+        self.assertIsInstance(airports.BOX_GROW_M, float)
+
+
+class BlockworkerAreaKeyTest(unittest.TestCase):
+    """Review F5: blockworker's far keys take the area tag in place of the airports-on bit where airport ground
+    reaches (dev's bit elsewhere: those keys unchanged); every revisit key of an item built on ground() kept apart from
+    the blocks names the area (a static check of the key sites)."""
+
+    def setUp(self):
+        import types
+        import blockworker
+        self.bw = blockworker
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+        self.db = AreaTagTest.db(AreaTagTest())
+        self.ns = types.SimpleNamespace(md=None, sea=None, airports=None)
+        blockworker._s = self.ns
+
+    def far_key(self, lat, lon):
+        import farfield as ff
+        lay = ff.Layout(64, 1024, mesh=True)
+        return self.bw._far_key(lat, lon, ff.Tile(lay.exact_level, 0, 0), 17, 1 / 64, None, True, lay)
+
+    def test_far_key(self):
+        off = self.far_key(46.5, 7.0)
+        self.assertIs(off[-1], False, "airports off: dev's bit")
+        self.ns.airports = airportgrade.AirportGrader(self.db, PlaneDem())
+        beyond = self.far_key(46.5, 7.0)
+        self.assertEqual(beyond[:-1], off[:-1])
+        self.assertIs(beyond[-1], True, "airports on, none near: dev's bit")
+        near = self.far_key(45.0, 7.02)
+        self.assertEqual(near[-1][:2], ("apa", airportgrade.GROUND_V), "near a runway: the area tag")
+
+    def test_far_global_key(self):
+        import mapcells
+        self.ns.airports = airportgrade.AirportGrader(self.db, PlaneDem())
+        c = mapcells.cell_of(45.0, 7.02)
+        far = mapcells.cell_of(46.5, 7.0)
+        self.assertEqual(self.bw._far_global_key(14, far.x, far.y, 15, 16, "lay")[-1], True)
+        self.assertEqual(self.bw._far_global_key(14, c.x, c.y, 15, 16, "lay")[-1][:1], ("apa",))
+
+    def test_area_box(self):
+        self.assertEqual(self.bw._airport_area(45.0, 7.02, -100.0, -100.0, 100.0, 100.0), ())
+        self.ns.airports = airportgrade.AirportGrader(self.db, PlaneDem())
+        self.assertEqual(self.bw._airport_area(45.0, 7.02, -100.0, -100.0, 100.0, 100.0)[:1], ("apa",))
+        self.assertEqual(self.bw._airport_area(46.5, 7.0, -100.0, -100.0, 100.0, 100.0), ())
+
+    def test_key_sites_name_the_area(self):
+        """Static: the revisit keys of the anchor road tiles, far buildings, skyline, far bridges and the far geotile
+        kinds hold an _airport_area part."""
+        import inspect
+        for fn in (self.bw._roads_tile_cached, self.bw.far_buildings_tile, self.bw.skyline_tile, self.bw.far_bridge_tile,
+                   self.bw.far_geo):
+            src = inspect.getsource(fn)
+            k = src[src.index("revisit.key("):]
+            k = k[:k.index("\n    return") if "\n    return" in k else len(k)]
+            self.assertIn("_airport_area", k[:k.index("revisit.load") if "revisit.load" in k else len(k)],
+                          fn.__name__)
+
+
 if __name__ == "__main__":
     unittest.main()
