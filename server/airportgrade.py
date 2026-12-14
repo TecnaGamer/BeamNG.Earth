@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import logging
 import threading
+import time
 
 import numpy as np
 import dnp
@@ -23,6 +24,7 @@ import dem as demmod
 import geodesy
 import geotiles
 import mapcells
+import revisit
 import runwaygeom
 import runwaymarks
 
@@ -33,6 +35,7 @@ MAX_CELLS = 64              # a box spanning more map-data cells (a far tile) as
 # ... for at most this many runway groups (#1588 review F3: <= 19 runways in any 0.35 degree box worldwide, 96 in 1.4
 # degrees, 2026-12); past it the box gets no airport ground (a far level coarser than a city's airports)
 MAX_BOX_GROUPS = 64
+_clock = time.monotonic      # (short pairs' age; tests patch it)
 
 
 def lon_arc(lon):
@@ -78,8 +81,7 @@ def cell_tags(key):
 class AirportGrader:
     def __init__(self, db, dem):
         self.db, self.dem = db, dem
-        self._plans = {}                # frozenset of runway ids -> [Plan]
-        self._surfaces = {}             # frozenset of runway ids -> airportsmooth.Surface
+        self._plans = {}                # frozenset of runway ids -> ([Plan], Surface or None, short since or None)
         self._group_locks = {}          # frozenset of runway ids -> the lock its planning holds
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
@@ -126,36 +128,47 @@ class AirportGrader:
         return [out[k] for k in sorted(out, key=min)]
 
     def plans_for(self, group):
+        return self._entry(group)[0]
+
+    def _entry(self, group):
+        """(plans, surface or None) of a group, planned once by one thread (the others wait for it). A pair planned on
+        a DEM read that failed (not inputs_complete) is short: kept dem.SHORT_RETRY_S, every reader's build short too
+        (revisit.fault(here=True), as dem._replay), then planned again (#1588 Codex r1 #8: never memoised as whole)."""
         key = frozenset(r.id for r in group)
         with self._lock:
-            p = self._plans.get(key)
-            if p is not None:
-                return p
-            lock = self._group_locks.setdefault(key, threading.Lock())
-        with lock:                      # one thread plans a group; the others wait for it
-            with self._lock:
-                p = self._plans.get(key)
-            if p is not None:
-                return p
-            return self._plan(key, group)
+            e = self._plans.get(key)
+            lock = self._group_locks.setdefault(key, threading.Lock()) if e is None or e[2] is not None else None
+        if lock is not None:
+            with lock:
+                with self._lock:
+                    e = self._plans.get(key)
+                if e is None or (e[2] is not None and _clock() - e[2] > demmod.SHORT_RETRY_S):
+                    return self._plan(key, group)       # (its faults said in this thread's scopes already)
+        if e[2] is not None:
+            revisit.fault(here=True)
+        return e[0], e[1]
 
     def _plan(self, key, group):
         rw0 = min(group, key=lambda r: r.id)
         zoom = demmod.zoom_for(rw0.center[0], PLAN_ZOOM_M)
         raw = lambda la, lo: self.dem.sample(la, lo, zoom)
-        try:
-            surf = airportsmooth.Surface(group, raw)
-        except airportsmooth.GridTooLarge as e:     # (a pure function of the rows: the same in every process)
-            log.warning("airports: no smoothing for %s: %s", ", ".join(sorted({r.airport_ident for r in group})), e)
-            surf = None
-        ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
-        p = runwaygeom.plan_group(group, ground)                    # (fitted on the smoothed ground)
+        # a memo's own scope (review F4): its faults still reach the caller's build; in a thread none covers, the
+        # process's (revisit._uncovered). Kept whole only when nothing it read was short.
+        with revisit.scope(local=True) as b:
+            try:
+                surf = airportsmooth.Surface(group, raw)
+            except airportsmooth.GridTooLarge as e:     # (a pure function of the rows: the same in every process)
+                log.warning("airports: no smoothing for %s: %s", ", ".join(sorted({r.airport_ident for r in group})), e)
+                surf = None
+            ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
+            p = runwaygeom.plan_group(group, ground)                    # (fitted on the smoothed ground)
+        short = None if b.inputs_complete else _clock()
         with self._lock:
-            self._surfaces[key] = surf
-            self._plans[key] = p
+            self._plans[key] = (p, surf, short)
             self.stats["plans"] += 1
-        log.info("airports: planned %s (%d runway(s))", ", ".join(sorted({r.airport_ident for r in group})), len(group))
-        return p
+        log.info("airports: planned %s (%d runway(s))%s", ", ".join(sorted({r.airport_ident for r in group})),
+                 len(group), "" if short is None else " short of the DEM: planned again later")
+        return p, surf
 
     def apply(self, lat, lon, z):
         """z (the DEM at lat, lon) with the runways near graded in; z itself when there are none."""
@@ -166,10 +179,10 @@ class AirportGrader:
         groups = self._groups(lat, lon)
         if not groups:
             return z
-        plans = [p for g in groups for p in self.plans_for(g)]
+        pairs = [self._entry(g) for g in groups]
+        plans = [p for ps, _ in pairs for p in ps]
         self.stats["graded_calls"] += 1
-        for g in groups:            # (the ground round each airport smoothed first: airportsmooth)
-            surf = self._surfaces.get(frozenset(r.id for r in g))
+        for _, surf in pairs:       # (the ground round each airport smoothed first: airportsmooth)
             if surf is not None:
                 z = surf.apply(lat, lon, z)
         return runwaygeom.apply(plans, lat, lon, z)[0]
