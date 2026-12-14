@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue"
 import { useSettings } from "@/services/settings"
-import { createTranslator, localeChain, localeRegistry, normalizeLocale, renderCritical, readable } from "./i18nCore.js"
+import { createTranslator, localeChain, localeRegistry, normalizeLocale, renderCritical, readable, validLocaleList } from "./i18nCore.js"
 export { readable }
 
 // The locale list (locales/catalogs.json) is read like a catalog, through load() below, and not imported: BeamNG's
@@ -35,10 +35,11 @@ function clearRetry() {
   shared.retryTimer = undefined
 }
 
-// The locale list must be an object with English in it; a saved choice it does not list becomes automatic (as in Lua).
+// The locale list must be one Lua accepts too (i18nCore validLocaleList); a saved choice it does not list becomes
+// automatic (as in Lua).
 function accept(locale, entries) {
   if (locale !== MANIFEST) return shared.translator.load(locale, entries)
-  if (!entries || typeof entries !== "object" || Array.isArray(entries) || !Object.hasOwn(entries, "en")) return false
+  if (!validLocaleList(entries)) return false
   registry.value = localeRegistry(entries)
   shared.translator.useManifest(registry.value)
   shared.manifestReady = true

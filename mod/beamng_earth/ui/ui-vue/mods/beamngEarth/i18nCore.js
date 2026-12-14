@@ -10,6 +10,22 @@ export function normalizeLocale(tag) {
   return tag.trim().replace(/_/g, "-").toLowerCase()
 }
 
+// The locale list as Lua's registry() accepts it (i18n.lua): an object with English in it whose every entry has a
+// well-formed, lower-case-unique tag and a name with a non-space character. Anything else is no list at all (read again),
+// not a partial one, so both runtimes offer the same languages.
+export function validLocaleList(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input) || !owns(input, "en")) return false
+  const seen = new Set()
+  for (const [tag, meta] of Object.entries(input)) {
+    const normalized = normalizeLocale(tag)
+    if (!normalized || normalized !== tag.toLowerCase() || seen.has(normalized)) return false
+    if (!meta || typeof meta !== "object" || Array.isArray(meta) || typeof meta.name !== "string"
+      || !/[^ \t\n\v\f\r]/.test(meta.name)) return false
+    seen.add(normalized)
+  }
+  return true
+}
+
 export function localeRegistry(input) {
   const manifest = { en: { name: "English", direction: "ltr" } }
   const seen = new Set()
