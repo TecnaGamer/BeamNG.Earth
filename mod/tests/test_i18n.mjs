@@ -78,8 +78,8 @@ test("one readability rule: a letter or digit that is not a filler or an invisib
   const { readable } = i18nCore
   assert.equal(typeof readable, "function", "i18nCore exports readable")
   for (const text of ["Hello", "Łódź", "日本語", "Привет", "مرحبا", "2", " a "]) assert.equal(readable(text), true, text)
-  for (const text of ["", "   ", "—", "…", " ... !!! ", "​", "ㅤ", "ᅟᅠ", "ﾠ", "­", "﻿",
-    "⠀", "\u{1F642}", "ㅤ​ ­", undefined, null, 3]) {
+  for (const text of ["", "   ", "—", "…", " ... !!! ", "\u200b", "\u3164", "\u115f\u1160", "\uffa0", "\u00ad", "\ufeff",
+    "\u2800", "\u{1F642}", "\u3164\u200b \u00ad", undefined, null, 3]) {
     assert.equal(readable(text), false, JSON.stringify(text))
   }
   assert.equal(readable("settings.x", "settings.x"), false, "the key itself is not a translation")
@@ -92,7 +92,8 @@ test("one readability rule: a letter or digit that is not a filler or an invisib
   }
   assert.equal(readable("welcome.x", "other.key"), true)
   const ui = createTranslator({ en: {}, "pl-PL": {} }, { "test.privacy": "Kept 90 days" })
-  assert.equal(ui.load("pl-PL", { "test.privacy": "ㅤ" }), true)
+  // (Codex r3: a filler alone shows nothing, so it is no message at all; the critical text stays English)
+  assert.equal(ui.load("pl-PL", { "test.privacy": "\u3164" }), false)
   ui.select("pl-PL")
   assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Kept 90 days")
   for (const text of ["・・・", "test.privacy\u200b"]) {
@@ -111,12 +112,12 @@ test("blank text and the untranslated key are two separate rules; symbol-only te
   const { visible, untranslated, readable, validLocaleList, localeRegistry, normalizeLocale } = i18nCore
   assert.equal(typeof visible, "function", "i18nCore exports visible")
   assert.equal(typeof untranslated, "function", "i18nCore exports untranslated")
-  for (const text of ["", " ", " ", "⠀", "　", "​﻿", "ㅤ", "\t\n", "\u0001", " ⠀ ",
+  for (const text of ["", " ", "\u00a0", "\u2800", "\u3000", "\u200b\ufeff", "\u3164", "\t\n", "\u0001", "\u00a0\u2800 ",
     undefined, null, 3]) {
     assert.equal(visible(text), false, JSON.stringify(text))
   }
   for (const text of ["%", "°", "→", "—", "km/h", "a", " · "]) assert.equal(visible(text), true, text)
-  for (const disguise of ["⠀", "​", " ", " ", "　", "!", "́", "⠀⠀"]) {
+  for (const disguise of ["\u2800", "\u200b", "\u00a0", " ", "\u3000", "!", "\u0301", "\u2800\u2800"]) {
     for (const text of ["welcome.x" + disguise, disguise + "welcome.x"]) {
       assert.equal(untranslated(text, "welcome.x"), true, JSON.stringify(text))
       assert.equal(readable(text, "welcome.x"), false, JSON.stringify(text))
@@ -132,23 +133,23 @@ test("blank text and the untranslated key are two separate rules; symbol-only te
   assert.equal(ui.t("test.unit"), "%", "a symbol-only translation is a translation")
   assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Kept 90 days", "but not a disclosure")
   // a blank value is no message at all (English then), the key with a disguise is no disclosure
-  ui.load("pl-PL", { "test.unit": " ", "test.privacy": "test.privacy⠀" })
+  ui.load("pl-PL", { "test.unit": "\u00a0", "test.privacy": "test.privacy\u2800" })
   assert.equal(ui.t("test.unit"), "percent")
   assert.equal(ui.critical("test.privacy", "Kept 90 days"), "Kept 90 days")
-  for (const value of [" ", "⠀", " 　"]) {
+  for (const value of ["\u00a0", "\u2800", " \u3000"]) {
     assert.equal(createTranslator({ en: {} }).load("en", { "settings.language.label": value }), false,
       "a blank-only English catalog is no catalog: " + JSON.stringify(value))
   }
   // a locale list with a blank name is no list (Lua's registry() rejects it the same way)
   const english = { name: "English" }
-  for (const name of [" ", " ", "⠀", "　", "​"]) {
+  for (const name of [" ", "\u00a0", "\u2800", "\u3000", "\u200b"]) {
     assert.equal(validLocaleList({ en: english, "pl-PL": { name } }), false, JSON.stringify(name))
     assert.equal(Object.hasOwn(localeRegistry({ en: english, "pl-PL": { name } }), "pl-PL"), false, JSON.stringify(name))
   }
   assert.equal(validLocaleList({ en: english, "pl-PL": { name: "Polski" } }), true)
   // a language tag is trimmed of ASCII spaces only, as Lua's %s does
   assert.equal(normalizeLocale(" pl_PL\t"), "pl-pl")
-  for (const tag of [" pl-PL", "pl-PL　", "﻿pl"]) assert.equal(normalizeLocale(tag), "", JSON.stringify(tag))
+  for (const tag of ["\u00a0pl-PL", "pl-PL\u3000", "\ufeffpl"]) assert.equal(normalizeLocale(tag), "", JSON.stringify(tag))
 })
 
 test("Polish CLDR rules and the language of the fallback message", () => {
@@ -698,7 +699,7 @@ test("welcome: a catalog consent text with no letter or digit is replaced by the
                            "readable", `${script}\nreturn { get copy() { return consentCopy.value } }`)
   // (Codex r3 finding 2) nor the key with U+2800 (braille blank) after it
   const garbage = { "welcome.beamNGEarthCanSendSmall": "welcome.beamNGEarthCanSendSmall\u2800", "welcome.anonymousStatistics": "—?—",
-    "welcome.everythingWeCollectAndWhy": " ... !!! ", "welcome.performanceData": "​ㅤ­",
+    "welcome.everythingWeCollectAndWhy": " ... !!! ", "welcome.performanceData": "\u200b\u3164\u00ad",
     "welcome.usageStatistics": "Statystyki 2" }
   const view = run(key => garbage[key] ?? "—", value => ({ value }), value => value,
                    fn => ({ get value() { return fn() } }), () => {}, () => {}, fn => fn(), () => () => {},
@@ -1050,9 +1051,9 @@ test("after a failed or timed-out save Vue asks Lua for its saved choice; only t
 })
 
 test("a locale list naming a language with a blank name is read again and the saved choice is kept", async t => {
-  // (Codex r3 finding 3 on #1484 slice a) {"pl-PL": {name: " "}}: Vue's list check passed it, the registry dropped
+  // (Codex r3 finding 3 on #1484 slice a) {"pl-PL": {name: "\u00a0"}}: Vue's list check passed it, the registry dropped
   // Polish through trim() and the saved Polish choice became automatic for good; Lua kept Polish. Both reject the list.
-  for (const name of [" ", "⠀", " "]) {
+  for (const name of ["\u00a0", "\u2800", " "]) await t.test(JSON.stringify(name), async t => {
     let recover = false
     const host = runtime(t, {
       fetchCatalog: locale => response(read(locale)),
@@ -1073,13 +1074,12 @@ test("a locale list naming a language with a blank name is read again and the sa
     await settle()
     assert.equal(ui.preference.value, "pl-PL", JSON.stringify(name))
     assert.equal(ui.localizationReport().active, "pl-PL", JSON.stringify(name))
-    delete globalThis[Symbol.for("beamngEarth.localization")]
-  }
+  })
 })
 
 test("an English catalog whose only text is blank is read again, then the requested language against it", async t => {
-  // (Codex r3 finding 3 on #1484 slice a) {"settings.language.label": " "}: Lua's %S accepted it and kept it
-  for (const value of [" ", "⠀"]) {
+  // (Codex r3 finding 3 on #1484 slice a) {"settings.language.label": "\u00a0"}: Lua's %S accepted it and kept it
+  for (const value of ["\u00a0", "\u2800"]) await t.test(JSON.stringify(value), async t => {
     let recover = false
     const host = runtime(t, { fetchCatalog: locale => locale === "en"
       ? response(recover ? en : { "settings.language.label": value }) : response(pl) })
@@ -1092,6 +1092,5 @@ test("an English catalog whose only text is blank is read again, then the reques
     await ui.setGameLocale("pl_PL")
     assert.deepEqual(host.requested, ["en", "en", "pl-PL"])
     assert.equal(ui.t("settings.language.label"), "Język interfejsu")
-    delete globalThis[Symbol.for("beamngEarth.localization")]
-  }
+  })
 })

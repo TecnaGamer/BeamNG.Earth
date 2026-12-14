@@ -5,13 +5,17 @@ const categories = ["zero", "one", "two", "few", "many", "other"]
 // The catalogs' key form (tools/check_locales.py KEY): "area.name", dotted, ASCII
 const messageKey = /^[a-z][a-zA-Z0-9]*(?:\.[a-zA-Z0-9]+)+$/
 
+// (trimmed of ASCII spaces only, as Lua's normalize() with %s: trim() would also drop NBSP and U+3000)
+const asciiSpaces = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g
 export function normalizeLocale(tag) {
-  if (typeof tag !== "string" || !/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i.test(tag.trim())) return ""
-  return tag.trim().replace(/_/g, "-").toLowerCase()
+  if (typeof tag !== "string") return ""
+  const trimmed = tag.replace(asciiSpaces, "")
+  if (!/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i.test(trimmed)) return ""
+  return trimmed.replace(/_/g, "-").toLowerCase()
 }
 
 // The locale list as Lua's registry() accepts it (i18n.lua): an object with English in it whose every entry has a
-// well-formed, lower-case-unique tag and a name with a non-space character. Anything else is no list at all (read again),
+// well-formed, lower-case-unique tag and a visible name. Anything else is no list at all (read again),
 // not a partial one, so both runtimes offer the same languages.
 export function validLocaleList(input) {
   if (!input || typeof input !== "object" || Array.isArray(input) || !owns(input, "en")) return false
@@ -19,8 +23,7 @@ export function validLocaleList(input) {
   for (const [tag, meta] of Object.entries(input)) {
     const normalized = normalizeLocale(tag)
     if (!normalized || normalized !== tag.toLowerCase() || seen.has(normalized)) return false
-    if (!meta || typeof meta !== "object" || Array.isArray(meta) || typeof meta.name !== "string"
-      || !/[^ \t\n\v\f\r]/.test(meta.name)) return false
+    if (!meta || typeof meta !== "object" || Array.isArray(meta) || !visible(meta.name)) return false
     seen.add(normalized)
   }
   return true
@@ -33,7 +36,7 @@ export function localeRegistry(input) {
     const normalized = normalizeLocale(tag)
     if (!normalized || normalized !== tag.toLowerCase() || seen.has(normalized)
       || (normalized === "en" && tag !== "en")
-      || typeof meta?.name !== "string" || !meta.name.trim()) continue
+      || !visible(meta?.name)) continue
     seen.add(normalized)
     manifest[tag] = {
       name: meta.name,
@@ -73,7 +76,7 @@ function parameters(text) {
 }
 
 function validText(text) {
-  return typeof text === "string" && text.trim() && !/[{}]/.test(text.replace(placeholder, ""))
+  return visible(text) && !/[{}]/.test(text.replace(placeholder, ""))
 }
 
 export function validMessage(value, source = value) {
@@ -84,20 +87,31 @@ export function validMessage(value, source = value) {
     categories.includes(form) && validText(text) && parameters(text) === expected)
 }
 
-// Readable: a letter or digit that shows, and (given the key) not the untranslated key itself once blank code points
-// are removed. One definition shared with Lua (i18n.lua M.readable): both read the tables tools/gen_i18n_readable.mjs
-// generates from Unicode data (readable = letters and digits minus invisible ones such as the Hangul fillers; blank =
-// invisible code points and spaces), and server/tests/test_i18n_readable.py checks they agree on every code point.
-// Disclosures and consent copy use it.
-const characterClass = pairs => {
+// The catalog text rules, shared with Lua (i18n.lua visible / untranslated / readable): both read the tables
+// tools/gen_i18n_readable.mjs generates from Unicode data, and server/tests/test_i18n_readable.py checks they agree on every
+// code point. Two separate questions:
+// - visible: something shows (blank = spaces incl. NBSP and U+3000, controls, invisible code points, the Hangul fillers,
+//   U+2800). Every message and language name needs it; an ordinary message may be only symbols ("%", "°", "→").
+// - untranslated: the text's letters, digits and dots are the key's. A whitelist: nothing else (an invisible or symbol
+//   code point) can disguise the key.
+// readable = a letter or digit that shows and not the untranslated key: what a critical text (a disclosure, consent copy,
+// a Send button) needs.
+const ranges = pairs => {
   const out = []
   for (let i = 0; i < pairs.length; i += 2) out.push(`\\u{${pairs[i].toString(16)}}-\\u{${pairs[i + 1].toString(16)}}`)
-  return `[${out.join("")}]`
+  return out.join("")
 }
-const letter = new RegExp(characterClass(READABLE), "u")
-const blank = new RegExp(characterClass(BLANK), "gu")
+const letter = new RegExp(`[${ranges(READABLE)}]`, "u")
+const shows = new RegExp(`[^${ranges(BLANK)}]`, "u")
+const notKeyPart = new RegExp(`[^${ranges(READABLE)}.]`, "gu")
+export function visible(text) {
+  return typeof text === "string" && shows.test(text)
+}
+export function untranslated(text, key) {
+  return typeof text === "string" && typeof key === "string" && text.replace(notKeyPart, "") === key.replace(notKeyPart, "")
+}
 export function readable(text, key) {
-  return typeof text === "string" && (typeof key !== "string" || text.replace(blank, "") !== key) && letter.test(text)
+  return typeof text === "string" && letter.test(text) && !untranslated(text, key)
 }
 
 export function renderCritical(template, params) {

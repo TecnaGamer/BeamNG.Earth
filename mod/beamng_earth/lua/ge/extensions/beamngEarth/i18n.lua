@@ -21,6 +21,89 @@ local function read(path)
   return ok and type(result) == 'table' and result or nil
 end
 
+-- The catalog text rules, shared with the Vue side (i18nCore.js visible / untranslated / readable): both read the tables
+-- tools/gen_i18n_readable.mjs generates from Unicode data into i18nReadable.lua / i18nReadable.js, and
+-- server/tests/test_i18n_readable.py checks they agree on every code point. Two separate questions:
+-- visible: something shows (blank = spaces incl. NBSP and U+3000, controls, invisible code points, the Hangul fillers,
+--   U+2800). Every message and language name needs it; an ordinary message may be only symbols ('%', '°', '→').
+-- untranslated: the text's letters, digits and dots are the key's. A whitelist: nothing else (an invisible or symbol code
+--   point) can disguise the key.
+-- readable = a letter or digit that shows and not the untranslated key: what a critical text needs.
+local tables = require('beamngEarth/i18nReadable')
+local READABLE, BLANK = tables.readable, tables.blank
+
+-- (flat inclusive [first, last] pairs, sorted)
+local function within(ranges, cp)
+  local lo, hi = 1, #ranges / 2
+  while lo <= hi do
+    local mid = math.floor((lo + hi) / 2)
+    if cp < ranges[2 * mid - 1] then hi = mid - 1
+    elseif cp > ranges[2 * mid] then lo = mid + 1
+    else return true end
+  end
+  return false
+end
+
+-- UTF-8 code point at byte i: cp (nil for a malformed byte, which counts as nothing) and its size in bytes
+local function decode(text, i)
+  local b = text:byte(i)
+  local size, cp = 1, nil
+  if b < 0x80 then return b, 1
+  elseif b >= 0xF0 and b <= 0xF4 then size, cp = 4, b - 0xF0
+  elseif b >= 0xE0 and b < 0xF0 then size, cp = 3, b - 0xE0
+  elseif b >= 0xC2 and b < 0xE0 then size, cp = 2, b - 0xC0 end
+  if cp then
+    for j = i + 1, i + size - 1 do
+      local c = text:byte(j)
+      if not c or c < 0x80 or c > 0xBF then return nil, j - i end
+      cp = cp * 64 + (c - 0x80)
+    end
+  end
+  return cp, size
+end
+
+-- (ASCII fast path: a printable ASCII character other than the space shows)
+local function visible(text)
+  if type(text) ~= 'string' then return false end
+  if text:find('[!-~]') then return true end
+  local i, n = 1, #text
+  while i <= n do
+    local cp, size = decode(text, i)
+    if cp and not within(BLANK, cp) then return true end
+    i = i + size
+  end
+  return false
+end
+M.visible = visible
+
+-- The letters, digits and dots of a text (ASCII fast path: READABLE's ASCII part is 0-9 A-Z a-z)
+local function keyPart(text)
+  if not text:find('[\128-\255]') then return (text:gsub('[^0-9A-Za-z.]', '')) end
+  local parts, i, n = {}, 1, #text
+  while i <= n do
+    local cp, size = decode(text, i)
+    if cp and (cp == 0x2E or within(READABLE, cp)) then parts[#parts + 1] = text:sub(i, i + size - 1) end
+    i = i + size
+  end
+  return table.concat(parts)
+end
+
+function M.untranslated(text, key)
+  return type(text) == 'string' and type(key) == 'string' and keyPart(text) == keyPart(key)
+end
+
+function M.readable(text, key)
+  if type(text) ~= 'string' or (key ~= nil and M.untranslated(text, key)) then return false end
+  if text:find('[0-9A-Za-z]') then return true end
+  local i, n = 1, #text
+  while i <= n do
+    local cp, size = decode(text, i)
+    if cp and cp >= 0x80 and within(READABLE, cp) then return true end
+    i = i + size
+  end
+  return false
+end
+
 local function normalize(tag)
   if type(tag) ~= 'string' then return '' end
   local value = tag:match('^%s*(.-)%s*$'):lower():gsub('_', '-')
@@ -33,6 +116,7 @@ local function normalize(tag)
   end
   return value
 end
+M.normalize = normalize
 
 local function registry()
   local data = read(root .. 'catalogs.json')
@@ -41,7 +125,7 @@ local function registry()
   for tag, meta in pairs(data) do
     local key = normalize(tag)
     if key == '' or key ~= tag:lower() or seen[key]
-      or type(meta) ~= 'table' or type(meta.name) ~= 'string' or not meta.name:find('%S') then return nil end
+      or type(meta) ~= 'table' or not visible(meta.name) then return nil end
     seen[key] = true
   end
   return data
@@ -170,7 +254,7 @@ function M.gameLanguageChanged()
 end
 
 local function signature(value)
-  if type(value) ~= 'string' or not value:find('%S') then return nil end
+  if not visible(value) then return nil end
   local keys, names = {}, {}
   local rest = value:gsub('{([a-zA-Z][a-zA-Z0-9_]*)}', function(name)
     if not keys[name] then names[#names + 1], keys[name] = name, true end
@@ -287,68 +371,6 @@ local LITERAL = { ['&'] = '&amp;', ['<'] = '&lt;', ['>'] = '&gt;', ['['] = '&#91
 function M.literal(text)
   if type(text) ~= 'string' then return text end
   return (text:gsub('<[bB][rR]%s*/?>', '\n'):gsub('[&<>%[%]{}]', LITERAL))
-end
-
--- Readable text: one definition shared with the Vue side (i18nCore.js readable), generated from Unicode data by
--- tools/gen_i18n_readable.mjs into i18nReadable.lua / i18nReadable.js (server/tests/test_i18n_readable.py checks that both
--- agree on every code point). readable = letters and digits that show; blank = invisible code points and spaces.
-local tables = require('beamngEarth/i18nReadable')
-local READABLE, BLANK = tables.readable, tables.blank
-
--- (flat inclusive [first, last] pairs, sorted)
-local function within(ranges, cp)
-  local lo, hi = 1, #ranges / 2
-  while lo <= hi do
-    local mid = math.floor((lo + hi) / 2)
-    if cp < ranges[2 * mid - 1] then hi = mid - 1
-    elseif cp > ranges[2 * mid] then lo = mid + 1
-    else return true end
-  end
-  return false
-end
-
--- UTF-8 code point at byte i: cp (nil for a malformed byte, which counts as nothing) and its size in bytes
-local function decode(text, i)
-  local b = text:byte(i)
-  local size, cp = 1, nil
-  if b < 0x80 then return b, 1
-  elseif b >= 0xF0 and b <= 0xF4 then size, cp = 4, b - 0xF0
-  elseif b >= 0xE0 and b < 0xF0 then size, cp = 3, b - 0xE0
-  elseif b >= 0xC2 and b < 0xE0 then size, cp = 2, b - 0xC0 end
-  if cp then
-    for j = i + 1, i + size - 1 do
-      local c = text:byte(j)
-      if not c or c < 0x80 or c > 0xBF then return nil, j - i end
-      cp = cp * 64 + (c - 0x80)
-    end
-  end
-  return cp, size
-end
-
--- The text without its blank code points (ASCII: the %s spaces, the same set as BLANK's ASCII part)
-local function stripped(text)
-  if not text:find('[\128-\255]') then return (text:gsub('%s', '')) end
-  local parts, i, n = {}, 1, #text
-  while i <= n do
-    local cp, size = decode(text, i)
-    if not (cp and within(BLANK, cp)) then parts[#parts + 1] = text:sub(i, i + size - 1) end
-    i = i + size
-  end
-  return table.concat(parts)
-end
-
--- Readable: a letter or digit that shows, and (given the key) not the untranslated key itself once blanks are removed.
-function M.readable(text, key)
-  if type(text) ~= 'string' then return false end
-  if type(key) == 'string' and #text >= #key and stripped(text) == key then return false end
-  if text:find('%w') then return true end
-  local i, n = 1, #text
-  while i <= n do
-    local cp, size = decode(text, i)
-    if cp and cp >= 0x80 and within(READABLE, cp) then return true end
-    i = i + size
-  end
-  return false
 end
 
 -- Native confirmation dialogs carry their own English disclosure and action labels. (Drawn every frame: the last
