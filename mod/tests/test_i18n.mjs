@@ -1050,6 +1050,60 @@ test("after a failed or timed-out save Vue asks Lua for its saved choice; only t
   assert.equal(ui.localizationReport().active, "pl-PL")
 })
 
+// (Codex r3 finding 1 on #1484 slice a) Polish and German both time out; Lua's reconcile answer for the latest write
+// is authoritative and supersedes any older confirmation, whichever arrives first.
+async function twoTimedOutSaves(t) {
+  const saves = []
+  const asked = []
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    bridge: (command, callback) => {
+      if (command.includes("uiSetLanguage")) saves.push(callback)
+      else if (command.includes("uiLanguagePreference")) asked.push(callback)
+    },
+  })
+  const ui = await host.copy()
+  await ui.setGameLocale("en_US")
+  const polish = ui.chooseLanguage("pl-PL")
+  await settle()
+  host.advance()
+  host.advance()
+  await polish
+  const german = ui.chooseLanguage("de-DE")
+  await settle()
+  host.advance()
+  host.advance()
+  await german
+  assert.equal(asked.length, 2, "both timed-out saves ask Lua")
+  return { ui, saves, asked }
+}
+
+test("a late older confirmation after Lua's reconcile answer for the newer write changes nothing", async t => {
+  const { ui, saves, asked } = await twoTimedOutSaves(t)
+  asked[1]("de-DE")
+  await settle()
+  await settle()
+  assert.equal(ui.localizationReport().active, "de-DE")
+  saves[0](true)
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "de-DE", "the Polish confirmation is older than Lua's answer")
+  assert.equal(ui.localizationReport().active, "de-DE")
+})
+
+test("Lua's reconcile answer for the newer write applies after an older late confirmation", async t => {
+  const { ui, saves, asked } = await twoTimedOutSaves(t)
+  saves[0](true)
+  await settle()
+  await settle()
+  assert.equal(ui.localizationReport().active, "pl-PL")
+  asked[1]("de-DE")
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "de-DE", "Lua's answer for the latest write supersedes the older confirmation")
+  assert.equal(ui.localizationReport().active, "de-DE")
+})
+
 test("a locale list naming a language with a blank name is read again and the saved choice is kept", async t => {
   // (Codex r3 finding 3 on #1484 slice a) {"pl-PL": {name: "\u00a0"}}: Vue's list check passed it, the registry dropped
   // Polish through trim() and the saved Polish choice became automatic for good; Lua kept Polish. Both reject the list.
