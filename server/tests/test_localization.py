@@ -200,7 +200,8 @@ class CatalogTextSafetyTests(unittest.TestCase):
     BAD = {"ESC clear screen": "\x1b[2J\x1b[H", "C1 CSI": "\x9b2J", "bell": "\x07", "carriage return": "\r",
            "backspace": "\x08", "vertical tab": "\x0b", "form feed": "\x0c", "DEL": "\x7f", "C1 NEL": "\x85",
            "NUL": "\0", "lone high surrogate": "\ud800", "lone low surrogate": "\udc80", "bidi override": "\u202e",
-           "bidi isolate": "\u2066", "line separator": "\u2028", "paragraph separator": "\u2029"}
+           "bidi isolate": "\u2066", "line separator": "\u2028", "paragraph separator": "\u2029",
+           "tab": "\t"}     # (a tab is up to 8 columns on a console: Codex r3 P2 on #1484, see TAB_ROW below)
 
     def setUp(self):
         self.addCleanup(configure, "en")
@@ -229,16 +230,24 @@ class CatalogTextSafetyTests(unittest.TestCase):
                 self.assertEqual(translator.t(key), "—")
                 self.assertIsNone(translator.prompt(key))
 
-    def test_line_breaks_and_tabs_are_kept(self):
+    def test_line_breaks_are_kept_and_tabs_fall_back(self):
         key = "launcher.label.worldServer"
         with tempfile.TemporaryDirectory() as tmp:
+            translator = Translator("pl-PL", self.root(tmp, {key: "Serwer\nświata"}))
+            self.assertEqual(translator.t(key), "Serwer\nświata")
+        with tempfile.TemporaryDirectory() as tmp:
             translator = Translator("pl-PL", self.root(tmp, {key: "Serwer\n\tświata"}))
-            self.assertEqual(translator.t(key), "Serwer\n\tświata")
+            self.assertEqual(translator.t(key), self.en[key])
+
+    def test_enginepatch_text_with_a_tab_falls_back(self):
+        key = next(k for k in self.en if k.startswith("enginePatch."))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(Translator("pl-PL", self.root(tmp, {key: "Łatka\tsilnika"})).t(key), self.en[key])
 
     def test_substituted_values_cannot_carry_them_either(self):
         key = "launcher.game.useFolder"
-        text = Translator("en").t(key, path="/g/\x1b[2Jx\ud800\0y")
-        for bad in ("\x1b", "\ud800", "\0"):
+        text = Translator("en").t(key, path="/g/\x1b[2Jx\ud800\0y" + "\t" * 9)
+        for bad in ("\x1b", "\ud800", "\0", "\t"):
             self.assertNotIn(bad, text)
         text.encode("utf-8")
         self.assertIn("/g/", text)
@@ -348,18 +357,28 @@ class CatalogTextSafetyTests(unittest.TestCase):
               "401 characters": "x" * 401}
     # ... and the answer prompts (the console line the player answers on) are one line of at most 120 characters
     ANSWER_ONLY = {"two lines": "Pobrać?\n", "121 characters": "x" * 121}
+    # Tab expansion (Codex r3 P2 on #1484): with 8-column tab stops each 18-character TAB_ROW fills an 80-column line,
+    # under every limit above (400 characters, 6 line breaks, no 40 blanks in a row): 19 of them after the update
+    # question's first line and 5 before "Continue? [Y/n] " scrolled the versions and the download notice off an 80x24
+    # console, and Enter said yes. No launcher text may hold a tab.
+    TAB_ROW = "." + "\t" * 9 + " " * 8
+    # The whole regional texts that scrolled the disclosure away (the prompts the player answers)
+    WITNESS = {"40 leading newlines witness": "\n" * 40 + "Continue? [Y/n] ",
+               "tab expansion witness": TAB_ROW * 5 + "Continue? [Y/n] "}
 
     @staticmethod
     def scrolls(text):
-        return bool(re.search(r"\n\s*\n\s*\n|\s{40}", text)) or text.count("\n") > 8 or len(text) > 800
+        rows = sum(max(1, -(-len(line) // 80)) for line in text.expandtabs(8).split("\n"))     # (80-column console)
+        return bool(re.search(r"\n\s*\n\s*\n|\s{40}", text)) or text.count("\n") > 8 or len(text) > 800 \
+            or rows > 16 or "\t" in text
 
     def test_update_console_prompt_cannot_scroll_the_disclosure_away(self):
         english = Translator("en").prompt("launcher.update.question", ("latest", "current"),
                                           latest="1.1.0", current="1.0.0")
-        cases = dict(self.SCROLL, **self.ANSWER_ONLY, witness=None)
+        cases = dict(self.SCROLL, **self.ANSWER_ONLY, **self.WITNESS)
         for name, bad in cases.items():
             with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
-                text = "\n" * 40 + "Continue? [Y/n] " if bad is None else "Pobrać" + bad + "teraz? [T/n] "
+                text = bad if name in self.WITNESS else "Pobrać" + bad + "teraz? [T/n] "
                 asked = self.update_at_start(Translator("pl-PL", self.root(tmp, {"launcher.update.prompt": text})))
                 self.assertEqual(asked, [english + "\n\n" + self.en["launcher.update.prompt"]])
                 self.assertFalse(self.scrolls(asked[0]), repr(asked[0]))
@@ -375,9 +394,25 @@ class CatalogTextSafetyTests(unittest.TestCase):
                 self.assertTrue(asked[0].startswith(english), repr(asked[0]))
                 self.assertFalse(self.scrolls(asked[0]), repr(asked[0]))
 
+    def test_update_question_with_tab_rows_keeps_its_versions(self):
+        """The r3 witness: 19 tab rows after the first line (under 400 characters and 1 line break, yet 19 console
+        rows of 80 columns) pushed the versions away: the question falls back to English."""
+        english = Translator("en").prompt("launcher.update.question", ("latest", "current"),
+                                          latest="1.1.0", current="1.0.0")
+        regional = {"launcher.update.question": "Download and run {latest} over {current}?\n" + self.TAB_ROW * 19}
+        with tempfile.TemporaryDirectory() as tmp:
+            asked = self.update_at_start(Translator("pl-PL", self.root(tmp, regional)))
+            self.assertEqual(len(asked), 1)
+            self.assertTrue(asked[0].startswith(english), repr(asked[0]))
+            self.assertFalse(self.scrolls(asked[0]), repr(asked[0]))
+        with tempfile.TemporaryDirectory() as tmp:        # (the witness's prompt too: 24 rows in all)
+            regional["launcher.update.prompt"] = self.WITNESS["tab expansion witness"]
+            asked = self.update_at_start(Translator("pl-PL", self.root(tmp, regional)))
+            self.assertEqual(asked, [english + "\n\n" + self.en["launcher.update.prompt"]])
+
     def test_a_scrolling_english_update_prompt_asks_nothing(self):
         """Such English text is not used: no question, no download (as with damaged English text)."""
-        for name, bad in dict(self.SCROLL, **self.ANSWER_ONLY).items():
+        for name, bad in dict(self.SCROLL, **self.ANSWER_ONLY, tab_rows=self.TAB_ROW * 5).items():
             with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
                 english = dict(self.en, **{"launcher.update.prompt": "Install" + bad + "now? [Y/n] "})
                 self.assertEqual(self.update_at_start(Translator("en", self.root(tmp, {}, english))), [])
@@ -386,12 +421,12 @@ class CatalogTextSafetyTests(unittest.TestCase):
         """The BeamMP choices are asked after the notice (the regional one, then the verified English one)."""
         keys = ("launcher.multiplayer.install", "launcher.multiplayer.installWindows",
                 "launcher.multiplayer.installChoices")
-        for name, bad in dict(self.SCROLL, **self.ANSWER_ONLY, witness=None).items():
+        for name, bad in dict(self.SCROLL, **self.ANSWER_ONLY, **self.WITNESS).items():
             for key in keys:
                 if name in self.ANSWER_ONLY and key != keys[2]:
                     continue
                 with self.subTest(bad=name, key=key), tempfile.TemporaryDirectory() as tmp:
-                    text = "\n" * 40 + "Continue? [Y/n] " if bad is None else "[T]ak" + bad + "/ [N]ie / [D] / [H] "
+                    text = bad if name in self.WITNESS else "[T]ak" + bad + "/ [N]ie / [D] / [H] "
                     ask = Mock(return_value="n")
                     with patch("localization._translator", Translator("pl-PL", self.root(tmp, {key: text}))), \
                             patch.object(launcher, "IS_WIN", True), patch.object(launcher, "say") as say, \
@@ -401,23 +436,38 @@ class CatalogTextSafetyTests(unittest.TestCase):
                     shown = [c.args[0] for c in say.call_args_list if c.args] + [ask.call_args.args[0]]
                     self.assertFalse(any(self.scrolls(text) for text in shown), shown)
                     self.assertTrue(any(launcher._BEAMMP_NOTICE in text for text in shown), shown)
-                    marker = "Continue? [Y/n]" if bad is None else "[T]ak"     # (the regional text: not used)
+                    marker = "Continue? [Y/n]" if name in self.WITNESS else "[T]ak"     # (the regional text: not used)
                     self.assertFalse(any(marker in text for text in shown), shown)
                     if key == keys[2]:
                         self.assertEqual(ask.call_args.args[0], self.en[key])
 
     def test_shipped_launcher_text_fits(self):
-        """No shipped translation is turned away by those limits."""
+        """No shipped translation is turned away by those limits: every launcher text of every catalog is used as
+        written (no filter that applies the limits itself: Codex r3 P3 on #1484 skipped a 401-character text)."""
         manifest = json.loads((check_locales.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
-        from localization import _parameters
+        checked = 0
         for tag in manifest:
             catalog = json.loads((check_locales.CATALOGS / (tag + ".json")).read_text(encoding="utf-8"))
             translator = Translator(tag)
             for key, text in catalog.items():
-                if key.startswith(("launcher.", "enginePatch.")) and \
-                        _parameters(text) is not None and _parameters(text) == _parameters(self.en.get(key)):
+                if key.startswith(("launcher.", "enginePatch.")):
                     with self.subTest(tag=tag, key=key):
                         self.assertEqual(translator.messages.get(key), text)
+                        checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_a_401_character_translation_falls_back(self):
+        """... and the same check does see a shipped text that grew past the limit: 400 characters are used, 401
+        fall back to English (and a 121-character answer prompt)."""
+        pl = json.loads((check_locales.CATALOGS / "pl-PL.json").read_text(encoding="utf-8"))
+        for key, limit in (("launcher.update.question", 400), ("launcher.multiplayer.install", 400),
+                           ("launcher.update.prompt", 120)):
+            for size in (limit, limit + 1):
+                text = pl[key] + "." * (size - len(pl[key]))
+                with self.subTest(key=key, size=size), tempfile.TemporaryDirectory() as tmp:
+                    self.assertEqual(len(text), size)
+                    self.assertEqual(Translator("pl-PL", self.root(tmp, {key: text})).messages.get(key),
+                                     text if size == limit else self.en[key])
 
     def test_update_dialog_shows_markup_literally(self):
         """Zenity reads Pango markup: a regional question <span font_family="{latest} {current}">Continue?</span>
