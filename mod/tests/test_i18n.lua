@@ -147,4 +147,8 @@ assert(multilingual.setPreference('pt-PT'))
 game = 'zh_Hans'
 multilingual.gameLanguageChanged()
 assert(multilingual.language() == 'pt-PT')
+-- (Codex r1 P2-1 on #1484) text for BeamNG's toasts and dialog bodies (BBCode, then a Vue template compile)
+assert(multilingual.literal('a <b>{{x}}</b> [b]y[/b] & z<br><br>next<br/>line') ==
+  'a &lt;b&gt;&#123;&#123;x&#125;&#125;&lt;/b&gt; &#91;b&#93;y&#91;/b&#93; &amp; z\n\nnext\nline')
+assert(multilingual.literal(nil) == nil and multilingual.literal('plain') == 'plain')
 print('test_i18n: preference, regional fallback, plural rules and catalog recovery passed')
