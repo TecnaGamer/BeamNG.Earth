@@ -88,9 +88,14 @@ python tools/check_locales.py
 python tools/check_locales.py --format json --require-all
 node --test mod/tests/test_i18n.mjs
 python tools/run_lua_tests.py test_i18n
+python server/tests/test_check_locales_tool.py
 ```
 
-The report compares every registered catalog with English and flags malformed JSON, duplicate keys, invalid value types, placeholder and plural mismatches, unknown keys and missing or unused references. It also checks each declared game catalog against this mod's HUD and input binding metadata. Keep translation references as literal keys or in explicit lookup tables so the validator can find them. Coverage is by catalog entry. It measures the keys in the catalog and depends on the inventory of strings brought into the system. Partial locales pass unless marked required with `--require`. The quality gate requires Polish coverage.
+The report compares every registered catalog with English and flags malformed JSON, duplicate keys, invalid value types, placeholder and plural mismatches, unknown keys and missing or unused references. A translation must have exactly English's placeholders: the same named `{name}` placeholders, each as many times, and no extra printf-style conversion such as `%s`. It also checks each declared game catalog against this mod's HUD and input binding metadata.
+
+A missing reference is a key the code names but English lacks. The validator finds keys written out in full as string literals in the mod's Vue, JavaScript and Lua code, wherever they appear: in translation calls and wrappers, settings fields such as `name:` and `desc:`, and lookup tables. Comments do not count. A literal counts as a key when it starts with a namespace that English already uses, such as `map.` or `settings.`, or when it is the first argument of a translation call. Write every key out in full somewhere. A key assembled at run time, such as `` `map.cacheMode.${mode}` ``, is not seen. The English keys it builds then fail as unused unless they also appear in full.
+
+Coverage is by catalog entry. It measures the keys in the catalog and depends on the inventory of strings brought into the system. Partial locales pass unless they are marked required with `--require` or `--require-all`. The quality gate runs `--require-all`, so every locale registered in `catalogs.json` must be complete.
 
 For live diagnostics, run `window.beamngEarthLocalization()` in BeamNG.drive's UI JavaScript console. It reports the detected game language, preference, active catalog, coverage, missing keys, fallback lookups observed after diagnostics were enabled, and validation messages. For the Lua side, run `dump(require('beamngEarth/i18n').report())` in the game engine Lua console. Both diagnostics deduplicate warnings. The console tools avoid adding a persistent developer panel to the HUD.
 
