@@ -258,6 +258,8 @@ const response = entries => ({ ok: true, json: async () => entries })
 test("the in-game selector lists all 13 catalogs and can override automatic language detection", async t => {
   const host = runtime(t, { fetchCatalog: locale => response(read(locale)) })
   const ui = await host.copy()
+  // (the locale list is read, not imported: Codex r2 finding 8 on #1484 slice a)
+  await ui.readyLocalization()
   assert.deepEqual(ui.languageOptions.value.map(option => option.value).sort(), Object.keys(gameLocales).sort())
   for (const [tag, game] of Object.entries(gameLocales)) {
     await ui.setGameLocale(game)
@@ -608,6 +610,7 @@ test("a temporarily unavailable selected language recovers without changing the 
   const host = runtime(t, { fetchCatalog: locale => locale === "en" ? response(en) :
     (recover ? response(pl) : { ok: false, status: 503 }) })
   const ui = await host.copy()
+  await ui.readyLocalization()
   await ui.chooseLanguage("pl-PL")
   assert.equal(ui.t("settings.language.label"), "Interface language")
   recover = true
@@ -799,6 +802,7 @@ test("an English selection overtakes a pending Polish fetch without reordering p
     return polishResponse.promise
   } })
   const ui = await host.copy()
+  await ui.readyLocalization()
   const polish = ui.chooseLanguage("pl-PL")
   await polishRequested.promise
   await ui.chooseLanguage("en")
@@ -819,6 +823,7 @@ test("remount refreshes catalog contents shared by existing components and ignor
   })
   const first = await host.copy()
   const second = await host.copy()
+  await first.readyLocalization()
   const stop = first.startLocalization()
   await first.chooseLanguage("pl-PL")
   replies[0]("en")
