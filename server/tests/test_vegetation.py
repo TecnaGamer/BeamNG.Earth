@@ -1632,3 +1632,56 @@ class ElsewhereParityTest(unittest.TestCase):
                 self.assertEqual(self.named(ours), self.named(base), (lat, lon))
                 self.assertEqual({k: v for k, v in ours.items() if k not in ("groups", "flat")},
                                  {k: v for k, v in base.items() if k not in ("groups", "flat")})
+
+
+class NzLeafPriorTest(unittest.TestCase):
+    """BNE_NATURAL_LEAF: a forest's leaf type (natural_leaf_share's prior: needleleaved 90 % conifers) holds in New
+    Zealand too: its conifers NZ pines, its broadleaves NZ's broad-leaved trees; only an untyped forest takes the
+    latitude mix (Codex r1 P2-3 on the S2 take of #1574). Through both call sites: the canopy's and the mapped trees'."""
+    LAT, LON = -36.85, 174.76
+    TREES = (veg.G_NZ_BROADLEAF, veg.G_NZ_EVERGREEN, veg.G_NZ_PINE, veg.G_NZ_PALM, veg.G_DECIDUOUS, veg.G_CONIFER)
+
+    def pine_share(self, it):
+        t = it.take((it.kind == veg.KIND_TREE) & np.isin(it.group, self.TREES))
+        self.assertGreater(len(t), 40)
+        return float(np.mean(t.group == veg.G_NZ_PINE))
+
+    def canopy(self, code):
+        from unittest import mock
+        import natural
+        key, md, dem = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        v = veg.Vegetation(md, None)
+        v.dem = dem
+        with mock.patch.object(natural, "LEAF", True), mock.patch.object(
+                veg.Vegetation, "_leaf_raster", lambda s, x, y, own, chm, shape: np.full(shape, code, np.uint8)):
+            return v.cell(key)
+
+    def test_canopy_keeps_the_leaf_prior(self):
+        import natural
+        self.assertGreater(self.pine_share(self.canopy(natural.LEAF_NEEDLE)), 0.75, "needleleaved: pines")
+        self.assertLess(self.pine_share(self.canopy(natural.LEAF_BROAD)), 0.2, "broadleaved: few")
+        self.assertLess(self.pine_share(self.canopy(0)), 0.3, "untyped: the latitude mix")
+
+    def mapped(self, code):
+        import natural
+
+        class Forest(Raster):
+            def sample(self, lon, lat):
+                return np.full(np.shape(lon), veg.WC["tree"], np.uint8)
+        key, md, _ = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        chm = md.cd.layers["canopy"]
+        n = 2000
+        rng = np.random.default_rng(3)
+        x = chm.x0 + rng.uniform(10, 500, n) * chm.dx
+        y = chm.y0 - rng.uniform(10, 500, n) * chm.dy
+        mapped = (x, y, np.full(n, 12.0), np.full(n, 3.0), np.full(n, len(natural.SPECIES), np.uint8),
+                  np.zeros(n, bool), np.zeros(n, np.uint8))
+        v = veg.Vegetation(md, None)
+        return v._mapped_items(mapped, Forest(None, 0, 0, 1), np.full(chm.data.shape, code, np.uint8), chm, None,
+                               self.LAT)
+
+    def test_mapped_trees_keep_the_forests_leaf_prior(self):
+        import natural
+        self.assertGreater(self.pine_share(self.mapped(natural.LEAF_NEEDLE)), 0.75, "needleleaved forest: pines")
+        self.assertLess(self.pine_share(self.mapped(natural.LEAF_BROAD)), 0.2)
+        self.assertLess(self.pine_share(self.mapped(0)), 0.3, "untyped: the latitude mix")
