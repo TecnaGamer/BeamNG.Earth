@@ -180,6 +180,40 @@ class MirrorPruneFixTest(unittest.TestCase):
                 mapdata.prune_mirror(td)
             self.assertTrue((outside / "keep.bin").exists())
 
+    def test_orphan_republished_during_eviction_is_whole_or_missed(self):
+        # (Codex r1 P2 on our take of #1660: the eviction's listing of an orphan (roads.zst, no ok) goes stale when a
+        # writer publishes a complete entry in its place; the new roads.zst was removed and the new ok kept, so
+        # roadlayercache.has() said yes and load() missed for good. The publish here lands just before the payload's
+        # unlink, after any first unlink of ok.)
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            dec = mroot / "dec"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                self._entry(mroot / "old", 40000, 1000.0)
+                self._entry(dec, 70000, 0, ok=False, name="roads.zst")
+                for f in dec.iterdir():
+                    os.utime(f, (1000.0, 1000.0))
+                real_remove = os.remove
+                published = []
+
+                def remove(p, *a, **kw):
+                    if Path(p) == dec / "roads.zst" and not published:
+                        published.append(1)
+                        tmp = mroot / "dec.9.9.tmp"          # a writer: its tmp folder renamed into place
+                        tmp.mkdir()
+                        (tmp / "roads.zst").write_bytes(b"z" * 100)
+                        (tmp / "ok").write_text("key\n{}", encoding="ascii")
+                        shutil.rmtree(dec)
+                        os.rename(tmp, dec)
+                    return real_remove(p, *a, **kw)
+
+                with mock.patch("os.remove", side_effect=remove):
+                    mapdata.prune_mirror(td)
+            self.assertEqual(published, [1])
+            self.assertTrue((dec / "roads.zst").exists() or not (dec / "ok").exists(),
+                            "never an ok without its payload")
+
     def _outside(self, td):
         """A folder outside the mirror that looks like an orphaned entry (payload, no 'ok')."""
         outside = Path(td) / "outside"
