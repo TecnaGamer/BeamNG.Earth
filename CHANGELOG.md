@@ -20,6 +20,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - Small young trees under about 4.5 m tall (a tall tree drawn scaled down) may now be driven through instead of stopping the car dead; taller trees, small mature trees such as olives and junipers, rocks, barriers, poles and signs should still collide as before. This may also reduce collision work in young forests. Not tested by us in the game yet (thanks OmdevShastri).
+- The imagery credits should now mark changed data and carry the required years and wording (for example Spain's, Czechia's, Japan's and the German states'); no imagery source was removed.
 
 ### Fixed
 - Game pop-up messages (for example the other-map-data notice with a player's name, or the BeamMP recommendation) should now show their text as written, instead of reading brackets, braces or tags in it as formatting.
