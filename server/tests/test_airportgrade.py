@@ -724,6 +724,67 @@ class TunnelCoverClampTest(unittest.TestCase):
         self.assertEqual(got[1], max(base[1] - 6.0, 107.0), "over the covered section: not below its cover")
 
 
+class ChainStoreGroundTest(unittest.TestCase):
+    """Codex r3 #4 (design3 change C): the thread-wide airport_free flag of a tunnel's bore fit reached a bridge
+    chain store solved inside it (a profile pin's nested solve): its first solve read airport-free ground and the
+    shared store kept those heights; bridge-first gave airport-aware ones. Each chain store's elev now sets the mode at
+    its own boundary (_chain_store, the create and the late got.elev path): bridges airport-aware, tunnels airport-
+    free, whoever asks first; _elev_stage1 (also handed straight to roadsys.pins_near) is airport-aware itself."""
+
+    def setUp(self):
+        import threading
+        import types
+        import blockworker
+        self.bw = blockworker
+        st = types.SimpleNamespace(lock=threading.Lock(), md=None, airports="AIR", grading=False)
+        p = mock.patch.object(blockworker, "_s", st)
+        p.start()
+        self.addCleanup(p.stop)
+        j = mock.patch.object(blockworker, "_joint_built", lambda: False)
+        j.start()
+        self.addCleanup(j.stop)
+
+    def _seen(self):
+        seen = []
+
+        def elev(la, lo):
+            seen.append(self.bw.airports_of(self.bw._st()))
+            return la
+        elev.tag = "elev-x"
+        return seen, elev
+
+    def test_a_bridge_store_reads_airports_inside_a_tunnel_fit(self):
+        import roads as roadsmod
+        for name, late in (("bridges", False), ("nav_bridges", True), ("far_bridges_15", False)):
+            seen, elev = self._seen()
+            if late:        # (made reading only, by another's prefer; its elev given later)
+                self.bw._chain_store(name, roadsmod.BridgeProfiles, None)
+            cs = self.bw._chain_store(name, roadsmod.BridgeProfiles, elev)
+            self.bw.airport_free(lambda la, lo: cs.elev(la, lo))(1.0, 2.0)
+            cs.elev(1.0, 2.0)
+            self.assertEqual(seen, ["AIR", "AIR"], name)
+            self.assertEqual(getattr(cs.elev, "tag", None), "elev-x", "the same tag: dev's memo keys")
+
+    def test_a_tunnel_store_reads_no_airports(self):
+        import roads as roadsmod
+        seen, elev = self._seen()
+        cs = self.bw._chain_store("tunnels", roadsmod.TunnelProfiles, elev)
+        cs.elev(1.0, 2.0)
+        self.assertEqual(seen, [None])
+
+    def test_stage1_is_airport_aware(self):
+        seen = []
+
+        def ground(frame, la, lo, z, g=None, **kw):
+            seen.append(self.bw.airports_of(self.bw._st()))
+            return z
+        with mock.patch.object(self.bw, "ground", ground), \
+                mock.patch.object(self.bw, "sample_at_zoom", lambda la, lo: np.zeros(np.shape(la))):
+            self.bw.airport_free(self.bw._elev_stage1)(np.array([1.0]), np.array([2.0]))
+            self.assertFalse(getattr(self.bw._no_airports, "on", False), "the flag restored")
+        self.assertEqual(seen, ["AIR"])
+
+
 class FartexWholeTest(unittest.TestCase):
     """Codex r2 #6e (design2 table, test only): a far tile's geometry built on short airport ground carries the fault
     in its record (far_geometry stamps its scope's), and the server's texture render takes it (received(built)) into
