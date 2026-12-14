@@ -537,6 +537,29 @@ class NewZealandStyleTest(unittest.TestCase):
             roof = np.unique(T[M == looks[s.roof_mat][0]].ravel())
             np.testing.assert_allclose(P[roof, 2], 5.6 - 0.2 * P[roof, 1], atol=1e-6, err_msg=str(lite))
 
+    def test_a_long_house_sized_strip_is_one_height_across_a_tile_seam(self):
+        """Codex r2 P2-A: a level untagged 440 x 15 m Wellington footprint over two tiles covered about 0.22 and 0.05:
+        its pieces read their tile's `town` (9.6 m flat on one side, 6.6 m on the other). A piece in New Zealand reads
+        nothing of its tile's coverage; either way round its outline is drawn."""
+        import geodesy
+        f = geodesy.EnuFrame(-41.29, 174.78)
+
+        def ll(x, y, w, d, rev=False):
+            e = np.array([x, x + w, x + w, x, x]); n = np.array([y, y, y + d, y + d, y])
+            la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
+            r = np.stack([lo, la], 1)
+            return r[::-1] if rev else r
+        flat = lambda la, lo: np.zeros(np.shape(la))    # noqa: E731
+        for rev in (False, True):
+            b = Feats(["W", "A"], [ll(36, 100, 440, 15, rev), ll(0, 150, 100, 90)], **{"class": ["", ""]})
+            got = {}
+            for x0 in (0, 256):
+                items = bld.tile_buildings(f, x0, 0, x0 + 256, 256, [b], flat)
+                pieces = [s for s, _, _ in items if abs(float(np.ptp(s.ring[:, 1])) - 15.0) < 0.5]
+                self.assertGreater(len(pieces), 4, x0)
+                got[x0] = {(round(s.height, 3), s.floors, s.roof) for s in pieces}
+            self.assertEqual(len(got[0] | got[256]), 1, (rev, got))
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
