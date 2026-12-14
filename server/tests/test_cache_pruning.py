@@ -98,6 +98,37 @@ class MirrorPruneFixTest(unittest.TestCase):
             os.remove(p)
             self.assertFalse(os.path.exists(p))
 
+    def _truncated_pack(self, td):
+        """A pack: a large kept (mapped) array, then one whose header offset is past the end of the file."""
+        import numpy as np
+        p = os.path.join(td, mapdata.PACK_FILE)
+        hdr, _ = mapdata._pack(p, {"big": np.zeros(100000, np.uint8), "small": np.arange(4, dtype=np.int32)})
+        hdr[1][3] = 10 ** 9
+        return p, hdr
+
+    def test_unpack_bad_header_after_kept_view_is_valueerror(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, hdr = self._truncated_pack(td)
+            with self.assertRaises(ValueError):
+                mapdata._unpack(p, hdr)
+
+    def test_mirror_load_truncated_pack_returns_none(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            p, hdr = self._truncated_pack(td)
+            md = object.__new__(mapdata.MapData)
+            md.cache_dir = td
+            lay = os.path.join(td, "mapdata", "1", "2", "3", "roads.npz")
+            os.makedirs(os.path.dirname(lay))
+            with open(lay, "wb") as f:
+                f.write(b"x")
+            d = md._mirror_dir(lay)
+            os.makedirs(d)
+            os.replace(p, os.path.join(d, mapdata.PACK_FILE))
+            with open(os.path.join(d, "ok"), "w") as f:
+                f.write(md._stamp(lay) + "\n" + mapdata.PACK_MARK + "\n" + json.dumps(hdr) + "\n")
+            self.assertIsNone(md._mirror_load(lay))
+
 
 if __name__ == "__main__":
     unittest.main()
