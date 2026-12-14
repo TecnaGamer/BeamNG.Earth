@@ -219,4 +219,60 @@ do
   T.check(farfield.counters().oldCovered == covered and oldKept(1, O), 't4d: O not dropped as covered')
 end
 
+------------------------------------------------------------------------------------------
+-- C18 (model; DESIGN-COVER v2 slice 1): a live tile already doomed (its object leaving) is not cover. No route makes
+-- one on this tree (settle, slice 6, will): the test flags it. D over the west half of O (an old tile) / of R (a
+-- stand-in), flagged doomed, then E over the east half shown: D + E summed 100%.
+do
+  reset('mesh')
+  local a = geodesy.newAnchor(45, 10)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local s2 = lattice.L0 * 4
+  local O = tile(lmsg(1, 2, 10, 10)).key -- box [10240, 11264]^2
+  swap(1, 1, { O })
+  run(3, {})
+  T.check(shownTile(O), 'c18: O shown')
+  farfield.switchAnchor(2, true, BLK, 'sA', a)
+  local covered = farfield.counters().oldCovered
+  local D = tile(lmsgPos(2, '2_90_90', 2, 10240 - s2 / 2, 10240)).key
+  swap(2, 1, { D })
+  run(3, {})
+  T.check(shownTile(D) and oldKept(1, O), 'c18: D shown, O kept (D covers half)')
+  farfield._tile(D).doomed = true
+  local E = tile(lmsgPos(2, '2_91_90', 2, 10240 + s2 / 2, 10240)).key
+  swap(2, 2, { E })
+  run(3, {})
+  T.check(shownTile(E), 'c18: E shown')
+  T.check(oldKept(1, O) and farfield.counters().oldCovered == covered, 'c18: O not dropped (a doomed D is not cover)')
+end
+do
+  reset('mesh')
+  local a = geodesy.newAnchor(45, 10)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local s3 = lattice.L0 * 8
+  local rx0, ry0 = 5 * s3, 5 * s3
+  local R = tile(lmsg(1, 3, 5, 5)).key
+  swap(1, 1, { R })
+  run(3, {})
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.5
+  swap(1, 2, { '2_10_10' }, { R }) -- (its add never sent: inside R)
+  farfield.onDone({ type = 'far_done', anchorId = 1 })
+  run(60, {}, nil, function() local r = farfield._tile(R); return r ~= nil and r.standIn end)
+  farfield.MISSING_WAIT_S = wait
+  T.check(farfield._tile(R) ~= nil and farfield._tile(R).standIn, 'c18: R a stand-in')
+  local dropped = farfield.counters().standInsDropped or 0
+  local D = tile(lmsgPos(1, '3_90_90', 3, rx0 - s3 / 2, ry0)).key
+  swap(1, 3, { D })
+  run(3, {})
+  T.check(shownTile(D) and farfield._tile(R) ~= nil, 'c18: D shown, R kept (D covers half)')
+  farfield._tile(D).doomed = true
+  local E = tile(lmsgPos(1, '3_91_90', 3, rx0 + s3 / 2, ry0)).key
+  swap(1, 4, { E })
+  run(3, {})
+  T.check(shownTile(E), 'c18: E shown')
+  T.check(farfield._tile(R) ~= nil and (farfield.counters().standInsDropped or 0) == dropped,
+    'c18: stand-in R kept (a doomed D is not cover)')
+end
+
 T.done('test_farfield_cover')
