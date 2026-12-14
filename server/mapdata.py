@@ -53,6 +53,7 @@ import jobtrace
 import json
 import logging
 import os
+import stat
 import sys
 import threading
 import time
@@ -2513,6 +2514,23 @@ def _unpack(path, header):
     return out
 
 
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _is_link(path, st=None):
+    """A symlink, a Windows junction or any other reparse point (maptiles._is_link's test; a junction is not a
+    symlink to os.path.islink); st: path's lstat when at hand. A path that cannot be read counts as one (not entered)."""
+    try:
+        if st is None:
+            st = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+        return True
+    isjunction = getattr(os.path, "isjunction", None)          # (Python 3.12+)
+    return bool(isjunction and isjunction(path))
+
+
 def _remove_mirror_entry(dpath):
     """Evict a mirror folder (unlinking 'ok' so readers stop using it, plus any unmapped payload files) and return
     whatever bytes remain on disk (e.g. a pack.bin still mapped on Windows, swept once unmapped)."""
@@ -2548,8 +2566,13 @@ def prune_mirror(cache_dir):
     (only subtracting bytes actually freed on disk, and counting/sweeping orphaned pack.bin folders whose 'ok' was
     unlinked earlier while a Windows mapping held pack.bin)."""
     root = os.path.join(cache_dir, "mapdata-mirror")
-    try:  # (the walk below is the one the runtime gate wants: a start prune holds the workers' walks off for a while)
+    try:
         os.makedirs(root, exist_ok=True)
+    except OSError:
+        pass
+    if _is_link(root):      # (a linked mirror is never walked: nothing outside the real mirror tree listed or deleted)
+        return 0
+    try:  # (the walk below is the one the runtime gate wants: a start prune holds the workers' walks off for a while)
         with open(os.path.join(root, ".pruned"), "ab"):
             pass
         os.utime(os.path.join(root, ".pruned"))
@@ -2560,6 +2583,9 @@ def prune_mirror(cache_dir):
         if dirpath.endswith(".tmp"):
             dirnames[:] = []
             continue
+        # (never into a symlink or a Windows junction: os.walk descends junctions, and a junction's target that
+        # looked orphaned was deleted, Codex r1 P1 on our take of #1660)
+        dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
         has_ok = "ok" in filenames
         has_orphan = not has_ok and not dirnames and any(
             f == PACK_FILE or f.endswith((".npy", ".zst")) for f in filenames)
