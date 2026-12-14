@@ -113,17 +113,28 @@ class ManifestTagPathTests(unittest.TestCase):
     """A catalogs.json key names a file: only a plain language tag may (Codex r1 P3 on #1484: "pl-PL.json/../../x"
     normalised to pl-pl, but the raw key built the path, so the launcher read a catalog outside the locales folder)."""
 
-    def check(self, raw, bad_file, language="pl"):
-        """The manifest registers `raw` (alias pl); `bad_file` (in the locales folder) is what the raw key would open."""
+    def check(self, raw, language="pl"):
+        """The manifest registers `raw` (alias pl). No file is made for it: names like "pl-PL\\x.json" or "con.json"
+        cannot be made on Windows (Codex r1 P2 on #1484), so the catalog reader answers "outside" for any file but the
+        manifest and en.json: the raw key must build no path, and no file but those two may be read."""
+        import localization
         with tempfile.TemporaryDirectory() as target:
             root = Path(target)
             (root / "catalogs.json").write_text(json.dumps({"en": {}, raw: {"aliases": ["pl"]}}), encoding="utf-8")
             (root / "en.json").write_text('{"launcher.test": "English"}', encoding="utf-8")
-            if bad_file is not None:
-                (root / bad_file).write_text('{"launcher.test": "outside"}', encoding="utf-8")
-            translator = Translator(language, root)
+            real, others = localization._read, []
+
+            def read(path):
+                if Path(path) in (root / "catalogs.json", root / "en.json"):
+                    return real(path)
+                others.append(path)
+                return {"launcher.test": "outside"}
+            self.assertIsNone(localization._catalog_path(root, raw))
+            with patch("localization._read", read):
+                translator = Translator(language, root)
             self.assertEqual(translator.t("launcher.test"), "English")
             self.assertEqual(translator.language, "en")
+            self.assertEqual(others, [])
 
     def test_a_key_that_normalises_but_leaves_the_folder_is_refused(self):
         # (the path the loader would open: locales/pl-PL.json/../../x.json; its first part made a folder so it resolves)
@@ -142,28 +153,16 @@ class ManifestTagPathTests(unittest.TestCase):
                     self.assertEqual(translator.language, "en")
 
     def test_backslash_nul_dots_absolute_and_odd_keys_are_refused(self):
-        for raw, bad_file in (
-            ("pl-PL.json\\..\\x", "pl-PL.json\\..\\x.json"),   # (a separator on Windows; a literal name on Linux)
-            ("pl-PL\\x", "pl-PL\\x.json"),
-            ("pl-PL\0", None),
-            ("pl-PL.", "pl-PL..json"),
-            ("pl-PL..", "pl-PL...json"),
-            ("pl-PL ", "pl-PL .json"),
-            (" pl-PL", " pl-PL.json"),
-            ("pl-PL@x", "pl-PL@x.json"),
-            ("pl_PL", "pl_PL.json"),
-            ("..", None),
-            ("/etc/pl", None),
-            ("C:/pl", None),
-        ):
+        for raw in ("pl-PL.json\\..\\x", "pl-PL\\x", "pl-PL\0", "pl-PL.", "pl-PL..", "pl-PL ", " pl-PL", "pl-PL@x",
+                    "pl_PL", "..", "/etc/pl", "C:/pl"):   # (a backslash: a separator on Windows, a literal name on Linux)
             with self.subTest(raw=raw):
-                self.check(raw, bad_file)
+                self.check(raw)
 
     def test_windows_reserved_device_names_are_refused(self):
         # (on Windows "con.json" opens the console device, whatever the extension)
         for raw in ("con", "CON", "prn", "aux", "nul", "Nul", "com1", "lpt9"):
             with self.subTest(raw=raw):
-                self.check(raw, raw + ".json", language=raw)
+                self.check(raw, language=raw)
 
     def test_a_catalog_file_that_links_outside_the_folder_is_refused(self):
         with tempfile.TemporaryDirectory() as target:
