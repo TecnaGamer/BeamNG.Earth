@@ -207,6 +207,11 @@ local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_miss
 -- withdrawal ends (`withdrawn`: a far_remove of the key, held to the next far_done, onDone). Never a key in `live`.
 local owed = {}
 local nWithdrawn = 0    -- owed entries with `withdrawn` (onDone walks `owed` only when > 0)
+-- A swap group older than a current-anchor far_remove of one of its adds never owes that key (nor takes its
+-- withdrawal back): the server dropped it after that swap. swapN numbers the swaps (g.n); goneAt[key] = swapN at the
+-- far_remove, kept while groups wait (emptied by the next swap with none waiting, a switch, clear).
+local swapN = 0
+local goneAt = {}
 local oldHeld = false   -- the last sweep pass kept old tiles under owed boxes
 local sweepDirty = false -- set by every owed write, far_done and a switch; cleared by a sweep (the pass's gate)
 local seqN = 0          -- arrival counter of far_tile messages
@@ -902,7 +907,7 @@ local function owedBox(key)
   if z and anchorObj then return { quadBox(anchorObj, z, gx, gy) } end
   return { every = true }
 end
--- (idempotent; owing a withdrawn key again takes the withdrawal back)
+-- (idempotent; owing a withdrawn key again takes the withdrawal back: only a swap newer than the far_remove does, goneFor)
 local function owe(key)
   local e = owed[key]
   if e then
@@ -918,6 +923,12 @@ local function unowe(key)
   if e.withdrawn then nWithdrawn = nWithdrawn - 1 end
   owed[key] = nil
   sweepDirty = true
+end
+
+-- (the group g was sent before a far_remove of key: it does not owe it)
+local function goneFor(g, key)
+  local n = goneAt[key]
+  return n ~= nil and n >= (g.n or 0)
 end
 
 local function groupReady(g)
@@ -936,7 +947,8 @@ local function groupReady(g)
   local late = clock - g.missingAt >= M.MISSING_WAIT_S -- (runs, its old tiles over the missing ones kept: startGroup)
   for _, key in ipairs(g.add) do
     if not pending[key] and not live[key] then
-      owe(key) -- (from the first frame seen missing: old tiles under it are held from now on, not from the timeout)
+      -- (from the first frame seen missing: old tiles under it are held from now on, not from the timeout)
+      if not goneFor(g, key) then owe(key) end
       local t = missingAsked[key]
       if not t or clock - t >= M.MISSING_ASK_S then
         missingAsked[key] = clock
@@ -1092,7 +1104,7 @@ local function startGroup(g, cam)
   end
   -- (an add still missing at the timeout: the removed tiles over it stay, stand-ins, until shown tiles cover them)
   if #missing > 0 then
-    for _, key in ipairs(missing) do owe(key) end
+    for _, key in ipairs(missing) do if not goneFor(g, key) then owe(key) end end
     local boxes, any = {}, false
     for _, key in ipairs(missing) do
       local x0, y0, x1, y1 = keyBox(key)
@@ -1252,7 +1264,10 @@ end
 
 function M.onSwap(msg)
   if msg.anchorId ~= anchorId then return end
-  local g = { id = msg.id, add = {}, remove = {}, state = 'wait', msgIn = tonumber(msg.dIn), msgOut = tonumber(msg.dOut) }
+  if #groups == 0 and next(goneAt) ~= nil then goneAt = {} end -- (no older group left to read it)
+  swapN = swapN + 1
+  local g = { id = msg.id, add = {}, remove = {}, state = 'wait', msgIn = tonumber(msg.dIn), msgOut = tonumber(msg.dOut),
+    n = swapN }
   for _, k in ipairs(type(msg.add) == 'table' and msg.add or {}) do
     k = tostring(k)
     g.add[#g.add + 1] = k
@@ -1287,6 +1302,7 @@ function M.onRemove(msg)
     e.withdrawn, nWithdrawn, sweepDirty = true, nWithdrawn + 1, true
     missingAsked[key] = nil
   end
+  if #groups > 0 then goneAt[key] = swapN end -- (the groups waiting now do not owe it again: goneFor)
   local p = pending[key]
   if p then -- prefetch eviction (or an add withdrawn before it was shown)
     pendSet(key, nil)
@@ -1610,7 +1626,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
       if not e.withdrawn and M.parseGlobal(key) then carried[#carried + 1] = key end
     end
   end
-  owed, nWithdrawn = {}, 0
+  owed, nWithdrawn, goneAt = {}, 0, {}
   for _, key in ipairs(carried) do owed[key] = newAnchor and owedBox(key) or { every = true } end
   sweepDirty = true
   if not keepOld then oldHeld = false end
@@ -2178,7 +2194,7 @@ function M.forget()
   anchorId, doneReceived, block, session = nil, false, nil, nil
   slowWait, rebaseFill = 0, false
   missingAsked, missingOut, standIns = {}, nil, {}
-  owed, nWithdrawn, oldHeld, sweepDirty = {}, 0, false, false
+  owed, nWithdrawn, oldHeld, sweepDirty, goneAt = {}, 0, false, false, {}
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
