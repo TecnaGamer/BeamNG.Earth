@@ -1,19 +1,21 @@
 import { computed, ref, watch } from "vue"
 import { useSettings } from "@/services/settings"
-import { createTranslator, localeChain, localeRegistry, renderCritical, readable } from "./i18nCore.js"
-import catalogManifest from "./locales/catalogs.json"
+import { createTranslator, localeChain, localeRegistry, normalizeLocale, renderCritical, readable } from "./i18nCore.js"
 export { readable }
 
-const manifest = localeRegistry(catalogManifest)
+// The locale list (locales/catalogs.json) is read like a catalog, through load() below, and not imported: BeamNG's
+// module loader runs JSON.parse on a JSON import while it initializes dependencies, so a damaged file would stop this
+// module and every page importing it. Until the list is read, English is the only language.
+const MANIFEST = "catalogs"
 
 // BeamNG can evaluate a dependency separately for its mod entry point and for a
 // mounted SFC. Both need the same refs and catalogs for live language changes.
 const SHARED = Symbol.for("beamngEarth.localization")
 const shared = globalThis[SHARED] ||= {
-  translator: createTranslator(manifest),
-  registry: ref(manifest), catalogs: new Map(), revision: ref(0),
+  translator: createTranslator(localeRegistry({})),
+  registry: ref(localeRegistry({})), catalogs: new Map(), revision: ref(0),
   gameLocale: ref(""), preference: ref("auto"),
-  sequence: 0, writes: 0, persistence: Promise.resolve(), baseReady: false, mountedBefore: false,
+  sequence: 0, writes: 0, persistence: Promise.resolve(), baseReady: false, manifestReady: false, mountedBefore: false,
 }
 const { registry, catalogs, revision, gameLocale } = shared
 export const preference = shared.preference
@@ -31,6 +33,17 @@ const CATALOG_RETRIES = 2
 function clearRetry() {
   clearTimeout(shared.retryTimer)
   shared.retryTimer = undefined
+}
+
+// The locale list must be an object with English in it; a saved choice it does not list becomes automatic (as in Lua).
+function accept(locale, entries) {
+  if (locale !== MANIFEST) return shared.translator.load(locale, entries)
+  if (!entries || typeof entries !== "object" || Array.isArray(entries) || !Object.hasOwn(entries, "en")) return false
+  registry.value = localeRegistry(entries)
+  shared.translator.useManifest(registry.value)
+  shared.manifestReady = true
+  if (preference.value !== "auto" && !Object.hasOwn(registry.value, preference.value)) preference.value = "auto"
+  return true
 }
 
 function load(locale) {
@@ -54,7 +67,7 @@ function load(locale) {
   }
   entry.promise = Promise.race([aborted, read()]).then(entries => {
     if (catalogs.get(locale) !== entry) return false
-    if (!shared.translator.load(locale, entries)) throw new Error("invalid catalog")
+    if (!accept(locale, entries)) throw new Error(locale === MANIFEST ? "invalid locale list" : "invalid catalog")
     entry.loaded = true
     return true
   }).catch(error => {
@@ -83,7 +96,8 @@ async function applyLocale(retriesLeft = CATALOG_RETRIES) {
     if (request !== shared.sequence) return
     shared.translator.select(tag)
     revision.value++
-    loaded = results.every(Boolean)
+    // (the bounded retries also read a locale list that failed)
+    loaded = results.every(Boolean) && shared.manifestReady
   }
   if (!loaded && retriesLeft) {
     shared.retryTimer = setTimeout(() => {
@@ -99,7 +113,10 @@ export function setGameLocale(tag) {
 }
 
 function receivePreference(value) {
-  preference.value = typeof value === "string" && Object.hasOwn(registry.value, value) ? value : "auto"
+  // (before the locale list is read, a well-formed saved choice is kept; accept() drops it if the list lacks it)
+  const listed = typeof value === "string" && (Object.hasOwn(registry.value, value)
+    || (!shared.manifestReady && normalizeLocale(value) !== ""))
+  preference.value = listed ? value : "auto"
   return applyLocale()
 }
 
@@ -128,10 +145,12 @@ export function chooseLanguage(value) {
   return shared.persistence.then(() => applied)
 }
 
+// True once English is loaded; the locale list is read alongside it (English alone until it is).
 export async function readyLocalization() {
-  if (shared.baseReady) return true
+  if (shared.baseReady && shared.manifestReady) return true
   const translator = shared.translator
-  if (!await load("en") || translator !== shared.translator) return false
+  const [base] = await Promise.all([shared.baseReady || load("en"), shared.manifestReady || load(MANIFEST)])
+  if (!base || translator !== shared.translator) return false
   if (!shared.baseReady) {
     shared.baseReady = true
     revision.value++
@@ -196,9 +215,9 @@ export function startLocalization() {
     const oldCatalogs = [...catalogs.values()]
     catalogs.clear()
     for (const entry of oldCatalogs) entry.controller?.abort()
-    shared.translator = createTranslator(manifest)
-    registry.value = manifest
-    shared.baseReady = false
+    shared.translator = createTranslator(localeRegistry({}))
+    registry.value = localeRegistry({})
+    shared.baseReady = shared.manifestReady = false
     shared.sequence++
     revision.value++
   }

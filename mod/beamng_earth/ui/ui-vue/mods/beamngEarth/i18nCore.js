@@ -219,5 +219,9 @@ export function createTranslator(manifest, english) {
   }
 
   if (english !== undefined) load("en", english)
-  return { t, critical, load, select, number, date, report, issue, active: () => chain[0], enableDiagnostics() { debug = true } }
+  // (i18n.js reads the locale list after the translator exists; the next select() uses it)
+  function useManifest(next) { manifest = next }
+
+  return { t, critical, load, select, useManifest, number, date, report, issue, active: () => chain[0],
+    enableDiagnostics() { debug = true } }
 }

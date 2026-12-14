@@ -198,9 +198,6 @@ function runtime(t, { fetchCatalog, bridge, manifestFetch } = {}) {
   const source = raw.replace('from "vue"', 'from "' + vue + '"')
     .replace(/import \{ useSettings \}[^\n]+/, 'const useSettings = () => ({values:{}})')
     .replace('"./i18nCore.js"', JSON.stringify(new URL("./i18nCore.js", descriptor).href))
-    // (a static JSON import, as BeamNG's module loader evaluates it: JSON.parse of the file while dependencies load)
-    .replace(/import catalogManifest[^\n]+/, manifestFetch ? 'const catalogManifest = JSON.parse("{")'
-      : 'const catalogManifest = ' + JSON.stringify(manifest))
     .replace('fetch(ROOT', 'globalThis.__earthFetch(ROOT')
     .replaceAll("performance.now()", "globalThis.__earthNow()")
     .replaceAll("setTimeout(", "globalThis.__earthSetTimeout(")
