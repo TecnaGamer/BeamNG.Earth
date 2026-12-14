@@ -763,6 +763,28 @@ class ElsewhereParityTest(unittest.TestCase):
             self.assertTrue(got[0] and got[256], got)
             self.assertEqual(got, want, rev)
 
+    def test_new_zealand_porch_is_devs(self):
+        """Codex r1-r3 on #1574 S1: lowering the porch roof under a wide eave crossed the door or the house's roof
+        three times over; the porch is dev's everywhere, New Zealand's wide-eaved houses too."""
+        n = 0
+        for k in range(200):
+            s = bld.plan(rect(0, 0, 8, 12), {"class": "house", "roof_shape": ("gabled", "hipped", "half-hipped",
+                                                                               "skillion")[k % 4],
+                                             "height": 4.6, "seed_id": f"porch-{k}"}, 0, -41.31, 174.78)
+            if not (s.porch and s.eave):
+                continue
+            ring = bld.drawn_ring(s)
+            edges = [float(np.hypot(*(ring[(i + 1) % len(ring)] - ring[i]))) for i in range(len(ring))]
+            for edge in range(len(ring)):
+                s.door = (edge, edges[edge] / 2)
+                got, want = bld.Mesh(), self.dev.Mesh()
+                bld._porch(got, s, 0.0, bld._Looks(s.seed))
+                self.dev._porch(want, s, 0.0, self.dev._Looks(s.seed))
+                for x, y in zip(got.arrays(), want.arrays()):
+                    np.testing.assert_array_equal(np.asarray(x), np.asarray(y), err_msg=str((k, edge)))
+                n += 1
+        self.assertGreater(n, 20)
+
 class PlanTest(unittest.TestCase):
     def test_hut_above_the_tree_line_is_stone(self):
         # the user, 2026-10-14: Mount Whitney's stone summit shelter was a plain grey box
