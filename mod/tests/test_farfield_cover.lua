@@ -90,6 +90,36 @@ local function run(n, pts, cam, each)
 end
 local function shownTile(k) local t = farfield._tile(k); return t ~= nil and t.shown and drawnBy(t, t.x0, t.y0) end
 local function oldKept(a, k) local o = farfield._old(a, k); return o ~= nil and not o.doomed end
+-- Slice 3 accessors; on a tree without them: nil (the test fails, not errors).
+local function owed(k) return farfield._owed and farfield._owed(k) or nil end
+local function ctr(name) return farfield.counters()[name] or 0 end
+local function far_done(aid) farfield.onDone({ type = 'far_done', anchorId = aid }) end
+local function far_remove(aid, k) farfield.onRemove({ type = 'far_remove', anchorId = aid, key = k }) end
+-- Anchor 1: local tiles shown (their keys); then a rebase to anchor id 2 (the same anchor object: no motion).
+local function rebased(keys, a)
+  reset('mesh')
+  a = a or geodesy.newAnchor(45, 10)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local ks = {}
+  for _, k in ipairs(keys) do
+    ks[#ks + 1] = tile(lmsg(1, k[1], k[2], k[3])).key
+  end
+  swap(1, 1, ks)
+  run(3, {})
+  for _, k in ipairs(ks) do T.check(shownTile(k), 'setup: ' .. k .. ' shown') end
+  farfield.switchAnchor(2, true, BLK, 'sA', a)
+  return a, ks
+end
+-- A swap of anchor 2 naming adds never sent, then far_done(2): the group runs late (MISSING_WAIT_S = 0.5 here).
+local function lateGroup(id, add, remove, pts)
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.5
+  swap(2, id, add, remove)
+  far_done(2)
+  local holes = run(60, pts or {})
+  farfield.MISSING_WAIT_S = wait
+  return holes
+end
 local function boxIn(a, z, x, y)
   local q = geotile.quad(a, z, x, y)
   return math.min(q[1][1], q[2][1], q[3][1], q[4][1]), math.min(q[1][2], q[2][2], q[3][2], q[4][2]),
@@ -364,6 +394,35 @@ do
   end
   T.check(held == 4, 'c14a: the turned piece box holds its four moved corners (' .. held .. ' of 4)')
   T.check(q.x0 == ex0 and q.y0 == ey0 and q.x1 == ex1 and q.y1 == ey1, 'c14a: square box bit-identical to the old formula')
+end
+
+------------------------------------------------------------------------------------------
+-- C16 (Codex P2 on DESIGN-COVER v2; DESIGN-SLICE13 section 3, the withdrawal contract): J, an add of anchor 2 the mod
+-- never had, over old O, runs late (owed); the server sends J again (far_missing) with no swap yet, then its regroup
+-- far_removes J. O stays drawn at J's area through the far_remove (J's obligation is withdrawn, its box kept) and goes
+-- only at the next far_done of anchor 2 (the server's new batch is then pending, drawn or owed in turn).
+do
+  rebased({ { 2, 10, 10 } }) -- O = 2_10_10: [10240, 11264]^2
+  local O = '2_10_10'
+  local J = '1_21_21' -- inside O: [10752, 11264]^2
+  local pts = { { 11008, 11008 } }
+  local holes = lateGroup(1, { J }, {}, pts)
+  T.check(farfield.stats().groups == 0, 'c16: the group ran (late)')
+  T.check(owed(J) ~= nil, 'c16: J owed')
+  tile(lmsg(2, 1, 21, 21)) -- the far_missing re-send (no swap)
+  holes = holes + run(10, pts)
+  T.check(owed(J) ~= nil, 'c16: J still owed while pending again')
+  far_remove(2, J)
+  holes = holes + run(60, pts)
+  T.check(holes == 0, 'c16: ground at J\'s area in every frame before the next far_done (' .. holes .. ')')
+  T.check(oldKept(1, O), 'c16: O kept after the far_remove of J')
+  T.check(farfield._tile(J) == nil and farfield._pending(J) == nil and farfield.stats().groups == 0,
+    'c16: J never shown, no group pushed')
+  T.check(owed(J) ~= nil and owed(J).withdrawn, 'c16: J withdrawn, box kept')
+  far_done(2)
+  run(5, {})
+  T.check(not oldKept(1, O), 'c16: O swept after the next far_done')
+  T.check(owed(J) == nil, 'c16: J no longer owed')
 end
 
 T.done('test_farfield_cover')
