@@ -1182,12 +1182,16 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # a home where the region has rules for them (Style.one_storey: New Zealand): a mapped house, or outside town
     # centres a plain footprint of a house's size, joined to a neighbour (its garage, the house next door) or not
     centre = cover > style.core if cover is not None else dense
-    home = style.one_storey is not None and not (part or garage or church or terminal) and cls in HOME_CLASSES \
+    # (not a long footprint's piece, ground_pieces': each tile has its own coverage, the pieces one building, Codex r1
+    # on #1574: a warehouse 5.1 m on one side of a tile seam, 4.2 m on the other)
+    piece = bool(attrs.get("_piece"))
+    home = style.one_storey is not None and not (part or garage or church or terminal or piece) \
+        and cls in HOME_CLASSES \
         and str(attrs.get("subtype") or "") in ("", "residential") \
         and 40 <= area <= HOME_MAX_M2 and (cls in HOUSE_CLASSES or not centre) \
         and not (attrs.get("_land") == "industrial" and cls in INDUSTRIAL_LAND_CLASSES)
     # the same region's other low buildings (shops, schools, sheds of industry): outside town centres, one or two storeys
-    low = style.one_storey is not None and not (home or part or garage or church or terminal or centre) \
+    low = style.one_storey is not None and not (home or part or garage or church or terminal or centre or piece) \
         and cls in NZ_LOW_CLASSES and str(attrs.get("subtype") or "") != "residential" and area >= 40
     # in a dense core small buildings are row houses even where the footprints leave gaps (Fells Point)
     row = cls in ROW_CLASSES or (not west_town and not part and not home and (
@@ -5697,6 +5701,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                         holes_.append(hr if _area2(hr) < 0 else hr[::-1])       # (clockwise: walls face the yard)
                 if holes_:
                     at = dict(at, _holes=holes_)
+            if len(pieces) > 1:         # (a piece is classed alike by every tile: no rule of its tile's coverage)
+                at = dict(at, _piece=True)
             at0, mh0 = at, mh
             for ring in kept:           # (a long one on varied ground: its pieces, each on its own ground)
                 at, mh = at0, mh0
