@@ -1492,7 +1492,7 @@ class Server:
         self.map_port = None                # the in-game map's tile endpoint (maptiles.py), hello.mapPort
         self.feed = None                    # the companion feed (companionfeed.py), when on
         self.map_tiles = None               # its MapTiles: also written as files on request (map_tiles message)
-        self.map_files = None               # the maptiles.TileFiles writing them (made by the first request)
+        self.map_files = None               # the maptiles.TileFiles writing them (made at the start: main)
         # (anchorId, key) of cached tiles built with the palette because the imagery failed; shown in
         # the status note (re-texturing them once the host is back is a ROADMAP follow-up)
         self.degraded = set()
@@ -14171,6 +14171,14 @@ async def main_async(args, restart=None):
             log.info("map tiles on http://127.0.0.1:%d/tiles/{z}/{x}/{y}.jpg", server.map_port)
         except OSError as e:
             log.warning("map tiles off: %s", e)
+    if server.map_tiles is not None:
+        # the map's tile files now, not at the first request: their folder is swept of an older format or another
+        # chain's "sat" tiles from the start (TileFiles.start_sweep), also where every tile the map shows is cached
+        # and it never asks for one (Codex r1 P2-1 on slice M of #1613)
+        server.map_files = maptilesmod.TileFiles(server.map_tiles, os.path.join(server.root, maptilesmod.MAP_DIR))
+        server.map_files.start_sweep()
+        threading.Thread(target=maptilesmod.remove_old_dirs, args=(server.root,), daemon=True,
+                         name="map-old-tiles").start()
     if telemetry_on:            # anonymous player count and data-source load (telemetry.py; BNE_TELEMETRY=off)
         import telemetry
         server.telemetry = telemetry.Reporter(

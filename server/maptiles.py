@@ -34,6 +34,7 @@ HTTP (GET only, one request per connection):
 No Google or Cesium tiles; every source is credited by imagery.attribution().
 """
 import asyncio
+import errno
 import hashlib
 import io
 import json
@@ -187,10 +188,15 @@ _DIR_FD = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and os.unlin
            and os.stat in os.supports_dir_fd and os.listdir in os.supports_fd)
 
 
-def _sat_tiles_fd(root, visit):
+# (errors that mean "not ours to visit": a link (ELOOP; EMLINK on some BSDs), a file where a folder was (ENOTDIR), gone)
+_SKIP_ERRNO = {errno.ELOOP, errno.ENOTDIR, errno.ENOENT, getattr(errno, "EMLINK", errno.ELOOP)}
+
+
+def _sat_tiles_fd(root, visit, fail=None):
     """visit(name, stat, dir_fd) for every <root>/<z>/<x>/<y>.jpg regular file (z, x, y digits), each level opened
     relative to its parent's descriptor with O_NOFOLLOW: a symlinked root, zoom or column folder is never entered and a
-    folder swapped for a link meanwhile is not followed (review of a9a978a9)."""
+    folder swapped for a link meanwhile is not followed (review of a9a978a9). fail(): a folder or file of ours that
+    could not be read (not a link, not gone), so the walk did not see everything."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
     def subdirs(fd):
@@ -198,7 +204,9 @@ def _sat_tiles_fd(root, visit):
             if name.isdigit():
                 try:
                     yield os.open(name, flags, dir_fd=fd)
-                except OSError:             # (a link: ELOOP; a file: ENOTDIR)
+                except OSError as e:        # (a link: ELOOP; a file: ENOTDIR)
+                    if e.errno not in _SKIP_ERRNO and fail is not None:
+                        fail()
                     continue
 
     rfd = os.open(root, flags)
@@ -212,7 +220,9 @@ def _sat_tiles_fd(root, visit):
                                 continue
                             try:
                                 st = os.stat(name, dir_fd=xfd, follow_symlinks=False)
-                            except OSError:
+                            except OSError as e:
+                                if e.errno not in _SKIP_ERRNO and fail is not None:
+                                    fail()
                                 continue
                             if stat.S_ISREG(st.st_mode):
                                 visit(name, st, xfd)
@@ -241,7 +251,7 @@ def _is_link(path, st=None):
     return bool(isjunction and isjunction(path))
 
 
-def _sat_tiles_paths(root, visit):
+def _sat_tiles_paths(root, visit, fail=None):
     """_sat_tiles_fd where descriptors cannot do it (Windows): no symlink, junction or other reparse point entered at
     any level, and each path's resolved form must be root's (only its parents resolved: root's own path is the one
     trusted, never a target it points to) joined with the same relative path, so nothing on the way is a link."""
@@ -272,9 +282,12 @@ def _sat_tiles_paths(root, visit):
                     if _TILE_FILE.match(e.name) and not e.is_symlink() and e.is_file(follow_symlinks=False) \
                             and plain(e.path, os.path.join(xr, e.name)):
                         try:
-                            visit(e.path, e.stat(follow_symlinks=False), None)
-                        except OSError:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError as err:
+                            if err.errno not in _SKIP_ERRNO and fail is not None:
+                                fail()
                             continue
+                        visit(e.path, st, None)
 
 
 def chain_digest(names):
@@ -300,7 +313,10 @@ def _read_marker(marker):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return 0, None
-        parts = os.read(fd, 64).decode("ascii").split()
+        raw = os.read(fd, 65)
+        if len(raw) > 64:               # (a matching start padded out, then anything: garbled)
+            return 0, None
+        parts = raw.decode("ascii").split()
         if len(parts) == 1:
             return int(parts[0]), None
         if len(parts) == 2 and _DIGEST.match(parts[1]):
@@ -317,22 +333,62 @@ def _marker_format(marker):
     return _read_marker(marker)[0]
 
 
-def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep, digest=None):
-    """The "sat" tile files under root (<root>/<z>/<x>/<y>.jpg, digits: not the other layers' or PROV_DIR's) last
-    written before `before` (unix s) deleted, a file at a time gap_s apart (the game's file watcher never sees a burst),
-    when root's FORMAT_FILE is older than SAT_FORMAT or, given the map chain's `digest` (chain_digest), names another
-    chain or none; then FORMAT_FILE says SAT_FORMAT and the digest. The number deleted. Nothing
-    outside root: a root that is a symlink, junction or other reparse point is refused, such a folder or file inside
-    is skipped (_sat_tiles_fd, _sat_tiles_paths)."""
+def _write_marker(marker, text):
+    """FORMAT_FILE replaced by text at once (a temporary file, then os.replace); False when it could not be."""
+    try:
+        tmp = f"{marker}.{threading.get_ident()}.tmp"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, marker)
+        return True
+    except OSError as e:
+        log.debug("map tiles format file: %s", e)
+        return False
+
+
+# A sweep under way: FORMAT_FILE says "migrating <digest>" (no number: every reader takes it as garbled, 0) from before
+# the first file is deleted until every older file is gone, and only then the final "3 <digest>". So a sweep stopped
+# half way (the server closed, a crash) or one that could not delete a file (Windows: a file held open elsewhere)
+# leaves no marker valid for any chain: the next sweep (the next start, or this process's next prune) sweeps every file
+# written before its own start again, whichever chain wrote it (Codex r1 P2-3 and P2-4 on slice M of #1613). One file
+# for both states: never a final marker beside a pending one.
+PENDING = "migrating"
+
+
+def begin_sweep(root, digest=None):
+    """True when root's "sat" files are due a sweep (sweep_sat): FORMAT_FILE is older than SAT_FORMAT or, given the
+    map chain's `digest` (chain_digest), names another chain or none; it then says PENDING before this returns, so no
+    tile written from now on can sit under the old chain's marker. A root not there yet is made (its first tiles are
+    then marked, not swept by the next start); one that is a symlink, junction or other reparse point is refused
+    (False), and nothing under it is opened."""
+    if not os.path.lexists(root):
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError:
+            return False
     # (the root checked before anything under it is opened: a linked root's marker is outside it, and a FIFO there
     # would block the read)
     if _is_link(root) or not os.path.isdir(root):
-        return 0
+        return False
     marker = os.path.join(root, FORMAT_FILE)
     have, have_digest = _read_marker(marker)
     if have >= SAT_FORMAT and (digest is None or have_digest == digest):
+        return False
+    _write_marker(marker, f"{PENDING} {digest or '-'}")
+    return True
+
+
+def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep, digest=None):
+    """The "sat" tile files under root (<root>/<z>/<x>/<y>.jpg, digits: not the other layers' or PROV_DIR's) last
+    written before `before` (unix s) deleted, a file at a time gap_s apart (the game's file watcher never sees a burst),
+    when begin_sweep says so (the marker then PENDING); FORMAT_FILE says SAT_FORMAT and the digest only once every such
+    file was deleted (one that could not be, or a folder that could not be read: left PENDING, swept again next time).
+    The number deleted. Nothing outside root: a root that is a symlink, junction or other reparse point is refused, such
+    a folder or file inside is skipped (_sat_tiles_fd, _sat_tiles_paths)."""
+    if not begin_sweep(root, digest):
         return 0
-    n = 0
+    marker = os.path.join(root, FORMAT_FILE)
+    n, failed = 0, []
 
     def visit(name, st, dir_fd):
         nonlocal n
@@ -344,22 +400,22 @@ def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep, digest=None):
             else:
                 os.unlink(name, dir_fd=dir_fd)
             n += 1
+        except FileNotFoundError:
+            return
         except OSError:
+            failed.append(name)
             return
         if gap_s:
             sleep(gap_s)
     try:
-        (_sat_tiles_fd if _DIR_FD else _sat_tiles_paths)(root, visit)
+        (_sat_tiles_fd if _DIR_FD else _sat_tiles_paths)(root, visit, lambda: failed.append(None))
     except OSError as e:
         log.debug("map tiles sweep: %s", e)
         return n
-    try:
-        tmp = f"{marker}.{threading.get_ident()}.tmp"
-        with open(tmp, "w") as f:
-            f.write(f"{SAT_FORMAT} {digest}" if digest else str(SAT_FORMAT))
-        os.replace(tmp, marker)
-    except OSError as e:
-        log.debug("map tiles format file: %s", e)
+    if failed:
+        log.info("map tiles: %d old files or folders could not be removed; tried again next time", len(failed))
+        return n
+    _write_marker(marker, f"{SAT_FORMAT} {digest}" if digest else str(SAT_FORMAT))
     return n
 
 
@@ -653,16 +709,31 @@ class TileFiles:
             self.pool.submit(self._work)
         self._maybe_prune()
 
-    def _maybe_prune(self):
+    def _digest(self):
+        cd = getattr(self.maptiles, "chain_digest", None)
+        return cd() if cd is not None else None
+
+    def start_sweep(self):
+        """At the server's start, before any tile is asked for (Codex r1 P2-1 on slice M of #1613: a view whose files
+        were all there asked for none, so the sweep never ran and the old chain's tiles stayed): the format file checked
+        now and, for another chain, made PENDING before this returns (begin_sweep); the old files deleted on the prune
+        thread. Two servers at once on one folder with different chains are not told apart: the last to sweep
+        publishes its marker, and tiles the other one writes after that one's start stay until the next sweep."""
+        try:
+            begin_sweep(self.root, self._digest())
+        except Exception as e:          # (never the map's business)
+            log.debug("map tiles sweep: %s", e)
+        self._maybe_prune(force=True)
+
+    def _maybe_prune(self, force=False):
         with self._lock:
-            if self._pruning or self._since_prune < PRUNE_EVERY:
+            if self._pruning or (self._since_prune < PRUNE_EVERY and not force):
                 return
             self._pruning, self._since_prune = True, 0
 
         def run():
             try:
-                cd = getattr(self.maptiles, "chain_digest", None)
-                k = sweep_sat(self.root, self.started, digest=cd() if cd is not None else None)
+                k = sweep_sat(self.root, self.started, digest=self._digest())
                 if k:
                     log.info("map tiles: %d files of an older format or imagery chain removed (built again when shown)",
                              k)
