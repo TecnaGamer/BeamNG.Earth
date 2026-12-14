@@ -145,7 +145,9 @@ METRICS = {
 def measure(name, threads=1, approach=None, plans_format=None):
     """The site's drivability (the module's docstring). threads: cells planned at once (grading.PLAN_THREADS); approach:
     (east, north) m of a place graded first, as a session arriving from there would; plans_format: the number the plans'
-    format (plancache.PLANS_FORMAT) is taken to be (test_drivability: none of them may change the result)."""
+    format (plancache.PLANS_FORMAT) is taken to be (test_drivability: none of them may change the result). Waits first
+    while the machine can't commit the site's peak (heavylock.room, #572)."""
+    heavylock.room(SITE_COMMIT_GB, "drivability site %s (pid %d)" % (name, os.getpid()))
     import grading
     import plancache
     import revisit
