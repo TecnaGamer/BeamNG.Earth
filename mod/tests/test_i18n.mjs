@@ -905,3 +905,30 @@ test("a locale list Lua would reject is no list: English only, the saved choice 
   assert.equal(ui.preference.value, "de-DE")
   assert.equal(ui.localizationReport().active, "de-DE")
 })
+
+test("a saved choice the recovered locale list lacks becomes automatic and follows the game's language", async t => {
+  // (Codex r2 finding 5 on #1484 slice a) applyLocale took "it-IT" before the list was read; the list then made the
+  // choice automatic, but the selection still used "it-IT" (English) and stopped retrying. Lua selects Polish.
+  // (no setGameLocale after the recovery: it would apply again and hide the stale tag)
+  let recover = false
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    manifestFetch: () => recover ? response(manifest)
+      : { ok: true, json: async () => { throw new SyntaxError("Unexpected end of JSON input") } },
+    bridge: (command, callback) => callback(command.includes("uiLanguagePreference") ? "it-IT" : true),
+  })
+  const ui = await host.copy()
+  host.start(ui)
+  await settle()
+  await ui.setGameLocale("pl_PL")
+  await settle()
+  assert.equal(ui.preference.value, "it-IT")
+  assert.equal(ui.localizationReport().active, "en")
+  recover = true
+  host.advance()
+  await settle()
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "auto")
+  assert.equal(ui.localizationReport().active, "pl-PL")
+})
