@@ -14,7 +14,12 @@ TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
 GAME_LOCALE = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*")
 PARAM = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 # (no space flag: "15 % of" is prose, "%s" / "%5.1f" / "%%" are conversions)
-PRINTF = re.compile(r"%[-+#0]*\d*(?:\.\d+)?[sdiouxXeEfFgGcqaA%]")
+# (positional %1$s and length modifiers %ld, %zu, %hhd included)
+PRINTF = re.compile(r"%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?(?:hh|h|ll|l|L|j|z|t)?[sdiouxXeEfFgGcqaA%]")
+# The catalogs' namespaces (a key's first part), listed here and not taken from English: a namespace deleted from every
+# catalog must still be recognised where the code names its keys (report() flags an English namespace missing here).
+NAMESPACES = frozenset("addons airtraffic common enginePatch hud map map3d menu multiplayer navigation profiler report "
+                       "restart settings update weather welcome".split())
 FORMS = set("zero one two few many other".split())
 REQUIRED_FORMS = {
     "de": {"one", "other"},
@@ -110,6 +115,46 @@ def vue_code(text):
         yield match.group(1)
 
 
+def template_expressions(body):
+    """The ${...} expressions of a template literal's body (quoted strings inside them skipped when counting braces)."""
+    i = 0
+    while (start := body.find("${", i)) >= 0:
+        i, depth = start + 2, 1
+        while i < len(body) and depth:
+            ch = body[i]
+            if ch in "\"'`":
+                i += 1
+                while i < len(body) and body[i] != ch:
+                    i += 2 if body[i] == "\\" else 1
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            i += 1
+        yield body[start + 2:i - 1]
+
+
+def route_spans(text):
+    """[start, end) of each UPPER_CASE *_ROUTE(S) constant's value, to the bracket that closes it (or the line's end)."""
+    spans = []
+    for match in ROUTE.finditer(text):
+        i, depth = match.end(), 0
+        while i < len(text):
+            ch = text[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+                if depth <= 0:
+                    i += 1
+                    break
+            elif ch == "\n" and depth == 0:
+                break
+            i += 1
+        spans.append((match.start(), i))
+    return spans
+
+
 def key_literals(text, suffix, namespaces, nested=True):
     """(key, code before it on its line) for each message key the source names in code, comments left out: every
     key-shaped string literal whose first part is a catalog namespace (namespaces), whatever holds it (a translation
@@ -120,12 +165,16 @@ def key_literals(text, suffix, namespaces, nested=True):
         for code in vue_code(text):
             yield from key_literals(code, ".js", namespaces, nested)
         return
+    routes = route_spans(text)
     for match in TOKENS[".js" if suffix == ".mjs" else suffix].finditer(text):
         token = match.group(0)
         if token[0] not in "\"'`":
             continue
         body = token[3:-3] if token[:3] in ('"""', "'''") else token[1:-1]
         if token[0] == "`" and "${" in body:
+            # (the literal parts are text; each ${...} is code: a t() call there is a use)
+            for expression in template_expressions(body):
+                yield from key_literals(expression, ".js", namespaces, nested)
             continue
         if not re.fullmatch(KEY, body):
             # code held in a string (an app.js sends Lua such as 'i18n.t("hud.altitude.title")' to the game): once
@@ -134,7 +183,7 @@ def key_literals(text, suffix, namespaces, nested=True):
             continue
         before = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
         if CALL.search(before) or (body.split(".")[0] in namespaces and body.rsplit(".", 1)[1] not in FILE_TYPES
-                                   and not ROUTE.search(before)):
+                                   and not any(start <= match.start() < end for start, end in routes)):
             yield body, before
 
 
@@ -146,15 +195,15 @@ def sources():
     return paths
 
 
-def references(base):
+def references(base, namespaces=NAMESPACES):
     """(known, explicit): known, the English keys quoted anywhere in the sources (comments too: a lenient use, for the
     unused-key check); explicit, every key the code names (key_literals), which English must have."""
-    namespaces = {key.split(".")[0] for key in base}
-    quoted = re.compile(r"'(" + KEY + r")'|\"(" + KEY + r")\"")
+    namespaces = set(namespaces) | {key.split(".")[0] for key in base}
+    quoted = re.compile(r"'(" + KEY + r")'|\"(" + KEY + r")\"|`(" + KEY + r")`")
     known, explicit = set(), set()
     for path in sources():
         text = path.read_text(encoding="utf-8")
-        known.update((left or right) for left, right in quoted.findall(text) if (left or right) in base)
+        known.update(key for groups in quoted.findall(text) for key in groups if key in base)
         explicit.update(key for key, _ in key_literals(text, path.suffix, namespaces))
     return known, explicit
 
@@ -242,6 +291,8 @@ def report(directory=CATALOGS, required=(), catalogs=None):
     if not valid_base:
         issues.append("the English catalog is empty or invalid")
     if directory == CATALOGS:
+        for namespace in sorted({key.split(".")[0] for key in valid_base} - NAMESPACES):
+            issues.append(f"English namespace not in tools/check_locales.py NAMESPACES: {namespace}")
         used, explicit = references(valid_base)
         for key in sorted(explicit - valid_base.keys()):
             issues.append(f"missing English key: {key}")
