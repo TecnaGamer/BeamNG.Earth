@@ -3104,10 +3104,10 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
             _out("\r  " + t("launcher.update.progress", percent=done * 100 // total, done=done >> 20, total=total >> 20))
 
     try:
-        if download is None:
-            version, new_path = selfupdate.download(net, current, None, progress, expected_version=versions["latest"])
-        else:
-            version, new_path = download(net, current, None, progress)
+        # (the version the player said yes to is pinned whichever download runs: a newer one published meanwhile is
+        # refused as a changed offer)
+        version, new_path = (download or selfupdate.download)(net, current, None, progress,
+                                                               expected_version=versions["latest"])
     except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
         say()
         detail = str(e)
