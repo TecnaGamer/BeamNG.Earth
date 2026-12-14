@@ -353,6 +353,7 @@ class Build:
         self.frame, self.hm_zoom, self.cx, self.cy, self.size, self.q = frame, hm_zoom, cx, cy, size, q
         self.seat, self.probe = seat, probe
         self.setting, self.md, self.surface, self.chunks = setting, md, surface, chunks
+        self.drops0 = getattr(chunks, "drops", 0)     # (dirty chunks dropped during the build: _short)
         self.cells = heightmap.block_chunks(cx, cy, size)
         self.scope = revisit.begin()        # (this block's own faults: revisit.scope; ended by finish)
         self.base, self.pads = self._keys()
@@ -589,6 +590,8 @@ class Build:
             return "surface incomplete"
         if self.chunks is not None and self.chunks.any_dirty(ks):
             return "chunks of a short build in it"
+        if self.chunks is not None and getattr(self.chunks, "drops", 0) != getattr(self, "drops0", 0):
+            return "dirty chunks dropped during the build (an airport group planned again): it may hold one"
         if g is not None:
             import grading as gradingmod
             lat, lon = keep.get("lat"), keep.get("lon")

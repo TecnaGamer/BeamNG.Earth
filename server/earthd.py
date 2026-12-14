@@ -2688,8 +2688,13 @@ class Server:
         return None
 
     def _air_replanned(self):
-        """AirportGrader.on_replan: every withheld geotile due at once."""
+        """AirportGrader.on_replan: every withheld geotile due at once, every anchor's dirty chunks dropped (they hold
+        the short ground: the next block computes them again, Codex r2 #7)."""
         self.__dict__.get("_air_held", {}).clear()
+        for a in list(self.__dict__.get("anchors", {}).values()):
+            chunks = getattr(a, "chunks", None)
+            if chunks is not None:
+                chunks.drop_dirty()
 
     def build_turbines_geo(self, gx, gy):
         """Mapped wind turbines through the existing geotile tracker, without building distant roads.
@@ -5208,6 +5213,10 @@ class Server:
         keep = {}
         short0 = airportgrademod.short_reads()  # (a short airport read in this build: blockworker._build's flag)
         g = None if provisional else self.grader_for(anchor)
+        drops0 = None
+        if not provisional:     # (due short airport groups planned again first, their dirty chunks dropped: #7)
+            blockworker._refresh_airports(self, anchor.frame, cx, cy, self.layout.block * heightmap.SQUARE / 2)
+            drops0 = anchor.chunks.drops
         c0 = time.thread_time()
         grade_s = [0.0, 0.0]            # wall, this thread's CPU (the rest: waiting for map data, the interpreter)
         part_s = {"dem": 0.0, "sea": 0.0, "tunnels": 0.0}  # (the rest of "heights": the stages' log, 2026-10-30)
@@ -5324,8 +5333,8 @@ class Server:
                                     False)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
-        if not provisional and airportgrademod.short_reads() != short0:
-            info["airportsComplete"] = False
+        if not provisional and (airportgrademod.short_reads() != short0 or anchor.chunks.drops != drops0):
+            info["airportsComplete"] = False    # (short airport ground, or dirty chunks dropped meanwhile: #7)
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 

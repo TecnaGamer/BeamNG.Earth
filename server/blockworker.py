@@ -193,6 +193,8 @@ class _State:
         self.bridges = {}           # (unused since the chain stores: _chain_store)
         self.tunnels = {}           # (unused since the chain stores: _chain_store)
         self.lock = threading.Lock()
+        if self.airports is not None:   # (a group planned again whole, the snapshot loaded: Codex r2 #7)
+            self.airports.on_replan.append(lambda: _drop_dirty_chunks(self))
         self.want = []              # (grader, cell key) to plan, most urgent first
         self.cv = threading.Condition()
         # the caches a worker over its memory ceiling drops between jobs (budget.maybe_shed: small machines)
@@ -852,6 +854,27 @@ def airport_free(elev):
     return free
 
 
+def _drop_dirty_chunks(state):
+    """AirportGrader.on_replan in a worker: every anchor's dirty chunks dropped (they hold the short airport ground;
+    the next block computes them again rather than pasting them beside the recovered ground, Codex r2 #7)."""
+    with state.lock:
+        caches = list(state.chunks.values())
+    for c in caches:
+        c.drop_dirty()
+
+
+def _refresh_airports(holder, frame, cx, cy, half):
+    """Before a block's grid (Codex r2 #7): its holder's grader plans the due short groups reaching the block's
+    square (corners and centre: map cells of its box) again, so their dirty chunks go before any is pasted."""
+    air = airports_of(holder)
+    if air is None:
+        return
+    xs = np.array([cx - half, cx + half, cx - half, cx + half, cx], np.float64)
+    ys = np.array([cy - half, cy - half, cy + half, cy + half, cy], np.float64)
+    la, lo, _ = frame.enu_to_geodetic(xs, ys, np.zeros(5))
+    air.refresh_short(la, lo)
+
+
 def airports_of(holder):
     """holder's airport grader (the worker's state or earthd.Server's), None without one or inside airport_free."""
     return None if getattr(_no_airports, "on", False) else getattr(holder, "airports", None)
@@ -1058,6 +1081,10 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     if provisional:             # (earthd.Server.make_provisional's ground: no road plans, tunnels, arches or sea floor)
         g, chunks = None, None
     frame = geodesy.EnuFrame(lat, lon)
+    drops = None
+    if not provisional:         # (due short airport groups planned again first, their dirty chunks dropped: #7)
+        _refresh_airports(_s, frame, cx, cy, size * heightmap.SQUARE / 2)
+        drops = (chunks, getattr(chunks, "drops", 0)) if chunks is not None else None
     keep = {}
     grade_s = [0.0]
     part_s = {"dem": 0.0, "sea": 0.0, "tunnels": 0.0}  # (the rest of "heights": the stages' log, 2026-10-30)
@@ -1196,9 +1223,11 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
         info["seatComplete"] = False
-    if not provisional and airportgrade.short_reads() != short0:
-        # its airport ground was short (an unloaded grader, a group planned on a short DEM read): the server installs
-        # it and builds it again (earthd _hm_done: "airports"); NOT finish's boolean, False for plans short too
+    if not provisional and (airportgrade.short_reads() != short0 or
+                            (drops is not None and drops[0].drops != drops[1])):
+        # its airport ground was short (an unloaded grader, a group planned on a short DEM read), or dirty chunks were
+        # dropped while it was built (it may have pasted one: #7): the server installs it and builds it again
+        # (earthd _hm_done: "airports"); NOT finish's boolean, False for plans short too
         info["airportsComplete"] = False
     info["started"], info["finished"] = started, time.time()
     return info

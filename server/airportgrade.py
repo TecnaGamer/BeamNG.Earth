@@ -271,6 +271,22 @@ class AirportGrader:
             self._replanned()
         return p, surf
 
+    def refresh_short(self, lat, lon):
+        """Before a block assembles its grid (Codex r2 #7, design2 3.2): an unloaded grader tries its loader when due,
+        and the SHORT groups that can reach the points whose SHORT_RETRY_S passed are planned again now, so on_replan
+        drops the dirty chunks before the grid pastes any. Reads nothing short itself: a group still not due, or
+        unloaded still, is left to the block's own reads (they fault and count)."""
+        lat = np.asarray(lat, np.float64)
+        lon = np.asarray(lon, np.float64)
+        if lat.size == 0 or not self._ready():
+            return
+        for g in self._groups(lat, lon):
+            key = frozenset(r.id for r in g)
+            with self._lock:
+                e = self._plans.get(key)
+            if e is not None and e[2] is not None and _clock() - e[2] > demmod.SHORT_RETRY_S:
+                self._entry(g)
+
     def apply(self, lat, lon, z):
         """z (the DEM at lat, lon) with the runways near graded in; z itself when there are none."""
         lat = np.asarray(lat, np.float64)
