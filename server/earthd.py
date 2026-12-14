@@ -7891,7 +7891,8 @@ class Server:
             sk = seasonmod.season_key(im.season_mode, farfield.global_frame_ll(tile.z, tile.x, tile.y)[0])
             return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, [s.name for s in im.chain],
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
-                                  farfield.global_dem_zoom(tile.z, self.layout.cells), *sn)
+                                  farfield.global_dem_zoom(tile.z, self.layout.cells), *sn,
+                                  *self._far_tex_tag(anchor, tile))
         if isinstance(tile, farfield.Piece):
             tile = tile.base
         # (the generated ground's near rings, render_far: its trees and map data, as blockworker._far_tile_key's; the
@@ -7905,7 +7906,19 @@ class Server:
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,
                               self.road_widths is not None, self.surface is not None, self.layout.cells,
-                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)))
+                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)),
+                              *self._far_tex_tag(anchor, tile))
+
+    def _far_tex_tag(self, anchor, tile):
+        """Codex r2 #4: a far texture's rock and snow come from its geometry's grid, so its key takes the geometry's
+        airport tag (blockworker.far_tag / far_global_tag) where that is an area tag; () off, beyond reach and at a
+        coarse level (dev's key there). farfin inherits it through its base key."""
+        ag = getattr(self, "airports", None)
+        if isinstance(tile, farfield.GTile):
+            tag = blockworker.far_global_tag(ag, tile.z, tile.x, tile.y)
+        else:
+            tag = blockworker.far_tag(ag, anchor.lat, anchor.lon, tile)
+        return (tag,) if isinstance(tag, tuple) else ()
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region

@@ -1668,7 +1668,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
-                    *_airport_area(lat, lon, *roadsmod_tile_bbox(tx, ty)),
+                    ("rules", _ground_rules()),     # (policy R: its bridge chains read airport ground anywhere)
                     bool(de_junctions), *de)     # (the German junction parts last)
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
@@ -1732,10 +1732,14 @@ AIRPORT_AREA_PAD_M = 250.0      # m round an item's box its airport area tag cov
 
 
 def _airport_area(lat, lon, x0, y0, x1, y1):
+    """_airport_area_of this process's grader."""
+    return _airport_area_of(getattr(_s, "airports", None), lat, lon, x0, y0, x1, y1)
+
+
+def _airport_area_of(ag, lat, lon, x0, y0, x1, y1):
     """airportgrade.area_tags of the box x0..x1, y0..y1 (m) of anchor lat / lon grown by AIRPORT_AREA_PAD_M (its edges
     sampled): () with airports off or where no runway group's ground reaches, so the key stays as it was (review F5 on
     #1588 unit G: the items built on ground() but kept apart from the blocks name the airport ground they stand on)."""
-    ag = getattr(_s, "airports", None)
     if ag is None:
         return ()
     import airportgrade
@@ -1749,8 +1753,12 @@ def _airport_area(lat, lon, x0, y0, x1, y1):
 
 
 def _airport_area_cell(z, x, y):
+    """_airport_area_cell_of this process's grader."""
+    return _airport_area_cell_of(getattr(_s, "airports", None), z, x, y)
+
+
+def _airport_area_cell_of(ag, z, x, y):
     """_airport_area of a Web-Mercator tile z/x/y (a global far tile), grown by AIRPORT_AREA_PAD_M."""
-    ag = getattr(_s, "airports", None)
     if ag is None:
         return ()
     import airportgrade
@@ -4516,7 +4524,7 @@ def far_bridge_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir):
                      lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, zoom)), far_setup), frame,
         prefer=_chain_store("bridges", roadsmod.BridgeProfiles, None, _bridge_setup))
     k = revisit.key("brfar", *revisit.frame_parts(lat, lon), zoom, tx, ty,
-                    _s.md.versions() if _s.md is not None else None, *_airport_area(lat, lon, *roadsmod_tile_bbox(tx, ty)))
+                    _s.md.versions() if _s.md is not None else None, ("rules", _ground_rules()))   # (policy R: chains)
     return _revisit_tile("brfar", k, aid, tx, ty, out_dir, vfs_dir, f"brfar_{aid}_{tx}_{ty}.json",
                          lambda: buildingsmod.far_bridge_tile(frame, tx, ty, _s.md, bridges, out_dir, vfs_dir, aid),
                          lambda res: {"n": int(res[1])},
@@ -4763,7 +4771,9 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
                     _nyc_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack") else None,
                     *((f"style={style}",) if style != "lite" else ()),     # (the lite packs' keys as before)
                     *(_bldhz_key(gx, gy) if kind == "bldhz" else ()),
-                    *_airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box))
+                    # (brfar: policy R, its decks' chains read airport ground outside the box; the rest: the area tag)
+                    *((("rules", _ground_rules()),) if kind == "brfar" else
+                      _airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)))
     frame_ll = (float(tile.frame.lat0), float(tile.frame.lon0))
     got = revisit.load(_s.cache_dir, kind, k)
     if got is not None:
@@ -4875,23 +4885,32 @@ def _far_dem(graded):
 def _far_global_key(z, x, y, zoom, ref_zoom, layout):
     """What a global far tile's geometry is built from (no anchor: the revisit key any anchor finds). A tile coarser
     than airportgrade.MIN_GRADED_ZOOM reads the bare DEM: the airports-off key (False)."""
-    import airportgrade
-    on = _s.airports is not None and airportgrade.graded_zoom(z)
     return ("m", farfield.GLOBAL_GEO_VERSION, int(z), int(x), int(y), zoom, ref_zoom, repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None,
-            (_airport_area_cell(z, x, y) or True) if on else False)
+            _s.md.versions() if _s.md is not None else None, _s.sea is not None, far_global_tag(_s.airports, z, x, y))
+
+
+def far_global_tag(ag, z, x, y):
+    """The airport part of a global far tile's geometry key (_far_global_key's last): False off or coarser than the
+    rule, True on with no group reaching, else the area tag. The texture's key takes it too (earthd _far_tex_tag)."""
+    import airportgrade
+    on = ag is not None and airportgrade.graded_zoom(z)
+    return (_airport_area_cell_of(ag, z, x, y) or True) if on else False
+
+
+def far_tag(ag, lat, lon, tile):
+    """The airport part of an anchor far tile's geometry key (_far_key's last), as far_global_tag."""
+    import airportgrade
+    on = ag is not None and airportgrade.graded_level(tile.level)
+    return (_airport_area_of(ag, lat, lon, *tile.bbox) or True) if on else False
 
 
 def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts). A
     level past airportgrade.MAX_GRADED_LEVEL reads the bare DEM: the airports-off key (False)."""
-    import airportgrade
     import revisit
-    on = _s.airports is not None and airportgrade.graded_level(tile.level)
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None,
-            (_airport_area(lat, lon, *tile.bbox) or True) if on else False)
+            _s.md.versions() if _s.md is not None else None, _s.sea is not None, far_tag(_s.airports, lat, lon, tile))
 
 
 def _built_blob(built):
