@@ -2682,11 +2682,12 @@ def _soffit(m, inner, outer, mat):
         m.quad(low(inner[i]), low(inner[j]), low(outer[j]), low(outer[i]), *SOFFIT_UV, mat)
 
 
-def _outline_eaves(m, spec, pts, z_eave, k, rm, soffit):
+def _outline_eaves(m, spec, pts, z_eave, k, rm, soffit, up=None):
     """Wide eaves round a roof drawn on its own outline (a skeleton's or a heightfield's, which end at the walls): pts,
     the walls' tops (x, y, z) in order, counter-clockwise from above. Each point is moved spec.eave out (a mitred
     corner); one at the eave line drops with the roof's slope k, one above it (a gable's apex) stays level, so a
-    gable's edge becomes its overhanging verge."""
+    gable's edge becomes its overhanging verge. up: a plane roof's (a skillion's) unit vector up its slope k: each
+    point then carries the plane on (k * its move up the slope), its high edge rising as its low edge drops."""
     p = []
     for q in pts:       # (the same corner twice: a segment's end and the next one's start)
         if not p or math.hypot(q[0] - p[-1][0], q[1] - p[-1][1]) > 0.02:
@@ -2709,7 +2710,11 @@ def _outline_eaves(m, spec, pts, z_eave, k, rm, soffit):
         if length > EAVE_MITRE * e:
             v *= EAVE_MITRE * e / length
         z = p[i][2]
-        outer.append((float(xy[i, 0] + v[0]), float(xy[i, 1] + v[1]), z - e * k if z - z_eave < 0.05 else z))
+        if up is not None:
+            zo = z + k * float(v[0] * up[0] + v[1] * up[1])
+        else:
+            zo = z - e * k if z - z_eave < 0.05 else z
+        outer.append((float(xy[i, 0] + v[0]), float(xy[i, 1] + v[1]), zo))
     run = 0.0
     for i in range(n):
         j = (i + 1) % n
@@ -2862,7 +2867,8 @@ def _hf_roof(m, spec, ring, z_eave, rm, fac, soffit=None):
                    (0, 0.995), (0.02, 0.995), (0.02, 0.999), (0, 0.999), fac)
     if spec.eave:
         pts = [q for ax, ay, za, bx, by, zb in walls.tolist() for q in ((ax, ay, za), (bx, by, zb))]
-        _outline_eaves(m, spec, pts, z_eave, k, rm, soffit)
+        up = hi * np.array([-u[1], u[0]]) if spec.roof == "skillion" else None     # (the kernel's slope)
+        _outline_eaves(m, spec, pts, z_eave, k, rm, soffit, up)
 
 
 # The walls above a tall building's sloped roof in floors of its window sheet (streets.gl study 2026-11-11, proposal 3:
