@@ -2505,8 +2505,8 @@ def _unpack(path, header):
                     kept = True
             out[n] = a
     except BaseException:
-        if mm is not None:
-            mm.close()
+        # (no mm.close() here: a kept view in out still exports the buffer and close() would raise BufferError
+        # instead of this error; the mapping is freed when the last view goes)
         raise
     if mm is not None and not kept:
         mm.close()
