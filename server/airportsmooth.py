@@ -20,6 +20,17 @@ FLAT_MIN_M, FLAT_MAX_M = 150.0, 700.0       # ... within these (a farm strip's y
 RAMP_M = 250.0                  # m: then back to the DEM over this
 
 
+def full_m(geoms):
+    """The full zone of a runway group (runwaygeom.Geometry list): FLAT_K x its longest runway, FLAT_MIN_M..FLAT_MAX_M."""
+    return min(max(FLAT_K * max(g.length for g in geoms), FLAT_MIN_M), FLAT_MAX_M)
+
+
+def reach_m(geoms):
+    """How far past any runway's pavement the group's smoothing changes the ground (the weight is 0 from here on): what
+    finds a map cell's groups (airports.AirportDB.groups_in_cell), so a point's height never depends on its batch."""
+    return full_m(geoms) + RAMP_M
+
+
 def _box(a, r, axis):
     """a box-blurred along axis by a window of 2 r + 1 cells (edges held)."""
     if r < 1:
@@ -38,8 +49,8 @@ class Surface:
 
     def __init__(self, group, sample):
         self.geoms = [runwaygeom.geometry(r) for r in sorted(group, key=lambda r: r.id)]
-        self.full = min(max(FLAT_K * max(g.length for g in self.geoms), FLAT_MIN_M), FLAT_MAX_M)
-        reach = self.full + RAMP_M + 2.0 * SIGMA_M
+        self.full = full_m(self.geoms)
+        reach = reach_m(self.geoms) + 2.0 * SIGMA_M
         self.frame = self.geoms[0].frame
         corners = []
         for g in self.geoms:

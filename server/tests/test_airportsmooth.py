@@ -118,13 +118,14 @@ class BoundaryTest(unittest.TestCase):
         np.testing.assert_array_equal(pair, np.r_[s, n], "a point's height does not depend on its batch")
 
     def test_row_along_the_boundary_batch_or_one_by_one(self):
-        lo = np.linspace(RW_LON - 0.005, RW_LON + 0.045, 100)      # past both runway ends, into three cells east-west
+        # 50 pairs, each 2.2 cm apart across the boundary at one longitude, past both runway ends (three cells east-west)
+        lo = np.repeat(np.linspace(RW_LON - 0.005, RW_LON + 0.045, 50), 2)
         la = np.where(np.arange(100) % 2 == 0, self.PS, self.PN)
         row = self.z(self.grader(), la, lo)                         # (its own grader: nothing planned before)
         ag = self.grader()
         one = np.array([self.z(ag, a, o)[0] for a, o in zip(la, lo)])
         np.testing.assert_array_equal(row, one, "100 points along the boundary: one batch = one by one")
-        self.assertLess(float(np.max(np.abs(row[0::2] - row[1::2]))), 0.1, "no step along the row")
+        self.assertLess(float(np.max(np.abs(row[0::2] - row[1::2]))), 0.01, "no step across the boundary along the row")
 
     def test_reach_edge(self):
         """Inside the smoothing's reach the ground is smoothed (in the north cell too); 1 m past it the DEM, bit for

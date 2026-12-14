@@ -67,6 +67,7 @@ import dmath
 import dnp
 
 import geodesy
+import airportsmooth
 import mapcells
 import netfetch
 import runwaygeom
@@ -83,6 +84,11 @@ MIN_ROWS_SHARE = 0.5            # a new copy with fewer rows than this share of 
 FT = 0.3048                     # m per international foot (exact)
 EARTH_R = 6371008.8             # m, mean radius (great-circle prefilter only)
 CREDIT = "Airports: OurAirports (public domain)"
+# groups_in_cell: a group whose smoothed ground meets a cell is that cell's too (#1588 Codex r1 F1). REACH_PAD_M: the
+# reach's rectangle grown a little (tangent planes of the cell and of the runway differ by cm: a group found where its
+# weight is 0 changes no bit); SMOOTH_FIND_M: the runways asked (in_cell's margin: the widest reach plus shoulder).
+REACH_PAD_M = 5.0
+SMOOTH_FIND_M = airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + runwaygeom.shoulder_width(1e9, True) + REACH_PAD_M
 LICENCE = "Public Domain (OurAirports: \"All data is released to the Public Domain, and comes with no " \
           "guarantee of accuracy or fitness for use.\")"
 
@@ -685,14 +691,52 @@ class AirportDB:
         return [rw]
 
     def groups_in_cell(self, key, min_quality="derived", include_closed=False):
-        """The grading groups (lists of runways) that touch cell `key`, each whole, ordered by their
-        first runway's id."""
-        out = {}
-        for rw in self.in_cell(key, None, min_quality, include_closed):
-            if not any(rw.id in ids for ids in out):
-                g = self.group(rw, min_quality, include_closed)
-                out[frozenset(o.id for o in g)] = g
-        return [g for _, g in sorted(out.items(), key=lambda kv: min(kv[0]))]
+        """The grading groups (lists of runways) whose ground reaches cell `key`, each whole, ordered by their first
+        runway's id: a group's graded strip (in_cell's footprint) or the ground its smoothing changes (airportsmooth.
+        reach_m past any of its runways' pavement, + REACH_PAD_M) meets the cell. Every reader of airport ground goes
+        through here (airportgrade._groups), so a point's height is the same alone, in any batch and from either side of
+        a cell boundary (#1588 Codex r1 F1: the smoothing reached 950 m, the strip footprint 250 m). Memoised."""
+        key = mapcells.check(mapcells.CellKey(*key))
+        memo = ("groups", tuple(key), min_quality, include_closed)
+        hit = self._cells.get(memo)
+        if hit is not None:
+            return [list(g) for g in hit]
+        strip = {rw.id: rw for rw in self.in_cell(key, None, min_quality, include_closed)}
+        cand = dict(strip)
+        for rw in self.in_cell(key, SMOOTH_FIND_M, min_quality, include_closed):
+            cand.setdefault(rw.id, rw)
+        seen, out = set(), []
+        for rid in sorted(cand):
+            if rid in seen:
+                continue
+            g = self.group(cand[rid], min_quality, include_closed)
+            ids = frozenset(o.id for o in g)
+            seen |= ids
+            if ids & strip.keys() or self._reach_meets(key, g):
+                out.append(g)
+        out.sort(key=lambda g: min(o.id for o in g))
+        if len(self._cells) >= 4096:
+            self._cells.clear()
+        self._cells[memo] = tuple(tuple(g) for g in out)
+        return out
+
+    def _reach_meets(self, key, group):
+        """Does the ground group's smoothing changes (each runway's pavement grown by airportsmooth.reach_m +
+        REACH_PAD_M) meet cell key? Exact rectangle-against-cell test in the cell's tangent plane (as _in_cell)."""
+        geoms = [runwaygeom.geometry(r) for r in sorted(group, key=lambda r: r.id)]
+        reach = airportsmooth.reach_m(geoms) + REACH_PAD_M
+        lon0, lat0, lon1, lat1 = key.bounds()
+        clat, clon = key.center()
+        f = geodesy.EnuFrame(clat, clon, 0.0)
+        cx, cy, _ = f.geodetic_to_enu(np.array([lat0, lat0, lat1, lat1]), np.array([lon0, lon1, lon1, lon0]), 0.0)
+        cell_poly = np.stack([cx, cy], axis=1)
+        for g in geoms:
+            th = g.paved_half + reach
+            la, lo = g.latlon(np.array([-reach, g.length + reach, g.length + reach, -reach]), np.array([-th, -th, th, th]))
+            e, n, _ = f.geodetic_to_enu(la, lo, 0.0)
+            if _convex_overlap(np.stack([np.asarray(e), np.asarray(n)], axis=1), cell_poly):
+                return True
+        return False
 
     def summary(self):
         return {"snapshot": self.snapshot, **dict(sorted(self.stats.items()))}
