@@ -140,6 +140,7 @@ M.TREE_GROUPS = {
   oak_west = true, tropical = true, mediterranean = true, eucalyptus = true, poplar = true,
   oak = true, beech = true, birch = true, pine = true, fir = true, redwood = true,
   cypress = true, olive = true, holm_oak = true, leafoff_n = true, leafoff_s = true,
+  nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true,
 }
 
 local SCALE_MIN, SCALE_MAX = 0.3, 2.5      -- (M.pick's scale limits: an item is drawn at its mesh's height times these)
