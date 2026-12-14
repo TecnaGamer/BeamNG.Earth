@@ -79,6 +79,8 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 
 ### Behind the scenes
 - **Job trace (internal diagnostic tool, off by default).** Setting `BNGE_JOBTRACE` to an absolute folder makes the world server write a trace of its build jobs there, used to measure where world generation time goes. Nothing is traced or written unless it is set, and it does not change what is built.
+### Fixed
+- **The uncompressed road-tile mirror (`mapdata-mirror`) should no longer grow unboundedly on Windows or under worker processes.** Mapped `pack.bin` files are now opened with delete sharing on Windows, pruning counts only bytes actually freed and sweeps orphaned `pack.bin` folders left without an `ok` marker, and pool worker writes trigger the throttled mirror prune through a shared `.pruned` stamp. Covered by server unit tests; not confirmed in the game yet.
 
 ## 1.11.2 beta (2026-12-06)
 
