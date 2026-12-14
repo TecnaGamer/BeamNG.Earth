@@ -903,18 +903,18 @@ class Style:
     wall_paints: [(weight, (r, g, b))] the plain walls' tints (None: wall_tints); roof_paints: [(weight, roof
     material, (r, g, b))] the tints of unmapped pitched roofs (None: roofs); eaves: (share of pitched-roof houses
     with wide eaves, least width m, most width m) (None: every roof EAVE_M); house_brick: the share of detached houses
-    in brick (None: 0.35 of brick).
+    in brick (None: 0.35 of brick); pieces: the STYLES name a long footprint's pieces take (its rules read the tile).
     Coarse boxes by region until a facade-material map; the US ones keep their earlier behaviour."""
 
     def __init__(self, name, brick, walls, porch, flat, hipped, roofs, pitch=None, paint=0.3, wall_tints=None,
                  wood=False, attached=0.0, barn_red=0.0, stone=0.0, one_storey=None, core=1.0, wall_paints=None,
-                 roof_paints=None, eaves=None, house_brick=None):
+                 roof_paints=None, eaves=None, house_brick=None, pieces=None):
         self.name, self.brick, self.walls, self.porch, self.flat = name, brick, walls, porch, flat
         self.barn_red, self.stone = barn_red, stone
         self.hipped, self.roofs, self.pitch, self.paint, self.wall_tints = hipped, roofs, pitch, paint, wall_tints
         self.wood, self.attached = wood, attached
         self.one_storey, self.core, self.wall_paints, self.roof_paints = one_storey, core, wall_paints, roof_paints
-        self.eaves, self.house_brick = eaves, house_brick
+        self.eaves, self.house_brick, self.pieces = eaves, house_brick, pieces
 
 
 _US_ROOFS = ((ROOF_SLATE, (0, 1, 2, 3)), (ROOF_SHINGLE, (0, 1, 2, 3)))
@@ -1020,7 +1020,7 @@ STYLES = {
     "new_zealand": Style("new_zealand", 0.2, NZ_HOUSE_WALLS, 0.25, 0.05, 0.7,
                          ((ROOF_CORRUGATED, (0, 1, 4)),), pitch=24.0, paint=0.0, one_storey=NZ_ONE_STOREY,
                          core=NZ_CORE_COVERAGE, wall_paints=NZ_WALL_PAINTS, roof_paints=NZ_ROOF_PAINTS,
-                         eaves=NZ_EAVES, house_brick=NZ_HOUSE_BRICK),
+                         eaves=NZ_EAVES, house_brick=NZ_HOUSE_BRICK, pieces="oceania"),
     # South Asia (India, Pakistan, Bangladesh, Sri Lanka, Nepal): a concrete frame and brick under plaster, flat terrace
     # roofs, pastel and whitewashed walls, metal roofs on sheds (OmdevShastri, PR #146)
     "south_asia": Style("south_asia", 0.08, ((STUCCO, 0.92),), 0.0, 0.94, 0.2, (_CLAY, (ROOF_METAL, (0, 1, 3))),
@@ -1163,13 +1163,12 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if attrs.get("pier"):           # a quay structure alongside one (ships.pier_alongside): a low deck
         return ships.pier_spec(ring, seed)
     style = region_style(lat, lon)
-    # a long footprint's piece (ground_pieces': tile_buildings' _piece) where the region has its own rules: nothing of
-    # its tile's coverage (town, dense, cover, alpine's), which differs on either side of a tile seam: the pieces of
-    # one building one height (Codex r1/r2 on #1574: a step of 3 m at the seam). Elsewhere as before
-    piece = bool(attrs.get("_piece"))
-    if piece and style.one_storey is not None:
-        town = dense = alpine = False
-        cover = None
+    # a long footprint's piece (ground_pieces': tile_buildings' _piece): the style its region had before its own rules
+    # (Style.pieces), which read the tile's coverage, different either side of a tile seam: a piece takes dev's path
+    # as it was, inputs and all (Codex r1-r3 on #1574: steps of 3-6 m at the seam)
+    if attrs.get("_piece") and style.pieces:
+        style = STYLES[style.pieces]
+    region_brick = 0.4 if lat is None else style.brick      # (brick_share's, of the style drawn)
     _, _, hl, hw = oriented_box(ring)
     box_fill = area / max(4 * hl * hw, 1e-6)
     cls = (attrs.get("class") or "").lower()
@@ -1190,15 +1189,12 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # a home where the region has rules for them (Style.one_storey: New Zealand): a mapped house, or outside town
     # centres a plain footprint of a house's size, joined to a neighbour (its garage, the house next door) or not
     centre = cover > style.core if cover is not None else dense
-    # (not a long footprint's piece, ground_pieces': each tile has its own coverage, the pieces one building, Codex r1
-    # on #1574: a warehouse 5.1 m on one side of a tile seam, 4.2 m on the other)
-    home = style.one_storey is not None and not (part or garage or church or terminal or piece) \
-        and cls in HOME_CLASSES \
+    home = style.one_storey is not None and not (part or garage or church or terminal) and cls in HOME_CLASSES \
         and str(attrs.get("subtype") or "") in ("", "residential") \
         and 40 <= area <= HOME_MAX_M2 and (cls in HOUSE_CLASSES or not centre) \
         and not (attrs.get("_land") == "industrial" and cls in INDUSTRIAL_LAND_CLASSES)
     # the same region's other low buildings (shops, schools, sheds of industry): outside town centres, one or two storeys
-    low = style.one_storey is not None and not (home or part or garage or church or terminal or centre or piece) \
+    low = style.one_storey is not None and not (home or part or garage or church or terminal or centre) \
         and cls in NZ_LOW_CLASSES and str(attrs.get("subtype") or "") != "residential" and area >= 40
     # in a dense core small buildings are row houses even where the footprints leave gaps (Fells Point)
     row = cls in ROW_CLASSES or (not west_town and not part and not home and (
@@ -1506,7 +1502,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         elif snf >= 7 and not tall and not industrial:
             # (a pre-war tower: the stone / plaster window sheet, not the red brick: limestone, terracotta and buff
             # brick, the Empire State, Chrysler and Woolworth Buildings, Chicago's and Philadelphia's of the time)
-            if not masonry_tower and _hash01(seed, "brick") < brick_share(lat, lon) * 1.2 * ERA_BRICK.get(ep, 1.0):
+            if not masonry_tower and _hash01(seed, "brick") < region_brick * 1.2 * ERA_BRICK.get(ep, 1.0):
                 facade, band = BRICK_TINTS[int(seed * 7919) % len(BRICK_TINTS)], BAND_BRICK
             else:
                 tints = REGION_FACADE_TINTS.get(style.name, FACADE_TINTS)
@@ -1519,7 +1515,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         else:
             u_brick = _hash01(seed, "brick")
             detached = home or ((cls in HOUSE_CLASSES or (area < 260 and not shop)) and not row and neighbours == 0)
-            share = brick_share(lat, lon) * (1.15 if row else 0.35 if detached else 1.0)
+            share = region_brick * (1.15 if row else 0.35 if detached else 1.0)
             if detached and not row and style.house_brick is not None:
                 share = style.house_brick
             brick = u_brick < share * ERA_BRICK.get(ep, 1.0)
