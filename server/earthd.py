@@ -226,6 +226,9 @@ def _catchup_note(conn, on):
 
 
 # The BeamNG.Earth server list (native/serverlist behind Caddy on the project's mini PC): server_list()
+UPDATE_MOD_TOO_OLD = ("This copy of the BeamNG.Earth mod is older than the app, so it cannot say which version you "
+                      "chose. Nothing was downloaded: restart the game so it loads the current mod, or use Open "
+                      "releases page.")
 SERVER_LIST_URL = os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforever.net/servers")
 # Tile/heightmap content format (hello.format) is the layout's: 3 = v1.3.1 (2 m lattice, fixed Q,
 # 32-cell tiles), 4 = 64-cell tiles down to L-1 (farfield.CONTENT_FORMAT). A mod's hello.format is
@@ -9752,17 +9755,28 @@ class Connection:
             self.send({"type": "update", **r, "checkedDownload": True})
 
     async def update_now(self, expected_version):
-        """The update notice's "Update now": the latest release's file for this packaged app downloaded beside it and
-        checked (selfupdate.download), with update_status {state: progress | ready | error, text, done, total}."""
+        """The update notice's "Update now": the version the notice showed (expected_version, from the mod's update_now)
+        downloaded beside this app and checked (selfupdate.download), with update_status {state: progress | ready |
+        error, text, done, total, offerVersion}. A release that is no longer that version downloads nothing
+        (reason offer_changed, and the notice is offered the current one); a request without a version (a mod older
+        than this app: the launcher's --keep-mod, or a game that kept its old Lua) downloads nothing either: the
+        player was shown a version this server cannot know (Codex r1 P2-7 on #1484)."""
         import selfupdate
+        if expected_version is None:
+            self.send({"type": "update_status", "state": "error", "text": UPDATE_MOD_TOO_OLD, "reason": "mod_too_old"})
+            return
         if not isinstance(expected_version, str) or not updatesmod.parse(expected_version):
-            self.send({"type": "update_status", "state": "error", "text": selfupdate.OFFER_CHANGED})
+            self.send({"type": "update_status", "state": "error", "text": selfupdate.OFFER_CHANGED,
+                       "reason": "offer_changed",
+                       **({"offerVersion": expected_version} if isinstance(expected_version, str) else {})})
+            await self.check_update()
             return
         loop = asyncio.get_running_loop()
         last = [0.0]
 
         def status(state, text, **fields):
-            self.send({"type": "update_status", "state": state, "text": text, "offerVersion": expected_version, **fields})
+            self.send({"type": "update_status", "state": state, "text": text, "offerVersion": expected_version,
+                       **fields})
 
         def progress(done, total):
             now = time.monotonic()
@@ -9777,6 +9791,7 @@ class Connection:
                 self.s.ui_pool, lambda: selfupdate.download(self.s.net, updatesmod.local_version(), None, progress,
                                                             expected_version=expected_version))
         except selfupdate.UpdateOfferChanged as e:
+            log.info("update now: %s is no longer the latest release", expected_version)
             status("error", str(e), reason="offer_changed")
             await self.check_update()
             return
@@ -9785,7 +9800,7 @@ class Connection:
             status("error", str(e))
             return
         except Exception as e:          # never a reason to drop the connection
-            log.warning("update now: %s", type(e).__name__, e)
+            log.warning("update now: %s: %s", type(e).__name__, e)
             status("error", f"{type(e).__name__}: {e}"[:200])
             return
         log.info("update now: %s downloaded to %s", version, path)
