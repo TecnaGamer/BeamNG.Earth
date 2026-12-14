@@ -304,6 +304,22 @@ def _int(v, default=0):
     return int(x) if x is not None else default
 
 
+MAX_ROW_ID = 2 ** 53             # a runway row's id at most (an int64 index, and _int's float round trip exact)
+
+
+def _row_id(v):
+    """A runway row's id: a whole number 0..MAX_ROW_ID, else None (missing, not whole, or too large: the row is left
+    out, Codex r2 #9)."""
+    x = _num(v)
+    if x is None or x != math.floor(x) or not 0 <= x <= MAX_ROW_ID:
+        return None
+    try:
+        n = int((v or "").strip())
+    except ValueError:
+        n = int(x)                      # ("101.0": the whole number _int reads)
+    return n if 0 <= n <= MAX_ROW_ID else None
+
+
 def _flag(v):
     return (v or "").strip().lower() in ("1", "yes", "true")
 
@@ -603,6 +619,12 @@ class AirportDB:
                                       municipality=(a.get("municipality") or "").strip(),
                                       region=(a.get("iso_region") or "").strip())
         stats["airports"] = len(airports)
+        bad = [r for r in rrows if _row_id(r.get("id")) is None]
+        if bad:                         # (Codex r2 #9: an id past int64 aborted the parse, the refresh, the startup)
+            stats["skip_bad_id"] += len(bad)
+            log.warning("airports: %d runway row(s) without a usable id left out (first: %r)", len(bad),
+                        (bad[0].get("id") or "")[:40])
+            rrows = [r for r in rrows if _row_id(r.get("id")) is not None]
         rrows.sort(key=lambda r: _int(r.get("id")))
         count = Counter()
         for r in rrows:
@@ -1058,7 +1080,8 @@ class Store:
             with open(path, "rb") as f:
                 db = pickle.load(f)
             return db if isinstance(db, AirportDB) else None
-        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, TypeError, ValueError):
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, TypeError, ValueError,
+                OverflowError):         # (OverflowError: a row id past int64 in an older copy, Codex r2 #9)
             return None
 
     def _keep_parsed(self, d, db):
