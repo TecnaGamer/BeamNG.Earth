@@ -584,6 +584,9 @@ class AirportDB:
         self._cells = {}                                # in_cell memo: (key, margin, quality, closed) -> runways
         self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
         self._ids = np.array([r.id for r in self.runways], np.int64)                # ascending (runways sorted by id)
+        if len(self._ids) > 1 and not (np.diff(self._ids) > 0).all():
+            # (an older parsed copy kept every row of a repeated id: Store._parsed refuses it, Codex r2 #10)
+            raise ValueError("airports: runway ids not unique and ascending")
         self._polar = np.flatnonzero(np.abs(self._mid[:, 0]) > POLAR_LAT)          # (the pair test's polar rule)
 
     def __setstate__(self, state):
@@ -625,7 +628,16 @@ class AirportDB:
             log.warning("airports: %d runway row(s) without a usable id left out (first: %r)", len(bad),
                         (bad[0].get("id") or "")[:40])
             rrows = [r for r in rrows if _row_id(r.get("id")) is not None]
-        rrows.sort(key=lambda r: _int(r.get("id")))
+        # one row per id: the first by (id, the row's every field as text), whatever the file's order; two runways
+        # sharing an id made the id index and the group memo order-dependent (Codex r2 #10)
+        rrows.sort(key=lambda r: (_row_id(r.get("id")), sorted((str(k), str(v)) for k, v in r.items())))
+        dup = [i for i in range(1, len(rrows)) if _row_id(rrows[i].get("id")) == _row_id(rrows[i - 1].get("id"))]
+        if dup:
+            stats["skip_duplicate_id"] += len(dup)
+            log.warning("airports: %d runway row(s) repeating an id left out (first id: %d)", len(dup),
+                        _row_id(rrows[dup[0]].get("id")))
+            drop = set(dup)
+            rrows = [r for i, r in enumerate(rrows) if i not in drop]
         count = Counter()
         for r in rrows:
             ap = airports.get((r.get("airport_ident") or "").strip())
