@@ -52,6 +52,32 @@ def lon_arc(lon):
     if float(gaps[k]) <= float(u[0]) + 360.0 - float(u[-1]):      # the widest gap is across 180: no wrap
         return lo0, lo1
     return float(u[k + 1]), float(u[k])
+
+
+def _digest(groups):
+    """sha1 (12 hex) of the runway rows (every field, in the groups' and their grading order), or None for none."""
+    if not groups:
+        return None
+    rows = tuple(tuple(dataclasses.astuple(r) for r in g) for g in groups)
+    return hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
+
+
+def area_tags(grader, lat, lon):
+    """() or ("apa", GROUND_V, digest): the airport ground under the points' lat/lon box, for the keys of the items
+    built on ground() that are kept apart from the blocks (blockworker: anchor road tiles, far buildings, bridges and
+    far geometry; review F5 on #1588 unit G). The digest of every group whose ground can reach the box (AirportDB.
+    groups_in_box: a superset of the groups any batch inside the box grades by, and of the count its MAX_BOX_GROUPS
+    rule reads), so a snapshot that changes only other airports keeps the item. () with airports off (grader None)
+    and where no group reaches: those keys stay as they were."""
+    if grader is None:
+        return ()
+    lat = np.asarray(lat, np.float64)
+    lon = np.asarray(lon, np.float64)
+    if lat.size == 0:
+        return ()
+    lo0, lo1 = lon_arc(lon)
+    d = _digest(grader.db.groups_in_box(float(np.min(lat)), lo0, float(np.max(lat)), lo1))
+    return () if d is None else ("apa", GROUND_V, d)
 # Markings as road-tile chunks (roads.build_tile's format; the road mesh draws them like the lane lines)
 MARK_PIECE_M = 50.0         # strokes cut into pieces this long, each in the tile of its midpoint
 MARK_NODE_M = 10.0          # ... with a node this often (they follow the graded ground)
@@ -98,11 +124,7 @@ class AirportGrader:
         k = (int(key[0]), int(key[1]), int(key[2]))
         if k in self._tags:
             return self._tags[k]
-        groups = self.db.groups_in_cell(k)
-        d = None
-        if groups:
-            rows = tuple(tuple(dataclasses.astuple(r) for r in g) for g in groups)
-            d = hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
+        d = _digest(self.db.groups_in_cell(k))
         if len(self._tags) >= TAGS_KEPT:
             self._tags.clear()
         self._tags[k] = d

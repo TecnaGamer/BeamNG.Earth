@@ -784,24 +784,29 @@ class AirportDB:
     def groups_in_box(self, la0, lo0, la1, lo1, min_quality="derived", include_closed=False, cap=None):
         """The grading groups whose ground can reach the lat/lon box (west lo0 to east lo1; lo1 < lo0 crosses the
         antimeridian), each whole, ordered by their first runway's id: the groups of every selected runway whose
-        midpoint lies in the box grown by BOX_GROW_M + the longest half runway (one latitude band, then a longitude
-        mask; every longitude near a pole). A superset of what the box's cells give (groups_in_cell): a group found
-        where its ground does not reach changes no bit (airportgrade). For a batch over too many map cells (a far
-        tile, #1588 Codex r1 #3). None when more than cap groups."""
+        midpoint lies in the box grown by its half length + BOX_GROW_M (a latitude band by the longest, then each
+        runway's own latitude and longitude reach; every longitude near a pole). A superset of what the box's cells
+        give (groups_in_cell): a group found where its ground does not reach changes no bit (airportgrade). For a
+        batch over too many map cells (a far tile, #1588 Codex r1 #3) and the far items' area tag
+        (airportgrade.area_tags). None when more than cap groups."""
         la0, la1 = sorted((float(la0), float(la1)))
-        dlat = math.degrees((self._half_max + BOX_GROW_M) / EARTH_R) * 1.001 + 1e-9
+        deg = math.degrees(1.0 / EARTH_R) * 1.001                   # degrees of latitude per metre, with a margin
+        dlat = (self._half_max + BOX_GROW_M) * deg + 1e-9
         i0 = int(np.searchsorted(self._mid_lat, la0 - dlat, side="left"))
         i1 = int(np.searchsorted(self._mid_lat, la1 + dlat, side="right"))
-        c = self._mid_order[i0:i1]
-        top = max(abs(la0), abs(la1)) + dlat
+        c = np.sort(self._mid_order[i0:i1])
+        c = c[self._select(min_quality, include_closed)[c]]           # (finite lengths only past here)
+        dl = (self._half[c] + BOX_GROW_M) * deg + 1e-9              # (each runway's own reach)
+        lat = self._mid[c, 0]
+        keep = (lat >= la0 - dl) & (lat <= la1 + dl)
+        top = max(abs(la0), abs(la1)) + dl
         width = (float(lo1) - float(lo0)) % 360.0
-        if top < 89.0:
-            dlon = dlat / dmath.cos(math.radians(top))
-            if width + 2 * dlon < 360.0:
-                c = c[((self._mid[c, 1] - (float(lo0) - dlon)) % 360.0) <= width + 2 * dlon]
-        sel = self._select(min_quality, include_closed)
+        polar = top >= 89.0
+        dlon = dl / dnp.cos(np.radians(np.where(polar, 0.0, top)))
+        lon_ok = ((self._mid[c, 1] - (float(lo0) - dlon)) % 360.0) <= width + 2 * dlon
+        keep &= polar | (width + 2 * dlon >= 360.0) | lon_ok
         seen, out = set(), []
-        for i in np.sort(c[sel[c]]).tolist():
+        for i in c[keep].tolist():
             rw = self.runways[i]
             if rw.id in seen:
                 continue
