@@ -728,15 +728,15 @@ class ElsewhereParityTest(unittest.TestCase):
             self.assertEqual(got, want, rev)
 
     def test_new_zealand_porch_is_devs(self):
-        """Codex r1-r3 on #1574 S1: lowering the porch roof under a wide eave crossed the door or the house's roof
-        three times over; the porch is dev's everywhere, New Zealand's wide-eaved houses too."""
+        """Codex r1-r4 on #1574 S1: a porch under a wide eave crossed the door or the house's roof; New Zealand's houses
+        without wide eaves have dev's porch, byte for byte (its shape)."""
         n = 0
-        for k in range(200):
+        for k in range(800):
             s = bld.plan(rect(0, 0, 8, 12), {"class": "house", "roof_shape": ("gabled", "hipped", "half-hipped",
                                                                                "skillion")[k % 4],
                                              "height": (4.6, 5.0, 5.3, 5.6, 6.0)[k % 5], "seed_id": f"porch-{k}"},
                          0, -41.31, 174.78)
-            if not (s.porch and s.eave):
+            if not s.porch or s.eave:     # (wide-eaved houses have none: test_a_wide_eaved_house_has_no_porch)
                 continue
             ring = bld.drawn_ring(s)
             edges = [float(np.hypot(*(ring[(i + 1) % len(ring)] - ring[i]))) for i in range(len(ring))]
