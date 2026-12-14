@@ -538,7 +538,8 @@ def child(a):
             airportsmod.Store(a.cache, netfetch.Fetcher(offline=False)).load()
         except Exception as ex:
             print(f"{name}: airports: {type(ex).__name__}: {ex}", flush=True)
-    initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None,
+                True)
     (bw.init_late if a.retry else bw.init)(*initargs)      # (a retry: a process of the late pool, its own run)
     frame = geodesy.EnuFrame(place["lat"], place["lon"])
     h = float(place["plan_half_m"])

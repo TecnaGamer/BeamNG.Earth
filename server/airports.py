@@ -1161,6 +1161,140 @@ class Store:
                 pass
 
 
+# --- one snapshot per run (#1588 unit G design3) -----------------------------------------------------------------
+# Airport availability is a per-RUN constant. The server's main process loads the snapshot before any worker pool
+# exists (load_for_run, at most RUN_LOAD_S: past it, or on any failure, the run has no airports, dev's airports-off
+# keys; a cold download goes on in its thread for the next run) and writes the runways it loaded ONCE to a file of its
+# own run (write_run); every pool's init args carry its path and sha256, and a worker grades on exactly those rows or
+# does not start (blockworker.load_airports). No other process writes or prunes the file: the weekly refresh
+# (start_refresh, a background thread) changes only the copy the NEXT run loads.
+RUN_LOAD_S = 20.0               # s: the longest a start waits for the snapshot (the user, 2026-12-14)
+RUN_READ_TRIES = 3              # a worker's read of the run file (a Windows sharing violation: tried again)
+RUN_READ_WAIT_S = 0.5
+_RUN_NAME = re.compile(r"^(\d+)-(\d+)\.pickle(\.tmp)?$")
+
+
+def run_dir(cache_dir):
+    return os.path.join(cache_dir, "airports", "run")
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_run(cache_dir, db):
+    """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>.pickle (atomically;
+    removed at exit). Returns (path, sha256 hex); raises OSError when it cannot be written."""
+    import atexit
+    import pickle
+    d = run_dir(cache_dir)
+    os.makedirs(d, exist_ok=True)
+    body = pickle.dumps(db, protocol=pickle.HIGHEST_PROTOCOL)
+    path = os.path.join(d, f"{os.getpid()}-{int(time.time())}.pickle")
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(body)
+        os.replace(tmp, path)
+    except OSError:
+        _remove(tmp)
+        raise
+    atexit.register(_remove, path)
+    return path, hashlib.sha256(body).hexdigest()
+
+
+def read_run(path, sha):
+    """The AirportDB write_run wrote to path. Raises OSError (unreadable), ValueError (its sha256 is not sha) or
+    TypeError (not an AirportDB)."""
+    import pickle
+    for i in range(RUN_READ_TRIES):
+        try:
+            with open(path, "rb") as f:
+                body = f.read()
+            break
+        except OSError:
+            if i + 1 == RUN_READ_TRIES:
+                raise
+            time.sleep(RUN_READ_WAIT_S)
+    if hashlib.sha256(body).hexdigest() != sha:
+        raise ValueError(f"{path}: not the run's file (sha256 differs)")
+    db = pickle.loads(body)
+    if not isinstance(db, AirportDB):
+        raise TypeError(f"{path}: {type(db).__name__}, not an AirportDB")
+    return db
+
+
+def sweep_runs(cache_dir):
+    """Run files (and their temp files) of processes that no longer run: a server that ended without its atexit."""
+    import xproc
+    d = run_dir(cache_dir)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        m = _RUN_NAME.match(n)
+        if m and not xproc.alive(int(m.group(1))):
+            _remove(os.path.join(d, n))
+
+
+def start_refresh(store):
+    """The weekly refresh, in a background thread (never at start-up: a bad network held the start for minutes):
+    when the pointer's copy is REFRESH_S old and no attempt failed in the last RETRY_S. The new copy is the NEXT run's;
+    a failure is logged and kept in the pointer (Store.refresh). Returns the thread, or None when none is due."""
+    p = store.pointer()
+    now = store.wall()
+    if p is None or now - p.get("checked", p.get("downloaded", 0)) < REFRESH_S or (
+            p.get("error") and now - p.get("attempt", 0) < RETRY_S):
+        return None
+
+    def work():
+        try:
+            with netfetch.stale_ok(True):
+                store.refresh(kind="background", force=True)
+        except Exception as e:
+            log.warning("airports: refresh failed (%s); the copy in use stays (the next run tries again)", e)
+    t = threading.Thread(target=work, daemon=True, name="airports-refresh")
+    t.start()
+    return t
+
+
+def load_for_run(cache_dir, fetcher, deadline_s=RUN_LOAD_S):
+    """The server's main process, before any worker pool: (the snapshot's AirportDB, (run file path, sha256)), or
+    (None, False): no airports for this run (no copy and no download within deadline_s, any load failure, the run file
+    not written). The workers' init args take the second item."""
+    sweep_runs(cache_dir)
+    store = Store(cache_dir, fetcher)
+    got = {}
+
+    def work():
+        try:        # (no refresh here: an existing copy is used whatever its age, start_refresh renews it)
+            got["db"] = store.load(max_age=float("inf"))
+        except Exception as e:
+            got["error"] = e
+    t = threading.Thread(target=work, daemon=True, name="airports-load")
+    t.start()
+    t.join(deadline_s)
+    if t.is_alive():
+        log.warning("airports: the runway table was not ready in %.0f s: no runway grading this run (its download "
+                    "goes on for the next run)", deadline_s)
+        return None, False
+    if "error" in got:
+        log.warning("airports: no runway grading this run (%s: %s)", type(got["error"]).__name__, got["error"])
+        return None, False
+    db = got["db"]
+    try:
+        run = write_run(cache_dir, db.lean())
+    except OSError as e:
+        log.warning("airports: no runway grading this run (the run's file: %s)", e)
+        return None, False
+    start_refresh(store)
+    return db, run
+
+
 # --- CLI ----------------------------------------------------------------------------------------
 def runway_row(rw, dist=None):
     return {"key": rw.key, "airport": rw.airport_ident, "name": rw.airport_name, "type": rw.airport_type,

@@ -2531,7 +2531,7 @@ class AirportTagTest(unittest.TestCase):
         import blockworker
         db = self.world()
         with mock.patch.object(airports.Store, "load", lambda s, **kw: db):
-            g = blockworker.load_airports(self.dir, self.dem)
+            g = blockworker.load_airports(self.dir, self.dem, blockworker.AIRPORTS_POINTER)
         self.assertIsNotNone(g)
         self.assertFalse(hasattr(self.ag_mod, "ACTIVE"))
 

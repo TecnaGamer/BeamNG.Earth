@@ -161,8 +161,8 @@ class _State:
         _railways.COARSE_AT = self.dem.coarse_at
         # (and no separation in the ground under a rail bridge: railways.flat_rail_crossing)
         _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
-        # runways graded in (--airports on): the copy the server loaded (airports: its generation, or True: the
-        # pointer's), never refreshed here
+        # runways graded in (--airports on): the rows the server loaded (airports: its run file, or AIRPORTS_POINTER: the
+        # pointer's copy, tools), never refreshed here; False: none
         self.airports = load_airports(cache_dir, self.dem, airports) if airports else None
         md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
         if md is not None:
@@ -282,23 +282,33 @@ SIGNALS_MARGIN_M = 60.0         # m around a road tile its junctions' mapped tra
 WATER_BED_M = 0.05           # ground carved deeper than this under the water gets the bed layer (MUD)
 
 
-def load_airports(cache_dir, dem, gen=True):
-    """An airportgrade.AirportGrader over the OurAirports copy in the cache (no download). gen: the generation the
-    run's main process loaded (earthd passes Store.loaded_gen in the init args): exactly that one (Store.load_gen), or
-    when it cannot be loaded it raises (its pool is made again: never ground on other rows than its siblings'). gen True (a caller with no run
-    generation): the copy the pointer names, None when there is none."""
+AIRPORTS_POINTER = "pointer"     # load_airports' mode for tools: the copy the pointer names (dev's), None without one
+
+
+def load_airports(cache_dir, dem, airports):
+    """An airportgrade.AirportGrader over the run's airport rows (no download). airports: the run file earthd's main
+    process wrote, (path, sha256) (airports.write_run, in every pool's init args): exactly those rows, or the worker
+    does not start (an ERROR line and the exception: its pool is made again, never ground on other rows than its
+    siblings', never an automatic 'off'); or AIRPORTS_POINTER (tools with no run file): the copy the pointer names,
+    None with a warning when there is none. Any other value is no mode: ValueError (#1588 unit G design3)."""
     import airportgrade
     import airports as airportsmod
-    store = airportsmod.Store(cache_dir, netfetch.Fetcher(offline=True))
-    try:
-        db = store.load(max_age=float("inf")) if gen is True else store.load_gen(gen)
-    except (airportsmod.AirportsUnavailable, OSError, ValueError) as e:
-        if gen is True:
+    if isinstance(airports, tuple) and len(airports) == 2 and all(isinstance(v, str) for v in airports):
+        try:
+            db = airportsmod.read_run(*airports)
+        except (OSError, ValueError, TypeError) as e:
+            log.error("airports: this worker cannot read the run's runway file %s (%s: %s): it does not start",
+                      airports[0], type(e).__name__, e)
+            raise
+        return airportgrade.AirportGrader(db, dem)          # (main's lean copy: runways only)
+    if isinstance(airports, str) and airports == AIRPORTS_POINTER:
+        try:
+            db = airportsmod.Store(cache_dir, netfetch.Fetcher(offline=True)).load(max_age=float("inf"))
+        except (airportsmod.AirportsUnavailable, OSError, ValueError) as e:
             log.warning("airports: no runway grading (%s)", e)
             return None
-        log.error("airports: this worker cannot load the run's snapshot %s (%s): it does not start", gen, e)
-        raise
-    return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
+        return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
+    raise ValueError(f"airports: {airports!r} is no mode (a run file (path, sha256) or blockworker.AIRPORTS_POINTER)")
 
 
 def _rss_mb():

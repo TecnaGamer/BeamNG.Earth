@@ -29,7 +29,7 @@ lat, lon = float(args[0]), float(args[1])
 rad = int(args[2]) if len(args) > 2 else 3
 name = args[3] if len(args) > 3 else f"{lat:.3f},{lon:.3f}"
 revisit.ON = False
-bw._s = bw._State(os.path.expanduser("~/.cache/beamng-earth"), True, True, True, True, True, True, True)
+bw._s = bw._State(os.path.expanduser("~/.cache/beamng-earth"), True, True, True, True, True, bw.AIRPORTS_POINTER, True)
 total = [0, 0]
 real = fast._ef.dirsign_place
 

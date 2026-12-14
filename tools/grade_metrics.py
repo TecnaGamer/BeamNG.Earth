@@ -50,7 +50,7 @@ def main():
     a = ap.parse_args()
 
     import blockworker
-    blockworker.init(a.cache_dir, a.offline, True, True, True, True, queue.Queue(), 30, True, True)
+    blockworker.init(a.cache_dir, a.offline, True, True, True, True, queue.Queue(), 30, blockworker.AIRPORTS_POINTER, True)
     import dem as demmod
     import grading
     import grademetrics as gm
