@@ -545,7 +545,8 @@ class PinnedSnapshotTest(unittest.TestCase):
         with self.assertLogs("earthd.blockworker", "WARNING"):
             g = blockworker.load_airports(self.tmp.name, dem, "20261206T000000Z-gone")
         self.assertIsNotNone(g, "not None: None grades on the bare DEM")
-        self.assertIsInstance(g, airportgrade.Unloaded)
+        self.assertIsInstance(g, airportgrade.AirportGrader)
+        self.assertTrue(g.unloaded)
         la = np.array([45.0, 45.001])
         lo = np.array([7.0, 7.001])
         z = dem.sample(la, lo, 15)
@@ -564,6 +565,71 @@ class PinnedSnapshotTest(unittest.TestCase):
         tag = airportgrade.area_tags(g, la, lo)
         self.assertEqual(tag[:2], ("apa", airportgrade.GROUND_V), "a key no loaded worker's item has")
         self.assertNotEqual(tag, airportgrade.area_tags(airportgrade.AirportGrader(one_runway(45.0, 7.0), dem), la, lo))
+
+    def test_unloaded_is_a_mode_that_loads_later(self):
+        """Codex r2 #6: a worker whose snapshot read failed is not left bare for good. Its grader is ONE object in an
+        unloaded mode: every read faults and counts a short read (short_reads), and a read SHORT_RETRY_S after the
+        last try loads the generation again; once it does, the same object grades (whole) and runs its on_replan
+        hooks once."""
+        import airports
+        import blockworker
+        db = one_runway(45.0, 7.0)
+        dem = PlaneDem()
+        fails = [True]
+        t = [1000.0]
+
+        def load_gen(s, gen):
+            if fails[0]:
+                raise airports.AirportsUnavailable("not yet")
+            return db
+        la = np.array([45.0, 45.0005, 45.02])
+        lo = np.array([7.0, 7.0005, 7.02])
+        z = dem.sample(la, lo, 15)
+        want = airportgrade.AirportGrader(db.lean(), dem).apply(la, lo, z)
+        with mock.patch.object(airports.Store, "load_gen", load_gen), \
+                mock.patch.object(airportgrade, "_clock", lambda: t[0]):
+            with self.assertLogs("earthd.blockworker", "WARNING"):
+                g = blockworker.load_airports(self.tmp.name, dem, "20261206T000000Z-abc")
+            hooks = []
+            g.on_replan.append(lambda: hooks.append(1))
+            n0 = airportgrade.short_reads()
+            with revisit.scope() as b:
+                np.testing.assert_array_equal(g.apply(la, lo, z), z)
+            self.assertFalse(b.inputs_complete)
+            self.assertEqual(airportgrade.short_reads(), n0 + 1)
+            fails[0] = False
+            t[0] += 10.0                                # too soon: no try
+            with revisit.scope() as b:
+                np.testing.assert_array_equal(g.apply(la, lo, z), z)
+            self.assertFalse(b.inputs_complete)
+            self.assertTrue(g.unloaded)
+            t[0] += airportgrade.demmod.SHORT_RETRY_S + 1
+            n1 = airportgrade.short_reads()
+            with revisit.scope() as b:
+                got = g.apply(la, lo, z)
+            self.assertTrue(b.inputs_complete, "loaded: whole")
+            self.assertFalse(g.unloaded)
+            self.assertEqual(airportgrade.short_reads(), n1)
+            np.testing.assert_array_equal(got, want)
+            self.assertEqual(hooks, [1])
+            self.assertEqual(airportgrade.area_tags(g, la, lo),
+                             airportgrade.area_tags(airportgrade.AirportGrader(db.lean(), dem), la, lo))
+
+    def test_a_short_entry_counts_a_short_read(self):
+        """A group planned on a short DEM read counts a short read for each later read (blockworker._build's flag)."""
+        db = one_runway(45.0, 7.0)
+        dem = PlaneDem()
+        g = airportgrade.AirportGrader(db, dem)
+        la, lo = np.array([45.0]), np.array([7.0])
+        g.apply(la, lo, dem.sample(la, lo, 15))
+        key = next(iter(g._plans))
+        p, s, _ = g._plans[key]
+        g._plans[key] = (p, s, airportgrade._clock())     # (as _plan keeps a pair read short)
+        n0 = airportgrade.short_reads()
+        with revisit.scope() as b:
+            g.apply(la, lo, dem.sample(la, lo, 15))
+        self.assertFalse(b.inputs_complete)
+        self.assertEqual(airportgrade.short_reads(), n0 + 1)
 
     def test_earthd_passes_the_generation(self):
         """Static: earthd's main_async loads the airports before any worker pool is made and passes its generation in
