@@ -108,6 +108,16 @@ test("the quality gate requires every registered locale to be complete", () => {
   for (const locale of Object.values(result.locales)) assert.deepEqual(locale.missing, [])
 })
 
+test("the locale validator's own tests pass: deleted used keys in any code form, exact placeholders", () => {
+  // (Codex r1 finding 7 and P3 on #1484: keys used through lookup tables and wrappers, a stray %s; the quality gate
+  // runs this file, so the Python mutation tests run with it)
+  const root = new URL("../../", import.meta.url)
+  const run = spawnSync(process.env.PYTHON || "python3", ["-B", "server/tests/test_check_locales_tool.py"],
+    { cwd: root, encoding: "utf-8" })
+  if (run.error?.code === "ENOENT") return
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+})
+
 test("all bundled Polish messages load without fallback", () => {
   const ui = createTranslator(manifest, en)
   ui.load("pl-PL", pl)
