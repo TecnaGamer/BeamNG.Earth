@@ -2764,9 +2764,9 @@ function M._updateNoticeCopy(info)
       or 'BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current)
     copy = { revision = i18n.revision, latest = info.latest, current = info.current, dev = info.dev,
       release = i18n.critical(info.dev and 'update.devAvailable' or 'update.available', versions, fallback),
-      update = i18n.critical('update.now', nil, 'Update now') .. '###bngeUpdateNow',
-      releases = i18n.critical('update.openReleases', nil, 'Open releases page') .. '###bngeReleasePage',
-      dismiss = i18n.critical('update.dismiss', nil, 'Dismiss') .. '###bngeUpdateDismiss',
+      update = i18n.label('update.now', nil, 'Update now') .. '###bngeUpdateNow',
+      releases = i18n.label('update.openReleases', nil, 'Open releases page') .. '###bngeReleasePage',
+      dismiss = i18n.label('update.dismiss', nil, 'Dismiss') .. '###bngeUpdateDismiss',
       checking = i18n.critical('update.checking', nil, 'Asking GitHub...') }
     M._updateNoticeCache = copy
   end

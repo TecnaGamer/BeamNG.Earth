@@ -392,6 +392,14 @@ function M.critical(key, params, fallback)
   return text
 end
 
+-- A critical ImGui widget label: ImGui hides everything after '##' (and '###') as the widget's id, and ours appends its
+-- own '###id', so a translation holding the delimiter would hide the disclosure or the action: English instead.
+function M.label(key, params, fallback)
+  local text = M.critical(key, params, fallback)
+  if text ~= fallback and text:find('##', 1, true) then return fallback end
+  return text
+end
+
 function M.report()
   init()
   diagnostics = true

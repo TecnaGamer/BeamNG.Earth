@@ -295,7 +295,7 @@ function M.draw(imgui)
   if not w then return end
   im.SetNextWindowSize(im.ImVec2(620, 560), im.Cond_FirstUseEver)
   local keep = im.BoolPtr(true)
-  if im.Begin(i18n.critical('report.upload.window', nil, 'Send this report to the BeamNG.Earth developers') .. '###bngeSend', keep, 0) then
+  if im.Begin(i18n.label('report.upload.window', nil, 'Send this report to the BeamNG.Earth developers') .. '###bngeSend', keep, 0) then
     local d = w.data or {}
     local st = status[w.name]
     wrapped(i18n.critical('report.upload.privacy', nil, M.PRIVACY))
@@ -307,7 +307,7 @@ function M.draw(imgui)
       w.shot = checkbox(string.format('Screenshot (%.0f KB)##bngeSendShot', (size(w.dir, 'screenshot.jpg') or 0) / 1024), w.shot)
     end
     local loc = d.lat and string.format('%.5f, %.5f', d.lat, d.lon) or 'none'
-    w.exact = checkbox(i18n.critical('report.upload.position', { location = loc }, 'Exact location: ' .. loc) .. '###bngeSendLoc', w.exact)
+    w.exact = checkbox(i18n.label('report.upload.position', { location = loc }, 'Exact location: ' .. loc) .. '###bngeSendLoc', w.exact)
     if not w.exact and d.lat then
       wrapped(string.format('  Rounded to about 1 km instead: %.2f, %.2f (the map ids, street names and the roads and '
         .. 'buildings near the spot are left out too). The screenshot can still show where you are.', d.lat, d.lon))
@@ -338,12 +338,12 @@ function M.draw(imgui)
       wrapped(i18n.t('report.upload.background', nil, 'It is kept and sent in the background (also after a restart): you can close this window.'))
     else
       if st and st.state == 'failed' then wrapped(i18n.t('report.upload.failed', { error = tostring(st.text or '') }, 'Not sent: ' .. tostring(st.text or ''))) end
-      if im.Button(st and st.state == 'failed' and i18n.critical('report.upload.retry', nil, 'Try again') .. '###bngeSendGo' or i18n.critical('report.upload.action', nil, 'Send') .. '###bngeSendGo') then send(w) end
+      if im.Button(st and st.state == 'failed' and i18n.label('report.upload.retry', nil, 'Try again') .. '###bngeSendGo' or i18n.label('report.upload.action', nil, 'Send') .. '###bngeSendGo') then send(w) end
       im.SameLine()
     end
     if im.Button(i18n.t('report.folder', nil, 'Open folder') .. '###bngeSendDir') then pcall(Engine.Platform.exploreFolder, '/' .. w.dir) end
     im.SameLine()
-    if im.Button(i18n.critical('report.close', nil, 'Close') .. '###bngeSendClose') then win = nil end
+    if im.Button(i18n.label('report.close', nil, 'Close') .. '###bngeSendClose') then win = nil end
   end
   im.End()
   if not keep[0] then win = nil end
