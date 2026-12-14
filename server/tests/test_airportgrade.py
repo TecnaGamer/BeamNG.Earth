@@ -822,5 +822,161 @@ class NonAuthoritativeBlockTest(unittest.TestCase):
         self.assertNotIn(key, s.roads_rebuild)
 
 
+class SessionMemoWithholdTest(unittest.TestCase):
+    """Codex r2 #6d (review finding 4; coordinator's call): a geotile result built on SHORT AIRPORT ground (the
+    thread's airportgrade.short_reads() moved) is withheld: the server returns None ("not at hand yet", the trackers
+    ask again) and keeps no memo; it is built again only once SHORT_RETRY_S passed or the server's grader planned
+    again (on_replan). A result short for any other reason (a DEM tile missing) is served and memoised as on dev, so a
+    place whose DEM stays short does not lose its turbines, plants, traffic and far buildings for good."""
+
+    @staticmethod
+    def _short():
+        airportgrade._short_read()
+
+    def test_far_geo_marks_a_short_airport_build(self):
+        import tempfile
+        from types import SimpleNamespace
+        import blockworker
+        for read, marked in ((self._short, True), (lambda: revisit.fault(here=True), False), (lambda: None, False)):
+            def build(*a, read=read):
+                read()
+                return {"pivot": 0.0}, {}, 0
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=tmp, airports=None)), \
+                    mock.patch.object(blockworker, "_far_geo_build", build), \
+                    mock.patch.object(blockworker, "_md_versions", lambda *a: ()), \
+                    mock.patch.object(blockworker, "_airport_area", lambda *a: ()), \
+                    mock.patch.object(blockworker, "_content_hash", lambda *a: "h"), \
+                    mock.patch.object(revisit, "key", lambda *a: "k"), \
+                    mock.patch.object(revisit, "load", lambda *a: None), \
+                    mock.patch.object(revisit, "ON", False):
+                got = blockworker.far_geo("bldsky", 100, 200, 12, tmp, "v")
+            self.assertIsNotNone(got)
+            self.assertIs(isinstance(got, blockworker.AirShort), marked)
+            self.assertEqual(tuple(got)[1], 0)
+
+    def test_traffic_geo_marks_a_short_airport_build(self):
+        from types import SimpleNamespace
+        import blockworker
+        import distanttraffic
+        for read, marked in ((self._short, True), (lambda: revisit.fault(here=True), False)):
+            def tile(md, gx, gy, elev, *a, **k):
+                elev(45.0, 7.0)
+                return {"paths": []}
+            with mock.patch.object(blockworker, "_s", SimpleNamespace(md=object(), surface=None, widths=None,
+                                                                      dem=SimpleNamespace(sample=lambda *a: 0.0))), \
+                    mock.patch.object(blockworker, "ground", lambda f, la, lo, z, read=read: (read(), z)[1]), \
+                    mock.patch.object(distanttraffic, "tile", tile), \
+                    mock.patch.object(distanttraffic, "write", lambda *a: ("v/t.json", 0, (45.0, 7.0), 0.0)):
+                got = blockworker.traffic_geo(1, 2, 12, "out", "v")
+            self.assertIs(isinstance(got, blockworker.AirShort), marked)
+
+    def _server(self, results):
+        import concurrent.futures
+        import shutil
+        import tempfile
+        from types import SimpleNamespace
+        import earthd
+        s = earthd.Server.__new__(earthd.Server)
+        s.out_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, s.out_dir, True)
+        s.vfs_dir, s.mapdata, s.sid = "v", object(), 1
+        s.geo_rules = lambda *a: (False, True, False, None, None, 12)
+        calls = []
+
+        def submit(fn, *a):
+            calls.append(fn.__name__)
+            f = concurrent.futures.Future()
+            f.set_result(results.pop(0))
+            return f
+        s.far_bld_pool = SimpleNamespace(submit=submit)
+        return s, calls
+
+    def test_far_geo_withheld_then_built_again(self):
+        import blockworker
+        import earthd
+        whole = ("v/far.json", 3, (45.0, 7.0), 0.0, {})
+        s, calls = self._server([blockworker.AirShort(whole), whole])
+        open(f"{s.out_dir}/far.json", "w").close()
+        self.assertIsNone(earthd.Server.build_far_geo(s, "bldsky", 1, 2))
+        self.assertEqual(s.__dict__.get("_far_geo_done", {}), {}, "a short airport result is not memoised")
+        self.assertIsNone(earthd.Server.build_far_geo(s, "bldsky", 1, 2))
+        self.assertEqual(len(calls), 1, "withheld: not built again before SHORT_RETRY_S")
+        earthd.Server._air_replanned(s)            # the grader planned again (on_replan): due at once
+        self.assertEqual(earthd.Server.build_far_geo(s, "bldsky", 1, 2), whole)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(earthd.Server.build_far_geo(s, "bldsky", 1, 2), whole, "whole: memoised")
+        self.assertEqual(len(calls), 2)
+
+    def test_traffic_geo_withheld_until_due(self):
+        import blockworker
+        import earthd
+        whole = ("v/t.json", 0, (45.0, 7.0), 0.0)
+        s, calls = self._server([blockworker.AirShort(whole), whole])
+        open(f"{s.out_dir}/t.json", "w").close()
+        self.assertIsNone(earthd.Server.build_traffic_geo(s, 1, 2))
+        self.assertIsNone(earthd.Server.build_traffic_geo(s, 1, 2))
+        self.assertEqual(len(calls), 1)
+        for k in s._air_held:                       # SHORT_RETRY_S passed
+            s._air_held[k] = 0.0
+        self.assertEqual(earthd.Server.build_traffic_geo(s, 1, 2), whole)
+        self.assertEqual(s._traffic_geo_done, {(1, 2, False): whole})
+
+    def _local(self, read):
+        from types import SimpleNamespace
+        import earthd
+        s, _calls = self._server([])
+        s.mapdata = None
+        s.dem = SimpleNamespace(sample=lambda la, lo, zoom: 0.0)
+        s.ground = lambda frame, la, lo, z: (read(), z)[1]
+        return s, earthd
+
+    def test_turbines_withheld_only_when_short_of_airports(self):
+        from types import SimpleNamespace
+        import earthd
+        import geotiles
+        import windturbines
+        gx, gy = geotiles.tile_of(45.0, 7.0, earthd.TURBINE_Z)
+        clat, clon = geotiles.info(gx, gy, earthd.TURBINE_Z)[:2]
+        feats = [SimpleNamespace(lat=clat, lon=clon)]
+        for read, held in ((self._short, True), (lambda: revisit.fault(here=True), False)):
+            s, _ = self._local(read)
+            with mock.patch.object(windturbines, "near", lambda *a: feats), \
+                    mock.patch.object(windturbines, "keep", lambda fs, built: fs), \
+                    mock.patch.object(windturbines, "rows_for_features",
+                                      lambda frame, fs, elev, collide: [{"z": elev(f.lat, f.lon)} for f in fs]):
+                got = earthd.Server.build_turbines_geo(s, gx, gy)
+                if held:
+                    self.assertIsNone(got)
+                    self.assertEqual(s.__dict__.get("_turbines_geo_done", {}), {})
+                    s.ground = lambda frame, la, lo, z: z         # loaded now, but not due yet
+                    self.assertIsNone(earthd.Server.build_turbines_geo(s, gx, gy))
+                    earthd.Server._air_replanned(s)
+                    got = earthd.Server.build_turbines_geo(s, gx, gy)
+                self.assertIsNotNone(got)
+                self.assertEqual(len(s._turbines_geo_done), 1)
+
+    def test_plants_withheld_only_when_short_of_airports(self):
+        from types import SimpleNamespace
+        import earthd
+        import geotiles
+        import powerplants
+        gx, gy = geotiles.tile_of(45.0, 7.0, earthd.PLANT_Z)
+        clat, clon = geotiles.info(gx, gy, earthd.PLANT_Z)[:2]
+        for read, held in ((self._short, True), (lambda: revisit.fault(here=True), False)):
+            s, _ = self._local(read)
+            with mock.patch.object(powerplants, "stream_plants", lambda *a, **k: [SimpleNamespace(lat=clat, lon=clon)]), \
+                    mock.patch.object(powerplants, "geotile_rows",
+                                      lambda frame, ps, elev: [{"z": elev(p.lat, p.lon)} for p in ps]):
+                got = earthd.Server.build_plants_geo(s, gx, gy)
+            self.assertIs(got is None, held)
+            self.assertEqual(len(s.__dict__.get("_plants_geo_done", {})), 0 if held else 1)
+
+    def test_the_server_grader_clears_the_held_results(self):
+        import inspect
+        import earthd
+        self.assertIn("on_replan.append(self._air_replanned)", inspect.getsource(earthd.Server.__init__))
+
+
 if __name__ == "__main__":
     unittest.main()
