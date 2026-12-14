@@ -2193,10 +2193,16 @@ def _porch(m, spec, base, mat_idx):
     D = PORCH_DEPTH_M
     _box(m, c + out * (D / 2), d, w / 2, D / 2, base - 0.3, base + PORCH_DECK_M, white)              # deck
     top = base + PORCH_DECK_M + PORCH_H_M
-    if spec.eave:       # (its roof under the eave's edge, not through it)
-        edge_z = base + float(spec.height or 0.0) - spec.eave * dmath.tan(math.radians(roof_pitch(spec)))
-        # (never down across the front door: a low eave's edge is under it, the porch roof then meets the eave)
-        top = min(top, max(edge_z - 0.25, base + PORCH_DECK_M + DOOR_H_M + PORCH_DOOR_CLEAR_M))
+    if spec.eave:
+        # its roof under the wide eave's edge, not through it, where that leaves the front door clear; else over the
+        # eave's whole slope (from the wall's top: dev's height, or just over the wall), neither through the door nor
+        # through the house's roof (Codex r1/r2 on #1574)
+        wall_z = base + float(spec.height or 0.0)
+        under = wall_z - spec.eave * dmath.tan(math.radians(roof_pitch(spec))) - 0.25
+        if under >= base + PORCH_DECK_M + DOOR_H_M + PORCH_DOOR_CLEAR_M:
+            top = min(top, under)
+        else:
+            top = max(top, wall_z + 0.02)
     for t in (-w / 2 + 0.15, 0.0, w / 2 - 0.15):                                                   # posts
         _box(m, c + d * t + out * (D - 0.15), d, 0.08, 0.08, base + PORCH_DECK_M, top, white)
     roof = mat_idx[spec.roof_mat] if spec.roof_mat else white
