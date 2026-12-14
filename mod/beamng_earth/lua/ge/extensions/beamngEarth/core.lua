@@ -4080,7 +4080,7 @@ function M.serverHello()
   return c
 end
 
--- The optional APIs the connected app answers (its hello's apiCaps; nil before a hello and after a disconnect).
+-- The optional APIs the connected app answers (its hello's apiCaps; nil before a first hello). Kept across a disconnect: api.lua hides them until the current transport's hello is in (net.isReady).
 function M.apiCaps()
   if not M._apiCaps then return nil end
   local c = {}
