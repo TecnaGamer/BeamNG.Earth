@@ -5,7 +5,8 @@
     python server/tests/drivability.py --baseline [NAME ...]  # the baseline's scores, without measuring
     python server/tests/drivability.py --json [NAME ...]      # one JSON line per site
     python server/tests/drivability.py --update [NAME ...]    # write those sites' measurements to the baseline
-    (--jobs N or BNE_DRIVE_JOBS: sites measured at once, each in its own process; default: one per CPU)
+    (--jobs N or BNE_DRIVE_JOBS: sites measured at once at the most, each in its own process; default: one per CPU;
+    never more than the commit memory free when the run starts holds, SITE_COMMIT_GB a site: site_jobs, #564)
     (--timeout S or BNE_DRIVE_TIMEOUT: the run's limit in seconds, TIMEOUT_S by default; the sites still measuring then
     are stopped and count as failed)
 The last line is always the run's summary: how many sites were measured, worse than the baseline, better, and failed
@@ -58,10 +59,14 @@ import interchanges  # noqa: E402
 import dmath  # noqa: E402
 import dnp  # noqa: E402
 import mapgeom  # noqa: E402
+import runguard  # noqa: E402
 
 BASELINE = Path(__file__).parent / "fixtures" / "drivability_baseline.json"
 MEASURED_ON = "_measured_on"    # the baseline's key for the commit its sites were measured on (not a site)
 TIMEOUT_S = 1800        # an all-site run at one job per CPU takes a few minutes
+SITE_COMMIT_GB = 2.6    # GB a site's worker commits at its peak: the largest site's, vienna_a23_1083 2.55 GB (#564,
+                        # 2026-12-14: each of the 33 sites in a fresh worker, 8 at once, PeakPagefileUsage; median 1.82,
+                        # p90 1.98), any worker may build it
 STEPS_TOL = 2           # metres of wheel track over the limit (a sample beside the limit on another platform)
 REL_TOL = 0.05          # of a value already over its limit, when more than the absolute tolerance: a crest of 22 g
                         # becoming 22.1 g is a road already broken shifting a little, not a new defect
@@ -241,9 +246,24 @@ def _grade_around(grader, frame, at):
     grader.apply(la, lo, np.zeros(la.shape))
 
 
+def site_jobs(most):
+    """The workers of a pool building sites: most at the most (its sites, the caller's limit), and no more than the
+    commit memory free now holds at SITE_COMMIT_GB each; one at least. Read under the heavy lock, the last heavy run's
+    workers gone (#564: at a worker per CPU, drivability lost 6 of 33 sites to "The paging file is too small" with
+    another program holding 43 GB; heavylock.free_gb)."""
+    return max(1, min(int(most), int(heavylock.free_gb() // SITE_COMMIT_GB)))
+
+
+def _out_of_memory(e):
+    """True when e is a worker's failure to get memory: a MemoryError, or Windows' commit limit (ERROR_COMMITMENT_LIMIT,
+    1455: "The paging file is too small", a DLL that could not load)."""
+    return isinstance(e, MemoryError) or getattr(e, "winerror", None) == 1455 or \
+        "paging file is too small" in str(e)
+
+
 def measure_all(names, jobs=None):
-    """measure() of each site, yielded in order; up to `jobs` sites at once, each in its own process (a site plans on
-    one thread, so the results are the same at any number of jobs)."""
+    """measure() of each site, yielded in order; up to `jobs` sites at once (site_jobs: as many as the free memory
+    holds), each in its own process (a site plans on one thread, so the results are the same at any number of jobs)."""
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
     if jobs <= 1:
@@ -256,22 +276,26 @@ def measure_all(names, jobs=None):
 
 def measure_guarded(names, jobs=None, timeout=None):
     """(name, measurement, error) of each site in the order they finish, each in its own process: error is None, or
-    what the site raised (a crashed process: BrokenProcessPool), or that the run passed `timeout` seconds, when the
-    sites still measuring are stopped. Every site is yielded exactly once."""
+    what the site raised (a crashed process: BrokenProcessPool; "out of memory: ..." when it could not get memory), or
+    that the run passed `timeout` seconds, when the sites still measuring are stopped. Every site is yielded exactly
+    once. Up to `jobs` sites at once, as many as the free memory holds (site_jobs)."""
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
     with heavylock.held("drivability measure_guarded: %d sites, %s" % (len(names), _caller())):
-        yield from _guarded(names, jobs, timeout)
+        yield from _guarded(names, site_jobs(jobs), timeout)
 
 
 @contextlib.contextmanager
-def site_pool(what, *args, **kwargs):
-    """A ProcessPoolExecutor(*args, **kwargs) to build sites in, used under the machine's heavy-run lock
-    (heavylock.held): every entry point that builds sites in worker processes, measure_all and the tests' own pools too.
-    A site's process takes ~1.6 GB: test_drivability's ~30 outside the lock, under a --changed run, left a locked
-    drivability run 23 of 33 sites dead of MemoryError (#455)."""
+def site_pool(what, most=None, **kwargs):
+    """A ProcessPoolExecutor(site_jobs(most) workers (most: one per CPU by default), **kwargs) to build sites in, used
+    under the machine's heavy-run
+    lock (heavylock.held): every entry point that builds sites in worker processes, measure_all and the tests' own pools
+    too. test_drivability's ~30 workers outside the lock, under a --changed run, left a locked drivability run 23 of 33
+    sites dead of MemoryError (#455). Its workers crash silently and end with this process (runguard.guard: 32 workers
+    of a dead parent lived on, #568)."""
+    runguard.guard()
     with heavylock.held("%s, %s" % (what, _caller())):
-        with ProcessPoolExecutor(*args, **kwargs) as pool:
+        with ProcessPoolExecutor(site_jobs(most or os.cpu_count() or 1), **kwargs) as pool:
             yield pool
 
 
@@ -282,6 +306,7 @@ def _caller():
 
 def _guarded(names, jobs, timeout):
     deadline = time.monotonic() + timeout if timeout else None
+    runguard.guard()            # (its workers crash silently and end with this process, #568)
     pool = ProcessPoolExecutor(max(1, jobs))
     site = {pool.submit(measure, n): n for n in names}
     pending = set(site)
@@ -297,7 +322,7 @@ def _guarded(names, jobs, timeout):
                 try:
                     yield site[f], f.result(), None
                 except Exception as e:
-                    yield site[f], None, f"{type(e).__name__}: {e}"
+                    yield site[f], None, ("out of memory: " if _out_of_memory(e) else "") + f"{type(e).__name__}: {e}"
     finally:
         for proc in list((getattr(pool, "_processes", None) or {}).values()):
             proc.kill()         # a site still measuring holds the run open; its result is no longer wanted

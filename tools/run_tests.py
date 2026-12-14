@@ -24,10 +24,15 @@ Prints a line for every test that fails, errors, is skipped or takes over 5 s, a
 done, the ETA, what is running and its current test) and a summary per module. The ETA comes from the earlier runs'
 times (build/test_times.json); the longest modules start first. Exit status 1 when a module did not pass.
 BNGE_SKIP_DRIVE=1 skips the drive test. The whole suite holds the machine's heavy-run lock (server/tests/heavylock.py,
-#326): it waits for a drivability run or an eval build already running, and they for it.
+#326): it waits for a drivability run or an eval build already running, and they for it. A module with a test marked
+heavy_run (it builds sites in a pool of workers) runs alone, never beside the others (#568).
+
+A module whose process crashed natively is CRASH, with the crash (its NTSTATUS) and the test it was in. No crash puts a
+dialog on the desktop, and every process the run starts ends with it (server/tests/runguard.py, #568).
 """
 import argparse
 import concurrent.futures as cf
+import contextlib
 import glob
 import json
 import os
@@ -51,6 +56,9 @@ MARK = re.compile(r"^BNGE-TEST (start|ok|FAIL|ERROR|skipped|xfail|xpass) (.*)$")
 SERVER = os.path.join(REPO_ROOT, "server")
 ROOTS = (SERVER, TESTS, HERE)   # where a top-level import is found, in this order (the tests put server/ first)
 NATIVE = ("native/", "server/fast.py")      # a change to the native sources is one to fast, the module that loads them
+sys.path.append(TESTS)
+import heavylock  # noqa: E402
+import runguard  # noqa: E402
 
 
 def _module_files():
@@ -155,9 +163,52 @@ def affected(changed):
     return out
 
 
+def heavy(module):
+    """True when the test module has a test marked heavy_run (heavylock.MARK: it builds sites in worker processes, a
+    worker per CPU): the runner runs it alone."""
+    try:
+        with open(os.path.join(TESTS, module.split(".")[0] + ".py"), encoding="utf-8") as f:
+            return "pytest.mark." + heavylock.MARK in f.read()
+    except OSError:
+        return False
+
+
+class _Gate:
+    """The modules' turns: any number of the others at once, a heavy one alone (#568: test_drivability's worker per
+    CPU beside five other modules ran the machine out of commit memory, its sites and theirs dead of MemoryError and
+    native crashes). A heavy module waiting holds back the others not yet started, so it is not starved."""
+
+    def __init__(self):
+        self.c = threading.Condition()
+        self.running, self.alone, self.waiting = 0, False, 0
+
+    @contextlib.contextmanager
+    def turn(self, alone):
+        with self.c:
+            if alone:
+                self.waiting += 1
+                self.c.wait_for(lambda: not self.alone and self.running == 0)
+                self.waiting -= 1
+                self.alone = True
+            else:
+                self.c.wait_for(lambda: not self.alone and self.waiting == 0)
+                self.running += 1
+        try:
+            yield
+        finally:
+            with self.c:
+                if alone:
+                    self.alone = False
+                else:
+                    self.running -= 1
+                self.c.notify_all()
+
+
 class Runner:
     def __init__(self, mods, par, timeout, logs, hist):
         self.mods, self.par, self.timeout, self.logs, self.hist = mods, par, timeout, logs, hist
+        self.heavy = {m for m in mods if heavy(m)}
+        self.gate = _Gate()
         self.lock = threading.Lock()
         self.state = {}         # module -> {start, current, t_test, n, bad, proc, killed, done}
         self.t0 = time.time()
@@ -192,6 +243,10 @@ class Runner:
         self.kill(st)
 
     def run(self, m):
+        with self.gate.turn(m in self.heavy):
+            return self._run(m)
+
+    def _run(self, m):
         st = self.state[m] = {"start": time.time(), "current": None, "t_test": time.time(), "n": 0, "bad": [],
                               "proc": None, "killed": False}
         # the stacks only: the timer kills the tree (an exit here would leave the module's servers behind)
@@ -212,8 +267,10 @@ class Runner:
             finally:
                 timer.cancel()
         dt = time.time() - st["start"]
-        res = "HANG" if st["killed"] else "OK" if p.returncode == 0 and "result" in st else "FAIL"
+        crash = runguard.crash_name(p.returncode)
+        res = "HANG" if st["killed"] else "CRASH" if crash else "OK" if p.returncode == 0 and "result" in st else "FAIL"
         self.say(f"== {m:26} {res:6} {dt:6.1f}s  {st['n']} tests"
+                 + (f"  {crash} in {st['current'] or 'no test'}" if crash else "")
                  + (f"  bad: {', '.join(st['bad'])}" if st["bad"] else ""))
         return m, res, dt
 
@@ -409,9 +466,8 @@ def main():
     if not mods:
         ap.error("no Python test modules found")
     mods.sort(key=lambda m: -hist.get(m, {}).get("secs", DEFAULT_S))     # longest first: none ends the run alone
+    runguard.guard()            # (a module's crash is a line of the run, no dialog; its processes end with the run, #568)
     if not named:               # (the whole suite: a heavy run, one at a time on the machine, #326)
-        sys.path.append(TESTS)
-        import heavylock
         heavylock.take("tools/run_tests.py, the whole suite")
     return Runner(mods, max(1, a.par), a.timeout, os.path.abspath(a.logs), hist).all()
 

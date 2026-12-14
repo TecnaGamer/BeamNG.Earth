@@ -14,15 +14,21 @@ layer was loaded. Two workers of a suite stopped by a timeout on 2026-11-18 were
 stuck in their exit for 13 hours holding 10.4 GB, memory Windows could not give back without a reboot; the evals
 that ran meanwhile died of "memory allocation of N bytes failed".
 
-Every test has a time limit (bnge_timeouts.py): one that hangs fails with every thread's stack, and the run goes on."""
+Every test has a time limit (bnge_timeouts.py): one that hangs fails with every thread's stack, and the run goes on.
+
+A test process's crash is the run's to report, never a dialog on the desktop, and the processes it starts end with it
+(runguard.guard, #568)."""
 import os
 import webbrowser
 
 import pytest
 
+import runguard
 from bnge_timeouts import (pytest_collection_modifyitems, pytest_configure,       # noqa: F401  (the hooks)
                            pytest_runtest_logreport, pytest_runtest_protocol)
 from heavylock import pytest_collection_finish                                    # noqa: F401  (the hook)
+
+runguard.guard()
 
 if os.environ.get("BNGE_TEST_GPU") != "1":
     os.environ["BNGE_GPU"] = "0"
