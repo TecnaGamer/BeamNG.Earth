@@ -93,22 +93,33 @@ export function render({ unicode, readable, blank }) {
   return { lua, js }
 }
 
-function main(args) {
-  const { lua, js } = render(tables())
-  if (!args.includes("--check")) {
-    writeFileSync(LUA, lua)
-    writeFileSync(JS, js)
-    return 0
+// The committed files' contents against what this Node generates: 0 fresh, 1 out of date (a file without its Unicode
+// version too), 2 generated from another Unicode version (cannot tell). Line endings do not count (a Windows checkout
+// with core.autocrlf has CRLF; .gitattributes pins LF for both files as well).
+export function check(currentJs, currentLua) {
+  const lf = text => text.replace(/\r\n/g, "\n")
+  const js = lf(currentJs)
+  const version = /^export const UNICODE = "([^"]+)"$/m.exec(js)?.[1]
+  if (!version) {
+    console.log("i18nReadable: no Unicode version in the generated file, run node tools/gen_i18n_readable.mjs")
+    return 1
   }
-  const current = readFileSync(JS, "utf-8")
-  const version = /^export const UNICODE = "([^"]+)"$/m.exec(current)?.[1]
   if (version !== process.versions.unicode) {
     console.log(`i18nReadable: generated from Unicode ${version}, this Node has ${process.versions.unicode}: not checked`)
     return 2
   }
-  const fresh = current === js && readFileSync(LUA, "utf-8") === lua
-  if (!fresh) console.log("i18nReadable: out of date, run node tools/gen_i18n_readable.mjs")
-  return fresh ? 0 : 1
+  const fresh = render(tables())
+  const ok = js === fresh.js && lf(currentLua) === fresh.lua
+  if (!ok) console.log("i18nReadable: out of date, run node tools/gen_i18n_readable.mjs")
+  return ok ? 0 : 1
+}
+
+function main(args) {
+  if (args.includes("--check")) return check(readFileSync(JS, "utf-8"), readFileSync(LUA, "utf-8"))
+  const { lua, js } = render(tables())
+  writeFileSync(LUA, lua)
+  writeFileSync(JS, js)
+  return 0
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2))
