@@ -2238,9 +2238,11 @@ TRACK_MAX_S = 2.0           # ... or this long after its last pass, or something
 
 class JsonRows(str):
     """tile_items' rows already as their JSON text (as_json; write_tile writes it as is); n: how many; audio, biome:
-    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows)."""
+    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); nz: the NZ_IDS
+    its items use (tile_groups)."""
     n = 0
     stride = 8
+    nz = ()
     audio = ()
     biome = (0, 0)
 
@@ -2413,6 +2415,7 @@ def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
             text = "[[" + "],[".join(a + b for a, b in zip(parts, extra)) + "]]"
         out = JsonRows(text)
         out.n = len(it)
+        out.nz = _nz_used(it.group)
         out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
         out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
         return out
@@ -2527,6 +2530,32 @@ def groups_list():
     return list(GROUPS if natural.VEG_ON else BASE_GROUPS)
 
 
+NZ_IDS = tuple(range(G_NZ_BROADLEAF, G_NZ_BROADLEAF_CLUMP + 1))     # New Zealand's groups (nz_groups, CLUMP_OF)
+
+
+def _nz_used(group):
+    """The NZ_IDS among a tile's item groups, ascending."""
+    g = np.asarray(group)
+    if not len(g) or int(g.max()) < NZ_IDS[0]:
+        return ()
+    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+
+
+def tile_groups(used):
+    """A tile file's group names (groups_list) with New Zealand's (NZ_IDS) named only when the tile has an item of
+    one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
+    numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
+    registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
+    names = groups_list()
+    have = {int(g) for g in used}
+    for g in NZ_IDS:
+        if g not in have:
+            names[g] = ""
+    while names and names[-1] == "":
+        names.pop()
+    return names
+
+
 def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     """The tile's file: {"groups", "items": rows}, or with flat (a mod that reads it: hello.vegFlat) {"groups",
     "stride": FLAT_STRIDE, "flat": [...]} (flat_json) under its own name. (vfs path, items). geo: a geotile's
@@ -2539,19 +2568,20 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     with open(tmp, "w") as f:
         # (the tile's sound: the forest cloud's nodes and biome, ambience.lua; tile_items as_json's rows carry them)
         sound = {"audio": rows.audio, "biome": rows.biome} if isinstance(rows, JsonRows) else {}
+        names = tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows))
         if geo is not None:             # (the tile's frame and pivot: the mod places it, geotile.lua)
             sound = dict(sound, frame=list(geo["frame"]), pivot=geo["pivot"])
         if flat:
             # (a tile with vines: TILT_STRIDE, the rows' pitch and roll after FLAT_STRIDE's; an older mod skips them)
             stride = (getattr(rows, "stride", FLAT_STRIDE) if isinstance(rows, JsonRows)
                       else len(rows[0]) if rows else FLAT_STRIDE)
-            head = dict({"groups": groups_list()}, **sound, stride=stride, flat=[])
+            head = dict({"groups": names}, **sound, stride=stride, flat=[])
             f.write(json.dumps(head, separators=(",", ":"))[:-3] + flat_json(rows) + "}")
         elif isinstance(rows, JsonRows):  # (tile_items as_json: the items' text, as json.dumps writes them)
-            head = dict({"groups": groups_list()}, **sound, items=[])
+            head = dict({"groups": names}, **sound, items=[])
             f.write(json.dumps(head, separators=(",", ":"))[:-3] + rows + "}")
         else:
-            f.write(json.dumps({"groups": groups_list(), "items": rows}, separators=(",", ":")))  # the C encoder
+            f.write(json.dumps({"groups": names, "items": rows}, separators=(",", ":")))  # the C encoder
     staging.replace(tmp, path)
     return f"{vfs_dir}/{name}", rows.n if isinstance(rows, JsonRows) else len(rows)
 

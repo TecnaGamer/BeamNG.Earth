@@ -52,9 +52,10 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock 
 -- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
 -- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
 M.capsNow = M.GROUP_MAX_M
--- New Zealand's shrub caps (server vegetation.nz_groups): not in GROUP_MAX_M until a tile holding an item of one of
--- these groups loads (addTile, once; a header naming them is not enough: every vegetation tile's names all the groups),
--- so elsewhere the caps list and the band work are as before (Codex r1 P2 on #1574). Same 250 m as shrub.
+-- New Zealand's shrub caps (server vegetation.nz_groups): not in GROUP_MAX_M until a tile whose header names one of
+-- these groups loads (addTile, once; the server names New Zealand's groups only in a tile holding an item of them,
+-- vegetation.tile_groups: no row is read), so elsewhere the caps list and the band work are as before (Codex r1 P2 on
+-- #1574, r1 P2-2 on its S2 take); M.clear takes them away again. Same 250 m as shrub.
 M.NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250 }
 local NZ_CAP_GROUPS = { 'nz_shrub_north', 'nz_shrub_south' }
 local nzCapsOn = false
@@ -1486,8 +1487,9 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
   -- always under the rings' largest finite boundary), New Zealand's shrubs' with the first tile holding one
   if not nzCapsOn and t.groups then
-    for _, g in ipairs(NZ_CAP_GROUPS) do
-      if M.tileHasGroup(t, g) then registerNzCaps(); break end
+    local names = t.groups
+    for i = 1, #names do
+      if M.NZ_CAPS[names[i]] then registerNzCaps(); break end
     end
   end
   t.maxCap = M.tileMaxCap(t)
@@ -2587,6 +2589,13 @@ function M.clear()
   tiles, tileList, tileAt, frameN, dirty, lastPass = {}, {}, {}, 0, true, nil
   retirePending, retireAnchor = false, nil
   liveItems = 0
+  if nzCapsOn then          -- (New Zealand's shrub caps: back to the registry as loaded, until an NZ tile comes again)
+    nzCapsOn = false
+    for _, g in ipairs(NZ_CAP_GROUPS) do
+      M.GROUP_MAX_M[g] = nil
+      if M.capsNow ~= M.GROUP_MAX_M then rawset(M.capsNow, g, nil) end
+    end
+  end
 end
 
 -- Level end: the level deletes its objects itself.
