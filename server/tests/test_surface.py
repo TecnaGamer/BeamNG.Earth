@@ -149,8 +149,9 @@ PARITY_REF = "5efcc20b0"
 
 def _pinned(name):
     """server/<name>.py at PARITY_REF (BNGE_PARITY_REF: another ref) as a module of its own, or None when that commit is
-    not here (no git, a git archive, a shallow clone). A ref asked for by name that cannot be read fails, and so does a
-    pinned module that no longer loads with today's modules."""
+    not here (no git, a git archive, a shallow clone). It executes the Python source `git show` prints from this
+    repository's own history (exec, under its own module name; today's modules for its imports). A ref asked for by
+    name that cannot be read fails, and so does a pinned module that no longer loads with today's modules."""
     import subprocess
     import types
     explicit = os.environ.get("BNGE_PARITY_REF")
@@ -376,11 +377,13 @@ class ElsewhereParityTest(unittest.TestCase):
 
     def test_natural_ground_matches(self):
         """paint_natural (a glacier over loose ground, a meadow and the forest floor; a bare-rock polygon) as
-        PARITY_REF paints it, at every place."""
+        PARITY_REF paints it, at every place: its surface.py with its natural.py (pinned too: Codex r1 P3 on S3)."""
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from unittest import mock
         import natural
         from test_natural import feats
+        dev_natural = _pinned("natural")
+        self.assertIsNotNone(dev_natural)
         for lat0, lon0 in self.PLACES:
             lat, lon = np.meshgrid(np.linspace(lat0 + 0.001, lat0, 101), np.linspace(lon0, lon0 + 0.001, 101),
                                    indexing="ij")
@@ -395,9 +398,48 @@ class ElsewhereParityTest(unittest.TestCase):
                       ["glacier", "bare_rock"], [{}, {}], [None, None])
             with mock.patch.multiple(natural, GROUND=True, CLIFFS=False):
                 got = sf.paint_natural(idx.copy(), lat, lon, [f])
+            with mock.patch.multiple(dev_natural, GROUND=True, CLIFFS=False), \
+                    mock.patch.dict(sys.modules, {"natural": dev_natural}):     # (its `import natural`)
                 want = self.dev.paint_natural(idx.copy(), lat, lon, [f])
             np.testing.assert_array_equal(got, want, err_msg=str((lat0, lon0)))
             self.assertTrue((want == sf.SNOW).any() and (want[:, 85:] == sf.FOREST).all(), (lat0, lon0))
+
+
+class RollbackTest(unittest.TestCase):
+    """Going back to PARITY_REF's code on the same cache (Codex r1 P2 on S3): a terrain block kept with the bush layer
+    (MATERIALS index 20) cannot be written by the older code (its write_ter indexes 20 materials), so the older code
+    must not take it as a stand-in (BNE_STALE_REVISIT's stale lookup: blockcache.Build.stale_hit asks
+    revisit.readable(gen, "block"), the block read format of the generation that kept it)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev = _pinned("surface")
+        cls.dev_rv = _pinned("revisit")
+        if cls.dev is None or cls.dev_rv is None:
+            raise unittest.SkipTest(f"commit {PARITY_REF} not here to compare with")
+
+    def nz_block(self, n=64):
+        lat, lon = _block(-41.2830, 174.7600, n, n)
+        return sf.classify(np.full((n, n), 10, np.uint8), np.zeros((n, n)), 2.0, lat, lon)
+
+    def test_the_older_code_cannot_write_a_bush_block(self):
+        """The witness: the older code's .ter of an NZ forest block raises (the reason it must not read one)."""
+        idx = self.nz_block()
+        self.assertEqual(sf.used_materials(idx), [sf.BUSH])
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(IndexError):
+                self.dev.write_ter(d, "nz.ter", np.zeros(idx.shape, np.uint16), idx)
+
+    def test_the_older_code_does_not_read_our_blocks(self):
+        import revisit
+        ours = {"read": dict(revisit.READ_FORMAT, mod=revisit.mod_version())}
+        self.assertTrue(revisit.readable(ours, "block"))
+        self.assertGreater(revisit.READ_FORMAT["block"], self.dev_rv.READ_FORMAT["block"])
+        self.assertFalse(self.dev_rv.readable(ours, "block"), "the older code's stale lookup refuses our blocks")
+        theirs = {"read": dict(self.dev_rv.READ_FORMAT, mod=revisit.mod_version())}
+        self.assertFalse(revisit.readable(theirs, "block"), "and ours theirs (the opt-in stale path: once)")
+        for kind in set(revisit.READ_FORMAT) - {"block"}:
+            self.assertEqual(revisit.READ_FORMAT[kind], self.dev_rv.READ_FORMAT[kind], kind)
 
 
 class CompactTerTest(unittest.TestCase):
