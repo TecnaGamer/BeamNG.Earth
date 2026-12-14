@@ -870,3 +870,38 @@ test("a preference Lua saves after the 3 s deadline is applied, unless a newer c
   assert.equal(ui.localizationReport().active, "en")
   assert.equal(saves.length, 3)
 })
+
+test("a locale list Lua would reject is no list: English only, the saved choice kept, read again", async t => {
+  // (Codex r2 finding 4 on #1484 slice a) Vue checked only that "en" was there: {en: false, "pl-PL": {...}} listed
+  // Polish, dropped the saved German choice and was never read again; Lua's registry() rejects the whole list
+  const { validLocaleList } = i18nCore
+  assert.equal(typeof validLocaleList, "function", "i18nCore exports validLocaleList")
+  assert.equal(validLocaleList(manifest), true)
+  const english = { name: "English" }
+  for (const bad of [null, [], "x", {}, { en: false }, { en: english, "pl-PL": null }, { en: english, "pl-PL": ["x"] },
+    { en: english, "pl-PL": { name: " \t" } }, { en: english, "pl-PL": { name: 3 } }, { en: english, "../x": english },
+    { en: english, "pl-PL": english, "PL-pl": english }, { en: english, pl_PL: english }, { en: { name: "" } }]) {
+    assert.equal(validLocaleList(bad), false, JSON.stringify(bad))
+  }
+  let recover = false
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    manifestFetch: () => response(recover ? manifest : { en: false, "pl-PL": { name: "Polish" } }),
+    bridge: (command, callback) => callback(command.includes("uiLanguagePreference") ? "de-DE" : true),
+  })
+  const ui = await host.copy()
+  host.start(ui)
+  await settle()
+  await settle()
+  assert.deepEqual(ui.languageOptions.value.map(option => option.value), ["en"])
+  assert.equal(ui.preference.value, "de-DE")
+  assert.equal(ui.localizationReport().active, "en")
+  assert.match(ui.localizationReport().issues.join("\n"), /invalid locale list/)
+  recover = true
+  host.advance()
+  await settle()
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "de-DE")
+  assert.equal(ui.localizationReport().active, "de-DE")
+})
