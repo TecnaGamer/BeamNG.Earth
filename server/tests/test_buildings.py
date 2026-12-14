@@ -751,6 +751,28 @@ class ElsewhereParityTest(unittest.TestCase):
                 n += 1
         self.assertGreater(n, 20)
 
+    def test_a_porch_stays_where_the_roof_rejects_the_wide_eave(self):
+        """Codex r5 on #1574 S1: a 16 x 3.8 m Wellington house with a 1.2 x 2 m rear notch, a mapped skillion, height
+        5.181 m: its roof cannot take the 0.94 m overhang (the eaves meet across the notch) and draws none, yet plan()
+        had taken its porch away, the door at grade. Without a drawn wide eave: dev's porch and door (0.35 m up)."""
+        notched = np.array([(0, 0), (16, 0), (16, 3.8), (8.6, 3.8), (8.6, 1.8), (7.4, 1.8), (7.4, 3.8), (0, 3.8)],
+                           np.float64)
+        road = (np.array([(-20.0, -8.0), (40.0, -8.0)]), 3.0)
+        for ring in (notched, notched[::-1].copy()):
+            at = {"class": "house", "roof_shape": "skillion", "height": 5.181, "seed_id": "porch-2"}
+            got = bld.plan(ring, dict(at), 0, -41.31, 174.78)
+            want = self.dev.plan(ring, dict(at), 0, -41.31, 174.78)
+            self.assertTrue(got.eave and want.porch, "a wide eave planned, dev's porch")
+            self.assertIsNone(bld.drawn_eave_spec(got, bld.drawn_ring(got)).eave, "the roof rejects it")
+            rows, dev_rows = bld.doors([(got, 0.0, 0.0)], [road], 0.0, 0.0), self.dev.doors([(want, 0.0, 0.0)], [road],
+                                                                                            0.0, 0.0)
+            self.assertEqual(rows, dev_rows)
+            self.assertAlmostEqual(rows[0][3], bld.PORCH_DECK_M, msg="the door on the porch's deck")
+            got_m, want_m = bld.build([(got, 0.0, 0.0)]), self.dev.build([(want, 0.0, 0.0)])
+            porch_top = bld.PORCH_DECK_M + bld.PORCH_H_M
+            self.assertTrue(np.isclose(np.asarray(got_m[0])[:, 2], porch_top).any(), "its porch roof drawn")
+            self.assertTrue(np.isclose(np.asarray(want_m[0])[:, 2], porch_top).any())
+
 class PlanTest(unittest.TestCase):
     def test_hut_above_the_tree_line_is_stone(self):
         # the user, 2026-10-14: Mount Whitney's stone summit shelter was a plain grey box
