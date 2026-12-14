@@ -3,7 +3,7 @@
 // EarthSettings.vue, a route of its own for the main menu). One state for all of them (this module is loaded once):
 // the setting pointed at in a page shows its help in the side card. Lua side: lua/ge/extensions/beamngEarth/settings.lua.
 import { ref, computed } from "vue"
-import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number } from "./i18n.js"
+import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number, readable } from "./i18n.js"
 export { startLocalization, watchLocale, readyLocalization, t as translateUI }
 import { restartView } from "./earthRestart.js"
 import { consentNeeded, pendingActive } from "./airConsentView.js"
@@ -413,11 +413,29 @@ let pathAnswers = 0               // status.paths.answers when it was sent
 let pathSentAt = 0
 // Settings added upstream can carry their English text directly until they have catalog entries.
 const flightRouteHelp = "Where each airline flight is going (for example ATL > JFK) in the labels and the map. Sends the flight numbers of the aircraft around you (not your position) to adsbdb.com, at most one every 2 seconds. Routes are kept in memory only, never saved."
+// The anonymous statistics switches keep theirs as a backup: a switch that sends data is never shown without its name
+// and disclosure (Codex r1 P2-1 on #1484 slice a).
+const englishText = {
+  "settings.item.airTrafficRoutes.desc": flightRouteHelp,
+  "settings.item.airTrafficRoutes.name": "Flight routes",
+  "settings.item.telemetry.name": "Anonymous usage statistics",
+  "settings.item.telemetry.desc": "The main switch for the anonymous reports the app sends every 5 minutes: a random install id, the app version and system, whether the game and BeamMP are running. No names, accounts, positions or places; the country is looked up from your connection and the address is not kept. It shows how many people play (earth.tgforever.net/players). Off: nothing at all is sent, whatever the two switches below say. Every field and why: TELEMETRY.md in the BeamNG.Earth folder and on GitHub.",
+  "settings.item.telemetryPerf.name": "Performance data",
+  "settings.item.telemetryPerf.desc": "Part of the anonymous reports: frame rate and hitches, how fast the world is built, the CPU / GPU model and the game and BeamNG.Earth settings, the kind of area you drive in (city, rural, ...) instead of where, and error codes. It shows what makes the game slow or crash on real players' machines.",
+  "settings.item.telemetryNet.name": "Network load",
+  "settings.item.telemetryNet.desc": "Part of the anonymous reports: how many requests went to each map-data service, so we can slow down or cache before a free service is overloaded.",
+}
 export function settingText(text) {
-  if (text === "settings.item.airTrafficRoutes.desc") return criticalText(text, flightRouteHelp)
-  if (text === "settings.item.airTrafficRoutes.name") return criticalText(text, "Flight routes")
+  if (typeof text === "string" && Object.hasOwn(englishText, text)) return criticalText(text, englishText[text])
   return typeof text === "string" && text.startsWith("settings.") ? t(text) : text
 }
+// A statistics switch turns on only while its name and disclosure are readable (with the backups above, always unless
+// rendering failed); one that is on can always be turned off.
+const DISCLOSED = new Set(["telemetry", "telemetryPerf", "telemetryNet"])
+function undisclosed(item, val) {
+  return val === true && DISCLOSED.has(item.id) && !(readable(settingText(item.name)) && readable(settingText(item.desc)))
+}
+export const switchLocked = item => config.value[item.id] !== true && undisclosed(item, true)
 export const pageLabel = page => settingText(page.label ?? page.name)
 export const optionConfig = { value: o => o.value, label: o => o.label === "settings.option.4kOptionalDownload"
   ? criticalText("settings.option.4kOptionalDownload", "4K (optional download)") : settingText(o.label) }    // (BngSelect: our options' fields)
@@ -638,6 +656,7 @@ export function updateSetting(key) {
 }
 
 export function resetSetting(item) {
+  if (undisclosed(item, item.default)) return
   config.value[item.id] = item.default
   updateSetting(item.id)
 }
@@ -657,6 +676,7 @@ export function onSliderChange(item, val) {
 }
 
 export function onSwitchChange(item, val) {
+  if (undisclosed(item, val)) return
   // a switch with a consent text (the live air traffic): turning it on asks first, in its row
   if (consentNeeded(item, val, config.value, status.value)) {
     consentAsk.value = item.id

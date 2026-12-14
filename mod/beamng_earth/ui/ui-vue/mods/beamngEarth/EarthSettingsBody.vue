@@ -64,6 +64,7 @@
       <div v-else-if="item.type === 'bool'" class="earth-inline">
         <BngSwitch
           :modelValue="config[item.id] === true"
+          :disabled="switchLocked(item)"
           @update:modelValue="val => onSwitchChange(item, val)"
         />
         <span v-if="item.consent && airPending" class="earth-value">{{ criticalText("settings.airTraffic.starting", "Starting...") }}</span>
@@ -185,7 +186,7 @@ import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
   pageLabel, settingText,
   cacheCopy, cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
-  setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
+  setQuality, presetName, valueOf, selectOption, onSwitchChange, switchLocked, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
   confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
   consentAsk, acceptConsent as acceptAirTraffic, cancelConsent, airPending,
