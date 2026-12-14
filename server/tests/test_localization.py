@@ -109,6 +109,90 @@ class LocalizationTests(unittest.TestCase):
             self.assertEqual(Translator("pl", root).t("launcher.test"), "Hello —")
 
 
+class ManifestTagPathTests(unittest.TestCase):
+    """A catalogs.json key names a file: only a plain language tag may (Codex r1 P3 on #1484: "pl-PL.json/../../x"
+    normalised to pl-pl, but the raw key built the path, so the launcher read a catalog outside the locales folder)."""
+
+    def check(self, raw, bad_file, language="pl"):
+        """The manifest registers `raw` (alias pl); `bad_file` (in the locales folder) is what the raw key would open."""
+        with tempfile.TemporaryDirectory() as target:
+            root = Path(target)
+            (root / "catalogs.json").write_text(json.dumps({"en": {}, raw: {"aliases": ["pl"]}}), encoding="utf-8")
+            (root / "en.json").write_text('{"launcher.test": "English"}', encoding="utf-8")
+            if bad_file is not None:
+                (root / bad_file).write_text('{"launcher.test": "outside"}', encoding="utf-8")
+            translator = Translator(language, root)
+            self.assertEqual(translator.t("launcher.test"), "English")
+            self.assertEqual(translator.language, "en")
+
+    def test_a_key_that_normalises_but_leaves_the_folder_is_refused(self):
+        # (the path the loader would open: locales/pl-PL.json/../../x.json; its first part made a folder so it resolves)
+        with tempfile.TemporaryDirectory() as target:
+            root = Path(target) / "a" / "b" / "locales"
+            (root / "pl-PL.json").mkdir(parents=True)
+            (root / "pl.json").mkdir()
+            (root.parent / "x.json").write_text('{"launcher.test": "outside"}', encoding="utf-8")
+            (root / "en.json").write_text('{"launcher.test": "English"}', encoding="utf-8")
+            for raw, meta in (("pl-PL.json/../../x", {}), ("pl-PL.json/../../x", {"aliases": ["pl"]}),
+                              ("pl.json/../../x", {})):
+                with self.subTest(raw=raw, meta=meta):
+                    (root / "catalogs.json").write_text(json.dumps({"en": {}, raw: meta}), encoding="utf-8")
+                    translator = Translator("pl-PL", root)
+                    self.assertEqual(translator.t("launcher.test"), "English")
+                    self.assertEqual(translator.language, "en")
+
+    def test_backslash_nul_dots_absolute_and_odd_keys_are_refused(self):
+        for raw, bad_file in (
+            ("pl-PL.json\\..\\x", "pl-PL.json\\..\\x.json"),   # (a separator on Windows; a literal name on Linux)
+            ("pl-PL\\x", "pl-PL\\x.json"),
+            ("pl-PL\0", None),
+            ("pl-PL.", "pl-PL..json"),
+            ("pl-PL..", "pl-PL...json"),
+            ("pl-PL ", "pl-PL .json"),
+            (" pl-PL", " pl-PL.json"),
+            ("pl-PL@x", "pl-PL@x.json"),
+            ("pl_PL", "pl_PL.json"),
+            ("..", None),
+            ("/etc/pl", None),
+            ("C:/pl", None),
+        ):
+            with self.subTest(raw=raw):
+                self.check(raw, bad_file)
+
+    def test_windows_reserved_device_names_are_refused(self):
+        # (on Windows "con.json" opens the console device, whatever the extension)
+        for raw in ("con", "CON", "prn", "aux", "nul", "Nul", "com1", "lpt9"):
+            with self.subTest(raw=raw):
+                self.check(raw, raw + ".json", language=raw)
+
+    def test_a_catalog_file_that_links_outside_the_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as target:
+            root = Path(target) / "locales"
+            root.mkdir()
+            outside = Path(target) / "outside.json"
+            outside.write_text('{"launcher.test": "outside"}', encoding="utf-8")
+            (root / "catalogs.json").write_text(json.dumps({"en": {}, "pl-PL": {"aliases": ["pl"]}}), encoding="utf-8")
+            (root / "en.json").write_text('{"launcher.test": "English"}', encoding="utf-8")
+            try:
+                (root / "pl-PL.json").symlink_to(outside)
+            except (OSError, NotImplementedError):
+                self.skipTest("no symlinks here")
+            self.assertEqual(Translator("pl", root).t("launcher.test"), "English")
+
+    def test_plain_tags_still_load(self):
+        with tempfile.TemporaryDirectory() as target:
+            root = Path(target)
+            (root / "catalogs.json").write_text(json.dumps({"en": {}, "pl-PL": {"aliases": ["pl"]},
+                                                            "zh-Hant": {}, "es-419": {}}), encoding="utf-8")
+            (root / "en.json").write_text('{"launcher.test": "English"}', encoding="utf-8")
+            for tag in ("pl-PL", "zh-Hant", "es-419"):
+                (root / (tag + ".json")).write_text(json.dumps({"launcher.test": tag}), encoding="utf-8")
+            for language, tag in (("pl", "pl-PL"), ("pl_PL.UTF-8", "pl-PL"), ("zh-hant", "zh-Hant"), ("es-419", "es-419")):
+                with self.subTest(language=language):
+                    translator = Translator(language, root)
+                    self.assertEqual((translator.language, translator.t("launcher.test")), (tag, tag))
+
+
 class BeamMPConsentTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(configure, "en")
