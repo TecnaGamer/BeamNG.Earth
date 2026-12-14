@@ -487,17 +487,24 @@ class BlockworkerAreaKeyTest(unittest.TestCase):
         self.assertEqual(self.bw._airport_area(45.0, 7.02, -100.0, -100.0, 100.0, 100.0)[:1], ("apa",))
         self.assertEqual(self.bw._airport_area(46.5, 7.0, -100.0, -100.0, 100.0, 100.0), ())
 
-    def test_key_sites_name_the_area(self):
-        """Static: the revisit keys of the anchor road tiles, far buildings, skyline, far bridges and the far geotile
-        kinds hold an _airport_area part."""
+    @staticmethod
+    def _key_src(fn):
         import inspect
-        for fn in (self.bw._roads_tile_cached, self.bw.far_buildings_tile, self.bw.skyline_tile, self.bw.far_bridge_tile,
-                   self.bw.far_geo):
-            src = inspect.getsource(fn)
-            k = src[src.index("revisit.key("):]
-            k = k[:k.index("\n    return") if "\n    return" in k else len(k)]
-            self.assertIn("_airport_area", k[:k.index("revisit.load") if "revisit.load" in k else len(k)],
-                          fn.__name__)
+        src = inspect.getsource(fn)
+        k = src[src.index("revisit.key("):]
+        k = k[:k.index("\n    return") if "\n    return" in k else len(k)]
+        return k[:k.index("revisit.load") if "revisit.load" in k else len(k)]
+
+    def test_key_sites_name_the_area(self):
+        """Static (the SPLIT, design2 review): the far buildings, the skyline and the far geotile kinds hold an
+        _airport_area part (policy tag); the anchor road tiles and the far bridges hold the ground rules instead
+        (policy R: chain-holding kinds, whose chains read airport ground outside any box)."""
+        for fn in (self.bw.far_buildings_tile, self.bw.skyline_tile, self.bw.far_geo):
+            self.assertIn("_airport_area", self._key_src(fn), fn.__name__)
+        for fn in (self.bw._roads_tile_cached, self.bw.far_bridge_tile):
+            k = self._key_src(fn)
+            self.assertNotIn("_airport_area", k, fn.__name__)
+            self.assertIn('("rules", _ground_rules())', k, fn.__name__)
 
 
 class PinnedSnapshotTest(unittest.TestCase):
@@ -1150,6 +1157,101 @@ class ReplanChunksTest(unittest.TestCase):
                 self.assertIs(info.get("airportsComplete"), False)
             else:
                 self.assertNotIn("airportsComplete", info)
+
+
+
+class PolicySplitTest(unittest.TestCase):
+    """THE SPLIT (design2 review, coordinator's ruling): the anchor road tiles and the far bridges (brfar: both its
+    anchor key and its geotile key) take POLICY R, the whole snapshot's ground rules (blockworker._ground_rules, as
+    signs / roadsg / rskin / vegg): their bridge chains read airport ground anywhere along a bridge, which no box's
+    tag covers. The far geometry and the far building kinds keep the per-group area tag (250 m pad); a far texture
+    (fartex) takes its geometry's tag (Codex r2 #4) and farfin inherits it through its base key. Off, beyond reach and
+    at a coarse level the far keys are dev's (BlockworkerAreaKeyTest pins them)."""
+
+    def setUp(self):
+        import types
+        import blockworker
+        self.bw = blockworker
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+        self.db = AreaTagTest.db(AreaTagTest())
+        self.ag = airportgrade.AirportGrader(self.db, PlaneDem())
+        self.ns = types.SimpleNamespace(md=None, sea=None, airports=self.ag, cache_dir="unused")
+        blockworker._s = self.ns
+
+    def _far_geo_key(self, kind, lat, lon):
+        import geotiles
+        z = self.bw.far_geo_zoom(kind)
+        gx, gy = geotiles.tile_of(lat, lon, z)
+        keys = []
+        with mock.patch.object(self.bw, "_far_geo_build", lambda *a: ({"pivot": 0.0}, {}, 0)), \
+                mock.patch.object(self.bw, "_md_versions", lambda *a: ()), \
+                mock.patch.object(self.bw, "_content_hash", lambda *a: "h"), \
+                mock.patch.object(self.bw, "_write_bytes", lambda *a: None), \
+                mock.patch.object(revisit, "key", lambda *a: keys.append(a) or "k"), \
+                mock.patch.object(revisit, "load", lambda *a: None), \
+                mock.patch.object(revisit, "ON", False):
+            self.bw.far_geo(kind, gx, gy, 12, "out", "v")
+        return keys[0]
+
+    def test_far_geo_brfar_takes_the_ground_rules_and_the_others_the_tag(self):
+        rules = ("rules", self.bw._ground_rules())
+        br = self._far_geo_key("brfar", 45.0, 7.02)
+        self.assertIn(rules, br)
+        self.assertFalse([p for p in br if isinstance(p, tuple) and p[:1] == ("apa",)], "brfar: no area tag")
+        sky = self._far_geo_key("bldsky", 45.0, 7.02)
+        self.assertNotIn(rules, sky)
+        self.assertTrue([p for p in sky if isinstance(p, tuple) and p[:1] == ("apa",)], "bldsky: the area tag")
+
+    def test_the_far_tags_are_the_keys_last_parts(self):
+        import farfield as ff
+        import mapcells
+        lay = ff.Layout(64, 1024, mesh=True)
+        for lat, lon in ((45.0, 7.02), (46.5, 7.0)):
+            for level in (airportgrade.MAX_GRADED_LEVEL, 5):
+                t = ff.Tile(level, 0, 0)
+                self.assertEqual(self.bw.far_tag(self.ag, lat, lon, t),
+                                 self.bw._far_key(lat, lon, t, 17, 1 / 64, None, True, lay)[-1])
+            c = mapcells.cell_of(lat, lon)
+            for z in (14, airportgrade.MIN_GRADED_ZOOM - 1):
+                x, y = c.x >> (14 - z), c.y >> (14 - z)
+                self.assertEqual(self.bw.far_global_tag(self.ag, z, x, y),
+                                 self.bw._far_global_key(z, x, y, 15, 16, "lay")[-1])
+        self.assertIs(self.bw.far_tag(None, 45.0, 7.02, ff.Tile(1, 0, 0)), False)
+
+    def test_fartex_takes_its_geometry_tag(self):
+        import inspect
+        from types import SimpleNamespace
+        import earthd
+        import farfield as ff
+        import mapcells
+        s = earthd.Server.__new__(earthd.Server)
+        c = mapcells.cell_of(45.0, 7.02)
+        near = ff.GTile(14, c.x, c.y, 0, (), 1000.0)
+        f = mapcells.cell_of(46.5, 7.0)
+        far = ff.GTile(14, f.x, f.y, 0, (), 1000.0)
+        anchor = SimpleNamespace(lat=45.0, lon=7.02)
+        s.airports = None
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, near), (), "airports off: dev's key")
+        s.airports = self.ag
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, far), (), "beyond reach: dev's key")
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, near),
+                         (self.bw._far_global_key(14, c.x, c.y, 15, 16, "lay")[-1],))
+        t = ff.Tile(airportgrade.MAX_GRADED_LEVEL, 0, 0)
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, t), (self.bw.far_tag(self.ag, 45.0, 7.02, t),))
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, ff.Tile(5, 0, 0)), (), "a coarse level: dev's key")
+        src = inspect.getsource(earthd.Server.tex_key)
+        self.assertEqual(src.count("*self._far_tex_tag(anchor, tile)"), 2, "both the global and the anchor key")
+
+    def test_farfin_inherits_the_geometry_tag(self):
+        import farrestore
+        import mapcells
+        c = mapcells.cell_of(45.0, 7.02)
+        k1 = revisit.key("fargeo", *self.bw._far_global_key(14, c.x, c.y, 15, 16, "lay"))
+        self.ns.airports = airportgrade.AirportGrader(one_runway(45.0, 7.02), PlaneDem())     # another group there
+        k2 = revisit.key("fargeo", *self.bw._far_global_key(14, c.x, c.y, 15, 16, "lay"))
+        self.assertNotEqual(k1, k2)
+        self.assertNotEqual(farrestore.key(k1, 256, 20), farrestore.key(k2, 256, 20))
 
 
 if __name__ == "__main__":
