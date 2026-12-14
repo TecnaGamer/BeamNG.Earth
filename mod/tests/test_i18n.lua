@@ -72,6 +72,18 @@ messages['en.json'] = english
 clock = clock + 3
 missingBase.gameLanguageChanged()
 assert(missingBase.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
+-- (Codex r1 finding 4 on #1484 slice a) English needs a usable message of its own: a nonempty English catalog with none
+-- is a failed read, read again after the cooldown, and the selected language is then checked against the recovered one
+messages['en.json'] = { greeting = false }
+local unusableBase = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(unusableBase.t('greeting', { name = 'Łódź' }, 'Safe fallback') == 'Safe fallback')
+local unusableBaseReads, unusableRegionalReads = reads['en.json'], reads['pl-PL.json']
+messages['en.json'] = english
+clock = clock + 3
+unusableBase.gameLanguageChanged()
+assert(reads['en.json'] == unusableBaseReads + 1, 'an unusable English catalog is read again after the cooldown')
+assert(reads['pl-PL.json'] > unusableRegionalReads, 'the selected language is read again against the recovered English')
+assert(unusableBase.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 
 local manifest = messages['catalogs.json']
 messages['catalogs.json'] = nil

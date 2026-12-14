@@ -62,6 +62,17 @@ test("a regional catalog with no usable message is a failed load (English, read 
   assert.equal(ui.t("test.greeting", { name: "Ola" }), "Witaj Ola")
 })
 
+test("an English catalog needs a usable entry of its own: a key of the catalogs' form with a valid message", () => {
+  // (Codex r1 finding 4 on #1484 slice a) {error: "temporary"} from a failing host is no English catalog
+  const ui = createTranslator({ en: {} })
+  assert.equal(ui.load("en", { error: "temporary" }), false)
+  assert.equal(ui.load("en", { "Error message": "temporary", "test.": "x", "Test.help": "Help" }), false)
+  assert.equal(ui.t("error"), "—")
+  assert.equal(ui.load("en", { error: "temporary", "test.help": "Help" }), true)
+  assert.equal(ui.t("test.help"), "Help")
+  assert.equal(ui.t("error"), "—")
+})
+
 test("one readability rule: a letter or digit that is not a filler or an invisible character", () => {
   // (Codex r1 P2-2/P2-3 on #1484 slice a) U+3164 (Hangul Filler) is a letter to \p{L} but shows nothing; disclosures
   // and the welcome copy use this rule, the Lua side has the same one (i18n.readable)
@@ -404,7 +415,22 @@ test("English failure leaves a safe placeholder and recovers both English and th
   assert.equal(ui.t("settings.language.label"), "Interface language")
 })
 
-const settle = () => new Promise(resolve => setImmediate(resolve))
+test("an English catalog with no usable entry is read again, then the requested language against it", async t => {
+  // (Codex r1 finding 4 on #1484 slice a) the reads were [en, pl-PL, pl-PL] with the label still "—"
+  let recover = false
+  const host = runtime(t, { fetchCatalog: locale => locale === "en" ? response(recover ? en : { error: "temporary" }) : response(pl) })
+  const ui = await host.copy()
+  await ui.setGameLocale("pl_PL")
+  assert.equal(ui.t("settings.language.label"), "—")
+  assert.deepEqual(host.requested, ["en"])
+  recover = true
+  host.advance()
+  await ui.setGameLocale("pl_PL")
+  assert.deepEqual(host.requested, ["en", "en", "pl-PL"])
+  assert.equal(ui.t("settings.language.label"), "Język interfejsu")
+})
+
+const settle =() => new Promise(resolve => setImmediate(resolve))
 
 for (const [label, failure] of [
   ["404", () => ({ ok: false, status: 404 })],
