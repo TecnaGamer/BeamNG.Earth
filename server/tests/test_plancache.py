@@ -2635,7 +2635,7 @@ class AirportPlanGuardTest(unittest.TestCase):
         seen = 0
         for mod in ("blockworker", "earthd"):
             for fn in ast.walk(self.tree(mod)):
-                if not isinstance(fn, ast.FunctionDef):
+                if not isinstance(fn, ast.FunctionDef) or fn.name != "setup":     # (ChainStore's setup(profiles))
                     continue
                 sets = {t.attr: node.value for node in ast.walk(fn) if isinstance(node, ast.Assign)
                         for t in node.targets if isinstance(t, ast.Attribute)}

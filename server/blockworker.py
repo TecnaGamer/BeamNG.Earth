@@ -831,6 +831,31 @@ def sea_ahead(frame, cx, cy, half):
         log.debug("sea ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
 
 
+_no_airports = threading.local()     # (airport_free: this thread reads its ground without the airports)
+
+
+def airport_free(elev):
+    """elev(la, lo) with the airports left out of every ground it reads (ground, earthd.Server.ground, the provisional
+    blocks' ground: airports_of), the rest of it as it was: the tunnel chain stores' own ground (their _ground: a
+    portal's end when no grading gives the ends, the bore fit's crossings), as their raw, whatever elev the store's
+    first caller handed it (#1588 unit G, Codex r2 #5: no planning path reads the airport ground). Per thread; nests.
+    (The grading's plans read no ground() of this module: what elev plans while inside reads what it always reads.)"""
+    def free(la, lo):
+        was = getattr(_no_airports, "on", False)
+        _no_airports.on = True
+        try:
+            return elev(la, lo)
+        finally:
+            _no_airports.on = was
+    free.tag = ("airport_free", getattr(elev, "tag", getattr(elev, "__name__", "")))
+    return free
+
+
+def airports_of(holder):
+    """holder's airport grader (the worker's state or earthd.Server's), None without one or inside airport_free."""
+    return None if getattr(_no_airports, "on", False) else getattr(holder, "airports", None)
+
+
 def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
     """The DEM heights z at (la, lo) shaped before the road grading: runways graded in (--airports on),
     the sea floor carved in (--sea on), and the land off the roads roughened (grading.terrain_bumps; grader: the
@@ -839,13 +864,14 @@ def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
     happened to stream in first, tq410 A2; the terrain itself keeps them levelled). airports=False: the runways and
     the ground smoothed round them left out (the tunnels' raw ground too: no road plan depends on the airports, so
     their key, packs, archives and sharing are dev's; #1588 unit G, the user 2026-12-14; a covered section under an
-    apron is solved on the DEM: test_airportgrade.TunnelCoverClampTest)."""
+    apron is solved on the DEM: test_airportgrade.TunnelCoverClampTest; inside airport_free the same)."""
     import grading
     st = _st()          # (the server's own process too: _profile_pins' first stage, _elev_stage1)
     z = np.asarray(z, np.float64) + grading.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                           grader)
-    if airports and st.airports is not None:
-        z = st.airports.apply(la, lo, z)
+    air = airports_of(st) if airports else None
+    if air is not None:
+        z = air.apply(la, lo, z)
     if getattr(st, "lids", None) is not None:
         z = st.lids.apply(la, lo, z)
     if yards:
@@ -1039,7 +1065,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         t2 = time.perf_counter()
         if provisional:
             part_s["dem"] += t2 - t1
-            return _level_yards_of(_s, _s.airports.apply(la, lo, z) if _s.airports is not None else z, la, lo)
+            air = airports_of(_s)
+            return _level_yards_of(_s, air.apply(la, lo, z) if air is not None else z, la, lo)
         z = ground(frame, la, lo, z, g)
         part_s["dem"] += t2 - t1
         part_s["sea"] += time.perf_counter() - t2
@@ -4378,6 +4405,7 @@ def tunnel_profiles(aid, frame, elev, g=None):
 
     def setup(t):
         sea = getattr(_s, "sea", None)
+        t.elev = airport_free(t.elev)   # (its own _ground: a portal's end with no grading, the bore fit; Codex r2 #5)
         t.wet = sea.depth if sea is not None else None
         t.water = sea.water if sea is not None else None
         t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731

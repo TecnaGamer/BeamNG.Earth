@@ -4448,8 +4448,9 @@ class Server:
         stations' yards and the airports left out (the tunnels' raw ground, as blockworker.ground's)."""
         z = np.asarray(z, np.float64) + gradingmod.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                                  grader)
-        if airports and self.airports is not None:
-            z = self.airports.apply(la, lo, z)
+        air = blockworker.airports_of(self) if airports else None     # (none inside blockworker.airport_free)
+        if air is not None:
+            z = air.apply(la, lo, z)
         if getattr(self, "lids", None) is not None:
             z = self.lids.apply(la, lo, z)
         if yards:
@@ -5169,7 +5170,8 @@ class Server:
             z = self.dem.sample(la, lo, anchor.hm_zoom, progress)
             part_s["dem"] += time.perf_counter() - t1
             if provisional:             # the runways only (the sea floor waits on the water cells)
-                return self.airports.apply(la, lo, z) if self.airports is not None else z
+                air = blockworker.airports_of(self)
+                return air.apply(la, lo, z) if air is not None else z
             t1 = time.perf_counter()
             z = self.ground(anchor.frame, la, lo, z, g)
             part_s["sea"] += time.perf_counter() - t1
@@ -5335,6 +5337,7 @@ class Server:
                 cls = roadsmod.BridgeProfiles
             else:
                 def setup(t):
+                    t.elev = blockworker.airport_free(t.elev)     # (its own _ground; Codex r2 #5)
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
                     t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
