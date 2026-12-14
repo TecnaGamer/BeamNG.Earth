@@ -80,8 +80,10 @@ for _, percent in ipairs({0, 25, 50, 100}) do
 end
 nl.setBrightness(25)
 nl.setBeam(150)
-T.check(tonumber(light.fields.outerAngle) == 175 and tonumber(light.fields.innerAngle) == 105, 'wide high-mast beam')
-T.check(light.id == id and tonumber(light.fields.brightness) == 3 and light.fields.range == '70', 'beam preserves intensity and range')
+T.check(tonumber(light.fields.outerAngle) == math.min(175, nl.HIGH_MAST.outer * 1.5)
+        and tonumber(light.fields.innerAngle) == nl.HIGH_MAST.inner * 1.5, 'wide high-mast beam')
+T.check(light.id == id and tonumber(light.fields.brightness) == nl.HIGH_MAST.brightness * 0.25
+        and light.fields.range == tostring(nl.HIGH_MAST.range), 'beam preserves intensity and range')
 nl.dropKey('high-mast')
 nl.providers.test = function() return {{1, 0, 8, 0}} end
 clock = clock + 1; nl.update()

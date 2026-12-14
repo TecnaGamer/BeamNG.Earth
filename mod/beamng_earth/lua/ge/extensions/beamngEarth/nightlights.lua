@@ -225,16 +225,23 @@ local function apply(night, step)
   -- the lamps' far glow and the apron pools' (NIGHT_GROUPS: trees.lua's lampglow and apron_glow groups, off by day and
   -- with the glow setting at 0), the airfield lights' (AFL_GROUPS: on at night)
   local showLampGlow = night and glowScale > 0
-  if showLampGlow ~= lampGlowEnabled then
+  local aflOn = night and true or false
+  if showLampGlow ~= lampGlowEnabled or aflOn ~= aflEnabled then
+    -- (one setGroupEnabled call per state: at dusk and dawn, one refresh for all of them)
     local okt, trees = pcall(require, 'beamngEarth/trees')
-    if okt and pcall(trees.setGroupEnabled, M.NIGHT_GROUPS, showLampGlow) then
-      lampGlowEnabled = showLampGlow
-    end
-  end
-  if night ~= aflEnabled then
-    local okt, trees = pcall(require, 'beamngEarth/trees')
-    if okt and pcall(trees.setGroupEnabled, M.AFL_GROUPS, night) then
-      aflEnabled = night
+    if okt and trees.setGroupEnabled then
+      local byState = {}
+      local function add(groups, on)
+        byState[on] = byState[on] or {}
+        for _, g in ipairs(groups) do table.insert(byState[on], g) end
+      end
+      if showLampGlow ~= lampGlowEnabled then add(M.NIGHT_GROUPS, showLampGlow) end
+      if aflOn ~= aflEnabled then add(M.AFL_GROUPS, aflOn) end
+      local ok = true
+      for _, on in ipairs({ true, false }) do
+        if byState[on] then ok = pcall(trees.setGroupEnabled, byState[on], on) and ok end
+      end
+      if ok then lampGlowEnabled, aflEnabled = showLampGlow, aflOn end
     end
   end
   M.night = night
