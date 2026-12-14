@@ -15,7 +15,7 @@ const shared = globalThis[SHARED] ||= {
   translator: createTranslator(localeRegistry({})),
   registry: ref(localeRegistry({})), catalogs: new Map(), revision: ref(0),
   gameLocale: ref(""), preference: ref("auto"),
-  sequence: 0, writes: 0, persistence: Promise.resolve(), baseReady: false, manifestReady: false, mountedBefore: false,
+  sequence: 0, writes: 0, savedWrite: 0, persistence: Promise.resolve(), baseReady: false, manifestReady: false, mountedBefore: false,
 }
 const { registry, catalogs, revision, gameLocale } = shared
 export const preference = shared.preference
@@ -122,6 +122,25 @@ function receivePreference(value) {
   return applyLocale()
 }
 
+// Lua's saved choice is the one of its last confirmed write: a confirmation (timely or late) applies its choice unless
+// a newer write was confirmed already.
+function saved(write, value) {
+  if (write <= shared.savedWrite) return
+  shared.savedWrite = write
+  return receivePreference(value)
+}
+
+// After a failed or timed-out save, Lua's own answer is what it has saved (an earlier late save may hold there). Only
+// the answer to the latest write counts, and only while no confirmation has arrived since it was asked.
+function reconcile(write) {
+  const confirmed = shared.savedWrite
+  try {
+    window.bngApi?.engineLua?.("beamngEarth_settings and beamngEarth_settings.uiLanguagePreference()", value => {
+      if (typeof value === "string" && shared.savedWrite === confirmed && shared.writes === write) void receivePreference(value)
+    })
+  } catch { shared.translator.issue("Could not read the language preference") }
+}
+
 export function chooseLanguage(value) {
   if (typeof value !== "string") return
   if (value !== "auto" && !Object.hasOwn(registry.value, value)) return
@@ -138,8 +157,8 @@ export function chooseLanguage(value) {
     const finish = result => {
       clearTimeout(timeout)
       // A save Lua confirms after the deadline (a backgrounded game) still holds there: shown here too, unless a
-      // newer choice has replaced it since.
-      if (late && result === true && write === shared.writes) void receivePreference(value)
+      // newer write was confirmed since.
+      if (late && result === true) void saved(write, value)
       resolve(result === true)
     }
     try { api.engineLua(`beamngEarth_settings and beamngEarth_settings.uiSetLanguage("${value}")`, finish) }
@@ -147,8 +166,11 @@ export function chooseLanguage(value) {
   })
   let applied
   shared.persistence = shared.persistence.then(save).then(ok => {
-    if (ok) applied = receivePreference(value)
-    else shared.translator.issue("Could not save the language preference")
+    if (ok) applied = saved(write, value)
+    else {
+      shared.translator.issue("Could not save the language preference")
+      reconcile(write)
+    }
   })
   // A slow catalog read must not block the next player's choice from reaching Lua.
   return shared.persistence.then(() => applied)
