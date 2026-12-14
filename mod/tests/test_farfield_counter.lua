@@ -192,4 +192,4 @@ do
   farfield.clear()
 end
 
-T.done('test_farfield_c9')
+T.done('test_farfield_counter')
