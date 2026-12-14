@@ -1049,11 +1049,21 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 lastv[s0[r + 1] - 1] = true;
             }
         }
+        // (a plan's end goes on into a piece of its own road (its id, or the pieces CONT_* made one road), as nb's. Into
+        // any end there, a trunk's open trench floor went on into the covered tube section after it, which no lane
+        // surface reads: its floor held the ground 9 m past its end, over the cover, 5.3 m under the solved line of the
+        // road crossing it there, Porte Maillot bb5e4cb6, #546)
+        let own_on = |r: usize, e: usize| goes_on[2 * r + e].as_ref().is_some_and(|into| {
+            into.iter().any(|&(m, _)| ridr[m] == ridr[r])
+        });
         for r in 0..n {
-            if goes_on[2 * r].is_some() {
+            if nseg[r] == 0 {
+                continue;
+            }
+            if own_on(r, 0) {
                 first[s0[r]] = false;
             }
-            if goes_on[2 * r + 1].is_some() {
+            if own_on(r, 1) {
                 lastv[s0[r + 1] - 1] = false;
             }
         }
