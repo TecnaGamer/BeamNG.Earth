@@ -1909,6 +1909,8 @@ def _signs(m, spec, ring, z_top, mat_idx):
 PORCH_DEPTH_M = 2.2
 PORCH_H_M = 2.7             # the porch roof's underside above the floor
 PORCH_DECK_M = 0.35         # the deck's top above the ground
+DOOR_H_M = 2.2              # m: the front door model's height (doors())
+PORCH_DOOR_CLEAR_M = 0.15   # m a porch roof's underside stays over the door's top at least
 
 
 PORTAL_NEAR_M = 25.0        # m round a building where the road at a tunnel's mouth is looked for
@@ -2187,7 +2189,8 @@ def _porch(m, spec, base, mat_idx):
     top = base + PORCH_DECK_M + PORCH_H_M
     if spec.eave:       # (its roof under the eave's edge, not through it)
         edge_z = base + float(spec.height or 0.0) - spec.eave * dmath.tan(math.radians(roof_pitch(spec)))
-        top = min(top, edge_z - 0.25)
+        # (never down across the front door: a low eave's edge is under it, the porch roof then meets the eave)
+        top = min(top, max(edge_z - 0.25, base + PORCH_DECK_M + DOOR_H_M + PORCH_DOOR_CLEAR_M))
     for t in (-w / 2 + 0.15, 0.0, w / 2 - 0.15):                                                   # posts
         _box(m, c + d * t + out * (D - 0.15), d, 0.08, 0.08, base + PORCH_DECK_M, top, white)
     roof = mat_idx[spec.roof_mat] if spec.roof_mat else white
@@ -6319,7 +6322,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         if spec.fr_house:
             continue                    # the regional model contains its own fitted front door
         rows.append([G_DOOR, round(float(p[0]), 2), round(float(p[1]), 2), round(base, 2),
-                     round(math.degrees(dmath.atan2(d[1], d[0])) % 360.0, 1), 1.0, 2.2,
+                     round(math.degrees(dmath.atan2(d[1], d[0])) % 360.0, 1), 1.0, DOOR_H_M,
                      round(_hash01(spec.seed, "dv"), 3)])
     return rows
 
