@@ -2627,6 +2627,91 @@ class AirportPlanGuardTest(unittest.TestCase):
         self.assertEqual(seen, 5, "blockworker: the anchor's and the frame grader's tunnel_raw and tunnel_profiles' "
                                   "raw; earthd: grader_for's tunnel_raw and tunnels_of's raw")
 
+    def test_the_tunnel_stores_own_ground_leaves_the_airports_out(self):
+        """Codex r2 #5: the chain store hands each tunnel store the caller's (airport-aware) elev, read by _ground (a
+        portal's end without the grading's ends, the bore fit's crossings): every tunnel store setup (the one that sets
+        .raw) sets .elev = airport_free(...) too."""
+        import ast
+        seen = 0
+        for mod in ("blockworker", "earthd"):
+            for fn in ast.walk(self.tree(mod)):
+                if not isinstance(fn, ast.FunctionDef):
+                    continue
+                sets = {t.attr: node.value for node in ast.walk(fn) if isinstance(node, ast.Assign)
+                        for t in node.targets if isinstance(t, ast.Attribute)}
+                if not isinstance(sets.get("raw"), ast.Lambda):
+                    continue
+                seen += 1
+                v = sets.get("elev")
+                f = v.func if isinstance(v, ast.Call) else None
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+                self.assertEqual(name, "airport_free", f"{mod}.py:{fn.lineno}: a tunnel store's elev with the airports")
+        self.assertEqual(seen, 2, "blockworker.tunnel_profiles' setup and earthd chain_view's tunnel setup")
+
+    @staticmethod
+    def _witness():
+        """Codex r2 #5's witness: a 3 km runway (le end at (45, 7), heading 090) and a DEM hump 500 m north of its
+        middle, where a dry tunnel portal sits (inside the smoothing's full zone). (grader, dem, la, lo): the portal."""
+        import airportgrade
+        from test_airportgrade import one_runway
+        pla, plo = 45.0 + 500.0 / 111320.0, 7.0 + 1500.0 / (111320.0 * np.cos(np.radians(45.0)))
+
+        class HumpDem:
+            def sample(self, la, lo, zoom, progress=None):
+                la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+                d2 = ((la - pla) * 111320.0) ** 2 + ((lo - plo) * 78715.0) ** 2
+                return 100.0 + 30.0 * np.exp(-d2 / 150.0 ** 2)
+        dem = HumpDem()
+        return (airportgrade.AirportGrader(one_runway(45.0, 7.0), dem), dem,
+                np.array([pla, pla + 0.0002]), np.array([plo, plo]))
+
+    def _check_store(self, prof, la, lo, free, aware):
+        xy = np.column_stack(prof.frame.geodetic_to_enu(la, lo, np.zeros(len(la)))[:2])
+        la2, lo2, _ = prof.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        want = prof.frame.geodetic_to_enu(la2, lo2, free(la2, lo2))[2]
+        with_air = prof.frame.geodetic_to_enu(la2, lo2, aware(la2, lo2))[2]
+        self.assertGreater(float(np.abs(with_air - want).max()), 1.0, "the witness: the smoothing moves the hump")
+        np.testing.assert_allclose(prof._ends_ground(xy), want, rtol=0, atol=1e-6,
+                                   err_msg="grading off: the portal's end on the airport-free ground")
+        np.testing.assert_allclose(prof._ground(xy), want, rtol=0, atol=1e-6,
+                                   err_msg="the tunnel store's ground (the bore fit's crossings) airport-free")
+
+    def test_the_live_tunnel_store_reads_no_airport_ground_blockworker(self):
+        """Roads and airports on, grading off (g None: no ends): the worker's tunnel store (tunnel_profiles) as the
+        anchor tiles make it (deckseat.tile_elev over blockworker.ground)."""
+        import blockworker
+        import deckseat
+        import geodesy
+        ag, dem, la, lo = self._witness()
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+        blockworker._s = SimpleNamespace(airports=ag, lids=None, sea=None, dem=dem, md=None, lock=threading.Lock(),
+                                         tunnels={})
+        frame = geodesy.EnuFrame(45.0, 7.02)
+        elev = deckseat.tile_elev(frame, dem.sample, 17, None, blockworker.ground)
+        view = blockworker.tunnel_profiles(None, frame, elev, None)
+        self._check_store(view.cs.store_at(la[0], lo[0]), la, lo,
+                          lambda a, o: blockworker.ground(None, a, o, dem.sample(a, o, 17), airports=False),
+                          lambda a, o: blockworker.ground(None, a, o, dem.sample(a, o, 17)))
+        np.testing.assert_allclose(view._ground(np.column_stack(frame.geodetic_to_enu(la, lo, np.zeros(2))[:2])),
+                                   frame.geodetic_to_enu(la, lo, elev(la, lo))[2], rtol=0, atol=1e-6,
+                                   err_msg="the view's read side (portal walls on the terrain) keeps the terrain")
+
+    def test_the_live_tunnel_store_reads_no_airport_ground_earthd(self):
+        """The same through earthd.Server.chain_view (the server's own tunnel store, tunnels_of)."""
+        import earthd
+        import geodesy
+        ag, dem, la, lo = self._witness()
+        srv = earthd.Server.__new__(earthd.Server)
+        srv.airports, srv.lids, srv.sea, srv.dem, srv.mapdata = ag, None, None, dem, None
+        anchor = SimpleNamespace(frame=geodesy.EnuFrame(45.0, 7.02))
+
+        def elev(a, o):
+            return srv.ground(anchor.frame, a, o, dem.sample(a, o, 17), None)
+        view = srv.chain_view(anchor, "tunnels", elev, None)
+        self._check_store(view.cs.store_at(la[0], lo[0]), la, lo,
+                          lambda a, o: srv.ground(None, a, o, dem.sample(a, o, 17), airports=False), elev)
+
     def test_ground_without_airports_never_calls_the_grader(self):
         import blockworker
 
