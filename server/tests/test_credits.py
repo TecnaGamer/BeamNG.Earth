@@ -29,6 +29,7 @@ import farfield as ff  # noqa: E402
 import genground  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
+import imagery_regional  # noqa: E402
 import standins  # noqa: E402
 import netfetch  # noqa: E402
 import polardem  # noqa: E402
@@ -132,6 +133,64 @@ class WordingTest(unittest.TestCase):
         expected = "; ".join((weather.CREDIT, citation, earthd.ELEVATION_CREDIT))
         self.assertEqual(server.attribution_rest(), expected)
         self.assertEqual(server.attribution(), expected)
+
+    # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
+    PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025", "de_bayern",
+                 "de_berlin", "de_bw", "de_hessen", "de_nds", "de_nrw", "delaware", "eox2016", "estonia", "flanders",
+                 "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025", "md6in",
+                 "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "ohio", "ontario", "penn",
+                 "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
+    # What each licence asks the credit to carry (~/bnge-aiops/handoffs/tq-provider-terms.md, 2026-12-14): the
+    # modification note (CC BY 4.0 3(a)(1)(B), dl-de/by-2-0 clause 3, Hesse's HVGG section 18, GSI's processed note,
+    # CUZK's description of the changes, Bavaria's "whether changes were made"), the years / dates and the forms
+    REQUIRED = {
+        "dc2025": ["(CC BY 4.0)", "data changed"],
+        "pt_dgt2021": ["2021", "(CC BY 4.0)", "data changed"],
+        "pt_dgt2018": ["2018", "(CC BY 4.0)", "data changed"],
+        "spain": ["Obra derivada de PNOA", "CC-BY 4.0 scne.es", "2026", "data changed"],
+        "netherlands": ["(CC BY 4.0)", "data changed"],
+        "austria": ["Datenquelle: basemap.at", "(CC BY 4.0)", "data changed"],
+        "it_bolzano": ["Consorzio dei Comuni", "2024", "CC BY 4.0", "data changed"],
+        "czechia": ["CUZK, 2026", "CC BY 4.0", "data changed (reprojected"],
+        "estonia": ["Land and Spatial Development Board", "2026", "opendata-licence", "data changed"],
+        "de_bayern": ["Bayerische Vermessungsverwaltung - www.geodaten.bayern.de", "CC BY 4.0", "data changed"],
+        "de_bw": ["LGL-BW (2026) dl-de/by-2-0, www.lgl-bw.de", "data changed"],
+        "de_nds": ["LGLN (2026) CC BY 4.0", "data changed"],
+        "de_hessen": ["HVBG Hessen", "HVGG", "data changed"],
+        "japan": ["Made by processing", "Geospatial Information Authority of Japan", "(c) Axelspace"],
+        "hongkong": ["Aerial Photograph from Lands Department"],
+        # (licence not confirmed: the service's own text, quoted, or none claimed; tq-credits-open-licences.md)
+        "au_tas": ["Creative Commons BY-NC-ND 3.0 AU (c) State of Tasmania"],
+        "au_nsw": ["Spatial Services NSW", "Creative Commons Attribution", "data changed"],
+        "it_pcn": ["Geoportale Nazionale", "AGEA", "data changed"],
+        "bcortho": ["LidarBC", "Province of British Columbia", "data changed"],
+    }
+    # ... and what the credits must not claim (the wrong records, the licences we cannot back)
+    FORBIDDEN = {
+        "de_nds": ["dl-de/by"], "it_bolzano": ["Autonome Provinz"], "au_nsw": ["CC BY 4.0"],
+        "it_pcn": ["CC BY"], "bcortho": ["Open Government Licence", "OGL"], "de_hessen": ["dl-de/zero"],
+    }
+
+    def test_credit_pass_keeps_every_provider(self):
+        self.assertEqual(set(credits.IMAGERY), self.PROVIDERS)
+
+    def test_credits_carry_what_the_licences_ask(self):
+        for name, parts in self.REQUIRED.items():
+            for part in parts:
+                self.assertIn(part, credits.IMAGERY[name], name)
+        for name, parts in self.FORBIDDEN.items():
+            for part in parts:
+                self.assertNotIn(part, credits.IMAGERY[name], name)
+                self.assertNotIn(part, credits.label(f"img:{name}"), name)
+
+    def test_imagery_credits_match_credits_md(self):
+        """Each imagery credit the settings page shows (hello.attribution: the chain's own wordings) is quoted word
+        for word in a CREDITS.md row, which names its --imagery source."""
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        for name in [*imagery_regional.REGIONAL, "bcortho"]:
+            self.assertIn(imagery.SOURCES[name].attribution, imagery.ATTRIBUTION, name)
+            self.assertIn(f'"{credits.IMAGERY[name]}"', text, name)
+            self.assertIn(f'source "{name}"', text, name)
 
     def test_ascii_only(self):
         """The game's UI font lacks most non-ASCII glyphs (the settings page found it): the overlay
