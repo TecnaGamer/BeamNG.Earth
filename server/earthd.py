@@ -13863,6 +13863,7 @@ async def main_async(args, restart=None):
             airports_store = airportsmod.Store(args.cache_dir, net)
             airports_db = airports_store.load()
             airports_gen = airports_store.loaded_gen
+            airports_store.hold(airports_gen)   # (.inuse now and every INUSE_TOUCH_S: no refresh prunes it, Codex r2 #6)
             log.info("airports: %s (generation %s)", airports_db.summary(), airports_gen)
         except airportsmod.AirportsUnavailable as e:
             log.warning("airports: no runway grading (%s)", e)

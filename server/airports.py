@@ -80,6 +80,9 @@ FILES = ("airports.csv", "runways.csv")
 DEFAULT_CACHE = os.path.expanduser("~/.cache/beamng-earth")
 REFRESH_S = 7 * 86400.0         # a copy older than this is downloaded again
 RETRY_S = 6 * 3600.0            # after a failed refresh, the next attempt waits this long
+INUSE = ".inuse"                # <gen>/.inuse: the wall time a running main last said it uses gen (Store.touch_inuse)
+INUSE_KEEP_S = 48 * 3600.0      # refresh keeps a generation stamped within this
+INUSE_TOUCH_S = 12 * 3600.0     # earthd main stamps its generation this often
 MIN_ROWS_SHARE = 0.5            # a new copy with fewer rows than this share of the old one is refused
 FT = 0.3048                     # m per international foot (exact)
 EARTH_R = 6371008.8             # m, mean radius (great-circle prefilter only)
@@ -1083,10 +1086,12 @@ class Store:
             self._write_pointer(p)
             # older generations and stale temp dirs; the one this replaced stays: a run pinned to it (its workers
             # load exactly it, Store.load_gen; #1588 review F6) may still start a worker
+            # ... and so does one a running main stamped .inuse within INUSE_KEEP_S (Codex r2 #6: a run's generation
+            # outlives two refreshes by other processes, so a replacement worker still loads it)
             keep = {gen, old.get("gen") if old else None}
             for d in os.listdir(self.root):
                 full = os.path.join(self.root, d)
-                if d not in keep and os.path.isdir(full):
+                if d not in keep and os.path.isdir(full) and not self._in_use(d, now):
                     shutil.rmtree(full, ignore_errors=True)
             self._db = (gen, db)
             log.info("airports: OurAirports %s: %d airports, %d runways, %d helipads (%.1f MB on the wire)",
@@ -1112,6 +1117,43 @@ class Store:
                             time.strftime("%Y-%m-%d", time.gmtime(p.get("downloaded", 0))))
                 p = self.pointer() or p
         return self._load_dir(p["gen"])
+
+    def touch_inuse(self, gen):
+        """Stamp generation gen in use now (<gen>/INUSE: the wall time as text; earthd main at load and every
+        INUSE_TOUCH_S). False when it could not be written (the generation is gone or the disk refused)."""
+        if not isinstance(gen, str) or not gen or gen.startswith(".") or "/" in gen or "\\" in gen:
+            return False
+        d = os.path.join(self.root, gen)
+        if not os.path.isdir(d):
+            return False
+        tmp = os.path.join(d, f"{INUSE}.{threading.get_ident()}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(repr(float(self.wall())))
+            os.replace(tmp, os.path.join(d, INUSE))
+        except OSError:
+            return False
+        return True
+
+    def hold(self, gen):
+        """Stamp gen in use now, and every INUSE_TOUCH_S from a daemon thread for the process's life (earthd main)."""
+        self.touch_inuse(gen)
+
+        def run():
+            while True:
+                time.sleep(INUSE_TOUCH_S)
+                if not self.touch_inuse(gen):
+                    log.warning("airports: generation %s could not be stamped in use", gen)
+        threading.Thread(target=run, name="airports-inuse", daemon=True).start()
+
+    def _in_use(self, gen, now):
+        """Does a stamp under INUSE_KEEP_S old say a run still uses gen (refresh's prune)?"""
+        try:
+            with open(os.path.join(self.root, gen, INUSE), encoding="utf-8") as f:
+                t = float(f.read().strip())
+        except (OSError, ValueError):
+            return False
+        return now - t < INUSE_KEEP_S
 
     @property
     def loaded_gen(self):
