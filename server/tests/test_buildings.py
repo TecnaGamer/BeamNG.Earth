@@ -593,6 +593,27 @@ class NewZealandStyleTest(unittest.TestCase):
                     self.assertFalse(lo_z - 1e-6 < z < hi_z + 1e-6, (x, y, z, lo_z, hi_z))
         self.assertGreater(hits, 0, "the eave reaches over the slab")
 
+    def test_photo_roof_bytes_do_not_depend_on_planning_order(self):
+        """Codex r2 P3: a corrugated roof in the photo's (39/255,)*3 drew 48 or 49 by whether a mapped #2e2e2e steel
+        roof had registered the rounded key it shares first."""
+        snap = dict(bld.LOOKS)
+        photo = {"class": "house", "_roof_photo": (39 / 255,) * 3, "seed_id": "roofp8"}
+        got = []
+        try:
+            for first in (False, True):
+                bld.LOOKS.clear()
+                bld.LOOKS.update(snap)
+                if first:
+                    bld.plan(rect(0, 0, 10, 15), {"class": "house", "roof_color": "#2e2e2e", "roof_material": "metal",
+                                                  "seed_id": "m1"}, 0, *self.WELLINGTON)
+                s = bld.plan(rect(0, 0, 10, 15), dict(photo), 0, *self.WELLINGTON)
+                self.assertEqual(bld.LOOKS[s.roof_mat][0], bld.ROOF_CORRUGATED)
+                got.append(bld._Looks(s.seed)[s.roof_mat])
+        finally:
+            bld.LOOKS.clear()
+            bld.LOOKS.update(snap)
+        self.assertEqual(got[0], got[1])
+
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
     region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
