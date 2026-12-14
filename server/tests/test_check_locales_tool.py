@@ -49,6 +49,11 @@ class MissingEnglishReferences(unittest.TestCase):
                     entries.pop(key, None)
                 self.assertIn(f"missing English key: {key}", self.issues(catalogs))
 
+    def test_every_english_key_is_seen_where_the_code_names_it(self):
+        # (so deleting any of them from every catalog fails the check, not only the four witnesses)
+        _, explicit = cl.references(self.catalogs["en"])
+        self.assertEqual(sorted(self.catalogs["en"].keys() - explicit), [])
+
     def test_an_unused_key_still_fails(self):
         catalogs = copy.deepcopy(self.catalogs)
         for entries in catalogs.values():
@@ -70,10 +75,10 @@ class KeyLiterals(unittest.TestCase):
             "-- a comment naming 'map.inComment' is no use",
             "--[[ nor 'map.inLongComment' ]]",
             "local path = 'report.json'",
-            "x = \"say -- 'map.notAComment'\"",
+            "x = \"a -- b\"; y = 'map.afterAString'",
         ])
         self.assertEqual(self.keys(text, ".lua"), {"restart.phase.asked", "map.cacheMode.x", "report.upload.privacy",
-                                                    "map.a.b", "map.c.d"})
+                                                    "map.a.b", "map.c.d", "map.afterAString"})
 
     def test_js_forms(self):
         text = "\n".join([
@@ -86,9 +91,11 @@ class KeyLiterals(unittest.TestCase):
             "/* 'map.inBlockComment' */",
             "t(`map.cacheMode.${mode}`)",
             "stored(\"beamngEarth.map.cacheMode\", \"summary\")",
+            "bngApi.engineLua('local l = { title = i18n.t(\"hud.altitude.title\") }')",
         ])
         self.assertEqual(self.keys(text, ".js"), {"map.cacheMode.imagery", "settings.item.telemetry.name",
-                                                   "settings.item.telemetry.desc", "map.stops.duplicate"})
+                                                   "settings.item.telemetry.desc", "map.stops.duplicate",
+                                                   "hud.altitude.title"})
 
     def test_a_key_outside_the_known_namespaces_counts_in_a_translation_call(self):
         text = "t('mapp.typo'); translatedNotice(\"hudd.x\"); other('mapp.notACall')"
@@ -107,7 +114,8 @@ class KeyLiterals(unittest.TestCase):
             "const label = t('map.fromScript')",
             "</script>",
         ])
-        self.assertEqual(self.keys(text, ".vue"), {"map.tooltip", "settings.restartWorldServer", "map.fromScript"})
+        self.assertEqual(self.keys(text, ".vue"), {"map.tooltip", "settings.restartWorldServer", "welcome.x",
+                                                    "map.fromScript"})
 
 
 class Placeholders(unittest.TestCase):
