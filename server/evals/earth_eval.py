@@ -59,6 +59,9 @@ SIDES = ("before", "after")
 GROUPS = {"ground": (ev.GROUND, ev.MOVED), "road": (ev.ROAD,), "deck": (ev.DECK,), "rail": (ev.RAIL,)}
 UP_RGB, DOWN_RGB, KIND_RGB, SAME_RGB = (0.85, 0.1, 0.1), (0.1, 0.25, 0.9), (0.45, 0.45, 0.45), (1.0, 1.0, 1.0)
 LIDAR_WAIT_S = "900"            # s each side may wait for a place's lidar (build_side)
+VIEW_COMMIT_GB = 4.0            # GB a side's earth_view commits at its peak (one process): of 6 sides of main's eval
+                                # (2026-12-14, PeakPagefileUsage, #572) Popoli sr17_aldo_moro's after side 3.89, then 3.77,
+                                # 3.75 (Popoli), Yokohama's before 3.01, the rest 1.1 to 1.5
 DIFF_FULL_M = 2.0               # m of rise or fall drawn at the full colour
 # (--fail-fast: an after side's build line that already makes the junction red, the build stopped there: an interchange
 # system or road network the solver could not satisfy, a Python error, a native allocation that failed. Shanghai's eval
@@ -123,6 +126,13 @@ def build_side(j, side, tree, a, log):
     # longer than BNE_LIDAR_GAPS_WAIT (8 s), and the first side to build a cold place fetched it while the second found it
     # cached: Boston's Bowker "fell" 4-6 m between two identical trees. The wait pre-cache uses, so neither side gives up)
     env = dict(os.environ, BNGE_PLANCACHE="off", BNGE_BLOCKCACHE="off", BNE_LIDAR_GAPS_WAIT=LIDAR_WAIT_S)
+    # (its process starts only while the machine can commit a side's peak: the sides building beside it, other runs and
+    # programs took the commit after the build began, and sides died of std::bad_alloc with RAM to spare, #572)
+    sys.path.append(os.path.join(REPO, "server", "tests"))
+    import heavylock
+    waited = heavylock.room(VIEW_COMMIT_GB, f"earth_eval {j['name']} {side}", sys.stdout)
+    if waited >= 1.0:
+        log(f"  {side}: waited {waited:.0f} s for memory")
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
     rc, line = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch)

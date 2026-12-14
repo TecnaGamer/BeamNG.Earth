@@ -232,5 +232,40 @@ class QueueTest(unittest.TestCase):
         self.assertNotIn(heavylock.ENV, os.environ)
 
 
+class RoomTest(unittest.TestCase):
+    """room: a site waits while the machine can't commit what it still needs (#572)."""
+
+    def test_a_site_waits_while_the_commit_is_short_and_says_so(self):
+        import io
+        free = iter([1.0, 1.5, 3.0])
+        out = io.StringIO()
+        with mock.patch.object(heavylock, "free_gb", lambda: next(free)), \
+                mock.patch.object(heavylock, "own_gb", lambda: 0.5), mock.patch.object(heavylock, "WAIT_S", 0.0):
+            waited = heavylock.room(2.6, "site x", out)
+        self.assertGreaterEqual(waited, 0.0)
+        said = out.getvalue()
+        self.assertIn("site x waits: 1.0 GB free to commit, it needs 2.1 GB more", said)
+        self.assertIn("site x goes on", said)
+        with self.assertRaises(StopIteration):
+            next(free)              # (it asked until the third reading, which had room)
+
+    def test_what_the_process_holds_counts_toward_the_site(self):
+        import io
+        out = io.StringIO()
+        with mock.patch.object(heavylock, "free_gb", lambda: 1.0), mock.patch.object(heavylock, "own_gb", lambda: 2.0):
+            heavylock.room(2.6, "site y", out)              # (a worker holding its last site's 2 GB needs 0.6 more)
+        self.assertEqual(out.getvalue(), "")
+        with mock.patch.object(heavylock, "free_gb", lambda: 1.0), mock.patch.object(heavylock, "own_gb", lambda: 2.0):
+            with mock.patch.object(heavylock, "WAIT_S", 0.0), mock.patch.object(heavylock.time, "sleep",
+                                                                                 side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    heavylock.room(2.6, "a side", out, held=0.0)    # (a process yet to start holds nothing)
+        self.assertIn("a side waits", out.getvalue())
+
+    def test_this_process_holds_some_of_what_the_machine_commits(self):
+        self.assertGreater(heavylock.own_gb(), 0.0)
+        self.assertGreater(heavylock.free_gb(), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
