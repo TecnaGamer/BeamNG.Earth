@@ -48,6 +48,15 @@ import dnp
 
 import geodesy
 
+# plan's bound on a runway's length (its midpoint-plane length, geometry): over it, or not finite, no plan (TooLong)
+# before any sample or matrix is made (#1588 unit G, Codex r2 #8: malformed ends asked a ~5.8 TB matrix). Past
+# airports.MAX_LENGTH_M, which the file's selection already bounds by the endpoint chord: a guard, not a rule.
+MAX_PLAN_LENGTH_M = 13000.0
+
+
+class TooLong(ValueError):
+    """A runway plan refused: its length is past MAX_PLAN_LENGTH_M or not finite."""
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -254,9 +263,14 @@ def plan(rw, elev_fn, order=0, dem_res=None):
     already graded by the runways before it: plan_group). dem_res: the DEM's native pixel size there
     (m; None = fine): above COARSE_DEM_M a steep runway's profile is kept stiffer, since the DEM's
     shape there is mostly resampling steps."""
+    ends = (rw.le.lat, rw.le.lon, rw.he.lat, rw.he.lon)
+    if not all(math.isfinite(v) for v in ends):
+        raise TooLong(f"runway {rw.key}: ends not finite")
     g = geometry(rw)
     lim = g.limits
     L = g.length
+    if not (math.isfinite(L) and 0.0 < L <= MAX_PLAN_LENGTH_M):
+        raise TooLong(f"runway {rw.key}: length {L} m")
     ds = min(15.0, max(3.0, L / 300.0))
     n = int(math.ceil(L / ds)) + 1
     s = np.linspace(0.0, L, n)
@@ -469,11 +483,23 @@ def plan_group(runways, elev_fn, dem_res=None):
     """Plans for runways whose fields may overlap, in grading order: each fitted on the field graded
     by the ones before it."""
     plans = []
-    for i, rw in enumerate(sorted(runways, key=order_key)):
+    i = 0
+    for rw in sorted(runways, key=order_key):
+        if not _plannable(rw):
+            continue
         done = tuple(plans)
         fn = elev_fn if not done else (lambda la, lo, done=done: apply(done, la, lo, elev_fn(la, lo))[0])
         plans.append(plan(rw, fn, order=i, dem_res=dem_res))
+        i += 1
     return plans
+
+
+def _plannable(rw):
+    """Would plan take rw (finite ends, a length within MAX_PLAN_LENGTH_M)? A pure function of the row."""
+    if not all(math.isfinite(v) for v in (rw.le.lat, rw.le.lon, rw.he.lat, rw.he.lon)):
+        return False
+    L = geometry(rw).length
+    return math.isfinite(L) and 0.0 < L <= MAX_PLAN_LENGTH_M
 
 
 def graded_elev_fn(elev_fn, plans):

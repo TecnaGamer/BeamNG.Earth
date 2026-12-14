@@ -486,6 +486,14 @@ def build_helipad(row, ap):
 
 
 # --- the index ----------------------------------------------------------------------------------
+def _chord(a, b):
+    """Great-circle distance (m) between the rows of (n, 2) lat/lon arrays a and b (spherical; NaN where not finite)."""
+    pa, pb = np.radians(a[:, 0]), np.radians(b[:, 0])
+    dl = np.radians(b[:, 1]) - np.radians(a[:, 1])
+    h = dnp.sq(dnp.sin((pb - pa) / 2)) + dnp.cos(pa) * dnp.cos(pb) * dnp.sq(dnp.sin(dl / 2))
+    return 2 * EARTH_R * dnp.arcsin(np.sqrt(np.clip(h, 0.0, 1.0)))
+
+
 def _hav(lat0, lon0, lat, lon):
     """Great-circle distance (m) from one point to arrays of points (spherical: a prefilter)."""
     p0, p = math.radians(lat0), np.radians(lat)
@@ -551,7 +559,11 @@ class AirportDB:
     def _derive(self):
         """The state computed from the rows and the memos, set by __init__ and again by __setstate__: unpickling (the
         parsed copy an earlier version kept, Store._parsed) runs no __init__ (#1588 unit G review F1)."""
-        self._ok = np.isfinite(self._half) & (self._half <= MAX_LENGTH_M / 2)       # graded at all (MAX_LENGTH_M)
+        # graded at all: a length within MAX_LENGTH_M, by the row and by the ends' great-circle chord too (surveyed ends
+        # half the world apart measured ~1,113 m in the le end's tangent plane, 12,756 km in the midpoint's, Codex r2 #8)
+        ends = np.concatenate([self._le, self._he, self._mid], axis=1)
+        self._ok = (np.isfinite(ends).all(axis=1) & np.isfinite(self._half) & (self._half <= MAX_LENGTH_M / 2)
+                    & (_chord(self._le, self._he) <= MAX_LENGTH_M))
         self._half_max = float(self._half[self._ok].max()) if self._ok.any() else 0.0
         self._cells = {}                                # in_cell memo: (key, margin, quality, closed) -> runways
         self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
