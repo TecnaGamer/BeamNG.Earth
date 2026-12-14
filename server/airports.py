@@ -913,13 +913,28 @@ class AirportDB:
         if not (np.isfinite(la).all() and np.isfinite(off).all()):
             box = (-90.0, 90.0, -180.0, 360.0)              # (not finite: everywhere, a superset)
         elif top >= INFLUENCE_POLE_LAT:
-            box = (la0, la1, -180.0, 360.0)
+            pole = self._pole_in_reach(geoms, reach)
+            # (a pole inside a runway's reach: the box reaches it; its sampled edges can miss it, Codex r3 #11)
+            box = (-90.0 if pole < 0 else la0, 90.0 if pole > 0 else la1, -180.0, 360.0)
         else:
             dlo = dla / dmath.cos(math.radians(top))
             width = float(off.max() - off.min()) + 2.0 * dlo
             box = (la0, la1, ref + float(off.min()) - dlo, width) if width < 360.0 else (la0, la1, -180.0, 360.0)
         self._infl[key] = box
         return box
+
+    @staticmethod
+    def _pole_in_reach(geoms, reach):
+        """+1 / -1 when the North / South Pole lies within a circle about some runway's midpoint holding both
+        rectangles influence_box samples (grown by INFLUENCE_PAD_M), else 0 (Codex r3 #11)."""
+        m = 1.001 * math.degrees(1.0 / EARTH_R)
+        for g in geoms:
+            s0, s1, th = g.reach_rect(runwaygeom.B_MAX + REACH_PAD_M)
+            r = INFLUENCE_PAD_M + max(math.hypot(max(abs(a0 - g.length / 2.0), abs(a1 - g.length / 2.0)), h)
+                                      for a0, a1, h in ((s0, s1, th), (-reach, g.length + reach, g.paved_half + reach)))
+            if 90.0 - abs(g.lat_c) <= r * m:
+                return 1 if g.lat_c > 0 else -1
+        return 0
 
     def count_near(self, rw, r_m, min_quality="derived", include_closed=False):
         """How many selected runways (rw too, if selected) have their midpoint within r_m (great circle) of rw's."""
@@ -1126,7 +1141,7 @@ class Store:
     # The parsed snapshot, pickled next to its CSV files: the server's main process and every worker parsed the
     # 86k airports themselves, ~257 MB a process for ~50 MB kept (a Steam Deck, 2026-10-20). PARSED_V: raise it when
     # the classes change.
-    PARSED_V = 4
+    PARSED_V = 5        # 5: G's parser drops rows dev's v4 kept (an id past MAX_ROW_ID, a missing id; Codex r3 #12)
 
     def _parsed(self, d):
         import pickle

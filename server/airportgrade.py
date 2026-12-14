@@ -46,6 +46,10 @@ MIN_GRADED_ZOOM = 13
 # ground anywhere (a hostile file's bound on planning; at most 25 in the real file, 2026-12). Logged once a group.
 CROWD_M = 20000.0
 CROWD_MAX = 64
+# A connected group of more than MAX_GROUP_RUNWAYS runways gets no airport ground either (plan_group fits every strip
+# against every earlier plan: a hostile chain of strips joined one group past the crowd rule, Codex r3 #13; the real
+# file's largest group has 8).
+MAX_GROUP_RUNWAYS = 32
 _clock = time.monotonic      # (short pairs' age; tests patch it)
 
 
@@ -72,11 +76,12 @@ def graded_zoom(z):
     return int(z) >= MIN_GRADED_ZOOM
 
 
-def _digest(groups):
-    """sha1 (12 hex) of the runway rows (every field, in the groups' and their grading order), or None for none."""
+def _digest(groups, grader):
+    """sha1 (12 hex) of the runway rows (every field, in the groups' and their grading order) and each group's
+    crowded bit (grader._crowded: rows outside the box decide it, Codex r3 #10), or None for none."""
     if not groups:
         return None
-    rows = tuple(tuple(dataclasses.astuple(r) for r in g) for g in groups)
+    rows = tuple((tuple(dataclasses.astuple(r) for r in g), grader._crowded(g)) for g in groups)
     return hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
 
 
@@ -93,7 +98,7 @@ def area_tags(grader, lat, lon):
     if lat.size == 0:
         return ()
     lo0, lo1 = lon_arc(lon)
-    d = _digest(grader.db.groups_in_box(float(np.min(lat)), lo0, float(np.max(lat)), lo1))
+    d = _digest(grader.db.groups_in_box(float(np.min(lat)), lo0, float(np.max(lat)), lo1), grader)
     return () if d is None else ("apa", GROUND_V, d)
 # Markings as road-tile chunks (roads.build_tile's format; the road mesh draws them like the lane lines)
 MARK_PIECE_M = 50.0         # strokes cut into pieces this long, each in the tile of its midpoint
@@ -146,14 +151,15 @@ class AirportGrader:
         return [out[k] for k in sorted(out, key=min) if not self._crowded(out[k])]
 
     def _crowded(self, group):
-        """Over CROWD_MAX selected runways within CROWD_M of the group's first runway (a property of the rows)."""
+        """Over CROWD_MAX selected runways within CROWD_M of the group's first runway, or over MAX_GROUP_RUNWAYS in the
+        group (a property of the rows)."""
         key = frozenset(r.id for r in group)
         hit = self._crowd.get(key)
         if hit is not None:
             return hit
         rw0 = min(group, key=lambda r: r.id)
-        n = self.db.count_near(rw0, CROWD_M)
-        crowded = n > CROWD_MAX
+        n = len(group) if len(group) > MAX_GROUP_RUNWAYS else self.db.count_near(rw0, CROWD_M)
+        crowded = n > CROWD_MAX or len(group) > MAX_GROUP_RUNWAYS
         with self._lock:
             first = key not in self._crowd
             self._crowd[key] = crowded
@@ -180,7 +186,8 @@ class AirportGrader:
                 if e is None or (e[2] is not None and _clock() - e[2] > demmod.SHORT_RETRY_S):
                     return self._plan(key, group)       # (its faults said in this thread's scopes already)
         if e[2] is not None:
-            revisit.fault(here=True)
+            # (not here=True: in a thread no build scope covers, the short read is the process's, as a DEM read's)
+            revisit.fault()
         return e[0], e[1]
 
     def _plan(self, key, group):
