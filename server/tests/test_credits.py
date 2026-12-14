@@ -148,10 +148,12 @@ class WordingTest(unittest.TestCase):
         "pt_dgt2021": ["2021", "(CC BY 4.0)", "data changed"],
         "pt_dgt2018": ["2018", "(CC BY 4.0)", "data changed"],
         "spain": ["Obra derivada de PNOA", "CC-BY 4.0 scne.es", "2026", "data changed"],
-        "netherlands": ["(CC BY 4.0)", "data changed"],
+        "netherlands": ["Beeldmateriaal.nl / PDOK", "data changed"],     # (its licence field unread: not required)
         "austria": ["Datenquelle: basemap.at", "(CC BY 4.0)", "data changed"],
         "it_bolzano": ["Consorzio dei Comuni", "2024", "CC BY 4.0", "data changed"],
-        "czechia": ["CUZK, 2026", "CC BY 4.0", "data changed (reprojected"],
+        # (the changes described true for both uses: the map re-encodes the tiles, the terrain reprojects and grades them)
+        "czechia": ["CUZK, 2026", "CC BY 4.0",
+                    "data changed (re-encoded for the map; reprojected and processed for terrain)"],
         "estonia": ["Land and Spatial Development Board", "2026", "opendata-licence", "data changed"],
         "de_bayern": ["Bayerische Vermessungsverwaltung - www.geodaten.bayern.de", "CC BY 4.0", "data changed"],
         "de_bw": ["LGL-BW (2026) dl-de/by-2-0, www.lgl-bw.de", "data changed"],
@@ -188,7 +190,8 @@ class WordingTest(unittest.TestCase):
         for word in a CREDITS.md row, which names its --imagery source."""
         text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
         for name in [*imagery_regional.REGIONAL, "bcortho"]:
-            self.assertIn(imagery.SOURCES[name].attribution, imagery.ATTRIBUTION, name)
+            if name in imagery.DEFAULT_CHAIN:       # (BNE_BCORTHO=0 leaves bcortho out of the chain, not the docs)
+                self.assertIn(imagery.SOURCES[name].attribution, imagery.ATTRIBUTION, name)
             self.assertIn(f'"{credits.IMAGERY[name]}"', text, name)
             self.assertIn(f'source "{name}"', text, name)
 
