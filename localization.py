@@ -28,6 +28,26 @@ def _tag(value):
     return value if re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*", value) else ""
 
 
+_FILE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+# (Windows opens a device for these names whatever the extension: "con.json" is the console)
+_DEVICES = {"con", "prn", "aux", "nul"} | {f"{p}{n}" for p in ("com", "lpt") for n in range(10)}
+
+
+def _catalog_path(root, raw):
+    """The file a catalogs.json key names, or None. The raw key builds the path, so only a plain language tag (no
+    '.', separator, NUL, space or device name) whose file resolves inside the locales folder may (Codex r1 P3 on
+    #1484: "pl-PL.json/../../x" normalised to pl-pl, and its catalog was read from outside the folder)."""
+    if not isinstance(raw, str) or not _FILE_TAG.fullmatch(raw) or raw.casefold() in _DEVICES:
+        return None
+    path = root / (raw + ".json")
+    try:
+        if path.resolve().parent != root.resolve():
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return path
+
+
 def _system_locale():
     for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
         if os.environ.get(name):
@@ -57,10 +77,13 @@ def _parameters(value):
 
 class Translator:
     def __init__(self, language="en", root=_CATALOGS):
+        root = Path(root)
         manifest = _read(root / "catalogs.json")
-        tags = {_tag(tag): tag for tag in manifest if _tag(tag)}
+        files = {tag: _catalog_path(root, tag) for tag in manifest}
+        files = {tag: path for tag, path in files.items() if path is not None and _tag(tag)}
+        tags = {_tag(tag): tag for tag in files}
         for tag, meta in manifest.items():
-            if _tag(tag) and isinstance(meta, dict) and isinstance(meta.get("aliases"), list):
+            if tag in files and isinstance(meta, dict) and isinstance(meta.get("aliases"), list):
                 for alias in meta["aliases"]:
                     if _tag(alias):
                         tags.setdefault(_tag(alias), tag)
@@ -75,7 +98,7 @@ class Translator:
         if "en" not in chain:
             chain.append("en")
         self.language = chain[0]
-        catalogs = [_read(root / (tag + ".json")) for tag in chain]
+        catalogs = [_read(path) if (path := files.get(tag) or _catalog_path(root, tag)) else {} for tag in chain]
         self.english = catalogs[-1]
         self.messages = {}
         for key, text in self.english.items():
