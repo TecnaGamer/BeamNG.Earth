@@ -1378,15 +1378,15 @@ class DeleteQueueTest(unittest.TestCase):
         # 2026-12-14). So no per-wall-second floor is asserted. Proved: at least WANT deletes ran within 30 s (a
         # limiter slower than ~2 deletes/s, or stalled, fails, a stalled one after ~30 s; a limiter slower than the cap
         # but faster than that PASSES here: the schedule itself is pinned by test_limiter_schedule below, with a fake
-        # clock); over the real elapsed time the rate never exceeds 1.15x the cap (46/s; the cap is 40/s); the mean
-        # gap is not below 0.8 of the cap's gap; no half second holds more than 1.5x the cap's share (32 deletes); the
-        # rebuilt tile keeps its file. Not proved: even spacing (some zero gaps are allowed, only the 5th percentile
-        # is checked), that the rate reaches the cap.
+        # clock); over the real elapsed time the rate never exceeds 1.15x the cap (46/s; the cap is 40/s: this is also
+        # a mean gap of at least ~0.87 of the cap's gap); no half second holds more than 1.5x the cap's share (32
+        # deletes); the rebuilt tile keeps its file. Not proved: even spacing (some zero gaps are allowed, only the 5th
+        # percentile is checked), that the rate reaches the cap, nor that the real dispatch path adds no per-delete
+        # latency (beyond ~0.5 s each: the fake-clock test does not see it).
         self.assertGreaterEqual(len(times), want, "the limiter keeps delivering (30 s deadline, not a rate floor)")
         dt = np.diff(times)
         elapsed = times[-1] - times[0]
         self.assertLessEqual((len(times) - 1) / elapsed, 1.15 * cap, "never faster than the cap, over the real time")
-        self.assertGreater(float(np.mean(dt)), 0.8 / cap, "no burst: the mean gap is about the cap's")
         self.assertGreater(float(np.percentile(dt, 5)), 0.0)
         # (a burst: any 0.5 s window holding far more than the cap allows)
         w = 0.5
