@@ -425,4 +425,257 @@ do
   T.check(owed(J) == nil, 'c16: J no longer owed')
 end
 
+------------------------------------------------------------------------------------------
+-- C3b (DESIGN-COVER v2 C3b, S4): G, a local add of anchor 2 never sent, over old O: owed from the first frame after
+-- far_done (not from MISSING_WAIT_S); O drawn through the timeout and the late run; then `+X/-G` with X shown: G's
+-- obligation ends and O is swept.
+do
+  rebased({ { 2, 10, 10 } })
+  local O, G = '2_10_10', '1_21_21'
+  local pts = { { 11008, 11008 } }
+  swap(2, 1, { G })
+  far_done(2)
+  local holes = run(1, pts)
+  T.check(owed(G) ~= nil, 'c3b: G owed from the first frame after far_done')
+  holes = holes + run(1200, pts)
+  T.check(farfield.stats().groups == 0, 'c3b: the group ran at the timeout')
+  T.check(holes == 0 and oldKept(1, O), 'c3b: O drawn at G\'s area throughout (' .. holes .. ')')
+  T.check(farfield._rebaseFill() == false, 'c3b: the owed-only pass ran (rebaseFill off)')
+  local X = tile(lmsg(2, 1, 20, 21)).key -- beside G, inside O
+  swap(2, 2, { X }, { G })
+  holes = run(10, { { 10496, 11008 } })
+  T.check(shownTile(X) and holes == 0, 'c3b: X shown')
+  T.check(owed(G) == nil, 'c3b: G no longer owed (removed by the swap that showed X)')
+  T.check(not oldKept(1, O), 'c3b: O swept')
+end
+
+------------------------------------------------------------------------------------------
+-- C12 (second switch): a global owed key JK over old O is kept across a switch and boxed again in the new frame; a
+-- local owed key is dropped; with no new anchor object the box is everywhere (every old tile held).
+for _, nilAnchor in ipairs({ false, true }) do
+  local tag = nilAnchor and 'c12 nil anchor: ' or 'c12: '
+  local lat, lon = geotile.centre(10, 294, 381)
+  local a2 = geodesy.newAnchor(lat, lon)
+  rebased({ { 2, 0, 0 }, { 2, 100, 100 } }, a2)
+  local O, Q = '2_0_0', '2_100_100' -- O inside JK's box, Q 100 km away
+  local JK, G2 = 'm10_294_381', '2_50_50'
+  local W = tile(lmsg(2, 2, 120, 120)).key
+  swap(2, 1, { W })
+  run(3, {})
+  lateGroup(2, { JK, G2 }, {})
+  T.check(owed(JK) ~= nil and owed(G2) ~= nil, tag .. 'JK and G2 owed')
+  T.check(oldKept(1, O) and not oldKept(1, Q) and farfield._rebaseFill() == false, tag .. 'pass: O held, Q swept')
+  local a3 = not nilAnchor and geodesy.newAnchor(lat + 0.02, lon + 0.03) or nil
+  if a3 then farfield.transform(a2:transformTo(a3), a3) end
+  farfield.switchAnchor(3, true, BLK, 'sA', a3)
+  T.check(owed(G2) == nil, tag .. 'local owed key dropped at the switch')
+  local e = owed(JK)
+  if nilAnchor then
+    T.check(e ~= nil and e.every == true, tag .. 'JK boxed everywhere')
+  else
+    local x0, y0, x1, y1 = boxIn(a3, 10, 294, 381)
+    T.check(e ~= nil and e[1] == x0 and e[2] == y0 and e[3] == x1 and e[4] == y1, tag .. 'JK boxed in anchor 3\'s frame')
+  end
+  far_done(3)
+  run(10, {})
+  T.check(oldKept(1, O), tag .. 'O held')
+  if nilAnchor then
+    T.check(oldKept(2, W), tag .. 'W (anchor 2, far from JK) held')
+  else
+    T.check(not oldKept(2, W), tag .. 'W (anchor 2, far from JK) swept')
+  end
+end
+
+------------------------------------------------------------------------------------------
+-- C13 (guard; Opus review P1): an anchor-2 tile L1 over O1 received, no swap (its server group is blocked: another add's
+-- build failed); far_done(2): the sweep waits (L1 pending), O1 and O2 kept, no pass. Variant: a key also owed. Green on
+-- the base; a pass gate without the pending count would take O2.
+for _, withOwed in ipairs({ false, true }) do
+  local tag = withOwed and 'c13 owed: ' or 'c13: '
+  rebased({ { 3, 0, 0 }, { 3, 3, 0 } })
+  local O1, O2 = '3_0_0', '3_3_0'
+  local pts = { { 1024, 1024 }, { 3 * 2048 + 1024, 1024 } }
+  tile(lmsg(2, 3, 0, 0))
+  local holes = run(5, pts)
+  if withOwed then holes = holes + lateGroup(1, { '3_10_10' }, {}, pts) else far_done(2) end
+  holes = holes + run(240, pts)
+  T.check(holes == 0, tag .. 'ground at O1 and O2 in every frame (' .. holes .. ')')
+  T.check(oldKept(1, O1) and oldKept(1, O2), tag .. 'O1 and O2 kept')
+  T.check(farfield._rebaseFill() == true and ctr('sweepPartial') == 0, tag .. 'rebaseFill on, no pass')
+end
+
+------------------------------------------------------------------------------------------
+-- C14b: a piece's tall box (100 x 300 m) turned 20 degrees by a rebase straddles the south edge of JK's box with its
+-- far end only (the box before the four-corner fix stopped 22 m short of it); JK owed: the piece is held, Q swept.
+local function turnedPiece()
+  reset('mesh')
+  local a = geodesy.newAnchor(geotile.centre(10, 294, 381))
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local bx0, by0 = boxIn(a, 10, 294, 381)
+  local th = math.rad(20)
+  local c, sn = math.cos(th), math.sin(th)
+  local u, v = bx0 + 1000 + 300 * sn, by0 - 150 -- the moved box's min corner (before the turn: R^T (u, v))
+  local px, py = c * u + sn * v, -sn * u + c * v
+  local P = tile({ type = 'far_tile', anchorId = 1, key = 'pc_9', level = 2, pos = { px, py, 60 }, err = 1,
+    shape = '/temp/beamngEarth/t/cv_1_pc_9.cdae', state = 'group',
+    poly = { px, py, px + 100, py, px + 100, py + 300, px, py + 300 } }).key
+  local Q = tile(lmsg(1, 2, 100, 100)).key
+  swap(1, 1, { P, Q })
+  run(3, {})
+  T.check(shownTile(P) and shownTile(Q), 'c14b: setup: P and Q shown')
+  farfield.transform(geodesy.transformOf({ c, -sn, 0, sn, c, 0, 0, 0, 1 }, { 0, 0, 0 }), nil)
+  farfield.switchAnchor(2, true, BLK, 'sA', a)
+  local o = farfield._old(1, P)
+  T.check(o ~= nil and o.y0 < by0 and by0 < o.y1, 'c14b: setup: P straddles JK\'s south edge')
+  return a, P, Q
+end
+do
+  local _, P, Q = turnedPiece()
+  lateGroup(1, { 'm10_294_381' }, {})
+  T.check(oldKept(1, P), 'c14b: P held by JK\'s box (its far end)')
+  T.check(not oldKept(1, Q), 'c14b: Q swept')
+end
+
+------------------------------------------------------------------------------------------
+-- C17 (cost): 2000 old tiles, 300 loaded main tiles no group names, 1 owed key, far_done, 600 frames of tiles and
+-- swaps: no pass while main tiles are pending; once they show, one pass of at most 2000 box tests; 600 idle frames: none.
+do
+  reset('mesh')
+  local a = geodesy.newAnchor(45, 10)
+  farfield.switchAnchor(1, false, BLK, 'sA', a)
+  local ks = {}
+  for i = 0, 49 do for j = 0, 39 do ks[#ks + 1] = tile(lmsg(1, -2, i, j)).key end end -- 64 m tiles
+  swap(1, 1, ks)
+  run(5, {})
+  T.check(farfield.stats().live == 2000, 'c17: 2000 shown')
+  farfield.switchAnchor(2, true, BLK, 'sA', a)
+  T.check(farfield.stats().old == 2000, 'c17: 2000 old')
+  local pk = {}
+  for i = 0, 299 do pk[#pk + 1] = tile(lmsg(2, 0, 100 + i, 100)).key end
+  run(5, {})
+  local p0, b0 = ctr('sweepPartial'), ctr('sweepBoxTests')
+  lateGroup(1, { '0_1_1' }, {}) -- G = [256, 512]^2: 16 old tiles under it
+  for f = 1, 60 do
+    local k = tile(lmsg(2, 0, 100 + f, 200)).key
+    swap(2, 100 + f, { k })
+    run(10, {})
+  end
+  T.check(ctr('sweepPartial') == p0 and ctr('sweepBoxTests') == b0, 'c17: no pass while main tiles are pending')
+  T.check(farfield.stats().old == 2000, 'c17: old kept while pending')
+  swap(2, 999, pk)
+  run(10, {})
+  local p1, b1 = ctr('sweepPartial'), ctr('sweepBoxTests')
+  T.check(p1 == p0 + 1 and b1 > b0 and b1 - b0 <= 2000, 'c17: one pass, at most 2000 box tests (' .. (p1 - p0) .. ', '
+    .. (b1 - b0) .. ')')
+  T.check(farfield.stats().old == 16, 'c17: the 16 old tiles under G held (' .. farfield.stats().old .. ')')
+  run(600, {})
+  T.check(ctr('sweepPartial') == p1 and ctr('sweepBoxTests') == b1, 'c17: 600 idle frames: no pass')
+end
+
+------------------------------------------------------------------------------------------
+-- Owed fuzz: seeded ops (tiles, swaps naming adds never sent, current / old far_removes, far_done, frames, rebases with
+-- and without an anchor object, teleports, a session change, clear); after each: no owed key in `live`, every owed box
+-- valid (four finite numbers, x0 < x1, y0 < y1) or everywhere, the withdrawn count equals a walk.
+do
+  T.check(farfield._owedAll ~= nil, 'fuzz: farfield._owedAll exists')
+  local seed = 4242
+  local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return math.floor(seed / 65536) % n + 1 end
+  local GK = { { 294, 381 }, { 295, 380 }, { 295, 381 } }
+  local lat, lon = geotile.centre(10, 294, 381)
+  local A = {}
+  for i = 1, 4 do A[i] = geodesy.newAnchor(lat + 0.01 * i, lon + 0.015 * i) end
+  local aid, ai, sess = 1, 1, 'sA'
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0.2
+  reset('mesh')
+  farfield.switchAnchor(aid, false, BLK, sess, A[ai])
+  local function anyKey()
+    local r = rnd(3)
+    if r == 1 then local g = GK[rnd(#GK)]; return 'm10_' .. g[1] .. '_' .. g[2], g end
+    return '2_' .. (rnd(4) - 1) .. '_' .. (rnd(4) - 1)
+  end
+  local bad, nOps = 0, 0
+  local function checkInv(op)
+    if not farfield._owedAll then return end
+    local tbl, nW = farfield._owedAll()
+    local w = 0
+    for k, e in pairs(tbl) do
+      if farfield._tile(k) ~= nil then bad = bad + 1; print('fuzz: owed key in live after ' .. op .. ': ' .. k) end
+      if e.withdrawn then w = w + 1 end
+      if not e.every then
+        local ok = type(e[1]) == 'number' and type(e[4]) == 'number' and e[1] < e[3] and e[2] < e[4]
+          and e[1] > -math.huge and e[3] < math.huge and e[2] > -math.huge and e[4] < math.huge
+        if not ok then bad = bad + 1; print('fuzz: bad box after ' .. op .. ': ' .. k) end
+      end
+    end
+    if w ~= nW then bad = bad + 1; print('fuzz: withdrawn ' .. w .. ' vs counted ' .. nW .. ' after ' .. op) end
+  end
+  for _ = 1, 1500 do
+    local op = rnd(20)
+    local name
+    if op <= 5 then
+      local k, g = anyKey()
+      if g then tile(gmsg(A[ai], aid, 10, g[1], g[2])) else
+        local l, i, j = k:match('^(%d+)_(%d+)_(%d+)$')
+        tile(lmsg(aid, tonumber(l), tonumber(i), tonumber(j)))
+      end
+      name = 'tile'
+    elseif op <= 9 then
+      local add, rem = { anyKey() }, {}
+      if rnd(2) == 1 then add[#add + 1] = '1_' .. (rnd(8) - 1) .. '_' .. (rnd(8) - 1) end -- never sent
+      if rnd(2) == 1 then rem[1] = anyKey() end
+      swap(aid, nOps, add, rem)
+      name = 'swap'
+    elseif op <= 11 then
+      far_remove(aid, rnd(3) == 1 and ('1_' .. (rnd(8) - 1) .. '_' .. (rnd(8) - 1)) or anyKey())
+      name = 'far_remove'
+    elseif op == 12 then
+      far_remove(aid - 1, anyKey())
+      name = 'old far_remove'
+    elseif op <= 14 then
+      far_done(aid)
+      name = 'far_done'
+    elseif op <= 17 then
+      run(rnd(20), {})
+      name = 'frames'
+    elseif op <= 19 then
+      local r = rnd(10)
+      local prev = A[ai]
+      aid = aid + 1
+      if r == 1 then
+        farfield.switchAnchor(aid, true, false, sess, nil)
+        name = 'switch (no anchor)'
+      elseif r == 2 then
+        ai = ai % #A + 1
+        farfield.switchAnchor(aid, false, BLK, sess, A[ai])
+        name = 'teleport'
+      elseif r == 3 then
+        ai = ai % #A + 1
+        sess = sess == 'sA' and 'sB' or 'sA'
+        farfield.switchAnchor(aid, true, BLK, sess, A[ai])
+        name = 'session change'
+      else
+        ai = ai % #A + 1
+        farfield.transform(prev:transformTo(A[ai]), A[ai])
+        farfield.switchAnchor(aid, true, BLK, sess, A[ai])
+        name = 'rebase'
+      end
+    else
+      if rnd(10) == 1 then
+        reset('mesh')
+        aid, ai, sess = aid + 1, 1, 'sA'
+        farfield.switchAnchor(aid, false, BLK, sess, A[ai])
+        name = 'clear'
+      else
+        run(1, {})
+        name = 'frame'
+      end
+    end
+    nOps = nOps + 1
+    checkInv(name)
+  end
+  farfield.MISSING_WAIT_S = wait
+  T.check(bad == 0, 'fuzz: owed invariants after every op (' .. bad .. ' violations in ' .. nOps .. ' ops)')
+end
+
 T.done('test_farfield_cover')
