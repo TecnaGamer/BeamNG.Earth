@@ -92,6 +92,20 @@ REACH_PAD_M = 5.0
 # widens every query in the world): Edwards' 11.9 km lakebed runway (KEDW 04R/22L) is the longest real one; a surveyed
 # row (0, 0) to (6, 6) without length_ft is ~940 km (#1588 Codex r1 #10).
 MAX_LENGTH_M = 12000.0
+MAX_WIDTH_M = 120.0             # a wider row takes its code's default width (build_runway: width_implausible)
+# A runway's grading group (AirportDB.group) is its connected component of runwaygeom.groups' relation E (the lat/lon
+# boxes of the strips grown by B_MAX + PROTECT_M overlap), found by a symmetric pair test P that holds for every E pair:
+# P(a, b) = the midpoints within GROUP_K x (rho(a) + rho(b)), rho = length / 2 + GROUP_C (every corner of a runway's
+# box is within rho of its midpoint: hypot(a, b) <= a + b; sqrt 2 for a box round a circle, 6 % for the meridians'
+# convergence below POLAR_LAT), or both runways past POLAR_LAT (the lon boxes degenerate there). P is measured from the
+# smaller id, so either side gives the same bit (#1588 unit G, Codex r1 #1 and review F2): the P-component is the same
+# from any of its runways, and runwaygeom.groups of it gives each member the same group (dev's E-component).
+GROUP_K = 1.5
+POLAR_LAT = 84.0
+GROUP_C = (max(lim.strip_end for lim in runwaygeom.LIMITS.values())
+           + max(max(lim.strip_half for lim in runwaygeom.LIMITS.values()),
+                 MAX_WIDTH_M / 2 + runwaygeom.shoulder_width(MAX_WIDTH_M, True) + 10.0)
+           + 2.0 * (runwaygeom.B_MAX + runwaygeom.PROTECT_M))
 SMOOTH_FIND_M = airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + runwaygeom.shoulder_width(1e9, True) + REACH_PAD_M
 LICENCE = "Public Domain (OurAirports: \"All data is released to the Public Domain, and comes with no " \
           "guarantee of accuracy or fitness for use.\")"
@@ -432,7 +446,7 @@ def build_runway(row, ap, single):
     w = _num(row.get("width_ft"))
     if w and w > 0:
         width, wsrc = w * FT, "data"
-        if width > 0.5 * length or width > 120.0:
+        if width > 0.5 * length or width > MAX_WIDTH_M:
             width, wsrc = default_width(length, paved), "default"
             flags.append("width_implausible")
     else:
@@ -537,7 +551,9 @@ class AirportDB:
         self._ok = np.isfinite(self._half) & (self._half <= MAX_LENGTH_M / 2)       # graded at all (MAX_LENGTH_M)
         self._half_max = float(self._half[self._ok].max()) if self._ok.any() else 0.0
         self._cells = {}                                # in_cell memo: (key, margin, quality, closed) -> runways
-        self._group_of = {}                             # group memo: (quality, closed) -> {runway id: group's ids}
+        self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
+        self._ids = np.array([r.id for r in self.runways], np.int64)                # ascending (runways sorted by id)
+        self._polar = np.flatnonzero(np.abs(self._mid[:, 0]) > POLAR_LAT)          # (the pair test's polar rule)
 
     def __setstate__(self, state):
         self.__dict__.update(state)
@@ -687,23 +703,50 @@ class AirportDB:
                 out.append(rw)
         return out
 
+    def _related(self, i, j):
+        """The pair test P of runways i and j (indices; see GROUP_K): measured from the smaller id, so P(i, j) is
+        P(j, i) to the last bit whatever the platform's maths does with its arguments' order (review F2)."""
+        if j < i:
+            i, j = j, i
+        (la0, lo0), (la1, lo1) = self._mid[i], self._mid[j]
+        if abs(la0) > POLAR_LAT and abs(la1) > POLAR_LAT:
+            return True
+        d = float(_hav(float(la0), float(lo0), self._mid[j:j + 1, 0], self._mid[j:j + 1, 1])[0])
+        return d <= GROUP_K * ((float(self._half[i]) + GROUP_C) + (float(self._half[j]) + GROUP_C))
+
     def group(self, rw, min_quality="derived", include_closed=False):
         """The runways graded together with rw (runwaygeom.groups: influence rectangles that overlap,
-        transitively), in grading order. Built from the whole file around rw, so a cell or block that
-        touches any of them grades the same set in the same order."""
-        reach = 2 * (runwaygeom.MAX_REACH + runwaygeom.PROTECT_M)
-        found, todo = {rw.id: rw}, [rw]
-        while todo:
-            r = todo.pop()
-            lat, lon = r.center
-            for _, o in self.near(lat, lon, r.length_m / 2 + reach, min_quality, include_closed):
-                if o.id not in found:
-                    found[o.id] = o
-                    todo.append(o)
-        for g in runwaygeom.groups(found.values()):
-            if any(o.id == rw.id for o in g):
-                return g
-        return [rw]
+        transitively), in grading order: rw's connected component of that relation over the whole selection, the same
+        from any of its runways (GROUP_K), so a cell or block that touches any of them grades the same set in the same
+        order. Memoised for every runway the search met."""
+        memo = self._group_of.setdefault((min_quality, include_closed), {})
+        hit = memo.get(rw.id)
+        if hit is not None:
+            return list(hit)
+        k = int(np.searchsorted(self._ids, rw.id))
+        sel = self._select(min_quality, include_closed)
+        if k >= len(self._ids) or self._ids[k] != rw.id or not sel[k]:
+            return [rw]                 # (not in the selection: graded with nothing)
+        rho_max = self._half_max + GROUP_C
+        found, todo = {k}, [k]
+        while todo:                     # the P-component of rw (breadth order is immaterial: a set)
+            i = todo.pop()
+            lat, lon = float(self._mid[i, 0]), float(self._mid[i, 1])
+            c = self._near_mid(lat, lon, GROUP_K * (float(self._half[i]) + GROUP_C + rho_max))
+            if abs(lat) > POLAR_LAT:
+                c = np.union1d(c, self._polar)
+            for j in c[sel[c]].tolist():
+                if j not in found and self._related(i, j):
+                    found.add(j)
+                    todo.append(j)
+        out = None
+        for g in runwaygeom.groups([self.runways[i] for i in sorted(found)]):
+            t = tuple(g)
+            for o in g:
+                memo[o.id] = t
+            if out is None and any(o.id == rw.id for o in g):
+                out = g
+        return list(out)
 
     def groups_in_cell(self, key, min_quality="derived", include_closed=False):
         """The grading groups (lists of runways) whose ground reaches cell `key`, each whole, ordered by their first
