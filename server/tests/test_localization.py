@@ -192,6 +192,161 @@ class ManifestTagPathTests(unittest.TestCase):
                     self.assertEqual((translator.language, translator.t("launcher.test")), (tag, tag))
 
 
+class CatalogTextSafetyTests(unittest.TestCase):
+    """Catalog text goes to consoles and native dialogs: a control character, a lone surrogate or a NUL in any key falls
+    back to English (Codex r1 P2 2 and 3 on #1484 slice c: an ANSI clear-screen erased the update disclosure, a lone
+    surrogate stopped the zenity question with UnicodeEncodeError, a NUL in the folder question a ValueError)."""
+    BAD = {"ESC clear screen": "\x1b[2J\x1b[H", "C1 CSI": "\x9b2J", "bell": "\x07", "carriage return": "\r",
+           "backspace": "\x08", "vertical tab": "\x0b", "form feed": "\x0c", "DEL": "\x7f", "C1 NEL": "\x85",
+           "NUL": "\0", "lone high surrogate": "\ud800", "lone low surrogate": "\udc80", "bidi override": "\u202e",
+           "bidi isolate": "\u2066", "line separator": "\u2028", "paragraph separator": "\u2029"}
+
+    def setUp(self):
+        self.addCleanup(configure, "en")
+        self.en = json.loads((check_locales.CATALOGS / "en.json").read_text(encoding="utf-8"))
+
+    def root(self, tmp, regional, english=None):
+        root = Path(tmp)
+        (root / "catalogs.json").write_bytes((check_locales.CATALOGS / "catalogs.json").read_bytes())
+        (root / "en.json").write_text(json.dumps(english or self.en), encoding="utf-8")
+        (root / "pl-PL.json").write_text(json.dumps(regional), encoding="utf-8")     # (a surrogate: a JSON escape)
+        return root
+
+    def test_control_characters_in_any_key_fall_back_to_english(self):
+        key = "launcher.label.worldServer"
+        for name, bad in self.BAD.items():
+            with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
+                translator = Translator("pl-PL", self.root(tmp, {key: "Serwer " + bad + "świata"}))
+                self.assertEqual(translator.t(key), self.en[key])
+                translator.t(key).encode("utf-8")
+
+    def test_damaged_english_text_is_not_used_either(self):
+        key = "launcher.label.worldServer"
+        for name, bad in self.BAD.items():
+            with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
+                translator = Translator("en", self.root(tmp, {}, dict(self.en, **{key: "World " + bad + "server"})))
+                self.assertEqual(translator.t(key), "—")
+                self.assertIsNone(translator.prompt(key))
+
+    def test_line_breaks_and_tabs_are_kept(self):
+        key = "launcher.label.worldServer"
+        with tempfile.TemporaryDirectory() as tmp:
+            translator = Translator("pl-PL", self.root(tmp, {key: "Serwer\n\tświata"}))
+            self.assertEqual(translator.t(key), "Serwer\n\tświata")
+
+    def test_substituted_values_cannot_carry_them_either(self):
+        key = "launcher.game.useFolder"
+        text = Translator("en").t(key, path="/g/\x1b[2Jx\ud800\0y")
+        for bad in ("\x1b", "\ud800", "\0"):
+            self.assertNotIn(bad, text)
+        text.encode("utf-8")
+        self.assertIn("/g/", text)
+
+    def test_deeply_nested_catalog_json_falls_back_to_english(self):
+        key = "launcher.label.worldServer"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.root(tmp, {})
+            (root / "pl-PL.json").write_text('{"x": ' + "[" * 200000, encoding="utf-8")
+            self.assertEqual(Translator("pl-PL", root).t(key), self.en[key])
+            (root / "catalogs.json").write_text("[" * 200000, encoding="utf-8")
+            self.assertEqual(Translator("pl-PL", root).t(key), self.en[key])
+
+    def update_at_start(self, translator, ask=None, popup=None):
+        asked, downloads = [], []
+        with patch("localization._translator", translator), \
+                patch.object(sys, "stdin", Mock(isatty=lambda: True)), patch.object(launcher, "say"), \
+                patch.object(launcher, "row"):
+            launcher.update_at_start(SimpleNamespace(no_update_check=False), packaged=True,
+                                     ask=lambda q: asked.append(q) or (ask or "n"), popup=popup or (lambda text: None),
+                                     check=lambda current, net: {"current": "1.0.0", "latest": "1.1.0"},
+                                     download=lambda *a, **k: downloads.append(1), start=lambda *a: True)
+        self.assertEqual(downloads, [])
+        return asked
+
+    def test_update_console_question_keeps_its_disclosure(self):
+        """An ANSI clear-screen in the regional console prompt would erase the versions and the download disclosure."""
+        for name, bad in self.BAD.items():
+            with self.subTest(bad=name), tempfile.TemporaryDirectory() as tmp:
+                regional = {"launcher.update.prompt": bad + "Pobrać teraz? [T/n]"}
+                asked = self.update_at_start(Translator("pl-PL", self.root(tmp, regional)))
+                self.assertEqual(len(asked), 1)
+                self.assertTrue(asked[0].endswith(self.en["launcher.update.prompt"]), asked[0])
+                self.assertIn("1.1.0", asked[0])
+                self.assertNotIn(bad, asked[0])
+
+    def test_update_dialog_question_with_a_lone_surrogate_reaches_zenity_as_english(self):
+        argv = []
+
+        def run(cmd, **kw):
+            for arg in cmd:
+                arg.encode("utf-8")                     # (what subprocess does with the argument list)
+                if "\0" in arg:
+                    raise ValueError("embedded null byte")
+            argv.append(cmd)
+            return SimpleNamespace(returncode=1, stderr=b"")
+        which = lambda name: "/usr/bin/zenity" if name == "zenity" else None
+        for bad in ("\ud800", "\0", "\x1b[2J"):
+            with self.subTest(bad=repr(bad)), tempfile.TemporaryDirectory() as tmp:
+                argv.clear()
+                english = Translator("en").prompt("launcher.update.question", ("latest", "current"),
+                                                  latest="1.1.0", current="1.0.0")
+                regional = {"launcher.update.question": "Wersja {latest} " + bad + " (masz {current})"}
+                self.update_at_start(Translator("pl-PL", self.root(tmp, regional)),
+                                     popup=lambda text: launcher.update_popup(text, run=run, which=which, windows=False))
+                self.assertEqual(len(argv), 1)
+                self.assertIn(english, argv[0])
+
+    def test_folder_question_with_a_nul_leaves_the_path_prompt_usable(self):
+        import apppaths
+        picked = []
+
+        def run(cmd, **kw):
+            for arg in cmd:
+                arg.encode("utf-8")
+                if "\0" in arg:
+                    raise ValueError("embedded null byte")
+            picked.append(cmd)
+            return SimpleNamespace(returncode=1, stdout=b"")
+        for bad in ("\0", "\ud800", "\x1b[2J"):
+            with self.subTest(bad=repr(bad)), tempfile.TemporaryDirectory() as tmp:
+                picked.clear()
+                regional = {"launcher.game.pickFolder": "Wybierz folder z {program}" + bad}
+                ask = Mock(side_effect=["", "s"])
+                with patch("localization._translator", Translator("pl-PL", self.root(tmp, regional))), \
+                        patch.object(apppaths, "pick_command", lambda want, title, *a: (["zenity", "--title", title], {})), \
+                        patch.object(apppaths.subprocess, "run", run), patch.object(apppaths, "IS_WIN", False), \
+                        patch.object(apppaths, "set_game_dir") as accept, patch.object(launcher, "say"):
+                    launcher.ask_game_dir(ask=ask, searched=False)
+                accept.assert_not_called()
+                self.assertEqual(ask.call_count, 2)
+                self.assertEqual(len(picked), 1)
+                self.assertNotIn(bad, ask.call_args_list[0].args[0])
+                self.assertIn(self.en["launcher.game.pickFolder"].split("{")[0].strip(), ask.call_args_list[0].args[0])
+
+    def test_beammp_choices_cannot_erase_the_english_notice(self):
+        for name, bad in self.BAD.items():
+            for key in ("launcher.multiplayer.installChoices", "launcher.multiplayer.install"):
+                with self.subTest(bad=name, key=key), tempfile.TemporaryDirectory() as tmp:
+                    regional = {key: bad + "[T]ak / [N]ie / [D] / [H]"}
+                    ask = Mock(return_value="n")
+                    with patch("localization._translator", Translator("pl-PL", self.root(tmp, regional))), \
+                            patch.object(launcher, "IS_WIN", True), patch.object(launcher, "say") as say, \
+                            patch.object(bmplaunch, "download") as download:
+                        self.assertIsNone(launcher.beammp_install("profile", "data", ask=ask))
+                    download.assert_not_called()
+                    shown = [c.args[0] for c in say.call_args_list if c.args] + [ask.call_args.args[0]]
+                    self.assertFalse(any(bad in text for text in shown), shown)
+                    self.assertIn("[Y]es", ask.call_args.args[0])
+
+    def test_engine_patch_purposes_are_translated(self):
+        """launcher.py's failed-patch warning shows a patch's purpose: t("enginePatch.*") gave a dash (Codex r1 P3)."""
+        pl = json.loads((check_locales.CATALOGS / "pl-PL.json").read_text(encoding="utf-8"))
+        for key in launcher.ENGINE_PATCHES.values():
+            with self.subTest(key=key):
+                self.assertEqual(Translator("en").t(key), self.en[key])
+                self.assertEqual(Translator("pl-PL").t(key), pl[key])
+
+
 class BeamMPConsentTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(configure, "en")
