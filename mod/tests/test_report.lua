@@ -167,6 +167,25 @@ for _, unreadable in ipairs({'…', '\226\128\139', '\227\133\164', '\227\131\18
   T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
     'the English privacy disclosure replaces an unreadable one: ' .. unreadable)
 end
+-- (Codex r3 finding 4 on #1484 slice a) a label translation with ImGui's '##' would hide the disclosure or the action:
+-- the English label is drawn instead; a single '#' is kept
+local labels = {}
+local button, check, before = im2.Button, im2.Checkbox, i18n.t
+im2.Button = function(name) labels[#labels + 1] = name return false end
+im2.Checkbox = function(label, p) labels[#labels + 1] = label return false end
+i18n.t = function(key, params, fallback)
+  if key == 'report.upload.position' then return '##' .. params.location end
+  if key == 'report.upload.action' then return '##Send' end
+  if key == 'report.close' then return 'Zamknij #1' end
+  return translate(key, params, fallback)
+end
+report.onUpdate()
+local drawn = '\n' .. table.concat(labels, '\n') .. '\n'
+for _, want in ipairs({'Exact location: 39.28000, -76.59000###bngeSendLoc', 'Send###bngeSendGo',
+  'Zamknij #1###bngeSendClose'}) do
+  T.check(drawn:find('\n' .. want .. '\n', 1, true) ~= nil, 'label drawn: ' .. want .. ' in ' .. drawn)
+end
+im2.Button, im2.Checkbox, i18n.t = button, check, before
 clicks = {}
 clicks['Exact location: 39.28000, -76.59000###bngeSendLoc'] = false
 clicks['Send###bngeSendGo'] = true

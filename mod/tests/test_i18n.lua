@@ -269,4 +269,18 @@ assert(blankValue.t('test.base') == 'Po polsku', 'a blank translation falls back
 messages['pl-PL.json']['test.base'] = polishBase
 -- a language tag is trimmed of ASCII spaces only (Vue's normalizeLocale does the same)
 assert(guarded.normalize(' pl_PL\t') == 'pl-pl' and guarded.normalize('\194\160pl-PL') == '')
+-- (Codex r3 finding 4 on #1484 slice a) ImGui hides everything after '##' (and '###') in a widget label, so a label
+-- translation holding one falls back to English; a single '#' is ordinary text
+assert(type(guarded.label) == 'function', 'i18n.label exists')
+local loc = '39.28000, -76.59000'
+guarded.t = function(_, params) return '##' .. params.location end
+assert(guarded.label('report.upload.position', {location = loc}, 'Exact location: ' .. loc) == 'Exact location: ' .. loc,
+  "'##{location}' hides the disclosure")
+for _, shown in ipairs({'##Send', '###x', 'Wy97mlij##x'}) do
+  guarded.t = function() return shown end
+  assert(guarded.label('report.upload.action', nil, 'Send') == 'Send', shown)
+end
+guarded.t = function() return 'Wy97mlij #1' end
+assert(guarded.label('report.upload.action', nil, 'Send') == 'Wy97mlij #1', 'a single # is kept')
+assert(guarded.critical('report.upload.action', nil, 'Send') == 'Wy97mlij #1')
 print('test_i18n: preference, regional fallback, plural rules and catalog recovery passed')
