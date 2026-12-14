@@ -932,3 +932,65 @@ test("a saved choice the recovered locale list lacks becomes automatic and follo
   assert.equal(ui.preference.value, "auto")
   assert.equal(ui.localizationReport().active, "pl-PL")
 })
+
+test("a failed newer save does not hide an earlier save Lua confirms late: Vue follows Lua's last saved choice", async t => {
+  // (Codex r2 finding 6 on #1484 slice a) Polish saved but confirmed after the deadline, then German failed: the late
+  // Polish success was dropped because a newer write had started, and Vue stayed English while Lua had Polish
+  const saves = []
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    bridge: (command, callback) => { if (command.includes("uiSetLanguage")) saves.push(callback) },
+  })
+  const ui = await host.copy()
+  await ui.setGameLocale("en_US")
+  const polish = ui.chooseLanguage("pl-PL")
+  await settle()
+  host.advance()
+  host.advance()
+  await polish
+  const german = ui.chooseLanguage("de-DE")
+  await settle()
+  saves[1](false)
+  await german
+  assert.equal(ui.localizationReport().active, "en")
+  saves[0](true)
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "pl-PL")
+  assert.equal(ui.localizationReport().active, "pl-PL")
+})
+
+test("after a failed or timed-out save Vue asks Lua for its saved choice; only the latest answer counts", async t => {
+  // (Codex r2 finding 6 on #1484 slice a) the Polish confirmation never arrives, German fails: Lua's own answer to
+  // uiLanguagePreference() is what it saved. An answer asked before a newer choice changes nothing.
+  const saves = []
+  const asked = []
+  const host = runtime(t, {
+    fetchCatalog: locale => response(read(locale)),
+    bridge: (command, callback) => {
+      if (command.includes("uiSetLanguage")) saves.push(callback)
+      else if (command.includes("uiLanguagePreference")) asked.push(callback)
+    },
+  })
+  const ui = await host.copy()
+  await ui.setGameLocale("en_US")
+  const polish = ui.chooseLanguage("pl-PL")
+  await settle()
+  host.advance()
+  host.advance()
+  await polish
+  assert.equal(asked.length, 1, "a timed-out save asks Lua")
+  const german = ui.chooseLanguage("de-DE")
+  await settle()
+  saves[1](false)
+  await german
+  assert.equal(asked.length, 2, "a failed save asks Lua")
+  asked[0]("en")
+  await settle()
+  assert.equal(ui.preference.value, "auto", "an answer asked before the newer choice is stale")
+  asked[1]("pl-PL")
+  await settle()
+  await settle()
+  assert.equal(ui.preference.value, "pl-PL")
+  assert.equal(ui.localizationReport().active, "pl-PL")
+})
