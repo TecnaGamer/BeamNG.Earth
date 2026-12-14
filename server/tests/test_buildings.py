@@ -447,6 +447,29 @@ class NewZealandStyleTest(unittest.TestCase):
         self.assertIs(s.windows, False, "dev's windowless panel walls")
         self.assertTrue(str(s.wall).startswith(bld.PANEL + "|"), s.wall)
 
+    def test_a_long_building_is_one_height_across_a_tile_seam(self):
+        """Codex r1 P2-3: a level 440 x 20 m Wellington warehouse, no mapped height, across two 256 m tiles, one of
+        them over the town-centre coverage and the other under it: its pieces were classed by their own tile's
+        coverage (5.1 m on one side, 4.2 m on the other). One height, dev's, on both sides."""
+        import geodesy
+        f = geodesy.EnuFrame(-41.29, 174.78)
+
+        def ll(x, y, w, d):
+            e = np.array([x, x + w, x + w, x, x]); n = np.array([y, y, y + d, y + d, y])
+            la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
+            return np.stack([lo, la], 1)
+        # (the first tile covered 0.90, the second 0.28: both over TOWN_COVERAGE, where dev draws the pieces alike)
+        b = Feats(["W", "A", "B", "C"], [ll(36, 100, 440, 20), ll(0, 0, 250, 95), ll(0, 125, 250, 125),
+                                         ll(300, 140, 200, 70)], **{"class": ["", "", "", ""]})
+        flat = lambda la, lo: np.zeros(np.shape(la))    # noqa: E731
+        got = {}
+        for x0 in (0, 256):
+            items = bld.tile_buildings(f, x0, 0, x0 + 256, 256, [b], flat)
+            pieces = [s for s, _, _ in items if abs(float(np.ptp(s.ring[:, 1])) - 20.0) < 0.5]
+            self.assertGreater(len(pieces), 4, x0)
+            got[x0] = {(round(s.height, 3), s.floors, s.roof) for s in pieces}
+        self.assertEqual(len(got[0] | got[256]), 1, got)
+
 
 def _dev_buildings():
     """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
