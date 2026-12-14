@@ -1463,7 +1463,8 @@ local function onMessage(msg)
       log('W', 'beamngEarth', 'memory: ' .. msg.memoryNote)
       local gh = rawget(_G, 'guihooks')
       if gh and gh.trigger then
-        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = require('beamngEarth/i18n').critical('hud.memoryWarning.title', nil, 'BeamNG.Earth: not enough memory'), msg = msg.memoryNote,
+        local i18n = require('beamngEarth/i18n')   -- (literal: a toast is BBCode + a Vue template)
+        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.critical('hud.memoryWarning.title', nil, 'BeamNG.Earth: not enough memory')), msg = i18n.literal(msg.memoryNote),
           config = { timeOut = 30000 } })
       end
     end
@@ -3622,7 +3623,9 @@ M._enginepatches = require('beamngEarth/enginepatches')   -- the engine patches'
 function M._epWarn(title, text)
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger then
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = title, msg = text, config = { timeOut = 30000 } })
+    local i18n = require('beamngEarth/i18n')   -- (literal: a toast is BBCode + a Vue template)
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(title), msg = i18n.literal(text),
+      config = { timeOut = 30000 } })
   end
 end
 M._gcpace = require('beamngEarth/gcpace')       -- Lua garbage collection pacing (onUpdate)
@@ -4360,9 +4363,9 @@ function M._releaseMismatch(serverRelease)
   if gh and gh.trigger and M._releaseToasted ~= st.sessionId then
     M._releaseToasted = st.sessionId
     local i18n = require('beamngEarth/i18n')
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.critical('hud.mapDataChanged.title', nil, 'BeamNG.Earth: map data changed'),
-      msg = i18n.critical('hud.mapDataChanged.reload', nil, 'The world server now uses other map data than this level was built with. Load the level again to '
-        .. 'continue building the world.'), config = { timeOut = 30000 } })
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.critical('hud.mapDataChanged.title', nil, 'BeamNG.Earth: map data changed')),
+      msg = i18n.literal(i18n.critical('hud.mapDataChanged.reload', nil, 'The world server now uses other map data than this level was built with. Load the level again to '
+        .. 'continue building the world.')), config = { timeOut = 30000 } })
   end
 end
 M._restartCtx = {}

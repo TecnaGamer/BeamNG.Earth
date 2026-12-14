@@ -481,10 +481,10 @@ function M.noteReleases(me)
   log('W', 'beamngEarth', 'BeamMP: other map data than ours (' .. own .. '): ' .. text .. '; world building not shared')
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger then
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.critical('multiplayer.mapDataMismatch.title', nil, 'BeamNG.Earth: other map data'),
-      msg = i18n.critical('multiplayer.mapDataMismatch.notice', { players = text, release = own }, text .. ' build the world from other map data than yours (' .. own .. '). World building is not shared '
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.critical('multiplayer.mapDataMismatch.title', nil, 'BeamNG.Earth: other map data')),
+      msg = i18n.literal(i18n.critical('multiplayer.mapDataMismatch.notice', { players = text, release = own }, text .. ' build the world from other map data than yours (' .. own .. '). World building is not shared '
         .. 'with them and roads may not line up where you meet. BeamNG.Earth picks its map data when it starts: '
-        .. 'restart it (the app) on the older side to match.'), config = { timeOut = 30000 } })
+        .. 'restart it (the app) on the older side to match.')), config = { timeOut = 30000 } })
   end
 end
 

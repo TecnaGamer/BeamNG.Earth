@@ -269,6 +269,17 @@ function M.t(key, params, emergency)
   return emergency or '—'
 end
 
+-- Text for BeamNG's toasts (title and message) and confirmation dialog bodies, which the game passes through its BBCode
+-- parser and then compiles as a Vue template (ToastItem.vue, Confirmation.vue -> DynamicComponent): shown as written,
+-- whatever a catalog, a server or another player's name holds. A <br> (the catalogs' paragraph break) becomes a newline,
+-- which the BBCode parser turns back into a break. (A dialog's title and button labels are plain Vue text already.)
+local LITERAL = { ['&'] = '&amp;', ['<'] = '&lt;', ['>'] = '&gt;', ['['] = '&#91;', [']'] = '&#93;', ['{'] = '&#123;',
+  ['}'] = '&#125;' }
+function M.literal(text)
+  if type(text) ~= 'string' then return text end
+  return (text:gsub('<[bB][rR]%s*/?>', '\n'):gsub('[&<>%[%]{}]', LITERAL))
+end
+
 -- Native confirmation dialogs carry their own English disclosure and action labels.
 function M.critical(key, params, fallback)
   local text = M.t(key, params, fallback)

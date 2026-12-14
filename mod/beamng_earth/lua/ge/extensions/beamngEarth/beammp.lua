@@ -262,7 +262,7 @@ local CALL = "local b = package.loaded['beamngEarth/beammp'] if b then b.onChoic
 
 -- Pure: the game's dialog (ui-vue popup.js "showConfirmationDialog") for the recommendation.
 function M.dialog()
-  return { title = i18n.t('multiplayer.recommendTitle', nil, M.TITLE), text = i18n.t('multiplayer.recommendText', nil, M.TEXT), buttons = {
+  return { title = i18n.t('multiplayer.recommendTitle', nil, M.TITLE), text = i18n.literal(i18n.t('multiplayer.recommendText', nil, M.TEXT)), buttons = {
     { label = i18n.t('multiplayer.noRepeat', nil, 'Don\'t show again'), luaCallback = string.format(CALL, 'off'), isCancel = false },
     { label = i18n.t('multiplayer.later', nil, 'Not now'), luaCallback = string.format(CALL, 'later'), isCancel = true },
     { label = i18n.t('multiplayer.get', nil, 'Get BeamNG.Earth (recommended)'), luaCallback = string.format(CALL, 'get'), default = true,
@@ -274,7 +274,7 @@ end
 function M.onChoice(choice)
   if choice == 'get' then
     M.openInstallPage()
-    guihooks.trigger('showConfirmationDialog', { title = 'BeamNG.Earth', text = i18n.t('multiplayer.installInstructions', nil, M.AFTER_TEXT),
+    guihooks.trigger('showConfirmationDialog', { title = 'BeamNG.Earth', text = i18n.literal(i18n.t('multiplayer.installInstructions', nil, M.AFTER_TEXT)),
       buttons = { { label = 'OK', luaCallback = '', default = true, isConfirm = true } } })
   elseif choice == 'off' and settingsRef then
     settingsRef.set(M.SETTING, 'true')

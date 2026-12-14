@@ -1041,7 +1041,7 @@ end
 local function notify(text, key)
   log('W', 'beamngEarth', 'weather: ' .. text)
   local gh = rawget(_G, 'guihooks')
-  if gh and gh.trigger then pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.t('weather.menu.title', nil, 'BeamNG.Earth weather'), msg = i18n.t(key, nil, text) }) end
+  if gh and gh.trigger then pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.t('weather.menu.title', nil, 'BeamNG.Earth weather')), msg = i18n.literal(i18n.t(key, nil, text)) }) end
 end
 
 local function levelInfo()
@@ -2436,8 +2436,8 @@ local function choose(id, label)
   if gh and gh.trigger then
     local fallback = 'Weather: ' .. label .. (preset and ' (the server sets the weather in this session)' or '')
     local key = preset and 'weather.menu.serverChoice' or 'weather.menu.choice'
-    pcall(gh.trigger, 'toastrMsg', { type = 'info', title = i18n.t('weather.menu.title', nil, 'BeamNG.Earth weather'),
-      msg = i18n.t(key, { weather = label }, fallback) })
+    pcall(gh.trigger, 'toastrMsg', { type = 'info', title = i18n.literal(i18n.t('weather.menu.title', nil, 'BeamNG.Earth weather')),
+      msg = i18n.literal(i18n.t(key, { weather = label }, fallback)) })
   end
 end
 M._radialSelect = choose     -- (tests)
