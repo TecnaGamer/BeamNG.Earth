@@ -4,7 +4,7 @@ Choose **Interface → Interface language** from the BeamNG.Earth settings page.
 
 The in-game preference lives in `settings/beamngEarth-language.json` in the current BeamNG user folder. The mod saves it separately from graphics, world, and server settings. Changing it updates the mod's open Vue views, the pause menu buttons, and Lua messages as they are redrawn. An already displayed game confirmation dialog retains the text with which it opened. The host game's HUD app library and key bindings follow the game's language. Route metadata is presented to BeamNG when the routes register.
 
-The launcher selects a language at process startup. Use `--language pl-PL` or `BNE_LANGUAGE=pl-PL` to override the operating system locale. `--language` takes priority over the environment variable. Server logs, command-line flags, protocol values and third-party content use their original conventions.
+The launcher (the app's own window and prompts) and the Add-ons page are still in English; their translations are planned for a later update. Server logs, command-line flags, protocol values and third-party content use their original conventions.
 
 ## Supported languages
 
@@ -26,7 +26,7 @@ The language picker covers the 13 official BeamNG.drive interface variants. The 
 | 中文（简体） | `zh-Hans` | `zh_Hans` |
 | 中文（繁體） | `zh-Hant` | `zh_Hant` |
 
-English and Polish cover the full shared catalog. All 13 variants include the main interface labels and critical disclosures. Some of the newer, detailed help messages use English fallback until their translations are available. The translated catalogs were prepared with AI assistance and need community language review, especially for regional wording, specialist terminology and layout. The validator reports the exact coverage and missing keys for each language.
+Each of the 13 catalogs covers all 1,122 shared keys. A few newer settings (the three street lamp settings) have no keys yet and show English in every language. The translated catalogs were prepared with AI assistance and need community language review, especially for regional wording, specialist terminology and layout. The validator reports the exact coverage and missing keys for each language.
 
 Language IDs are matched case-insensitively and accept both hyphens and underscores. The manifest also records aliases. For example, `es-MX` selects `es-419`, `pt` selects `pt-BR`, `zh-CN` selects `zh-Hans`, and `zh-TW` or `zh-HK` selects `zh-Hant`. The unqualified `es` defaults to `es-ES`, and `zh` defaults to `zh-Hans`.
 
@@ -54,7 +54,7 @@ The UI shares in-flight catalog reads and caches successful results for the moun
 
 ## Add a message
 
-Add an English sentence or label with a stable key that describes its purpose. In Vue import `t` from `./i18n.js`. Bind the output as text or an ordinary text attribute. Leave input values and preference IDs as their existing values. In Lua use `require('beamngEarth/i18n').t(key, params)`. The launcher uses `localization.t(key, **params)` for its `launcher.*` messages.
+Add an English sentence or label with a stable key that describes its purpose. In Vue import `t` from `./i18n.js`. Bind the output as text or an ordinary text attribute. Leave input values and preference IDs as their existing values. In Lua use `require('beamngEarth/i18n').t(key, params)`.
 
 ```vue
 <span>{{ t('settings.updateYouHave', { latest: update.latest, current: update.current }) }}</span>
@@ -62,7 +62,7 @@ Add an English sentence or label with a stable key that describes its purpose. I
 
 Write named placeholders as `{latest}` and `{current}`. Every translation of that key must use the same names. Pass strings and finite numbers. Templates are interpolated once and placed as text. An absent or invalid parameter renders as an em dash. A missing English key also renders an em dash and appears in diagnostics. For a notice kept in Vue state, `notice(key, params)` defers translation until the view renders it.
 
-Confirmation copy needs a readable English backup when the catalog is unavailable. Use `criticalText` in Vue or `i18n.critical` in Lua for sensitive warnings and action labels. Check that the warning and controls are rendered before authorizing an operation that needs confirmation. The launcher skips an update if its question or the required console prompt is unreadable.
+Confirmation copy needs a readable English backup when the catalog is unavailable. Pass text meant for a game toast or a confirmation dialog's body through `i18n.literal` in Lua: the game reads those as BBCode and compiles them as a Vue template, and `literal` makes them show as written. Use `criticalText` in Vue or `i18n.critical` in Lua for sensitive warnings and action labels. Check that the warning and controls are rendered before authorizing an operation that needs confirmation.
 
 Plural messages are JSON objects keyed by cardinal category. Include `other` and the same placeholders in every form, including `{count}`. The Polish download indicator uses the four forms below.
 
@@ -85,10 +85,9 @@ Run these commands from the repository root.
 
 ```shell
 python tools/check_locales.py
-python tools/check_locales.py --format json --require pl-PL
+python tools/check_locales.py --format json --require-all
 node --test mod/tests/test_i18n.mjs
 python tools/run_lua_tests.py test_i18n
-python server/tests/test_localization.py
 ```
 
 The report compares every registered catalog with English and flags malformed JSON, duplicate keys, invalid value types, placeholder and plural mismatches, unknown keys and missing or unused references. It also checks each declared game catalog against this mod's HUD and input binding metadata. Keep translation references as literal keys or in explicit lookup tables so the validator can find them. Coverage is by catalog entry. It measures the keys in the catalog and depends on the inventory of strings brought into the system. Partial locales pass unless marked required with `--require`. The quality gate requires Polish coverage.
@@ -101,5 +100,4 @@ For live diagnostics, run `window.beamngEarthLocalization()` in BeamNG.drive's U
 2. Switch to English and back to Polish with settings open. Check that the selected page, visible rows, tooltips, side card and pause menu labels update. Reopen the game and confirm that the choice and existing graphics and world settings were retained.
 3. Set the game to a language absent from the manifest and select Automatic in the mod. Check English fallback. In a test copy, remove one Polish key and check that its English text renders alongside Polish. Restore the original catalog after testing.
 4. Open the welcome screen, 2D and 3D maps, search for a location, create and rename a bookmark, set a GPS route and teleport. Repeat with both game measurement units. Check that text wraps at normal UI scale and at higher DPI.
-5. Start the companion server. Check the offline banner, loading HUD (1, 2, 5 and 21 downloads), auto-drive, map cache and add-on messages. Join a BeamMP Earth server to check its recommendation dialog, the player list, and the HUD during mod reloads.
-6. Check the source launcher with `--language pl-PL`, including a failed connection and the update prompt when available. Test each supported packaged OS before a release.
+5. Start the companion server. Check the offline banner, loading HUD (1, 2, 5 and 21 downloads), auto-drive and map cache messages. Join a BeamMP Earth server to check its recommendation dialog, the player list, and the HUD during mod reloads.
