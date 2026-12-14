@@ -301,6 +301,7 @@ _FALLBACK_KINDS = ("demand", "urgent")      # (the kinds _build falls back to th
 BUILD_WAIT_S = 180.0        # a cell layer another process is building is waited for this long (xproc.once)
 MIRROR_MB = 2048
 MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per process (each prune walks it all)
+MIRROR_LEASE_S = 300.0  # a walk's claim (mapdata-mirror/.pruning) older than this is a dead process's: taken over
 _ASK = object()         # (MapData._rails / _lanes: the tag data's version not asked for yet)
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
@@ -1944,13 +1945,18 @@ class MapData:
                     or now - MapData._mirror_pruned < MapData._mirror_wait):
                 return
             MapData._mirror_pruned, MapData._mirror_wait = now, MIRROR_PRUNE_S
-        wait = _mirror_claim(os.path.join(self.cache_dir, "mapdata-mirror"))
+        root = os.path.join(self.cache_dir, "mapdata-mirror")
+        wait = _mirror_claim(root)
         with MapData._mirror_lock:
             if wait > 0:
                 MapData._mirror_wait = max(1.0, wait)
                 return
             MapData._mirror_written = 0
-        threading.Thread(target=self._mirror_prune, daemon=True, name="mapdata-mirror-prune").start()
+        try:
+            threading.Thread(target=self._mirror_prune, daemon=True, name="mapdata-mirror-prune").start()
+        except BaseException:
+            _mirror_release(root)
+            raise
 
     def _mirror_prune(self):
         prune_mirror(self.cache_dir)
@@ -2511,24 +2517,53 @@ def _unpack(path, header):
     return out
 
 
-def _mirror_claim(root):
-    """The runtime walk's gate: 0 when this process may walk the mirror now (the stamp taken), else the seconds
-    until the shared .pruned stamp ages out (a future stamp is stale)."""
-    mark = os.path.join(root, ".pruned")
-    try:
-        age = time.time() - os.path.getmtime(mark)
-        if 0 <= age < MIRROR_PRUNE_S:
-            return MIRROR_PRUNE_S - age
-    except OSError:
-        pass
+def _mirror_claim(root, force=False):
+    """The walk's gate: 0 when this process may walk the mirror now (its claim, .pruning, taken), else the seconds
+    until it may: the completion stamp .pruned is fresh (a walk finished within MIRROR_PRUNE_S) or another process's
+    claim is (MIRROR_LEASE_S; a claim older than that is a dead process's and is taken over). A future mtime is stale.
+    force: the claim taken whatever (earthd's start prune). The claim is the walk's owner, the stamp its completion:
+    a pool worker that exits before its daemon thread walks leaves no stamp, only a claim that expires (Codex r1 P2
+    on our take of #1660). Two processes may still both take a stale claim at once: the walks' deletes are
+    idempotent."""
     try:
         os.makedirs(root, exist_ok=True)
-        with open(mark, "ab"):
-            pass
-        os.utime(mark)
     except OSError:
         pass
+    if _is_link(root):
+        return MIRROR_PRUNE_S       # (never walked: prune_mirror refuses it)
+    lease = os.path.join(root, ".pruning")
+
+    def held():
+        for name, span in ((".pruned", MIRROR_PRUNE_S), (".pruning", MIRROR_LEASE_S)):
+            try:
+                age = time.time() - os.path.getmtime(os.path.join(root, name))
+            except OSError:
+                continue
+            if 0 <= age < span:
+                return span - age
+        return 0.0
+    if not force:
+        wait = held()
+        if wait > 0:
+            return wait
+    try:
+        os.close(os.open(lease, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:         # (a stale claim, or force: taken over)
+        try:
+            os.utime(lease)
+        except OSError:
+            pass
+    except OSError:
+        pass                        # (cannot claim: walked unserialized, as before the claim)
     return 0.0
+
+
+def _mirror_release(root):
+    """The walk's claim (.pruning) given up."""
+    try:
+        os.remove(os.path.join(root, ".pruning"))
+    except OSError:
+        pass
 
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -2585,7 +2620,9 @@ def _remove_mirror_entry(dpath):
 def prune_mirror(cache_dir):
     """The uncompressed mirror cut back to 80 % of MIRROR_MB when over it, the least recently written folders first
     (only subtracting bytes actually freed on disk, and counting/sweeping orphaned pack.bin folders whose 'ok' was
-    unlinked earlier while a Windows mapping held pack.bin)."""
+    unlinked earlier while a Windows mapping held pack.bin). The walk holds the claim (.pruning: _mirror_claim, taken
+    whatever: earthd's start prune and the runtime walk that claimed it already) and, once it finished, touches the
+    completion stamp (.pruned) that holds the other processes' runtime walks off for MIRROR_PRUNE_S."""
     root = os.path.join(cache_dir, "mapdata-mirror")
     try:
         os.makedirs(root, exist_ok=True)
@@ -2593,12 +2630,22 @@ def prune_mirror(cache_dir):
         pass
     if _is_link(root):      # (a linked mirror is never walked: nothing outside the real mirror tree listed or deleted)
         return 0
-    try:  # (the walk below is the one the runtime gate wants: a start prune holds the workers' walks off for a while)
-        with open(os.path.join(root, ".pruned"), "ab"):
+    _mirror_claim(root, force=True)
+    try:
+        removed = _prune_mirror_walk(root)
+        try:
+            with open(os.path.join(root, ".pruned"), "ab"):
+                pass
+            os.utime(os.path.join(root, ".pruned"))
+        except OSError:
             pass
-        os.utime(os.path.join(root, ".pruned"))
-    except OSError:
-        pass
+        return removed
+    finally:
+        _mirror_release(root)
+
+
+def _prune_mirror_walk(root):
+    """prune_mirror's walk and evictions: the folders removed."""
     entries, total = [], 0
     for dirpath, dirnames, filenames in os.walk(root):
         if dirpath.endswith(".tmp"):
