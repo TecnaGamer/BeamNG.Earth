@@ -110,6 +110,10 @@ SMOOTH_FIND_M = airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + runwaygeom.sho
 # groups_in_box: past the longest half runway, how far a runway's ground can reach from its midpoint (the smoothing's
 # rectangle, reach past the ends and the pavement's half width: hypot <= the sum; the strip footprint inside GROUP_C).
 BOX_GROW_M = 2.0 * (airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + REACH_PAD_M) + GROUP_C
+# influence_box: each rectangle's edges sampled this often, the box then grown by this; every longitude past this latitude
+INFLUENCE_EDGE_N = 33
+INFLUENCE_PAD_M = 50.0
+INFLUENCE_POLE_LAT = 89.0
 LICENCE = "Public Domain (OurAirports: \"All data is released to the Public Domain, and comes with no " \
           "guarantee of accuracy or fitness for use.\")"
 
@@ -536,6 +540,17 @@ def _band(lat_sorted, order, lat, lon, lons, r_m):
     return np.sort(cand)
 
 
+def in_box(box, lat, lon):
+    """Which points (lat/lon arrays) lie in an AirportDB.influence_box."""
+    la0, la1, west, width = box
+    lat = np.asarray(lat, np.float64)
+    lon = np.asarray(lon, np.float64)
+    ok = (lat >= la0) & (lat <= la1)
+    if width >= 360.0:
+        return ok
+    return ok & (((lon - west) % 360.0) <= width)
+
+
 def _seg_dist(e0, n0, e1, n1):
     """Distance from the origin to the segment (e0, n0)-(e1, n1), arrays."""
     de, dn = e1 - e0, n1 - n0
@@ -583,6 +598,7 @@ class AirportDB:
         self._half_max = float(self._half[self._ok].max()) if self._ok.any() else 0.0
         self._cells = {}                                # in_cell memo: (key, margin, quality, closed) -> runways
         self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
+        self._infl = {}                                 # influence_box memo: frozenset of runway ids -> box
         self._ids = np.array([r.id for r in self.runways], np.int64)                # ascending (runways sorted by id)
         if len(self._ids) > 1 and not (np.diff(self._ids) > 0).all():
             # (an older parsed copy kept every row of a repeated id: Store._parsed refuses it, Codex r2 #10)
@@ -827,14 +843,14 @@ class AirportDB:
         self._cells[memo] = tuple(tuple(g) for g in out)
         return out
 
-    def groups_in_box(self, la0, lo0, la1, lo1, min_quality="derived", include_closed=False, cap=None):
+    def groups_in_box(self, la0, lo0, la1, lo1, min_quality="derived", include_closed=False):
         """The grading groups whose ground can reach the lat/lon box (west lo0 to east lo1; lo1 < lo0 crosses the
         antimeridian), each whole, ordered by their first runway's id: the groups of every selected runway whose
         midpoint lies in the box grown by its half length + BOX_GROW_M (a latitude band by the longest, then each
         runway's own latitude and longitude reach; every longitude near a pole). A superset of what the box's cells
         give (groups_in_cell): a group found where its ground does not reach changes no bit (airportgrade). For a
-        batch over too many map cells (a far tile, #1588 Codex r1 #3) and the far items' area tag
-        (airportgrade.area_tags). None when more than cap groups."""
+        batch over too many map cells (a far tile, #1588 Codex r1 #3; airportgrade keeps of these only the groups whose
+        influence_box holds one of its points) and the far items' area tag (airportgrade.area_tags)."""
         la0, la1 = sorted((float(la0), float(la1)))
         deg = math.degrees(1.0 / EARTH_R) * 1.001                   # degrees of latitude per metre, with a margin
         dlat = (self._half_max + BOX_GROW_M) * deg + 1e-9
@@ -859,10 +875,61 @@ class AirportDB:
             g = self.group(rw, min_quality, include_closed)
             seen |= {o.id for o in g}
             out.append(g)
-            if cap is not None and len(out) > cap:
-                return None
         out.sort(key=lambda g: min(o.id for o in g))
         return out
+
+    def influence_box(self, group):
+        """(lat0, lat1, west, width): a lat/lon box holding every point the group's ground changes (its strips'
+        footprint, runwaygeom.reach_rect(B_MAX), and its smoothing's rectangle, airportsmooth.reach_m past the pavement;
+        both + REACH_PAD_M), the points west .. west + width (degrees east, mod 360: across 180 too; width 360 every
+        longitude, past INFLUENCE_POLE_LAT). Each rectangle's edges sampled INFLUENCE_EDGE_N times in the runway's own
+        frame (a tangent-plane line bulges cm in lat/lon between them), then grown by INFLUENCE_PAD_M: a point near the
+        box's edge has weight 0 there, so a platform's last bit there changes no height (#1588 Codex r2 #1). A pure
+        function of the rows; memoised."""
+        key = frozenset(r.id for r in group)
+        hit = self._infl.get(key)
+        if hit is not None:
+            return hit
+        geoms = [runwaygeom.geometry(r) for r in sorted(group, key=lambda r: r.id)]
+        reach = airportsmooth.reach_m(geoms) + REACH_PAD_M
+        n = INFLUENCE_EDGE_N
+        u = np.linspace(0.0, 1.0, n)
+        las, los = [], []
+        for g in geoms:
+            s0, s1, th = g.reach_rect(runwaygeom.B_MAX + REACH_PAD_M)
+            for a0, a1, h in ((s0, s1, th), (-reach, g.length + reach, g.paved_half + reach)):
+                along = a0 + (a1 - a0) * u
+                across = -h + 2.0 * h * u
+                la, lo = g.latlon(np.concatenate([along, along, np.full(n, a0), np.full(n, a1)]),
+                                  np.concatenate([np.full(n, -h), np.full(n, h), across, across]))
+                las.append(la)
+                los.append(lo)
+        la, lo = np.concatenate(las), np.concatenate(los)
+        ref = geoms[0].lon_c
+        off = (lo - ref + 180.0) % 360.0 - 180.0
+        dla = INFLUENCE_PAD_M * math.degrees(1.0 / EARTH_R) * 1.001
+        la0, la1 = float(la.min()) - dla, float(la.max()) + dla
+        top = max(abs(la0), abs(la1))
+        if not (np.isfinite(la).all() and np.isfinite(off).all()):
+            box = (-90.0, 90.0, -180.0, 360.0)              # (not finite: everywhere, a superset)
+        elif top >= INFLUENCE_POLE_LAT:
+            box = (la0, la1, -180.0, 360.0)
+        else:
+            dlo = dla / dmath.cos(math.radians(top))
+            width = float(off.max() - off.min()) + 2.0 * dlo
+            box = (la0, la1, ref + float(off.min()) - dlo, width) if width < 360.0 else (la0, la1, -180.0, 360.0)
+        self._infl[key] = box
+        return box
+
+    def count_near(self, rw, r_m, min_quality="derived", include_closed=False):
+        """How many selected runways (rw too, if selected) have their midpoint within r_m (great circle) of rw's."""
+        k = int(np.searchsorted(self._ids, rw.id))
+        if k >= len(self._ids) or self._ids[k] != rw.id:
+            return 0
+        lat, lon = float(self._mid[k, 0]), float(self._mid[k, 1])
+        c = self._near_mid(lat, lon, r_m)
+        c = c[self._select(min_quality, include_closed)[c]]
+        return int(np.count_nonzero(_hav(lat, lon, self._mid[c, 0], self._mid[c, 1]) <= r_m))
 
     def _reach_meets(self, key, group):
         """Does the ground group's smoothing changes (each runway's pavement grown by airportsmooth.reach_m +
@@ -892,7 +959,7 @@ class AirportDB:
         2026-11-04: 33 MB of 36-45 MB traced in each)."""
         import copy
         c = copy.copy(self)
-        c.airports, c.helipads, c._by_airport, c._cells, c._group_of = {}, [], {}, {}, {}
+        c.airports, c.helipads, c._by_airport, c._cells, c._group_of, c._infl = {}, [], {}, {}, {}, {}
         c._hp = np.zeros((0, 2))
         c._hp_order = np.zeros(0, np.int64)
         c._hp_lat = np.zeros(0)

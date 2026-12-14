@@ -35,9 +35,17 @@ log = logging.getLogger("earthd.airportgrade")
 
 PLAN_ZOOM_M = 2.0           # m: the DEM pixels a runway's profile is fitted on (z15 almost everywhere)
 MAX_CELLS = 64              # a box spanning more map-data cells (a far tile) asks the file (AirportDB.groups_in_box)
-# ... for at most this many runway groups (#1588 review F3: <= 19 runways in any 0.35 degree box worldwide, 96 in 1.4
-# degrees, 2026-12); past it the box gets no airport ground (a far level coarser than a city's airports)
-MAX_BOX_GROUPS = 64
+# The far terrain's samplers with airport ground (graded_level, graded_zoom; #1588 Codex r2 #1): anchor levels to L4
+# (4 km tiles) and global tiles of z13 and finer (4.9 km at the equator, less poleward). Coarser ones read the bare DEM
+# and keep the airports-off key: integers, so no platform's cos moves a tile across the cut (review F5). dev graded
+# the runway strips into every box of up to 64 map cells (its L5 8 km tiles and global z12 too); 8 km and more away a
+# strip and the smoothing are below a coarse tile's own error.
+MAX_GRADED_LEVEL = 4
+MIN_GRADED_ZOOM = 13
+# A group with more than CROWD_MAX selected runways' midpoints within CROWD_M of its first runway's gets no airport
+# ground anywhere (a hostile file's bound on planning; at most 25 in the real file, 2026-12). Logged once a group.
+CROWD_M = 20000.0
+CROWD_MAX = 64
 _clock = time.monotonic      # (short pairs' age; tests patch it)
 
 
@@ -54,6 +62,16 @@ def lon_arc(lon):
     return float(u[k + 1]), float(u[k])
 
 
+def graded_level(level):
+    """Does an anchor far level's terrain read airport ground (MAX_GRADED_LEVEL)?"""
+    return int(level) <= MAX_GRADED_LEVEL
+
+
+def graded_zoom(z):
+    """Does a global far tile of Web-Mercator zoom z read airport ground (MIN_GRADED_ZOOM)?"""
+    return int(z) >= MIN_GRADED_ZOOM
+
+
 def _digest(groups):
     """sha1 (12 hex) of the runway rows (every field, in the groups' and their grading order), or None for none."""
     if not groups:
@@ -66,8 +84,7 @@ def area_tags(grader, lat, lon):
     """() or ("apa", GROUND_V, digest): the airport ground under the points' lat/lon box, for the keys of the items
     built on ground() that are kept apart from the blocks (blockworker: anchor road tiles, far buildings, bridges and
     far geometry; review F5 on #1588 unit G). The digest of every group whose ground can reach the box (AirportDB.
-    groups_in_box: a superset of the groups any batch inside the box grades by, and of the count its MAX_BOX_GROUPS
-    rule reads), so a snapshot that changes only other airports keeps the item. () with airports off (grader None)
+    groups_in_box: a superset of the groups any batch inside the box grades by), so a snapshot that changes only other airports keeps the item. () with airports off (grader None)
     and where no group reaches: those keys stay as they were."""
     if grader is None:
         return ()
@@ -101,16 +118,18 @@ class AirportGrader:
         self._group_locks = {}          # frozenset of runway ids -> the lock its planning holds
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
+        self._crowd = {}                # frozenset of runway ids -> crowded (CROWD_MAX), logged once
         self._lock = threading.Lock()
         self.stats = {"plans": 0, "graded_calls": 0}
 
     def _groups(self, lat, lon):
         """The groups whose ground can reach the points: their map cells' (AirportDB.groups_in_cell), or for a box over
-        MAX_CELLS cells (a far tile) the file's every group that can reach it (groups_in_box: a superset, which changes
-        no bit), at most MAX_BOX_GROUPS of them (past it no airport ground, logged). The box's longitudes are the
-        points' shortest arc (a batch either side of 180 degrees is not the whole latitude band, review F3). A box past
-        the map cells' Mercator limit takes groups_in_box too: a point there has no map cell, so alone it found no group
-        and beside a point inside the limit it found that point's last row's (Codex r2 #2)."""
+        MAX_CELLS cells (a far tile) the file's groups that can reach it (groups_in_box) of which one of the points lies
+        in the group's influence box (no cap: a point's answer never depends on the rest of its batch, Codex r2 #1; a
+        group kept where its ground does not reach changes no bit). The box's longitudes are the points' shortest arc (a
+        batch either side of 180 degrees is not the whole latitude band, review F3). A box past the map cells' Mercator
+        limit takes groups_in_box too: a point there has no map cell, so alone it found no group and beside a point
+        inside the limit it found that point's last row's (Codex r2 #2). A crowded group (CROWD_MAX) is left out."""
         la0, la1 = float(np.min(lat)), float(np.max(lat))
         lo0, lo1 = lon_arc(lon)
         try:
@@ -118,17 +137,32 @@ class AirportGrader:
                 raise ValueError("past the map cells' latitude limit")
             keys = mapcells.cells_for_bbox(la0, lo0, la1, lo1, max_cells=MAX_CELLS)
         except ValueError:
-            got = self.db.groups_in_box(la0, lo0, la1, lo1, cap=MAX_BOX_GROUPS)
-            if got is None:
-                log.warning("airports: over %d runway groups in the box %.4f,%.4f to %.4f,%.4f: no airport ground",
-                            MAX_BOX_GROUPS, la0, lo0, la1, lo1)
-                return []
-            return got
+            import airports
+            got = [g for g in self.db.groups_in_box(la0, lo0, la1, lo1)
+                   if airports.in_box(self.db.influence_box(g), lat, lon).any()]
+            return [g for g in got if not self._crowded(g)]
         out = {}
         for k in keys:
             for g in self.db.groups_in_cell(k):
                 out.setdefault(frozenset(r.id for r in g), g)
-        return [out[k] for k in sorted(out, key=min)]
+        return [out[k] for k in sorted(out, key=min) if not self._crowded(out[k])]
+
+    def _crowded(self, group):
+        """Over CROWD_MAX selected runways within CROWD_M of the group's first runway (a property of the rows)."""
+        key = frozenset(r.id for r in group)
+        hit = self._crowd.get(key)
+        if hit is not None:
+            return hit
+        rw0 = min(group, key=lambda r: r.id)
+        n = self.db.count_near(rw0, CROWD_M)
+        crowded = n > CROWD_MAX
+        with self._lock:
+            first = key not in self._crowd
+            self._crowd[key] = crowded
+        if crowded and first:
+            log.warning("airports: %s crowded (%d runways within %.0f km): no airport ground there",
+                        ", ".join(sorted({r.airport_ident for r in group})), n, CROWD_M / 1000.0)
+        return crowded
 
     def plans_for(self, group):
         return self._entry(group)[0]

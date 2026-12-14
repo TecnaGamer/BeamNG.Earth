@@ -8102,8 +8102,10 @@ class Server:
         """Geometry for direct builds and photo-driven cliff refreshes, without retaining meshes in RAM. The Built
         carries its fault record (revisit.stamp: the far-tile process's, or this build's own scope here), taken by
         the texture rendered on its grid (rule K)."""
-        base = self.airports.wrap(self.dem) if self.airports is not None else self.dem
+        def base_for(graded):           # (airportgrade's integer level rule, as blockworker._far_dem)
+            return self.airports.wrap(self.dem) if self.airports is not None and graded else self.dem
         if isinstance(tile, farfield.GTile):
+            base = base_for(airportgrademod.graded_zoom(tile.z))
             zoom = farfield.global_dem_zoom(tile.z, self.layout.cells)
             ref = farfield.global_dem_zoom(tile.z + 1, self.layout.cells)
             if self.far_pool is not None:
@@ -8119,6 +8121,7 @@ class Server:
         zoom = anchor.zooms[max(lvl, 0)]
         ref = anchor.zooms[lvl - 1] if lvl > 0 else None
         q = self.anchor_q(anchor) if lvl <= 0 else None
+        base = base_for(airportgrademod.graded_level(lvl))
         if self.far_pool is not None:
             built = self.far_pool.submit(blockworker.far_geometry, anchor.id, anchor.lat, anchor.lon, node,
                                         zoom, q, ref, self.near_visual in BLOCK_DRAWN, self.layout).result()

@@ -4792,7 +4792,8 @@ def far_global_geometry(z, x, y, zoom, ref_zoom, layout):
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
         return built
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
-        base = _s.airports.wrap(_s.dem) if _s.airports is not None else _s.dem
+        import airportgrade
+        base = _far_dem(airportgrade.graded_zoom(z))
         if _s.sea is not None:
             base = seacarvemod.SeaDem(base, None)       # (carving stops at seacarve.CARVE_MAX_LEVEL < the global levels)
         built = farfield.build_global(base, z, x, y, zoom, ref_zoom, layout)
@@ -4807,20 +4808,32 @@ def far_global_geometry(z, x, y, zoom, ref_zoom, layout):
     return built
 
 
+def _far_dem(graded):
+    """The far terrain's DEM sampler: the airport ground in (airportgrade.wrap) when the tile's level is graded
+    (airportgrade.graded_level / graded_zoom, the integer rule) and airports are on, else the bare DEM (#1588 Codex r2 #1)."""
+    return _s.airports.wrap(_s.dem) if _s.airports is not None and graded else _s.dem
+
+
 def _far_global_key(z, x, y, zoom, ref_zoom, layout):
-    """What a global far tile's geometry is built from (no anchor: the revisit key any anchor finds)."""
+    """What a global far tile's geometry is built from (no anchor: the revisit key any anchor finds). A tile coarser
+    than airportgrade.MIN_GRADED_ZOOM reads the bare DEM: the airports-off key (False)."""
+    import airportgrade
+    on = _s.airports is not None and airportgrade.graded_zoom(z)
     return ("m", farfield.GLOBAL_GEO_VERSION, int(z), int(x), int(y), zoom, ref_zoom, repr(layout),
             _s.md.versions() if _s.md is not None else None, _s.sea is not None,
-            _airport_area_cell(z, x, y) or _s.airports is not None)
+            (_airport_area_cell(z, x, y) or True) if on else False)
 
 
 def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
-    """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts)."""
+    """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts). A
+    level past airportgrade.MAX_GRADED_LEVEL reads the bare DEM: the airports-off key (False)."""
+    import airportgrade
     import revisit
+    on = _s.airports is not None and airportgrade.graded_level(tile.level)
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
             _s.md.versions() if _s.md is not None else None, _s.sea is not None,
-            _airport_area(lat, lon, *tile.bbox) or _s.airports is not None)
+            (_airport_area(lat, lon, *tile.bbox) or True) if on else False)
 
 
 def _built_blob(built):
@@ -4849,7 +4862,8 @@ def _built_from(blob, meta):
 def _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     g, _ = _s.anchor(aid, lat, lon)
     frame = geodesy.EnuFrame(lat, lon)
-    base = _s.airports.wrap(_s.dem) if _s.airports is not None else _s.dem
+    import airportgrade
+    base = _far_dem(airportgrade.graded_level(tile.level))
     if _s.sea is not None:
         base = seacarvemod.SeaDem(base, _s.sea if tile.level <= seacarvemod.CARVE_MAX_LEVEL else None)
     # (past the graded levels: the bridges the elevation holds under decks taken out where already found, DeckGroundDem)
