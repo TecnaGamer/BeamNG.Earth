@@ -1925,8 +1925,13 @@ local function onMessage(msg)
   elseif t == 'update' then
     -- a newer version on GitHub (server updates.py): said once a session in game, and on the settings page
     if type(msg.latest) == 'string' then
+      local was = updateInfo
       updateInfo = { current = tostring(msg.current or ''), latest = msg.latest, url = tostring(msg.url or ''),
         dev = msg.dev == true, checkedDownload = msg.checkedDownload == true }
+      -- (the release changed under "Update now": the server offers the new one; the notice keeps saying why)
+      if was and was.latest ~= msg.latest and was.status and was.status.offerChanged then
+        updateInfo.status = was.status
+      end
     end
   elseif t == 'update_status' then
     -- the "Update now" download (server selfupdate.py): progress, ready, error; shown in the update notice
