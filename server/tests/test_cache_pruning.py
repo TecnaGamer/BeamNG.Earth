@@ -1256,7 +1256,7 @@ class PrunerTest(unittest.TestCase):
         (d / "ok").write_text("1 1\nlonlat\n", encoding="ascii")
         os.utime(d / "ok", (1000, 1000))
         for how, ctx in _paths():
-            with self.subTest(how), ctx, mock.patch.object(mapdata, "_read_small", return_value=None), \
+            with self.subTest(how), ctx, mock.patch.object(mapdata, "_read_ok", return_value=None), \
                     mock.patch("builtins.open", side_effect=PermissionError(errno.EACCES, "x")):
                 mapdata.prune_mirror(self.td)
             self.assertTrue((d / "ok").exists())
@@ -1391,7 +1391,7 @@ class PrunerTest(unittest.TestCase):
         not_aside.mkdir()
         (not_aside / "f").write_bytes(b"f")
         (not_aside / "ok").write_bytes(b"o")
-        old14 = _real(self.mroot, "3.77.88.1.old")     # (a writer's leaf at a place no writer uses)
+        old14 = self.mroot / "14" / "3.77.88.1.old"     # (a writer's leaf at a place no writer uses)
         old14.mkdir(parents=True)
         (old14 / mapdata.PACK_FILE).write_bytes(b"p")
         if os.name != "nt":
@@ -1440,7 +1440,7 @@ class PrunerTest(unittest.TestCase):
         try:
             w = mapdata._walk_mirror(r)
             self.assertEqual(w[2], 310, "the aside's own ok and payload counted, the tree in it not")
-            self.assertEqual([(n, rel[-1]) for n, rel in w[1]], [(310, "2.5.6.7.old")])
+            self.assertEqual([(n, rel[-1]) for n, rel, mt in w[1]], [(310, "2.5.6.7.old")])
         finally:
             r.close()
         self._p(credit=THR)
@@ -1518,7 +1518,7 @@ class PrunerTest(unittest.TestCase):
         def fn(t, do):
             do()
             stop.set()
-        d = _entries(self.mroot / "x", 1, nbytes=200000)[0]
+        d = _entries(self.mroot, 1, nbytes=200000, names=["20"])[0]
         (d / "a.npy").write_bytes(b"x")     # (not a payload of a pack entry)
         r = mapdata._Root(self.td)
         r.ready()
@@ -1787,7 +1787,9 @@ class PrunerTest(unittest.TestCase):
                 real_open, real_bopen = os.open, builtins.open
 
                 def opn(path, flags, *a, **kw):
-                    if os.fspath(path) == "ok" and kw.get("dir_fd") is not None and not flags & os.O_CREAT:
+                    # (the marker by name in its folder's descriptor, or by path: _read_ok opens it with os.open on
+                    # both, C6)
+                    if os.path.basename(os.fspath(path)) == "ok" and not flags & os.O_CREAT:
                         raise OSError(errno.EMFILE, "Too many open files")
                     return real_open(path, flags, *a, **kw)
 
@@ -1889,6 +1891,7 @@ class PrunerTest(unittest.TestCase):
         foreign = [f for f in foreign if not (f.parent == a and f.name in self._ALLOWED)]
         legacy = _real(top, "7.1.2.3.old")              # (a legacy aside: its *.npy are a writer's)
         self._foreign([(legacy, ["ok", "a.npy", "b.npy"])])
+        (legacy / "ok").write_bytes(b"1 1\na\nb\n")        # (its marker lists them: design 3, legacy is the marker's)
         foreign += self._foreign([(legacy, ["notes.txt"])])
         if os.name != "nt":
             foreign += self._foreign([(out / "keep", ["ok", mapdata.PACK_FILE, "a.npy", "photo.jpg"])])
@@ -1938,7 +1941,7 @@ class PrunerTest(unittest.TestCase):
                     p.step()
                     mapdata.prune_mirror(self.td)
                 p.stop.set()
-                nc = mapdata._ncase
+                nc = lambda n: mapdata._canon(n) or ""     # noqa: E731
                 bad = [n for n in unlinked if not (nc(n) in self._ALLOWED or nc(n).endswith(".npy"))]
                 self.assertEqual(bad, [], "only the writers' names are ever unlinked")
                 for f in foreign:
