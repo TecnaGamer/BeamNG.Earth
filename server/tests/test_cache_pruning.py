@@ -577,6 +577,110 @@ class MirrorWindowsTest(unittest.TestCase):
                 mapdata.prune_mirror(td)
             self.assertFalse((mroot / "a").exists())
 
+    def _child(self, code, *args):
+        """A python child running code (argv: args); it prints 'ready' then waits for a line on stdin."""
+        import subprocess
+        return subprocess.Popen([sys.executable, "-c", code, str(HERE), *map(str, args)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+
+    def _release(self, c):
+        c.stdin.write("go\n")
+        c.stdin.flush()
+        c.wait(30)
+
+    _MAPPED = ("import sys, os; sys.path.insert(0, sys.argv[1]); import mapdata\n"
+               "p = sys.argv[2]; hdr = eval(sys.argv[3])\n"
+               "v = mapdata._unpack(p, hdr)\n"          # (fd closed by _unpack, the mapping alive)
+               "print('ready', flush=True); sys.stdin.readline()\n")
+    _PLAIN = ("import sys\nf = open(sys.argv[2], 'rb')\nprint('ready', flush=True); sys.stdin.readline()\n")
+
+    def test_t23_plain_open_pack_keeps_ok_then_goes(self):
+        # (T23: a pack held by a plain open(): its delete refused or pending; ok kept with it, the entry gone after close)
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                self._entry(mroot / "a", 1000.0)
+                self._entry(mroot / "b", 2000.0)
+                f = open(mroot / "a" / mapdata.PACK_FILE, "rb")
+                mapdata.prune_mirror(td)
+                ok, pack = (mroot / "a" / "ok").exists(), (mroot / "a" / mapdata.PACK_FILE).exists()
+                print(f"\nT23: plain-open pack: ok {ok}, pack {pack}", file=sys.stderr)
+                self.assertEqual(ok, pack, "never a pack without its ok")
+                f.close()
+                self._entry(mroot / "c", 3000.0)
+                mapdata.prune_mirror(td)
+            self.assertFalse((mroot / "a").exists())
+
+    def _rename_with_child(self, code, label):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            hdr = self._entry(mroot / "d", 1000.0)
+            c = self._child(code, mroot / "d" / mapdata.PACK_FILE, repr(hdr))
+            try:
+                self.assertEqual(c.stdout.readline().strip(), "ready")
+                try:
+                    os.rename(mroot / "d", mroot / "d.1.1.1.old")
+                    moved = True
+                except OSError as e:
+                    moved = False
+                    print(f"\nT24 {label}: rename refused: {e}", file=sys.stderr)
+                print(f"\nT24 {label}: rename of d {'done' if moved else 'refused'}", file=sys.stderr)
+                held = mroot / ("d.1.1.1.old" if moved else "d")
+                self.assertTrue((held / "ok").exists() and (held / mapdata.PACK_FILE).exists(), "the entry whole")
+            finally:
+                self._release(c)
+
+    def test_t24_rename_with_mapped_child(self):
+        self._rename_with_child(self._MAPPED, "mapped (fd closed, mmap alive)")
+
+    def test_t24_rename_with_plain_open_child(self):
+        self._rename_with_child(self._PLAIN, "plain open")
+
+    def test_t24_junction_at_d_moves_itself(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            mroot.mkdir()
+            out = self._outside(td, 500.0)
+            self._junction(out, mroot / "d")
+            os.rename(mroot / "d", mroot / "d.1.1.1.old")
+            self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE], "the target untouched")
+            self.assertTrue(os.path.isdir(mroot / "d.1.1.1.old"))
+            self.assertFalse((mroot / "d").exists())
+
+    _APPENDS = ("import sys; sys.path.insert(0, sys.argv[1]); import mapdata, os\n"
+                "fd = mapdata._grew_open(sys.argv[2])\n"
+                "for _ in range(2000): os.write(fd, b'\\0')\n"
+                "os.close(fd)\n")
+
+    def test_t24_two_processes_append_to_grew(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            g = os.path.join(td, ".grew")
+            ps = [subprocess.Popen([sys.executable, "-c", self._APPENDS, str(HERE), g]) for _ in range(2)]
+            for p in ps:
+                self.assertEqual(p.wait(60), 0)
+            print(f"\nT24: .grew after 2 x 2000 appends: {os.path.getsize(g)}", file=sys.stderr)
+            self.assertEqual(os.path.getsize(g), 4000, "FILE_APPEND_DATA appends are atomic")
+
+    def test_t24_root_handle_blocks_the_root_not_its_children(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = Path(td) / "mapdata-mirror"
+            (mroot / "x" / "y").mkdir(parents=True)
+            r = mapdata._Root(td)
+            try:
+                self.assertTrue(r.ready())
+                os.rename(mroot / "x", mroot / "x2")        # (a child renames while the root is pinned)
+                try:
+                    os.rename(mroot, Path(td) / "moved")
+                    renamed = True
+                except OSError:
+                    renamed = False
+                print(f"\nT24: rename of the pinned root: {'done' if renamed else 'refused'}", file=sys.stderr)
+                self.assertTrue((Path(td) / ("moved" if renamed else "mapdata-mirror") / "x2").exists())
+            finally:
+                r.close()
+
     def _junction(self, target, link):
         import _winapi
         _winapi.CreateJunction(str(target), str(link))
