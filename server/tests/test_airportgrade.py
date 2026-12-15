@@ -1308,6 +1308,123 @@ class GroupDiscoveryCostTest(unittest.TestCase):
         self.assertLess(stats["tests"], 20 * 10000, stats)
 
 
+class AntimeridianDiscoveryTest(unittest.TestCase):
+    """Codex r5 #2: across 180 degrees group discovery was quadratic twice: airports._band gave up (None: every runway
+    a candidate) when its longitude interval reached the antimeridian, and runwaygeom._components sent every box whose
+    raw longitude span crosses it (-180 .. 180) to the all-pairs list. The latitude prefilter survives a wrap (modular
+    longitudes) and wide boxes are indexed by their latitude rows; the results are the brute force's bit for bit (the
+    same closed raw-longitude overlap: a box across 180 still meets everything in its latitudes)."""
+
+    @staticmethod
+    def _wrap_boxes(rng, n):
+        out = []
+        for _ in range(n):
+            kind = rng.integers(0, 6)
+            la = rng.uniform(-2.0, 2.0)
+            h = rng.uniform(0.0, 0.08)
+            if kind == 0:                       # a strip across 180: raw span ~ -180 .. 180
+                lo0, lo1 = -180.0 + rng.uniform(0, 0.01), 180.0 - rng.uniform(0, 0.01)
+            elif kind == 1:                     # beside 180, east or west
+                lo0 = rng.choice([-180.0, 179.9]) + rng.uniform(0, 0.09)
+                lo1 = lo0 + rng.uniform(0, 0.05)
+            elif kind == 2:                     # polar-like: every longitude, a band of latitudes
+                la, h = rng.uniform(84.0, 89.0), rng.uniform(0.0, 1.0)
+                lo0, lo1 = -180.0, 180.0
+            elif kind == 3:                     # tall: many latitude rows
+                h = rng.uniform(0.5, 6.0)
+                lo0, lo1 = -180.0, 180.0
+            elif kind == 4 and rng.integers(0, 3) == 0:     # broken
+                b = [la, -180.0, la + h, 180.0]
+                b[rng.integers(0, 4)] = [float("nan"), float("inf"), -float("inf")][rng.integers(0, 3)]
+                out.append(tuple(float(v) for v in b))
+                continue
+            else:                               # ordinary
+                lo0 = rng.uniform(-1.0, 1.0)
+                lo1 = lo0 + rng.uniform(0, 0.05)
+            out.append((float(la), float(lo0), float(la + h), float(lo1)))
+        return out
+
+    def test_components_across_180_are_the_pair_loops(self):
+        rng = np.random.default_rng(15885)
+        for n in (1, 2, 9, 70, 300):
+            for _ in range(8):
+                boxes = self._wrap_boxes(rng, n)
+                self.assertEqual(runwaygeom._components(boxes), _brute_components(boxes), n)
+        c = runwaygeom.GROUP_CELL_DEG
+        boxes = [(0.0, -180.0, c, 180.0), (c, 0.0, 2 * c, 0.001), (2 * c, -179.99, 3 * c, 179.99)]
+        self.assertEqual(runwaygeom._components(boxes), [0, 0, 0], "(closed latitude edges on a row line meet)")
+
+    @staticmethod
+    def _db(rows):
+        import airports
+        ap = fx.airport(1, "KAMX", 0.0, 179.9, 100)
+        return airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+
+    def test_discovery_across_180_is_the_brute_forces(self):
+        """Random strips either side of and across 180 degrees (and near a pole): every runway's group, near(),
+        count_near and groups_in_box are those of the brute force (no prefilter, the pair loop)."""
+        import airports
+        rng = np.random.default_rng(1801)
+        ap = fx.airport(1, "KAMX", 0.0, 179.9, 100)
+        for trial in range(6):
+            rows = []
+            base = [(-40.0, 0.0), (0.0, 0.0), (60.0, 0.0), (86.5, 0.0)][trial % 4]
+            for i in range(70):
+                la = base[0] + rng.uniform(-0.12, 0.12)
+                lo = (180.0 + rng.uniform(-0.12, 0.12) + 180.0) % 360.0 - 180.0
+                rows.append(fx.runway(500 + i, ap, la, lo, float(rng.uniform(0, 180)), float(rng.uniform(150, 3500)),
+                                      width_m=float(rng.uniform(18, 60))))
+            db = self._db(rows)
+            ref = self._db(rows)
+            with mock.patch.object(airports, "_band", lambda *a, **kw: None), \
+                    mock.patch.object(runwaygeom, "_components", lambda boxes, stats=None: _brute_components(boxes)):
+                want_g = [[r.id for r in ref.group(rw)] for rw in ref.runways]
+                want_n = [[(round(d, 6), r.id) for d, r in ref.near(base[0], 179.99, 9000.0)],
+                          [(round(d, 6), r.id) for d, r in ref.near(base[0], -179.99, 9000.0)]]
+                want_c = [ref.count_near(rw, 6000.0) for rw in ref.runways]
+                want_b = [[r.id for r in g] for g in ref.groups_in_box(base[0] - 0.1, 179.9, base[0] + 0.1, -179.9)]
+            self.assertEqual([[r.id for r in db.group(rw)] for rw in db.runways], want_g, trial)
+            self.assertEqual([[(round(d, 6), r.id) for d, r in db.near(base[0], 179.99, 9000.0)],
+                              [(round(d, 6), r.id) for d, r in db.near(base[0], -179.99, 9000.0)]], want_n, trial)
+            self.assertEqual([db.count_near(rw, 6000.0) for rw in db.runways], want_c, trial)
+            self.assertEqual([[r.id for r in g] for g in db.groups_in_box(base[0] - 0.1, 179.9, base[0] + 0.1,
+                                                                              -179.9)], want_b, trial)
+            self.assertGreater(sum(len(g) > 1 for g in want_g), 0, "(some groups join)")
+
+    def test_ten_thousand_strips_on_180_cost_a_bounded_number_of_tests(self):
+        """Codex's witness: 10,000 surveyed east-west strips of 150 m centred on 180 degrees (ends either side),
+        ascending ids, latitudes from -81 spaced 0.0162 degrees north. The pair test chains them all (midpoints ~1,801 m
+        apart, its radius ~2,326 m); each is its own grading group. Was 49,995,000 pair tests (_related) and as many
+        box tests; now a few per strip each."""
+        import math
+        import airports
+        ap = fx.airport(1, "KAMX", -81.0, 180.0, 100)
+        rows = []
+        for k in range(10000):
+            la = -81.0 + 0.0162 * k
+            dlo = math.degrees(75.0 / (airports.EARTH_R * math.cos(math.radians(la))))
+            rows.append(fx.runway(1000 + k, ap, la, 180.0 - dlo, 90.0, 150.0, width_m=18.0))
+        db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        self.assertEqual(len(db.runways), 10000)
+        self.assertLess(db._le[0, 1] * db._he[0, 1], 0.0, "(ends either side of 180)")
+        stats, pairs = {}, [0]
+        real_c, real_r = runwaygeom._components, airports.AirportDB._related
+
+        def related(s, i, j):
+            pairs[0] += 1
+            if pairs[0] > 20 * 10000:
+                raise AssertionError("over 200,000 pair tests (quadratic)")
+            return real_r(s, i, j)
+        with mock.patch.object(runwaygeom, "_components", lambda boxes, s=None: real_c(boxes, stats)), \
+                mock.patch.object(airports.AirportDB, "_related", related):
+            g = db.group(db.runways[0])
+        self.assertEqual([r.id for r in g], [1000])
+        self.assertEqual(stats.get("boxes"), 10000, "(the pair test reaches every strip)")
+        self.assertLess(pairs[0], 20 * 10000)
+        self.assertLess(stats["tests"], 20 * 10000, stats)
+        self.assertEqual([r.id for r in db.group(db.runways[9999])], [10999])
+
+
 class FartexWholeTest(unittest.TestCase):
     """Codex r2 #6e (design2 table, test only): a far tile's geometry built on short airport ground carries the fault
     in its record (far_geometry stamps its scope's), and the server's texture render takes it (received(built)) into
