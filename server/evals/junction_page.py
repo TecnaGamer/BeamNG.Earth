@@ -12,6 +12,7 @@ saved to a file (--log; default <run>/eval.log: earth_eval.py ... > <run>/eval.l
 import argparse
 import datetime
 import html
+import json
 import os
 import re
 import shutil
@@ -72,16 +73,6 @@ def log_lines(log):
         return f.read().split("\n")
 
 
-def timeout_sides(lines, n):
-    """The side(s) that timed out: eval.log's line '[name] timeout after N s (...): <side>: stopped ...'"""
-    hits = []
-    for line in lines:
-        m = re.match(r"\[(\w+)\] timeout after ([\d.]+) s .*?: (before|after): ", line)
-        if m and m.group(1) == n:
-            hits.append((m.group(3), round(float(m.group(2)))))
-    return hits
-
-
 def step_stats(run, n):
     """Per interchange step, from the after side's view.log ('ix step:' lines, one per interchange per step)."""
     p = os.path.join(run, n, "after", "view.log")
@@ -122,13 +113,9 @@ def build(run, out, commit, note, log):
     lines = log_lines(log)
     run_date = datetime.datetime.fromtimestamp(os.path.getmtime(os.path.join(run, "report.json"))).strftime("%Y-%m-%d")
 
-    timeout = {}
-    for r in rows:
-        if re.search(r"timeout", r[1], re.I):
-            m = re.search(r"timeout[^0-9]*(\d+) s", r[1], re.I)
-            timeout[r[0]] = int(m.group(1)) if m else None
+    with open(os.path.join(run, "report.json"), encoding="utf-8") as f:
+        timeout = {t["junction"]: t for t in json.load(f).get("timed_out", [])}      # (earth_eval's: the sides and the limit)
     reason = {r[0]: r[1] for r in rows if r[1].startswith("error") and r[0] not in timeout}
-    sides = {n: timeout_sides(lines, n) for n in timeout}
     built = [n for n in names if n not in timeout and n not in reason]
 
     os.makedirs(os.path.join(out, "img"), exist_ok=True)
@@ -145,9 +132,7 @@ def build(run, out, commit, note, log):
         if n in reason:
             return "no before side captured"
         if n in timeout:
-            hits = sides.get(n) or []
-            side = ", ".join(s for s, _ in hits) if hits else "side not in log"
-            return "timeout after %s s (%s)" % (timeout[n] if timeout[n] is not None else "?", side)
+            return "timed out at %g s (%s side)" % (timeout[n]["limit_s"], ", ".join(timeout[n]["sides"]))
         return r[1]
 
     def row_cells(r, name_link=False):
@@ -157,7 +142,7 @@ def build(run, out, commit, note, log):
                 c = result_cell(r)
             if i == 0 and name_link:
                 cells.append('<td><a href="#%s">%s</a></td>' % (c, html.escape(c)))
-            elif i == 1 and ("worse" in c or "timeout" in c or c.startswith("error")):
+            elif i == 1 and ("worse" in c or "timed out" in c or c.startswith("error")):
                 cells.append('<td class="bad">%s</td>' % md(c))
             else:
                 cells.append("<td>%s</td>" % md(c))
@@ -235,10 +220,10 @@ def build(run, out, commit, note, log):
 <h1>{title}</h1>
 <p class="mute">BeamNG.Earth <code>{html.escape(commit)}</code> against upstream{': ' + html.escape(note) if note else ''}. All {len(rows)} junctions of the run. Run on {run_date}.</p>
 <p class="mute">What each picture shows: {html.escape(EXPLAIN)}</p>
-<h2>Results: all {len(rows)} junctions</h2>
-{table_html(rows, link=True)}
 <h2>Timed out</h2>
 {timeout_list}
+<h2>Results: all {len(rows)} junctions</h2>
+{table_html(rows, link=True)}
 <h2>Worse than upstream</h2>
 {worse_list}
 <h2>Build time</h2>

@@ -174,7 +174,7 @@ def test_the_page_says_why_a_side_failed(tmp_path):
 def test_a_before_only_capture_builds_no_after_side(tmp_path, monkeypatch):
     import types
     built = []
-    monkeypatch.setattr(ee, "build_side", lambda j, side, tree, a, log: built.append(side))
+    monkeypatch.setattr(ee, "build_side", lambda j, side, tree, a, log, res=None: built.append(side))
     a = types.SimpleNamespace(out=str(tmp_path), before="b", after="a", sides=["before"])
     res = ee.run_junction({"name": "x"}, a, lambda m: None)
     assert built == ["before"] and "error" not in res
@@ -197,9 +197,9 @@ def test_a_sides_timing_is_its_build_and_the_solver_passes_it_logged(tmp_path):
 def test_the_build_time_table_has_the_change_and_the_total():
     rows = ee.timing_rows([{"name": "j", "timing": {"before": {"build_s": 100.0}, "after": {"build_s": 130.0, "solver_s": 20.0}}},
                            {"name": "k", "timing": {"before": {}, "after": {"build_s": 50.0}}}])
-    assert "| j | 100.0 | 130.0 | +30 % | 20.0 |" in rows
-    assert "| k | - | 50.0 | - | - |" in rows
-    assert "| **total** | 100 | 130 | +30 % | 20 |" in rows
+    assert "| j | 100.0 | 130.0 | +30 % | 20.0 | - |" in rows
+    assert "| k | - | 50.0 | - | - | - |" in rows
+    assert "| **total** | 100 | 130 | +30 % | 20 | |" in rows
 
 
 def test_a_watched_build_is_stopped_at_its_first_failing_line(tmp_path):
@@ -208,8 +208,8 @@ def test_a_watched_build_is_stopped_at_its_first_failing_line(tmp_path):
               "print('ERROR earthd.grading: grading: SHAPES infeasible system in region 14/1/2', flush=True)\n"
               "time.sleep(120)\n")
     t = __import__("time").time()
-    rc, line = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ), str(tmp_path),
-                              ee.FAIL_LINES)
+    rc, line, timed = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
+                                     str(tmp_path), ee.FAIL_LINES)
     assert "infeasible system" in line
     assert __import__("time").time() - t < 60, "stopped, not waited for"
     assert "building" in (tmp_path / "view.log").read_text(encoding="utf-8")
@@ -218,49 +218,112 @@ def test_a_watched_build_is_stopped_at_its_first_failing_line(tmp_path):
 def test_an_unwatched_or_clean_build_runs_to_its_end(tmp_path):
     script = "print('WARNING region 1: 5 systems (0 infeasible, left as they are)')\n"
     for watch in (None, ee.FAIL_LINES):
-        rc, line = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
-                                  str(tmp_path), watch)
-        assert rc == 0 and line is None
+        rc, line, timed = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
+                                         str(tmp_path), watch)
+        assert rc == 0 and line is None and not timed
 
 
-def test_a_build_past_its_limit_is_stopped_with_its_processes(tmp_path, monkeypatch):
-    # (invariant 13: a side stops at SIDE_LIMIT_S; the process it started, as earth_view starts Earth's server, goes too)
+def _gone(pid):
+    """Whether no process has pid."""
+    import subprocess
+    if sys.platform == "win32":
+        return str(pid) not in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _fake_earth_view(tmp_path, monkeypatch, body):
+    """A folder with an earth_view.py that is `body`, as earth_eval's HERE: build_side starts it as it starts earth_view."""
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "earth_view.py").write_text(body, encoding="utf-8")
+    monkeypatch.setattr(ee, "HERE", str(here))
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+
+
+def _side_args(tmp_path, limit):
+    import types
+    return types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
+                                 cache=None, before_from=None, side_limit=limit, before="b", after="a")
+
+
+def test_a_build_past_its_limit_is_stopped_with_its_processes(tmp_path):
+    # (invariant 13: a side stops at its limit; the process it started, as earth_view starts Earth's server, goes too)
     import time
-    monkeypatch.setattr(ee, "WATCH_S", 0.2)
     script = ("import subprocess, sys, time\n"
               "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
               f"open(r'{tmp_path / 'child.pid'}', 'w').write(str(c.pid))\n"
               "time.sleep(120)\n")
     t = time.time()
     for watch in (None, ee.FAIL_LINES):
-        with __import__("pytest").raises(ee.SideTimeout):
-            ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ), str(tmp_path), watch, 2.0)
-    assert time.time() - t < 60, "stopped, not waited for"
-    pid = int((tmp_path / "child.pid").read_text())
+        rc, line, timed = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
+                                         str(tmp_path), watch, 2.0)
+        assert timed and line is None
+    assert time.time() - t < 2 * (2.0 + 2 * ee.WATCH_S) + 5, "stopped, not waited for"
     time.sleep(1.0)
-    if sys.platform == "win32":
-        import subprocess
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
-        assert str(pid) not in out
-    else:
-        with __import__("pytest").raises(ProcessLookupError):
-            os.kill(pid, 0)
+    assert _gone(int((tmp_path / "child.pid").read_text()))
 
 
-def test_a_timed_out_side_is_logged_for_the_page_and_the_junction_is_a_failure(tmp_path, monkeypatch):
-    import types
-    import junction_page as jp
-
-    def late(*args, **kw):
-        raise ee.SideTimeout("601")
-    monkeypatch.setattr(ee, "run_watched", late)
-    a = types.SimpleNamespace(out=str(tmp_path), image="10x10", views="top", reuse=False, no_buildings=False, cache=None)
-    logs = []
-    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: logs.append("[j] " + m))
-    assert err.startswith("timeout after 601 s") and "after side" in err
-    assert ee.timed_out({"error": err}) and not ee.timed_out({"error": "earth_view exited 1"}) and not ee.timed_out({})
+def test_a_side_past_its_limit_returns_the_timed_out_error_with_its_fake_and_child_gone(tmp_path, monkeypatch):
+    import time
+    _fake_earth_view(tmp_path, monkeypatch, (
+        "import subprocess, sys, time\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open(r'{tmp_path / 'fake.pid'}', 'w').write('%d %d' % (__import__('os').getpid(), c.pid))\n"
+        "time.sleep(60)\n"))
+    logs, res = [], {}
+    t = time.time()
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", _side_args(tmp_path, 2.0), logs.append, res)
+    assert time.time() - t < 2 + 2 * ee.WATCH_S + 10      # (the limit, two polls, the process's start and the lock)
+    assert err == "timed out at 2 s (a critical zone)"
+    assert res["timed_out"] == ["after"] and res["seconds"]["after"] >= 2.0
+    assert any("after: timed out after" in m for m in logs)
+    time.sleep(1.0)
+    assert all(_gone(int(p)) for p in (tmp_path / "fake.pid").read_text().split())
     assert ee.red({"error": err})
-    assert jp.timeout_sides(logs, "j") == [("after", 601)]     # (junction_page's Timed out section reads this line)
+
+
+def test_a_side_that_ends_in_time_has_its_seconds_and_no_timeout(tmp_path, monkeypatch):
+    _fake_earth_view(tmp_path, monkeypatch, "import time\ntime.sleep(0.5)\n")
+    logs, res = [], {}
+    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", _side_args(tmp_path, 60.0), logs.append, res) is None
+    assert res["timed_out"] == [] and 0.4 <= res["seconds"]["after"] < 30.0
+    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", _side_args(tmp_path, 60.0), logs.append) is None
+
+
+def test_the_report_lists_a_timed_out_junction_first_and_the_gate_names_what_ran_over(tmp_path):
+    import types
+    a = types.SimpleNamespace(before="b", after="a", out=str(tmp_path), side_limit=600.0)
+    slow = {"name": "slow", "error": "timed out at 600 s (a critical zone)", "timed_out": ["after"],
+            "seconds": {"before": None, "after": 601.2}, "timing": {"before": {}, "after": {}}}
+    late = {"name": "late", "error": "x", "timed_out": [], "seconds": {"before": None, "after": 130.0}}
+    fast = {"name": "fast", "error": "x", "timed_out": [], "seconds": {"before": None, "after": 20.0}}
+    ee.write_report([fast, slow, late], a)
+    data = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert data["timed_out"] == [{"junction": "slow", "sides": ["after"], "limit_s": 600.0}]
+    assert data["gate"]["over_120_s"] == ["slow", "late"]
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert md.index("## Timed out") < md.index("| junction |") and "**slow**" in md.split("## ")[1]
+    assert "| late |" in md and "**130 (over 120 s)**" in md and "| slow | " in md and "**timed out**" in md
+    assert "| fast | - | - | - | - | 20 |" in md
+
+
+def test_the_history_records_a_timed_out_junction_and_it_runs_first_next_time(tmp_path, monkeypatch):
+    def fake(j, a, log):
+        return {"name": j["name"], "error": "timed out at 600 s (a critical zone)", "timed_out": ["after"]} \
+            if j["name"] == "b" else {"name": j["name"], "checks": {"vehicles_hit": [0, 0]}}
+    monkeypatch.setattr(ee, "run_junction", fake)
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n} for n in ("a", "b")])
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    hist = tmp_path / "h.json"
+    ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--history", str(hist)])
+    h = json.loads(hist.read_text())
+    assert h["b"]["timed_out"] and h["b"]["red"] and not h["a"]["timed_out"]
+    assert [j["name"] for j in ee.fail_first([{"name": "a"}, {"name": "b"}], h)] == ["b", "a"]
 
 
 def test_red_is_an_error_or_a_hit_or_a_cut_after_the_change():
@@ -296,3 +359,27 @@ def test_fail_fast_stops_at_the_first_red_junction_and_writes_the_history(tmp_pa
     ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--fail-fast",
              "--history", str(hist)])
     assert ran == ["b"], "the red one first next time, and stopped there"
+
+
+def test_both_pages_list_what_timed_out_first_with_the_after_wall_column(tmp_path):
+    import types
+    import eval_page
+    import junction_page as jp
+    a = types.SimpleNamespace(before=str(tmp_path), after=str(tmp_path), out=str(tmp_path), side_limit=600.0)
+    slow = {"name": "slow", "error": "timed out at 600 s (a critical zone)", "timed_out": ["after"],
+            "seconds": {"before": None, "after": 601.2}, "timing": {"before": {"build_s": 50.0}, "after": {"build_s": 90.0}}}
+    ok = {"name": "ok", "what": "w", "changed": False, "verdict": "same", "kind_changed": 0.0, "timed_out": [],
+          "seconds": {"before": None, "after": 30.0}, "timing": {"before": {"build_s": 50.0}, "after": {"build_s": 60.0}},
+          "ground": {"max": 0.0, "p99": 0.0, "n": 0}, "road": {"max": 0.0, "p99": 0.0, "n": 0},
+          "deck": {"max": 0.0, "p99": 0.0, "n": 0}, "rail": {"max": 0.0, "p99": 0.0, "n": 0},
+          "checks": {"vehicles_hit": [0, 0]}}
+    ee.write_report([ok, slow], a)
+    (tmp_path / "eval.log").write_text("", encoding="utf-8")
+    jp.build(str(tmp_path), str(tmp_path / "jp"), "abc", "", str(tmp_path / "eval.log"))
+    doc = (tmp_path / "jp" / "index.html").read_text(encoding="utf-8")
+    assert doc.index("<h2>Timed out</h2>") < doc.index("<h2>Results") and "timed out at 600 s (after side)" in doc
+    assert "after wall (s)" in doc
+    page = eval_page.build(str(tmp_path), str(tmp_path / "ep"))
+    doc = open(page, encoding="utf-8").read()
+    assert doc.index("<h2>Timed out</h2>") < doc.index("Build time") and "after side stopped at 600 s" in doc
+    assert "after wall (s)" in doc

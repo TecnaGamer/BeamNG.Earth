@@ -86,6 +86,15 @@ def conflict(run, name, side):
         return []
 
 
+def wall_cell(r, gate):
+    """The build time table's cell of junction result r's after side's wall seconds, marked over the merge gate (gate: its
+    seconds, report.json's gate.limit_s, earth_eval.GATE_S) or timed out."""
+    s = (r.get("seconds") or {}).get("after")
+    bad = "after" in (r.get("timed_out") or []) or (s is not None and gate is not None and s > gate)
+    return (f'<td class="{"bad" if bad else ""}"><b>{"timed out" if "after" in (r.get("timed_out") or []) else f"{s:.0f} s"}</b></td>'
+            if bad else f'<td>{"-" if s is None else f"{s:.0f} s"}</td>')
+
+
 def cell(b, a):
     if b is None and a is None:
         return "<td>-</td>"
@@ -155,13 +164,13 @@ def build(run, out):
         ch = 100.0 * (a_ - b) / b
         trows.append(f'<tr><td>{e(r["name"])}</td><td>{b:.0f} s</td><td><b>{a_:.0f} s</b></td>'
                      f'<td class="{"bad" if ch > 10 else "good" if ch < -10 else ""}"><b>{ch:+.0f} %</b></td>'
-                     f'<td>{(s or 0.0):.0f} s</td></tr>')
+                     f'<td>{(s or 0.0):.0f} s</td>{wall_cell(r, (rep.get("gate") or {}).get("limit_s"))}</tr>')
     if trows:
         ch = 100.0 * (ta - tb) / tb
         timing = (f'<h2>Build time: {e(lb)} &rarr; {e(ll)}</h2><p><b>{tb:.0f} s &rarr; {ta:.0f} s ({ch:+.0f} %)</b> over '
                   f'{len(trows)} junctions; the new solver passes (interchange shapes, road laws) logged {ts:.0f} s '
                   f'of CPU time.</p><div class="wrap"><table><thead><tr><th>junction</th><th>{e(lb)}</th>'
-                  f'<th>{e(ll)}</th><th>change</th><th>solver passes (CPU)</th></tr></thead><tbody>'
+                  f'<th>{e(ll)}</th><th>change</th><th>solver passes (CPU)</th><th>after wall (s)</th></tr></thead><tbody>'
                   f'{"".join(trows)}</tbody></table></div><p class="mute">Earth\'s own build of each place (its terrain '
                   f'block and road tiles), both sides built in the same run on the same machine; the solver time is '
                   f'what those passes logged, summed over their cells and worker processes (CPU time: it can exceed the '
@@ -183,6 +192,10 @@ def build(run, out):
                        for side, lines in (failure(run, n) if r.get("error") else []))
         secs.append(f'<section id="{e(n)}"><h2>{e(n)}</h2><div class="mute">{e(r.get("what", ""))}'
                     f'{"<br>" + line if line else ""}</div>{fail}{pic}{diff}</section>')
+    stopped = ("<ul>" + "".join(
+        f'<li><a href="#{e(t["junction"])}">{e(t["junction"])}</a>: {e(", ".join(t["sides"]))} side stopped at '
+        f'{t["limit_s"]:g} s (a critical zone)</li>' for t in rep.get("timed_out", [])) + "</ul>"
+               if rep.get("timed_out") else "<p>None.</p>")
     doc = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Earth junctions: {e(ll)} against {e(lb)}</title><style>{CSS}</style></head><body><main>
@@ -193,6 +206,8 @@ south-west. Cyan boxes are 4 m trucks on the roads, violet ones 4.3 m wagons on 
 it hits Earth's geometry (terrain included).</p>
 <p>{e(lb)}: <code>{e(up[0])}</code> {e(up[1])} <span class="mute">{e(up[2])}</span><br>
 {e(ll)}: <code>{e(la[0])}</code> {e(la[1])} <span class="mute">{e(la[2])}</span></p>
+<h2>Timed out</h2>
+{stopped}
 {timing}
 <div class="wrap"><table><thead><tr><th>junction ({len(results)})</th>""" + "".join(
         f"<th>{name}<br><span class=mute>{tot[k][0]} &rarr; {tot[k][1]}</span></th>" for k, name in CHECK_NAMES) + \
