@@ -210,7 +210,8 @@ local owed = {}
 -- obligations goes in this order (the box tests and the switch's carry are then the same for the same input). Append
 -- only within an epoch (DESIGN-COVER v3.1 section 5, 6c): an entry keeps its index, a dead one is never revived (owe()
 -- of its key appends a new one), so an old tile's memo (the index tested so far, sweep) stays a proof. The list is
--- rebuilt only with a new epoch: a switch, clear, or nothing owed any more (all dead).
+-- rebuilt only with a new epoch: a switch, clear, nothing owed any more (all dead), or owe() finding more than 16 dead
+-- and over half the list dead (slice 4's compaction; Codex 6c round 1 P2: else onDone's walk grew without bound).
 local owedList, nOwedDead = {}, 0
 local epoch = 0         -- bumped whenever owedList is rebuilt or old tiles' boxes move: every old tile's memo resets
 local nWithdrawn = 0    -- owed entries with `withdrawn` (onDone walks owedList only when > 0)
@@ -937,6 +938,12 @@ local function owe(key, box)
       sweepDirty = true
     end
     return
+  end
+  -- (compaction: a new epoch, every old tile's memo resets; owe() is never called during a walk of owedList)
+  if nOwedDead > 16 and nOwedDead * 2 > #owedList then
+    local live = {}
+    for _, d in ipairs(owedList) do if not d.dead then live[#live + 1] = d; d.idx = #live end end
+    owedList, nOwedDead, epoch = live, 0, epoch + 1
   end
   e = box or owedBox(key)
   e.key = key
