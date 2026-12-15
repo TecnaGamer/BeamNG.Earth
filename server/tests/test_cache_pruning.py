@@ -1361,7 +1361,7 @@ class PrunerTest(unittest.TestCase):
         out.mkdir()
         (out / "ok").write_text("x", encoding="ascii")
         (out / mapdata.PACK_FILE).write_bytes(b"p")
-        a = self.mroot / "14" / "3.1.2.0.old"
+        a = _real(self.mroot, "3.1.2.0.old")      # (an aside where writers make them: Codex r4 P1)
         a.mkdir(parents=True)
         (a / "ok").write_text("x", encoding="ascii")
         before = _tree_state(out)
@@ -1377,31 +1377,38 @@ class PrunerTest(unittest.TestCase):
             os.rename(str(a) + "x", a)
 
     def test_t17_asides(self):
-        a = self.mroot / "14" / "3.77.88.1.old"
+        # (Codex r4 P1: an aside is only a writer's '.old' leaf where writers make them, and only the names writers
+        # make go from it: before r4, notes.txt and sub/ went too)
+        a = _real(self.mroot, "3.77.88.1.old")
         a.mkdir(parents=True)
         for n in ("ok", mapdata.PACK_FILE, "notes.txt"):
             (a / n).write_bytes(b"a" * 10)
         (a / "sub").mkdir()
         (a / "sub" / "x.npy").write_bytes(b"s")
-        not_aside = self.mroot / "14" / "x.old"
+        not_aside = _real(self.mroot, "x.old")
         not_aside.mkdir()
         (not_aside / "f").write_bytes(b"f")
+        (not_aside / "ok").write_bytes(b"o")
+        old14 = self.mroot / "14" / "3.77.88.1.old"     # (a writer's leaf at a place no writer uses)
+        old14.mkdir(parents=True)
+        (old14 / mapdata.PACK_FILE).write_bytes(b"p")
         if os.name != "nt":
             out = Path(self.td) / "outside"
             out.mkdir()
             (out / "keep").write_bytes(b"k")
             os.symlink(out, a / "link")
         p = self._p(credit=THR)                 # (under the cap: asides swept whatever the total)
-        self.assertTrue(not_aside.exists(), "x.old (no numeric parts) is not an aside")
+        self.assertTrue((not_aside / "f").exists() and (not_aside / "ok").exists(),
+                        "x.old (no numeric parts) is not an aside")
+        self.assertTrue((old14 / mapdata.PACK_FILE).exists(), "nor an aside's name at the wrong depth")
+        self.assertFalse((a / "ok").exists() or (a / mapdata.PACK_FILE).exists(), "the writers' names go")
+        self.assertTrue((a / "notes.txt").exists(), "a name no writer makes is kept")
+        self.assertTrue((a / "sub" / "x.npy").exists(), "a subfolder of an aside is walked as any folder: no ok, kept")
         if os.name != "nt":
             self.assertTrue((out / "keep").exists(), "a link inside an aside is not followed")
             self.assertTrue(os.path.islink(a / "link"), "and left")
-            self.assertFalse((a / "ok").exists())
-            self.assertFalse((a / "sub").exists(), "a subfolder of an aside swept too (review Tn6)")
-        else:
-            self.assertFalse(a.exists())
         # a locked file keeps the aside's ok, counted; it does not flip the goal to the cap
-        b = self.mroot / "14" / "4.77.88.2.old"
+        b = _real(self.mroot, "4.77.88.2.old")
         b.mkdir(parents=True)
         (b / "ok").write_bytes(b"o")
         (b / mapdata.PACK_FILE).write_bytes(b"x" * 90000)
@@ -1418,18 +1425,26 @@ class PrunerTest(unittest.TestCase):
             r.close()
 
     def test_tn6_aside_holding_a_markerless_tree(self):
-        a = self.mroot / "v2" / "roads" / "14" / "1" / "2.5.6.7.old"
+        # (Codex r4 P1 changed this: a folder in an aside is walked as any other folder, so a markerless tree in it is
+        # neither counted nor removed; the aside's own ok and payload are, and the aside stays for the tree)
+        a = _real(self.mroot, "2.5.6.7.old")
         (a / "older" / "deeper").mkdir(parents=True)
         (a / "older" / "deeper" / "a.npy").write_bytes(b"x" * 1000)
         (a / "older" / mapdata.PACK_FILE).write_bytes(b"x" * 1000)
+        (a / "ok").write_bytes(b"o" * 10)
+        (a / mapdata.PACK_FILE).write_bytes(b"x" * 300)
         r = mapdata._Root(self.td)
         r.ready()
         try:
-            self.assertGreaterEqual(mapdata._walk_mirror(r)[2], 2000, "counted")
+            w = mapdata._walk_mirror(r)
+            self.assertEqual(w[2], 310, "the aside's own ok and payload counted, the tree in it not")
+            self.assertEqual([(n, rel[-1]) for n, rel in w[1]], [(310, "2.5.6.7.old")])
         finally:
             r.close()
         self._p(credit=THR)
-        self.assertFalse(a.exists(), "removed")
+        self.assertFalse((a / "ok").exists() or (a / mapdata.PACK_FILE).exists(), "the aside's own names go")
+        self.assertTrue((a / "older" / "deeper" / "a.npy").exists() and (a / "older" / mapdata.PACK_FILE).exists(),
+                        "the markerless tree left")
 
     def test_t18_two_pruners_one_snapshot(self):
         # (r3: 3 x 39 MB under 100 MB: two passes from one snapshot left 39 MB, not 78)
@@ -1679,8 +1694,13 @@ class PrunerTest(unittest.TestCase):
                 r.ready()
                 try:
                     asides = mapdata._walk_mirror(r)[1]
-                    self.assertEqual([(n, rel[-1]) for n, rel in asides], [(0, "8.1.2.3.old")],
-                                     f"{how}: the one aside left, its foreign file not counted")
+                    # (the asides left: 8 (its foreign notes.txt), 7 (foreign files only) and 12 (a foreign subfolder):
+                    # each is at a writer's place with a writer's leaf, so it is still listed, but it holds no name a
+                    # writer makes, so it counts 0 bytes and its sweep unlinks nothing; the r4 red test expected 8 alone,
+                    # too strict: listing them is harmless, counting or deleting their files is what P1 forbids)
+                    self.assertEqual(sorted((n, rel[-1]) for n, rel in asides),
+                                     [(0, "12.1.2.3.old"), (0, "7.1.2.3.old"), (0, "8.1.2.3.old")],
+                                     f"{how}: the asides left hold only foreign files: none counted")
                 finally:
                     r.close()
                 p.stop.set()
