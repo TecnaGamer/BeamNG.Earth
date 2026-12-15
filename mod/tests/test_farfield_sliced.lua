@@ -383,8 +383,9 @@ end
 ------------------------------------------------------------------------------------------
 -- C17d (OR3 4 P3 "an entry added mid-pass"): 200 old tiles, 30 far entries + B over 16 of them, cap 100: the pass runs
 -- over many frames. Mid-pass, K (a local tile over T, the last old tile in seq order) arrives with a failed shape, then
--- swap {+K, -R} (R shown): K is owed with its box (slice 4), R kept; the pass stays active (its cursor waits while K is
--- pending); T is held when the cursor reaches it and drawn in every frame.
+-- swap {+K, -R} (R shown, far from K's box): K is owed with its box (slice 4), R goes (a remove stays as a stand-in only
+-- over a failed add's box); the pass stays active (its cursor waits while K is pending); T is held when the cursor
+-- reaches it and drawn in every frame.
 do
   local wait = farfield.MISSING_WAIT_S
   farfield.MISSING_WAIT_S = 0.2
@@ -420,7 +421,7 @@ do
   local ended = passFrames(400, function()
     if not oldDrawn(T_) then undrawn = undrawn + 1 end
   end)
-  T.check(owed(K.key) ~= nil and shownTile(R), 'c17d: K owed (failed add), R kept')
+  T.check(owed(K.key) ~= nil and farfield._tile(R) == nil, 'c17d: K owed (failed add), R (not over K) removed')
   T.check(inactive == 0, 'c17d: the pass active while K pended (' .. inactive .. ' frames not)')
   T.check(ended ~= nil and oldKept(1, T_), 'c17d: the pass ended, T held')
   T.check(undrawn == 0, 'c17d: T drawn in every frame (' .. undrawn .. ' misses)')
