@@ -3695,3 +3695,124 @@ class MappedRoofTest(unittest.TestCase):
         (mesh,) = bld._sky_mesh([(spec, 0.0, 0.0)])
         P = mesh[0]
         self.assertAlmostEqual(float(P[:, 2].max() - spec.height - spec.min_h), 362.0, delta=1.5)
+
+
+class TileModelsTest(unittest.TestCase):
+    """tq529 D1: the tile's 3dmr.eu / local model discovery (road_tile_items' old tail) is buildings.tile_models, run
+    by blockworker._tile_parts before worldprops.tile_props and handed to road_tile_items as custom=; road_tile_items
+    without custom= still runs it itself, at its end (earthd's no-pool path and the fallback caller, as before). Each
+    model of either scan (tile_models, bridge_footprints) first asks whether the job is still wanted
+    (xproc.check_cancel, outside the per-model try: pools.Abandoned is an Exception)."""
+
+    def setUp(self):
+        import geodesy
+        self.f = geodesy.EnuFrame(39.28, -76.59)
+        self.addCleanup(self._uncancel)
+
+    @staticmethod
+    def _uncancel():
+        import xproc
+        xproc.set_thread_cancel(None)
+
+    class MD:
+        def cell(self, key, layers=None, kind=None):
+            return type("C", (), {"layers": {}})()
+
+    def at(self, x, y):
+        la, lo, _ = self.f.enu_to_geodetic(x, y, 0.0)
+        return float(la), float(lo)
+
+    def test_tile_models_is_road_tile_items_custom(self):
+        inside = self.at(50.0, 60.0)
+        outside = self.at(900.0, 60.0)
+        pos = {24: inside, 25: outside, 26: inside}
+        local = {"id": "local_x", "lat": inside[0], "lon": inside[1]}
+
+        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+            return (pos[mid][0], pos[mid][1], False, "api")
+
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        with mock.patch("threedmr.region_ids", return_value=[26, 24, 25]), \
+             mock.patch("threedmr.model_position", side_effect=model_position), \
+             mock.patch("threedmr.local_models", return_value=[local]):
+            want = bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever")[1]
+            got = bld.tile_models(self.f, 0, 0, "/tmp/whatever")
+        self.assertEqual([c["id"] for c in got], [26, 24, "local_x"], "region order, then the local catalog's")
+        self.assertEqual(got, want)
+        self.assertEqual(bld.tile_models(self.f, 0, 0, None), [], "no cache_dir: no search, no catalog")
+
+    def test_road_tile_items_takes_the_custom_it_is_given(self):
+        # (blockworker._tile_parts ran tile_models before tile_props: road_tile_items returns that very list and asks
+        # 3dmr.eu nothing more)
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        given = [{"id": 24, "xy": (50.0, 60.0), "latlon": self.at(50.0, 60.0), "source": "api"}]
+        with mock.patch("threedmr.region_ids", return_value=[24]) as rid, \
+             mock.patch("threedmr.model_position") as mp, \
+             mock.patch("threedmr.local_models", return_value=[]) as lm:
+            _items, custom = bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever",
+                                                 custom=given)
+            self.assertIs(custom, given)
+            self.assertEqual((rid.call_count, mp.call_count, lm.call_count), (0, 0, 0))
+            _items, empty = bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever",
+                                                custom=[])
+            self.assertEqual(empty, [], "an empty list given is the answer too (not None: no search)")
+            self.assertEqual(rid.call_count, 0)
+
+    def _cancel_run(self, scan, cancel_at):
+        """The model ids model_position was asked for when the job is cancelled at model cancel_at (0: before the
+        first), and whether the scan raised pools.Abandoned."""
+        import pools
+        import xproc
+        flag = [cancel_at == 0]
+        asked = []
+        xproc.set_thread_cancel(lambda: flag[0])
+        near = self.at(50.0, 60.0)
+
+        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+            asked.append(mid)
+            if mid == cancel_at:
+                flag[0] = True          # (a teleport leaves the place while this model's requests are in flight)
+            return (near[0], near[1], False, "api")
+
+        try:
+            with mock.patch("threedmr.region_ids", return_value=[1, 2, 3]), \
+                 mock.patch("threedmr.model_position", side_effect=model_position), \
+                 mock.patch("threedmr.local_models", return_value=[]), \
+                 mock.patch("threedmr.bridge_footprint", return_value={"bridge": False}):
+                scan()
+        except pools.Abandoned:
+            return asked, True
+        finally:
+            xproc.set_thread_cancel(None)
+        return asked, False
+
+    def test_a_cancel_stops_the_scans_before_the_next_model(self):
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        scans = {
+            "road_tile_items": lambda: bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever"),
+            "bridge_footprints": lambda: bld.bridge_footprints(self.f, 0, 0, "/tmp/whatever",
+                                                               cell_fn=lambda key: None),
+        }
+        scans["tile_models"] = lambda: bld.tile_models(self.f, 0, 0, "/tmp/whatever")
+        for name, scan in scans.items():
+            with self.subTest(scan=name):
+                self.assertEqual(self._cancel_run(scan, 1), ([1], True),
+                                 "cancelled during model 1: Abandoned before model 2's first request")
+                self.assertEqual(self._cancel_run(scan, 2), ([1, 2], True))
+                self.assertEqual(self._cancel_run(scan, 0), ([], True), "cancelled before: no request at all")
+                self.assertEqual(self._cancel_run(scan, 99), ([1, 2, 3], False), "not cancelled: every model")
+
+    def test_a_shielded_or_unset_check_changes_nothing(self):
+        # (byte-neutral when not cancelled: a thread whose own check says False, and one with none)
+        import xproc
+        near = self.at(50.0, 60.0)
+        outs = []
+        for check in (None, lambda: False):
+            xproc.set_thread_cancel(check)
+            with mock.patch("threedmr.region_ids", return_value=[1, 2]), \
+                 mock.patch("threedmr.model_position", return_value=(near[0], near[1], False, "api")), \
+                 mock.patch("threedmr.local_models", return_value=[]):
+                outs.append(bld.road_tile_items(self.f, 0, 0, self.MD(), lambda la, lo: np.zeros(np.shape(la)),
+                                                cache_dir="/tmp/whatever")[1])
+        self.assertEqual(outs[0], outs[1])
+        self.assertEqual([c["id"] for c in outs[0]], [1, 2])
