@@ -201,10 +201,7 @@ impl<'py> Sources<'py> {
             ids.insert("grav:egm2008".into());
         }
         if veg {
-            // (the species rules' maps, server/vegetation.py: climate, ecoregions, leaf type, the genus map; PR #1545)
-            for id in ["climate:beck-kg", "eco:resolve", "leaf:lc100", "genus:forestpaths"] {
-                ids.insert(id.into());
-            }
+            ids.insert("climate:beck-kg".into());
         }
         Ok(ids)
     }
