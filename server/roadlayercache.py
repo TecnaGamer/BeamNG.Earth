@@ -214,10 +214,14 @@ def load(d, want, stamp_of):
 
 
 def has(d, want):
-    """Is a layer kept in folder d under key want (its marker's first line; nothing else read)?"""
+    """Is a layer kept in folder d under key want (its marker's first line, and its BLOB there: an eviction cut short
+    leaves the marker without it, and a marker alone kept the layer from being written again: Codex r2 P2 on our take
+    of #1660)?"""
     try:
         with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
-            return fh.readline().rstrip("\n") == want
+            if fh.readline().rstrip("\n") != want:
+                return False
+        return os.path.isfile(os.path.join(d, BLOB))
     except OSError:
         return False
 
@@ -257,8 +261,11 @@ def _write(d, want, table, raw, meta):
         with open(os.path.join(tmp, "ok"), "w", encoding="utf-8") as fh:
             fh.write(want + "\n" + json.dumps({"arrays": table, "size": len(raw), "meta": meta}))
         try:
-            if os.path.isdir(d):            # (another key's, or another process's of the same)
-                shutil.rmtree(d, ignore_errors=True)
+            # (another key's, or another process's of the same: mapdata's ok-last eviction, never rmtree, which left a
+            # roads.zst a reader held open on Windows with no ok, never counted by the prune)
+            import mapdata
+            if not mapdata.mirror_clear(d):
+                raise OSError(f"{d} not cleared")
             os.rename(tmp, d)
         except OSError:
             shutil.rmtree(tmp, ignore_errors=True)

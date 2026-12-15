@@ -207,8 +207,9 @@ def _disk_store(md, key, want, got, reads):
         os.makedirs(tmp, exist_ok=True)
         with open(os.path.join(tmp, "ok"), "w", encoding="utf-8") as fh:
             fh.write(want + "\n" + body)
-        if os.path.isdir(d):        # (another key's, or another process's of the same)
-            shutil.rmtree(d, ignore_errors=True)
+        import mapdata              # (another key's, or another process's of the same: ok-last, never rmtree)
+        if not mapdata.mirror_clear(d):
+            return
         os.rename(tmp, d)
         tmp = None
     except Exception:
