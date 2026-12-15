@@ -297,6 +297,270 @@ class SwitchTest(unittest.TestCase):
         self.assertTrue(os.path.exists(new))
 
 
+class _Servers:
+    """A cache and two temporary folders; xproc's decision state put back after the test (this process plays one
+    server, a child process the other)."""
+
+    def servers_setup(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.cache = os.path.join(self.tmp, "cache")
+        os.makedirs(self.cache)
+        self.temp_a, self.temp_b = os.path.join(self.tmp, "ta"), os.path.join(self.tmp, "tb")
+        os.makedirs(self.temp_a)
+        os.makedirs(self.temp_b)
+        old = (os.environ.get(xproc.LOCAL_ENV), list(xproc._LOCAL), os.environ.get(xproc.ROOT_ENV))
+
+        def back():
+            getattr(xproc, "forget_server", lambda: None)()
+            for name, v in ((xproc.LOCAL_ENV, old[0]), (xproc.ROOT_ENV, old[2])):
+                if v is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = v
+            xproc._LOCAL[:] = old[1]
+            with xproc._HELD_LOCK:
+                for table in (xproc._HELD, xproc._PENDING):
+                    for lk in [k for k in table if k.startswith(self.tmp)]:
+                        del table[lk]
+            getattr(xproc._MINE, "held", set()).clear()
+        self.addCleanup(back)
+
+    def server(self, cache, mode, temp, work, host=None):
+        """Another server (a child process): local_locks(cache, mode) with temp as its temporary folder, then
+        take(work); runs until its stdin closes. -> (its local folder or "None", "taken"/"held")."""
+        code = textwrap.dedent(f"""
+            import socket, sys
+            sys.path.insert(0, {os.path.join(HERE, '..')!r})
+            if {host!r} is not None:
+                socket.gethostname = lambda: {host!r}
+            import xproc
+            d = xproc.local_locks({cache!r}, {mode!r})
+            print(d, "taken" if xproc.take({work!r}) else "held", flush=True)
+            sys.stdin.read()
+        """)
+        env = {k: v for k, v in os.environ.items() if k not in (xproc.LOCAL_ENV, xproc.ROOT_ENV, xproc.SWITCH_ENV)}
+        env.update(TMPDIR=temp, TEMP=temp, TMP=temp)
+        p = subprocess.Popen([sys.executable, "-c", code], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+
+        def end():
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            p.stdout.close()
+            p.stderr.close()
+        self.addCleanup(end)
+        line = p.stdout.readline().split()
+        if len(line) != 2:
+            end()
+            self.fail("the other server said nothing: " + p.stderr.read()[-2000:])
+        return line[0], line[1]
+
+    def here(self, cache, mode, temp):
+        with mock.patch("tempfile.gettempdir", return_value=temp):
+            return xproc.local_locks(cache, mode)
+
+
+@unittest.skipIf(os.name == "nt", "the other server's temporary folder is set by TMPDIR (Linux)")
+class SharedCacheTest(_Servers, unittest.TestCase):
+    """Codex 1672 r1 P2 #1: servers sharing a cache see each other's claims, whatever their temporary folders,
+    their switches or their spelling of the cache (a link to it)."""
+
+    def setUp(self):
+        self.servers_setup()
+        self.work = os.path.join(self.cache, "dem", "locks", "14-1-2.lock")
+
+    def test_on_here_with_another_temporary_folder(self):
+        d, got = self.server(self.cache, "on", self.temp_a, self.work)
+        self.assertEqual(got, "taken")
+        self.assertNotEqual(d, "None")
+        self.here(self.cache, "on", self.temp_b)
+        self.assertFalse(xproc.take(self.work), "the other server's claim is not seen: two servers do the work")
+
+    def test_off_here_while_the_other_moved_its_locks(self):
+        d, got = self.server(self.cache, "on", self.temp_a, self.work)
+        self.assertEqual(got, "taken")
+        self.here(self.cache, "off", self.temp_b)
+        self.assertFalse(xproc.take(self.work))
+
+    def test_on_here_while_the_other_keeps_them_in_the_cache(self):
+        d, got = self.server(self.cache, "off", self.temp_a, self.work)
+        self.assertEqual((d, got), ("None", "taken"))
+        self.here(self.cache, "on", self.temp_b)
+        self.assertFalse(xproc.take(self.work))
+
+    def test_a_link_to_the_cache_is_the_same_cache(self):
+        alias = os.path.join(self.tmp, "alias")
+        os.symlink(self.cache, alias)
+        d, got = self.server(alias, "on", self.temp_a, os.path.join(alias, "dem", "locks", "14-1-2.lock"))
+        self.assertEqual(got, "taken")
+        self.here(self.cache, "on", self.temp_a)
+        self.assertFalse(xproc.take(self.work), "a link's spelling hashed to another lock file")
+
+    def test_a_server_of_another_pc_keeps_this_ones_locks_in_the_cache(self):
+        """A cache shared over the network: the other PC's server moved its locks to its own temporary folder; this
+        server cannot see them there, so it moves none (and says so) rather than split the claims further."""
+        d, got = self.server(self.cache, "on", self.temp_a, self.work, host="other-pc")
+        self.assertNotEqual(d, "None")
+        with self.assertLogs("earthd.xproc", "WARNING"):
+            self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+
+    def test_a_cache_used_from_another_pc_lately_is_not_moved(self):
+        d, got = self.server(self.cache, "off", self.temp_a, self.work, host="other-pc")
+        self.assertEqual(d, "None")
+        self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+
+
+class PruneRaceTest(_Local, unittest.TestCase):
+    """Codex 1672 r1 P2 #2: prune_local read a day-old lock's age, a worker took the lock over (stale) before the
+    prune went on, and the prune removed the new holder's lock."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(self.forget_held, self.dir)
+        self.local_on()
+        self.addCleanup(self.forget_held, self.local)
+
+    def test_a_lock_taken_over_meanwhile_is_kept(self):
+        work = os.path.join(self.dir, "dem", "locks", "a.lock")
+        q = xproc.where(work)
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        with open(q, "w") as fh:
+            fh.write("1 0 999999 tok-old")
+        t = time.time() - 2 * xproc.LOCAL_KEEP_S
+        os.utime(q, (t, t))
+        real = os.stat
+        took = []
+
+        def stat(p, *a, **kw):
+            st = real(p, *a, **kw)
+            if not took and os.fspath(p) == q:
+                took.append(None)
+                took[0] = xproc.take(work)          # (the worker, between the prune's look and its remove)
+            return st
+        with mock.patch("os.stat", stat):
+            xproc.prune_local()
+        self.assertEqual(took, [True])
+        self.assertTrue(os.path.exists(q), "the new holder's lock was removed")
+        with xproc._HELD_LOCK:
+            mine = xproc._HELD.get(q)
+        self.assertEqual(xproc._token(work), mine)
+        xproc.release(work)
+
+    def test_an_old_one_is_still_removed(self):
+        work = os.path.join(self.dir, "dem", "locks", "b.lock")
+        q = xproc.where(work)
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        open(q, "w").close()
+        t = time.time() - 2 * xproc.LOCAL_KEEP_S
+        os.utime(q, (t, t))
+        self.assertEqual(xproc.prune_local(), 1)
+        self.assertFalse(os.path.exists(q))
+
+
+@unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "a folder denied by its mode")
+class UnwritableLocalTest(_Servers, unittest.TestCase):
+    """Codex 1672 r1 P2 #3: an existing local folder that cannot be written in kept every lock unmade (take: True,
+    no lock) and the DEM mirror unwritten. Probed at the start: the locks stay beside their work, said loudly."""
+
+    def setUp(self):
+        self.servers_setup()
+
+    def test_an_unwritable_local_folder_keeps_the_locks_in_the_cache(self):
+        user = os.getuid() if hasattr(os, "getuid") else 0
+        d = os.path.join(self.temp_b, f"bnge-xproc-{user}", "locks")
+        os.makedirs(d)
+        os.chmod(d, 0o500)
+        self.addCleanup(os.chmod, d, 0o700)
+        with self.assertLogs("earthd.xproc", "WARNING"):
+            self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+        work = os.path.join(self.cache, "dem", "locks", "x.lock")
+        self.assertTrue(xproc.take(work))
+        self.assertTrue(os.path.exists(work), "the lock made beside its work")
+        xproc.release(work)
+
+
+class AutoDestinationTest(unittest.TestCase):
+    """Codex 1672 r1 P2 #4: auto moves the locks only to a local drive (the temporary folder's drive type asked
+    too: a share or a mapped network drive is not local; a type that cannot be told: not moved). Windows' answers
+    stood in for (_IS_NT, _drive_type, seek_penalty, _real), so this runs everywhere."""
+
+    def rule(self, cache, temp, types, seek=True):
+        with mock.patch.object(xproc, "_IS_NT", True), \
+                mock.patch.object(xproc, "_real", side_effect=lambda p: p), \
+                mock.patch.object(xproc, "_drive_type", side_effect=lambda root: types.get(root[:2].upper(), 0)), \
+                mock.patch.object(xproc, "seek_penalty", return_value=seek), \
+                mock.patch("tempfile.gettempdir", return_value=temp):
+            return xproc._apart_and_slow(cache)
+
+    def test_a_local_hard_disk_and_a_local_temporary_folder(self):
+        self.assertTrue(self.rule(r"E:\BeamNG.Earth\cache", r"C:\Users\u\AppData\Local\Temp", {"E:": 3, "C:": 3}))
+        self.assertTrue(self.rule(r"E:\cache", r"C:\Temp", {"E:": 2, "C:": 3}, seek=None))
+
+    def test_a_temporary_folder_on_a_mapped_network_drive(self):
+        self.assertFalse(self.rule(r"E:\cache", r"Z:\Temp", {"E:": 3, "Z:": 4}))
+
+    def test_a_temporary_folder_on_a_share(self):
+        self.assertFalse(self.rule(r"E:\cache", r"\\nas\tmp\Temp", {"E:": 3}))
+
+    def test_a_temporary_folders_drive_that_cannot_be_told(self):
+        self.assertFalse(self.rule(r"E:\cache", r"C:\Temp", {"E:": 3, "C:": 0}))
+        self.assertFalse(self.rule(r"E:\cache", r"C:\Temp", {"E:": 3, "C:": 1}))
+
+    def test_the_cache_rules_as_before(self):
+        self.assertFalse(self.rule(r"E:\cache", r"C:\Temp", {"E:": 3, "C:": 3}, seek=False))       # an SSD
+        self.assertFalse(self.rule(r"E:\cache", r"C:\Temp", {"E:": 4, "C:": 3}))                   # a network drive
+        self.assertFalse(self.rule(r"C:\cache", r"C:\Temp", {"C:": 3}))                            # the same drive
+        self.assertFalse(self.rule(r"\\nas\share\cache", r"C:\Temp", {"C:": 3}))                   # a share
+
+
+class RouteKeyTest(unittest.TestCase):
+    def test_the_decisions_through_the_launchers_server_variable_key_nothing(self):
+        """Codex 1672 r1 P3 #5: earthd replaces both at the start, so their values in BNGE_SERVER_ENV are never
+        read; they must not key the blocks either."""
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("BNGE_", "BNE_"))}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            base = blockcache.env_key()
+            for text in (xproc.LOCAL_ENV + "=/x", xproc.ROOT_ENV + "=/y",
+                         f"{xproc.LOCAL_ENV}=/x {xproc.ROOT_ENV}=/y {xproc.SWITCH_ENV}=on"):
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), base)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_LIDARZ=off"}):
+                lz = blockcache.env_key()
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": f"BNGE_LIDARZ=off {xproc.LOCAL_ENV}=/x"}):
+                self.assertEqual(blockcache.env_key(), lz)
+
+
+class OffCostTest(unittest.TestCase):
+    """Codex 1672 r1 P3 #6: with the locks beside their work a wait polls no where()/_local_dir() per look."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_a_wait_maps_its_lock_once(self):
+        lock = os.path.join(self.dir, "y.npz.lock")
+        with open(lock, "w") as fh:                 # (a live holder: this process's parent, as urgent)
+            fh.write(f"1 0 {os.getppid()} tok-held")
+        calls = []
+        real_where, real_local = xproc.where, xproc._local_dir
+        with mock.patch.object(xproc, "_LOCAL", [None, True, None]), \
+                mock.patch.object(xproc, "where", side_effect=lambda p: calls.append("w") or real_where(p)), \
+                mock.patch.object(xproc, "_local_dir", side_effect=lambda: calls.append("l") or real_local()):
+            got = xproc.once(lock, lambda: None, 0.5)
+        self.assertEqual(got, (None, False))
+        self.assertLessEqual(calls.count("w"), 1, calls)
+        self.assertLessEqual(calls.count("l"), 1, calls)
+
+
 class LocalLockTest(_Local, LockTest):
     """The whole lock suite (test_plancache.LockTest) with the locks in the local folder, taken by their path there."""
 
