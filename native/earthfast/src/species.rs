@@ -18,7 +18,7 @@
 //! math.fsum is the exact sum (fsum below), and numpy's minimum / maximum / clip keep NaN as numpy does. Every
 //! expression keeps the numpy rules' operation order: a fused or reassociated sum would change the bits.
 
-use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -1042,4 +1042,58 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open_groups, m)?)?;
     m.add_function(wrap_pyfunction!(coast_palms, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// on_grid_points' reads for n copies of one point: the values and the points the map was read at.
+    fn reads(n: usize, lat: f64, lon: f64) -> (Vec<bool>, Vec<(f64, f64)>) {
+        let mut seen: Vec<(f64, f64)> = Vec::new();
+        let got = {
+            // (a map that differs inside one MAP_Q cell: the raw point says false, the grid point true)
+            let mut f = |a: &[f64], b: &[f64]| -> PyResult<Vec<bool>> {
+                seen.extend(a.iter().copied().zip(b.iter().copied()));
+                Ok(a.iter().map(|&v| v > 36.4145).collect())
+            };
+            on_grid_points(&vec![lat; n], &vec![lon; n], &mut f).unwrap()
+        };
+        (got, seen)
+    }
+
+    #[test]
+    fn species_on_grid_reads_the_grid_point_whatever_the_batch_size() {
+        // (F3, Codex on PR #1545: under 64 points the raw points were read, at 64 or more the grid's: one tree's
+        // group depended on how many trees came with it; 36.414 N 4.626 E)
+        let (lat, lon) = (36.4141, 4.6262);
+        let q = (quant(lat), quant(lon));
+        for n in [1usize, 7, 63, 64, 65] {
+            let (got, seen) = reads(n, lat, lon);
+            assert_eq!(got, vec![true; n], "n = {n}");
+            assert!(seen.iter().all(|&p| p == q), "n = {n}: read off the grid {:?}", seen[0]);
+        }
+    }
+
+    #[test]
+    fn species_genus_shape_checked_per_axis() {
+        assert!(genus_shape_ok(&[14, 7], 14));
+        assert!(genus_shape_ok(&[0, 7], 0));
+        assert!(!genus_shape_ok(&[7, 14], 14), "(7, n): the same count, rows misread");
+        assert!(!genus_shape_ok(&[98, 1], 14));
+        assert!(!genus_shape_ok(&[14, 6], 14));
+    }
+
+    #[test]
+    fn species_short_or_long_koppen_reply_is_an_error_not_a_panic() {
+        for kv in [vec![1i64, 1], vec![1i64, 1, 1, 1], vec![]] {
+            let mut g = vec![DEC; 3];
+            let r = palms_by_koppen(&mut g, &[0, 1, 2], &kv, &[0.0; 3]);
+            assert!(r.is_err(), "reply of {}", kv.len());
+            assert_eq!(g, vec![DEC; 3], "changed before the check");
+        }
+        let mut g = vec![DEC; 3];
+        palms_by_koppen(&mut g, &[0, 2], &[1, 7], &[0.0; 3]).unwrap();
+        assert_eq!(g, vec![PALM, DEC, DEC]);
+    }
 }

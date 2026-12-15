@@ -51,6 +51,33 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
+    def test_startup_wants_702_and_the_species_interface(self):
+        """F2 (Codex on PR #1545): species.rs rides the 702 rebuild (shared with tq334's ledger), and 702 alone cannot
+        tell a binary with the species kernels from one without, so the startup guard also names SPECIES_ABI: an
+        older or species-less module refuses at start, not at the first conifer lookup."""
+        def ef(**kw):
+            return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
+                                         FAR_LEASE_ABI=1, **kw)
+        self.assertEqual(fast.MIN_VERSION, 702)
+        self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
+        for module, ok in ((ef(VERSION=702, SPECIES_ABI=1), True), (ef(VERSION=702), False),
+                           (ef(VERSION=702, SPECIES_ABI=2), False), (ef(VERSION=700, SPECIES_ABI=1), False),
+                           (ef(VERSION=700), False)):
+            with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                else:
+                    with self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+                        fast.require_far_lease("the world server")
+
+    def test_lib_rs_names_species_abi_and_702(self):
+        import re
+        src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
+        self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
+                         ["702"])
+        self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
+                         [str(getattr(fast, "SPECIES_ABI", None))])
+
     def test_require(self):
         saved = fast._ef
         try:
