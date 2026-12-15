@@ -4,6 +4,7 @@ graded field (runwaygeom), the same whichever box asks first (plans per group, c
 import ast
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -608,18 +609,63 @@ class RunFileTest(unittest.TestCase):
         with self.assertLogs("earthd.blockworker", "WARNING"):
             self.assertIsNone(blockworker.load_airports(self.tmp.name, self.dem, blockworker.AIRPORTS_POINTER))
 
-    def test_sweep_removes_dead_runs_only(self):
+    def _aged(self, name, age_s=3600.0):
+        import airports
+        d = airports.run_dir(self.tmp.name)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name)
+        with open(path, "wb") as f:
+            f.write(b"x")
+        t = time.time() - age_s
+        os.utime(path, (t, t))
+        return path
+
+    def test_sweep_removes_unlocked_old_runs_only(self):
+        """Codex r4 #5: a run file is its server's while that server holds its OS lock (write_run: flock / msvcrt, on
+        the file itself, for the run's life), whatever the PID: the sweep removes a run file only when it can take that
+        lock and the file is RUN_SWEEP_AGE_S old; no PID test (another PID namespace on a shared cache saw a live
+        server's PID as dead). A name past any PID (999999999999-1.pickle, P3: OverflowError) is a name, no error."""
+        import subprocess
+        import airports
+        self.assertGreaterEqual(airports.RUN_SWEEP_AGE_S, 600.0)
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        dead = self._aged(f"{p.pid}-100.pickle")
+        tmp = self._aged(f"{p.pid}-100.pickle.tmp")
+        huge = self._aged("999999999999-1.pickle")
+        huger = self._aged("9" * 40 + "-1.pickle")
+        young = self._aged(f"{p.pid}-101.pickle", age_s=60.0)
+        notes = self._aged("notes.txt")
+        mine, _ = airports.write_run(self.tmp.name, one_runway(45.0, 7.0).lean())
+        t = time.time() - 3600.0
+        os.utime(mine, (t, t))
+        airports.sweep_runs(self.tmp.name)
+        self.assertEqual(sorted(os.listdir(airports.run_dir(self.tmp.name))),
+                         sorted(os.path.basename(x) for x in (young, notes, mine)))
+        self.assertFalse(any(os.path.exists(x) for x in (dead, tmp, huge, huger)))
+
+    def test_a_live_run_in_another_pid_namespace_is_kept(self):
+        """The witness: server A (another PID namespace: its PID is dead or another process here) holds its run file's
+        lock; B's sweep keeps it, however old. Once A ends (its lock gone), B's next sweep removes it."""
         import subprocess
         import airports
         p = subprocess.Popen([sys.executable, "-c", "pass"])
         p.wait()
-        d = airports.run_dir(self.tmp.name)
-        os.makedirs(d)
-        names = [f"{p.pid}-100.pickle", f"{p.pid}-100.pickle.tmp", f"{os.getpid()}-100.pickle", "notes.txt"]
-        for n in names:
-            open(os.path.join(d, n), "wb").close()
+        path = self._aged(f"{p.pid}-147.pickle")
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[2]); import airports, os; "
+             "fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, 'O_BINARY', 0)); "
+             "assert airports._lock_run(fd); print('held', flush=True); sys.stdin.read()",
+             path, str(Path(__file__).resolve().parents[1])],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
         airports.sweep_runs(self.tmp.name)
-        self.assertEqual(sorted(os.listdir(d)), sorted(names[2:]))
+        self.assertTrue(os.path.exists(path), "A's live file kept")
+        holder.stdin.close()
+        holder.wait(10)
+        airports.sweep_runs(self.tmp.name)
+        self.assertFalse(os.path.exists(path), "A ended: swept")
 
     def test_load_for_run(self):
         import hashlib
@@ -650,6 +696,39 @@ class RunFileTest(unittest.TestCase):
             self.assertEqual(airports.load_for_run(self.tmp.name, None, deadline_s=0.1), (None, False))
         d = airports.run_dir(self.tmp.name)
         self.assertEqual([n for n in (os.listdir(d) if os.path.isdir(d) else []) if n.endswith(".pickle")], [])
+
+    def _late(self, step):
+        """load_for_run with `step` (a name in airports) held past the deadline, then let go: (its result, the files
+        left in the run dir once the late thread is done)."""
+        import threading
+        import airports
+        go = threading.Event()
+        self.addCleanup(go.set)
+        real = getattr(airports, step)
+
+        def slow(*a, **kw):
+            go.wait(10)
+            return real(*a, **kw)
+        db = one_runway(45.0, 7.0)
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db), mock.patch.object(airports, step, slow), \
+                self.assertLogs("earthd.airports", "WARNING"):
+            got = airports.load_for_run(self.tmp.name, None, deadline_s=0.2)
+            go.set()
+            for t in threading.enumerate():
+                if t.name == "airports-load":
+                    t.join(10)
+        d = airports.run_dir(self.tmp.name)
+        return got, sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def test_the_deadline_covers_the_run_files_preparation(self):
+        """Codex r4 #4: the snapshot loaded in 19 s, then 5 s to pickle, write and rename the run file: the start waited
+        24 s and turned airports on. One deadline covers the whole preparation of the workers' snapshot (sweep, load,
+        lean copy, pickle, write, rename, sha256, the refresh check); a late completion never changes the run's mode
+        and leaves no run file (nobody's: the run has no airports)."""
+        for step in ("write_run", "sweep_runs", "start_refresh"):
+            got, left = self._late(step)
+            self.assertEqual(got, (None, False), step)
+            self.assertEqual([n for n in left if ".pickle" in n], [], step)
 
     def test_a_failure_means_no_airports(self):
         import airports
