@@ -1118,7 +1118,7 @@ def _fuzz_tree(rnd, top, out):
         for j, n in enumerate(ns):
             if mode == "one fresh" and j == 0:
                 continue
-            os.utime(d / n, (old, old), follow_symlinks=False)
+            os.utime(d / n, (old, old), **({"follow_symlinks": False} if POSIX else {}))
         if mode == "one fresh" and not ns:
             continue                        # (the folder itself fresh)
         os.utime(d, (old, old))
