@@ -59,6 +59,7 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | 3DBAG (TU Delft 3D geoinformation, 3DGI) | `data.3dbag.nl` | In the Netherlands, each building's measured roof shape, heights and ridge direction (the WFS layer BAG3D:lod22, a request per 250 m square, kept on disk). Off with `BNE_3DBAG=off`. | Predicted roofs. | optional |
 | IGN BD TOPO roads | `data.geopf.fr` (WFS) | In France, the measured heights of bridges and tunnels (and roads where the terrain is coarse). Off with `BNE_ROADZ=off`. | Estimated heights. | optional |
 | IGN BD TOPO buildings | `data.geopf.fr` (WFS) | In France, the measured height, roof rise, storeys, wall and roof materials and use of each building, joined to the map's outlines (about 0.1-0.6 MB per map cell, once; kept as ~20-100 KB). Off with `BNE_BDTOPO=off`. | Heights, roofs and materials are predicted, as everywhere else. | optional |
+| Catastro (Dirección General del Catastro, INSPIRE buildings) | `ovc.catastro.meh.es` (WFS) | In Spain (not the Basque Country or Navarre, whose cadastres are their own), the storeys, use and year of construction of each building, joined to the map's outlines: eight requests per map cell, once, kept on disk. Off unless `BNE_CATASTRO=on`. Its licence allows using the service and publishing what is made with it, not passing the original data on: the records are never packed or mirrored. | Storeys and looks are predicted, as everywhere else. | optional |
 | LidarBC (Province of British Columbia) | `nrs.objectstore.gov.bc.ca` | British Columbia's 10-15 cm aerial photos (around Vancouver and Victoria); opt-in, its lidar terrain and measured tree heights. | Those places get the next photo source. | optional |
 
 The bundled z12 class map for Mapterhorn `0.0.13` was built in index-only mode from Mapterhorn's coverage index
@@ -158,6 +159,15 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 
 - **Country and state borders, big town names** (Natural Earth): the world map.
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
+- **Spain's provinces** (IGN's administrative limits through es-atlas, simplified to ~200 m; `server/data/es_provinces.json`):
+  which regional building style a place in Spain takes.
+- **Spain's towns** (`server/data/es_towns.bin`: 61 municipalities' limits, from the IGN through es-atlas;
+  `server/data/es_barrios.bin`, `es_barrios.json`: 277 neighbourhoods of Barcelona, Madrid and València and their buildings
+  by construction period, counted from idealista18): which type of town building stands where. Made by
+  `tools/build_spain_towns.py`.
+- **Spain's traditional buildings** (`server/data/traditional_es.npz`, when built with `tools/build_traditional_es.py`: the
+  IGN's Base Topográfica Nacional and OpenStreetMap): windmills, hórreos, dovecotes, grain silos, watchtowers,
+  lighthouses and bullrings where they stand.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
   100 m, 2019; ForestPaths European Tree Genus Map 2020, early access): shipped for the tree species rules to come

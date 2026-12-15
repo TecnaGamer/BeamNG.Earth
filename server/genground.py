@@ -1110,6 +1110,10 @@ def _occluder_stamps(md, keys):
             import bdtopo
             if any(bdtopo.covers(k.bounds()) for k in keys):
                 return None
+        if getattr(md, "catastro", None) is not None:
+            import catastro
+            if any(catastro.covers(k.bounds()) for k in keys):
+                return None
         out = []
         for k in keys:
             b, c = stamp(k, "buildings"), stamp(k, "canopy")

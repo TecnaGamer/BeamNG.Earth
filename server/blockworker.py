@@ -4635,6 +4635,8 @@ def _far_cells_ready(tag, keys, layers):
     # (France's measured buildings, bdtopo: their downloads started with the cells', the tile asked again until they
     # are here like the cells themselves; a failed one is not waited for: built without, a revisit fault)
     fr = "buildings" in layers and getattr(_s.md, "bdtopo", None) is not None and bool(_s.md.bdtopo.prefetch(keys))
+    if "buildings" in layers and getattr(_s.md, "catastro", None) is not None:     # (Spain's likewise, catastro.py)
+        fr = bool(_s.md.catastro.prefetch(keys)) or fr
     if not need and not fr:
         _far_cells_miss.pop(tag, None)
         return True

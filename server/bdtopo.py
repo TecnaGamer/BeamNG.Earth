@@ -305,10 +305,20 @@ EMPTY = Records({k: np.zeros(0) for k in FIELDS_NPZ})
 
 
 class Source:
-    """The cells' records: fetched in the background, kept on disk and in memory (see the module docstring)."""
+    """The cells' records: fetched in the background, kept on disk and in memory (see the module docstring). Another
+    country's measured buildings take the class with their own hooks (catastro.Source): NAME, on, covers, records,
+    fields, empty, parse, _features."""
+    NAME = "bdtopo"
+    on = staticmethod(lambda: ON)
+    covers = staticmethod(lambda bounds: covers(bounds))
+    parse = staticmethod(lambda features: parse(features))
+    records = staticmethod(lambda arrays: Records(arrays))
+    version = staticmethod(lambda: VERSION)
+    fields = FIELDS_NPZ
+    empty = EMPTY
 
     def __init__(self, cache_dir, fetcher):
-        self.dir = os.path.join(cache_dir, "bdtopo", f"v{VERSION}") if cache_dir else None
+        self.dir = os.path.join(cache_dir, self.NAME, f"v{self.version()}") if cache_dir else None
         self.fetcher = fetcher
         self._lock = threading.Lock()
         self._mem = OrderedDict()           # (z, x, y) -> Records
@@ -323,7 +333,7 @@ class Source:
         return os.path.join(self.dir, str(key.z), str(key.x), f"{key.y}.npz") if self.dir else None
 
     def wanted(self, key):
-        return ON and covers(_key(key).bounds())
+        return self.on() and self.covers(_key(key).bounds())
 
     def on_disk(self, key):
         """Are the cell's records on disk (an empty record set too; not read)?"""
@@ -345,9 +355,9 @@ class Source:
             return None
         try:
             with np.load(p, allow_pickle=False) as z:
-                got = Records({f: z[f] for f in FIELDS_NPZ}) if "lon" in z.files else EMPTY
+                got = self.records({f: z[f] for f in self.fields}) if "lon" in z.files else self.empty
         except Exception as e:          # (cut short, an older layout: fetched again)
-            log.debug("bdtopo read %s: %s", p, e)
+            log.debug("%s read %s: %s", self.NAME, p, e)
             return None
         self._keep(k, got)
         return got
@@ -363,11 +373,11 @@ class Source:
     def prefetch(self, keys):
         """Start the downloads of these cells' records (French ones not here yet) without waiting; [Event] of theirs."""
         evs = []
-        if not ON or self.fetcher is None:
+        if not self.on() or self.fetcher is None:
             return evs
         for key in keys or ():
             key = _key(key)
-            if not covers(key.bounds()):
+            if not self.covers(key.bounds()):
                 continue
             k = (key.z, key.x, key.y)
             with self._lock:
@@ -383,7 +393,7 @@ class Source:
                         continue
                     ev = self._pending[k] = threading.Event()
                     if self._ex is None:
-                        self._ex = ThreadPoolExecutor(THREADS, thread_name_prefix="bdtopo")
+                        self._ex = ThreadPoolExecutor(THREADS, thread_name_prefix=self.NAME)
                     self._ex.submit(self._run, key, ev)
             evs.append(ev)
         return evs
@@ -394,7 +404,7 @@ class Source:
             if self.cached(key) is None:
                 self.load(key)
         except Exception as e:
-            log.debug("bdtopo %s: %s: %s", key, type(e).__name__, e)
+            log.debug("%s %s: %s: %s", self.NAME, key, type(e).__name__, e)
         finally:
             with self._lock:
                 self._pending.pop(k, None)
@@ -409,8 +419,8 @@ class Source:
         got = self.cached(key)
         if got is not None:
             return got
-        if not covers(key.bounds()):
-            return EMPTY
+        if not self.covers(key.bounds()):
+            return self.empty
         k = (key.z, key.x, key.y)
         p = self.path(key)
         mine = False
@@ -422,20 +432,20 @@ class Source:
         try:
             t0 = time.monotonic()
             try:
-                arrays = parse(self._features(key, kind))
+                arrays = self.parse(self._features(key, kind))
             except Exception as e:      # (offline, IGN down, a bad answer: the predicted buildings meanwhile)
-                log.debug("bdtopo fetch %s: %s: %s", key, type(e).__name__, e)
+                log.debug("%s fetch %s: %s: %s", self.NAME, key, type(e).__name__, e)
                 with self._lock:
                     self._failed[k] = time.time()
                 if raise_errors:
                     raise
                 return None
-            got = Records(arrays) if len(arrays["lon"]) else EMPTY
+            got = self.records(arrays) if len(arrays["lon"]) else self.empty
             if p:
                 import staging
                 tmp = staging.tmp_for(p)
                 with open(tmp, "wb") as fh:
-                    np.savez_compressed(fh, **({f: arrays[f] for f in FIELDS_NPZ} if got.n else {"empty": np.zeros(0)}))
+                    np.savez_compressed(fh, **({f: arrays[f] for f in self.fields} if got.n else {"empty": np.zeros(0)}))
                 staging.replace_cached(tmp, p)
             with self._lock:
                 self.stats["cells"] += 1
@@ -478,11 +488,11 @@ class Source:
     def wait(self, keys):
         """Wait for these cells' records together (their downloads started now if not yet), at most WAIT_S (SLOW_WAIT_S
         for SLOW_FOR_S after one did not come). True when all French ones are here."""
-        if not ON:
+        if not self.on():
             return True
         evs = self.prefetch(keys)
         if not evs:
-            return all(self.cached(k) is not None for k in keys if covers(_key(k).bounds()))
+            return all(self.cached(k) is not None for k in keys if self.covers(_key(k).bounds()))
         t0 = time.monotonic()
         budget = SLOW_WAIT_S if t0 < self._slow_until else WAIT_S
         t_end = t0 + budget
@@ -493,7 +503,7 @@ class Source:
                         self.stats["missed"] += 1
                     self._slow_until = time.monotonic() + SLOW_FOR_S
                     return False
-            return all(self.cached(k) is not None for k in keys if covers(_key(k).bounds()))
+            return all(self.cached(k) is not None for k in keys if self.covers(_key(k).bounds()))
         finally:
             with self._lock:
                 self.stats["waits"] += 1

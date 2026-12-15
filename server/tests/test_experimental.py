@@ -483,7 +483,8 @@ class WiringTest(unittest.TestCase):
                         ({"version": 5, "roadSigns": False, "expDropRails": False, "expCliffWalls": False},
                          WEATHER_ENV),
                         ({"version": 3, "roadSigns": True, "expEuScenery": True},
-                         {**DEFAULT_ENV, "BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"})):
+                         {**DEFAULT_ENV, "BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on",
+                          "BNE_ES_HOUSES": "on"})):
             with self.subTest(d=d), tempfile.TemporaryDirectory() as folder:
                 write_settings(folder, d)
                 with mock.patch.object(launcher.subprocess, "Popen", return_value=mock.Mock()) as popen, \

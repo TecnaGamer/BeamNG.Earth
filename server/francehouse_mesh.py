@@ -232,6 +232,10 @@ def roof_details(m, spec, ze, mats):
 def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     import buildings as b
     st = spec.fr_house
+    if st.get("kit") == "es":           # (Spain's: their own model, the same tile, LOD and collision path)
+        import spainhouse_mesh
+        spainhouse_mesh.draw(m, spec, gmin, gmax, mats, lite, collision)
+        return
     ring = b.drawn_ring(spec)
     base = b.base_z(spec, gmin, gmax)
     bottom = gmin - (b.FOUNDATION_M if collision else b.SKIRT_LITE_M if lite else b.SKIRT_M)
@@ -330,6 +334,13 @@ def prepared_parts(items, lite, with_lod, max_verts):
                     used = 0
                 used += n
         return count
+    # (Spain's blocks of flats, spaintown_mesh: a plainer front, the biggest first, before none at all)
+    for _, i in sorted(((len(prepared[i][0][0]), i) for i, (spec, _, _) in enumerate(items)
+                        if spec.fr_house and spec.fr_house.get("town") and prepared[i][0] is not None), reverse=True):
+        if slots() <= roads.BLD_PARTS_MAX:
+            break
+        items[i][0].fr_house["coarse"] = True
+        prepared[i][0] = b.build([items[i]], lite)
     candidates = [(len(high[0]) - len(low[0]), i) for i, ((spec, _, _), (high, low)) in
                   enumerate(zip(items, prepared)) if spec.fr_house and high is not None and low is not None]
     for _, i in sorted(candidates, reverse=True):

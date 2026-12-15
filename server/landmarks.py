@@ -24,6 +24,7 @@ import math
 import numpy as np
 import dmath
 import dnp
+import traditional
 
 LANDMARK = "landmark"           # the Spec class of a landmark (its name in Spec.facade)
 
@@ -713,7 +714,8 @@ BUILDERS = {"eiffel": (eiffel, eiffel_collision, EIFFEL_ANTENNA_Z, EIFFEL_COLOUR
             "arc": (arc, arc_collision, ARC_H, ARC_COLOUR, "floodlit"),
             "bigben": (bigben, bigben_collision, BB_H, BB_COLOUR, "floodlit"),
             "colosseum": (colosseum, colosseum_collision, sum(COL_TIERS) + COL_ATTIC_H, COL_COLOUR, "stone"),
-            "liberty": (liberty, liberty_collision, SOL_TORCH_Z, SOL_COPPER, "stone")}
+            "liberty": (liberty, liberty_collision, SOL_TORCH_Z, SOL_COPPER, "stone"),
+            **traditional.BUILDERS}     # (Spain's windmills, horreos ...: placed by their own index, not by WAYS)
 
 
 # ------------------------------------------------------------------------------------------- the glue

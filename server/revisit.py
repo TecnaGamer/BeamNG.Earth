@@ -927,6 +927,9 @@ def code_key():
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):
                     h.update(keyed_value(k, os.environ[k]).encode())
+            import spainhouses      # (the Spanish look's tables and places, server/data/: they change what is built)
+            if spainhouses.ON:
+                h.update(spainhouses.signature().encode())
             import heightmap        # (the lighter ground's 2 m squares: road tiles drape on its lattice; 1 m keys as before)
             if heightmap.SQUARE != 1.0:
                 h.update(f"square={heightmap.SQUARE:g}".encode())

@@ -1,0 +1,289 @@
+"""Spain's town buildings (opt-in: BNE_ES_HOUSES=on): blocks of flats as the type they are, not one generic block.
+
+- server/data/es_typology.json: the types (casco, ensanche, popular, posguerra, bloque, pau, torre), the rules that tell them
+  apart from the year, the storeys, the street front and the neighbours, and what each city changes of them. A new city
+  is a new entry there: no code.
+- server/data/es_barrios.bin/.json, es_towns.bin (tools/build_spain_towns.py): the neighbourhood and the municipality
+  a building is in. Where nothing says when it was built, its period is drawn from its neighbourhood's own:
+  P(period | neighbourhood, storeys) ~ P(period | neighbourhood) P(storeys | period, city).
+- adapt(): a building plan() drew, as its type's model (spec.fr_house, drawn by spaintown_mesh.py).
+
+Cities without an entry take the national types in their architectural zone's colours (spainhouses.zone). What the map
+says of a building (year, storeys, height, materials, colours, roof) always wins. All choices are hashes of its seed.
+"""
+from functools import lru_cache
+import json
+import math
+
+import numpy as np
+
+import countrybounds
+import francehouses
+import spainhouses
+from spainhouses import DATA, _pick, _year, rgb
+
+HOMES = francehouses.UNTYPED | francehouses.HOUSE_CLASSES | {"apartments", "terrace", "dormitory"}
+OLD_USES = {"hotel", "office", "commercial", "retail"}      # in an old building of flats: its type, before OLD_USE_YEAR
+OLD_USE_YEAR = 1960
+DETACHED = {"detached", "villa", "bungalow", "farm", "cabin", "chalet"}
+ROOFS = {"", "flat", "gabled", "hipped", "half-hipped", "pyramidal", "mansard", "skillion"}
+AREA_M2 = (45., 2500., 7000.)   # the smallest, the largest untyped, the largest known to be flats
+VERTS_MAX = 80
+ERA_YEARS = (1885, 1920, 1950, 1970, 1990, 2010)    # a period's year where only the period is drawn
+FLOOR_CLASS = (3, 4, 5, 6, 7, 8, 11, 14)            # a storey class's storeys where only the class is drawn
+PARTY_OUT_M = .4                # a neighbour this far off a wall shares it
+PARTY_TALLER_M = 1.5            # ... and hides it, unless the wall stands higher than the neighbour by more
+
+
+@lru_cache(maxsize=1)
+def typology():
+    return json.loads((DATA / "es_typology.json").read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def barrios():
+    return json.loads((DATA / "es_barrios.json").read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _indexes():
+    return countrybounds.BandIndex(DATA / "es_barrios.bin"), countrybounds.BandIndex(DATA / "es_towns.bin")
+
+
+@lru_cache(maxsize=1)
+def _towns():
+    return {code: city for city, c in typology()["cities"].items() for code in c["codes"]}
+
+
+@lru_cache(maxsize=65536)
+def _place(lat, lon):
+    near, town = _indexes()
+    code = near.at(lat, lon)
+    if code is not None:
+        return barrios()["barrios"][code][1], code
+    return _towns().get(town.at(lat, lon)), None
+
+
+def place(lat, lon):
+    """(the profile's city, the neighbourhood's code) at a point: either may be None."""
+    return _place(round(float(lat), 4), round(float(lon), 4))
+
+
+@lru_cache(maxsize=4096)
+def era_weights(city, barrio, floors):
+    """The weight of each construction period for a building of so many storeys (None: not known) there."""
+    d = barrios()
+    prior = d["barrios"][barrio][3] if barrio else d["cities"][city]["era"] if city in d["cities"] \
+        else typology()["default_era"]
+    if floors is None:
+        return tuple(float(p) for p in prior)
+    k = sum(floors >= f for f in d["floor_classes"])
+    tables = [d["cities"][city]] if city in d["cities"] else list(d["cities"].values())
+    return tuple(p * sum(t["floors"][e][k] for t in tables) / len(tables) for e, p in enumerate(prior))
+
+
+def floor_weights(city, barrio):
+    """The weight of each storey class in a neighbourhood (a block of flats whose height nothing says)."""
+    prior = era_weights(city, barrio, None)
+    table = barrios()["cities"][city]["floors"]
+    return [sum(p * table[e][k] for e, p in enumerate(prior)) for k in range(len(FLOOR_CLASS))]
+
+
+def classify(year, floors, frontage, attached, old_town=False):
+    """The type of a building (es_typology.json's first rule that holds), or None."""
+    value = {"year": year, "floors": floors, "frontage": frontage}
+    for rule in typology()["rules"]:
+        if rule.get("attached", attached) != attached or rule.get("old_town", old_town) != old_town:
+            continue
+        if all(rule.get("min_" + k, v) <= v <= rule.get("max_" + k, v) for k, v in value.items()):
+            return rule["type"]
+    return None
+
+
+@lru_cache(maxsize=512)
+def preset(kind, city, zone):
+    """The type's numbers there: the national ones, the zone's walls and brick, then the city's own."""
+    z = spainhouses.table()["regions"][zone]
+    t = typology()
+    out = dict(t["types"][kind])
+    own = t["cities"].get(city, {})
+    out.update(own.get("types", {}).get(kind, {}))
+    out.setdefault("brick", min(.95, out["brick_k"] * z["urban"]["brick"]))
+    out.setdefault("brick_rgb", z.get("brick", ["#b8704c", "#a9623f", "#c47a55"]))
+    out["walls"] = out["walls"] or z["walls"]
+    out["stone_rgb"] = z["stone"]
+    out["carpentry"] = z["carpentry"]
+    out["terrace"] = own.get("terrace") or ([z["terrace"]] if "terrace" in z else ["#b9a48c", "#a9a59b", "#b0745c"])
+    if city is None:            # (Galicia's and the north's glazed galleries hang on their towns' fronts too)
+        out["tribuna"] = max(out["tribuna"], .8 * z["front"].get("gallery", 0.) if out["front"] == "old" else 0.)
+    return out
+
+
+def party_walls(rings, tops, groups=None, skip=()):
+    """Per ring, its walls that stand against another's: {edge: True}. tops: each one's height (m); a wall much higher
+    than a neighbour of its own building (groups: the same key) has windows over it and is left out. Pure."""
+    import fast
+    n = len(rings)
+    out = [{} for _ in range(n)]
+    if n < 2:
+        return out
+    rings = [np.ascontiguousarray(np.asarray(r, np.float64)[:, :2]) for r in rings]
+    lo, hi = np.array([r.min(0) for r in rings]) - PARTY_OUT_M, np.array([r.max(0) for r in rings]) + PARTY_OUT_M
+    cell = 32.
+    grid = {}
+    for j in range(n):
+        if j in skip:
+            continue
+        (x0, y0), (x1, y1) = np.floor(lo[j] / cell).astype(int).tolist(), np.floor(hi[j] / cell).astype(int).tolist()
+        if (x1 - x0) * (y1 - y0) > 400:
+            continue                            # (a station, a mall: no party wall of a block of flats)
+        for gx in range(x0, x1 + 1):
+            for gy in range(y0, y1 + 1):
+                grid.setdefault((gx, gy), []).append(j)
+    inside = fast._ef.point_inside
+    lo, hi = lo.tolist(), hi.tolist()
+    for i, r in enumerate(rings):
+        pts = r.tolist()
+        for e, (a, b) in enumerate(zip(pts, pts[1:] + pts[:1])):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = math.sqrt(dx * dx + dy * dy)
+            if length < .8:
+                continue
+            ox, oy = dy / length * PARTY_OUT_M, -dx / length * PARTY_OUT_M
+            probes = [(a[0] + dx * t + ox, a[1] + dy * t + oy) for t in (.18, .5, .82)]
+            mx, my = probes[1]
+            for j in grid.get((math.floor(mx / cell), math.floor(my / cell)), ()):
+                if j == i or not (lo[j][0] <= mx <= hi[j][0] and lo[j][1] <= my <= hi[j][1]):
+                    continue
+                if sum(bool(inside(rings[j], x, y)) for x, y in probes) >= 2:
+                    same = groups is not None and groups[i] is not None and groups[i] == groups[j]
+                    if not same or tops[j] >= tops[i] - PARTY_TALLER_M:
+                        out[i][e] = True
+                    break
+    return out
+
+
+def adapt(spec, attrs, lat, lon):
+    """spec as its type's model (spec.fr_house with a "town" key), or None: not a town building, or not known enough."""
+    import buildings as b
+    cls = str(attrs.get("class") or "").lower()
+    shape = str(attrs.get("roof_shape") or "").lower().replace("_", "-")
+    fm = str(attrs.get("facade_material") or "").lower()
+    if (cls not in HOMES and cls not in OLD_USES) or cls in DETACHED or shape not in ROOFS or spec.steeple or spec.deck \
+            or spec.ship or spec.portal or (attrs.get("min_height") or 0) > .5 or attrs.get("_part_min", 0.) > .5 \
+            or fm in {"glass", "metal", "steel", "aluminium", "copper"} or attrs.get("bridge_part") \
+            or attrs.get("bridge_masonry") or attrs.get("_land") == "industrial" or len(spec.ring) > VERTS_MAX \
+            or any(k in str(attrs.get("name") or "").lower() for k in francehouses.NONHOUSE_NAMES):
+        return None
+    area = abs(b._area2(spec.ring)) / 2
+    if not AREA_M2[0] <= area <= (AREA_M2[2] if cls == "apartments" else AREA_M2[1]):
+        return None
+    number = francehouses._number
+    floors, total = number(attrs.get("num_floors")), number(attrs.get("height"))
+    part = attrs.get("building_height") is not None
+    attached = int(attrs.get("_fr_neighbours") or 0) >= 1
+    lat, lon = attrs.get("_fr_location", (lat, lon))
+    if floors is None and total is None and not (cls == "apartments" or cls == "residential" and attached):
+        return None
+    if max(floors or 0, (total or 0) / 3.6) > 45 or (floors or 9) < (2 if attached else 4) \
+            or (floors is None and total is not None and total < (5.2 if attached else 10.5)):
+        return None
+    name = spainhouses.zone(lat, lon, attrs.get("_fr_altitude"))
+    if name is None:
+        return None
+    city, barrio = place(lat, lon)
+    h = lambda key: b._hash01(spec.seed, "es-town-v1", key)             # noqa: E731
+    pick = lambda values, key: values[min(int(h(key) * len(values)), len(values) - 1)]      # noqa: E731
+    if floors is None and total is None:
+        if barrio is None:
+            return None
+        floors = FLOOR_CLASS[_pick(dict(enumerate(floor_weights(city, barrio))), h("floors"))]
+    # (a part of a building: its type goes by the whole building's storeys)
+    guess = max(1, int(round(floors if floors is not None else (total - 4.) / 3.05 + 1)))
+    whole = max(guess, int(round((number(attrs["building_height"]) or 0.) / 3.15))) if part else guess
+    year = _year(attrs)
+    known = year is not None
+    if cls in OLD_USES and not (known and year < OLD_USE_YEAR):
+        return None
+    if not known:
+        year = ERA_YEARS[_pick(dict(enumerate(era_weights(city, barrio, whole))), h("period"))]
+    _, _, hl, hw = b.oriented_box(spec.ring)
+    own = typology()["cities"].get(city, {})
+    old_town = barrio is not None and barrios()["barrios"][barrio][0] in own.get("old_town", ())
+    kind = classify(year, whole, 2 * hw, attached, old_town)
+    if kind is None or (guess <= 3 and not part and city is None and francehouses.eligible(spec, attrs)):
+        return None                             # (a low house outside the profiled cities: spainhouses' own)
+    p = preset(kind, city, name)
+
+    family = "brick" if h("brick") < p["brick"] else _pick(
+        {"sgraffito": p["sgraffito"], "stone": p["stone"], "azulejo": p["azulejo"],
+         "render": max(0., 1. - p["sgraffito"] - p["stone"] - p["azulejo"])}, h("family"))
+    if fm in {"brick", "bricks"}:
+        family = "brick"
+    elif fm in b.STONE_FACADES:
+        family = "stone"
+    elif fm in {"plaster", "stucco", "render", "concrete", "cement"} and family in {"brick", "stone"}:
+        family = "render"
+    elif fm in {"tiles", "tile", "ceramic"}:
+        family = "azulejo"
+    color = b.parse_color(attrs.get("facade_color")) or rgb(pick(
+        p["brick_rgb"] if family == "brick" else p["stone_rgb"] if family == "stone" else p["walls"], "wall"))
+    tint = b.custom_look
+    if family == "azulejo":
+        color = tuple(.45 + .55 * c for c in color)
+    wall = tint({"brick": "bne_fr_house_brick", "stone": "bne_es_house_ashlar", "sgraffito": "bne_es_house_esgrafiado",
+                 "azulejo": "bne_es_house_azulejo"}.get(family, "bne_fr_house_stucco"), color)
+    if family == "brick":
+        sheet, band = b.BRICK_TINTS[1 if sum(color) < 1.35 else 2], b.BAND_BRICK
+    else:
+        sheet, band = tint(b.FACADE, color), b.BAND_PANEL
+    blind = tuple(.55 * c + .45 * g for c, g in zip(color if family != "brick" else (.72, .56, .46), (.74, .68, .60)))
+
+    gh, fh = p["ground_h"], p["floor_h"]
+    if floors is None:
+        floors = max(1, int(round((total - gh) / fh)) + 1)
+    floors = max(1, int(round(floors)))
+    plain_h = gh + (floors - 1) * fh
+    k = min(max(total / plain_h, .55), 1.9) if total is not None else 1.
+    height = total if total is not None else plain_h
+    gh, fh = (gh * k, (height - gh * k) / (floors - 1)) if floors > 1 else (height, height)
+    old = p["front"] == "old"
+    attic = floors >= (5 if old else 4) and h("attic") < p["attic"] and area >= 90 and not part
+    tiles = not attic and (shape in {"gabled", "hipped", "half-hipped", "pyramidal", "mansard"}
+                           or shape == "" and h("tiles") < p["tiles"]) and not part
+    balcony = _pick(p["balcony"], h("balcony")) if floors > 1 else "none"
+    rail = _pick(p["rail"], h("rail"))
+    iron = (.11, .12, .13) if old else pick(((.12, .13, .14), (.88, .88, .86), (.25, .33, .28)), "iron")
+    shutters = _pick(p["shutters"], h("shutters"))
+    pale = tuple(min(1., .42 + .58 * c + .06) for c in color)
+    base = _pick(p["base"], h("base"))
+    stone = rgb(pick(p["stone_rgb"], "base stone"))
+    given = str(attrs.get("roof_material") or "").lower()
+    if attrs.get("_roof_photo") is None and not attrs.get("roof_color") and given in {"", "tiles", "tile", "clay"}:
+        roof_mat = tint("bne_fr_house_stucco", rgb(pick(p["terrace"], "terrace")))
+    else:
+        roof_mat = spec.roof_mat
+    spec.fr_house = {
+        "kit": "es", "town": kind, "old": old, "grand": bool(p.get("grand")), "private": bool(p.get("private")),
+        "region": name, "city": city, "barrio": barrio, "year": year, "year_known": known,
+        "family": family, "wall": wall, "blind": tint("bne_fr_house_stucco", blind), "sheet": sheet, "band": band,
+        "gh": gh, "fh": fh, "bay": p["bay"], "win": p["win"], "depth": p["depth"], "balcony": balcony != "none",
+        "hang": balcony, "principal": bool(p.get("grand")) and balcony == "each" and h("principal") < .55,
+        "rail": rail, "iron": iron, "tribuna": h("tribuna") < p["tribuna"] and floors >= 4,
+        "shutters": shutters, "shutter": rgb(pick(p["shutter_rgb"], "shutter")),
+        "carpentry": tint("bne_fr_house_wood", rgb(pick(p["carpentry"], "carpentry"))),
+        "trim": tint("bne_fr_house_trim", pale if family != "brick" or old else (.86, .84, .79)),
+        "surround": h("surround") < p["surround"],
+        "base": tint("bne_es_house_ashlar", stone) if base == "ashlar" else tint(
+            "bne_fr_house_stucco", tuple(c * .86 for c in (color if family != "brick" else (.80, .74, .64)))),
+        "shop": h("shop") < p["shop"], "crown": _pick(p["crown"], h("crown")) if old else "plain", "attic": attic,
+        "awning": rgb(pick(p["awning_rgb"], "awning")) if h("awning") < p["awning"] else None, "ac": p["ac"],
+        "tiles": tint("bne_fr_house_canal", pick(spainhouses.ROOFS["canal"], "tile")) if tiles else None,
+        "party": attrs.get("_es_party") or {}, "across": False, "attached": attached, "rise": 0., "eave": 0., "front": ""}
+    spec.floors, spec.height, spec.floor_h = floors, height, height / floors
+    spec.roof, spec.roof_mat, spec.pitch = "flat", roof_mat, 0.
+    spec.facade, spec.band, spec.wall = sheet, band, None
+    spec.plain = spec.porch = spec.shop = False
+    spec.stoop = spec.windows = None
+    spec.hf = spec.skel = False
+    return spec

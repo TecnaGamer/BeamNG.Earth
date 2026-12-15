@@ -2,6 +2,19 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- Spain: an opt-in regional look (`BNE_ES_HOUSES=on`, or the French and European road scenery setting): 26 architectural
+  zones picked by province and height, house models with their own walls, galleries, balconies and plinths, bell gables
+  on small churches, and windmills, hórreos, dovecotes, grain silos, watchtowers, lighthouses and bullrings where they
+  stand once `tools/build_traditional_es.py` has made their index. Not tested in game yet. See docs/SPAIN.md.
+- Spain: blocks of flats by type (old town, ensanche, working-class quarter, post-war, 1960s slab, new district, tower) with
+  their balconies, glazed bays, shutters, awnings and blank party walls, and profiles for Barcelona, Madrid and València
+  (`server/data/es_typology.json`). Where no year of construction is known, the period follows the neighbourhood's own mix.
+  Part of `BNE_ES_HOUSES=on`. Not tested in game yet.
+- Spain: opt-in storeys, use and year of construction from the cadastre (`BNE_CATASTRO=on`). Not tested in game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -754,7 +754,7 @@
   "settings.item.expDropRails.name": "Guard rails at drops",
   "settings.item.expEntranceFlares.desc": "Experimental. Driveways and service roads widen where they meet the street, as real entrances and parking lot mouths do.",
   "settings.item.expEntranceFlares.name": "Widened entrances",
-  "settings.item.expEuScenery.desc": "Experimental. Across Europe: each country's own steel guardrails (also along motorway edges where none is mapped), sign faces, bus stops and street edges (kerbs and pavements). In France also: French road markings and edge paint on country roads, bend and traffic signs, speed cameras, utility poles and regional house styles (untyped small buildings in housing areas become houses). Partly estimated where the map has no data.",
+  "settings.item.expEuScenery.desc": "Experimental. Across Europe: each country's own steel guardrails (also along motorway edges where none is mapped), sign faces, bus stops and street edges (kerbs and pavements). In France also: French road markings and edge paint on country roads, bend and traffic signs, speed cameras, utility poles and regional house styles (untyped small buildings in housing areas become houses). In Spain: regional building styles by province and height, houses and church bell gables of each zone. Partly estimated where the map has no data.",
   "settings.item.expEuScenery.name": "French and European road scenery",
   "settings.item.expGradeGuard.desc": "Experimental. Caps how steep each class of road may be (unless the ground itself is that steep), smoothing out spikes the elevation data puts in roads. Changes the height of every road.",
   "settings.item.expGradeGuard.name": "Road steepness limit",

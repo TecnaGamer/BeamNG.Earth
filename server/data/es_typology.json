@@ -1,0 +1,121 @@
+{
+ "version": 1,
+ "note": "Tipologias de edificio urbano. rules: la primera que cumple (year, floors, frontage en m, attached, old_town); types: presets visuales nacionales, no estadisticas; cities: lo que cada ciudad cambia. 'brick_k' multiplica la cuota de ladrillo de la zona (es_styles.json); 'brick' la fija. Colores sRGB.",
+ "rules": [
+  {"type": "torre", "min_floors": 14},
+  {"type": "torre", "min_floors": 12, "attached": false},
+  {"type": "casco", "max_year": 1939, "old_town": true},
+  {"type": "casco", "max_year": 1939, "max_frontage": 7.5, "min_floors": 4},
+  {"type": "popular", "max_year": 1939, "max_floors": 3},
+  {"type": "ensanche", "max_year": 1939},
+  {"type": "posguerra", "min_year": 1940, "max_year": 1959, "min_floors": 4, "attached": true},
+  {"type": "bloque", "min_year": 1940, "max_year": 1979, "min_floors": 4},
+  {"type": "popular", "min_year": 1940, "max_year": 1979, "attached": true, "min_floors": 2},
+  {"type": "pau", "min_year": 1980, "min_floors": 3}
+ ],
+ "default_era": [28, 132, 134, 442, 146, 118],
+ "types": {
+  "casco": {
+   "front": "old", "floor_h": 3.1, "ground_h": 3.8, "bay": 2.7, "win": [1.0, 2.25], "depth": 0.42,
+   "walls": null, "brick_k": 0.15, "stone": 0.1, "sgraffito": 0, "azulejo": 0,
+   "balcony": {"each": 0.72, "run": 0.08, "none": 0.2}, "rail": {"forja": 0.5, "barrote": 0.5},
+   "tribuna": 0.04, "shutters": {"llibret": 0.35, "roller": 0.35, "none": 0.3}, "shutter_rgb": ["#2f5d46", "#5b3a26", "#6b4a30", "#7b8780"],
+   "surround": 0.35, "base": {"ashlar": 0.35, "render": 0.65}, "shop": 0.55, "crown": {"plain": 1}, "attic": 0.1,
+   "awning": 0, "awning_rgb": ["#2f6b45", "#d9c7a0"], "ac": 0.12, "tiles": 0.7
+  },
+  "ensanche": {
+   "front": "old", "grand": true, "floor_h": 3.5, "ground_h": 4.5, "bay": 2.9, "win": [1.15, 2.6], "depth": 0.62,
+   "walls": null, "brick_k": 0.3, "stone": 0.12, "sgraffito": 0, "azulejo": 0,
+   "balcony": {"each": 0.6, "run": 0.3, "none": 0.1}, "rail": {"forja": 0.8, "barrote": 0.2},
+   "tribuna": 0.25, "shutters": {"llibret": 0.4, "roller": 0.3, "none": 0.3}, "shutter_rgb": ["#2f5d46", "#5b3a26", "#6b4a30", "#e9e6dc"],
+   "surround": 0.75, "base": {"ashlar": 0.85, "render": 0.15}, "shop": 0.75, "crown": {"plain": 0.5, "balustrade": 0.4, "wavy": 0.02, "pediment": 0.08}, "attic": 0.25,
+   "awning": 0, "awning_rgb": ["#2f6b45", "#d9c7a0"], "ac": 0.08, "tiles": 0.35
+  },
+  "popular": {
+   "front": "old", "floor_h": 3.0, "ground_h": 3.4, "bay": 2.9, "win": [0.95, 2.1], "depth": 0.4,
+   "walls": null, "brick_k": 0.4, "stone": 0.06, "sgraffito": 0, "azulejo": 0,
+   "balcony": {"each": 0.55, "run": 0.05, "none": 0.4}, "rail": {"forja": 0.35, "barrote": 0.65},
+   "tribuna": 0.02, "shutters": {"llibret": 0.2, "roller": 0.6, "none": 0.2}, "shutter_rgb": ["#2f5d46", "#5b3a26", "#7a4a30"],
+   "surround": 0.4, "base": {"ashlar": 0.15, "render": 0.85}, "shop": 0.2, "crown": {"plain": 0.8, "balustrade": 0.2}, "attic": 0,
+   "awning": 0, "awning_rgb": ["#2f6b45"], "ac": 0.2, "tiles": 0.65
+  },
+  "posguerra": {
+   "front": "old", "floor_h": 3.1, "ground_h": 4.0, "bay": 2.9, "win": [1.2, 2.15], "depth": 0.5,
+   "walls": null, "brick_k": 0.9, "stone": 0.04, "sgraffito": 0, "azulejo": 0,
+   "balcony": {"each": 0.5, "run": 0.12, "none": 0.38}, "rail": {"forja": 0.1, "barrote": 0.9},
+   "tribuna": 0.03, "shutters": {"llibret": 0.08, "roller": 0.82, "none": 0.1}, "shutter_rgb": ["#e9e6dc", "#8a5a38", "#2f5d46", "#d9d2bf"],
+   "surround": 0.4, "base": {"ashlar": 0.55, "render": 0.45}, "shop": 0.65, "crown": {"plain": 0.92, "balustrade": 0.08}, "attic": 0.25,
+   "awning": 0, "awning_rgb": ["#2f6b45"], "ac": 0.2, "tiles": 0.35
+  },
+  "bloque": {
+   "front": "new", "floor_h": 2.85, "ground_h": 3.5, "bay": 3.3, "win": [1.5, 1.3], "depth": 1.05,
+   "walls": ["#e6dcc6", "#efe8d8", "#d8c7a6", "#cfc8bb", "#e2cdb4", "#d9d4c8"], "brick_k": 1.3, "stone": 0, "sgraffito": 0, "azulejo": 0,
+   "balcony": {"terrace": 0.75, "none": 0.25}, "rail": {"barrote": 0.45, "solid": 0.55},
+   "tribuna": 0, "shutters": {"roller": 1}, "shutter_rgb": ["#e9e6dc", "#d9d2bf", "#8a5a38"],
+   "surround": 0, "base": {"ashlar": 0.1, "render": 0.9}, "shop": 0.5, "crown": {"plain": 1}, "attic": 0.3,
+   "awning": 0.45, "awning_rgb": ["#2f6b45", "#2f6b45", "#c9772e", "#d9c7a0"], "ac": 0.3, "tiles": 0.15
+  },
+  "pau": {
+   "front": "new", "private": true, "floor_h": 3.0, "ground_h": 3.7, "bay": 3.6, "win": [1.7, 1.45], "depth": 1.5,
+   "walls": ["#efece4", "#e3ddd0", "#d6cdbb", "#c9c6c0", "#e6d8bf"], "brick_k": 0.9, "stone": 0.05, "sgraffito": 0, "azulejo": 0,
+   "brick_rgb": ["#d6ac7e", "#cf9468", "#b97150", "#dcc4a0"],
+   "balcony": {"terrace": 0.85, "none": 0.15}, "rail": {"barrote": 0.3, "glass": 0.3, "solid": 0.4},
+   "tribuna": 0, "shutters": {"roller": 1}, "shutter_rgb": ["#e9e6dc", "#8d9092", "#4a4d50"],
+   "surround": 0, "base": {"ashlar": 0.5, "render": 0.5}, "shop": 0.35, "crown": {"plain": 1}, "attic": 0.6,
+   "awning": 0.2, "awning_rgb": ["#d9c7a0", "#8d9092", "#c9772e"], "ac": 0.02, "tiles": 0.08
+  },
+  "torre": {
+   "front": "new", "floor_h": 2.9, "ground_h": 4.0, "bay": 3.4, "win": [1.6, 1.35], "depth": 1.2,
+   "walls": ["#e6e0d4", "#d8cfbd", "#cfc9bd", "#efe9dc"], "brick_k": 1.1, "stone": 0, "sgraffito": 0, "azulejo": 0,
+   "balcony": {"terrace": 0.8, "none": 0.2}, "rail": {"barrote": 0.5, "solid": 0.5},
+   "tribuna": 0, "shutters": {"roller": 1}, "shutter_rgb": ["#e9e6dc", "#8a5a38"],
+   "surround": 0, "base": {"ashlar": 0.3, "render": 0.7}, "shop": 0.3, "crown": {"plain": 1}, "attic": 0,
+   "awning": 0.2, "awning_rgb": ["#2f6b45", "#c9772e", "#d9c7a0"], "ac": 0.1, "tiles": 0
+  }
+ },
+ "cities": {
+  "barcelona": {
+   "label": "Barcelona: estuco y esgrafiado, llibret verde, tribuna, terrado",
+   "codes": ["08019", "08101", "08015", "08194", "08245", "08073", "08077", "08217", "08221", "08169", "08211", "08266", "08180", "08125", "08187", "08279", "08205", "08301", "08089", "08056", "08200", "08184", "08124", "08096", "08121"],
+   "old_town": ["El Raval", "El Gòtic", "Sant Pere - Santa Caterina i la Ribera", "La Barceloneta"],
+   "terrace": ["#b8705a", "#b06a52", "#c08468", "#a9a59b"],
+   "types": {
+    "casco": {"floor_h": 3.0, "bay": 2.5, "walls": ["#d9bf94", "#e3cfa6", "#c9a078", "#d6b8a0", "#cbbfa6", "#b89a78"], "brick": 0, "stone": 0.14, "sgraffito": 0.06, "balcony": {"each": 0.86, "run": 0.04, "none": 0.1}, "rail": {"forja": 0.25, "barrote": 0.75}, "shutters": {"llibret": 0.6, "roller": 0.15, "none": 0.25}, "shutter_rgb": ["#33604a", "#2f5d46", "#6b4a30", "#5b3a26"], "tiles": 0.12, "shop": 0.7},
+    "ensanche": {"walls": ["#d8bf94", "#e3d3b2", "#c9a97c", "#d9b9a0", "#cfc6b4", "#b9a88c", "#e6ddc8", "#c98f72"], "brick": 0.03, "stone": 0.18, "sgraffito": 0.24, "balcony": {"each": 0.84, "run": 0.1, "none": 0.06}, "rail": {"forja": 0.9, "barrote": 0.1}, "tribuna": 0.32, "shutters": {"llibret": 0.82, "roller": 0.06, "none": 0.12}, "shutter_rgb": ["#33604a", "#2f5d46", "#6b4a30", "#5b3a26", "#8a7a5a"], "crown": {"plain": 0.36, "balustrade": 0.42, "wavy": 0.14, "pediment": 0.08}, "attic": 0.34, "tiles": 0, "shop": 0.86},
+    "popular": {"walls": ["#d9bf94", "#e8dcc0", "#c9a078", "#e3c3b0", "#cfd0c0"], "brick": 0.06, "sgraffito": 0.07, "balcony": {"each": 0.7, "run": 0.04, "none": 0.26}, "shutters": {"llibret": 0.5, "roller": 0.35, "none": 0.15}, "crown": {"plain": 0.6, "balustrade": 0.36, "wavy": 0.04}, "tiles": 0.12},
+    "posguerra": {"walls": ["#d8bf94", "#e3d3b2", "#cfc6b4", "#c9a97c", "#d9d0be"], "brick": 0.18, "shutters": {"llibret": 0.3, "roller": 0.6, "none": 0.1}, "balcony": {"each": 0.66, "run": 0.1, "none": 0.24}, "tiles": 0, "shop": 0.8},
+    "bloque": {"brick": 0.5, "brick_rgb": ["#b8704c", "#a9623f", "#c58a62", "#9c5b3e"], "shop": 0.72, "awning": 0.4, "awning_rgb": ["#2f6b45", "#c9772e", "#d9c7a0", "#7a3b2a"], "tiles": 0},
+    "pau": {"brick": 0.45, "tiles": 0}
+   }
+  },
+  "madrid": {
+   "label": "Madrid: revoco y ladrillo, balcon corrido de forja, teja, toldo verde",
+   "codes": ["28079", "28007", "28092", "28074", "28065", "28058", "28106", "28006", "28134", "28049", "28130", "28148", "28005", "28115", "28080", "28127", "28123"],
+   "old_town": ["Palacio", "Huertas-Cortes", "Chueca-Justicia", "Malasaña-Universidad", "Lavapiés-Embajadores", "Sol"],
+   "terrace": ["#b9a48c", "#a9a59b", "#b0745c"],
+   "types": {
+    "casco": {"walls": ["#ead9b5", "#e8c79a", "#f0e6d2", "#d9a66c", "#dfae8c", "#e6cfa2", "#d8c9b0"], "brick": 0.2, "stone": 0.02, "balcony": {"each": 0.82, "run": 0.12, "none": 0.06}, "rail": {"forja": 0.35, "barrote": 0.65}, "shutters": {"llibret": 0.22, "roller": 0.08, "none": 0.7}, "surround": 0.75, "tiles": 0.94, "bay": 2.6},
+    "ensanche": {"walls": ["#f0e6d2", "#ead9b5", "#e0b48a", "#f2ece0", "#d9a66c", "#dfcfae", "#cfa98a"], "brick": 0.36, "brick_rgb": ["#b5694a", "#a85f42", "#c07a58"], "stone": 0.1, "balcony": {"each": 0.48, "run": 0.46, "none": 0.06}, "tribuna": 0.34, "shutters": {"llibret": 0.12, "roller": 0.18, "none": 0.7}, "surround": 0.88, "crown": {"plain": 0.72, "balustrade": 0.22, "pediment": 0.06}, "attic": 0.3, "tiles": 0.72},
+    "popular": {"walls": ["#f0e6d2", "#e8dcc0", "#e0c090", "#f4f0e6"], "brick": 0.5, "tiles": 0.85},
+    "posguerra": {"walls": ["#ead9b5", "#f0e6d2", "#dfcfae", "#d9a66c"], "brick": 0.62, "brick_rgb": ["#b5694a", "#a85f42", "#b97150"], "base": {"ashlar": 0.8, "render": 0.2}, "tiles": 0.7},
+    "bloque": {"brick": 0.84, "brick_rgb": ["#b5694a", "#a85f42", "#c47a55", "#b97150", "#cf8b66"], "awning": 0.72, "awning_rgb": ["#2f6b45", "#2f6b45", "#3f7d55", "#b5552f"], "shop": 0.5, "ac": 0.36, "tiles": 0.3},
+    "pau": {"brick": 0.62, "brick_rgb": ["#d6ac7e", "#c98f66", "#b97150", "#8f5a44", "#dcc4a0"], "tiles": 0.14, "shop": 0.2},
+    "torre": {"brick": 0.7}
+   }
+  },
+  "valencia": {
+   "label": "Valencia: color, azulejo, mirador y remate eclectico",
+   "codes": ["46250", "46169", "46078", "46190", "46110", "46013", "46244", "46102", "46159", "46005", "46021", "46186", "46054", "46022", "46094", "46135", "46237", "46171", "46220"],
+   "old_town": ["El Carme", "La Seu", "El Mercat", "El Pilar", "La Xerea"],
+   "terrace": ["#b8705a", "#b9b2a2", "#c08468"],
+   "types": {
+    "casco": {"walls": ["#e9c98b", "#f0e2bd", "#d9a79a", "#e6b98a", "#b9c9c4", "#f3ebd9", "#cf9272"], "brick": 0.05, "stone": 0.05, "balcony": {"each": 0.78, "run": 0.12, "none": 0.1}, "shutters": {"llibret": 0.35, "roller": 0.35, "none": 0.3}, "surround": 0.55, "tiles": 0.5, "shop": 0.6},
+    "ensanche": {"walls": ["#f0e2bd", "#e9c98b", "#f3ebd9", "#d9a79a", "#b9c9c4", "#e6d2b0", "#dcc3bd", "#dcb36c"], "brick": 0.08, "stone": 0.08, "balcony": {"each": 0.62, "run": 0.3, "none": 0.08}, "tribuna": 0.4, "shutters": {"llibret": 0.35, "roller": 0.4, "none": 0.25}, "surround": 0.9, "crown": {"plain": 0.3, "balustrade": 0.5, "pediment": 0.16, "wavy": 0.04}, "attic": 0.28, "tiles": 0.15, "shop": 0.8},
+    "popular": {"walls": ["#e9c98b", "#b9d0d6", "#d9a79a", "#c3d1ae", "#f0e2bd", "#a9c0d4"], "brick": 0.04, "azulejo": 0.4, "balcony": {"each": 0.62, "run": 0.06, "none": 0.32}, "surround": 0.7, "crown": {"plain": 0.45, "balustrade": 0.35, "pediment": 0.2}, "tiles": 0.5},
+    "posguerra": {"walls": ["#f0e2bd", "#e6d2b0", "#f3ebd9", "#e9c98b", "#d9a79a"], "brick": 0.22, "tribuna": 0.12, "crown": {"plain": 0.7, "balustrade": 0.3}, "tiles": 0.12, "shop": 0.75},
+    "bloque": {"brick": 0.5, "brick_rgb": ["#c08058", "#b5724d", "#cf9a70", "#a9623f"], "shop": 0.72, "awning": 0.42, "awning_rgb": ["#2f6b45", "#e3a13a", "#2f5f8a", "#d9c7a0"], "tiles": 0},
+    "pau": {"brick": 0.5, "brick_rgb": ["#d6ac7e", "#c98f66", "#b9825c"], "tiles": 0}
+   }
+  }
+ }
+}
