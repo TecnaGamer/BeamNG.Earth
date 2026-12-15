@@ -671,4 +671,31 @@ do
   farfield.SWEEP_TESTS_FRAME = CAP0
 end
 
+------------------------------------------------------------------------------------------
+-- C17j (Codex 6c round 1 P2: dead entries piled up while one obligation stays alive): old O (2_10_10); J (1_21_21,
+-- inside O) owed for good, far(0) withdrawn (far_remove + far_done) and owed again 200 times. owedList stays short
+-- (slice 4's rule, as an epoch change: more than 16 dead and over half the list rebuilds it at the next owe()): at most
+-- 18 entries in every frame (1 alive J, up to 16 dead, the new far(0)); O kept and drawn in every frame.
+do
+  rebased({ { 2, 10, 10 } })
+  local wait = farfield.MISSING_WAIT_S
+  farfield.MISSING_WAIT_S = 0
+  local O, J = '2_10_10', '1_21_21'
+  oweLate(1, { J, far(0) })
+  step()
+  local maxN, bare = 0, 0
+  local function look()
+    if #farfield._owedList() > maxN then maxN = #farfield._owedList() end
+    if not oldDrawn(O) then bare = bare + 1 end
+  end
+  for i = 1, 200 do
+    far_remove(2, far(0)); far_done(2); step(); look()
+    oweLate(i + 1, { far(0) }); step(); look()
+  end
+  T.check(owed(J) ~= nil and owed(far(0)) ~= nil, 'c17j: J and far(0) owed at the end')
+  T.check(maxN <= 18, 'c17j: owedList at most 18 entries (' .. maxN .. ')')
+  T.check(bare == 0, 'c17j: O kept and drawn in every frame (' .. bare .. ' not)')
+  farfield.MISSING_WAIT_S = wait
+end
+
 T.done('test_farfield_sliced')
