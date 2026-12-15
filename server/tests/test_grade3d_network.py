@@ -266,7 +266,11 @@ def test_a_road_shorter_than_the_join_reach_joins_each_neighbour_at_its_own_end(
     net = network.build([passage, aisle, ring])
     got = {frozenset([(str(net.members[i].key), round(si, 1)), (str(net.members[j].key), round(sj, 1))])
            for i, si, j, sj in net.joins}
-    assert got == {frozenset([("aisle", 0.0), ("passage", 0.0)]), frozenset([("aisle", 2.0), ("ring", 20.0)])}
+    # (the aisle's start is where the passage ends: they are one road, the join inside its path not listed; its end is on the
+    # ring's middle, a T. A member shorter than the reach had both its ends read as its start: its start kept busy by the
+    # ring's T, the passage not chained to it, #587)
+    assert got == {frozenset([("aisle", 2.0), ("ring", 20.0)])}
+    assert sorted(sorted(p) for p in _paths(net)) == [["aisle", "passage"], ["ring"]]
     # (and the passage's portal, opening onto the aisle 2 m from the ring, is not held under the ring)
     assert _cleared(net) == []
 
@@ -399,6 +403,32 @@ def test_a_footbridge_over_a_road_is_in_the_network_and_its_crossing_is_listed()
     assert len(net.members) == 2
     (i, _si, j, _sj, q), = net.crossings
     assert {str(net.members[i].key), str(net.members[j].key)} == {"a", "f"} and abs(q[0] - 30.0) < 1e-6
+
+
+def test_a_way_on_foot_on_the_ground_is_not_in_the_solve_and_is_not_the_roads_end():
+    # (a footway on the ground lies on its terrain: not a member. A footbridge landing at a road's node is a member of its own
+    # path and does not split the road there)
+    ms = [_m("w", _line(0, 0, 100, 0)), _m("e", _line(100, 0, 200, 0)), _foot("ground_foot", _line(0, 10, 100, 10)),
+          _foot("bridge", _line(100, 0, 100, 60), "deck", 1.0)]
+    net = network.build(ms)
+    assert sorted(str(m.key) for m in net.members) == ["bridge", "e", "w"]
+    assert sorted(sorted(p) for p in _paths(net)) == [["bridge"], ["e", "w"]]
+    assert network.is_foot("footway") and not network.is_foot("track") and not network.is_foot("service")
+    assert network.census(net)["ends"]["foot way's end"] == 2
+
+
+def test_a_loop_of_a_short_piece_and_a_long_one_is_one_closed_path():
+    # (Yokohama's service-road loop: a 2.06 m piece and a 34.7 m arc meeting end to end at both ends, the arc's own ends 2.06 m
+    # apart, within reach of each other: the short piece's end read as its start, three ends in one group, two paths)
+    def mm(key, line, at):
+        return Member(key, np.asarray(line, np.float64), "ground", "service", None, 0.0, 2.5, None,
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=2.5)
+    piece = mm("piece", [[2.0, 0.0], [0.0, 0.0]], [("a", 2.0, 0.0), ("b", 0.0, 0.0)])
+    arc = mm("arc", [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, -5.0], [2.0, -5.0], [2.0, 0.0]],
+             [("b", 0.0, 0.0), ("a", 2.0, 0.0)])
+    net = network.build([piece, arc])
+    (p,), = [net.paths]
+    assert p.closed and sorted(str(net.members[i].key) for i in p.members()) == ["arc", "piece"]
 
 
 def test_a_four_way_node_ends_its_paths_but_the_straight_through_pair():

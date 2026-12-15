@@ -10,7 +10,7 @@ a block is the same whichever cell asks for it. A block reads every member over 
 network; its paths cut free MARGIN_M past where its heights are used) and keeps its heights as outputs' pieces.
 
 A cell's heights: its members (over the cell and CELL_PAD_M round it) as pieces (outputs.pieces of its own sampling),
-each point's height the blend of the blocks whose core it is within RAMP_M of (solve.blend_weight: weights summing to 1),
+each point's height the blend of the blocks whose core it is within RAMP_M of (blend_weight: weights summing to 1),
 each block's height there read off that block's piece of the same feature and mode running the same way (DIR_COS) within
 NEAR_M. Two cells, and two blocks across a seam, give a point one height. Each piece then has what each side's band is
 narrowed by (narrow (k, 2): left, right of its own direction), the band less what fits there at those heights
@@ -29,9 +29,10 @@ from . import decks, ground, laws, layers, network, outputs, plan, problem, samp
 
 log = logging.getLogger("earthd.grading")
 
-BLOCK_M = solve.BLOCK_M
-RAMP_M = solve.RAMP_M
-MARGIN_M = solve.MARGIN_M
+BLOCK_M = 1500.0            # m: a block's core
+RAMP_M = 100.0              # m either side of a core's edge over which two blocks' heights are blended
+MARGIN_M = 300.0            # m past the blend each block's heights are kept (its network's paths are cut free that far)
+WORKERS = 6                 # blocks solved at once at most
 READ_PAD_M = 300.0          # m of members read past a block's reach
 CELL_PAD_M = 150.0          # m round a cell whose members are its pieces (a plan reaches past its cell's edge)
 NEAR_M = 3.0                # m: a block's piece this near a point gives its height there (grading.SHAPES_NEAR_M)
@@ -39,6 +40,17 @@ DIR_COS = 0.5               # ... running within 60 deg of the point's line (a r
 KEPT = 128                  # blocks a planner keeps
 BLOCK_SLOW_S = 60.0         # s: a block solve this long is logged as a warning, its stacks dumped while it still runs
 BUILD_SLOW_S = 20.0         # s: a block's network build this long is logged as a warning
+
+
+def blend_weight(xy, core, ramp_m=RAMP_M):
+    """A block's weight at the points xy: 1 inside its core past ramp_m from the edge, falling linearly to 0 ramp_m
+    outside it (two neighbours' weights sum to 1 across their shared edge; four at a corner)."""
+    c0, c1 = core
+    w = np.ones(len(xy))
+    r = 2.0 * ramp_m
+    for k in (0, 1):
+        w *= np.clip((xy[:, k] - (c0[k] - ramp_m)) / r, 0.0, 1.0) * np.clip(((c1[k] + ramp_m) - xy[:, k]) / r, 0.0, 1.0)
+    return w
 
 
 @dataclass
@@ -115,15 +127,15 @@ def solve_block(planner, bx, by):
 
 
 def _posed(planner, bx, by):
-    """(core lo, core hi, members, network, samples, problem, its block (solve.block_of; None: no run in the core)) of
-    block (bx, by); members [] (and the rest None) where there are none."""
+    """(core lo, core hi, members, network, samples, problem) of block (bx, by): its network is every member over its
+    core and the reach round it (and READ_PAD_M more); members [] (and the rest None) where there are none."""
     c0 = np.array([bx, by], np.float64) * BLOCK_M
     c1 = c0 + BLOCK_M
     reach = RAMP_M + MARGIN_M
     box = (c0 - reach - READ_PAD_M, c1 + reach + READ_PAD_M)
     ms = members_in(planner, *box)
     if not ms:
-        return c0, c1, ms, None, None, None, None
+        return c0, c1, ms, None, None, None
     t1 = time.perf_counter()
     net = network.build(ms, _linenet.Network(), box)
     if time.perf_counter() - t1 > BUILD_SLOW_S:
@@ -132,8 +144,13 @@ def _posed(planner, bx, by):
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
     pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
-    plan.laws(net, sm, pr)                  # (the room's laws: one level where no move gives a wall room, #319)
-    return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
+    return c0, c1, ms, net, sm, pr
+
+
+def _used(sm, c0, c1):
+    """(N,) bool: the samples within RAMP_M + MARGIN_M of the core: where the block's heights are used."""
+    r = RAMP_M + MARGIN_M
+    return ((sm.xy >= c0 - r) & (sm.xy <= c1 + r)).all(1)
 
 
 def shore(planner, net, sm, g):
@@ -187,27 +204,29 @@ def conflict(planner, bx, by):
     block, so no player waits for it (#210)."""
     import roads as _roads
     with _roads.map_only():
-        _c0, _c1, _ms, _net, _sm, pr, b = _posed(planner, bx, by)
-    return [] if b is None else solve.conflict(pr, b)
+        _c0, _c1, _ms, _net, _sm, pr = _posed(planner, bx, by)
+    return [] if pr is None else solve.conflict(pr)
 
 
 def _solve_block(planner, bx, by):
     t0 = time.perf_counter()
-    c0, c1, ms, net, sm, pr, b = _posed(planner, bx, by)
+    c0, c1, ms, net, sm, pr = _posed(planner, bx, by)
     if not ms:
         return Block((c0, c1), {}, time.perf_counter() - t0, {"members": 0})
+    used = _used(sm, c0, c1)
     z = np.full(len(sm), np.nan)
     d = {}
-    if b is not None:
-        zb, d, _s = solve.solve_block(pr, b, where(planner, bx, by))
-        z[b.idx] = zb
+    if used.any():
+        sol = solve.solve(pr, where(planner, bx, by))
+        d = sol.diagnostics
+        z[used] = sol.z[used]
     prof = outputs.profiles(net, sm, z)
-    for fid, lst in (outputs.ceilings(net, sm, pr, z) if b is not None else {}).items():
+    for fid, lst in (outputs.ceilings(net, sm, pr, z) if used.any() else {}).items():
         prof.setdefault(fid, []).extend(lst)
-    dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
-    mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if b is not None else {}
-    diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
-            "rule": d.get("rule")}
+    dk = decks.find(net, sm, pr, z, c0, c1) if used.any() else []
+    mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if used.any() else {}
+    diag = {"status": d.get("status"), "rows": d.get("rows"), "unknowns": d.get("unknowns"), "controls": d.get("controls"),
+            "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
 
 
@@ -261,9 +280,9 @@ def block(planner, bx, by):
                 dg = got.diagnostics
                 log.log(logging.WARNING if got.seconds > BLOCK_SLOW_S else logging.INFO,
                         "grading: 3D solve block (%d, %d) of region %s: %.1f s, %s (%s members, %s samples, %s rows, "
-                        "%d decks; LP %s, its rule's %s)", bx, by, planner.region, got.seconds, dg.get("status"),
-                        dg.get("members"), dg.get("samples"), dg.get("rows"), len(got.decks), dg.get("lp"),
-                        dg.get("rule"))
+                        "%d decks; %s controls, %s unknowns; LP %s)", bx, by, planner.region, got.seconds,
+                        dg.get("status"), dg.get("members"), dg.get("samples"), dg.get("rows"), len(got.decks),
+                        dg.get("controls"), dg.get("unknowns"), dg.get("lp"))
                 if dg.get("members") and dg.get("status") != "Solved":
                     log.warning("grading: 3D block (%d, %d) of region %s: its core has no solved heights (%s)",
                                 bx, by, planner.region, dg)
@@ -397,7 +416,7 @@ def decks_at(planner, fid, pts):
 
 def blended(blks, fid, mode, xy):
     """(z (k,), move (k, 2)) of a road's points xy (k, 2) of feature fid and mode: each point's the blend of the blocks
-    blks whose core it is within RAMP_M of (solve.blend_weight), each block's read off its piece of the same feature and
+    blks whose core it is within RAMP_M of (blend_weight), each block's read off its piece of the same feature and
     mode running the same way within NEAR_M (z_at, move_at). z NaN where no block gives one; a block that solved the
     point (its height there) and moves it none moves it 0. One blend for the heights and the moves: cell_profiles'
     pieces and the build's roads layer (grading's plan hook) put a road's every point in one place."""
@@ -411,7 +430,7 @@ def blended(blks, fid, mode, xy):
     for blk in blks:
         if (hi <= np.asarray(blk.core[0]) - RAMP_M).any() or (lo >= np.asarray(blk.core[1]) + RAMP_M).any():
             continue            # (its weight is 0 at every point: blend_weight)
-        w = solve.blend_weight(xy, blk.core, RAMP_M)
+        w = blend_weight(xy, blk.core, RAMP_M)
         if not (w > 0).any():
             continue
         zb = z_at(blk, fid, mode, xy, tan)
@@ -543,7 +562,7 @@ def cell_profiles(planner, home):
         def one(k):             # (the asking thread's cancel check: a place a teleport left gives up its blocks here too)
             xproc.set_thread_cancel(check)
             return block(planner, *k)
-        with ThreadPoolExecutor(min(len(need), solve.WORKERS)) as ex:
+        with ThreadPoolExecutor(min(len(need), WORKERS)) as ex:
             got = dict(zip(need, ex.map(one, need)))
     else:
         got = {k: block(planner, *k) for k in need}

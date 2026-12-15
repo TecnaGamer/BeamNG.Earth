@@ -19,7 +19,8 @@ from scipy.interpolate import BSpline
 
 KNOT_M = 100.0          # m: no breakpoints further apart than this
 MIN_KNOT_M = 8.0        # m: nor nearer (two events nearer are one place)
-FIT_TOL_M = 0.25        # m: a road on the ground is fitted to its ground within this where its breakpoints can be refined
+FIT_TOL_M = 0.02        # m: a road on the ground is fitted to its ground within this where its breakpoints can be refined (the drivability
+                        # measure's tolerance on a step, tests/drivability.METRICS: a smooth road bends a few mm per metre)
 DEGREE = 3
 
 
@@ -105,11 +106,22 @@ def basis(curve, s, d=0):
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
 
 
-def fit(curve, s, t):
-    """The control heights (n_control,) of the curve nearest (least squares) the heights t at the stations s; a control
-    height no station reaches is the least-norm one."""
+def fit(curve, s, t, smooth=0.0):
+    """The control heights (n_control,) of the curve nearest (least squares) the heights t at the stations s. With smooth
+    > 0, the second differences of the control heights are also asked to be 0, smooth (squared m^-1 of height) against
+    each station's squared miss: a stretch no station reaches (a tunnel's, where the terrain is the hill's, not the
+    road's) is the straight line between those either side; without it, a control height no station reaches is the
+    least-norm one."""
     B = basis(curve, s, 0).toarray()
-    return np.linalg.lstsq(B, np.asarray(t, np.float64), rcond=None)[0]
+    t = np.asarray(t, np.float64)
+    if smooth > 0 and B.shape[1] > 2:
+        n = B.shape[1]
+        D = np.zeros((n - 2, n))
+        k = np.arange(n - 2)
+        D[k, k], D[k, k + 1], D[k, k + 2] = 1.0, -2.0, 1.0
+        B = np.vstack([B, np.sqrt(smooth) * D])
+        t = np.r_[t, np.zeros(n - 2)]
+    return np.linalg.lstsq(B, t, rcond=None)[0]
 
 
 def _merge(ev, length):
