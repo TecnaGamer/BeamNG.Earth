@@ -539,11 +539,14 @@ class SharedDriveTest(_Servers, unittest.TestCase):
     def test_windows_shares_on_the_caches_drive(self):
         shares = {"Games": ["CSCFlags=0", "MaxUses=4294967295", r"Path=E:\Games", "Permissions=0", "Type=0"],
                   "Music": [r"Path=D:\Music", "Type=0"]}
-        with mock.patch.object(xproc, "_IS_NT", True), mock.patch.object(xproc, "_real", side_effect=lambda p: p):
+        types = {"E:": 3, "F:": 3, "Z:": 4}
+        with mock.patch.object(xproc, "_IS_NT", True), mock.patch.object(xproc, "_real", side_effect=lambda p: p), \
+                mock.patch.object(xproc, "_drive_type", side_effect=lambda root: types.get(root[:2].upper(), 0)):
             for cache, shared, table in ((r"E:\BeamNG.Earth\cache", True, shares),
                                          (r"F:\cache", False, shares),
                                          (r"F:\cache", False, {}),
                                          (r"F:\cache", True, None),             # (the list cannot be read)
+                                         (r"Z:\cache", True, {}),                # (a mapped network drive)
                                          (r"\\nas\share\cache", True, {})):
                 with self.subTest(cache=cache, table=table), mock.patch.object(xproc, "_lanman_shares",
                                                                               return_value=table):
