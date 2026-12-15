@@ -49,23 +49,49 @@ NORMAL, LOW, FAR, SOON = "normal", "low", "far", "soon"
 AGE_S = 120.0           # X: a low/far job waiting this long takes the next free slot (one at a time)
 AGE_EVERY = 8           # N: normal starts between two jobs so aged
 SOON_EVERY = 2          # K: normal starts between two soon jumps while normal jobs wait
+GRACE_S = 0.5           # roads-first: a trees batch or a low job may start only this long after it was queued
+
+# tq528 D6, the default tier's road pool (earthd ROAD_ORDER, BNGE_ROAD_ORDER=roads-first; default off: a plain
+# pools.SlotPool as before). In a first visit the trees batches were queued 0.01-0.8 s around the 4 near road tiles,
+# and whichever came first took the 4 slots (K1: 3 trees batches ahead of 3 road tiles, 1 run in 5). Here a trees
+# batch (soon) or a low job (stale prebuild, the revisit fast lane) starts only GRACE_S after its submit (R1: a slot
+# idles only while every waiting job is inside its grace; road tiles never wait for it), its first jump over waiting
+# roads only after SOON_EVERY normal starts (R2), then as the small tier's soon lane (R3); low jobs never age (as
+# dev's SlotPool: after every normal job). No far lane (submit_far None: earthd.build_far_geo submits as before).
+ROADS_FIRST = "roads-first"
 
 
-def wanted(tier, compact, v2_on, road_slots):
-    """Whether the road pool takes its jobs by class: the small tier's compact layout (far geotiles and trees in the
-    2 road processes) on the local SlotPool route (no BNE_V2_HOST: its Rust scheduler has classes of its own; not
-    BNGE_ROAD_SLOTS=off: a RespawningPool). The lean tiers (also compact) and every other tier: as before."""
-    return tier == "small" and bool(compact) and not v2_on and bool(road_slots)
+def wanted(tier, compact, v2_on, road_slots, order=""):
+    """How the road pool takes its jobs: "small" (by class): the small tier's compact layout (far geotiles and trees
+    in the 2 road processes) on the local SlotPool route (no BNE_V2_HOST: its Rust scheduler has classes of its own;
+    not BNGE_ROAD_SLOTS=off: a RespawningPool); ROADS_FIRST: order (earthd ROAD_ORDER) is ROADS_FIRST and the layout
+    is not compact, on that same route; None: as before (the lean tiers, every other tier, order off or unknown)."""
+    if v2_on or not road_slots:
+        return None
+    if tier == "small" and compact:
+        return "small"
+    if order == ROADS_FIRST and not compact:
+        return ROADS_FIRST
+    return None
+
+
+def roads_first_lanes():
+    """The roads-first pool's Lanes: a grace, no first jump at once, no aging (low jobs after every normal one)."""
+    return Lanes(age_s=float("inf"), grace_s=GRACE_S, first_jump=False)
 
 
 class Lanes:
-    """The queue: put / pick / done / drop, no lock of its own (its owner's), no clock of its own (now given)."""
+    """The queue: put / pick / done / drop, no lock of its own (its owner's), no clock of its own (now given).
+    grace_s (roads-first; 0: the small tier's, every job eligible at once): a low or soon job is eligible only from
+    grace_s after its queue time (due: when the next one becomes so). first_jump False: the first soon jump over
+    waiting normal jobs only after soon_every normal starts."""
 
-    def __init__(self, age_s=AGE_S, age_every=AGE_EVERY, soon_every=SOON_EVERY):
+    def __init__(self, age_s=AGE_S, age_every=AGE_EVERY, soon_every=SOON_EVERY, grace_s=0.0, first_jump=True):
         self.age_s, self.age_every, self.soon_every = float(age_s), int(age_every), int(soon_every)
+        self.grace_s = float(grace_s)
         self._q = {NORMAL: collections.deque(), LOW: collections.deque(), SOON: collections.deque()}
         self.running = {"soon": 0, "aged": 0}     # (soon: every trees batch running; aged: the low ones run early)
-        self.since_soon = self.soon_every       # (normal starts since the last soon jump: the first may jump at once)
+        self.since_soon = self.soon_every if first_jump else 0     # (normal starts since the last soon jump)
         self.since_aged = self.age_every        # (likewise the aging bound's)
         self.late_over_soon = 0                 # (expired low starts with no normal job while a trees batch waited)
 
@@ -80,21 +106,33 @@ class Lanes:
     def empty(self):
         return not any(self._q.values())
 
+    def _ready(self, q, now):
+        """q's head (its oldest) past its grace (the same sum as due's: no gap between the two)."""
+        return bool(q) and (self.grace_s <= 0 or now >= q[0][1] + self.grace_s)
+
+    def due(self, now):
+        """When the first waiting low or soon job still inside its grace becomes eligible; None when none is."""
+        if self.grace_s <= 0:
+            return None
+        ts = [q[0][1] + self.grace_s for q in (self._q[LOW], self._q[SOON]) if q and now < q[0][1] + self.grace_s]
+        return min(ts) if ts else None
+
     def _choose(self, now):
         normal, low, soon = self._q[NORMAL], self._q[LOW], self._q[SOON]
-        expired = bool(low) and now - low[0][1] >= self.age_s
+        low_ok, soon_in = self._ready(low, now), self._ready(soon, now)
+        expired = low_ok and now - low[0][1] >= self.age_s
         if expired and normal and not self.running["aged"] and self.since_aged >= self.age_every:
             return low, "aged"          # (over waiting normal jobs: one at a time, AGE_EVERY normal starts apart)
-        soon_ok = bool(soon) and not self.running["soon"]
+        soon_ok = soon_in and not self.running["soon"]
         if expired and not normal and not (soon_ok and self.late_over_soon):
             return low, "late"          # (no normal job waits: before the soon lane, one start while trees wait)
         if soon_ok and (not normal or self.since_soon >= self.soon_every):
             return soon, "soon"
         if normal:
             return normal, NORMAL
-        if low:
+        if low_ok:
             return low, LOW
-        if soon:
+        if soon_in:
             return soon, "soon-fall"
         return None, None
 
@@ -160,10 +198,10 @@ class ClassedSlotPool(poolsmod.SlotPool):
     submit_soon_lazy (earthd's call sites look for them), place_left (a teleport). Its loops, slots, recycles and
     the memory watchdog's view are SlotPool's."""
 
-    def __init__(self, sched, name, n, *args, clock=time.monotonic, **kwargs):
+    def __init__(self, sched, name, n, *args, clock=time.monotonic, lanes=None, **kwargs):
         if sched is not None:
             raise ValueError("ClassedSlotPool: the local route only (no scheduler)")
-        self.lanes = Lanes()            # (before SlotPool starts the loops that read it)
+        self.lanes = lanes if lanes is not None else Lanes()    # (before SlotPool starts the loops that read it)
         self._clock = clock
         self._left = set()              # (anchors a teleport left: their far and soon submits come back cancelled)
         super().__init__(None, name, n, *args, **kwargs)
@@ -212,13 +250,22 @@ class ClassedSlotPool(poolsmod.SlotPool):
     def _local_loop(self):
         while True:
             with self._queue_cv:
+                now = self._clock()
                 while True:
-                    got = self.lanes.pick(self._clock(), alive=lambda it: it[0].set_running_or_notify_cancel())
+                    got = self.lanes.pick(now, alive=lambda it: it[0].set_running_or_notify_cancel())
                     if got is not None:
                         break
-                    if self._closing:
-                        return
-                    self._queue_cv.wait()
+                    due = self.lanes.due(now)
+                    if due is None:             # (nothing waits: as before)
+                        if self._closing:
+                            return
+                        self._queue_cv.wait()
+                    elif self._closing:         # (shutting down: the jobs in grace run now, in their order)
+                        now = max(now, due)
+                        continue
+                    else:                       # (only jobs in grace: wake when the first is due, no submit needed)
+                        self._queue_cv.wait(max(0.0, due - now))
+                    now = self._clock()
             (fut, fn, args, kwargs, make_args, where), how = got
             try:
                 fut.set_result(self._run(fn, args, kwargs, make_args, where))
@@ -255,4 +302,14 @@ class ClassedSlotPool(poolsmod.SlotPool):
         for it in dropped:
             it[0].cancel()
         super().shutdown(wait, cancel_futures=cancel_futures)
+
+
+class RoadsFirstSlotPool(ClassedSlotPool):
+    """tq528 D6 (ROADS_FIRST, the default tier's road pool): ClassedSlotPool on roads_first_lanes (road tiles, signs,
+    the navigation graph, terrain patches: submit; trees batches: submit_soon_lazy; stale prebuilds and the revisit
+    fast lane: submit_low(_lazy)), no far lane (the far geotiles are in the far building pool there)."""
+    submit_far = None
+
+    def __init__(self, sched, name, n, *args, clock=time.monotonic, **kwargs):
+        super().__init__(sched, name, n, *args, clock=clock, lanes=roads_first_lanes(), **kwargs)
 
