@@ -71,6 +71,7 @@ def test_a_ring_is_one_path():
     net = network.build(ms)
     (p,), = [net.paths]
     assert sorted(p.members()) == [0, 1, 2, 3] and abs(p.length - 400.0) < 1e-9
+    assert p.closed and network.census(net)["closed"] == 1 and sum(network.census(net)["ends"].values()) == 0
 
 
 def test_every_member_is_in_one_path_and_paths_are_continuous():
@@ -383,3 +384,40 @@ def test_a_road_looping_over_its_own_start_is_over_it_not_joined_to_it():
     assert near_start == []
     assert any({i, j} == {g, d} and _gsh._over(net.members[i], net.members[j]) is not None
                for i, _si, j, _sj, _q in net.crossings)
+
+
+# ---- whole roads (#587) ------------------------------------------------------------------------------------------------------
+
+
+def _foot(key, line, kind="ground", level=0.0):
+    return _m(key, line, kind, cls="footway", level=level)
+
+
+def test_a_footbridge_over_a_road_is_in_the_network_and_its_crossing_is_listed():
+    ms = [_m("a", _line(0, 0, 100, 0)), _foot("f", _line(30, -40, 30, 40), "deck", 1.0)]
+    net = network.build(ms)
+    assert len(net.members) == 2
+    (i, _si, j, _sj, q), = net.crossings
+    assert {str(net.members[i].key), str(net.members[j].key)} == {"a", "f"} and abs(q[0] - 30.0) < 1e-6
+
+
+def test_a_four_way_node_ends_its_paths_but_the_straight_through_pair():
+    ms = [_m("w", _line(0, 0, 100, 0)), _m("e", _line(100, 0, 200, 0)), _m("n", _line(100, 0, 100, 100)),
+          _m("s", _line(100, 0, 100, -100))]
+    net = network.build(ms)
+    assert sorted(sorted(p) for p in _paths(net)) == [["e", "w"], ["n"], ["s"]]
+    assert network.census(net)["ends"]["fork or merge"] == 2     # (n and s end there; w and e go through)
+
+
+def test_the_census_names_why_each_path_ends():
+    ms = [_m("a", _line(0, 0, 100, 0, 11)), _m("b", _line(100, 0, 200, 0)), _m("c", _line(100, 0, 200, 80)),   # (a fork)
+          _m("d", _line(50, 0, 50, -80)),                                                                    # (a T on a)
+          _m("r", _line(0, 300, 100, 300), "rail"), _m("q", _line(100, 300, 200, 300))]                      # (a family change)
+    box = (np.array([-10.0, -100.0]), np.array([150.0, 400.0]))
+    net = network.build(ms, box=box)
+    c = network.census(net, box)
+    assert c["members"]["all"] == 6 and c["members"]["rail"] == 1 and c["paths"]["all"] == 5
+    assert c["ends"]["T"] == 1 and c["ends"]["family change"] == 2 and c["ends"]["fork or merge"] == 1
+    assert c["ends"]["block edge"] == 3 and c["ends"]["dead end"] == 3 and c["ends"]["unexplained"] == 0
+    assert sum(c["ends"].values()) == 2 * 5
+    assert c["short"] == {"count": 0, "metres": 0.0}
