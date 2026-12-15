@@ -223,6 +223,46 @@ def test_an_unwatched_or_clean_build_runs_to_its_end(tmp_path):
         assert rc == 0 and line is None
 
 
+def test_a_build_past_its_limit_is_stopped_with_its_processes(tmp_path, monkeypatch):
+    # (invariant 13: a side stops at SIDE_LIMIT_S; the process it started, as earth_view starts Earth's server, goes too)
+    import time
+    monkeypatch.setattr(ee, "WATCH_S", 0.2)
+    script = ("import subprocess, sys, time\n"
+              "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+              f"open(r'{tmp_path / 'child.pid'}', 'w').write(str(c.pid))\n"
+              "time.sleep(120)\n")
+    t = time.time()
+    for watch in (None, ee.FAIL_LINES):
+        with __import__("pytest").raises(ee.SideTimeout):
+            ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ), str(tmp_path), watch, 2.0)
+    assert time.time() - t < 60, "stopped, not waited for"
+    pid = int((tmp_path / "child.pid").read_text())
+    time.sleep(1.0)
+    if sys.platform == "win32":
+        import subprocess
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        assert str(pid) not in out
+    else:
+        with __import__("pytest").raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_a_timed_out_side_is_logged_for_the_page_and_the_junction_is_a_failure(tmp_path, monkeypatch):
+    import types
+    import junction_page as jp
+
+    def late(*args, **kw):
+        raise ee.SideTimeout("601")
+    monkeypatch.setattr(ee, "run_watched", late)
+    a = types.SimpleNamespace(out=str(tmp_path), image="10x10", views="top", reuse=False, no_buildings=False, cache=None)
+    logs = []
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: logs.append("[j] " + m))
+    assert err.startswith("timeout after 601 s") and "after side" in err
+    assert ee.timed_out({"error": err}) and not ee.timed_out({"error": "earth_view exited 1"}) and not ee.timed_out({})
+    assert ee.red({"error": err})
+    assert jp.timeout_sides(logs, "j") == [("after", 601)]     # (junction_page's Timed out section reads this line)
+
+
 def test_red_is_an_error_or_a_hit_or_a_cut_after_the_change():
     assert ee.red({"error": "failed early: x"}) == "failed early: x"
     assert ee.red({"checks": {"vehicles_hit": [3, 0], "crossings_cut": [0, 0], "overview_crossings_cut": [None, None]}}) is None
