@@ -1558,6 +1558,122 @@ class PolicySplitTest(unittest.TestCase):
         self.assertNotEqual(farrestore.key(k1, 256, 20), farrestore.key(k2, 256, 20))
 
 
+class FineFarPolicyRTest(unittest.TestCase):
+    """Codex r5 #3 (P2): an anchor far tile at a level <= 0 is built on GradedDem, whose grading takes the bridge
+    approach pins of airport-aware joint profiles (BNE_ROADSHAPE=profile / BNE_ROADSYS=heights): a runway out of one
+    tile's area reach can change a bridge whose approach crosses that tile. There (airports, grading and a joint profile
+    on) its geometry and texture keys take policy R, ("rules", the ground rules: the whole snapshot); everywhere else
+    the key is df4a0ee43's (the area tag, True or False)."""
+
+    LAT, LON = 0.0, 10.0
+
+    def setUp(self):
+        import types
+        import blockworker
+        self.bw = blockworker
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+        self.ns = types.SimpleNamespace(md=None, sea=None, airports=None, grading=False)
+        blockworker._s = self.ns
+        # A: a runway 50 km east (reaches neither tile); B: a 3 km runway from 3,250 m east of the anchor, inside the
+        # area reach of L0 tile (0, 1, 0) (256..512 m) and out of tile (0, 0, 0)'s (0..256 m)
+        self.A = airportgrade.AirportGrader(one_runway(self.LAT, self.LON + 50000.0 / _K), PlaneDem())
+        self.B = airportgrade.AirportGrader(one_runway(self.LAT, self.LON + 3250.0 / _K), PlaneDem())
+
+    def joint(self, on):
+        p = mock.patch.object(self.bw, "_joint_built", lambda: on)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def far_key(self, tile):
+        import farfield as ff
+        lay = ff.Layout(64, 1024, mesh=True)
+        return self.bw._far_key(self.LAT, self.LON, tile, 17, 1 / 64, None, True, lay)
+
+    def server(self, ag, grading):
+        import earthd
+        s = earthd.Server.__new__(earthd.Server)
+        s.airports, s.grading = ag, grading
+        return s
+
+    def tex_tag(self, ag, grading, tile):
+        import earthd
+        from types import SimpleNamespace
+        return earthd.Server._far_tex_tag(self.server(ag, grading), SimpleNamespace(lat=self.LAT, lon=self.LON), tile)
+
+    def dev_tag(self, ag, tile):
+        """df4a0ee43's far_tag."""
+        on = ag is not None and airportgrade.graded_level(tile.level)
+        return (self.bw._airport_area_of(ag, self.LAT, self.LON, *tile.bbox) or True) if on else False
+
+    def test_witness_both_tiles_change(self):
+        import farfield as ff
+        self.joint(True)
+        self.ns.grading = True
+        t1, t2 = ff.Tile(0, 0, 0), ff.Tile(0, 1, 0)
+        self.assertEqual(self.bw._airport_area_of(self.B, self.LAT, self.LON, *t1.bbox), (), "B: out of tile 1's reach")
+        self.assertNotEqual(self.bw._airport_area_of(self.B, self.LAT, self.LON, *t2.bbox), (), "B: in tile 2's")
+        for t in (t1, t2):
+            self.ns.airports = self.A
+            ka = self.far_key(t)
+            self.ns.airports = self.B
+            kb = self.far_key(t)
+            self.assertNotEqual(ka, kb, f"_far_key of {t}: the bridge profile it stands on changed")
+            self.assertNotEqual(revisit.key("fargeo", *ka), revisit.key("fargeo", *kb))
+            self.assertNotEqual(self.tex_tag(self.A, True, t), self.tex_tag(self.B, True, t), f"_far_tex_tag of {t}")
+            self.assertEqual(kb[-1][0], "rules")
+            self.assertEqual(self.tex_tag(self.B, True, t), (kb[-1],), "the texture takes the geometry's tag")
+        self.ns.airports = None
+        self.assertIs(self.far_key(t1)[-1], False, "airports off: dev's bit, policy R or not")
+
+    def test_policy_r_levels(self):
+        """Only levels <= 0 (GradedDem); levels 1.. (DeckGroundDem) and the global tiles keep the area tag."""
+        import farfield as ff
+        self.joint(True)
+        self.ns.grading, self.ns.airports = True, self.B
+        for level in (-2, -1, 0):
+            self.assertEqual(self.far_key(ff.Tile(level, 1, 0))[-1][0], "rules", level)
+        for level in (1, airportgrade.MAX_GRADED_LEVEL, airportgrade.MAX_GRADED_LEVEL + 1):
+            t = ff.Tile(level, 0, 0)
+            self.assertEqual(self.far_key(t)[-1], self.dev_tag(self.B, t), level)
+
+    def test_keys_unchanged_without_policy_r(self):
+        """Airports off, grading off or no joint profile: far_tag, _far_key and _far_tex_tag exactly df4a0ee43's."""
+        import farfield as ff
+        tiles = [ff.Tile(lv, i, 0) for lv in (-2, -1, 0, 1, airportgrade.MAX_GRADED_LEVEL, 5) for i in (0, 1, 40)]
+        rules = lambda: self.fail("rules asked without policy R")       # noqa: E731
+        for joint in (False, True):
+            with mock.patch.object(self.bw, "_joint_built", lambda: joint):
+                for grading in (False, True):
+                    for ag in (None, self.A, self.B):
+                        if joint and grading and ag is not None:
+                            continue                # (policy R at levels <= 0: test_policy_r_levels)
+                        self.ns.grading, self.ns.airports = grading, ag
+                        for t in tiles:
+                            dev = self.dev_tag(ag, t)
+                            case = (joint, grading, ag is not None, t)
+                            self.assertEqual(self.bw.far_tag(ag, self.LAT, self.LON, t, grading=grading, rules=rules),
+                                             dev, case)
+                            self.assertEqual(self.far_key(t)[-1], dev, case)
+                            self.assertEqual(self.tex_tag(ag, grading, t), (dev,) if isinstance(dev, tuple) else (),
+                                             case)
+        # with policy R on, the coarse levels too (> 0)
+        with mock.patch.object(self.bw, "_joint_built", lambda: True):
+            for t in tiles:
+                if t.level > 0:
+                    self.assertEqual(self.bw.far_tag(self.B, self.LAT, self.LON, t, grading=True, rules=rules),
+                                     self.dev_tag(self.B, t), t)
+
+    def test_callers_pass_grading_and_rules(self):
+        import inspect
+        import earthd
+        src = inspect.getsource(self.bw._far_key)
+        self.assertIn('grading=bool(getattr(_s, "grading", False)), rules=_ground_rules)', src)
+        src = inspect.getsource(earthd.Server._far_tex_tag)
+        self.assertIn('grading=bool(getattr(self, "grading", False))', src)
+        self.assertIn("rules=lambda: Server.ground_rules(self)", src)
+
+
 
 # ---- THE REGISTRY (design2 review finding 3; third option, step 7) -------------------------------------------------
 # Every kept item of the revisit cache, found by its call sites (ast, not a grep of literals), and its airport policy.
