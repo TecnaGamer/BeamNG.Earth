@@ -559,12 +559,12 @@ do
 end
 
 ------------------------------------------------------------------------------------------
--- C17g (step 3 waits on a spent budget; slice 3's far_remove of an old tile under an owed box): old O (2_10_10); a
--- group naming 30 far keys then G (1_21_21, inside O), never sent: the group waits (MISSING_WAIT_S), all 31 owed in that
--- order, no pass (a group waits). far_remove of O (due: a later pending tile P), cap 10: step 3's scan of O visits 10
--- entries a frame, so the removal waits 3 frames (O kept and drawn, the entry still queued) and is consumed at the 4th
--- (G holds O): O kept, the queue empty, 31 box tests in all. Mutation: dropping step 3's `if h == nil then break`
--- dooms O in the first frame.
+-- C17g (step 3 never waits on the pass's budget; Codex 6c round 1 P1: a deferred removal kept its fence and ran after
+-- its owed box was gone): old O (2_10_10); a group naming 30 far keys then G (1_21_21, inside O), never sent: the group
+-- waits (MISSING_WAIT_S), all 31 owed in that order, no pass (a group waits). far_remove of O (due: a later pending
+-- tile P), cap 10: step 3 takes no part in the pass's budget: its scan of O makes its 31 box tests in the first frame
+-- and consumes the removal there (G holds O): O kept and drawn, the queue empty; 3 more frames: O still kept and drawn
+-- (no removal lost or run late). Mutation: step 3 charged to the budget (a4997050d) keeps the removal queued 3 frames.
 do
   rebased({ { 2, 10, 10 } })
   local O, G = '2_10_10', '1_21_21'
@@ -579,17 +579,64 @@ do
   tile(lmsg(2, 2, 50, 50)) -- P: a later pending tile (the removal is due before it)
   T.check(farfield._removals() == 1, 'c17g: setup: O\'s removal queued')
   farfield.SWEEP_TESTS_FRAME = 10
-  local b0 = ctr('sweepBoxTests')
+  local d = step()
+  T.check(farfield._removals() == 0 and oldDrawn(O), 'c17g: the first frame: the removal consumed, O kept and drawn')
+  T.check(d == 31, 'c17g: the first frame: 31 box tests, past the pass\'s cap of 10 (' .. d .. ')')
   local wrong = 0
   for _ = 1, 3 do
     step()
-    if not (oldDrawn(O) and farfield._removals() == 1) then wrong = wrong + 1 end
+    if not (oldDrawn(O) and farfield._removals() == 0) then wrong = wrong + 1 end
   end
-  T.check(wrong == 0, 'c17g: the budget spent: O kept and drawn, its removal still queued, 3 frames (' .. wrong .. ')')
-  step()
-  T.check(farfield._removals() == 0 and oldDrawn(O), 'c17g: the 4th frame: the removal consumed, O kept (G holds it)')
-  T.check(ctr('sweepBoxTests') - b0 == 31, 'c17g: 31 box tests in all (' .. (ctr('sweepBoxTests') - b0) .. ')')
+  T.check(wrong == 0, 'c17g: 3 more frames: O kept and drawn, nothing queued (' .. wrong .. ')')
   farfield.SWEEP_TESTS_FRAME = CAP0
+end
+
+------------------------------------------------------------------------------------------
+-- C17h (Codex 6c round 1 P1 witnesses, default budget): 16 old tiles (4 x 4 of 64 m); a late group owes 535 far keys,
+-- then G (0_0_0, over all 16): the pass starts when the group runs. far_remove of all 16 old keys, one frame: step 3
+-- consumes all 16 in that frame (G holds each; s13/slice 4 did; a4997050d consumed 7 and queued 9 on a spent budget).
+-- Continuation 1: G's far_tile, G withdrawn (far_remove), X (1_0_0, over the same ground) sent and swapped, far_done:
+-- G dead, X pending: no frame bare at (96, 224) (the queued removals ran there once G was gone). Continuation 2: a
+-- same-session switch to anchor 3 (no far_done yet): 5 frames, none bare at (96, 224) (the carried removals ran in the
+-- new frame, owing nothing).
+local C17H_P = { { 96, 224 } }
+local function c17hFixture(tag)
+  local ks, a = oldGrid(grid(4, 4))
+  local G, add = '0_0_0', {}
+  for i = 0, 534 do add[#add + 1] = far(i) end
+  add[536] = G
+  oweLate(1, add)
+  local n = 0
+  repeat step(); n = n + 1 until farfield.stats().groups == 0 or n > 3000
+  T.check(farfield.stats().groups == 0 and owedIndex(G) == 536, tag .. ': setup: the group ran, G owed at 536')
+  farfield.takeMissing()
+  for _, k in ipairs(ks) do far_remove(1, k) end
+  T.check(farfield._removals() == 16, tag .. ': setup: 16 removals queued')
+  local h0 = ctr('owedHeld')
+  step()
+  local drawn = 0
+  for _, k in ipairs(ks) do if oldDrawn(k) then drawn = drawn + 1 end end
+  T.check(farfield._removals() == 0 and ctr('owedHeld') - h0 == 16, tag .. ': all 16 removals consumed in one frame ('
+    .. farfield._removals() .. ' queued, ' .. (ctr('owedHeld') - h0) .. ' held)')
+  T.check(farfield.stats().old == 16 and drawn == 16, tag .. ': the 16 old tiles kept and drawn (' .. drawn .. ')')
+  return ks, a, G
+end
+do
+  local _, _, G = c17hFixture('c17h-1')
+  tile(lmsg(2, 0, 0, 0))
+  far_remove(2, G)
+  local X = tile(lmsg(2, 1, 0, 0)).key
+  swap(2, 2, { X })
+  far_done(2)
+  local holes = run(1, C17H_P)
+  T.check(holes == 0, 'c17h-1: G withdrawn, X pending: ground at (96, 224) (' .. holes .. ' bare)')
+  T.check(farfield.stats().old == 16, 'c17h-1: the 16 old tiles kept (' .. farfield.stats().old .. ')')
+end
+do
+  local _, a = c17hFixture('c17h-2')
+  farfield.switchAnchor(3, true, BLK, 'sA', a)
+  local holes = run(5, C17H_P)
+  T.check(holes == 0, 'c17h-2: a switch before the new far_done: ground at (96, 224) (' .. holes .. ' bare of 6)')
 end
 
 T.done('test_farfield_sliced')
