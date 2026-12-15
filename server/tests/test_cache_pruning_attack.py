@@ -1068,6 +1068,9 @@ def _fuzz_tree(rnd, top, out):
             pool = [n for n in pool if n == n.rstrip(" .") and n.lower() == n or n in ("sub/", "deep/")]
             pool = [n for n in pool if n.lower() not in ("ok", "pack.bin", "roads.zst") or n in _F_OTHER[kind]]
         for n in rnd.sample(pool, rnd.randint(0, 3)) if rnd.random() < 0.5 else []:
+            if tag == "T" and kind == "MIRROR" and n.endswith(".npy") and n not in names and mapdata._RX_NPY.fullmatch(n):
+                names[n] = flip(d / n, b"mine")     # (a stale MIRROR tmp: any legacy .npy name is the writer's: by design)
+                continue
             dirty = True
             if n == "sub/":
                 _entry(d / "sub")
