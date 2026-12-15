@@ -763,14 +763,7 @@ local function applySignals(nodes)
     stats.junctions = ns
     -- the road tiles' static booms stand where the switchable heads are now
     local trees = require('beamngEarth/trees')
-    local grid = {}
-    for _, h in pairs(heads) do grid[math.floor(h.x / 4) .. ',' .. math.floor(h.y / 4)] = true end
-    trees.suppress = function(g, x, y)
-      if g ~= 'signal' and g ~= 'signal_left' then return false end
-      local cx, cy = math.floor(x / 4), math.floor(y / 4)
-      for dx = -1, 1 do for dy = -1, 1 do if grid[(cx + dx) .. ',' .. (cy + dy)] then return true end end end
-      return false
-    end
+    trees.suppress, trees.suppressGroups = M.signalSuppress(heads)
     local t5 = wall()
     trees.refresh('signal')            -- (only the tiles with signal items: suppress hides nothing else)
     trees.refresh('signal_left')
@@ -779,6 +772,26 @@ local function applySignals(nodes)
   stats.signalsMs = wall() - t1
   stats.signalsMaxMs = math.max(stats.signalsMaxMs or 0, stats.signalsMs)
   if not okS then log('W', 'beamngEarth', 'navgraph: signals: ' .. tostring(err2)) end
+end
+
+-- The static signal booms hidden where the switchable heads stand (trees.lua's M.suppress): an item of a signal group
+-- in a head's 4 m cell or one of the eight round it. Returns the function and the groups it can hide (trees.lua asks
+-- it only for those). Its cells are keyed by one number (cx * 2^26 + cy), not the string 'cx,cy': it runs for every
+-- signal row a tree pass looks at, nine string keys a row of garbage before (tq549).
+local SIG_K = 67108864
+local SIG_GROUPS = { signal = true, signal_left = true }
+function M.signalSuppress(heads)
+  local grid = {}
+  for _, h in pairs(heads) do
+    local k = math.floor(h.x / 4) * SIG_K + math.floor(h.y / 4)
+    if k == k then grid[k] = true end         -- (an infinite place: no NaN table key)
+  end
+  return function(g, x, y)
+    if g ~= 'signal' and g ~= 'signal_left' then return false end
+    local cx, cy = math.floor(x / 4), math.floor(y / 4)
+    for dx = -1, 1 do for dy = -1, 1 do if grid[(cx + dx) * SIG_K + (cy + dy)] then return true end end end
+    return false
+  end, SIG_GROUPS
 end
 
 local function trafficSystem()

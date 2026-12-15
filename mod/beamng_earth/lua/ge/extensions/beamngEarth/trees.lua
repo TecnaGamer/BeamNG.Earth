@@ -1615,6 +1615,9 @@ M.tileThreshold = tileThreshold
 -- its graph changes, a few times a minute while driving: all 5,300 tiles of a drive through LA rescanned each time
 -- kept the tree passes at their time limit, the new tiles' trees waiting behind (2026-11-02).
 M.suppress = nil
+-- (M.suppressGroups: the groups M.suppress can hide, set with it; nil: any. A row of another group skips it, and its
+-- geotile placement, before the call: tq549)
+M.suppressGroups = nil
 -- M.hiders[name](group, x, y, anchor) -> true hides one too, for the other modules that need it (townsigns.lua: the
 -- trees in front of a town sign), each under its own name; M.refreshNear re-runs the rows of the tiles near a spot
 -- that changed.
@@ -1623,7 +1626,8 @@ local function hidden(g, x, y, anchor, t, z)
   -- (M.suppress takes the anchor's world: navgraph's switchable heads. A geotile's items are in its own frame: placed
   -- first, else its static boom never matched the head that stands for it and both stood side by side, the user's
   -- report 21 at Fells Point, 2026-11-12, "Double traffic light")
-  if M.suppress then
+  local sg = M.suppressGroups
+  if M.suppress and (sg == nil or sg[g]) then
     local sx, sy = x, y
     if t and t.geo and t.pl then sx, sy = geotile.apply(t.pl, x, y, z or 0) end
     if M.suppress(g, sx, sy) then return true end
