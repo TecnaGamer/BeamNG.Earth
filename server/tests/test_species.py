@@ -66,8 +66,28 @@ LAND_COVER = (10, 10, 10, 20, 30, 40, 50, 60, 80, 90, 95, 100)
 ECO_SETS = [[701, 702, 703], [711, 712], [721, 722], [731, 732, 648]]
 ECO_IDS = (0, 0, 0, 1, 89, 233, 596, 643, 648, 652, 785, 792, 800, 804, 834, 701, 702, 711, 721, 731, 732, 999)
 
-# Filled from the 702 release binaries (BNGE_UPDATE_GOLDEN=1), Linux and Windows equal: FOR THE RUNNER.
-GOLDEN = {}
+# Recorded on Linux x86-64 from a local 702 build (BNGE_UPDATE_GOLDEN=1); Windows and the 702 release binaries to be
+# confirmed by the runner (A) before release (both must print this dict byte for byte). Every digest equals the one
+# recorded on the pre-slice-B kernels (a debug cdylib of e981b9492, before the validated-input layer): no output changed.
+GOLDEN = {
+    'coast_palms': '|u1[92244]:86d649a6af004d23ee965ff4',
+    'conifer_odds': '<f8[92244]:e9018a5e0df93ee5c33dfba0',
+    'conifer_odds is_tree': '<f8[92244]:7112e142d8ffdbdbc1995575',
+    'conifer_odds no trees': '<f8[92244]:236bb6b88de777dd78f58dbb',
+    'conifer_share': '<f8[92244]:f207d16c33325ba89740e1f1',
+    'conifer_share north=False': '<f8[92244]:7d6c8420d0353dcb0403dc85',
+    'open_groups': '|u1[92244]:56ec285cdd4a7b0fd32efa9b',
+    'species_groups elev=False stand=True alt=False': '|u1[92244]:d5bf63ee795050f00900e101',
+    'species_groups elev=True stand=False alt=True': '|u1[92244]:bcf9ab1a6186022b44063f5f',
+    'species_groups elev=True stand=True alt=True': '|u1[92244]:f2f77173ad146bff8c5b36b8',
+    'species_groups subset 1': '|u1[1]:77adfc95029e73b173f60e55',
+    'species_groups subset 300': '|u1[300]:43307226d6bafb4afe942fe9',
+    'species_groups subset 63': '|u1[63]:906c41641632d6d2a61ece13',
+    'species_groups subset 64': '|u1[64]:a669334ef6a92a6c5efdcbf3',
+    'species_groups subset 65': '|u1[65]:77ac7cab2aa2aaf2f421e1f3',
+    'species_groups subset 7': '|u1[7]:a50d6f1eb14c2a00c0ec025d',
+    'veteran_oaks': '|u1[92244]:30e9181a2b30a77bcbff7956',
+}
 
 
 def _u(seed, n):
