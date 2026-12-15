@@ -262,6 +262,8 @@ class SwapTest(_Base):
             self.assertTrue((moved / "ok").exists())
 
     def test_h6_path_tree_moved_out_of_the_mirror_mid_eviction_is_left_alone(self):
+        if not POSIX:
+            self.skipTest("the pin (Windows) refuses the rename (Access is denied; probed on Windows): MirrorWindowsTest")
         with mock.patch.object(mapdata, "_DIR_FD", False), mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
             top = self._fresh()
             e = B._gentries(top, 1)[0]
