@@ -1515,6 +1515,117 @@ class CandidateCapTest(unittest.TestCase):
             self.assertEqual(ag._groups(la.ravel(), lo.ravel()), [])
         self.assertLess(n["pairs"] + n["boxes"], self.LIMIT, n)
 
+    @staticmethod
+    def _mixed_rows():
+        """-> (airports, rows, capped ids, kept ids). A chain of 400 strips 1,800 m apart (over GROUP_CAP connected:
+        capped), clusters C of 300 strips within 10 m and D of 100 at (1,800, 1,800) m from it (neither component over
+        the cap, but their bands hold 400: capped), a chain of 300 (under the cap: kept), and a 6-runway airport."""
+        m = 1.0 / 111195.0
+        rng = np.random.default_rng(1589)
+        ap, big = fx.airport(1, "KMIX", 0.0, 0.0, 100), fx.airport(2, "KBIG", 40.0, 0.0, 100)
+        rows, capped, kept = [], [], []
+
+        def strip(rid, la, x, y, out):
+            rows.append(fx.runway(rid, ap, la + y * m, (x - 75.0) * m, 90.0, 150.0, width_m=18.0))
+            out.append(rid)
+        for k in range(400):
+            strip(2000 + k, 10.0, 1800.0 * k, 0.0, capped)
+        for k in range(300):
+            strip(3000 + k, 20.0, *rng.uniform(-7.0, 7.0, 2), capped)
+        for k in range(100):
+            strip(3500 + k, 20.0, *(1800.0 + rng.uniform(-7.0, 7.0, 2)), capped)
+        for k in range(300):
+            strip(4000 + k, 30.0, 1800.0 * k, 0.0, kept)
+        for k, (dy, dx, hd, ln) in enumerate([(0, 0, 40, 3000), (300, 200, 40, 2800), (-900, 400, 130, 2200),
+                                              (1500, -800, 90, 1800), (200, 1500, 175, 1200), (-400, -600, 10, 900)]):
+            rows.append(fx.runway(5000 + k, big, 40.0 + dy * m, dx * m, float(hd), float(ln)))
+            kept.append(5000 + k)
+        return [ap, big], rows, capped, kept
+
+    def _mixed_db(self, seed=None):
+        import airports
+        aps, rows, capped, kept = self._mixed_rows()
+        if seed is not None:
+            np.random.default_rng(seed).shuffle(rows)
+        db = airports.AirportDB.from_csv(fx.to_csv(aps, fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        return db, capped, kept
+
+    def test_the_cap_is_the_same_from_any_member_in_any_order(self):
+        import threading
+        _, _, capped, kept = self._mixed_rows()
+        want = {rid: True for rid in capped} | {rid: False for rid in kept}
+        for trial in range(3):
+            db, _, _ = self._mixed_db(seed=trial)
+            order = np.random.default_rng(100 + trial).permutation(len(db.runways)).tolist()
+            got = {db.runways[i].id: db.capped(db.runways[i]) for i in order}
+            self.assertEqual(got, want, trial)
+            self.assertEqual([r.id for r in db.group(next(r for r in db.runways if r.id == 4150))], [4150])
+        db, _, _ = self._mixed_db(seed=9)
+        res = [None] * 4
+
+        def run(t):
+            order = np.random.default_rng(200 + t).permutation(len(db.runways)).tolist()
+            res[t] = {db.runways[i].id: db.capped(db.runways[i]) for i in order}
+        ts = [threading.Thread(target=run, args=(t,)) for t in range(4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(res, [want] * 4)
+        big = [r for r in db.runways if r.id >= 5000]
+        self.assertGreater(len(db.group(big[0])), 1, "(the airport's runways grade together)")
+
+    def test_a_change_of_the_cap_changes_the_area_tag(self):
+        import airports
+        m = 1.0 / 111195.0
+        spots = {"chain300": (30.0, 1800.0 * 150 * m), "chain400": (10.0, 1800.0 * 200 * m)}
+
+        def state(cap):
+            with mock.patch.object(airports, "GROUP_CAP", cap):
+                db, _, _ = self._mixed_db()
+                ag = airportgrade.AirportGrader(db, PlaneDem())
+                out = {}
+                for name, (la, lo) in spots.items():
+                    pla, plo = la + np.array([-0.001, 0.001]), lo + np.array([-0.001, 0.001])
+                    out[name] = (airportgrade.area_tags(ag, pla, plo), len(ag._groups(pla, plo)))
+                return out
+        at, below, above = state(airports.GROUP_CAP), state(250), state(500)
+        self.assertEqual(airports.GROUP_CAP, 320)
+        self.assertGreater(at["chain300"][1], 0, "(under the cap: graded)")
+        self.assertEqual(at["chain400"][1], 0, "(capped: graded by nothing)")
+        self.assertEqual(below["chain300"][1], 0)
+        self.assertGreater(above["chain400"][1], 0)
+        for name in spots:
+            self.assertTrue(at[name][0], name)
+        self.assertNotEqual(at["chain300"][0], below["chain300"][0])
+        self.assertNotEqual(at["chain400"][0], above["chain400"][0])
+        self.assertEqual(at["chain300"][0], above["chain300"][0], "(no change of answer: the same key)")
+        self.assertEqual(at["chain400"][0], below["chain400"][0], "(no change of answer: the same key)")
+
+    def test_density_under_the_cap_is_untouched(self):
+        """Groups, crowded bits and area tags under the cap are what an uncapped search gives (922327aca's)."""
+        import airports
+        rng = np.random.default_rng(7)
+        ap = fx.airport(1, "KFZZ", 45.0, 7.0, 100)
+        rows = [fx.runway(300 + i, ap, 45.0 + rng.uniform(0, 0.15), 7.0 + rng.uniform(0, 0.15),
+                          float(rng.uniform(0, 180)), float(rng.uniform(300, 4000))) for i in range(80)]
+        rows += [fx.runway(400 + i, ap, 45.3 + 0.0162 * (i // 10), 7.0 + 0.02 * (i % 10), 90.0, 150.0, width_m=18.0)
+                 for i in range(60)]
+
+        def state(cap):
+            with mock.patch.object(airports, "GROUP_CAP", cap):
+                db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+                ag = airportgrade.AirportGrader(db, PlaneDem())
+                groups = [[r.id for r in db.group(rw)] for rw in db.runways]
+                crowd = [ag._crowded(db.group(rw)) for rw in db.runways]
+                tags = [airportgrade.area_tags(ag, np.array([la, la + 0.05]), np.array([7.0, 7.2]))
+                        for la in np.arange(44.95, 45.45, 0.05)]
+                return groups, crowd, tags, any(db.capped(rw) for rw in db.runways)
+        got, want = state(airports.GROUP_CAP), state(10 ** 9)
+        self.assertFalse(got[3])
+        self.assertEqual(got, want)
+        self.assertGreater(sum(len(g) > 1 for g in got[0]), 0, "(some groups join)")
+
 
 class FartexWholeTest(unittest.TestCase):
     """Codex r2 #6e (design2 table, test only): a far tile's geometry built on short airport ground carries the fault
