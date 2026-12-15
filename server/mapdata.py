@@ -773,6 +773,8 @@ class MapData:
         without a mirror."""
         if MIRROR_MB <= 0:
             return None
+        if name.endswith(".tmp") or _ASIDE.match("x." + name):    # (a writer's tmp or aside name: never a product's)
+            raise ValueError(f"roads product name {name!r} reads as a writer's tmp or aside folder")
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
 
     def layer_stamp(self, key, layer):
@@ -2892,109 +2894,503 @@ class _MirrorTmp:
         return False
 
 
-def _walk_mirror(root, lease=None):
-    """The mirror's entries, folders whose listing holds 'ok' (never descended further): ([(the ok's mtime_ns, bytes
-    of its ok and payload files, its path components)], total bytes, failed). A scandir walk of its own: no symlink,
-    junction or other reparse point is entered (os.walk descends junctions: Codex r1 P1 on our take of #1660), nor a
-    writer's *.tmp folder. failed (no completion stamp then): the root unreadable, or descriptors or memory ran out
-    (Codex r2 P2: os.walk ignored a failed root scandir and the walk stamped itself finished). A folder gone or
-    replaced under the walk (a writer's publish, the normal case on a first visit) is skipped silently, and one that
-    cannot be read is skipped and logged once: neither keeps the stamp, and with it the 120 s throttle, off (tq1660
-    design review R2). lease.beat() once per folder."""
-    entries, total, failed = [], 0, False
-    stack = [()]
-    while stack:
-        rel = stack.pop()
-        if lease is not None:
-            lease.beat()
-        path = os.path.join(root, *rel)
+class _Root:
+    """The mirror's root folder (cache_dir/mapdata-mirror, the path as given) as the pruner holds it. POSIX
+    (_DIR_FD): pinned by a descriptor opened once (O_NOFOLLOW; a root that is itself a link, e.g. to an SD card, is
+    followed at the first pin only, logged once: base's os.walk followed it too), every walk and eviction relative
+    to it; ready() checks that the path still names that folder (a root swapped for a link or renamed away after the
+    pin: the pass does nothing; a real folder at the name again: pinned again, the old descriptor closed after). By
+    paths elsewhere (Windows): its resolved top, checked the same way. Never creates the root."""
+
+    def __init__(self, cache_dir):
+        self.path = os.path.join(cache_dir, "mapdata-mirror")
+        self.fd = self.top = self.ident = None
+        self.linked = False
+
+    def _pin(self, first):
         try:
-            with os.scandir(path) as it:
+            st = os.lstat(self.path)
+        except OSError:
+            return False
+        linked = stat.S_ISLNK(st.st_mode) or _is_link(self.path, st)
+        if linked and not first:
+            return False
+        if not linked and not stat.S_ISDIR(st.st_mode):
+            return False
+        if linked:
+            _log_once(("linked", self.path), "mapdata mirror %s is a link: followed (%s)", self.path,
+                      os.path.realpath(self.path))
+        try:
+            if _DIR_FD:
+                flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | (0 if linked else os.O_NOFOLLOW)
+                fd = os.open(self.path, flags)
+                try:
+                    ident = os.fstat(fd)[1:3]   # (st_ino, st_dev)
+                except OSError:
+                    os.close(fd)
+                    raise
+                old, self.fd, self.top = self.fd, fd, None
+                if old is not None:
+                    os.close(old)
+            else:
+                top = os.path.realpath(self.path)
+                ident = os.stat(top)[1:3]
+                if self.fd is not None:
+                    os.close(self.fd)
+                self.fd, self.top = None, top
+        except OSError as e:
+            _log_once(("pin", self.path, getattr(e, "errno", None)), "mapdata mirror %s not pinned: %s", self.path, e)
+            return False
+        self.ident, self.linked = ident, linked
+        return True
+
+    def _check(self):
+        try:
+            if self.fd is not None:
+                st = os.fstat(self.fd)
+                return (st[1:3] == self.ident and st.st_nlink > 0
+                        and os.stat(self.path, follow_symlinks=self.linked)[1:3] == self.ident)
+            if self.linked:
+                return os.path.realpath(self.path) == self.top and os.stat(self.top)[1:3] == self.ident
+            return not _is_link(self.path) and os.lstat(self.path)[1:3] == self.ident
+        except OSError:
+            return False
+
+    def ready(self):
+        """The root pinned and still the folder at its path (pinned again when a real folder replaced it)."""
+        if self.ident is None or (self.fd is None and self.top is None):
+            return self._pin(True)
+        if self._check():
+            return True
+        if self._pin(False):
+            return True
+        _log_once(("moved", self.path), "mapdata mirror %s is no longer the folder pinned: not pruned", self.path)
+        return False
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+        self.fd = self.ident = None
+
+
+def _walk_mirror(root, stop=None):
+    """The mirror under root (a _Root, ready): (entries [(the ok's mtime_ns, bytes of its ok and payload, its path
+    components)], asides [(bytes, path components)] deepest first, total bytes, failed). An entry is a folder whose
+    listing holds 'ok' (never descended further), counted: ok, pack.bin, roads.zst, and *.npy only when no pack.bin
+    is listed. An aside (a writer's '<y>.<pid>.<thread>.<n>.old', checked before the ok test) and every folder under
+    it: each regular file counted. A walk of its own, through descriptors from the root's (POSIX) else by paths: no
+    symlink, junction or other reparse point is entered (os.walk descends junctions: Codex r1 P1 on our take of
+    #1660), nor a writer's *.tmp folder. failed (the pass is incomplete): the root unreadable, descriptors or memory
+    ran out, or stop set. A folder gone or replaced under the walk is skipped silently, one that cannot be read
+    logged once."""
+    entries, asides = [], []
+    acc = {"total": 0, "failed": False}
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+    def fail_on(e):
+        if e.errno in _EXHAUSTED:
+            acc["failed"] = True
+
+    def visit(rel, fd, aside):
+        if stop is not None and stop.is_set():
+            acc["failed"] = True
+            return
+        try:
+            with os.scandir(fd if fd is not None else os.path.join(root.top, *rel)) as it:
                 items = list(it)
         except OSError as e:
             if not rel or e.errno in _EXHAUSTED:
-                failed = True
+                acc["failed"] = True
             elif e.errno not in (errno.ENOENT, errno.ENOTDIR):
-                _log_once(("walk", path), "mapdata mirror: %s not walked: %s", path, e)
-            continue
-        if rel and any(_ncase(x.name) == _MARK for x in items):
+                _log_once(("walk",) + rel, "mapdata mirror: %s not walked: %s", os.path.join(root.path, *rel), e)
+            return
+        if not aside and rel and any(_ncase(x.name) == _MARK for x in items):
+            pack = any(_ncase(x.name) == PACK_FILE for x in items)
             n, mt = 0, None
             for x in items:
-                if not (_ncase(x.name) == _MARK or _payload(x.name, True)):
+                nm = _ncase(x.name)
+                if not (nm in (_MARK, PACK_FILE, _ROAD_BLOB) or (not pack and nm.endswith(".npy"))):
                     continue
                 try:
                     st = x.stat(follow_symlinks=False)
                 except OSError as e:
-                    failed = failed or e.errno in _EXHAUSTED
+                    fail_on(e)
                     continue
                 if _regular(st):
                     n += st.st_size
-                    if _ncase(x.name) == _MARK:
+                    if nm == _MARK:
                         mt = st.st_mtime_ns
             if mt is not None:
                 entries.append((mt, n, rel))
-                total += n
-            continue
+                acc["total"] += n
+            return
+        n = 0
         for x in items:
-            if x.name.endswith(".tmp"):
-                continue
             try:
-                if x.is_dir(follow_symlinks=False) and not _is_link(x.path, x.stat(follow_symlinks=False)):
-                    stack.append(rel + (x.name,))
+                if not aside and (x.name.endswith(".tmp") or not x.is_dir(follow_symlinks=False)):
+                    continue
+                st = x.stat(follow_symlinks=False)
             except OSError as e:
-                failed = failed or e.errno in _EXHAUSTED
-    return entries, total, failed
+                fail_on(e)
+                continue
+            if aside and _regular(st):
+                n += st.st_size
+                continue
+            if not stat.S_ISDIR(st.st_mode) or (not aside and x.name.endswith(".tmp")) \
+                    or _is_link(os.path.join(root.path, *rel, x.name), st):
+                continue
+            sub = rel + (x.name,)
+            child = None
+            if fd is not None:
+                try:
+                    child = os.open(x.name, flags, dir_fd=fd)
+                except OSError as e:
+                    if e.errno in _EXHAUSTED:
+                        acc["failed"] = True
+                    elif e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                        _log_once(("walk",) + sub, "mapdata mirror: %s not walked: %s",
+                                  os.path.join(root.path, *sub), e)
+                    continue
+            try:
+                visit(sub, child, aside or bool(_ASIDE.match(x.name)))
+            finally:
+                if child is not None:
+                    os.close(child)
+        if aside:
+            asides.append((n, rel))
+            acc["total"] += n
+
+    visit((), root.fd, False)
+    return entries, asides, acc["total"], acc["failed"]
+
+
+def _pass(root, stop=None, walked=None):
+    """One pruning pass over the mirror (root: a _Root): (folders evicted, complete). The writers' asides are swept
+    first, whatever the total (each regular file, deepest folder first). Then, over MIRROR_MB, the least recently read
+    entries are evicted down to 80 % of it, subtracting only what really went: an entry Windows will not delete
+    (kept: a mapping) counts its remaining bytes and turns the goal to the cap from then on (locked entries past the
+    target never make a pass evict every other entry, the newest too); one held by another pruner (busy) is counted
+    as pending. Incomplete (retried after MIRROR_RETRY_S): the walk failed, descriptors or memory ran out in an
+    eviction, or stop was set. Not under a lock: two passes from one snapshot never cut more than one would (an entry
+    another took is absent: its bytes subtracted). walked: a walk taken before (tests)."""
+    if not root.ready():
+        return 0, True
+    rpin = _pin_dir(root.top) if root.fd is None else None
+    try:
+        entries, asides, total, failed = walked if walked is not None else _walk_mirror(root, stop)
+        removed = 0
+        for n, rel in asides:
+            if stop is not None and stop.is_set():
+                return removed, False
+            freed, state, _ = _evict(root, rel, None, "aside")
+            if state == "failed":
+                return removed, False
+            total -= n if state in ("gone", "absent") else freed
+        cap = MIRROR_MB * 1e6
+        goal = 0.8 * cap
+        pending = 0
+        if total > cap:
+            for mt, n, rel in sorted(entries):
+                if total - pending <= goal:
+                    break
+                if stop is not None and stop.is_set():
+                    return removed, False
+                freed, state, _ = _evict(root, rel, mt)
+                if state == "gone":
+                    total -= n
+                    removed += 1
+                elif state == "absent":
+                    total -= n
+                elif state == "kept":
+                    total -= freed
+                    if goal < cap:
+                        goal = cap
+                        _log_once("locked", "mapdata mirror: an entry in use: cut to the %.0f MB cap", cap / 1e6)
+                elif state == "busy":
+                    pending += n
+                elif state == "failed":
+                    return removed, False
+        return removed, not failed and not (stop is not None and stop.is_set())
+    finally:
+        _unpin(rpin)
+
+
+_UNSEEN = object()
+
+
+class _Pruner:
+    """The one pruner of a root process for one cache dir (tq1660 design 2 sec. 4): a daemon thread, the only code
+    that deletes in the mirror. Its credit (bytes written since its last complete pass; it starts at the threshold,
+    so the thread's first step is the start-time prune) grows by what this process publishes (note) and by its pool
+    workers' signals (the growth of <mirror>/.grew, stat'ed only, never opened or read: _look); a pass runs once the
+    credit reaches MIRROR_MB / 8, at most once per MIRROR_PRUNE_S (MIRROR_RETRY_S after an incomplete pass, which
+    keeps the credit)."""
+
+    def __init__(self, cache_dir):
+        self.cache_dir = cache_dir
+        self.root = _Root(cache_dir)
+        self.lock = threading.Lock()
+        self.credit = MIRROR_MB * 1e6 / 8
+        self.wait = MIRROR_PRUNE_S
+        self.last = None
+        self.clock = time.monotonic
+        self.stop = threading.Event()
+        self._wake = threading.Event()
+        self.thread = None
+        self.passes = 0
+        self.seen = _UNSEEN
+        self.tried = None
+
+    def note(self, n):
+        with self.lock:
+            self.credit += n
+
+    def _grew(self):
+        """(inode, size) of the workers' signal file, None when absent or not a regular file (never followed)."""
+        try:
+            if self.root.fd is not None:
+                st = os.stat(".grew", dir_fd=self.root.fd, follow_symlinks=False)
+            else:
+                st = os.lstat(os.path.join(self.root.top, ".grew"))
+        except OSError:
+            return None
+        if not _regular(st):
+            _log_once(("grew", self.root.path), "mapdata mirror %s: .grew is not a file: ignored", self.root.path)
+            return None
+        return st.st_ino, st.st_size
+
+    def _look(self):
+        if not self.root.ready():
+            return
+        cur = self._grew()
+        prev, self.seen = self.seen, cur
+        if prev is _UNSEEN:             # (the first look: a baseline; a large leftover from older runs dropped)
+            if cur is not None and cur[1] > SIGNAL_UNIT:
+                try:
+                    if self.root.fd is not None:
+                        os.unlink(".grew", dir_fd=self.root.fd)
+                    else:
+                        os.unlink(os.path.join(self.root.top, ".grew"))
+                except OSError:
+                    pass
+                self.seen = self._grew()
+            return
+        thr = MIRROR_MB * 1e6 / 8
+        if cur == prev:
+            return
+        if prev is None:
+            add = cur[1] * SIGNAL_UNIT
+        elif cur is None:
+            add = thr
+        elif cur[0] != prev[0]:
+            add = thr + cur[1] * SIGNAL_UNIT
+        elif cur[1] > prev[1]:
+            add = (cur[1] - prev[1]) * SIGNAL_UNIT
+        else:
+            add = thr
+        self.note(add)
+
+    def step(self):
+        """Look at the signal; a pass when the credit and the throttle allow: None, else (removed, complete)."""
+        self._look()
+        with self.lock:
+            taken = self.credit
+        if taken < MIRROR_MB * 1e6 / 8 or (self.last is not None and self.clock() - self.last < self.wait):
+            return None
+        t0 = time.monotonic()
+        removed, complete = _pass(self.root, self.stop)
+        self.passes += 1
+        self.last = self.clock()
+        if complete:
+            with self.lock:
+                self.credit = max(0.0, self.credit - taken)
+            self.wait = MIRROR_PRUNE_S
+        else:
+            self.wait = MIRROR_RETRY_S
+        took = time.monotonic() - t0
+        if took > 1.0 and not self.stop.is_set():
+            log.info("mapdata mirror: pass took %.1f s (%d evicted%s)", took, removed,
+                     "" if complete else ", incomplete")
+        return removed, complete
+
+    def _run(self):
+        try:
+            while not self.stop.is_set():
+                try:
+                    self.step()
+                except Exception as e:  # noqa: BLE001 (a pruner never takes its process down)
+                    if not self.stop.is_set():
+                        _log_once(("prune", type(e).__name__), "mapdata mirror: pass failed: %r", e)
+                if not os.path.isdir(self.cache_dir):     # (the cache gone: a test's temp dir, "Clear cache")
+                    with _REG_LOCK:
+                        if _pruners.get(self.cache_dir) is self:
+                            del _pruners[self.cache_dir]
+                    break
+                self._wake.wait(POLL_S)
+                self._wake.clear()
+        finally:
+            self.root.close()           # (only the thread closes its descriptor: never under a blocked pass)
+
+    def start(self):
+        """Start the thread (once). A failed start (RuntimeError: no thread to be had) is retried at most once a
+        second; the credit is kept meanwhile."""
+        if self.thread is not None:
+            return
+        now = time.monotonic()
+        if self.tried is not None and now - self.tried < 1.0:
+            return
+        t = threading.Thread(target=self._run, name="mapdata-mirror-prune", daemon=True)
+        try:
+            t.start()
+        except RuntimeError as e:
+            self.tried = now
+            _log_once("start", "mapdata mirror: pruner not started: %s", e)
+            return
+        self.thread = t
+
+    def wake(self):
+        self._wake.set()
+
+
+_pruners = {}                   # cache_dir (as given) -> its _Pruner, in this process
+_REG_LOCK = threading.Lock()
+_PASS_LOCK = threading.Lock()   # (prune_mirror: one synchronous pass at a time in this process)
+
+
+def _pruner_note(cache_dir, n):
+    """A root process published n bytes to cache_dir's mirror: its pruner's credit (registered whatever: the credit
+    is kept), and the pruner started when no host started it (AUTO_PRUNE)."""
+    with _REG_LOCK:
+        p = _pruners.get(cache_dir)
+        if p is None:
+            p = _pruners[cache_dir] = _Pruner(cache_dir)
+        p.note(n)
+        if p.thread is None and AUTO_PRUNE:
+            p.start()
+
+
+def start_pruner(cache_dir):
+    """Start cache_dir's mirror pruner in this root process (every pool host calls this: its main may never write to
+    the mirror, its workers only signal); its first step is the start-time prune. None in a pool worker or without a
+    mirror. Idempotent."""
+    import multiprocessing
+    if MIRROR_MB <= 0 or multiprocessing.parent_process() is not None:
+        return None
+    with _REG_LOCK:
+        p = _pruners.get(cache_dir)
+        if p is None:
+            p = _pruners[cache_dir] = _Pruner(cache_dir)
+        p.start()
+    return p
+
+
+def stop_pruner(cache_dir=None, timeout=2.0):
+    """Stop cache_dir's pruner (every one with None): told to stop and joined for at most timeout seconds in all
+    (a pass blocked in the file system is left to finish: the thread is a daemon; its descriptor is closed by the
+    thread alone, never under it)."""
+    with _REG_LOCK:
+        ps = list(_pruners.values()) if cache_dir is None else [_pruners.get(cache_dir)]
+        for p in ps:
+            if p is not None:
+                _pruners.pop(p.cache_dir, None)
+    deadline = time.monotonic() + timeout
+    for p in ps:
+        if p is None:
+            continue
+        p.stop.set()
+        p._wake.set()
+        t = p.thread
+        if t is not None and t is not threading.current_thread():
+            t.join(max(0.0, deadline - time.monotonic()))
+
+
+_carry_lock = threading.Lock()
+_carry = [0, True]              # (bytes not yet signalled, the first note of this process)
+
+
+def _signal_reset():
+    global _carry_lock, _carry
+    _carry_lock = threading.Lock()
+    _carry = [0, True]
+
+
+def _grew_open(path):
+    """A descriptor appending to the signal file path, created if absent; never through a link, never blocking (a
+    FIFO there: ENXIO). Windows: FILE_APPEND_DATA only, the link's own (OPEN_REPARSE_POINT)."""
+    if os.name != "nt":
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+                       | getattr(os, "O_CLOEXEC", 0), 0o644)
+    k32 = getattr(revisitpack, "_k32", None)
+    if k32 is None:
+        raise OSError(errno.ENOSYS, "no kernel32", path)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    # (FILE_APPEND_DATA, FILE_SHARE_READ | WRITE | DELETE, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL |
+    # FILE_FLAG_OPEN_REPARSE_POINT)
+    h = k32.CreateFileW(path, 0x0004, 0x7, None, 4, 0x80 | 0x00200000, None)
+    if h is None or h == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return msvcrt.open_osfhandle(h, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        k32.CloseHandle(wintypes.HANDLE(h))
+        raise
+
+
+def _signal(root_path, nbytes):
+    """A pool worker's note of nbytes published to the mirror at root_path: one byte appended to root_path/.grew per
+    SIGNAL_UNIT (the rest carried; the process's first note always one at least: a one-job worker), at most 4096 at
+    once. Only to a regular file with one link; every error swallowed, the carry kept for the next note."""
+    with _carry_lock:
+        _carry[0] += nbytes
+        k = _carry[0] // SIGNAL_UNIT
+        n = min(4096, max(1, k) if _carry[1] else k)
+        if n <= 0:
+            return
+        try:
+            fd = _grew_open(os.path.join(root_path, ".grew"))
+        except OSError:
+            return
+        try:
+            st = os.fstat(fd)
+            if not _regular(st) or st.st_nlink != 1:
+                return
+            os.write(fd, b"\0" * int(n))
+        except OSError:
+            return
+        finally:
+            os.close(fd)
+        _carry[0] = max(0, _carry[0] - n * SIGNAL_UNIT)
+        _carry[1] = False
+
+
+def _after_fork():
+    """A forked child (a pool worker): its own carry and locks; the parent's pruners are not its own."""
+    global _REG_LOCK, _PASS_LOCK
+    _signal_reset()
+    _REG_LOCK = threading.Lock()
+    _PASS_LOCK = threading.Lock()
+    _pruners.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 def prune_mirror(cache_dir):
-    """The uncompressed mirror cut back to 80 % of MIRROR_MB when over it, the least recently read folders first
-    (subtracting only the bytes really unlinked). The walk holds the lease (_mirror_claim, taken whatever: earthd's
-    start prune and the walk of a claim already won), renewed as it goes, and only a finished walk makes the
-    completion stamp (.pruned) that holds the other processes' runtime walks off for MIRROR_PRUNE_S. A mirror root
-    that is itself a link is never walked. The folders evicted."""
-    root = os.path.join(cache_dir, "mapdata-mirror")
-    try:
-        os.makedirs(root, exist_ok=True)
-    except OSError:
-        pass
-    if _is_link(root):      # (a linked mirror is never walked: nothing outside the real mirror tree listed or deleted)
-        return 0
-    lease = _Lease(root, _mirror_claim(root, force=True)[1])
-    try:
-        removed, finished = _prune_mirror_walk(root, lease)
-        if finished:
-            _stamp_done(root)
-        return removed
-    except _MirrorExit:
-        return 0
-    finally:
-        lease.release()
+    """One synchronous pruning pass over cache_dir's mirror in this process (the CLI, tests): its asides swept, and
+    cut back to 80 % of MIRROR_MB when over it, the least recently read entries first. The folders evicted."""
+    with _PASS_LOCK:
+        r = _Root(cache_dir)
+        try:
+            return _pass(r)[0]
+        finally:
+            r.close()
 
-
-def _prune_mirror_walk(root, lease):
-    """prune_mirror's walk and evictions: (the folders evicted, the walk finished without a failure)."""
-    entries, total, failed = _walk_mirror(root, lease)
-    cap = MIRROR_MB * 1e6
-    target = goal = 0.8 * cap
-    removed = locked = 0
-    if total > cap:
-        for mt, n, rel in sorted(entries):
-            if total <= goal:
-                break
-            lease.beat()
-            freed, state, _ = _evict(root, rel, mt)
-            total -= freed
-            if state == "gone":
-                removed += 1
-            elif state == "kept":
-                locked += max(0, n - freed)
-                if locked > target and goal < cap:
-                    # (entries Windows will not delete past the target alone: cut back to the cap, never every
-                    # other entry, the newest too)
-                    goal = cap
-                    _log_once("locked", "mapdata mirror: %.0f MB in use past the %.0f MB target: cut to the cap",
-                              locked / 1e6, target / 1e6)
-    return removed, not failed
 
 # --- CLI ------------------------------------------------------------------------------------------
 LANDCOVER_RGB = {0: (255, 255, 255), 10: (0, 100, 0), 20: (255, 187, 34), 30: (255, 255, 76), 40: (240, 150, 255),
