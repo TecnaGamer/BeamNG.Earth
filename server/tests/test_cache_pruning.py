@@ -816,5 +816,306 @@ class MirrorWalkErrorTest(unittest.TestCase):
             self.assertFalse((mroot / "14" / "a").exists())
 
 
+
+def _note_now(md):
+    """md's next _mirror_note walks (a process's first write: the class's counters as a new process has them)."""
+    mapdata.MapData._mirror_written = mapdata.MIRROR_MB * 1e6
+    mapdata.MapData._mirror_pruned = -1e9
+    mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
+
+
+def _child_walk(td, slow, grace):
+    """A pool worker's last job: a write that triggers a prune, then the process's normal end (its walk on a
+    thread, each folder's listing slowed down)."""
+    mapdata._EXIT_GRACE_S = grace
+    real = os.scandir
+
+    def scandir(p="."):
+        time.sleep(slow)
+        return real(p)
+    os.scandir = scandir
+    md = object.__new__(mapdata.MapData)
+    md.cache_dir = td
+    _note_now(md)
+    md._mirror_note(1)
+
+
+class MirrorThreadTest(unittest.TestCase):
+    def _layer(self, td):
+        md = object.__new__(mapdata.MapData)
+        md.cache_dir = td
+        lay = os.path.join(td, "mapdata", "1", "2", "3", "dem.npz")
+        os.makedirs(os.path.dirname(lay))
+        with open(lay, "wb") as f:
+            f.write(b"x")
+        return md, lay
+
+    def test_thread_start_failure_keeps_the_load_and_the_credit(self):
+        # (spec test 8; Codex r2 P2: RuntimeError("can't start new thread") escaped layer_arrays after a good load)
+        import numpy as np
+        with tempfile.TemporaryDirectory() as td:
+            md, lay = self._layer(td)
+            arrays = {"provenance": np.array([1], np.int32), "z": np.arange(50000, dtype=np.int32)}
+            with mock.patch.object(mapdata.MapData, "_mirror_written", 0.0), \
+                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
+                    mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True), \
+                    mock.patch("threading.Thread") as th_cls:
+                th_cls.return_value.start.side_effect = RuntimeError("can't start new thread")
+                _note_now(md)
+                got = md._mirrored(None, "dem", lay, arrays)
+                np.testing.assert_array_equal(got["z"], arrays["z"])
+                self.assertGreaterEqual(mapdata.MapData._mirror_written, mapdata.MIRROR_MB * 1e6 / 8, "credit kept")
+                self.assertLessEqual(mapdata.MapData._mirror_wait, 1.0, "tried again soon")
+            self.assertFalse((Path(td) / "mapdata-mirror" / ".pruning").exists(), "no lease left")
+
+    def _fork(self):
+        import multiprocessing
+        try:
+            return multiprocessing.get_context("fork")
+        except ValueError:
+            self.skipTest("no fork")
+
+    def _folders(self, td, n):
+        for i in range(n):
+            d = Path(td) / "mapdata-mirror" / "14" / str(i)
+            d.mkdir(parents=True)
+            (d / "ok").write_text(PACK_OK, encoding="ascii")
+
+    def test_worker_walk_finishes_before_the_worker_exits(self):
+        # (spec test 9; Codex r2 P2: a pool worker rotated out before its daemon thread's walk finished, so each
+        # rotation dropped the walk it had claimed. A worker's walk thread is not a daemon: a normal exit joins it.)
+        ctx = self._fork()
+        with tempfile.TemporaryDirectory() as td:
+            self._folders(td, 8)
+            p = ctx.Process(target=_child_walk, args=(td, 0.05, 5.0))
+            p.start()
+            p.join(30)
+            self.assertEqual(p.exitcode, 0)
+            root = Path(td) / "mapdata-mirror"
+            self.assertTrue((root / ".pruned").exists(), "the walk finished")
+            self.assertFalse((root / ".pruning").exists())
+
+    def test_worker_walk_is_bounded_once_the_worker_exits(self):
+        # (design review R3: a non-daemon walk on a slow or hung disk held a retired worker, and the pools' and the
+        # server's exits waited on it. Once the main thread is gone the walk stops after _EXIT_GRACE_S: the lease
+        # released, no stamp.)
+        ctx = self._fork()
+        with tempfile.TemporaryDirectory() as td:
+            self._folders(td, 100)
+            t0 = time.monotonic()
+            p = ctx.Process(target=_child_walk, args=(td, 0.1, 0.3))     # a 10 s walk
+            p.start()
+            p.join(20)
+            took = time.monotonic() - t0
+            self.assertFalse(p.is_alive())
+            self.assertLess(took, 5.0, "the worker's exit waited the grace, not the walk")
+            root = Path(td) / "mapdata-mirror"
+            self.assertFalse((root / ".pruned").exists(), "an unfinished walk leaves no stamp")
+            self.assertFalse((root / ".pruning").exists(), "the lease released at once")
+
+
+class MirrorWriterTest(unittest.TestCase):
+    """Writers replace a folder with the same ok-last eviction (mapdata.mirror_clear), never rmtree."""
+
+    def _layer(self, td):
+        md, lay = MirrorThreadTest._layer(self, td)
+        return md, lay, Path(md._mirror_dir(lay))
+
+    def _arrays(self):
+        import numpy as np
+        return {"provenance": np.array([1], np.int32), "z": np.arange(100000, dtype=np.int32)}
+
+    def _old(self, d, extra=(), ok=True):
+        d.mkdir(parents=True)
+        (d / mapdata.PACK_FILE).write_bytes(b"o" * 1000)
+        if ok:
+            (d / "ok").write_text("1 1\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
+        for n in extra:
+            (d / n).write_bytes(b"f")
+
+    def _mirror(self, md, lay):
+        with mock.patch.object(md, "_mirror_note"):
+            return md._mirrored(None, "dem", lay, self._arrays())
+
+    def _tmps(self, d):
+        return [n for n in os.listdir(d.parent) if n.endswith(".tmp")]
+
+    def test_writer_over_a_locked_old_pack_keeps_its_ok(self):
+        # (spec test 11; design: the writer's rmtree removed ok (first) and failed on the mapped pack: a markerless
+        # folder from the write path)
+        import numpy as np
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            md, lay, d = self._layer(td)
+            self._old(d)
+            with _locked(d / mapdata.PACK_FILE):
+                got = self._mirror(md, lay)
+            np.testing.assert_array_equal(got["z"], self._arrays()["z"])
+            self.assertTrue((d / "ok").read_text().startswith("1 1"), "the old ok kept: counted, evicted later")
+            self.assertTrue((d / mapdata.PACK_FILE).exists())
+            self.assertEqual(self._tmps(d), [])
+
+    def test_writer_over_a_foreign_file_or_a_markerless_folder_publishes(self):
+        # (design review: an allowlist in the writer's eviction left a folder with any other name in it for good,
+        # and the writer dropped its tmp on every load of that cell; and an old markerless pack.bin folder)
+        for case in ("foreign", "markerless"):
+            with self.subTest(case), tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                md, lay, d = self._layer(td)
+                self._old(d, extra=("notes.txt",) if case == "foreign" else (), ok=case == "foreign")
+                self._mirror(md, lay)
+                self.assertEqual((d / "ok").read_text().split("\n")[0], md._stamp(lay))
+                self.assertFalse((d / "notes.txt").exists())
+                self.assertEqual(self._tmps(d), [])
+
+    def _dec(self, td):
+        d = Path(td) / "mapdata-mirror" / "1" / "2" / "3" / "roads.dec"
+        d.mkdir(parents=True)
+        (d / roadlayercache.BLOB).write_bytes(b"o" * 100)
+        (d / "ok").write_text("old\n{}", encoding="utf-8")
+        return d
+
+    def test_road_layer_writer_over_a_locked_old_blob_keeps_its_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            d = self._dec(td)
+            with _locked(d / roadlayercache.BLOB):
+                self.assertEqual(roadlayercache._write(str(d), "new", [], b"abc", {}), 0)
+            self.assertTrue(roadlayercache.has(str(d), "old"))
+            self.assertEqual(self._tmps(d), [])
+
+    def test_road_layer_writer_over_a_foreign_file_publishes(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            d = self._dec(td)
+            (d / "Thumbs.db").write_bytes(b"t")
+            self.assertGreater(roadlayercache._write(str(d), "new", [], b"abc", {}), 0)
+            self.assertTrue(roadlayercache.has(str(d), "new"))
+            self.assertFalse((d / "Thumbs.db").exists())
+
+    def test_lane_graph_writer_over_a_foreign_file_publishes(self):
+        import roadsurf3
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            d = Path(td) / "mapdata-mirror" / "1" / "2" / "3" / "roads.lanes"
+            d.mkdir(parents=True)
+            (d / "ok").write_text("old\n{}", encoding="utf-8")
+            (d / "desktop.ini").write_bytes(b"t")
+
+            class Md:
+                def roads_product_dir(self, key, name):
+                    return str(d)
+
+                def roads_stamp(self, cell):
+                    return "s"
+
+                def roads_complete(self, k, f):
+                    return True
+            roadsurf3._disk_store(Md(), "k", "new", {"g": 1}, [("c", object())])
+            self.assertTrue((d / "ok").read_text().startswith("new\n"))
+            self.assertFalse((d / "desktop.ini").exists())
+
+
+@unittest.skipUnless(os.name == "nt", "Windows: a real mapping, junctions and the directory pin (the Windows PC)")
+class MirrorWindowsTest(unittest.TestCase):
+    def _entry(self, d, mt, nbytes=70000):
+        import numpy as np
+        d.mkdir(parents=True)
+        hdr, _ = mapdata._pack(str(d / mapdata.PACK_FILE), {"big": np.zeros(nbytes, np.uint8)})
+        (d / "ok").write_text("0 0\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
+        os.utime(d / "ok", (mt, mt))
+        return hdr
+
+    def test_mapped_pack_keeps_its_entry_until_unmapped(self):
+        # (F6, design review T12: a really mapped pack. Whether NTFS deletes it is the open question; either way
+        # never a pack without its ok, and it goes once unmapped)
+        import gc
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                hdr = self._entry(mroot / "a", 1000.0)
+                self._entry(mroot / "b", 2000.0)
+                view = mapdata._unpack(str(mroot / "a" / mapdata.PACK_FILE), hdr)
+                mapdata.prune_mirror(td)
+                ok, pack = (mroot / "a" / "ok").exists(), (mroot / "a" / mapdata.PACK_FILE).exists()
+                print(f"\nF6: delete of a mapped pack.bin {'refused' if pack else 'done'}", file=sys.stderr)
+                self.assertEqual(ok, pack, "never a pack without its ok")
+                del view
+                gc.collect()
+                self._entry(mroot / "c", 3000.0)
+                mapdata.prune_mirror(td)
+            self.assertFalse((mroot / "a").exists())
+
+    def _junction(self, target, link):
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+
+    def _outside(self, td, mt):
+        out = Path(td) / "outside"
+        out.mkdir()
+        (out / mapdata.PACK_FILE).write_bytes(b"p" * 100)
+        (out / "notes.txt").write_bytes(b"n")
+        (out / "ok").write_text("0 0\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
+        os.utime(out / "ok", (mt, mt))
+        return out
+
+    def test_junction_is_never_walked(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            out = self._outside(td, 500.0)
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(mroot / "14" / "a", 1000.0)
+                self._junction(out, mroot / "14" / "j")
+                mapdata.prune_mirror(td)
+            self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE])
+            self.assertFalse((mroot / "14" / "a").exists())
+
+    def test_entry_swapped_for_a_junction_after_the_walk(self):
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(mroot / "a", 1000.0)
+                out = self._outside(td, 1000.0)
+
+                def swap():
+                    shutil.rmtree(mroot / "a")
+                    self._junction(out, mroot / "a")
+                with _after_walk(swap):
+                    mapdata.prune_mirror(td)
+            self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE])
+
+    def test_case_variants_of_the_mirror_names(self):
+        # (design review: readers open d/ok case-insensitively; a case-sensitive allowlist unlinked 'OK' and left
+        # 'Pack.bin', markerless)
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            d = mroot / "a"
+            d.mkdir(parents=True)
+            (d / "Pack.bin").write_bytes(b"x" * 60000)
+            (d / "OK").write_text("0 0\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                mapdata.prune_mirror(td)
+            self.assertFalse(d.exists())
+
+    def test_directory_pin_blocks_a_writer_during_eviction(self):
+        # (design review R1 fix (a): the entry folder held without FILE_SHARE_DELETE for the eviction; a writer's
+        # clear of it cannot remove the folder, so it cannot rename its tmp over a half-evicted entry)
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "mapdata-mirror"
+            e = mroot / "a"
+            got = []
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(e, 1000.0)
+
+                def fn(t, do):
+                    r = do()
+                    if t == str(e / mapdata.PACK_FILE) and not got:
+                        got.append(mapdata.mirror_clear(str(e)))
+                    return r
+                with _unlink_hook(fn):
+                    mapdata.prune_mirror(td)
+            self.assertEqual(got, [False], "the writer's clear refused while the pruner held the folder")
+
+
 if __name__ == "__main__":
     unittest.main()
