@@ -87,9 +87,16 @@ def wanted(tier, compact, v2_on, road_slots, order=""):
     return None
 
 
-def roads_first_lanes():
-    """The roads-first pool's lanes (RoadsFirstLanes: a grace, no first jump at once, no aging, the low turn)."""
-    return RoadsFirstLanes()
+def roads_first_lanes(dead=None):
+    """The roads-first pool's lanes (RoadsFirstLanes: a grace, no first jump at once, no aging, the low turn; dead:
+    see RoadsFirstLanes)."""
+    return RoadsFirstLanes(dead=dead)
+
+
+def _queued_cancelled(item):
+    """A ClassedSlotPool queue item (fut, fn, args, kwargs, make_args, where): its future cancelled while it waited
+    (Future.cancelled(): a read, it notifies nothing and never sets a live job running)."""
+    return item[0].cancelled()
 
 
 class Lanes:
@@ -203,14 +210,24 @@ class RoadsFirstLanes(Lanes):
     while an eligible low job waited (counted since the last low start, normal starts between them included), that
     low job starts next; without it each trees batch's end opened another soon start ahead of it, and a stale
     prebuild could wait for ever under a stream of road tiles and trees batches (dev's SlotPool: one FIFO, so it
-    went first). Normal jobs keep their priority over both."""
+    went first). Normal jobs keep their priority over both.
+    dead (Codex D6 r2 P2): item -> true when its job was cancelled while it waited (a pure read: the pool's
+    _queued_cancelled). A dead normal head is no road tile waiting: _choose takes it out first, through pick's alive
+    as Lanes.pick takes out any dead entry it reaches (the pool's alive is set_running_or_notify_cancel: the cancelled
+    future notified, nothing counted), then reads the rules; before, it stayed until the normal lane was chosen and
+    meanwhile held off the low turn and the soon start with no road waiting (a road tile cancelled each cycle starved
+    the prebuild). The only change for such a job: it is notified at the next pick instead of at a later one. Dead
+    soon or low heads need nothing: they matter only when their own lane is chosen, and then pick takes them out (a
+    dead eligible low head can count one soon start toward the low turn: the next live low job's turn comes sooner,
+    normal jobs still first). None: no such read (pick's alive alone, as before)."""
 
-    def __init__(self, soon_every=SOON_EVERY, grace_s=GRACE_S, low_turn=LOW_TURN):
+    def __init__(self, soon_every=SOON_EVERY, grace_s=GRACE_S, low_turn=LOW_TURN, dead=None):
         super().__init__(age_s=float("inf"), soon_every=soon_every)
         self.grace_s = float(grace_s)
         self.low_turn = int(low_turn)
         self.since_soon = 0             # (R2: no jump before soon_every normal starts)
         self.soon_over_low = 0          # (soon starts with no normal job waiting over an eligible low job)
+        self.dead = dead
 
     def due(self, now):
         """When the first waiting low or soon job still inside its grace becomes eligible; None when none is."""
@@ -222,6 +239,8 @@ class RoadsFirstLanes(Lanes):
 
     def _choose(self, now):
         normal, low, soon = self._q[NORMAL], self._q[LOW], self._q[SOON]
+        if normal and self.dead is not None and self.dead(normal[0][0]):
+            return normal, NORMAL   # (a cancelled road tile at the head: pick takes it out, alive false; then again)
         g = self.grace_s                # (eligible: the same sum as due's, no gap between the two)
         low_ok = bool(low) and now >= low[0][1] + g
         soon_in = bool(soon) and now >= soon[0][1] + g
@@ -238,13 +257,16 @@ class RoadsFirstLanes(Lanes):
         return None, None
 
     def pick(self, now, alive=None):
+        if alive is None and self.dead is not None:
+            alive = lambda it: not self.dead(it)    # noqa: E731 (a dead head is never started, notified or not)
         got = super().pick(now, alive)
         if got is not None:
             how = got[1]
             if how == LOW:
                 self.soon_over_low = 0
             elif how == "soon" and not self._q[NORMAL]:
-                # (the queues as _choose saw them: the pop was from the soon lane, dead entries before it)
+                # (the queues as _choose saw them: the pop was from the soon lane, dead entries before it; the
+                # normal lane's head live or none: a dead one was taken out before)
                 low = self._q[LOW]
                 if low and now >= low[0][1] + self.grace_s:
                     self.soon_over_low += 1
@@ -370,5 +392,6 @@ class RoadsFirstSlotPool(ClassedSlotPool):
     submit_far = None
 
     def __init__(self, sched, name, n, *args, clock=time.monotonic, **kwargs):
-        super().__init__(sched, name, n, *args, clock=clock, lanes=roads_first_lanes(), **kwargs)
+        super().__init__(sched, name, n, *args, clock=clock, lanes=roads_first_lanes(dead=_queued_cancelled),
+                         **kwargs)
 
