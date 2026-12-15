@@ -70,6 +70,18 @@ class RequireTest(unittest.TestCase):
                     with self.assertRaisesRegex(fast.NativeMissing, "species interface"):
                         fast.require_far_lease("the world server")
 
+    def test_shipped_binary_checks_use_the_startup_guard(self):
+        """Codex slice B r1 P2: the checked-in binary's preflight (quality.yml runs test_shipped_kernel_meets_server_calls
+        before rebuilding) and the quality gate checked fast.require only: a species-less 702 passed them, though the
+        server refuses it at start (require_far_lease). Both use the startup guard now."""
+        stale = types.SimpleNamespace(VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=fast.FAR_LEASE_ABI,
+                                      road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2)
+        with mock.patch.object(fast, "_ef", stale), self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+            self.test_shipped_kernel_meets_server_calls()
+        gate = (Path(fast.__file__).parents[1] / "tools" / "quality_gate.py").read_text(encoding="utf-8")
+        self.assertIn('fast.require_far_lease("quality gate")', gate)
+        self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
+
     def test_lib_rs_names_species_abi_and_702(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"

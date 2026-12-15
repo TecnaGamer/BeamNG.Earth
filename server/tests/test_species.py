@@ -9,7 +9,9 @@ of BOTH platforms (the same bits on Linux and Windows: GitHub #1169); a binary o
 here, only an older one skips."""
 import hashlib
 import os
+import subprocess
 import sys
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -183,7 +185,9 @@ class SpeciesTest(unittest.TestCase):
     def test_short_koppen_reply_is_a_value_error(self):
         # (P3: a reply shorter than the candidates panicked: PanicException, not an error the caller can handle)
         n = 8
-        args = (np.zeros(n, np.uint8), np.full(n, 5.0), np.full(n, 10.0), np.full(n, 0.0), np.full(n, 10, np.uint8),
+        # (group, lat, lon, lcls, coast, u: coast_palms' six arrays before the callback; Codex slice B r1 P2: an
+        # eighth argument made this a TypeError before the kernel ran)
+        args = (np.zeros(n, np.uint8), np.full(n, 5.0), np.full(n, 10.0), np.full(n, 10, np.uint8),
                 np.ones(n, bool), np.zeros(n))
         with self.assertRaisesRegex(ValueError, "coast_palms"):
             fast._ef.coast_palms(*args, lambda a, b: np.ones(len(a) - 1, np.int64))
@@ -212,6 +216,136 @@ class SpeciesTest(unittest.TestCase):
             return np.ascontiguousarray(_pick(9, len(la), range(0, 31)), np.int64)
         self.check("coast_palms", fast._ef.coast_palms(g, a["lat"], a["lon"], a["lcls"], a["u_snag"] < 0.2,
                                                        a["u_palm"], koppen))
+
+    def test_any_memory_order_reads_the_same(self):
+        """Codex slice B r1 P2: a Fortran-order genus array (a valid (n, 7) array) was read in memory order, its rows
+        misread (one tree's spruce another's pine); a strided view was refused. Any layout reads the logical values."""
+        a = _inputs(5)
+        want = fast._ef.species_groups(**a)
+        f = dict(a, treegenus=np.asfortranarray(a["treegenus"]))
+        np.testing.assert_array_equal(fast._ef.species_groups(**f), want, "Fortran-order treegenus")
+        s = dict(a, lat=np.repeat(a["lat"], 2)[::2], u_conifer=np.repeat(a["u_conifer"], 2)[::2])
+        self.assertFalse(s["lat"].flags.c_contiguous)
+        np.testing.assert_array_equal(fast._ef.species_groups(**s), want, "strided views")
+        # (Codex's witness: two European conifers, all Picea, u_conifer 0.5: spruces both, whatever the layout)
+        b = _args(11, np.full(2, 60.0), np.full(2, 20.0), elev_on=False, stand_on=False)
+        tg = np.zeros((2, 7))
+        tg[:, 1] = 1.0
+        b.update(group=np.full(2, 1, np.uint8), lcls=np.full(2, 10, np.uint8), koppen=np.full(2, 26, np.int64),
+                 u_conifer=np.full(2, 0.5), u_snag=np.ones(2), eco_raw=np.zeros(2, np.int64),
+                 eco=np.zeros(2, np.int64), treegenus=tg)
+        c_order = fast._ef.species_groups(**b)
+        np.testing.assert_array_equal(fast._ef.species_groups(**dict(b, treegenus=np.asfortranarray(tg))), c_order)
+
+    def test_odd_bool_bytes_read_as_true(self):
+        """Codex slice B r1 P2: numpy's bool arrays can hold bytes other than 0 and 1 (a view over uint8): numpy
+        counts them true; Rust's bool cannot hold them (undefined behaviour). The kernels read any nonzero byte as
+        true: the inputs (open_, is_tree, coast) and the sea callback's reply."""
+        raw = np.array([0, 2, 255, 1, 128, 0, 64, 3], np.uint8)
+        odd, norm = raw.view(bool), raw != 0
+        n = raw.size
+        g = np.full(n, 0, np.uint8)
+        np.testing.assert_array_equal(fast._ef.open_groups(g, odd), fast._ef.open_groups(g, norm))
+        share, h = np.full(n, 0.5), np.linspace(2.0, 30.0, n)
+        np.testing.assert_array_equal(fast._ef.conifer_odds(share, h, odd), fast._ef.conifer_odds(share, h, norm))
+        cp = (np.zeros(n, np.uint8), np.full(n, 5.0), np.full(n, 10.0), np.full(n, 10, np.uint8))
+
+        def kop(a, b):
+            return np.ones(len(a), np.int64)
+        np.testing.assert_array_equal(fast._ef.coast_palms(*cp, odd, np.zeros(n), kop),
+                                      fast._ef.coast_palms(*cp, norm, np.zeros(n), kop))
+        self.assertEqual(fast._ef.coast_palms(*cp, odd, np.zeros(n), kop).tolist(),
+                         [5 if b else 0 for b in norm], "every nonzero byte a coast")
+        a = _inputs(6)
+
+        def sea_odd(lat, lon, deg):
+            return np.where(_sea(lat, lon, deg), 2, 0).astype(np.uint8).view(bool)
+        np.testing.assert_array_equal(fast._ef.species_groups(**dict(a, sea=sea_odd)), fast._ef.species_groups(**a))
+
+    def _isolated(self, body):
+        """Run body in a Python of its own: a kernel that aborts the process (a panic inside numpy's extern "C" borrow
+        release, a failed allocation) shows here as a nonzero exit, not as the end of this test run. Returns stdout."""
+        here = Path(__file__).resolve().parent
+        code = ("import sys, warnings\n"
+                f"sys.path[:0] = [{str(here.parent)!r}, {str(here)!r}]\n"
+                "warnings.simplefilter('ignore')\n"
+                "import numpy as np\nimport fast\nimport test_species as T\nef = fast._ef\n") + textwrap.dedent(body)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300,
+                           cwd=str(here.parent))
+        self.assertEqual(r.returncode, 0, f"the kernel's process ended with {r.returncode}: {r.stderr[-3000:]}")
+        return r.stdout
+
+    def test_callback_changing_an_input_array(self):
+        """Codex slice B r1 P1: the kernels held numpy borrows of their inputs while the Python callbacks ran; a
+        callback that changes a borrowed array's dtype in place (its strides 8 -> 1) made the borrow's release miss
+        its key: a panic inside numpy's extern "C" release, the process aborted. The kernels own copies of their
+        inputs before any callback: the callback's change neither aborts nor changes the result."""
+        out = self._isolated("""
+            n = 8
+            u = np.zeros(n)
+            def koppen(a, b):
+                u.dtype = np.uint8              # (the caller's u, under the kernel)
+                return np.ones(len(a), np.int64)
+            g = ef.coast_palms(np.zeros(n, np.uint8), np.full(n, 5.0), np.full(n, 10.0), np.full(n, 10, np.uint8),
+                               np.ones(n, bool), u, koppen)
+            print("coast_palms", g.tolist())
+            lat, lon = 36.4141, 4.6262
+            a = T._args(7, np.full(1, lat), np.full(1, lon), elev_on=False)
+            a.update(group=np.zeros(1, np.uint8), lcls=np.full(1, 50, np.uint8), koppen=np.full(1, 8, np.int64),
+                     u_palm=np.full(1, 0.12), eco_raw=np.zeros(1, np.int64), eco=np.zeros(1, np.int64),
+                     bio=np.full(1, 4, np.int64), realm=np.full(1, 5, np.int64))
+            want = ef.species_groups(**a).tolist()
+            calls = []
+            def sea(la, lo, deg):
+                calls.append(deg)
+                for k in ("lat", "u_palm", "group", "koppen", "treegenus"):
+                    a[k].dtype = np.uint8       # (every input the kernel reads after the callback)
+                return T._sea(la, lo, deg)
+            a["sea"] = sea
+            got = ef.species_groups(**a).tolist()
+            print("species_groups", got == want, len(calls) > 0)
+        """)
+        self.assertIn("coast_palms " + str([5] * 8), out)
+        self.assertIn("species_groups True True", out)
+
+    def test_huge_id_sequences_are_refused(self):
+        """Codex slice B r1 P1: north_ids and eco_sets were converted by PyO3's Vec extraction, which reserves the
+        sequence's reported length first: a 48-byte Python object claiming 2**57 items asked for an exbibyte (the
+        process aborts on the failed allocation). The ID lists are bounded lists or tuples: anything else, or longer,
+        is a TypeError or ValueError before any allocation."""
+        out = self._isolated("""
+            class Huge:
+                def __len__(self):
+                    return 1 << 57
+                def __getitem__(self, i):
+                    if i >= (1 << 57):
+                        raise IndexError(i)
+                    return 0
+            a = T._inputs(3)
+            n = 50
+            a = {k: (v[:n] if isinstance(v, np.ndarray) else v) for k, v in a.items()}
+            calls = {
+                "conifer_share Huge": lambda: ef.conifer_share(a["conifer_grid"], a["lat"], a["lon"], a["eco_raw"],
+                                                               Huge()),
+                "conifer_share long": lambda: ef.conifer_share(a["conifer_grid"], a["lat"], a["lon"], a["eco_raw"],
+                                                               list(range(100000))),
+                "eco_sets inner Huge": lambda: ef.species_groups(**dict(a, eco_sets=[Huge(), [], [], []])),
+                "eco_sets outer Huge": lambda: ef.species_groups(**dict(a, eco_sets=Huge())),
+                "eco_sets long": lambda: ef.species_groups(**dict(a, eco_sets=[[1], [2], [3], list(range(100000))])),
+                "eco_sets three": lambda: ef.species_groups(**dict(a, eco_sets=[[1], [2], [3]])),
+            }
+            for name, call in calls.items():
+                try:
+                    call()
+                    print(name, "accepted")
+                except (TypeError, ValueError) as e:
+                    print(name, "refused", type(e).__name__)
+            print("tuples", ef.conifer_share(a["conifer_grid"], a["lat"], a["lon"], a["eco_raw"], (701, 702)).size)
+        """)
+        for name in ("conifer_share Huge", "conifer_share long", "eco_sets inner Huge", "eco_sets outer Huge",
+                     "eco_sets long", "eco_sets three"):
+            self.assertIn(name + " refused", out, out)
+        self.assertIn("tuples 50", out)
 
     def test_inputs_are_fixed(self):
         # (the hashes themselves: a change here, not in the rules, would move every digest above)
