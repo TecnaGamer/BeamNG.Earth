@@ -202,6 +202,12 @@ impl<'py> Sources<'py> {
         }
         if veg {
             ids.insert("climate:beck-kg".into());
+            // Australia's vegetation palettes (vegclass: NVIS) once the trees are shown there
+            if let Ok(cl) = py.import("climate") {
+                if cl.call_method1("in_australia", (lat, lon)).and_then(|v| v.is_truthy()).unwrap_or(false) {
+                    ids.insert("veg:nvis".into());
+                }
+            }
         }
         Ok(ids)
     }

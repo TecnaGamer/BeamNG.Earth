@@ -152,6 +152,7 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 |---|---|---|---|---|
 | GitHub (update check) | `raw.githubusercontent.com` | Checks a few times a day whether a newer version is out. | No update notice. | optional |
 | GitHub (one-click update) | `api.github.com`, `github.com` | Downloads the new version when you press the update button. | The update waits. | optional |
+| NVIS 7.0 vegetation raster (maintainers only) | `www.arcgis.com` | Downloads the Australian vegetation map when a maintainer rebuilds `server/data/au_mvg_v7.npz` (tools/build_au_vegetation.py, digest pinned); players never contact it. | The rebuild stops. | optional |
 | BeamNG.Earth server list | `earth.tgforever.net` | The BeamNG.Earth tab in BeamMP's server browser, when you open it or press Refresh. | The list stays empty. | optional |
 
 ## Data that comes with the app (no download)
