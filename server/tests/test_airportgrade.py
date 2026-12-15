@@ -868,7 +868,8 @@ class RunFileTest(unittest.TestCase):
 
     def test_every_caller_states_its_mode(self):
         """Static: no call of blockworker.init / init_late / _State / load_airports in server/ or tools/ passes a
-        literal True (or nothing, for load_airports) as its airports mode."""
+        literal True (or nothing, for _State and load_airports: Codex r5 P3, _State's default False taken silently)
+        as its airports mode. A call spreading *args / **kwargs is taken as stating it."""
         root = Path(__file__).resolve().parents[2]
         pos = {"init": 8, "init_late": 8, "_State": 6, "load_airports": 2}
         bad = []
@@ -889,7 +890,8 @@ class RunFileTest(unittest.TestCase):
                 arg = next((k.value for k in n.keywords if k.arg == "airports"), None)
                 if arg is None and len(n.args) > pos[name]:
                     arg = n.args[pos[name]]
-                if (arg is None and name == "load_airports") or (
+                spread = any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords)
+                if (arg is None and name in ("load_airports", "_State") and not spread) or (
                         isinstance(arg, ast.Constant) and arg.value is True):
                     bad.append(f"{f.relative_to(root)}:{n.lineno}")
         self.assertEqual(bad, [])
