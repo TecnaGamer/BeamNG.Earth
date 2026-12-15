@@ -53,6 +53,7 @@ class BaseRefreshBackoff(unittest.TestCase):
         self.during = {}                        # render index (from 0) -> called during that render (before its end)
         self.none_at = set()                    # render indexes back with no photo (a provider has no pixels yet)
         self.sent = []
+        self.args = []                          # each render's arguments (but the pool: whether it is the photo pool)
         anchor = NS(id=1)
         stale = getattr(earthd, "BaseStale", set)()
         s = NS(base_stale=stale, base_skipped=set(), base_pending={KEY: frozenset({GEN}), KEY2: frozenset({GEN})},
@@ -73,6 +74,7 @@ class BaseRefreshBackoff(unittest.TestCase):
             seq = self.pending[key]
             got = seq.pop(0) if len(seq) > 1 else seq[0]
             name = s.base_name(key, rev)
+            self.args.append((cx, cy, pool is s.photo_pool, list(photo), plain, rev, snow))
             i = len(self.renders)
             self.renders.append((self.clock.t, key, name, got))
             if i in self.during:
@@ -120,10 +122,12 @@ class BaseRefreshBackoff(unittest.TestCase):
 
     # --- the loop ---------------------------------------------------------------------------------------------------
     def test_no_progress_renders_at_most_twice(self):
-        """base_ready True and every render back with the same pending: 50 poses in 5 s, at most 2 renders (before:
-        one a pose)."""
+        """base_ready True and every render back with the same pending: 50 poses in 5 s, one render (at the first
+        pose: never none) and the next at 5 s (before: one a pose)."""
         self.run_for(4.9)
-        self.assertLessEqual(len(self.renders), 2, self.times())
+        self.assertEqual(self.times(), [0.0])
+        self.run_for(0.2)
+        self.assertEqual(self.times(), [0.0, 5.0])
         self.assertIn(KEY, self.s.base_stale, "the block stays stale: only its next try waits")
 
     def test_backoff_doubles_to_its_cap(self):
@@ -298,6 +302,122 @@ class BaseRefreshBackoff(unittest.TestCase):
         self.assertEqual(self.sent[-1]["base"], f"v/{name}")
         self.assertEqual([m["base"] for m in self.sent], [f"v/{n}" for _, _, n, _ in self.renders])
 
+
+    # --- Codex round 1 (2026-12-15) ---------------------------------------------------------------------------------
+    def test_rebuild_during_render_is_news(self):
+        """The block built again while it rendered (_hm_done put another hm entry in its place): the render was made
+        for the old one; no wait for the new entry after it (before: its first wait, 5 s)."""
+        self.during[1] = lambda: self.s.hm.__setitem__(KEY, {"base": "rebuilt"})
+        self.run_for(12.0, dt=1.0)
+        self.assertEqual(self.times()[:4], [0.0, 5.0, 6.0, 11.0], self.times())
+
+    def test_kept_copy_carries_no_wait(self):
+        """A version swap keeping the block (its hm entry copied, dict(old): baseRetryAt with it): the wait was the
+        old entry's, so the copy is not held by it (before: the wait dropped, its deadline left on the copy, the block
+        untried for the rest of it, news unseen)."""
+        self.run_for(36.0, dt=1.0)              # 0, 5, 15, 35: the next try at 75
+        old = self.s.hm[KEY]
+        self.assertEqual(old.get("baseRetryAt"), 1075.0)
+        self.s.hm[KEY] = dict(old)
+        self.run_for(2.0)
+        self.assertEqual(len(self.renders), 5, self.times())
+        self.assertLessEqual(self.times()[-1], 37.1, self.times())
+
+    def test_pending_changed_elsewhere_is_news(self):
+        """Another photo of the block (a rebuild's, _base_kept) set another pending set on it while it waits: news,
+        tried within a second (before: _base_kept's add was never news, the old wait kept)."""
+        self.run_for(6.0, dt=1.0)               # 0, 5: the next try at 15
+        earthd.Server._base_kept(self.s, self.s.anchors[1], 0.0, 0.0, {ROADS})
+        start = self.clock.t
+        self.run_for(1.5)                       # (back with GEN after ROADS: another set, tried again once more)
+        self.assertEqual(self.times(), [0.0, 5.0, 6.0, 6.1], self.times())
+        self.assertLessEqual(self.renders[2][0] - start, 1.1)
+
+    def test_same_pending_elsewhere_is_not_news(self):
+        """The same pending set again (the render's own re-mark, or another photo of it with the same): no news."""
+        self.run_for(6.0, dt=1.0)
+        earthd.Server._base_kept(self.s, self.s.anchors[1], 0.0, 0.0, {GEN})
+        self.run_for(8.0, dt=1.0)
+        self.assertEqual(self.times(), [0.0, 5.0], self.times())
+
+    def test_news_at_the_deadline_starts_over(self):
+        """The size changed just before the wait ran out (after the last probe): the render at the deadline is the new
+        size's, and the next one back with the same pending waits BASE_BACKOFF_S, not the old wait doubled."""
+        self.run_for(75.0, dt=1.0)              # 0, 5, 15, 35; probed at 74; due at 75
+        earthd.Server.set_base_px(self.s, 2048)
+        self.run_for(10.0, dt=1.0)
+        self.assertEqual(self.times(), [0.0, 5.0, 15.0, 35.0, 75.0, 80.0], self.times())
+
+    def test_size_alone_during_render_is_news(self):
+        """The photo size changed during a render with no mark (the size compared on its own, not through the marks
+        set_base_px also makes): no wait set by that render (looked at before any probe could end one), made again
+        at the next pose; the one after it at the new size waits."""
+        def resize():
+            self.s.base_px = 2048
+        self.during[1] = resize
+        self.run_for(5.1)                       # the render at 5.0 its last pose
+        self.assertEqual(self.times(), [0.0, 5.0])
+        self.assertNotIn("baseRetryAt", self.s.hm[KEY])
+        self.assertNotIn(KEY, self.s.base_backoff)
+        self.run_for(6.0)
+        self.assertEqual(self.times(), [0.0, 5.0, 5.1, 10.1], self.times())
+
+    def test_size_alone_while_waiting_is_news(self):
+        self.run_for(36.0, dt=1.0)              # the next try at 75
+        self.s.base_px = 2048
+        start = self.clock.t
+        self.run_for(1.5)
+        self.assertEqual(len(self.renders), 5, self.times())
+        self.assertLessEqual(self.renders[-1][0] - start, 1.1)
+
+    def test_messages_and_renders_as_without_the_wait(self):
+        """The renders' arguments, the block_base messages, the block's base and base_pending: the same, render for
+        render, as with no wait at all (the probe and the wait patched out): the wait only spaces them."""
+        self.run_for(16.0)                      # renders at 0, 5, 15
+        got = (list(self.args), list(self.sent), self.s.hm[KEY]["base"], self.s.base_pending[KEY])
+        self.assertEqual(len(got[0]), 3)
+        self.setUp()
+        with mock.patch.object(earthd.Connection, "_base_backoff_after", lambda *a: None), \
+                mock.patch.object(earthd.Connection, "_base_backoff_probe", lambda *a: None):
+            self.run_for(0.3)
+        self.assertEqual((self.args, self.sent, self.s.hm[KEY]["base"], self.s.base_pending[KEY]), got)
+
+
+class BaseStaleOrder(unittest.TestCase):
+    """BaseStale's two steps (the set, the marks) in an order that never leaves a mark without its block: a discard
+    (the executor) between an add's two steps (the event loop), or an add between a discard's."""
+    class Hook(dict):
+        """The marks, running fn once: just before a mark is set, or just after one is popped."""
+        def __init__(self, on, fn):
+            super().__init__()
+            self.on, self.fn = on, fn
+
+        def _fire(self, op):
+            if self.on == op and self.fn is not None:
+                fn, self.fn = self.fn, None
+                fn()
+
+        def __setitem__(self, k, v):
+            self._fire("set")
+            super().__setitem__(k, v)
+
+        def pop(self, *a):              # (the other step comes right after the pop: the race Codex named)
+            got = super().pop(*a)
+            self._fire("pop")
+            return got
+
+    def test_add_inside_discard(self):
+        st = earthd.BaseStale()
+        st.add(KEY)
+        st.marks = self.Hook("pop", lambda: st.add(KEY))
+        st.discard(KEY)
+        self.assertFalse(KEY in st.marks and KEY not in st, (KEY in st, dict(st.marks)))
+
+    def test_discard_inside_add(self):
+        st = earthd.BaseStale()
+        st.marks = self.Hook("set", lambda: st.discard(KEY))
+        st.add(KEY)
+        self.assertFalse(KEY in st.marks and KEY not in st, (KEY in st, dict(st.marks)))
 
 if __name__ == "__main__":
     unittest.main()

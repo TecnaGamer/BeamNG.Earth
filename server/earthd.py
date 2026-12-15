@@ -481,6 +481,11 @@ BASE_SHIFT_M = heightmap.SQUARE / 2
 BASE_BACKOFF_S = 5.0
 BASE_BACKOFF_MAX_S = 60.0
 BASE_PROBE_S = 1.0          # s between looks at a waiting block's data (base_ready) and marks
+# (base_ready is sampled there, not watched: a False between two looks (a vegetation cell built short expiring and
+# built again within the second) is not seen, and the block waits on to BASE_BACKOFF_MAX_S. Seen exactly, it would need
+# a readiness count in vegetation, mapdata and genground (in the revisit code key: every kept item made again) or
+# base_ready asked at every pose while it waits (photo_refresh_key skips it then). A cell built short in the block
+# process is its own for SHORT_RETRY_S (60 s) anyway: a sooner try there finds it short again. Codex tq548 round 1.)
 
 
 def _base_clock():
@@ -512,8 +517,10 @@ class BaseStale(set):
                 self.add(key)
 
     def discard(self, key):
-        self.marks.pop(key, None)
+        # (the set first, the mark after; add the other way round: an add and a discard from two threads (the event
+        # loop, an executor) can leave a block without its mark (its next mark news), never a mark without its block)
         set.discard(self, key)
+        self.marks.pop(key, None)
 
 
 def _base_procs(s):
@@ -527,6 +534,16 @@ def _base_procs(s):
 
 def _same_procs(a, b):
     return a[0] is b[0] and a[1:] == b[1:]
+
+
+def _base_wait_drop(s, key, *infos):
+    """(base_refresh) Block key's wait ends: its deadline off its hm entry and off the ones given (a copy of the entry,
+    the one in its place now), where it is still this wait's (a copy carries it: dict(old), a version swap)."""
+    e = getattr(s, "base_backoff", {}).pop(key, None)
+    if e is not None:
+        for info in (e["info"],) + infos:
+            if info is not None and info.get("baseRetryAt") == e["at"]:
+                info.pop("baseRetryAt", None)
 
 
 def _pending_names(pending):
@@ -5980,13 +5997,14 @@ class Server:
         """A base photo was rendered with these (imagery.render pending) still to come: base_refresh renders it
         again once they are here."""
         key = (anchor.id, cx, cy)
-        self.base_pending[key] = frozenset(pending)
+        was, self.base_pending[key] = self.base_pending.get(key), frozenset(pending)
         if surfacemod.PHOTO_ROADS_PENDING not in pending and genground.GEN_PENDING not in pending \
                 and self.base_ready(anchor, cx, cy):
             self.base_stale.discard(key)
         elif isinstance(self.base_stale, BaseStale):
-            # (the render's own re-mark, its block still pending: not news for the block's wait, base_refresh)
-            self.base_stale.add(key, news=False)
+            # (the render's own re-mark, its block still pending as it was: not news for the block's wait,
+            # base_refresh; another pending set, another photo of it (a rebuild's) meanwhile: news)
+            self.base_stale.add(key, news=was != self.base_pending[key])
         else:
             self.base_stale.add(key)
         area = getattr(self, "_roadsurf_area", None)     # (tests hand in a stand-in server)
@@ -9228,6 +9246,9 @@ class Server:
                 if key not in self.hm_committed and key not in self.hm_sent:
                     del self.hm[key]
                     getattr(self.hm_sent, "ever", set()).discard(key)
+                    # (its anchor gone: its base_refresh wait and mark too; the block stays in base_stale, as before)
+                    getattr(self, "base_backoff", {}).pop(key, None)
+                    getattr(self.base_stale, "marks", {}).pop(key, None)
             repaint = getattr(self, "repaint_retry", {})    # (the blocks gone with it: no retry state; round 2 #14)
             for key in [k for k in repaint if k[0] == aid and k not in self.hm]:
                 del repaint[key]
@@ -12635,7 +12656,7 @@ class Connection:
         # during the render is news, not taken in as the state the block then waits with)
         before, ready = s.base_pending.get(key), key not in s.base_skipped
         pick = {"mark": getattr(s.base_stale, "marks", {}).get(key), "px": getattr(s, "base_px", None),
-                "procs": _base_procs(s)}
+                "procs": _base_procs(s), "info": s.hm.get(key)}
 
         async def run():
             try:
@@ -12719,19 +12740,22 @@ class Connection:
         bo = getattr(s, "base_backoff", None)
         if bo is None:
             bo = s.base_backoff = {}
-        if not same or key not in s.base_stale \
+        if not same or key not in s.base_stale or info is not pick["info"] \
                 or getattr(s.base_stale, "marks", {}).get(key) != pick["mark"] \
                 or getattr(s, "base_px", None) != pick["px"] or not _same_procs(_base_procs(s), pick["procs"]):
-            bo.pop(key, None)
+            bo.pop(key, None)       # (news during the render, the block built again during it too: no wait)
             return
         e = bo.get(key)
-        if e is not None and e["info"] is not info:
-            e = None                # (its block built again since: not its wait)
+        if e is not None and (e["info"] is not info or e["mark"] != pick["mark"] or e["px"] != pick["px"]
+                              or e["snow"] != gen0 or not _same_procs(e["procs"], pick["procs"]) or e["unready"]):
+            # (its block built again since, or news since its last render the probe did not see: the wait ran out
+            # first, the probe looks at waiting blocks only; not its wait)
+            e = None
         delay = BASE_BACKOFF_S if e is None else min(e["delay"] * 2, BASE_BACKOFF_MAX_S)
-        now = _base_clock()
+        at = _base_clock() + delay
         bo[key] = {"delay": delay, "anchor": anchor, "info": info, "mark": pick["mark"], "snow": gen0,
-                   "px": pick["px"], "procs": pick["procs"], "unready": False}
-        info["baseRetryAt"] = now + delay
+                   "px": pick["px"], "procs": pick["procs"], "unready": False, "at": at}
+        info["baseRetryAt"] = at
         log.info("base photo of %s: back with the same pending (%s) and nothing new: next try in %.0f s", key,
                  _pending_names(s.base_pending.get(key)), delay)
 
@@ -12759,10 +12783,9 @@ class Connection:
             if info is not e["info"] or anchor is not e["anchor"] or key not in s.base_stale or respawned or \
                     (key[0] == aid and key not in cur):
                 # (gone, built again, or no longer looked at: its wait dropped, so a block come back to is tried at
-                # once, as before; the dict holds the blocks in use alone. The block process made again: tried at once)
-                bo.pop(key, None)
-                if info is e["info"]:       # (a block built again: its new entry's own retry time is not this wait)
-                    info.pop("baseRetryAt", None)
+                # once, as before; the dict holds the blocks in use alone. The block process made again: tried at once.
+                # Its deadline off the entry in its place too where that is a copy carrying it: a version swap's)
+                _base_wait_drop(s, key, info)
                 if respawned:
                     log.info("base photo of %s: its block process was made again, its wait ended", key)
                 continue
@@ -13038,6 +13061,7 @@ class Connection:
             if same:                    # (the mod keeps the block it has: its info without the mark)
                 kept = dict(old)
                 kept.pop("stale", None)
+                _base_wait_drop(s, key, kept)   # (a wait after no progress, base_refresh: the old entry's, not the copy's)
                 s.hm[key] = kept
                 drop(info)
             else:
