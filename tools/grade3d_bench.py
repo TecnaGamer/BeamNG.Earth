@@ -147,21 +147,24 @@ def main(argv=None):
     if "network" in steps:
         members = network.area(planner, lo, hi)
         t = clock("network", "area (read)", t, members=len(members), points=sum(len(m.line) for m in members))
-        import gradeshapes as gsh
         import linenet
-        net = gsh.Net(members, linenet.Network())
-        t = clock("network", "line network", t, lines=len(net.network.ln), pairs=net.network.ln.pairs)
-        rel = network.relations(net)
-        t = clock("network", "relations", t, joins=sum(r[2] == "join" for r in rel),
-                  crossings=sum(r[2] == "cross" for r in rel))
-        paths = network.chain(net, rel)
-        lens = sorted(p.length for p in paths)
-        t = clock("network", "chain", t, paths=len(paths), longest="%.0f m" % lens[-1],
-                  median="%.0f m" % lens[len(lens) // 2], members_per_path="%.2f" % (len(members) / max(1, len(paths))))
-        t0 = time.perf_counter()
-        whole = network.build(members, net.network)
-        t = clock("network", "build (all)", t0, paths=len(whole.paths), joins=len(whole.joins),
-                  crossings=len(whole.crossings))
+        whole = network.build(members, linenet.Network(), (lo, hi))
+        lens = sorted(p.length for p in whole.paths)
+        t = clock("network", "build (all)", t, members=len(whole.members), paths=len(whole.paths), joins=len(whole.joins),
+                  crossings=len(whole.crossings), longest="%.0f m" % lens[-1], median="%.0f m" % lens[len(lens) // 2],
+                  members_per_path="%.2f" % (len(whole.members) / max(1, len(whole.paths))))
+        cen = network.census(whole, (lo, hi))
+        for what in ("members", "paths"):
+            c = cen[what]
+            print("census %-8s %5d  road %5d  rail %4d   %s" % (what, c["all"], c["road"], c["rail"], "  ".join(
+                "%s %d" % kv for kv in sorted(c["class"].items(), key=lambda kv: -kv[1]))))
+        print("census ends      %s  (%d closed paths: no ends)" % ("  ".join("%s %d" % kv for kv in cen["ends"].items()),
+                                                                  cen["closed"]))
+        print("census short     %d paths under %.0f m, %.0f m in all" % (cen["short"]["count"], network.SHORT_M,
+                                                                          cen["short"]["metres"]))
+        for xy in cen["where"]["unexplained"][:20]:
+            print("  unexplained end at", xy)
+        t = clock("network", "census", t)
     if "layers" in steps:
         lay = layers.order(whole)
         t = clock("layers", "order", t, **layers.summary(lay))

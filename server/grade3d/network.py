@@ -32,10 +32,12 @@ def family(kind):
 @dataclass
 class Path:
     """A chain of members end to end. parts: [(member, forward)] in order (forward: the member's own direction along
-    the path); start: the path's arc length where each part begins; length: the whole's (m)."""
+    the path); start: the path's arc length where each part begins; length: the whole's (m); closed: the last part goes on
+    into the first (a ring of roads with no other road on it: one road with no ends, its curve closing on itself)."""
     parts: list
     start: np.ndarray
     length: float
+    closed: bool = False
 
     def members(self):
         return [i for i, _f in self.parts]
@@ -69,14 +71,18 @@ class Network:
 def area(planner, lo, hi):
     """The members of the map cells over the box lo..hi (frame metres, (2,) each), as the interchange pipeline reads
     them (ix/s1_paths: each key's longest line, a road's lane sections in place of its unsplit copy)."""
+    import roads
     from ix import s1_paths
     byk, loaded = {}, set()
     lo, hi = np.asarray(lo, np.float64), np.asarray(hi, np.float64)
-    s1_paths.load(planner, lo, hi, byk, loaded)
+    # (the map's own roads, as the solve reads them (region.solve_block): the planner's roads in their other mode are the
+    # solve's own answer, and reading them ran the whole 3D solve to read a network, 44 minutes on Yokohama, #587)
+    with roads.map_only():
+        s1_paths.load(planner, lo, hi, byk, loaded)
     return s1_paths.members_of(byk, lo, hi)
 
 
-OVERLAP_M = _gsh.JOIN_M      # m: a point this close to another copy of its way's line is on it
+OVERLAP_M = _gsh.JOIN_M     # m: a point this close to another copy of its way's line is on it
 DENSE_M = 2.0               # m: a copy's line is read every this many metres (a long straight segment has no points inside)
 
 
@@ -359,7 +365,7 @@ def through(net, ends):
 def chain(net, rel):
     """[Path] of the members of net chained where exactly two ends of one family meet and nothing else touches, and
     through a fork or merge where two of its ends go on straight (through): rel is relations(net). A ring of such
-    meetings is cut at its member of the least key."""
+    meetings is one closed path, walked from its member of the least key."""
     n = len(net.m)
     par = list(range(2 * n))            # (an end: 2 i + 0 its start, 2 i + 1 its end)
 
@@ -416,18 +422,23 @@ def chain(net, rel):
             continue                    # (inside a chain: reached from its free end, or a ring, below)
         forward = (2 * i) not in nxt
         paths.append(walk(i, forward))
-    for i in order:                     # (rings: cut at the least key)
+    closed = set()
+    for i in order:                     # (rings: walked from the least key, closed on itself)
         if not seen[i] and len(net.lines[i]) >= 2:
-            paths.append(walk(i, True))
+            parts = walk(i, True)
+            j, f = parts[-1]
+            if nxt.get(2 * j + (1 if f else 0)) == 2 * i:
+                closed.add(len(paths))
+            paths.append(parts)
     for i in order:                     # (a member of one point: a path of its own, of no length)
         if not seen[i]:
             seen[i] = True
             paths.append([(i, True)])
     out = []
-    for parts in sorted(paths, key=lambda ps: min((key[i], i) for i, _f in ps)):
+    for n_, parts in sorted(enumerate(paths), key=lambda t: min((key[i], i) for i, _f in t[1])):
         lens = np.array([float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0 for i, _f in parts])
         start = np.r_[0.0, np.cumsum(lens)[:-1]]
-        out.append(Path(parts, start, float(lens.sum())))
+        out.append(Path(parts, start, float(lens.sum()), n_ in closed))
     return out
 
 
@@ -450,7 +461,8 @@ def open_ends(network, box=None):
             if e is not None and driven(i, j):
                 joined.add((i, e))
     for path in network.paths:
-        for (a, fa), (b, fb) in zip(path.parts, path.parts[1:]):
+        pairs = list(zip(path.parts, path.parts[1:])) + ([(path.parts[-1], path.parts[0])] if path.closed else [])
+        for (a, fa), (b, fb) in pairs:
             if driven(a, b):
                 joined.add((a, 1 if fa else 0))
             if driven(b, a):
@@ -466,6 +478,80 @@ def open_ends(network, box=None):
             p, s = network.path_s(i, float(L[i]) if e else 0.0)
             out.setdefault(p, []).append(s)
     return {p: tuple(sorted(v)) for p, v in out.items()}
+
+
+SHORT_M = 20.0              # m: a path shorter than this is counted (census)
+ENDS = ("fork or merge", "T", "dead end", "block edge", "family change")
+
+
+def census(network, box=None):
+    """The network counted, a dict: members and paths, each as {"all", "road", "rail", "class": {class: n}} (a path's class
+    its longest member's); "ends": {why: n} of the paths' ends (ENDS: a fork or merge of 3 or more driven ends, a T (an
+    end on another's line), a dead end, the block's edge (box: the area the members were read over, as open_ends reads it;
+    None: no end is the edge's), a family change (road to track);
+    "unexplained": two driven ends of one family meeting that were not chained (listed in "where"). A closed path (a ring)
+    has no ends: "closed" counts them. "short": {"count", "metres"} of the paths under SHORT_M."""
+    m, net = network.members, network.net
+
+    def count(items):
+        out = {"all": 0, "road": 0, "rail": 0, "class": {}}
+        for fam, cls in items:
+            out["all"] += 1
+            out[fam] += 1
+            out["class"][cls] = out["class"].get(cls, 0) + 1
+        return out
+    path_class = []
+    for path in network.paths:
+        longest = max(path.members(), key=lambda i: float(net.L[i]))
+        path_class.append((family(m[longest].kind), "rail" if family(m[longest].kind) == "rail" else str(m[longest].cls or "none")))
+    contacts = {}
+    for a, sa, b, sb in network.joins:
+        ea, eb = _end(net, a, sa), _end(net, b, sb)
+        if ea is not None:
+            contacts.setdefault((a, ea), []).append((b, eb))
+        if eb is not None:
+            contacts.setdefault((b, eb), []).append((a, ea))
+    for a, sa, b, sb, _q in network.crossings:
+        ea, eb = _end(net, a, sa), _end(net, b, sb)
+        if ea is not None:
+            contacts.setdefault((a, ea), []).append((b, eb))
+        if eb is not None:
+            contacts.setdefault((b, eb), []).append((a, ea))
+    ends = {k: 0 for k in ENDS}
+    ends["unexplained"] = 0
+    where = []
+    for p, path in enumerate(network.paths):
+        if path.closed:
+            continue
+        (i0, f0), (i1, f1) = path.parts[0], path.parts[-1]
+        for i, e in ((i0, 0 if f0 else 1), (i1, 1 if f1 else 0)):
+            if len(net.lines[i]) < 2:
+                continue
+            me = m[i]
+            cs = contacts.get((i, e), [])
+            driven = [(j, ej) for j, ej in cs if family(m[j].kind) == family(me.kind)]
+            met = {(j, ej) for j, ej in driven if ej is not None}
+            xy = np.asarray(net.lines[i][-1 if e else 0][:2], np.float64)
+            if len(met) >= 2:
+                why = "fork or merge"
+            elif any(ej is None for _j, ej in driven):
+                why = "T"
+            elif any(family(m[j].kind) != family(me.kind) for j, _ej in cs):
+                why = "family change"
+            elif len(met) == 1:
+                why = "unexplained"
+            elif box is not None and not (np.all(xy >= box[0]) and np.all(xy <= box[1])):
+                why = "block edge"
+            else:
+                why = "dead end"
+            ends[why] += 1
+            if why == "unexplained":
+                where.append((round(float(xy[0]), 1), round(float(xy[1]), 1)))
+    short = [float(path.length) for path in network.paths if float(path.length) < SHORT_M]
+    return {"members": count((family(x.kind), "rail" if family(x.kind) == "rail" else str(x.cls or "none")) for x in m),
+            "paths": count(path_class), "closed": sum(path.closed for path in network.paths), "ends": ends,
+            "where": {"unexplained": where},
+            "short": {"count": len(short), "metres": round(sum(short), 1)}}
 
 
 def _level_changes(network, i, s, j):
