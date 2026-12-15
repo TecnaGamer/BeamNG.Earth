@@ -70,6 +70,8 @@ NO_OUTPUT = {
     "BNGE_MT_START_LIST": "the run's snapshot of Mapterhorn's file list (which copy of the file on disk, as unkeyed as "
                           "that file)",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
+    "BNGE_MIRROR_AUTO_PRUNE": "the map-data mirror's background pruner started or not (tq1660; tools/run_tests.py sets "
+                              "0): which files stay on disk, never what a read returns",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
     "BNGE_PLANCACHE": "the within-run plan cache on or off (the same plans)",
     "BNGE_DECISIONS": "the shared archives on or off (their items are this server's own keys' plans)",
@@ -345,6 +347,7 @@ ENV_INVENTORY = {
     "BNGE_LOD": (KEYED, "farselect.rs: far LOD selection"),
     "BNGE_LOOP_RAISE": (KEYED, _KEPT),
     "BNGE_MAP_SOURCE": (KEYED, "mapdata: the map data's source"),
+    "BNGE_MIRROR_AUTO_PRUNE": (KEYED, "mapdata (tq1660): the mirror's background pruner started or not (tools/run_tests.py sets 0); keyed as any unclassified name is, not shown route-only"),
     "BNGE_MEMWATCH_LOG_S": (KEYED, _KEPT),
     "BNGE_MT_BINDINGS": (KEYED, "mtarchive: where the archive list is read; keyed as in 1.11.0"),
     "BNGE_NATIVE_THREADS": (KEYED, _KEPT + " (earthd sets it from the core split)"),

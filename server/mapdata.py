@@ -3138,7 +3138,7 @@ class _Pruner:
         self.lock = threading.Lock()
         self.credit = MIRROR_MB * 1e6 / 8
         self.wait = MIRROR_PRUNE_S
-        self.last = None
+        self.last_pass = None
         self.clock = time.monotonic
         self.stop = threading.Event()
         self._wake = threading.Event()
@@ -3201,12 +3201,12 @@ class _Pruner:
         self._look()
         with self.lock:
             taken = self.credit
-        if taken < MIRROR_MB * 1e6 / 8 or (self.last is not None and self.clock() - self.last < self.wait):
+        if taken < MIRROR_MB * 1e6 / 8 or (self.last_pass is not None and self.clock() - self.last_pass < self.wait):
             return None
         t0 = time.monotonic()
         removed, complete = _pass(self.root, self.stop)
         self.passes += 1
-        self.last = self.clock()
+        self.last_pass = self.clock()
         if complete:
             with self.lock:
                 self.credit = max(0.0, self.credit - taken)
