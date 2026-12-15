@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Engine patches (Linux): when a patch does not fit a game build, its status line should now give a readable reason instead of possibly garbled text, and the faster terrain block swaps patch should say "half applied" instead of "installed" when one of its parts could not be patched, so the launcher, the mod and the performance telemetry report the same state. On Windows that patch should say "not applied" instead of stopping without a word when the game's memory cannot be read.
+- Linux launcher: when it starts the game itself, the game should now get exactly one engine patch library (the one the launcher checked; none with `--no-gcpatch`), even when the environment or Steam's launch options name another copy (such as the old line from tools/gcpatch/README). Known limits: game options after `%command%` are still split at spaces (a quoted folder with spaces breaks), a single-quoted `$ORIGIN` in a launch option's `LD_PRELOAD` is expanded on the launcher's own start, and when the start goes through Steam the launcher cannot remove a library that Steam's launch options preload.
+
 ## 1.11.3 beta (2026-12-09)
 
 **TLDR: which file do I need?**
