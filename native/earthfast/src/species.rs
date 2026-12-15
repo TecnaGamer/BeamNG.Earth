@@ -646,7 +646,7 @@ fn species_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, height
                 up.len(), ua.len(), eco_r.len(), ec.len(), bi.len(), re.len(), cg.len(), evb.len()] {
         check(len)?;
     }
-    if tg.len() != 7 * n {
+    if !genus_shape_ok(treegenus.shape(), n) {
         return Err(PyValueError::new_err("species_groups: treegenus is not (n, 7)"));
     }
     if let Some(s) = ustand {
@@ -985,14 +985,25 @@ fn coast_palms<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, lat: PyRe
         let co: Vec<f64> = cand.iter().map(|&i| lo[i]).collect();
         let r = koppen.call1((PyArray1::from_vec(py, cl), PyArray1::from_vec(py, co)))?;
         let kv: numpy::PyReadonlyArray1<i64> = r.extract()?;
-        let kv = kv.as_slice()?;
-        for (j, &i) in cand.iter().enumerate() {
-            if inl(kv[j], &K_TROPICS) && uu[i] < COAST_PALM_SHARE {
-                g[i] = PALM;
-            }
-        }
+        palms_by_koppen(&mut g, &cand, kv.as_slice()?, uu).map_err(PyValueError::new_err)?;
     }
     Ok(PyArray1::from_vec(py, g))
+}
+
+/// species_groups' genus map input: (n, 7) rows of treegenus.py's columns.
+fn genus_shape_ok(shape: &[usize], n: usize) -> bool {
+    shape.iter().product::<usize>() == 7 * n
+}
+
+/// coast_palms' last step: the candidates (cand, indices into g) whose Koppen class (kv, the callback's reply, one per
+/// candidate) is the tropics' become palms at COAST_PALM_SHARE (uu: the hashed [0, 1) per tree).
+fn palms_by_koppen(g: &mut [u8], cand: &[usize], kv: &[i64], uu: &[f64]) -> Result<(), String> {
+    for (j, &i) in cand.iter().enumerate() {
+        if inl(kv[j], &K_TROPICS) && uu[i] < COAST_PALM_SHARE {
+            g[i] = PALM;
+        }
+    }
+    Ok(())
 }
 
 /// vegetation._conifer_share: the conifer share per point (conifer_share_at). m: the leaf type map's share on
