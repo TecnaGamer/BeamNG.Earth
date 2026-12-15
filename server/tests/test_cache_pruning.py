@@ -1,4 +1,5 @@
-"""Tests for the mapdata-mirror's pruning: Windows delete sharing, ok-last eviction, the walk's lease, worker pruning."""
+"""Tests for the mapdata-mirror: writers publish by rename only, one pruner per root process (pool workers only
+signal it), ok-last eviction, Windows delete sharing (tq1660 design 2)."""
 import contextlib
 import errno
 import os
@@ -80,12 +81,6 @@ def _paths():
     return out
 
 
-def _claim(root, force=False):
-    """_mirror_claim's (wait, token) (the parent commit's returned the wait alone)."""
-    got = mapdata._mirror_claim(str(root), force)
-    return got if isinstance(got, tuple) else (got, None)
-
-
 PACK_OK = "0 0\n" + mapdata.PACK_MARK + "\n[]\n"
 
 
@@ -117,35 +112,6 @@ class MirrorPruneFixTest(unittest.TestCase):
                     self.assertEqual(mapdata.prune_mirror(td), 1)
                     self.assertFalse(dirs[0].exists())
                     self.assertTrue((mroot / "entry_3").exists())
-
-    def test_worker_process_mirror_note_triggers_serialized_prune(self):
-        with tempfile.TemporaryDirectory() as td:
-            md = object.__new__(mapdata.MapData)
-            md.cache_dir = td
-            called = []
-            real = md._mirror_prune
-            md._mirror_prune = lambda: (called.append(1), real())
-            # (a pool worker's process, as multiprocessing names it: the old MainProcess-only exclusion read
-            # multiprocessing.current_process() at call time, so restoring it fails this test)
-            worker = mock.Mock()
-            worker.name = "ForkPoolWorker-3"
-
-            with mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
-                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
-                    mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True), \
-                    mock.patch("multiprocessing.current_process", return_value=worker):
-                with mock.patch("threading.Thread") as th_cls:
-                    th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
-                    md._mirror_note(1024)
-                    self.assertEqual(len(called), 1)
-                    self.assertTrue((Path(td) / "mapdata-mirror" / ".pruned").exists())
-
-                    # Immediate second trigger from another worker respects the shared .pruned stamp.
-                    mapdata.MapData._mirror_written = mapdata.MIRROR_MB * 1e6
-                    mapdata.MapData._mirror_pruned = -1e9
-                    mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
-                    md._mirror_note(1024)
-                    self.assertEqual(len(called), 1)
 
     def test_unpack_uses_open_read_and_held_large_view_survives_unlink(self):
         import numpy as np
@@ -196,32 +162,6 @@ class MirrorPruneFixTest(unittest.TestCase):
                 self.assertFalse((mroot / "a").exists())
                 self.assertTrue((mroot / "b.1.2.tmp" / "pack.bin").exists())
 
-    def test_future_stamp_does_not_block_runtime_prune(self):
-        import time
-        with tempfile.TemporaryDirectory() as td:
-            mark = Path(td) / "mapdata-mirror" / ".pruned"
-            mark.parent.mkdir(parents=True)
-            mark.write_bytes(b"")
-            os.utime(mark, (time.time() + 86400, time.time() + 86400))
-            md = object.__new__(mapdata.MapData)
-            md.cache_dir = td
-            called = []
-            real = md._mirror_prune
-            md._mirror_prune = lambda: (called.append(1), real())     # (a walk that finishes)
-            with mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6), \
-                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
-                    mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True), \
-                    mock.patch("threading.Thread") as th_cls:
-                th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
-                md._mirror_note(1024)
-            self.assertEqual(called, [1])
-            self.assertLessEqual(os.path.getmtime(mark), time.time() + 5)  # re-stamped with now
-
-    def test_prune_mirror_touches_the_stamp(self):
-        with tempfile.TemporaryDirectory() as td:
-            mapdata.prune_mirror(td)
-            self.assertTrue((Path(td) / "mapdata-mirror" / ".pruned").exists())
-
     def test_eviction_never_enters_a_subfolder(self):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
@@ -237,109 +177,18 @@ class MirrorPruneFixTest(unittest.TestCase):
                 mapdata.prune_mirror(td)
             self.assertTrue((outside / "keep.bin").exists())
 
-    def _note_env(self, td, called, prune=None):
-        """A MapData on cache td whose prune thread runs inline (prune: its walk, default a stand-in that records
-        only), with the class's mirror counters patched fresh."""
-        import contextlib
-        md = object.__new__(mapdata.MapData)
-        md.cache_dir = td
-        md._mirror_prune = lambda: (called.append(1), prune and prune())
-        stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(mapdata.MapData, "_mirror_written", mapdata.MIRROR_MB * 1e6))
-        stack.enter_context(mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9))
-        stack.enter_context(mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True))
-        th_cls = stack.enter_context(mock.patch("threading.Thread"))
-        th_cls.return_value.start.side_effect = lambda: th_cls.call_args[1]["target"]()
-        return md, stack
-
-    def test_suppressed_prune_keeps_the_write_credit(self):
-        # (Codex r1 P2 on our take of #1660: each process reset its count before the shared stamp's check, so a
-        # suppressed walk threw the credit away and none reached the threshold again: 2.55 GB kept.)
-        import time
-        with tempfile.TemporaryDirectory() as td:
-            mark = Path(td) / "mapdata-mirror" / ".pruned"
-            mark.parent.mkdir(parents=True)
-            mark.write_bytes(b"")                                   # fresh: another process walked just now
-            called, clock, stats = [], [1000.0], []
-            md, stack = self._note_env(td, called)
-            real_lstat = os.lstat                                 # the stamps' ages are read by lstat (Codex r2 P3)
-
-            def lstat(p, *a, **k):
-                if os.path.basename(os.fspath(p)) in (".pruned", ".pruning"):
-                    stats.append(p)
-                return real_lstat(p, *a, **k)
-            thr = mapdata.MIRROR_MB * 1e6 / 8
-            with stack, mock.patch.object(mapdata.time, "monotonic", side_effect=lambda: clock[0]), \
-                    mock.patch("os.lstat", side_effect=lstat):
-                mapdata.MapData._mirror_written = thr
-                md._mirror_note(1)
-                self.assertEqual(called, [])
-                self.assertGreaterEqual(mapdata.MapData._mirror_written, thr, "the credit kept")
-                n = len(stats)
-                self.assertGreater(n, 0)
-                clock[0] += 10.0
-                md._mirror_note(1)                                  # the stamp still fresh: not even looked at
-                self.assertEqual((called, len(stats)), ([], n))
-                old = time.time() - 2 * mapdata.MIRROR_PRUNE_S
-                os.utime(mark, (old, old))
-                clock[0] += mapdata.MIRROR_PRUNE_S
-                md._mirror_note(1)                                  # the stamp aged out: the kept credit walks
-                self.assertEqual(called, [1])
-                self.assertLess(mapdata.MapData._mirror_written, thr)
-
-    def test_killed_walk_leaves_no_completion_stamp_and_its_claim_expires(self):
-        # (Codex r1 P2 on our take of #1660: the stamp was touched before the walk, so a pool worker that exited
-        # before its daemon thread's walk held every other process off with nothing pruned.)
-        import time
-        lease_s = getattr(mapdata, "MIRROR_LEASE_S", 300.0)
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "mapdata-mirror"
-            called = []
-            md, stack = self._note_env(td, called)              # the worker exits before its walk: nothing walked
-            with stack:
-                md._mirror_note(1)
-                self.assertEqual(called, [1])
-                self.assertFalse((root / ".pruned").exists(), "no completion stamp without a finished walk")
-                self.assertTrue((root / ".pruning").exists(), "the walk claimed")
-                mapdata.MapData._mirror_written = mapdata.MIRROR_MB * 1e6   # another process, within the lease
-                mapdata.MapData._mirror_pruned = -1e9
-                mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
-                md._mirror_note(1)
-                self.assertEqual(called, [1])
-                old = time.time() - lease_s - 1                 # the dead worker's claim expired: taken over
-                os.utime(root / ".pruning", (old, old))
-                mapdata.MapData._mirror_pruned = -1e9
-                mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
-                md._mirror_note(1)
-                self.assertEqual(called, [1, 1])
-
-    def test_finished_walk_stamps_and_releases(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "mapdata-mirror"
-            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                self._entry(root / "a", 60000, 1000.0)
-                self._entry(root / "b", 60000, 2000.0)
-                (root / ".pruning").write_bytes(b"")            # a fresh claim: earthd's start prune walks anyway
-                self.assertEqual(mapdata.prune_mirror(td), 1)
-            self.assertTrue((root / ".pruned").exists())
-            self.assertFalse((root / ".pruning").exists())
-            # a runtime walk that finishes leaves the same: stamped, released
-            called = []
-            md, stack = self._note_env(td, called, prune=lambda: mapdata.prune_mirror(td))
-            os.remove(root / ".pruned")
-            with stack:
-                md._mirror_note(1)
-            self.assertEqual(called, [1])
-            self.assertTrue((root / ".pruned").exists())
-            self.assertFalse((root / ".pruning").exists())
-
     def _republish(self, d, body=b"N" * 100):
-        """A writer's publish of d: its old folder cleared, its tmp folder (a new pack and 'ok') renamed into place."""
-        tmp = Path(str(d) + ".9.9.tmp")
+        """A writer's publish of d (design 2 sec. 3a): its tmp folder (a new pack and 'ok') made, d renamed to an
+        aside, the tmp renamed into place; a refused aside (Windows: the pruner's pin on d) drops the tmp, d whole."""
+        tmp = Path(str(d) + ".9.9.9.tmp")
         tmp.mkdir()
         (tmp / mapdata.PACK_FILE).write_bytes(body)
         (tmp / "ok").write_text("new\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
-        shutil.rmtree(d)
+        try:
+            os.rename(d, str(d) + ".9.9.9.old")
+        except OSError:
+            shutil.rmtree(tmp)
+            return
         os.rename(tmp, d)
 
     def _whole_or_missed(self, d, how):
@@ -398,7 +247,9 @@ class MirrorPruneFixTest(unittest.TestCase):
                     with _unlink_hook(fn):
                         mapdata.prune_mirror(td)
                 self.assertEqual(published, [1])
-                self.assertTrue(self._whole_or_missed(e, how), f"{how}: the new entry is whole")
+                whole = self._whole_or_missed(e, how)
+                if not (os.name == "nt" and how == "path"):     # (the pin refuses the aside there: old entry evicted)
+                    self.assertTrue(whole, f"{how}: the new entry is whole (its ok's identity rechecked)")
 
     def test_interrupted_eviction_keeps_ok_and_has_refuses_it(self):
         # (spec test 2; Codex r2 P2: a worker rotated out between the payload's unlink and the ok's left an ok whose
@@ -420,7 +271,6 @@ class MirrorPruneFixTest(unittest.TestCase):
                 self.assertTrue((dec / "ok").exists(), "ok is the last to go")
                 self.assertFalse((dec / roadlayercache.BLOB).exists())
                 self.assertFalse(roadlayercache.has(str(dec), "key"), "an ok without roads.zst is no layer")
-                self.assertFalse((mroot / ".pruning").exists(), "the lease released")
                 self._entry(mroot / "z", 60000, 2000.0)
                 mapdata.prune_mirror(td)                    # counted, and the oldest: removed
                 self.assertFalse(dec.exists())
@@ -529,7 +379,7 @@ class MirrorPruneFixTest(unittest.TestCase):
                     return True if len(n) == 1 else real(*a, **kw)
                 with mock.patch.object(mapdata, "_plain", side_effect=once), \
                         mock.patch.object(mapdata, "_walk_mirror",
-                                          return_value=([(os.lstat(out / "ok").st_mtime_ns, 70000, ("a",))],
+                                          return_value=([(os.lstat(out / "ok").st_mtime_ns, 70000, ("a",))], [],
                                                         70000, False)):
                     mapdata.prune_mirror(td)
             self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE])
@@ -591,7 +441,9 @@ class MirrorPruneFixTest(unittest.TestCase):
             self.assertTrue((outside / "survey.npy").exists())
             self.assertTrue((outside / "notes.txt").exists())
 
-    def test_linked_mirror_root_is_refused(self):
+    def test_linked_mirror_root_writes_nothing_outside(self):
+        # (design 2: a linked root is followed at the first pin, as base's os.walk did; a markerless folder there is
+        # neither counted nor touched, and the pruner writes nothing: no lease or stamp files any more)
         with tempfile.TemporaryDirectory() as td:
             outside = self._outside(td)
             try:
@@ -634,129 +486,8 @@ class MirrorPruneFixTest(unittest.TestCase):
             self.assertIsNone(md._mirror_load(lay))
 
 
-class MirrorLeaseTest(unittest.TestCase):
-    """The walk's lease (mapdata-mirror/.pruning: O_EXCL, a heartbeat, MIRROR_LEASE_S) and completion stamp (.pruned)."""
-
-    def _root(self, td):
-        root = Path(td) / "mapdata-mirror"
-        root.mkdir(parents=True, exist_ok=True)
-        return root
-
-    def test_fresh_lease_loses_without_touching_it(self):
-        # (spec test 6a; Codex r2 P2: a second claimant whose O_EXCL create failed refreshed the first's brand-new
-        # lease and walked too)
-        with tempfile.TemporaryDirectory() as td:
-            root = self._root(td)
-            lease = root / ".pruning"
-            real_open = os.open
-
-            def racing_open(p, flags, *a, **kw):        # (another process creates it between held() and ours)
-                if os.path.basename(os.fspath(p)) == ".pruning" and flags & os.O_EXCL and not lease.exists():
-                    lease.write_text("other", encoding="ascii")
-                    os.utime(lease, (time.time() - 5, time.time() - 5))
-                return real_open(p, flags, *a, **kw)
-            with mock.patch("os.open", side_effect=racing_open):
-                wait, _ = _claim(root)
-            self.assertGreater(wait, 0, "the second claimant loses")
-            self.assertLess(time.time() - os.lstat(lease).st_mtime, mapdata.MIRROR_LEASE_S)
-            self.assertGreater(time.time() - os.lstat(lease).st_mtime, 4, "the other's lease not touched")
-            self.assertEqual(lease.read_text(), "other")
-
-    def _stale(self, root):
-        lease = root / ".pruning"
-        lease.write_text("dead", encoding="ascii")
-        old = time.time() - mapdata.MIRROR_LEASE_S - 10
-        os.utime(lease, (old, old))
-        return lease
-
-    def _rename_hook(self, before):
-        """os.rename with before() run once ahead of the first rename of the lease."""
-        real, done = os.rename, []
-
-        def rename(a, b, *x, **kw):
-            if os.path.basename(os.fspath(a)) == ".pruning" and not done:
-                done.append(1)
-                before()
-            return real(a, b, *x, **kw)
-        return mock.patch("os.rename", side_effect=rename)
-
-    def test_stale_lease_two_claimants_winner_first(self):
-        # (spec test 6b, design review: A took the stale lease over and made a fresh one; B, which saw the stale one,
-        # then renamed A's fresh lease away and won too. B finds its renamed file fresh, puts it back and loses.)
-        with tempfile.TemporaryDirectory() as td:
-            root = self._root(td)
-            lease = self._stale(root)
-
-            def a_takes_over():
-                os.remove(lease)
-                lease.write_text("A", encoding="ascii")
-            with self._rename_hook(a_takes_over):
-                wait, _ = _claim(root)
-            self.assertGreater(wait, 0, "B loses")
-            self.assertEqual(lease.read_text(), "A", "A's lease back in place")
-            self.assertEqual([n for n in os.listdir(root) if n.endswith(".stale")], [])
-
-    def test_stale_lease_two_claimants_rename_first(self):
-        # (spec test 6b, the other order: A's rename of the stale lease comes before B's)
-        with tempfile.TemporaryDirectory() as td:
-            root = self._root(td)
-            lease = self._stale(root)
-            with self._rename_hook(lambda: os.rename(lease, root / ".pruning.A.stale")):
-                wait, _ = _claim(root)
-            self.assertGreater(wait, 0, "B loses")
-            self.assertFalse(lease.exists())
-
-    def test_heartbeat_keeps_a_long_walk_leased(self):
-        # (spec test 6c; Codex r2 P2: a 30 s lease with no heartbeat expires under a long walk. The heartbeat is an
-        # explicit utime: NTFS updates an open handle's write time lazily.)
-        with tempfile.TemporaryDirectory() as td:
-            root = self._root(td)
-            wait, token = _claim(root)
-            self.assertEqual(wait, 0)
-            lease = root / ".pruning"
-            clock = [100.0]
-            with mock.patch.object(mapdata.time, "monotonic", side_effect=lambda: clock[0]):
-                beat = mapdata._Lease(str(root), token)
-                for _ in range(20):                         # a 42 s walk
-                    old = time.time() - mapdata.MIRROR_LEASE_S + 3
-                    os.utime(lease, (old, old))
-                    clock[0] += mapdata._HEARTBEAT_S + 0.1
-                    beat.beat()
-                    self.assertLess(time.time() - os.lstat(lease).st_mtime, 3)
-                    self.assertGreater(_claim(root)[0], 0, "held off all along")
-            self.assertTrue(beat.release())
-            self.assertFalse(lease.exists())
-
-    def test_release_spares_a_lease_taken_over(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = self._root(td)
-            wait, token = _claim(root)
-            (root / ".pruning").write_text("another", encoding="ascii")
-            self.assertFalse(mapdata._Lease(str(root), token).release())
-            self.assertEqual((root / ".pruning").read_text(), "another")
-
-    def test_linked_stamp_files_are_never_followed(self):
-        # (spec test 10; Codex r2 P3: the stamp's open("ab") and utime followed a link out of the mirror)
-        with tempfile.TemporaryDirectory() as td:
-            root = self._root(td)
-            ext = []
-            for name in (".pruned", ".pruning"):
-                f = Path(td) / ("ext" + name)
-                f.write_text("keep", encoding="ascii")
-                os.utime(f, (1000.0, 1000.0))
-                try:
-                    os.symlink(f, root / name)
-                except (OSError, NotImplementedError):
-                    self.skipTest("no symlinks")
-                ext.append(f)
-            mapdata.prune_mirror(td)
-            for f in ext:
-                self.assertEqual((f.read_text(), os.stat(f).st_mtime), ("keep", 1000.0))
-            self.assertFalse(os.path.islink(root / ".pruned"), "the stamp replaced the link itself")
-
-
 class MirrorWalkErrorTest(unittest.TestCase):
-    """Which walk errors keep the completion stamp off (design review R2)."""
+    """Which walk errors make a pass incomplete (retried after MIRROR_RETRY_S, the credit kept: design review R2)."""
 
     def _tree(self, td):
         mroot = Path(td) / "mapdata-mirror"
@@ -769,149 +500,51 @@ class MirrorWalkErrorTest(unittest.TestCase):
         return mroot
 
     def _prune_with(self, td, bad, err):
+        """One pass with bad's scandir failing with err: (removed, complete)."""
         real = os.scandir
 
         def scandir(p="."):
-            if os.path.abspath(os.fspath(p)) == os.fspath(bad):
-                raise OSError(err, os.strerror(err), os.fspath(p))
+            if _fd_path(p) == os.fspath(bad):
+                raise OSError(err, os.strerror(err), str(p))
             return real(p)
-        with mock.patch.object(mapdata, "MIRROR_MB", 0.10), mock.patch("os.scandir", side_effect=scandir):
-            return mapdata.prune_mirror(td)
+        r = mapdata._Root(td)
+        try:
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10), mock.patch("os.scandir", side_effect=scandir):
+                return mapdata._pass(r)
+        finally:
+            r.close()
 
-    def test_root_emfile_leaves_no_stamp(self):
-        # (spec test 7; Codex r2 P2: os.walk ignored a failed root scandir, found nothing and stamped a finished walk)
+    def test_root_emfile_is_incomplete(self):
+        # (spec test 7; Codex r2 P2: os.walk ignored a failed root scandir, found nothing and called the walk finished)
         with tempfile.TemporaryDirectory() as td:
             td = os.path.realpath(td)
             mroot = self._tree(td)
-            self.assertEqual(self._prune_with(td, mroot, errno.EMFILE), 0)
-            self.assertFalse((mroot / ".pruned").exists())
-            self.assertFalse((mroot / ".pruning").exists(), "the lease released")
+            self.assertEqual(self._prune_with(td, mroot, errno.EMFILE), (0, False))
 
-    def test_subfolder_emfile_leaves_no_stamp_but_evicts_what_was_found(self):
+    def test_subfolder_emfile_is_incomplete_but_evicts_what_was_found(self):
         with tempfile.TemporaryDirectory() as td:
             td = os.path.realpath(td)
             mroot = self._tree(td)
-            self._prune_with(td, mroot / "14" / "b", errno.EMFILE)
-            self.assertFalse((mroot / ".pruned").exists())
-            self.assertFalse((mroot / ".pruning").exists())
+            removed, complete = self._prune_with(td, mroot / "14" / "b", errno.EMFILE)
+            self.assertFalse(complete)
             self.assertFalse((mroot / "14" / "a").exists(), "120 KB found: the oldest evicted")
             self.assertTrue((mroot / "14" / "b" / "ok").exists())
 
-    def test_enoent_mid_walk_still_stamps(self):
+    def test_enoent_mid_walk_is_complete(self):
         # (design review R2: a writer's rename under the walk is the normal case on a first visit; it must not
-        # remove the 120 s throttle)
+        # turn the 120 s throttle into the 30 s retry)
         for err in (errno.ENOENT, errno.ENOTDIR):
             with self.subTest(errno.errorcode[err]), tempfile.TemporaryDirectory() as td:
                 td = os.path.realpath(td)
                 mroot = self._tree(td)
-                self._prune_with(td, mroot / "14" / "b", err)
-                self.assertTrue((mroot / ".pruned").exists())
+                self.assertTrue(self._prune_with(td, mroot / "14" / "b", err)[1])
 
-    def test_persistent_eacces_folder_still_stamps(self):
+    def test_persistent_eacces_folder_is_complete(self):
         with tempfile.TemporaryDirectory() as td:
             td = os.path.realpath(td)
             mroot = self._tree(td)
-            self._prune_with(td, mroot / "14" / "b", errno.EACCES)
-            self.assertTrue((mroot / ".pruned").exists())
+            self.assertTrue(self._prune_with(td, mroot / "14" / "b", errno.EACCES)[1])
             self.assertFalse((mroot / "14" / "a").exists())
-
-
-
-def _note_now(md):
-    """md's next _mirror_note walks (a process's first write: the class's counters as a new process has them)."""
-    mapdata.MapData._mirror_written = mapdata.MIRROR_MB * 1e6
-    mapdata.MapData._mirror_pruned = -1e9
-    mapdata.MapData._mirror_wait = mapdata.MIRROR_PRUNE_S
-
-
-def _child_walk(td, slow, grace):
-    """A pool worker's last job: a write that triggers a prune, then the process's normal end (its walk on a
-    thread, each folder's listing slowed down)."""
-    mapdata._EXIT_GRACE_S = grace
-    real = os.scandir
-
-    def scandir(p="."):
-        time.sleep(slow)
-        return real(p)
-    os.scandir = scandir
-    md = object.__new__(mapdata.MapData)
-    md.cache_dir = td
-    _note_now(md)
-    md._mirror_note(1)
-
-
-class MirrorThreadTest(unittest.TestCase):
-    def _layer(self, td):
-        md = object.__new__(mapdata.MapData)
-        md.cache_dir = td
-        lay = os.path.join(td, "mapdata", "1", "2", "3", "dem.npz")
-        os.makedirs(os.path.dirname(lay))
-        with open(lay, "wb") as f:
-            f.write(b"x")
-        return md, lay
-
-    def test_thread_start_failure_keeps_the_load_and_the_credit(self):
-        # (spec test 8; Codex r2 P2: RuntimeError("can't start new thread") escaped layer_arrays after a good load)
-        import numpy as np
-        with tempfile.TemporaryDirectory() as td:
-            md, lay = self._layer(td)
-            arrays = {"provenance": np.array([1], np.int32), "z": np.arange(50000, dtype=np.int32)}
-            with mock.patch.object(mapdata.MapData, "_mirror_written", 0.0), \
-                    mock.patch.object(mapdata.MapData, "_mirror_pruned", -1e9), \
-                    mock.patch.object(mapdata.MapData, "_mirror_wait", mapdata.MIRROR_PRUNE_S, create=True), \
-                    mock.patch("threading.Thread") as th_cls:
-                th_cls.return_value.start.side_effect = RuntimeError("can't start new thread")
-                _note_now(md)
-                got = md._mirrored(None, "dem", lay, arrays)
-                np.testing.assert_array_equal(got["z"], arrays["z"])
-                self.assertGreaterEqual(mapdata.MapData._mirror_written, mapdata.MIRROR_MB * 1e6 / 8, "credit kept")
-                self.assertLessEqual(mapdata.MapData._mirror_wait, 1.0, "tried again soon")
-            self.assertFalse((Path(td) / "mapdata-mirror" / ".pruning").exists(), "no lease left")
-
-    def _fork(self):
-        import multiprocessing
-        try:
-            return multiprocessing.get_context("fork")
-        except ValueError:
-            self.skipTest("no fork")
-
-    def _folders(self, td, n):
-        for i in range(n):
-            d = Path(td) / "mapdata-mirror" / "14" / str(i)
-            d.mkdir(parents=True)
-            (d / "ok").write_text(PACK_OK, encoding="ascii")
-
-    def test_worker_walk_finishes_before_the_worker_exits(self):
-        # (spec test 9; Codex r2 P2: a pool worker rotated out before its daemon thread's walk finished, so each
-        # rotation dropped the walk it had claimed. A worker's walk thread is not a daemon: a normal exit joins it.)
-        ctx = self._fork()
-        with tempfile.TemporaryDirectory() as td:
-            self._folders(td, 8)
-            p = ctx.Process(target=_child_walk, args=(td, 0.05, 5.0))
-            p.start()
-            p.join(30)
-            self.assertEqual(p.exitcode, 0)
-            root = Path(td) / "mapdata-mirror"
-            self.assertTrue((root / ".pruned").exists(), "the walk finished")
-            self.assertFalse((root / ".pruning").exists())
-
-    def test_worker_walk_is_bounded_once_the_worker_exits(self):
-        # (design review R3: a non-daemon walk on a slow or hung disk held a retired worker, and the pools' and the
-        # server's exits waited on it. Once the main thread is gone the walk stops after _EXIT_GRACE_S: the lease
-        # released, no stamp.)
-        ctx = self._fork()
-        with tempfile.TemporaryDirectory() as td:
-            self._folders(td, 100)
-            t0 = time.monotonic()
-            p = ctx.Process(target=_child_walk, args=(td, 0.1, 0.3))     # a 10 s walk
-            p.start()
-            p.join(20)
-            took = time.monotonic() - t0
-            self.assertFalse(p.is_alive())
-            self.assertLess(took, 5.0, "the worker's exit waited the grace, not the walk")
-            root = Path(td) / "mapdata-mirror"
-            self.assertFalse((root / ".pruned").exists(), "an unfinished walk leaves no stamp")
-            self.assertFalse((root / ".pruning").exists(), "the lease released at once")
 
 
 @unittest.skipUnless(os.name == "nt", "Windows: a real mapping, junctions and the directory pin (the Windows PC)")
@@ -997,7 +630,7 @@ class MirrorWindowsTest(unittest.TestCase):
 
     def test_directory_pin_blocks_a_writer_during_eviction(self):
         # (design review R1 fix (a): the entry folder held without FILE_SHARE_DELETE for the eviction; a writer's
-        # clear of it cannot remove the folder, so it cannot rename its tmp over a half-evicted entry)
+        # rename of it to an aside is refused, so it cannot rename its tmp over a half-evicted entry)
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             e = mroot / "a"
@@ -1008,11 +641,15 @@ class MirrorWindowsTest(unittest.TestCase):
                 def fn(t, do):
                     r = do()
                     if t == str(e / mapdata.PACK_FILE) and not got:
-                        got.append(mapdata.mirror_clear(str(e)))
+                        try:
+                            os.rename(e, str(e) + ".9.9.9.old")
+                            got.append(True)
+                        except OSError:
+                            got.append(False)
                     return r
                 with _unlink_hook(fn):
                     mapdata.prune_mirror(td)
-            self.assertEqual(got, [False], "the writer's clear refused while the pruner held the folder")
+            self.assertEqual(got, [False], "the writer's aside refused while the pruner held the folder")
 
 
 # --- design 2 (tq1660-design2.md + its review): writers rename only, one pruner in the root process ------------------
@@ -1279,8 +916,9 @@ def _fd_path(p):
     return os.path.abspath(os.fspath(p))
 
 
-def _entries(mroot, n, nbytes=20000, t0=1000.0, names=None):
-    """n pack entries under mroot/14 (ok mtimes t0, t0 + 10, ...): their folders."""
+def _entries(mroot, n, nbytes=20000 - len(PACK_OK), t0=1000.0, names=None):
+    """n pack entries under mroot/14 (ok mtimes t0, t0 + 10, ...): their folders. 20,000 bytes each with the ok
+    (PACK_OK's 14 bytes: the walk counts the ok too, so t7 and t13's counts assume entries of 20 KB in all)."""
     out = []
     for i in range(n):
         d = Path(mroot) / "14" / (names[i] if names else f"e{i}")
@@ -1339,13 +977,9 @@ class SignalTest(unittest.TestCase):
         self.assertEqual(self.grew.stat().st_size, 4)
         mapdata._signal(str(self.root), mapdata.SIGNAL_UNIT // 2)
         self.assertEqual(self.grew.stat().st_size, 4, "under a MiB: carried")
-        real = os.open
-
         def emfile(p, *a, **kw):
-            if os.fspath(p).endswith(".grew"):
-                raise OSError(errno.EMFILE, "Too many open files")
-            return real(p, *a, **kw)
-        with mock.patch("os.open", side_effect=emfile):
+            raise OSError(errno.EMFILE, "Too many open files")
+        with mock.patch.object(mapdata, "_grew_open", side_effect=emfile):   # (os.open is not Windows' call)
             mapdata._signal(str(self.root), mapdata.SIGNAL_UNIT)      # (1.5 MiB carried: the append failed)
         self.assertEqual(self.grew.stat().st_size, 4)
         mapdata._signal(str(self.root), mapdata.SIGNAL_UNIT // 2)
@@ -1397,7 +1031,7 @@ class PrunerTest(unittest.TestCase):
             p.stop.set()
             if p.root is not None:
                 p.root.close()
-        mapdata.stop_pruner(timeout=0)
+        mapdata.stop_pruner(timeout=1)
         self.auto.stop()
         self.mb.stop()
         shutil.rmtree(self.td, ignore_errors=True)
