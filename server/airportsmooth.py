@@ -87,6 +87,8 @@ class Surface:
         r = max(1, int(round(SIGMA_M / GRID_M)))
         for _ in range(3):
             z = _box(_box(z, r, 1), r, 0)
+        # (the one array kept: ny x nx float64, resident while the grader keeps the group, airportgrade._plans: the
+        # process's life, ~0.4 MB for a 3 km diagonal group, 3.2 MB at MAX_GRID_CELLS; Codex r5 P3)
         self.z = z
 
     def weight(self, lat, lon):

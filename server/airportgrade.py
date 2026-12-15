@@ -117,7 +117,14 @@ GROUND_V = 1
 class AirportGrader:
     def __init__(self, db, dem):
         self.db, self.dem = db, dem
-        self._plans = {}                # frozenset of runway ids -> ([Plan], Surface or None, short since or None)
+        # frozenset of runway ids -> ([Plan], Surface or None, short since or None). Kept for the process's life
+        # (Codex r5 P3): a complete group is never planned again, so its heights stay one answer per run (no LRU: a
+        # dropped group planned again reads the DEM again, whose tiles can have changed or gone short meanwhile; the
+        # same point would then get another height in one run, a seam between tiles built before and after). Memory:
+        # a Surface's grid is float64, ~0.4 MB for a 3 km runway's diagonal group (~49k cells), so ~400 MB per 1,000
+        # such groups visited in one process (MAX_GRID_CELLS, 3.2 MB, the most one group holds); a session visits a
+        # handful. Bounding it would need a result-neutral rebuild (a DEM snapshot per group), not done here.
+        self._plans = {}
         self._group_locks = {}          # frozenset of runway ids -> the lock its planning holds
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
