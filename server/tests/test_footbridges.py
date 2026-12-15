@@ -62,6 +62,33 @@ class FootbridgeTest(unittest.TestCase):
         self.assertGreater(rails[:, 2].max() - tread[:, 2].max(), 1.)
         self.assertNotIn('bne_barrier_metal', railways.RENDER_ONLY_LEAN)
 
+    def test_a_covered_bridge_keeps_its_solid_deck_through_the_tag_join(self):
+        # (Codex r1 on #1605 P2: the light style's bridge=* test read osm_bridge, which the OSM road-tag join never
+        # filled, so a short narrow bridge=covered footway got the shallow slab and open rails)
+        import osmtags
+        vals = {"osm_bridge": ["covered", "yes"], "osm_surface": ["wood", "wood"]}
+        t = {"id": np.array([5, 6], np.int64), "race": np.zeros(2, bool), "bus": np.zeros(2, bool),
+             "frn": np.array([0, 1], np.int64)}
+        for c in osmtags.COLUMNS:          # (a decoded row group: OsmTags._decode's layout)
+            if c in osmtags.TEXT_COLUMNS:
+                v = vals.get(c, [None, None])
+                enc = [b"" if x is None else x.encode() for x in v]
+                t[c + "_ok"] = np.array([x is not None for x in v])
+                t[c + "_off"] = np.concatenate([[0], np.cumsum([len(b) for b in enc])]).astype(np.int32)
+                t[c] = np.frombuffer(b"".join(enc), np.uint8)
+            else:
+                t[c] = np.full(2, np.nan, np.float32 if c in osmtags.EXACT32 else np.float64)
+        tags = osmtags._tags_of(osmtags._rows(t, [0, 1]))
+        styles = []
+        for way in (5, 6):
+            f = bridge(line=((115., 128.), (140., 128.)))
+            f.attrs["src_record"] = np.array([f"w{way}@1"])
+            osmtags.join(f, tags)
+            styles.append(footbridges.parts(FRAME, [f], (0., 0., 256., 256.))[0][3])
+        self.assertFalse(styles[0].light, "bridge=covered: the solid deck")
+        self.assertTrue(styles[1].light, "bridge=yes, 25 m x 2 m: the light one")
+        self.assertEqual(styles[0].material, "bne_bld_siding", "the joined surface")
+
     def test_width_by_class_and_piers_under_a_long_one(self):
         parts = footbridges.parts(FRAME, [bridge("cycleway")], (0.0, 0.0, 256.0, 256.0))
         self.assertEqual(len(parts), 1)
