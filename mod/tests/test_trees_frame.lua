@@ -31,6 +31,13 @@ local function note(s)
   hash = bit.bxor(hash, 10); hash = bit.tobit(hash * 16777619)
 end
 local function fmt(v) return string.format('%.2f', v) end
+-- the Forests made and their setPosRot calls (frame, Forest id, transform): a second FNV hash, apart from the item
+-- golden above (Codex tq549 r1 P3: an extra empty Forest, a spare the old code deferred, left the item hash equal)
+local fhash, nForests, nPosRot = 2166136261, 0, 0
+local function fnote(s)
+  for i = 1, #s do fhash = bit.bxor(fhash, s:byte(i)); fhash = bit.tobit(fhash * 16777619) end
+  fhash = bit.bxor(fhash, 10); fhash = bit.tobit(fhash * 16777619)
+end
 
 local items = 0
 local realCreate = createObject
@@ -55,6 +62,16 @@ createObject = function(class)
       note(frame .. ' r ' .. tostring(it.d.name) .. ' ' .. fmt(it.x) .. ' ' .. fmt(it.y))
     end
     function o:getData() return fdata end
+    nForests = nForests + 1
+    fnote(frame .. ' F ' .. tostring(o.id))
+    local rawPosRot = o.setPosRot
+    function o:setPosRot(x, y, z, qx, qy, qz, qw)
+      engineCalls = engineCalls + 1
+      nPosRot = nPosRot + 1
+      fnote(string.format('%d P %s %.2f %.2f %.2f %.4f %.4f %.4f %.4f', frame, tostring(self.id), x, y, z, qx, qy, qz,
+        qw))
+      return rawPosRot(self, x, y, z, qx, qy, qz, qw)
+    end
   end
   return o
 end
@@ -154,7 +171,7 @@ end
 -- the drive: settle at the start (the world filled as after a load), then 40 m/s east for 2,500 frames (45 s, 1.8 km)
 local p = { x = 0, y = 128, z = 0, speed = 0, vx = 0, vy = 0 }
 for _ = 1, 600 do step(p, trees.LOADING_FRAME_MS) end
-local settledLog, settledItems = nLog, items
+local settledLog, settledItems, settledForests = nLog, items, nForests
 passMs, passes, maxMs = 0, 0, 0
 local SPEED = 40
 p.speed, p.vx = SPEED, SPEED
@@ -183,6 +200,7 @@ if BENCH then
     driveKb / passes))
 end
 local driveHash, driveLog, driveItems = hash, nLog, items
+local driveForests, drivePosRot, forestHash = nForests, nPosRot, fhash
 
 -- standing still (the car stopped where it is): the passes left settle (the drive left ~2,500 frames of filling at
 -- FRAME_MS), then idle frames
@@ -215,19 +233,33 @@ end
 if RECORD then
   print(string.format('GOLDEN settled %d items %d; drive log %d items %d hash %d; first: %s',
     settledLog, settledItems, driveLog, driveItems, driveHash, log[1] or '-'))
+  print(string.format('GOLDEN Forests: settled %d, after the drive %d; setPosRot %d; Forest hash %d',
+    settledForests, driveForests, drivePosRot, forestHash))
 end
 
 -- golden (recorded on aaf350584 with RECORD=1, before any tq549 change)
 local G = { settledLog = 29974, settledItems = 29914, driveLog = 130996, driveItems = 38646, driveHash = -384894126 }
+-- (the Forests made and moved through the settle and the drive: NOT RECORDED YET, so red until recorded with RECORD=1 on
+-- aaf350584's trees.lua (the old code's own trace, never this code's))
+G.settledForests, G.driveForests, G.drivePosRot, G.forestHash = nil, nil, nil, nil
 T.check(G.settledLog == nil or settledLog == G.settledLog and settledItems == G.settledItems,
   'settled world: the same changes as before (' .. settledLog .. ', ' .. settledItems .. ' items)')
 T.check(G.driveLog == nil or driveLog == G.driveLog and driveItems == G.driveItems and driveHash == G.driveHash,
   'the 40 m/s drive: the same items made and removed, in the same order and frames (' .. driveLog .. ' changes, hash '
   .. driveHash .. ')')
+T.check(G.forestHash ~= nil and settledForests == G.settledForests and driveForests == G.driveForests
+  and drivePosRot == G.drivePosRot and forestHash == G.forestHash, string.format('the settle and the drive: the same '
+  .. 'Forests made and moved, in the same frames, as before (settled %d, after the drive %d, setPosRot %d, hash %d)',
+  settledForests, driveForests, drivePosRot, forestHash))
 T.check(nLog == idleLog, 'standing still: no Forest change in ' .. IDLE .. ' idle frames')
 T.check(idleEngine == 0, 'standing still: no engine call in ' .. IDLE .. ' idle frames (' .. idleEngine .. ')')
 T.check(skipped > 50 and skipKb < 2, string.format('standing still: a skipped pass makes no garbage (%d skipped: '
   .. '%.1f KB)', skipped, skipKb))
+-- (the once-a-second recheck passes: RECHECK_S apart, a pass every EVERY_N = 3 frames at 1/55 s, so one every 19
+-- passes (1.036 s); 300 frames are 100 passes: 5 or 6 by phase, 5 measured. Without the recheck: 0, and the garbage
+-- checks pass more easily, Codex tq549 r1 P3)
+T.check(rechecks >= 5 and rechecks <= 6, string.format('standing still: the once-a-second recheck passes still run '
+  .. '(%d in %d idle frames)', rechecks, IDLE))
 T.check(dkb < 12, string.format('standing still: little garbage in %d idle frames, %d recheck passes among them: '
   .. '%.1f KB', IDLE, rechecks, dkb))
 T.done('trees_frame')

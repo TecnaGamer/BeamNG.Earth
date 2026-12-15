@@ -2030,9 +2030,7 @@ function M.spareWanted(frameMs, cover)
 end
 
 local function topUpPool(frameMs, cover, elapsed)
-  -- (elapsed nil: a skipped pass, its clock not started (tq549): it did nothing yet, 0 ms)
-  if #pool < M.spareWanted(frameMs, cover)
-      and (frameMs or M.FRAME_MS) - (elapsed and elapsed() or 0) >= FOREST_CREATE_MS then
+  if #pool < M.spareWanted(frameMs, cover) and (frameMs or M.FRAME_MS) - elapsed() >= FOREST_CREATE_MS then
     pool[#pool + 1] = newForest():getID()
   end
 end
@@ -2067,26 +2065,41 @@ local function passBoxDist(p, t)
   return math.sqrt(dx * dx + dy * dy)
 end
 
+-- (a pass with nothing to do: nothing dirty, the car and the view within RECHECK_M of the last full pass, under
+-- RECHECK_S since it)
+local function passSkips(anchorId, player, view)
+  return not dirty and not ghostSince and #foci == 0 and lastPass and lastPass.anchor == anchorId and player
+      and math.abs(player.x - lastPass.x) + math.abs(player.y - lastPass.y) < M.RECHECK_M
+      and (view and lastPass.vx and math.abs(view.x - lastPass.vx) + math.abs(view.y - lastPass.vy) < M.RECHECK_M
+        or not view and not lastPass.vx)
+      and lastPass.clock() < M.RECHECK_S * 1000
+end
+
 function M.update(anchorId, player, view, frameMs, fill, cover)
   local cliffSupport = nil
   if not next(tiles) then return end
   if frameMs and frameMs <= 0 then return end
   frameN = frameN + 1
   if frameN % M.EVERY_N ~= 0 then return end
-  -- (the pass's clock starts after the skip test below: a skipped pass made a stopwatch for nothing, tq549; but before
-  -- setup's one-time loads, when it has them to do, as before)
-  local limit, elapsed = frameMs or M.FRAME_MS, not ready and M.clock() or nil
+  local limit = frameMs or M.FRAME_MS
+  -- A skipped pass whose spare-Forest decision cannot read its time (the pool full, or the budget under
+  -- FOREST_CREATE_MS: topUpPool's test is false for any elapsed >= 0) returns before the pass's stopwatch (an hptimer
+  -- and a closure, ~100 B a skip: tq549). Any other pass starts it where it always did, before setup and the skip test,
+  -- so a skipped pass that may top up the pool charges setup and the skip test as before, and a full pass's budget
+  -- counts them too (Codex tq549 r1 P2: charging such a skip 0 ms made a Forest the old code deferred). (setup() does
+  -- nothing once ready, so the early test sees what the test below it would.)
+  if ready and (#pool >= M.spareWanted(frameMs, cover) or limit < FOREST_CREATE_MS)
+      and passSkips(anchorId, player, view) then
+    M.skipped = (M.skipped or 0) + 1      -- (diagnostics)
+    return
+  end
+  local elapsed = M.clock()
   if not setup() then return end
-  if not dirty and not ghostSince and #foci == 0 and lastPass and lastPass.anchor == anchorId and player
-      and math.abs(player.x - lastPass.x) + math.abs(player.y - lastPass.y) < M.RECHECK_M
-      and (view and lastPass.vx and math.abs(view.x - lastPass.vx) + math.abs(view.y - lastPass.vy) < M.RECHECK_M
-        or not view and not lastPass.vx)
-      and lastPass.clock() < M.RECHECK_S * 1000 then
+  if passSkips(anchorId, player, view) then
     M.skipped = (M.skipped or 0) + 1      -- (diagnostics)
     topUpPool(frameMs, cover, elapsed)
     return
   end
-  elapsed = elapsed or M.clock()
   dirty = false                           -- (set again below by anything this pass leaves undone)
   -- (the quick reject below assumes the car and the view moved less than its margin since the last pass, so no
   -- tile's distance crossed a boundary unseen; a bigger jump - a camera cut, a teleport the server has not
