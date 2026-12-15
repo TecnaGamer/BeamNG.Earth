@@ -138,7 +138,7 @@ def main():
     import fast
     import geodesy
     import roads
-    st = bw._State(args.cache, False, True, True, True, True)
+    st = bw._State(args.cache, False, True, True, True, True, airports=False)
     bw._s = st
     print("counts: over TOL_M / over BLOCK_M / m2 on the asphalt / w: of those over, clear of a 6 m street on the same"
           " line; before -> after the clearance")
