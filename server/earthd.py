@@ -471,6 +471,54 @@ BASE_PX = 2048                  # ... and as the game gets it: enlarged (a plain
 # (painted dots against objects at the same points, in game 2026-10-28; the user: "the decals are still offset").
 # The photo is rendered over the square moved back by that much.
 BASE_SHIFT_M = heightmap.SQUARE / 2
+# A block's base photo made again (Connection.base_refresh) and back with the same pending set, nothing new since: no
+# progress (this process says its data is here, base_ready; the block process's render still finds something missing
+# there: its own fits, vegetation or road cells). Its next try waits BASE_BACKOFF_S, doubling to BASE_BACKOFF_MAX_S, and
+# no longer once something changed (BaseStale marks, base_ready False then True, the snow, the photo size). Before, it
+# was rendered again at every pose: 464 renders of the start block in 11 min, the block process busy (tq548, run12).
+# Only when the next try is made: never what a render makes.
+BASE_BACKOFF_S = 5.0
+BASE_BACKOFF_MAX_S = 300.0
+BASE_PROBE_S = 1.0          # s between looks at a waiting block's data (base_ready) and marks
+
+
+def _base_clock():
+    """(the clock of base_refresh's waits: tests hand in their own)"""
+    return time.monotonic()
+
+
+class BaseStale(set):
+    """Server.base_stale: a set that numbers each block's marks (add, update) from one counter, so a block waiting
+    after no progress (base_refresh) sees a new reason to be made again (a snow change, the imagery analyses, a new
+    size: any of the places that mark it) even while it was stale already. A block's number goes with it (discard)."""
+    __slots__ = ("marks", "_seq")
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.marks = {}
+        self._seq = itertools.count(1)
+
+    def add(self, key):
+        self.marks[key] = next(self._seq)
+        set.add(self, key)
+
+    def update(self, *its):
+        for it in its:
+            for key in it:
+                self.add(key)
+
+    def discard(self, key):
+        self.marks.pop(key, None)
+        set.discard(self, key)
+
+
+def _pending_names(pending):
+    """(a base photo's pending set for the log: its markers' names, the analysis regions as they are)"""
+    if not pending:
+        return "-"
+    return ",".join(sorted(str(p[0]) if isinstance(p, tuple) and len(p) == 1 else str(p) for p in pending))
+
+
 BASE_AO_VFS = "/levels/beamng_earth/art/terrains/bngEarth_base_ao.png"   # every surface layer's aoBaseTex
 # The ground photo sizes the mod may choose (its graphics setting groundPhoto, the 'graphics' message's photoPx; the
 # user, 2026-10-28: "much more control in the graphics settings"): the level ships the flat base maps of each
@@ -1632,7 +1680,8 @@ class Server:
         self.hm_stage = {}              # terrain key -> what its build waits on now (the stuck log, prepare_terrain)
         self.block_files = fast.native(569, "terrain file ownership").BlockFiles()
         self.ter_serial = itertools.count()
-        self.base_stale = set()         # blocks whose base photo lacks lazy imagery (NAIP) still to come
+        self.base_stale = BaseStale()   # blocks whose base photo lacks lazy imagery (NAIP) still to come
+        self.base_backoff = {}          # block -> its wait after no progress (Connection.base_refresh, BASE_BACKOFF_S)
         self.base_skipped = set()      # blocks built without their photo (a fast player's prefetch: base_refresh)
         self.base_none = {}             # block -> its full photos refused for missing imagery (BASE_NONE_TRIES)
         self.quick_pool = ThreadPoolExecutor(1, thread_name_prefix="quick-base")   # stand-in photos (_quick_later)
@@ -12552,11 +12601,18 @@ class Connection:
             return
         anchor = s.anchors.get(aid)
         size = s.layout.block * heightmap.SQUARE
+        now = _base_clock()
+        if getattr(s, "base_backoff", None):        # (a block waits after no progress: its wait ends early on news)
+            Connection._base_backoff_probe(self, aid, now)
         fast.require(588, "terrain photo prediction")
-        key = fast._ef.photo_refresh_key(self, aid, anchor, time.monotonic())
+        key = fast._ef.photo_refresh_key(self, aid, anchor, now)
         if key is None:
             return
         self.base_busy = True
+        # (what it was rendered with last and whether this process said its data is here: photo_refresh_key takes a
+        # block whose photo was skipped without asking base_ready; the same pending back from a ready one is no
+        # progress, _base_backoff_after)
+        before, ready = s.base_pending.get(key), key not in s.base_skipped
 
         async def run():
             try:
@@ -12585,15 +12641,16 @@ class Connection:
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
                         revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
                     f0.append(b)
+                snowed = False
                 if name is not None and not kept and Server._snow_block_since(s, gen0, key):
                     s.base_stale.add(key)       # (its snow changed since the snapshot: not kept, painted again)
-                    bk = None
+                    bk, snowed = None, True
                 info = s.hm.get(key)
                 if info is None:
                     return
                 if name is None:
                     # A provider has no pixels here yet. Leave other oncoming blocks eligible.
-                    info["baseRetryAt"] = time.monotonic() + 5.0
+                    info["baseRetryAt"] = _base_clock() + 5.0
                     return
                 info.pop("baseRetryAt", None)
                 old, info["base"] = info.get("base"), name
@@ -12602,8 +12659,12 @@ class Connection:
                     # refresh deferred at speed (core BASE_LATER_MS), and a material rebuild then needs the pack;
                     # deleted here, the game packed the photo again on its main thread, ~0.75 s frames, 2026-11-03)
                     info.setdefault("old_bases", []).append(old)
+                after = s.base_pending.get(key)
                 if not kept:
-                    log.info("base photo of %s rendered again with its NAIP (%s)", key, name)
+                    log.info("base photo of %s rendered again with its NAIP (%s), pending %s (before: %s)", key, name,
+                             _pending_names(after), _pending_names(before))
+                Connection._base_backoff_after(self, key, anchor, info, not kept and ready and not snowed
+                                               and after is not None and after == before, gen0)
                 if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
                     await self.loop.run_in_executor(s.hm_pool, s._base_keep, anchor, key[1], key[2], bk, name, f0)
                 # A predicted block still on the server carries this photo in its first terrain message.
@@ -12616,9 +12677,70 @@ class Connection:
                 log.exception("base photo refresh %s", key)
                 s.base_stale.discard(key)
                 s.base_skipped.discard(key)
+                getattr(s, "base_backoff", {}).pop(key, None)
             finally:
                 self.base_busy = False
         self.spawn(run())
+
+    def _base_backoff_after(self, key, anchor, info, same, gen0):
+        """(base_refresh, its render done) A block still stale after a render back with the pending set it had (same:
+        this process said its data is here, nothing new came: no progress) waits before its next try: BASE_BACKOFF_S,
+        doubled at each such render to BASE_BACKOFF_MAX_S (info["baseRetryAt"], photo_refresh_key). Anything else
+        (progress, another pending set, final) ends its wait for good. Schedules only: the photo is the render's."""
+        s = self.s
+        bo = getattr(s, "base_backoff", None)
+        if bo is None:
+            bo = s.base_backoff = {}
+        if not same or key not in s.base_stale:
+            bo.pop(key, None)
+            return
+        e = bo.get(key)
+        delay = BASE_BACKOFF_S if e is None else min(e["delay"] * 2, BASE_BACKOFF_MAX_S)
+        now = _base_clock()
+        bo[key] = {"delay": delay, "anchor": anchor, "mark": getattr(s.base_stale, "marks", {}).get(key),
+                   "snow": gen0, "px": getattr(s, "base_px", None), "unready": False}
+        info["baseRetryAt"] = now + delay
+        log.info("base photo of %s: back with the same pending (%s) and nothing new: next try in %.0f s", key,
+                 _pending_names(s.base_pending.get(key)), delay)
+
+    def _base_backoff_probe(self, aid, now):
+        """(base_refresh, at most every BASE_PROBE_S while a block waits) A waiting block's wait ends early when
+        something changed for it: a new mark (BaseStale: the snow, the analyses, another size, its data here),
+        the snow or the photo size, or this process's base_ready False and then True (its data came). A block gone (not
+        in hm, not stale, its anchor replaced) or no longer in use (this anchor's, neither the last committed nor the
+        last handed out) is dropped, its wait too. base_ready asked for this anchor's blocks in use only."""
+        s = self.s
+        if now < getattr(self, "base_probe_at", 0.0):
+            return
+        self.base_probe_at = now + BASE_PROBE_S
+        bo = s.base_backoff
+        marks = getattr(s.base_stale, "marks", None)
+        # (the blocks photo_refresh_key looks at for this anchor: the last committed and the last handed out)
+        cur = {h[-1] for h in (s.hm_committed, s.hm_sent) if len(h)}
+        for key, e in list(bo.items()):
+            info = s.hm.get(key)
+            anchor = s.anchors.get(key[0])
+            if info is None or anchor is not e["anchor"] or key not in s.base_stale or \
+                    (key[0] == aid and key not in cur):
+                # (gone, or no longer looked at: its wait dropped, so a block come back to is tried at once, as before;
+                # the dict holds the blocks in use alone)
+                bo.pop(key, None)
+                if info is not None:
+                    info.pop("baseRetryAt", None)
+                continue
+            if key[0] != aid or info.get("baseRetryAt", 0.0) <= now:
+                continue            # (another anchor's: its own poses; due: photo_refresh_key takes it)
+            news = (marks is not None and marks.get(key) != e["mark"]) or getattr(s, "snow_gen", 0) != e["snow"] \
+                or getattr(s, "base_px", None) != e["px"]
+            if not news:
+                if not s.base_ready(anchor, key[1], key[2]):
+                    e["unready"] = True
+                    continue
+                news = e["unready"]
+            if news:
+                bo.pop(key, None)
+                info.pop("baseRetryAt", None)
+                log.info("base photo of %s: something new, its wait ended", key)
 
     # --- an older version shown while the current one is built (Server.stale_probe) -----------------------------------
     def stale_start(self, anchor):

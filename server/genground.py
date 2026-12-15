@@ -1497,7 +1497,24 @@ def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
         floor, mode = tree_floor(frame, x0, y0, size, px, veg, missing)
     kind, region = fast._ef.gg_regions(np.ascontiguousarray(base), poly, pkinds, line, lkinds, canopy, cover,
                                        float(size / px), floor, mode == 0)
+    _why.missing = list(missing)
     return kind, region, canopy, bool(complete) and not missing, poly, dirs, phases, floor, mode
+
+
+_why = threading.local()        # .missing: the last inputs()/shade() of this thread's (cell, layer) still to come (the log)
+
+
+def _missing_summary():
+    """(what a block render was made without, for the log: each layer's count and its first cells; 'classes' alone:
+    the land cover's classes not all at hand)"""
+    miss = getattr(_why, "missing", None) or []
+    if not miss:
+        return "classes"
+    by = {}
+    for k, layer in miss:
+        by.setdefault(str(layer), []).append(str(k))
+    return "; ".join(f"{layer} x{len(ks)} [{', '.join(ks[:3])}{', ...' if len(ks) > 3 else ''}]"
+                     for layer, ks in sorted(by.items()))
 
 
 def halo_square(x0, y0, size, px):
@@ -1530,6 +1547,7 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
                             gc, surface)
         _timed("shade", t0)
         complete = complete and not miss
+        _why.missing = list(getattr(_why, "missing", None) or []) + miss
     args = (rgb, kind, region, canopy, poly, dirs, phases, float(x0 + t / 2), float(y0 + size - t / 2), float(t), gr,
             gc)
     if canopy_out is not None and (mode == 1 or (mode == 2 and floor is not None)) \
@@ -1607,6 +1625,9 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
         canopy_out.extend(np.ascontiguousarray(np.asarray(c, np.uint8)[h:h + px, h:h + px]) for c in cout)
     if not complete and pending is not None:
         pending.add(GEN_PENDING)
+        # (which of its data the render was made without: this process's view, the server's base_ready its own;
+        # tq548, a block made again ~0.85/s for 11 min with nothing new)
+        log.info("genground: block render %d px pending (%s): %s", px, GEN_PENDING[0], _missing_summary())
     return np.ascontiguousarray(np.asarray(out, np.uint8)[h:h + px, h:h + px]), used
 
 
