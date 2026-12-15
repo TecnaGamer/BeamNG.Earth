@@ -312,10 +312,11 @@ def relations(net):
 def _end(net, i, s):
     """0 (its start), 1 (its end) or None: which end of member i arc length s is at (within JOIN_M)."""
     L = float(net.L[i])
-    near0, near1 = s <= _gsh.JOIN_M, s >= L - _gsh.JOIN_M
-    if near0 and near1:                 # (a member shorter than twice the reach: the end it is nearer to)
-        return 0 if s <= L - s else 1
-    return 0 if near0 else 1 if near1 else None
+    if s <= _gsh.JOIN_M:
+        return 0
+    if s >= L - _gsh.JOIN_M:
+        return 1
+    return None
 
 
 THROUGH_COS = np.cos(np.radians(30.0))     # two ends at a fork this near straight on are one road going on through

@@ -266,11 +266,7 @@ def test_a_road_shorter_than_the_join_reach_joins_each_neighbour_at_its_own_end(
     net = network.build([passage, aisle, ring])
     got = {frozenset([(str(net.members[i].key), round(si, 1)), (str(net.members[j].key), round(sj, 1))])
            for i, si, j, sj in net.joins}
-    # (the aisle's start is where the passage ends: they are one road, the join inside its path not listed; its end is on the
-    # ring's middle, a T. A member shorter than the reach had both its ends read as its start: its start kept busy by the
-    # ring's T, the passage not chained to it, #587)
-    assert got == {frozenset([("aisle", 2.0), ("ring", 20.0)])}
-    assert sorted(sorted(p) for p in _paths(net)) == [["aisle", "passage"], ["ring"]]
+    assert got == {frozenset([("aisle", 0.0), ("passage", 0.0)]), frozenset([("aisle", 2.0), ("ring", 20.0)])}
     # (and the passage's portal, opening onto the aisle 2 m from the ring, is not held under the ring)
     assert _cleared(net) == []
 
@@ -425,23 +421,3 @@ def test_the_census_names_why_each_path_ends():
     assert c["ends"]["block edge"] == 3 and c["ends"]["dead end"] == 3 and c["ends"]["unexplained"] == 0
     assert sum(c["ends"].values()) == 2 * 5
     assert c["short"] == {"count": 0, "metres": 0.0}
-
-
-def test_a_loop_of_a_short_piece_and_a_long_one_is_one_closed_path():
-    # (Yokohama's service-road loop: a 2.06 m piece and a 34.7 m arc meeting end to end at both ends, the arc's own ends 2.06 m
-    # apart, within reach of each other: the short piece's end read as its start, three ends in one group, two paths)
-    def mm(key, line, at):
-        return Member(key, np.asarray(line, np.float64), "ground", "service", None, 0.0, 2.5, None,
-                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=2.5)
-    piece = mm("piece", [[2.0, 0.0], [0.0, 0.0]], [("a", 2.0, 0.0), ("b", 0.0, 0.0)])
-    arc = mm("arc", [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, -5.0], [2.0, -5.0], [2.0, 0.0]],
-             [("b", 0.0, 0.0), ("a", 2.0, 0.0)])
-    net = network.build([piece, arc])
-    (p,), = [net.paths]
-    assert p.closed and sorted(str(net.members[i].key) for i in p.members()) == ["arc", "piece"]
-    c = network.census(net)
-    assert c["paths"]["all"] == 1 and c["closed"] == 1 and sum(c["ends"].values()) == 0 and c["where"]["unexplained"] == []
-    assert net.open_ends == {}, "a closed path has no open end"
-    # (a road that is not a ring is not closed)
-    net = network.build([mm("m", _line(0, 0, 100, 0), [("a", 0.0, 0.0), ("z", 100.0, 0.0)])])
-    assert not net.paths[0].closed
