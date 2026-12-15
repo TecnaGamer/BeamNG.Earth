@@ -11,8 +11,7 @@
 //! evergreen broadleaves' share (both read on vegetation._on_grid's grid), the genus map's shares
 //! (treegenus.shares, NaN where it has no say). Two lookups made on a subset of the trees go through
 //! the callback `sea(lat, lon, deg) -> bool array`: vegetation._sea_within (the sea within the rings of deg): palm_factor's
-//! reads it on the quantized grid when its subset has 64 or more trees (vegetation._on_grid, replicated here so the
-//! same points are read); the eucalypt plantations read it on their own trees.
+//! reads it on the MAP_Q grid points (whatever the subset's size: one tree's group must not depend on its batch); the eucalypt plantations read it on their own trees.
 //!
 //! Determinism (GitHub #1169): the powers are libm's (dm::libm), np.interp is numpy's algorithm (dm::interp1),
 //! math.fsum is the exact sum (fsum below), and numpy's minimum / maximum / clip keep NaN as numpy does. Every
@@ -347,13 +346,10 @@ fn quant(x: f64) -> f64 {
     (x / MAP_Q).round_ties_even() * MAP_Q
 }
 
-/// The point values of fn at the points, read as _on_grid reads them: at the grid points of 64 or more points,
-/// else at the points themselves.
+/// The point values of fn at the points, read at the MAP_Q grid points they round to whatever their number (F3 of
+/// PR #1545's review: the PR read the points themselves under 64, so one tree's group depended on the batch size).
 fn on_grid_points(lat: &[f64], lon: &[f64], f: &mut dyn FnMut(&[f64], &[f64]) -> PyResult<Vec<bool>>)
     -> PyResult<Vec<bool>> {
-    if lat.len() < 64 {
-        return f(lat, lon);
-    }
     let qa: Vec<f64> = lat.iter().map(|&v| quant(v)).collect();
     let qo: Vec<f64> = lon.iter().map(|&v| quant(v)).collect();
     f(&qa, &qo)
@@ -992,12 +988,15 @@ fn coast_palms<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, lat: PyRe
 
 /// species_groups' genus map input: (n, 7) rows of treegenus.py's columns.
 fn genus_shape_ok(shape: &[usize], n: usize) -> bool {
-    shape.iter().product::<usize>() == 7 * n
+    shape == [n, 7]     // (per axis: a (7, n) array has 7n items too, its rows misread)
 }
 
 /// coast_palms' last step: the candidates (cand, indices into g) whose Koppen class (kv, the callback's reply, one per
 /// candidate) is the tropics' become palms at COAST_PALM_SHARE (uu: the hashed [0, 1) per tree).
 fn palms_by_koppen(g: &mut [u8], cand: &[usize], kv: &[i64], uu: &[f64]) -> Result<(), String> {
+    if kv.len() != cand.len() {
+        return Err(format!("coast_palms: the koppen callback returned {} classes for {} points", kv.len(), cand.len()));
+    }
     for (j, &i) in cand.iter().enumerate() {
         if inl(kv[j], &K_TROPICS) && uu[i] < COAST_PALM_SHARE {
             g[i] = PALM;
@@ -1035,6 +1034,7 @@ fn conifer_share<'py>(py: Python<'py>, m: PyReadonlyArray1<'py, f64>, lat: PyRea
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("SPECIES_ABI", 1)?;   // (fast.SPECIES_ABI: these kernels' interface by name; 702 alone cannot say it)
     m.add_function(wrap_pyfunction!(conifer_share, m)?)?;
     m.add_function(wrap_pyfunction!(species_groups, m)?)?;
     m.add_function(wrap_pyfunction!(conifer_odds, m)?)?;
