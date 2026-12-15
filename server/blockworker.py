@@ -4899,9 +4899,21 @@ def far_global_tag(ag, z, x, y):
     return (_airport_area_cell_of(ag, z, x, y) or True) if on else False
 
 
-def far_tag(ag, lat, lon, tile):
-    """The airport part of an anchor far tile's geometry key (_far_key's last), as far_global_tag."""
+def far_policy_r(ag, grading, level):
+    """Does an anchor far tile at this level take policy R (Codex r5 #3 on #1588 unit G)? Airports and grading on, a
+    level <= 0 (_far_geometry's GradedDem: the ordinary grading, its bridge approach pins included) and joint bridge
+    profiles built (_joint_built: the pins come from airport-aware solves of whole chains, which read airport ground
+    anywhere along a bridge, outside every box's area tag)."""
+    return ag is not None and bool(grading) and level <= 0 and _joint_built()
+
+
+def far_tag(ag, lat, lon, tile, *, grading, rules):
+    """The airport part of an anchor far tile's geometry key (_far_key's last), as far_global_tag; at far_policy_r
+    ("rules", rules()): rules, the ground rules fingerprint of the caller's process (the whole snapshot), asked only
+    then. Elsewhere df4a0ee43's: False off or past the graded levels, True with no group reaching, else the area tag."""
     import airportgrade
+    if far_policy_r(ag, grading, tile.level):
+        return ("rules", rules())
     on = ag is not None and airportgrade.graded_level(tile.level)
     return (_airport_area_of(ag, lat, lon, *tile.bbox) or True) if on else False
 
@@ -4912,7 +4924,8 @@ def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     import revisit
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None, far_tag(_s.airports, lat, lon, tile))
+            _s.md.versions() if _s.md is not None else None, _s.sea is not None,
+            far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 
 def _built_blob(built):

@@ -7821,12 +7821,16 @@ class Server:
     def _far_tex_tag(self, anchor, tile):
         """Codex r2 #4: a far texture's rock and snow come from its geometry's grid, so its key takes the geometry's
         airport tag (blockworker.far_tag / far_global_tag) where that is an area tag; () off, beyond reach and at a
-        coarse level (dev's key there). farfin inherits it through its base key."""
+        coarse level (dev's key there). farfin inherits it through its base key. Codex r5 #3: at an anchor level <= 0
+        with grading and joint bridge profiles on (blockworker.far_policy_r) the geometry's ("rules", ...): this
+        server's ground rules, the whole snapshot."""
         ag = getattr(self, "airports", None)
         if isinstance(tile, farfield.GTile):
             tag = blockworker.far_global_tag(ag, tile.z, tile.x, tile.y)
         else:
-            tag = blockworker.far_tag(ag, anchor.lat, anchor.lon, tile)
+            tag = blockworker.far_tag(ag, anchor.lat, anchor.lon, tile,
+                                      grading=bool(getattr(self, "grading", False)),
+                                      rules=lambda: Server.ground_rules(self))
         return (tag,) if isinstance(tag, tuple) else ()
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):

@@ -1514,14 +1514,14 @@ class PolicySplitTest(unittest.TestCase):
         for lat, lon in ((45.0, 7.02), (46.5, 7.0)):
             for level in (airportgrade.MAX_GRADED_LEVEL, 5):
                 t = ff.Tile(level, 0, 0)
-                self.assertEqual(self.bw.far_tag(self.ag, lat, lon, t),
+                self.assertEqual(self.bw.far_tag(self.ag, lat, lon, t, grading=False, rules=None),
                                  self.bw._far_key(lat, lon, t, 17, 1 / 64, None, True, lay)[-1])
             c = mapcells.cell_of(lat, lon)
             for z in (14, airportgrade.MIN_GRADED_ZOOM - 1):
                 x, y = c.x >> (14 - z), c.y >> (14 - z)
                 self.assertEqual(self.bw.far_global_tag(self.ag, z, x, y),
                                  self.bw._far_global_key(z, x, y, 15, 16, "lay")[-1])
-        self.assertIs(self.bw.far_tag(None, 45.0, 7.02, ff.Tile(1, 0, 0)), False)
+        self.assertIs(self.bw.far_tag(None, 45.0, 7.02, ff.Tile(1, 0, 0), grading=True, rules=None), False)
 
     def test_fartex_takes_its_geometry_tag(self):
         import inspect
@@ -1542,7 +1542,7 @@ class PolicySplitTest(unittest.TestCase):
         self.assertEqual(earthd.Server._far_tex_tag(s, anchor, near),
                          (self.bw._far_global_key(14, c.x, c.y, 15, 16, "lay")[-1],))
         t = ff.Tile(airportgrade.MAX_GRADED_LEVEL, 0, 0)
-        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, t), (self.bw.far_tag(self.ag, 45.0, 7.02, t),))
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, t), (self.bw.far_tag(self.ag, 45.0, 7.02, t, grading=False, rules=None),))
         self.assertEqual(earthd.Server._far_tex_tag(s, anchor, ff.Tile(5, 0, 0)), (), "a coarse level: dev's key")
         src = inspect.getsource(earthd.Server.tex_key)
         self.assertEqual(src.count("*self._far_tex_tag(anchor, tile)"), 2, "both the global and the anchor key")
@@ -1684,6 +1684,8 @@ class FineFarPolicyRTest(unittest.TestCase):
 #           "none" it reads no airport ground (the reason says why).
 # CHAIN-HOLDING KINDS ARE R: a kind that keeps anything a bridge chain solved (the chains read airport ground anywhere
 # along a bridge, outside every box) may never be "tag": no box's tag covers what a chain read.
+# The far terrain kinds are "tag" but take R where they read such chains (Codex r5 #3): an anchor level <= 0 is graded
+# with the airport-aware joint profiles' approach pins (blockworker.far_policy_r; FineFarPolicyRTest).
 AIRPORT_POLICY = {
     # R: the key holds ("rules", ...) of the whole snapshot (blockcache.ground_rules takes the airports)
     "roads": ("R", "anchor road tile: its bridge chains read airport ground anywhere along a bridge (the split)"),
@@ -1694,10 +1696,10 @@ AIRPORT_POLICY = {
     "vegg": ("R", "vegetation geotile on the ground; key holds ('rules', _ground_rules())"),
     "basephoto": ("R", "block base photo (shade, pads); key holds ('rules', Server.ground_rules) since dev"),
     # tag: the exact per-group airport tag of the box it reads
-    "fargeo": ("tag", "far terrain on its tile's lattice: _far_key / _far_global_key's area tag"),
-    "far": ("tag", "anchor far tile (geometry + texture): _far_tile_key holds _far_key's area tag"),
-    "fartex": ("tag", "far texture's rock and snow come from its geometry's grid: Server._far_tex_tag (Codex r2 #4)"),
-    "farfin": ("tag", "finished far tile: inherits the tag through its base key (fargeo / far key; PolicySplitTest)"),
+    "fargeo": ("tag", "far terrain on its tile's lattice: _far_key / _far_global_key's area tag; R: far_policy_r"),
+    "far": ("tag", "anchor far tile (geometry + texture): _far_tile_key holds _far_key's area tag; R: far_policy_r"),
+    "fartex": ("tag", "far texture's rock and snow come from its geometry's grid: Server._far_tex_tag (Codex r2 #4); R: far_policy_r"),
+    "farfin": ("tag", "finished far tile: inherits the tag through its base key (fargeo / far key; PolicySplitTest); R: far_policy_r"),
     "bldfar": ("tag", "far buildings' feet in the tile box: _airport_area over the box (+ 250 m pad); a long one's axis airport-free (ground_pieces)"),
     "bldsky": ("tag", "skyline buildings' feet in the square: _airport_area over the box (+ 250 m pad); a long one's axis airport-free"),
     "bldpack": ("tag", "far geotile building pack's feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
