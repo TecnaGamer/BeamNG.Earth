@@ -54,6 +54,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import shutil
 import sys
 import threading
@@ -1189,12 +1190,18 @@ RUN_READ_WAIT_S = 0.5
 # Ownership (Codex r4 #5): the server holds an OS lock on its run file for the run's life (_lock_run on an fd of its own
 # that stays open: fcntl.flock on POSIX, msvcrt.locking on Windows of a byte past any run file's end, as a byte-range
 # lock there is mandatory and the workers read [0, size)). sweep_runs removes a run file only when it can take that lock
-# and the file is RUN_SWEEP_AGE_S old (the gap between the rename and the lock; a writer's .tmp): no PID test, a PID
+# and the file is RUN_SWEEP_AGE_S old (the gap between the O_EXCL create and the lock): no PID test, a PID
 # means nothing to a server in another PID namespace sharing the cache. A name is only matched, never made a number.
+# Lifecycle (Codex r5 #1; ~/bnge-aiops/handoffs/tq1588-g-runfile-design.md): the name is <pid>-<start s>-<token>.pickle,
+# 64 random bits in the token (two servers in separate PID namespaces, both PID 1, in the same second, get two files),
+# created O_EXCL (never replaces anyone's file), locked on the creating fd before its first byte, written through that
+# fd, which stays open (_RUN_FDS) until release_run; release removes only a path this process created and only while it
+# still names the same inode. The old names (<pid>-<start>.pickle[.tmp], earlier builds of this unit) are swept too.
 RUN_SWEEP_AGE_S = 600.0
 _RUN_LOCK_AT = 1 << 30
-_RUN_NAME = re.compile(r"^(\d+)-(\d+)\.pickle(\.tmp)?$")
+_RUN_NAME = re.compile(r"^\d+-\d+(-[0-9a-f]{16}\.pickle|\.pickle(\.tmp)?)$")
 _RUN_FDS = {}                   # run file path -> the open fd holding its lock (this process's run files)
+_now = time.monotonic           # load_for_run's deadline clock (a name of its own: tests move it)
 
 
 def run_dir(cache_dir):
@@ -1230,42 +1237,52 @@ def _close(fd):
         pass
 
 
+def _same_file(fd, path):
+    try:
+        a, b = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
 def release_run(path):
-    """This process's run file: its lock let go and the file removed (atexit; a load_for_run past its deadline)."""
+    """This process's run file: the file removed and its lock let go (atexit; a load_for_run past its deadline). Only a
+    path write_run made here, and only while it still names that file (the same inode): anyone else's file at any
+    path is left alone."""
     fd = _RUN_FDS.pop(path, None)
-    if fd is not None:
-        _close(fd)          # (Windows: an open file cannot be removed; the lock goes with the fd)
-    _remove(path)
+    if fd is None:
+        return
+    mine = _same_file(fd, path)
+    if mine and sys.platform != "win32":
+        _remove(path)       # (POSIX: unlinked while the lock is still held, then the lock goes with the fd)
+    _close(fd)
+    if mine and sys.platform == "win32":
+        _remove(path)       # (Windows: an open file cannot be removed)
 
 
 def write_run(cache_dir, db):
-    """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>.pickle (atomically),
-    its lock held by this process until release_run (at exit). Returns (path, sha256 hex); raises OSError when it
-    cannot be written or locked."""
+    """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>-<token>.pickle: a new
+    file (O_EXCL), locked by this process from before its first byte until release_run (at exit). Its path is handed
+    out only once it is whole. Returns (path, sha256 hex); raises OSError when it cannot be made, locked or written
+    (nothing of it left then)."""
     import atexit
     import pickle
     d = run_dir(cache_dir)
     os.makedirs(d, exist_ok=True)
     body = pickle.dumps(db, protocol=pickle.HIGHEST_PROTOCOL)
-    path = os.path.join(d, f"{os.getpid()}-{int(time.time())}.pickle")
-    tmp = path + ".tmp"
+    path = os.path.join(d, f"{os.getpid()}-{int(time.time())}-{secrets.token_hex(8)}.pickle")
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o644)
+    _RUN_FDS[path] = fd             # (ours from here: release_run removes it on any failure below)
     try:
-        with open(tmp, "wb") as f:
-            f.write(body)
-        os.replace(tmp, path)
+        if not _lock_run(fd):
+            raise OSError(f"{path}: its lock is not had")
+        os.lseek(fd, 0, os.SEEK_SET)    # (msvcrt's lock moved the offset)
+        view = memoryview(body)
+        while view:
+            view = view[os.write(fd, view):]
     except OSError:
-        _remove(tmp)
+        release_run(path)
         raise
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
-    except OSError:
-        _remove(path)
-        raise
-    if not _lock_run(fd):
-        _close(fd)
-        _remove(path)
-        raise OSError(f"{path}: its lock is not had")
-    _RUN_FDS[path] = fd
     atexit.register(release_run, path)
     return path, hashlib.sha256(body).hexdigest()
 
@@ -1343,28 +1360,47 @@ def load_for_run(cache_dir, fetcher, deadline_s=RUN_LOAD_S):
     """The server's main process, before any worker pool: (the snapshot's AirportDB, (run file path, sha256)), or
     (None, False): no airports for this run (the workers' snapshot not ready within deadline_s, any load failure, the
     run file not written). The workers' init args take the second item. One deadline covers the whole preparation
-    (Codex r4 #4): the sweep, the load, the lean copy, its run file (pickle, write, rename, lock, sha256) and the
-    refresh check, all in one daemon thread; its result is taken only when it is done in time, and a late one removes
-    its run file (the run has no airports; the download it finished is the next run's)."""
+    (Codex r4 #4): the sweep, the load, the lean copy, its run file (pickle, create, lock, write, sha256) and the
+    refresh check, all in one daemon thread; its result is taken only when it is done in time. A thread past the
+    monotonic deadline is late (main marks it when join gives up; the thread checks the clock itself, under the lock,
+    before it writes the run file and again at publication, Codex r5 P3): it writes no run file (none after the
+    deadline, at shutdown or after a test), starts no refresh and publishes nothing; one it wrote just before is
+    released (the run has no airports; the download it finished is the next run's)."""
     box = {}
     lock = threading.Lock()
+    deadline = _now() + deadline_s
+
+    def due():
+        """(under lock) True when this thread is late: marked by main, or past the deadline by the clock."""
+        if not box.get("late") and _now() > deadline:
+            box["late"] = True
+        return box.get("late", False)
 
     def work():
+        run = None
         try:        # (no refresh here: an existing copy is used whatever its age, start_refresh renews it)
             sweep_runs(cache_dir)
             store = Store(cache_dir, fetcher)
             db = store.load(max_age=float("inf"))
+            with lock:
+                if due():
+                    return
             try:
                 run = write_run(cache_dir, db.lean())
             except OSError as e:
                 raise _RunFileError(e) from e
-            start_refresh(store)
+            with lock:
+                late = due()
+            if not late:
+                start_refresh(store)
         except Exception as e:
             with lock:
                 box["error"] = e
+            if run is not None:
+                release_run(run[0])
             return
         with lock:
-            late = box.get("late", False)
+            late = due()
             if not late:
                 box["got"] = (db, run)
         if late:
