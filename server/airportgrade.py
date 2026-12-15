@@ -164,8 +164,13 @@ class AirportGrader:
             first = key not in self._crowd
             self._crowd[key] = crowded
         if crowded and first:
-            log.warning("airports: %s crowded (%d runways within %.0f km): no airport ground there",
-                        ", ".join(sorted({r.airport_ident for r in group})), n, CROWD_M / 1000.0)
+            names = ", ".join(sorted({r.airport_ident for r in group}))
+            if len(group) > MAX_GROUP_RUNWAYS:
+                log.warning("airports: %s too large (%d connected runways, over %d): no airport ground there",
+                            names, n, MAX_GROUP_RUNWAYS)
+            else:
+                log.warning("airports: %s crowded (%d runways within %.0f km): no airport ground there",
+                            names, n, CROWD_M / 1000.0)
         return crowded
 
     def plans_for(self, group):

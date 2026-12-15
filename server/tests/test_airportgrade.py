@@ -852,7 +852,7 @@ class GroupBoundsTest(unittest.TestCase):
         le = airports._offset(c_la, 0.0, 270.0, 1500.0)
         he = airports._offset(c_la, 0.0, 90.0, 1500.0)
         ap = fx.airport(1, "NZSP", c_la, 0.0, 9000)
-        row = fx.runway(101, ap, le[0], le[1], airports._bearing(le[0], le[1], he[0], he[1]), 3000.0)
+        row = fx.runway(101, ap, le[0], le[1], airports._bearing(le[0], le[1], he[0], he[1])[0], 3000.0)
         row["he_latitude_deg"], row["he_longitude_deg"] = f"{he[0]:.8f}", f"{he[1]:.8f}"
         db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv([row], fx.RUNWAY_COLS))
         self.assertEqual(len(db.runways), 1)
