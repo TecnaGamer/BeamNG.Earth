@@ -2308,6 +2308,13 @@ function M.clear()
   M.forget() -- deletes the per-tile materials, now that no tile uses them
 end
 
+-- forget's reset of the owe-order list and the sliced pass (a new epoch); its own function so M.forget stays under
+-- LuaJIT's 60-upvalue limit (6c's epoch, oldList, passAt and budgetAt took it over).
+local function forgetSweepPass()
+  owedList, nOwedDead, epoch = {}, 0, epoch + 1
+  oldList, passAt, budgetAt = nil, nil, nil
+end
+
 -- Forget object ids without touching the scene (the level already deleted them). Per-tile
 -- materials are not level objects: they are deleted here (no tile uses them any more).
 function M.forget()
@@ -2329,8 +2336,7 @@ function M.forget()
   slowWait, rebaseFill = 0, false
   missingAsked, missingOut, standIns = {}, nil, {}
   owed, nWithdrawn, oldHeld, sweepDirty, goneAt = {}, 0, false, false, {}
-  owedList, nOwedDead, epoch = {}, 0, epoch + 1
-  oldList, passAt, budgetAt = nil, nil, nil
+  forgetSweepPass()
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
