@@ -1022,13 +1022,16 @@ def _fd_path(p):
 
 def _entries(mroot, n, nbytes=20000 - len(PACK_OK), t0=1000.0, names=None):
     """n pack entries under mroot/14 (ok mtimes t0, t0 + 10, ...): their folders. 20,000 bytes each with the ok
-    (PACK_OK's 14 bytes: the walk counts the ok too, so t7 and t13's counts assume entries of 20 KB in all)."""
+    (PACK_OK's 14 bytes: the walk counts the ok too, so t7 and t13's counts assume entries of 20 KB in all). The ok
+    is written as bytes: write_text on Windows turns each \\n into \\r\\n (17 bytes, 20,003 an entry), and t7 and t13
+    sit on exact byte edges (4 entries = the 80 KB target, 5 = the 100 KB cap), so 3 bytes an entry cost one more
+    eviction there (tq1660: both failed on Windows only)."""
     out = []
     for i in range(n):
         d = Path(mroot) / "14" / (names[i] if names else f"e{i}")
         d.mkdir(parents=True)
         (d / mapdata.PACK_FILE).write_bytes(b"x" * nbytes)
-        (d / "ok").write_text(PACK_OK, encoding="ascii")
+        (d / "ok").write_bytes(PACK_OK.encode("ascii"))
         os.utime(d / "ok", (t0 + 10 * i, t0 + 10 * i))
         out.append(d)
     return out
