@@ -550,7 +550,7 @@ class RunFileTest(unittest.TestCase):
         db = one_runway(45.0, 7.0, more=((102, 45.004, 7.0),))
         path, sha = airports.write_run(self.tmp.name, db.lean())
         self.assertEqual(os.path.dirname(path), airports.run_dir(self.tmp.name))
-        self.assertRegex(os.path.basename(path), rf"^{os.getpid()}-\d+\.pickle$")
+        self.assertRegex(os.path.basename(path), rf"^{os.getpid()}-\d+-[0-9a-f]{{16}}\.pickle$")
         with mock.patch.object(airports.Store, "load", side_effect=AssertionError("a run worker reads no pointer")):
             g = blockworker.load_airports(self.tmp.name, self.dem, (path, sha))
         self.assertIsInstance(g, airportgrade.AirportGrader)
@@ -635,14 +635,16 @@ class RunFileTest(unittest.TestCase):
         huge = self._aged("999999999999-1.pickle")
         huger = self._aged("9" * 40 + "-1.pickle")
         young = self._aged(f"{p.pid}-101.pickle", age_s=60.0)
+        dead_new = self._aged(f"{p.pid}-102-{'5' * 16}.pickle")
+        young_new = self._aged(f"{p.pid}-103-{'6' * 16}.pickle", age_s=60.0)
         notes = self._aged("notes.txt")
         mine, _ = airports.write_run(self.tmp.name, one_runway(45.0, 7.0).lean())
         t = time.time() - 3600.0
         os.utime(mine, (t, t))
         airports.sweep_runs(self.tmp.name)
         self.assertEqual(sorted(os.listdir(airports.run_dir(self.tmp.name))),
-                         sorted(os.path.basename(x) for x in (young, notes, mine)))
-        self.assertFalse(any(os.path.exists(x) for x in (dead, tmp, huge, huger)))
+                         sorted(os.path.basename(x) for x in (young, young_new, notes, mine)))
+        self.assertFalse(any(os.path.exists(x) for x in (dead, dead_new, tmp, huge, huger)))
 
     def test_a_live_run_in_another_pid_namespace_is_kept(self):
         """The witness: server A (another PID namespace: its PID is dead or another process here) holds its run file's
@@ -687,15 +689,121 @@ class RunFileTest(unittest.TestCase):
         import airports
         self.assertEqual(airports.RUN_LOAD_S, 20.0)
         go = threading.Event()
-        self.addCleanup(go.set)
 
         def slow(s, **kw):
             go.wait(10)
             return one_runway(45.0, 7.0)
+        self.addCleanup(self._join_load)        # (runs after go.set, before the tempdir's cleanup)
+        self.addCleanup(go.set)
         with mock.patch.object(airports.Store, "load", slow), self.assertLogs("earthd.airports", "WARNING"):
             self.assertEqual(airports.load_for_run(self.tmp.name, None, deadline_s=0.1), (None, False))
         d = airports.run_dir(self.tmp.name)
         self.assertEqual([n for n in (os.listdir(d) if os.path.isdir(d) else []) if n.endswith(".pickle")], [])
+
+    @staticmethod
+    def _join_load():
+        import threading
+        for t in threading.enumerate():
+            if t.name == "airports-load":
+                t.join(10)
+
+    def test_two_writers_in_one_second_own_their_files(self):
+        """Codex r5 #1: two servers in separate PID namespaces, both PID 1, write their run files in the same second:
+        each gets a file of its own (a random token in the name, O_EXCL), and one's release (at its exit) never removes
+        the other's file."""
+        import airports
+        a_db, b_db = one_runway(45.0, 7.0), one_runway(46.0, 8.0)
+        with mock.patch.object(airports.os, "getpid", lambda: 1), mock.patch.object(airports.time, "time",
+                                                                                    lambda: 1765700000.25):
+            a, a_sha = airports.write_run(self.tmp.name, a_db.lean())
+            b, b_sha = airports.write_run(self.tmp.name, b_db.lean())
+        self.addCleanup(airports.release_run, b)
+        self.assertNotEqual(a, b)
+        self.assertRegex(os.path.basename(a), r"^1-1765700000-[0-9a-f]{16}\.pickle$")
+        self.assertEqual(sorted(os.listdir(airports.run_dir(self.tmp.name))),
+                         sorted(os.path.basename(x) for x in (a, b)), "no temp file, nothing else")
+        airports.release_run(a)
+        self.assertFalse(os.path.exists(a))
+        self.assertEqual([r.id for r in airports.read_run(b, b_sha).runways], [r.id for r in b_db.runways])
+
+    def test_the_same_name_is_never_replaced(self):
+        """O_EXCL: a name that exists (the same token, pid and second) fails the write (no airports for that run); the
+        file there is kept as it was."""
+        import airports
+        with mock.patch.object(airports.os, "getpid", lambda: 1), \
+                mock.patch.object(airports.time, "time", lambda: 1765700000.0), \
+                mock.patch.object(airports.secrets, "token_hex", lambda n: "ab" * n):
+            a, a_sha = airports.write_run(self.tmp.name, one_runway(45.0, 7.0).lean())
+            self.addCleanup(airports.release_run, a)
+            with self.assertRaises(OSError):
+                airports.write_run(self.tmp.name, one_runway(46.0, 8.0).lean())
+        self.assertEqual([r.id for r in airports.read_run(a, a_sha).runways], [101])
+        self.assertEqual(os.listdir(airports.run_dir(self.tmp.name)), [os.path.basename(a)])
+
+    def test_release_removes_only_its_own_file(self):
+        """release_run removes the file this process created only while the path still names it (the same inode);
+        a path this process never wrote, or one replaced since, is left alone."""
+        import airports
+        a, _ = airports.write_run(self.tmp.name, one_runway(45.0, 7.0).lean())
+        other = os.path.join(airports.run_dir(self.tmp.name), "7-7-" + "0" * 16 + ".pickle")
+        with open(other, "wb") as f:
+            f.write(b"theirs")
+        airports.release_run(other)
+        self.assertTrue(os.path.exists(other), "not this process's file")
+        if sys.platform != "win32":     # (Windows: an open file cannot be replaced)
+            with open(a + ".new", "wb") as f:
+                f.write(b"theirs too")
+            os.replace(a + ".new", a)
+            airports.release_run(a)
+            self.assertTrue(os.path.exists(a), "the path names another inode now")
+            with open(a, "rb") as f:
+                self.assertEqual(f.read(), b"theirs too")
+        else:
+            airports.release_run(a)
+
+    def test_a_late_load_writes_nothing(self):
+        """A load that finishes past the deadline writes no run file at all (not one written and removed again): the
+        thread is late from the deadline on, so it never writes after the deadline, at shutdown or after its test."""
+        import threading
+        import airports
+        go = threading.Event()
+        writes = []
+        real = airports.write_run
+
+        def counted(*a, **kw):
+            writes.append(a)
+            return real(*a, **kw)
+
+        def slow(s, **kw):
+            go.wait(10)
+            return one_runway(45.0, 7.0)
+        self.addCleanup(self._join_load)
+        self.addCleanup(go.set)
+        with mock.patch.object(airports.Store, "load", slow), mock.patch.object(airports, "write_run", counted), \
+                self.assertLogs("earthd.airports", "WARNING"):
+            self.assertEqual(airports.load_for_run(self.tmp.name, None, deadline_s=0.1), (None, False))
+            go.set()
+            self._join_load()
+        self.assertEqual(writes, [])
+        d = airports.run_dir(self.tmp.name)
+        self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+
+    def test_no_publication_past_the_deadline(self):
+        """Codex r5 P3: main descheduled between join's expiry and its lock: a worker done past the deadline must not
+        publish. The monotonic deadline is checked again at publication, under the lock (here the clock reads past
+        it only at that check): no airports, its run file released."""
+        import itertools
+        import airports
+        clock = itertools.chain([0.0, 0.0], itertools.repeat(1e9))
+        db = one_runway(45.0, 7.0)
+        self.addCleanup(self._join_load)
+        with mock.patch.object(airports.Store, "load", lambda s, **kw: db), \
+                mock.patch.object(airports, "_now", lambda: next(clock)), \
+                self.assertLogs("earthd.airports", "WARNING"):
+            self.assertEqual(airports.load_for_run(self.tmp.name, None, deadline_s=5.0), (None, False))
+            self._join_load()
+        d = airports.run_dir(self.tmp.name)
+        self.assertEqual([n for n in (os.listdir(d) if os.path.isdir(d) else []) if ".pickle" in n], [])
 
     def _late(self, step):
         """load_for_run with `step` (a name in airports) held past the deadline, then let go: (its result, the files
