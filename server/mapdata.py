@@ -1893,10 +1893,12 @@ class MapData:
         try:
             with _MirrorTmp(d) as t:    # (the old folder moved aside, never deleted here: _MirrorTmp.publish)
                 with t.open(PACK_FILE) as fh:
-                    header, _ = _pack(fh, arrays)
+                    header, size = _pack(fh, arrays)
                 with t.open(_MARK, text=True) as fh:
                     fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
-                t.publish()
+                published = t.publish()
+            if published:               # (the old folder now an aside: its sweep waits on growth, Codex r4 P2)
+                self._mirror_note(size)
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: not packed: %s", d, e)
 

@@ -201,10 +201,13 @@ def _disk_store(md, key, want, got, reads):
             read.append([str(k), stamp])
         body = json.dumps({"read": read, "graph": got}, separators=(",", ":"))
         import mapdata              # (another key's, or another process's of the same: moved aside, never deleted here)
+        text = want + "\n" + body
         with mapdata._MirrorTmp(d) as t:
-            with t.open("ok", text=True) as fh:
-                fh.write(want + "\n" + body)
-            t.publish()
+            with t.open("ok", text=True) as fh:     # (utf-8, newline "\n": its bytes are text's)
+                fh.write(text)
+            published = t.publish()
+        if published:                   # (the mirror's growth signal, as every writer gives: Codex r4 P2)
+            md._mirror_note(len(text.encode("utf-8")))
     except Exception:
         pass
 
