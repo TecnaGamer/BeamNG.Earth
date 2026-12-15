@@ -1,4 +1,4 @@
-"""Step 7 of the 3D solve: each path's height as a curve (curves.py), the least earthwork that holds every join, clearance
+﻿"""Step 7 of the 3D solve: each path's height as a curve (curves.py), the least earthwork that holds every join, clearance
 and law, one linear program on the curves' control heights.
 
     solve(problem) -> Solution        the area's problem, one linear program
@@ -20,8 +20,9 @@ the terrain, w_k the metres of path, times the carriageway's width, times (speed
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
 1): W_PORTAL times its approach's earthwork per m on |z - the approach road's line| there, so it holds unless a law
 cannot reach it, and then yields as little as the laws need. What the earthwork leaves free is smoothed: LAMBDA times
-the earthwork's weight per m on |z''| at each breakpoint (a deck's or a tunnel's shape between its ends). A free piece
-(_free: paths the map's joins hold together, all decks and tunnels) sits nearest its ground's curve, by a millionth.
+the earthwork's weight per m on |z''| at each breakpoint (a deck's or a tunnel's shape between its ends). A tunnel's
+controls are held to its profile between its ends (_profile, TUBE_W). A free piece (_free: paths the map's joins hold
+together, all decks and tunnels) sits nearest its ground's curve, by a millionth.
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
@@ -42,6 +43,8 @@ from . import curves as _curves
 
 LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothness of what the earthwork leaves free
 W_PORTAL = 1000.0           # times the approach's earthwork weight per m: a tunnel entrance's height
+PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
+TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
 CLEAR_STEP_M = 4.0          # m: the stations of a clearance's pairs are this far apart at most
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
@@ -178,13 +181,14 @@ def _limit(c, u, key):
 
 def _bounds(c, u):
     """{"curve": (k,), "drive": (k,)}: the largest |z''| at each station u of path c, 1 / its law's radius (inf: none).
-    The drive law's is held to what the built line reads: the profile is the curve's heights at the samples, straight
-    between them, so its second difference over the measure's chord C can exceed the curve's by up to 4 (h^2 / 8) z''
-    (h: the samples' step: a chord's three points, each off the curve by at most h^2 / 8 z'' on a line chorded between
-    samples): the bound is that much under the law, C^2 / (C^2 + h^2 / 2) of it."""
+    The drive law's is held to what the built line reads: the profile is the curve's heights at the samples (every
+    samples.STEP_M), straight between them, so its second difference over the measure's chord C can exceed the curve's by
+    up to 4 (h^2 / 8) z'' (a chord's three points, each off the curve by at most h^2 / 8 z'' on a line chorded between
+    samples): the bound is that much under the law, C^2 / (C^2 + h^2 / 2) of it. (To go when the build reads the curve.)"""
     from . import laws as _laws
+    from . import samples as _samples
     C = _laws.DRIVE_CHORD_M
-    read = C * C / (C * C + float(c["step"]) ** 2 / 2.0)
+    read = C * C / (C * C + _samples.STEP_M ** 2 / 2.0)
     return {"curve": 1.0 / _limit(c, u, "R"), "drive": read / _limit(c, u, "drive")}
 
 
@@ -245,10 +249,70 @@ def _portals(chains, wm):
     return out
 
 
+def _profile(chains, joined, off, coff, N, Z):
+    """[(chain p, rows csr (m, N), cover (m,))]: each tunnel's profile the user's rule gives (#412: "a curve between the two
+    ends having the same grade as the end at the junction point and then curved between the ends to meet these grades at
+    the calculated junction points"; #451: past its last junction, where the map stops in the rock, it runs level from that
+    junction). Rows z(s) - the cubic's height at s = 0, for stations s of the tube, the
+    cubic written on its own two ends' heights and grades, as the build reads them: the first and last tube sample's
+    height, the grade of the segment out of the tube there (linear in the controls); the curve's height off it at every
+    PROFILE_EVERY-th sample of the tube, each costing the metres it stands for:
+    - an end with a road outside it in its chain is a junction: its height and the grade there;
+    - an end the map joins to another road (joined: flat sample indices of the couplings "eq") its height, the grade free:
+      the cubic straightens into it (zero curvature);
+    - an end with neither is free: with a junction at the other end the tube runs level from it; with none the profile
+      is the free piece's (_free)."""
+    out = []
+    for p, c in enumerate(chains):
+        tube = np.asarray(c["tube"], bool)
+        if not tube.any() or c["curve"].length <= 0:
+            continue
+        curve, s = c["curve"], np.asarray(c["s"], np.float64)
+        u, nc = curve.full, curve.n_control
+        n = len(s)
+        edges = np.flatnonzero(np.diff(np.r_[0, tube.astype(np.int8), 0]))
+        for i0, i1 in zip(edges[::2].tolist(), (edges[1::2] - 1).tolist()):
+            s0, s1 = float(s[i0]), float(s[i1])
+            k0 = "A" if i0 > 0 else "B" if off[p] + i0 in joined else None
+            k1 = "A" if i1 < n - 1 else "B" if off[p] + i1 in joined else None
+            L = s1 - s0
+            if L <= 0 or (k0 is None and k1 is None):
+                continue
+            row = lambda i: sp.csr_matrix(Z[int(off[p]) + i])
+            z0, z1 = row(i0), row(i1)
+            g0 = (row(i0) - row(i0 - 1)) * (L / (s[i0] - s[i0 - 1])) if i0 > 0 else None
+            g1 = (row(i1 + 1) - row(i1)) * (L / (s[i1 + 1] - s[i1])) if i1 < n - 1 else None
+            one = lambda u_: np.ones_like(u_)
+            if (k0, k1) == ("A", "A"):
+                terms = [(z0, lambda u_: 2 * u_ ** 3 - 3 * u_ ** 2 + 1), (g0, lambda u_: u_ ** 3 - 2 * u_ ** 2 + u_),
+                         (z1, lambda u_: -2 * u_ ** 3 + 3 * u_ ** 2), (g1, lambda u_: u_ ** 3 - u_ ** 2)]
+            elif (k0, k1) == ("A", "B"):
+                terms = [(z0, lambda u_: 1 - 1.5 * u_ ** 2 + 0.5 * u_ ** 3), (z1, lambda u_: 1.5 * u_ ** 2 - 0.5 * u_ ** 3),
+                         (g0, lambda u_: u_ - 1.5 * u_ ** 2 + 0.5 * u_ ** 3)]
+            elif (k0, k1) == ("B", "A"):
+                terms = [(z0, lambda u_: 1 - u_ + (u_ ** 3 - u_) / 2), (z1, lambda u_: u_ - (u_ ** 3 - u_) / 2),
+                         (g1, lambda u_: (u_ ** 3 - u_) / 2)]
+            elif (k0, k1) == ("B", "B"):
+                terms = [(z0, lambda u_: 1 - u_), (z1, lambda u_: u_)]
+            elif k0 is not None:
+                terms = [(z0, one)]             # (level from the junction at its start)
+            else:
+                terms = [(z1, one)]             # (level into the junction at its end)
+            idx = np.unique(np.r_[np.arange(i0, i1 + 1, PROFILE_EVERY), i1])
+            q = (s[idx] - s0) / L
+            R = Z[int(off[p]) + idx]
+            for row_, poly in terms:
+                R = R - sp.csr_matrix(poly(q)[:, None]) @ row_
+            cover = np.gradient(s[idx]) if len(idx) > 1 else np.ones(1)
+            out.append((p, sp.csr_matrix(R), cover))
+    return out
+
+
 def program(problem):
     """The linear program of the problem: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, lay), x = [c (N control heights),
     P, Q (z's controls that cost: c - tau = P - Q, the earthwork's P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its
-    |.| VP + VQ), PP, PQ (a tunnel entrance's height off its approach's)]; groups one per A_ub row; lay a dict of its
+    |.| VP + VQ), PP, PQ (a tunnel entrance's height off its approach's), TP, TQ (a tube's control height off its
+    profile, _profile)]; groups one per A_ub row; lay a dict of its
     layout (Z, off, coff, ...)."""
     chains, couplings, why = problem.chains, problem.couplings, problem.why
     off, ab = _flat(chains, couplings)
@@ -286,10 +350,11 @@ def program(problem):
     kp = len(portals)
     Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h, _w in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
-    P0, Q0 = N, N + m
-    VP0, VQ0 = N + 2 * m, N + 2 * m + K
-    PP0, PQ0 = N + 2 * m + 2 * K, N + 2 * m + 2 * K + kp
-    ncol = N + 2 * m + 2 * K + 2 * kp
+    joined = set(ab[[k for k, c in enumerate(couplings) if c[4] == "eq"]].ravel().tolist())
+    tubes = _profile(chains, joined, off, coff, N, Z)
+    Rt = sp.vstack([r for _p, r, _w in tubes], format="csr") if tubes else sp.csr_matrix((0, N))
+    kt = Rt.shape[0]
+    ncol = N + 2 * m + 2 * K + 2 * kp + 2 * kt
     rows = _Rows(ncol)
     Zc = _shift(Z, 0, ncol)
 
@@ -337,19 +402,25 @@ def program(problem):
     eq_b = []
     if m:   # (c - P + Q = tau)
         eqs.append(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                              sp.csr_matrix((m, 2 * K + 2 * kp))], format="csr"))
+                              sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"))
         eq_b.append(tau[mw])
     if K:   # (z'' = VP - VQ)
-        eqs.append(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp))],
+        eqs.append(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt))],
                              format="csr"))
         eq_b.append(np.zeros(K))
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
-        eqs.append(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp)], format="csr"))
+        eqs.append(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
+                              sp.csr_matrix((kp, 2 * kt))], format="csr"))
         eq_b.append(np.array([h for _p, _s, h, _w in portals]))
+    if kt:  # (z at the tube's stations - its profile = TP - TQ)
+        eqs.append(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
+                             format="csr"))
+        eq_b.append(np.zeros(kt))
     A_eq = sp.vstack(eqs, format="csr") if eqs else None
     b_eq = np.concatenate(eq_b) if eqs else None
     lam = LAMBDA * unit * span
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, [x[3] for x in portals], [x[3] for x in portals]]
+    wt = TUBE_W * unit * (np.concatenate([w_ for _p, _r, w_ in tubes]) if tubes else np.zeros(0))
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, [x[3] for x in portals], [x[3] for x in portals], wt, wt]
     bounds = [(None, None)] * N + [(0.0, None)] * (ncol - N)
     lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
     return cvec, A, b, A_eq, b_eq, bounds, rows.g, lay
