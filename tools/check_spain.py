@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check_spain.py: Spain's buildings checked before starting the game (docs/SPAIN.md, "Checking it in the game").
 
-    python tools/check_spain.py                 # the ten points of beamngEarth_esselftest: each PASS or what is wrong
+    python tools/check_spain.py                 # the points of beamngEarth_esselftest: each PASS or what is wrong
     python tools/check_spain.py --json out.json # ... and every number, for comparing two runs
     python tools/check_spain.py 41.39 2.165     # one place
 

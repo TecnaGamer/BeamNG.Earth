@@ -21,7 +21,7 @@ from test_bdtopo import layer  # noqa: E402
 
 BCN, RAVAL, HOSPITALET = (41.3935, 2.1650), (41.3800, 2.1690), (41.3620, 2.1070)
 MAD, LAVAPIES, VLC = (40.4270, -3.6830), (40.4090, -3.7010), (39.4640, -.3680)
-ZGZ, LUGO = (41.6520, -.8800), (43.0100, -7.5560)       # (no profile: the national types)
+ZGZ, LUGO = (41.6430, -.8900), (43.0040, -7.5480)       # (no profile, outside the old towns: the national types)
 YEARS = {"casco": 1890, "ensanche": 1910, "popular": 1920, "posguerra": 1950, "bloque": 1968, "pau": 2005, "torre": 1970}
 SIZE = {"casco": (6.5, 14., 5), "ensanche": (14., 18., 7), "popular": (7., 12., 2), "posguerra": (13., 16., 6),
         "bloque": (18., 14., 8), "pau": (22., 14., 6), "torre": (20., 20., 16)}

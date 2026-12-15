@@ -18,6 +18,10 @@ What changed in each release of BeamNG.Earth, newest first.
   (`beamngEarth_esselftest`: materials, textures, the server's view, frame times, day and night screenshots). A Spanish
   model that fails is drawn plain instead of taking its tile down; a look that fails while planning keeps the stock one.
   See docs/SPAIN.md.
+- Spain: every architectural zone has its own town look where no city has a profile (whitewash and iron in Andalusia,
+  glazed galleries in Galicia, bay windows in the Basque Country, brick along the Ebro, wooden balconies in the
+  Canaries...), 50 historic centres draw their old buildings as old town, and a building takes the zone where it stands
+  rather than its tile's centre's. The in-game tour has 16 places.
 - Spain: `building:levels=0` no longer draws one-storey blocks of flats or 6 m storeys, and a house with 1 storey in
   13 m is drawn with 3.
 

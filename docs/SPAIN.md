@@ -4,6 +4,7 @@ Desactivado por defecto. Solo funciona desde el código fuente (el `.exe` public
 
 ![Casas por zona](spain_houses_preview.jpg)
 ![Frentes de calle por tipología y ciudad](spain_towns_preview.jpg)
+![Cascos y ensanches por zona](spain_zones_preview.jpg)
 ![Construcciones tradicionales](spain_traditional_preview.jpg)
 
 Las imágenes son renders de las mallas y texturas generadas, fuera del juego.
@@ -44,9 +45,20 @@ cubierta) manda siempre. Con año de construcción, una casa posterior a 1965 ca
 - `types`: los valores nacionales de cada tipo (altura de planta, balcones, persianas, remate, toldos…). Sin paleta propia
   (`walls: null`) toma los colores de la zona de `es_styles.json`.
 - `cities`: lo que cambia cada ciudad. Hay perfil de Barcelona, Madrid y València con sus áreas metropolitanas (61
-  municipios). El resto usa los tipos nacionales.
+  municipios).
+- `zones`: el aspecto urbano de cada una de las 26 zonas donde no hay perfil de ciudad (`"*"` a todos los tipos y luego
+  el tipo): cal, albero y forja en Andalucía; galerías y zócalo de granito en Galicia; miradores y sillería en el
+  Cantábrico y el País Vasco; ladrillo en el valle del Ebro y Tierra de Campos; marés y persiana verde en Mallorca;
+  color y balcón de madera en Canarias (`iron_rgb`: el color de rejas y barandillas); modernismo en Melilla…
+- `old_towns`: 50 cascos históricos fuera de los barrios de idealista18 (Sevilla, Cádiz, Toledo, Salamanca, Santiago,
+  Bilbao, Zaragoza, Palma, Las Palmas…), como círculos de centro y radio. Dentro, la época de un edificio sin año sale de
+  `old_town_era` (sobre todo anterior a 1940) y lo anterior a 1940 es `casco`. Son una aproximación visual: el centro de
+  cada uno cae en su provincia (`test_spain_places`), pero los radios no siguen el perímetro oficial.
 
-**Añadir una ciudad**: una entrada en `cities` con los códigos INE y lo que difiera, y `tools/build_spain_towns.py` para
+La zona se decide por la posición de cada edificio, no por el centro de su tesela: antes una tesela entera tomaba una
+sola zona, con hasta una tesela de error en el borde de una provincia o de una zona.
+
+**Añadir un casco**: una línea en `old_towns` con su provincia. **Añadir una ciudad**: una entrada en `cities` con los códigos INE y lo que difiera, y `tools/build_spain_towns.py` para
 regenerar `es_towns.bin`. No hace falta código.
 
 **Época sin año conocido.** Se sortea, siempre igual para el mismo edificio, con
@@ -104,7 +116,7 @@ generador.
 
 ## Comprobarlo en el juego
 
-1. **Antes de abrir el juego**: `python tools/check_spain.py`. Construye en los diez puntos de abajo una calle de pisos y
+1. **Antes de abrir el juego**: `python tools/check_spain.py`. Construye en los dieciséis puntos de abajo una calle de pisos y
    una casa como lo haría una tesela y dice `PASS` o qué falla (ciudad, tipos esperados, triángulos, materiales, modelos que
    fallan). `--json salida.json` guarda las cifras.
 2. **Instala con `install.py`**: las texturas `.dds` de `es_houses` se generan al instalar; sin ellas el juego no las tiene.
@@ -112,7 +124,7 @@ generador.
    ```lua
    extensions.load('beamngEarth_esselftest')
    beamngEarth_esselftest.run()      -- aquí: materiales cargados, sus .dds, el servidor, las mallas de alrededor, beamng.log
-   beamngEarth_esselftest.tour()     -- los diez puntos: comprobaciones, tiempos de fotograma y una captura de día y de noche
+   beamngEarth_esselftest.tour()     -- los 16 puntos: comprobaciones, tiempos de fotograma y una captura de día y de noche
    ```
    Cada punto acaba en líneas `PASS` / `FAIL` (también en `beamng.log`, etiqueta `esselftest`). La gira escribe
    `settings/beamngEarth/es_selftest_on.json` y las capturas en `screenshots/beamng_earth_es/`.
@@ -133,14 +145,21 @@ de noche y que los edificios se parezcan a los de cada barrio.
 | `sanchinarro` | 40.4920, -3.6600 | PAU |
 | `valencia_gran_via` | 39.4640, -0.3680 | Miradores, color |
 | `cabanyal` | 39.4690, -0.3270 | Azulejo, casa baja |
-| `zaragoza` | 41.6520, -0.8800 | Control sin perfil de ciudad |
+| `zaragoza` | 41.6520, -0.8800 | Casco sin perfil de ciudad, ladrillo |
+| `sevilla` | 37.3900, -5.9930 | Casco: cal, albero, forja |
+| `a_coruna` | 43.3693, -8.3990 | La Marina: galerías |
+| `bilbao` | 43.2630, -2.9350 | Abando: miradores, bajos de sillería |
+| `las_palmas` | 28.1000, -15.4140 | Vegueta: color, balcón de madera |
+| `melilla` | 35.2930, -2.9410 | Ensanche modernista |
+| `albacete` | 38.9943, -1.8585 | Control: sin perfil ni casco |
 
 ## Pendiente de comprobar
 
 - Dentro del juego: nada. Ni aspecto, ni FPS, ni colisiones (ver «Comprobarlo en el juego»). La cobertura de alfa de las
   barandillas se mantiene hasta el mip de 32 px y la malla lejana no las lleva, pero el parpadeo solo se ve en el juego.
 - Barcelona y València solo se han probado con solares sintéticos; Madrid, con huellas reales de 8 teselas.
-- Las cuotas de balcones, colores, miradores o esgrafiado de cada ciudad son criterio visual, sin muestreo de fachadas.
+- Las cuotas de balcones, colores, miradores o esgrafiado de cada ciudad y de cada zona son criterio visual, sin muestreo
+  de fachadas. Los círculos de `old_towns` son aproximados (centro y radio, no el perímetro de cada casco).
 - idealista18 son anuncios de 2018, no un censo, y el Catastro redondea años antiguos (1900, 1940, 1950).
 - La respuesta en vivo del Catastro: el servicio contesta, pero el lector solo se ha probado con GML reales guardados (dos parcelas; no se incluyen por la licencia). El texto
   exacto que devuelve para una zona sin edificios es una suposición (`catastro._unpack`).

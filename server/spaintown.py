@@ -18,6 +18,7 @@ import math
 import numpy as np
 
 import countrybounds
+import dmath
 import francehouses
 import spainhouses
 from spainhouses import DATA, _pick, _year, rgb
@@ -71,12 +72,39 @@ def place(lat, lon):
     return _place(round(float(lat), 4), round(float(lon), 4))
 
 
+M_PER_DEG = 111195.             # a degree of latitude (the mean Earth's), m
+
+
+@lru_cache(maxsize=1)
+def _old_towns():
+    rows = typology().get("old_towns", ())
+    return [r["name"] for r in rows], np.array([r["at"] for r in rows], np.float64).reshape(-1, 3)
+
+
+@lru_cache(maxsize=65536)
+def _old_town_at(lat, lon):
+    names, at = _old_towns()
+    if not names:
+        return None
+    dy = (at[:, 0] - lat) * M_PER_DEG
+    dx = (at[:, 1] - lon) * (M_PER_DEG * dmath.cos(math.radians(lat)))
+    d2 = dx * dx + dy * dy
+    k = int(np.argmin(d2 - at[:, 2] * at[:, 2]))
+    return names[k] if d2[k] <= at[k, 2] * at[k, 2] else None
+
+
+def old_town_at(lat, lon):
+    """The name of the historic centre (es_typology.json's old_towns) a point is in, or None."""
+    return _old_town_at(round(float(lat), 4), round(float(lon), 4))
+
+
 @lru_cache(maxsize=4096)
-def era_weights(city, barrio, floors):
-    """The weight of each construction period for a building of so many storeys (None: not known) there."""
+def era_weights(city, barrio, floors, old=False):
+    """The weight of each construction period for a building of so many storeys (None: not known) there. old: in a
+    historic centre of old_towns (its own periods: mostly before 1940)."""
     d = barrios()
-    prior = d["barrios"][barrio][3] if barrio else d["cities"][city]["era"] if city in d["cities"] \
-        else typology()["default_era"]
+    prior = d["barrios"][barrio][3] if barrio else typology()["old_town_era"] if old \
+        else d["cities"][city]["era"] if city in d["cities"] else typology()["default_era"]
     if floors is None:
         return tuple(float(p) for p in prior)
     k = sum(floors >= f for f in d["floor_classes"])
@@ -104,11 +132,16 @@ def classify(year, floors, frontage, attached, old_town=False):
 
 @lru_cache(maxsize=512)
 def preset(kind, city, zone):
-    """The type's numbers there: the national ones, the zone's walls and brick, then the city's own."""
+    """The type's numbers there: the national ones, the zone's walls and brick, where no city has a profile the zone's
+    town look (es_typology.json's zones: "*" then the type), then the city's own."""
     z = spainhouses.table()["regions"][zone]
     t = typology()
     out = dict(t["types"][kind])
     own = t["cities"].get(city, {})
+    if not own:
+        looks = t.get("zones", {}).get(zone, {})
+        out.update(looks.get("*", {}))
+        out.update(looks.get(kind, {}))
     out.update(own.get("types", {}).get(kind, {}))
     out.setdefault("brick", min(.95, out["brick_k"] * z["urban"]["brick"]))
     out.setdefault("brick_rgb", z.get("brick", ["#b8704c", "#a9623f", "#c47a55"]))
@@ -196,6 +229,7 @@ def adapt(spec, attrs, lat, lon):
     if name is None:
         return None
     city, barrio = place(lat, lon)
+    old_area = barrio is None and old_town_at(lat, lon) is not None     # (a historic centre, old_towns)
     h = lambda key: b._hash01(spec.seed, "es-town-v1", key)             # noqa: E731
     pick = lambda values, key: values[min(int(h(key) * len(values)), len(values) - 1)]      # noqa: E731
     if floors is None and total is None:
@@ -210,10 +244,10 @@ def adapt(spec, attrs, lat, lon):
     if cls in OLD_USES and not (known and year < OLD_USE_YEAR):
         return None
     if not known:
-        year = ERA_YEARS[_pick(dict(enumerate(era_weights(city, barrio, whole))), h("period"))]
+        year = ERA_YEARS[_pick(dict(enumerate(era_weights(city, barrio, whole, old_area))), h("period"))]
     _, _, hl, hw = b.oriented_box(spec.ring)
     own = typology()["cities"].get(city, {})
-    old_town = barrio is not None and barrios()["barrios"][barrio][0] in own.get("old_town", ())
+    old_town = old_area or barrio is not None and barrios()["barrios"][barrio][0] in own.get("old_town", ())
     kind = classify(year, whole, 2 * hw, attached, old_town)
     if kind is None or (guess <= 3 and not part and city is None and francehouses.eligible(spec, attrs)):
         return None                             # (a low house outside the profiled cities: spainhouses' own)
@@ -260,7 +294,8 @@ def adapt(spec, attrs, lat, lon):
                            or shape == "" and h("tiles") < p["tiles"]) and not part
     balcony = _pick(p["balcony"], h("balcony")) if floors > 1 else "none"
     rail = _pick(p["rail"], h("rail"))
-    iron = (.11, .12, .13) if old else pick(((.12, .13, .14), (.88, .88, .86), (.25, .33, .28)), "iron")
+    iron = rgb(pick(p["iron_rgb"], "iron")) if p.get("iron_rgb") else (.11, .12, .13) if old else pick(
+        ((.12, .13, .14), (.88, .88, .86), (.25, .33, .28)), "iron")
     shutters = _pick(p["shutters"], h("shutters"))
     pale = tuple(min(1., .42 + .58 * c + .06) for c in color)
     base = _pick(p["base"], h("base"))

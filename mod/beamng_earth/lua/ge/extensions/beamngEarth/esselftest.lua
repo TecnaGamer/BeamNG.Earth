@@ -3,7 +3,7 @@
 --
 --   extensions.load('beamngEarth_esselftest')
 --   beamngEarth_esselftest.run()                    -- here, now: materials, textures, the server, the tiles round the car
---   beamngEarth_esselftest.tour()                   -- the ten points (POINTS), each: checks, frame times, a day and a
+--   beamngEarth_esselftest.tour()                   -- the sixteen points (POINTS), each: checks, frame times, a day and a
 --   beamngEarth_esselftest.tour({'raval', 'aluche'})   night screenshot; then the report
 --   beamngEarth_esselftest.stop()
 --   beamngEarth_esselftest.compare()                -- frame times with the setting on against off (two tours' reports)
@@ -17,9 +17,9 @@ M.POINTS = {    -- (server spaincheck.POINTS: the same names and places, test_sp
   { 'eixample', 41.3935, 2.1650 }, { 'raval', 41.3800, 2.1690 }, { 'hospitalet', 41.3620, 2.1070 },
   { 'salamanca', 40.4262, -3.6800 }, { 'lavapies', 40.4090, -3.7015 }, { 'aluche', 40.3910, -3.7560 },
   { 'sanchinarro', 40.4920, -3.6600 }, { 'valencia_gran_via', 39.4640, -0.3680 }, { 'cabanyal', 39.4690, -0.3270 },
-  { 'zaragoza', 41.6520, -0.8800 } }
-M.CITY_POINTS = { eixample = true, raval = true, hospitalet = true, salamanca = true, lavapies = true, aluche = true,
-  sanchinarro = true, valencia_gran_via = true, cabanyal = true }   -- (Zaragoza: the national types, still Spanish)
+  { 'zaragoza', 41.6520, -0.8800 }, { 'sevilla', 37.3900, -5.9930 }, { 'a_coruna', 43.3693, -8.3990 },
+  { 'bilbao', 43.2630, -2.9350 }, { 'las_palmas', 28.1000, -15.4140 }, { 'melilla', 35.2930, -2.9410 },
+  { 'albacete', 38.9943, -1.8585 } }
 M.MATERIAL_FILES = { '/levels/beamng_earth/art/shapes/beamngEarth/es_houses/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/main.materials.json' }    -- (Spain's models use both)
 M.MAP_FIELDS = { 'baseColorMap', 'normalMap', 'roughnessMap', 'opacityMap', 'colorMap', 'ambientOcclusionMap',

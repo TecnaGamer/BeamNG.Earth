@@ -21,7 +21,13 @@ POINTS = {
     "sanchinarro": (40.4920, -3.6600, "new district (PAU)", "madrid", {"pau"}),
     "valencia_gran_via": (39.4640, -.3680, "bay windows, colour", "valencia", None),
     "cabanyal": (39.4690, -.3270, "tiles (azulejo), low houses", "valencia", None),
-    "zaragoza": (41.6520, -.8800, "control: no city profile", None, None),
+    "zaragoza": (41.6520, -.8800, "old town without a city profile (old_towns), Aragon's brick", None, {"casco"}),
+    "sevilla": (37.3900, -5.9930, "old town: whitewash, albero, iron balconies", None, {"casco"}),
+    "a_coruna": (43.3693, -8.3990, "La Marina: glazed galleries", None, {"casco"}),
+    "bilbao": (43.2630, -2.9350, "Abando, the ensanche: bay windows, ashlar ground floors", None, None),
+    "las_palmas": (28.1000, -15.4140, "Vegueta: colour, wooden balconies", None, {"casco"}),
+    "melilla": (35.2930, -2.9410, "the modernist ensanche", None, None),
+    "albacete": (38.9943, -1.8585, "control: no city profile, no old town", None, None),
 }
 SAMPLE = 24                     # flats planned at a point: the neighbourhood's mix of periods
 NEAR_TRIS_MAX = 2600            # a building's near mesh at most (test_spain_towns' budget, the tower's)

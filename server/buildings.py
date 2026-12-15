@@ -1167,9 +1167,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         return ships.spec(ring, attrs, seed)
     if attrs.get("pier"):           # a quay structure alongside one (ships.pier_alongside): a low deck
         return ships.pier_spec(ring, seed)
-    # (Spain's zones go by the height too: the building's own, tile_buildings' _fr_altitude)
-    style = (spainhouses.style(lat, lon, attrs.get("_fr_altitude")) if spainhouses.ON else None) \
-        or region_style(lat, lon)
+    # (Spain's zones go by the building's own place and height, tile_buildings' _fr_location and _fr_altitude: by the
+    # tile's centre a whole tile took one zone, up to a tile off at a province's or a zone's edge)
+    style = (spainhouses.style(*attrs.get("_fr_location", (lat, lon)), attrs.get("_fr_altitude")) if spainhouses.ON
+             else None) or region_style(lat, lon)
     # a long footprint's piece (ground_pieces': tile_buildings' _piece): the style its region had before its own rules
     # (Style.pieces), which read the tile's coverage, different either side of a tile seam: a piece takes dev's path
     # as it was, inputs and all (Codex r1-r3 on #1574: steps of 3-6 m at the seam)

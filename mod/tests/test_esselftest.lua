@@ -59,7 +59,9 @@ check(hv.fails[1]:find('casco: ValueError x2, plan: KeyError x1', 1, true) ~= ni
 -- the points: names unique, all in Spain's box
 local seen = {}
 for _, p in ipairs(M.POINTS) do
-  check(not seen[p[1]] and p[2] > 35 and p[2] < 44 and p[3] > -10 and p[3] < 5, 'point ' .. p[1])
+  local spain = (p[2] > 35 and p[2] < 44 and p[3] > -10 and p[3] < 5)          -- (the mainland, the Balearics,
+    or (p[2] > 27.4 and p[2] < 29.6 and p[3] > -18.4 and p[3] < -13.2)         -- Ceuta, Melilla; the Canaries)
+  check(not seen[p[1]] and spain, 'point ' .. p[1])
   seen[p[1]] = true
 end
 

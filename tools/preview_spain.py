@@ -1,6 +1,6 @@
 """Draws the generated Spanish houses and traditional buildings outside BeamNG (CPU z-buffer), with their own textures:
 
-    python3 tools/preview_spain.py HOUSES.png [TRADITIONAL.png [TOWNS.png]]
+    python3 tools/preview_spain.py HOUSES.png [TRADITIONAL.png [TOWNS.png [ZONES.png]]]
 
 A check of geometry, colours and textures; not a screenshot of the game.
 """
@@ -204,7 +204,21 @@ STREET = (("casco", 1890, 6.5, 5), ("casco", 1900, 7, 4), ("ensanche", 1905, 14,
           ("ensanche", 1925, 16, 7), ("popular", 1925, 7, 2), ("popular", 1930, 6.5, 3), ("bloque", 1965, 14, 8),
           ("bloque", 1972, 18, 7), ("pau", 2005, 22, 6))
 TOWNS = [("Barcelona", 41.3935, 2.1650, 45, 1), ("Madrid", 40.4270, -3.6830, 690, 5), ("València", 39.4640, -.3680, 15, 2),
-         ("Zaragoza (sin perfil: tipos nacionales con los colores de su zona)", 41.6520, -.8800, 210, 4)]
+         ("Zaragoza, fuera del casco (sin perfil: tipos nacionales y el aspecto de su zona)", 41.6430, -.8900, 210, 4)]
+
+# The zones' town looks where no city has a profile (es_typology.json's zones), in an old town (old_towns) or an
+# ensanche: (label, lat, lon, altitude, first seed, plots)
+CASCO = (("casco", 1880, 7, 4), ("casco", 1890, 9, 5), ("casco", 1900, 6.5, 3), ("casco", 1910, 10, 5),
+         ("casco", 1925, 8, 4), ("bloque", 1968, 14, 7))
+ENSANCHE = (("ensanche", 1905, 14, 7), ("ensanche", 1915, 12, 6), ("ensanche", 1925, 16, 7), ("posguerra", 1950, 13, 6),
+            ("bloque", 1968, 18, 8))
+ZONE_TOWNS = [("Sevilla · casco: cal, albero, forja", 37.3900, -5.9930, 10, 11, CASCO),
+              ("A Coruña · casco: galerías, granito", 43.3693, -8.3990, 10, 12, CASCO),
+              ("Bilbao · ensanche: miradores, sillería", 43.2630, -2.9350, 20, 13, ENSANCHE),
+              ("Las Palmas · Vegueta: color, balcón de madera", 28.1000, -15.4140, 10, 14, CASCO),
+              ("Palma · casco: marés, persiana verde", 39.5705, 2.6495, 20, 15, CASCO),
+              ("Zaragoza · casco: ladrillo", 41.6520, -.8800, 210, 16, CASCO),
+              ("Melilla · ensanche modernista", 35.2930, -2.9410, 20, 17, ENSANCHE)]
 
 
 def street(lat, lon, alt, first, plots=STREET, depth=15.):
@@ -266,6 +280,10 @@ def model(name, ring, lite=False):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 4:
+        sheet([(label, render(b.build(street(*at)), (2300, 640), (.16, -.95, .12))) for label, *at in ZONE_TOWNS],
+              "Cascos y ensanches por zona, sin perfil de ciudad (render fuera del juego)", sys.argv[4], cols=1,
+              size=(2300, 640))
     if len(sys.argv) > 3:
         sheet([(label, render(b.build(street(*at)), (2300, 640), (.16, -.95, .12))) for label, *at in TOWNS],
               "Frentes de calle por tipología y ciudad (render fuera del juego)", sys.argv[3], cols=1, size=(2300, 640))
