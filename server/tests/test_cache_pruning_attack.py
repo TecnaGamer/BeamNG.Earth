@@ -1063,7 +1063,11 @@ def _fuzz_tree(rnd, top, out):
         for n in npys:
             names[n] = flip(d / n, b"N" * rnd.randint(1, 900))
         dirty = False
-        for n in rnd.sample(_F_FOREIGN + _F_OTHER[kind], rnd.randint(0, 3)) if rnd.random() < 0.5 else []:
+        pool = _F_FOREIGN + _F_OTHER[kind]
+        if not POSIX:                       # (Windows: no trailing space/dot, and NTFS folds case: OK is the unit's ok)
+            pool = [n for n in pool if n == n.rstrip(" .") and n.lower() == n or n in ("sub/", "deep/")]
+            pool = [n for n in pool if n.lower() not in ("ok", "pack.bin", "roads.zst") or n in _F_OTHER[kind]]
+        for n in rnd.sample(pool, rnd.randint(0, 3)) if rnd.random() < 0.5 else []:
             dirty = True
             if n == "sub/":
                 _entry(d / "sub")
