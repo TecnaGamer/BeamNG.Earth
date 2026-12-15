@@ -639,4 +639,36 @@ do
   T.check(holes == 0, 'c17h-2: a switch before the new far_done: ground at (96, 224) (' .. holes .. ' bare of 6)')
 end
 
+------------------------------------------------------------------------------------------
+-- C17i (Codex 6c round 1 P3: a dead entry visited costs 1 of the budget too): old O (2_10_10); a late group owes G
+-- (1_21_21, inside O) then 40 far keys (indices 1..41): the pass holds O by G. A second late group owes H (1_20_20,
+-- inside O) at 42. G and the first 39 far keys withdrawn, cap 10, far_done: G and 2..40 dead, O's holder dead. Frame 1:
+-- the tile's visit (1) and 9 index visits, all dead: O's `hi` 1 -> 10, the pass still active, O kept and drawn. Then
+-- 10 indices a frame: the pass ends 4 frames later (hi 42: far(39) missed, H holds O), 2 box tests in all. Mutation:
+-- charging only alive entries lets frame 1 run to H (hi 42, the pass done in 1 frame).
+do
+  rebased({ { 2, 10, 10 } })
+  local O, G, H = '2_10_10', '1_21_21', '1_20_20'
+  local add = { G }
+  for i = 0, 39 do add[#add + 1] = far(i) end
+  lateGroup(1, add)
+  lateGroup(2, { H })
+  T.check(owedIndex(G) == 1 and owedIndex(far(39)) == 41 and owedIndex(H) == 42, 'c17i: setup: G 1, far 2..41, H 42')
+  local o = farfield._old(1, O)
+  T.check(o ~= nil and o.hk == owed(G) and oldDrawn(O) and passState() == false, 'c17i: setup: O held by G, no pass')
+  far_remove(2, G)
+  for i = 0, 38 do far_remove(2, far(i)) end
+  farfield.SWEEP_TESTS_FRAME = 10
+  far_done(2)
+  local b0 = ctr('sweepBoxTests')
+  step()
+  T.check(o.hi == 10 and passState() == true and oldDrawn(O), 'c17i: frame 1: 9 dead entries visited (hi '
+    .. tostring(o.hi) .. ', 10 wanted), the pass active, O kept and drawn')
+  local frames = passFrames(50)
+  T.check(frames == 4, 'c17i: the pass ends 4 frames later (' .. tostring(frames) .. ')')
+  T.check(o.hi == 42 and o.hk == owed(H) and oldDrawn(O), 'c17i: O held by H (hi ' .. tostring(o.hi) .. ')')
+  T.check(ctr('sweepBoxTests') - b0 == 2, 'c17i: 2 box tests in all (' .. (ctr('sweepBoxTests') - b0) .. ')')
+  farfield.SWEEP_TESTS_FRAME = CAP0
+end
+
 T.done('test_farfield_sliced')
