@@ -118,17 +118,14 @@ class OversizedMarkerTest(_Base):
         self._run("LANES", "5.lanes", 1000)
 
     # WITNESS: a DEC unit whose 'ok' is over 64 KiB (15 of 1,080 in a real cache, up to 168 KB) is never evicted or swept
-    @unittest.expectedFailure
     def test_h1_dec_marker_over_64k_is_evicted(self):
         self._run("DEC", "5.dec", 70000)
 
     # WITNESS: a LANES unit whose 'ok' (the whole lane graph) is over 64 KiB is never evicted or swept
-    @unittest.expectedFailure
     def test_h1_lanes_marker_over_64k_is_evicted(self):
         self._run("LANES", "5.lanes", 70000)
 
     # WITNESS: unevictable units stay in the total: over the cap, every pass evicts every other entry, the newest too
-    @unittest.expectedFailure
     def test_h1_immortal_bytes_do_not_take_every_other_entry(self):
         for via, ctx in B._paths():
             with self.subTest(via=via), ctx:        # (cap 100 KB, goal 80 KB)
