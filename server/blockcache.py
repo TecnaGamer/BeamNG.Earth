@@ -173,7 +173,8 @@ _ENV_IGNORED = frozenset({
 })
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",
-                                "BNGE_LOCKS_LOCAL"})   # (xproc: where lock files go, never what is made)
+                                # (xproc: where lock files go, never what is made; earthd sets the last two itself)
+                                "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT"})
 
 _code = []
 _lock = threading.Lock()
