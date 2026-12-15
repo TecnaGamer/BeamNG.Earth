@@ -3389,6 +3389,7 @@ def _pass(root, stop=None, walked=None):
 
 
 _UNSEEN = object()
+_UNUSABLE = object()            # (_Pruner._grew: something at .grew that no worker can append to)
 
 
 class _Pruner:
@@ -3397,7 +3398,9 @@ class _Pruner:
     so the thread's first step is the start-time prune) grows by what this process publishes (note) and by its pool
     workers' signals (the growth of <mirror>/.grew, stat'ed only, never opened or read: _look); a pass runs once the
     credit reaches MIRROR_MB / 8, at most once per MIRROR_PRUNE_S (MIRROR_RETRY_S after an incomplete pass, which
-    keeps the credit)."""
+    keeps the credit). While .grew is something no worker writes to (a folder, a link, a FIFO, a hard-linked file:
+    _signal refuses it), the credit is held at the threshold: a pass per MIRROR_PRUNE_S, the poll without the signal
+    (tq1660 attack H21; nothing at .grew is removed for it)."""
 
     def __init__(self, cache_dir):
         self.cache_dir = cache_dir
@@ -3419,7 +3422,8 @@ class _Pruner:
             self.credit += n
 
     def _grew(self):
-        """(inode, size) of the workers' signal file, None when absent or not a regular file (never followed)."""
+        """(inode, size) of the workers' signal file, None when absent, _UNUSABLE when not a regular file or a
+        hard-linked one (never followed; _signal writes to no other)."""
         try:
             if self.root.fd is not None:
                 st = os.stat(".grew", dir_fd=self.root.fd, follow_symlinks=False)
@@ -3427,9 +3431,10 @@ class _Pruner:
                 st = os.lstat(os.path.join(self.root.top, ".grew"))
         except OSError:
             return None
-        if not _regular(st):
-            _log_once(("grew", self.root.path), "mapdata mirror %s: .grew is not a file: ignored", self.root.path)
-            return None
+        if not _regular(st) or st.st_nlink > 1:     # (0: a Windows stat that could not open it, no link count)
+            _log_once(("grew", self.root.path), "mapdata mirror %s: .grew is not a file: a pass every %d s instead",
+                      self.root.path, MIRROR_PRUNE_S)
+            return _UNUSABLE
         return st.st_ino, st.st_size
 
     def _look(self):
@@ -3439,6 +3444,13 @@ class _Pruner:
             return
         cur = self._grew()
         prev, self.seen = self.seen, cur
+        thr = MIRROR_MB * 1e6 / 8
+        if cur is _UNUSABLE:            # (the workers cannot signal: a pass whenever the throttle allows)
+            with self.lock:
+                self.credit = max(self.credit, thr)
+            return
+        if prev is _UNUSABLE:           # (usable again: what the workers' file holds is new)
+            prev = None
         if prev is _UNSEEN:             # (the first look: a baseline; a large leftover from older runs dropped)
             if cur is not None and cur[1] > SIGNAL_UNIT:
                 try:
@@ -3450,7 +3462,6 @@ class _Pruner:
                     pass
                 self.seen = self._grew()
             return
-        thr = MIRROR_MB * 1e6 / 8
         if cur == prev:
             return
         if prev is None:
