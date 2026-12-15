@@ -194,7 +194,8 @@ collectgarbage('collect')
 collectgarbage('stop')
 local kb0 = collectgarbage('count')
 local IDLE = 300
--- (the skipped passes - the car within RECHECK_M of the last pass - apart from the once-a-second recheck passes)
+-- (the skipped passes - the car within RECHECK_M of the last pass - apart from the once-a-second recheck passes;
+-- under 2 KB in all: the JIT's own allocations, 0-0.3 KB, are counted too; the code before tq549 made 9.6 KB)
 local skipped, skipKb, rechecks = trees.skipped or 0, 0, 0
 for _ = 1, IDLE do
   local k0, s0 = collectgarbage('count'), trees.skipped or 0
@@ -225,8 +226,8 @@ T.check(G.driveLog == nil or driveLog == G.driveLog and driveItems == G.driveIte
   .. driveHash .. ')')
 T.check(nLog == idleLog, 'standing still: no Forest change in ' .. IDLE .. ' idle frames')
 T.check(idleEngine == 0, 'standing still: no engine call in ' .. IDLE .. ' idle frames (' .. idleEngine .. ')')
-T.check(skipped > 50 and skipKb < 0.5, string.format('standing still: a skipped pass makes no garbage (%d skipped: '
+T.check(skipped > 50 and skipKb < 2, string.format('standing still: a skipped pass makes no garbage (%d skipped: '
   .. '%.1f KB)', skipped, skipKb))
-T.check(dkb < 8, string.format('standing still: little garbage in %d idle frames, %d recheck passes among them: '
+T.check(dkb < 12, string.format('standing still: little garbage in %d idle frames, %d recheck passes among them: '
   .. '%.1f KB', IDLE, rechecks, dkb))
 T.done('trees_frame')

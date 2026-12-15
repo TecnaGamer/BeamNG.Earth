@@ -885,6 +885,7 @@ local foci = {}         -- other vehicles' collision foci { x, y, r, trees } (M.
 local dirty = true      -- a tree pass has work (M.update: a pass with none is skipped)
 local retirePending, retireAnchor = false, nil
 local lastPass = nil    -- { anchor, x, y, vx, vy, clock } of the last full pass (M.update)
+local passMark = {}     -- (lastPass's table, kept while lastPass is nil after a reset)
 local ghostSince = nil               -- since the last rebase that left ghost tiles (M.transform)
 local types = {}        -- "shape" / "shape#n" (not solid) -> TSForestItemData
 local pop = {}          -- shape -> its items in the level
@@ -1702,20 +1703,37 @@ end
 -- (GROUP_MAX_M's caps, largest first, in bandCaps: made again at each pass, as the speed signs add their groups; a
 -- pairs() over its ~50 entries for each of 5,500 tiles was a third of a pass, 2026-11-02)
 local bandCaps = {}
-bandCapsUpdate = function()
-  local n = 0
-  for _, cap in pairs(M.GROUP_MAX_M) do n = n + 1; bandCaps[n] = cap end
+-- (the caps as pairs() gave them last time, unsorted: the same values in the same order make the same sorted list, so
+-- a pass whose caps did not change skips the sort: tq549, a sort with a comparator every pass for nothing)
+local bandSeen, bandSeenN = {}, -1
+local function capDesc(a, b) return a > b end
+local function bandSort(n, same)
+  if same and n == bandSeenN then return end
+  for i = n + 1, #bandSeen do bandSeen[i] = nil end
+  bandSeenN = n
+  for i = 1, n do bandCaps[i] = bandSeen[i] end
   for i = n + 1, #bandCaps do bandCaps[i] = nil end
-  table.sort(bandCaps, function(a, b) return a > b end)
+  table.sort(bandCaps, capDesc)
+end
+bandCapsUpdate = function()
+  local n, same = 0, true
+  for _, cap in pairs(M.GROUP_MAX_M) do
+    n = n + 1
+    if bandSeen[n] ~= cap then same = false; bandSeen[n] = cap end
+  end
+  bandSort(n, same)
 end
 -- (propDistance far / farther: the same list from the effective caps, swapped in by setPropDistance; 'normal' keeps
 -- the function above. Sorted after, so pairs' order does not matter)
 M._bandCapsBase = bandCapsUpdate
 M._bandCapsScaled = function()
-  local caps, n = M.capsNow, 0
-  for g in pairs(M.GROUP_MAX_M) do n = n + 1; bandCaps[n] = caps[g] end
-  for i = n + 1, #bandCaps do bandCaps[i] = nil end
-  table.sort(bandCaps, function(a, b) return a > b end)
+  local caps, n, same = M.capsNow, 0, true
+  for g in pairs(M.GROUP_MAX_M) do
+    n = n + 1
+    local cap = caps[g]
+    if bandSeen[n] ~= cap then same = false; bandSeen[n] = cap end
+  end
+  bandSort(n, same)
 end
 -- (tests: the band function in use, and its list made now)
 function M.bandCapsFn() return bandCapsUpdate end
@@ -2012,7 +2030,9 @@ function M.spareWanted(frameMs, cover)
 end
 
 local function topUpPool(frameMs, cover, elapsed)
-  if #pool < M.spareWanted(frameMs, cover) and (frameMs or M.FRAME_MS) - elapsed() >= FOREST_CREATE_MS then
+  -- (elapsed nil: a skipped pass, its clock not started (tq549): it did nothing yet, 0 ms)
+  if #pool < M.spareWanted(frameMs, cover)
+      and (frameMs or M.FRAME_MS) - (elapsed and elapsed() or 0) >= FOREST_CREATE_MS then
     pool[#pool + 1] = newForest():getID()
   end
 end
@@ -2039,13 +2059,23 @@ function M.cliffGroundReady(t, i, support)
   return true
 end
 
+-- the distance from p to tile t's box (M.update's order)
+local function passBoxDist(p, t)
+  local h = t.half or 128
+  local dx = math.max(math.abs(p.x - t.cx) - h, 0)
+  local dy = math.max(math.abs(p.y - t.cy) - h, 0)
+  return math.sqrt(dx * dx + dy * dy)
+end
+
 function M.update(anchorId, player, view, frameMs, fill, cover)
   local cliffSupport = nil
   if not next(tiles) then return end
   if frameMs and frameMs <= 0 then return end
   frameN = frameN + 1
   if frameN % M.EVERY_N ~= 0 then return end
-  local limit, elapsed = frameMs or M.FRAME_MS, M.clock()
+  -- (the pass's clock starts after the skip test below: a skipped pass made a stopwatch for nothing, tq549; but before
+  -- setup's one-time loads, when it has them to do, as before)
+  local limit, elapsed = frameMs or M.FRAME_MS, not ready and M.clock() or nil
   if not setup() then return end
   if not dirty and not ghostSince and #foci == 0 and lastPass and lastPass.anchor == anchorId and player
       and math.abs(player.x - lastPass.x) + math.abs(player.y - lastPass.y) < M.RECHECK_M
@@ -2056,6 +2086,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     topUpPool(frameMs, cover, elapsed)
     return
   end
+  elapsed = elapsed or M.clock()
   dirty = false                           -- (set again below by anything this pass leaves undone)
   -- (the quick reject below assumes the car and the view moved less than its margin since the last pass, so no
   -- tile's distance crossed a boundary unseen; a bigger jump - a camera cut, a teleport the server has not
@@ -2066,21 +2097,29 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     if math.abs(player.x - prevPass.x) + math.abs(player.y - prevPass.y) > 256 then rejectOK = false end
     if view and prevPass.vx and math.abs(view.x - prevPass.vx) + math.abs(view.y - prevPass.vy) > 256 then rejectOK = false end
   end
-  lastPass = player and { anchor = anchorId, x = player.x, y = player.y, vx = view and view.x, vy = view and view.y,
-    clock = stopwatch.new() } or nil
+  -- (its table kept from pass to pass: prevPass is not read past here, tq549)
+  if player then
+    local lp = lastPass or passMark
+    passMark = lp
+    lp.anchor, lp.x, lp.y, lp.vx, lp.vy = anchorId, player.x, player.y, view and view.x, view and view.y
+    lp.clock = stopwatch.new()
+    lastPass = lp
+  else
+    lastPass = nil
+  end
   local budget = M.PER_FRAME * M.EVERY_N
   -- the previous pass's work, for a hitch's context (core.perfContext: the engine's tick pays for a pass's Forest
   -- changes, 0.5 us an item of every shape touched; a repeatable 136-612 ms tick beside a Manhattan park, 2026-11-08)
   local w = frameWork[2]
   frameWork[2], frameWork[1] = frameWork[1], w
   local nTouched = 0
-  for _ in pairs(touched) do nTouched = nTouched + 1 end
+  for k in pairs(touched) do nTouched = nTouched + 1; touched[k] = nil end    -- (emptied, kept: tq549)
   w.made, w.removed, w.shapes, w.items, w.new, w.forests = M.made - workMade, M.removed - workRemoved, nTouched,
     touchedItems, newShapes, newForests
   workMade, workRemoved = M.made, M.removed
   newForests = 0
   M.lastShapeItems = touchedItems        -- the previous frame's (diagnostics)
-  touched, touchedItems, newShapes = {}, 0, 0
+  touchedItems, newShapes = 0, 0
   if fill == nil then fill = frameMs ~= nil and frameMs >= M.LOADING_FRAME_MS end
   newShapeCap = frameMs == nil and math.huge or (fill and M.NEW_SHAPES_FILL or M.NEW_SHAPES_PER_FRAME)
   releaseGhosts(anchorId, player)
@@ -2129,12 +2168,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
   -- pass, sorted as plain numbers (orderKey) by the default `<`. A table per tile, every tile sorted with a Lua
   -- comparator, cost ~4 ms a pass and 580 KB of garbage over the 5,500 tiles of a drive through LA (2026-11-02),
   -- outside the tree frame's time limit: every third frame ~10 ms, which the frame pacer spread over every frame.
-  local function boxDist(p, t)
-    local h = t.half or 128
-    local dx = math.max(math.abs(p.x - t.cx) - h, 0)
-    local dy = math.max(math.abs(p.y - t.cy) - h, 0)
-    return math.sqrt(dx * dx + dy * dy)
-  end
+  local boxDist = passBoxDist             -- (one function, not a closure a pass: tq549)
   -- behind the moving car (BEHIND_M above; the heading roads.lua keeps): no solid items
   local okR, roadsM = pcall(require, 'beamngEarth/roads')
   local bdir = okR and type(roadsM) == 'table' and roadsM.behindDir and roadsM.behindDir() or nil
