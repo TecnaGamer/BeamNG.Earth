@@ -10,6 +10,9 @@ and the clearances), every coupling a constraint.
   its other pass where they stand over each other, never over a stretch of itself just before or after the crossing.
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
+- Two roads on the ground that overlap, or that run side by side into a join with no room for a wall between their lanes,
+  are one pavement (pavement, from samples.shared): their heights differ by the lean at most, kind "lean". A pair a
+  clearance holds is none.
 - A road going on into another at a join (an end of one meets the other's line within MERGE_DEG of straight on: a ramp
   leaving or entering a road) has one grade there too: the first's grade is the cosine of their angle times the
   other's (kind "grade").
@@ -26,7 +29,10 @@ CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held un
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
 TAU_SMOOTH = 1.0e-3         # the terrain's curve's straightness across a stretch with no ground of the road's own (curves.fit)
-MERGE_DEG = 30.0           # a join whose end meets the other's line this near straight on is one road going on
+SHARED_EPS_M = 0.05         # m: two carriageways' heights apart where they overlap, at most (one surface; #502)
+JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its roads, at most (a road eased onto its
+                            # neighbour's ground across the strip between their lanes)
+MERGE_DEG = 30.0          # a join whose end meets the other's line this near straight on is one road going on
 
 
 @dataclass
@@ -216,5 +222,33 @@ def pose(network, samples, laws):
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
         add((pu, iu, pl, il, "ge", need), why)
+    pavement(network, samples, clears, add)
     return pr
+
+
+def pavement(network, samples, clears, add):
+    """The roads on the ground that are one pavement (samples.shared, #230): each sample of one with the other's line where
+    it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling (pa, ia, pb, j, "lean",
+    value, t): |z_a - z_b there| <= value, SHARED_EPS_M where their carriageways overlap and JUNCTION_GRADE times the ground
+    between their lanes beyond (how far a pavement between two roads leans). The two roads' heights are the pair's own
+    alone: a pair a clearance holds (one passes over the other there: the clearance is its law) is no pavement."""
+    held = set()
+    for pu, iu, pl, il in clears:
+        held.add((pu, iu, pl))
+        held.add((pl, il, pu))
+    posed = set()
+    for pa, ia, pb, jb, t, d, c in samples.shared:
+        if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
+            continue
+        sa, sb = samples.of(pa), samples.of(pb)
+        la = float(network.members[samples.member[sa][ia]].lane)
+        lb = float(network.members[samples.member[sb][jb]].lane)
+        # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once)
+        foot = jb if t == 0.0 else jb + 1 if t == 1.0 else None
+        if foot is not None:
+            key = frozenset(((pa, ia), (pb, foot)))
+            if key in posed:
+                continue
+            posed.add(key)
+        add((pa, ia, pb, jb, "lean", SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0), float(t)), ("ground", c))
 

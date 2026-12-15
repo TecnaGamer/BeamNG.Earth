@@ -215,9 +215,10 @@ def test_problem_holds_joins_equal_and_clearances_over():
     ms = [_m("a", _line(0, 0, 200, 0)), _m("x", _line(100, -100, 100, 100), "deck", level=1.0),
           _m("t", _line(200, 0, 200, 80)), _m("u", _line(200, 0, 300, -50))]
     _net, _sm, _lw, pr = _pose(ms)
-    assert {w for w, _k in pr.why} == {"join", "clear"}
+    # (the two streets leaving the node at (200, 0) side by side are one pavement there, #690)
+    assert {w for w, _k in pr.why} == {"join", "clear", "ground"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] in {"join": ("eq", "grade"), "clear": ("ge",)}[what]
+        assert c[4] in {"join": ("eq", "grade"), "clear": ("ge",), "ground": ("lean",)}[what]
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -385,10 +386,25 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
 
 
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
-    # (no clearance between them)
+    # (no clearance between them: one pavement, #690)
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
-    assert sm.volumes == [] and pr.couplings == []
+    assert sm.volumes == [] and pr.couplings and {c[4] for c in pr.couplings} == {"lean"}
+
+
+def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and_two_apart_are_not():
+    # (#690, #321: Perth's roundabout and the slip lane 7 m off, 1.6 m apart in height; the ground between them tilts 1.2 m
+    # across 8 m, a 15 % lean the real road does not have: one height where they overlap)
+    def tilted(xy):
+        return 10.0 + 0.15 * (np.asarray(xy)[:, 1] - 0.0)
+    ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 6, 100, 6, 41))]
+    net, sm, _lw, pr, sol, got = _run(ms, tilted)
+    assert got["lean_excess_max"] < 1e-6 and {c[4] for c in pr.couplings} == {"lean"}
+    assert abs(_z(net, sm, sol, "a", x=0.0) - _z(net, sm, sol, "b", x=0.0)) <= 0.05 + 1e-6
+    ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 60, 100, 60, 41))]
+    net, sm, _lw, pr, sol, got = _run(ms, tilted)
+    assert pr.couplings == []
+    assert _z(net, sm, sol, "b", x=0.0) - _z(net, sm, sol, "a", x=0.0) > 5.0      # (each on its ground)
 
 
 _HELIX_UP = [(25.1, 26.3), (25.1, 26.4), (25.5, 28.1), (28.4, 31.0), (32.2, 31.0), (40.9, 24.8)]

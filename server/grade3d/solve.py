@@ -11,6 +11,8 @@ them as z = B c). Rows are written only where something happens:
   related by the cosine of their angle;
 - a clearance: the upper over the lower by its need, at the stations of its pairs CLEAR_STEP_M apart at most (the curves
   are cubic between: the measure reads them every metre);
+- one pavement (problem "lean", samples.shared_ground): two roads on the ground that overlap or run side by side into a join
+  stand at one height: |z_a - z_b at the foot of a on b's line| at most its lean;
 - a grade law: every control coefficient of the grade at most its span's law (curves.grade_rows: the grade lies between
   them, so the whole curve holds it); a vertical curve law and a major road's drive law: |z''| at every breakpoint (z''
   is linear between them) at most 1 / R, 1 / the drive radius;
@@ -378,6 +380,17 @@ def program(problem):
     if ge:
         g = np.asarray(ge)
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
+    lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
+    for k, c in enumerate(couplings):
+        if c[4] == "lean":
+            lean.setdefault(c[2], []).append(k)
+    for pb, ks in lean.items():
+        sb = np.asarray(chains[pb]["s"], np.float64)
+        jb = np.array([couplings[k][3] % len(sb) for k in ks])
+        tb = np.array([float(couplings[k][6]) for k in ks])
+        foot = sb[jb] + tb * (sb[np.minimum(jb + 1, len(sb) - 1)] - sb[jb])
+        Bb = _shift(_curves.basis(chains[pb]["curve"], foot, 0), int(coff[pb]), ncol)
+        rows.two(Zc[ab[ks, 0]] - Bb, np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
     for p, c in enumerate(chains):
         curve = c["curve"]
         D, _den = _curves.grade_rows(curve)
@@ -432,11 +445,13 @@ def _named(chains, couplings, why, names, core):
     and its path."""
     out = []
     for g in core:
-        if g[0] in ("clear", "join"):
+        if g[0] in ("clear", "join", "ground"):
             k = next(j for j, w in enumerate(why) if w == g)
             pa, ia, pb, ib = couplings[k][:4]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
-            if g[0] == "clear":
+            if g[0] == "ground":
+                out.append("one pavement at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
+            elif g[0] == "clear":
                 out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (couplings[k][5], q[0], q[1], names[pa],
                                                                                  names[pb]))
             else:
@@ -585,9 +600,16 @@ def measure(problem, sol):
             on = lim > 0
             out.append(float(max(0.0, np.max(zz[on] - lim[on], initial=0.0))))
     moved = np.concatenate(moved) if moved else np.zeros(1)
-    gap, ggap, short, n_short = 0.0, 0.0, 0.0, 0
+    gap, ggap, short, n_short, lean_x = 0.0, 0.0, 0.0, 0, 0.0
     for c, (what, _k) in zip(problem.couplings, problem.why):
         pa, ia, pb, ib = c[:4]
+        if c[4] == "lean":
+            sb = np.asarray(chains[pb]["s"], np.float64)
+            j = ib % len(sb)
+            foot = sb[j] + float(c[6]) * (sb[min(j + 1, len(sb) - 1)] - sb[j])
+            zb = float((_curves.basis(chains[pb]["curve"], [foot], 0) @ sol.c[coff[pb]:coff[pb + 1]])[0])
+            lean_x = max(lean_x, abs(float(z[off[pa] + ia % (off[pa + 1] - off[pa])]) - zb) - float(c[5]))
+            continue
         if c[4] == "grade":
             sa, sb = (float(chains[q]["s"][i % len(chains[q]["s"])]) for q, i in ((pa, ia), (pb, ib)))
             ga = float((_curves.basis(chains[pa]["curve"], [sa], 1) @ sol.c[coff[pa]:coff[pa + 1]])[0])
@@ -604,4 +626,4 @@ def measure(problem, sol):
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
                 drive_excess_max=max(dx), join_gap_max=gap, grade_gap_max=ggap, clear_short_max=short,
-                clear_short_count=n_short, floor_short_max=sunk)
+                clear_short_count=n_short, floor_short_max=sunk, lean_excess_max=max(0.0, lean_x))
