@@ -3302,16 +3302,20 @@ class _Pruner:
 
 
 _pruners = {}                   # cache_dir (as given) -> its _Pruner, in this process
+_stopped = set()                # cache dirs whose pruner stop_pruner stopped: no note restarts one (Codex r4 P3)
 _REG_LOCK = threading.Lock()
 _PASS_LOCK = threading.Lock()   # (prune_mirror: one synchronous pass at a time in this process)
 
 
 def _pruner_note(cache_dir, n):
     """A root process published n bytes to cache_dir's mirror: its pruner's credit (registered whatever: the credit
-    is kept), and the pruner started when no host started it (AUTO_PRUNE)."""
+    is kept), and the pruner started when no host started it (AUTO_PRUNE). After stop_pruner stopped cache_dir's
+    pruner (a shutdown: a late asynchronous writer), nothing: only an explicit start_pruner starts one again."""
     with _REG_LOCK:
         p = _pruners.get(cache_dir)
         if p is None:
+            if cache_dir in _stopped:
+                return
             p = _pruners[cache_dir] = _Pruner(cache_dir)
         p.note(n)
         if p.thread is None and AUTO_PRUNE:
@@ -3326,6 +3330,7 @@ def start_pruner(cache_dir):
     if MIRROR_MB <= 0 or multiprocessing.parent_process() is not None:
         return None
     with _REG_LOCK:
+        _stopped.discard(cache_dir)
         p = _pruners.get(cache_dir)
         if p is None:
             p = _pruners[cache_dir] = _Pruner(cache_dir)
@@ -3336,12 +3341,15 @@ def start_pruner(cache_dir):
 def stop_pruner(cache_dir=None, timeout=2.0):
     """Stop cache_dir's pruner (every one with None): told to stop and joined for at most timeout seconds in all
     (a pass blocked in the file system is left to finish: the thread is a daemon; its descriptor is closed by the
-    thread alone, never under it)."""
+    thread alone, never under it). A note to a stopped cache dir starts no pruner (_stopped) until start_pruner."""
     with _REG_LOCK:
         ps = list(_pruners.values()) if cache_dir is None else [_pruners.get(cache_dir)]
+        if cache_dir is not None:
+            _stopped.add(cache_dir)
         for p in ps:
             if p is not None:
                 _pruners.pop(p.cache_dir, None)
+                _stopped.add(p.cache_dir)
     deadline = time.monotonic() + timeout
     for p in ps:
         if p is None:
@@ -3421,6 +3429,7 @@ def _after_fork():
     _REG_LOCK = threading.Lock()
     _PASS_LOCK = threading.Lock()
     _pruners.clear()
+    _stopped.clear()
 
 
 if hasattr(os, "register_at_fork"):
