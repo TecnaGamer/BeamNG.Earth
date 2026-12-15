@@ -4003,11 +4003,8 @@ class _Planner:
         a cut ("cut"), onto a lerp between two shapes ("set"), each carried on at its grade to the plan (shape_reach).
         Whether any changed."""
         done = False
-        from grade3d import network as _g3n
         for n, ((fid, p), sp) in enumerate(zip(plans, specs)):
-            # (a way on foot on the ground is not in the solve (network.solved): it is built on its terrain, the solve's
-            # height never asked for it)
-            if sp is None or _g3n.is_foot(getattr(sp, "cls", None)):
+            if sp is None:
                 continue
             xy = np.asarray(p.xy, np.float64)[:, :2]
             if len(xy) < 2:

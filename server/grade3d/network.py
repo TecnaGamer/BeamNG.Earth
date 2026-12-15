@@ -82,26 +82,6 @@ def area(planner, lo, hi):
     return s1_paths.members_of(byk, lo, hi)
 
 
-FOOT = frozenset(_gsh.PATHS) - {"track"}      # classes of a way on foot: a footway, a path, a cycleway, steps ... (a track is driven)
-
-
-def is_foot(cls):
-    """Whether road class cls is a way on foot (FOOT: not a track)."""
-    return (cls or "") in FOOT
-
-
-def on_foot(m):
-    """Whether member m is a way on foot."""
-    return is_foot(m.cls)
-
-
-def solved(members):
-    """members without the ways on foot on the ground: they lie on the earth the solve leaves (invariant 2: the solve lays
-    roads and railways), built on their terrain (invariant 3), the build never asking the solve for their height
-    (grading._apply_shapes). Their structures (a footbridge, a pedestrian tunnel) stay, as decks and tunnels."""
-    return [m for m in members if not (m.kind == "ground" and on_foot(m))]
-
-
 OVERLAP_M = _gsh.JOIN_M     # m: a point this close to another copy of its way's line is on it
 DENSE_M = 2.0               # m: a copy's line is read every this many metres (a long straight segment has no points inside)
 
@@ -413,15 +393,12 @@ def chain(net, rel):
         groups.setdefault(root(e), []).append(e)
     nxt = {}                            # (end -> the other member's end it continues into)
     for g in groups.values():
-        # (the ends of ways on foot at a node are not ends of the road: a footbridge landing at a road's node does not split
-        # the road, and the footbridge is not the road going straight on. Each kind's ends meet among themselves)
-        for part in ([e for e in g if not on_foot(net.m[e // 2])], [e for e in g if on_foot(net.m[e // 2])]):
-            if len(part) == 2 and part[0] // 2 != part[1] // 2 and not (set(part) & busy):
-                nxt[part[0]], nxt[part[1]] = part[1], part[0]
-            elif len(part) >= 3:        # (a fork or a merge: the road going straight on goes on through it)
-                pair = through(net, [e for e in part if e not in busy])
-                if pair is not None:
-                    nxt[pair[0]], nxt[pair[1]] = pair[1], pair[0]
+        if len(g) == 2 and g[0] // 2 != g[1] // 2 and not (set(g) & busy):
+            nxt[g[0]], nxt[g[1]] = g[1], g[0]
+        elif len(g) >= 3:               # (a fork or a merge: the road going straight on goes on through it)
+            pair = through(net, [e for e in g if e not in busy])
+            if pair is not None:
+                nxt[pair[0]], nxt[pair[1]] = pair[1], pair[0]
     key = [str(m.key) for m in net.m]
     seen = [False] * n
     paths = []
@@ -503,14 +480,14 @@ def open_ends(network, box=None):
 
 
 SHORT_M = 20.0              # m: a path shorter than this is counted (census)
-ENDS = ("fork or merge", "T", "dead end", "block edge", "family change", "foot way's end")
+ENDS = ("fork or merge", "T", "dead end", "block edge", "family change")
 
 
 def census(network, box=None):
     """The network counted, a dict: members and paths, each as {"all", "road", "rail", "class": {class: n}} (a path's class
     its longest member's); "ends": {why: n} of the paths' ends (ENDS: a fork or merge of 3 or more driven ends, a T (an
     end on another's line), a dead end, the block's edge (box: the area the members were read over, as open_ends reads it;
-    None: no end is the edge's), a family change (road to track), the end of a way on foot (a footbridge's landing);
+    None: no end is the edge's), a family change (road to track);
     "unexplained": two driven ends of one family meeting that were not chained (listed in "where"). A closed path (a ring)
     has no ends: "closed" counts them. "short": {"count", "metres"} of the paths under SHORT_M."""
     m, net = network.members, network.net
@@ -551,12 +528,10 @@ def census(network, box=None):
                 continue
             me = m[i]
             cs = contacts.get((i, e), [])
-            driven = [(j, ej) for j, ej in cs if family(m[j].kind) == family(me.kind) and not on_foot(m[j])]
+            driven = [(j, ej) for j, ej in cs if family(m[j].kind) == family(me.kind)]
             met = {(j, ej) for j, ej in driven if ej is not None}
             xy = np.asarray(net.lines[i][-1 if e else 0][:2], np.float64)
-            if on_foot(me):
-                why = "foot way's end"
-            elif len(met) >= 2:
+            if len(met) >= 2:
                 why = "fork or merge"
             elif any(ej is None for _j, ej in driven):
                 why = "T"
@@ -598,7 +573,7 @@ def build(members, network=None, box=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
     were read over, open_ends)."""
-    members = one_way(solved(members))
+    members = one_way(members)
     net = _gsh.Net(members, network)
     rel = relations(net)
     paths = chain(net, rel)

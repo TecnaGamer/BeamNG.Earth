@@ -390,26 +390,11 @@ def test_a_road_looping_over_its_own_start_is_over_it_not_joined_to_it():
                for i, _si, j, _sj, _q in net.crossings)
 
 
-# ---- whole roads (#587): the ways on foot are not the road's ends ---------------------------------------------------------
+# ---- whole roads (#587) ------------------------------------------------------------------------------------------------------
+
+
 def _foot(key, line, kind="ground", level=0.0):
     return _m(key, line, kind, cls="footway", level=level)
-
-
-def test_a_footway_joining_at_a_nodes_of_a_road_does_not_split_it():
-    ms = [_m("a", _line(0, 0, 50, 0)), _m("b", _line(50, 0, 100, 0)), _m("c", _line(100, 0, 150, 0)),
-          _foot("f", _line(50, 0, 50, -60))]
-    net = network.build(ms)
-    assert [str(m.key) for m in net.members] == ["a", "b", "c"], "a footway on the ground is not in the solve"
-    assert _paths(net) == [["a", "b", "c"]]
-
-
-def test_a_footbridge_landing_at_a_road_node_is_not_the_road_going_straight_on():
-    # (the road's ends at the node are two driven ends: they chain, whichever way the footbridge's deck leaves it; the
-    # footbridge is a path of its own)
-    ms = [_m("a", _line(0, 0, 50, 0)), _m("b", _line(50, 0, 100, 0)), _foot("f", _line(50, 0, 50, 60), "deck", 1.0)]
-    net = network.build(ms)
-    assert sorted(_paths(net)) == [["a", "b"], ["f"]]
-    assert network.census(net)["ends"]["foot way's end"] == 2
 
 
 def test_a_footbridge_over_a_road_is_in_the_network_and_its_crossing_is_listed():
