@@ -1,7 +1,11 @@
-"""Tests for Windows mapdata-mirror delete-share mapping, orphan sweep, and worker pruning."""
+"""Tests for the mapdata-mirror's pruning: Windows delete sharing, ok-last eviction, the walk's lease, worker pruning."""
+import contextlib
+import errno
 import os
+import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,56 +14,109 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 
 import mapdata  # noqa: E402
+import roadlayercache  # noqa: E402
+
+
+def _target(p, dir_fd=None):
+    """The path an unlink acts on: (name, dir_fd) resolved through /proc (Linux), else the path made absolute."""
+    p = os.fspath(p)
+    if dir_fd is not None:
+        return os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), p)
+    return os.path.abspath(p)
+
+
+@contextlib.contextmanager
+def _unlink_hook(fn):
+    """os.unlink and os.remove (each eviction path's call) both through fn(target path, do): do() is the real call."""
+    def make(real):
+        def call(p, *a, **kw):
+            return fn(_target(p, kw.get("dir_fd")), lambda: real(p, *a, **kw))
+        return call
+    with mock.patch("os.unlink", side_effect=make(os.unlink)), mock.patch("os.remove", side_effect=make(os.remove)):
+        yield
+
+
+def _locked(*paths):
+    """An unlink hook: the given files cannot be deleted (a Windows mapping held them)."""
+    paths = {os.fspath(p) for p in paths}
+
+    def fn(t, do):
+        if t in paths:
+            raise PermissionError(errno.EACCES, "simulated Windows mapping", t)
+        return do()
+    return _unlink_hook(fn)
+
+
+@contextlib.contextmanager
+def _after_walk(hook):
+    """hook() once between the prune's walk and its first eviction (the parent commit's prune: before its eviction's
+    first listing)."""
+    if hasattr(mapdata, "_walk_mirror"):
+        real = mapdata._walk_mirror
+
+        def walk(*a, **kw):
+            got = real(*a, **kw)
+            hook()
+            return got
+        with mock.patch.object(mapdata, "_walk_mirror", side_effect=walk):
+            yield
+    else:
+        real, done = os.listdir, []
+
+        def listdir(p="."):
+            if not done:
+                done.append(1)
+                hook()
+            return real(p)
+        with mock.patch("os.listdir", side_effect=listdir):
+            yield
+
+
+def _paths():
+    """[(name, context)]: the eviction through descriptors where the OS has them, and the path fallback (Windows')."""
+    out = [("path", mock.patch.object(mapdata, "_DIR_FD", False, create=True))]
+    if getattr(mapdata, "_DIR_FD", False):
+        out.insert(0, ("fd", contextlib.nullcontext()))
+    return out
+
+
+def _claim(root, force=False):
+    """_mirror_claim's (wait, token) (the parent commit's returned the wait alone)."""
+    got = mapdata._mirror_claim(str(root), force)
+    return got if isinstance(got, tuple) else (got, None)
+
+
+PACK_OK = "0 0\n" + mapdata.PACK_MARK + "\n[]\n"
 
 
 class MirrorPruneFixTest(unittest.TestCase):
-    def test_prune_mirror_accounts_only_freed_bytes_and_sweeps_orphans(self):
-        with tempfile.TemporaryDirectory() as td:
-            mroot = Path(td) / "mapdata-mirror"
-            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                dirs = []
-                for idx in range(3):
-                    d = mroot / f"entry_{idx}"
-                    d.mkdir(parents=True)
-                    (d / mapdata.PACK_FILE).write_bytes(b"x" * 60000)
-                    (d / "ok").write_text("1", encoding="ascii")
-                    mt = 1000.0 + idx * 10.0
-                    os.utime(d / "ok", (mt, mt))
-                    dirs.append(d)
-
-                real_remove = os.remove
-                real_unlink = os.unlink
-
-                def make_locked(real_fn):
-                    def locked(p, *a, **kw):
-                        if Path(p) == dirs[0] / mapdata.PACK_FILE:
-                            raise PermissionError("simulated Windows mmap lock")
-                        return real_fn(p, *a, **kw)
-                    return locked
-
-                with mock.patch("os.remove", side_effect=make_locked(real_remove)), \
-                        mock.patch("os.unlink", side_effect=make_locked(real_unlink)):
-                    removed = mapdata.prune_mirror(td)
-
-                # entry_0's ok marker is unlinked, its locked 60 KB pack.bin stays counted, so entry_1 and entry_2
-                # are evicted to bring actual disk usage under 80 KB (0.8 * 100 KB).
-                self.assertFalse((dirs[0] / "ok").exists())
-                self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists())
-                self.assertGreaterEqual(removed, 2)
-                self.assertFalse(dirs[1].exists())
-                self.assertFalse(dirs[2].exists())
-
-                # Once entry_0's mapping is released and new data pushes over cap, the orphaned pack.bin folder goes first.
-                d3 = mroot / "entry_3"
-                d3.mkdir(parents=True)
-                (d3 / mapdata.PACK_FILE).write_bytes(b"y" * 60000)
-                (d3 / "ok").write_text("1", encoding="ascii")
-                os.utime(d3 / "ok", (2000.0, 2000.0))
-
-                removed2 = mapdata.prune_mirror(td)
-                self.assertEqual(removed2, 1)
-                self.assertFalse(dirs[0].exists())
-                self.assertTrue(d3.exists())
+    def test_locked_payload_keeps_its_ok_and_stays_counted(self):
+        # (spec test 1 of tq1660-design.md: ok-last. A pack.bin Windows will not delete keeps its 'ok', so the entry is
+        # still counted and retried; the old order (ok first) left a folder no walk counted again.)
+        for how, ctx in _paths():
+            with self.subTest(how), ctx, tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                mroot = Path(td) / "mapdata-mirror"
+                with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                    dirs = []
+                    for idx in range(3):
+                        self._entry(mroot / f"entry_{idx}", 60000, 1000.0 + idx * 10.0)
+                        dirs.append(mroot / f"entry_{idx}")
+                    with _locked(dirs[0] / mapdata.PACK_FILE):
+                        removed = mapdata.prune_mirror(td)
+                    self.assertTrue((dirs[0] / "ok").exists(), "the locked entry keeps its marker")
+                    self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists())
+                    self.assertEqual(removed, 2)            # freed counts only the unlinked: the next two go
+                    self.assertFalse(dirs[1].exists())
+                    self.assertFalse(dirs[2].exists())
+                    # still counted at its full size: 60 KB of 100 KB, nothing to do
+                    self.assertEqual(mapdata.prune_mirror(td), 0)
+                    self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists())
+                    # unlocked, and over the cap again: the oldest goes now
+                    self._entry(mroot / "entry_3", 60000, 2000.0)
+                    self.assertEqual(mapdata.prune_mirror(td), 1)
+                    self.assertFalse(dirs[0].exists())
+                    self.assertTrue((mroot / "entry_3").exists())
 
     def test_worker_process_mirror_note_triggers_serialized_prune(self):
         with tempfile.TemporaryDirectory() as td:
@@ -119,11 +176,11 @@ class MirrorPruneFixTest(unittest.TestCase):
             np.testing.assert_array_equal(view["big"], big)
             del view
 
-    def _entry(self, d, nbytes, mt, ok=True, name=None):
+    def _entry(self, d, nbytes, mt, ok=True, name=None, okbody="1"):
         d.mkdir(parents=True)
         (d / (name or mapdata.PACK_FILE)).write_bytes(b"x" * nbytes)
         if ok:
-            (d / "ok").write_text("1", encoding="ascii")
+            (d / "ok").write_text(okbody, encoding="ascii")
             os.utime(d / "ok", (mt, mt))
 
     def test_tmp_folder_is_neither_counted_nor_touched(self):
@@ -138,16 +195,6 @@ class MirrorPruneFixTest(unittest.TestCase):
                 self.assertEqual(mapdata.prune_mirror(td), 1)  # now 120 KB: the oldest goes
                 self.assertFalse((mroot / "a").exists())
                 self.assertTrue((mroot / "b.1.2.tmp" / "pack.bin").exists())
-
-    def test_dec_orphan_is_swept_first(self):
-        with tempfile.TemporaryDirectory() as td:
-            mroot = Path(td) / "mapdata-mirror"
-            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                self._entry(mroot / "old", 40000, 1000.0)
-                self._entry(mroot / "dec", 70000, 0, ok=False, name="roads.zst")
-                self.assertEqual(mapdata.prune_mirror(td), 1)
-                self.assertFalse((mroot / "dec").exists())
-                self.assertTrue((mroot / "old").exists())
 
     def test_future_stamp_does_not_block_runtime_prune(self):
         import time
@@ -286,39 +333,222 @@ class MirrorPruneFixTest(unittest.TestCase):
             self.assertTrue((root / ".pruned").exists())
             self.assertFalse((root / ".pruning").exists())
 
-    def test_orphan_republished_during_eviction_is_whole_or_missed(self):
-        # (Codex r1 P2 on our take of #1660: the eviction's listing of an orphan (roads.zst, no ok) goes stale when a
-        # writer publishes a complete entry in its place; the new roads.zst was removed and the new ok kept, so
-        # roadlayercache.has() said yes and load() missed for good. The publish here lands just before the payload's
-        # unlink, after any first unlink of ok.)
-        import shutil
+    def _republish(self, d, body=b"N" * 100):
+        """A writer's publish of d: its old folder cleared, its tmp folder (a new pack and 'ok') renamed into place."""
+        tmp = Path(str(d) + ".9.9.tmp")
+        tmp.mkdir()
+        (tmp / mapdata.PACK_FILE).write_bytes(body)
+        (tmp / "ok").write_text("new\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
+        shutil.rmtree(d)
+        os.rename(tmp, d)
+
+    def _whole_or_missed(self, d, how):
+        ok, pack = (d / "ok").exists(), (d / mapdata.PACK_FILE).exists()
+        self.assertFalse(pack and not ok, f"{how}: a payload without its ok is never counted again")
+        if ok and pack:
+            self.assertEqual((d / mapdata.PACK_FILE).read_bytes(), b"N" * 100, how)
+            self.assertTrue((d / "ok").read_text().startswith("new"), how)
+        return ok and pack
+
+    def test_entry_republished_at_the_first_unlink(self):
+        # (spec test 3; Codex r1/r2 P2 on our take of #1660: the eviction's stale listing went on into the new entry.
+        # Through descriptors the old folder's own names go and the new entry stays whole; on the path fallback it
+        # ends whole, missing, or an ok without payload that has() and the readers refuse.)
+        for how, ctx in _paths():
+            with self.subTest(how), ctx, tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                mroot = Path(td) / "mapdata-mirror"
+                e = mroot / "e"
+                with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                    self._entry(e, 70000, 1000.0, okbody=PACK_OK)
+                    self._entry(mroot / "new", 40000, 2000.0, okbody=PACK_OK)
+                    published = []
+
+                    def fn(t, do):
+                        if os.path.dirname(t) == str(e) and not published:
+                            published.append(1)
+                            self._republish(e)
+                        return do()
+                    with _unlink_hook(fn):
+                        mapdata.prune_mirror(td)
+                self.assertEqual(published, [1])
+                whole = self._whole_or_missed(e, how)
+                if how == "fd":
+                    self.assertTrue(whole, "the descriptor's unlinks reach only the old folder")
+
+    def test_entry_republished_at_the_last_step(self):
+        # (tq1660 design review R1: on the path fallback a writer publishing after the payload's unlink and before the
+        # ok's lost its new ok to the pruner's last unlink: a payload with no marker, the original bug.)
+        for how, ctx in _paths():
+            with self.subTest(how), ctx, tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                mroot = Path(td) / "mapdata-mirror"
+                e = mroot / "e"
+                with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                    self._entry(e, 70000, 1000.0, okbody=PACK_OK)
+                    self._entry(mroot / "new", 40000, 2000.0, okbody=PACK_OK)
+                    published = []
+
+                    def fn(t, do):
+                        got = do()
+                        if t == str(e / mapdata.PACK_FILE) and not published:
+                            published.append(1)
+                            self._republish(e)
+                        return got
+                    with _unlink_hook(fn):
+                        mapdata.prune_mirror(td)
+                self.assertEqual(published, [1])
+                self.assertTrue(self._whole_or_missed(e, how), f"{how}: the new entry is whole")
+
+    def test_interrupted_eviction_keeps_ok_and_has_refuses_it(self):
+        # (spec test 2; Codex r2 P2: a worker rotated out between the payload's unlink and the ok's left an ok whose
+        # roads.zst was gone, and roadlayercache.has() said yes, so the layer was never written again.)
         with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
             mroot = Path(td) / "mapdata-mirror"
-            dec = mroot / "dec"
-            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                self._entry(mroot / "old", 40000, 1000.0)
-                self._entry(dec, 70000, 0, ok=False, name="roads.zst")
-                for f in dec.iterdir():
-                    os.utime(f, (1000.0, 1000.0))
-                real_remove = os.remove
-                published = []
+            dec = mroot / "c.dec"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(dec, 60000, 1000.0, name=roadlayercache.BLOB, okbody="key\n{}")
 
-                def remove(p, *a, **kw):
-                    if Path(p) == dec / "roads.zst" and not published:
-                        published.append(1)
-                        tmp = mroot / "dec.9.9.tmp"          # a writer: its tmp folder renamed into place
-                        tmp.mkdir()
-                        (tmp / "roads.zst").write_bytes(b"z" * 100)
-                        (tmp / "ok").write_text("key\n{}", encoding="ascii")
-                        shutil.rmtree(dec)
-                        os.rename(tmp, dec)
-                    return real_remove(p, *a, **kw)
-
-                with mock.patch("os.remove", side_effect=remove):
+                def fn(t, do):
+                    got = do()
+                    if t == str(dec / roadlayercache.BLOB):
+                        raise SystemExit("rotated out")
+                    return got
+                with _unlink_hook(fn), self.assertRaises(SystemExit):
                     mapdata.prune_mirror(td)
-            self.assertEqual(published, [1])
-            self.assertTrue((dec / "roads.zst").exists() or not (dec / "ok").exists(),
-                            "never an ok without its payload")
+                self.assertTrue((dec / "ok").exists(), "ok is the last to go")
+                self.assertFalse((dec / roadlayercache.BLOB).exists())
+                self.assertFalse(roadlayercache.has(str(dec), "key"), "an ok without roads.zst is no layer")
+                self.assertFalse((mroot / ".pruning").exists(), "the lease released")
+                self._entry(mroot / "z", 60000, 2000.0)
+                mapdata.prune_mirror(td)                    # counted, and the oldest: removed
+                self.assertFalse(dec.exists())
+
+    def test_foreign_file_is_neither_counted_nor_removed(self):
+        # (spec test 5: only the mirror's own names are unlinked; a folder keeps what it holds of anything else)
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                self._entry(mroot / "a", 60000, 1000.0, okbody=PACK_OK)
+                (mroot / "a" / "notes.txt").write_bytes(b"n" * 500000)
+                self._entry(mroot / "b", 30000, 2000.0, okbody=PACK_OK)
+                self.assertEqual(mapdata.prune_mirror(td), 0)       # 90 KB counted, not 590
+                self.assertTrue((mroot / "a" / mapdata.PACK_FILE).exists())
+                self._entry(mroot / "c", 30000, 3000.0, okbody=PACK_OK)
+                mapdata.prune_mirror(td)
+            self.assertFalse((mroot / "a" / mapdata.PACK_FILE).exists())
+            self.assertFalse((mroot / "a" / "ok").exists())
+            self.assertTrue((mroot / "a" / "notes.txt").exists())
+            self.assertTrue((mroot / "b").exists() and (mroot / "c").exists())
+
+    def test_npy_unlinked_only_in_a_legacy_entry(self):
+        # (design review: *.npy is a broad class; a pack entry's eviction touches pack.bin and ok alone)
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                self._entry(mroot / "pack", 60000, 1000.0, okbody=PACK_OK)
+                (mroot / "pack" / "stray.npy").write_bytes(b"s")
+                self._entry(mroot / "legacy", 60000, 1000.0, name="lonlat.npy", okbody="0 0\nlonlat\n")
+                mapdata.prune_mirror(td)
+            self.assertTrue((mroot / "pack" / "stray.npy").exists())
+            self.assertFalse((mroot / "pack" / mapdata.PACK_FILE).exists())
+            self.assertFalse((mroot / "legacy").exists())
+
+    def test_entry_read_or_republished_after_the_walk_is_skipped(self):
+        # (design review: the walk's oldest may be read (its ok's mtime bumped) or published again before its
+        # eviction; it is no longer the oldest and stays, the next one goes)
+        for how, ctx in _paths():
+            with self.subTest(how), ctx, tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                mroot = Path(td) / "mapdata-mirror"
+                with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
+                    self._entry(mroot / "a", 60000, 1000.0, okbody=PACK_OK)
+                    self._entry(mroot / "b", 60000, 2000.0, okbody=PACK_OK)
+                    with _after_walk(lambda: os.utime(mroot / "a" / "ok")):     # read now
+                        mapdata.prune_mirror(td)
+                self.assertTrue((mroot / "a" / mapdata.PACK_FILE).exists(), how)
+                self.assertFalse((mroot / "b").exists(), how)
+
+    def _swap_for_link(self, d, target):
+        shutil.rmtree(d)
+        os.symlink(target, d, target_is_directory=True)
+
+    def test_folder_swapped_for_a_link_after_the_walk_is_not_followed(self):
+        # (spec test 4; Codex r2 P1: the walk's link check came before the eviction, which resolved the saved path
+        # again: an entry or a parent folder swapped for a link meanwhile sent the deletes outside the mirror)
+        for where in ("entry", "parent"):
+            for how, ctx in _paths():
+                with self.subTest(where=where, how=how), ctx, tempfile.TemporaryDirectory() as td:
+                    td = os.path.realpath(td)
+                    mroot = Path(td) / "mapdata-mirror"
+                    out = Path(td) / "outside"
+                    ext = out / "a" if where == "parent" else out
+                    ext.mkdir(parents=True)
+                    (ext / mapdata.PACK_FILE).write_bytes(b"p" * 100)
+                    (ext / "notes.txt").write_bytes(b"n")
+                    (ext / "ok").write_text(PACK_OK, encoding="ascii")
+                    with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
+                        self._entry(mroot / "14" / "1" / "a", 60000, 1000.0, okbody=PACK_OK)
+                        os.utime(ext / "ok", ns=(os.lstat(mroot / "14" / "1" / "a" / "ok").st_mtime_ns,) * 2)
+                        swapped = mroot / "14" / "1" / "a" if where == "entry" else mroot / "14" / "1"
+                        try:
+                            os.symlink(out, Path(td) / "probe", target_is_directory=True)
+                        except (OSError, NotImplementedError):
+                            self.skipTest("no symlinks")
+                        with _after_walk(lambda: self._swap_for_link(swapped, out)):
+                            mapdata.prune_mirror(td)
+                    self.assertEqual(sorted(os.listdir(ext)), ["notes.txt", "ok", mapdata.PACK_FILE])
+
+    def test_path_fallback_rechecks_before_each_unlink(self):
+        # (spec test 4, the fallback's residual: the folder passed its first check, then turned into a link; each
+        # unlink checks again, and only the mirror's own names are ever unlinked)
+        if not hasattr(mapdata, "_plain"):
+            self.fail("no per-unlink recheck (_plain)")
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = Path(td) / "mapdata-mirror"
+            out = Path(td) / "outside"
+            out.mkdir()
+            (out / mapdata.PACK_FILE).write_bytes(b"p" * 100)
+            (out / "notes.txt").write_bytes(b"n")
+            (out / "ok").write_text(PACK_OK, encoding="ascii")
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.01), mock.patch.object(mapdata, "_DIR_FD", False):
+                self._entry(mroot / "a", 60000, 1000.0, okbody=PACK_OK)
+                os.utime(out / "ok", ns=(os.lstat(mroot / "a" / "ok").st_mtime_ns,) * 2)
+                try:
+                    self._swap_for_link(mroot / "a", out)
+                except (OSError, NotImplementedError):
+                    self.skipTest("no symlinks")
+                real, n = mapdata._plain, []
+
+                def once(*a, **kw):                 # (the first check fooled, the later ones not)
+                    n.append(1)
+                    return True if len(n) == 1 else real(*a, **kw)
+                with mock.patch.object(mapdata, "_plain", side_effect=once), \
+                        mock.patch.object(mapdata, "_walk_mirror",
+                                          return_value=([(os.lstat(out / "ok").st_mtime_ns, 70000, ("a",))],
+                                                        70000, False)):
+                    mapdata.prune_mirror(td)
+            self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE])
+
+    def test_cap_guard_when_locked_bytes_exceed_the_target(self):
+        # (design review: locked entries over the target made every prune evict every unlocked entry, the newest too)
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = Path(td) / "mapdata-mirror"
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.20):
+                lock = []
+                for i, n in enumerate("abc"):
+                    self._entry(mroot / n, 59000, 1000.0 + i, okbody=PACK_OK)
+                    lock.append(mroot / n / mapdata.PACK_FILE)
+                for i, n in enumerate("defgh"):
+                    self._entry(mroot / n, 10000, 2000.0 + i, okbody=PACK_OK)
+                with _locked(*lock):
+                    mapdata.prune_mirror(td)            # 227 KB: locked 177 KB > the 160 KB target: stop at 200
+            self.assertEqual([n for n in "abcdefgh" if (mroot / n).exists()], list("abcgh"))
 
     def _outside(self, td):
         """A folder outside the mirror that looks like an orphaned entry (payload, no 'ok')."""
