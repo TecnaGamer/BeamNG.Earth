@@ -824,6 +824,44 @@ class TunnelCoverClampTest(unittest.TestCase):
         self.assertEqual(got[1], max(base[1] - 6.0, 107.0), "over the covered section: not below its cover")
 
 
+class LongBuildingAxisTest(unittest.TestCase):
+    """Codex r4 #1: buildings.ground_pieces samples a long building's whole axis (every 5 m, km past the tile: the
+    3 km SLAC gallery) and takes that ground's range from the mapped height of every piece; the far building kinds'
+    keys tag the airport ground over their box + AIRPORT_AREA_PAD_M only. A runway beside the far end moved one tile's
+    pieces and not its neighbour's (a roof step at their edge). The axis is read without the airports (as the tunnels'
+    ground): its range and cuts are the same in every tile and no key needs the far end; each piece still stands on
+    its own ground, inside its tile + 20 m (the tag's box)."""
+
+    def test_the_axis_reads_no_airport_ground(self):
+        import types
+        import blockworker
+        import buildings
+        import geodesy
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+
+        class EastApron:                        # an apron's smoothing over the building's eastern end: 8 m down
+            def apply(self, la, lo, z):
+                return np.asarray(z, np.float64) - np.where(np.asarray(lo) > 0.02, 8.0, 0.0)
+        blockworker._s = types.SimpleNamespace(airports=EastApron(), lids=None, sea=None)
+        frame = geodesy.EnuFrame(0.0, 0.0, 0.0)
+
+        def elev(la, lo):                       # level ground with a 1 m hump: the DEM alone splits nothing past 256 m
+            dem = 100.0 + np.where(np.abs(np.asarray(lo) - 0.01) < 0.0002, 1.0, 0.0)
+            return blockworker.ground(None, la, lo, dem, yards=False)
+        ring = np.array([[-400.0, -7.5], [2600.0, -7.5], [2600.0, 7.5], [-400.0, 7.5]])
+        la, lo, _ = frame.enu_to_geodetic(np.array([0.0, 2590.0]), np.array([0.0, 0.0]), 0.0)
+        z = elev(np.asarray(la), np.asarray(lo))
+        self.assertEqual(float(z[0] - z[1]), 8.0, "(the apron reaches the eastern end)")
+        pieces, drop = buildings.ground_pieces(frame, ring, 0.0, 0.0, elev)
+        free_pieces, free_drop = buildings.ground_pieces(frame, ring, 0.0, 0.0, blockworker.airport_free(elev))
+        self.assertEqual(drop, free_drop)
+        self.assertEqual(drop, 1.0, "the DEM's own range along it")
+        self.assertEqual(len(pieces), len(free_pieces))
+        for a, b in zip(pieces, free_pieces):
+            np.testing.assert_array_equal(a, b)
+
+
 class ChainStoreGroundTest(unittest.TestCase):
     """Codex r3 #4 (design3 change C): the thread-wide airport_free flag of a tunnel's bore fit reached a bridge
     chain store solved inside it (a profile pin's nested solve): its first solve read airport-free ground and the
@@ -1234,10 +1272,10 @@ AIRPORT_POLICY = {
     "far": ("tag", "anchor far tile (geometry + texture): _far_tile_key holds _far_key's area tag"),
     "fartex": ("tag", "far texture's rock and snow come from its geometry's grid: Server._far_tex_tag (Codex r2 #4)"),
     "farfin": ("tag", "finished far tile: inherits the tag through its base key (fargeo / far key; PolicySplitTest)"),
-    "bldfar": ("tag", "far buildings' feet in the tile box: _airport_area over the box (+ 250 m pad)"),
-    "bldsky": ("tag", "skyline buildings' feet in the square: _airport_area over the box (+ 250 m pad)"),
-    "bldpack": ("tag", "far geotile building pack's feet in tile.box: _airport_area (far_geo)"),
-    "bldhz": ("tag", "far geotile horizon buildings' feet in tile.box: _airport_area (far_geo)"),
+    "bldfar": ("tag", "far buildings' feet in the tile box: _airport_area over the box (+ 250 m pad); a long one's axis airport-free (ground_pieces)"),
+    "bldsky": ("tag", "skyline buildings' feet in the square: _airport_area over the box (+ 250 m pad); a long one's axis airport-free"),
+    "bldpack": ("tag", "far geotile building pack's feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
+    "bldhz": ("tag", "far geotile horizon buildings' feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
     # none: reads no airport ground
     "plans": ("none", "road plans on plan_elev (DEM + lids); tunnel grounds airports=False (AirportPlanGuardTest)"),
     "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
