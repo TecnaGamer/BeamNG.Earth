@@ -4,6 +4,7 @@ expectedFailure with a 'WITNESS:' line (the builder fixes it and removes the mar
 ~/bnge-aiops/handoffs/tq1660-attack.md. Nothing here edits product code; the fixtures are test_cache_pruning's."""
 import contextlib
 import errno
+import math
 import os
 import random
 import shutil
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1252,6 +1254,548 @@ class FuzzTest(_Base):
     def test_h25_path_tree_mutated_at_every_listing(self):
         # (the path fallback's listings only: a swap right at an unlink or rmdir is K3, test_h7 / test_h8)
         self.assertGreater(sum(self._mutating(seed, "path") for seed in range(250)), 40)
+
+
+# --- re-attack (HEAD 082a5b0c4): only what e5a7e3154 (a DEC / LANES 'ok' opened and checked, never read) and
+# 082a5b0c4 (an unusable .grew holds the credit at the threshold) could have broken. R1-R6: the marker; R7-R10: .grew;
+# R11-R12: Windows stand-ins (st_nlink 0). ------------------------------------------------------------------------------
+
+def _guarded(test, fn, secs=30):
+    """fn() in a thread: fails when it has not returned after secs (a blocking open); its exception re-raised."""
+    out = []
+
+    def go():
+        try:
+            fn()
+            out.append(None)
+        except BaseException as e:  # noqa: BLE001
+            out.append(e)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(secs)
+    test.assertFalse(t.is_alive(), "the pruner blocked")
+    if out[0] is not None:
+        raise out[0]
+
+
+def _outside(td, body=b"key\n{}", mt=1000.0):
+    out = Path(td) / "outside"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
+    (out / "precious").write_bytes(body)
+    os.utime(out / "precious", (mt, mt))
+    return out / "precious"
+
+
+def _unit_payload(kind):
+    return {"MIRROR": mapdata.PACK_FILE, "DEC": roadlayercache.BLOB}.get(kind)
+
+
+class ReattackMarkerTest(_Base):
+    """(a) the DEC / LANES marker is no longer read: is it still the listed regular file, ok-last, 'gone'?"""
+
+    @unittest.skipUnless(POSIX, "mkfifo, links")
+    def test_r1_dec_lanes_ok_swapped_at_its_open(self):
+        # between the eviction's lstat of 'ok' and _read_ok's open, 'ok' becomes something else of the same size and
+        # mtime: nothing of the unit is unlinked in that pass, nothing blocks, nothing outside changes
+        hows = ("fifo", "fifo+writer", "link", "hard link", "dir", "twin", "gone")
+        for (via, ctx), kind, tail, how in ((v, k, t, h) for v in B._paths() for k in ("DEC", "LANES")
+                                            for t in ("", ".1.2.3.old") for h in hows):
+            leaf = "5." + kind.lower() + tail
+            with self.subTest(via=via, leaf=leaf, how=how), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                top = self._fresh()
+                e = _entry(_real(top, leaf), kind)
+                ok, pay = e / "ok", _unit_payload(kind)
+                out = _outside(self.td)
+                held = []
+
+                def swap():
+                    if how == "twin":
+                        os.rename(ok, e / "moved")      # (another inode: never the number freed by a remove)
+                        ok.write_bytes(b"key\n{}")
+                        os.utime(ok, (1000.0, 1000.0))
+                        return
+                    os.remove(ok)
+                    if how.startswith("fifo"):
+                        os.mkfifo(ok)
+                        if how == "fifo+writer":
+                            held.append(os.open(ok, os.O_RDWR | os.O_NONBLOCK))
+                    elif how == "link":
+                        os.symlink(out, ok)
+                    elif how == "hard link":
+                        os.link(out, ok)
+                    elif how == "dir":
+                        ok.mkdir()
+                        (ok / "x").write_bytes(b"k")
+                done = []
+
+                def run():
+                    with _before("open", lambda t: t == str(ok), swap) as d:
+                        self._pass()
+                    done.extend(d)
+                try:
+                    _guarded(self, run)
+                    self.assertEqual(len(done), 1, "the marker was opened")
+                    if pay:
+                        self.assertTrue((e / pay).exists(), "no payload goes for a marker that is not the one listed")
+                    self.assertEqual(os.path.lexists(ok), how != "gone", "what is at 'ok' now is not unlinked")
+                    if how == "dir":
+                        self.assertTrue((ok / "x").exists())
+                    self.assertEqual((out.read_bytes(), out.stat().st_mtime), (b"key\n{}", 1000.0))
+                    self.assertEqual(out.stat().st_nlink, 2 if how == "hard link" else 1)
+                    _guarded(self, self._pass)          # (the next pass: its own walk of the tampered unit)
+                    _guarded(self, self._pass)
+                    self.assertEqual((out.read_bytes(), out.stat().st_mtime), (b"key\n{}", 1000.0))
+                    if how in ("fifo", "fifo+writer", "link", "dir"):
+                        self.assertTrue(os.path.lexists(ok), "a non-file at 'ok' is never unlinked")
+                        if pay:
+                            self.assertTrue((e / pay).exists(), "a unit without a regular 'ok' has no payload")
+                finally:
+                    for fd in held:
+                        os.close(fd)
+
+    @unittest.skipUnless(POSIX, "mkfifo, links")
+    def test_r2_a_non_file_at_ok_is_no_unit_and_does_not_stop_the_pass(self):
+        # from the start: a FIFO, a link (to a file, a folder, a device), a folder at a DEC / LANES 'ok': not a unit
+        # (nothing of it goes, nothing blocks), and the real entry next to it is still evicted over the cap
+        hows = ("fifo", "link to a file", "link to a folder", "link to a device", "dir", "hard link")
+        for (via, ctx), kind, tail, how in ((v, k, t, h) for v in B._paths() for k in ("DEC", "LANES")
+                                            for t in ("", ".1.2.3.old") for h in hows):
+            leaf = "5." + kind.lower() + tail
+            with self.subTest(via=via, leaf=leaf, how=how), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                top = self._fresh()
+                e = _entry(_real(top, leaf), kind)
+                ok, pay = e / "ok", _unit_payload(kind)
+                out = _outside(self.td)
+                os.remove(ok)
+                if how == "fifo":
+                    os.mkfifo(ok)
+                elif how == "link to a file":
+                    os.symlink(out, ok)
+                elif how == "link to a folder":
+                    os.symlink(out.parent, ok)
+                elif how == "link to a device":
+                    os.symlink("/dev/zero", ok)
+                elif how == "hard link":
+                    os.link(out, ok)
+                else:
+                    ok.mkdir()
+                    (ok / "x").write_bytes(b"k")
+                v = B._gentries(top, 1)[0]
+                before = _snapshot(out.parent)
+                _guarded(self, self._pass)
+                _guarded(self, self._pass)
+                self.assertFalse(v.exists(), "the real entry is evicted: the pass is not stopped by the non-unit")
+                self.assertEqual(out.read_bytes(), b"key\n{}")
+                self.assertEqual(sorted(_snapshot(out.parent)), sorted(before))
+                if how == "hard link":      # (a regular file: a unit; only the name in the mirror goes)
+                    self.assertFalse(e.exists())
+                    self.assertEqual(out.stat().st_nlink, 1)
+                else:
+                    self.assertTrue(os.path.lexists(ok), "a non-file at 'ok' is never unlinked")
+                    if pay:
+                        self.assertTrue((e / pay).exists(), "a unit without a regular 'ok' has no payload")
+                    if how == "dir":
+                        self.assertTrue((ok / "x").exists())
+
+    @unittest.skipUnless(POSIX, "sparse files")
+    def test_r3_a_sparse_huge_marker_is_never_read(self):
+        # DEC / LANES: a 1 TiB sparse 'ok' costs no read and the unit goes like any other; MIRROR: still at most the
+        # 64 KiB of a legacy list, then "skipped" (validated as before: nothing unlinked)
+        for (via, ctx), kind in ((v, k) for v in B._paths() for k in ("DEC", "LANES", "MIRROR")):
+            with self.subTest(via=via, kind=kind), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                top = self._fresh()
+                e = _entry(_real(top, {"MIRROR": "5"}.get(kind, "5." + kind.lower())), kind, ok=b"key\n{}")
+                os.truncate(e / "ok", 1 << 40)
+                os.utime(e / "ok", (1000.0, 1000.0))
+                got, real = [], os.read
+
+                def read(fd, n):
+                    b = real(fd, n)
+                    got.append(len(b))
+                    return b
+                t0 = time.monotonic()
+                with mock.patch("os.read", side_effect=read):
+                    _guarded(self, self._pass)
+                self.assertLess(time.monotonic() - t0, 10)
+                if kind == "MIRROR":
+                    self.assertLessEqual(sum(got), 65537 + 512)
+                    self.assertTrue((e / "ok").exists() and (e / mapdata.PACK_FILE).exists(),
+                                    "MIRROR: a marker that cannot be read whole: nothing unlinked")
+                else:
+                    self.assertEqual(got, [], "no byte of a DEC / LANES marker is read")
+                    self.assertFalse(e.exists(), "evicted over the cap")
+
+    def test_r4_ok_last_and_kept_when_the_marker_is_not_read(self):
+        # DEC: roads.zst that will not go keeps its 'ok' ("kept"); then roads.zst is unlinked before 'ok'
+        for (via, ctx), tail in ((v, t) for v in B._paths() for t in ("", ".1.2.3.old")):
+            with self.subTest(via=via, tail=tail), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                top = self._fresh()
+                e = _entry(_real(top, "5.dec" + tail), "DEC")
+                blob, order = str(e / roadlayercache.BLOB), []
+
+                def locked(t, do):
+                    if t == blob:
+                        raise PermissionError(errno.EACCES, "mapped", t)
+                    order.append(t)
+                    return do()
+                with B._unlink_hook(locked):
+                    self._pass()
+                self.assertEqual(order, [], "nothing unlinked while the payload stays")
+                self.assertTrue((e / "ok").exists() and os.path.exists(blob))
+
+                def note(t, do):
+                    order.append(os.path.basename(t))
+                    return do()
+                with B._unlink_hook(note):
+                    self._pass()
+                self.assertEqual(order, [roadlayercache.BLOB, "ok"])
+                self.assertFalse(e.exists())
+
+    def test_r4_ok_vanished_at_its_open_is_absent(self):
+        # 'gone' as before: the marker removed (another pruner's end) between the lstat and the open: nothing unlinked
+        # by this pruner, and the folder goes only when empty
+        for (via, ctx), kind in ((v, k) for v in B._paths() for k in ("DEC", "LANES")):
+            with self.subTest(via=via, kind=kind), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                top = self._fresh()
+                e = _entry(_real(top, "5." + kind.lower()), kind)
+                unlinked, rm = [], os.unlink
+
+                def note(t, do):
+                    unlinked.append(t)
+                    return do()
+
+                def other_pruner():         # (payload first, 'ok' last: its whole eviction)
+                    for n in (roadlayercache.BLOB, "ok"):
+                        if (e / n).exists():
+                            rm(e / n)
+                with _before("open", lambda t: t == str(e / "ok"), other_pruner) as done, B._unlink_hook(note):
+                    self._pass()
+                self.assertEqual(len(done), 1)
+                self.assertEqual(unlinked, [])
+                self.assertFalse(e.exists(), "the emptied folder is removed")
+
+    def test_r5_mirror_marker_is_still_read_and_validated(self):
+        for via, ctx in B._paths():
+            with self.subTest(via=via), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                top = self._fresh()
+                B._gentries(top, 1)
+                _entry(_real(top, "5.dec"), "DEC")
+                _entry(_real(top, "5.lanes"), "LANES")
+                _entry(_real(top, "6.dec.1.2.3.old"), "DEC")
+                seen, real = set(), mapdata._read_ok
+
+                def spy(name, st, dir_fd=None, content=True):
+                    seen.add((os.path.basename(os.path.dirname(_target(name, dir_fd))), content))
+                    return real(name, st, dir_fd=dir_fd, content=content)
+                with mock.patch.object(mapdata, "_read_ok", spy):
+                    self._pass()
+                self.assertEqual(seen, {("0", True), ("5.dec", False), ("5.lanes", False), ("6.dec.1.2.3.old", False)})
+                # a legacy MIRROR marker: only the arrays it lists go; over 64 KiB: nothing goes
+                top = self._fresh()
+                a = _entry(_real(top, "1"), ok=b"0 0\na\n")
+                os.remove(a / mapdata.PACK_FILE)
+                (a / "a.npy").write_bytes(b"a" * 100)
+                (a / "b.npy").write_bytes(b"b" * 100)
+                big = _entry(_real(top, "2"), ok=b"0 0\na\n" + b"zz\n" * 30000)
+                os.remove(big / mapdata.PACK_FILE)
+                (big / "a.npy").write_bytes(b"a" * 100)
+                self._pass()
+                self.assertEqual(os.listdir(a), ["b.npy"])
+                self.assertEqual(sorted(os.listdir(big)), ["a.npy", "ok"])
+                if POSIX:                   # a MIRROR marker swapped for a FIFO at its open: nothing goes, no block
+                    top = self._fresh()
+                    m = B._gentries(top, 1)[0]
+
+                    def swap():
+                        os.remove(m / "ok")
+                        os.mkfifo(m / "ok")
+
+                    def run():
+                        with _before("open", lambda t: t == str(m / "ok"), swap):
+                            self._pass()
+                    _guarded(self, run)
+                    self.assertTrue((m / mapdata.PACK_FILE).exists())
+
+    @unittest.skipUnless(POSIX, "mkfifo, devices")
+    def test_r6_read_ok_without_content_still_checks_the_file(self):
+        d = Path(self.td) / "r6"
+        d.mkdir()
+        (d / "f").write_bytes(b"key\n{}")
+        (d / "g").write_bytes(b"key\n{}x")
+        os.utime(d / "g", ns=(os.stat(d / "f").st_atime_ns, os.stat(d / "f").st_mtime_ns))
+        os.mkfifo(d / "fifo")
+        (d / "dir").mkdir()
+        os.symlink(d / "f", d / "link")
+        os.symlink("/dev/zero", d / "dev")
+        st = os.lstat(d / "f")
+        dfd = os.open(d, os.O_RDONLY)
+        try:
+            for name, want in (("f", b""), ("g", None), ("fifo", None), ("dir", None), ("link", None),
+                               ("dev", None), ("none", mapdata._GONE)):
+                for kw, nm in (({}, str(d / name)), ({"dir_fd": dfd}, name)):
+                    with self.subTest(name=name, kw=bool(kw)):
+                        got = []
+                        _guarded(self, lambda: got.append(mapdata._read_ok(nm, st, content=False, **kw)), secs=5)
+                        if isinstance(want, bytes):
+                            self.assertEqual(got[0], want)
+                        else:
+                            self.assertIs(got[0], want)
+            for dev in ("/dev/zero", "/dev/null"):      # (the device itself, as if swapped in under the name)
+                got = []
+                _guarded(self, lambda: got.append(mapdata._read_ok(dev, st, content=False)), secs=5)
+                self.assertIsNone(got[0])
+            self.assertEqual(mapdata._read_ok(str(d / "f"), st), b"key\n{}")
+            with mock.patch("os.open", side_effect=OSError(errno.EMFILE, "x")):
+                with self.assertRaises(OSError):
+                    mapdata._read_ok(str(d / "f"), st, content=False)
+            real, fds = os.open, []
+
+            def opened(*a, **kw):
+                fds.append(real(*a, **kw))
+                return fds[-1]
+            with mock.patch("os.open", side_effect=opened):
+                mapdata._read_ok(str(d / "f"), st, content=False)
+                mapdata._read_ok(str(d / "g"), st, content=False)
+            for fd in fds:                              # (the early return closes its descriptor)
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+        finally:
+            os.close(dfd)
+
+
+def _grew_set(grew, out, how):
+    """Whatever is at grew replaced by `how` (never written through)."""
+    if grew.is_dir() and not grew.is_symlink():
+        shutil.rmtree(grew)
+    elif os.path.lexists(grew):
+        os.remove(grew)
+    if how == "folder":
+        grew.mkdir()
+        (grew / "x").write_bytes(b"k")
+    elif how == "link":
+        os.symlink(out, grew)
+    elif how == "fifo":
+        os.mkfifo(grew)
+    elif how == "hard link":
+        os.link(out, grew)
+    elif isinstance(how, int):
+        grew.write_bytes(b"\0" * how)
+
+
+GREW_BAD = ("folder", "link", "fifo", "hard link") if POSIX else ("folder",)
+
+
+@contextlib.contextmanager
+def _grew_stat(**over):
+    """What the pruner's stat of .grew returns, with fields replaced (a Windows stat that could not open the file:
+    st_nlink 0, st_ino 0; a reparse point: st_file_attributes). os.fstat (the workers' check) is the real one."""
+    def make(real):
+        def call(p, *a, **kw):
+            st = real(p, *a, **kw)
+            if not isinstance(p, int) and os.path.basename(os.fspath(p)) == ".grew":
+                d = {k: getattr(st, k) for k in ("st_mode", "st_ino", "st_dev", "st_size", "st_nlink", "st_mtime",
+                                                 "st_mtime_ns")}
+                d.update(over)
+                return types.SimpleNamespace(**d)
+            return st
+        return call
+    with mock.patch("os.stat", side_effect=make(os.stat)), mock.patch("os.lstat", side_effect=make(os.lstat)):
+        yield
+
+
+class ReattackGrewTest(_Base):
+    """(b) the credit held at the threshold while .grew is unusable; (c) st_nlink 0."""
+
+    def test_r7_unusable_grew_is_one_pass_per_throttle_and_one_log_line(self):
+        with self.assertLogs("earthd.mapdata", "INFO") as logs:
+            mapdata.log.info("(so assertLogs never fails empty)")
+            for (via, ctx), how in ((v, h) for v in B._paths() for h in GREW_BAD):
+                with self.subTest(via=via, how=how), ctx:
+                    top = self._fresh()
+                    out = _outside(self.td, b"p")
+                    p = B._pruner(self.td)
+                    try:
+                        _grew_set(top / ".grew", out, how)
+                        n = p.passes
+                        for _ in range(240):            # (20 minutes of the thread's 5 s poll)
+                            p.clock.t += mapdata.POLL_S
+                            p.step()
+                        self.assertIn(p.passes - n, (10, 11), "a pass per MIRROR_PRUNE_S, not per look")
+                        self.assertLessEqual(p.credit, B.THR, "the credit is held, it does not grow")
+                        n = p.passes
+                        with mock.patch.object(mapdata, "_pass", return_value=(0, False)):
+                            for _ in range(240):        # (every pass incomplete: MIRROR_RETRY_S, as without .grew)
+                                p.clock.t += mapdata.POLL_S
+                                p.step()
+                        self.assertLessEqual(p.passes - n, 1200 / mapdata.MIRROR_RETRY_S + 1)
+                        self.assertLessEqual(p.credit, B.THR)
+                        self.assertTrue(os.path.lexists(top / ".grew"))
+                        self.assertEqual(out.read_bytes(), b"p")
+                    finally:
+                        p.root.close()
+        self.assertEqual(sum(".grew is not a file" in m for m in logs.output), 1, "logged once")
+
+    def test_r8_grew_flapping_between_every_kind_never_storms(self):
+        # .grew replaced at random at every poll (absent, a file of 0-3 bytes, each unusable kind) for 50 minutes: at
+        # most a pass per MIRROR_PRUNE_S, nothing under the cap evicted, nothing outside touched, a finite credit;
+        # once it is gone for good, at most one more pass
+        kinds = (None, 0, 1, 2, 3) + GREW_BAD
+        for (via, ctx), seed in ((v, s) for v in B._paths() for s in range(6)):
+            with self.subTest(via=via, seed=seed), ctx:
+                rnd = random.Random(seed)
+                top = self._fresh()
+                mine = B._gentries(top, 2, nbytes=10000)
+                out = _outside(self.td, b"p")
+                p = B._pruner(self.td)
+                try:
+                    n = p.passes
+                    for _ in range(600):
+                        if rnd.random() < 0.7:
+                            _grew_set(top / ".grew", out, rnd.choice(kinds))
+                        p.clock.t += mapdata.POLL_S
+                        p.step()
+                    self.assertLessEqual(p.passes - n, 3000 / mapdata.MIRROR_PRUNE_S + 1)
+                    self.assertTrue(math.isfinite(p.credit))
+                    self.assertLessEqual(p.credit, 600 * (B.THR + 3 * mapdata.SIGNAL_UNIT))
+                    _grew_set(top / ".grew", out, None)
+                    p.clock.t += 1000
+                    p.step()
+                    n = p.passes
+                    for _ in range(10):
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertLessEqual(p.passes - n, 1, "no .grew, no signal: the passes end")
+                    self.assertTrue(all((d / "ok").exists() and (d / mapdata.PACK_FILE).exists() for d in mine))
+                    self.assertEqual((out.read_bytes(), out.stat().st_nlink), (b"p", 1))
+                finally:
+                    p.root.close()
+
+    @unittest.skipUnless(POSIX, "mkfifo, sparse files")
+    def test_r9_unusable_at_the_first_look_then_a_forged_size(self):
+        # the first look sees a FIFO (no baseline taken), then .grew is a sparse 1 PiB file: one pass for it, not a
+        # pass per look; never in the total; no entry under the cap evicted
+        for via, ctx in B._paths():
+            with self.subTest(via=via), ctx:
+                top = self._fresh()
+                mine = B._gentries(top, 2, nbytes=10000)
+                os.mkfifo(top / ".grew")
+                p = mapdata._Pruner(self.td)
+                p.clock = B._Clock()
+                try:
+                    p.step()                            # (the start-time prune)
+                    self.assertIs(p.seen, mapdata._UNUSABLE)
+                    os.remove(top / ".grew")
+                    with open(top / ".grew", "wb") as f:
+                        f.truncate(1 << 50)
+                    self.assertEqual(self._walk()[2], 2 * (10000 + len(PACK_OK)))
+                    n = p.passes
+                    for _ in range(8):
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertEqual(p.passes - n, 1)
+                    self.assertTrue(math.isfinite(p.credit) and p.credit < B.THR)
+                    self.assertTrue(all((d / "ok").exists() and (d / mapdata.PACK_FILE).exists() for d in mine))
+                finally:
+                    p.root.close()
+
+    def test_r10_the_fallback_pass_evicts_for_real_and_never_enters_grew(self):
+        # .grew is a folder (or a link to one) holding a whole grammar-shaped tree, the mirror over its cap: the pass
+        # the fallback gives cuts the mirror to its goal (the oldest first), and the tree at .grew is neither counted
+        # nor touched
+        for (via, ctx), how in ((v, h) for v in B._paths() for h in (("folder", "link") if POSIX else ("folder",))):
+            with self.subTest(via=via, how=how), ctx:
+                top = self._fresh()
+                mine = B._gentries(top, 4)              # (156 KB over a cap of 100 KB, goal 80 KB)
+                tree = top / ".grew" if how == "folder" else Path(self.td) / "outside-tree"
+                shutil.rmtree(tree, ignore_errors=True)
+                B._gentries(tree, 3, t0=10.0)
+                _entry(_real(tree, "5.dec.1.2.3.old"), "DEC")
+                _entry(_real(tree, "6.lanes"), "LANES", mt=10.0)
+                if how == "link":
+                    os.symlink(tree, top / ".grew")
+                before = _snapshot(tree)
+                self.assertEqual(self._walk()[2], 4 * (39000 + len(PACK_OK)), ".grew is not in the total")
+                p = B._pruner(self.td)                  # (its first step: the credit held, a pass)
+                try:
+                    self.assertEqual(p.passes, 1)
+                    self.assertEqual([(d / "ok").exists() for d in mine], [False, False, True, True])
+                    p.note(5 * B.THR)                   # (this process's own publishes still count)
+                    p.clock.t += 1000
+                    self.assertEqual(p.step(), (0, True))
+                    self.assertEqual(_snapshot(tree), before)
+                    self.assertTrue(os.path.lexists(top / ".grew"))
+                finally:
+                    p.root.close()
+                if how == "link":
+                    os.remove(top / ".grew")
+
+    def test_r11_nlink_0_is_not_a_link_and_a_reparse_point_is_unusable(self):
+        # (c) Windows stand-ins, simulated at the pruner's stat: st_nlink 0 / st_ino 0 (a stat that could not open
+        # the file) on the workers' own one-link file is the normal signal (a pass per signal, none without); a
+        # regular file that is a reparse point, or a folder with st_nlink 0, is unusable (a pass per throttle)
+        for via, ctx in B._paths():
+            with self.subTest(via=via, case="one link, reported 0"), ctx, _grew_stat(st_nlink=0, st_ino=0):
+                top = self._fresh()
+                p = B._pruner(self.td)
+                try:
+                    for _ in range(3):
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertEqual(p.passes, 0, "no signal, no pass")
+                    for i in range(3):
+                        mapdata._signal_reset()
+                        mapdata._signal(str(top), 400 * mapdata.SIGNAL_UNIT)
+                        p.clock.t += 1000
+                        p.step()
+                        self.assertEqual(p.passes, i + 1)
+                    self.assertIsNot(p.seen, mapdata._UNUSABLE)
+                    for _ in range(3):
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertEqual(p.passes, 3)
+                finally:
+                    p.root.close()
+            for case, over, how in (("reparse file", {"st_file_attributes": 0x400, "st_nlink": 1}, 5),
+                                    ("reparse file, nlink 0", {"st_file_attributes": 0x400, "st_nlink": 0}, 5),
+                                    ("folder, nlink 0", {"st_nlink": 0}, "folder")):
+                with self.subTest(via=via, case=case), ctx, _grew_stat(**over):
+                    top = self._fresh()
+                    p = B._pruner(self.td)
+                    try:
+                        _grew_set(top / ".grew", None, how)
+                        n = p.passes
+                        for _ in range(3):
+                            p.clock.t += 1000
+                            p.step()
+                        self.assertIs(p.seen, mapdata._UNUSABLE)
+                        self.assertEqual(p.passes - n, 3)
+                        self.assertTrue(os.path.lexists(top / ".grew"))
+                    finally:
+                        p.root.close()
+
+    # WITNESS (P3, simulated; Windows only): a hard-linked .grew whose stat cannot open it (st_nlink 0: no link count) is taken for the workers' file, while the workers (fstat: 2 links) refuse it: silenced as in H21 for as long as both hold
+    @unittest.expectedFailure
+    @unittest.skipUnless(POSIX, "os.link")
+    def test_r12_hard_linked_grew_with_nlink_0_does_not_silence_the_workers(self):
+        for via, ctx in B._paths():
+            with self.subTest(via=via), ctx, _grew_stat(st_nlink=0):
+                top = self._fresh()
+                out = _outside(self.td, b"p")
+                p = B._pruner(self.td)
+                try:
+                    os.link(out, top / ".grew")
+                    p.step()
+                    n = p.passes
+                    for _ in range(3):
+                        mapdata._signal_reset()
+                        mapdata._signal(str(top), 400 * mapdata.SIGNAL_UNIT)
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertEqual(out.read_bytes(), b"p")
+                    self.assertEqual(p.passes - n, 3, "a pass per MIRROR_PRUNE_S while no worker can signal")
+                finally:
+                    p.root.close()
 
 
 if __name__ == "__main__":
