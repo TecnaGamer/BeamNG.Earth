@@ -345,7 +345,7 @@ class MirrorPruneFixTest(unittest.TestCase):
                     with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
                         self._entry(_real(mroot, "1"), 60000, 1000.0, okbody=PACK_OK)
                         os.utime(ext / "ok", ns=(os.lstat(_real(mroot, "1") / "ok").st_mtime_ns,) * 2)
-                        swapped = _real(mroot, "1") if where == "entry" else mroot / "14" / "1"
+                        swapped = _real(mroot, "1") if where == "entry" else _real(mroot, "1").parent
                         try:
                             os.symlink(out, Path(td) / "probe", target_is_directory=True)
                         except (OSError, NotImplementedError):
@@ -393,14 +393,15 @@ class MirrorPruneFixTest(unittest.TestCase):
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.20):
                 lock = []
+                at = lambda n: _real(mroot, str("abcdefgh".index(n)))   # noqa: E731
                 for i, n in enumerate("abc"):
-                    self._entry(mroot / n, 59000, 1000.0 + i, okbody=PACK_OK)
-                    lock.append(mroot / n / mapdata.PACK_FILE)
+                    self._entry(at(n), 59000, 1000.0 + i, okbody=PACK_OK)
+                    lock.append(at(n) / mapdata.PACK_FILE)
                 for i, n in enumerate("defgh"):
-                    self._entry(mroot / n, 10000, 2000.0 + i, okbody=PACK_OK)
+                    self._entry(at(n), 10000, 2000.0 + i, okbody=PACK_OK)
                 with _locked(*lock):
                     mapdata.prune_mirror(td)            # 227 KB: locked 177 KB > the 160 KB target: stop at 200
-            self.assertEqual([n for n in "abcdefgh" if (mroot / n).exists()], list("abcgh"))
+            self.assertEqual([n for n in "abcdefgh" if at(n).exists()], list("abcgh"))
 
     def _outside(self, td):
         """A folder outside the mirror that looks like an orphaned entry (payload, no 'ok')."""
@@ -493,8 +494,8 @@ class MirrorWalkErrorTest(unittest.TestCase):
 
     def _tree(self, td):
         mroot = Path(td) / "mapdata-mirror"
-        for i, n in enumerate(("a", "b", "c")):
-            d = mroot / "14" / n
+        for i in range(3):
+            d = _real(mroot, str(i + 1))
             d.mkdir(parents=True)
             (d / mapdata.PACK_FILE).write_bytes(b"x" * 60000)
             (d / "ok").write_text(PACK_OK, encoding="ascii")
@@ -924,9 +925,8 @@ class PublishTest(unittest.TestCase):
         """[(name, the folder, write())]: the 4 writers, each over its own folder."""
         import roadsurf3
         md, lay, d = _layer_md(td)
-        dec = Path(td) / "mapdata-mirror" / "1" / "2" / "3" / "roads.dec"
-        lanes = Path(td) / "mapdata-mirror" / "1" / "2" / "3" / "roads.lanes"
-        rp = Path(td) / "mapdata-mirror" / "9" / "9" / "9"
+        mroot = Path(td) / "mapdata-mirror"
+        dec, lanes, rp = _real(mroot, "5.dec"), _real(mroot, "5.lanes"), _real(mroot, "9")
 
         class Md:
             def roads_product_dir(self, key, name):
