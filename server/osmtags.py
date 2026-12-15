@@ -83,6 +83,11 @@ EXACT32 = {"bx0", "by0", "bx1", "by1", "lanes", "osm_layer"}   # float32 (the fi
 TABLE_WAIT_S = 60.0     # a row group another process decodes is waited for this long
 USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name",
         "bridge"}
+# the tags that make a way a row (the query's filter): USED but its box, id and bridge=*, read only on a way kept for another
+# tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
+# the roads' width and surface where facts and plans are kept by format (the Layercake path's constant "layercake";
+# Codex r2 on #1605): the rows are those from before the bridge column
+ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge"}))
 FLOATS = ("lanes", "width", "maxspeed", "osm_layer")
 TEXTS = ("sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "osm_highway", "osm_bridge")
 # text columns a published tag shard build may lack (built before them: osmtagshards.schema_ok takes it; cell_rows reads
@@ -295,7 +300,7 @@ class OsmTags:
         # only the ways with a tag the roads use (and the raceways and busways): join() treats a way without one as
         # one not here, and building a dict per way of every highway in the cell was most of this thread's CPU
         # (osmtags, 14 CPU-s of a Deck's teleport, 2026-10-23)
-        some = " OR ".join([f"{c} IS NOT NULL" for c in sorted(USED - {"id", "bbox"})]
+        some = " OR ".join([f"{c} IS NOT NULL" for c in ROW_TAGS]
                            + [f"highway IN ({', '.join(repr(v) for v in UNBUILT)})"])
         got = con.execute(f"""SELECT id, highway = 'raceway', highway = 'busway', file_row_number, {cols}
             FROM read_parquet({uri}, file_row_number = true)
