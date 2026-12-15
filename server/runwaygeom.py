@@ -513,6 +513,62 @@ def graded_elev_fn(elev_fn, plans):
     return fn
 
 
+# groups' box grid (#1588 Codex r4 #3: every candidate pair was tested, 49,995,000 tests for 10,000 strips reached by
+# AirportDB.group): a box sits in every GROUP_CELL_DEG lat/lon cell its closed extent touches; two boxes that meet share
+# the cell of a common point (floor of x / c is monotone), so only pairs sharing a cell are tested. A box over
+# GROUP_CELLS_MAX cells (polar / antimeridian spans), non-finite, inverted or past +-1000 degrees is tested against
+# every other box, as before. Union-find to the smaller root: the components, and so groups, are the pair loop's.
+GROUP_CELL_DEG = 0.05
+GROUP_CELLS_MAX = 64
+
+
+def _components(boxes, stats=None):
+    """Connected components of closed lat/lon box overlap: each index's component as its smallest member (the same
+    list the all-pairs loop gives). stats (a dict): "boxes" and "tests" (pairs tested) added to."""
+    n = len(boxes)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    c = GROUP_CELL_DEG
+    cells, wide, span = {}, [], [None] * n
+    for i, (la0, lo0, la1, lo1) in enumerate(boxes):
+        if not all(math.isfinite(v) and abs(v) <= 1000.0 for v in (la0, lo0, la1, lo1)) or la1 < la0 or lo1 < lo0:
+            wide.append(i)
+            continue
+        y0, y1, x0, x1 = math.floor(la0 / c), math.floor(la1 / c), math.floor(lo0 / c), math.floor(lo1 / c)
+        if (y1 - y0 + 1) * (x1 - x0 + 1) > GROUP_CELLS_MAX:
+            wide.append(i)
+            continue
+        span[i] = [(y, x) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+        for k in span[i]:
+            cells.setdefault(k, []).append(i)
+    tests = 0
+    for i in range(n):
+        if span[i] is None:
+            cand = range(i + 1, n)
+        else:
+            near = set(j for j in wide if j > i)
+            for k in span[i]:
+                near.update(j for j in cells[k] if j > i)
+            cand = sorted(near)
+        a = boxes[i]
+        for j in cand:
+            tests += 1
+            b = boxes[j]
+            if not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+    if stats is not None:
+        stats["boxes"] = stats.get("boxes", 0) + n
+        stats["tests"] = stats.get("tests", 0) + tests
+    return [find(i) for i in range(n)]
+
+
 def groups(runways):
     """Partition runways into groups whose influence rectangles overlap (connected components),
     each sorted in grading order, the groups by their first runway's id: a pure function of the set."""
@@ -523,21 +579,8 @@ def groups(runways):
         s0, s1, th = g.reach_rect(B_MAX + PROTECT_M)
         lat, lon = g.latlon(np.array([s0, s1, s1, s0]), np.array([-th, -th, th, th]))
         boxes.append((lat.min(), lon.min(), lat.max(), lon.max()))
-    parent = list(range(len(rws)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    for i in range(len(rws)):
-        for j in range(i + 1, len(rws)):
-            a, b = boxes[i], boxes[j]
-            if not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]):
-                ri, rj = find(i), find(j)
-                if ri != rj:
-                    parent[max(ri, rj)] = min(ri, rj)
+    root = _components(boxes)
     out = {}
     for i, r in enumerate(rws):
-        out.setdefault(find(i), []).append(r)
+        out.setdefault(root[i], []).append(r)
     return [sorted(v, key=order_key) for _, v in sorted(out.items(), key=lambda kv: min(r.id for r in kv[1]))]
