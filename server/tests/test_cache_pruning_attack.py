@@ -1027,8 +1027,10 @@ def _fuzz_tree(rnd, top, out):
         elif shape < 0.12:
             comps.insert(6, "5")            # (one level too deep)
             valid = False
-        if not POSIX and any(c != c.rstrip(" .") for c in comps):
-            continue                        # (Windows strips a trailing space or dot: the name cannot exist)
+        if not POSIX and any(c != c.rstrip(" .") or c != c.lower() or any(ch in '<>:"|?*' or ord(ch) < 32 for ch in c)
+                             for c in comps):
+            continue                        # (Windows: no trailing space/dot, no <>:"|?* or control characters, and NTFS
+            #                                 folds case, so 77.1.2.3.OLD is the label 77.1.2.3.old, not a foreign name)
         d = top.joinpath(*comps)
         if POSIX and rnd.random() < 0.08:   # (a prefix that is a link into the outside tree)
             k = rnd.randint(1, len(comps) - 1)
