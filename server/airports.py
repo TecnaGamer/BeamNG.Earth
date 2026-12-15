@@ -526,18 +526,21 @@ def _hav(lat0, lon0, lat, lon):
 def _band(lat_sorted, order, lat, lon, lons, r_m):
     """Indices (ascending) of the points within a lat/lon box sure to hold every point within r_m (great circle) of
     (lat, lon): a prefilter before _hav (the same points pass, ~47k runways otherwise each query). lat_sorted / order:
-    the points' latitudes sorted and their argsort; lons the points' longitudes. None: no box (a pole or the
-    antimeridian within reach) -> test them all."""
+    the points' latitudes sorted and their argsort; lons the points' longitudes. The latitude band always holds (a
+    great circle's latitude changes no faster than its length); the longitude test compares modulo 360 (a band across
+    the antimeridian keeps it, Codex r5 #2: None there made every runway a candidate of every query, quadratic over a
+    chain of strips on 180 degrees); a pole within reach (or a longitude reach of half the world) keeps the latitude
+    band only. None: a non-finite query (test them all, as before)."""
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(r_m)):
+        return None
     dlat = math.degrees(r_m / EARTH_R) * 1.001 + 1e-9
-    if abs(lat) + dlat >= 89.0:
-        return None
-    dlon = dlat / dmath.cos(math.radians(abs(lat) + dlat))
-    if abs(lon) + dlon >= 180.0:
-        return None
     i0 = int(np.searchsorted(lat_sorted, lat - dlat, side="left"))
     i1 = int(np.searchsorted(lat_sorted, lat + dlat, side="right"))
     cand = order[i0:i1]
-    cand = cand[np.abs(lons[cand] - lon) <= dlon]
+    if abs(lat) + dlat < 89.0:
+        dlon = dlat / dmath.cos(math.radians(abs(lat) + dlat))
+        if dlon < 180.0:
+            cand = cand[np.abs((lons[cand] - lon + 180.0) % 360.0 - 180.0) <= dlon]
     return np.sort(cand)
 
 

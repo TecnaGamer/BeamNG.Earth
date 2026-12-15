@@ -516,10 +516,15 @@ def graded_elev_fn(elev_fn, plans):
 # groups' box grid (#1588 Codex r4 #3: every candidate pair was tested, 49,995,000 tests for 10,000 strips reached by
 # AirportDB.group): a box sits in every GROUP_CELL_DEG lat/lon cell its closed extent touches; two boxes that meet share
 # the cell of a common point (floor of x / c is monotone), so only pairs sharing a cell are tested. A box over
-# GROUP_CELLS_MAX cells (polar / antimeridian spans), non-finite, inverted or past +-1000 degrees is tested against
-# every other box, as before. Union-find to the smaller root: the components, and so groups, are the pair loop's.
+# GROUP_CELLS_MAX cells (a raw longitude span across the antimeridian, -180 .. 180; polar spans) is "wide": it sits in
+# every latitude ROW (GROUP_CELL_DEG of latitude) its closed latitude extent touches, and is tested against the boxes
+# sharing a row with it (two boxes that meet overlap in latitude, so they share a row; Codex r5 #2: these went to the
+# all-pairs list, 49,995,000 tests for 10,000 strips on 180 degrees). Only a box over GROUP_ROWS_MAX rows, non-finite,
+# inverted or past +-1000 degrees is tested against every other box, as before. The overlap test itself is unchanged
+# (closed, raw longitudes); union-find to the smaller root: the components, and so groups, are the pair loop's.
 GROUP_CELL_DEG = 0.05
 GROUP_CELLS_MAX = 64
+GROUP_ROWS_MAX = 400            # rows (20 degrees of latitude): past it a box is tested against every other
 
 
 def _components(boxes, stats=None):
@@ -534,26 +539,41 @@ def _components(boxes, stats=None):
             i = parent[i]
         return i
     c = GROUP_CELL_DEG
-    cells, wide, span = {}, [], [None] * n
+    cells, span = {}, [None] * n        # (row, col) -> the ordinary boxes in it; an ordinary box's cells
+    rows, wrows, rspan = {}, {}, [None] * n     # row -> every box in it / the wide boxes in it; a box's rows
+    every = []                          # boxes tested against every other
     for i, (la0, lo0, la1, lo1) in enumerate(boxes):
         if not all(math.isfinite(v) and abs(v) <= 1000.0 for v in (la0, lo0, la1, lo1)) or la1 < la0 or lo1 < lo0:
-            wide.append(i)
+            every.append(i)
             continue
         y0, y1, x0, x1 = math.floor(la0 / c), math.floor(la1 / c), math.floor(lo0 / c), math.floor(lo1 / c)
+        if y1 - y0 + 1 > GROUP_ROWS_MAX:
+            every.append(i)
+            continue
+        rspan[i] = range(y0, y1 + 1)
+        for y in rspan[i]:
+            rows.setdefault(y, []).append(i)
         if (y1 - y0 + 1) * (x1 - x0 + 1) > GROUP_CELLS_MAX:
-            wide.append(i)
+            for y in rspan[i]:
+                wrows.setdefault(y, []).append(i)
             continue
         span[i] = [(y, x) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
         for k in span[i]:
             cells.setdefault(k, []).append(i)
     tests = 0
     for i in range(n):
-        if span[i] is None:
+        if rspan[i] is None:            # (every)
             cand = range(i + 1, n)
         else:
-            near = set(j for j in wide if j > i)
-            for k in span[i]:
-                near.update(j for j in cells[k] if j > i)
+            near = set(j for j in every if j > i)
+            if span[i] is None:         # wide: every box sharing a row
+                for y in rspan[i]:
+                    near.update(j for j in rows[y] if j > i)
+            else:                       # ordinary: the ordinary boxes sharing a cell, the wide ones sharing a row
+                for k in span[i]:
+                    near.update(j for j in cells[k] if j > i)
+                for y in rspan[i]:
+                    near.update(j for j in wrows.get(y, ()) if j > i)
             cand = sorted(near)
         a = boxes[i]
         for j in cand:
