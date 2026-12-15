@@ -5849,8 +5849,14 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         tops = [mh + float(h if h is not None and np.isfinite(h) else FLOOR_M * float(
             nf if nf is not None and np.isfinite(nf) else 2)) for mh, h, nf in
             ((mh, at.get("height"), at.get("num_floors")) for at, mh in zip(attrs, mins))]
-        for k_, walls in enumerate(spaintown.party_walls(rings, tops, looks, {
-                k_ for k_, (at, mh) in enumerate(zip(attrs, mins)) if mh > .5 or at.get("landmark")})):
+        try:
+            party = spaintown.party_walls(rings, tops, looks, {
+                k_ for k_, (at, mh) in enumerate(zip(attrs, mins)) if mh > .5 or at.get("landmark")})
+        except Exception as ex:         # (windows on every wall rather than no tile)
+            import spainhouse_mesh
+            spainhouse_mesh.note("party walls", ex, None, "left out")
+            party = ()
+        for k_, walls in enumerate(party):
             if walls:
                 attrs[k_] = dict(attrs[k_], _es_party=walls)
     cover = sum(_area2(r) / 2 for r, mh in zip(rings, mins) if mh <= 0.5) / ((x1 - x0) * (y1 - y0))

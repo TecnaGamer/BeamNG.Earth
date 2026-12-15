@@ -41,6 +41,7 @@ BRICK = ((.72, .42, .28), (.66, .37, .25))
 ROOFS = {"canal": ((.78, .50, .35), (.70, .43, .30), (.82, .58, .42), (.66, .45, .34)),
          "tile": ((.72, .38, .26), (.62, .32, .23)), "slate": ((.30, .33, .36), (.25, .27, .30), (.36, .37, .38))}
 FLOOR_M = 2.8
+STOREY_MAX_M = 4.2              # a house's storey at most: a mapped height that gives more says more storeys
 RISE_MAX_M = 3.4
 
 
@@ -192,9 +193,21 @@ def family_of(z, attrs, h):
 
 def adapt(spec, attrs, lat, lon):
     """spec as its type's town building (spaintown) or its zone's house model (spec.fr_house, drawn by
-    spainhouse_mesh), or as it is."""
+    spainhouse_mesh), or as it is: also when the look raises (counted and logged, spainhouse_mesh.note), so one
+    building's fault never costs the tile (both adapters change spec only once all is worked out)."""
     if not ON or spec.fr_house:
         return spec
+    before = spec.fr_house
+    try:
+        return _adapt(spec, attrs, lat, lon)
+    except Exception as ex:
+        import spainhouse_mesh
+        spainhouse_mesh.note("plan", ex, spec.seed, "kept the stock look")
+        spec.fr_house = before
+        return spec
+
+
+def _adapt(spec, attrs, lat, lon):
     import spaintown
     town = spaintown.adapt(spec, attrs, lat, lon)
     if town is not None:
@@ -215,7 +228,7 @@ def adapt(spec, attrs, lat, lon):
     family = family_of(z, attrs, h)
     floors = number(attrs.get("num_floors"))
     total = number(attrs.get("height"))
-    known = floors is not None
+    known = floors is not None and floors >= 1     # (OSM's building:levels=0, a roof on posts: not a count)
     if floors is None:
         floors = 1 if attrs.get("class") == "bungalow" or h("floors") < z["one_floor"] else 2
     floors = max(1, min(3, int(round(floors))))
@@ -242,7 +255,8 @@ def adapt(spec, attrs, lat, lon):
     if mapped_rise is not None and mapped_rise > 0 and roof != "flat":
         rise = mapped_rise
     if total is not None:
-        if not known or total < 2.3 * floors:   # (3 storeys mapped in 4 m drew 1.3 m storeys: the height wins)
+        # (3 storeys mapped in 4 m drew 1.3 m storeys, 1 in 13 m a 12 m one: the height wins, at most 3 storeys)
+        if not known or total < 2.3 * floors or total - rise > STOREY_MAX_M * floors:
             floors = max(1, min(3, int(round(max(2.5, total - rise) / FLOOR_M))))
         rise = min(rise, max(0., total - 2.3 * floors))
         wall_h = total - rise

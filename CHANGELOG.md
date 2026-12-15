@@ -16,7 +16,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - Spain: opt-in storeys, use and year of construction from the cadastre (`BNE_CATASTRO=on`). Not tested in game yet.
 - Spain: checks for testing it in the game: `tools/check_spain.py` before starting it, and an in-game tour of ten places
   (`beamngEarth_esselftest`: materials, textures, the server's view, frame times, day and night screenshots). A Spanish
-  model that fails is drawn plain instead of taking its tile down. See docs/SPAIN.md.
+  model that fails is drawn plain instead of taking its tile down; a look that fails while planning keeps the stock one.
+  See docs/SPAIN.md.
+- Spain: `building:levels=0` no longer draws one-storey blocks of flats or 6 m storeys, and a house with 1 storey in
+  13 m is drawn with 3.
 
 ## 1.11.6 beta (2026-12-21)
 

@@ -89,6 +89,18 @@ pesadas y solo después se quedan en la hoja de ventanas.
 
 Un modelo español que falle no tumba la tesela: ese edificio se dibuja liso (muros de su color y tapa plana) de cerca,
 de lejos y en colisión, se cuenta y el registro del servidor lo nombra (`es-houses: <tipo>: <error> drawn plain`).
+Lo mismo al decidir su aspecto: si falla, conserva el del generador general (`es-houses: plan: <error> kept the stock
+look`); y si falla el cálculo de medianeras, la tesela se construye sin ellas (`party walls: <error> left out`). La
+autoprueba del juego da `FAIL` en cuanto hay alguno de estos fallos en las teselas cargadas.
+
+Las alturas incoherentes se resuelven así: en las casas mandan los metros cuando dan menos de 2,3 m o más de 4,2 m por
+planta (máximo 3 plantas); en los bloques mandan las plantas, a la altura más cercana con plantas de 2,55 a 4,8 m.
+`building:levels=0` (un tejadillo sobre pilares en OSM) no cuenta como número de plantas.
+
+`test_spain_check.RobustTest` construye 2.400 edificios con las huellas y etiquetas más raras del mapa (astillas,
+vértices repetidos, anillos al revés, 0 y 60 plantas, 1 y 200 m, partes a medio mapear) en 21 lugares de España: ningún
+fallo atrapado, vértices finitos y plantas habitables. Fuera de la suite se pasaron más de 60.000 con el mismo
+generador.
 
 ## Comprobarlo en el juego
 

@@ -50,6 +50,11 @@ check(not M.verdict('raval', { materials = good.materials, statusError = 'timeou
 local probs = { materials = good.materials, shapes = good.shapes,
   status = { on = true, data = {}, problems = { 'city nil, expected barcelona' } } }
 check(#M.verdict('raval', probs).fails == 1, 'server problems listed')
+local hurt = { materials = good.materials, shapes = good.shapes,
+               status = { on = true, data = {}, failed_total = { ['casco: ValueError'] = 2, ['plan: KeyError'] = 1 } } }
+local hv = M.verdict('raval', hurt)
+check(not hv.pass and hv.fails[1]:find('^3 Spanish buildings failed') ~= nil, 'faults in the real tiles fail the point')
+check(hv.fails[1]:find('casco: ValueError x2, plan: KeyError x1', 1, true) ~= nil, 'and are named')
 
 -- the points: names unique, all in Spain's box
 local seen = {}

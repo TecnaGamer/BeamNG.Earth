@@ -182,6 +182,8 @@ def adapt(spec, attrs, lat, lon):
         return None
     number = francehouses._number
     floors, total = number(attrs.get("num_floors")), number(attrs.get("height"))
+    if floors is not None and floors < 1:       # (OSM's building:levels=0, a roof on posts: no count; it passed the
+        floors = None                           # storeys' test below as 9 and drew a one-storey block)
     part = attrs.get("building_height") is not None
     attached = int(attrs.get("_fr_neighbours") or 0) >= 1
     lat, lon = attrs.get("_fr_location", (lat, lon))

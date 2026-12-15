@@ -261,6 +261,15 @@ def kind_of(spec):
     return st.get("town") or st.get("region") or "house"
 
 
+def note(what, ex, seed, outcome):
+    """A fault in Spain's look counted in FAILED ("<what>: <exception type>") and logged (the first FAILED_LOG_MAX)."""
+    key = f"{what}: {type(ex).__name__}"
+    FAILED[key] += 1
+    if sum(FAILED.values()) <= FAILED_LOG_MAX:
+        logging.getLogger("earthd.buildings").warning("es-houses: %s %s (%s: %s, seed %s)", key, outcome,
+                                                      type(ex).__name__, str(ex)[:200], seed)
+
+
 def guarded(fn, specs_and_ground, lite):
     """fn(items, lite) (buildings.build_ / collision_mesh_), and when it raises, each of Spain's buildings tried alone:
     one that raises again is drawn plain from now on (st["broken"]: near, far and solid alike), counted in FAILED and
@@ -278,12 +287,8 @@ def guarded(fn, specs_and_ground, lite):
                 fn([item], lite)
             except Exception as ex:
                 st["broken"] = f"{type(ex).__name__}: {ex}"[:200]
-                key = f"{kind_of(item[0])}: {type(ex).__name__}"
-                FAILED[key] += 1
+                note(kind_of(item[0]), ex, item[0].seed, "drawn plain")
                 bad += 1
-                if sum(FAILED.values()) <= FAILED_LOG_MAX:
-                    logging.getLogger("earthd.buildings").warning("es-houses: %s drawn plain (%s, seed %s)", key,
-                                                                  st["broken"], item[0].seed)
         if not bad:
             raise
         return fn(items, lite)

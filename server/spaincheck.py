@@ -63,6 +63,7 @@ def sample(lat, lon, n=SAMPLE):
     failed, plain}. Run with es.ON."""
     import buildings as b
     import spainhouse_mesh
+    failed0 = sum(spainhouse_mesh.FAILED.values())      # (from the plans on: a look that raised there counts too)
     items = []
     for k in range(n):
         attrs = {"class": "apartments", "num_floors": 4 + k % 6, "seed_id": f"check{k}", "_fr_neighbours": 2,
@@ -75,7 +76,6 @@ def sample(lat, lon, n=SAMPLE):
                    lat=lat, lon=lon)
     house.ring = house.ring + [0., 40.]
     items.append((house, 0., 0.))
-    failed0 = sum(spainhouse_mesh.FAILED.values())
     t0 = time.perf_counter()
     parts = b.build_parts(items, with_lod=True)
     solid = b.collision_mesh(items)

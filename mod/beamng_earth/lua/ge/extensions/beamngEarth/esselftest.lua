@@ -149,6 +149,14 @@ function M.verdict(name, r)
       if v ~= true and k ~= 'traditional_es.npz' then fails[#fails + 1] = 'data ' .. k .. ': ' .. tostring(v) end
     end
     for _, p in ipairs(st.problems or {}) do fails[#fails + 1] = 'server: ' .. tostring(p) end
+    -- (the tiles built so far this session, the real buildings round the player: each fault was caught, the building
+    -- drawn plain or in the stock look, and the server's log names it)
+    local keys, n = {}, 0
+    for k, c in pairs(st.failed_total or {}) do keys[#keys + 1] = k .. ' x' .. tostring(c); n = n + (tonumber(c) or 0) end
+    if n > 0 then
+      table.sort(keys)
+      fails[#fails + 1] = n .. ' Spanish buildings failed in the tiles built so far (' .. table.concat(keys, ', ') .. ')'
+    end
   end
   local sh = r.shapes
   if sh and st and st.on and name then
