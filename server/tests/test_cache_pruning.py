@@ -1859,6 +1859,122 @@ class PrunerTest(unittest.TestCase):
             self.assertIsNotNone(q)
             self.assertIsNot(q, p)
 
+    # --- Codex r4 P1, sanity pass over the fix: the witnesses' variants, over the cap (eviction too, not the asides'
+    # sweep alone), through descriptors and paths, real and linked root. Whatever the walk makes of a folder, the
+    # pruner unlinks only the writers' names (ok, pack.bin, roads.zst, *.npy), never a link, never rmtree's.
+    _ALLOWED = ("ok", mapdata.PACK_FILE, "roads.zst")
+
+    def _messy(self, top, out):
+        """A mirror at top over the cap with foreign files everywhere: (entries, a real aside, a legacy aside,
+        [foreign file], [(link, its target)])."""
+        foreign, links = [], []
+        dirs = _entries(top, 8)                         # (160 KB: over the 100 KB cap, evicted to the 80 KB target)
+        for d in dirs:                                  # (a user's files in an entry: the entry evicted, they stay)
+            foreign += self._foreign([(d, ["notes.txt", "photo.old"]), (d / "sub", ["photo.jpg", "x.npy.bak"])])
+        z = _real(top, "x").parent.parent
+        foreign += self._foreign([
+            (top / "photos.2026.12.14.old" / "originals", ["photo.jpg", "IMG_0001.npy.jpg"]),
+            (top / "photos.2026.12.14.old", ["notes.txt"]),
+            (top / "backup" / "overture" / "r" / "roads.3" / "14" / "4823" / "5.1.2.3.old",       # (no v<N>)
+             [mapdata.PACK_FILE, "photo.jpg"]),
+            (z / "zz" / "5.1.2.3.old", [mapdata.PACK_FILE, "a.npy", "photo.jpg"]),                # (x: zz)
+            (z / "4823" / "5.1.2.3.old" / "deeper.1.2.3.old", [mapdata.PACK_FILE, "photo.jpg"]),  # (depth 8)
+        ])
+        a = _real(top, "6.1.2.3.old")                   # (a writer's real aside, a user's things in it)
+        foreign += self._foreign([(a, ["ok", mapdata.PACK_FILE, "notes.txt", "OK.txt", "pack.bin.bak"]),
+                                  (a / "originals", ["photo.jpg", "a.npy.keep"]),
+                                  (a / "nested.1.2.3.old", ["photo.jpg"])])
+        foreign = [f for f in foreign if not (f.parent == a and f.name in self._ALLOWED)]
+        legacy = _real(top, "7.1.2.3.old")              # (a legacy aside: its *.npy are a writer's)
+        self._foreign([(legacy, ["ok", "a.npy", "b.npy"])])
+        foreign += self._foreign([(legacy, ["notes.txt"])])
+        if os.name != "nt":
+            foreign += self._foreign([(out / "keep", ["ok", mapdata.PACK_FILE, "a.npy", "photo.jpg"])])
+            (out / "file.bin").write_bytes(b"t" * 100)
+            foreign.append(out / "file.bin")
+            for link, target in ((a / "link", out / "keep"), (a / (mapdata.PACK_FILE + ".lnk"), out / "file.bin"),
+                                 (legacy / "c.npy", out / "file.bin"), (dirs[0] / "d.npy", out / "file.bin"),
+                                 (dirs[0] / "lnkdir", out / "keep")):
+                os.symlink(target, link)
+                links.append((link, target))
+        return dirs, a, legacy, foreign, links
+
+    def test_r4_p1_sanity_only_writers_names_unlinked_anywhere(self):
+        import itertools
+        roots = [("real", None)]
+        if os.name != "nt":
+            roots.append(("linked", Path(self.td) / "sd"))
+        for (how, sd), (via, ctx) in itertools.product(roots, _paths()):
+            with self.subTest(how=how, via=via), ctx:
+                if os.path.islink(self.mroot):
+                    os.remove(self.mroot)
+                shutil.rmtree(self.mroot, ignore_errors=True)
+                out = Path(self.td) / "outside"
+                shutil.rmtree(out, ignore_errors=True)
+                top = self.mroot
+                if sd is not None:      # (the mirror relocated through a link: a supported setup)
+                    shutil.rmtree(sd, ignore_errors=True)
+                    sd.mkdir()
+                    os.symlink(sd, self.mroot)
+                    top = sd
+                else:
+                    self.mroot.mkdir()
+                dirs, a, legacy, foreign, links = self._messy(top, out)
+                unlinked = []
+
+                def rec(real):
+                    def call(q, *args, **kw):
+                        unlinked.append(os.path.basename(os.fspath(q)))
+                        return real(q, *args, **kw)
+                    return call
+                with mock.patch("os.unlink", side_effect=rec(os.unlink)), \
+                        mock.patch("os.remove", side_effect=rec(os.remove)), \
+                        mock.patch("shutil.rmtree", side_effect=AssertionError("the pruner never rmtree's")):
+                    p = self._p(credit=THR)
+                    p.note(THR)
+                    p.clock.t += mapdata.MIRROR_PRUNE_S
+                    p.step()
+                    mapdata.prune_mirror(self.td)
+                p.stop.set()
+                nc = mapdata._ncase
+                bad = [n for n in unlinked if not (nc(n) in self._ALLOWED or nc(n).endswith(".npy"))]
+                self.assertEqual(bad, [], "only the writers' names are ever unlinked")
+                for f in foreign:
+                    self.assertTrue(f.exists(), f"{f} kept")
+                for link, target in links:
+                    self.assertTrue(os.path.islink(link), f"{link}: a link is never unlinked")
+                    self.assertTrue(target.exists())
+                self.assertFalse((dirs[0] / "ok").exists(), "the oldest entry evicted (the pass ran)")
+                self.assertTrue((dirs[-1] / "ok").exists(), "the newest kept")
+                self.assertFalse((a / "ok").exists() or (a / mapdata.PACK_FILE).exists(), "the aside's own names went")
+                self.assertFalse((legacy / "a.npy").exists() or (legacy / "ok").exists(), "a legacy aside's too")
+                shutil.rmtree(top)
+                if sd is not None:
+                    os.remove(self.mroot)
+
+    def test_r4_p1_sanity_junction_in_an_aside_not_entered(self):
+        # (Windows: a junction in an aside; on Linux a real folder stands in, named a link by the predicate, as in
+        # test_walk_never_enters_a_junction)
+        a = _real(self.mroot, "6.1.2.3.old")
+        j = a / "j"
+        keep = self._foreign([(j, ["ok", mapdata.PACK_FILE, "a.npy", "photo.jpg"]),
+                              (j / "deeper", ["ok", mapdata.PACK_FILE])])
+        self._foreign([(a, ["ok", mapdata.PACK_FILE])])
+        dirs = _entries(self.mroot, 8)
+        real = mapdata._is_link
+        for via, ctx in _paths():
+            with self.subTest(via), ctx, mock.patch.object(mapdata, "_is_link",
+                                                           side_effect=lambda q, st=None: Path(q) == j or real(q, st)):
+                p = self._p(credit=THR)
+                p.note(THR)
+                p.clock.t += mapdata.MIRROR_PRUNE_S
+                p.step()
+                p.stop.set()
+            for f in keep:
+                self.assertTrue(f.exists(), f"{via}: {f.relative_to(a)} kept")
+        self.assertFalse((a / "ok").exists(), "the aside's own ok went")
+        self.assertFalse((dirs[0] / "ok").exists(), "the entries pruned")
+
 
 class HostTest(unittest.TestCase):
     def test_tools_feature_detect_start_pruner(self):
