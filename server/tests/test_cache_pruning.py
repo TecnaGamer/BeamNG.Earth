@@ -1063,6 +1063,12 @@ def _pruner(td, credit=0.0):
 THR = 0.10 * 1e6 / 8                 # (the credit threshold at MIRROR_MB 0.10)
 
 
+def _real(mroot, leaf, layer="roads.3"):
+    """A folder named leaf where the writers make entry folders and their asides: <mirror>/v<N>/<source>/<release>/
+    <layer>/<z>/<x>/<leaf> (MapData.path's shape; Codex r4 P1: an aside is recognised there only)."""
+    return Path(mroot) / f"v{mapdata.VERSION}" / "overture" / "2025-01-22.0" / layer / "14" / "4823" / leaf
+
+
 class SignalTest(unittest.TestCase):
     """Pool workers never prune: they append to <mirror>/.grew, one byte per MiB written (design 2 sec. 3b)."""
 
@@ -1623,7 +1629,227 @@ class PrunerTest(unittest.TestCase):
             self.assertLessEqual(p.credit - c, THR, "a link or a folder: no signal of its own size")
 
 
+    # --- Codex r4 (tq1660 design 2) ----------------------------------------------------------------------------------
+    def _foreign(self, top):
+        """Files no writer of the mirror makes, under the folders given: [path]."""
+        out = []
+        for d, names in top:
+            d.mkdir(parents=True, exist_ok=True)
+            for n in names:
+                (d / n).write_bytes(b"f" * 100)
+                out.append(d / n)
+        return out
+
+    def test_r4_p1_backup_trees_beside_and_in_the_mirror_kept(self):
+        # (Codex r4 P1: a dated backup folder matched the aside pattern; every regular file in it was deleted)
+        roots = [("real", self.mroot)]
+        if os.name != "nt":
+            roots.append(("linked", Path(self.td) / "sd"))
+        for how, top in roots:
+            with self.subTest(how):
+                if how == "linked":         # (the mirror relocated to an SD card through a link: a supported setup)
+                    shutil.rmtree(self.mroot)
+                    top.mkdir()
+                    os.symlink(top, self.mroot)
+                keep = self._foreign([
+                    (top / "photos.2026.12.14.old" / "originals", ["photo.jpg"]),     # (beside the mirror's tree)
+                    (top / "photos.2026.12.14.old", [mapdata.PACK_FILE, "ok"]),       # (mirror names, wrong place)
+                    (top / "v2" / "2026.12.14.1.old", ["photo.jpg", "ok"]),           # (depth 2)
+                    (_real(top, "x").parent.parent / "2026.12.14.1.old", ["photo.jpg", "ok"]),  # (depth 6)
+                    (_real(top, "x") / "inner.1.2.3.old", ["photo.jpg", "ok"]),       # (depth 8)
+                    (_real(top, "12.1.2.3.old") / "originals", ["photo.jpg", "ok"]),  # (under a real aside)
+                    (_real(top, "photos.2026.12.14.old"), ["photo.jpg", "ok"]),       # (a leaf no writer names)
+                    (_real(top, "7.1.2.3.old"), ["photo.jpg", "notes.txt"]),          # (no mirror names at all)
+                ])
+                mixed = _real(top, "8.1.2.3.old")       # (a real aside, a foreign file left in it by a user)
+                self._foreign([(mixed, ["ok", mapdata.PACK_FILE, "notes.txt"])])
+                gone = _real(top, "9.1.2.3.old")
+                self._foreign([(gone, ["ok", mapdata.PACK_FILE])])
+                lanes = _real(top, "10.lanes.1.2.3.old")
+                self._foreign([(lanes, ["ok"])])
+                p = self._p(credit=THR)             # (under the cap: asides are swept whatever the total)
+                mapdata.prune_mirror(self.td)
+                for f in keep:
+                    self.assertTrue(f.exists(), f"{how}: {f.relative_to(top)} kept")
+                self.assertTrue((mixed / "notes.txt").exists(), f"{how}: only names the writers make go")
+                self.assertFalse((mixed / mapdata.PACK_FILE).exists() or (mixed / "ok").exists(), how)
+                self.assertFalse(gone.exists(), f"{how}: a writer's aside swept whole")
+                self.assertFalse(lanes.exists(), f"{how}: a product's aside too")
+                r = mapdata._Root(self.td)
+                r.ready()
+                try:
+                    asides = mapdata._walk_mirror(r)[1]
+                    self.assertEqual([(n, rel[-1]) for n, rel in asides], [(0, "8.1.2.3.old")],
+                                     f"{how}: the one aside left, its foreign file not counted")
+                finally:
+                    r.close()
+                p.stop.set()
+                if how == "real":
+                    shutil.rmtree(self.mroot)
+                    self.mroot.mkdir()
+
+    def test_r4_p2_two_pruners_in_progress_removal_counts_as_gone(self):
+        # (Codex r4 P2: A removed the oldest entry's payload and ok; B opened the empty folder before A's rmdir,
+        # called it skipped and evicted the second: 39 KB left, not 78)
+        for how, ctx in _paths():
+            with self.subTest(how), ctx:
+                shutil.rmtree(self.mroot)
+                self.mroot.mkdir()
+                dirs = _entries(self.mroot, 3, nbytes=39000)
+                ra, rb = mapdata._Root(self.td), mapdata._Root(self.td)
+                ra.ready(), rb.ready()
+                real_rmdir, seen = os.rmdir, []
+                try:
+                    wa, wb = mapdata._walk_mirror(ra), mapdata._walk_mirror(rb)
+
+                    def rmdir(p, *a, **kw):
+                        if not seen:
+                            seen.append(1)
+                            with mock.patch("os.rmdir", side_effect=real_rmdir):
+                                seen.append(mapdata._pass(rb, walked=wb))
+                        return real_rmdir(p, *a, **kw)
+                    with mock.patch("os.rmdir", side_effect=rmdir):
+                        got = mapdata._pass(ra, walked=wa)
+                finally:
+                    ra.close(), rb.close()
+                self.assertEqual(sum(d.exists() for d in dirs), 2, f"{how}: 78 KB left, not 39")
+                self.assertTrue(got[1] and seen[1][1], how)
+                # an entry with its payload but no ok (not a pruner's removal: ok goes last) is never deleted
+                shutil.rmtree(self.mroot)
+                self.mroot.mkdir()
+                dirs = _entries(self.mroot, 8)
+                r = mapdata._Root(self.td)
+                r.ready()
+                try:
+                    w = mapdata._walk_mirror(r)
+                    os.remove(dirs[0] / "ok")       # (Clear cache's ok-first removal, a crash)
+                    mapdata._pass(r, walked=w)
+                finally:
+                    r.close()
+                self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists(), f"{how}: payload without ok kept")
+
+    def test_r4_p2_root_pin_emfile_keeps_the_credit(self):
+        if not mapdata._DIR_FD:
+            self.skipTest("descriptor pin")
+        dirs = _entries(self.mroot, 8)
+        p = mapdata._Pruner(self.td)
+        p.clock = _Clock()
+        self.ps.append(p)
+        real_open = os.open
+
+        def opn(path, flags, *a, **kw):
+            if os.fspath(path) == str(self.mroot):
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_open(path, flags, *a, **kw)
+        with mock.patch("os.open", side_effect=opn):
+            got = p.step()
+        self.assertEqual(got, (0, False), "the root not pinned for want of descriptors: incomplete")
+        self.assertGreaterEqual(p.credit, THR, "credit whole")
+        self.assertEqual(p.wait, mapdata.MIRROR_RETRY_S)
+        self.assertTrue(dirs[0].exists())
+        p.clock.t += 5
+        self.assertIsNone(p.step(), "not again before MIRROR_RETRY_S")
+        p.clock.t += mapdata.MIRROR_RETRY_S
+        self.assertTrue(p.step()[1], "then complete, with no write meanwhile")
+        self.assertFalse(dirs[0].exists())
+
+    def test_r4_p2_marker_open_emfile_keeps_the_credit(self):
+        import builtins
+        for how, ctx in _paths():
+            with self.subTest(how), ctx:
+                shutil.rmtree(self.mroot)
+                self.mroot.mkdir()
+                dirs = _entries(self.mroot, 8)
+                p = self._p()
+                p.note(THR)
+                real_open, real_bopen = os.open, builtins.open
+
+                def opn(path, flags, *a, **kw):
+                    if os.fspath(path) == "ok" and kw.get("dir_fd") is not None and not flags & os.O_CREAT:
+                        raise OSError(errno.EMFILE, "Too many open files")
+                    return real_open(path, flags, *a, **kw)
+
+                def bopen(path, *a, **kw):
+                    if os.path.basename(os.fspath(path)) == "ok":
+                        raise OSError(errno.EMFILE, "Too many open files")
+                    return real_bopen(path, *a, **kw)
+                with mock.patch("os.open", side_effect=opn), mock.patch("builtins.open", side_effect=bopen):
+                    removed, complete = p.step()
+                self.assertFalse(complete, f"{how}: an ok not opened for want of descriptors: incomplete")
+                self.assertGreaterEqual(p.credit, THR, how)
+                self.assertEqual(p.wait, mapdata.MIRROR_RETRY_S, how)
+                self.assertTrue((dirs[0] / "ok").exists() and (dirs[0] / mapdata.PACK_FILE).exists(), how)
+                p.clock.t += mapdata.MIRROR_RETRY_S
+                self.assertTrue(p.step()[1], how)
+                self.assertFalse(dirs[0].exists(), how)
+                p.stop.set()
+
+    def test_r4_p2_fresh_mirror_counts_the_first_signals(self):
+        # (Codex r4 P2: a worker-only host started before the mirror existed: the start consumed the credit, then the
+        # first look took the workers' whole .grew as its baseline: no walk through 1,800 s)
+        shutil.rmtree(self.mroot)
+        p = mapdata._Pruner(self.td)
+        p.clock = _Clock()
+        self.ps.append(p)
+        self.assertIsNone(p.step(), "no mirror: nothing to do")
+        self.assertGreaterEqual(p.credit, THR, "the start's credit kept for when the mirror comes")
+        self.assertIsNone(p.last_pass, "and no throttle")
+        p.credit = 0.0                          # (the signal alone must start the walk)
+        self.mroot.mkdir()
+        dirs = _entries(self.mroot, 8)
+        (self.mroot / ".grew").write_bytes(b"\0" * 2560)     # (the workers' first batch)
+        p.clock.t += mapdata.POLL_S
+        got = p.step()
+        self.assertIsNotNone(got, "the first batch counts: a walk")
+        self.assertFalse(dirs[0].exists())
+
+    def test_r4_p2_repack_and_lane_graphs_note_their_bytes(self):
+        # (Codex r4 P2: _repack and roadsurf3._disk_store published and gave no growth signal)
+        import types
+        import roadsurf3
+        md, lay, d = _layer_md(self.td)
+        _old_entry(d)
+        md._mirror_note = mock.Mock()
+        md._repack(str(d), "1 1", _arrays())
+        self.assertEqual(len(_asides(d)), 1, "published")
+        md._mirror_note.assert_called_once()
+        self.assertGreater(md._mirror_note.call_args[0][0], 400000)
+        ld = Path(str(d) + ".lanes")
+        fake = types.SimpleNamespace(roads_product_dir=lambda k, n: str(ld), roads_stamp=lambda k: "s",
+                                     roads_complete=lambda k, f: True, _mirror_note=mock.Mock())
+        roadsurf3._disk_store(fake, "14/1/2", "w", {"g": 1}, [("14/1/2", object())])
+        self.assertTrue((ld / "ok").exists(), "published")
+        fake._mirror_note.assert_called_once_with((ld / "ok").stat().st_size)
+
+    def test_r4_p3_no_pruner_after_stop(self):
+        # (Codex r4 P3: a late writer after stop_pruner started another daemon pruner)
+        import multiprocessing
+        import threading
+        md, lay, d = _layer_md(self.td)
+        with mock.patch.object(mapdata, "AUTO_PRUNE", True), \
+                mock.patch.object(multiprocessing, "parent_process", return_value=None):
+            p = mapdata.start_pruner(self.td)
+            self.assertIsNotNone(p)
+            mapdata.stop_pruner(None, 1.0)
+            md._mirror_note(10 ** 6)
+            self.assertNotIn(self.td, mapdata._pruners, "a note after the stop starts no pruner")
+            self.assertFalse(any(t.name == "mapdata-mirror-prune" and t.is_alive() and t is not p.thread
+                                 for t in threading.enumerate()))
+            q = mapdata.start_pruner(self.td)          # (an explicit start is honoured again)
+            self.assertIsNotNone(q)
+            self.assertIsNot(q, p)
+
+
 class HostTest(unittest.TestCase):
+    def test_tools_feature_detect_start_pruner(self):
+        # (Codex r4 P2: --tree / --server-dir builds of a checkout without start_pruner raised AttributeError)
+        root = HERE.parent
+        for path in sorted((root / "tools").rglob("*.py")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            with self.subTest(str(path.relative_to(root))):
+                self.assertFalse("mapdata.start_pruner(" in text,
+                                 "a tool feature-detects it: getattr(mapdata, 'start_pruner', None)")
+
     def test_every_pool_host_starts_the_pruner(self):
         # (review risk 1: a host whose main writes nothing never started a pruner; its workers only signal)
         root = HERE.parent
@@ -1631,7 +1857,7 @@ class HostTest(unittest.TestCase):
                     "tools/build_cip.py", "tools/build_lidarz.py", "tools/rebaseroads.py", "tools/portcheck/build.py",
                     "tools/roadscan/buildtiles.py", "tools/widecorpus/build.py"):
             with self.subTest(rel):
-                self.assertIn("start_pruner(", (root / rel).read_text(encoding="utf-8"))
+                self.assertIn("start_pruner", (root / rel).read_text(encoding="utf-8"))
 
     def test_tn1_host_without_mapdata_and_spawn_workers(self):
         import multiprocessing
