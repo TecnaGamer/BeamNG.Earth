@@ -21,18 +21,23 @@ deadlines and cancel checks still hold with a guard's holder stopped or stuck.
 
 Where the lock files are (local_locks, where): beside their work by default. With the cache on a hard disk of its own
 (an external USB drive: Windows says it has a seek penalty, or cannot say, and the temporary folder is on another
-drive), they go to the temporary folder instead, LOCAL_DIR, named by their full path's hash: every lock is a create, a
-write, touches and a delete, each a seek or two on that disk (a write-through USB drive: its file record and its
-folder's index), for nothing that has to last. A drive traced on new ground made ~360 lock files a km (dem/locks,
-mapdata's layer and range-block locks) and ~280 DEM mirror claims (dem.py), about a third of the cache's file creates
-and deletes. The decision is made once by the server (earthd: before its workers start) and inherited in LOCAL_ENV.
+local drive), they go to the temporary folder instead, LOCAL_DIR, named by the hash of the cache's real path and the
+lock's path in it: every lock is a create, a write, touches and a delete, each a seek or two on that disk (a
+write-through USB drive: its file record and its folder's index), for nothing that has to last. A drive traced on new
+ground made ~360 lock files a km (dem/locks, mapdata's layer and range-block locks) and ~280 DEM mirror claims
+(dem.py), about a third of the cache's file creates and deletes. The decision is made once by the server (earthd:
+before its workers start) and inherited in LOCAL_ENV. Servers sharing a cache agree on it (_agree: each one's choice
+kept in the cache, SERVERS_DIR, while it runs): a server follows the ones already running on that cache, whatever its
+own switch or temporary folder, so a claim is one file for all of them (Codex 1672 r1 P2 #1).
 """
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -54,7 +59,13 @@ LOCAL_ENV = "BNGE_XPROC_LOCAL"      # this run's folder for lock files ("" or un
 ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
 SWITCH_ENV = "BNGE_LOCKS_LOCAL"     # the player's switch: auto (the default) / on / off
 LOCAL_KEEP_S = 86400.0              # s: a file in the local folder older than this is a dead process's (prune_local)
-_LOCAL = [None, False, None]        # (the folder or None, read from the env yet, the cache root or None)
+SERVERS_DIR = "xproc-servers"       # in the cache: each running server's choice (_agree), touched every HEARTBEAT_S
+HOSTS_KEEP_S = 30 * 86400.0         # s: a cache another PC's server used within this long moves no locks (_agree)
+DECIDE_WAIT_S = 10.0                # s the cache's decision guard is waited for (then decided without it)
+GUARDS = "guards"                   # the local folder's guard files (_guard_path), never pruned
+_IS_NT = os.name == "nt"
+# (the folder or None, read from the env yet, the cache root's spellings (real, as given) or None, the folder + sep)
+_LOCAL = [None, False, None, None]
 
 
 def _norm(p):
@@ -64,24 +75,39 @@ def _norm(p):
 def _local_dir():
     if not _LOCAL[1]:
         d, root = os.environ.get(LOCAL_ENV) or None, os.environ.get(ROOT_ENV) or None
-        _LOCAL[:] = [os.path.normpath(d) if d else None, True, _norm(root) if root else None]
+        d = os.path.normpath(d) if d else None
+        roots = None
+        if root:
+            given = _norm(root).rstrip(os.sep)
+            try:
+                real = _norm(_real(root)).rstrip(os.sep)
+            except (OSError, ValueError):
+                real = given
+            roots = (real, given) if real != given else (real,)
+        _LOCAL[:] = [d, True, roots, (os.path.normcase(d) + os.sep) if d else None]
     return _LOCAL[0]
 
 
 def where(path):
     """The file this run keeps path's lock (or claim) in: path itself, or with local_locks on, a file in the local
-    folder named by path's hash (the same for every process of every server on this PC that uses path, whatever its
-    spelling: abspath and normcase). A path already there is its own; one outside the cache folder the decision was
-    made for (ROOT_ENV: a lock in the game's folder, say, shared with servers of other caches) stays beside its work."""
-    d = _local_dir()
+    folder named by the hash of the cache's real path and path's place in it (the same for every process of every
+    server on this PC that uses path, whatever its spelling: abspath, normcase, and a link or junction to the cache
+    followed). A path already there is its own; one outside the cache folder the decision was made for (ROOT_ENV: a
+    lock in the game's folder, say, shared with servers of other caches) stays beside its work."""
+    d = _LOCAL[0] if _LOCAL[1] else _local_dir()
     if d is None:
         return path
     full = _norm(path)
-    if full.startswith(os.path.normcase(d) + os.sep):
+    if full.startswith(_LOCAL[3]):
         return path
-    root = _LOCAL[2]
-    if root is not None and not full.startswith(root.rstrip(os.sep) + os.sep):
-        return path
+    roots = _LOCAL[2]
+    if roots is not None:
+        for r in roots:
+            if full.startswith(r + os.sep):
+                full = roots[0] + full[len(r):]
+                break
+        else:
+            return path
     h = hashlib.sha1(full.encode("utf-8", "surrogateescape")).hexdigest()
     return os.path.join(d, h[:2], h[2:18] + "-" + os.path.basename(full)[-60:])
 
@@ -89,42 +115,238 @@ def where(path):
 def local_locks(cache_dir, mode=None):
     """Decide where this run's lock files go, before the server starts its workers (they inherit LOCAL_ENV): the
     local folder (returned) or beside their work (None). mode (SWITCH_ENV): on, off, auto: on when the cache is on a
-    local drive other than the temporary folder's that is not known to be an SSD (_apart_and_slow)."""
+    local drive other than the temporary folder's (a local one too) that is not known to be an SSD (_apart_and_slow).
+    The folder is used only when it can be written in (_usable), and the servers already running on this cache decide
+    over this one's switch (_agree)."""
     mode = (os.environ.get(SWITCH_ENV) or "auto") if mode is None else mode
     mode = str(mode).strip().lower()
     want = mode in ("1", "on", "yes", "true") or (mode == "auto" and _apart_and_slow(cache_dir))
-    d = None
-    if want:
-        import tempfile
-        user = os.getuid() if hasattr(os, "getuid") else 0
-        d = os.path.join(tempfile.gettempdir(), f"bnge-xproc-{user}", "locks")
-        try:
-            os.makedirs(d, exist_ok=True)
-        except OSError:
-            d = None
-    root = _norm(cache_dir)
+    d = _usable(_local_folder()) if want else None
+    d = _agree(cache_dir, d)
     os.environ[LOCAL_ENV] = d or ""
-    os.environ[ROOT_ENV] = root if d else ""
-    _LOCAL[:] = [d, True, root if d else None]
+    os.environ[ROOT_ENV] = _norm(cache_dir) if d else ""
+    _LOCAL[1] = False
+    _local_dir()
     return d
+
+
+def _local_folder():
+    import tempfile
+    user = os.getuid() if hasattr(os, "getuid") else 0
+    return os.path.join(tempfile.gettempdir(), f"bnge-xproc-{user}", "locks")
+
+
+def _usable(d, quiet=False):
+    """d (made when missing) when a file can be made and removed in it, else None, said loudly: an existing folder
+    this user may not write in kept every lock unmade (take: unlocked) and the DEM mirror unwritten (Codex 1672 r1
+    P2 #3)."""
+    probe = os.path.join(d, f".probe-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+    try:
+        os.makedirs(d, exist_ok=True)
+        os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        os.remove(probe)
+        return os.path.normpath(d)
+    except OSError as e:
+        if not quiet:
+            log.warning("lock files: %s cannot be written in (%s): they stay beside their work in the cache", d, e)
+        return None
+
+
+def _host():
+    return socket.gethostname().lower() or "?"
+
+
+_SERVER = [None]                    # this process's entry in its cache's SERVERS_DIR (_agree), kept fresh by _keep
+_SERVER_WAKE = threading.Event()
+
+
+def _agree(cache_dir, d):
+    """The local folder this server uses (d: its own choice, or None): the one of the servers already running on this
+    cache (their entries in SERVERS_DIR, touched every HEARTBEAT_S) when there are any, so two servers never split a
+    claim between two files (another temporary folder, the switch off on one, a link to the cache). One of another PC
+    (a cache shared over the network) moved its locks where this one cannot see them: none moved here, said; a cache
+    another PC's server used within HOSTS_KEEP_S moves none (it would split them when that one comes back). Decided
+    under the cache's own guard (an OS lock in SERVERS_DIR: servers with other temporary folders, other PCs over a
+    share); this server's entry written, and kept fresh while it runs."""
+    forget_server()
+    reg = os.path.join(cache_dir, SERVERS_DIR)
+    try:
+        os.makedirs(reg, exist_ok=True)
+    except OSError as e:
+        if d:
+            log.warning("lock files: %s cannot be made (%s): they stay beside their work in the cache", reg, e)
+        return None
+    me, pid = _host(), os.getpid()
+    with _Lockfile(os.path.join(reg, "decide.guard"), DECIDE_WAIT_S):
+        live, others = [], False
+        now = time.time()
+        try:
+            names = os.listdir(reg)
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            p = os.path.join(reg, name)
+            try:
+                age = now - os.stat(p).st_mtime
+                with open(p, encoding="utf-8") as fh:
+                    e = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(e, dict):
+                continue
+            host, their, ended = str(e.get("host") or ""), str(e.get("dir") or ""), bool(e.get("ended"))
+            if host != me:
+                if age > HOSTS_KEEP_S:
+                    _unlink(p)
+                    continue
+                others = True
+                if not ended and age <= STALE_S:
+                    live.append((host, their))
+            elif e.get("pid") != pid:
+                if not ended and age <= STALE_S and isinstance(e.get("pid"), int) and alive(e["pid"]):
+                    live.append((host, their))
+                else:
+                    _unlink(p)          # (a server of this PC that ended)
+        if live:
+            dirs = {their for _, their in live}
+            theirs = dirs.pop() if len(dirs) == 1 else None
+            if theirs == "":
+                if d:
+                    log.info("lock files: kept in the cache, as the server already running on it keeps them")
+                d = None
+            elif theirs is not None and all(h == me for h, _ in live) and _usable(theirs, quiet=True):
+                if d != theirs:
+                    log.info("lock files: in %s, as the server already running on this cache keeps them", theirs)
+                d = theirs
+            else:
+                log.warning("lock files: a server already running on this cache (%s) keeps its lock files where this "
+                            "one cannot see them: they stay beside their work here, and the same work may be done by "
+                            "both until it restarts (%s=off there keeps its own in the cache)",
+                            ", ".join(sorted({h for h, _ in live})), SWITCH_ENV)
+                d = None
+        elif d and others:
+            log.info("lock files: kept in the cache (a server of another PC used it within %d days)",
+                     HOSTS_KEEP_S // 86400)
+            d = None
+        path = os.path.join(reg, re.sub(r"[^A-Za-z0-9_.-]", "_", me) + f"-{pid}.json")
+        if _write_entry(path, {"host": me, "pid": pid, "dir": d or ""}):
+            _SERVER[0] = path
+            _SERVER_WAKE.clear()
+            threading.Thread(target=_keep, args=(path,), name="xproc-server", daemon=True).start()
+            _at_exit()
+    return d
+
+
+def _write_entry(path, entry):
+    tmp = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(entry, fh)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        _unlink(tmp)
+        return False
+
+
+def _unlink(p):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def _keep(path):
+    """This server's entry touched every HEARTBEAT_S while it runs (it is live while fresh: _agree)."""
+    while not _SERVER_WAKE.wait(HEARTBEAT_S) and _SERVER[0] == path:
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+
+
+def forget_server():
+    """This server's entry marked ended (kept: another PC's tells the next server there that it used the cache)."""
+    path, _SERVER[0] = _SERVER[0], None
+    if path is None:
+        return
+    _SERVER_WAKE.set()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            e = json.load(fh)
+        e["ended"] = True
+        _write_entry(path, e)
+    except (OSError, ValueError, TypeError):
+        _unlink(path)
+
+
+_EXIT_SET = [False]
+
+
+def _at_exit():
+    if not _EXIT_SET[0]:
+        _EXIT_SET[0] = True
+        import atexit
+        atexit.register(forget_server)
+
+
+class _Lockfile:
+    """An OS lock on path, polled up to wait_s (ok: held). Not had (no file, busy past wait_s): the caller goes on
+    without it."""
+
+    def __init__(self, path, wait_s):
+        self.path, self.wait_s, self.fd, self.ok = path, wait_s, None, False
+
+    def __enter__(self):
+        try:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
+        except OSError:
+            return self
+        end = time.monotonic() + self.wait_s
+        while not _try_lock(fd):
+            if time.monotonic() >= end:
+                os.close(fd)
+                return self
+            time.sleep(0.02)
+        self.fd, self.ok = fd, True
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            _unlock(self.fd)
+            self.fd = None
+        return False
+
+
+def _drive_type(root):
+    """Windows' GetDriveTypeW for root ("E:\\"): 2 removable, 3 fixed, 4 remote; 0 and 1: cannot be told."""
+    import ctypes
+    return ctypes.windll.kernel32.GetDriveTypeW(root)
+
+
+def _letter(drive):
+    return len(drive) == 2 and drive[1] == ":"
 
 
 def _apart_and_slow(cache_dir):
     """Windows: is cache_dir on a local drive (fixed or removable, not a network share) other than the temporary
-    folder's, one that does not say it is an SSD (no seek penalty)? A USB bridge may not answer the seek penalty
-    query: unknown counts as slow (moving the locks off a fast drive costs nothing either). The drive is the one the
-    folder really is on (realpath: a link on a local disk to a share is the share). Elsewhere: False."""
-    if os.name != "nt":
+    folder's, one that does not say it is an SSD (no seek penalty), with the temporary folder on a local drive too
+    (a share or a mapped network drive would carry every lock over the network: Codex 1672 r1 P2 #4; a drive type that
+    cannot be told: not moved)? A USB bridge may not answer the seek penalty query: unknown counts as slow (moving the
+    locks off a fast drive costs nothing either). The drives are the ones the folders really are on (realpath: a link
+    on a local disk to a share is the share). Elsewhere: False."""
+    if not _IS_NT:
         return False
     try:
         import tempfile
-        drive = os.path.splitdrive(_real(cache_dir))[0]
-        temp = os.path.splitdrive(_real(tempfile.gettempdir()))[0]
-        if len(drive) != 2 or drive[1] != ":" or drive.lower() == temp.lower():
+        drive = ntpath.splitdrive(_real(cache_dir))[0]
+        temp = ntpath.splitdrive(_real(tempfile.gettempdir()))[0]
+        if not _letter(drive) or not _letter(temp) or drive.lower() == temp.lower():
             return False            # (a UNC path: a share's locks may be other PCs' too; the same drive: no gain)
-        import ctypes
-        if ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") not in (2, 3):     # DRIVE_REMOVABLE, DRIVE_FIXED
-            return False
+        if _drive_type(drive + "\\") not in (2, 3) or _drive_type(temp + "\\") not in (2, 3):
+            return False            # DRIVE_REMOVABLE, DRIVE_FIXED: both local
         return seek_penalty(drive) is not False
     except Exception:
         return False
@@ -174,29 +396,41 @@ def seek_penalty(path):
 
 def prune_local(max_age_s=LOCAL_KEEP_S):
     """Files in the local folder older than max_age_s removed (left by processes that ended holding them: a held
-    lock is touched every HEARTBEAT_S, a claim lives a tile's decode). Returns how many."""
+    lock is touched every HEARTBEAT_S, a claim lives a tile's decode). Returns how many. Each one's age looked at
+    again and the file removed under its guard (_guard, as take and the DEM mirror's claims take one over): one taken
+    over since the first look is a new holder's, kept (Codex 1672 r1 P2 #2). The guard files are never removed."""
     d = _local_dir()
     n = 0
     if d is None:
         return n
-    now = time.time()
     try:
         shards = os.listdir(d)
     except OSError:
         return n
     for s in shards:
+        if s == GUARDS:
+            continue
         p = os.path.join(d, s)
         try:
-            for name in os.listdir(p):
-                q = os.path.join(p, name)
+            names = os.listdir(p)
+        except OSError:
+            continue
+        for name in names:
+            q = os.path.join(p, name)
+            try:
+                if time.time() - os.stat(q).st_mtime <= max_age_s:
+                    continue
+            except OSError:
+                continue
+            with _guard(q, 0.0) as g:
+                if not g.ok:
+                    continue            # (busy: being taken now; the next start's prune)
                 try:
-                    if now - os.path.getmtime(q) > max_age_s:
+                    if time.time() - os.stat(q).st_mtime > max_age_s:
                         os.remove(q)
                         n += 1
                 except OSError:
                     pass
-        except OSError:
-            pass
     return n
 
 
@@ -265,7 +499,7 @@ def _retry_pending():
         with _guard(lock, 0.0) as g:
             if not g.ok:
                 continue            # (busy: the next round)
-            done = _token(lock) != token or _remove(lock, 0.0)
+            done = _token_at(lock) != token or _remove(lock, 0.0)
         if done:
             with _HELD_LOCK:
                 if _PENDING.get(lock) == token:
@@ -277,7 +511,7 @@ def _touch_held():
     with _HELD_LOCK:
         held = list(_HELD.items())
     for lock, token in held:
-        if _token(lock) != token:   # (taken over meanwhile, or released: not this process's to keep fresh)
+        if _token_at(lock) != token:    # (taken over meanwhile, or released: not this process's to keep fresh)
             continue
         try:
             os.utime(lock)
@@ -291,12 +525,32 @@ GUARD_WAIT_S = 5.0          # s a guard is waited for (polled) before the step i
 
 
 def _guard_path(lock):
-    import hashlib
-    import tempfile
-    user = os.getuid() if hasattr(os, "getuid") else 0
+    """lock's guard file: in the local folder's GUARDS for a lock there (every server on the cache uses that folder,
+    whatever its own temporary folder: _agree), else in the temporary folder."""
     h = hashlib.sha1(os.path.normcase(os.path.abspath(lock)).encode("utf-8", "surrogateescape")).digest()
     shard = int.from_bytes(h[:4], "little") % GUARD_SHARDS
+    d = _LOCAL[0] if _LOCAL[1] else _local_dir()
+    if d is not None and lock.startswith(d + os.sep):
+        return os.path.join(d, GUARDS, f"{shard}.guard")
+    import tempfile
+    user = os.getuid() if hasattr(os, "getuid") else 0
     return os.path.join(tempfile.gettempdir(), f"bnge-xproc-{user}", f"{shard}.guard")
+
+
+def _unlock(fd):
+    """fd's OS lock let go, and fd closed."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def _try_lock(fd):
@@ -351,25 +605,18 @@ class _guard:
 
     def __exit__(self, *exc):
         if self.fd is not None:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    os.lseek(self.fd, 0, os.SEEK_SET)
-                    msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(self.fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            finally:
-                os.close(self.fd)
-                self.fd = None
+            fd, self.fd = self.fd, None
+            _unlock(fd)
         return False
 
 
 def _token(lock):
     """The token written in lock (its taker's), or None (released, being written, or a lock without one)."""
-    lock = where(lock)
+    return _token_at(where(lock))
+
+
+def _token_at(lock):
+    """_token of a lock file already where() it is."""
     try:
         with open(lock, "rb") as fh:
             held = fh.read().split()
@@ -402,6 +649,12 @@ def take(lock, kind="demand"):
     when another process holds it (a stale lock is taken over). Under its guard (_guard; a lock there that is not
     stale is answered without it: once polls take)."""
     work, lock = lock, where(lock)
+    return _take(lock, kind, work if work != lock else None)
+
+
+def _take(lock, kind, work=None):
+    """take of a lock file already where() it is (once's polls: mapped once, Codex 1672 r1 P3 #6); work: the work's
+    path when the lock is not beside it (its folder made as before: its callers write their result there)."""
     try:
         if time.time() - os.path.getmtime(lock) <= STALE_S:
             return False
@@ -409,7 +662,7 @@ def take(lock, kind="demand"):
         pass                                # (none there, or a folder still to make)
     try:
         os.makedirs(os.path.dirname(lock), exist_ok=True)
-        if work != lock:                    # (the work's folder made as before: its callers write their result there)
+        if work is not None:
             os.makedirs(os.path.dirname(work), exist_ok=True)
     except OSError:
         return True
@@ -443,7 +696,11 @@ def take(lock, kind="demand"):
 
 def _holder(lock):
     """(rank, priority, pid or None) of lock's holder, or None (released, or being written)."""
-    lock = where(lock)
+    return _holder_at(where(lock))
+
+
+def _holder_at(lock):
+    """_holder of a lock file already where() it is."""
     try:
         with open(lock, "rb") as fh:
             held = fh.read().split()
@@ -560,25 +817,24 @@ def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_not
             os.makedirs(os.path.dirname(work), exist_ok=True)
         except OSError:
             pass
-    live_note = live_note or os.path.basename(work)     # (the work's name in the log, not the local file's)
     import v2host
     with v2host.blocked():          # (BNE_V2_HOST: a scheduler job waiting here gives its slot back)
         if jobtrace.ON:             # (BNGE_JOBTRACE: the same wait, timed; the lock file is never read for it.
                                     #  It records the work's lock path, so its kinds and cells read as without local locks)
-            return jobtrace.once_wait(lambda _work, *a, **kw: _once_wait(lock, *a, **kw), work, ready, wait_s, kind,
-                                      on_wait, live_s, live_note, patient, trace=trace)
-        return _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
+            return jobtrace.once_wait(lambda _work, *a, **kw: _once_wait(lock, *a, work=work, **kw), work, ready,
+                                      wait_s, kind, on_wait, live_s, live_note, patient, trace=trace)
+        return _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, work=work)
 
 
-def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient):
-    """once() past its first look."""
+def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, work=None):
+    """once() past its first look (lock: where() it is, work: the path once was given)."""
     t0 = time.monotonic()
     waited = False
     holder = seen = None
     pid, recheck = None, 0.0
     warned = False
     while True:
-        if take(lock, kind):
+        if _take(lock, kind):
             got = ready()                   # (written by the process whose lock we just followed)
             if got is not None:
                 release(lock)
@@ -593,8 +849,8 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient):
             now_holder = None
         if now_holder is not None and now_holder[1] > 0 and now_holder != holder:
             holder = now_holder
-            h = _holder(lock)
-            seen = _token(lock)
+            h = _holder_at(lock)
+            seen = _token_at(lock)
             pid, recheck = (h[2] if h is not None else None), time.monotonic() + ALIVE_RECHECK_S
             if h is not None and not alive(h[2]):
                 # its process is gone (the game closed mid-download: the server's processes end with it); the
@@ -631,7 +887,7 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient):
                 # live_s by every waiter, each of its cells)
                 warned = True
                 log.warning("%s: waited %.0f s for process %s, still at it (alive, its lock kept fresh)",
-                            live_note or os.path.basename(lock), time.monotonic() - t0, pid)
+                            live_note or os.path.basename(work or lock), time.monotonic() - t0, pid)
         if waited and _cancelled():
             import pools
             raise pools.Abandoned()
@@ -666,7 +922,7 @@ def release(lock):
     if token is None:
         return
     with _guard(lock) as g:
-        if g.ok and (_token(lock) != token or _remove(lock)):
+        if g.ok and (_token_at(lock) != token or _remove(lock)):
             return
     with _HELD_LOCK:                # (its guard busy, or the remove failed: tried again by the heartbeat thread)
         _PENDING[lock] = token
@@ -681,10 +937,10 @@ def break_dead(lock, seen=None):
     with _guard(lock) as g:
         if not g.ok:
             return False                    # (its guard busy: not now, nothing changed)
-        h = _holder(lock)
+        h = _holder_at(lock)
         if h is None or h[2] is None or alive(h[2]):
             return False
-        if seen is not None and _token(lock) != seen:
+        if seen is not None and _token_at(lock) != seen:
             return False
         return _remove(lock)
 

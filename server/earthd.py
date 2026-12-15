@@ -14683,8 +14683,8 @@ def _local_locks(cache_dir):
         log.warning("lock files: kept in the cache (%s)", e)
         return
     if d:
-        log.info("lock files: in %s (the cache's drive is a hard disk of its own; %s=off keeps them in the cache)",
-                 d, xproc.SWITCH_ENV)
+        log.info("lock files: in %s (the cache's drive is a hard disk of its own, or another server on this cache "
+                 "keeps them there; %s=off on every server of the cache keeps them in the cache)", d, xproc.SWITCH_ENV)
         threading.Thread(target=xproc.prune_local, name="xproc-prune", daemon=True).start()
 
 def run(ap, args):

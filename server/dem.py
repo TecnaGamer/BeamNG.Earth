@@ -1810,7 +1810,11 @@ class Dem:
                 try:
                     if time.time() - os.path.getmtime(path) < CLAIM_STALE_S:
                         return None
-                    os.remove(path)         # (a process that ended mid-tile)
+                    # (a process that ended mid-tile: its age looked at again and the claim removed under its guard,
+                    # as xproc.prune_local removes one, so neither removes a claim the other just made)
+                    with xproc._guard(path, 0.0) as g:
+                        if (g.ok or g.missing) and time.time() - os.path.getmtime(path) >= CLAIM_STALE_S:
+                            os.remove(path)
                 except OSError:
                     pass
             except OSError:

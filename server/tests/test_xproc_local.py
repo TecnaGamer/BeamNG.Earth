@@ -357,6 +357,7 @@ class _Servers:
             p.stdout.close()
             p.stderr.close()
         self.addCleanup(end)
+        self.last_end = end
         line = p.stdout.readline().split()
         if len(line) != 2:
             end()
@@ -417,6 +418,21 @@ class SharedCacheTest(_Servers, unittest.TestCase):
         self.assertEqual(d, "None")
         self.assertIsNone(self.here(self.cache, "on", self.temp_b))
 
+    def test_a_cache_another_pcs_server_used_and_left_is_not_moved(self):
+        """That server ended (its entry kept, marked ended): its PC may come back while this one runs."""
+        d, got = self.server(self.cache, "on", self.temp_a, self.work, host="other-pc")
+        self.assertNotEqual(d, "None")
+        self.last_end()
+        self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+
+    def test_a_server_of_this_pc_that_ended_decides_nothing(self):
+        d, got = self.server(self.cache, "off", self.temp_a, self.work)
+        self.last_end()
+        self.assertIsNotNone(self.here(self.cache, "on", self.temp_b))
+        reg = os.path.join(self.cache, xproc.SERVERS_DIR)
+        self.assertEqual([n for n in os.listdir(reg) if n.endswith(".json")],
+                         [os.path.basename(xproc._SERVER[0])], "the ended server's entry removed, this one's written")
+
 
 class PruneRaceTest(_Local, unittest.TestCase):
     """Codex 1672 r1 P2 #2: prune_local read a day-old lock's age, a worker took the lock over (stale) before the
@@ -462,8 +478,14 @@ class PruneRaceTest(_Local, unittest.TestCase):
         open(q, "w").close()
         t = time.time() - 2 * xproc.LOCAL_KEEP_S
         os.utime(q, (t, t))
+        guard = xproc._guard_path(q)
+        self.assertTrue(guard.startswith(os.path.join(self.local, xproc.GUARDS) + os.sep), guard)
+        with xproc._guard(q):
+            pass
+        os.utime(guard, (t, t))
         self.assertEqual(xproc.prune_local(), 1)
         self.assertFalse(os.path.exists(q))
+        self.assertTrue(os.path.exists(guard), "a guard file is never pruned")
 
 
 @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "a folder denied by its mode")
