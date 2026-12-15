@@ -29,8 +29,10 @@ ground made ~360 lock files a km (dem/locks, mapdata's layer and range-block loc
 before its workers start) and inherited in LOCAL_ENV. Servers sharing a cache agree on it (_agree: each one's choice
 kept in the cache, SERVERS_DIR, its liveness an OS lock it holds while it runs): a server follows the ones already
 running on that cache, whatever its own switch or temporary folder, so a claim is one file for all of them (Codex 1672
-r1 P2 #1). Fail-closed (r2): the locks move only when nothing else runs on the cache, no other PC used it lately and
-its drive is not shared; a server that cannot tell where the others keep theirs does not start (Undecided).
+r1 P2 #1). The locks move only when nothing else runs on the cache, no other PC used it lately and its drive is not
+shared (r2). A server that cannot tell where the others keep theirs keeps its own beside their work, as before, and
+says why in one warning (round 3, the user: fall back loudly); it does not start (Refused) only when it sees a running
+server whose locks are where it cannot use them.
 """
 import hashlib
 import json
@@ -64,7 +66,7 @@ LOCAL_KEEP_S = 86400.0              # s: a file in the local folder older than t
 SERVERS_DIR = "xproc-servers"       # in the cache: each server's choice (_agree), its .live file OS-locked while it runs
 HOSTS_KEEP_S = 30 * 86400.0         # s: a cache another PC's server used within this long moves no locks (_agree)
 DECIDE_WAIT_S = 10.0                # s between "waiting" notes while the cache's decision guard is held by another
-DECIDE_GIVEUP_S = 300.0             # s the guard is waited for in all: then this server does not start (Undecided)
+DECIDE_GIVEUP_S = 300.0             # s the guard is waited for in all: then this server's locks stay beside their work
 GUARDS = "guards"                   # the local folder's guard files (_guard_path), never pruned
 _IS_NT = os.name == "nt"
 # (the folder or None, read from the env yet, the cache root's spellings (real, as given) or None, the folder + sep)
@@ -115,11 +117,12 @@ def where(path):
     return os.path.join(d, h[:2], h[2:18] + "-" + os.path.basename(full)[-60:])
 
 
-class Undecided(RuntimeError):
-    """This server cannot tell where the cache's other servers keep their lock files (the cache's decision guard not
-    had within DECIDE_GIVEUP_S, its server list unreadable, this server's entry not written, a running server's folder
-    that this one cannot use): it does not start, rather than split a claim between two files (Codex 1672 r2 P2 #3,
-    #5). earthd says why."""
+class Refused(RuntimeError):
+    """A server positively running on this cache (its .live lock held) whose readable entry says its lock files are in
+    a folder this one cannot use (another PC's or another user's temporary folder): this server does not start, rather
+    than split every claim with it (Codex 1672 r2 P2 #5). earthd says why. Anything less sure (the registry not made or
+    read, its guard not had, an entry unreadable, a server whose liveness cannot be told, this one's entry not written):
+    the locks stay beside their work, said in one warning (_fall_back)."""
 
 
 def local_locks(cache_dir, mode=None):
@@ -127,7 +130,8 @@ def local_locks(cache_dir, mode=None):
     local folder (returned) or beside their work (None). mode (SWITCH_ENV): on, off, auto: on when the cache is on a
     local drive other than the temporary folder's (a local one too) that is not known to be an SSD (_apart_and_slow).
     The folder is used only when it can be written in (_usable), and the servers already running on this cache decide
-    over this one's switch (_agree). Raises Undecided (LOCAL_ENV left empty) when that cannot be told."""
+    over this one's switch (_agree). Raises Refused (LOCAL_ENV left empty) when a running server's locks are where
+    this one cannot use them."""
     mode = (os.environ.get(SWITCH_ENV) or "auto") if mode is None else mode
     mode = str(mode).strip().lower()
     want = mode in ("1", "on", "yes", "true") or (mode == "auto" and _apart_and_slow(cache_dir))
@@ -194,36 +198,48 @@ def _agree(cache_dir, d):
     1672 r2 P2 #2). Running servers decide: this one follows their folder whatever its own switch or temporary folder
     (only the same PC's, a folder this one can use), so a claim is one file for all of them. Moved only when nothing
     runs on the cache, no other PC's server used it within HOSTS_KEEP_S and its drive is not shared (_shared: a PC that
-    comes later could not see the locks: r2 P2 #5). Anything that cannot be told raises Undecided, never decided alone
-    (the guard is waited for; a listing or an entry that fails: r2 P2 #3). This server's entry written (and its .live
-    locked) before the guard is let go; kept after it ends (another PC's tells the next server there that it used the
-    cache)."""
+    comes later could not see the locks: r2 P2 #5). Anything that cannot be told (the guard waited for in vain, a
+    listing or an entry that fails: r2 P2 #3) keeps the locks beside their work, said once (_fall_back: round 3);
+    only a running server positively seen with its locks where this one cannot use them raises Refused. This
+    server's entry written (and its .live locked) before the guard is let go; kept after it ends (another PC's tells
+    the next server there that it used the cache)."""
     forget_server()
     reg = os.path.join(cache_dir, SERVERS_DIR)
     try:
         os.makedirs(reg, exist_ok=True)
     except OSError as e:
-        raise Undecided(f"the cache's server list {reg} cannot be made ({e})") from e
+        return _fall_back([f"the cache's server list {reg} cannot be made ({e})"])
     end = time.monotonic() + DECIDE_GIVEUP_S
     while True:
         with _Lockfile(os.path.join(reg, "decide.guard"), max(0.0, min(DECIDE_WAIT_S, end - time.monotonic()))) as g:
             if g.err is not None:
-                raise Undecided(f"the cache's decision guard in {reg} cannot be opened ({g.err})")
+                return _fall_back([f"the cache's decision guard in {reg} cannot be opened ({g.err})"])
             if g.ok:
                 return _decide(reg, cache_dir, d)
         if time.monotonic() >= end:
-            raise Undecided(f"another server has been deciding where the lock files of this cache go for over "
-                            f"{DECIDE_GIVEUP_S:.0f} s ({reg}/decide.guard held): stop it, then start this one again")
-        log.warning("lock files: waiting for another server deciding where this cache's lock files go (%s)", reg)
+            return _fall_back([f"another server has been deciding where the lock files of this cache go for over "
+                               f"{DECIDE_GIVEUP_S:.0f} s ({reg}/decide.guard held); this server's entry is not "
+                               f"written, so the next server will not see it"])
+        log.info("lock files: waiting for another server deciding where this cache's lock files go (%s)", reg)
+
+
+def _fall_back(why):
+    """None (the locks beside their work, as before local locks), said in one warning with every reason (round 3)."""
+    log.warning("lock files: kept beside their work in the cache, because %s. Where this cache's other servers keep "
+                "theirs cannot be told: if one of them moved its lock files, both servers may at times do the same "
+                "work. %s=off on every server of this cache keeps them all in the cache", "; ".join(why), SWITCH_ENV)
+    return None
 
 
 def _decide(reg, cache_dir, d):
     """_agree under the guard."""
     me, pid = _host(), os.getpid()
+    why = []                            # (what cannot be told: the locks stay beside their work, said once)
     try:
         names = os.listdir(reg)
     except OSError as e:
-        raise Undecided(f"the cache's server list {reg} cannot be read ({e})") from e
+        names = []
+        why.append(f"the cache's server list {reg} cannot be read ({e})")
     live, others, now = [], False, time.time()
     for name in sorted(names):
         if not name.endswith(".json"):
@@ -243,9 +259,10 @@ def _decide(reg, cache_dir, d):
             if state is False:
                 others = True           # (a dead one's that cannot be read: maybe another PC's, moves nothing)
                 continue
-            raise Undecided(f"a running server's entry {p} cannot be read ({err})") from err
-        if state is not False:          # (None: cannot be told, counted as running)
-            live.append((host, their))
+            why.append(f"a running server's entry {p} cannot be read ({err})")
+            continue
+        if state is not False:          # (None: cannot be told, counted as running; refused for only when True)
+            live.append((host, their, state is True))
         elif host != me:
             if age > HOSTS_KEEP_S:
                 _unlink(p)
@@ -256,24 +273,32 @@ def _decide(reg, cache_dir, d):
             _unlink(p)                  # (a server of this PC that ended)
             _unlink(p[:-5] + ".live")
     if live:
-        dirs = {their for _, their in live}
-        hosts = ", ".join(sorted({h for h, _ in live}))
+        apart = [(h, t, sure) for h, t, sure in live if t != "" and not (
+            h == me and _ours(t) and _usable(t, quiet=True))]
+        for h, t, sure in apart:
+            if sure:
+                raise Refused(f"a server already running on this cache ({h}) keeps its lock files in {t}, where this "
+                              f"one cannot use them: stop it, or start it with {SWITCH_ENV}=off, then start this "
+                              f"one again")
+        for h, t, _ in apart:
+            why.append(f"a server on this cache ({h}) that may be running keeps its lock files in {t}, where this one "
+                       f"cannot use them")
+        dirs = {t for _, t, _ in live}
         if len(dirs) > 1:
-            raise Undecided(f"the servers running on this cache ({hosts}) keep their lock files in different places "
-                            f"({', '.join(sorted(repr(x) for x in dirs))}): stop them, then start again")
-        theirs = dirs.pop()
+            why.append(f"the servers running on this cache ({', '.join(sorted({h for h, _, _ in live}))}) keep their "
+                       f"lock files in different places ({', '.join(sorted(repr(x) for x in dirs))})")
+    if why:
+        d = None
+    elif live:
+        theirs = live[0][1]
         if theirs == "":
             if d:
                 log.info("lock files: kept in the cache, as the server already running on it keeps them")
             d = None
-        elif all(h == me for h, _ in live) and _ours(theirs) and _usable(theirs, quiet=True):
+        else:
             if d != theirs:
                 log.info("lock files: in %s, as the server already running on this cache keeps them", theirs)
             d = theirs
-        else:
-            raise Undecided(f"a server already running on this cache ({hosts}) keeps its lock files in {theirs}, where "
-                            f"this one cannot use them: stop it, or start it with {SWITCH_ENV}=off, then start this "
-                            f"one again")
     elif d and others:
         log.info("lock files: kept in the cache (a server of another PC used it within %d days)",
                  HOSTS_KEEP_S // 86400)
@@ -281,8 +306,10 @@ def _decide(reg, cache_dir, d):
     elif d and _shared(cache_dir):
         log.info("lock files: kept in the cache (its drive is shared with other PCs, or that cannot be told)")
         d = None
-    _publish(reg, me, pid, d)
-    return d
+    err = _publish(reg, me, pid, d)
+    if err:
+        why.append(err)
+    return _fall_back(why) if why else d
 
 
 def _ours(d):
@@ -309,25 +336,27 @@ def _live(path):
 
 
 def _publish(reg, me, pid, d):
-    """This server's entry written and its .live file locked for its life (_SERVER), or Undecided: a server the next
-    one cannot see splits from it, whatever it decided (Codex 1672 r2 P2 #3)."""
+    """This server's entry written and its .live file locked for its life (_SERVER): None. Else why not (the caller
+    keeps the locks beside their work: a server the next one cannot see would split from it if they moved, Codex
+    1672 r2 P2 #3)."""
     base = os.path.join(reg, re.sub(r"[^A-Za-z0-9_.-]", "_", me) + f"-{pid}")
     try:
         fd = os.open(base + ".live", os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
     except OSError as e:
-        raise Undecided(f"this server's entry in {reg} cannot be made ({e})") from e
+        return f"this server's entry in {reg} cannot be made ({e}), so the next server will not see it"
     if not _try_lock(fd):
         os.close(fd)
-        raise Undecided(f"this server's entry in {reg} cannot be locked")
+        return f"this server's entry in {reg} cannot be locked, so the next server will not see it"
     for i in range(3):
         if _write_entry(base + ".json", {"host": me, "pid": pid, "dir": d or ""}):
             break
         time.sleep(0.1 * (i + 1))       # (a scanner holding the new file a moment, on Windows)
     else:
         _unlock(fd)
-        raise Undecided(f"this server's entry in {reg} cannot be written")
+        return f"this server's entry in {reg} cannot be written, so the next server will not see it"
     _SERVER[:] = [base + ".json", fd, os.getpid()]
     _at_exit()
+    return None
 
 
 def _write_entry(path, entry):

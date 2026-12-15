@@ -14676,11 +14676,12 @@ def main():
 def _local_locks(ap, cache_dir):
     """The cross-process lock and claim files off a cache on a hard disk of its own (xproc.local_locks), said once
     in the log; the ones dead processes left there pruned in the background. Where the cache's other servers keep
-    theirs cannot be told (xproc.Undecided): this server does not start, rather than take claims they cannot see."""
+    theirs cannot be told: beside their work, said in a warning (xproc._fall_back). A running server seen keeping
+    theirs where this one cannot use them (xproc.Refused): this server does not start, rather than split every claim."""
     import xproc
     try:
         d = xproc.local_locks(cache_dir)
-    except xproc.Undecided as e:
+    except xproc.Refused as e:
         log.error("lock files: %s", e)
         ap.error(f"lock files: {e}")
     except Exception as e:          # (beside their work then, as before)
