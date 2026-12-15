@@ -91,14 +91,18 @@ COLUMNS = {
     "osm_surface": "surface",
     "osm_oneway": "oneway",
     "osm_layer": "TRY_CAST(layer AS INTEGER)",
+    # a bridge's kind (bridge=covered, movable, boardwalk...: footbridges.parts' light span only on a plain "yes")
+    "osm_bridge": "bridge",
     "name": "name",
     "osm_highway": "CASE WHEN highway IN ('construction', 'proposed') THEN highway END",
     "lane_hw": "CASE WHEN highway IN ('motorway', 'trunk', 'motorway_link', 'trunk_link') THEN highway END",
     "bx0": "bbox.xmin", "by0": "bbox.ymin", "bx1": "bbox.xmax", "by1": "bbox.ymax",
 }
-TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw"}
+TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw",
+                "osm_bridge"}
 EXACT32 = {"bx0", "by0", "bx1", "by1", "lanes", "osm_layer"}
-USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name"}
+USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name",
+        "bridge"}
 UNBUILT = ("construction", "proposed")
 RACEWAY_COLUMNS = ("id", "highway", "name", "surface", "width", "lanes", "layer", "bridge", "tunnel", "oneway")
 # ---------------------------------------------------------------------------------------------------------------------
