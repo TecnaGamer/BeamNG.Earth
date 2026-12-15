@@ -29,10 +29,15 @@ def simulate(lanes, script, slots=2, until=None, on_done=None):
     lane, seconds, tag)]. Returns {name: (start, how, n)} (n: the start's rank). Asserts work conservation at every event (no slot idle while a
     job waits, but a soon or low job inside its grace: lanes.grace_s, tq528 D6 R1; the clock then wakes at
     lanes.due) and the soon lane's bound (one soon job running at once while normal jobs wait). on_done(name, t):
-    script events a finished job adds (a tracker that submits another tile when one comes back)."""
+    script events a finished job adds (a tracker that submits another tile when one comes back). An event of lane
+    "cancel" cancels the queued job name at t (its future cancelled while it waits: lanes.dead true for it from then,
+    pick's alive false when it reaches it)."""
     events = sorted(script, key=lambda e: e[0])
     running = []                # [(finish t, name, how)]
     starts = {}
+    cancelled = set()
+    if any(e[2] == "cancel" for e in events):
+        lanes.dead = lambda it: it[0] in cancelled      # (the roads-first pool's: fut.cancelled(), notifying nothing)
     i, now = 0, 0.0
     while i < len(events) or running or not lanes.empty():
         nxt = [running[0][0]] if running else []
@@ -52,10 +57,13 @@ def simulate(lanes, script, slots=2, until=None, on_done=None):
                 events[i:] = sorted(events[i:] + list(on_done(_n, now)), key=lambda e: e[0])
         while i < len(events) and events[i][0] <= now:
             t, name, lane, dur, tag = events[i]
-            lanes.put((name, dur), lane, t, tag)
+            if lane == "cancel":
+                cancelled.add(name)
+            else:
+                lanes.put((name, dur), lane, t, tag)
             i += 1
         while len(running) < slots:
-            got = lanes.pick(now)
+            got = lanes.pick(now, alive=(lambda it: it[0] not in cancelled) if cancelled else None)
             if got is None:
                 break
             (name, dur), how = got
@@ -418,6 +426,75 @@ class RoadsFirstLanesTest(unittest.TestCase):
             self.assertEqual(s, q, f"{name} waited for a slot")
         self.assertEqual(st["tree000"][0], 1.0, "the first trees batch still ahead of the prebuild")
 
+    def t10_cancel_script(self, cycles):
+        """T10's script, plus in each of the first `cycles` cycles a normal job queued at 10 k + 0.2 s (every slot
+        busy) and cancelled at 10 k + 0.5 s, before the trees batch running then ends (Codex D6 r2 P2)."""
+        script = [(0.0, "n0_0", N, 1.0, None)] + [(0.0, f"n0_{j}", N, 10.0, None) for j in (1, 2, 3)]
+        script += [(0.01, "pre", L, 1.0, None), (0.1, "tree000", S, 10.0, 1)]
+        for k in range(1, 101):
+            script += [(10.0 * k, f"n{k}_{j}", N, 10.0, None) for j in (1, 2, 3)]
+            script.append((10.0 * k + 0.1, f"tree{k:03d}", S, 10.0, 1))
+            if k <= cycles:
+                script += [(10.0 * k + 0.2, f"c{k:03d}", N, 10.0, None),
+                           (10.0 * k + 0.5, f"c{k:03d}", "cancel", 0.0, None)]
+        return script
+
+    def test_t10_cancelled_normal_does_not_suppress_the_low_turn(self):
+        """T10, cancellation variant (Codex D6 r2 P2): a normal job queued at 10.2 s and cancelled at 10.5 s, before
+        tree000 ends at 11 s. Its dead entry is no normal job waiting: the prebuild still starts at 11 s (one trees
+        batch over it), how LOW; the cancelled job never starts; every live normal job at its queue time. Before: the
+        dead head counted as a waiting road, tree001 went at 11 s and the prebuild at 21 s."""
+        script = self.t10_cancel_script(1)
+        st = simulate(roads_first(), script, slots=4)
+        self.assertEqual(st["pre"][:2], (11.0, L), "a cancelled normal job held off the low turn")
+        self.assertNotIn("c001", st)
+        self.assertEqual(st["tree000"][0], 1.0)
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+
+    def test_t10_cancelled_normal_every_cycle(self):
+        """The same with a cancelled normal job in each of the 100 cycles (before: the prebuild at 1010 s)."""
+        script = self.t10_cancel_script(100)
+        st = simulate(roads_first(), script, slots=4)
+        self.assertEqual(st["pre"][:2], (11.0, L), "cancelled normal jobs starved the prebuild")
+        self.assertFalse([n for n in st if n.startswith("c")], "a cancelled job started")
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+
+    def test_dead_soon_and_low_heads(self):
+        """Cancelled heads in the soon and low lanes: popped when their lane is chosen (alive false), as before; a
+        dead soon or low head starts nothing and the live job behind it goes in its place."""
+        G = smallorder.GRACE_S
+        dead = {"treeX", "preX"}      # (each lane's head)
+        lanes = roads_first()
+        lanes.dead = lambda it: it in dead
+        for name, lane in (("treeX", S), ("tree", S), ("preX", L), ("pre", L)):
+            lanes.put(name, lane, 0.0, 1 if lane == S else None)
+        seen = []
+        alive = lambda it: seen.append(it) or it not in dead     # noqa: E731
+        self.assertEqual(lanes.pick(G, alive), ("tree", "soon"))
+        self.assertEqual(seen, ["treeX", "tree"])
+        self.assertEqual(lanes.pick(G, alive), ("pre", L))
+        self.assertEqual(seen, ["treeX", "tree", "preX", "pre"])
+        self.assertTrue(lanes.empty())
+
+    def test_dead_normal_head_notified_once_live_one_kept(self):
+        """A dead normal head is taken out through alive (notified: set_running_or_notify_cancel in the pool) before
+        the rules are read, once; a live normal job behind it still counts as waiting (a soon job does not jump it
+        before SOON_EVERY normal starts)."""
+        G = smallorder.GRACE_S
+        lanes = roads_first()
+        lanes.dead = lambda it: it == "roadX"
+        lanes.put("tree", S, 0.0, 1)
+        lanes.put("roadX", N, 0.1)
+        lanes.put("road", N, 0.2)
+        seen = []
+        alive = lambda it: seen.append(it) or it != "roadX"     # noqa: E731
+        self.assertEqual(lanes.pick(G, alive), ("road", N))
+        self.assertEqual(seen, ["roadX", "road"])
+        self.assertEqual(lanes.pick(G, alive), ("tree", "soon"))
+        self.assertEqual(seen, ["roadX", "road", "tree"])
+
     def test_t6_cancel_during_grace(self):
         """T6: a trees batch cancelled inside its grace is never started nor counted (dropped when due); a teleport
         drops a left anchor's batches queued in grace."""
@@ -645,6 +722,16 @@ class RoadsFirstPoolTest(unittest.TestCase):
     def test_t10_pool_trees_never_starve_an_older_low_job(self):
         """T10 in the real dispatch loops (4 fake slots, a fake clock): T10's pattern for 5 cycles: the prebuild
         starts after at most one trees batch (before: never while the cycles go on)."""
+        self.t10_pool(cancel=False)
+
+    def test_t10_pool_cancelled_normal_does_not_suppress_the_low_turn(self):
+        """T10's cancellation variant in the real dispatch loops (Codex D6 r2 P2): each cycle a road tile submitted at
+        10 k + 0.2 s (every slot busy) is cancelled (earthd's abandon: fut.cancel() in pools.result_running) before
+        the running trees batch ends. The prebuild still goes right after tree0 (before: never in 5 cycles); the
+        cancelled jobs never run, their futures cancelled; nothing left in flight."""
+        self.t10_pool(cancel=True)
+
+    def t10_pool(self, cancel):
         t = [0.0]
         p = self.make(lambda: t[0], n=4)
         lock, started, gates = threading.Lock(), [], {}
@@ -671,6 +758,7 @@ class RoadsFirstPoolTest(unittest.TestCase):
             for g in list(gates.values()):
                 g.set()
         self.addCleanup(cleanup)        # (before the pool's shutdown: cleanups run last in, first out)
+        dead = []
         for j in range(4):
             add(f"n0_{j}", p.submit, job, f"n0_{j}")
         for j in range(4):
@@ -693,6 +781,11 @@ class RoadsFirstPoolTest(unittest.TestCase):
                 until(f"n{k}_{j}")
             t[0] = 10.0 * k + 0.1
             add(f"tree{k}", p.submit_soon_lazy, job, lambda k=k: ((f"tree{k}",), {}), tag=1)
+            if cancel:
+                t[0] = 10.0 * k + 0.2
+                dead.append(add(f"c{k}", p.submit, job, f"c{k}"))
+                t[0] = 10.0 * k + 0.5
+                self.assertTrue(dead[-1].cancel(), "every slot busy: the road tile still queued")
             t[0] = 10.0 * k + 1.0
             gates[f"tree{k - 1}"].set()
             until(f"tree{k}")
@@ -701,6 +794,11 @@ class RoadsFirstPoolTest(unittest.TestCase):
         self.assertIn("pre", order, "the prebuild starved behind 5 trees batches")
         self.assertLess(order.index("tree0"), order.index("pre"), order)
         self.assertLess(order.index("pre"), order.index("tree1"), order)
+        if cancel:
+            self.assertFalse([n for n in order if n.startswith("c")], order)
+            self.assertTrue(all(f.cancelled() for f in dead))
+            with p._queue_cv:
+                self.assertFalse(p.lanes.queued(N), "a cancelled road tile still queued after the next starts")
 
     def test_t8_no_far_lane(self):
         """T8: submit_far is None on the roads-first pool (earthd.build_far_geo falls back to submit, as dev)."""
