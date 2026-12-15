@@ -398,6 +398,26 @@ class RoadsFirstLanesTest(unittest.TestCase):
         self.assertGreaterEqual(st["pre"][0], last_road)
         self.assertEqual(st["pre"][1], L)
 
+    def test_t10_trees_never_starve_an_older_low_job(self):
+        """T10 (Codex D6 r1 P2): 4 slots start normal jobs of 1, 10, 10, 10 s; a stale prebuild (low) queued at 0.01 s,
+        a 10 s trees batch at 0.1 s; every 10 s 3 more normal jobs refill the slots and another trees batch is queued.
+        Dev's SlotPool (trees and prebuilds one FIFO after the normal jobs) starts the prebuild at 1 s; roads-first
+        lets at most one trees batch start over it (no normal job waiting), then the prebuild goes next. The normal
+        jobs still take their slots at their queue time (normal over everything)."""
+        script = [(0.0, "n0_0", N, 1.0, None)] + [(0.0, f"n0_{j}", N, 10.0, None) for j in (1, 2, 3)]
+        script += [(0.01, "pre", L, 1.0, None), (0.1, "tree000", S, 10.0, 1)]
+        for k in range(1, 101):
+            script += [(10.0 * k, f"n{k}_{j}", N, 10.0, None) for j in (1, 2, 3)]
+            script.append((10.0 * k + 0.1, f"tree{k:03d}", S, 10.0, 1))
+        dev = [(t, n, L if lane == S else lane, d, tag) for t, n, lane, d, tag in script]
+        self.assertEqual(simulate(smallorder.Lanes(age_s=float("inf")), dev, slots=4)["pre"][0], 1.0)
+        st = simulate(roads_first(), script, slots=4)
+        self.assertLessEqual(st["pre"][0], 1.0 + 10.0, "the prebuild waited more than one trees batch")
+        self.assertEqual(st["pre"][1], L)
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+        self.assertEqual(st["tree000"][0], 1.0, "the first trees batch still ahead of the prebuild")
+
     def test_t6_cancel_during_grace(self):
         """T6: a trees batch cancelled inside its grace is never started nor counted (dropped when due); a teleport
         drops a left anchor's batches queued in grace."""
@@ -621,6 +641,66 @@ class RoadsFirstPoolTest(unittest.TestCase):
         q = [p.submit_soon_lazy(abs, lambda: ((-1,), {}), tag=1), p.submit_low(abs, -2)]
         p.shutdown(wait=True)
         self.assertEqual([f.result(timeout=0) for f in q], [1, 2])
+
+    def test_t10_pool_trees_never_starve_an_older_low_job(self):
+        """T10 in the real dispatch loops (4 fake slots, a fake clock): T10's pattern for 5 cycles: the prebuild
+        starts after at most one trees batch (before: never while the cycles go on)."""
+        t = [0.0]
+        p = self.make(lambda: t[0], n=4)
+        lock, started, gates = threading.Lock(), [], {}
+
+        def job(name):
+            with lock:
+                started.append(name)
+            gates[name].wait(30)
+            return name
+
+        def until(name):
+            for _ in range(1000):
+                with lock:
+                    if name in started:
+                        return
+                threading.Event().wait(0.01)
+            self.fail(f"{name} never started: {started}")
+
+        def add(name, submit, *a, **k):
+            gates[name] = threading.Event()
+            return submit(*a, **k)
+
+        def cleanup():
+            for g in list(gates.values()):
+                g.set()
+        self.addCleanup(cleanup)        # (before the pool's shutdown: cleanups run last in, first out)
+        for j in range(4):
+            add(f"n0_{j}", p.submit, job, f"n0_{j}")
+        for j in range(4):
+            until(f"n0_{j}")
+        t[0] = 0.01
+        add("pre", p.submit_low, job, "pre")
+        gates["pre"].set()              # (the prebuild returns at once)
+        t[0] = 0.1
+        add("tree0", p.submit_soon_lazy, job, lambda: (("tree0",), {}), tag=1)
+        t[0] = 1.0
+        gates["n0_0"].set()
+        until("tree0")
+        for k in range(1, 6):
+            t[0] = 10.0 * k
+            for j in (1, 2, 3):         # (queued first: the freed slots take them, normal over everything)
+                add(f"n{k}_{j}", p.submit, job, f"n{k}_{j}")
+            for j in (1, 2, 3):
+                gates[f"n{k - 1}_{j}"].set()
+            for j in (1, 2, 3):
+                until(f"n{k}_{j}")
+            t[0] = 10.0 * k + 0.1
+            add(f"tree{k}", p.submit_soon_lazy, job, lambda k=k: ((f"tree{k}",), {}), tag=1)
+            t[0] = 10.0 * k + 1.0
+            gates[f"tree{k - 1}"].set()
+            until(f"tree{k}")
+        with lock:
+            order = list(started)
+        self.assertIn("pre", order, "the prebuild starved behind 5 trees batches")
+        self.assertLess(order.index("tree0"), order.index("pre"), order)
+        self.assertLess(order.index("pre"), order.index("tree1"), order)
 
     def test_t8_no_far_lane(self):
         """T8: submit_far is None on the roads-first pool (earthd.build_far_geo falls back to submit, as dev)."""
