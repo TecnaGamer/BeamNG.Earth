@@ -34,6 +34,7 @@ shared (r2). A server that cannot tell where the others keep theirs keeps its ow
 says why in one warning (round 3, the user: fall back loudly); it does not start (Refused) only when it sees a running
 server whose locks are where it cannot use them.
 """
+import errno
 import hashlib
 import json
 import logging
@@ -137,8 +138,8 @@ def local_locks(cache_dir, mode=None):
     want = mode in ("1", "on", "yes", "true") or (mode == "auto" and _apart_and_slow(cache_dir))
     os.environ[LOCAL_ENV] = os.environ[ROOT_ENV] = ""
     _LOCAL[1] = False
-    d = _usable(_local_folder()) if want else None
-    d = _agree(cache_dir, d)
+    d, unusable = _usable_why(_local_folder()) if want else (None, None)
+    d = _agree(cache_dir, d, unusable)
     os.environ[LOCAL_ENV] = d or ""
     os.environ[ROOT_ENV] = _norm(cache_dir) if d else ""
     _LOCAL[1] = False
@@ -159,10 +160,23 @@ def _probe(folder):
 
 
 def _usable(d, quiet=False):
-    """d (made when missing) when every file take() makes there can be made, else None, said loudly: a file made and
+    """_usable_why's folder, its reason said loudly unless quiet."""
+    d, why = _usable_why(d)
+    if why and not quiet:
+        _say_unusable(why)
+    return d
+
+
+def _say_unusable(why):
+    log.warning("lock files: %s: they stay beside their work in the cache", why)
+
+
+def _usable_why(d):
+    """(d, None) with d (made when missing) when every file take() makes there can be made, else None, said loudly: a file made and
     removed in d, in its GUARDS folder and in every shard folder already there, and every guard file there opened for
     writing (an existing folder this user may not write in kept every lock unmade, take: unlocked, and the DEM mirror
-    unwritten: Codex 1672 r1 P2 #3, r2 P2 #4). A shard's name that is not a folder of its own (a link): not used."""
+    unwritten: Codex 1672 r1 P2 #3, r2 P2 #4), else (None, why). A shard's name that is not a folder of its own (a
+    link): not used. A name the OS cannot take (an embedded NUL) raises ValueError."""
     try:
         guards = os.path.join(d, GUARDS)
         os.makedirs(guards, exist_ok=True)
@@ -176,11 +190,9 @@ def _usable(d, quiet=False):
         for e in os.scandir(guards):
             if e.name.endswith(".guard"):
                 os.close(os.open(e.path, os.O_RDWR | getattr(os, "O_BINARY", 0)))
-        return os.path.normpath(d)
+        return os.path.normpath(d), None
     except OSError as e:
-        if not quiet:
-            log.warning("lock files: %s cannot be written in (%s): they stay beside their work in the cache", d, e)
-        return None
+        return None, f"{d} cannot be written in ({e})"
 
 
 def _host():
@@ -191,7 +203,7 @@ _SERVER = [None, None, None]        # this process's entry in its cache's SERVER
                                     # file's OS lock (its liveness), the pid that took it (a forked child never lets go)
 
 
-def _agree(cache_dir, d):
+def _agree(cache_dir, d, unusable=None):
     """The local folder this server uses (d: its own choice, or None), decided under the cache's own guard (an OS lock
     in SERVERS_DIR) with every server of the cache seen: each one holds an OS lock on its entry's .live file while it
     runs (_live: a missed refresh, a suspend or a reused pid never hides a running server or keeps a dead one: Codex
@@ -202,22 +214,26 @@ def _agree(cache_dir, d):
     listing or an entry that fails: r2 P2 #3) keeps the locks beside their work, said once (_fall_back: round 3);
     only a running server positively seen with its locks where this one cannot use them raises Refused. This
     server's entry written (and its .live locked) before the guard is let go; kept after it ends (another PC's tells
-    the next server there that it used the cache)."""
+    the next server there that it used the cache). unusable: why this server's own folder cannot be used, said in
+    the same warning when it falls back (one warning, Codex 1672 r3 P3), else on its own."""
     forget_server()
     reg = os.path.join(cache_dir, SERVERS_DIR)
+
+    def fall(why):
+        return _fall_back(why + ([f"this server's own folder for them, {unusable}"] if unusable else []))
     try:
         os.makedirs(reg, exist_ok=True)
     except OSError as e:
-        return _fall_back([f"the cache's server list {reg} cannot be made ({e})"])
+        return fall([f"the cache's server list {reg} cannot be made ({e})"])
     end = time.monotonic() + DECIDE_GIVEUP_S
     while True:
         with _Lockfile(os.path.join(reg, "decide.guard"), max(0.0, min(DECIDE_WAIT_S, end - time.monotonic()))) as g:
             if g.err is not None:
-                return _fall_back([f"the cache's decision guard in {reg} cannot be opened ({g.err})"])
+                return fall([f"the cache's decision guard in {reg} cannot be {g.what} ({g.err})"])
             if g.ok:
-                return _decide(reg, cache_dir, d)
+                return _decide(reg, cache_dir, d, unusable)
         if time.monotonic() >= end:
-            return _fall_back([f"another server has been deciding where the lock files of this cache go for over "
+            return fall([f"another server has been deciding where the lock files of this cache go for over "
                                f"{DECIDE_GIVEUP_S:.0f} s ({reg}/decide.guard held); this server's entry is not "
                                f"written, so the next server will not see it"])
         log.info("lock files: waiting for another server deciding where this cache's lock files go (%s)", reg)
@@ -231,8 +247,10 @@ def _fall_back(why):
     return None
 
 
-def _decide(reg, cache_dir, d):
-    """_agree under the guard."""
+def _decide(reg, cache_dir, d, unusable=None):
+    """_agree under the guard. Every server named in the list is looked at, by its .live file as well as its .json: a
+    running one (its .live held, or that cannot be told) whose entry is missing, or gone between the listing and the
+    look, cannot be placed, so it is a doubt (Codex 1672 r3 P2 #2), never a server forgotten."""
     me, pid = _host(), os.getpid()
     why = []                            # (what cannot be told: the locks stay beside their work, said once)
     try:
@@ -240,12 +258,11 @@ def _decide(reg, cache_dir, d):
     except OSError as e:
         names = []
         why.append(f"the cache's server list {reg} cannot be read ({e})")
+    bases = sorted({n[:-5] for n in names if n.endswith((".json", ".live")) and len(n) > 5})
     live, others, now = [], False, time.time()
-    for name in sorted(names):
-        if not name.endswith(".json"):
-            continue
-        p = os.path.join(reg, name)
-        state = _live(p[:-5] + ".live")
+    for base in bases:
+        p = os.path.join(reg, base + ".json")
+        state = _live(os.path.join(reg, base + ".live"))
         try:
             age = now - os.stat(p).st_mtime
             with open(p, encoding="utf-8") as fh:
@@ -254,7 +271,9 @@ def _decide(reg, cache_dir, d):
             if not isinstance(their, str):
                 raise ValueError("no folder")
         except FileNotFoundError:
-            continue
+            if state is not False:      # (running, or cannot be told: where its locks are is not known)
+                why.append(f"a running server's entry {p} cannot be found")
+            continue                    # (else a .live left by a server that never wrote its entry: nothing)
         except (OSError, ValueError, AttributeError) as err:
             if state is False:
                 others = True           # (a dead one's that cannot be read: maybe another PC's, moves nothing)
@@ -273,8 +292,17 @@ def _decide(reg, cache_dir, d):
             _unlink(p)                  # (a server of this PC that ended)
             _unlink(p[:-5] + ".live")
     if live:
-        apart = [(h, t, sure) for h, t, sure in live if t != "" and not (
-            h == me and _ours(t) and _usable(t, quiet=True))]
+        apart = []
+        for h, t, sure in live:
+            if t == "":
+                continue
+            try:
+                ok = h == me and _ours(t) and _usable(t, quiet=True)
+            except ValueError as err:   # (a name the OS cannot take, an embedded NUL: that entry is a doubt, and a
+                why.append(f"a running server's entry ({h}) names a folder that cannot be used ({err})")
+                continue                # positive refusal for another one below still wins: Codex 1672 r3 P3)
+            if not ok:
+                apart.append((h, t, sure))
         for h, t, sure in apart:
             if sure:
                 raise Refused(f"a server already running on this cache ({h}) keeps its lock files in {t}, where this "
@@ -309,7 +337,11 @@ def _decide(reg, cache_dir, d):
     err = _publish(reg, me, pid, d)
     if err:
         why.append(err)
-    return _fall_back(why) if why else d
+    if why:
+        return _fall_back(why + ([f"this server's own folder for them, {unusable}"] if unusable else []))
+    if unusable and d is None:
+        _say_unusable(unusable)
+    return d
 
 
 def _ours(d):
@@ -321,14 +353,21 @@ def _ours(d):
 
 def _live(path):
     """Does the server whose .live file this is still run? True: its OS lock is held; False: not held (or no such
-    file: it ended, or never started); None: cannot be told (counted as running)."""
+    file: it ended, or never started); None: cannot be told (counted as running): the file not opened, or the lock try
+    failed other than by contention (_lock_nb: ENOLCK, EIO... on a stopped server's file is no sign it runs, Codex
+    1672 r3 P2 #1)."""
     try:
         fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     except FileNotFoundError:
         return False
     except OSError:
         return None
-    if _try_lock(fd):
+    try:
+        got = _lock_nb(fd)
+    except OSError:
+        os.close(fd)
+        return None
+    if got:
         _unlock(fd)                     # (closes fd)
         return False
     os.close(fd)
@@ -401,10 +440,10 @@ def _at_exit():
 
 class _Lockfile:
     """An OS lock on path, polled up to wait_s (ok: held). Not had: ok False (busy past wait_s), err set (the file
-    cannot be opened)."""
+    cannot be opened, or its lock try fails other than by contention: _lock_nb)."""
 
     def __init__(self, path, wait_s):
-        self.path, self.wait_s, self.fd, self.ok, self.err = path, wait_s, None, False, None
+        self.path, self.wait_s, self.fd, self.ok, self.err, self.what = path, wait_s, None, False, None, "opened"
 
     def __enter__(self):
         try:
@@ -413,7 +452,14 @@ class _Lockfile:
             self.err = e
             return self
         end = time.monotonic() + self.wait_s
-        while not _try_lock(fd):
+        while True:
+            try:
+                if _lock_nb(fd):
+                    break
+            except OSError as e:        # (no lock there at all: not another holder, nothing to wait for)
+                os.close(fd)
+                self.err, self.what = e, "locked"
+                return self
             if time.monotonic() >= end:
                 os.close(fd)
                 return self
@@ -733,7 +779,22 @@ def _unlock(fd):
 
 
 def _try_lock(fd):
-    """One non-blocking try at fd's OS lock: True when held now."""
+    """One non-blocking try at fd's OS lock: True when held now (False: busy, or the try failed)."""
+    try:
+        return _lock_nb(fd)
+    except OSError:
+        return False
+
+
+# errno of a non-blocking lock try that another holder refused: flock's EWOULDBLOCK (EAGAIN; EACCES as fcntl's own
+# locks give on some file systems); msvcrt.locking's LK_NBLCK says a lock violation with EACCES (the CRT's _locking)
+_BUSY = frozenset((errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES))
+
+
+def _lock_nb(fd):
+    """One non-blocking try at fd's OS lock: True held now, False held by another (contention). Any other failure of
+    the lock call (ENOLCK on a file system without locks, EIO, EBADF...) raises OSError: it tells nothing of another
+    holder (Codex 1672 r3 P2 #1)."""
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -743,8 +804,10 @@ def _try_lock(fd):
             import fcntl
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
-    except OSError:
-        return False
+    except OSError as e:
+        if e.errno in _BUSY:
+            return False
+        raise
 
 
 class _guard:
