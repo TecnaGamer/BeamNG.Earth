@@ -3554,9 +3554,9 @@ local function onUpdate(dtReal, dtSim)
       t = mark('foci', t)
       ok, err = pcall(terrainpatch.update, dtReal, st.anchorId, collisionfoci.last, st.player, pb, net.send)
       if not ok then fociBroken = true; log('E', 'beamngEarth', 'terrain patches: ' .. tostring(err)) end
-      ok, err = pcall(require('beamngEarth/spaceclouds').update, dtReal, st.anchor, st.anchorId, net.send)
+      ok, err = pcall((M._spaceclouds or M._lazy('spaceclouds')).update, dtReal, st.anchor, st.anchorId, net.send)
       if not ok then log('E', 'beamngEarth', 'space clouds: ' .. tostring(err)) end
-      ok, err = pcall(require('beamngEarth/globe').update, dtReal, st.anchor, st.anchorId, net.send)
+      ok, err = pcall((M._globe or M._lazy('globe')).update, dtReal, st.anchor, st.anchorId, net.send)
       if not ok then log('E', 'beamngEarth', 'globe: ' .. tostring(err)) end
       ok, err = pcall(farcars.update, dtReal)
       if not ok then fociBroken = true; log('E', 'beamngEarth', 'far cars: ' .. tostring(err)) end
@@ -3571,12 +3571,12 @@ local function onUpdate(dtReal, dtSim)
     navgraph.update(st.anchorId, pb, gov)
     t = mark('navgraph', t)
     do
-      local ok, err = pcall(require('beamngEarth/rumble').update, dtReal, navgraph.currentGraph(), not st.paused)
+      local ok, err = pcall((M._rumble or M._lazy('rumble')).update, dtReal, navgraph.currentGraph(), not st.paused)
       if not ok then log('W', 'beamngEarth', 'rumble strips: ' .. tostring(err)) end
     end
     t = mark('rumble', t)
     do                              -- (traffic over the limit as the country drives: speeding.lua)
-      local ok, err = pcall(require('beamngEarth/speeding').update, dtReal, navgraph.currentGraph())
+      local ok, err = pcall((M._speeding or M._lazy('speeding')).update, dtReal, navgraph.currentGraph())
       if not ok then log('E', 'beamngEarth', 'speeding: ' .. tostring(err)) end
     end
     t = mark('speeding', t)
@@ -3587,7 +3587,7 @@ local function onUpdate(dtReal, dtSim)
         if not ok then log('E', 'beamngEarth', 'winter: ' .. tostring(err)) end
       end
     end
-    require('beamngEarth/minimaproads').update(navgraph.currentGraph())
+    (M._minimaproads or M._lazy('minimaproads')).update(navgraph.currentGraph())
     t = mark('minimaproads', t)
     do
       local ok, err = pcall(M._trafficvisuals.update, dtReal, dtSim, st, pb, gov)
@@ -4630,6 +4630,13 @@ M.onExtensionLoaded = onExtensionLoaded
 M.onExtensionUnloaded = onExtensionUnloaded
 
 M._trafficvisuals = require('beamngEarth/trafficvisuals')
+-- The modules the frame update calls every frame, required the first time and kept in M._<name> (a require a module a
+-- frame, five a frame, for nothing: tq549). (core has no room for more locals; codeswap reloads core with them)
+function M._lazy(name)
+  local m = require('beamngEarth/' .. name)
+  M['_' .. name] = m
+  return m
+end
 M._addons = require('beamngEarth/addons')       -- the Add-ons page's game side (a field: the 200-local limit)
 
 -- Another copy of the mod mounted under this code (a BeamMP server's copy replacing the player's when they join, theirs
