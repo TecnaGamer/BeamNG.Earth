@@ -2506,26 +2506,23 @@ def _unpack(path, header):
     finally:
         os.close(fd)
     out, kept = {}, False
-    try:
-        for n, descr, shape, off in header:
-            dt = np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
-            count = int(np.prod(shape)) if shape else 1
-            nbytes = count * dt.itemsize
-            if off + nbytes > size:
-                raise ValueError(f"mapdata mirror: {n} past the end of {path}")
-            if nbytes == 0 or mm is None:
-                a = np.empty(shape, dt)
+    # (on an error below, no mm.close(): a kept view in out still exports the buffer and close() would raise
+    # BufferError instead of the error; the mapping is freed when the last view goes)
+    for n, descr, shape, off in header:
+        dt = np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
+        count = int(np.prod(shape)) if shape else 1
+        nbytes = count * dt.itemsize
+        if off + nbytes > size:
+            raise ValueError(f"mapdata mirror: {n} past the end of {path}")
+        if nbytes == 0 or mm is None:
+            a = np.empty(shape, dt)
+        else:
+            a = np.frombuffer(mm, dt, count, off).reshape(shape)
+            if nbytes <= MIRROR_SMALL:
+                a = a.copy()
             else:
-                a = np.frombuffer(mm, dt, count, off).reshape(shape)
-                if nbytes <= MIRROR_SMALL:
-                    a = a.copy()
-                else:
-                    kept = True
-            out[n] = a
-    except BaseException:
-        # (no mm.close() here: a kept view in out still exports the buffer and close() would raise BufferError
-        # instead of this error; the mapping is freed when the last view goes)
-        raise
+                kept = True
+        out[n] = a
     if mm is not None and not kept:
         mm.close()
     return out
