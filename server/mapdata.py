@@ -50,16 +50,19 @@ CLI (development):  python3 server/mapdata.py --cell 39.2834,-76.5934 --dump --p
 import argparse
 import errno
 import hashlib
+import itertools
 import jobtrace
 import json
 import logging
 import os
+import re
 import stat
 import sys
 import threading
 import time
 from collections import OrderedDict
 from runtimeprofiler import ThreadPoolExecutor
+import contextlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -1881,19 +1884,15 @@ class MapData:
 
     def _repack(self, d, stamp, arrays):
         """An old mirror folder (one .npy per array) written again as a pack (PACK_FILE), in place."""
-        tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
-        import shutil
         try:
-            os.makedirs(tmp, exist_ok=True)
-            header, _ = _pack(os.path.join(tmp, PACK_FILE), arrays)
-            with open(os.path.join(tmp, "ok"), "w") as fh:
-                fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
-            if not mirror_clear(d):     # (ok-last, never rmtree: a mapped .npy keeps its folder's ok)
-                raise OSError(f"{d} not cleared")
-            os.rename(tmp, d)
+            with _MirrorTmp(d) as t:    # (the old folder moved aside, never deleted here: _MirrorTmp.publish)
+                with t.open(PACK_FILE) as fh:
+                    header, _ = _pack(fh, arrays)
+                with t.open(_MARK, text=True) as fh:
+                    fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
+                t.publish()
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: not packed: %s", d, e)
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def _mirrored(self, key, layer, path, arrays):
         """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be."""
@@ -1907,21 +1906,17 @@ class MapData:
                 lat_c, lon_c = key.center()
                 full["en.local"] = f.localize(geodesy.EnuFrame(lat_c, lon_c, 0.0)).en
             stamp = self._stamp(path)
-            tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
-            os.makedirs(tmp, exist_ok=True)
-            header, size = _pack(os.path.join(tmp, PACK_FILE), full)
-            with open(os.path.join(tmp, "ok"), "w") as fh:
-                fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
-            try:
-                # (stale: another file's, or another process's, the same; ok-last, never rmtree: a pack still mapped
-                # on Windows keeps its old ok, so the folder is counted and evicted later, the tmp dropped)
-                if not mirror_clear(d):
-                    raise OSError(f"{d} not cleared")
-                os.rename(tmp, d)
-            except OSError:
-                import shutil
-                shutil.rmtree(tmp, ignore_errors=True)
-            self._mirror_note(size)
+            # (an old folder there (another file's, or another process's the same) moved aside whole, never deleted by
+            # a writer: the root process's pruner sweeps it; refused (a pack still mapped on Windows): the old folder
+            # stays whole with its ok, counted, our tmp dropped)
+            with _MirrorTmp(d) as t:
+                with t.open(PACK_FILE) as fh:
+                    header, size = _pack(fh, full)
+                with t.open(_MARK, text=True) as fh:
+                    fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
+                published = t.publish()
+            if published:
+                self._mirror_note(size)
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: %s", d, e)
             return arrays
@@ -2474,10 +2469,10 @@ PACK_MARK = "#pack1"
 PACK_ALIGN = 64
 
 
-def _pack(path, arrays):
-    """arrays written to path (PACK_*): (header, bytes of the arrays)."""
+def _pack(dst, arrays):
+    """arrays written to dst (PACK_*; a path, or a binary file open for writing): (header, bytes of the arrays)."""
     header, off = [], 0
-    with open(path, "wb") as fh:
+    with (open(dst, "wb") if isinstance(dst, (str, bytes, os.PathLike)) else contextlib.nullcontext(dst)) as fh:
         for n, a in arrays.items():
             a = np.asarray(a)
             if not a.flags.c_contiguous:    # (not ascontiguousarray: it makes a 0-d array 1-d)
@@ -2542,7 +2537,8 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # as maptiles._sat_tiles_fd; elsewhere (Windows) paths, checked again before each unlink: _evict_path)
 _DIR_FD = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd
            and os.unlink in os.supports_dir_fd and os.stat in os.supports_dir_fd and os.rmdir in os.supports_dir_fd
-           and os.listdir in os.supports_fd)
+           and os.mkdir in os.supports_dir_fd and os.rename in os.supports_dir_fd and os.listdir in os.supports_fd
+           and os.scandir in os.supports_fd)
 _mirror_logged = set()
 
 
@@ -2930,27 +2926,134 @@ def _evict(root, rel, walked_ns=None, writer=False):
     return _evict_path(root, tuple(rel), walked_ns, writer)
 
 
-def mirror_clear(d):
-    """A writer's replacement of mirror folder d (a tmp folder is renamed into its place next): the shared eviction,
-    'ok' last, with every file in it unlinked (a foreign one too: a writer is never kept out for good). True when d is
-    no longer there; False when something in it could not go (a pack still mapped on Windows: its old 'ok' kept, the
-    folder counted and evicted later; never the payload left with no 'ok', as rmtree did)."""
-    a = os.path.abspath(d)
-    if not os.path.lexists(a):
-        return True
-    head, rel = a, []
-    while True:
-        head, tail = os.path.split(head)
-        if not tail:
-            head, rel = os.path.dirname(a), [os.path.basename(a)]
-            break
-        rel.insert(0, tail)
-        if os.path.basename(head) == "mapdata-mirror":
-            break
-    _, state, removed = _evict(head, rel, writer=True)
-    if not removed:
-        _log_once(("clear", a), "mapdata mirror %s: not replaced (%s)", a, state)
-    return removed or not os.path.lexists(a)
+_SEQ = itertools.count()       # (a writer's tmp and aside names: '<y>.<pid>.<thread>.<n>.tmp' / '.old')
+_ASIDE = re.compile(r"^.+\.\d+\.\d+\.\d+\.old$")
+
+
+def _publish_rename(src, dst, dfd):
+    """A writer's rename inside one folder: relative to its descriptor dfd (POSIX), else by paths."""
+    if dfd is None:
+        os.rename(src, dst)
+    else:
+        os.rename(src, dst, src_dir_fd=dfd, dst_dir_fd=dfd)
+
+
+class _MirrorTmp:
+    """A writer's own tmp folder beside mirror folder d, published by rename only (tq1660 design 2: only the root
+    process's pruner deletes in the mirror; a writer deletes nothing but the files it made in its own tmp).
+    POSIX (_DIR_FD): d's parent is opened once; the tmp is made there with mkdir, never an existing one (EEXIST: the
+    next n), opened O_NOFOLLOW, its files created O_EXCL|O_NOFOLLOW through its descriptor; every rename and unlink is
+    relative to those descriptors, so a link planted at a tmp name, or the parent swapped for a link between the steps,
+    never sends a write, rename or unlink outside the parent first opened (Opus review of design 2, probe 1).
+    Elsewhere (Windows) by paths: mkdir without exist_ok and O_EXCL creates, a parent swapped for a junction between
+    the steps not caught (design 2 K3). publish() (design 2 sec. 3a): tmp renamed to d; d there: d first renamed to an
+    aside ('<y>.<pid>.<thread>.<n>.old', whole with its ok, swept by the pruner), then tmp to d. False (the tmp
+    dropped on exit): the aside refused (Windows: a file in d open or mapped) or another writer published first."""
+
+    def __init__(self, d):
+        self.parent, self.y = os.path.split(os.fspath(d))
+        self.pfd = self.tfd = None
+        self.made, self.done, self.name = [], False, None
+        os.makedirs(self.parent, exist_ok=True)
+        cloexec = getattr(os, "O_CLOEXEC", 0)
+        try:
+            if _DIR_FD:
+                self.pfd = os.open(self.parent, os.O_RDONLY | os.O_DIRECTORY | cloexec)
+            for _ in range(64):
+                name = f"{self.y}.{os.getpid()}.{threading.get_ident()}.{next(_SEQ)}.tmp"
+                try:
+                    os.mkdir(self._p(name), 0o755, **self._at())
+                    self.name = name    # (ours: made just now)
+                    break
+                except FileExistsError:     # (a link or a folder there: never used)
+                    continue
+            else:
+                raise FileExistsError(errno.EEXIST, "no free tmp name", self.parent)
+            if self.pfd is not None:
+                self.tfd = os.open(self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec, dir_fd=self.pfd)
+        except BaseException:
+            self._drop()
+            self._close()
+            raise
+
+    def _p(self, name):
+        return name if self.pfd is not None else os.path.join(self.parent, name)
+
+    def _at(self):
+        return {"dir_fd": self.pfd} if self.pfd is not None else {}
+
+    def open(self, name, text=False):
+        """A new file name in the tmp, open for writing (text: UTF-8, '\n' line ends on every OS)."""
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+        if self.tfd is not None:
+            fd = os.open(name, flags, 0o644, dir_fd=self.tfd)
+        else:
+            fd = os.open(os.path.join(self.parent, self.name, name), flags, 0o644)
+        self.made.append(name)
+        return os.fdopen(fd, "w", encoding="utf-8", newline="\n") if text else os.fdopen(fd, "wb")
+
+    def publish(self):
+        try:
+            _publish_rename(self._p(self.name), self._p(self.y), self.pfd)
+            self.done = True
+            return True
+        except OSError:
+            pass
+        try:
+            os.stat(self._p(self.y), follow_symlinks=False, **self._at())
+        except FileNotFoundError:
+            return False                # (the tmp's own rename failed, not a folder in the way)
+        except OSError:
+            pass
+        aside = f"{self.y}.{os.getpid()}.{threading.get_ident()}.{next(_SEQ)}.old"
+        try:
+            _publish_rename(self._p(self.y), self._p(aside), self.pfd)
+        except FileNotFoundError:
+            pass                        # (moved or evicted meanwhile)
+        except OSError as e:
+            _log_once(("aside", self.parent, self.y), "mapdata mirror %s: not replaced: %s",
+                      os.path.join(self.parent, self.y), e)
+            return False
+        try:
+            _publish_rename(self._p(self.name), self._p(self.y), self.pfd)
+            self.done = True
+            return True
+        except OSError:                 # (another writer published first: the same layer; our aside is swept)
+            return False
+
+    def _drop(self):
+        """Exactly the files this writer made in its tmp unlinked, then the tmp itself: nothing else, never recursing."""
+        for n in self.made:
+            try:
+                if self.tfd is not None:
+                    os.unlink(n, dir_fd=self.tfd)
+                else:
+                    os.unlink(os.path.join(self.parent, self.name, n))
+            except OSError:
+                pass
+        if self.name is not None:
+            try:
+                os.rmdir(self._p(self.name), **self._at())
+            except OSError:
+                pass
+
+    def _close(self):
+        for fd in (self.tfd, self.pfd):
+            if fd is not None:
+                os.close(fd)
+        self.tfd = self.pfd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if not self.done:
+                self._drop()
+        finally:
+            self._close()
+        return False
 
 
 def _walk_mirror(root, lease=None):

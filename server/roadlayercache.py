@@ -20,7 +20,6 @@ does not know: not kept, made again as before). A read gives arrays of its own (
 import json
 import logging
 import os
-import shutil
 import threading
 import time
 
@@ -252,28 +251,19 @@ def _prepare(d, want, f, ctx):
 
 def _write(d, want, table, raw, meta):
     """store's part that writes (the frame packed, the folder renamed into place): the bytes written, or 0."""
-    tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         z = bytes(_ef().zstd_pack(raw, LEVEL))
-        os.makedirs(tmp, exist_ok=True)
-        with open(os.path.join(tmp, BLOB), "wb") as fh:
-            fh.write(z)
-        with open(os.path.join(tmp, "ok"), "w", encoding="utf-8") as fh:
-            fh.write(want + "\n" + json.dumps({"arrays": table, "size": len(raw), "meta": meta}))
-        try:
-            # (another key's, or another process's of the same: mapdata's ok-last eviction, never rmtree, which left a
-            # roads.zst a reader held open on Windows with no ok, never counted by the prune)
-            import mapdata
-            if not mapdata.mirror_clear(d):
-                raise OSError(f"{d} not cleared")
-            os.rename(tmp, d)
-        except OSError:
-            shutil.rmtree(tmp, ignore_errors=True)
-            return 0
-        return len(z)
+        # (another key's, or another process's of the same: moved aside whole by the publish, never deleted here;
+        # only the root process's pruner deletes in the mirror, mapdata._MirrorTmp)
+        import mapdata
+        with mapdata._MirrorTmp(d) as t:
+            with t.open(BLOB) as fh:
+                fh.write(z)
+            with t.open("ok", text=True) as fh:
+                fh.write(want + "\n" + json.dumps({"arrays": table, "size": len(raw), "meta": meta}))
+            return len(z) if t.publish() else 0
     except Exception as e:
         log.debug("road layer %s: not written: %s: %s", d, type(e).__name__, e)
-        shutil.rmtree(tmp, ignore_errors=True)
         return 0
 
 
