@@ -4,12 +4,25 @@
 //! kernel on owned Rust data. No numpy borrow is taken (no try_readonly / as_array / cast_array): the values are read
 //! at numpy's byte offsets while the GIL is held and nothing else can run, so no borrow can be held over a callback.
 //!
-//! Exact types only: numpy.ndarray (not a subclass), list / tuple (not a subclass), int, bool. No check here can run
-//! Python code: no __index__, __bool__, __len__, __array__, __array_finalize__ (every check reads C fields: the
-//! object's type pointer, the array's and its descriptor's fields).
+//! Exact types only: numpy.ndarray (not a subclass), list / tuple (not a subclass), int, bool. No check here runs the
+//! caller's Python code: no __index__, __bool__, __len__, __array__, __array_finalize__ (every check reads C fields:
+//! the object's type pointer, the array's and its descriptor's fields). The one exception to "no Python, no GIL
+//! release" is rust-numpy's one-time lazy init (below), forced before any field of any array is read.
 //!
 //! SAFETY (the module's two `unsafe` blocks, `data_ptr` and `read_raw`). The premises, stated plainly:
-//! - GIL: the GIL is held for the whole snapshot (no `detach`), and the module is declared `gil_used = true` (lib.rs),
+//! - Lazy init (Fable F1, tq1545b-fable-final.md): rust-numpy 0.30 fills two cells on first use in a process,
+//!   PY_ARRAY_API (imports numpy: runs Python) and API_VERSION (reached through a descriptor's itemsize, has_fields,
+//!   has_subarray). Each first fill takes PyO3's PyOnceLock slow path, which RELEASES THE GIL (and on reattach may run
+//!   deferred decrefs, so finalizers). Left lazy, API_VERSION's fill sat between the first array's type number / kind
+//!   and its shape / strides / data: a thread retyping that array in place got it accepted with another dtype's layout
+//!   (up to 7 bytes read past each item). exact_array's FIRST statement, `npyffi::is_numpy_2(py)`, fills both before
+//!   cast_exact and before any array field is read; after it no rust-numpy call in this layer can release the GIL or
+//!   run Python (cast_exact, dtype, num, kind, byteorder, itemsize, has_fields, has_subarray, ndim, shape, strides,
+//!   is_aligned and data_ptr are field reads; the cells are loads). Every array read goes through exact_array (arr1,
+//!   arr2: every argument and callback reply). Witness: test_species SpeciesAbortTest.test_g (fresh process per entry
+//!   point); lint: InputLayerTest.test_a9.
+//! - GIL: from an entry point's first array field read to its last copy the GIL is held (no `detach`, no release once
+//!   the lazy init above is done), and the module is declared `gil_used = true` (lib.rs),
 //!   so a free-threaded interpreter re-enables the GIL to load it. Between the checks and the copy nothing here
 //!   creates a Python object or calls Python code (no GC pass, no finalizer, no Python-level code of another thread),
 //!   so no one can free, resize or retype the array under the view: those need the GIL. A Raw view borrows the &Bound
@@ -44,6 +57,11 @@
 //! - Errors: building an error (PyErr::new_err) is lazy and runs no Python, so an early return cannot run code that
 //!   frees a viewed array either. The only Python objects made during validation are dtype handles (an incref of the
 //!   array's own descriptor; dropping it cannot free it while the array lives).
+//! - Known limits (P3, upstream rust-numpy 0.30.0, not memory errors): (F2) when numpy cannot be imported or fails
+//!   rust-numpy's ABI check, the lazy init panics (`.expect`, npyffi/array.rs:143): a PanicException (a BaseException,
+//!   not TypeError), process alive; unreachable on the server, which always has numpy. (F3) out of memory exactly while
+//!   building a result or callback-argument array (species.rs' PyArray1::from_vec) panics the same way or passes a NULL
+//!   on (rust-numpy's `.expect("Failed to create slice container")`). Neither is engineered around.
 
 use std::marker::PhantomData;
 
@@ -215,6 +233,10 @@ pub fn layout_ok(shape: &[usize], strides: &[isize], itemsize: usize, align: usi
 /// fields, no subarray), the rank. Returns the array.
 fn exact_array<'a, 'py, S: Scalar>(ob: &'a Bound<'py, PyAny>, what: &str, ndim: usize)
     -> PyResult<&'a Bound<'py, PyUntypedArray>> {
+    // rust-numpy's lazy cells, PY_ARRAY_API (cast_exact's type pointer) and API_VERSION (itemsize, has_fields and
+    // has_subarray below), filled FIRST (Fable F1): a first fill releases the GIL (PyOnceLock's slow path; the API's
+    // also imports numpy), so it must come before anything is read from the array. Later calls: two loads.
+    let _ = npyffi::is_numpy_2(ob.py());
     let a = ob
         .cast_exact::<PyUntypedArray>()
         .map_err(|_| type_err(what, "must be a numpy.ndarray (not a subclass, list or other object)"))?;
