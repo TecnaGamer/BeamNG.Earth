@@ -936,6 +936,91 @@ class ChainStoreGroundTest(unittest.TestCase):
         self.assertEqual(seen, ["AIR"])
 
 
+def _kept_solve(self, todo, *a, **kw):
+    """BridgeProfiles.parts_todo stand-in: the chain's approach pin from its deck knots' ground (self.elev at the knots:
+    100 m of DEM, +2 m where an apron hump lies under them), dz -0.4 m per m over 100; the first solve kept, as the
+    store keeps it for every later reader."""
+    z = float(np.asarray(self.elev(np.array([45.0]), np.array([7.0])), np.float64).reshape(-1)[0])
+    with self.lock:
+        for k, _f, _i in todo:
+            self.__dict__.setdefault("profile_of", {})[k] = k
+            self.__dict__.setdefault("profiles", {}).setdefault(k, {"dz": round(-0.4 * (z - 100.0), 6)})
+    return []
+
+
+class TunnelPinGroundTest(unittest.TestCase):
+    """Codex r4 #2 (P2-2), BNE_ROADSHAPE=profile: a short covered road under a bridge approach whose deck knots sit on
+    an apron hump beside a runway. The tunnel region store's own ground (airport_free: the bore fit's) graded its points
+    through the plans' second stage: g.apply(pinned) -> _pin_field -> PROFILE_PINS (_profile_pins) -> the "bridges"
+    store, whose ground (_elev_stage1) turns the airports back on: a -0.8 m pin lowered the vault 5.3 -> 4.5 m with
+    airports on, not off. The tunnel's ground must be the same whatever the airports, its pins too; the bridges stay
+    airport-aware (r3 #4, change C: a tunnel-first read never changes their heights) and the view's read side
+    (ChainView.elev, the portal walls) stays as given (Builder 14)."""
+
+    def setUp(self):
+        import blockworker
+        import roads as roadsmod
+        import roadshape
+        import roadsys
+        self.bw = blockworker
+        for target, attr, val in ((blockworker, "_joint_built", lambda: True), (roadshape, "PROFILE_BUILT", True),
+                                  (roadsys, "HEIGHTS", False),
+                                  (blockworker, "sample_at_zoom", lambda la, lo: np.full(np.shape(la), 100.0)),
+                                  (blockworker, "_cell_bridge_parts",
+                                   lambda key: [(("w1", 0), None, 0, (45.0, 7.0), (45.0, 7.0, 45.0, 7.0))]),
+                                  (roadsmod.BridgeProfiles, "parts_todo", _kept_solve),
+                                  (roadshape, "pins_near", lambda recs, *a: [r["dz"] for r in recs])):
+            p = mock.patch.object(target, attr, val)
+            p.start()
+            self.addCleanup(p.stop)
+        saved = blockworker._s
+        self.addCleanup(setattr, blockworker, "_s", saved)
+
+    def _state(self, airports):
+        import threading
+        import types
+
+        class Hump:                 # the apron hump beside the runway: +2 m
+            def apply(self, la, lo, z):
+                return np.asarray(z, np.float64) + 2.0
+        self.bw._s = types.SimpleNamespace(lock=threading.Lock(), md=None, grading=False, lids=None, sea=None,
+                                           airports=Hump() if airports else None)
+        return self.bw._s
+
+    def _tile_elev(self, la, lo):
+        """A road tile's ground: graded (here: the DEM and the airports), then the second stage's pins."""
+        z = self.bw.ground(None, la, lo, np.full(np.shape(la), 100.0), yards=False)
+        return z + sum(self.bw._profile_pins(None, 45.0, 7.0, 45.0, 7.0, 10.0))
+
+    def _tunnel_ground(self, bridge_first=False):
+        import geodesy
+        la, lo = np.array([45.0]), np.array([7.0])
+        pins = self.bw._profile_pins(None, 45.0, 7.0, 45.0, 7.0, 10.0) if bridge_first else None
+        view = self.bw.tunnel_profiles(None, geodesy.EnuFrame(45.0, 7.0), self._tile_elev)
+        fit = float(view.cs.store_at(45.0, 7.0).elev(la, lo)[0])
+        return fit, float(view.elev(la, lo)[0]), pins, self.bw._profile_pins(None, 45.0, 7.0, 45.0, 7.0, 10.0)
+
+    def test_the_bore_fit_ground_is_the_same_with_airports_on_and_off(self):
+        self._state(False)
+        off, off_view, _p, off_pins = self._tunnel_ground()
+        self.assertEqual((off, off_view, off_pins), (100.0, 100.0, [0.0]))
+        for bridge_first in (False, True):
+            st = self._state(True)
+            fit, view, before, after = self._tunnel_ground(bridge_first)
+            self.assertEqual(fit, off, f"the bore fit's ground, airports on (bridge first: {bridge_first})")
+            self.assertEqual(after, [-0.8], "the bridges stay airport-aware, whoever asked first")
+            if bridge_first:
+                self.assertEqual(before, [-0.8])
+            self.assertEqual(view, 102.0 - 0.8, "the view's read side (portal walls) as given: airport-aware")
+            self.assertIn("bridges", st.chain_stores)
+
+    def test_airports_off_use_the_one_bridge_store(self):
+        """Airports off: the tunnel's pins come from the same "bridges" store as dev's (no second store, no solve)."""
+        st = self._state(False)
+        self._tunnel_ground()
+        self.assertEqual(sorted(st.chain_stores), ["bridges", "tunnels"])
+
+
 class GroupBoundsTest(unittest.TestCase):
     """design3 change D and Codex r3 #10-#13."""
 
