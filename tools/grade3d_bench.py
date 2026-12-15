@@ -158,7 +158,8 @@ def main(argv=None):
             c = cen[what]
             print("census %-8s %5d  road %5d  rail %4d   %s" % (what, c["all"], c["road"], c["rail"], "  ".join(
                 "%s %d" % kv for kv in sorted(c["class"].items(), key=lambda kv: -kv[1]))))
-        print("census ends      %s" % "  ".join("%s %d" % kv for kv in cen["ends"].items()))
+        print("census ends      %s  (%d closed paths: no ends)" % ("  ".join("%s %d" % kv for kv in cen["ends"].items()),
+                                                                  cen["closed"]))
         print("census short     %d paths under %.0f m, %.0f m in all" % (cen["short"]["count"], network.SHORT_M,
                                                                           cen["short"]["metres"]))
         for xy in cen["where"]["unexplained"][:20]:
