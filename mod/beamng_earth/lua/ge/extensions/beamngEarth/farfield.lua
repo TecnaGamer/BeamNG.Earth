@@ -223,8 +223,8 @@ local oldHeld = false   -- the last sweep pass kept old tiles under owed boxes
 local sweepDirty = false -- set by every owed write, far_done and a switch; cleared by a sweep (the pass's gate)
 -- The sliced sweep pass (DESIGN-COVER v3.1 section 5, 6c): oldList = the old tiles ({ k, o }) by seq, sorted once per
 -- epoch (at its first pass; `old` gains tiles only at a switch); passAt = the cursor (the next undecided entry; nil: no
--- pass); sweepBudget = box tests + visits left in frame budgetAt (M.SWEEP_TESTS_FRAME at a frame's first use: the
--- pass and step 3's owed hold share it).
+-- pass); sweepBudget = the pass's box tests + visits left in frame budgetAt (M.SWEEP_TESTS_FRAME at a frame's first
+-- use). Step 3's owed hold takes no part in it (Codex 6c round 1 P1: a removal it deferred ran after its box was gone).
 local oldList, passAt, passVisited, passKept = nil, nil, nil, 0
 local sweepBudget, budgetAt = 0, nil
 local trackPairs, pairT, pairMax, pairEpoch = false, nil, 0, nil -- (tests: _trackPairs; the max tests of one pair)
@@ -1953,13 +1953,14 @@ local function notePair(o, i) -- (tests only: trackPairs)
   if t[i] > pairMax then pairMax = t[i] end
 end
 -- Old tile o under an owed box (true), under none (false), or the frame's sweepBudget spent first (nil: the scan goes
--- on from o's memo at the next call). The memo, per tile and epoch (o.hep): o.hk the entry holding it (o.hg its box
--- generation), o.hi the last owedList index tested or skipped. An alive holder with the same box answers with no test;
--- a dead holder sends the scan on from its index + 1, a narrowed one (owe()) tests it again first. owedList is append
--- only, so every entry o has not tested lies above o.hi: a pair is tested at most once an epoch (a narrowing re-tests
--- its holders), none is skipped. Each index visited costs 1 of sweepBudget, a dead entry too (Codex v3 P2: the partial-
--- scan transition: hi advances within one tile); each alive entry visited is a box test (sweepBoxTests).
-local function held(o)
+-- on from o's memo at the next call; never with free: step 3's scan, outside the budget, always answers). The memo, per
+-- tile and epoch (o.hep): o.hk the entry holding it (o.hg its box generation), o.hi the last owedList index tested or
+-- skipped. An alive holder with the same box answers with no test; a dead holder sends the scan on from its index + 1,
+-- a narrowed one (owe()) tests it again first. owedList is append only, so every entry o has not tested lies above
+-- o.hi: a pair is tested at most once an epoch (a narrowing re-tests its holders), none is skipped. Each index visited
+-- costs 1 of sweepBudget, a dead entry too (Codex v3 P2: the partial-scan transition: hi advances within one tile);
+-- each alive entry visited is a box test (sweepBoxTests).
+local function held(o, free)
   if budgetAt ~= frameN then budgetAt, sweepBudget = frameN, M.SWEEP_TESTS_FRAME end
   if o.hep ~= epoch then o.hep, o.hk, o.hg, o.hi = epoch, nil, nil, 0 end
   local h = o.hk
@@ -1972,8 +1973,10 @@ local function held(o)
   end
   local i, n, tests, res = o.hi, #owedList, 0, false
   while i < n do
-    if sweepBudget <= 0 then res = nil; break end
-    sweepBudget = sweepBudget - 1
+    if not free then
+      if sweepBudget <= 0 then res = nil; break end
+      sweepBudget = sweepBudget - 1
+    end
     i = i + 1
     local e = owedList[i]
     if not e.dead then
@@ -1989,13 +1992,14 @@ local function held(o)
   counters.sweepBoxTests = (counters.sweepBoxTests or 0) + tests
   return res
 end
--- Step 3: the far_remove r of an old tile under an owed box is consumed and the tile kept (true); nil: the frame's box
--- tests are spent (the queue waits, FIFO kept). Asked only once the governor allows the reveal (a blocked frame tests
--- no box).
+-- Step 3: the far_remove r of an old tile under an owed box is consumed and the tile kept (true), else false. Never
+-- deferred: its scan (at most one walk of owedList from the tile's memo, as slice 4's one walk) is outside the pass's
+-- budget, so every due removal is decided in its frame, while the box that holds it is owed (Codex 6c round 1 P1: a
+-- deferred removal kept its fence and ran after the box was gone: test_farfield_sliced C17g, C17h). Asked only once
+-- the governor allows the reveal (a blocked frame tests no box).
 local function owedHolds(r)
   if not (r.oldKey and next(owed) ~= nil and old[r.oldKey] == r.inst) then return false end
-  local h = held(r.inst)
-  if not h then return h end
+  if not held(r.inst, true) then return false end
   counters.owedHeld = (counters.owedHeld or 0) + 1
   oldHeld = true
   return true
@@ -2145,8 +2149,7 @@ function M.update(gov, dt, cam, player, urgentImports)
       if r.inst.doomed then -- (nothing to do)
       elseif not gov:try('reveal') then break -- (before the owed boxes: a blocked frame tests none)
       else h = owedHolds(r) end
-      if h == nil then break -- (the frame's box tests are spent: the entry waits, FIFO kept)
-      elseif h or r.inst.doomed then -- (kept: the reveal granted goes unused)
+      if h or r.inst.doomed then -- (kept: the reveal granted goes unused)
       else
         local t1 = now()
         if r.oldKey then
