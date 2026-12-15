@@ -216,17 +216,27 @@ class FootbridgeTest(unittest.TestCase):
         # frame, canonical end by lon/lat) is parked (branch tq507-pr1605-sym; handoffs/tq1605-lite.md). This test
         # pins only what dev does; it does NOT assert the two orders give the same footbridge.
         line = [(110., 128.), (143.4, 128.), (141.4, 129.)]
-        got = []
+        got, pts = [], []
         for ln in (line, line[::-1]):
             spans = footbridges.parts(FRAME, [bridge(line=ln)], (0., 0., 256., 256.))
             self.assertEqual(len(spans), 1)
             _, xy, w, style = spans[0]
-            np.testing.assert_allclose(xy[0], ln[0], rtol=0, atol=1e-6, err_msg="resampled from its own first vertex")
-            np.testing.assert_allclose(xy[-1], ln[-1], rtol=0, atol=1e-6, err_msg="to its own last vertex")
+            # (the helper builds lon/lat from metres with a flat M_LON / M_LAT scale and the frame projects them back
+            # geodetically, so a vertex lands ~0.4 m off (0.15 east, 0.34 south here, the same for both orders): a
+            # tolerance of 0.6 m is "at that vertex"; the other end is 30 m away)
+            np.testing.assert_allclose(xy[0], ln[0], rtol=0, atol=0.6, err_msg="resampled from its own first vertex")
+            np.testing.assert_allclose(xy[-1], ln[-1], rtol=0, atol=0.6, err_msg="to its own last vertex")
+            pts.append(xy)
             L = float(railways._arc(xy)[-1])
             self.assertEqual(style.light, w <= footbridges.LIGHT_WIDTH_M and L <= footbridges.LIGHT_SPAN_M,
                              "the style by this order's own resampled length")
             got.append(L)
+        # each order starts from its own end: the first sample of one is the last of the other, and the sample sets
+        # differ (the bend is sampled at other places)
+        np.testing.assert_allclose(pts[0][0], pts[1][-1], rtol=0, atol=1e-6)
+        np.testing.assert_allclose(pts[0][-1], pts[1][0], rtol=0, atol=1e-6)
+        self.assertFalse(len(pts[0]) == len(pts[1]) and np.allclose(pts[0], pts[1][::-1], rtol=0, atol=1e-6),
+                         "the two orders sample other places along the bend")
         # (no assertion that got[0] == got[1] or that the styles match: they may not; see above)
 
     def test_a_covered_bridge_keeps_its_solid_deck_through_the_tag_join(self):
