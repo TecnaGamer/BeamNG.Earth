@@ -304,10 +304,11 @@ STAND_IN_N = 256
 _FALLBACK_KINDS = ("demand", "urgent")      # (the kinds _build falls back to the parquet files for: DEFERRED)
 BUILD_WAIT_S = 180.0        # a cell layer another process is building is waited for this long (xproc.once)
 MIRROR_MB = 2048
-MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per process (each prune walks it all)
-MIRROR_LEASE_S = 30.0   # a walk's lease (mapdata-mirror/.pruning) not renewed for this long is a dead process's
-_HEARTBEAT_S = 2.0      # the walk renews its lease this often
-_EXIT_GRACE_S = 5.0     # a worker's walk stops this long after its process's main thread ended (no stamp then)
+MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per root process (each pass walks it all)
+MIRROR_RETRY_S = 30.0   # a pass that could not finish (descriptors or memory ran out) is tried again this soon
+POLL_S = 5.0            # the pruner thread looks at the workers' signal (mapdata-mirror/.grew) this often
+SIGNAL_UNIT = 1 << 20   # a pool worker appends one byte to .grew per this many bytes it wrote to the mirror
+AUTO_PRUNE = True       # a root process's first mirror write starts its pruner (a fallback: hosts call start_pruner)
 _ASK = object()         # (MapData._rails / _lanes: the tag data's version not asked for yet)
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
@@ -1923,52 +1924,19 @@ class MapData:
         got = self._mirror_load(path)
         return got if got is not None else arrays
 
-    # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
-    # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
-    _mirror_written = MIRROR_MB * 1e6
-    _mirror_pruned = -1e9               # (time.monotonic of this process's last look at the shared stamp)
-    _mirror_wait = MIRROR_PRUNE_S       # (seconds after it before the next look)
-    _mirror_lock = threading.Lock()
-
     def _mirror_note(self, nbytes):
-        """Count what this process wrote; every MIRROR_MB / 8 of it, cut the mirror back to MIRROR_MB. A shared
-        stamp in mapdata-mirror serializes the walk across processes (_mirror_claim; worker pools write most layers
-        in a session, so skipping non-MainProcess writers let the mirror grow unbounded across long runs). A walk the
-        stamp holds off keeps the count (it walks once the stamp ages out: Codex r1 P2 on our take of #1660), and the
-        stamp is looked at once per _mirror_wait, not per write."""
+        """Count what this process published to the mirror (tq1660 design 2). A pool worker (a process with a
+        parent) only signals it to its root process (_signal: one byte appended to mapdata-mirror/.grew per MiB; a
+        worker never walks or deletes in the mirror). A root process (earthd's main, a tool, the CLI) gives it to its
+        cache dir's pruner (_Pruner: one daemon thread, the only code that unlinks in the mirror), started here
+        when no host started it (AUTO_PRUNE; every pool host calls start_pruner itself: its main may never write)."""
         if MIRROR_MB <= 0:
             return
-        with MapData._mirror_lock:
-            MapData._mirror_written += nbytes
-            now = time.monotonic()
-            if (MapData._mirror_written < MIRROR_MB * 1e6 / 8
-                    or now - MapData._mirror_pruned < MapData._mirror_wait):
-                return
-            MapData._mirror_pruned, MapData._mirror_wait = now, MIRROR_PRUNE_S
-        root = os.path.join(self.cache_dir, "mapdata-mirror")
-        wait, token = _mirror_claim(root)
-        with MapData._mirror_lock:
-            if wait > 0:
-                MapData._mirror_wait = max(1.0, wait)
-                return
-            taken = MapData._mirror_written
         import multiprocessing
-        try:
-            # (a pool worker's walk is no daemon: its normal exit joins it, bounded by _Lease.beat; Codex r2 P2 on
-            # our take of #1660: a worker rotated out mid-walk dropped the walk it had claimed)
-            threading.Thread(target=self._mirror_prune, name="mapdata-mirror-prune",
-                             daemon=multiprocessing.current_process().name == "MainProcess").start()
-        except Exception as e:      # (RuntimeError: can't start new thread: the load goes on, the credit kept)
-            _mirror_release(root, token)
-            with MapData._mirror_lock:
-                MapData._mirror_wait = 1.0
-            log.debug("mapdata mirror: no prune thread: %s", e)
+        if multiprocessing.parent_process() is not None:
+            _signal(os.path.join(self.cache_dir, "mapdata-mirror"), nbytes)
             return
-        with MapData._mirror_lock:
-            MapData._mirror_written = max(0.0, MapData._mirror_written - taken)
-
-    def _mirror_prune(self):
-        prune_mirror(self.cache_dir)
+        _pruner_note(self.cache_dir, nbytes)
 
     # --- cells -----------------------------------------------------------------------------------
     def cell_stats(self):
@@ -2567,10 +2535,6 @@ def _ident(st):
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-class _MirrorExit(Exception):
-    """A worker's walk stopped: its process is ending (_EXIT_GRACE_S after its main thread)."""
-
-
 def _read_small(path, dir_fd=None):
     try:
         fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_BINARY", 0), dir_fd=dir_fd)
@@ -2582,166 +2546,6 @@ def _read_small(path, dir_fd=None):
         return None
     finally:
         os.close(fd)
-
-
-def _write_new(path, data):
-    """A new file holding data (O_EXCL: FileExistsError when the name is taken, a link included, never followed)."""
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o644)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-
-
-def _age(path):
-    """Seconds since path's own mtime (lstat: a link's, never its target's), None when it is not there."""
-    try:
-        return time.time() - os.lstat(path).st_mtime
-    except OSError:
-        return None
-
-
-def _fresh(age, span):
-    return age is not None and 0 <= age < span      # (a future mtime: stale, the clock was ahead)
-
-
-class _Lease:
-    """The walk's lease on root (.pruning holding token): beat() renews it every _HEARTBEAT_S (an explicit utime:
-    NTFS updates the write time of an open handle lazily) and, once the process's main thread is gone (a pool
-    worker's normal exit joins its walk thread), stops the walk _EXIT_GRACE_S later (_MirrorExit): a slow or hung disk
-    never holds a retired worker, and the pools' and the server's exits, for long (tq1660 design review R3)."""
-
-    def __init__(self, root, token):
-        self.path, self.token = os.path.join(root, ".pruning"), token
-        self.last, self.gone = time.monotonic(), None
-
-    def ours(self):
-        return self.token is not None and _read_small(self.path) == self.token.encode()
-
-    def beat(self):
-        now = time.monotonic()
-        if not threading.main_thread().is_alive():
-            if self.gone is None:
-                self.gone = now
-            elif now - self.gone >= _EXIT_GRACE_S:
-                raise _MirrorExit()
-        if now - self.last >= _HEARTBEAT_S:
-            self.last = now
-            if self.ours():
-                try:
-                    if os.utime in os.supports_follow_symlinks:
-                        os.utime(self.path, follow_symlinks=False)
-                    else:
-                        os.utime(self.path)
-                except OSError:
-                    pass
-
-    def release(self):
-        """The lease given up if it is still ours (not taken over meanwhile): True when removed."""
-        if not self.ours():
-            return False
-        try:
-            os.remove(self.path)
-            return True
-        except OSError:
-            return False
-
-
-def _mirror_claim(root, force=False):
-    """The walk's gate: (0, token) when this process may walk the mirror now (its lease .pruning created, holding
-    token), else (seconds until it may, None): the completion stamp .pruned is fresh (a walk finished within
-    MIRROR_PRUNE_S) or another's lease is (renewed within MIRROR_LEASE_S). A lease is only ever made with O_EXCL: a
-    claimant that loses the create to a fresh lease loses (Codex r2 P2 on our take of #1660); a stale one is renamed
-    away first, and a claimant whose renamed file turns out fresh (another took the stale one over just before) puts
-    it back and loses. force (earthd's start prune, and the walk of a claim already won): the lease replaced, whatever.
-    Ages are read by lstat and the files replaced, never written through a link (Codex r2 P3). Left: two claimants can
-    still both win when a third's put-back races them; the evictions are idempotent."""
-    try:
-        os.makedirs(root, exist_ok=True)
-    except OSError:
-        pass
-    if _is_link(root):
-        return MIRROR_PRUNE_S, None     # (never walked: prune_mirror refuses it)
-    lease = os.path.join(root, ".pruning")
-    token = f"{os.getpid()} {threading.get_ident()} {time.monotonic_ns()}"
-    if force:
-        tmp = f"{lease}.{os.getpid()}.{threading.get_ident()}.tmp"
-        try:
-            try:
-                os.remove(tmp)
-            except FileNotFoundError:
-                pass
-            _write_new(tmp, token.encode())
-            os.replace(tmp, lease)
-            return 0.0, token
-        except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            return 0.0, None            # (walked unleased)
-    for name, span in ((".pruned", MIRROR_PRUNE_S), (".pruning", MIRROR_LEASE_S)):
-        age = _age(os.path.join(root, name))
-        if _fresh(age, span):
-            return span - age, None
-    try:
-        _write_new(lease, token.encode())
-        return 0.0, token
-    except FileExistsError:
-        pass
-    except OSError:
-        return 0.0, None                # (cannot lease: walked unleased, as before the lease)
-    age = _age(lease)
-    if age is None:
-        return 1.0, None                # (released just now: the next look)
-    if _fresh(age, MIRROR_LEASE_S):
-        return MIRROR_LEASE_S - age, None
-    stale = f"{lease}.{os.getpid()}.{threading.get_ident()}.stale"
-    try:
-        os.rename(lease, stale)
-    except OSError:
-        return 1.0, None                # (another renamed it first)
-    age = _age(stale)
-    if _fresh(age, MIRROR_LEASE_S):     # (another's fresh lease, made after our look: put back)
-        try:
-            os.replace(stale, lease)
-        except OSError:
-            pass
-        return MIRROR_LEASE_S - age, None
-    try:
-        os.remove(stale)
-    except OSError:
-        pass
-    try:
-        _write_new(lease, token.encode())
-        return 0.0, token
-    except FileExistsError:
-        return 1.0, None
-    except OSError:
-        return 0.0, None
-
-
-def _mirror_release(root, token):
-    """The walk's lease given up (when still token's)."""
-    return _Lease(root, token).release()
-
-
-def _stamp_done(root):
-    """The completion stamp (.pruned) made new: a tmp file replacing it, so a link there is replaced, never followed."""
-    p = os.path.join(root, ".pruned")
-    tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        try:
-            os.remove(tmp)
-        except FileNotFoundError:
-            pass
-        _write_new(tmp, b"")
-        os.replace(tmp, p)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
 
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -2795,79 +2599,94 @@ def _unpin(h):
         revisitpack._k32.CloseHandle(wintypes.HANDLE(h))
 
 
-def _evict_names(names, lst, unlink, check, read, walked_ns, writer):
-    """The eviction's order in one opened folder: (bytes freed, "gone" | "kept" | "skipped").
-    names: its listing; lst/unlink/read(name): in that folder; check(): the folder is still the one meant.
-    The prune's (walked_ns: its 'ok''s mtime at the walk) goes on only when 'ok' is listed with that mtime: an entry
-    read (utime) or published again since the walk is not the walk's oldest (skipped). Only regular files, not
-    links, are unlinked, each only while its identity is the listing's: the prune's only the payload names (_payload),
-    a writer's every file (its folder is one it computed, not one found). 'ok' goes last, only when no payload name
-    is left behind ("kept" otherwise: counted at the next walk, retried), and only while it is the listed 'ok': a
-    writer's publish of the same folder meanwhile keeps its new 'ok' (tq1660 design review R1; on the path fallback
-    a publish landing between that recheck and the unlink, microseconds, still loses its new 'ok': the folder is then
-    a payload no walk counts until that cell is written again)."""
+def _evict_names(names, lst, unlink, check, read, walked_ns, mode, every=True, verify=None):
+    """The eviction's order in one opened folder: (bytes freed, "gone" | "kept" | "skipped" | "failed").
+    names: its listing; lst/unlink/read(name): in that folder; check(): the folder is still the one meant; verify(name)
+    (the path fallback): the name really went (a delete-pending name on FAT/exFAT or old Windows still lists).
+    mode "entry" (a walked entry; walked_ns: its 'ok''s mtime at the walk): only when 'ok' is listed with that mtime
+    (an entry read or published again since the walk is not the walk's oldest) and can be read (an unreadable 'ok'
+    cannot say what is payload: nothing unlinked, r3 P2); only its payload names (_payload: *.npy only when the 'ok'
+    marks no pack, read by lines: a Windows '\r\n' marker is a pack's too, r3 P2). mode "aside" (a writer's '.old'
+    folder or a folder under one, design 2 sec. 4): every regular file (every=False, the path fallback without a pin:
+    the payload names only). A name that cannot be classified (an lstat error other than ENOENT) skips the folder
+    (failed when descriptors or memory ran out): never taken for absent (r3 P2, EIO). Only regular files, never links,
+    each only while its identity is the listing's; 'ok' LAST, only once no payload name is left ("kept" otherwise:
+    counted at the next walk, retried) and only while it is the listed 'ok' (tq1660 design review R1; on the path
+    fallback a publish landing between that recheck and the unlink, microseconds, still loses its new 'ok': K3)."""
     by = {}
     for nm in names:
         try:
             st = lst(nm)
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError as e:
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped"
         if _regular(st):
             by[nm] = st
     ok = next((nm for nm in by if _ncase(nm) == _MARK), None)
-    if not writer and (ok is None or by[ok].st_mtime_ns != walked_ns):
-        return 0, "skipped"
-    head = read(ok) if ok is not None else None
-    legacy = writer or (head is not None and head.split(b"\n")[1:2] != [PACK_MARK.encode()])
+    legacy = True
+    if mode == "entry":
+        if ok is None or by[ok].st_mtime_ns != walked_ns:
+            return 0, "skipped"
+        head = read(ok)
+        if head is None:
+            return 0, "skipped"
+        lines = head.splitlines()
+        legacy = not (len(lines) >= 2 and lines[1] == PACK_MARK.encode())
     freed = 0
     for nm in sorted(by):
-        if nm == ok or not (writer or _payload(nm, legacy)):
+        if nm == ok or not ((mode == "aside" and every) or _payload(nm, legacy)):
             continue
         try:
             if not check() or _ident(lst(nm)) != _ident(by[nm]):
                 return freed, "kept"
             unlink(nm)
-            freed += by[nm].st_size
         except FileNotFoundError:
             continue
         except OSError:
-            return freed, "kept"    # (a Windows mapping, a reader's handle: the rest stays for the next prune)
+            return freed, "kept"    # (a Windows mapping, a reader's handle: the rest stays for the next pass)
+        freed += by[nm].st_size
+        if verify is not None and not verify(nm):
+            return freed, "kept"
     if ok is not None:
         try:
             if not check() or _ident(lst(ok)) != _ident(by[ok]):
                 return freed, "kept"
             unlink(ok)
-            freed += by[ok].st_size
         except FileNotFoundError:
-            pass
+            return freed, "gone"
         except OSError:
+            return freed, "kept"
+        freed += by[ok].st_size
+        if verify is not None and not verify(ok):
             return freed, "kept"
     return freed, "gone"
 
 
-def _evict_fd(root, rel, walked_ns, writer):
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+def _evict_fd(root, rel, walked_ns, mode):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     fds = []
     try:
         try:
-            fds.append(os.open(root, flags & ~os.O_NOFOLLOW if writer else flags))
             for c in rel:
-                fds.append(os.open(c, flags, dir_fd=fds[-1]))
+                fds.append(os.open(c, flags, dir_fd=fds[-1] if fds else root.fd))
             names = os.listdir(fds[-1])
-        except OSError:             # (a link on the way: ELOOP; no longer a folder: ENOTDIR; gone)
-            return 0, "skipped", False
+        except FileNotFoundError:   # (evicted meanwhile by another pruner, or moved aside by a writer)
+            return 0, "absent", False
+        except OSError as e:        # (a link on the way: ELOOP; no longer a folder: ENOTDIR)
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
         fd = fds[-1]
         freed, state = _evict_names(
             names, lambda nm: os.stat(nm, dir_fd=fd, follow_symlinks=False), lambda nm: os.unlink(nm, dir_fd=fd),
-            lambda: True, lambda nm: _read_small(nm, dir_fd=fd), walked_ns, writer)
+            lambda: True, lambda nm: _read_small(nm, dir_fd=fd), walked_ns, mode)
         removed = False
         if state == "gone":
             try:
-                os.rmdir(rel[-1], dir_fd=fds[-2])
+                os.rmdir(rel[-1], dir_fd=fds[-2] if len(fds) > 1 else root.fd)
                 removed = True
             except FileNotFoundError:
                 removed = True
-            except OSError:         # (a foreign file left, or another's folder there now)
+            except OSError:         # (a foreign file or a link left, or a writer's new folder there now)
                 pass
         return freed, state, removed
     finally:
@@ -2875,22 +2694,29 @@ def _evict_fd(root, rel, walked_ns, writer):
             os.close(f)
 
 
-def _evict_path(root, rel, walked_ns, writer):
-    a = os.path.abspath(root)
-    top = os.path.realpath(a) if writer else os.path.join(os.path.realpath(os.path.dirname(a)), os.path.basename(a))
+def _evict_path(root, rel, walked_ns, mode):
+    top = root.top
     d = os.path.join(top, *rel)
     if not _plain(d, top, rel):
+        try:
+            os.lstat(d)
+        except FileNotFoundError:
+            return 0, "absent", False
+        except OSError as e:
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
         return 0, "skipped", False
     pin = _pin_dir(d)
-    if pin is False:
-        return 0, "skipped", False
+    if pin is False:                # (a sharing violation: another pruner's pin, or a scanner's handle)
+        return 0, "busy", False
     try:
         if pin is not None and not _plain(d, top, rel):
             return 0, "skipped", False
         try:
             names = os.listdir(d)
-        except OSError:
-            return 0, "skipped", False
+        except FileNotFoundError:
+            return 0, "absent", False
+        except OSError as e:
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
 
         def read(nm):
             try:
@@ -2898,9 +2724,18 @@ def _evict_path(root, rel, walked_ns, writer):
                     return fh.read(512)
             except OSError:
                 return None
+
+        def went(nm):
+            try:
+                os.lstat(os.path.join(d, nm))
+                return False
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
         freed, state = _evict_names(
             names, lambda nm: os.lstat(os.path.join(d, nm)), lambda nm: os.unlink(os.path.join(d, nm)),
-            lambda: _plain(d, top, rel), read, walked_ns, writer)
+            lambda: _plain(d, top, rel), read, walked_ns, mode, every=pin is not None, verify=went)
     finally:
         _unpin(pin)
     removed = False
@@ -2915,15 +2750,16 @@ def _evict_path(root, rel, walked_ns, writer):
     return freed, state, removed
 
 
-def _evict(root, rel, walked_ns=None, writer=False):
-    """Evict mirror folder rel (its path components under root): (bytes freed, "gone" | "kept" | "skipped", the
-    folder removed). _evict_names' order, through descriptors where the OS has them (nothing outside root reached:
-    the opened folder's own names unlinked, a folder swapped for a link refused: Codex r2 P1 on our take of #1660),
-    else by paths each checked again before its unlink, the folder pinned on Windows. writer: root's own path
-    trusted as given (the writers wrote through it), not only its parents."""
-    if _DIR_FD:
-        return _evict_fd(root, tuple(rel), walked_ns, writer)
-    return _evict_path(root, tuple(rel), walked_ns, writer)
+def _evict(root, rel, walked_ns=None, mode="entry"):
+    """Evict mirror folder rel (its path components under the pinned root, a _Root): (bytes freed, state, the folder
+    removed); state "gone" | "absent" (not there: another pruner or a writer's aside took it) | "kept" | "skipped" |
+    "busy" (Windows: held by another) | "failed" (descriptors or memory ran out). _evict_names' order, through
+    descriptors from the root's own (nothing outside the pinned root reached: a folder swapped for a link refused,
+    Codex r2 P1 on our take of #1660), else by paths from the root's resolved top, each checked again before its
+    unlink, the folder pinned on Windows."""
+    if root.fd is not None:
+        return _evict_fd(root, tuple(rel), walked_ns, mode)
+    return _evict_path(root, tuple(rel), walked_ns, mode)
 
 
 _SEQ = itertools.count()       # (a writer's tmp and aside names: '<y>.<pid>.<thread>.<n>.tmp' / '.old')
