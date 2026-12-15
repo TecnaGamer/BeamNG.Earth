@@ -616,6 +616,7 @@ class AirportDB:
         self._cells = {}                                # in_cell memo: (key, margin, quality, closed) -> runways
         self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
         self._infl = {}                                 # influence_box memo: frozenset of runway ids -> box
+        self._sel = {}                                  # _select memo: (quality, closed) -> read-only mask
         self._ids = np.array([r.id for r in self.runways], np.int64)                # ascending (runways sorted by id)
         if len(self._ids) > 1 and not (np.diff(self._ids) > 0).all():
             # (an older parsed copy kept every row of a repeated id: Store._parsed refuses it, Codex r2 #10)
@@ -712,6 +713,18 @@ class AirportDB:
                 if self._qual[i] <= q and (include_closed or not self._closed[i])]
 
     def _select(self, min_quality, include_closed):
+        """The selection mask (read only), memoised per (quality, closed): a pure function of the rows, so of this
+        copy (every group() miss rebuilt it, O(N) a search: quadratic on a dense capped cluster, tq1588-g fix read 3).
+        Threads: a racing miss computes the same mask; the dict write is atomic."""
+        key = (min_quality, include_closed)
+        m = self._sel.get(key)
+        if m is None:
+            m = self._select_mask(min_quality, include_closed)
+            m.flags.writeable = False
+            self._sel[key] = m
+        return m
+
+    def _select_mask(self, min_quality, include_closed):
         m = (self._qual <= QUALITIES.index(min_quality)) & self._ok
         if not include_closed:
             m &= ~self._closed
@@ -1014,7 +1027,7 @@ class AirportDB:
         2026-11-04: 33 MB of 36-45 MB traced in each)."""
         import copy
         c = copy.copy(self)
-        c.airports, c.helipads, c._by_airport, c._cells, c._group_of, c._infl = {}, [], {}, {}, {}, {}
+        c.airports, c.helipads, c._by_airport, c._cells, c._group_of, c._infl, c._sel = {}, [], {}, {}, {}, {}, {}
         c._hp = np.zeros((0, 2))
         c._hp_order = np.zeros(0, np.int64)
         c._hp_lat = np.zeros(0)

@@ -1533,7 +1533,8 @@ class CandidateCapTest(unittest.TestCase):
         self.assertEqual(len(calls), 0, "(every group crowded: no influence box)")
         db2, _, kept = self._mixed_db()
         ag2 = airportgrade.AirportGrader(db2, PlaneDem())
-        la, lo = 40.0 + np.array([-0.25, 0.25]), np.array([-0.25, 0.25])
+        la, lo = np.meshgrid(40.0 + np.linspace(-0.25, 0.25, 21), np.linspace(-0.25, 0.25, 21))
+        la, lo = la.ravel(), lo.ravel()                 # (a point at the airport, (40, 0))
         calls.clear()
         with mock.patch.object(airports.AirportDB, "influence_box", lambda s, g: calls.append(g) or real(s, g)):
             got = ag2._groups(la, lo)

@@ -149,9 +149,9 @@ class AirportGrader:
             keys = mapcells.cells_for_bbox(la0, lo0, la1, lo1, max_cells=MAX_CELLS)
         except ValueError:
             import airports
-            got = [g for g in self.db.groups_in_box(la0, lo0, la1, lo1)
-                   if airports.in_box(self.db.influence_box(g), lat, lon).any()]
-            return [g for g in got if not self._crowded(g)]
+            # (crowded first: both pure filters, and a capped cluster's thousands of singletons need no box, fix read 3)
+            return [g for g in self.db.groups_in_box(la0, lo0, la1, lo1)
+                    if not self._crowded(g) and airports.in_box(self.db.influence_box(g), lat, lon).any()]
         out = {}
         for k in keys:
             for g in self.db.groups_in_cell(k):
