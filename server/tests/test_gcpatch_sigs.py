@@ -8,6 +8,7 @@ vtable by 0x20 and the Linux terfast / texkeep, pinned to exact addresses, dropp
 - launcher.patch_state: the status lines' states (the mod's enginepatches.lua has the same rules, its own test);
 - enginepatch.keep_saying: a Windows patch that does not act says so again when the level starts."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -99,6 +100,84 @@ class LinuxSignatures(unittest.TestCase):
         out = subprocess.run([sys.executable, str(GCPATCH / "mksigs.py"), self.bin], capture_output=True, text=True,
                              check=True, timeout=600).stdout
         self.assertEqual(out, (GCPATCH / "bngearth_sigs.h").read_text())
+
+
+def c_sources():
+    return {p.name: p.read_text() for p in sorted(GCPATCH.glob("bngearth_*.c"))}
+
+
+def c_function(text, header):
+    """The body of the C function whose definition starts with `header` (to its closing brace at column 0)."""
+    i = text.index(header)
+    return text[i:text.index("\n}\n", i) + 3]
+
+
+class RefusalContract(unittest.TestCase):
+    """r290 whole invariant: every Linux locate function (tf_locate, tk_locate, cc_locate) returns NULL or its why
+    buffer, always written (bnge_refuse / bnge_found_once), and every caller prints what it returned: a refusal can
+    never print an unwritten buffer (tf_locate / tk_locate returned a string literal after their first searches and the
+    constructors printed `why`)."""
+
+    def locates(self):
+        found = {}
+        for name, text in c_sources().items():
+            for m in re.finditer(r"^static (?:const char \*|int )(\w+_locate)\(", text, re.M):
+                found[m.group(1)] = (name, text, m.group(0))
+        return found
+
+    def test_every_locate_returns_null_or_its_written_why(self):
+        found = self.locates()
+        self.assertEqual(sorted(found), ["cc_locate", "tf_locate", "tk_locate"])
+        for fn, (name, text, header) in found.items():
+            with self.subTest(fn):
+                self.assertTrue(header.startswith("static const char *"), f"{name}: {header} (the one contract)")
+                body = c_function(text, header)
+                rets = re.findall(r"\breturn\b([^;]*);", body)
+                self.assertTrue(rets)
+                for r in rets:
+                    r = r.strip()
+                    self.assertTrue(r in ("NULL", "why") or r.startswith("bnge_refuse(why,"), f"{fn}: return {r}")
+                # the first searches: each through bnge_found_once into this why
+                self.assertNotIn("bnge_sig_find(", body, fn)
+
+    def test_every_caller_prints_the_returned_reason(self):
+        calls = 0
+        for name, text in c_sources().items():
+            for m in re.finditer(r"(\w+_locate)\(&m", text):
+                calls += 1
+                line = text[text.rindex("\n", 0, m.start()) + 1:text.index("\n", m.end())]
+                self.assertRegex(line, r"refused\s*=\s*" + m.group(1), f"{name}: {line.strip()}")
+            # no message prints the buffer itself (the format's argument after the string)
+            self.assertNotRegex(text, r'"\s*,\s*why\s*,', name)
+        self.assertEqual(calls, 3)
+        test_sigs = (GCPATCH / "test_sigs.c").read_text()
+        self.assertNotIn("? NULL : why", test_sigs)       # (the harness prints what the function returns too)
+
+    @unittest.skipUnless(shutil.which("gcc"), "needs gcc")
+    def test_a_later_check_refuses_with_its_reason(self):
+        # no game file: each first-searched function laid alone in a fake code segment; a callee / constant / global
+        # check refuses, and what comes back is the written why buffer (fail-first on 555bd753d: "not the why buffer")
+        for patch in ("terfast", "texkeep", "cloudctl"):
+            with self.subTest(patch):
+                r = subprocess.run([harness(patch), "--synthetic"], capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("PASS", r.stdout)
+
+
+_HARNESS = {}
+
+
+def harness(patch):
+    """tools/gcpatch/test_sigs.c built once for `patch` (niced; removed at exit)."""
+    if patch not in _HARNESS:
+        import atexit
+        d = tempfile.mkdtemp(prefix="bnge_sigs_")
+        atexit.register(shutil.rmtree, d, True)
+        exe = os.path.join(d, "test_sigs_" + patch)
+        subprocess.run(["nice", "-n", "19", "gcc", "-O2", "-o", exe, str(GCPATCH / "test_sigs.c"),
+                        "-DPATCH_" + patch.upper(), "-lm", "-pthread"], check=True, cwd=GCPATCH, capture_output=True)
+        _HARNESS[patch] = exe
+    return _HARNESS[patch]
 
 
 class StaleLibrary(unittest.TestCase):
