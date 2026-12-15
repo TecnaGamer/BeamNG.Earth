@@ -364,59 +364,19 @@ def _sign_of(c):
 
 def reach(network, samples, problem):
     """(n, 2): the points the roads that may move lie within REACH_M of: of every two roads on the ground beside each
-    other short of room for a wall, at any heights (laws', problem.plan_reach), the same for the room's laws and the
-    moves: a node a path beyond it meets is held, so the two programs hold the same ones."""
+    other short of room for a wall, at any heights: a node a path beyond it meets is held (the moves' program holds
+    those)."""
     got = getattr(problem, "plan_reach", None)
     if got is None:
-        laws(network, samples, problem, add=False)
-        got = problem.plan_reach
+        got = np.zeros((0, 2))
+        pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)))
+        if pcs:
+            c = shoulders.contacts(network, pcs, None)
+            rows = shortfalls(samples, problem, c, np.zeros(len(c.P), bool), walled=False,
+                              runs=approaches(network, samples, problem))
+            got = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
+        problem.plan_reach = got
     return got
-
-
-def laws(network, samples, problem, add=True):
-    """Add to problem the room's laws (the module's: couplings (path a, sample i, path b, sample j, "within",
-    grading.WALL_CUT_M), why ("room", (path a, path b))) where no move gives two roads on the ground beside each other
-    the wall's room between their lanes, whatever their heights (add=False: only problem.plan_reach, reach's). The
-    number added."""
-    import grading
-    from .solve import NotSolved
-    problem.plan_reach = np.zeros((0, 2))
-    pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)))
-    if not pcs:
-        return 0
-    c = shoulders.contacts(network, pcs, None)
-    none = np.zeros(len(c.P), bool)
-    rows = shortfalls(samples, problem, c, none, walled=False, runs=approaches(network, samples, problem))
-    problem.plan_reach = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
-    if not rows or not add:
-        return 0
-    pr = _Program(network, samples, c, problem.plan_reach, none, extra=len(rows))
-    for i, row in enumerate(rows):          # (room_i <= the two moves apart: room_i + apart <= 0)
-        pr.le(pr.apart(row), 0.0, [(pr.X + i, 1.0)])
-    unit = TIE / max(float(pr.cost.max()), 1e-9)
-    cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(rows))]
-    res = pr.solve(cvec, pr.bounds() + [(0.0, short) for *_r, short in rows])
-    if res.status != 0:
-        raise NotSolved("grade3d: the room between roads beside each other not solved (#319): %s" % res.message)
-    room = res.x[pr.X:]
-    seen, n0 = set(), len(problem.couplings)
-    for (k, _side, a, b, t, short), got in zip(rows, room):
-        if short - got <= TOL_M:
-            continue
-        mine = [j for j, _w in pr.at_s(k)]
-        theirs = {j for j, _w in pr.at_s(a)} | {j for j, _w in pr.at_s(b)}
-        pa, pb = int(c.PA[k]), int(c.PA[a])
-        why = ("room", (min(pa, pb), max(pa, pb)))
-        for ja in mine:
-            for jb in sorted(theirs):
-                ia, ib = ja - pr.base[pa], jb - pr.base[pb]
-                key = (min((pa, ia), (pb, ib)), max((pa, ia), (pb, ib)))
-                if key in seen or key[0] == key[1]:
-                    continue
-                seen.add(key)
-                problem.couplings.append((pa, ia, pb, ib, "within", float(grading.WALL_CUT_M)))
-                problem.why.append(why)
-    return len(problem.couplings) - n0
 
 
 def moves(network, samples, problem, pieces, lids=None, where=None, z=None):

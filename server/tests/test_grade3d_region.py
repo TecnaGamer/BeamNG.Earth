@@ -309,7 +309,7 @@ def test_a_road_s_move_in_plan_is_read_and_blended_as_its_height(monkeypatch):
     assert np.allclose(region.move_at(moved, "r~lanes000-010", "set", pts, tan), [[0.0, 0.5], [0.0, 1.0]])
     assert np.allclose(region.move_at(moved, "r", "deck", pts, tan), 0.0)     # (another mode: no move)
     assert np.allclose(region.move_at(still, "r", "set", pts, tan), 0.0)
-    monkeypatch.setattr(region.solve, "blend_weight", lambda xy, core, ramp: np.ones(len(xy)))
+    monkeypatch.setattr(region, "blend_weight",lambda xy, core, ramp: np.ones(len(xy)))
     z, v = region.blended([moved, still], "r", "set", pts)
     assert np.allclose(z, 6.0) and np.allclose(v, [[0.0, 0.25], [0.0, 0.5]])
     z, v = region.blended([still], "r", "set", pts)

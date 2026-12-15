@@ -74,9 +74,8 @@ def main(argv=None):
     ap.add_argument("--cache", default=os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth"))
     ap.add_argument("--json", help="write the lines here")
     ap.add_argument("--worst", type=int, default=0, help="list the N samples furthest off their terrain after the solve")
-    ap.add_argument("--block", type=float, default=1500.0, help="m: the solve's block core (0: the whole in one solve)")
-    ap.add_argument("--slowest", type=int, default=6, help="list the N slowest blocks")
-    ap.add_argument("--workers", type=int, default=0, help="blocks solved at once (0: solve.WORKERS)")
+    ap.add_argument("--slowest", type=int, default=6, help="list the N slowest blocks of the region step")
+    ap.add_argument("--check", action="store_true", help="read every curve every metre and hold it to every hard row to 1 cm")
     ap.add_argument("--law", action="append", default=[], metavar="NAME=VALUE",
                     help="set a grade3d law for this run, e.g. laws.STACK_M=12")
     a = ap.parse_args(argv)
@@ -193,17 +192,17 @@ def main(argv=None):
         pr = problem.pose(whole, sm, lw)
         t = clock("problem", "pose", t, **pr.summary())
     if "solve" in steps:
-        if a.block:
-            sol = solve3d.solve_blocks(pr, sm, block_m=a.block, workers=a.workers or None)
-            t = clock("solve", "blocks", t, **sol.diagnostics)
-            for b in sorted(sol.per_block, key=lambda b: -b["seconds"])[:a.slowest]:
-                print("  block %s  chains %d samples %d couplings %d rows %s  %.2f s" % (
-                    np.round(b["core"]).tolist(), b["chains"], b["samples"], b["couplings"], b["rows"], b["seconds"]))
-        else:
-            sol = solve3d.solve(pr)
-            t = clock("solve", "whole", t, **sol.diagnostics)
-        got = solve3d.measure(pr, sol.z)
+        sol = solve3d.solve(pr)
+        t = clock("solve", "area", t, **sol.diagnostics)
+        got = solve3d.measure(pr, sol)
         t = clock("solve", "measure", t, **{k: round(v, 3) if isinstance(v, float) else v for k, v in got.items()})
+        if a.check:
+            bad = {k: v for k, v in got.items() if k in ("grade_excess_max", "curve_excess_max", "drive_excess_max",
+                                                         "join_gap_max", "grade_gap_max", "clear_short_max",
+                                                         "floor_short_max") and v > 0.01}
+            print("check", "FAILED %s" % bad if bad else "ok: every hard row held to 1 cm")
+            if bad:
+                raise SystemExit(1)
         if "outputs" in steps:
             prof = outputs.profiles(whole, sm, sol.z)
             t = clock("outputs", "profiles", t, **outputs.summary(prof))

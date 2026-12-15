@@ -5,11 +5,10 @@
 Per sample, the grading law of the member it lies on, which no answer goes past: the steepest grade and the tightest
 vertical curve of its class and speed (gradeshapes.max_grade, curve_radius: AASHTO's grades plus the game's, v^2 / a).
 A major road is also driven over as the drivability measure reads it (drive): at its class's driving speed (DRIVE_MS,
-drivability's SPEED_MS) the vertical acceleration v^2 |z(s - C) - 2 z(s) + z(s + C)| / C^2 at most DRIVE_LIFT_G, over
-DRIVE_CHORD_M = C (drivability's LIFT_HALF) at every point s of the line the solve's heights make (straight between its
-samples, as the ground is built): solve.chords. Read at its samples as a curve law, change of grade at most the step
-over R, the line between them measured up to 7 x 4 / 25 = 1.12 times the limit (Vienna's Suedtiroler Platz primary,
-solved to the law, measured 0.216 g, #321). Each member keeps
+drivability's SPEED_MS) the vertical acceleration v^2 |z''| at most DRIVE_LIFT_G, a curve of radius v^2 / (DRIVE_LIFT_G g)
+(drive_radius; the solve holds it at every breakpoint of the height's curve, where z'' is largest: solve). The measure
+reads a chord of DRIVE_CHORD_M = C (drivability's LIFT_HALF) either side of a point, so its second difference is at most
+the largest z'' of the chord. Each member keeps
 its own along a path of several: a link going on into its motorway is a link up to where it joins it (Pregerson's HOV
 connector, chained into the Century Freeway, climbed under the freeway's 844 m curves, its block with no answer). A
 road on the ground may follow its own terrain (the user, 2026-12-04, AGENTS.md 3): its grade and vertical curve no
@@ -18,11 +17,6 @@ each segment, the radius C^2 / |t(s - C) - 2 t(s) + t(s + C)| at each sample. Th
 its class's 11.2 % and 193 m, Plymouth's Normandy Hill, climbing 14.5 % over the railway, sank 3.7 m into its hill
 with the side streets joining it (#321). Where both its samples lie on the terrain: on a deck, in a tunnel, or stacked
 over or under another line (STACK_M) its class's laws hold. A major road keeps its drive law whatever its terrain.
-Every line also holds the measure's step law, whatever its class and terrain (Laws.chain): its change of grade at a
-sample at most STEP_LAW (drivability's step_m: on a line straight between its samples the change of grade at a sample is
-the measure's |z(s - 1) - 2 z(s) + z(s + 1)| there), its curve's radius at least its mean step over STEP_LAW. A service
-road's 60 m curve at 4 m samples let it turn 0.13 at one sample, -4 % to its class's -17 %, over a smooth -12 % hillside
-(Riva del Garda, Pontera, #500).
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
@@ -72,7 +66,6 @@ DRIVE_CHORD_M = 5.0         # m: half the chord the vertical acceleration is rea
 MIN_CHORD_M = DRIVE_CHORD_M / 2.0   # m: a path's terrain curve is read over half a chord this long at least (a path
                             # of 5 m: shorter, the terrain's own noise; the class's curve holds)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
-STEP_LAW = 0.10             # the change of grade a line may make at one sample, at most (drivability's step_m limit)
 EARTH_KINDS = ("ground", "rail")
 
 
@@ -96,17 +89,13 @@ class Laws:
     tube: np.ndarray = None
 
     def chain(self, samples, p):
-        """Path p's law as the solve reads it: t, w, xy (its samples' places), ds (m between its samples), glim (per
-        segment), R, drive, lo and tube (per sample), step."""
+        """Path p's law as the solve reads it: s (its samples' arc lengths), t, w, xy (its samples' places), ds (m between
+        its samples), glim (per segment), R, drive, lo and tube (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
-        R = self.R[sl].copy()
-        if len(R) >= 3:             # (the step law: an inner sample's curve at least its mean step over STEP_LAW)
-            inner = R[1:-1]
-            R[1:-1] = np.where(inner > 0, np.maximum(inner, (ds[:-1] + ds[1:]) / 2.0 / STEP_LAW), inner)
-        return dict(t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=R, drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube,
+        return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
+                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube,
                     step=float(samples.h[p]))
 
 
@@ -245,7 +234,7 @@ def yields(network, samples, grade, R):
             continue
         ends = ((pa, ia, lay.a), (pb, ib, lay.b))
         road = [kind[m] == "ground" for _p, _i, m in ends]
-        built = [kind[m] in ("deck", "rail_deck", "rail") for _p, _i, m in ends]     # (a deck, or a railway)
+        built = [kind[m] in ("deck", "rail_deck", "rail", "tunnel") for _p, _i, m in ends]     # (a deck, a railway, a tunnel)
         if road[0] and built[1]:
             (pr, ir, mr), (pl, il, ml) = ends
         elif road[1] and built[0]:
