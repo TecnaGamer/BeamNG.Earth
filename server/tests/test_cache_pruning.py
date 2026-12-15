@@ -262,15 +262,15 @@ class MirrorPruneFixTest(unittest.TestCase):
             mark.write_bytes(b"")                                   # fresh: another process walked just now
             called, clock, stats = [], [1000.0], []
             md, stack = self._note_env(td, called)
-            real_getmtime = os.path.getmtime
+            real_lstat = os.lstat                                 # the stamps' ages are read by lstat (Codex r2 P3)
 
-            def getmtime(p):
-                if os.path.basename(p) in (".pruned", ".pruning"):
+            def lstat(p, *a, **k):
+                if os.path.basename(os.fspath(p)) in (".pruned", ".pruning"):
                     stats.append(p)
-                return real_getmtime(p)
+                return real_lstat(p, *a, **k)
             thr = mapdata.MIRROR_MB * 1e6 / 8
             with stack, mock.patch.object(mapdata.time, "monotonic", side_effect=lambda: clock[0]), \
-                    mock.patch("os.path.getmtime", side_effect=getmtime):
+                    mock.patch("os.lstat", side_effect=lstat):
                 mapdata.MapData._mirror_written = thr
                 md._mirror_note(1)
                 self.assertEqual(called, [])
