@@ -72,8 +72,11 @@ DIFF_FULL_M = 2.0               # m of rise or fall drawn at the full colour
 FAIL_LINES = re.compile(r"infeasible system|infeasible network|Traceback \(most recent call last\)|"
                         r"memory allocation of \d+ bytes failed")
 WATCH_S = 2.0                   # s between two reads of a watched build's log
-SIDE_LIMIT_S = 600              # s a side's build may take: then its process tree is stopped and the junction is timed out, a
-                                # failure and a critical zone (invariant 13: nothing merges unless every junction builds in 2 minutes)
+SIDE_LIMIT_S = 600.0            # s a side's build may take (--side-limit): then its process tree is stopped and the junction is timed
+                                # out, a failure and a critical zone (invariant 13)
+GATE_S = 120.0                  # s the after side may take for the merge (invariant 13: nothing merges unless every junction builds
+                                # in under 2 minutes). Its wall time for now: whether it counts the whole build or only the solve
+                                # and the earth is open with the coordinator (#583): the decision changes this one line
 CONFLICT_S = 3600              # s a stopped side's search for what contradicts may take (name_conflict)
 
 
@@ -108,10 +111,15 @@ def side_dir(a, name, side):
     return os.path.join(a.out, name, side)
 
 
-def build_side(j, side, tree, a, log):
+def build_side(j, side, tree, a, log, res=None):
     """Draw junction j from Earth tree into its side's folder (side_dir; earth_view, its own process). Returns the error or
-    None. The before side taken from --before-from is not built: an error if that run has no such junction."""
+    None. The before side taken from --before-from is not built: an error if that run has no such junction. res (the
+    junction's result): its "seconds"[side] the wall seconds of the side's process (None for a side not built here) and its
+    "timed_out" the sides stopped at the side limit (a.side_limit, SIDE_LIMIT_S), a critical zone."""
     out = side_dir(a, j["name"], side)
+    if res is not None:
+        res.setdefault("seconds", {})[side] = None
+        res.setdefault("timed_out", [])
     if side == "before" and getattr(a, "before_from", None):
         ok = os.path.isfile(os.path.join(out, "view_surface.npz"))
         log(f"  {side}: from {out}" + ("" if ok else ", missing"))
@@ -137,20 +145,24 @@ def build_side(j, side, tree, a, log):
     waited = heavylock.room(VIEW_COMMIT_GB, f"earth_eval {j['name']} {side}", sys.stdout)
     if waited >= 1.0:
         log(f"  {side}: waited {waited:.0f} s for memory")
+    limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
-    try:
-        rc, line = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, SIDE_LIMIT_S)
-    except SideTimeout as e:
-        # (the line junction_page's Timed out section reads: 'timeout after N s (...): <side>: stopped ...')
-        log(f"timeout after {e} s (limit {SIDE_LIMIT_S} s): {side}: stopped, its process tree killed: see {out}/view.log")
-        return f"timeout after {e} s ({side} side, limit {SIDE_LIMIT_S} s; see {side}/view.log)"
-    if side == "after" and (line is not None or rc != 0):
+    rc, line, timed = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit)
+    secs = time.time() - t
+    if res is not None:
+        res["seconds"][side] = round(secs, 1)
+        if timed:
+            res["timed_out"].append(side)
+    if side == "after" and (line is not None or rc != 0 or timed):
         name_conflict(out, tree, a, env, log)
+    if timed:
+        log(f"  {side}: timed out after {secs:.0f} s")
+        return f"timed out at {limit:g} s (a critical zone)"
     if line is not None:
-        log(f"  {side}: stopped after {time.time() - t:.0f} s at: {line[:200]}")
+        log(f"  {side}: stopped after {secs:.0f} s at: {line[:200]}")
         return f"failed early: {line[:300]}"
-    log(f"  {side}: {time.time() - t:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
+    log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
     return None if rc == 0 else f"earth_view exited {rc} (see {side}/view.log)"
 
 
@@ -194,14 +206,11 @@ def kill_tree(p):
     p.wait()
 
 
-class SideTimeout(Exception):
-    """A side's build ran past its limit and its process tree was stopped (run_watched)."""
-
-
 def run_watched(cmd, log_path, env, cwd, watch=None, limit=None):
-    """(returncode, the first log line watch matched or None): cmd run with its output in log_path; with watch (a regex),
-    its log read every WATCH_S as it is written and the process tree stopped at the first line watch matches. A run still
-    going after limit seconds (none: no limit) is stopped with its processes and raises SideTimeout."""
+    """(returncode, the first log line watch matched or None, timed out): cmd run with its output in log_path, polled every
+    WATCH_S; with watch (a regex), its log read as it is written and the process tree stopped at the first line watch
+    matches. A run still going after limit seconds (None: no limit) has its process tree stopped (kill_tree: earth_view, its
+    server, its workers) and is timed out (True)."""
     with open(log_path, "w", encoding="utf-8") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              start_new_session=sys.platform != "win32")
@@ -221,14 +230,15 @@ def run_watched(cmd, log_path, env, cwd, watch=None, limit=None):
                 for ln in lines:
                     if watch.search(ln):
                         kill_tree(p)
-                        return p.returncode, ln.strip()
+                        return p.returncode, ln.strip(), False
             if done:
-                return p.returncode, None
-            if limit is not None and time.monotonic() - start >= limit:
+                return p.returncode, None, False
+            left = None if limit is None else limit - (time.monotonic() - start)
+            if left is not None and left <= 0:
                 kill_tree(p)
-                raise SideTimeout(f"{time.monotonic() - start:.0f}")
+                return p.returncode, None, True
             try:
-                p.wait(WATCH_S)         # (returns as the process ends)
+                p.wait(WATCH_S if left is None else min(WATCH_S, left))     # (returns as the process ends)
             except subprocess.TimeoutExpired:
                 pass
 
@@ -418,8 +428,8 @@ def load_timing(side):
 
 def run_junction(j, a, log):
     log(f"{j['name']}: {j.get('what', '')}")
-    res = {"name": j["name"], "what": j.get("what", "")}
-    errs = [e for e in (build_side(j, side, tree, a, log) for side, tree in zip(SIDES, (a.before, a.after))
+    res = {"name": j["name"], "what": j.get("what", ""), "seconds": {s: None for s in SIDES}, "timed_out": []}
+    errs = [e for e in (build_side(j, side, tree, a, log, res) for side, tree in zip(SIDES, (a.before, a.after))
                         if side in getattr(a, "sides", SIDES)) if e]
     if tuple(getattr(a, "sides", SIDES)) == ("before",):      # (a capture of the before side only: no comparison)
         if errs:
@@ -443,9 +453,10 @@ def run_junction(j, a, log):
     return {k: v for k, v in res.items() if not k.startswith("_")}
 
 
-def timed_out(res):
-    """Whether a side of junction result res ran past SIDE_LIMIT_S (build_side's error)."""
-    return "timeout after" in (res.get("error") or "")
+def over_gate(res):
+    """Whether junction result res's after side ran over GATE_S (its wall seconds) or timed out: it does not merge."""
+    s = (res.get("seconds") or {}).get("after")
+    return "after" in (res.get("timed_out") or []) or (s is not None and s > GATE_S)
 
 
 def red(res):
@@ -491,7 +502,8 @@ def flagged_junctions(results):
 def timing_rows(results):
     """The report's build time table: per junction Earth's build time before and after, its change, and the share of the
     after side's the solver passes logged; the totals over the junctions both sides have a timing of."""
-    rows = ["## Build time", "", "| junction | before (s) | after (s) | change | solver passes after (s) |", "|---|---|---|---|---|"]
+    rows = ["## Build time", "", "| junction | before (s) | after (s) | change | solver passes after (s) | after wall (s) |",
+            "|---|---|---|---|---|---|"]
     tb = ta = ts = 0.0
     for r in results:
         t = r.get("timing") or {}
@@ -500,11 +512,16 @@ def timing_rows(results):
         if b and a_:
             tb, ta, ts = tb + b, ta + a_, ts + (s or 0.0)
         ch = f"{100.0 * (a_ - b) / b:+.0f} %" if b and a_ else "-"
+        wall = (r.get("seconds") or {}).get("after")
+        wall_cell = ("**timed out**" if "after" in (r.get("timed_out") or []) else
+                     "-" if wall is None else f"**{wall:.0f} (over {GATE_S:g} s)**" if wall > GATE_S else f"{wall:.0f}")
         rows.append(f"| {r['name']} | {b if b is not None else '-'} | {a_ if a_ is not None else '-'} | {ch} | "
-                    f"{s if s is not None else '-'} |")
+                    f"{s if s is not None else '-'} | {wall_cell} |")
     if tb:
-        rows.append(f"| **total** | {tb:.0f} | {ta:.0f} | {100.0 * (ta - tb) / tb:+.0f} % | {ts:.0f} |")
-    rows += ["", "Earth's own build of the place (the block and its road tiles); the solver passes' time is what the "
+        rows.append(f"| **total** | {tb:.0f} | {ta:.0f} | {100.0 * (ta - tb) / tb:+.0f} % | {ts:.0f} | |")
+    rows += ["", f"After wall: the after side's process, wall seconds; the merge gate is under {GATE_S:g} s for every junction "
+                 f"(invariant 13), a value over it is marked.", "",
+             "Earth's own build of the place (the block and its road tiles); the solver passes' time is what the "
                  "interchange shapes and the road laws logged, summed over their cells and worker processes (CPU time: it can exceed "
                  "the wall time). Comparable when both sides are built in the same run, one junction at a time (--jobs 1), "
                  "with warm caches. A side reused from an earlier run "
@@ -534,13 +551,18 @@ def write_report(results, a):
     look = (["## Look at these: yellow or red after the change", ""] +
             [f"- **{n}** (`{n}.png`): " + ", ".join(f"{name} {v}" for name, v in what) for n, what in flagged] +
             [""] if flagged else ["No junction has yellow or red after the change.", ""])
+    limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
+    timed = [{"junction": r["name"], "sides": list(r["timed_out"]), "limit_s": limit} for r in results if r.get("timed_out")]
+    over = [r["name"] for r in results if over_gate(r)]
+    stopped = (["## Timed out", ""] + [f"- **{t['junction']}**: {', '.join(t['sides'])} side stopped at {limit:g} s (a critical zone)"
+                                       for t in timed] + [""] if timed else ["## Timed out", "", "None.", ""])
     md = [f"# Earth before / after: {len(results)} junctions", "", f"- before: `{a.before}`", f"- after: `{a.after}`", "",
-          *look, *rows, "", *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`.", ""]
+          *stopped, *look, *rows, "", *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`.", ""]
     with open(os.path.join(a.out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md))
     with open(os.path.join(a.out, "report.json"), "w", encoding="utf-8") as f:
         json.dump({"before": a.before, "after": a.after, "labels": list(getattr(a, "labels", SIDES)),
-                   "junctions": results}, f, indent=1)
+                   "timed_out": timed, "gate": {"limit_s": GATE_S, "over_120_s": over}, "junctions": results}, f, indent=1)
     return "\n".join(rows)
 
 
@@ -564,6 +586,10 @@ def main(argv=None):
                     "comparison), or before,after")
     ap.add_argument("--jobs", type=int, default=1, help="junctions built at once (each side its own process)")
     ap.add_argument("--labels", default="before,after", help="the two sides' names on the views, e.g. upstream,latest")
+    ap.add_argument("--side-limit", type=float, default=SIDE_LIMIT_S, metavar="SECONDS",
+                    help="s a side's build may take from its process's start (the wait for the machine's memory not "
+                    "counted): then its process tree is stopped and the junction is timed out, a failure and a critical "
+                    "zone (default %(default)g)")
     ap.add_argument("--no-buildings", action="store_true")
     ap.add_argument("--cache", help="Earth's map data cache (earth_view's default otherwise)")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first red junction (exit 1), one junction at a "
@@ -601,7 +627,7 @@ def main(argv=None):
     def log(msg):
         print(msg, flush=True)
 
-    def named(n):       # (every line with its junction's name: junction_page reads '[name] timeout after N s ...')
+    def named(n):       # (every line with its junction's name: junction_page reads '[name] after: N s')
         return lambda m: log(f"[{n}] {m.strip()}")
 
     if a.at:
@@ -634,7 +660,8 @@ def main(argv=None):
             results.append(run_junction(j, a, named(j["name"])))
             why = red(results[-1]) if a.sides != ["before"] else results[-1].get("error")
             if a.history:
-                history[j["name"]] = {"red": bool(why), "s": round(time.time() - t, 1)}
+                history[j["name"]] = {"red": bool(why), "s": round(time.time() - t, 1),
+                                      "timed_out": bool(results[-1].get("timed_out"))}
                 with open(a.history, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=1, sort_keys=True)
             if a.fail_fast and why:
@@ -650,9 +677,9 @@ def main(argv=None):
         log(f"captured {len(results) - len(bad)} of {len(results)} before sides" + (f"; failed: {', '.join(bad)}" if bad else ""))
         return 1 if bad else 0
     log(write_report(results, a))
-    timed = [r["name"] for r in results if timed_out(r)]
+    timed = [r["name"] for r in results if r.get("timed_out")]
     if timed:
-        log(f"timed out at {SIDE_LIMIT_S} s: {', '.join(timed)}")
+        log(f"timed out at {a.side_limit:g} s: {', '.join(timed)}")
         return 1
     expect = {s.strip() for s in a.expect.split(",") if s.strip()}
     bad = [r["name"] for r in results if (r.get("changed") or r.get("worse")) and r["name"] not in expect]
