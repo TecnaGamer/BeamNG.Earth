@@ -6517,7 +6517,7 @@ def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items
 
 def road_tile_items(
     frame, tx, ty, md, ground, decks=None, skip=frozenset(), cache_dir=None, urban_fn=None, widths=None,
-    left_hand=False, clear_stats=None
+    left_hand=False, clear_stats=None, custom=None
 ):
     """tile_buildings of road tile (tx, ty) (items, custom), from the map cells under it, plus any
     3dmr.eu models found near it by geo-search (threedmr.region_ids/model_position), appended to custom as
@@ -6533,9 +6533,10 @@ def road_tile_items(
     The geo-search is the tile's region's (threedmr.region_ids: its REGION_DEG square out to SEARCH_CORRECT_R_M past
     its corners, one cached search): a model counts where model_position puts it, its desc-corrected position when
     its api point is stale and far off (id 22, the Dragon Bridge: api point 26 km off in the mountains).
-    urban_fn, widths, left_hand: the road tile's road_specs arguments, its carriageways as drawn (road_clearance)."""
+    urban_fn, widths, left_hand: the road tile's road_specs arguments, its carriageways as drawn (road_clearance).
+    custom: tile_models' list when the caller already has it (blockworker._tile_parts runs it before the props): returned
+    as it is, nothing searched here; None: tile_models is run here, after the footprints."""
     import roads
-    import threedmr
 
     box = roads.tile_bbox(tx, ty)
     x0, y0, x1, y1 = box
@@ -6607,6 +6608,22 @@ def road_tile_items(
                                           urban_fn=urban_fn, widths=widths, left_hand=left_hand),
         clear_stats=clear_stats,
     )
+    if custom is None:
+        custom = tile_models(frame, tx, ty, cache_dir)
+    return items, custom
+
+
+def tile_models(frame, tx, ty, cache_dir):
+    """road_tile_items' custom: the 3dmr.eu models of road tile (tx, ty) found by its region's geo-search
+    (threedmr.region_ids, model_position) and the local models (threedmr.local_models) standing in it, in that order
+    (see road_tile_items). [] without cache_dir. It reads the frame, the tile's box and threedmr's cache only (no map
+    cells, ground or props): blockworker._tile_parts runs it, then bridge_footprints, before worldprops.tile_props.
+    Each model first asks whether the job is still wanted (xproc.check_cancel: pools.Abandoned)."""
+    import roads
+    import threedmr
+    import xproc
+
+    x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
     custom = []
     if cache_dir is not None:
         import logging
@@ -6617,6 +6634,7 @@ def road_tile_items(
         # model_position's, corrected where its api point is stale - stands in the tile; the PR's two per-tile
         # searches, tile radius and SEARCH_CORRECT_R_M, found the same models with a request per tile)
         for mid in threedmr.region_ids(float(clat), float(clon), cache_dir):
+            xproc.check_cancel()    # (a teleport left the place: no more of its requests; outside the try)
             mid = int(mid)
             try:
                 mlat, mlon, _corrected, source = threedmr.model_position(mid, cache_dir)
@@ -6633,6 +6651,7 @@ def road_tile_items(
                      "source": source}
                 )
         for entry in threedmr.local_models(cache_dir):
+            xproc.check_cancel()
             mlat, mlon = float(entry["lat"]), float(entry["lon"])
             mx, my, _ = frame.geodetic_to_enu(mlat, mlon, 0.0)
             if x0 <= mx < x1 and y0 <= my < y1:
@@ -6645,7 +6664,7 @@ def road_tile_items(
                         "source": "local",
                     }
                 )
-    return items, custom
+    return custom
 
 
 def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=None):
@@ -6701,6 +6720,7 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None):
     import revisit
     import roads
     import threedmr
+    import xproc
 
     if cache_dir is None:
         return []
@@ -6711,6 +6731,7 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None):
     reach = math.hypot((x1 - x0) / 2, (y1 - y0) / 2) + threedmr.BRIDGE_REACH_M
     out = []
     for mid in threedmr.region_ids(float(clat), float(clon), cache_dir):
+        xproc.check_cancel()        # (a teleport left the place: outside the try, whose except Exception would eat it)
         mid = int(mid)
         try:
             mlat, mlon, _corrected, _source = threedmr.model_position(mid, cache_dir)
