@@ -1227,8 +1227,11 @@ def _chain_store(name, cls, elev, setup=None):
     BNE_ROADSHAPE=profile (P3b): the road bridges' stores take the plans' FIRST stage (_elev_stage1), whoever asks: the
     second stage is pinned from their solves (_profile_pins)."""
     import roads as roadsmod
+    free = name == FREE_BRIDGES
     if _joint_built() and name in ("bridges", "nav_bridges") and elev is not None:
         elev = _elev_stage1
+    elif free:
+        pass        # (_profile_pins' airport-free bridges, Codex r4 #2: their first stage as given, _elev_stage1_free)
     elif _joint_built() and cls is roadsmod.BridgeProfiles:
         # (the far tiles' stores, on the raw ground: today's heights, no joint profile; they take the road tiles'
         # chains where solved, ChainView prefer)
@@ -1239,12 +1242,13 @@ def _chain_store(name, cls, elev, setup=None):
             if inner is not None:
                 inner(p)
     # The store's airport mode at its own boundary, whoever asks first (Codex r3 #4): a bridge store's ground airport-
-    # aware. A tunnel ChainStore's elev stays the terrain as given: it is its views' read side (ChainView.elev: portal
-    # walls on the terrain, as earthd.Server.chain_view's); its region stores' own ground (the bore fit, an end with no
-    # grading) is made airport-free by the setup (tunnel_profiles; Codex r2 #5), and on the late path below.
+    # aware (FREE_BRIDGES': airport-free, Codex r4 #2). A tunnel ChainStore's elev stays the terrain as given: it is its
+    # views' read side (ChainView.elev: portal walls on the terrain, as earthd.Server.chain_view's); its region stores'
+    # own ground (the bore fit, an end with no grading) is made airport-free by the setup (tunnel_profiles; Codex r2
+    # #5), and on the late path below.
     tunnel = cls is roadsmod.TunnelProfiles
     if elev is not None and not tunnel:
-        elev = airport_aware(elev)
+        elev = airport_free(elev) if free else airport_aware(elev)
     ps = _st()          # (the server's own process too: _profile_pins under BNE_ROADSHAPE=profile)
     with ps.lock:
         stores = ps.__dict__.setdefault("chain_stores", {})
@@ -1293,8 +1297,19 @@ def _elev_stage1(la, lo):
     first stage alone (no approach pins): the bridge chains' solves read it, the pins are made from them. The DEM at
     each point's own zoom (stage_zoom). In the server's own process too (_st: its grading's PROFILE_PINS). Airport-
     aware whatever the thread's airport_free state (roadsys.pins_near takes it outside any chain store: Codex r3 #4)."""
+    return _stage1(la, lo, False)
+
+
+def _elev_stage1_free(la, lo):
+    """_elev_stage1 with no airports whatever the thread's airport_free state: the first stage under an airport_free
+    reader's second stage (a tunnel region store's bore fit, a long building's axis): FREE_BRIDGES' ground and
+    roadsys.pins_near's today there (_profile_pins; Codex r4 #2)."""
+    return _stage1(la, lo, True)
+
+
+def _stage1(la, lo, free):
     was = getattr(_no_airports, "on", False)
-    _no_airports.on = False
+    _no_airports.on = free
     try:
         z = sample_at_zoom(la, lo)
         g = _frame_grader(_PIN_FRAME) if _st().grading else None
@@ -1305,6 +1320,8 @@ def _elev_stage1(la, lo):
 
 
 _PIN_FRAME = geodesy.EnuFrame(0.0, 0.0)     # (any frame: a Grader's heights are its planners', anchor-free)
+FREE_BRIDGES = "bridges_free"   # the bridge chain store of the pins asked inside airport_free with airports on
+                                # (_profile_pins; in process only, as every chain store: no revisit kind)
 PIN_PARTS_KEPT = 256        # cells whose bridge parts' end boxes are kept (_cell_bridge_parts)
 
 
@@ -1385,15 +1402,21 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     import roads as roadsmod
     import roadshape
     import roadsys
+    # (Codex r4 #2: asked inside airport_free with airports on (a tunnel region store's bore fit, a long building's
+    # axis), the pins come from the airport-free first stage, the chains solved in a store of their own (FREE_BRIDGES):
+    # the "bridges" store's ground is airport-aware (Codex r3 #4) and its kept solves serve every other reader.
+    # Airports off: the one "bridges" store, as dev's)
+    free = getattr(_no_airports, "on", False) and getattr(_st(), "airports", None) is not None
+    stage1 = _elev_stage1_free if free else _elev_stage1
     if roadsys.HEIGHTS and not roadshape.PROFILE_BUILT:
         # (BNE_ROADSYS=heights: the profile squares' terrain targets, by square: no chain is asked)
         try:
-            return roadsys.pins_near(la0, lo0, la1, lo1, pad, _roads_cell, _elev_stage1)
+            return roadsys.pins_near(la0, lo0, la1, lo1, pad, _roads_cell, stage1)
         except (netfetch.FetchError, demmod.DemUnavailable):     # (short, not kept)
             import revisit
             revisit.fault()
             return []
-    cs = _chain_store("bridges", roadsmod.BridgeProfiles, _elev_stage1, _bridge_setup)
+    cs = _chain_store(FREE_BRIDGES if free else "bridges", roadsmod.BridgeProfiles, stage1, _bridge_setup)
     reach = pad + roadshape.PIN_REACH_M + 10.0
     dla = reach / 110574.0
     dlo = reach / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
