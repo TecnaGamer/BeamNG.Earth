@@ -424,6 +424,77 @@ def _run_abort_case(name):
         print(f"{type(e).__name__}: {e}"[:500], file=sys.stderr, flush=True)
 
 
+LAZY_SKIP = 20_000_000      # (items itertools.islice skips in C before the call: B's GIL request is pending by then)
+
+
+def _run_lazy_window_case(name, mode):
+    """In a FRESH subprocess (no kernel called yet): the slice B soundness review's F1 witness (Fable,
+    tq1545b-fable-final.md). rust-numpy fills two lazy cells on first use, PY_ARRAY_API (cast_exact: imports numpy)
+    and API_VERSION (is_numpy_2, reached through the descriptor's itemsize / names / subarray), each through PyO3's
+    PyOnceLock slow path, which releases the GIL. A call with a non-array first argument fills PY_ARRAY_API only; the
+    next call's first argument then had the GIL released between its type number / kind and its shape / strides /
+    data. Thread B waits for the GIL while the main thread stays in C (islice, then the kernel called from starmap
+    through a partial: no bytecode, so B's drop request stays pending until something releases the GIL), and retypes
+    the first argument in place: float64[8] -> complex128[4] (uint8[8] -> uint16[4]); "oob": float64[2] -> a 1-byte
+    uint8 array with stride 8. Its other arguments hold 4 items (1 for oob), so the array as passed is refused
+    (ValueError: the lengths differ) and, had B run before the first read, the retyped one too (TypeError); "ok" means
+    one array was validated half before and half after B ran (oob: 7 bytes read past its buffer). control: one valid
+    call first (both cells filled), so B runs only after the call. Prints `RESULT <name> <mode> ok|refused <class>`
+    and B's `MUTATED <dtype>`."""
+    import functools
+    import itertools
+    import threading
+    n = 4
+    kw = _entry_points(n=n)[name]
+    first = ARRAYS[name][0]
+    valid = kw.pop(first)
+    if mode == "oob":
+        assert valid.dtype == np.float64, name
+        X = np.array([0.5, 0.25])
+        kw = {k: (v[:1].copy() if isinstance(v, np.ndarray) else v) for k, v in kw.items()}
+
+        def mutate():
+            X.dtype = np.uint8
+            X.resize(1, refcheck=False)
+            X.strides = (8,)
+    elif valid.dtype == np.float64:
+        X = np.arange(2 * n, dtype=np.float64) / 10.0
+
+        def mutate():
+            X.dtype = np.complex128
+    else:
+        assert valid.dtype == np.uint8, (name, valid.dtype)
+        X = np.zeros(2 * n, np.uint8)
+
+        def mutate():
+            X.dtype = np.uint16
+    f = functools.partial(getattr(fast._ef, name), **kw)
+    try:
+        f("not an array")                      # fills PY_ARRAY_API (cast_exact) and nothing of an array is read
+    except TypeError:
+        pass
+    if mode == "control":
+        f(valid)                               # a whole valid call: API_VERSION filled too
+    ev, log = threading.Event(), []
+
+    def b():
+        ev.wait()
+        mutate()
+        log.append(str(X.dtype))
+    t = threading.Thread(target=b)
+    t.start()
+    it = itertools.starmap(f, itertools.islice(itertools.repeat((X,)), LAZY_SKIP, LAZY_SKIP + 1))
+    ev.set()
+    try:
+        next(it)
+        print("RESULT", name, mode, "ok", flush=True)
+    except BaseException as e:   # noqa: B902 (the class is the outcome)
+        print("RESULT", name, mode, "refused", type(e).__name__, flush=True)
+        print(f"{type(e).__name__}: {e}"[:500], file=sys.stderr, flush=True)
+    t.join()
+    print("MUTATED", *log, flush=True)
+
+
 def _rust_code(path):
     """A Rust file's code before its #[cfg(test)] module, comments stripped (the lint reads code, not prose)."""
     t = path.read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
@@ -959,6 +1030,13 @@ class InputLayerTest(_Kernels):
                 self.assertIsNone(re.search(bad, pc), f"pyin.rs: {bad}")
         self.assertEqual(len(re.findall(r"\bunsafe\s*\{", pc)), 2, "pyin.rs: the two reviewed unsafe blocks")
         self.assertEqual(len(re.findall(r"\bunsafe\b", pc)), 2)
+        # (Fable F1: rust-numpy's lazy cells fill first, before cast_exact and any array field read; every array read
+        # goes through exact_array)
+        m = re.search(r"fn exact_array\b[^{]*\{\s*([^;]*;)", pc)
+        self.assertIsNotNone(m, "pyin.rs: exact_array")
+        self.assertRegex(m.group(1), r"^let _ = npyffi::is_numpy_2\(ob\.py\(\)\);$", "exact_array's first statement")
+        self.assertEqual(len(re.findall(r"\bexact_array::<", pc)), 2, "exact_array: from arr1 and arr2 only")
+        self.assertEqual(len(re.findall(r"cast_exact::<PyUntypedArray>", pc)), 1, "one ndarray type check")
 
     def test_a11_random_views_read_as_their_copies(self):
         """Property test (coordinator ruling: negative and zero strides are accepted and read in logical order; only a
@@ -1107,6 +1185,29 @@ class SpeciesAbortTest(_Kernels):
 
     def test_f_callbacks_raise_reply_wrong_reenter_collect(self):
         self._cases("f")
+
+    def test_g_first_call_lazy_init_window(self):
+        """F1 of the slice B soundness review (Fable): on the first array argument in a fresh process, rust-numpy's
+        lazy API_VERSION released the GIL between the dtype check and the reads of shape / strides / data, so a
+        thread retyping the array in place got it accepted with another dtype's layout (oob: 7 bytes read past a
+        1-byte buffer). One fresh process per entry point (the first argument is the only one the window could reach:
+        every later one runs after the cell is filled), each kind of first argument (float64: conifer_odds share,
+        conifer_share m; uint8: the four group arrays), plus the oob witness and the control (cells filled first).
+        Every case must be refused with the ValueError of the array as passed: B never runs inside a call (the GIL
+        is held from the first array field read to the last copy, and the one-time init now comes first)."""
+        cases = [(name, "toctou") for name in KERNELS] + [("conifer_odds", "oob")]
+        cases += [(name, "control") for name in KERNELS]
+        for name, mode in cases:
+            with self.subTest(case=f"{name} {mode}"):
+                r = self._isolated(f"T._run_lazy_window_case({name!r}, {mode!r})\n", lib=DEBUG_LIB, check=False)
+                tail = r.stderr[-2000:]
+                self.assertEqual(r.returncode, 0, f"{name} {mode}: the process ended with {r.returncode}: {tail}")
+                m = re.search(rf"^RESULT {name} {mode} (ok|refused) ?(\S*)$", r.stdout, re.M)
+                self.assertIsNotNone(m, f"{name} {mode}: no result: {r.stdout[-500:]} {tail}")
+                self.assertRegex(r.stdout, r"(?m)^MUTATED \S+$", f"{name} {mode}: thread B did not run")
+                got = "ok" if m.group(1) == "ok" else m.group(2)
+                self.assertEqual(got, "ValueError", f"{name} {mode}: B ran inside the call ({r.stdout.strip()}): "
+                                                    f"{tail}")
 
 
 GOLDEN_U ='c7c35df565d046261d90238b'
