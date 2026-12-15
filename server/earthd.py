@@ -14246,6 +14246,10 @@ async def main_async(args, restart=None):
     finally:
         if server.host is not None:     # (the host's threads ended before anything they could reach closes)
             server.host.shutdown()
+        try:        # (the mirror's pruner told to stop; its join off the loop: up to 2 s)
+            await asyncio.to_thread(mapdatamod.stop_pruner, None, 2.0)
+        except Exception as e:
+            log.info("mapdata-mirror pruner stop: %s", e)
         # (the swap deltas' Rust threads joined while the interpreter is whole, as concurrent.futures joined its own)
         server.delta_pool.shutdown(wait=True, cancel_futures=True)
         pl = server.__dict__.get("_preloader")
@@ -14355,11 +14359,11 @@ def prune_own_caches(cache_dir, started=None):
     vegetation/v1..v17 here, 2026-10-28) and the revisit sidecar's compaction (revisit.compact: the files written
     before `started`, without the lines whose item the prune removed)."""
     try:
-        n = mapdatamod.prune_mirror(cache_dir)
-        if n:
-            log.info("cache: mapdata-mirror cut back: %d layer files' mirrors removed", n)
+        # (the one pruner thread of this process: its first pass is the start-time prune, then it follows the workers'
+        # signals; the pool's workers only write and signal, tq1660 design 2)
+        mapdatamod.start_pruner(cache_dir)
     except Exception as e:
-        log.warning("cache: mapdata-mirror not cut back: %s", e)
+        log.warning("cache: mapdata-mirror pruner not started: %s", e)
     for sub, mb, match in (("seacarve", seacarvemod.RAW_MB, lambda n: n.endswith(".rawb.npy")),
                            ("seacarve", 0, lambda n: n.endswith(".raw.npy")),  # (whole rasters, before 2026-11-05)
                            (os.path.join("dem", "decoded"), demmod.MIRROR_MB,

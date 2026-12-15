@@ -531,6 +531,9 @@ def child(a):
         import mapdata
         install_script(mapdata, revisit, a.script_at, parse_script(a.script), a.script_once, fired)
 
+    import mapdata
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    mapdata.start_pruner(a.cache)
     if a.online:            # (the server's main process downloads the airports table; the workers read the copy)
         import airports as airportsmod
         import netfetch

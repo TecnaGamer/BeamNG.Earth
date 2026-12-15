@@ -508,6 +508,9 @@ def main():
     fast.require(decisions.NATIVE, "decision archives")
     seed = read_seed(a.key)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    mapdata.start_pruner(a.cache)
     # (what earthd's main process does before its workers start, where it changes plans: the airports' runways
     # graded from its copy of OurAirports; the DEM packs' release from the switch file)
     import airports

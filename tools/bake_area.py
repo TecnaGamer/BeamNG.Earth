@@ -132,6 +132,9 @@ def main():
     cells = [(k.z, k.x, k.y, *k.center()) for k in keys]
     print(f"{len(cells)} cells, {a.procs} processes", flush=True)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    mapdata.start_pruner(a.cache)
     plancache.start_run(a.cache)            # (one run: the workers share plans, lock files)
     import pagesdata                        # (one build of each weekly dataset in every worker: pagesdata's session)
     pagesdata.ensure_session(a.cache)
