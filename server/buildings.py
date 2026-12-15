@@ -3738,7 +3738,12 @@ def ground_pieces(frame, ring, x0, y0, elev):
     cuts are at the same places whichever tile asks (its oriented box, its axis pointing east / north: as the plazas'
     triangles and the container yards' grid), so each tile keeps the pieces whose centre it owns, and no piece is
     doubled or missing. ([ring], 0) when it is not long and narrow (SPLIT_MIN_L, SPLIT_MAX_W), or its ground varies
-    less than SPLIT_DZ along it and it is shorter than SPLIT_ALWAYS_L; elev(lat, lon) the ground (arrays)."""
+    less than SPLIT_DZ along it and it is shorter than SPLIT_ALWAYS_L; elev(lat, lon) the ground (arrays). The axis is
+    read without the airports (blockworker.airport_free, as the tunnels' ground): it reaches km past the tile, beyond the
+    far building keys' airport area tag (box + AIRPORT_AREA_PAD_M), so a runway's ground there moved one tile's pieces
+    and not its neighbour's (#1588 unit G, Codex r4 #1); each piece still stands on its own ground (its tile's)."""
+    from blockworker import airport_free
+    elev = airport_free(elev)
     c, u, hl, hw = oriented_box(ring)
     if 2 * hl < SPLIT_MIN_L or 2 * hw > SPLIT_MAX_W:
         return [ring], 0.0
