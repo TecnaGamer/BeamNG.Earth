@@ -909,6 +909,95 @@ class GroupBoundsTest(unittest.TestCase):
         self.assertEqual([r.id for r in got.runways], [r.id for r in csv_db.runways])
 
 
+def _brute_components(boxes):
+    """runwaygeom.groups' pair loop before the grid (Codex r4 #3): every pair, closed lat/lon box overlap, union to the
+    smaller root. The component of each index, as its smallest member."""
+    parent = list(range(len(boxes)))
+
+    def find(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            a, b = boxes[i], boxes[j]
+            if not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+    return [find(i) for i in range(len(boxes))]
+
+
+class GroupDiscoveryCostTest(unittest.TestCase):
+    """Codex r4 #3: runwaygeom.groups tested every pair of the candidates AirportDB.group found (10,000 strips on a
+    1,800 m grid: 49,995,000 box tests) before any crowd bound. A grid of the boxes tests only pairs sharing a cell:
+    the same overlapping pairs, so the same components (fuzz against the pair loop)."""
+
+    def _fuzz_boxes(self, rng, n):
+        c = runwaygeom.GROUP_CELL_DEG
+        out = []
+        for _ in range(n):
+            kind = rng.integers(0, 10)
+            la, lo = rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0)
+            if kind == 0:                       # on the cell lines exactly (closed edges touching there)
+                la, lo = c * rng.integers(-20, 20), c * rng.integers(-20, 20)
+                w, h = c * rng.integers(0, 3), c * rng.integers(0, 3)
+            elif kind == 1:                     # wide (polar / antimeridian-like spans)
+                la = rng.uniform(80.0, 89.9)
+                w, h = rng.uniform(0.0, 2.0), rng.uniform(10.0, 360.0)
+            elif kind == 2:                     # a point
+                w = h = 0.0
+            else:
+                w, h = rng.uniform(0.0, 0.2) ** 2, rng.uniform(0.0, 0.2) ** 2
+            b = [la, lo, la + w, lo + h]
+            if kind == 3 and rng.integers(0, 4) == 0:
+                b[rng.integers(0, 4)] = [float("nan"), float("inf"), -float("inf")][rng.integers(0, 3)]
+            out.append(tuple(float(v) for v in b))
+        return out
+
+    def test_the_grid_finds_the_pair_loops_components(self):
+        rng = np.random.default_rng(1588)
+        for n in (0, 1, 2, 7, 60, 400):
+            for _ in range(6):
+                boxes = self._fuzz_boxes(rng, n)
+                self.assertEqual(runwaygeom._components(boxes), _brute_components(boxes), n)
+        boxes = [(0.0, 0.0, runwaygeom.GROUP_CELL_DEG, 0.01), (runwaygeom.GROUP_CELL_DEG, 0.0, 0.2, 0.01),
+                 (0.2, 0.01, 0.3, 0.02)]
+        self.assertEqual(runwaygeom._components(boxes), [0, 0, 0], "(closed edges on a cell line meet)")
+
+    def test_groups_are_the_pair_loops_on_real_runways(self):
+        import airports
+        rng = np.random.default_rng(7)
+        ap = fx.airport(1, "KFZZ", 45.0, 7.0, 100)
+        rows = [fx.runway(300 + i, ap, 45.0 + rng.uniform(0, 0.15), 7.0 + rng.uniform(0, 0.15),
+                          float(rng.uniform(0, 180)), float(rng.uniform(300, 4000))) for i in range(80)]
+        db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        got = runwaygeom.groups(db.runways)
+        with mock.patch.object(runwaygeom, "_components", lambda boxes, stats=None: _brute_components(boxes)):
+            want = runwaygeom.groups(db.runways)
+        self.assertEqual([[r.id for r in g] for g in got], [[r.id for r in g] for g in want])
+        self.assertGreater(len(got), 1)
+        self.assertLess(len(got), 80)
+
+    def test_ten_thousand_strips_cost_a_bounded_number_of_box_tests(self):
+        """The witness: 100 x 100 surveyed 150 m strips 1,800 m apart near the equator (each its own group); the
+        query beside one strip reaches them all through the pair test, then tests ~ a few dozen boxes each."""
+        import airports
+        ap = fx.airport(1, "KGRD", 0.0, 0.0, 100)
+        step = 1800.0 / 111195.0
+        rows = [fx.runway(1000 + 100 * a + b, ap, a * step, b * step, 90.0, 150.0, width_m=18.0)
+                for a in range(100) for b in range(100)]
+        db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+        self.assertEqual(len(db.runways), 10000)
+        stats = {}
+        real = runwaygeom._components
+        with mock.patch.object(runwaygeom, "_components", lambda boxes, s=None: real(boxes, stats)):
+            g = db.group(db.runways[0])
+        self.assertEqual([r.id for r in g], [1000])
+        self.assertEqual(stats.get("boxes"), 10000, "(the pair test reaches the whole grid)")
+        self.assertLess(stats["tests"], 20 * 10000, stats)
+
+
 class FartexWholeTest(unittest.TestCase):
     """Codex r2 #6e (design2 table, test only): a far tile's geometry built on short airport ground carries the fault
     in its record (far_geometry stamps its scope's), and the server's texture render takes it (received(built)) into
