@@ -1117,5 +1117,262 @@ class MirrorWindowsTest(unittest.TestCase):
             self.assertEqual(got, [False], "the writer's clear refused while the pruner held the folder")
 
 
+# --- design 2 (tq1660-design2.md + its review): writers rename only, one pruner in the root process ------------------
+def _arrays():
+    import numpy as np
+    return {"provenance": np.array([1], np.int32), "z": np.arange(100000, dtype=np.int32)}
+
+
+def _layer_md(td):
+    """A MapData stand-in (cache_dir td) and a layer file whose mirror folder is d."""
+    md = object.__new__(mapdata.MapData)
+    md.cache_dir = td
+    lay = os.path.join(td, "mapdata", "1", "2", "3", "dem.npz")
+    os.makedirs(os.path.dirname(lay), exist_ok=True)
+    with open(lay, "wb") as f:
+        f.write(b"x")
+    return md, lay, Path(md._mirror_dir(lay))
+
+
+def _old_entry(d, extra=(), ok=True, body=b"o" * 1000):
+    d.mkdir(parents=True)
+    (d / mapdata.PACK_FILE).write_bytes(body)
+    if ok:
+        (d / "ok").write_text("1 1\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
+    for n in extra:
+        (d / n).write_bytes(b"f")
+
+
+def _asides(d):
+    return sorted(n for n in os.listdir(d.parent) if n.startswith(d.name + ".") and n.endswith(".old"))
+
+
+def _tmps(d):
+    return [n for n in os.listdir(d.parent) if n.endswith(".tmp")]
+
+
+@contextlib.contextmanager
+def _deletes():
+    """Every os.unlink / os.remove / os.rmdir / shutil.rmtree recorded (their real calls made): [target path]."""
+    got = []
+
+    def make(real, tag):
+        def call(p, *a, **kw):
+            got.append((tag, _target(p, kw.get("dir_fd"))))
+            return real(p, *a, **kw)
+        return call
+    with mock.patch("os.unlink", side_effect=make(os.unlink, "unlink")), \
+            mock.patch("os.remove", side_effect=make(os.remove, "remove")), \
+            mock.patch("os.rmdir", side_effect=make(os.rmdir, "rmdir")), \
+            mock.patch("shutil.rmtree", side_effect=make(shutil.rmtree, "rmtree")):
+        yield got
+
+
+def _tree_state(top):
+    """{relative path: (size, mtime_ns) or 'dir' or 'link'} of everything under top (links not followed)."""
+    out = {}
+    for dp, dns, fns in os.walk(top):
+        for n in dns + fns:
+            p = os.path.join(dp, n)
+            st = os.lstat(p)
+            rel = os.path.relpath(p, top)
+            out[rel] = "link" if os.path.islink(p) else "dir" if os.path.isdir(p) else (st.st_size, st.st_mtime_ns)
+    return out
+
+
+class PublishTest(unittest.TestCase):
+    """Writers publish by rename only (tmp -> d; an old d moved aside first), never deleting anything but the files
+    they made in their own tmp (design 2 sec. 3a; review: the tmp made with mkdir + O_EXCL, never followed)."""
+
+    def test_t1_symlinked_cache_dir_writes_one_tree(self):
+        # (r3 P1-a: mirror_clear's abspath of '/A/link/../cache' cleaned /A/cache while the rename went to /B/cache)
+        if os.name == "nt":
+            self.skipTest("POSIX symlink resolution")
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            a, b = Path(td) / "A", Path(td) / "B"
+            (b / "sub").mkdir(parents=True)
+            a.mkdir()
+            os.symlink(b / "sub", a / "link")
+            cache = os.path.join(str(a), "link", "..", "cache")
+            md, lay, d = _layer_md(cache)                  # (the layer and the mirror under /B/cache, the kernel's)
+            real_d = Path(os.path.realpath(d))
+            self.assertTrue(str(real_d).startswith(str(b)))
+            lexical = Path(os.path.normpath(str(d)))       # (/A/cache/...: what abspath made of it)
+            _old_entry(real_d, extra=("notes.txt",))
+            _old_entry(lexical, extra=("mine.txt",))
+            before = _tree_state(a / "cache")
+            with mock.patch.object(md, "_mirror_note"):
+                md._mirrored(None, "dem", lay, _arrays())
+            self.assertEqual(_tree_state(a / "cache"), before, "nothing under /A/cache changed")
+            self.assertTrue((real_d / "ok").read_text().startswith(md._stamp(lay)))
+            self.assertEqual(len(_asides(real_d)), 1, "the old /B/cache entry is an aside")
+            self.assertTrue((real_d.parent / _asides(real_d)[0] / "notes.txt").exists())
+
+    def test_t2_worker_deletes_only_its_own_tmp(self):
+        # (I3: a pool worker's whole delete set is the files it made in its own tmp; no walk, no lease, no thread)
+        import multiprocessing
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            md, lay, d = _layer_md(td)
+            _old_entry(d)
+            threads = []
+            real_thread = mapdata.threading.Thread
+
+            def thread(*a, **kw):
+                threads.append(kw.get("name"))
+                return real_thread(*a, **kw)
+            with mock.patch.object(multiprocessing, "parent_process", return_value=object()), \
+                    mock.patch.object(mapdata.threading, "Thread", side_effect=thread), \
+                    mock.patch("os.scandir", side_effect=AssertionError("a worker never walks")), \
+                    _deletes() as got:
+                md._mirrored(None, "dem", lay, _arrays())
+                # a publish that fails (another published first) drops only its own tmp's files
+                with mock.patch.object(mapdata, "_publish_rename", side_effect=OSError(errno.ENOTEMPTY, "x"),
+                                       create=True):
+                    md._mirrored(None, "dem", lay, _arrays())
+            for tag, t in got:
+                self.assertRegex(os.path.basename(os.path.dirname(t)) if tag != "rmdir" else os.path.basename(t),
+                                 r"\.\d+\.\d+\.\d+\.tmp$", f"{tag} {t}: only its own tmp")
+                self.assertNotEqual(tag, "rmtree")
+            self.assertEqual(threads, [], "no thread")
+            self.assertTrue((d / "ok").exists())
+            self.assertEqual([n for n in os.listdir(Path(td) / "mapdata-mirror") if n.startswith(".pru")], [])
+            self.assertEqual(_tmps(d), [])
+
+    def test_t3_publish_races(self):
+        # another writer publishes between the aside and our rename: ours dropped, theirs whole, one aside
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            md, lay, d = _layer_md(td)
+            _old_entry(d)
+            real = os.rename
+
+            def rename(src, dst, *a, **kw):
+                real(src, dst, *a, **kw)
+                if os.fspath(dst).endswith(".old"):
+                    _old_entry(d, body=b"T" * 10)       # (theirs: published in the gap)
+            with mock.patch("os.rename", side_effect=rename), mock.patch.object(md, "_mirror_note"):
+                got = md._mirrored(None, "dem", lay, _arrays())
+            import numpy as np
+            np.testing.assert_array_equal(got["z"], _arrays()["z"])
+            self.assertEqual((d / mapdata.PACK_FILE).read_bytes(), b"T" * 10, "theirs whole")
+            self.assertTrue((d / "ok").exists())
+            self.assertEqual(len(_asides(d)), 1)
+            self.assertEqual(_tmps(d), [])
+        # the aside refused (a Windows lock on the old entry): old entry whole with its ok, tmp gone, arrays returned
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            md, lay, d = _layer_md(td)
+            _old_entry(d)
+            real = os.rename
+
+            def rename(src, dst, *a, **kw):
+                if os.fspath(dst).endswith(".old"):
+                    raise PermissionError(errno.EACCES, "simulated sharing violation", os.fspath(src))
+                return real(src, dst, *a, **kw)
+            with mock.patch("os.rename", side_effect=rename), mock.patch.object(md, "_mirror_note"):
+                got = md._mirrored(None, "dem", lay, _arrays())
+            np.testing.assert_array_equal(got["z"], _arrays()["z"])
+            self.assertEqual((d / mapdata.PACK_FILE).read_bytes(), b"o" * 1000)
+            self.assertTrue((d / "ok").read_text().startswith("1 1"))
+            self.assertEqual(_tmps(d), [])
+            self.assertEqual(_asides(d), [])
+
+    def _writers(self, td):
+        """[(name, the folder, write())]: the 4 writers, each over its own folder."""
+        import roadsurf3
+        md, lay, d = _layer_md(td)
+        dec = Path(td) / "mapdata-mirror" / "1" / "2" / "3" / "roads.dec"
+        lanes = Path(td) / "mapdata-mirror" / "1" / "2" / "3" / "roads.lanes"
+        rp = Path(td) / "mapdata-mirror" / "9" / "9" / "9"
+
+        class Md:
+            def roads_product_dir(self, key, name):
+                return str(lanes)
+
+            def roads_stamp(self, cell):
+                return "s"
+
+            def roads_complete(self, k, f):
+                return True
+
+        def mirrored():
+            with mock.patch.object(md, "_mirror_note"):
+                md._mirrored(None, "dem", lay, _arrays())
+
+        def repack():
+            md._repack(str(rp), "9 9", _arrays())
+        return [("_mirrored", d, mirrored), ("_repack", rp, repack),
+                ("roadlayercache._write", dec, lambda: roadlayercache._write(str(dec), "new", [], b"abc", {})),
+                ("roadsurf3._disk_store", lanes,
+                 lambda: roadsurf3._disk_store(Md(), "k", "new", {"g": 1}, [("c", object())]))]
+
+    def test_t4_writers_over_a_foreign_file_or_a_markerless_folder(self):
+        # (published; the old folder moved aside whole, its foreign file in it: nothing deleted by the writer)
+        for case in ("foreign", "markerless"):
+            with tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                for name, d, write in self._writers(td):
+                    with self.subTest(case=case, writer=name):
+                        _old_entry(d, extra=("notes.txt",) if case == "foreign" else (), ok=case == "foreign")
+                        write()
+                        self.assertTrue((d / "ok").exists(), "published")
+                        self.assertNotIn(b"\r\n", (d / "ok").read_bytes(), "ok written with \\n on every OS")
+                        self.assertFalse((d / "notes.txt").exists())
+                        self.assertEqual(len(_asides(d)), 1, "the old folder an aside")
+                        old = d.parent / _asides(d)[0]
+                        self.assertEqual((old / mapdata.PACK_FILE).read_bytes(), b"o" * 1000)
+                        self.assertEqual(_tmps(d), [])
+
+    def test_tn2_planted_tmp_name_and_swapped_parent(self):
+        # (review P2 hardening, probe 1: a link at the tmp name made the writer truncate and then unlink an outside
+        # pack.bin; a planted folder there was reused)
+        if not getattr(mapdata, "_DIR_FD", False):
+            self.skipTest("descriptor writer (POSIX)")
+        import itertools
+        import threading
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            md, lay, d = _layer_md(td)
+            out = Path(td) / "outside"
+            out.mkdir()
+            (out / mapdata.PACK_FILE).write_bytes(b"keep")
+            (out / "ok").write_text("keep", encoding="ascii")
+            d.parent.mkdir(parents=True)
+            pre = f"{d.name}.{os.getpid()}.{threading.get_ident()}"
+            os.symlink(out, d.parent / f"{pre}.5.tmp")                 # a link at the first tmp name
+            os.symlink(out, d.parent / f"{pre}.tmp")                   # (and at c14763daf's)
+            (d.parent / f"{pre}.6.tmp").mkdir()                         # and a folder at the second
+            (d.parent / f"{pre}.6.tmp" / "theirs").write_bytes(b"t")
+            before = _tree_state(out)
+            with mock.patch.object(mapdata, "_SEQ", itertools.count(5), create=True), \
+                    mock.patch.object(md, "_mirror_note"):
+                md._mirrored(None, "dem", lay, _arrays())
+            self.assertEqual(_tree_state(out), before, "nothing outside written or unlinked")
+            self.assertEqual(os.listdir(d.parent / f"{pre}.6.tmp"), ["theirs"], "a planted folder not reused")
+            self.assertTrue((d / "ok").exists())
+        # the parent swapped for a link between the tmp's making and the publish: the renames stay in the parent
+        # opened at the start, nothing in the link's target renamed
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            md, lay, d = _layer_md(td)
+            out = Path(td) / "outside"
+            _old_entry(out / d.name)
+            before = _tree_state(out)
+            real, done = os.rename, []
+
+            def rename(src, dst, *a, **kw):
+                if not done:
+                    done.append(1)
+                    real(str(d.parent), str(d.parent) + ".moved")
+                    os.symlink(out, d.parent)
+                return real(src, dst, *a, **kw)
+            d.parent.mkdir(parents=True)
+            with mock.patch("os.rename", side_effect=rename), mock.patch.object(md, "_mirror_note"):
+                md._mirrored(None, "dem", lay, _arrays())
+            self.assertEqual(_tree_state(out), before, "nothing in the link's target renamed or written")
+
+
 if __name__ == "__main__":
     unittest.main()
