@@ -628,7 +628,9 @@ class MirrorWindowsTest(unittest.TestCase):
                     moved = False
                     print(f"\nT24 {label}: rename refused: {e}", file=sys.stderr)
                 print(f"\nT24 {label}: rename of d {'done' if moved else 'refused'}", file=sys.stderr)
-                held = mroot / ("d.1.1.1.old" if moved else "d")
+                held = _real(mroot, "4.1.1.1.old" if moved else "4")    # (the grammar's place, not mroot/d)
+                print(f"T24 {label}: {held} lists {sorted(os.listdir(held)) if held.is_dir() else 'nothing'}",
+                      file=sys.stderr)
                 self.assertTrue((held / "ok").exists() and (held / mapdata.PACK_FILE).exists(), "the entry whole")
             finally:
                 self._release(c)
@@ -642,7 +644,7 @@ class MirrorWindowsTest(unittest.TestCase):
     def test_t24_junction_at_d_moves_itself(self):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
-            mroot.mkdir()
+            _real(mroot, "4").parent.mkdir(parents=True)     # (the link's parent: CreateJunction makes no folders)
             out = self._outside(td, 500.0)
             self._junction(out, _real(mroot, "4"))
             os.rename(_real(mroot, "4"), _real(mroot, "4.1.1.1.old"))
@@ -2452,10 +2454,21 @@ class GrammarWitnessTest(_GrammarBase):
 
     def test_case_twins_on_a_case_folding_os_are_ambiguous(self):
         # (design 3 sec. 3: two listed names with one canonical form: the unit is neither counted nor touched)
+        # Twins exist on POSIX (here with Windows' fold simulated) and in a case-sensitive NTFS folder (WSL's
+        # setCaseSensitiveInfo); in an ordinary NTFS folder 'OK' opens the existing 'ok' (one file, listed as 'ok'):
+        # no twin to skip there, and the safe property is that the entry is listed once and stays an entry.
         with mock.patch.object(mapdata, "_NT", True, create=True):
             dirs = _gentries(self.mroot, 3)
             _put([dirs[0] / "OK"], PACK_OK.encode(), mt=1000)
-            self.assertNotIn(tuple(dirs[0].relative_to(self.mroot).parts), [e[2] for e in self._walk()[0]])
+            rel = tuple(dirs[0].relative_to(self.mroot).parts)
+            if sorted(os.listdir(dirs[0])) != ["OK", "ok", mapdata.PACK_FILE]:
+                self.assertEqual(sorted(os.listdir(dirs[0])), ["ok", mapdata.PACK_FILE], "a case-folding folder")
+                self.assertEqual([e[2] for e in self._walk()[0]].count(rel), 1, "the entry listed once")
+                mapdata.prune_mirror(self.td)
+                ok, pack = (dirs[0] / "ok").exists(), (dirs[0] / mapdata.PACK_FILE).exists()
+                self.assertEqual(ok, pack, "never a pack without its ok")
+                self.skipTest("this folder folds case: no twins can exist (the listed-once check passed)")
+            self.assertNotIn(rel, [e[2] for e in self._walk()[0]])
             mapdata.prune_mirror(self.td)
             self.assertEqual(sorted(os.listdir(dirs[0])), ["OK", "ok", mapdata.PACK_FILE], "untouched")
 
