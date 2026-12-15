@@ -2660,7 +2660,7 @@ def classify(rel, is_dir):
 def payload(kind, members, head):
     """Which names of a unit (an ENTRY or ASIDE of kind) go: (its 'ok' as listed, or None; the payload's listed names,
     or None: cannot say). members: {canonical name: listed name} of the unit's regular, non-link MEMBER files; head:
-    its marker's bytes (_read_ok), None when unreadable. No 'ok': no payload at all (nothing counted or unlinked).
+    its marker's bytes (_read_ok; MIRROR only, b"" for DEC and LANES), None when unreadable. No 'ok': no payload at all (nothing counted or unlinked).
     MIRROR (review C1): pack.bin whatever the marker says (a writer-only name at a writer-only place: a damaged or
     empty 'ok' must not strand it), and the .npy the marker lists when it marks no pack (legacy, 086fc28ff; read by
     lines: '\\r\\n' too): legacy is what the MARKER says, never the listing (Codex r5 P2a), and a listed name is only
@@ -2702,9 +2702,11 @@ def _ident(st):
 _GONE = object()        # (_read_ok: the marker is no longer there)
 
 
-def _read_ok(name, st, dir_fd=None):
+def _read_ok(name, st, dir_fd=None, content=True):
     """A unit's 'ok' marker (name in the folder dir_fd, or a path) as listed with lstat st: its first 512 bytes, or up
-    to 64 KiB when line 2 is not '#pack1' (a legacy marker lists every array: payload() needs the whole list); _GONE
+    to 64 KiB when line 2 is not '#pack1' (a legacy marker lists every array: payload() needs the whole list);
+    content False (DEC, LANES: their marker is a key and a JSON of any size, up to ~170 KB seen, that payload() never
+    reads: tq1660 attack H1): b"" once it is opened and is the file listed, nothing read; _GONE
     when it is no longer there (another pruner's eviction ran to its end: Codex r5 P2b); None when it cannot be read,
     is larger, or is not the file listed (review C6: opened O_NONBLOCK, so a FIFO swapped in never blocks the pruner;
     the descriptor's fstat must be a regular file with the listed identity). Descriptors or memory run out: raised
@@ -2725,6 +2727,8 @@ def _read_ok(name, st, dir_fd=None):
             os.name == "nt" or (fs.st_ino, fs.st_dev) == (st.st_ino, st.st_dev))   # (Windows: lstat's inode may differ)
         if not _regular(fs) or not same:
             return None
+        if not content:
+            return b""
         head = os.read(fd, 512)
         if head.splitlines()[1:2] != [PACK_MARK.encode()]:
             while len(head) <= 65536:
@@ -2796,14 +2800,14 @@ def _unpin(h):
 
 def _evict_names(g, names, lst, unlink, check, read, walked_ns, folder_st, verify=None):
     """The eviction's order in one opened unit g (classify: ENTRY, ASIDE or TMP): (bytes freed, "gone" | "absent" |
-    "kept" | "skipped" | "failed"). names: its fresh listing; lst/unlink(name), read(name, lstat): in that folder;
-    check(): the folder is still the one meant; verify(name) (the path fallback): the name really went (a
+    "kept" | "skipped" | "failed"). names: its fresh listing; lst/unlink(name), read(name, lstat, content): in that
+    folder; check(): the folder is still the one meant; verify(name) (the path fallback): the name really went (a
     delete-pending name on FAT/exFAT or old Windows still lists); folder_st: the folder's own stat.
     ENTRY / ASIDE (design 3 sec. 4, one rule; an aside is only swept whatever the total): members (regular files
     child() calls MEMBER); no 'ok' member: "absent" (the unit has no payload; another pruner's ok-last eviction ran to
     its end: Codex r4 P2); 'ok' with another mtime than walked_ns (None: the walk saw the folder empty): "skipped" (read
-    or published again since the walk); its marker read (_read_ok: gone: "absent", r5 P2b; unreadable: "skipped",
-    nothing unlinked, r3 P2); payload() names unlinked, then 'ok' LAST, only once no payload name is left ("kept"
+    or published again since the walk); its marker opened (_read_ok; its bytes read for MIRROR only, attack H1: gone:
+    "absent", r5 P2b; unreadable: "skipped", nothing unlinked, r3 P2); payload() names unlinked, then 'ok' LAST, only once no payload name is left ("kept"
     otherwise: a Windows mapping; counted at the next walk, retried) and only while it is the listed 'ok' (tq1660
     design review R1; on the path fallback a publish landing between that recheck and the unlink, microseconds, still
     loses its new 'ok': K3). TMP (review C3): a killed writer's, swept only when the folder and every file in it are
@@ -2839,7 +2843,7 @@ def _evict_names(g, names, lst, unlink, check, read, walked_ns, folder_st, verif
         if by[ok].st_mtime_ns != walked_ns:
             return 0, "skipped"
         try:
-            head = read(ok, by[ok])
+            head = read(ok, by[ok], g.kind == "MIRROR")
         except OSError as e:        # (descriptors or memory ran out: the pass is incomplete, Codex r4 P2)
             return 0, "failed" if e.errno in _EXHAUSTED else "skipped"
         if head is _GONE:
@@ -2882,7 +2886,7 @@ def _evict_fd(root, rel, walked_ns, g):
         fd = fds[-1]
         freed, state = _evict_names(
             g, names, lambda nm: os.stat(nm, dir_fd=fd, follow_symlinks=False), lambda nm: os.unlink(nm, dir_fd=fd),
-            lambda: True, lambda nm, st: _read_ok(nm, st, dir_fd=fd), walked_ns, folder_st)
+            lambda: True, lambda nm, st, c: _read_ok(nm, st, dir_fd=fd, content=c), walked_ns, folder_st)
         removed = False
         if state in ("gone", "absent"):     # (absent: emptied by another pruner; only an empty folder goes)
             try:
@@ -2933,7 +2937,7 @@ def _evict_path(root, rel, walked_ns, g):
                 return False
         freed, state = _evict_names(
             g, names, lambda nm: os.lstat(os.path.join(d, nm)), lambda nm: os.unlink(os.path.join(d, nm)),
-            lambda: _plain(d, top, rel), lambda nm, st: _read_ok(os.path.join(d, nm), st), walked_ns, folder_st,
+            lambda: _plain(d, top, rel), lambda nm, st, c: _read_ok(os.path.join(d, nm), st, content=c), walked_ns, folder_st,
             verify=went)
     finally:
         _unpin(pin)
