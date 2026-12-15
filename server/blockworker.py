@@ -1238,8 +1238,13 @@ def _chain_store(name, cls, elev, setup=None):
             p.PROFILE_OFF = True
             if inner is not None:
                 inner(p)
-    if elev is not None:        # (the store's airport mode at its own boundary, whoever asks first: Codex r3 #4)
-        elev = airport_free(elev) if cls is roadsmod.TunnelProfiles else airport_aware(elev)
+    # The store's airport mode at its own boundary, whoever asks first (Codex r3 #4): a bridge store's ground airport-
+    # aware. A tunnel ChainStore's elev stays the terrain as given: it is its views' read side (ChainView.elev: portal
+    # walls on the terrain, as earthd.Server.chain_view's); its region stores' own ground (the bore fit, an end with no
+    # grading) is made airport-free by the setup (tunnel_profiles; Codex r2 #5), and on the late path below.
+    tunnel = cls is roadsmod.TunnelProfiles
+    if elev is not None and not tunnel:
+        elev = airport_aware(elev)
     ps = _st()          # (the server's own process too: _profile_pins under BNE_ROADSHAPE=profile)
     with ps.lock:
         stores = ps.__dict__.setdefault("chain_stores", {})
@@ -1250,7 +1255,7 @@ def _chain_store(name, cls, elev, setup=None):
         elif got.elev is None and elev is not None:     # (made as another's preferred one, reading only)
             got.elev = elev
             for st in list(got.stores.values()):
-                st.elev = elev
+                st.elev = airport_free(elev) if tunnel else elev
         return got
 
 

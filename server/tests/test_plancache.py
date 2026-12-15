@@ -2566,11 +2566,34 @@ class AirportPlanGuardTest(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / f"{mod}.py"
         return ast.parse(path.read_text(encoding="utf-8"), str(path))
 
+    @staticmethod
+    def _mode_args(tree):
+        """The nodes stating a blockworker.init / init_late call's airports mode as blockworker.AIRPORTS_POINTER (its
+        9th argument or airports=): sharehelper's worker init (dev passed a literal True there; design3: every caller
+        states its mode, test_airportgrade RunFileTest). Naming the mode reaches no airport module."""
+        import ast
+        out = set()
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("init", "init_late")
+                    and getattr(n.func.value, "id", "") in ("bw", "blockworker")):
+                continue
+            arg = next((k.value for k in n.keywords if k.arg == "airports"), None)
+            if arg is None and len(n.args) > 8:
+                arg = n.args[8]
+            if (isinstance(arg, ast.Attribute) and arg.attr == "AIRPORTS_POINTER"
+                    and getattr(arg.value, "id", "") in ("bw", "blockworker")):
+                out.add(id(arg))
+        return out
+
     def test_planning_modules_name_no_airport(self):
         import ast
         for mod in self.PLANNING:
             hits = []
-            for node in ast.walk(self.tree(mod)):
+            tree = self.tree(mod)
+            mode = self._mode_args(tree)
+            for node in ast.walk(tree):
+                if id(node) in mode:
+                    continue
                 if isinstance(node, ast.Import):
                     hits += [a.name for a in node.names if a.name.split(".")[0] in self.AIRPORT_MODULES]
                 elif isinstance(node, ast.ImportFrom):

@@ -787,11 +787,24 @@ class ChainStoreGroundTest(unittest.TestCase):
             self.assertEqual(getattr(cs.elev, "tag", None), "elev-x", "the same tag: dev's memo keys")
 
     def test_a_tunnel_store_reads_no_airports(self):
+        """A tunnel region store's own ground (the bore fit's, an end with no grading) reads no airports though called
+        outside any airport_free; the ChainStore's elev, its views' read side (portal walls on the terrain:
+        test_plancache AirportPlanGuardTest's r2 #5 witness), keeps them. Also on the late path (a region store made
+        before the chain store had its elev)."""
+        import geodesy
         import roads as roadsmod
         seen, elev = self._seen()
-        cs = self.bw._chain_store("tunnels", roadsmod.TunnelProfiles, elev)
-        cs.elev(1.0, 2.0)
-        self.assertEqual(seen, [None])
+        view = self.bw.tunnel_profiles(None, geodesy.EnuFrame(45.0, 7.0), elev)
+        view.cs.store_at(45.0, 7.0).elev(1.0, 2.0)
+        view.elev(1.0, 2.0)
+        self.assertEqual(seen, [None, "AIR"])
+        seen, elev = self._seen()
+        late = self.bw._chain_store("tunnels_late", roadsmod.TunnelProfiles, None)
+        st = late.store_at(45.0, 7.0)
+        self.assertIs(self.bw._chain_store("tunnels_late", roadsmod.TunnelProfiles, elev), late)
+        st.elev(1.0, 2.0)
+        late.elev(1.0, 2.0)
+        self.assertEqual(seen, [None, "AIR"])
 
     def test_stage1_is_airport_aware(self):
         seen = []
