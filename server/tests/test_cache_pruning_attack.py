@@ -918,5 +918,317 @@ class NtNamesTest(unittest.TestCase):
                                                    True).tag, "FOREIGN", (nt, f))
 
 
+# --- (6) property fuzz: hand-labelled pools (no regex of the grammar here), type flips, links, deep trees ------------
+_F_V = (["v2", "v1", "v9999"], ["v0", "v02", "V2", "v2 ", "v２", "v10000", "2", "v+2", "v2.bak", "v٢"])
+_F_Z = (["0", "14", "99"], ["014", "100", "+1", "1e1", "-1", "14 ", "１４", "0x1", "١٤", "1_4"])
+_F_X = (["0", "4823", "9999999999"], ["04823", "12345678901", "4823.0", "4_823", "４８", " 4823"])
+_F_PFX = ([("overture", "2025-01-22.0", "roads.3"), ("overture", "2025-01-22.0", "buildings"),
+           ("overture-pmt1", "2025-01-22.0", "roads.10"), ("worldcover", "v200-2021", "landcover"),
+           ("chm", "v1-meta", "canopy.2"), ("chm", "v1-meta-bcxx", "canopy")],
+          [("overture", "2025-01-22.0", "landcover"), ("worldcover", "v200-2021", "roads.3"),
+           ("chm", "v1-meta", "canopy.0"), ("overture", "2025-01-22.0", "roads.03"),
+           ("overture", "2025-01-22.0", "Roads.3"), ("overture", "latest", "roads.3"), ("chm", "v1-meta-bcx", "canopy"),
+           ("Overture", "2025-01-22.0", "roads.3"), ("overture-pmt0", "2025-01-22.0", "roads.3"),
+           ("overture-pmt01", "2025-01-22.0", "roads.3"), ("osm", "2025-01-22.0", "roads.3"),
+           ("overture", "2025-01-22.0", "roads.3 "), ("overture", "2025-01-22.0", "roads.3\n"),
+           ("overture", "2025-01-22.0", "ｒoads.3"), ("overture", "2025-01-22.0", "roads.+3"),
+           ("overture", "2025-01-22.0", "roads.3e0"), ("overture", "2025-01-22.0", "roads.3.old")])
+# (name, E entry / A aside / T tmp, kind, only under roads)
+_F_UNIT = ([("77", "E", "MIRROR", 0), ("0", "E", "MIRROR", 0), ("77.dec", "E", "DEC", 1), ("77.lanes", "E", "LANES", 1),
+            ("77.1.2.3.old", "A", "MIRROR", 0), ("77.dec.4.5.6.old", "A", "DEC", 1),
+            ("77.lanes.7.8.9.old", "A", "LANES", 1), ("78.9.18446744073709551615.0.old", "A", "MIRROR", 0),
+            ("77.1.2.3.tmp", "T", "MIRROR", 0), ("77.1.2.tmp", "T", "MIRROR", 0), ("77.dec.1.2.3.tmp", "T", "DEC", 1)],
+           ["077", "77.old", "77.0.2.3.old", "77.1.2.3.OLD", "77.dec.lanes", "77.DEC", "77.1.2.3.4.old", "77.tmp",
+            "77.1.2.3.old.bak", "77 ", "７７", "+77", "7e1", "77.1.2.3.old\n", "77.01.2.3.old",
+            "77.1.2.3.old.old", "77.decoy", ".77", "77.", "77.1.2.3.tmp.old", "12345678901", "77.lanes.dec",
+            "77.1.2.3.TMP", "77.-1.2.3.old", "77.1.2.3.old~", "77.bak"])
+_F_FOREIGN = ["OK", "ok.bak", "Pack.bin", "notes.txt", "оk", "ok ", "pack.bin ", "pack.bin​", "x.npy", "sub/",
+              "deep/", ".grew", "ok.npy.bak"]
+_F_ALLOWED = {"MIRROR": ("pack.bin",), "DEC": ("roads.zst",), "LANES": ()}
+_F_OTHER = {"MIRROR": ["roads.zst"], "DEC": ["pack.bin", "a.npy"], "LANES": ["pack.bin", "roads.zst", "a.npy"]}
+
+
+def _fuzz_tree(rnd, top, out):
+    """A random tree under top; out: an outside tree the links point at. (may_files, may_dirs, must_go): the paths a
+    pruner may unlink / rmdir (labelled by hand at generation), and those two passes over a full mirror must take."""
+    may_f, may_d, must = set(), set(), set()
+    not_root = POSIX and os.geteuid() != 0
+    (out / "dir").mkdir(parents=True)
+    (out / "file.bin").write_bytes(b"t" * 50)
+    (out / "dir" / "ok").write_bytes(PACK_OK.encode())
+    (out / "dir" / "pack.bin").write_bytes(b"d" * 70)
+    (out / "dir" / "roads.zst").write_bytes(b"d" * 70)
+    aged, old = [], time.time() - 3 * 24 * 3600
+
+    def flip(f, body):
+        """f made as a regular file, or (30 %) something else: True when regular."""
+        how = rnd.choice(["f"] * 7 + ["dir", "link", "hard", "fifo"]) if POSIX else "f"
+        if how == "dir":
+            f.mkdir()
+            (f / "ok").write_bytes(b"x")
+        elif how == "link":
+            os.symlink(out / "file.bin", f)
+        elif how == "fifo":
+            os.mkfifo(f)
+        elif how == "hard":
+            os.link(out / "file.bin", f)
+        else:
+            f.write_bytes(body)
+        return how in ("f", "hard")
+
+    for i in range(rnd.randint(4, 10)):
+        def pick(pool):
+            good = rnd.random() < 0.85
+            return rnd.choice(pool[0] if good else pool[1]), good
+        v, g1 = pick(_F_V)
+        pfx, g2 = pick(_F_PFX)
+        z, g3 = pick(_F_Z)
+        x, g4 = pick(_F_X)
+        if rnd.random() < 0.75:
+            leaf, tag, kind, roads_only = rnd.choice(_F_UNIT[0])
+            g5 = not roads_only or pfx[2].split(".")[0] == "roads"
+        else:
+            leaf, g5 = rnd.choice(_F_UNIT[1]), False
+            tag, kind = rnd.choice("EAT"), rnd.choice(["MIRROR", "DEC", "LANES"])
+        comps = [v, *pfx, z, x, leaf]
+        valid = g1 and g2 and g3 and g4 and g5
+        shape = rnd.random()
+        if shape < 0.06:
+            del comps[5]                    # (a unit one level too high)
+            valid = False
+        elif shape < 0.12:
+            comps.insert(6, "5")            # (one level too deep)
+            valid = False
+        d = top.joinpath(*comps)
+        if POSIX and rnd.random() < 0.08:   # (a prefix that is a link into the outside tree)
+            k = rnd.randint(1, len(comps) - 1)
+            link = top.joinpath(*comps[:k])
+            if os.path.lexists(link):
+                continue
+            link.parent.mkdir(parents=True, exist_ok=True)
+            tgt = out / f"t{i}"
+            os.symlink(tgt, link)
+            d = tgt.joinpath(*comps[k:])
+            valid = False
+        if os.path.lexists(d):
+            continue
+        try:
+            d.parent.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            continue
+        if os.path.realpath(d.parent) != str(top.joinpath(*comps[:-1])):
+            valid = False                   # (under an earlier link: in the outside tree)
+        if POSIX and rnd.random() < 0.08:   # (the unit itself a file, a link or a FIFO)
+            how = rnd.choice(["file", "link", "fifo"])
+            d.write_bytes(b"u") if how == "file" else os.symlink(out / "dir", d) if how == "link" else os.mkfifo(d)
+            continue
+        d.mkdir()
+        names = {}                          # name -> a regular file of an allowed name?
+        for n in _F_ALLOWED[kind]:
+            if rnd.random() < 0.85:
+                names[n] = flip(d / n, b"P" * rnd.randint(1, 4000))
+        npys = [n for n in ("a.npy", "b.npy", "c.npy") if kind == "MIRROR" and rnd.random() < 0.4]
+        for n in npys:
+            names[n] = flip(d / n, b"N" * rnd.randint(1, 900))
+        dirty = False
+        for n in rnd.sample(_F_FOREIGN + _F_OTHER[kind], rnd.randint(0, 3)) if rnd.random() < 0.5 else []:
+            dirty = True
+            if n == "sub/":
+                _entry(d / "sub")
+            elif n == "deep/":
+                _entry(d.joinpath("deep", "v2", "overture", "2025-01-22.0", "roads.3", "14", "4823", "77"))
+            else:
+                (d / n).write_bytes(b"mine")
+        if tag == "T":
+            if rnd.random() < 0.8:
+                names["ok"] = flip(d / "ok", PACK_OK.encode())
+            mode = rnd.choice(["fresh", "stale", "stale", "one fresh"])
+            if mode != "fresh":
+                aged.append((d, mode))
+            if valid and mode == "stale" and not dirty and all(names.values()):
+                may_f |= {str(d / n) for n in names}
+                may_d.add(str(d))
+                must.add(str(d))
+            continue
+        okmode = rnd.choice(["pack", "pack", "pack crlf", "legacy", "legacy crlf", "damaged", "empty", "none",
+                             "unreadable", "dir", "link", "fifo"])
+        if not POSIX and okmode in ("unreadable", "link", "fifo"):
+            okmode = "pack"
+        ok = d / "ok"
+        body = {"pack": PACK_OK, "pack crlf": PACK_OK.replace("\n", "\r\n"), "legacy": "0 0\na\nb\n",
+                "legacy crlf": "0 0\r\na\r\nb\r\n", "damaged": "\x00\x01 junk", "empty": ""}.get(okmode, PACK_OK)
+        if okmode == "dir":
+            ok.mkdir()
+        elif okmode == "link":
+            os.symlink(out / "dir" / "ok", ok)
+        elif okmode == "fifo":
+            os.mkfifo(ok)
+        elif okmode != "none":
+            ok.write_bytes(body.encode("latin-1"))
+            t = rnd.uniform(1000, 2000)
+            os.utime(ok, (t, t))
+            if okmode == "unreadable":
+                if not_root:
+                    os.chmod(ok, 0)
+                else:
+                    okmode = "pack"
+        if valid:
+            may_d.add(str(d))
+        if valid and okmode in ("pack", "pack crlf", "legacy", "legacy crlf", "damaged", "empty"):
+            may_f.add(str(ok))
+            if okmode != "empty":           # (a unit of 0 bytes is never over any cap: it may stay)
+                must.add(str(ok))
+            for n in _F_ALLOWED[kind]:
+                if names.get(n):
+                    may_f.add(str(d / n))
+            if okmode.startswith("legacy"):
+                may_f |= {str(d / n) for n in ("a.npy", "b.npy") if names.get(n)}
+    for d, mode in aged:
+        ns = sorted(os.listdir(d))
+        for j, n in enumerate(ns):
+            if mode == "one fresh" and j == 0:
+                continue
+            os.utime(d / n, (old, old), follow_symlinks=False)
+        if mode == "one fresh" and not ns:
+            continue                        # (the folder itself fresh)
+        os.utime(d, (old, old))
+        if mode == "one fresh":             # (labelled swept only when all of it is stale)
+            may_f -= {str(d / n) for n in ns}
+            may_d.discard(str(d))
+            must.discard(str(d))
+    return may_f, may_d, must
+
+
+def _inodes(top):
+    out = set()
+    for dp, dns, fns in os.walk(top):
+        for n in fns:
+            st = os.lstat(os.path.join(dp, n))
+            if stat.S_ISREG(st.st_mode):
+                out.add(st.st_ino)
+    return out
+
+
+class FuzzTest(_Base):
+    def _make(self, seed):
+        rnd = random.Random(seed * 7919 + 13)
+        base = Path(self.td) / f"s{seed}"
+        top, out = base / "mapdata-mirror", base / "outside"
+        top.mkdir(parents=True)
+        may_f, may_d, must = _fuzz_tree(rnd, top, out)
+        return rnd, base, top, out, may_f, may_d, must
+
+    def _drop(self, base):
+        for dp, dns, fns in os.walk(base):
+            for n in fns:
+                f = os.path.join(dp, n)
+                if not os.path.islink(f):
+                    os.chmod(f, 0o644)
+        shutil.rmtree(base)
+
+    def test_h24_labelled_trees_only_the_labelled_names_go(self):
+        went = units = 0
+        for seed in range(300):
+            rnd, base, top, out, may_f, may_d, must = self._make(seed)
+            via, ctx = B._paths()[seed % len(B._paths())]
+            with self.subTest(seed=seed, via=via), ctx, mock.patch.object(mapdata, "MIRROR_MB", 1e-9):
+                before, outside = _snapshot(top), B._tree_state(out)
+                ra, rb = mapdata._Root(str(base)), mapdata._Root(str(base))
+                ra.ready(), rb.ready()
+                try:
+                    wa, wb = mapdata._walk_mirror(ra), mapdata._walk_mirror(rb)
+                    mapdata._pass(ra, walked=wa)
+                    mapdata._pass(rb, walked=wb) if seed % 2 else mapdata._pass(ra)
+                    mapdata._pass(ra)
+                finally:
+                    ra.close(), rb.close()
+                after = _snapshot(top)
+                self.assertEqual(set(after) - set(before), set(), "a pruner creates nothing")
+                gone = set(before) - set(after)
+                self.assertEqual({p for p in gone if before[p][0] != "d"} - may_f, set(), "files outside the labels")
+                self.assertEqual({p for p in gone if before[p][0] == "d"} - may_d, set(), "folders outside the labels")
+                self.assertEqual({p: after[p] for p in after}, {p: before[p] for p in after}, "nothing replaced")
+                self.assertEqual(B._tree_state(out), outside, "the outside tree byte-identical")
+                self.assertEqual({p for p in must if os.path.lexists(p)}, set(), "a labelled unit left over")
+                went += len(gone)
+                units += len(must)
+            self._drop(base)
+        self.assertGreater(units, 120)
+        self.assertGreater(went, 300)
+
+    def _mutating(self, seed, via):
+        rnd, base, top, out, may_f, may_d, must = self._make(seed)
+        away = base / "away"
+        away.mkdir()
+        keep = {os.lstat(p).st_ino for p, v in _snapshot(top).items() if v[0] == "f" and p not in may_f}
+        outside = B._tree_state(out)
+        n = [0]
+
+        def mutate():
+            if rnd.random() > 0.3:
+                return
+            n[0] += 1
+            dirs, files = [], []
+            for dp, dns, fns in os.walk(top):
+                dirs += [os.path.join(dp, x) for x in dns if not os.path.islink(os.path.join(dp, x))]
+                files += [os.path.join(dp, x) for x in fns if os.path.isfile(os.path.join(dp, x))
+                          and not os.path.islink(os.path.join(dp, x))]
+            how = rnd.choice(["dir link", "dir link", "dir out", "file link", "file dir", "dir twin"])
+            try:
+                if how.startswith("dir") and dirs:
+                    d = rnd.choice(dirs)
+                    if how == "dir out":
+                        os.rename(d, away / f"m{n[0]}")
+                    else:
+                        os.rename(d, f"{d}.away~{n[0]}")
+                        if how == "dir twin":       # (a real folder with an ok and payload names: at a unit's
+                            shutil.copytree(out / "dir", d)     # path it is the grammar's, and may go: not kept)
+                        else:
+                            os.symlink(out / "dir", d)
+                elif how.startswith("file") and files:
+                    f = rnd.choice(files)
+                    os.rename(f, f"{f}.moved~{n[0]}")
+                    os.mkdir(f) if how == "file dir" else os.symlink(out / "file.bin", f)
+            except OSError:
+                pass
+
+        def hooked(real):
+            def call(*a, **kw):
+                with contextlib.ExitStack() as es:
+                    for c, r in reals.items():
+                        es.enter_context(mock.patch(f"os.{c}", r))
+                    mutate()
+                return real(*a, **kw)
+            return call
+        calls = ("unlink", "rmdir", "listdir", "open") if via == "fd" else ("listdir",)
+        reals = {c: getattr(os, c) for c in calls}
+        with contextlib.ExitStack() as es:
+            es.enter_context(mock.patch.object(mapdata, "MIRROR_MB", 1e-9))
+            if via == "path":
+                es.enter_context(mock.patch.object(mapdata, "_DIR_FD", False))
+            r = mapdata._Root(str(base))
+            r.ready()
+            for c in calls:
+                es.enter_context(mock.patch(f"os.{c}", hooked(reals[c])))
+            try:
+                mapdata._pass(r)
+                mapdata._pass(r)
+            finally:
+                r.close()
+        self.assertEqual(B._tree_state(out), outside, f"seed {seed}: the outside tree byte-identical")
+        self.assertEqual(keep - _inodes(base), set(), f"seed {seed}: a file outside the labels was unlinked")
+        self._drop(base)
+        return n[0]
+
+    @unittest.skipUnless(POSIX and mapdata._DIR_FD, "descriptors")
+    def test_h25_fd_tree_mutated_at_every_call(self):
+        self.assertGreater(sum(self._mutating(seed, "fd") for seed in range(250)), 500)
+
+    @unittest.skipUnless(POSIX, "symlinks")
+    def test_h25_path_tree_mutated_at_every_listing(self):
+        # (the path fallback's listings only: a swap right at an unlink or rmdir is K3, test_h7 / test_h8)
+        self.assertGreater(sum(self._mutating(seed, "path") for seed in range(250)), 40)
+
+
 if __name__ == "__main__":
     unittest.main()
