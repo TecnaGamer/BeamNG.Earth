@@ -97,8 +97,8 @@ class MirrorPruneFixTest(unittest.TestCase):
                 with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
                     dirs = []
                     for idx in range(3):
-                        self._entry(mroot / f"entry_{idx}", 60000, 1000.0 + idx * 10.0)
-                        dirs.append(mroot / f"entry_{idx}")
+                        self._entry(_real(mroot, f"{idx}"), 60000, 1000.0 + idx * 10.0)
+                        dirs.append(_real(mroot, f"{idx}"))
                     with _locked(dirs[0] / mapdata.PACK_FILE):
                         removed = mapdata.prune_mirror(td)
                     self.assertTrue((dirs[0] / "ok").exists(), "the locked entry keeps its marker")
@@ -110,10 +110,10 @@ class MirrorPruneFixTest(unittest.TestCase):
                     self.assertEqual(mapdata.prune_mirror(td), 0)
                     self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists())
                     # unlocked, and over the cap again: the oldest goes now
-                    self._entry(mroot / "entry_3", 60000, 2000.0)
+                    self._entry(_real(mroot, "3"), 60000, 2000.0)
                     self.assertEqual(mapdata.prune_mirror(td), 1)
                     self.assertFalse(dirs[0].exists())
-                    self.assertTrue((mroot / "entry_3").exists())
+                    self.assertTrue((_real(mroot, "3")).exists())
 
     def test_unpack_uses_open_read_and_held_large_view_survives_unlink(self):
         import numpy as np
@@ -155,14 +155,14 @@ class MirrorPruneFixTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                self._entry(mroot / "a", 60000, 1000.0)
-                self._entry(mroot / "b.1.2.tmp", 90000, 1.0)  # a writer's work in progress, even with its ok
+                self._entry(_real(mroot, "1"), 60000, 1000.0)
+                self._entry(_real(mroot, "2.1.2.tmp"), 90000, 1.0)  # a writer's work in progress, even with its ok
                 self.assertEqual(mapdata.prune_mirror(td), 0)  # 60 KB of 100 KB counted
-                self.assertTrue((mroot / "b.1.2.tmp" / "ok").exists())
-                self._entry(mroot / "c", 60000, 2000.0)
+                self.assertTrue((_real(mroot, "2.1.2.tmp") / "ok").exists())
+                self._entry(_real(mroot, "3"), 60000, 2000.0)
                 self.assertEqual(mapdata.prune_mirror(td), 1)  # now 120 KB: the oldest goes
-                self.assertFalse((mroot / "a").exists())
-                self.assertTrue((mroot / "b.1.2.tmp" / "pack.bin").exists())
+                self.assertFalse((_real(mroot, "1")).exists())
+                self.assertTrue((_real(mroot, "2.1.2.tmp") / "pack.bin").exists())
 
     def test_eviction_never_enters_a_subfolder(self):
         with tempfile.TemporaryDirectory() as td:
@@ -171,9 +171,9 @@ class MirrorPruneFixTest(unittest.TestCase):
             outside.mkdir()
             (outside / "keep.bin").write_bytes(b"k")
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(mroot / "a", 60000, 1000.0)
+                self._entry(_real(mroot, "1"), 60000, 1000.0)
                 try:
-                    os.symlink(outside, mroot / "a" / "j", target_is_directory=True)
+                    os.symlink(outside, _real(mroot, "1") / "j", target_is_directory=True)
                 except (OSError, NotImplementedError):
                     self.skipTest("no symlinks")
                 mapdata.prune_mirror(td)
@@ -209,10 +209,10 @@ class MirrorPruneFixTest(unittest.TestCase):
             with self.subTest(how), ctx, tempfile.TemporaryDirectory() as td:
                 td = os.path.realpath(td)
                 mroot = Path(td) / "mapdata-mirror"
-                e = mroot / "e"
+                e = _real(mroot, "5")
                 with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
                     self._entry(e, 70000, 1000.0, okbody=PACK_OK)
-                    self._entry(mroot / "new", 40000, 2000.0, okbody=PACK_OK)
+                    self._entry(_real(mroot, "7"), 40000, 2000.0, okbody=PACK_OK)
                     published = []
 
                     def fn(t, do):
@@ -234,10 +234,10 @@ class MirrorPruneFixTest(unittest.TestCase):
             with self.subTest(how), ctx, tempfile.TemporaryDirectory() as td:
                 td = os.path.realpath(td)
                 mroot = Path(td) / "mapdata-mirror"
-                e = mroot / "e"
+                e = _real(mroot, "5")
                 with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
                     self._entry(e, 70000, 1000.0, okbody=PACK_OK)
-                    self._entry(mroot / "new", 40000, 2000.0, okbody=PACK_OK)
+                    self._entry(_real(mroot, "7"), 40000, 2000.0, okbody=PACK_OK)
                     published = []
 
                     def fn(t, do):
@@ -259,7 +259,7 @@ class MirrorPruneFixTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td = os.path.realpath(td)
             mroot = Path(td) / "mapdata-mirror"
-            dec = mroot / "c.dec"
+            dec = _real(mroot, "3.dec")
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
                 self._entry(dec, 60000, 1000.0, name=roadlayercache.BLOB, okbody="key\n{}")
 
@@ -273,7 +273,7 @@ class MirrorPruneFixTest(unittest.TestCase):
                 self.assertTrue((dec / "ok").exists(), "ok is the last to go")
                 self.assertFalse((dec / roadlayercache.BLOB).exists())
                 self.assertFalse(roadlayercache.has(str(dec), "key"), "an ok without roads.zst is no layer")
-                self._entry(mroot / "z", 60000, 2000.0)
+                self._entry(_real(mroot, "10"), 60000, 2000.0)
                 mapdata.prune_mirror(td)                    # counted, and the oldest: removed
                 self.assertFalse(dec.exists())
 
@@ -283,17 +283,17 @@ class MirrorPruneFixTest(unittest.TestCase):
             td = os.path.realpath(td)
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                self._entry(mroot / "a", 60000, 1000.0, okbody=PACK_OK)
-                (mroot / "a" / "notes.txt").write_bytes(b"n" * 500000)
-                self._entry(mroot / "b", 30000, 2000.0, okbody=PACK_OK)
+                self._entry(_real(mroot, "1"), 60000, 1000.0, okbody=PACK_OK)
+                (_real(mroot, "1") / "notes.txt").write_bytes(b"n" * 500000)
+                self._entry(_real(mroot, "2"), 30000, 2000.0, okbody=PACK_OK)
                 self.assertEqual(mapdata.prune_mirror(td), 0)       # 90 KB counted, not 590
-                self.assertTrue((mroot / "a" / mapdata.PACK_FILE).exists())
-                self._entry(mroot / "c", 30000, 3000.0, okbody=PACK_OK)
+                self.assertTrue((_real(mroot, "1") / mapdata.PACK_FILE).exists())
+                self._entry(_real(mroot, "3"), 30000, 3000.0, okbody=PACK_OK)
                 mapdata.prune_mirror(td)
-            self.assertFalse((mroot / "a" / mapdata.PACK_FILE).exists())
-            self.assertFalse((mroot / "a" / "ok").exists())
-            self.assertTrue((mroot / "a" / "notes.txt").exists())
-            self.assertTrue((mroot / "b").exists() and (mroot / "c").exists())
+            self.assertFalse((_real(mroot, "1") / mapdata.PACK_FILE).exists())
+            self.assertFalse((_real(mroot, "1") / "ok").exists())
+            self.assertTrue((_real(mroot, "1") / "notes.txt").exists())
+            self.assertTrue((_real(mroot, "2")).exists() and (_real(mroot, "3")).exists())
 
     def test_npy_unlinked_only_in_a_legacy_entry(self):
         # (design review: *.npy is a broad class; a pack entry's eviction touches pack.bin and ok alone)
@@ -301,13 +301,13 @@ class MirrorPruneFixTest(unittest.TestCase):
             td = os.path.realpath(td)
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(mroot / "pack", 60000, 1000.0, okbody=PACK_OK)
-                (mroot / "pack" / "stray.npy").write_bytes(b"s")
-                self._entry(mroot / "legacy", 60000, 1000.0, name="lonlat.npy", okbody="0 0\nlonlat\n")
+                self._entry(_real(mroot, "9"), 60000, 1000.0, okbody=PACK_OK)
+                (_real(mroot, "9") / "stray.npy").write_bytes(b"s")
+                self._entry(_real(mroot, "8"), 60000, 1000.0, name="lonlat.npy", okbody="0 0\nlonlat\n")
                 mapdata.prune_mirror(td)
-            self.assertTrue((mroot / "pack" / "stray.npy").exists())
-            self.assertFalse((mroot / "pack" / mapdata.PACK_FILE).exists())
-            self.assertFalse((mroot / "legacy").exists())
+            self.assertTrue((_real(mroot, "9") / "stray.npy").exists())
+            self.assertFalse((_real(mroot, "9") / mapdata.PACK_FILE).exists())
+            self.assertFalse((_real(mroot, "8")).exists())
 
     def test_entry_read_or_republished_after_the_walk_is_skipped(self):
         # (design review: the walk's oldest may be read (its ok's mtime bumped) or published again before its
@@ -317,12 +317,12 @@ class MirrorPruneFixTest(unittest.TestCase):
                 td = os.path.realpath(td)
                 mroot = Path(td) / "mapdata-mirror"
                 with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                    self._entry(mroot / "a", 60000, 1000.0, okbody=PACK_OK)
-                    self._entry(mroot / "b", 60000, 2000.0, okbody=PACK_OK)
-                    with _after_walk(lambda: os.utime(mroot / "a" / "ok")):     # read now
+                    self._entry(_real(mroot, "1"), 60000, 1000.0, okbody=PACK_OK)
+                    self._entry(_real(mroot, "2"), 60000, 2000.0, okbody=PACK_OK)
+                    with _after_walk(lambda: os.utime(_real(mroot, "1") / "ok")):     # read now
                         mapdata.prune_mirror(td)
-                self.assertTrue((mroot / "a" / mapdata.PACK_FILE).exists(), how)
-                self.assertFalse((mroot / "b").exists(), how)
+                self.assertTrue((_real(mroot, "1") / mapdata.PACK_FILE).exists(), how)
+                self.assertFalse((_real(mroot, "2")).exists(), how)
 
     def _swap_for_link(self, d, target):
         shutil.rmtree(d)
@@ -343,9 +343,9 @@ class MirrorPruneFixTest(unittest.TestCase):
                     (ext / "notes.txt").write_bytes(b"n")
                     (ext / "ok").write_text(PACK_OK, encoding="ascii")
                     with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                        self._entry(mroot / "14" / "1" / "a", 60000, 1000.0, okbody=PACK_OK)
-                        os.utime(ext / "ok", ns=(os.lstat(mroot / "14" / "1" / "a" / "ok").st_mtime_ns,) * 2)
-                        swapped = mroot / "14" / "1" / "a" if where == "entry" else mroot / "14" / "1"
+                        self._entry(_real(mroot, "1"), 60000, 1000.0, okbody=PACK_OK)
+                        os.utime(ext / "ok", ns=(os.lstat(_real(mroot, "1") / "ok").st_mtime_ns,) * 2)
+                        swapped = _real(mroot, "1") if where == "entry" else mroot / "14" / "1"
                         try:
                             os.symlink(out, Path(td) / "probe", target_is_directory=True)
                         except (OSError, NotImplementedError):
@@ -368,10 +368,10 @@ class MirrorPruneFixTest(unittest.TestCase):
             (out / "notes.txt").write_bytes(b"n")
             (out / "ok").write_text(PACK_OK, encoding="ascii")
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01), mock.patch.object(mapdata, "_DIR_FD", False):
-                self._entry(mroot / "a", 60000, 1000.0, okbody=PACK_OK)
-                os.utime(out / "ok", ns=(os.lstat(mroot / "a" / "ok").st_mtime_ns,) * 2)
+                self._entry(_real(mroot, "1"), 60000, 1000.0, okbody=PACK_OK)
+                os.utime(out / "ok", ns=(os.lstat(_real(mroot, "1") / "ok").st_mtime_ns,) * 2)
                 try:
-                    self._swap_for_link(mroot / "a", out)
+                    self._swap_for_link(_real(mroot, "1"), out)
                 except (OSError, NotImplementedError):
                     self.skipTest("no symlinks")
                 real, n = mapdata._plain, []
@@ -416,8 +416,8 @@ class MirrorPruneFixTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(mroot / "14" / "1" / "a", 60000, 1000.0)
-                j = mroot / "14" / "j"
+                self._entry(_real(mroot, "1"), 60000, 1000.0)
+                j = _real(mroot, "13")
                 j.mkdir(parents=True)
                 (j / "survey.npy").write_bytes(b"s" * 50000)
                 (j / "notes.txt").write_bytes(b"n")
@@ -427,16 +427,16 @@ class MirrorPruneFixTest(unittest.TestCase):
                     mapdata.prune_mirror(td)
             self.assertTrue((j / "survey.npy").exists())
             self.assertTrue((j / "notes.txt").exists())
-            self.assertFalse((mroot / "14" / "1" / "a").exists())    # the real entry still pruned
+            self.assertFalse((_real(mroot, "1")).exists())    # the real entry still pruned
 
     def test_walk_never_enters_a_symlinked_folder(self):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             outside = self._outside(td)
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(mroot / "14" / "1" / "a", 60000, 1000.0)
+                self._entry(_real(mroot, "1"), 60000, 1000.0)
                 try:
-                    os.symlink(outside, mroot / "14" / "s", target_is_directory=True)
+                    os.symlink(outside, _real(mroot, "14"), target_is_directory=True)
                 except (OSError, NotImplementedError):
                     self.skipTest("no symlinks")
                 mapdata.prune_mirror(td)
@@ -527,10 +527,10 @@ class MirrorWalkErrorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td = os.path.realpath(td)
             mroot = self._tree(td)
-            removed, complete = self._prune_with(td, mroot / "14" / "b", errno.EMFILE)
+            removed, complete = self._prune_with(td, _real(mroot, "2"), errno.EMFILE)
             self.assertFalse(complete)
-            self.assertFalse((mroot / "14" / "a").exists(), "120 KB found: the oldest evicted")
-            self.assertTrue((mroot / "14" / "b" / "ok").exists())
+            self.assertFalse((_real(mroot, "1")).exists(), "120 KB found: the oldest evicted")
+            self.assertTrue((_real(mroot, "2") / "ok").exists())
 
     def test_enoent_mid_walk_is_complete(self):
         # (design review R2: a writer's rename under the walk is the normal case on a first visit; it must not
@@ -539,14 +539,14 @@ class MirrorWalkErrorTest(unittest.TestCase):
             with self.subTest(errno.errorcode[err]), tempfile.TemporaryDirectory() as td:
                 td = os.path.realpath(td)
                 mroot = self._tree(td)
-                self.assertTrue(self._prune_with(td, mroot / "14" / "b", err)[1])
+                self.assertTrue(self._prune_with(td, _real(mroot, "2"), err)[1])
 
     def test_persistent_eacces_folder_is_complete(self):
         with tempfile.TemporaryDirectory() as td:
             td = os.path.realpath(td)
             mroot = self._tree(td)
-            self.assertTrue(self._prune_with(td, mroot / "14" / "b", errno.EACCES)[1])
-            self.assertFalse((mroot / "14" / "a").exists())
+            self.assertTrue(self._prune_with(td, _real(mroot, "2"), errno.EACCES)[1])
+            self.assertFalse((_real(mroot, "1")).exists())
 
 
 @unittest.skipUnless(os.name == "nt", "Windows: a real mapping, junctions and the directory pin (the Windows PC)")
@@ -566,18 +566,18 @@ class MirrorWindowsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                hdr = self._entry(mroot / "a", 1000.0)
-                self._entry(mroot / "b", 2000.0)
-                view = mapdata._unpack(str(mroot / "a" / mapdata.PACK_FILE), hdr)
+                hdr = self._entry(_real(mroot, "1"), 1000.0)
+                self._entry(_real(mroot, "2"), 2000.0)
+                view = mapdata._unpack(str(_real(mroot, "1") / mapdata.PACK_FILE), hdr)
                 mapdata.prune_mirror(td)
-                ok, pack = (mroot / "a" / "ok").exists(), (mroot / "a" / mapdata.PACK_FILE).exists()
+                ok, pack = (_real(mroot, "1") / "ok").exists(), (_real(mroot, "1") / mapdata.PACK_FILE).exists()
                 print(f"\nF6: delete of a mapped pack.bin {'refused' if pack else 'done'}", file=sys.stderr)
                 self.assertEqual(ok, pack, "never a pack without its ok")
                 del view
                 gc.collect()
-                self._entry(mroot / "c", 3000.0)
+                self._entry(_real(mroot, "3"), 3000.0)
                 mapdata.prune_mirror(td)
-            self.assertFalse((mroot / "a").exists())
+            self.assertFalse((_real(mroot, "1")).exists())
 
     def _child(self, code, *args):
         """A python child running code (argv: args); it prints 'ready' then waits for a line on stdin."""
@@ -601,27 +601,27 @@ class MirrorWindowsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.10):
-                self._entry(mroot / "a", 1000.0)
-                self._entry(mroot / "b", 2000.0)
-                f = open(mroot / "a" / mapdata.PACK_FILE, "rb")
+                self._entry(_real(mroot, "1"), 1000.0)
+                self._entry(_real(mroot, "2"), 2000.0)
+                f = open(_real(mroot, "1") / mapdata.PACK_FILE, "rb")
                 mapdata.prune_mirror(td)
-                ok, pack = (mroot / "a" / "ok").exists(), (mroot / "a" / mapdata.PACK_FILE).exists()
+                ok, pack = (_real(mroot, "1") / "ok").exists(), (_real(mroot, "1") / mapdata.PACK_FILE).exists()
                 print(f"\nT23: plain-open pack: ok {ok}, pack {pack}", file=sys.stderr)
                 self.assertEqual(ok, pack, "never a pack without its ok")
                 f.close()
-                self._entry(mroot / "c", 3000.0)
+                self._entry(_real(mroot, "3"), 3000.0)
                 mapdata.prune_mirror(td)
-            self.assertFalse((mroot / "a").exists())
+            self.assertFalse((_real(mroot, "1")).exists())
 
     def _rename_with_child(self, code, label):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
-            hdr = self._entry(mroot / "d", 1000.0)
-            c = self._child(code, mroot / "d" / mapdata.PACK_FILE, repr(hdr))
+            hdr = self._entry(_real(mroot, "4"), 1000.0)
+            c = self._child(code, _real(mroot, "4") / mapdata.PACK_FILE, repr(hdr))
             try:
                 self.assertEqual(c.stdout.readline().strip(), "ready")
                 try:
-                    os.rename(mroot / "d", mroot / "d.1.1.1.old")
+                    os.rename(_real(mroot, "4"), _real(mroot, "4.1.1.1.old"))
                     moved = True
                 except OSError as e:
                     moved = False
@@ -643,11 +643,11 @@ class MirrorWindowsTest(unittest.TestCase):
             mroot = Path(td) / "mapdata-mirror"
             mroot.mkdir()
             out = self._outside(td, 500.0)
-            self._junction(out, mroot / "d")
-            os.rename(mroot / "d", mroot / "d.1.1.1.old")
+            self._junction(out, _real(mroot, "4"))
+            os.rename(_real(mroot, "4"), _real(mroot, "4.1.1.1.old"))
             self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE], "the target untouched")
-            self.assertTrue(os.path.isdir(mroot / "d.1.1.1.old"))
-            self.assertFalse((mroot / "d").exists())
+            self.assertTrue(os.path.isdir(_real(mroot, "4.1.1.1.old")))
+            self.assertFalse((_real(mroot, "4")).exists())
 
     _APPENDS = ("import sys; sys.path.insert(0, sys.argv[1]); import mapdata, os\n"
                 "fd = mapdata._grew_open(sys.argv[2])\n"
@@ -701,22 +701,22 @@ class MirrorWindowsTest(unittest.TestCase):
             mroot = Path(td) / "mapdata-mirror"
             out = self._outside(td, 500.0)
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(mroot / "14" / "a", 1000.0)
-                self._junction(out, mroot / "14" / "j")
+                self._entry(_real(mroot, "1"), 1000.0)
+                self._junction(out, _real(mroot, "13"))
                 mapdata.prune_mirror(td)
             self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE])
-            self.assertFalse((mroot / "14" / "a").exists())
+            self.assertFalse((_real(mroot, "1")).exists())
 
     def test_entry_swapped_for_a_junction_after_the_walk(self):
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(mroot / "a", 1000.0)
+                self._entry(_real(mroot, "1"), 1000.0)
                 out = self._outside(td, 1000.0)
 
                 def swap():
-                    shutil.rmtree(mroot / "a")
-                    self._junction(out, mroot / "a")
+                    shutil.rmtree(_real(mroot, "1"))
+                    self._junction(out, _real(mroot, "1"))
                 with _after_walk(swap):
                     mapdata.prune_mirror(td)
             self.assertEqual(sorted(os.listdir(out)), ["notes.txt", "ok", mapdata.PACK_FILE])
@@ -726,7 +726,7 @@ class MirrorWindowsTest(unittest.TestCase):
         # 'Pack.bin', markerless)
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
-            d = mroot / "a"
+            d = _real(mroot, "1")
             d.mkdir(parents=True)
             (d / "Pack.bin").write_bytes(b"x" * 60000)
             (d / "OK").write_text("0 0\n" + mapdata.PACK_MARK + "\n[]\n", encoding="ascii")
@@ -739,7 +739,7 @@ class MirrorWindowsTest(unittest.TestCase):
         # rename of it to an aside is refused, so it cannot rename its tmp over a half-evicted entry)
         with tempfile.TemporaryDirectory() as td:
             mroot = Path(td) / "mapdata-mirror"
-            e = mroot / "a"
+            e = _real(mroot, "1")
             got = []
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
                 self._entry(e, 1000.0)
@@ -768,7 +768,7 @@ def _layer_md(td):
     """A MapData stand-in (cache_dir td) and a layer file whose mirror folder is d."""
     md = object.__new__(mapdata.MapData)
     md.cache_dir = td
-    lay = os.path.join(td, "mapdata", "1", "2", "3", "dem.npz")
+    lay = os.path.join(td, "mapdata", _V, "overture", "2025-01-22.0", "roads.3", "14", "4823", "77.npz")
     os.makedirs(os.path.dirname(lay), exist_ok=True)
     with open(lay, "wb") as f:
         f.write(b"x")
@@ -1023,14 +1023,14 @@ def _fd_path(p):
 
 
 def _entries(mroot, n, nbytes=20000 - len(PACK_OK), t0=1000.0, names=None):
-    """n pack entries under mroot/14 (ok mtimes t0, t0 + 10, ...): their folders. 20,000 bytes each with the ok
+    """n pack entries at real places under mroot (_real: <y> 0, 1, ...; ok mtimes t0, t0 + 10, ...): their folders. 20,000 bytes each with the ok
     (PACK_OK's 14 bytes: the walk counts the ok too, so t7 and t13's counts assume entries of 20 KB in all). The ok
     is written as bytes: write_text on Windows turns each \\n into \\r\\n (17 bytes, 20,003 an entry), and t7 and t13
     sit on exact byte edges (4 entries = the 80 KB target, 5 = the 100 KB cap), so 3 bytes an entry cost one more
     eviction there (tq1660: both failed on Windows only)."""
     out = []
     for i in range(n):
-        d = Path(mroot) / "14" / (names[i] if names else f"e{i}")
+        d = _real(mroot, names[i] if names else str(i))
         d.mkdir(parents=True)
         (d / mapdata.PACK_FILE).write_bytes(b"x" * nbytes)
         (d / "ok").write_bytes(PACK_OK.encode("ascii"))
@@ -1250,7 +1250,7 @@ class PrunerTest(unittest.TestCase):
                 self.assertTrue(p.step()[1], "then complete")
 
     def test_t11_unreadable_ok_and_eio(self):
-        d = self.mroot / "14" / "legacy"
+        d = _real(self.mroot, "8")
         d.mkdir(parents=True)
         (d / "lonlat.npy").write_bytes(b"x" * 150000)
         (d / "ok").write_text("1 1\nlonlat\n", encoding="ascii")
@@ -1261,7 +1261,7 @@ class PrunerTest(unittest.TestCase):
                 mapdata.prune_mirror(self.td)
             self.assertTrue((d / "ok").exists())
             self.assertTrue((d / "lonlat.npy").exists(), f"{how}: an unreadable ok: nothing unlinked")
-        e = _entries(self.mroot, 1, nbytes=150000, t0=900.0, names=["pack"])[0]
+        e = _entries(self.mroot, 1, nbytes=150000, t0=900.0, names=["9"])[0]
         for how, ctx in _paths():
             real_stat, real_lstat = os.stat, os.lstat
 
@@ -1277,7 +1277,7 @@ class PrunerTest(unittest.TestCase):
             self.assertTrue((e / "ok").exists(), f"{how}: EIO on the pack's lstat keeps ok")
 
     def test_t12_crlf_pack_marker(self):
-        d = self.mroot / "14" / "crlf"
+        d = _real(self.mroot, "12")
         d.mkdir(parents=True)
         (d / mapdata.PACK_FILE).write_bytes(b"x" * 150000)
         (d / "stray.npy").write_bytes(b"s" * 50000)
@@ -1297,7 +1297,7 @@ class PrunerTest(unittest.TestCase):
 
     def test_t13_cap_guard_order(self):
         names = ["L1", "U1", "U2", "U3", "U4", "U5", "L2", "L3"]
-        dirs = dict(zip(names, _entries(self.mroot, 8, names=names)))
+        dirs = dict(zip(names, _entries(self.mroot, 8)))
         with _locked(*(dirs[n] / mapdata.PACK_FILE for n in ("L1", "L2", "L3"))):
             p = self._p(credit=THR)
             self.assertIsNone(p.step())         # (the first look took the credit)
@@ -1391,7 +1391,7 @@ class PrunerTest(unittest.TestCase):
         not_aside.mkdir()
         (not_aside / "f").write_bytes(b"f")
         (not_aside / "ok").write_bytes(b"o")
-        old14 = self.mroot / "14" / "3.77.88.1.old"     # (a writer's leaf at a place no writer uses)
+        old14 = _real(self.mroot, "3.77.88.1.old")     # (a writer's leaf at a place no writer uses)
         old14.mkdir(parents=True)
         (old14 / mapdata.PACK_FILE).write_bytes(b"p")
         if os.name != "nt":
@@ -1463,7 +1463,7 @@ class PrunerTest(unittest.TestCase):
         # interleaved inside one legacy entry: never payload without ok
         shutil.rmtree(self.mroot)
         self.mroot.mkdir()
-        d = self.mroot / "14" / "leg"
+        d = _real(self.mroot, "8")
         d.mkdir(parents=True)
         for n in ("a", "b", "c"):
             (d / f"{n}.npy").write_bytes(b"x" * 50000)
