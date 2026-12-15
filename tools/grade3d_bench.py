@@ -18,7 +18,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SERVER = os.path.join(REPO, "server")
-STEPS = ("network", "layers", "samples", "ground", "laws", "problem", "solve", "outputs")
+STEPS = ("network", "layers", "samples", "ground", "curves", "laws", "problem", "solve", "outputs")
 
 
 def junction(a):
@@ -85,7 +85,7 @@ def main(argv=None):
     import numpy as np
     import blockworker
     import mapcells
-    from grade3d import ground, laws, layers, network, outputs, problem, samples
+    from grade3d import curves, ground, laws, layers, network, outputs, problem, samples
     from grade3d import solve as solve3d
     for kv in a.law:            # (a law tried: module.NAME=float)
         name, value = kv.split("=", 1)
@@ -108,6 +108,9 @@ def main(argv=None):
     lo, hi = c - a.size / 2.0, c + a.size / 2.0
     t = clock("setup", "planner", t, at="%.5f,%.5f" % at, size="%.0f m" % a.size)
     steps = [s for s in a.steps.split(",") if s]
+    known = [s for s in steps if s in STEPS]
+    if known:           # (a step reads what the ones before it made: they run first, whatever --steps names)
+        steps = [s for s in STEPS[:max(STEPS.index(s) for s in known) + 1]] + [s for s in steps if s not in STEPS]
     if "region" in steps:
         # (the build's way: the junction's cell and its east neighbour, each from the blocks round it; where both have a
         # road, the heights each gives its points)
@@ -175,6 +178,11 @@ def main(argv=None):
         g = ground.smooth(sm, raw)
         t = clock("ground", "smooth", t, moved_p99="%.2f m" % np.percentile(np.abs(g - raw), 99),
                   moved_max="%.2f m" % np.abs(g - raw).max())
+    if "curves" in steps:
+        cv = [curves.Curve(curves.knots_of(whole, sm, p, g[sm.of(p)])) for p in range(len(whole.paths))]
+        t = clock("curves", "knots", t, paths=len(cv), segments=sum(c.n for c in cv),
+                  control_heights=sum(c.n_control for c in cv), samples=len(sm),
+                  samples_per_control="%.1f" % (len(sm) / max(1, sum(c.n_control for c in cv))))
     if "laws" in steps:
         lw = laws.lay(whole, sm, g)
         t = clock("laws", "lay", t, **laws.summary(lw))
