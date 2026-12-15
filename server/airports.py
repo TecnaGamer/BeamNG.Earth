@@ -1186,7 +1186,15 @@ class Store:
 RUN_LOAD_S = 20.0               # s: the longest a start waits for the snapshot (the user, 2026-12-14)
 RUN_READ_TRIES = 3              # a worker's read of the run file (a Windows sharing violation: tried again)
 RUN_READ_WAIT_S = 0.5
+# Ownership (Codex r4 #5): the server holds an OS lock on its run file for the run's life (_lock_run on an fd of its own
+# that stays open: fcntl.flock on POSIX, msvcrt.locking on Windows of a byte past any run file's end, as a byte-range
+# lock there is mandatory and the workers read [0, size)). sweep_runs removes a run file only when it can take that lock
+# and the file is RUN_SWEEP_AGE_S old (the gap between the rename and the lock; a writer's .tmp): no PID test, a PID
+# means nothing to a server in another PID namespace sharing the cache. A name is only matched, never made a number.
+RUN_SWEEP_AGE_S = 600.0
+_RUN_LOCK_AT = 1 << 30
 _RUN_NAME = re.compile(r"^(\d+)-(\d+)\.pickle(\.tmp)?$")
+_RUN_FDS = {}                   # run file path -> the open fd holding its lock (this process's run files)
 
 
 def run_dir(cache_dir):
@@ -1200,9 +1208,40 @@ def _remove(path):
         pass
 
 
+def _lock_run(fd):
+    """One non-blocking try at a run file's OS lock through fd: True when held now (until fd is closed)."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, _RUN_LOCK_AT, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _close(fd):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def release_run(path):
+    """This process's run file: its lock let go and the file removed (atexit; a load_for_run past its deadline)."""
+    fd = _RUN_FDS.pop(path, None)
+    if fd is not None:
+        _close(fd)          # (Windows: an open file cannot be removed; the lock goes with the fd)
+    _remove(path)
+
+
 def write_run(cache_dir, db):
-    """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>.pickle (atomically;
-    removed at exit). Returns (path, sha256 hex); raises OSError when it cannot be written."""
+    """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>.pickle (atomically),
+    its lock held by this process until release_run (at exit). Returns (path, sha256 hex); raises OSError when it
+    cannot be written or locked."""
     import atexit
     import pickle
     d = run_dir(cache_dir)
@@ -1217,7 +1256,17 @@ def write_run(cache_dir, db):
     except OSError:
         _remove(tmp)
         raise
-    atexit.register(_remove, path)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        _remove(path)
+        raise
+    if not _lock_run(fd):
+        _close(fd)
+        _remove(path)
+        raise OSError(f"{path}: its lock is not had")
+    _RUN_FDS[path] = fd
+    atexit.register(release_run, path)
     return path, hashlib.sha256(body).hexdigest()
 
 
@@ -1243,17 +1292,30 @@ def read_run(path, sha):
 
 
 def sweep_runs(cache_dir):
-    """Run files (and their temp files) of processes that no longer run: a server that ended without its atexit."""
-    import xproc
+    """Run files (and their temp files) no server holds: RUN_SWEEP_AGE_S old and their lock had here (a server that
+    ended without its atexit). Never this process's own (its lock is held on another fd)."""
     d = run_dir(cache_dir)
     try:
         names = os.listdir(d)
     except OSError:
         return
+    now = time.time()
     for n in names:
-        m = _RUN_NAME.match(n)
-        if m and not xproc.alive(int(m.group(1))):
-            _remove(os.path.join(d, n))
+        if not _RUN_NAME.match(n):
+            continue
+        path = os.path.join(d, n)
+        try:
+            if now - os.stat(path).st_mtime < RUN_SWEEP_AGE_S:
+                continue
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        except OSError:
+            continue
+        try:
+            free = _lock_run(fd)
+        finally:
+            _close(fd)              # (the lock, when had, goes with it)
+        if free:
+            _remove(path)
 
 
 def start_refresh(store):
@@ -1279,35 +1341,55 @@ def start_refresh(store):
 
 def load_for_run(cache_dir, fetcher, deadline_s=RUN_LOAD_S):
     """The server's main process, before any worker pool: (the snapshot's AirportDB, (run file path, sha256)), or
-    (None, False): no airports for this run (no copy and no download within deadline_s, any load failure, the run file
-    not written). The workers' init args take the second item."""
-    sweep_runs(cache_dir)
-    store = Store(cache_dir, fetcher)
-    got = {}
+    (None, False): no airports for this run (the workers' snapshot not ready within deadline_s, any load failure, the
+    run file not written). The workers' init args take the second item. One deadline covers the whole preparation
+    (Codex r4 #4): the sweep, the load, the lean copy, its run file (pickle, write, rename, lock, sha256) and the
+    refresh check, all in one daemon thread; its result is taken only when it is done in time, and a late one removes
+    its run file (the run has no airports; the download it finished is the next run's)."""
+    box = {}
+    lock = threading.Lock()
 
     def work():
         try:        # (no refresh here: an existing copy is used whatever its age, start_refresh renews it)
-            got["db"] = store.load(max_age=float("inf"))
+            sweep_runs(cache_dir)
+            store = Store(cache_dir, fetcher)
+            db = store.load(max_age=float("inf"))
+            try:
+                run = write_run(cache_dir, db.lean())
+            except OSError as e:
+                raise _RunFileError(e) from e
+            start_refresh(store)
         except Exception as e:
-            got["error"] = e
+            with lock:
+                box["error"] = e
+            return
+        with lock:
+            late = box.get("late", False)
+            if not late:
+                box["got"] = (db, run)
+        if late:
+            release_run(run[0])
     t = threading.Thread(target=work, daemon=True, name="airports-load")
     t.start()
     t.join(deadline_s)
-    if t.is_alive():
+    with lock:
+        got, err = box.get("got"), box.get("error")
+        if got is None and err is None:
+            box["late"] = True
+    if got is not None:
+        return got
+    if err is None:
         log.warning("airports: the runway table was not ready in %.0f s: no runway grading this run (its download "
                     "goes on for the next run)", deadline_s)
-        return None, False
-    if "error" in got:
-        log.warning("airports: no runway grading this run (%s: %s)", type(got["error"]).__name__, got["error"])
-        return None, False
-    db = got["db"]
-    try:
-        run = write_run(cache_dir, db.lean())
-    except OSError as e:
-        log.warning("airports: no runway grading this run (the run's file: %s)", e)
-        return None, False
-    start_refresh(store)
-    return db, run
+    elif isinstance(err, _RunFileError):
+        log.warning("airports: no runway grading this run (the run's file: %s)", err.__cause__)
+    else:
+        log.warning("airports: no runway grading this run (%s: %s)", type(err).__name__, err)
+    return None, False
+
+
+class _RunFileError(Exception):
+    """load_for_run: write_run's OSError (its own warning)."""
 
 
 # --- CLI ----------------------------------------------------------------------------------------
