@@ -18,7 +18,9 @@ import fast  # noqa: E402
 class RequireTest(unittest.TestCase):
     def test_shipped_kernel_meets_server_calls(self):
         server = Path(fast.__file__).parent
-        fast.require(fast.MIN_VERSION, "server startup")
+        # (the server's own startup guard: version, far lease and species interfaces; fast.require alone passed a
+        # species-less 702, Codex slice B r1 P2)
+        fast.require_far_lease("server startup")
         for path in sorted(server.glob("*.py")):
             src = path.read_text(encoding="utf-8")
             if "fast" not in src:

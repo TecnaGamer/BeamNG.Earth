@@ -13,13 +13,20 @@
 //! the callback `sea(lat, lon, deg) -> bool array`: vegetation._sea_within (the sea within the rings of deg): palm_factor's
 //! reads it on the MAP_Q grid points (whatever the subset's size: one tree's group must not depend on its batch); the eucalypt plantations read it on their own trees.
 //!
+//! Inputs (Codex's slice B review, r1): every array is copied out of numpy (logical order: any strides, C or Fortran
+//! order) and its borrow released before any Python runs (the callbacks could change an array under a held borrow:
+//! numpy's release then panics inside extern "C", an abort); bool arrays are read as bytes, nonzero true (numpy's bool
+//! storage can hold bytes Rust's bool cannot); the ecoregion ID lists are lists or tuples of at most MAX_ECO_IDS (no
+//! allocation from a sequence's claimed length).
+//!
 //! Determinism (GitHub #1169): the powers are libm's (dm::libm), np.interp is numpy's algorithm (dm::interp1),
 //! math.fsum is the exact sum (fsum below), and numpy's minimum / maximum / clip keep NaN as numpy does. Every
 //! expression keeps the numpy rules' operation order: a fused or reassociated sum would change the bits.
 
-use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use pyo3::exceptions::PyValueError;
+use numpy::{Element, PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyList, PyTuple};
 
 use crate::dm::interp1;
 
@@ -577,17 +584,71 @@ fn world_group(c: &Ctx, i: usize, mut g: u8, eco: i64, bio: i64, realm: i64, z: 
     g
 }
 
+// ---- the inputs, owned (see the module's notes) ----
+
+/// The most IDs one ecoregion set may hold (RESOLVE 2017 has 847 ecoregions; north_ids and eco_sets' lists).
+const MAX_ECO_IDS: usize = 4096;
+
+/// An array's values copied out in logical order (any strides; the borrow released on return, before the caller runs
+/// any Python). Not for bool (own_bool: numpy's bool bytes need not be valid Rust bools).
+fn own<T: Element + Copy>(a: &Bound<'_, PyArray1<T>>) -> PyResult<Vec<T>> {
+    let r = a.try_readonly().map_err(|e| PyValueError::new_err(format!("species: {e}")))?;
+    let v: Vec<T> = r.as_array().iter().copied().collect();
+    Ok(v)
+}
+
+/// A bool array's values: numpy casts its bytes to uint8 (no Rust bool made of them), nonzero is true (as numpy reads
+/// them).
+fn own_bool(a: &Bound<'_, PyArray1<bool>>) -> PyResult<Vec<bool>> {
+    let bytes = a.cast_array::<u8>(false)?;
+    Ok(own(&bytes)?.into_iter().map(|b| b != 0).collect())
+}
+
+/// A 2-D array's values in logical (row-major) order whatever its memory order (a Fortran-order (n, 7) array's rows
+/// were misread by i * 7 on its memory), and its shape.
+fn own2(a: &Bound<'_, PyArray2<f64>>) -> PyResult<(Vec<f64>, Vec<usize>)> {
+    let shape = a.shape().to_vec();
+    let r = a.try_readonly().map_err(|e| PyValueError::new_err(format!("species: {e}")))?;
+    let v: Vec<f64> = r.as_array().iter().copied().collect();
+    Ok((v, shape))
+}
+
+/// The items of a list or tuple of at most max items (by index: the container's own items; never a sequence's claimed
+/// length: a 48-byte object can claim 2**57 items and PyO3's Vec extraction reserves them first).
+fn bounded_items<'py>(obj: &Bound<'py, PyAny>, max: usize, what: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let too_long = |len: usize| PyValueError::new_err(format!("{what}: {len} items, at most {max}"));
+    if let Ok(l) = obj.cast::<PyList>() {
+        let len = l.len();
+        if len > max {
+            return Err(too_long(len));
+        }
+        (0..len).map(|i| l.get_item(i)).collect()
+    } else if let Ok(t) = obj.cast::<PyTuple>() {
+        let len = t.len();
+        if len > max {
+            return Err(too_long(len));
+        }
+        (0..len).map(|i| t.get_item(i)).collect()
+    } else {
+        Err(PyTypeError::new_err(format!("{what}: a list or tuple")))
+    }
+}
+
+/// An ecoregion ID list (a list or tuple of ints, at most MAX_ECO_IDS).
+fn id_list(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<i64>> {
+    bounded_items(obj, MAX_ECO_IDS, what)?.iter().map(|v| v.extract::<i64>()).collect()
+}
+
 /// species_groups' sea callback: the sea within the rings of deg (vegetation._sea_within), per point.
 fn call_sea(sea: &Bound<'_, PyAny>, py: Python<'_>, lat: &[f64], lon: &[f64], deg: f64) -> PyResult<Vec<bool>> {
     let la = PyArray1::from_vec(py, lat.to_vec());
     let lo = PyArray1::from_vec(py, lon.to_vec());
     let r = sea.call1((la, lo, deg))?;
-    let arr: PyReadonlyArray1<bool> = r.extract()?;
-    let s = arr.as_slice()?;
+    let s = own_bool(r.cast::<PyArray1<bool>>()?)?;
     if s.len() != lat.len() {
         return Err(PyValueError::new_err("species_groups: the sea callback returned a wrong length"));
     }
-    Ok(s.to_vec())
+    Ok(s)
 }
 
 /// The groups of the trees (the arrays of vegetation.species_groups; see the module's notes for the lookups).
@@ -595,20 +656,21 @@ fn call_sea(sea: &Bound<'_, PyAny>, py: Python<'_>, lat: &[f64], lon: &[f64], de
 #[pyo3(signature = (group, height, lat, lon, lcls, koppen, elev, has_elev, u_broad, u_conifer, u_snag, u_palm,
                     u_alt, u_stand, eco_raw, eco, bio, realm, conifer_grid, treegenus, evergreen, eco_sets, sea))]
 #[allow(clippy::too_many_arguments)]
-fn species_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, height: PyReadonlyArray1<'py, f64>,
-                       lat: PyReadonlyArray1<'py, f64>, lon: PyReadonlyArray1<'py, f64>,
-                       lcls: PyReadonlyArray1<'py, u8>, koppen: PyReadonlyArray1<'py, i64>,
-                       elev: PyReadonlyArray1<'py, f64>, has_elev: bool,
-                       u_broad: PyReadonlyArray1<'py, f64>, u_conifer: PyReadonlyArray1<'py, f64>,
-                       u_snag: PyReadonlyArray1<'py, f64>, u_palm: PyReadonlyArray1<'py, f64>,
-                       u_alt: PyReadonlyArray1<'py, f64>, u_stand: Option<PyReadonlyArray1<'py, f64>>,
-                       eco_raw: PyReadonlyArray1<'py, i64>, eco: PyReadonlyArray1<'py, i64>,
-                       bio: PyReadonlyArray1<'py, i64>, realm: PyReadonlyArray1<'py, i64>,
-                       conifer_grid: PyReadonlyArray1<'py, f64>, treegenus: PyReadonlyArray2<'py, f64>,
-                       evergreen: PyReadonlyArray1<'py, f64>, eco_sets: Vec<Vec<i64>>,
+fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height: Bound<'py, PyArray1<f64>>,
+                       lat: Bound<'py, PyArray1<f64>>, lon: Bound<'py, PyArray1<f64>>,
+                       lcls: Bound<'py, PyArray1<u8>>, koppen: Bound<'py, PyArray1<i64>>,
+                       elev: Bound<'py, PyArray1<f64>>, has_elev: bool,
+                       u_broad: Bound<'py, PyArray1<f64>>, u_conifer: Bound<'py, PyArray1<f64>>,
+                       u_snag: Bound<'py, PyArray1<f64>>, u_palm: Bound<'py, PyArray1<f64>>,
+                       u_alt: Bound<'py, PyArray1<f64>>, u_stand: Option<Bound<'py, PyArray1<f64>>>,
+                       eco_raw: Bound<'py, PyArray1<i64>>, eco: Bound<'py, PyArray1<i64>>,
+                       bio: Bound<'py, PyArray1<i64>>, realm: Bound<'py, PyArray1<i64>>,
+                       conifer_grid: Bound<'py, PyArray1<f64>>, treegenus: Bound<'py, PyArray2<f64>>,
+                       evergreen: Bound<'py, PyArray1<f64>>, eco_sets: Bound<'py, PyAny>,
                        sea: Bound<'py, PyAny>)
                        -> PyResult<Bound<'py, PyArray1<u8>>> {
-    let g0 = group.as_slice()?;
+    // (every input owned before the sea callback runs: the module's notes)
+    let g0 = own(&group)?;
     let n = g0.len();
     let check = |len: usize| -> PyResult<()> {
         if len != n {
@@ -616,50 +678,56 @@ fn species_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, height
         }
         Ok(())
     };
-    let h = height.as_slice()?;
-    let la = lat.as_slice()?;
-    let lo = lon.as_slice()?;
-    let lc = lcls.as_slice()?;
-    let k = koppen.as_slice()?;
-    let z_in = elev.as_slice()?;
-    let ub = u_broad.as_slice()?;
-    let uc = u_conifer.as_slice()?;
-    let us = u_snag.as_slice()?;
-    let up = u_palm.as_slice()?;
-    let ua = u_alt.as_slice()?;
-    let ustand = match &u_stand {
-        Some(a) => Some(a.as_slice()?),
+    let h = own(&height)?;
+    let la = own(&lat)?;
+    let lo = own(&lon)?;
+    let lc = own(&lcls)?;
+    let k = own(&koppen)?;
+    let z_in = own(&elev)?;
+    let ub = own(&u_broad)?;
+    let uc = own(&u_conifer)?;
+    let us = own(&u_snag)?;
+    let up = own(&u_palm)?;
+    let ua = own(&u_alt)?;
+    let ustand_v = match &u_stand {
+        Some(a) => Some(own(a)?),
         None => None,
     };
-    let eco_r = eco_raw.as_slice()?;
-    let ec = eco.as_slice()?;
-    let bi = bio.as_slice()?;
-    let re = realm.as_slice()?;
-    let cg = conifer_grid.as_slice()?;
-    let tg = treegenus.as_slice()?;
-    let evb = evergreen.as_slice()?;
+    let ustand = ustand_v.as_deref();
+    let eco_r = own(&eco_raw)?;
+    let ec = own(&eco)?;
+    let bi = own(&bio)?;
+    let re = own(&realm)?;
+    let cg = own(&conifer_grid)?;
+    let (tg, tg_shape) = own2(&treegenus)?;
+    let evb = own(&evergreen)?;
     for len in [h.len(), la.len(), lo.len(), lc.len(), k.len(), z_in.len(), ub.len(), uc.len(), us.len(),
                 up.len(), ua.len(), eco_r.len(), ec.len(), bi.len(), re.len(), cg.len(), evb.len()] {
         check(len)?;
     }
-    if !genus_shape_ok(treegenus.shape(), n) {
+    if !genus_shape_ok(&tg_shape, n) {
         return Err(PyValueError::new_err("species_groups: treegenus is not (n, 7)"));
     }
     if let Some(s) = ustand {
         check(s.len())?;
     }
-    if eco_sets.len() < 4 {
-        return Err(PyValueError::new_err("species_groups: eco_sets needs four ID lists"));
-    }
+    let eco_sets: Vec<Vec<i64>> = {
+        let sets = bounded_items(&eco_sets, 4, "species_groups: eco_sets")?;
+        if sets.len() != 4 {
+            return Err(PyValueError::new_err("species_groups: eco_sets needs four ID lists"));
+        }
+        sets.iter().map(|s| id_list(s, "species_groups: an eco_sets list")).collect::<PyResult<_>>()?
+    };
     let zeros;
     let z: &[f64] = if has_elev {
-        z_in
+        &z_in
     } else {
         zeros = vec![0.0f64; n];
         &zeros
     };
     let c = Ctx {
-        lat: la, lon: lo, lcls: lc, has_elev, ua, ustand, eco: ec, bio: bi, realm: re, cg, evb, sets: &eco_sets,
+        lat: &la, lon: &lo, lcls: &lc, has_elev, ua: &ua, ustand, eco: &ec, bio: &bi, realm: &re, cg: &cg, evb: &evb,
+        sets: &eco_sets,
     };
     // ---- pass 1: Eurasia's and North America's species, the broadleaves, the rainforests, the sparse palms
     let mut g: Vec<u8> = g0.to_vec();
@@ -879,13 +947,16 @@ fn species_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, height
     Ok(PyArray1::from_vec(py, g))
 }
 
-/// vegetation.conifer_odds: the chance of a conifer per tree (the mean weight kept to the share).
+/// vegetation.conifer_odds: the chance of a conifer per tree (the mean weight kept to the share). The mean is the
+/// batch's: the batch must be one cell's whole top list (its only caller, slice D; asserted in that caller's test), so
+/// unlike the other kernels a tree's odds depend on the trees with it (the take-plan's accepted exception; Codex slice B
+/// r1: alone 0.5, among 9,999 trees 12 m tall 0.293).
 #[pyfunction]
 #[pyo3(signature = (share, height, is_tree=None))]
-fn conifer_odds<'py>(py: Python<'py>, share: PyReadonlyArray1<'py, f64>, height: PyReadonlyArray1<'py, f64>,
-                     is_tree: Option<PyReadonlyArray1<'py, bool>>) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let s = share.as_slice()?;
-    let hgt = height.as_slice()?;
+fn conifer_odds<'py>(py: Python<'py>, share: Bound<'py, PyArray1<f64>>, height: Bound<'py, PyArray1<f64>>,
+                     is_tree: Option<Bound<'py, PyArray1<bool>>>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let s = own(&share)?;
+    let hgt = own(&height)?;
     if s.len() != hgt.len() {
         return Err(PyValueError::new_err("conifer_odds: the arrays differ in length"));
     }
@@ -893,11 +964,11 @@ fn conifer_odds<'py>(py: Python<'py>, share: PyReadonlyArray1<'py, f64>, height:
     let wt: Vec<f64> = match &is_tree {
         None => w.clone(),
         Some(t) => {
-            let t = t.as_slice()?;
+            let t = own_bool(t)?;
             if t.len() != w.len() {
                 return Err(PyValueError::new_err("conifer_odds: is_tree differs in length"));
             }
-            w.iter().zip(t).filter(|(_, &b)| b).map(|(&v, _)| v).collect()
+            w.iter().zip(&t).filter(|(_, &b)| b).map(|(&v, _)| v).collect()
         }
     };
     let mean = if wt.is_empty() { 1.0 } else { fsum(&wt) / wt.len() as f64 };
@@ -915,13 +986,12 @@ fn conifer_odds<'py>(py: Python<'py>, share: PyReadonlyArray1<'py, f64>, height:
 
 /// vegetation.veteran_oaks: the forest's oaks and broadleaves VETERAN_H tall where the canopy is loose.
 #[pyfunction]
-fn veteran_oaks<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, height: PyReadonlyArray1<'py, f64>,
-                     lat: PyReadonlyArray1<'py, f64>, lcls: PyReadonlyArray1<'py, u8>,
-                     cover: PyReadonlyArray1<'py, f64>, u: PyReadonlyArray1<'py, f64>)
+fn veteran_oaks<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height: Bound<'py, PyArray1<f64>>,
+                     lat: Bound<'py, PyArray1<f64>>, lcls: Bound<'py, PyArray1<u8>>,
+                     cover: Bound<'py, PyArray1<f64>>, u: Bound<'py, PyArray1<f64>>)
                      -> PyResult<Bound<'py, PyArray1<u8>>> {
-    let g0 = group.as_slice()?;
-    let (h, la, lc, cv, uu) = (height.as_slice()?, lat.as_slice()?, lcls.as_slice()?, cover.as_slice()?,
-                               u.as_slice()?);
+    let g0 = own(&group)?;
+    let (h, la, lc, cv, uu) = (own(&height)?, own(&lat)?, own(&lcls)?, own(&cover)?, own(&u)?);
     let n = g0.len();
     if [h.len(), la.len(), lc.len(), cv.len(), uu.len()].iter().any(|&l| l != n) {
         return Err(PyValueError::new_err("veteran_oaks: the arrays differ in length"));
@@ -939,14 +1009,14 @@ fn veteran_oaks<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, height: 
 
 /// vegetation.open_groups: the trees in the open in their _open twins.
 #[pyfunction]
-fn open_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, open_: PyReadonlyArray1<'py, bool>)
+fn open_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, open_: Bound<'py, PyArray1<bool>>)
                     -> PyResult<Bound<'py, PyArray1<u8>>> {
-    let g0 = group.as_slice()?;
-    let o = open_.as_slice()?;
+    let g0 = own(&group)?;
+    let o = own_bool(&open_)?;
     if o.len() != g0.len() {
         return Err(PyValueError::new_err("open_groups: the arrays differ in length"));
     }
-    let mut g = g0.to_vec();
+    let mut g = g0;
     for i in 0..g.len() {
         if o[i] {
             if let Some(&(_, b)) = OPEN_FROM.iter().find(|(a, _)| *a == g[i]) {
@@ -960,13 +1030,13 @@ fn open_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, open_: Py
 /// vegetation.coast_palms: the shore's broadleaves in the tropics' climates palms at COAST_PALM_SHARE. koppen: the
 /// Koppen class of the points (a callback: climate.koppen_many, read on the candidates only).
 #[pyfunction]
-fn coast_palms<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, lat: PyReadonlyArray1<'py, f64>,
-                    lon: PyReadonlyArray1<'py, f64>, lcls: PyReadonlyArray1<'py, u8>,
-                    coast: PyReadonlyArray1<'py, bool>, u: PyReadonlyArray1<'py, f64>,
+fn coast_palms<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, lat: Bound<'py, PyArray1<f64>>,
+                    lon: Bound<'py, PyArray1<f64>>, lcls: Bound<'py, PyArray1<u8>>,
+                    coast: Bound<'py, PyArray1<bool>>, u: Bound<'py, PyArray1<f64>>,
                     koppen: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray1<u8>>> {
-    let g0 = group.as_slice()?;
-    let (la, lo, lc, cs, uu) = (lat.as_slice()?, lon.as_slice()?, lcls.as_slice()?, coast.as_slice()?,
-                                u.as_slice()?);
+    // (every input owned before the koppen callback runs: the module's notes)
+    let g0 = own(&group)?;
+    let (la, lo, lc, cs, uu) = (own(&lat)?, own(&lon)?, own(&lcls)?, own_bool(&coast)?, own(&u)?);
     let n = g0.len();
     if [la.len(), lo.len(), lc.len(), cs.len(), uu.len()].iter().any(|&l| l != n) {
         return Err(PyValueError::new_err("coast_palms: the arrays differ in length"));
@@ -980,8 +1050,8 @@ fn coast_palms<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, lat: PyRe
         let cl: Vec<f64> = cand.iter().map(|&i| la[i]).collect();
         let co: Vec<f64> = cand.iter().map(|&i| lo[i]).collect();
         let r = koppen.call1((PyArray1::from_vec(py, cl), PyArray1::from_vec(py, co)))?;
-        let kv: numpy::PyReadonlyArray1<i64> = r.extract()?;
-        palms_by_koppen(&mut g, &cand, kv.as_slice()?, uu).map_err(PyValueError::new_err)?;
+        let kv = own(r.cast::<PyArray1<i64>>()?)?;
+        palms_by_koppen(&mut g, &cand, &kv, &uu).map_err(PyValueError::new_err)?;
     }
     Ok(PyArray1::from_vec(py, g))
 }
@@ -1010,16 +1080,17 @@ fn palms_by_koppen(g: &mut [u8], cand: &[usize], kv: &[i64], uu: &[f64]) -> Resu
 /// own share); north_ids: NORTH_CONIFER_ECO's IDs.
 #[pyfunction]
 #[pyo3(signature = (m, lat, lon, eco_raw, north_ids))]
-fn conifer_share<'py>(py: Python<'py>, m: PyReadonlyArray1<'py, f64>, lat: PyReadonlyArray1<'py, f64>,
-                      lon: PyReadonlyArray1<'py, f64>, eco_raw: Option<PyReadonlyArray1<'py, i64>>,
-                      north_ids: Vec<i64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let (m, la, lo) = (m.as_slice()?, lat.as_slice()?, lon.as_slice()?);
+fn conifer_share<'py>(py: Python<'py>, m: Bound<'py, PyArray1<f64>>, lat: Bound<'py, PyArray1<f64>>,
+                      lon: Bound<'py, PyArray1<f64>>, eco_raw: Option<Bound<'py, PyArray1<i64>>>,
+                      north_ids: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (m, la, lo) = (own(&m)?, own(&lat)?, own(&lon)?);
+    let north_ids = id_list(&north_ids, "conifer_share: north_ids")?;
     if la.len() != m.len() || lo.len() != m.len() {
         return Err(PyValueError::new_err("conifer_share: m, lat and lon differ in length"));
     }
     let eco = match &eco_raw {
         Some(a) => {
-            let s = a.as_slice()?;
+            let s = own(a)?;
             if s.len() != m.len() {
                 return Err(PyValueError::new_err("conifer_share: eco_raw's length"));
             }
@@ -1027,6 +1098,7 @@ fn conifer_share<'py>(py: Python<'py>, m: PyReadonlyArray1<'py, f64>, lat: PyRea
         }
         None => None,
     };
+    let eco = eco.as_deref();
     let out: Vec<f64> = (0..m.len())
         .map(|i| conifer_share_at(m[i], la[i], lo[i], eco.map(|e| (e[i], north_ids.as_slice()))))
         .collect();

@@ -30,6 +30,7 @@ MODULES = (
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_check_locales_tool", "test_i18n_readable",
+    "test_species",
 )
 
 
@@ -52,7 +53,7 @@ def main():
     import lupa.luajit21
     import lupa.lua53
     import scipy.optimize       # test-only independent reference for the native carriageway QP
-    fast.require(fast.MIN_VERSION, "quality gate")
+    fast.require_far_lease("quality gate")     # (the server's startup guard: names the far lease and species interfaces)
     print(f"Python {sys.version.split()[0]}, earthfast {fast._ef.VERSION}, "
           f"DuckDB {duckdb.__version__}, fsspec {fsspec.__version__}", flush=True)
     commands = [
