@@ -107,6 +107,19 @@ GROUP_C = (max(lim.strip_end for lim in runwaygeom.LIMITS.values())
            + max(max(lim.strip_half for lim in runwaygeom.LIMITS.values()),
                  MAX_WIDTH_M / 2 + runwaygeom.shoulder_width(MAX_WIDTH_M, True) + 10.0)
            + 2.0 * (runwaygeom.B_MAX + runwaygeom.PROTECT_M))
+# The candidate cap (Codex r6 P2: a chain of strips led a query into dense clusters, every member's band holding the
+# other cluster: 25,000,000 pair tests before any crowd or group limit). A P-component of more than GROUP_CAP runways,
+# or one with a member whose band (the selected runways group() pair-tests it against, counted before any pair test)
+# holds more, is CAPPED: group() stops its search there and returns the runway alone, capped() says so, and
+# airportgrade grades it by nothing (its crowded path; the crowded bit is in the area tag's digest). A property of the
+# component, not of the search: a search from any member either visits every member (and finds the one over the cap)
+# or stops sooner on the cap, so the same runways are capped whichever member asks first, in any thread. At most
+# GROUP_CAP members x GROUP_CAP candidates = 102,400 pair tests a search. Measured on the real file (oa-597c17a9b2e6,
+# 2026-12-06: 19,635 runways): the most a band holds is 11 (KORD, arp and closed included; 9 at PANC by default), 22
+# (KNSE / KNDZ) with the band of the longest runway any snapshot can grade (MAX_LENGTH_M); the largest P-component 11
+# (KORD; 8 at KNRQ by default); the most within 2,326 m 9, within 20 km 28 (CROWD_M). GROUP_CAP is over 10x every one of them.
+GROUP_CAP = 320
+CAPPED = "capped"               # (group()'s memo value for a capped runway)
 SMOOTH_FIND_M = airportsmooth.FLAT_MAX_M + airportsmooth.RAMP_M + runwaygeom.shoulder_width(1e9, True) + REACH_PAD_M
 # groups_in_box: past the longest half runway, how far a runway's ground can reach from its midpoint (the smoothing's
 # rectangle, reach past the ends and the pavement's half width: hypot <= the sum; the strip footprint inside GROUP_C).
@@ -787,27 +800,41 @@ class AirportDB:
         """The runways graded together with rw (runwaygeom.groups: influence rectangles that overlap,
         transitively), in grading order: rw's connected component of that relation over the whole selection, the same
         from any of its runways (GROUP_K), so a cell or block that touches any of them grades the same set in the same
-        order. Memoised for every runway the search met."""
+        order. Memoised for every runway the search met. A capped component (GROUP_CAP): [rw] alone, and capped() says
+        so (airportgrade grades it by nothing); the search stops there, whichever member it started from."""
         memo = self._group_of.setdefault((min_quality, include_closed), {})
         hit = memo.get(rw.id)
         if hit is not None:
-            return list(hit)
+            return [rw] if hit == CAPPED else list(hit)
         k = int(np.searchsorted(self._ids, rw.id))
         sel = self._select(min_quality, include_closed)
         if k >= len(self._ids) or self._ids[k] != rw.id or not sel[k]:
             return [rw]                 # (not in the selection: graded with nothing)
         rho_max = self._half_max + GROUP_C
         found, todo = {k}, [k]
-        while todo:                     # the P-component of rw (breadth order is immaterial: a set)
+        capped = False
+        while todo and not capped:      # the P-component of rw (breadth order is immaterial: a set)
             i = todo.pop()
             lat, lon = float(self._mid[i, 0]), float(self._mid[i, 1])
             c = self._near_mid(lat, lon, GROUP_K * (float(self._half[i]) + GROUP_C + rho_max))
             if abs(lat) > POLAR_LAT:
                 c = np.union1d(c, self._polar)
-            for j in c[sel[c]].tolist():
-                if j not in found and self._related(i, j):
-                    found.add(j)
-                    todo.append(j)
+            c = c[sel[c]]
+            if len(c) > GROUP_CAP:      # (a band over the cap: counted before any pair test)
+                capped = True
+                break
+            for j in c.tolist():
+                if j in found or not self._related(i, j):
+                    continue
+                if len(found) >= GROUP_CAP or memo.get(int(self._ids[j])) == CAPPED:
+                    capped = True       # (over the cap, or joined to a component found capped: the same one)
+                    break
+                found.add(j)
+                todo.append(j)
+        if capped:                      # every runway found is in the capped component: graded with nothing
+            for i in found:
+                memo[int(self._ids[i])] = CAPPED
+            return [rw]
         out = None
         for g in runwaygeom.groups([self.runways[i] for i in sorted(found)]):
             t = tuple(g)
@@ -816,6 +843,15 @@ class AirportDB:
             if out is None and any(o.id == rw.id for o in g):
                 out = g
         return list(out)
+
+    def capped(self, rw, min_quality="derived", include_closed=False):
+        """Is rw in a capped component (GROUP_CAP; group() searches it if not yet memoised)? False outside the
+        selection."""
+        memo = self._group_of.get((min_quality, include_closed))
+        if memo is None or rw.id not in memo:
+            self.group(rw, min_quality, include_closed)
+            memo = self._group_of[(min_quality, include_closed)]
+        return memo.get(rw.id) == CAPPED
 
     def groups_in_cell(self, key, min_quality="derived", include_closed=False):
         """The grading groups (lists of runways) whose ground reaches cell `key`, each whole, ordered by their first

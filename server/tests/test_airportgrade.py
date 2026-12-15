@@ -1293,7 +1293,9 @@ class GroupDiscoveryCostTest(unittest.TestCase):
 
     def test_ten_thousand_strips_cost_a_bounded_number_of_box_tests(self):
         """The witness: 100 x 100 surveyed 150 m strips 1,800 m apart near the equator (each its own group); the
-        query beside one strip reaches them all through the pair test, then tests ~ a few dozen boxes each."""
+        query beside one strip reaches them all through the pair test, then tests ~ a few dozen boxes each. Since the
+        candidate cap (Codex r6 P2) the query stops at airports.GROUP_CAP of them (capped: graded by nothing), so
+        runwaygeom.groups of the whole grid is measured directly."""
         import airports
         ap = fx.airport(1, "KGRD", 0.0, 0.0, 100)
         step = 1800.0 / 111195.0
@@ -1305,8 +1307,12 @@ class GroupDiscoveryCostTest(unittest.TestCase):
         real = runwaygeom._components
         with mock.patch.object(runwaygeom, "_components", lambda boxes, s=None: real(boxes, stats)):
             g = db.group(db.runways[0])
+            self.assertEqual(stats, {}, "(capped before any box test)")
+            got = runwaygeom.groups(db.runways)
         self.assertEqual([r.id for r in g], [1000])
-        self.assertEqual(stats.get("boxes"), 10000, "(the pair test reaches the whole grid)")
+        self.assertTrue(db.capped(db.runways[0]) and db.capped(db.runways[-1]))
+        self.assertEqual(len(got), 10000)
+        self.assertEqual(stats.get("boxes"), 10000)
         self.assertLess(stats["tests"], 20 * 10000, stats)
 
 
@@ -1420,11 +1426,16 @@ class AntimeridianDiscoveryTest(unittest.TestCase):
         with mock.patch.object(runwaygeom, "_components", lambda boxes, s=None: real_c(boxes, stats)), \
                 mock.patch.object(airports.AirportDB, "_related", related):
             g = db.group(db.runways[0])
+            self.assertEqual(stats, {}, "(capped at airports.GROUP_CAP strips, Codex r6 P2: before any box test)")
+            last = db.group(db.runways[9999])
+            got = runwaygeom.groups(db.runways)          # (the grid across 180 on the whole chain, measured directly)
         self.assertEqual([r.id for r in g], [1000])
-        self.assertEqual(stats.get("boxes"), 10000, "(the pair test reaches every strip)")
+        self.assertTrue(db.capped(db.runways[0]) and db.capped(db.runways[9999]))
+        self.assertEqual(len(got), 10000)
+        self.assertEqual(stats.get("boxes"), 10000)
         self.assertLess(pairs[0], 20 * 10000)
         self.assertLess(stats["tests"], 20 * 10000, stats)
-        self.assertEqual([r.id for r in db.group(db.runways[9999])], [10999])
+        self.assertEqual([r.id for r in last], [10999])
 
 
 def _dense_witness_rows(shuffle=None):

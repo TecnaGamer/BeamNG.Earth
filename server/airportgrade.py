@@ -129,6 +129,7 @@ class AirportGrader:
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
         self._crowd = {}                # frozenset of runway ids -> crowded (CROWD_MAX), logged once
+        self._capped_logged = False     # (a capped runway logged: once a process)
         self._lock = threading.Lock()
         self.stats = {"plans": 0, "graded_calls": 0}
 
@@ -159,12 +160,22 @@ class AirportGrader:
 
     def _crowded(self, group):
         """Over CROWD_MAX selected runways within CROWD_M of the group's first runway, or over MAX_GROUP_RUNWAYS in the
-        group (a property of the rows)."""
+        group (a property of the rows), or capped (airports.GROUP_CAP: group() gave the runway alone; Codex r6 P2)."""
         key = frozenset(r.id for r in group)
         hit = self._crowd.get(key)
         if hit is not None:
             return hit
         rw0 = min(group, key=lambda r: r.id)
+        if len(group) == 1 and self.db.capped(rw0):
+            with self._lock:
+                self._crowd[key] = True
+                first = not self._capped_logged
+                self._capped_logged = True
+            if first:       # (once a process: a capped cluster has thousands of runways)
+                import airports
+                log.warning("airports: %s and every runway connected to it capped (over %d connected or candidate "
+                            "runways): no airport ground there", rw0.airport_ident, airports.GROUP_CAP)
+            return True
         n = len(group) if len(group) > MAX_GROUP_RUNWAYS else self.db.count_near(rw0, CROWD_M)
         crowded = n > CROWD_MAX or len(group) > MAX_GROUP_RUNWAYS
         with self._lock:
