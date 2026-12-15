@@ -4103,6 +4103,35 @@ function M.buildingBoxesNear(x, y, r, out)
   return out
 end
 
+-- The building meshes' shape files of the tiles within r m of x, y (game coordinates): { path, ... } (the in-game check
+-- of Spain's buildings, esselftest.lua, reads which materials they name).
+function M.buildingShapesNear(x, y, r)
+  local out, seen = {}, {}
+  if not M.enabled or not anchorId then return out end
+  local function add(t)
+    for _, w in ipairs(BLD_WHATS) do
+      local o = t[w] and scenetree.findObjectById(t[w])
+      local s = o and o:getField('shapeName', 0)
+      if s and s ~= '' and not seen[s] then seen[s] = true; out[#out + 1] = s end
+    end
+  end
+  if M.geo then
+    for _, k in ipairs(M.geoKeysNear(x, y, r)) do
+      local t = tiles[geoKey(k)]
+      if t and t.anchorObj == anchorObj and not t.orphan then add(t) end
+    end
+    return out
+  end
+  local n = M.TILE_M
+  for gx = math.floor((x - r) / n), math.floor((x + r) / n) do
+    for gy = math.floor((y - r) / n), math.floor((y + r) / n) do
+      local t = tiles[tileKey(anchorId, gx .. '_' .. gy)]
+      if t and not t.ghost then add(t) end
+    end
+  end
+  return out
+end
+
 -- Something else made colliding objects near the player (trees.lua's Forest items): rebuild collision at the
 -- next throttled slot. With box { x0, y0, z0, x1, y1, z1 } round them they are due like a collider of the roads, by the
 -- car's distance to the box as it drives (urgentColliders' NEED rule: within needReach, at once within hardReach, else

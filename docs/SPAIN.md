@@ -87,10 +87,46 @@ los triángulos del generador general (Lavapiés, de 66.300 a 117.700); de lejos
 mallado pasa de 5-35 ms a 41-235 ms por tesela. Si no caben en las cuatro mallas, primero pierden detalle las fachadas más
 pesadas y solo después se quedan en la hoja de ventanas.
 
+Un modelo español que falle no tumba la tesela: ese edificio se dibuja liso (muros de su color y tapa plana) de cerca,
+de lejos y en colisión, se cuenta y el registro del servidor lo nombra (`es-houses: <tipo>: <error> drawn plain`).
+
+## Comprobarlo en el juego
+
+1. **Antes de abrir el juego**: `python tools/check_spain.py`. Construye en los diez puntos de abajo una calle de pisos y
+   una casa como lo haría una tesela y dice `PASS` o qué falla (ciudad, tipos esperados, triángulos, materiales, modelos que
+   fallan). `--json salida.json` guarda las cifras.
+2. **Instala con `install.py`**: las texturas `.dds` de `es_houses` se generan al instalar; sin ellas el juego no las tiene.
+3. **En el juego**, con «French and European road scenery» activado (pide reiniciar), en la consola (`~`):
+   ```lua
+   extensions.load('beamngEarth_esselftest')
+   beamngEarth_esselftest.run()      -- aquí: materiales cargados, sus .dds, el servidor, las mallas de alrededor, beamng.log
+   beamngEarth_esselftest.tour()     -- los diez puntos: comprobaciones, tiempos de fotograma y una captura de día y de noche
+   ```
+   Cada punto acaba en líneas `PASS` / `FAIL` (también en `beamng.log`, etiqueta `esselftest`). La gira escribe
+   `settings/beamngEarth/es_selftest_on.json` y las capturas en `screenshots/beamng_earth_es/`.
+4. **FPS con y sin**: repite la gira con el ajuste desactivado (`es_selftest_off.json`) y luego
+   `beamngEarth_esselftest.compare()`.
+
+Lo que la gira no puede juzgar y hay que mirar en las capturas: que las barandillas no parpadeen al alejarse, las fachadas
+de noche y que los edificios se parezcan a los de cada barrio.
+
+| Punto | Lat, lon | Qué mirar |
+|---|---|---|
+| `eixample` | 41.3935, 2.1650 | Ensanche, chaflanes, tribunas |
+| `raval` | 41.3800, 2.1690 | Casco, calles estrechas, persianas |
+| `hospitalet` | 41.3620, 2.1070 | Perfil metropolitano sin barrio |
+| `salamanca` | 40.4262, -3.6800 | Balcón corrido, teja, áticos |
+| `lavapies` | 40.4090, -3.7015 | La tesela más cargada |
+| `aluche` | 40.3910, -3.7560 | Bloque, toldos verdes |
+| `sanchinarro` | 40.4920, -3.6600 | PAU |
+| `valencia_gran_via` | 39.4640, -0.3680 | Miradores, color |
+| `cabanyal` | 39.4690, -0.3270 | Azulejo, casa baja |
+| `zaragoza` | 41.6520, -0.8800 | Control sin perfil de ciudad |
+
 ## Pendiente de comprobar
 
-- Dentro del juego: nada. Ni aspecto, ni FPS, ni colisiones. Las barandillas recortadas por alfa son lo primero que mirar:
-  parpadeo a distancia y mips.
+- Dentro del juego: nada. Ni aspecto, ni FPS, ni colisiones (ver «Comprobarlo en el juego»). La cobertura de alfa de las
+  barandillas se mantiene hasta el mip de 32 px y la malla lejana no las lleva, pero el parpadeo solo se ve en el juego.
 - Barcelona y València solo se han probado con solares sintéticos; Madrid, con huellas reales de 8 teselas.
 - Las cuotas de balcones, colores, miradores o esgrafiado de cada ciudad son criterio visual, sin muestreo de fachadas.
 - idealista18 son anuncios de 2018, no un censo, y el Catastro redondea años antiguos (1900, 1940, 1950).

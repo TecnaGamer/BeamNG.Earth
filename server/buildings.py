@@ -3390,6 +3390,13 @@ GARAGE_DRIVE_MAX_M = 25.0   # m from the outline to a road's edge at most
 
 
 def build(specs_and_ground, lite=False):
+    """build_(), with Spain's models kept from taking a tile down: one that raises is drawn plain (spainhouse_mesh.
+    guarded) and the tile built again."""
+    import spainhouse_mesh
+    return spainhouse_mesh.guarded(build_, specs_and_ground, lite)
+
+
+def build_(specs_and_ground, lite=False):
     """The tile's mesh from [(Spec, ground z min, ground z max)] with rings in the tile's local frame:
     (positions, uvs, tris, tri material indices, MATERIALS) or None if empty. lite (far tiles): no
     cornices, whole walls instead of one quad per bay."""
@@ -3492,6 +3499,12 @@ def _steel_frame(m, spec, gmin, mat, lite=False, legs_only=False):
 
 
 def collision_mesh(specs_and_ground):
+    """collision_mesh_(), guarded as build() is."""
+    import spainhouse_mesh
+    return spainhouse_mesh.guarded(lambda items, _lite: collision_mesh_(items), specs_and_ground, False)
+
+
+def collision_mesh_(specs_and_ground):
     """The tile's buildings for physics only: one quad per wall and a flat lid at the eaves (pitched roofs on their
     oriented box), parking decks as drawn; (positions, uvs, tris, tri materials, MATERIALS, colours) or None.
     The drawn mesh (windows a quad per bay and floor, cornices, signs) cost the game's collision rebuild ~30 ms of

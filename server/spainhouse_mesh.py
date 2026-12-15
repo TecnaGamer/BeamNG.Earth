@@ -1,5 +1,7 @@
 """The meshes of Spain's regional houses (spainhouses.py's spec.fr_house) on their real footprints, and the bell gable
 ("espadana") of its small churches. The primitives, the glass and the shared textures are francehouse_mesh's."""
+from collections import Counter
+import logging
 import math
 
 import numpy as np
@@ -9,6 +11,8 @@ import dnp
 from francehouse_mesh import LIT_GLASS_CELLS, LIT_SHARE, beam, box, face, panel
 
 WINDOW_M = 3.1              # m of wall a window
+FAILED = Counter()          # buildings drawn plain since the server started, by "<kind>: <exception type>" (guarded())
+FAILED_LOG_MAX = 20         # the first ones logged as warnings (the server's log: the in-game check names them)
 REJA_M = .17                # m between a grille's bars
 
 
@@ -252,9 +256,65 @@ def door(m, a, d, out, s, base, mats, st, lite):
         face(m, [(*(a + d * x + out * off), z) for x, z in pts], mat, (*out, 0.), [(x / 2.4, z / 2.4) for x, z in pts])
 
 
+def kind_of(spec):
+    st = spec.fr_house or {}
+    return st.get("town") or st.get("region") or "house"
+
+
+def guarded(fn, specs_and_ground, lite):
+    """fn(items, lite) (buildings.build_ / collision_mesh_), and when it raises, each of Spain's buildings tried alone:
+    one that raises again is drawn plain from now on (st["broken"]: near, far and solid alike), counted in FAILED and
+    logged, and fn runs again. A fault elsewhere raises as before. Nothing is tried twice when nothing raises."""
+    items = specs_and_ground if isinstance(specs_and_ground, (list, tuple)) else list(specs_and_ground)
+    try:
+        return fn(items, lite)
+    except Exception:
+        bad = 0
+        for item in items:
+            st = item[0].fr_house
+            if not st or st.get("kit") != "es" or st.get("broken"):
+                continue
+            try:
+                fn([item], lite)
+            except Exception as ex:
+                st["broken"] = f"{type(ex).__name__}: {ex}"[:200]
+                key = f"{kind_of(item[0])}: {type(ex).__name__}"
+                FAILED[key] += 1
+                bad += 1
+                if sum(FAILED.values()) <= FAILED_LOG_MAX:
+                    logging.getLogger("earthd.buildings").warning("es-houses: %s drawn plain (%s, seed %s)", key,
+                                                                  st["broken"], item[0].seed)
+        if not bad:
+            raise
+        return fn(items, lite)
+
+
+def plain(m, spec, gmin, gmax, mats, lite=False, collision=False):
+    """A building whose model failed (guarded): its walls in its own colour and a flat lid, no detail."""
+    import buildings as b
+    st = spec.fr_house
+    ring = np.asarray(b.drawn_ring(spec), np.float64)
+    base = b.base_z(spec, gmin, gmax)
+    bottom = gmin - (b.FOUNDATION_M if collision else b.SKIRT_LITE_M if lite else b.SKIRT_M)
+    top = base + spec.height
+    wall = mats[st.get("wall") or b.FACADE]
+    for i, a in enumerate(ring):
+        e = ring[(i + 1) % len(ring)] - a
+        length = float(dnp.norm(e))
+        if length < .05:
+            continue
+        d = e / length
+        panel(m, a, d, np.array([d[1], -d[0]]), 0, length, bottom, top, wall, 0.)
+    m.poly([(*p, top) for p in ring], [(p[0] / 2.4, p[1] / 2.4) for p in ring], mats[spec.roof_mat] if spec.roof_mat
+           else wall)
+
+
 def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     import buildings as b
     st = spec.fr_house
+    if st.get("broken"):
+        plain(m, spec, gmin, gmax, mats, lite, collision)
+        return
     if st.get("town"):                          # (a block of flats, not a house)
         import spaintown_mesh
         spaintown_mesh.draw(m, spec, gmin, gmax, mats, lite, collision)

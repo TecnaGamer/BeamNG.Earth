@@ -14,6 +14,9 @@ What changed in each release of BeamNG.Earth, newest first.
   (`server/data/es_typology.json`). Where no year of construction is known, the period follows the neighbourhood's own mix.
   Part of `BNE_ES_HOUSES=on`. Not tested in game yet.
 - Spain: opt-in storeys, use and year of construction from the cadastre (`BNE_CATASTRO=on`). Not tested in game yet.
+- Spain: checks for testing it in the game: `tools/check_spain.py` before starting it, and an in-game tour of ten places
+  (`beamngEarth_esselftest`: materials, textures, the server's view, frame times, day and night screenshots). A Spanish
+  model that fails is drawn plain instead of taking its tile down. See docs/SPAIN.md.
 
 ## 1.11.6 beta (2026-12-21)
 
