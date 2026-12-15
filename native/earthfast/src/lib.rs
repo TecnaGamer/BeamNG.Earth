@@ -6738,7 +6738,9 @@ fn exit_guard_counts() -> (isize, isize, isize) {
     pyo3::exit_guard::counts()
 }
 
-#[pymodule]
+// gil_used = true: pyin.rs's SAFETY argument assumes the GIL (no effect on the abi3-py310 build, which has no
+// Py_mod_gil slot; a 3.13+ free-threaded build then re-enables the GIL instead of running the module without it).
+#[pymodule(gil_used = true)]
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;

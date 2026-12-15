@@ -8,13 +8,21 @@
 //! Python code: no __index__, __bool__, __len__, __array__, __array_finalize__ (every check reads C fields: the
 //! object's type pointer, the array's and its descriptor's fields).
 //!
-//! SAFETY (the module's two `unsafe` blocks, `data_ptr` and `read_raw`):
-//! - Lifetime: a Raw1 / Raw2 borrows the &Bound of its array ('a), so the array object is alive while the view
-//!   exists; the GIL is held for the whole snapshot (no `detach`), and between the checks and the copy nothing here
-//!   creates a Python object or calls Python code (no GC pass, no finalizer, no other Python thread runs), so the
-//!   array cannot be resized, freed or retyped under the view. A Raw view never leaves its entry point's snapshot.
-//! - Bounds: numpy guarantees data + sum(i_d * stride_d) is inside the array's buffer for every index i_d < shape_d;
-//!   copy() reads exactly those offsets (checked isize arithmetic), and nothing when any axis is 0 long.
+//! SAFETY (the module's two `unsafe` blocks, `data_ptr` and `read_raw`). The premises, stated plainly:
+//! - GIL: the GIL is held for the whole snapshot (no `detach`), and the module is declared `gil_used = true` (lib.rs),
+//!   so a free-threaded interpreter re-enables the GIL to load it. Between the checks and the copy nothing here
+//!   creates a Python object or calls Python code (no GC pass, no finalizer, no Python-level code of another thread),
+//!   so no one can free, resize or retype the array under the view: those need the GIL. A Raw view borrows the &Bound
+//!   of its array ('a), so the object is alive while the view exists, and it never leaves its entry point's snapshot.
+//!   A free-threaded or abi3t build removes this premise: re-audit before making one.
+//! - Concurrent writes: another thread already inside a GIL-released numpy C loop (a ufunc with out=) may still WRITE
+//!   the same buffer while we copy it, so a snapshot can be torn (some items old, some new). Every read stays in
+//!   bounds and every bit pattern is a valid value (byte arrays decoded below), the same race numpy's own copy has.
+//! - Bounds: we rely on numpy's array invariant that data + sum(i_d * stride_d) lies inside the array's buffer for
+//!   every index i_d < shape_d. numpy does NOT enforce it: as_strided, __array_interface__, ctypes,
+//!   resize(refcheck=False) on a base or a truncated memmap file can build arrays that break it, and those arrays
+//!   crash numpy itself (its own copy and np.ascontiguousarray read the same addresses). copy() reads exactly those
+//!   offsets (checked isize arithmetic: overflow is an error, never a wrapped read) and nothing when an axis is 0 long.
 //! - Alignment: the reads are ptr::read_unaligned (no alignment needed for soundness); unaligned arrays are refused
 //!   anyway (NPY_ARRAY_ALIGNED and the data pointer % align_of), and every stride is a multiple of the item size.
 //! - Values: every byte pattern is a valid u8 / i64 / f64 (NaN payloads and -0.0 copied bit for bit); bool is read as
@@ -26,7 +34,7 @@
 //! - Strides: every axis' byte stride must be a multiple of the item size (a packed / structured field's 9 is
 //!   refused). Negative strides (a reversed view: the data pointer is the logical first item, the last in memory) and
 //!   zero strides (a broadcast) are VALID numpy views and are read in logical order: copy() computes each offset as
-//!   numpy defines it (i * stride, checked isize arithmetic), so the same addresses numpy itself reads.
+//!   numpy defines it (i * stride, checked isize arithmetic): the same addresses numpy itself reads.
 //! - Zero length: when any axis is 0 long, copy() reads nothing and the data pointer is never dereferenced (it may be
 //!   dangling or unaligned; layout_ok skips the alignment check then).
 //! - Callbacks: no Raw view is alive when Python runs. Each entry point validates and copies every input before its
@@ -234,9 +242,10 @@ fn data_ptr(a: &Bound<'_, PyUntypedArray>) -> *const u8 {
 #[inline(always)]
 fn read_raw<S: Scalar>(base: *const u8, off: isize) -> S::Out {
     // SAFETY: base and off come from a Raw1 / Raw2 view validated by layout_ok while the GIL is held, with no Python
-    // run since: off = sum(i_d * stride_d) for in-shape indices (checked arithmetic), which numpy guarantees is
-    // inside the array's buffer for S::SIZE bytes. read_unaligned: no alignment assumed; Raw is a byte array, valid
-    // for any bits.
+    // run since: off = sum(i_d * stride_d) for in-shape indices (checked arithmetic), inside the array's buffer for
+    // S::SIZE bytes by numpy's array invariant (the premise in the header: an array that breaks it crashes numpy's own
+    // copy the same way). read_unaligned: no alignment assumed; Raw is a byte array, valid for any bits (a torn read
+    // from a concurrent writer is still a valid value).
     S::decode(unsafe { std::ptr::read_unaligned(base.wrapping_offset(off) as *const S::Raw) })
 }
 
