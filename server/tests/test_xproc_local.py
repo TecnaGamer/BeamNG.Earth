@@ -414,7 +414,7 @@ class SharedCacheTest(_Servers, unittest.TestCase):
         d, got = self.server(self.cache, "on", self.temp_a, self.work, host="other-pc")
         self.assertNotEqual(d, "None")
         for mode in ("on", "off"):
-            with self.subTest(mode=mode), self.assertRaises(xproc.Undecided):
+            with self.subTest(mode=mode), self.assertRaises(xproc.Refused):
                 self.here(self.cache, mode, self.temp_b)
             self.assertEqual(os.environ.get(xproc.LOCAL_ENV) or "", "")
 
@@ -476,18 +476,6 @@ class RegistryRound2Test(_Servers, unittest.TestCase):
         self.assertIsNone(self.here(self.cache, "off", self.temp_b))
         self.assertFalse(os.path.exists(ghost))
 
-    def test_the_decision_guard_held_too_long_decides_nothing(self):
-        """#3: A holds the cache's decision guard and stalls before writing its entry; B gave up waiting and decided
-        alone. Now B waits, and past DECIDE_GIVEUP_S does not start."""
-        os.makedirs(self.reg)
-        fd = os.open(os.path.join(self.reg, "decide.guard"), os.O_RDWR | os.O_CREAT, 0o644)
-        self.addCleanup(os.close, fd)
-        self.assertTrue(xproc._try_lock(fd))
-        with mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 0.4, create=True), \
-                self.assertRaises(xproc.Undecided):
-            self.here(self.cache, "off", self.temp_b)
-        self.assertEqual(self.entries(), [], "an entry written without the guard")
-
     def test_a_guard_let_go_within_the_wait_is_waited_for(self):
         os.makedirs(self.reg)
         fd = os.open(os.path.join(self.reg, "decide.guard"), os.O_RDWR | os.O_CREAT, 0o644)
@@ -498,26 +486,151 @@ class RegistryRound2Test(_Servers, unittest.TestCase):
             self.assertIsNone(self.here(self.cache, "off", self.temp_b))
         self.assertEqual(len(self.entries()), 1)
 
-    def test_an_entry_that_cannot_be_written_moves_nothing_and_does_not_start(self):
-        """#3: the entry not written (os.replace failed): the server moved its locks anyway, unseen by the next one."""
-        with mock.patch.object(xproc, "_write_entry", return_value=False), self.assertRaises(xproc.Undecided):
-            self.here(self.cache, "on", self.temp_b)
-        self.assertEqual(os.environ.get(xproc.LOCAL_ENV) or "", "")
 
-    def test_a_registry_that_cannot_be_listed_decides_nothing(self):
-        """#3: A moved its locks; B's listing of the registry failed and read as empty: B kept its locks in the
-        cache, both took the same work."""
-        d, got = self.server(self.cache, "on", self.temp_a, self.work)
-        self.assertNotEqual(d, "None")
+class _Registry(_Servers):
+    """Hand-made entries in the cache's server list; a running server's .live lock held by this process."""
+
+    def base(self):
+        return os.path.join(self.reg, xproc.re.sub(r"[^A-Za-z0-9_.-]", "_", xproc._host()) + f"-{os.getpid()}")
+
+    def hold_live(self, path):
+        """A running server's .live file: its OS lock held (by this process, through another open file)."""
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        self.assertTrue(xproc._try_lock(fd))
+        self.addCleanup(xproc._unlock, fd)
+
+    def entry(self, name, text, live=True):
+        os.makedirs(self.reg, exist_ok=True)
+        with open(os.path.join(self.reg, name + ".json"), "w") as fh:
+            fh.write(text)
+        if live:
+            self.hold_live(os.path.join(self.reg, name + ".live"))
+
+
+@unittest.skipIf(os.name == "nt", "flock: a second open of a file in this process is refused its lock (Linux); "
+                                  "msvcrt's byte locks on Windows not tried here")
+class FallBackLoudlyTest(_Registry, unittest.TestCase):
+    """Round 3 (the user, 2026-12-15): a server that cannot tell where the cache's other servers keep their lock files
+    (the registry not made or listed, its guard not had, a running server's entry unreadable, its own entry not
+    written or locked, running servers in two places) starts anyway: one warning saying why, its locks beside their
+    work in the cache, as before local locks (dev), whatever its switch. It refuses to start only when it positively
+    sees a running server (its .live lock held) whose readable entry says it moved its locks where this one cannot
+    use them (FallBackRefusalTest)."""
+
+    def setUp(self):
+        self.servers_setup()
+        self.work = os.path.join(self.cache, "dem", "locks", "14-1-2.lock")
+        self.reg = os.path.join(self.cache, xproc.SERVERS_DIR)
+        p = mock.patch.object(xproc, "_shared", return_value=False)     # (on would move them: the faults below don't)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def falls_back(self, why, mode="on"):
+        """here(mode) starts (no exception), one warning naming why, the locks beside their work."""
+        with self.assertLogs("earthd.xproc", "WARNING") as logs:
+            d = self.here(self.cache, mode, self.temp_b)
+        self.assertIsNone(d, "the locks were moved")
+        warnings = [r.getMessage() for r in logs.records if r.levelname == "WARNING"]
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn(why, warnings[0])
+        self.assertIn("beside their work", warnings[0])
+        self.assertEqual(os.environ.get(xproc.LOCAL_ENV) or "", "")
+        self.assertEqual(xproc.where(self.work), self.work)
+        self.assertTrue(xproc.take(self.work))
+        self.assertTrue(os.path.exists(self.work), "the lock made beside its work")
+        xproc.release(self.work)
+        return warnings[0]
+
+    def test_on_moves_them_with_nothing_wrong(self):
+        """(The control: without the faults below, on moves the locks here.)"""
+        self.assertIsNotNone(self.here(self.cache, "on", self.temp_b))
+
+    def test_a_registry_that_cannot_be_listed(self):
         real = os.listdir
 
         def listdir(p="."):
             if os.path.normpath(os.fspath(p)) == os.path.normpath(self.reg):
                 raise PermissionError(13, "denied", p)
             return real(p)
-        with mock.patch("os.listdir", listdir), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 0.3, create=True), \
-                self.assertRaises(xproc.Undecided):
-            self.here(self.cache, "off", self.temp_b)
+        with mock.patch("os.listdir", listdir):
+            self.falls_back("cannot be read")
+
+    def test_a_registry_that_cannot_be_made(self):
+        open(self.reg, "w").close()
+        self.falls_back("cannot be made")
+
+    def test_the_decision_guard_held_too_long(self):
+        """A holds the cache's decision guard and stalls: B waits DECIDE_GIVEUP_S, then starts with its locks in the
+        cache (no entry written: it never had the guard)."""
+        os.makedirs(self.reg)
+        self.hold_live(os.path.join(self.reg, "decide.guard"))
+        with mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 0.4):
+            self.falls_back("deciding")
+        self.assertEqual([n for n in os.listdir(self.reg) if n.endswith(".json")], [])
+
+    def test_a_running_servers_entry_that_cannot_be_read(self):
+        self.entry("other-pc-999", "{not json")
+        for mode in ("on", "off"):
+            with self.subTest(mode=mode):
+                self.falls_back("cannot be read", mode)
+
+    def test_a_running_servers_entry_without_a_folder(self):
+        self.entry("other-pc-999", '{"host": "other-pc", "pid": 999}')
+        self.falls_back("cannot be read")
+
+    def test_an_entry_that_cannot_be_written(self):
+        """The entry not written (os.replace failed): unseen by the next server, this one moves nothing."""
+        with mock.patch.object(xproc, "_write_entry", return_value=False):
+            self.falls_back("cannot be written")
+        self.assertEqual([n for n in os.listdir(self.reg) if n.endswith(".json")], [])
+
+    def test_an_entry_whose_live_file_cannot_be_locked(self):
+        os.makedirs(self.reg)
+        self.hold_live(self.base() + ".live")
+        self.falls_back("cannot be locked")
+        self.assertFalse(os.path.exists(self.base() + ".json"))
+
+    def test_an_entry_whose_live_file_cannot_be_made(self):
+        os.makedirs(self.base() + ".live")         # (a folder where the file goes)
+        self.falls_back("cannot be made")
+
+    def test_running_servers_in_two_places(self):
+        """Two servers of this PC, one with its locks in the cache, one in a folder this one could use: whichever
+        this one follows it splits from the other; dev's place, said."""
+        user = os.getuid() if hasattr(os, "getuid") else 0
+        theirs = os.path.join(self.temp_a, f"bnge-xproc-{user}", "locks")
+        os.makedirs(theirs)
+        me = xproc._host()
+        self.entry(f"{me}-1", '{"host": "%s", "pid": 1, "dir": ""}' % me)
+        self.entry(f"{me}-2", '{"host": "%s", "pid": 2, "dir": "%s"}' % (me, theirs))
+        self.falls_back("different places")
+
+
+@unittest.skipIf(os.name == "nt", "flock: a second open of a file in this process is refused its lock (Linux)")
+class FallBackRefusalTest(_Registry, unittest.TestCase):
+    """Round 3: the one refusal left. Another PC's server positively running on this cache (its .live lock held), its
+    entry readable and saying its locks are in its own temporary folder: this server cannot see them, so it does not
+    start (xproc.Refused), whatever its switch and whatever else in the registry is in doubt."""
+
+    def setUp(self):
+        self.servers_setup()
+        self.reg = os.path.join(self.cache, xproc.SERVERS_DIR)
+
+    def test_another_pcs_running_server_with_moved_locks(self):
+        self.entry("other-pc-997", "{not json")        # (a doubt as well: refusal wins)
+        self.entry("other-pc-998",
+                   '{"host": "other-pc", "pid": 998, "dir": "/tmp/bnge-xproc-1000/locks"}')
+        for mode in ("on", "off", "auto"):
+            with self.subTest(mode=mode), self.assertRaises(xproc.Refused) as cm:
+                self.here(self.cache, mode, self.temp_b)
+            self.assertIn("other-pc", str(cm.exception))
+            self.assertEqual(os.environ.get(xproc.LOCAL_ENV) or "", "")
+
+    def test_the_same_entry_not_running_refuses_nothing(self):
+        """(Its .live lock not held: that server ended; another PC used the cache lately, so nothing moves.)"""
+        self.entry("other-pc-998",
+                   '{"host": "other-pc", "pid": 998, "dir": "/tmp/bnge-xproc-1000/locks"}', live=False)
+        self.assertIsNone(self.here(self.cache, "on", self.temp_b))
 
 
 class SharedDriveTest(_Servers, unittest.TestCase):
