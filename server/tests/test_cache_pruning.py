@@ -1272,5 +1272,664 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(_tree_state(out), before, "nothing in the link's target renamed or written")
 
 
+def _fd_path(p):
+    """The folder an os.scandir / os.open argument names: a descriptor resolved through /proc, else the path."""
+    if isinstance(p, int):
+        return os.readlink(f"/proc/self/fd/{p}")
+    return os.path.abspath(os.fspath(p))
+
+
+def _entries(mroot, n, nbytes=20000, t0=1000.0, names=None):
+    """n pack entries under mroot/14 (ok mtimes t0, t0 + 10, ...): their folders."""
+    out = []
+    for i in range(n):
+        d = Path(mroot) / "14" / (names[i] if names else f"e{i}")
+        d.mkdir(parents=True)
+        (d / mapdata.PACK_FILE).write_bytes(b"x" * nbytes)
+        (d / "ok").write_text(PACK_OK, encoding="ascii")
+        os.utime(d / "ok", (t0 + 10 * i, t0 + 10 * i))
+        out.append(d)
+    return out
+
+
+def _no_payload_without_ok(test, mroot):
+    for dp, dns, fns in os.walk(mroot):
+        if any(f in (mapdata.PACK_FILE, roadlayercache.BLOB) or f.endswith(".npy") for f in fns):
+            test.assertIn("ok", fns, f"{dp}: a payload without its ok is never counted again")
+
+
+class _Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _pruner(td, credit=0.0):
+    """A _Pruner on cache td, not started (driven by step()), its clock patched, its first look taken."""
+    p = mapdata._Pruner(td)
+    p.clock = _Clock()
+    p.credit = credit
+    p.step()
+    return p
+
+
+THR = 0.10 * 1e6 / 8                 # (the credit threshold at MIRROR_MB 0.10)
+
+
+class SignalTest(unittest.TestCase):
+    """Pool workers never prune: they append to <mirror>/.grew, one byte per MiB written (design 2 sec. 3b)."""
+
+    def setUp(self):
+        mapdata._signal_reset()
+        self.td = os.path.realpath(tempfile.mkdtemp())
+        self.root = Path(self.td) / "mapdata-mirror"
+        self.root.mkdir()
+        self.grew = self.root / ".grew"
+
+    def tearDown(self):
+        shutil.rmtree(self.td, ignore_errors=True)
+        mapdata._signal_reset()
+
+    def test_t5_signal_bytes_and_carry(self):
+        mapdata._signal(str(self.root), 10)
+        self.assertEqual(self.grew.stat().st_size, 1, "the first note always signals (a one-job worker)")
+        mapdata._signal(str(self.root), 3 * mapdata.SIGNAL_UNIT)
+        self.assertEqual(self.grew.stat().st_size, 4)
+        mapdata._signal(str(self.root), mapdata.SIGNAL_UNIT // 2)
+        self.assertEqual(self.grew.stat().st_size, 4, "under a MiB: carried")
+        real = os.open
+
+        def emfile(p, *a, **kw):
+            if os.fspath(p).endswith(".grew"):
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real(p, *a, **kw)
+        with mock.patch("os.open", side_effect=emfile):
+            mapdata._signal(str(self.root), mapdata.SIGNAL_UNIT)      # (1.5 MiB carried: the append failed)
+        self.assertEqual(self.grew.stat().st_size, 4)
+        mapdata._signal(str(self.root), mapdata.SIGNAL_UNIT // 2)
+        self.assertEqual(self.grew.stat().st_size, 6, "the carry kept across the failure")
+
+    def test_t5_linked_signal_never_followed(self):
+        if os.name == "nt":
+            self.skipTest("POSIX symlink")
+        out = Path(self.td) / "outside.bin"
+        out.write_bytes(b"abc")
+        os.utime(out, (1000, 1000))
+        os.symlink(out, self.grew)
+        mapdata._signal(str(self.root), 5 * mapdata.SIGNAL_UNIT)
+        self.assertEqual((out.stat().st_size, out.stat().st_mtime), (3, 1000))
+
+    def test_tn3_fifo_hardlink(self):
+        if os.name == "nt":
+            self.skipTest("POSIX fifo and hard link")
+        import threading
+        os.mkfifo(self.grew)
+        t = threading.Thread(target=mapdata._signal, args=(str(self.root), 5 * mapdata.SIGNAL_UNIT), daemon=True)
+        t.start()
+        t.join(2.0)
+        self.assertFalse(t.is_alive(), "a FIFO at .grew never blocks the worker")
+        os.remove(self.grew)
+        out = Path(self.td) / "outside.bin"
+        out.write_bytes(b"abc")
+        os.link(out, self.grew)
+        mapdata._signal(str(self.root), 5 * mapdata.SIGNAL_UNIT)
+        self.assertEqual(out.stat().st_size, 3, "a hard link (nlink 2) gets no append")
+
+
+class PrunerTest(unittest.TestCase):
+    """The one pruner of a root process (design 2 sec. 4 + review)."""
+
+    def setUp(self):
+        mapdata._signal_reset()
+        self.td = os.path.realpath(tempfile.mkdtemp())
+        self.mroot = Path(self.td) / "mapdata-mirror"
+        self.mroot.mkdir()
+        self.mb = mock.patch.object(mapdata, "MIRROR_MB", 0.10)
+        self.mb.start()
+        self.auto = mock.patch.object(mapdata, "AUTO_PRUNE", False, create=True)
+        self.auto.start()
+        self.ps = []
+
+    def tearDown(self):
+        for p in self.ps:
+            p.stop.set()
+            if p.root is not None:
+                p.root.close()
+        mapdata.stop_pruner(timeout=0)
+        self.auto.stop()
+        self.mb.stop()
+        shutil.rmtree(self.td, ignore_errors=True)
+        mapdata._signal_reset()
+
+    def _p(self, credit=0.0, td=None):
+        p = _pruner(td or self.td, credit)
+        self.ps.append(p)
+        return p
+
+    def _work(self, n=1, nbytes=40 * 10 ** 6):
+        """n one-job pool workers, each noting nbytes (each a new process: its carry new)."""
+        for _ in range(n):
+            mapdata._signal_reset()
+            mapdata._signal(str(self.mroot), nbytes)
+
+    def test_t7_workers_signals_prune_in_main(self):
+        # ("keep worker pruning"; r3: workers rotated out before they walked)
+        p = self._p()
+        dirs = _entries(self.mroot, 8)                   # 160 KB over the 100 KB cap
+        self.assertIsNone(p.step(), "no credit yet")
+        self._work(8)
+        removed, complete = p.step()
+        self.assertTrue(complete)
+        left = sum(d.exists() for d in dirs)
+        self.assertEqual(left, 4, "cut to the 80 KB target, oldest first")
+        self.assertFalse(dirs[0].exists())
+        self.assertTrue(dirs[7].exists())
+
+    def test_t8_throttle(self):
+        p = self._p()
+        n = mock.patch.object(mapdata, "_pass", wraps=mapdata._pass)
+        with n as calls:
+            self._work(1, 3 * THR)
+            p.step()
+            self._work(1, 3 * THR)
+            p.clock.t += 10
+            p.step()
+            self.assertEqual(calls.call_count, 1, "two thresholds inside MIRROR_PRUNE_S: one pass")
+            p.clock.t += mapdata.MIRROR_PRUNE_S
+            p.step()
+            self.assertEqual(calls.call_count, 2)
+
+    def test_t9_credit_kept_until_a_complete_pass(self):
+        p = self._p()
+        _entries(self.mroot, 3)
+        p.note(THR)
+        with mock.patch.object(mapdata, "_pass", return_value=(0, False)):
+            p.step()
+        self.assertGreaterEqual(p.credit, THR, "an incomplete pass keeps the credit")
+        self.assertEqual(p.wait, mapdata.MIRROR_RETRY_S)
+        p.clock.t += 1
+        p.note(THR)
+        with mock.patch.object(mapdata, "_pass", side_effect=AssertionError("throttled")):
+            p.step()
+        self.assertGreaterEqual(p.credit, 2 * THR, "kept while throttled")
+        p.clock.t += mapdata.MIRROR_RETRY_S
+        p.step()
+        self.assertLess(p.credit, THR, "reduced after a complete pass")
+        self.assertEqual(p.wait, mapdata.MIRROR_PRUNE_S)
+
+    def test_t10_emfile_in_the_chain_root_and_subfolder(self):
+        if not mapdata._DIR_FD:
+            self.skipTest("descriptor chain")
+        for where in ("chain", "root", "sub"):
+            with self.subTest(where):
+                shutil.rmtree(self.mroot)
+                self.mroot.mkdir()
+                dirs = _entries(self.mroot, 8)
+                p = self._p()
+                p.note(THR)
+                real_open, real_scandir = os.open, os.scandir
+
+                def opn(path, flags, *a, **kw):
+                    if where == "chain" and kw.get("dir_fd") is not None and os.fspath(path) == "14" \
+                            and not getattr(opn, "walking", False):
+                        raise OSError(errno.EMFILE, "Too many open files")
+                    return real_open(path, flags, *a, **kw)
+
+                def scandir(x="."):
+                    target = _fd_path(x)
+                    if (where == "root" and target == str(self.mroot)) or \
+                            (where == "sub" and target == str(dirs[5])):
+                        raise OSError(errno.EMFILE, "Too many open files")
+                    return real_scandir(x)
+                ctx = [mock.patch("os.open", side_effect=opn), mock.patch("os.scandir", side_effect=scandir)]
+                if where == "chain":
+                    ctx.append(_after_walk(lambda: setattr(opn, "walking", False)))
+                    opn.walking = True
+                with contextlib.ExitStack() as st:
+                    for c in ctx:
+                        st.enter_context(c)
+                    removed, complete = p.step()
+                self.assertFalse(complete)
+                self.assertGreaterEqual(p.credit, THR, "credit whole")
+                self.assertEqual(p.wait, mapdata.MIRROR_RETRY_S)
+                _no_payload_without_ok(self, self.mroot)
+                p.clock.t += 5
+                self.assertIsNone(p.step(), "not again before MIRROR_RETRY_S")
+                p.clock.t += mapdata.MIRROR_RETRY_S
+                self.assertTrue(p.step()[1], "then complete")
+
+    def test_t11_unreadable_ok_and_eio(self):
+        d = self.mroot / "14" / "legacy"
+        d.mkdir(parents=True)
+        (d / "lonlat.npy").write_bytes(b"x" * 150000)
+        (d / "ok").write_text("1 1\nlonlat\n", encoding="ascii")
+        os.utime(d / "ok", (1000, 1000))
+        for how, ctx in _paths():
+            with self.subTest(how), ctx, mock.patch.object(mapdata, "_read_small", return_value=None), \
+                    mock.patch("builtins.open", side_effect=PermissionError(errno.EACCES, "x")):
+                mapdata.prune_mirror(self.td)
+            self.assertTrue((d / "ok").exists())
+            self.assertTrue((d / "lonlat.npy").exists(), f"{how}: an unreadable ok: nothing unlinked")
+        e = _entries(self.mroot, 1, nbytes=150000, t0=900.0, names=["pack"])[0]
+        for how, ctx in _paths():
+            real_stat, real_lstat = os.stat, os.lstat
+
+            def eio(real):
+                def call(p, *a, **kw):
+                    if os.path.basename(os.fspath(p)) == mapdata.PACK_FILE:
+                        raise OSError(errno.EIO, "I/O error")
+                    return real(p, *a, **kw)
+                return call
+            with self.subTest(how), ctx, _after_walk(lambda: None), \
+                    mock.patch("os.stat", side_effect=eio(real_stat)), mock.patch("os.lstat", side_effect=eio(real_lstat)):
+                mapdata.prune_mirror(self.td)
+            self.assertTrue((e / "ok").exists(), f"{how}: EIO on the pack's lstat keeps ok")
+
+    def test_t12_crlf_pack_marker(self):
+        d = self.mroot / "14" / "crlf"
+        d.mkdir(parents=True)
+        (d / mapdata.PACK_FILE).write_bytes(b"x" * 150000)
+        (d / "stray.npy").write_bytes(b"s" * 50000)
+        (d / "ok").write_bytes(b"1 1\r\n" + mapdata.PACK_MARK.encode() + b"\r\n[]\r\n")
+        os.utime(d / "ok", (1000, 1000))
+        r = mapdata._Root(self.td)
+        self.assertTrue(r.ready())
+        try:
+            entries, asides, total, failed = mapdata._walk_mirror(r)
+        finally:
+            r.close()
+        self.assertLess(total, 150100, "a stray .npy in a pack entry is not counted")
+        for how, ctx in _paths():
+            with self.subTest(how), ctx:
+                mapdata.prune_mirror(self.td)
+                self.assertTrue((d / "stray.npy").exists(), f"{how}: \\r\\n marker read as a pack entry")
+
+    def test_t13_cap_guard_order(self):
+        names = ["L1", "U1", "U2", "U3", "U4", "U5", "L2", "L3"]
+        dirs = dict(zip(names, _entries(self.mroot, 8, names=names)))
+        with _locked(*(dirs[n] / mapdata.PACK_FILE for n in ("L1", "L2", "L3"))):
+            p = self._p(credit=THR)
+            self.assertIsNone(p.step())         # (the first look took the credit)
+            p.note(THR)
+            p.clock.t += mapdata.MIRROR_PRUNE_S
+            p.step()
+        for n in ("U4", "U5"):
+            self.assertTrue(dirs[n].exists(), f"{n} survives: from the first locked entry only the cap is met")
+        self.assertFalse(dirs["U3"].exists())
+        # all locked: complete, no 30 s retry
+        shutil.rmtree(self.mroot)
+        self.mroot.mkdir()
+        dirs = _entries(self.mroot, 8)
+        with _locked(*(d / mapdata.PACK_FILE for d in dirs)):
+            p.note(THR)
+            p.clock.t += mapdata.MIRROR_PRUNE_S
+            removed, complete = p.step()
+        self.assertTrue(complete)
+        self.assertEqual(p.wait, mapdata.MIRROR_PRUNE_S)
+
+    def test_t15_root_swapped_after_the_pin(self):
+        if os.name == "nt":
+            self.skipTest("POSIX: the fd pin")
+        p = self._p()
+        out = Path(self.td) / "outside"
+        o = _entries(out, 8)
+        (out / ".grew").write_bytes(b"\0" * 300)
+        before = _tree_state(out)
+        os.rename(self.mroot, str(self.mroot) + ".was")
+        os.symlink(out, self.mroot)
+        p.note(10 * THR)
+        p.clock.t += mapdata.MIRROR_PRUNE_S
+        p.step()
+        self.assertEqual(_tree_state(out), before, "a root swapped for a link: the pass does nothing")
+        self.assertTrue(o[0].exists())
+        # a real folder at the name again (degrade_run's rmtree, then a new mirror): pinned again, pruned
+        os.remove(self.mroot)
+        self.mroot.mkdir()
+        dirs = _entries(self.mroot, 8)
+        p.note(10 * THR)
+        p.clock.t += mapdata.MIRROR_PRUNE_S
+        p.step()
+        self.assertFalse(dirs[0].exists(), "re-pinned on a real folder")
+        self.assertEqual(_tree_state(out), before)
+
+    def test_linked_root_at_the_first_pin_is_followed(self):
+        # (review P3: base's os.walk followed a symlinked mapdata-mirror, e.g. to an SD card)
+        if os.name == "nt":
+            self.skipTest("POSIX symlink")
+        os.rmdir(self.mroot)
+        store = Path(self.td) / "sd"
+        dirs = _entries(store, 8)
+        os.symlink(store, self.mroot)
+        p = self._p(credit=THR)
+        self.assertFalse(dirs[0].exists())
+        self.assertTrue(dirs[7].exists())
+        del p
+
+    def test_t16_aside_swapped_for_a_link_after_the_walk(self):
+        if os.name == "nt":
+            self.skipTest("POSIX symlink")
+        out = Path(self.td) / "outside"
+        out.mkdir()
+        (out / "ok").write_text("x", encoding="ascii")
+        (out / mapdata.PACK_FILE).write_bytes(b"p")
+        a = self.mroot / "14" / "3.1.2.0.old"
+        a.mkdir(parents=True)
+        (a / "ok").write_text("x", encoding="ascii")
+        before = _tree_state(out)
+
+        def swap():
+            os.rename(a, str(a) + "x")
+            os.symlink(out, a)
+        for how, ctx in _paths():
+            with self.subTest(how), ctx, _after_walk(swap):
+                mapdata.prune_mirror(self.td)
+            self.assertEqual(_tree_state(out), before)
+            os.remove(a)
+            os.rename(str(a) + "x", a)
+
+    def test_t17_asides(self):
+        a = self.mroot / "14" / "3.77.88.1.old"
+        a.mkdir(parents=True)
+        for n in ("ok", mapdata.PACK_FILE, "notes.txt"):
+            (a / n).write_bytes(b"a" * 10)
+        (a / "sub").mkdir()
+        (a / "sub" / "x.npy").write_bytes(b"s")
+        not_aside = self.mroot / "14" / "x.old"
+        not_aside.mkdir()
+        (not_aside / "f").write_bytes(b"f")
+        if os.name != "nt":
+            out = Path(self.td) / "outside"
+            out.mkdir()
+            (out / "keep").write_bytes(b"k")
+            os.symlink(out, a / "link")
+        p = self._p(credit=THR)                 # (under the cap: asides swept whatever the total)
+        self.assertTrue(not_aside.exists(), "x.old (no numeric parts) is not an aside")
+        if os.name != "nt":
+            self.assertTrue((out / "keep").exists(), "a link inside an aside is not followed")
+            self.assertTrue(os.path.islink(a / "link"), "and left")
+            self.assertFalse((a / "ok").exists())
+            self.assertFalse((a / "sub").exists(), "a subfolder of an aside swept too (review Tn6)")
+        else:
+            self.assertFalse(a.exists())
+        # a locked file keeps the aside's ok, counted; it does not flip the goal to the cap
+        b = self.mroot / "14" / "4.77.88.2.old"
+        b.mkdir(parents=True)
+        (b / "ok").write_bytes(b"o")
+        (b / mapdata.PACK_FILE).write_bytes(b"x" * 90000)
+        with _locked(b / mapdata.PACK_FILE):
+            p.note(THR)
+            p.clock.t += mapdata.MIRROR_PRUNE_S
+            self.assertTrue(p.step()[1])
+        self.assertTrue((b / "ok").exists())
+        r = mapdata._Root(self.td)
+        r.ready()
+        try:
+            self.assertGreaterEqual(mapdata._walk_mirror(r)[2], 90000, "the locked aside counted")
+        finally:
+            r.close()
+
+    def test_tn6_aside_holding_a_markerless_tree(self):
+        a = self.mroot / "v2" / "roads" / "14" / "1" / "2.5.6.7.old"
+        (a / "older" / "deeper").mkdir(parents=True)
+        (a / "older" / "deeper" / "a.npy").write_bytes(b"x" * 1000)
+        (a / "older" / mapdata.PACK_FILE).write_bytes(b"x" * 1000)
+        r = mapdata._Root(self.td)
+        r.ready()
+        try:
+            self.assertGreaterEqual(mapdata._walk_mirror(r)[2], 2000, "counted")
+        finally:
+            r.close()
+        self._p(credit=THR)
+        self.assertFalse(a.exists(), "removed")
+
+    def test_t18_two_pruners_one_snapshot(self):
+        # (r3: 3 x 39 MB under 100 MB: two passes from one snapshot left 39 MB, not 78)
+        dirs = _entries(self.mroot, 3, nbytes=39000)
+        ra, rb = mapdata._Root(self.td), mapdata._Root(self.td)
+        ra.ready(), rb.ready()
+        try:
+            wa, wb = mapdata._walk_mirror(ra), mapdata._walk_mirror(rb)
+            mapdata._pass(ra, walked=wa)
+            mapdata._pass(rb, walked=wb)
+        finally:
+            ra.close(), rb.close()
+        self.assertEqual(sum(d.exists() for d in dirs), 2, "78 KB left, not 39")
+        # interleaved inside one legacy entry: never payload without ok
+        shutil.rmtree(self.mroot)
+        self.mroot.mkdir()
+        d = self.mroot / "14" / "leg"
+        d.mkdir(parents=True)
+        for n in ("a", "b", "c"):
+            (d / f"{n}.npy").write_bytes(b"x" * 50000)
+        (d / "ok").write_text("1 1\na\nb\nc\n", encoding="ascii")
+        os.utime(d / "ok", (1000, 1000))
+        ra, rb = mapdata._Root(self.td), mapdata._Root(self.td)
+        ra.ready(), rb.ready()
+        seen = []
+        try:
+            wa, wb = mapdata._walk_mirror(ra), mapdata._walk_mirror(rb)
+
+            def fn(t, do):
+                do()
+                if not seen:
+                    seen.append(1)
+                    mapdata._pass(rb, walked=wb)     # B's whole eviction inside A's
+                _no_payload_without_ok(self, self.mroot)
+            with _unlink_hook(fn):
+                mapdata._pass(ra, walked=wa)
+        finally:
+            ra.close(), rb.close()
+        self.assertFalse(d.exists())
+
+    def test_t19_tn4_shutdown(self):
+        import threading
+        _entries(self.mroot, 8)
+        gate, entered = threading.Event(), threading.Event()
+        real = os.scandir
+
+        def scandir(x="."):
+            entered.set()
+            gate.wait(10)
+            return real(x)
+        with mock.patch.object(mapdata, "AUTO_PRUNE", True), mock.patch("os.scandir", side_effect=scandir):
+            p = mapdata.start_pruner(self.td)
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(p.thread.daemon)
+            fd = p.root.fd
+            ident = os.fstat(fd)[:2] if fd is not None else None
+            t0 = time.monotonic()
+            mapdata.stop_pruner(timeout=0.2)
+            self.assertLess(time.monotonic() - t0, 1.0)
+            if fd is not None:
+                self.assertEqual(os.fstat(fd)[:2], ident, "the blocked pass's root fd never closed under it")
+            gate.set()
+            p.thread.join(5)
+            self.assertFalse(p.thread.is_alive())
+        _no_payload_without_ok(self, self.mroot)
+        # stop set mid-eviction: the entry keeps its ok
+        stop = threading.Event()
+
+        def fn(t, do):
+            do()
+            stop.set()
+        d = _entries(self.mroot / "x", 1, nbytes=200000)[0]
+        (d / "a.npy").write_bytes(b"x")     # (not a payload of a pack entry)
+        r = mapdata._Root(self.td)
+        r.ready()
+        try:
+            with _unlink_hook(fn):
+                removed, complete = mapdata._pass(r, stop)
+        finally:
+            r.close()
+        self.assertFalse(complete)
+        _no_payload_without_ok(self, self.mroot)
+
+    def test_t19_process_with_a_blocked_pruner_exits(self):
+        import subprocess
+        code = ("import os, sys, threading; sys.path.insert(0, %r); import mapdata\n"
+                "ev = threading.Event(); os.scandir = lambda *a, **k: ev.wait()\n"
+                "mapdata.AUTO_PRUNE = True; p = mapdata.start_pruner(%r)\n"
+                "import time; time.sleep(0.3); mapdata.stop_pruner(timeout=0.2)\n") % (str(HERE), self.td)
+        t0 = time.monotonic()
+        r = subprocess.run([sys.executable, "-c", code], timeout=30, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        took = time.monotonic() - t0
+        r0 = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); import mapdata" % str(HERE)],
+                            timeout=30)
+        self.assertEqual(r0.returncode, 0)
+        self.assertLess(took, 3.0 + (time.monotonic() - t0 - took), "exits within 3 s of the import's own time")
+
+    def test_t20_thread_start_failure(self):
+        import multiprocessing
+        md, lay, d = _layer_md(self.td)
+        with mock.patch.object(mapdata, "AUTO_PRUNE", True), \
+                mock.patch.object(multiprocessing, "parent_process", return_value=None), \
+                mock.patch.object(mapdata.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            got = md._mirrored(None, "dem", lay, _arrays())
+            import numpy as np
+            np.testing.assert_array_equal(got["z"], _arrays()["z"])
+            p = mapdata._pruners.get(self.td)
+            self.assertIsNotNone(p, "registered: its credit kept")
+            self.assertGreaterEqual(p.credit, THR)
+            self.assertIsNone(p.thread)
+        md._mirror_note(1)
+        self.assertIsNone(p.thread, "retried at most once a second")
+        with mock.patch.object(mapdata, "AUTO_PRUNE", True), mock.patch("time.monotonic", return_value=time.monotonic() + 2):
+            md._mirror_note(1)
+        self.assertIsNotNone(p.thread, "retried")
+
+    def test_t21_one_pruner_per_root_process(self):
+        import multiprocessing
+        import threading
+        md, lay, d = _layer_md(self.td)
+        with mock.patch.object(mapdata, "AUTO_PRUNE", True), \
+                mock.patch.object(multiprocessing, "parent_process", return_value=object()):
+            md._mirror_note(5 * 10 ** 6)
+        self.assertEqual(mapdata._pruners, {}, "a pool worker starts no pruner")
+        self.assertTrue((self.mroot / ".grew").exists(), "it signals")
+        with mock.patch.object(mapdata, "AUTO_PRUNE", True):
+            ts = [threading.Thread(target=md._mirror_note, args=(10 ** 6,)) for _ in range(8)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual(list(mapdata._pruners), [self.td])
+        self.assertEqual(sum(t.name == "mapdata-mirror-prune" for t in threading.enumerate()), 1)
+
+    def test_tn5_two_cache_dirs(self):
+        other = os.path.realpath(tempfile.mkdtemp())
+        try:
+            a = _entries(self.mroot, 8)
+            b = _entries(Path(other) / "mapdata-mirror", 8)
+            self._p(credit=THR)
+            self._p(credit=THR, td=other)
+            self.assertFalse(a[0].exists())
+            self.assertFalse(b[0].exists())
+        finally:
+            shutil.rmtree(other, ignore_errors=True)
+
+    def test_t6_signal_tampering(self):
+        p = self._p()
+        grew = self.mroot / ".grew"
+        grew.write_bytes(b"\0" * 10 ** 6)                   # grown by hand
+        with mock.patch.object(mapdata, "_pass", wraps=mapdata._pass) as calls:
+            p.step()
+            with open(grew, "ab") as f:
+                f.write(b"\0" * 10 ** 6)
+            p.clock.t += 10
+            p.step()
+            self.assertEqual(calls.call_count, 1, "at most one pass per MIRROR_PRUNE_S")
+        c = p.credit
+        os.truncate(grew, 3)
+        p.step()
+        self.assertAlmostEqual(p.credit - c, THR, msg="shrunk: one threshold")
+        # replaced by another inode, larger: not read as a size delta
+        os.remove(grew)
+        grew.write_bytes(b"\0" * 10)
+        p.step()
+        c = p.credit
+        g2 = self.mroot / ".grew2"
+        g2.write_bytes(b"\0" * 13)
+        os.replace(g2, grew)
+        p.step()
+        self.assertAlmostEqual(p.credit - c, THR + 13 * mapdata.SIGNAL_UNIT)
+        # content is never read nor opened by main
+        grew.write_bytes(b"../../x\n")
+        opened = []
+        real_open, real_bopen = os.open, open
+
+        def rec(real):
+            def call(f, *a, **kw):
+                if os.path.basename(os.fspath(f)) == ".grew":
+                    opened.append(f)
+                return real(f, *a, **kw)
+            return call
+        with mock.patch("os.open", side_effect=rec(real_open)), mock.patch("builtins.open", side_effect=rec(real_bopen)):
+            p.step()
+        self.assertEqual(opened, [])
+        if os.name != "nt":
+            out = Path(self.td) / "outside"
+            out.write_bytes(b"abc")
+            os.utime(out, (1000, 1000))
+            os.remove(grew)
+            os.symlink(out, grew)
+            c = p.credit
+            p.step()
+            os.remove(grew)
+            grew.mkdir()
+            p.step()
+            self.assertEqual((out.stat().st_size, out.stat().st_mtime), (3, 1000))
+            self.assertLessEqual(p.credit - c, THR, "a link or a folder: no signal of its own size")
+
+
+class HostTest(unittest.TestCase):
+    def test_every_pool_host_starts_the_pruner(self):
+        # (review risk 1: a host whose main writes nothing never started a pruner; its workers only signal)
+        root = HERE.parent
+        for rel in ("server/earthd.py", "server/sharehelper.py", "tools/bake_area.py", "tools/build_decisions.py",
+                    "tools/build_cip.py", "tools/build_lidarz.py", "tools/rebaseroads.py", "tools/portcheck/build.py",
+                    "tools/roadscan/buildtiles.py", "tools/widecorpus/build.py"):
+            with self.subTest(rel):
+                self.assertIn("start_pruner(", (root / rel).read_text(encoding="utf-8"))
+
+    def test_tn1_host_without_mapdata_and_spawn_workers(self):
+        import multiprocessing
+        td = os.path.realpath(tempfile.mkdtemp())
+        try:
+            mroot = Path(td) / "mapdata-mirror"
+            mroot.mkdir()
+            with mock.patch.object(mapdata, "MIRROR_MB", 0.10), mock.patch.object(mapdata, "AUTO_PRUNE", False,
+                                                                                    create=True), \
+                    mock.patch.object(mapdata, "MIRROR_PRUNE_S", 0.0):
+                p = mapdata.start_pruner(td)
+                deadline = time.monotonic() + 20
+                while p.passes < 1 and time.monotonic() < deadline:     # (its start pass, on an empty mirror)
+                    time.sleep(0.02)
+                dirs = _entries(mroot, 8)
+                ctx = multiprocessing.get_context("spawn")
+                w = ctx.Process(target=_spawn_worker, args=(td,))
+                w.start()
+                w.join(60)
+                self.assertEqual(w.exitcode, 0)
+                deadline = time.monotonic() + 20
+                with mock.patch.object(mapdata, "POLL_S", 0.05):
+                    p.wake()
+                    while dirs[0].exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                self.assertFalse(dirs[0].exists(), "the host's pruner cut the mirror on its workers' signals")
+        finally:
+            mapdata.stop_pruner(timeout=1)
+            shutil.rmtree(td, ignore_errors=True)
+
+
+def _spawn_worker(td):
+    """A pool worker of a host: its MapData's notes (no MapData of the host's own)."""
+    sys.path.insert(0, str(HERE))
+    import mapdata as m
+    md = object.__new__(m.MapData)
+    md.cache_dir = td
+    md._mirror_note(40 * 10 ** 6)
+
+
 if __name__ == "__main__":
     unittest.main()
