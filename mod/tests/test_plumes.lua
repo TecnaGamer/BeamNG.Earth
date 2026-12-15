@@ -342,13 +342,13 @@ do
   T.check(n > 1, ('billow scales: %d different'):format(n))
 end
 -- golden: the trace (positions, colours, scales) as the code before tq549 placed them (aaf350584's plumes.lua, a new
--- vec3 a move). NOT RECORDED YET: red until recorded with RECORD=1 on aaf350584's plumes.lua, never this code's
+-- vec3 a move), recorded with RECORD=1 on aaf350584's plumes.lua (3,624 bytes), never this code's
 local function fnv(str)
   local h = 2166136261
   for i = 1, #str do h = bit.bxor(h, str:byte(i)); h = bit.tobit(h * 16777619) end
   return h
 end
-local PLUME_GOLDEN = nil
+local PLUME_GOLDEN = 1846972798
 if os.getenv('RECORD') == '1' then print(('GOLDEN plumes trace: %d bytes, hash %d'):format(#t1, fnv(t1))) end
 T.check(PLUME_GOLDEN ~= nil and fnv(t1) == PLUME_GOLDEN, ('placements and scales as before tq549 (hash %d)')
   :format(fnv(t1)))

@@ -239,9 +239,9 @@ end
 
 -- golden (recorded on aaf350584 with RECORD=1, before any tq549 change)
 local G = { settledLog = 29974, settledItems = 29914, driveLog = 130996, driveItems = 38646, driveHash = -384894126 }
--- (the Forests made and moved through the settle and the drive: NOT RECORDED YET, so red until recorded with RECORD=1 on
--- aaf350584's trees.lua (the old code's own trace, never this code's))
-G.settledForests, G.driveForests, G.drivePosRot, G.forestHash = nil, nil, nil, nil
+-- (the Forests made and moved through the settle and the drive: recorded with RECORD=1 on aaf350584's trees.lua, the
+-- old code's own trace, never this code's. No setPosRot in this drive: no rebase, no pool Forest reused)
+G.settledForests, G.driveForests, G.drivePosRot, G.forestHash = 182, 586, 0, -882338664
 T.check(G.settledLog == nil or settledLog == G.settledLog and settledItems == G.settledItems,
   'settled world: the same changes as before (' .. settledLog .. ', ' .. settledItems .. ' items)')
 T.check(G.driveLog == nil or driveLog == G.driveLog and driveItems == G.driveItems and driveHash == G.driveHash,
