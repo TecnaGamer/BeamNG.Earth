@@ -2745,7 +2745,8 @@ _P_OKS = [b"1 1\n#pack1\n[]\n", b"1 1\r\n#pack1\r\n[]\r\n", b"1 1\na\nb\n", b"1 
 
 
 def _ptree(rnd, top, out):
-    """A random tree at top from the pools (each component the valid one at its depth 60 % of the time); outside: a
+    """A random tree at top from the pools (each component the valid one at its depth 80 % of the time, else any of
+    the pool's; half the folders 7 deep, a unit's depth); outside: a
     tree links and hard links point at. The TMP folders made stale are aged last."""
     _put([out / "file.bin"], b"t" * 50)
     _put([out / "dir" / "ok"], PACK_OK.encode())
@@ -2754,9 +2755,10 @@ def _ptree(rnd, top, out):
     aged = []
     for _ in range(rnd.randint(3, 9)):
         comps = []
-        for i in range(1, rnd.randint(1, 9) + 1):
+        depth = 7 if rnd.random() < 0.5 else rnd.randint(1, 9)     # (half at a unit's depth: units in most trees)
+        for i in range(1, depth + 1):
             pool = _P_POOL[i]
-            comps.append(pool[0] if rnd.random() < 0.6 else rnd.choice(pool))
+            comps.append(pool[0] if rnd.random() < 0.8 else rnd.choice(pool))
         d = top.joinpath(*comps)
         try:
             d.mkdir(parents=True, exist_ok=True)

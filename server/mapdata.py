@@ -65,6 +65,7 @@ from runtimeprofiler import ThreadPoolExecutor
 import contextlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 import dnp
@@ -776,8 +777,8 @@ class MapData:
         without a mirror."""
         if MIRROR_MB <= 0:
             return None
-        if name.endswith(".tmp") or _ASIDE.match("x." + name):    # (a writer's tmp or aside name: never a product's)
-            raise ValueError(f"roads product name {name!r} reads as a writer's tmp or aside folder")
+        if name != "lanes":          # (the grammar's only product: '<y>.lanes', roadsurf3's; '.dec' is _dec_dir's)
+            raise ValueError(f"roads product name {name!r} is not one the mirror's grammar accepts")
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
 
     def layer_stamp(self, key, layer):
@@ -2523,15 +2524,171 @@ def _log_once(key, msg, *args):
         log.info(msg, *args)
 
 
-def _ncase(name):
-    return name.lower() if os.name == "nt" else name    # (Windows readers open d/ok whatever its case)
+def _warn_once(key, msg, *args):
+    if key not in _mirror_logged:
+        _mirror_logged.add(key)
+        log.warning(msg, *args)
 
 
-def _payload(name, legacy):
-    """A name of a mirror folder's own payload: pack.bin, roads.zst, and *.npy in a legacy entry only (one .npy per
-    array, before the pack); nothing else is ever unlinked by the prune."""
-    n = _ncase(name)
-    return n in (PACK_FILE, _ROAD_BLOB) or (legacy and n.endswith(".npy"))
+# --- the mirror's path grammar (tq1660 design 3: tq1660-grammar.md, amended by its review C1-C7) ----------------------
+# One positive grammar says what a path under the mirror's root is (child / classify), one rule which names of a unit
+# go (payload); the walk, the eviction, the asides' sweep and the writers all use them. A name the grammar does not
+# accept is FOREIGN: never descended, counted, opened, unlinked or removed (Codex r4 P1, r5 P1a/P1a'/P1b/P2a: three
+# rules for "ours" leaked twice). What the writers make, and so all the grammar accepts (rel under the root):
+#   v<VERSION>/<source>/<release>/<layer>[.<N>]/<z>/<x>/<y>[.dec|.lanes]   ENTRY (MapData.path, _dec_dir,
+#       roads_product_dir; .dec / .lanes only under roads): its MEMBERs: ok, pack.bin (MIRROR; legacy 086fc28ff:
+#       <array>.npy), ok, roads.zst (DEC: roadlayercache), ok (LANES: roadsurf3)
+#   ... /<y>[p].<pid>.<thread>.<n>.old   ASIDE (_MirrorTmp.publish: the entry moved aside whole)
+#   ... /<y>[p].<pid>.<thread>.<n>.tmp, /<y>[p].<pid>.<thread>.tmp (the base writer's)   TMP (a writer's own)
+#   .grew   SIGNAL (_signal)
+# sources: overture and overture-pmt<FORMAT> (VECTOR_LAYERS, whatever BNGE_PMT_BASE: review C2), worldcover
+# (landcover), chm (canopy; LidarBC's blend: -bc<ident>). The pruner (_Pruner, prune_mirror) is the only UNATTENDED
+# code that deletes in the mirror; the others are a person's: cache.py clear() / clear_all() (the player's "Clear
+# cache") and tools/portcheck/build.py drop_decoded_roads (a developer's work copies).
+_NT = os.name == "nt"           # (Windows' name rules: _canon; a module switch so every OS's tests run them)
+_NAME = re.compile(r"[\x21-\x7e]{1,255}")
+_NT_BAD = re.compile(r'[:<>"|?*~]')
+_NT_DEVICES = frozenset(["con", "prn", "aux", "nul", "conin$", "conout$"] + [f"com{i}" for i in range(1, 10)]
+                        + [f"lpt{i}" for i in range(1, 10)])
+
+
+def _canon(c):
+    """A listed name's canonical form, or None (FOREIGN: no grammar rule may match it). Printable ASCII without space,
+    1-255 characters (review C7: Unicode look-alikes (fullwidth, the Kelvin sign, NFC/NFD forms), control characters
+    and DEL out), never '.' or '..', no separator. Windows (_NT) also refuses a trailing dot (Win32 strips it: an
+    unlink of 'ok.' by path would hit 'ok'), a stream's ':', the 8.3 short name's '~', <>"|?* and a device name
+    ('con.npy'), and folds case (its readers open d/ok whatever its case); POSIX keeps the exact case (the writers
+    write lowercase: a hand-made 'OK' is foreign)."""
+    if not isinstance(c, str) or not _NAME.fullmatch(c) or c in (".", "..") or "/" in c or "\\" in c:
+        return None
+    if not _NT:
+        return c
+    if c[-1] == "." or _NT_BAD.search(c) or c.split(".")[0].lower() in _NT_DEVICES:
+        return None
+    return c.lower()
+
+
+class G(NamedTuple):
+    """What a path under the mirror's root is: tag ROOT PREFIX SIGNAL ENTRY ASIDE TMP MEMBER FOREIGN; kind (ENTRY,
+    ASIDE, TMP, MEMBER) MIRROR | DEC | LANES; depth (components); source (from depth 2: overture, overture-pmt,
+    worldcover, chm) and base (from depth 4: the layer's name without its version)."""
+    tag: str
+    kind: object
+    depth: int
+    source: object
+    base: object
+
+
+ROOT_G = G("ROOT", None, 0, None, None)
+_RX_V = re.compile(r"v[1-9]\d{0,3}")
+_RX_PMT = re.compile(r"overture-pmt[1-9]\d{0,3}")
+_RX_RELEASE = {"overture": overture.RELEASE_RE, "overture-pmt": overture.RELEASE_RE,
+               "worldcover": re.compile(r"v\d{1,4}-\d{4}"),
+               "chm": re.compile(r"v\d{1,4}-[a-z0-9]{1,16}(?:-bc(?:[0-9a-f]{10}|x){2})?")}
+_RX_LAYER = re.compile(r"([a-z][a-z_]{0,31})(?:\.[1-9]\d{0,3})?")
+_LAYERS_OF = {"overture": frozenset(VECTOR_LAYERS), "overture-pmt": frozenset(VECTOR_LAYERS),
+              "worldcover": frozenset(["landcover"]), "chm": frozenset(["canopy"])}
+# (source, layer) pairs no writer makes any more that older caches may still hold: the grammar keeps accepting them,
+# so they are still counted and pruned (none so far: the layers' history holds only '.N' bumps, roads.2-10, canopy.2)
+_RETIRED_LAYERS = ()
+_RX_Z = re.compile(r"0|[1-9]\d?")
+_RX_X = re.compile(r"0|[1-9]\d{0,9}")
+_RX_LEAF = re.compile(r"(0|[1-9]\d{0,9})(\.dec|\.lanes)?(?:(\.[1-9]\d{0,9}\.\d{1,20}\.\d{1,20}\.old)"
+                      r"|(\.[1-9]\d{0,9}\.\d{1,20}(?:\.\d{1,20})?\.tmp))?")
+_RX_NPY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}\.npy")       # (the legacy writer's one file per array)
+_KIND_OF = {None: "MIRROR", ".dec": "DEC", ".lanes": "LANES"}
+WRITE_NAMES = {"MIRROR": frozenset([_MARK, "pack.bin"]), "DEC": frozenset([_MARK, _ROAD_BLOB]),
+               "LANES": frozenset([_MARK])}
+_TMP_STALE_S = 24 * 3600.0      # a writer's tmp untouched this long is a killed writer's (review C3): swept
+
+
+def child(parent, name, is_dir):
+    """What name (is_dir: a real folder by lstat; a link or junction is never one) in the folder parent (a G) is:
+    design 3 sec. 2, one regex per call; FOREIGN absorbs (a TMP's and a MEMBER's insides are foreign too)."""
+    d = parent.depth + 1
+    t = parent.tag
+    foreign = G("FOREIGN", None, d, None, None)
+    c = _canon(name) if t in ("ROOT", "PREFIX", "ENTRY", "ASIDE") else None
+    if c is None:
+        return foreign
+    if t in ("ENTRY", "ASIDE"):
+        k = parent.kind
+        if not is_dir and (c in WRITE_NAMES[k] or (k == "MIRROR" and _RX_NPY.fullmatch(c))):
+            return G("MEMBER", k, d, parent.source, parent.base)
+        return foreign
+    if not is_dir:
+        return G("SIGNAL", None, 1, None, None) if d == 1 and c == ".grew" else foreign
+    src, base = parent.source, parent.base
+    if d == 1:
+        ok = _RX_V.fullmatch(c)
+    elif d == 2:
+        src = c if c in ("overture", "worldcover", "chm") else "overture-pmt" if _RX_PMT.fullmatch(c) else None
+        ok = src is not None
+    elif d == 3:
+        ok = _RX_RELEASE[src].fullmatch(c)
+    elif d == 4:
+        m = _RX_LAYER.fullmatch(c)
+        base = m.group(1) if m else None
+        ok = m and (base in _LAYERS_OF[src] or (src, base) in _RETIRED_LAYERS)
+    elif d == 5:
+        ok = _RX_Z.fullmatch(c)
+    elif d == 6:
+        ok = _RX_X.fullmatch(c)
+    elif d == 7:
+        m = _RX_LEAF.fullmatch(c)
+        if not m or (m.group(2) and base != "roads"):
+            return foreign
+        tag = "ASIDE" if m.group(3) else "TMP" if m.group(4) else "ENTRY"
+        return G(tag, _KIND_OF[m.group(2)], d, src, base)
+    else:
+        ok = False
+    return G("PREFIX", None, d, src, base) if ok else foreign
+
+
+def classify(rel, is_dir):
+    """What the path rel (its components under the mirror's root) is: child() folded from ROOT_G, every component but
+    the last a folder."""
+    g = ROOT_G
+    last = len(rel) - 1
+    for i, n in enumerate(rel):
+        g = child(g, n, True if i < last else is_dir)
+        if g.tag == "FOREIGN":
+            return G("FOREIGN", None, len(rel), None, None)
+    return g
+
+
+def payload(kind, members, head):
+    """Which names of a unit (an ENTRY or ASIDE of kind) go: (its 'ok' as listed, or None; the payload's listed names,
+    or None: cannot say). members: {canonical name: listed name} of the unit's regular, non-link MEMBER files; head:
+    its marker's bytes (_read_ok), None when unreadable. No 'ok': no payload at all (nothing counted or unlinked).
+    MIRROR (review C1): pack.bin whatever the marker says (a writer-only name at a writer-only place: a damaged or
+    empty 'ok' must not strand it), and the .npy the marker lists when it marks no pack (legacy, 086fc28ff; read by
+    lines: '\\r\\n' too): legacy is what the MARKER says, never the listing (Codex r5 P2a), and a listed name is only
+    ever looked up, never joined into a path. DEC: roads.zst. LANES: nothing but its 'ok'."""
+    ok = members.get(_MARK)
+    if ok is None:
+        return None, frozenset()
+    if kind == "DEC":
+        return ok, frozenset(members[n] for n in (_ROAD_BLOB,) if n in members)
+    if kind != "MIRROR":
+        return ok, frozenset()
+    if head is None:
+        return ok, None
+    go = {members[PACK_FILE]} if PACK_FILE in members else set()
+    lines = head.splitlines()
+    if lines[1:2] != [PACK_MARK.encode()]:
+        for n in lines[1:]:
+            c = _canon(n.decode("ascii", "replace") + ".npy") if n else None
+            if c is not None and c in members and _RX_NPY.fullmatch(c):
+                go.add(members[c])
+    return ok, frozenset(go)
+
+
+def _ambiguous(names):
+    """Two listed names with one canonical form (a case-sensitive NTFS folder, WSL): the unit is not counted, nothing
+    of it unlinked (design 3 sec. 3)."""
+    cs = [c for c in map(_canon, names) if c is not None]
+    return len(cs) != len(set(cs))
 
 
 def _regular(st):
@@ -2542,17 +2699,42 @@ def _ident(st):
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def _read_small(path, dir_fd=None):
-    """The first 512 bytes of path, None when it cannot be read; descriptors or memory run out: raised (the pass is
-    incomplete, not the marker unreadable: Codex r4 P2)."""
+_GONE = object()        # (_read_ok: the marker is no longer there)
+
+
+def _read_ok(name, st, dir_fd=None):
+    """A unit's 'ok' marker (name in the folder dir_fd, or a path) as listed with lstat st: its first 512 bytes, or up
+    to 64 KiB when line 2 is not '#pack1' (a legacy marker lists every array: payload() needs the whole list); _GONE
+    when it is no longer there (another pruner's eviction ran to its end: Codex r5 P2b); None when it cannot be read,
+    is larger, or is not the file listed (review C6: opened O_NONBLOCK, so a FIFO swapped in never blocks the pruner;
+    the descriptor's fstat must be a regular file with the listed identity). Descriptors or memory run out: raised
+    (the pass is incomplete, not the marker unreadable: Codex r4 P2)."""
+    flags = (os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_CLOEXEC", 0))
     try:
-        fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_BINARY", 0), dir_fd=dir_fd)
+        fd = os.open(name, flags, dir_fd=dir_fd) if dir_fd is not None else os.open(name, flags)
+    except FileNotFoundError:
+        return _GONE
     except OSError as e:
         if e.errno in _EXHAUSTED:
             raise
         return None
     try:
-        return os.read(fd, 512)
+        fs = os.fstat(fd)
+        same = (fs.st_size, fs.st_mtime_ns) == (st.st_size, st.st_mtime_ns) and (
+            os.name == "nt" or (fs.st_ino, fs.st_dev) == (st.st_ino, st.st_dev))   # (Windows: lstat's inode may differ)
+        if not _regular(fs) or not same:
+            return None
+        head = os.read(fd, 512)
+        if head.splitlines()[1:2] != [PACK_MARK.encode()]:
+            while len(head) <= 65536:
+                more = os.read(fd, 65537 - len(head))
+                if not more:
+                    break
+                head += more
+            if len(head) > 65536:
+                return None
+        return head
     except OSError as e:
         if e.errno in _EXHAUSTED:
             raise
@@ -2612,51 +2794,64 @@ def _unpin(h):
         revisitpack._k32.CloseHandle(wintypes.HANDLE(h))
 
 
-def _evict_names(names, lst, unlink, check, read, walked_ns, mode, verify=None):
-    """The eviction's order in one opened folder: (bytes freed, "gone" | "kept" | "skipped" | "failed").
-    names: its listing; lst/unlink/read(name): in that folder; check(): the folder is still the one meant; verify(name)
-    (the path fallback): the name really went (a delete-pending name on FAT/exFAT or old Windows still lists).
-    mode "entry" (a walked entry; walked_ns: its 'ok''s mtime at the walk): only when 'ok' is listed with that mtime
-    (an entry read or published again since the walk is not the walk's oldest) and can be read (an unreadable 'ok'
-    cannot say what is payload: nothing unlinked, r3 P2); only its payload names (_payload: *.npy only when the 'ok'
-    marks no pack, read by lines: a Windows '\r\n' marker is a pack's too, r3 P2); an entry with neither its 'ok' nor
-    any payload name left is "absent" (another pruner's removal, ok-last, ran to its end: its walked bytes are gone, its
-    folder may go: Codex r4 P2), one with payload but no 'ok' "skipped" (never a pruner's doing: nothing unlinked).
-    mode "aside" (a writer's '.old' folder where writers make them, _aside_at): the same names only ('ok' and the
-    payload, *.npy when no pack.bin is listed), never any other file (Codex r4 P1). A name that cannot be classified (an lstat error other than ENOENT) skips the folder
-    (failed when descriptors or memory ran out): never taken for absent (r3 P2, EIO). Only regular files, never links,
-    each only while its identity is the listing's; 'ok' LAST, only once no payload name is left ("kept" otherwise:
-    counted at the next walk, retried) and only while it is the listed 'ok' (tq1660 design review R1; on the path
-    fallback a publish landing between that recheck and the unlink, microseconds, still loses its new 'ok': K3)."""
+def _evict_names(g, names, lst, unlink, check, read, walked_ns, folder_st, verify=None):
+    """The eviction's order in one opened unit g (classify: ENTRY, ASIDE or TMP): (bytes freed, "gone" | "absent" |
+    "kept" | "skipped" | "failed"). names: its fresh listing; lst/unlink(name), read(name, lstat): in that folder;
+    check(): the folder is still the one meant; verify(name) (the path fallback): the name really went (a
+    delete-pending name on FAT/exFAT or old Windows still lists); folder_st: the folder's own stat.
+    ENTRY / ASIDE (design 3 sec. 4, one rule; an aside is only swept whatever the total): members (regular files
+    child() calls MEMBER); no 'ok' member: "absent" (the unit has no payload; another pruner's ok-last eviction ran to
+    its end: Codex r4 P2); 'ok' with another mtime than walked_ns (None: the walk saw the folder empty): "skipped" (read
+    or published again since the walk); its marker read (_read_ok: gone: "absent", r5 P2b; unreadable: "skipped",
+    nothing unlinked, r3 P2); payload() names unlinked, then 'ok' LAST, only once no payload name is left ("kept"
+    otherwise: a Windows mapping; counted at the next walk, retried) and only while it is the listed 'ok' (tq1660
+    design review R1; on the path fallback a publish landing between that recheck and the unlink, microseconds, still
+    loses its new 'ok': K3). TMP (review C3): a killed writer's, swept only when the folder and every file in it are
+    older than _TMP_STALE_S and every name is a regular file the writer of its kind writes. Two listed names with one
+    canonical form (_ambiguous), or a name that cannot be classified (an lstat error other than ENOENT): "skipped"
+    ("failed" when descriptors or memory ran out); never taken for absent (r3 P2, EIO)."""
+    if _ambiguous(names):
+        return 0, "skipped"
     by = {}
     for nm in names:
         try:
-            st = lst(nm)
+            by[nm] = lst(nm)
         except FileNotFoundError:
             continue
         except OSError as e:
             return 0, "failed" if e.errno in _EXHAUSTED else "skipped"
-        if _regular(st):
-            by[nm] = st
-    ok = next((nm for nm in by if _ncase(nm) == _MARK), None)
-    legacy = not any(_ncase(nm) == PACK_FILE for nm in by)
-    if mode == "entry":
-        if ok is None and not any(_payload(nm, True) for nm in by):
+    if g.tag == "TMP":
+        now = time.time()
+        allowed = WRITE_NAMES[g.kind]
+        for nm, st in by.items():
+            c = _canon(nm)
+            if (not _regular(st) or c is None or now - st.st_mtime <= _TMP_STALE_S
+                    or not (c in allowed or (g.kind == "MIRROR" and _RX_NPY.fullmatch(c)))):
+                return 0, "skipped"
+        if folder_st is None or now - folder_st.st_mtime <= _TMP_STALE_S:
+            return 0, "skipped"
+        go = sorted(by, key=lambda nm: (_canon(nm) == _MARK, nm))
+    else:
+        members = {_canon(nm): nm for nm, st in by.items() if _regular(st) and child(g, nm, False).tag == "MEMBER"}
+        ok = members.get(_MARK)
+        if ok is None:
             return 0, "absent"
-        if ok is None or by[ok].st_mtime_ns != walked_ns:
+        if by[ok].st_mtime_ns != walked_ns:
             return 0, "skipped"
         try:
-            head = read(ok)
+            head = read(ok, by[ok])
         except OSError as e:        # (descriptors or memory ran out: the pass is incomplete, Codex r4 P2)
             return 0, "failed" if e.errno in _EXHAUSTED else "skipped"
+        if head is _GONE:
+            return 0, "absent"
         if head is None:
             return 0, "skipped"
-        lines = head.splitlines()
-        legacy = not (len(lines) >= 2 and lines[1] == PACK_MARK.encode())
+        ok, names_go = payload(g.kind, members, head)
+        if names_go is None:
+            return 0, "skipped"
+        go = sorted(names_go) + [ok]
     freed = 0
-    for nm in sorted(by):
-        if nm == ok or not _payload(nm, legacy):
-            continue
+    for nm in go:                   # ('ok' last: ENOENT on it too is another pruner's end, "gone")
         try:
             if not check() or _ident(lst(nm)) != _ident(by[nm]):
                 return freed, "kept"
@@ -2668,22 +2863,10 @@ def _evict_names(names, lst, unlink, check, read, walked_ns, mode, verify=None):
         freed += by[nm].st_size
         if verify is not None and not verify(nm):
             return freed, "kept"
-    if ok is not None:
-        try:
-            if not check() or _ident(lst(ok)) != _ident(by[ok]):
-                return freed, "kept"
-            unlink(ok)
-        except FileNotFoundError:
-            return freed, "gone"
-        except OSError:
-            return freed, "kept"
-        freed += by[ok].st_size
-        if verify is not None and not verify(ok):
-            return freed, "kept"
     return freed, "gone"
 
 
-def _evict_fd(root, rel, walked_ns, mode):
+def _evict_fd(root, rel, walked_ns, g):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     fds = []
     try:
@@ -2691,14 +2874,15 @@ def _evict_fd(root, rel, walked_ns, mode):
             for c in rel:
                 fds.append(os.open(c, flags, dir_fd=fds[-1] if fds else root.fd))
             names = os.listdir(fds[-1])
+            folder_st = os.fstat(fds[-1])
         except FileNotFoundError:   # (evicted meanwhile by another pruner, or moved aside by a writer)
             return 0, "absent", False
         except OSError as e:        # (a link on the way: ELOOP; no longer a folder: ENOTDIR)
             return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
         fd = fds[-1]
         freed, state = _evict_names(
-            names, lambda nm: os.stat(nm, dir_fd=fd, follow_symlinks=False), lambda nm: os.unlink(nm, dir_fd=fd),
-            lambda: True, lambda nm: _read_small(nm, dir_fd=fd), walked_ns, mode)
+            g, names, lambda nm: os.stat(nm, dir_fd=fd, follow_symlinks=False), lambda nm: os.unlink(nm, dir_fd=fd),
+            lambda: True, lambda nm, st: _read_ok(nm, st, dir_fd=fd), walked_ns, folder_st)
         removed = False
         if state in ("gone", "absent"):     # (absent: emptied by another pruner; only an empty folder goes)
             try:
@@ -2714,7 +2898,7 @@ def _evict_fd(root, rel, walked_ns, mode):
             os.close(f)
 
 
-def _evict_path(root, rel, walked_ns, mode):
+def _evict_path(root, rel, walked_ns, g):
     top = root.top
     d = os.path.join(top, *rel)
     if not _plain(d, top, rel):
@@ -2733,19 +2917,11 @@ def _evict_path(root, rel, walked_ns, mode):
             return 0, "skipped", False
         try:
             names = os.listdir(d)
+            folder_st = os.lstat(d)
         except FileNotFoundError:
             return 0, "absent", False
         except OSError as e:
             return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
-
-        def read(nm):
-            try:
-                with open(os.path.join(d, nm), "rb") as fh:
-                    return fh.read(512)
-            except OSError as e:
-                if e.errno in _EXHAUSTED:
-                    raise
-                return None
 
         def went(nm):
             try:
@@ -2756,8 +2932,9 @@ def _evict_path(root, rel, walked_ns, mode):
             except OSError:
                 return False
         freed, state = _evict_names(
-            names, lambda nm: os.lstat(os.path.join(d, nm)), lambda nm: os.unlink(os.path.join(d, nm)),
-            lambda: _plain(d, top, rel), read, walked_ns, mode, verify=went)
+            g, names, lambda nm: os.lstat(os.path.join(d, nm)), lambda nm: os.unlink(os.path.join(d, nm)),
+            lambda: _plain(d, top, rel), lambda nm, st: _read_ok(os.path.join(d, nm), st), walked_ns, folder_st,
+            verify=went)
     finally:
         _unpin(pin)
     removed = False
@@ -2772,41 +2949,47 @@ def _evict_path(root, rel, walked_ns, mode):
     return freed, state, removed
 
 
-def _evict(root, rel, walked_ns=None, mode="entry"):
-    """Evict mirror folder rel (its path components under the pinned root, a _Root): (bytes freed, state, the folder
-    removed); state "gone" | "absent" (not there: another pruner or a writer's aside took it) | "kept" | "skipped" |
-    "busy" (Windows: held by another) | "failed" (descriptors or memory ran out). _evict_names' order, through
-    descriptors from the root's own (nothing outside the pinned root reached: a folder swapped for a link refused,
-    Codex r2 P1 on our take of #1660), else by paths from the root's resolved top, each checked again before its
-    unlink, the folder pinned on Windows."""
+def _evict(root, rel, walked_ns=None):
+    """Evict unit rel (its path components under the pinned root, a _Root; classify() must call it an ENTRY, ASIDE or
+    TMP, else nothing is done: "skipped"): (bytes freed, state, the folder removed); state "gone" | "absent" (not there:
+    another pruner or a writer's aside took it) | "kept" | "skipped" | "busy" (Windows: held by another) | "failed"
+    (descriptors or memory ran out). _evict_names' order, through descriptors from the root's own (nothing outside the
+    pinned root reached: a folder swapped for a link refused, Codex r2 P1 on our take of #1660), else by paths from
+    the root's resolved top, each checked again before its unlink, the folder pinned on Windows. The folder itself is
+    removed (rmdir: only when empty) after "gone" or "absent"; no other folder ever is."""
+    rel = tuple(rel)
+    g = classify(rel, True)
+    if g.tag not in ("ENTRY", "ASIDE", "TMP"):
+        return 0, "skipped", False
     if root.fd is not None:
-        return _evict_fd(root, tuple(rel), walked_ns, mode)
-    return _evict_path(root, tuple(rel), walked_ns, mode)
+        return _evict_fd(root, rel, walked_ns, g)
+    return _evict_path(root, rel, walked_ns, g)
 
 
 _SEQ = itertools.count()       # (a writer's tmp and aside names: '<y>.<pid>.<thread>.<n>.tmp' / '.old')
-_ASIDE = re.compile(r"^.+\.\d+\.\d+\.\d+\.old$")     # (any writer's aside name: roads_product_dir refuses it)
-# Where the writers make asides, and only there (Codex r4 P1: a user's 'photos.2026.12.14.old' in a linked mirror root
-# matched _ASIDE and every file in it went): an entry folder's place, <v<N>>/<source>/<release>/<layer>/<z>/<x>/<leaf>
-# (MapData.path's shape, _mirror_dir), the leaf '<y>[.<product>].<pid>.<thread>.<n>.old' (<y>: the cell's row; the
-# products: '.dec' (roadlayercache), '.lanes' (roadsurf3), roads_product_dir's names).
-_ASIDE_LEAF = re.compile(r"^\d+(?:\.[a-z][a-z0-9_]*)?\.\d+\.\d+\.\d+\.old$", re.ASCII)
-_NUM = re.compile(r"^\d+$", re.ASCII)
-_VDIR = re.compile(r"^v\d+$", re.ASCII)
-
-
-def _aside_at(rel):
-    """rel (path components under the mirror root) is a writer's aside: the exact place and name writers give one."""
-    return (len(rel) == 7 and bool(_VDIR.match(rel[0])) and bool(_NUM.match(rel[4])) and bool(_NUM.match(rel[5]))
-            and bool(_ASIDE_LEAF.match(rel[6])))
-
-
 def _publish_rename(src, dst, dfd):
     """A writer's rename inside one folder: relative to its descriptor dfd (POSIX), else by paths."""
     if dfd is None:
         os.rename(src, dst)
     else:
         os.rename(src, dst, src_dir_fd=dfd, dst_dir_fd=dfd)
+
+
+def _writer_kind(d):
+    """(kind, the G of d's parent or None) of a writer's folder d (_MirrorTmp, review C4): in a mirror, d must be an
+    ENTRY of it, else ValueError (logged once at warning); outside any, the kind from d's suffix."""
+    comps = [c for c in d.replace(os.altsep or os.sep, os.sep).split(os.sep)]
+    mm = [(c.lower() if _NT else c) == "mapdata-mirror" for c in comps]
+    if not any(mm):
+        y = comps[-1]
+        return ("DEC" if y.endswith(".dec") else "LANES" if y.endswith(".lanes") else "MIRROR"), None
+    rel = tuple(comps[-7:])
+    g = classify(rel, True) if len(comps) >= 8 and mm[-8] else None
+    if g is None or g.tag != "ENTRY":
+        _warn_once(("refused",) + tuple(comps[-7:-3]), "mapdata mirror: %s is not a folder of the mirror's grammar: "
+                   "not mirrored (tq1660 design 3)", d)
+        raise ValueError(f"mapdata mirror: {d} is not a folder of the mirror's grammar")
+    return g.kind, classify(rel[:-1], True)
 
 
 class _MirrorTmp:
@@ -2819,19 +3002,25 @@ class _MirrorTmp:
     Elsewhere (Windows) by paths: mkdir without exist_ok and O_EXCL creates, a parent swapped for a junction between
     the steps not caught (design 2 K3). publish() (design 2 sec. 3a): tmp renamed to d; d there: d first renamed to an
     aside ('<y>.<pid>.<thread>.<n>.old', whole with its ok, swept by the pruner), then tmp to d. False (the tmp
-    dropped on exit): the aside refused (Windows: a file in d open or mapped) or another writer published first."""
+    dropped on exit): the aside refused (Windows: a file in d open or mapped) or another writer published first.
+    The grammar (design 3 sec. 4, review C4): a d in a mirror (a component 'mapdata-mirror') must be an ENTRY there
+    (that component 8th from the end), else ValueError before anything is made (logged once at warning: the
+    caller's except keeps it quiet); its tmp and aside names are the grammar's TMP and ASIDE; open() refuses a name
+    its kind's writer does not write (WRITE_NAMES). A d outside any mirror (a tool's or a test's folder) is in no
+    pruner's domain: only the names are checked (its kind from its suffix)."""
 
     def __init__(self, d):
         self.parent, self.y = os.path.split(os.fspath(d))
         self.pfd = self.tfd = None
         self.made, self.done, self.name = [], False, None
+        self.kind, self.pg = _writer_kind(os.fspath(d))
         os.makedirs(self.parent, exist_ok=True)
         cloexec = getattr(os, "O_CLOEXEC", 0)
         try:
             if _DIR_FD:
                 self.pfd = os.open(self.parent, os.O_RDONLY | os.O_DIRECTORY | cloexec)
             for _ in range(64):
-                name = f"{self.y}.{os.getpid()}.{threading.get_ident()}.{next(_SEQ)}.tmp"
+                name = self._leaf_name("tmp")
                 try:
                     os.mkdir(self._p(name), 0o755, **self._at())
                     self.name = name    # (ours: made just now)
@@ -2847,6 +3036,13 @@ class _MirrorTmp:
             self._close()
             raise
 
+    def _leaf_name(self, suffix):
+        """A new tmp ('tmp') or aside ('old') name beside d: '<y>.<pid>.<thread>.<n>.<suffix>', the grammar's."""
+        name = f"{self.y}.{os.getpid()}.{threading.get_ident()}.{next(_SEQ)}.{suffix}"
+        if self.pg is not None and child(self.pg, name, True).tag != ("TMP" if suffix == "tmp" else "ASIDE"):
+            raise ValueError(f"mapdata mirror: {name!r} is not a writer's {suffix} name")
+        return name
+
     def _p(self, name):
         return name if self.pfd is not None else os.path.join(self.parent, name)
 
@@ -2854,7 +3050,10 @@ class _MirrorTmp:
         return {"dir_fd": self.pfd} if self.pfd is not None else {}
 
     def open(self, name, text=False):
-        """A new file name in the tmp, open for writing (text: UTF-8, '\n' line ends on every OS)."""
+        """A new file name in the tmp, open for writing (text: UTF-8, '\n' line ends on every OS); a name the writer of
+        this kind does not write: ValueError."""
+        if _canon(name) not in WRITE_NAMES[self.kind]:
+            raise ValueError(f"mapdata mirror: {name!r} is not a {self.kind} writer's name")
         flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
                  | getattr(os, "O_CLOEXEC", 0))
         if self.tfd is not None:
@@ -2877,7 +3076,7 @@ class _MirrorTmp:
             return False                # (the tmp's own rename failed, not a folder in the way)
         except OSError:
             pass
-        aside = f"{self.y}.{os.getpid()}.{threading.get_ident()}.{next(_SEQ)}.old"
+        aside = self._leaf_name("old")
         try:
             _publish_rename(self._p(self.y), self._p(aside), self.pfd)
         except FileNotFoundError:
@@ -3016,15 +3215,19 @@ class _Root:
 
 
 def _walk_mirror(root, stop=None):
-    """The mirror under root (a _Root, ready): (entries [(the ok's mtime_ns, bytes of its ok and payload, its path
-    components)], asides [(bytes, path components)] deepest first, total bytes, failed). An entry is a folder whose
-    listing holds 'ok' (never descended further), counted: ok, pack.bin, roads.zst, and *.npy only when no pack.bin
-    is listed. An aside (a writer's '<y>.<pid>.<thread>.<n>.old' where writers make them, _aside_at; checked before the
-    ok test): the same names counted, nothing else (Codex r4 P1); a folder in it walked as any other. A walk of its own, through descriptors from the root's (POSIX) else by paths: no
-    symlink, junction or other reparse point is entered (os.walk descends junctions: Codex r1 P1 on our take of
-    #1660), nor a writer's *.tmp folder. failed (the pass is incomplete): the root unreadable, descriptors or memory
-    ran out, or stop set. A folder gone or replaced under the walk is skipped silently, one that cannot be read
-    logged once."""
+    """The mirror under root (a _Root, ready): (entries [(the ok's mtime_ns, bytes, path components)], asides [(bytes,
+    path components, the ok's mtime_ns or None)], total bytes, failed). Only what the grammar accepts is walked (design
+    3: child()): a folder is entered only when it is a PREFIX, ENTRY or ASIDE, or a TMP older than _TMP_STALE_S, and a
+    real folder (no symlink, junction or other reparse point: os.walk descends junctions, Codex r1 P1 on our take of
+    #1660); anything else is FOREIGN, never entered or counted. A unit (ENTRY / ASIDE) with its 'ok' marker counts the
+    marker and its payload: DEC roads.zst; MIRROR pack.bin, or when none is listed every MEMBER .npy (review C5: an
+    upper bound for a legacy folder; the walk opens no file, the eviction reads the marker and is exact). A unit
+    without 'ok' is not listed, unless its listing is empty (an aside of 0 bytes, mtime None: its folder removed).
+    A stale TMP (review C3: a killed writer's, every name a regular file its kind writes, all older than
+    _TMP_STALE_S) is listed as an aside (its files' bytes, mtime None). Two listed names with one canonical form
+    (_ambiguous): the unit not listed. failed (the pass is incomplete): the root unreadable, descriptors or memory ran
+    out, or stop set. A folder gone or replaced under the walk is skipped silently, one that cannot be read logged
+    once."""
     entries, asides = [], []
     acc = {"total": 0, "failed": False}
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -3033,7 +3236,51 @@ def _walk_mirror(root, stop=None):
         if e.errno in _EXHAUSTED:
             acc["failed"] = True
 
-    def visit(rel, fd, aside):
+    def unit(rel, items, g):
+        by = {}
+        for x in items:
+            try:
+                by[x.name] = x.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                fail_on(e)
+                return
+        if _ambiguous(by):
+            return
+        if g.tag == "TMP":
+            now = time.time()
+            for nm, st in by.items():
+                c = _canon(nm)
+                if (not _regular(st) or c is None or now - st.st_mtime <= _TMP_STALE_S
+                        or not (c in WRITE_NAMES[g.kind] or (g.kind == "MIRROR" and _RX_NPY.fullmatch(c)))):
+                    return
+            n = sum(st.st_size for st in by.values())
+            asides.append((n, rel, None))
+            acc["total"] += n
+            return
+        if not by:
+            asides.append((0, rel, None))
+            return
+        members = {_canon(nm): st for nm, st in by.items() if _regular(st) and child(g, nm, False).tag == "MEMBER"}
+        ok = members.get(_MARK)
+        if ok is None:
+            return
+        n = ok.st_size
+        if g.kind == "DEC" and _ROAD_BLOB in members:
+            n += members[_ROAD_BLOB].st_size
+        elif g.kind == "MIRROR":
+            if PACK_FILE in members:
+                n += members[PACK_FILE].st_size
+            else:
+                n += sum(st.st_size for c, st in members.items() if _RX_NPY.fullmatch(c))
+        if g.tag == "ENTRY":
+            entries.append((ok.st_mtime_ns, n, rel))
+        else:
+            asides.append((n, rel, ok.st_mtime_ns))
+        acc["total"] += n
+
+    def visit(rel, fd, g):
         if stop is not None and stop.is_set():
             acc["failed"] = True
             return
@@ -3046,37 +3293,15 @@ def _walk_mirror(root, stop=None):
             elif e.errno not in (errno.ENOENT, errno.ENOTDIR):
                 _log_once(("walk",) + rel, "mapdata mirror: %s not walked: %s", os.path.join(root.path, *rel), e)
             return
-        if not aside and rel and any(_ncase(x.name) == _MARK for x in items):
-            pack = any(_ncase(x.name) == PACK_FILE for x in items)
-            n, mt = 0, None
-            for x in items:
-                nm = _ncase(x.name)
-                if not (nm in (_MARK, PACK_FILE, _ROAD_BLOB) or (not pack and nm.endswith(".npy"))):
-                    continue
-                try:
-                    st = x.stat(follow_symlinks=False)
-                except OSError as e:
-                    fail_on(e)
-                    continue
-                if _regular(st):
-                    n += st.st_size
-                    if nm == _MARK:
-                        mt = st.st_mtime_ns
-            if mt is not None:
-                entries.append((mt, n, rel))
-                acc["total"] += n
+        if g.tag in ("ENTRY", "ASIDE", "TMP"):
+            unit(rel, items, g)
             return
-        n = 0
-        legacy = aside and not any(_ncase(x.name) == PACK_FILE for x in items)
         for x in items:
             try:
-                if aside and not x.is_dir(follow_symlinks=False):
-                    if _ncase(x.name) == _MARK or _payload(x.name, legacy):     # (the writers' names only)
-                        st = x.stat(follow_symlinks=False)
-                        if _regular(st):
-                            n += st.st_size
+                if not x.is_dir(follow_symlinks=False):
                     continue
-                if x.name.endswith(".tmp") or not x.is_dir(follow_symlinks=False):
+                c = child(g, x.name, True)
+                if c.tag not in ("PREFIX", "ENTRY", "ASIDE", "TMP"):
                     continue
                 st = x.stat(follow_symlinks=False)
             except OSError as e:
@@ -3084,11 +3309,13 @@ def _walk_mirror(root, stop=None):
                 continue
             if not stat.S_ISDIR(st.st_mode) or _is_link(os.path.join(root.path, *rel, x.name), st):
                 continue
+            if c.tag == "TMP" and time.time() - st.st_mtime <= _TMP_STALE_S:
+                continue                # (a live writer's: its own)
             sub = rel + (x.name,)
-            child = None
+            sfd = None
             if fd is not None:
                 try:
-                    child = os.open(x.name, flags, dir_fd=fd)
+                    sfd = os.open(x.name, flags, dir_fd=fd)
                 except OSError as e:
                     if e.errno in _EXHAUSTED:
                         acc["failed"] = True
@@ -3097,21 +3324,18 @@ def _walk_mirror(root, stop=None):
                                   os.path.join(root.path, *sub), e)
                     continue
             try:
-                visit(sub, child, _aside_at(sub))     # (a folder in an aside: walked as any other)
+                visit(sub, sfd, c)
             finally:
-                if child is not None:
-                    os.close(child)
-        if aside:
-            asides.append((n, rel))
-            acc["total"] += n
+                if sfd is not None:
+                    os.close(sfd)
 
-    visit((), root.fd, False)
+    visit((), root.fd, ROOT_G)
     return entries, asides, acc["total"], acc["failed"]
 
 
 def _pass(root, stop=None, walked=None):
-    """One pruning pass over the mirror (root: a _Root): (folders evicted, complete). The writers' asides are swept
-    first, whatever the total (their 'ok' and payload names only, deepest folder first). Then, over MIRROR_MB, the least recently read
+    """One pruning pass over the mirror (root: a _Root): (folders evicted, complete). The writers' asides (and stale
+    tmps, empty units) are swept first, whatever the total (their 'ok' and payload names only: _evict). Then, over MIRROR_MB, the least recently read
     entries are evicted down to 80 % of it, subtracting only what really went: an entry Windows will not delete
     (kept: a mapping) counts its remaining bytes and turns the goal to the cap from then on (locked entries past the
     target never make a pass evict every other entry, the newest too); one held by another pruner (busy) is counted
@@ -3124,10 +3348,10 @@ def _pass(root, stop=None, walked=None):
     try:
         entries, asides, total, failed = walked if walked is not None else _walk_mirror(root, stop)
         removed = 0
-        for n, rel in asides:
+        for n, rel, mt in asides:
             if stop is not None and stop.is_set():
                 return removed, False
-            freed, state, _ = _evict(root, rel, None, "aside")
+            freed, state, _ = _evict(root, rel, mt)
             if state == "failed":
                 return removed, False
             total -= n if state in ("gone", "absent") else freed
