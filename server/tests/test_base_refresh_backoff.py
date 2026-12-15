@@ -2,8 +2,9 @@
 while it is stale (base_stale) and this process says its data is here (Server.base_ready); the render, in the block
 process, may still find something missing there (its pending: GEN_PENDING, PHOTO_ROADS_PENDING) and the block stays
 stale. The same pending set back with nothing new is no progress: the block waits (info["baseRetryAt"]: 5 s doubling to
-300 s), and waits no longer once something changed (another pending set, its data here again after it was not, a new
-mark on the block, the snow, another anchor). It only schedules: the render's photo and pending pass through as they
+60 s), and waits no longer once something changed (another pending set, its data here again after it was not, a new
+mark on the block, the snow, the photo size, another anchor, the block built again, the block process made again or
+replaced), also when the change came during the render. It only schedules: the render's photo and pending pass through as they
 are. Before tq548 the start block was rendered again at every pose: 464 renders in 11 min (~0.85/s), the block process
 busy, 2026-12-15 run12. A fake server; time from an injected clock (no sleeps)."""
 import asyncio
@@ -49,6 +50,8 @@ class BaseRefreshBackoff(unittest.TestCase):
         self.ready = True                       # this process's base_ready
         self.pending = {KEY: [frozenset({GEN})], KEY2: [frozenset({GEN})]}   # each render's pending (the last repeats)
         self.renders = []                       # (time, key, name, pending)
+        self.during = {}                        # render index (from 0) -> called during that render (before its end)
+        self.none_at = set()                    # render indexes back with no photo (a provider has no pixels yet)
         self.sent = []
         anchor = NS(id=1)
         stale = getattr(earthd, "BaseStale", set)()
@@ -70,10 +73,16 @@ class BaseRefreshBackoff(unittest.TestCase):
             seq = self.pending[key]
             got = seq.pop(0) if len(seq) > 1 else seq[0]
             name = s.base_name(key, rev)
+            i = len(self.renders)
             self.renders.append((self.clock.t, key, name, got))
+            if i in self.during:
+                self.during[i]()
+            if i in self.none_at:
+                return None
             earthd.Server._base_kept(s, anchor, cx, cy, set(got))      # (as _base_in after the block process)
             return name
         s._base_elsewhere = elsewhere
+        s.write_base = lambda *a, **k: None     # (here too: no pixels; reached after the block process's None alone)
         s.hm_pool = concurrent.futures.ThreadPoolExecutor(1)
         self.addCleanup(s.hm_pool.shutdown)
         self.loop = asyncio.new_event_loop()
@@ -118,12 +127,13 @@ class BaseRefreshBackoff(unittest.TestCase):
         self.assertIn(KEY, self.s.base_stale, "the block stays stale: only its next try waits")
 
     def test_backoff_doubles_to_its_cap(self):
-        """No progress for good: the waits 5, 10, 20, ... s, at most 300 s."""
-        self.run_for(1300, dt=1.0)
+        """No progress for good: the waits 5, 10, 20, ... s, at most 60 s."""
+        self.run_for(400, dt=1.0)
         t = self.times()
         gaps = [b - a for a, b in zip(t, t[1:])]
-        self.assertEqual(gaps, [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0, 300.0][:len(gaps)], t)
+        self.assertEqual(gaps, [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0, 60.0, 60.0][:len(gaps)], t)
         self.assertEqual(len(gaps), 9, t)
+        self.assertEqual(earthd.BASE_BACKOFF_MAX_S, 60.0)
 
     # --- the resets -------------------------------------------------------------------------------------------------
     def test_pending_change_is_progress(self):
@@ -150,7 +160,7 @@ class BaseRefreshBackoff(unittest.TestCase):
 
     def test_data_here_again_resets(self):
         """Its data not here (base_ready False) and then here again: rendered within a second, whatever the wait."""
-        self.run_for(80.0, dt=1.0)              # renders at 0, 5, 15, 35, 75: the next wait 80 s
+        self.run_for(80.0, dt=1.0)              # renders at 0, 5, 15, 35, 75: the next wait 60 s
         self.assertEqual(self.times(), [0.0, 5.0, 15.0, 35.0, 75.0])
         self.ready = False
         self.run_for(10.0, dt=0.5)
@@ -178,6 +188,80 @@ class BaseRefreshBackoff(unittest.TestCase):
         self.s.snow_gen += 1
         self.run_for(1.5)
         self.assertEqual(len(self.renders), n + 1, self.times())
+
+    # --- news during the render (P3a) -------------------------------------------------------------------------------
+    def test_mark_during_render_is_news(self):
+        """A new mark on the block while it renders (another reason to make it again: snow, analyses, any
+        base_stale.add) is news: no wait after that render (the render's own re-mark, _base_kept, is not)."""
+        self.during[1] = lambda: self.s.base_stale.add(KEY)     # (in the render at 5 s)
+        self.run_for(12.0, dt=1.0)
+        self.assertEqual(self.times()[:4], [0.0, 5.0, 6.0, 11.0], self.times())
+
+    def test_size_change_during_render_is_news(self):
+        """The photo size changed while the block rendered (set_base_px marks every block): that render was at the old
+        size; the block is made again at once, not after its wait."""
+        self.during[1] = lambda: earthd.Server.set_base_px(self.s, 2048)
+        self.run_for(12.0, dt=1.0)
+        self.assertEqual(self.s.base_px, 2048)
+        self.assertEqual(self.times()[:4], [0.0, 5.0, 6.0, 11.0], self.times())
+
+    # --- a block built again, the block process made again (P3b) ----------------------------------------------------
+    def test_rebuilt_block_starts_over(self):
+        """The block built again (a new hm entry, no baseRetryAt): rendered at once (as before) and its next wait is
+        BASE_BACKOFF_S again, not its old wait doubled."""
+        self.run_for(36.0, dt=1.0)              # 0, 5, 15, 35: the next wait 40 s
+        self.s.hm[KEY] = {"base": "rebuilt"}
+        self.run_for(10.0, dt=1.0)
+        self.assertEqual(self.times(), [0.0, 5.0, 15.0, 35.0, 36.0, 41.0], self.times())
+
+    def test_rebuilt_block_starts_over_before_the_probe(self):
+        """The same, the block rendered again within the probe's second (no probe since the rebuild)."""
+        self.run_for(34.0, dt=1.0)              # 0, 5, 15: the next wait 20 s
+        self.pose(0.5)                          # 34: probed (its next at 35), nothing due
+        self.s.hm[KEY] = {"base": "rebuilt"}
+        self.pose(0.5)                          # rendered at 34.5: the probe not run
+        self.run_for(10.0, dt=0.5)
+        self.assertEqual(self.times(), [0.0, 5.0, 15.0, 34.5, 39.5], self.times())
+
+    def test_block_process_made_again_resets(self):
+        """The block process died and was made again (its pool's respawns): its own state gone, every waiting block
+        is tried within a second."""
+        self.s.photo_pool = NS(respawns=0, rotations=0)
+        self.run_for(36.0, dt=1.0)              # 0, 5, 15, 35: the next wait 40 s
+        self.s.photo_pool.respawns += 1
+        start = self.clock.t
+        self.run_for(1.5)
+        self.assertEqual(len(self.renders), 5, self.times())
+        self.assertLessEqual(self.renders[-1][0] - start, 1.1)
+        self.run_for(5.0)                       # (its next wait from BASE_BACKOFF_S: a new process)
+        self.assertEqual(self.times()[-2:], [36.0, 41.0], self.times())
+
+    def test_block_process_replaced_resets(self):
+        """Another pool in its place: likewise; and one made again during a render is news for that render."""
+        self.s.photo_pool = NS(respawns=0, rotations=0)
+        self.run_for(36.0, dt=1.0)
+        self.s.photo_pool = NS(respawns=0, rotations=0)
+        start = self.clock.t
+        self.run_for(1.5)
+        self.assertEqual(len(self.renders), 5, self.times())
+        self.assertLessEqual(self.renders[-1][0] - start, 1.1)
+        n = len(self.renders)
+
+        def bump():
+            self.s.photo_pool.respawns += 1
+        self.during[n] = bump                   # (the render at 41.5: the process made again while it ran)
+        self.run_for(11.0, dt=1.0)
+        t = self.times()[n - 1:]
+        self.assertEqual([b - a for a, b in zip(t, t[1:])], [5.5, 1.0, 5.0], self.times())
+
+    # --- no photo (P3d) ---------------------------------------------------------------------------------------------
+    def test_no_photo_ends_the_wait(self):
+        """A refresh back with no photo (a provider has no pixels yet: 5 s, its own retry) drops the block's wait:
+        the next render back with the same pending waits BASE_BACKOFF_S again, not the old wait doubled."""
+        self.none_at.add(2)                     # (the render at 15 s: no photo, tried again at 20)
+        self.run_for(30.0, dt=1.0)
+        self.assertEqual(self.times(), [0.0, 5.0, 15.0, 20.0, 25.0], self.times())
+        self.assertIn(KEY, self.s.base_stale)
 
     def test_another_block_never_waits(self):
         """A block waiting never delays another one: the next block handed out renders at the next pose."""

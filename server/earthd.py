@@ -476,9 +476,10 @@ BASE_SHIFT_M = heightmap.SQUARE / 2
 # there: its own fits, vegetation or road cells). Its next try waits BASE_BACKOFF_S, doubling to BASE_BACKOFF_MAX_S, and
 # no longer once something changed (BaseStale marks, base_ready False then True, the snow, the photo size). Before, it
 # was rendered again at every pose: 464 renders of the start block in 11 min, the block process busy (tq548, run12).
-# Only when the next try is made: never what a render makes.
+# Only when the next try is made: never what a render makes. (Capped at a minute: a block process's state that clears
+# with nothing this process sees, its own fits or cells, is not tried 5 min late.)
 BASE_BACKOFF_S = 5.0
-BASE_BACKOFF_MAX_S = 300.0
+BASE_BACKOFF_MAX_S = 60.0
 BASE_PROBE_S = 1.0          # s between looks at a waiting block's data (base_ready) and marks
 
 
@@ -490,7 +491,9 @@ def _base_clock():
 class BaseStale(set):
     """Server.base_stale: a set that numbers each block's marks (add, update) from one counter, so a block waiting
     after no progress (base_refresh) sees a new reason to be made again (a snow change, the imagery analyses, a new
-    size: any of the places that mark it) even while it was stale already. A block's number goes with it (discard)."""
+    size: any of the places that mark it) even while it was stale already. A block's number goes with it (discard).
+    add(key, news=False): a render's own re-mark of its block (Server._base_kept: still pending), not news: a block
+    marked already keeps its number (a block not marked gets one). The Rust photo_refresh_key only asks `in`."""
     __slots__ = ("marks", "_seq")
 
     def __init__(self, *a):
@@ -498,8 +501,9 @@ class BaseStale(set):
         self.marks = {}
         self._seq = itertools.count(1)
 
-    def add(self, key):
-        self.marks[key] = next(self._seq)
+    def add(self, key, news=True):
+        if news or key not in self.marks:
+            self.marks[key] = next(self._seq)
         set.add(self, key)
 
     def update(self, *its):
@@ -510,6 +514,19 @@ class BaseStale(set):
     def discard(self, key):
         self.marks.pop(key, None)
         set.discard(self, key)
+
+
+def _base_procs(s):
+    """(base_refresh) The block process a refresh renders in, as (its pool, the pool's processes made again so far,
+    generations swapped): another pool or a new process has none of the per-process state (its fits, vegetation and
+    road cells, what it gave up on) a render back with the same pending found missing (_base_backoff_probe)."""
+    bp = getattr(s, "block_pools", None)
+    pool = getattr(s, "photo_pool", None) or (bp[LANE_PREFETCH][0] if bp else None)
+    return pool, getattr(pool, "respawns", 0), getattr(pool, "rotations", 0)
+
+
+def _same_procs(a, b):
+    return a[0] is b[0] and a[1:] == b[1:]
 
 
 def _pending_names(pending):
@@ -5967,6 +5984,9 @@ class Server:
         if surfacemod.PHOTO_ROADS_PENDING not in pending and genground.GEN_PENDING not in pending \
                 and self.base_ready(anchor, cx, cy):
             self.base_stale.discard(key)
+        elif isinstance(self.base_stale, BaseStale):
+            # (the render's own re-mark, its block still pending: not news for the block's wait, base_refresh)
+            self.base_stale.add(key, news=False)
         else:
             self.base_stale.add(key)
         area = getattr(self, "_roadsurf_area", None)     # (tests hand in a stand-in server)
@@ -12611,14 +12631,17 @@ class Connection:
         self.base_busy = True
         # (what it was rendered with last and whether this process said its data is here: photo_refresh_key takes a
         # block whose photo was skipped without asking base_ready; the same pending back from a ready one is no
-        # progress, _base_backoff_after)
+        # progress, _base_backoff_after. Its mark, the photo size and the block process as at the pick: one changed
+        # during the render is news, not taken in as the state the block then waits with)
         before, ready = s.base_pending.get(key), key not in s.base_skipped
+        pick = {"mark": getattr(s.base_stale, "marks", {}).get(key), "px": getattr(s, "base_px", None),
+                "procs": _base_procs(s)}
 
         async def run():
             try:
                 # its BC7 encode: in the photo process when there is one (in the prefetch lane's, a block ahead waited
                 # behind it and came late, 2026-11-05)
-                pool = getattr(s, "photo_pool", None) or (s.block_pools[LANE_PREFETCH][0] if s.block_pools else None)
+                pool = pick["procs"][0]
                 rev = next(s.base_rev)
                 # (one snow snapshot for the refresh: its key, its render and its store, as _base_photo's; the
                 # generation first)
@@ -12649,7 +12672,9 @@ class Connection:
                 if info is None:
                     return
                 if name is None:
-                    # A provider has no pixels here yet. Leave other oncoming blocks eligible.
+                    # A provider has no pixels here yet. Leave other oncoming blocks eligible. (Not a render back with
+                    # its pending: a wait after no progress ends, its next one from BASE_BACKOFF_S)
+                    getattr(s, "base_backoff", {}).pop(key, None)
                     info["baseRetryAt"] = _base_clock() + 5.0
                     return
                 info.pop("baseRetryAt", None)
@@ -12664,7 +12689,7 @@ class Connection:
                     log.info("base photo of %s rendered again with its NAIP (%s), pending %s (before: %s)", key, name,
                              _pending_names(after), _pending_names(before))
                 Connection._base_backoff_after(self, key, anchor, info, not kept and ready and not snowed
-                                               and after is not None and after == before, gen0)
+                                               and after is not None and after == before, gen0, pick)
                 if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
                     await self.loop.run_in_executor(s.hm_pool, s._base_keep, anchor, key[1], key[2], bk, name, f0)
                 # A predicted block still on the server carries this photo in its first terrain message.
@@ -12682,23 +12707,30 @@ class Connection:
                 self.base_busy = False
         self.spawn(run())
 
-    def _base_backoff_after(self, key, anchor, info, same, gen0):
+    def _base_backoff_after(self, key, anchor, info, same, gen0, pick):
         """(base_refresh, its render done) A block still stale after a render back with the pending set it had (same:
         this process said its data is here, nothing new came: no progress) waits before its next try: BASE_BACKOFF_S,
         doubled at each such render to BASE_BACKOFF_MAX_S (info["baseRetryAt"], photo_refresh_key). Anything else
-        (progress, another pending set, final) ends its wait for good. Schedules only: the photo is the render's."""
+        (progress, another pending set, final, news during the render: a new mark, another photo size or block
+        process than at the pick) ends its wait for good. The wait is kept with the block's state as at the pick
+        (pick: its mark, the size, the block process) and its hm entry (a block built again starts from
+        BASE_BACKOFF_S). Schedules only: the photo is the render's."""
         s = self.s
         bo = getattr(s, "base_backoff", None)
         if bo is None:
             bo = s.base_backoff = {}
-        if not same or key not in s.base_stale:
+        if not same or key not in s.base_stale \
+                or getattr(s.base_stale, "marks", {}).get(key) != pick["mark"] \
+                or getattr(s, "base_px", None) != pick["px"] or not _same_procs(_base_procs(s), pick["procs"]):
             bo.pop(key, None)
             return
         e = bo.get(key)
+        if e is not None and e["info"] is not info:
+            e = None                # (its block built again since: not its wait)
         delay = BASE_BACKOFF_S if e is None else min(e["delay"] * 2, BASE_BACKOFF_MAX_S)
         now = _base_clock()
-        bo[key] = {"delay": delay, "anchor": anchor, "mark": getattr(s.base_stale, "marks", {}).get(key),
-                   "snow": gen0, "px": getattr(s, "base_px", None), "unready": False}
+        bo[key] = {"delay": delay, "anchor": anchor, "info": info, "mark": pick["mark"], "snow": gen0,
+                   "px": pick["px"], "procs": pick["procs"], "unready": False}
         info["baseRetryAt"] = now + delay
         log.info("base photo of %s: back with the same pending (%s) and nothing new: next try in %.0f s", key,
                  _pending_names(s.base_pending.get(key)), delay)
@@ -12707,26 +12739,32 @@ class Connection:
         """(base_refresh, at most every BASE_PROBE_S while a block waits) A waiting block's wait ends early when
         something changed for it: a new mark (BaseStale: the snow, the analyses, another size, its data here),
         the snow or the photo size, or this process's base_ready False and then True (its data came). A block gone (not
-        in hm, not stale, its anchor replaced) or no longer in use (this anchor's, neither the last committed nor the
-        last handed out) is dropped, its wait too. base_ready asked for this anchor's blocks in use only."""
+        in hm or built again: another hm entry, not stale, its anchor replaced) or no longer in use (this anchor's,
+        neither the last committed nor the last handed out) is dropped, its wait too. Every block's wait ends when the
+        block process was made again or replaced (_base_procs: a new process has none of the state the renders found
+        missing). base_ready asked for this anchor's blocks in use only."""
         s = self.s
         if now < getattr(self, "base_probe_at", 0.0):
             return
         self.base_probe_at = now + BASE_PROBE_S
         bo = s.base_backoff
         marks = getattr(s.base_stale, "marks", None)
+        procs = _base_procs(s)
         # (the blocks photo_refresh_key looks at for this anchor: the last committed and the last handed out)
         cur = {h[-1] for h in (s.hm_committed, s.hm_sent) if len(h)}
         for key, e in list(bo.items()):
             info = s.hm.get(key)
             anchor = s.anchors.get(key[0])
-            if info is None or anchor is not e["anchor"] or key not in s.base_stale or \
+            respawned = not _same_procs(procs, e["procs"])
+            if info is not e["info"] or anchor is not e["anchor"] or key not in s.base_stale or respawned or \
                     (key[0] == aid and key not in cur):
-                # (gone, or no longer looked at: its wait dropped, so a block come back to is tried at once, as before;
-                # the dict holds the blocks in use alone)
+                # (gone, built again, or no longer looked at: its wait dropped, so a block come back to is tried at
+                # once, as before; the dict holds the blocks in use alone. The block process made again: tried at once)
                 bo.pop(key, None)
-                if info is not None:
+                if info is e["info"]:       # (a block built again: its new entry's own retry time is not this wait)
                     info.pop("baseRetryAt", None)
+                if respawned:
+                    log.info("base photo of %s: its block process was made again, its wait ended", key)
                 continue
             if key[0] != aid or info.get("baseRetryAt", 0.0) <= now:
                 continue            # (another anchor's: its own poses; due: photo_refresh_key takes it)
