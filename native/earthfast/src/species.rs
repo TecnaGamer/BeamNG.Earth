@@ -13,22 +13,25 @@
 //! the callback `sea(lat, lon, deg) -> bool array`: vegetation._sea_within (the sea within the rings of deg): palm_factor's
 //! reads it on the MAP_Q grid points (whatever the subset's size: one tree's group must not depend on its batch); the eucalypt plantations read it on their own trees.
 //!
-//! Inputs (Codex's slice B review, r1): every array is copied out of numpy (logical order: any strides, C or Fortran
-//! order) and its borrow released before any Python runs (the callbacks could change an array under a held borrow:
-//! numpy's release then panics inside extern "C", an abort); bool arrays are read as bytes, nonzero true (numpy's bool
-//! storage can hold bytes Rust's bool cannot); the ecoregion ID lists are lists or tuples of at most MAX_ECO_IDS (no
-//! allocation from a sequence's claimed length).
+//! Inputs (Codex's slice B reviews r1 and r2; pyin.rs, the only code that reads a caller's object): every entry point is
+//! three phases. A, the snapshot: every argument validated first (exact ndarray, dtype, rank, its length against the
+//! batch's and SPECIES_MAX_BATCH, strides, alignment; exact list / tuple / int / bool; nothing allocated, no Python
+//! run), then everything copied (logical order: any strides, C or Fortran order; fallible reserves). B, the kernel on
+//! owned Rust data (no `py`, no `Bound`): the callbacks' replies are validated the same way before they are copied, and
+//! a callback that changes an input array changes nothing (no input is read after A). C, the result array. Bool arrays
+//! are read as bytes, nonzero true (numpy's bool storage can hold bytes Rust's bool cannot). Every caller-sized buffer
+//! is reserved fallibly (pyin::try_vec / try_from_iter): a MemoryError, never an abort.
 //!
 //! Determinism (GitHub #1169): the powers are libm's (dm::libm), np.interp is numpy's algorithm (dm::interp1),
 //! math.fsum is the exact sum (fsum below), and numpy's minimum / maximum / clip keep NaN as numpy does. Every
 //! expression keeps the numpy rules' operation order: a fused or reassociated sum would change the bits.
 
-use numpy::{Element, PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use numpy::PyArray1;
+use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyTuple};
 
 use crate::dm::interp1;
+use crate::pyin::{self, try_from_iter, try_vec, Bool, Len, F64, I64, U8};
 
 // ---- vegetation.py's group ids (its GROUPS indices) ----
 const DEC: u8 = 0;
@@ -279,9 +282,11 @@ fn north_america(lat: f64, lon: f64) -> bool {
 }
 
 /// math.fsum: CPython's algorithm (Shewchuk's partials, the last rounding half-even): the exact sum, the same bits on
-/// every CPU. Inputs are finite here (the clipped heights): the overflow case CPython raises on does not arise.
-fn fsum(xs: &[f64]) -> f64 {
+/// every CPU. Inputs are finite here (the clipped heights): the overflow case CPython raises on does not arise. (The
+/// non-overlapping f64 partials number at most about 40: 64 reserved, fallibly.)
+fn fsum(xs: &[f64]) -> PyResult<f64> {
     let mut p: Vec<f64> = Vec::new();
+    p.try_reserve_exact(64).map_err(|_| PyMemoryError::new_err("species: no memory for fsum"))?;
     let mut special = 0.0f64;
     let mut inf_sum = 0.0f64;
     for &xsave in xs {
@@ -316,7 +321,7 @@ fn fsum(xs: &[f64]) -> f64 {
         }
     }
     if special != 0.0 {
-        return if inf_sum.is_nan() { f64::NAN } else { special };
+        return Ok(if inf_sum.is_nan() { f64::NAN } else { special });
     }
     let mut hi = 0.0f64;
     let mut n = p.len();
@@ -344,7 +349,7 @@ fn fsum(xs: &[f64]) -> f64 {
             }
         }
     }
-    hi
+    Ok(hi)
 }
 
 /// vegetation._on_grid's quantization: the MAP_Q grid point a coordinate rounds to (np.round: half to even).
@@ -355,11 +360,21 @@ fn quant(x: f64) -> f64 {
 
 /// The point values of fn at the points, read at the MAP_Q grid points they round to whatever their number (F3 of
 /// PR #1545's review: the PR read the points themselves under 64, so one tree's group depended on the batch size).
-fn on_grid_points(lat: &[f64], lon: &[f64], f: &mut dyn FnMut(&[f64], &[f64]) -> PyResult<Vec<bool>>)
+/// The grid points are handed to f as owned Vecs (the sea callback's arrays: moved in, not copied).
+fn on_grid_points(lat: &[f64], lon: &[f64], f: &mut dyn FnMut(Vec<f64>, Vec<f64>) -> PyResult<Vec<bool>>)
     -> PyResult<Vec<bool>> {
-    let qa: Vec<f64> = lat.iter().map(|&v| quant(v)).collect();
-    let qo: Vec<f64> = lon.iter().map(|&v| quant(v)).collect();
-    f(&qa, &qo)
+    let qa = try_from_iter(lat.len(), lat.iter().map(|&v| quant(v)))?;
+    let qo = try_from_iter(lon.len(), lon.iter().map(|&v| quant(v)))?;
+    f(qa, qo)
+}
+
+/// A callback's reply must have one value per point sent (the adapters check it on the reply array; the kernels again,
+/// so no index can run past it).
+fn reply_len(got: usize, want: usize, what: &str) -> PyResult<()> {
+    if got != want {
+        return Err(PyValueError::new_err(format!("{what}: the callback returned {got} values for {want} points")));
+    }
+    Ok(())
 }
 
 /// The conifer share on the leaf type map's grid and the coarse rule (vegetation._conifer_share, north=True).
@@ -584,71 +599,103 @@ fn world_group(c: &Ctx, i: usize, mut g: u8, eco: i64, bio: i64, realm: i64, z: 
     g
 }
 
-// ---- the inputs, owned (see the module's notes) ----
+// ---- the inputs: phase A, the snapshots (pyin; see the module's notes) ----
 
-/// The most IDs one ecoregion set may hold (RESOLVE 2017 has 847 ecoregions; north_ids and eco_sets' lists).
-const MAX_ECO_IDS: usize = 4096;
+/// The sea callback's adapter's reply's name (species_groups: vegetation._sea_within, bool[k] for k points).
+const SEA_REPLY: &str = "species_groups: the sea callback's reply";
+/// The koppen callback's adapter's reply's name (coast_palms: climate.koppen_many, int64[k] for k points).
+const KOPPEN_REPLY: &str = "coast_palms: the koppen callback's reply";
 
-/// An array's values copied out in logical order (any strides; the borrow released on return, before the caller runs
-/// any Python). Not for bool (own_bool: numpy's bool bytes need not be valid Rust bools).
-fn own<T: Element + Copy>(a: &Bound<'_, PyArray1<T>>) -> PyResult<Vec<T>> {
-    let r = a.try_readonly().map_err(|e| PyValueError::new_err(format!("species: {e}")))?;
-    let v: Vec<T> = r.as_array().iter().copied().collect();
-    Ok(v)
+/// species_groups' inputs, owned.
+struct GroupsIn {
+    g: Vec<u8>,
+    h: Vec<f64>,
+    la: Vec<f64>,
+    lo: Vec<f64>,
+    lc: Vec<u8>,
+    k: Vec<i64>,
+    z_in: Vec<f64>,
+    has_elev: bool,
+    ub: Vec<f64>,
+    uc: Vec<f64>,
+    us: Vec<f64>,
+    up: Vec<f64>,
+    ua: Vec<f64>,
+    ustand: Option<Vec<f64>>,
+    eco_r: Vec<i64>,
+    ec: Vec<i64>,
+    bi: Vec<i64>,
+    re: Vec<i64>,
+    cg: Vec<f64>,
+    tg: Vec<f64>,
+    evb: Vec<f64>,
+    sets: [Vec<i64>; 4],
 }
 
-/// A bool array's values: numpy casts its bytes to uint8 (no Rust bool made of them), nonzero is true (as numpy reads
-/// them).
-fn own_bool(a: &Bound<'_, PyArray1<bool>>) -> PyResult<Vec<bool>> {
-    let bytes = a.cast_array::<u8>(false)?;
-    Ok(own(&bytes)?.into_iter().map(|b| b != 0).collect())
-}
-
-/// A 2-D array's values in logical (row-major) order whatever its memory order (a Fortran-order (n, 7) array's rows
-/// were misread by i * 7 on its memory), and its shape.
-fn own2(a: &Bound<'_, PyArray2<f64>>) -> PyResult<(Vec<f64>, Vec<usize>)> {
-    let shape = a.shape().to_vec();
-    let r = a.try_readonly().map_err(|e| PyValueError::new_err(format!("species: {e}")))?;
-    let v: Vec<f64> = r.as_array().iter().copied().collect();
-    Ok((v, shape))
-}
-
-/// The items of a list or tuple of at most max items (by index: the container's own items; never a sequence's claimed
-/// length: a 48-byte object can claim 2**57 items and PyO3's Vec extraction reserves them first).
-fn bounded_items<'py>(obj: &Bound<'py, PyAny>, max: usize, what: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let too_long = |len: usize| PyValueError::new_err(format!("{what}: {len} items, at most {max}"));
-    if let Ok(l) = obj.cast::<PyList>() {
-        let len = l.len();
-        if len > max {
-            return Err(too_long(len));
-        }
-        (0..len).map(|i| l.get_item(i)).collect()
-    } else if let Ok(t) = obj.cast::<PyTuple>() {
-        let len = t.len();
-        if len > max {
-            return Err(too_long(len));
-        }
-        (0..len).map(|i| t.get_item(i)).collect()
-    } else {
-        Err(PyTypeError::new_err(format!("{what}: a list or tuple")))
+impl GroupsIn {
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot(group: &Bound<'_, PyAny>, height: &Bound<'_, PyAny>, lat: &Bound<'_, PyAny>, lon: &Bound<'_, PyAny>,
+                lcls: &Bound<'_, PyAny>, koppen: &Bound<'_, PyAny>, elev: &Bound<'_, PyAny>,
+                has_elev: &Bound<'_, PyAny>, u_broad: &Bound<'_, PyAny>, u_conifer: &Bound<'_, PyAny>,
+                u_snag: &Bound<'_, PyAny>, u_palm: &Bound<'_, PyAny>, u_alt: &Bound<'_, PyAny>,
+                u_stand: Option<&Bound<'_, PyAny>>, eco_raw: &Bound<'_, PyAny>, eco: &Bound<'_, PyAny>,
+                bio: &Bound<'_, PyAny>, realm: &Bound<'_, PyAny>, conifer_grid: &Bound<'_, PyAny>,
+                treegenus: &Bound<'_, PyAny>, evergreen: &Bound<'_, PyAny>, eco_sets: &Bound<'_, PyAny>,
+                sea: &Bound<'_, PyAny>) -> PyResult<Self> {
+        // A1: validate everything (no allocation, no Python)
+        let g = pyin::arr1::<U8>(group, "species_groups: group", Len::First)?;
+        let n = Len::Exactly(g.len());
+        let h = pyin::arr1::<F64>(height, "species_groups: height", n)?;
+        let la = pyin::arr1::<F64>(lat, "species_groups: lat", n)?;
+        let lo = pyin::arr1::<F64>(lon, "species_groups: lon", n)?;
+        let lc = pyin::arr1::<U8>(lcls, "species_groups: lcls", n)?;
+        let k = pyin::arr1::<I64>(koppen, "species_groups: koppen", n)?;
+        let z = pyin::arr1::<F64>(elev, "species_groups: elev", n)?;
+        let he = pyin::flag(has_elev, "species_groups: has_elev")?;
+        let ub = pyin::arr1::<F64>(u_broad, "species_groups: u_broad", n)?;
+        let uc = pyin::arr1::<F64>(u_conifer, "species_groups: u_conifer", n)?;
+        let us = pyin::arr1::<F64>(u_snag, "species_groups: u_snag", n)?;
+        let up = pyin::arr1::<F64>(u_palm, "species_groups: u_palm", n)?;
+        let ua = pyin::arr1::<F64>(u_alt, "species_groups: u_alt", n)?;
+        let ust = pyin::arr1_opt::<F64>(u_stand, "species_groups: u_stand", n)?;
+        let er = pyin::arr1::<I64>(eco_raw, "species_groups: eco_raw", n)?;
+        let ec = pyin::arr1::<I64>(eco, "species_groups: eco", n)?;
+        let bi = pyin::arr1::<I64>(bio, "species_groups: bio", n)?;
+        let re = pyin::arr1::<I64>(realm, "species_groups: realm", n)?;
+        let cg = pyin::arr1::<F64>(conifer_grid, "species_groups: conifer_grid", n)?;
+        let tg = pyin::arr2(treegenus, "species_groups: treegenus", g.len())?;
+        let evb = pyin::arr1::<F64>(evergreen, "species_groups: evergreen", n)?;
+        pyin::callable(sea, "species_groups: sea")?;
+        let sets = pyin::id_sets::<4>(eco_sets, "species_groups: eco_sets")?;
+        // A2: copy everything (fallible)
+        Ok(GroupsIn {
+            g: g.copy("species_groups: group")?,
+            h: h.copy("species_groups: height")?,
+            la: la.copy("species_groups: lat")?,
+            lo: lo.copy("species_groups: lon")?,
+            lc: lc.copy("species_groups: lcls")?,
+            k: k.copy("species_groups: koppen")?,
+            z_in: z.copy("species_groups: elev")?,
+            has_elev: he,
+            ub: ub.copy("species_groups: u_broad")?,
+            uc: uc.copy("species_groups: u_conifer")?,
+            us: us.copy("species_groups: u_snag")?,
+            up: up.copy("species_groups: u_palm")?,
+            ua: ua.copy("species_groups: u_alt")?,
+            ustand: match ust {
+                Some(r) => Some(r.copy("species_groups: u_stand")?),
+                None => None,
+            },
+            eco_r: er.copy("species_groups: eco_raw")?,
+            ec: ec.copy("species_groups: eco")?,
+            bi: bi.copy("species_groups: bio")?,
+            re: re.copy("species_groups: realm")?,
+            cg: cg.copy("species_groups: conifer_grid")?,
+            tg: tg.copy("species_groups: treegenus")?,
+            evb: evb.copy("species_groups: evergreen")?,
+            sets,
+        })
     }
-}
-
-/// An ecoregion ID list (a list or tuple of ints, at most MAX_ECO_IDS).
-fn id_list(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Vec<i64>> {
-    bounded_items(obj, MAX_ECO_IDS, what)?.iter().map(|v| v.extract::<i64>()).collect()
-}
-
-/// species_groups' sea callback: the sea within the rings of deg (vegetation._sea_within), per point.
-fn call_sea(sea: &Bound<'_, PyAny>, py: Python<'_>, lat: &[f64], lon: &[f64], deg: f64) -> PyResult<Vec<bool>> {
-    let la = PyArray1::from_vec(py, lat.to_vec());
-    let lo = PyArray1::from_vec(py, lon.to_vec());
-    let r = sea.call1((la, lo, deg))?;
-    let s = own_bool(r.cast::<PyArray1<bool>>()?)?;
-    if s.len() != lat.len() {
-        return Err(PyValueError::new_err("species_groups: the sea callback returned a wrong length"));
-    }
-    Ok(s)
 }
 
 /// The groups of the trees (the arrays of vegetation.species_groups; see the module's notes for the lookups).
@@ -656,73 +703,40 @@ fn call_sea(sea: &Bound<'_, PyAny>, py: Python<'_>, lat: &[f64], lon: &[f64], de
 #[pyo3(signature = (group, height, lat, lon, lcls, koppen, elev, has_elev, u_broad, u_conifer, u_snag, u_palm,
                     u_alt, u_stand, eco_raw, eco, bio, realm, conifer_grid, treegenus, evergreen, eco_sets, sea))]
 #[allow(clippy::too_many_arguments)]
-fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height: Bound<'py, PyArray1<f64>>,
-                       lat: Bound<'py, PyArray1<f64>>, lon: Bound<'py, PyArray1<f64>>,
-                       lcls: Bound<'py, PyArray1<u8>>, koppen: Bound<'py, PyArray1<i64>>,
-                       elev: Bound<'py, PyArray1<f64>>, has_elev: bool,
-                       u_broad: Bound<'py, PyArray1<f64>>, u_conifer: Bound<'py, PyArray1<f64>>,
-                       u_snag: Bound<'py, PyArray1<f64>>, u_palm: Bound<'py, PyArray1<f64>>,
-                       u_alt: Bound<'py, PyArray1<f64>>, u_stand: Option<Bound<'py, PyArray1<f64>>>,
-                       eco_raw: Bound<'py, PyArray1<i64>>, eco: Bound<'py, PyArray1<i64>>,
-                       bio: Bound<'py, PyArray1<i64>>, realm: Bound<'py, PyArray1<i64>>,
-                       conifer_grid: Bound<'py, PyArray1<f64>>, treegenus: Bound<'py, PyArray2<f64>>,
-                       evergreen: Bound<'py, PyArray1<f64>>, eco_sets: Bound<'py, PyAny>,
-                       sea: Bound<'py, PyAny>)
+fn species_groups<'py>(py: Python<'py>, group: &Bound<'py, PyAny>, height: &Bound<'py, PyAny>,
+                       lat: &Bound<'py, PyAny>, lon: &Bound<'py, PyAny>, lcls: &Bound<'py, PyAny>,
+                       koppen: &Bound<'py, PyAny>, elev: &Bound<'py, PyAny>, has_elev: &Bound<'py, PyAny>,
+                       u_broad: &Bound<'py, PyAny>, u_conifer: &Bound<'py, PyAny>, u_snag: &Bound<'py, PyAny>,
+                       u_palm: &Bound<'py, PyAny>, u_alt: &Bound<'py, PyAny>, u_stand: Option<&Bound<'py, PyAny>>,
+                       eco_raw: &Bound<'py, PyAny>, eco: &Bound<'py, PyAny>, bio: &Bound<'py, PyAny>,
+                       realm: &Bound<'py, PyAny>, conifer_grid: &Bound<'py, PyAny>, treegenus: &Bound<'py, PyAny>,
+                       evergreen: &Bound<'py, PyAny>, eco_sets: &Bound<'py, PyAny>, sea: &Bound<'py, PyAny>)
                        -> PyResult<Bound<'py, PyArray1<u8>>> {
-    // (every input owned before the sea callback runs: the module's notes)
-    let g0 = own(&group)?;
+    let inp = GroupsIn::snapshot(group, height, lat, lon, lcls, koppen, elev, has_elev, u_broad, u_conifer, u_snag,
+                                 u_palm, u_alt, u_stand, eco_raw, eco, bio, realm, conifer_grid, treegenus, evergreen,
+                                 eco_sets, sea)?;
+    // (the sea adapter: the points moved in; the reply validated as an input, then copied, no Python between)
+    let mut sea_fn = |la: Vec<f64>, lo: Vec<f64>, deg: f64| -> PyResult<Vec<bool>> {
+        let want = la.len();
+        let r = sea.call1((PyArray1::from_vec(py, la), PyArray1::from_vec(py, lo), deg))?;
+        pyin::arr1::<Bool>(&r, SEA_REPLY, Len::Exactly(want))?.copy(SEA_REPLY)
+    };
+    let g = species_groups_kernel(inp, &mut sea_fn)?;
+    Ok(PyArray1::from_vec(py, g))
+}
+
+/// species_groups' rules on owned inputs; sea(lat, lon, deg): the sea within the rings of deg per point.
+fn species_groups_kernel(inp: GroupsIn, sea: &mut dyn FnMut(Vec<f64>, Vec<f64>, f64) -> PyResult<Vec<bool>>)
+    -> PyResult<Vec<u8>> {
+    let GroupsIn { g: g0, h, la, lo, lc, k, z_in, has_elev, ub, uc, us, up, ua, ustand: ustand_v, eco_r, ec, bi, re,
+                   cg, tg, evb, sets: eco_sets } = inp;
     let n = g0.len();
-    let check = |len: usize| -> PyResult<()> {
-        if len != n {
-            return Err(PyValueError::new_err("species_groups: the arrays differ in length"));
-        }
-        Ok(())
-    };
-    let h = own(&height)?;
-    let la = own(&lat)?;
-    let lo = own(&lon)?;
-    let lc = own(&lcls)?;
-    let k = own(&koppen)?;
-    let z_in = own(&elev)?;
-    let ub = own(&u_broad)?;
-    let uc = own(&u_conifer)?;
-    let us = own(&u_snag)?;
-    let up = own(&u_palm)?;
-    let ua = own(&u_alt)?;
-    let ustand_v = match &u_stand {
-        Some(a) => Some(own(a)?),
-        None => None,
-    };
     let ustand = ustand_v.as_deref();
-    let eco_r = own(&eco_raw)?;
-    let ec = own(&eco)?;
-    let bi = own(&bio)?;
-    let re = own(&realm)?;
-    let cg = own(&conifer_grid)?;
-    let (tg, tg_shape) = own2(&treegenus)?;
-    let evb = own(&evergreen)?;
-    for len in [h.len(), la.len(), lo.len(), lc.len(), k.len(), z_in.len(), ub.len(), uc.len(), us.len(),
-                up.len(), ua.len(), eco_r.len(), ec.len(), bi.len(), re.len(), cg.len(), evb.len()] {
-        check(len)?;
-    }
-    if !genus_shape_ok(&tg_shape, n) {
-        return Err(PyValueError::new_err("species_groups: treegenus is not (n, 7)"));
-    }
-    if let Some(s) = ustand {
-        check(s.len())?;
-    }
-    let eco_sets: Vec<Vec<i64>> = {
-        let sets = bounded_items(&eco_sets, 4, "species_groups: eco_sets")?;
-        if sets.len() != 4 {
-            return Err(PyValueError::new_err("species_groups: eco_sets needs four ID lists"));
-        }
-        sets.iter().map(|s| id_list(s, "species_groups: an eco_sets list")).collect::<PyResult<_>>()?
-    };
     let zeros;
     let z: &[f64] = if has_elev {
         &z_in
     } else {
-        zeros = vec![0.0f64; n];
+        zeros = try_vec(n, 0.0f64)?;
         &zeros
     };
     let c = Ctx {
@@ -730,9 +744,9 @@ fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height:
         sets: &eco_sets,
     };
     // ---- pass 1: Eurasia's and North America's species, the broadleaves, the rainforests, the sparse palms
-    let mut g: Vec<u8> = g0.to_vec();
-    let mut ea_v = vec![false; n];
-    let mut na_v = vec![false; n];
+    let mut g: Vec<u8> = g0;
+    let mut ea_v = try_vec(n, false)?;
+    let mut na_v = try_vec(n, false)?;
     for i in 0..n {
         let (lat_i, lon_i) = (la[i], lo[i]);
         let ea = in_box(lat_i, lon_i, EURASIA_BOX);
@@ -833,27 +847,24 @@ fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height:
     }
 
     // ---- the warm towns' palms: the candidates (on pass 1's groups); their sea flags on _on_grid's grid
-    let mut cand = vec![false; n];
-    let mut ci_idx: Vec<usize> = Vec::new();
+    let mut cand = try_vec(n, false)?;
     for i in 0..n {
-        let cd = !na_v[i] && la[i].abs() >= 23.5 && inu(g[i], &PALM_FROM);
-        cand[i] = cd;
-        if cd && inl(k[i], &[8, 4, 6, 14]) {
-            ci_idx.push(i);
-        }
+        cand[i] = !na_v[i] && la[i].abs() >= 23.5 && inu(g[i], &PALM_FROM);
     }
-    let mut fit = vec![0.0f64; n];
+    let ci_idx = try_from_iter(n, (0..n).filter(|&i| cand[i] && inl(k[i], &[8, 4, 6, 14])))?;
+    let mut fit = try_vec(n, 0.0f64)?;
     if !ci_idx.is_empty() {
-        let rest_idx: Vec<usize> = ci_idx.iter().copied().filter(|&i| !inl(k[i], &K_DRY_PALMS)).collect();
-        let mut coast = vec![false; n];
-        let mut part = vec![false; n];
+        let rest_idx = try_from_iter(ci_idx.len(), ci_idx.iter().copied().filter(|&i| !inl(k[i], &K_DRY_PALMS)))?;
+        let mut coast = try_vec(n, false)?;
+        let mut part = try_vec(n, false)?;
         if !rest_idx.is_empty() {
-            let rl: Vec<f64> = rest_idx.iter().map(|&i| la[i]).collect();
-            let ro: Vec<f64> = rest_idx.iter().map(|&i| lo[i]).collect();
-            let mut f_c = |a: &[f64], b: &[f64]| call_sea(&sea, py, a, b, PALM_COAST_DEG);
-            let cz = on_grid_points(&rl, &ro, &mut f_c)?;
-            let mut f_p = |a: &[f64], b: &[f64]| call_sea(&sea, py, a, b, PALM_INLAND_DEG);
-            let pz = on_grid_points(&rl, &ro, &mut f_p)?;
+            let m = rest_idx.len();
+            let rl = try_from_iter(m, rest_idx.iter().map(|&i| la[i]))?;
+            let ro = try_from_iter(m, rest_idx.iter().map(|&i| lo[i]))?;
+            let cz = on_grid_points(&rl, &ro, &mut |a: Vec<f64>, b: Vec<f64>| sea(a, b, PALM_COAST_DEG))?;
+            reply_len(cz.len(), m, SEA_REPLY)?;
+            let pz = on_grid_points(&rl, &ro, &mut |a: Vec<f64>, b: Vec<f64>| sea(a, b, PALM_INLAND_DEG))?;
+            reply_len(pz.len(), m, SEA_REPLY)?;
             for (j, &i) in rest_idx.iter().enumerate() {
                 coast[i] = cz[j];
                 part[i] = pz[j];
@@ -865,7 +876,7 @@ fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height:
     }
 
     // ---- pass 2: the dry palms, the juniper steppes, the redwoods, the biomes
-    let mut eucand = vec![false; n];
+    let mut eucand = try_vec(n, false)?;
     for i in 0..n {
         let mut gi = g[i];
         if cand[i] {
@@ -902,15 +913,19 @@ fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height:
         }
     }
 
-    // the eucalypts' sea flags: pointwise on their candidates
-    let mut sea8 = vec![false; n];
-    let mut sea16 = vec![false; n];
+    // the eucalypts' sea flags: pointwise on their candidates (each call its own copy of the points: a callback may
+    // keep or change the arrays it was handed)
+    let mut sea8 = try_vec(n, false)?;
+    let mut sea16 = try_vec(n, false)?;
     if eucand.iter().any(|&b| b) {
-        let idx: Vec<usize> = (0..n).filter(|&i| eucand[i]).collect();
-        let el: Vec<f64> = idx.iter().map(|&i| la[i]).collect();
-        let eo: Vec<f64> = idx.iter().map(|&i| lo[i]).collect();
-        let s8 = call_sea(&sea, py, &el, &eo, EUC_SEA_DEG.0)?;
-        let s16 = call_sea(&sea, py, &el, &eo, EUC_SEA_DEG.1)?;
+        let idx = try_from_iter(n, (0..n).filter(|&i| eucand[i]))?;
+        let m = idx.len();
+        let s8 = sea(try_from_iter(m, idx.iter().map(|&i| la[i]))?, try_from_iter(m, idx.iter().map(|&i| lo[i]))?,
+                     EUC_SEA_DEG.0)?;
+        reply_len(s8.len(), m, SEA_REPLY)?;
+        let s16 = sea(try_from_iter(m, idx.iter().map(|&i| la[i]))?, try_from_iter(m, idx.iter().map(|&i| lo[i]))?,
+                      EUC_SEA_DEG.1)?;
+        reply_len(s16.len(), m, SEA_REPLY)?;
         for (j, &i) in idx.iter().enumerate() {
             sea8[i] = s8[j];
             sea16[i] = s16[j];
@@ -944,60 +959,70 @@ fn species_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height:
         }
         g[i] = gi;
     }
-    Ok(PyArray1::from_vec(py, g))
+    Ok(g)
 }
 
 /// vegetation.conifer_odds: the chance of a conifer per tree (the mean weight kept to the share). The mean is the
 /// batch's: the batch must be one cell's whole top list (its only caller, slice D; asserted in that caller's test), so
 /// unlike the other kernels a tree's odds depend on the trees with it (the take-plan's accepted exception; Codex slice B
-/// r1: alone 0.5, among 9,999 trees 12 m tall 0.293).
+/// r1: alone 0.5, among 9,999 trees 12 m tall 0.293). Over SPECIES_MAX_BATCH trees is a ValueError, never a split.
 #[pyfunction]
 #[pyo3(signature = (share, height, is_tree=None))]
-fn conifer_odds<'py>(py: Python<'py>, share: Bound<'py, PyArray1<f64>>, height: Bound<'py, PyArray1<f64>>,
-                     is_tree: Option<Bound<'py, PyArray1<bool>>>) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let s = own(&share)?;
-    let hgt = own(&height)?;
-    if s.len() != hgt.len() {
-        return Err(PyValueError::new_err("conifer_odds: the arrays differ in length"));
-    }
-    let w: Vec<f64> = hgt.iter().map(|&v| clip(v / CONIFER_TILT_H, CONIFER_TILT.0, CONIFER_TILT.1)).collect();
-    let wt: Vec<f64> = match &is_tree {
-        None => w.clone(),
+fn conifer_odds<'py>(py: Python<'py>, share: &Bound<'py, PyAny>, height: &Bound<'py, PyAny>,
+                     is_tree: Option<&Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    // A1
+    let s = pyin::arr1::<F64>(share, "conifer_odds: share", Len::First)?;
+    let n = Len::Exactly(s.len());
+    let h = pyin::arr1::<F64>(height, "conifer_odds: height", n)?;
+    let t = pyin::arr1_opt::<Bool>(is_tree, "conifer_odds: is_tree", n)?;
+    // A2
+    let s = s.copy("conifer_odds: share")?;
+    let hgt = h.copy("conifer_odds: height")?;
+    let t = match t {
+        Some(r) => Some(r.copy("conifer_odds: is_tree")?),
+        None => None,
+    };
+    Ok(PyArray1::from_vec(py, conifer_odds_kernel(s, hgt, t)?))
+}
+
+fn conifer_odds_kernel(s: Vec<f64>, hgt: Vec<f64>, is_tree: Option<Vec<bool>>) -> PyResult<Vec<f64>> {
+    let n = hgt.len();
+    let w = try_from_iter(n, hgt.iter().map(|&v| clip(v / CONIFER_TILT_H, CONIFER_TILT.0, CONIFER_TILT.1)))?;
+    let picked;
+    let wt: &[f64] = match &is_tree {
+        None => &w,
         Some(t) => {
-            let t = own_bool(t)?;
-            if t.len() != w.len() {
-                return Err(PyValueError::new_err("conifer_odds: is_tree differs in length"));
-            }
-            w.iter().zip(&t).filter(|(_, &b)| b).map(|(&v, _)| v).collect()
+            picked = try_from_iter(n, w.iter().zip(t).filter(|(_, &b)| b).map(|(&v, _)| v))?;
+            &picked
         }
     };
-    let mean = if wt.is_empty() { 1.0 } else { fsum(&wt) / wt.len() as f64 };
-    let out: Vec<f64> = s
-        .iter()
-        .zip(&w)
-        .map(|(&sh, &wi)| {
-            let share = clip(sh, 0.0, 1.0);
-            let a = wi / mean;
-            1.0 - libm::pow(1.0 - share, a)
-        })
-        .collect();
-    Ok(PyArray1::from_vec(py, out))
+    let mean = if wt.is_empty() { 1.0 } else { fsum(wt)? / wt.len() as f64 };
+    try_from_iter(n, s.iter().zip(&w).map(|(&sh, &wi)| {
+        let share = clip(sh, 0.0, 1.0);
+        let a = wi / mean;
+        1.0 - libm::pow(1.0 - share, a)
+    }))
 }
 
 /// vegetation.veteran_oaks: the forest's oaks and broadleaves VETERAN_H tall where the canopy is loose.
 #[pyfunction]
-fn veteran_oaks<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height: Bound<'py, PyArray1<f64>>,
-                     lat: Bound<'py, PyArray1<f64>>, lcls: Bound<'py, PyArray1<u8>>,
-                     cover: Bound<'py, PyArray1<f64>>, u: Bound<'py, PyArray1<f64>>)
+fn veteran_oaks<'py>(py: Python<'py>, group: &Bound<'py, PyAny>, height: &Bound<'py, PyAny>, lat: &Bound<'py, PyAny>,
+                     lcls: &Bound<'py, PyAny>, cover: &Bound<'py, PyAny>, u: &Bound<'py, PyAny>)
                      -> PyResult<Bound<'py, PyArray1<u8>>> {
-    let g0 = own(&group)?;
-    let (h, la, lc, cv, uu) = (own(&height)?, own(&lat)?, own(&lcls)?, own(&cover)?, own(&u)?);
-    let n = g0.len();
-    if [h.len(), la.len(), lc.len(), cv.len(), uu.len()].iter().any(|&l| l != n) {
-        return Err(PyValueError::new_err("veteran_oaks: the arrays differ in length"));
-    }
-    let mut g = g0.to_vec();
-    for i in 0..n {
+    // A1
+    let g = pyin::arr1::<U8>(group, "veteran_oaks: group", Len::First)?;
+    let n = Len::Exactly(g.len());
+    let h = pyin::arr1::<F64>(height, "veteran_oaks: height", n)?;
+    let la = pyin::arr1::<F64>(lat, "veteran_oaks: lat", n)?;
+    let lc = pyin::arr1::<U8>(lcls, "veteran_oaks: lcls", n)?;
+    let cv = pyin::arr1::<F64>(cover, "veteran_oaks: cover", n)?;
+    let uu = pyin::arr1::<F64>(u, "veteran_oaks: u", n)?;
+    // A2
+    let mut g = g.copy("veteran_oaks: group")?;
+    let (h, la, lc) = (h.copy("veteran_oaks: height")?, la.copy("veteran_oaks: lat")?, lc.copy("veteran_oaks: lcls")?);
+    let (cv, uu) = (cv.copy("veteran_oaks: cover")?, uu.copy("veteran_oaks: u")?);
+    // B
+    for i in 0..g.len() {
         let a = la[i].abs();
         if inu(g[i], &[OAK, DEC]) && lc[i] == WC_TREE && h[i] >= VETERAN_H.0 && h[i] <= VETERAN_H.1
             && a >= VETERAN_LAT.0 && a <= VETERAN_LAT.1 && cv[i] < VETERAN_COVER && uu[i] < VETERAN_SHARE {
@@ -1009,14 +1034,15 @@ fn veteran_oaks<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, height: B
 
 /// vegetation.open_groups: the trees in the open in their _open twins.
 #[pyfunction]
-fn open_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, open_: Bound<'py, PyArray1<bool>>)
+fn open_groups<'py>(py: Python<'py>, group: &Bound<'py, PyAny>, open_: &Bound<'py, PyAny>)
                     -> PyResult<Bound<'py, PyArray1<u8>>> {
-    let g0 = own(&group)?;
-    let o = own_bool(&open_)?;
-    if o.len() != g0.len() {
-        return Err(PyValueError::new_err("open_groups: the arrays differ in length"));
-    }
-    let mut g = g0;
+    // A1
+    let g = pyin::arr1::<U8>(group, "open_groups: group", Len::First)?;
+    let o = pyin::arr1::<Bool>(open_, "open_groups: open_", Len::Exactly(g.len()))?;
+    // A2
+    let mut g = g.copy("open_groups: group")?;
+    let o = o.copy("open_groups: open_")?;
+    // B
     for i in 0..g.len() {
         if o[i] {
             if let Some(&(_, b)) = OPEN_FROM.iter().find(|(a, _)| *a == g[i]) {
@@ -1030,35 +1056,47 @@ fn open_groups<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, open_: Bou
 /// vegetation.coast_palms: the shore's broadleaves in the tropics' climates palms at COAST_PALM_SHARE. koppen: the
 /// Koppen class of the points (a callback: climate.koppen_many, read on the candidates only).
 #[pyfunction]
-fn coast_palms<'py>(py: Python<'py>, group: Bound<'py, PyArray1<u8>>, lat: Bound<'py, PyArray1<f64>>,
-                    lon: Bound<'py, PyArray1<f64>>, lcls: Bound<'py, PyArray1<u8>>,
-                    coast: Bound<'py, PyArray1<bool>>, u: Bound<'py, PyArray1<f64>>,
-                    koppen: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray1<u8>>> {
-    // (every input owned before the koppen callback runs: the module's notes)
-    let g0 = own(&group)?;
-    let (la, lo, lc, cs, uu) = (own(&lat)?, own(&lon)?, own(&lcls)?, own_bool(&coast)?, own(&u)?);
-    let n = g0.len();
-    if [la.len(), lo.len(), lc.len(), cs.len(), uu.len()].iter().any(|&l| l != n) {
-        return Err(PyValueError::new_err("coast_palms: the arrays differ in length"));
-    }
-    let mut g = g0.to_vec();
-    let cand: Vec<usize> = (0..n)
-        .filter(|&i| cs[i] && inu(g0[i], &COAST_PALM_FROM) && lc[i] != WC_MANGROVE && lc[i] != WC_BUILT
-            && la[i].abs() < COAST_PALM_M_LAT)
-        .collect();
-    if !cand.is_empty() {
-        let cl: Vec<f64> = cand.iter().map(|&i| la[i]).collect();
-        let co: Vec<f64> = cand.iter().map(|&i| lo[i]).collect();
+fn coast_palms<'py>(py: Python<'py>, group: &Bound<'py, PyAny>, lat: &Bound<'py, PyAny>, lon: &Bound<'py, PyAny>,
+                    lcls: &Bound<'py, PyAny>, coast: &Bound<'py, PyAny>, u: &Bound<'py, PyAny>,
+                    koppen: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray1<u8>>> {
+    // A1
+    let g = pyin::arr1::<U8>(group, "coast_palms: group", Len::First)?;
+    let n = Len::Exactly(g.len());
+    let la = pyin::arr1::<F64>(lat, "coast_palms: lat", n)?;
+    let lo = pyin::arr1::<F64>(lon, "coast_palms: lon", n)?;
+    let lc = pyin::arr1::<U8>(lcls, "coast_palms: lcls", n)?;
+    let cs = pyin::arr1::<Bool>(coast, "coast_palms: coast", n)?;
+    let uu = pyin::arr1::<F64>(u, "coast_palms: u", n)?;
+    pyin::callable(koppen, "coast_palms: koppen")?;
+    // A2
+    let g = g.copy("coast_palms: group")?;
+    let (la, lo, lc) = (la.copy("coast_palms: lat")?, lo.copy("coast_palms: lon")?, lc.copy("coast_palms: lcls")?);
+    let (cs, uu) = (cs.copy("coast_palms: coast")?, uu.copy("coast_palms: u")?);
+    // (the koppen adapter: the points moved in; the reply validated as an input, then copied, no Python between)
+    let mut koppen_fn = |cl: Vec<f64>, co: Vec<f64>| -> PyResult<Vec<i64>> {
+        let want = cl.len();
         let r = koppen.call1((PyArray1::from_vec(py, cl), PyArray1::from_vec(py, co)))?;
-        let kv = own(r.cast::<PyArray1<i64>>()?)?;
-        palms_by_koppen(&mut g, &cand, &kv, &uu).map_err(PyValueError::new_err)?;
-    }
+        pyin::arr1::<I64>(&r, KOPPEN_REPLY, Len::Exactly(want))?.copy(KOPPEN_REPLY)
+    };
+    let g = coast_palms_kernel(g, &la, &lo, &lc, &cs, &uu, &mut koppen_fn)?;
     Ok(PyArray1::from_vec(py, g))
 }
 
-/// species_groups' genus map input: (n, 7) rows of treegenus.py's columns.
-fn genus_shape_ok(shape: &[usize], n: usize) -> bool {
-    shape == [n, 7]     // (per axis: a (7, n) array has 7n items too, its rows misread)
+fn coast_palms_kernel(g: Vec<u8>, la: &[f64], lo: &[f64], lc: &[u8], cs: &[bool], uu: &[f64],
+                      koppen: &mut dyn FnMut(Vec<f64>, Vec<f64>) -> PyResult<Vec<i64>>) -> PyResult<Vec<u8>> {
+    let n = g.len();
+    // (the candidates from the groups on entry: g is not changed before palms_by_koppen)
+    let cand = try_from_iter(n, (0..n).filter(|&i| cs[i] && inu(g[i], &COAST_PALM_FROM) && lc[i] != WC_MANGROVE
+        && lc[i] != WC_BUILT && la[i].abs() < COAST_PALM_M_LAT))?;
+    let mut g = g;
+    if !cand.is_empty() {
+        let m = cand.len();
+        let cl = try_from_iter(m, cand.iter().map(|&i| la[i]))?;
+        let co = try_from_iter(m, cand.iter().map(|&i| lo[i]))?;
+        let kv = koppen(cl, co)?;
+        palms_by_koppen(&mut g, &cand, &kv, uu).map_err(PyValueError::new_err)?;
+    }
+    Ok(g)
 }
 
 /// coast_palms' last step: the candidates (cand, indices into g) whose Koppen class (kv, the callback's reply, one per
@@ -1080,33 +1118,32 @@ fn palms_by_koppen(g: &mut [u8], cand: &[usize], kv: &[i64], uu: &[f64]) -> Resu
 /// own share); north_ids: NORTH_CONIFER_ECO's IDs.
 #[pyfunction]
 #[pyo3(signature = (m, lat, lon, eco_raw, north_ids))]
-fn conifer_share<'py>(py: Python<'py>, m: Bound<'py, PyArray1<f64>>, lat: Bound<'py, PyArray1<f64>>,
-                      lon: Bound<'py, PyArray1<f64>>, eco_raw: Option<Bound<'py, PyArray1<i64>>>,
-                      north_ids: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let (m, la, lo) = (own(&m)?, own(&lat)?, own(&lon)?);
-    let north_ids = id_list(&north_ids, "conifer_share: north_ids")?;
-    if la.len() != m.len() || lo.len() != m.len() {
-        return Err(PyValueError::new_err("conifer_share: m, lat and lon differ in length"));
-    }
-    let eco = match &eco_raw {
-        Some(a) => {
-            let s = own(a)?;
-            if s.len() != m.len() {
-                return Err(PyValueError::new_err("conifer_share: eco_raw's length"));
-            }
-            Some(s)
-        }
+fn conifer_share<'py>(py: Python<'py>, m: &Bound<'py, PyAny>, lat: &Bound<'py, PyAny>, lon: &Bound<'py, PyAny>,
+                      eco_raw: Option<&Bound<'py, PyAny>>, north_ids: &Bound<'py, PyAny>)
+                      -> PyResult<Bound<'py, PyArray1<f64>>> {
+    // A1 (the arrays, then the IDs)
+    let rm = pyin::arr1::<F64>(m, "conifer_share: m", Len::First)?;
+    let n = Len::Exactly(rm.len());
+    let rla = pyin::arr1::<F64>(lat, "conifer_share: lat", n)?;
+    let rlo = pyin::arr1::<F64>(lon, "conifer_share: lon", n)?;
+    let re = pyin::arr1_opt::<I64>(eco_raw, "conifer_share: eco_raw", n)?;
+    let ids = pyin::ids(north_ids, "conifer_share: north_ids")?;
+    // A2
+    let (m, la, lo) = (rm.copy("conifer_share: m")?, rla.copy("conifer_share: lat")?, rlo.copy("conifer_share: lon")?);
+    let eco = match re {
+        Some(r) => Some(r.copy("conifer_share: eco_raw")?),
         None => None,
     };
+    // B
     let eco = eco.as_deref();
-    let out: Vec<f64> = (0..m.len())
-        .map(|i| conifer_share_at(m[i], la[i], lo[i], eco.map(|e| (e[i], north_ids.as_slice()))))
-        .collect();
+    let out = try_from_iter(m.len(), (0..m.len())
+        .map(|i| conifer_share_at(m[i], la[i], lo[i], eco.map(|e| (e[i], &ids[..])))))?;
     Ok(PyArray1::from_vec(py, out))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SPECIES_ABI", 1)?;   // (fast.SPECIES_ABI: these kernels' interface by name; 702 alone cannot say it)
+    m.add("SPECIES_MAX_BATCH", pyin::MAX_BATCH)?;   // (pyin.rs: the most trees one call may carry)
     m.add_function(wrap_pyfunction!(conifer_share, m)?)?;
     m.add_function(wrap_pyfunction!(species_groups, m)?)?;
     m.add_function(wrap_pyfunction!(conifer_odds, m)?)?;
@@ -1125,7 +1162,7 @@ mod tests {
         let mut seen: Vec<(f64, f64)> = Vec::new();
         let got = {
             // (a map that differs inside one MAP_Q cell: the raw point says false, the grid point true)
-            let mut f = |a: &[f64], b: &[f64]| -> PyResult<Vec<bool>> {
+            let mut f = |a: Vec<f64>, b: Vec<f64>| -> PyResult<Vec<bool>> {
                 seen.extend(a.iter().copied().zip(b.iter().copied()));
                 Ok(a.iter().map(|&v| v > 36.4145).collect())
             };
@@ -1145,15 +1182,6 @@ mod tests {
             assert_eq!(got, vec![true; n], "n = {n}");
             assert!(seen.iter().all(|&p| p == q), "n = {n}: read off the grid {:?}", seen[0]);
         }
-    }
-
-    #[test]
-    fn species_genus_shape_checked_per_axis() {
-        assert!(genus_shape_ok(&[14, 7], 14));
-        assert!(genus_shape_ok(&[0, 7], 0));
-        assert!(!genus_shape_ok(&[7, 14], 14), "(7, n): the same count, rows misread");
-        assert!(!genus_shape_ok(&[98, 1], 14));
-        assert!(!genus_shape_ok(&[14, 6], 14));
     }
 
     #[test]

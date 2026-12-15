@@ -40,6 +40,7 @@ mod lidarbc;
 mod polardem;
 mod dmmatmul;
 mod species;
+mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
 mod reach;
 mod devraster;
