@@ -2,8 +2,10 @@
 signal it), ok-last eviction, Windows delete sharing (tq1660 design 2)."""
 import contextlib
 import errno
+import itertools
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -1698,9 +1700,9 @@ class PrunerTest(unittest.TestCase):
                     # each is at a writer's place with a writer's leaf, so it is still listed, but it holds no name a
                     # writer makes, so it counts 0 bytes and its sweep unlinks nothing; the r4 red test expected 8 alone,
                     # too strict: listing them is harmless, counting or deleting their files is what P1 forbids)
-                    self.assertEqual(sorted((n, rel[-1]) for n, rel in asides),
-                                     [(0, "12.1.2.3.old"), (0, "7.1.2.3.old"), (0, "8.1.2.3.old")],
-                                     f"{how}: the asides left hold only foreign files: none counted")
+                    # (design 3: a unit without its ok is not listed: nothing of these is counted or touched)
+                    self.assertEqual(sorted((x[0], x[1][-1]) for x in asides), [],
+                                     f"{how}: the asides left hold only foreign files: none listed")
                 finally:
                     r.close()
                 p.stop.set()
@@ -2023,6 +2025,898 @@ class HostTest(unittest.TestCase):
         finally:
             mapdata.stop_pruner(timeout=1)
             shutil.rmtree(td, ignore_errors=True)
+
+
+# --- tq1660 design 3: the mirror's path grammar (tq1660-grammar.md, amended by tq1660-grammar-review.md C1-C7) -------
+# One positive grammar says what a path under the mirror is (mapdata.classify / child), one rule says which names of a
+# unit go (mapdata.payload); the walk, the eviction, the asides' sweep and the writers all use them. Anything else is
+# FOREIGN: never descended, counted, opened, unlinked or removed.
+D, F = True, False
+_V = f"v{mapdata.VERSION}"
+_B = f"{_V}/overture/2026-11-18.0/roads.10/14/4823"
+
+
+def _put(files, body=b"f" * 100, mt=None):
+    """Each file written (its folders made), its mtime mt when given: [path]."""
+    out = []
+    for f in files:
+        f = Path(f)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(body)
+        if mt is not None:
+            os.utime(f, (mt, mt))
+        out.append(f)
+    return out
+
+
+def _gentries(top, n, nbytes=39000, t0=1000.0, first=0, layer="roads.3"):
+    """n pack entries at real places (_real; <y> first, first + 1, ...), ok mtimes t0, t0 + 10, ...: their folders."""
+    out = []
+    for i in range(n):
+        d = _real(top, str(first + i), layer)
+        d.mkdir(parents=True)
+        (d / mapdata.PACK_FILE).write_bytes(b"x" * nbytes)
+        (d / "ok").write_bytes(PACK_OK.encode("ascii"))
+        os.utime(d / "ok", (t0 + 10 * i, t0 + 10 * i))
+        out.append(d)
+    return out
+
+
+def _glayer_md(td, y="77", release="2025-01-22.0"):
+    """A MapData stand-in (cache_dir td), a layer file at a real place and its mirror folder."""
+    md = object.__new__(mapdata.MapData)
+    md.cache_dir = td
+    lay = os.path.join(td, "mapdata", _V, "overture", release, "roads.3", "14", "4823", f"{y}.npz")
+    os.makedirs(os.path.dirname(lay), exist_ok=True)
+    with open(lay, "wb") as f:
+        f.write(b"x")
+    return md, lay, Path(md._mirror_dir(lay))
+
+
+def _small_arrays():
+    import numpy as np
+    return {"provenance": np.array([1], np.int32), "z": np.arange(1000, dtype=np.int32)}
+
+
+def _c(rel, is_dir):
+    return mapdata.classify(tuple(rel.split("/")), is_dir)
+
+
+class _GrammarBase(unittest.TestCase):
+    def setUp(self):
+        mapdata._signal_reset()
+        self.td = os.path.realpath(tempfile.mkdtemp())
+        self.mroot = Path(self.td) / "mapdata-mirror"
+        self.mroot.mkdir()
+        self.mb = mock.patch.object(mapdata, "MIRROR_MB", 0.10)
+        self.mb.start()
+        self.auto = mock.patch.object(mapdata, "AUTO_PRUNE", False, create=True)
+        self.auto.start()
+
+    def tearDown(self):
+        mapdata.stop_pruner(timeout=1)
+        self.auto.stop()
+        self.mb.stop()
+        for dp, dns, fns in os.walk(self.td):       # (an unreadable ok a test left)
+            for n in fns:
+                try:
+                    os.chmod(os.path.join(dp, n), 0o644, follow_symlinks=False)
+                except (OSError, NotImplementedError):
+                    pass
+        shutil.rmtree(self.td, ignore_errors=True)
+        mapdata._signal_reset()
+
+    def _fresh(self, how="real"):
+        """An empty mirror root: 'real' (td/mapdata-mirror) or 'linked' (td/mapdata-mirror -> td/sd, an SD card):
+        the folder its files go in."""
+        if os.path.islink(self.mroot):
+            os.remove(self.mroot)
+        shutil.rmtree(self.mroot, ignore_errors=True)
+        sd = Path(self.td) / "sd"
+        shutil.rmtree(sd, ignore_errors=True)
+        if how == "linked":
+            sd.mkdir()
+            os.symlink(sd, self.mroot)
+            return sd
+        self.mroot.mkdir()
+        return self.mroot
+
+    def _combos(self):
+        roots = ["real"] + (["linked"] if os.name != "nt" else [])
+        for how, (via, ctx) in itertools.product(roots, _paths()):
+            yield how, via, ctx
+
+    def _walk(self):
+        r = mapdata._Root(self.td)
+        r.ready()
+        try:
+            return mapdata._walk_mirror(r)
+        finally:
+            r.close()
+
+    @contextlib.contextmanager
+    def _after_lstat(self, path, fn):
+        """fn() once, right after the first os.stat / os.lstat of path (through a descriptor or by path) returned."""
+        real_stat, real_lstat, done = os.stat, os.lstat, []
+        path = os.fspath(path)
+
+        def after(p, kw):
+            if done or isinstance(p, int):
+                return
+            try:
+                t = _target(p, kw.get("dir_fd"))
+            except (OSError, TypeError):
+                return
+            if t == path:
+                done.append(1)
+                with mock.patch("os.stat", real_stat), mock.patch("os.lstat", real_lstat):
+                    fn()
+
+        def st(p, *a, **kw):
+            r = real_stat(p, *a, **kw)
+            after(p, kw)
+            return r
+
+        def lst(p, *a, **kw):
+            r = real_lstat(p, *a, **kw)
+            after(p, kw)
+            return r
+        with mock.patch("os.stat", side_effect=st), mock.patch("os.lstat", side_effect=lst):
+            yield done
+
+
+class GrammarWitnessTest(_GrammarBase):
+    """Codex r5's witnesses (tq507/codex-1660-r5.final) and the review's test gaps (tq1660-grammar-review.md (7))."""
+
+    def test_w2_r5_p1a_backup_entry_over_the_cap_kept(self):
+        # (r5 P1a: the walk took any folder holding 'ok' at any depth for an entry: a user's backup beside the
+        # mirror's tree was evicted once the mirror went over its cap)
+        for how, via, ctx in self._combos():
+            with self.subTest(how=how, via=via), ctx:
+                top = self._fresh(how)
+                b = top / "photos.2026.12.14.old"
+                keep = _put([b / mapdata.PACK_FILE, b / "ok", b / "originals" / "photo.jpg"], mt=500)
+                dirs = _gentries(top, 3)            # (117 KB, over the 100 KB cap; all newer than the backup)
+                mapdata.prune_mirror(self.td)
+                for f in keep:
+                    self.assertTrue(f.exists(), f"{f.relative_to(top)} kept")
+                self.assertEqual([d.exists() for d in dirs], [False, True, True], "the oldest entry evicted: 78 KB")
+
+    def test_w3_r5_p1a_tree_inside_a_real_aside_kept(self):
+        # (r5 P1a': a folder in a genuine aside, holding ok and pack.bin, was walked as an entry and evicted)
+        for how, via, ctx in self._combos():
+            with self.subTest(how=how, via=via), ctx:
+                top = self._fresh(how)
+                a = _real(top, "12.1.2.3.old")
+                own = _put([a / mapdata.PACK_FILE], mt=600) + _put([a / "ok"], PACK_OK.encode(), mt=600)
+                keep = (_put([a / "originals" / mapdata.PACK_FILE], mt=500)
+                        + _put([a / "originals" / "ok"], PACK_OK.encode(), mt=500))
+                dirs = _gentries(top, 3)
+                mapdata.prune_mirror(self.td)
+                for f in keep:
+                    self.assertTrue(f.exists(), f"{f.relative_to(top)} kept")
+                for f in own:
+                    self.assertFalse(f.exists(), f"{f.relative_to(top)}: the aside's own names went")
+                self.assertEqual([d.exists() for d in dirs], [False, True, True])
+
+    def test_w4_r5_p1b_leaf_under_a_foreign_source_neither_counted_nor_removed(self):
+        # (r5 P1b: _aside_at checked depth and numbers, never the source, release or layer)
+        for how, via, ctx in self._combos():
+            with self.subTest(how=how, via=via), ctx:
+                top = self._fresh(how)
+                f = _put([top / _V / "photos" / "album" / "raw" / "2026" / "12" / "14.1.2.3.old" / "survey.npy"],
+                         b"s" * 600)[0]
+                self.assertEqual(self._walk()[2], 0, "nothing counted")
+                mapdata.prune_mirror(self.td)
+                self.assertTrue(f.exists())
+
+    def test_w5_r5_p2a_stray_npy_beside_a_republished_pack_kept(self):
+        # (r5 P2a: pass 1 took the aside's pack.bin and ok; pass 2 read the folder as legacy (no pack.bin listed) and
+        # unlinked the stray .npy: legacy is what the marker says, never the listing)
+        with mock.patch.object(mapdata, "MIRROR_MB", 10.0):
+            for via, ctx in _paths():
+                with self.subTest(via), ctx:
+                    self._fresh()
+                    shutil.rmtree(Path(self.td) / "mapdata", ignore_errors=True)
+                    md, lay, d = _glayer_md(self.td)
+                    md._mirrored(None, "dem", lay, _small_arrays())
+                    self.assertTrue((d / mapdata.PACK_FILE).exists(), "published")
+                    (d / "stray.npy").write_bytes(b"s" * 600)
+                    md._repack(str(d), md._stamp(lay), _small_arrays())
+                    asides = _asides(d)
+                    self.assertEqual(len(asides), 1, "the republish moved the old folder aside")
+                    a = d.parent / asides[0]
+                    for k in range(2):
+                        mapdata.prune_mirror(self.td)
+                        self.assertTrue((a / "stray.npy").exists(), f"pass {k + 1}: the stray .npy kept")
+                    self.assertFalse((a / "ok").exists() or (a / mapdata.PACK_FILE).exists(), "the aside's own went")
+                    self.assertEqual(sum(x[0] for x in self._walk()[1] if x[1][-1] == a.name), 0, "counted 0")
+                    self.assertTrue((d / "ok").exists() and (d / mapdata.PACK_FILE).exists(), "the entry kept")
+
+    def test_w6_r5_p2b_other_pruner_evicts_between_lstat_and_marker_read(self):
+        # (r5 P2b: B listed and lstat'd the oldest entry, A evicted it whole, B's open of 'ok' met ENOENT, called it
+        # skipped and evicted the second: 39 KB left. ENOENT on ok = gone: its walked bytes subtracted)
+        for via, ctx in _paths():
+            with self.subTest(via), ctx:
+                top = self._fresh()
+                dirs = _gentries(top, 3)
+                ra, rb = mapdata._Root(self.td), mapdata._Root(self.td)
+                ra.ready(), rb.ready()
+                got_a = []
+                try:
+                    wa, wb = mapdata._walk_mirror(ra), mapdata._walk_mirror(rb)
+                    with self._after_lstat(dirs[0] / "ok", lambda: got_a.append(mapdata._pass(ra, walked=wa))) as hit:
+                        got_b = mapdata._pass(rb, walked=wb)
+                finally:
+                    ra.close(), rb.close()
+                self.assertEqual(hit, [1], "A ran between B's lstat of the ok and its read")
+                self.assertEqual([d.exists() for d in dirs], [False, True, True], "78 KB left, not 39")
+                self.assertTrue(got_a[0][1] and got_b[1], "both passes complete")
+
+    # --- the review's test gaps (7) -----------------------------------------------------------------------------------
+    def test_c1_damaged_ok_beside_pack_bin_takes_the_pack_with_it(self):
+        # (review risk 1: a zero-length or garbage ok (power loss: nothing fsynced) beside pack.bin; the pack must go
+        # with its ok, else it is stranded for good: no marker, never counted again)
+        for body in (b"", b"\x00\xff garbage", b"123 456\n", b"123 456\r\n"):
+            for via, ctx in _paths():
+                with self.subTest(body=body, via=via), ctx:
+                    top = self._fresh()
+                    dirs = _gentries(top, 3)
+                    (dirs[0] / "ok").write_bytes(body)
+                    os.utime(dirs[0] / "ok", (1000, 1000))
+                    mapdata.prune_mirror(self.td)
+                    self.assertFalse(dirs[0].exists(), "an entry: pack.bin went with its damaged ok")
+                    top = self._fresh()
+                    a = _real(top, "9.1.2.3.old")
+                    _put([a / mapdata.PACK_FILE], b"p" * 5000)
+                    _put([a / "ok"], body)
+                    mapdata.prune_mirror(self.td)
+                    self.assertFalse(a.exists(), "an aside: the same")
+
+    def test_c2_base_layers_written_with_pmt_base_pruned_without(self):
+        # (review risk 3: the grammar must not depend on the process's environment: BNGE_PMT_BASE=1 at write, off at
+        # prune)
+        base = mapdata.pmtiles.BASE_LAYERS
+        with mock.patch.object(mapdata.pmtiles, "LAYERS", tuple(x for x in mapdata.pmtiles.LAYERS if x not in base)):
+            dirs = []
+            for i, layer in enumerate(base):
+                d = self.mroot / _V / f"overture-pmt{mapdata.pmtiles.FORMAT}" / "2026-11-18.0" / layer / "14" / "1" / str(i)
+                _put([d / mapdata.PACK_FILE], b"x" * 39000)
+                _put([d / "ok"], PACK_OK.encode(), mt=1000 + i)
+                dirs.append(d)
+            self.assertEqual(self._walk()[2], 3 * (39000 + len(PACK_OK)), "counted")
+            mapdata.prune_mirror(self.td)
+            self.assertEqual([d.exists() for d in dirs], [False, True, True])
+
+    def test_c3_stale_tmp_swept_fresh_tmp_and_foreign_kept(self):
+        # (review (1)b: a writer killed before its publish leaves its tmp for good; one older than 24 h holding only a
+        # writer's names is swept as an aside: TMP names are the writers' own, a live writer holds one for seconds)
+        old = time.time() - 25 * 3600
+        for via, ctx in _paths():
+            with self.subTest(via), ctx:
+                top = self._fresh()
+
+                def tmp(leaf, names, aged=True, sub=False):
+                    d = _real(top, leaf)
+                    _put([d / n for n in names], b"t" * 300)
+                    if sub:
+                        (d / "sub").mkdir()
+                    if aged:
+                        for n in os.listdir(d):
+                            os.utime(d / n, (old, old))
+                        os.utime(d, (old, old))
+                    return d
+                fresh = tmp("5.1.2.3.tmp", ["ok", mapdata.PACK_FILE], aged=False)
+                gone = [tmp("6.1.2.3.tmp", ["ok", mapdata.PACK_FILE, "a.npy"]),
+                        tmp("7.1.2.tmp", [mapdata.PACK_FILE]),                     # (the base writer's tmp name)
+                        tmp("8.dec.1.2.3.tmp", ["roads.zst"]),
+                        tmp("13.lanes.1.2.3.tmp", ["ok"])]
+                kept = [tmp("9.1.2.3.tmp", [mapdata.PACK_FILE, "notes.txt"]),      # (a foreign name in it)
+                        tmp("10.1.2.3.tmp", [mapdata.PACK_FILE], sub=True),        # (a folder in it)
+                        tmp("11.dec.1.2.3.tmp", ["ok", "a.npy"]),                 # (.npy: not a .dec writer's name)
+                        tmp("14.lanes.1.2.3.tmp", ["ok", mapdata.PACK_FILE])]
+                half = tmp("12.1.2.3.tmp", [mapdata.PACK_FILE])
+                (half / "ok").write_bytes(b"1")                                    # (a file written just now)
+                os.utime(half, (old, old))
+                before = {d: sorted(os.listdir(d)) for d in [fresh, half] + kept}
+                mapdata.prune_mirror(self.td)
+                for d in gone:
+                    self.assertFalse(d.exists(), f"{d.name}: a stale tmp swept")
+                for d, names in before.items():
+                    self.assertEqual(sorted(os.listdir(d)), names, f"{d.name}: kept whole")
+
+    def test_empty_entry_replaced_by_a_publish_before_its_rmdir(self):
+        if os.name == "nt":
+            self.skipTest("a rename over an empty folder: POSIX")
+        for when in ("after the walk", "at the rmdir"):
+            for via, ctx in _paths():
+                with self.subTest(when=when, via=via), ctx:
+                    top = self._fresh()
+                    e = _real(top, "5")
+                    e.mkdir(parents=True)
+                    _gentries(top, 1, first=6)
+
+                    def publish():
+                        t = _real(top, "5.1.2.3.tmp")
+                        _put([t / mapdata.PACK_FILE], b"n" * 100)
+                        _put([t / "ok"], PACK_OK.encode())
+                        os.rename(t, e)
+                    r = mapdata._Root(self.td)
+                    r.ready()
+                    real_rmdir, fired = os.rmdir, []
+                    try:
+                        w = mapdata._walk_mirror(r)
+                        if when == "after the walk":
+                            publish()
+                            mapdata._pass(r, walked=w)
+                        else:
+                            def rmdir(p, *a, **kw):
+                                if _target(p, kw.get("dir_fd")) == str(e) and not (e / "ok").exists():
+                                    fired.append(1)
+                                    publish()
+                                return real_rmdir(p, *a, **kw)
+                            with mock.patch("os.rmdir", side_effect=rmdir):
+                                mapdata._pass(r, walked=w)
+                            self.assertEqual(fired, [1], "the empty entry listed for its rmdir (design 3 sec. 4)")
+                    finally:
+                        r.close()
+                    self.assertTrue((e / "ok").exists() and (e / mapdata.PACK_FILE).exists(), "the new entry whole")
+
+    def test_hardlinked_pack_bin_keeps_the_other_link(self):
+        if not hasattr(os, "link"):
+            self.skipTest("hard links")
+        out = Path(self.td) / "outside" / "hard.bin"
+        _put([out], b"h" * 39000)
+        dirs = _gentries(self.mroot, 3)
+        os.remove(dirs[0] / mapdata.PACK_FILE)
+        os.link(out, dirs[0] / mapdata.PACK_FILE)
+        mapdata.prune_mirror(self.td)
+        self.assertFalse(dirs[0].exists(), "the entry's name went")
+        self.assertEqual(out.read_bytes(), b"h" * 39000, "the other link's bytes kept")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "a FIFO: POSIX")
+    def test_c6_fifo_swapped_for_ok_never_blocks(self):
+        # (review (2): a local swap of 'ok' for a FIFO after the lstat blocked the pruner thread in its open for good)
+        import threading
+        for via, ctx in _paths():
+            with self.subTest(via), ctx:
+                top = self._fresh()
+                dirs = _gentries(top, 3)
+                ok = dirs[0] / "ok"
+
+                def swap():
+                    os.remove(ok)
+                    os.mkfifo(ok)
+                r = mapdata._Root(self.td)
+                r.ready()
+                got = []
+                try:
+                    w = mapdata._walk_mirror(r)
+                    with self._after_lstat(ok, swap):
+                        th = threading.Thread(target=lambda: got.append(mapdata._pass(r, walked=w)), daemon=True)
+                        th.start()
+                        th.join(10)
+                        hung = th.is_alive()
+                        if hung:            # (release it: a writer opens and closes the FIFO)
+                            fd = os.open(ok, os.O_WRONLY | os.O_NONBLOCK)
+                            os.close(fd)
+                            th.join(10)
+                finally:
+                    r.close()
+                self.assertFalse(hung, "the pruner never blocks on a FIFO")
+                self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists(), "nothing of that folder unlinked")
+                self.assertTrue(stat.S_ISFIFO(os.lstat(ok).st_mode), "the FIFO kept")
+                self.assertFalse(dirs[1].exists(), "the next oldest evicted instead")
+
+    def test_c6_ok_replaced_after_its_lstat_skips_the_folder(self):
+        # (review C6: the marker read must be the listed file: fstat of the descriptor, its identity the listing's)
+        for via, ctx in _paths():
+            with self.subTest(via), ctx:
+                top = self._fresh()
+                dirs = _gentries(top, 3)
+                ok = dirs[0] / "ok"
+
+                def swap():
+                    os.remove(ok)
+                    ok.write_bytes(PACK_OK.encode())
+                with self._after_lstat(ok, swap):
+                    mapdata.prune_mirror(self.td)
+                self.assertTrue((dirs[0] / mapdata.PACK_FILE).exists(), "nothing of that folder unlinked")
+
+    def test_c5_walk_opens_no_file(self):
+        # (review C5: a legacy folder (no pack.bin) counts its ok and every .npy member, an upper bound; nothing read)
+        leg = _real(self.mroot, "5")
+        _put([leg / "ok"], b"1 1\na\n", mt=1000)
+        _put([leg / "a.npy"], b"a" * 300)
+        _put([leg / "b.npy"], b"b" * 200)
+        _gentries(self.mroot, 1, first=6)
+        opened, real_open = [], os.open
+        odir = getattr(os, "O_DIRECTORY", 0)
+
+        def op(p, flags, *a, **kw):
+            if not odir or not flags & odir:
+                opened.append(p)
+            return real_open(p, flags, *a, **kw)
+        r = mapdata._Root(self.td)
+        r.ready()
+        try:
+            with mock.patch("os.open", side_effect=op), mock.patch("builtins.open", side_effect=AssertionError("read")):
+                total = mapdata._walk_mirror(r)[2]
+        finally:
+            r.close()
+        self.assertEqual(opened, [], "no file opened by the walk")
+        self.assertEqual(total, 6 + 300 + 200 + 39000 + len(PACK_OK))
+
+    def test_case_twins_on_a_case_folding_os_are_ambiguous(self):
+        # (design 3 sec. 3: two listed names with one canonical form: the unit is neither counted nor touched)
+        with mock.patch.object(mapdata, "_NT", True, create=True):
+            dirs = _gentries(self.mroot, 3)
+            _put([dirs[0] / "OK"], PACK_OK.encode(), mt=1000)
+            self.assertNotIn(tuple(dirs[0].relative_to(self.mroot).parts), [e[2] for e in self._walk()[0]])
+            mapdata.prune_mirror(self.td)
+            self.assertEqual(sorted(os.listdir(dirs[0])), ["OK", "ok", mapdata.PACK_FILE], "untouched")
+
+    def test_off_grammar_release_not_mirrored(self):
+        # (design 3 R2: a raw --release off RELEASE_RE (a CLI, a test's "t") is no longer mirrored: refused, logged)
+        md, lay, d = _glayer_md(self.td, release="t")
+        md._mirrored(None, "dem", lay, _small_arrays())
+        self.assertFalse(d.exists() or d.parent.exists(), "nothing written for an off-grammar folder")
+
+
+# The grammar's table (design 3 sec. 2 + 3, review C2 and C7): (rel, is_dir, tag, kind)
+_ACCEPT = [
+    (_V, D, "PREFIX", None), ("v9999", D, "PREFIX", None), (".grew", F, "SIGNAL", None),
+    (f"{_V}/overture", D, "PREFIX", None), (f"{_V}/overture-pmt2", D, "PREFIX", None),
+    (f"{_V}/overture/2026-11-18.0/roads.10", D, "PREFIX", None),
+    (f"{_B}/77", D, "ENTRY", "MIRROR"), (f"{_B}/0", D, "ENTRY", "MIRROR"),
+    (f"{_B}/77.dec", D, "ENTRY", "DEC"), (f"{_B}/77.lanes", D, "ENTRY", "LANES"),
+    (f"{_B}/77.123.140234567890123.5.old", D, "ASIDE", "MIRROR"), (f"{_B}/77.dec.1.2.3.old", D, "ASIDE", "DEC"),
+    (f"{_B}/77.lanes.1.2.3.old", D, "ASIDE", "LANES"),
+    (f"{_B}/77.1.2.3.tmp", D, "TMP", "MIRROR"), (f"{_B}/77.1.2.tmp", D, "TMP", "MIRROR"),
+    (f"{_B}/77.dec.1.2.3.tmp", D, "TMP", "DEC"),
+    (f"{_V}/chm/v2-ml3-bc0123456789x/canopy/14/1/2", D, "ENTRY", "MIRROR"),
+    (f"{_V}/chm/v2-ml3-bc0123456789abcdef0123/canopy/14/1/2", D, "ENTRY", "MIRROR"),
+    (f"{_V}/chm/v2-ml3-bcxx/canopy.2/14/1/2", D, "ENTRY", "MIRROR"),
+    (f"{_V}/worldcover/v200-2021/landcover/14/1/2", D, "ENTRY", "MIRROR"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/buildings/14/1/2", D, "ENTRY", "MIRROR"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/water/14/1/2", D, "ENTRY", "MIRROR"),          # (C2: BASE_LAYERS, any env)
+    (f"{_V}/overture/2026-11-18.0/bathymetry/14/1/2", D, "ENTRY", "MIRROR"),
+    (f"{_V}/overture/2026-11-18.0/roads.10/0/0/0", D, "ENTRY", "MIRROR"),
+    (f"{_B}/77/ok", F, "MEMBER", "MIRROR"), (f"{_B}/77/pack.bin", F, "MEMBER", "MIRROR"),
+    (f"{_B}/77/attr.class.npy", F, "MEMBER", "MIRROR"), (f"{_B}/77/en-local_2.npy", F, "MEMBER", "MIRROR"),
+    (f"{_B}/77.dec/roads.zst", F, "MEMBER", "DEC"), (f"{_B}/77.dec/ok", F, "MEMBER", "DEC"),
+    (f"{_B}/77.lanes/ok", F, "MEMBER", "LANES"), (f"{_B}/77.1.2.3.old/ok", F, "MEMBER", "MIRROR"),
+    (f"{_B}/77.dec.1.2.3.old/roads.zst", F, "MEMBER", "DEC"),
+]
+_REJECT = [
+    ("photos.2026.12.14.old", D), (_V, F), ("v0", D), ("v02", D), ("v10000", D), (".grew", D), ("grew", F),
+    ("ok", F), (f"{_V}/photos", D), (f"{_V}/photos/album/raw/2026/12/14.1.2.3.old", D), (f"{_V}/overture-pmt0", D),
+    (f"{_V}/overture-pmt02", D), (f"{_V}/overture/2026-13-01.0", D), (f"{_V}/overture/2026-11-18", D),
+    (f"{_V}/worldcover/v200-21", D), (f"{_V}/chm/v2-ml3-bc0123456789", D),
+    (f"{_V}/overture/2026-11-18.0/landcover", D), (f"{_V}/chm/v2-ml3/landcover", D),
+    (f"{_V}/overture/2026-11-18.0/roads.0", D), (f"{_V}/overture/2026-11-18.0/roads.01", D),
+    (f"{_V}/overture/2026-11-18.0/roads.10/014", D), (f"{_V}/overture/2026-11-18.0/roads.10/100", D),
+    (f"{_V}/overture/2026-11-18.0/roads.10/x", D), (f"{_V}/overture/2026-11-18.0/roads.10/14/x/2", D),
+    (f"{_V}/overture/2026-11-18.0/roads.10/14/01/2", D), (f"{_V}/overture/2026-11-18.0/roads.10/14/-1/2", D),
+    (f"{_V}/overture/2026-11-18.0/roads.10/14/+1/2", D), (f"{_B}/077", D), (f"{_B}/12345678901", D),
+    (f"{_V}/overture/2026-11-18.0/buildings/14/1/2.dec", D), (f"{_V}/overture/2026-11-18.0/buildings/14/1/2.lanes", D),
+    (f"{_B}/77.foo", D), (f"{_B}/77.dec.lanes", D), (f"{_B}/77", F), (f"{_B}/77.1.2.3.old", F),
+    (f"{_B}/77/sub", D), (f"{_B}/77/ok", D), (f"{_B}/77.dec/pack.bin", F), (f"{_B}/77.lanes/roads.zst", F),
+    (f"{_B}/77.lanes/pack.bin", F), (f"{_B}/77/roads.zst", F), (f"{_B}/77/pack.bin.bak", F), (f"{_B}/77/OK.txt", F),
+    (f"{_B}/77/.npy", F), (f"{_B}/77/x.npy.keep", F), (f"{_B}/77/inner.1.2.3.old", D), (f"{_B}/77.0.2.3.old", D),
+    (f"{_B}/77.1.2.3.old/x", F), (f"{_B}/77.1.2.3.old/originals", D), (f"{_B}/77.1.2.3.tmp/ok", F),
+    (f"{_B}/77/ok/x", F), (f"{_B}/77/sub/ok", F), (f"{_B}/" + "1" * 256, D), (f"{_B}/77/" + "a" * 252 + ".npy", F),
+    (f"{_B}/77/ｏｋ", F), (f"{_B}/77/ók", F), (f"{_B}/77/oK", F), (f"{_V}/overture/2026-11-18.0/ʀoads", D),
+    (f"{_B}/77/ok ", F), (f"{_B}/77/o k", F), (f"{_B}/77/ok\x7f", F), (f"{_B}/77\n", D), (f"{_B}/77/ok\n", F),
+    (f"{_B}/77/..", D), (f"{_B}/../77", D), ("", D), (f"{_B}//77", D), (f"{_B}/77/a\\b.npy", F),
+]
+_REJECT_POSIX = [(f"{_V}/chm/v2-ml3-bcXX", D), (f"{_B}/77/OK", F), (f"{_B}/77/Pack.bin", F), (f"{_V}/overture/2026-11-18.0/Roads.10", D),
+                 (f"{_B}/77.DEC", D)]
+# Windows' rules (sec. 3), run on every OS with mapdata._NT set: (rel, is_dir, tag)
+_NT_ROWS = [
+    (f"{_B}/77/ok.", F, "FOREIGN"), (f"{_B}/77/ok:s", F, "FOREIGN"), (f"{_B}/77/pack.bin:$DATA", F, "FOREIGN"),
+    (f"{_B}/77/con.npy", F, "FOREIGN"), (f"{_B}/77/COM1.npy", F, "FOREIGN"), (f"{_B}/77/aux.x.npy", F, "FOREIGN"),
+    (f"{_B}/77/conin$.npy", F, "FOREIGN"), (f"{_B}/77/PACK~1.BIN", F, "FOREIGN"), (f"{_B}/77.1.2.3.old.", D, "FOREIGN"),
+    (f"{_B}/77.", D, "FOREIGN"), (f"{_B}/77/a<b.npy", F, "FOREIGN"), (f"{_B}/77/a|b.npy", F, "FOREIGN"),
+    (f"{_B}/77/OK", F, "MEMBER"), (f"{_B}/77/Pack.bin", F, "MEMBER"), (f"{_B}/77/Attr.Class.NPY", F, "MEMBER"),
+    (f"{_V}/overture/2026-11-18.0/Roads.10", D, "PREFIX"), (f"{_B}/77.DEC", D, "ENTRY"), ("V2", D, "PREFIX"),
+]
+# This PC's mirror (2026-12-14: shapes listed, no data read or copied), plus the legacy (086fc28ff) array names
+_GOLDEN = [
+    (f"{_V}/chm/v2-ml3/canopy/14/4749/6136", D, "ENTRY"), (f"{_V}/chm/v2-ml3/canopy/14/4749/6136/ok", F, "MEMBER"),
+    (f"{_V}/chm/v2-ml3/canopy/14/4749/6136/pack.bin", F, "MEMBER"), (f"{_V}/chm/v2-ml3/canopy.2/14/2490/6100", D, "ENTRY"),
+    (f"{_V}/overture-pmt1/2026-10-21.0/roads.9/14/10310/6000", D, "ENTRY"),
+    (f"{_V}/overture-pmt1/2026-10-21.0/building_parts/14/10310/6000", D, "ENTRY"),
+    (f"{_V}/overture-pmt1/2026-10-21.0/road_routes/14/10310/6000", D, "ENTRY"),
+    (f"{_V}/overture-pmt1/2026-10-21.0/places/14/10310/6000", D, "ENTRY"),
+    (f"{_V}/overture-pmt2/2026-10-21.0/roads.9/14/4815/6159.dec", D, "ENTRY"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/roads.10/14/4544/6130.dec", D, "ENTRY"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/roads.10/14/4544/6130.dec/roads.zst", F, "MEMBER"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/roads.10/14/4544/6130.dec/ok", F, "MEMBER"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/roads.10/14/4544/6130.lanes", D, "ENTRY"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/roads.10/14/4544/6130.lanes/ok", F, "MEMBER"),
+    (f"{_V}/overture-pmt2/2026-11-18.0/buildings/14/4702/6243/pack.bin", F, "MEMBER"),
+    (f"{_V}/overture/2026-11-18.0/water/14/4702/6244/ok", F, "MEMBER"),
+    (f"{_V}/overture/2026-10-21.0/hoods/14/13716/6000", D, "ENTRY"),
+    (f"{_V}/overture/2026-10-21.0/infrastructure/14/4827/6161", D, "ENTRY"),
+    (f"{_V}/overture/2026-10-21.0/town_areas/14/4827/6161", D, "ENTRY"),
+    (f"{_V}/overture/2026-10-21.0/town_points/14/4827/6161", D, "ENTRY"),
+    (f"{_V}/overture/2026-09-23.1/connectors/14/4827/6161", D, "ENTRY"),
+    (f"{_V}/overture/2026-09-23.1/land_use/14/4827/6161", D, "ENTRY"),
+    (f"{_V}/overture/2026-09-23.1/roads.4/14/13599/6648.2673090.140580311000768.tmp", D, "TMP"),
+    (f"{_V}/worldcover/v200-2021/landcover/14/4749/6136", D, "ENTRY"),
+] + [(f"{_V}/overture/2026-09-23.1/roads.{n}/14/4827/6161", D, "ENTRY") for n in range(2, 11)] + [
+    (f"{_V}/overture/2026-09-23.1/roads.4/14/4827/6161/{a}.npy", F, "MEMBER")
+    for a in ("lonlat", "attr.class", "attr.subtype", "en.local", "provenance", "ids", "part_offsets", "attr.speed_kmh")]
+
+
+class GrammarTableTest(unittest.TestCase):
+    def test_g1_accept(self):
+        for rel, is_dir, tag, kind in _ACCEPT:
+            with self.subTest(rel=rel, is_dir=is_dir):
+                g = _c(rel, is_dir)
+                self.assertEqual((g.tag, g.kind), (tag, kind))
+                self.assertEqual(g.depth, len(rel.split("/")))
+
+    def test_g1_reject(self):
+        rows = _REJECT + (_REJECT_POSIX if os.name != "nt" else [])
+        for rel, is_dir in rows:
+            with self.subTest(rel=rel, is_dir=is_dir):
+                self.assertEqual(_c(rel, is_dir).tag, "FOREIGN")
+
+    def test_g1_nt_rules(self):
+        with mock.patch.object(mapdata, "_NT", True, create=True):
+            for rel, is_dir, tag in _NT_ROWS:
+                with self.subTest(rel=rel):
+                    self.assertEqual(_c(rel, is_dir).tag, tag)
+
+    def test_g1_golden_real_disk_shapes(self):
+        for rel, is_dir, tag in _GOLDEN:
+            with self.subTest(rel=rel):
+                self.assertEqual(_c(rel, is_dir).tag, tag)
+
+    def test_g1_child_is_the_fold(self):
+        for rel, is_dir, tag, kind in _ACCEPT:
+            g = mapdata.ROOT_G
+            parts = rel.split("/")
+            for i, n in enumerate(parts):
+                g = mapdata.child(g, n, True if i < len(parts) - 1 else is_dir)
+            self.assertEqual(g, _c(rel, is_dir), rel)
+
+    def test_g1_every_writer_path_is_an_entry(self):
+        # (no writer/grammar drift: every folder MapData.path / _dec_dir / roads_product_dir can name, every layer,
+        # tiles on and off, BNGE_PMT_BASE on and off, LidarBC's canopy on and off with each identity shape)
+        import mapcells
+        td = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, td, True)
+        key = mapcells.CellKey(14, 4823, 6159)
+        mroot = os.path.join(td, "mapdata-mirror")
+        base = mapdata.pmtiles.BASE_LAYERS
+        plain = tuple(x for x in mapdata.pmtiles.LAYERS if x not in base)
+        for pmt, pbase, bc, ident in itertools.product((False, True), (False, True), (False, True),
+                                                      ("xx", "0123456789x", "0123456789abcdef0123")):
+            with mock.patch.object(mapdata.pmtiles, "LAYERS", plain + (base if pbase else ())), \
+                    mock.patch.object(mapdata.maprasters, "BC_CANOPY", bc), \
+                    mock.patch.object(mapdata.maprasters, "bc_ident", return_value=ident):
+                md = object.__new__(mapdata.MapData)
+                md.cache_dir = td
+                md.release = "2026-11-18.0"
+                md.pmtiles = object() if pmt else None
+                rows = [(md._mirror_dir(md.path(key, layer)), "MIRROR")
+                        for layer in mapdata.VECTOR_LAYERS + mapdata.RASTER_LAYERS]
+                rows += [(md._dec_dir(key, "roads"), "DEC"), (md.roads_product_dir(key, "lanes"), "LANES")]
+                for d, kind in rows:
+                    rel = tuple(os.path.relpath(d, mroot).split(os.sep))
+                    with self.subTest(pmt=pmt, base=pbase, bc=bc, rel=rel):
+                        g = mapdata.classify(rel, True)
+                        self.assertEqual((g.tag, g.kind), ("ENTRY", kind))
+
+    def test_g2_payload(self):
+        P = mapdata.payload
+        pack, crlf = b"1 1\n#pack1\n[]\n", b"1 1\r\n#pack1\r\n[]\r\n"
+        m = {"ok": "ok", "pack.bin": "pack.bin", "a.npy": "a.npy", "b.npy": "b.npy", "c.npy": "c.npy"}
+        big = b"1 1\n" + b"".join(b"arr%03d\n" % i for i in range(300))           # (3 KB: past the first 512 bytes)
+        mbig = dict({"ok": "ok"}, **{f"arr{i:03d}.npy": f"arr{i:03d}.npy" for i in range(300)}, **{"x.npy": "x.npy"})
+        rows = [
+            ("pack LF", "MIRROR", m, pack, ("ok", {"pack.bin"})),
+            ("pack CRLF", "MIRROR", m, crlf, ("ok", {"pack.bin"})),
+            ("legacy a b", "MIRROR", {k: v for k, v in m.items() if k != "pack.bin"}, b"1 1\na\nb\n",
+             ("ok", {"a.npy", "b.npy"})),
+            ("legacy CRLF", "MIRROR", {"ok": "ok", "a.npy": "a.npy"}, b"1 1\r\na\r\n", ("ok", {"a.npy"})),
+            ("C1 legacy ok beside pack.bin", "MIRROR", m, b"1 1\na\n", ("ok", {"pack.bin", "a.npy"})),
+            ("C1 zero-length ok", "MIRROR", m, b"", ("ok", {"pack.bin"})),
+            ("C1 garbage ok", "MIRROR", m, b"\x00\xff\xfe", ("ok", {"pack.bin"})),
+            ("C1 stamp only", "MIRROR", {"ok": "ok", "pack.bin": "pack.bin"}, b"1 1\n", ("ok", {"pack.bin"})),
+            ("pack marker, stray .npy kept", "MIRROR", m, pack, ("ok", {"pack.bin"})),
+            ("listed names never joined", "MIRROR", {"ok": "ok", "x.npy": "x.npy"}, b"1 1\n../x\n/x\nx/\n",
+             ("ok", set())),
+            ("legacy 3 KB", "MIRROR", mbig, big, ("ok", {f"arr{i:03d}.npy" for i in range(300)})),
+            ("no ok", "MIRROR", {"pack.bin": "pack.bin"}, pack, (None, set())),
+            ("unreadable ok", "MIRROR", m, None, ("ok", None)),
+            ("dec", "DEC", {"ok": "ok", "roads.zst": "roads.zst"}, b"k\n{}", ("ok", {"roads.zst"})),
+            ("dec without blob", "DEC", {"ok": "ok"}, b"k\n{}", ("ok", set())),
+            ("lanes", "LANES", {"ok": "ok"}, b"k\n{}", ("ok", set())),
+            ("listed forms", "MIRROR", {"ok": "OK", "pack.bin": "Pack.bin"}, pack, ("OK", {"Pack.bin"})),
+        ]
+        for label, kind, members, head, (ok, names) in rows:
+            with self.subTest(label):
+                got_ok, got = P(kind, members, head)
+                self.assertEqual(got_ok, ok)
+                self.assertEqual(None if got is None else set(got), names)
+
+
+# --- P1: the seeded property test. Its oracle is design 3 sec. 2 + 4 and review C1/C3 written again from the spec,
+# never calling mapdata's grammar: what a pruner may unlink in a tree, and what its walk counts.
+_O_REL = r"20[2-9]\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\.\d{1,2}"
+_O_NPY = r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}\.npy"
+_O_NAMES = {"MIRROR": {"ok", "pack.bin"}, "DEC": {"ok", "roads.zst"}, "LANES": {"ok"}}
+
+
+def _o_unit(rel):
+    """(tag, kind) of a folder rel (path components under the root) that is a unit, else None."""
+    import re
+    if len(rel) != 7:
+        return None
+    v, src, rls, lay, z, x, leaf = rel
+    if src == "overture" or re.fullmatch(r"overture-pmt[1-9]\d{0,3}", src):
+        good, layers = re.fullmatch(_O_REL, rls), mapdata.VECTOR_LAYERS
+    elif src == "worldcover":
+        good, layers = re.fullmatch(r"v\d{1,4}-\d{4}", rls), ("landcover",)
+    elif src == "chm":
+        good, layers = re.fullmatch(r"v\d{1,4}-[a-z0-9]{1,16}(-bc([0-9a-f]{10}|x){2})?", rls), ("canopy",)
+    else:
+        return None
+    m = re.fullmatch(r"([a-z][a-z_]{0,31})(\.[1-9]\d{0,3})?", lay)
+    if not (good and m and m.group(1) in layers and re.fullmatch(r"v[1-9]\d{0,3}", v)
+            and re.fullmatch(r"0|[1-9]\d?", z) and re.fullmatch(r"0|[1-9]\d{0,9}", x)):
+        return None
+    u = re.fullmatch(r"(0|[1-9]\d{0,9})(\.dec|\.lanes)?(\.[1-9]\d{0,9}\.\d{1,20}\.\d{1,20}\.old"
+                     r"|\.[1-9]\d{0,9}\.\d{1,20}(\.\d{1,20})?\.tmp)?", leaf)
+    if not u or (u.group(2) and m.group(1) != "roads"):
+        return None
+    kind = {None: "MIRROR", ".dec": "DEC", ".lanes": "LANES"}[u.group(2)]
+    return ("ENTRY" if not u.group(3) else "ASIDE" if u.group(3).endswith(".old") else "TMP"), kind
+
+
+def _oracle(top, now):
+    """{unit folder: (tag, may go: {path}, counted bytes, ok readable)} of the tree at top (links never followed)."""
+    import re
+    out = {}
+    for dp, dns, fns in os.walk(top):
+        dns[:] = [n for n in dns if not os.path.islink(os.path.join(dp, n))]
+        rel = tuple(Path(dp).relative_to(top).parts)
+        tk = _o_unit(rel)
+        if tk is None:
+            continue
+        tag, kind = tk
+        dns[:] = []
+        reg = {}
+        names = os.listdir(dp)
+        for n in names:
+            st = os.lstat(os.path.join(dp, n))
+            if stat.S_ISREG(st.st_mode):
+                reg[n] = st
+        npy = {n for n in reg if kind == "MIRROR" and re.fullmatch(_O_NPY, n)}
+        if tag == "TMP":
+            old = lambda st: now - st.st_mtime > 24 * 3600     # noqa: E731
+            stale = (set(names) <= set(reg) and set(reg) <= _O_NAMES[kind] | npy
+                     and all(old(s) for s in reg.values()) and old(os.lstat(dp)))
+            out[dp] = (tag, {os.path.join(dp, n) for n in reg} if stale else set(),
+                       sum(s.st_size for s in reg.values()) if stale else 0, True)
+            continue
+        if "ok" not in reg:
+            out[dp] = (tag, set(), 0, True)
+            continue
+        size = lambda n: reg[n].st_size if n in reg else 0      # noqa: E731
+        counted = size("ok") + (size("roads.zst") if kind == "DEC" else 0)
+        if kind == "MIRROR":
+            counted += size("pack.bin") if "pack.bin" in reg else sum(size(n) for n in npy)
+        try:
+            with open(os.path.join(dp, "ok"), "rb") as fh:
+                lines = fh.read().splitlines()
+        except PermissionError:
+            out[dp] = (tag, set(), counted, False)
+            continue
+        go = {"ok"} | ({"roads.zst"} & set(reg) if kind == "DEC" else set())
+        if kind == "MIRROR":
+            go |= {"pack.bin"} & set(reg)
+            if lines[1:2] != [b"#pack1"]:
+                go |= {n.decode("ascii", "replace") + ".npy" for n in lines[1:] if n} & npy
+        out[dp] = (tag, {os.path.join(dp, n) for n in go}, counted, True)
+    return out
+
+
+_P_POOL = {
+    1: ["v2", "v3", "v02", "V2", "photos.2026.12.14.old"],
+    2: ["overture", "overture-pmt2", "chm", "worldcover", "photos", "overture-pmt0"],
+    3: ["2026-11-18.0", "v2-ml3", "v2-ml3-bcxx", "v200-2021", "2026-13-01.0", "album"],
+    4: ["roads.10", "buildings", "canopy", "landcover", "water", "raw", "roads.0", "Roads.10"],
+    5: ["14", "0", "014", "x"],
+    6: ["4823", "1", "01", "-1"],
+    7: ["77", "78", "77.dec", "77.lanes", "77.1.2.3.old", "78.dec.4.5.6.old", "77.lanes.7.8.9.old", "77.1.2.3.tmp",
+        "78.4.5.tmp", "79.dec.1.2.3.tmp", "77.0.2.3.old", "77.foo", "inner.1.2.3.old", "077", "1.dec"],
+    8: ["originals", "inner.1.2.3.old", "sub", "ok"],
+    9: ["deep"],
+}
+_P_FILES = ["ok", "pack.bin", "roads.zst", "a.npy", "b.npy", "stray.npy", "notes.txt", "OK", "pack.bin.bak",
+            "photo.jpg", "c.npy.keep"]
+_P_OKS = [b"1 1\n#pack1\n[]\n", b"1 1\r\n#pack1\r\n[]\r\n", b"1 1\na\nb\n", b"1 1\na\nstray\n", b"1 1\r\nb\r\n",
+          b"", b"\x00\xffgarbage", b"1 1\n../a\n/b\n", b"k\n{}"]
+
+
+def _ptree(rnd, top, out):
+    """A random tree at top from the pools (each component the valid one at its depth 60 % of the time); outside: a
+    tree links and hard links point at. The TMP folders made stale are aged last."""
+    _put([out / "file.bin"], b"t" * 50)
+    _put([out / "dir" / "ok"], PACK_OK.encode())
+    _put([out / "dir" / mapdata.PACK_FILE], b"d" * 70)
+    root_ok = os.name != "nt" and os.geteuid() != 0
+    aged = []
+    for _ in range(rnd.randint(3, 9)):
+        comps = []
+        for i in range(1, rnd.randint(1, 9) + 1):
+            pool = _P_POOL[i]
+            comps.append(pool[0] if rnd.random() < 0.6 else rnd.choice(pool))
+        d = top.joinpath(*comps)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            continue
+        for name in rnd.sample(_P_FILES, rnd.randint(0, 5)):
+            f = d / name
+            if os.path.lexists(f):
+                continue
+            if name == "ok":
+                f.write_bytes(rnd.choice(_P_OKS))
+                t = rnd.uniform(1000, 2000)
+                os.utime(f, (t, t))
+                if root_ok and rnd.random() < 0.1:
+                    os.chmod(f, 0)
+            else:
+                f.write_bytes(bytes([65 + rnd.randrange(26)]) * rnd.randint(1, 3000))
+        if os.name != "nt" and rnd.random() < 0.3:
+            name = rnd.choice(["ok", "pack.bin", "c.npy", "lnk", "77"])
+            if not os.path.lexists(d / name):
+                os.symlink(out / rnd.choice(["file.bin", "dir"]), d / name)
+        if hasattr(os, "link") and rnd.random() < 0.1 and not os.path.lexists(d / "pack.bin"):
+            os.link(out / "file.bin", d / "pack.bin")
+        if d.name.endswith(".tmp") and rnd.random() < 0.6:
+            aged.append(d)
+    old = time.time() - 2 * 24 * 3600
+    for d in aged:
+        for n in os.listdir(d):
+            os.utime(d / n, (old, old), follow_symlinks=False)
+        os.utime(d, (old, old))
+
+
+class GrammarPropertyTest(_GrammarBase):
+    @unittest.skipIf(os.name == "nt", "the oracle is POSIX's (exact case); Windows' rules: GrammarTableTest")
+    def test_p1_random_trees_only_grammar_payload_unlinked(self):
+        import random
+        t0 = time.monotonic()
+        checked = 0
+        for s in range(200):
+            rnd = random.Random(s)
+            mb = rnd.choice([1e-9, 1e6])
+            two = s % 2 == 1
+            via, ctx = _paths()[0] if s % 5 else _paths()[-1]
+            with self.subTest(seed=s, mb=mb, two=two, via=via), ctx, mock.patch.object(mapdata, "MIRROR_MB", mb):
+                base = Path(self.td) / f"s{s}"
+                top, out = base / "mapdata-mirror", base / "outside"
+                top.mkdir(parents=True)
+                out.mkdir()
+                _ptree(rnd, top, out)
+                outside = _tree_state(out)
+                want = _oracle(str(top), time.time())
+                may = set().union(*(w[1] for w in want.values())) if want else set()
+                units = set(want)
+                with _deletes() as got:
+                    ra = mapdata._Root(str(base))
+                    rb = mapdata._Root(str(base))
+                    ra.ready(), rb.ready()
+                    try:
+                        wa, wb = mapdata._walk_mirror(ra), mapdata._walk_mirror(rb)
+                        self.assertEqual(wa[2], sum(w[2] for w in want.values()), "the walk counts the oracle's")
+                        mapdata._pass(ra, walked=wa)
+                        if two:
+                            mapdata._pass(rb, walked=wb)        # (a second pruner from the same snapshot)
+                        else:
+                            mapdata._pass(ra)                   # (pruned twice)
+                    finally:
+                        ra.close(), rb.close()
+                unlinked = {p for tag, p in got if tag in ("unlink", "remove")}
+                self.assertEqual(unlinked - may, set(), "only the oracle's payload unlinked")
+                self.assertEqual({p for tag, p in got if tag == "rmdir"} - units, set(), "rmdir of units only")
+                self.assertNotIn("rmtree", {tag for tag, p in got})
+                self.assertEqual(_tree_state(out), outside, "the outside tree byte-identical")
+                for d, (tag, go, n, readable) in want.items():
+                    if tag != "TMP" and readable and go and not os.path.lexists(os.path.join(d, "ok")):
+                        self.assertEqual([p for p in go if os.path.lexists(p)], [], f"{d}: no payload without its ok")
+                checked += len(want)
+                for dp, dns, fns in os.walk(base):
+                    for n in fns:
+                        os.chmod(os.path.join(dp, n), 0o644, follow_symlinks=False) if not os.path.islink(
+                            os.path.join(dp, n)) else None
+                shutil.rmtree(base)
+        self.assertGreater(checked, 200, "the trees hold units")
+        self.assertLess(time.monotonic() - t0, 60.0)
+
+
+class GrammarWriterTest(_GrammarBase):
+    """The writers' side (design 3 sec. 4 'Writers' cleanup', review C4): a writer whose folder is in a mirror makes
+    only grammar paths and names."""
+
+    def test_wr_off_grammar_folder_refused_nothing_created(self):
+        bad = [self.mroot / _V / "photos" / "2025-01-22.0" / "roads.3" / "14" / "1" / "2",
+               self.mroot / "14" / "e0",                                   # (the old tests' shape)
+               self.mroot / "x" / _real(self.mroot, "5").relative_to(self.mroot),     # (the mirror one level up)
+               _real(self.mroot, "5.foo"), _real(self.mroot, "5.1.2.3.old"), _real(self.mroot, "5", "buildings").parent
+               / "6.dec"]
+        for d in bad:
+            with self.subTest(str(d.relative_to(self.mroot))):
+                with self.assertRaises(ValueError):
+                    mapdata._MirrorTmp(d)
+        self.assertEqual(os.listdir(self.mroot), [], "nothing created")
+
+    def test_wr_names_outside_the_kind_refused(self):
+        for leaf, good, bad in (("5", ["ok", mapdata.PACK_FILE], ["index.bin", "roads.zst", "a.npy"]),
+                                ("5.dec", ["ok", "roads.zst"], [mapdata.PACK_FILE]),
+                                ("5.lanes", ["ok"], [mapdata.PACK_FILE, "roads.zst"])):
+            with self.subTest(leaf):
+                d = _real(self.mroot, leaf)
+                with mapdata._MirrorTmp(d) as t:
+                    for n in bad:
+                        self.assertRaises(ValueError, t.open, n)
+                    for n in good:
+                        t.open(n).close()
+                    self.assertTrue(t.publish())
+                self.assertEqual(sorted(os.listdir(d)), sorted(good))
+
+    def test_wr_outside_any_mirror_allowed(self):
+        # (C4: a folder with no 'mapdata-mirror' component is in no pruner's domain: the other modules' tests)
+        for d, names in ((Path(self.td) / "x" / "5.dec", ["roads.zst", "ok"]), (Path(self.td) / "14_1_2.lanes", ["ok"]),
+                         (Path(self.td) / "dir", ["ok", mapdata.PACK_FILE])):
+            with self.subTest(d.name), mapdata._MirrorTmp(d) as t:
+                for n in names:
+                    t.open(n).close()
+                self.assertTrue(t.publish())
+
+    def test_wr_refusal_logged_once_at_warning(self):
+        mapdata._mirror_logged.clear()
+        with self.assertLogs("earthd.mapdata", "WARNING") as cm:
+            for y in range(3):
+                with self.assertRaises(ValueError):
+                    mapdata._MirrorTmp(self.mroot / _V / "photos" / "2025-01-22.0" / "roads.3" / "14" / "1" / str(y))
+        self.assertEqual(len([r for r in cm.records if r.levelno >= 30]), 1)
+
+    def test_wr_writer_tmp_and_aside_names_classify(self):
+        for leaf, kind in (("5", "MIRROR"), ("5.dec", "DEC"), ("5.lanes", "LANES")):
+            with self.subTest(leaf):
+                d = _real(self.mroot, leaf)
+                rel = tuple(d.relative_to(self.mroot).parts)
+                self.assertEqual(mapdata.classify(rel, True)[:2], ("ENTRY", kind))
+                for k in range(2):
+                    with mapdata._MirrorTmp(d) as t:
+                        g = mapdata.classify(rel[:-1] + (t.name,), True)
+                        self.assertEqual((g.tag, g.kind), ("TMP", kind), t.name)
+                        t.open("ok").close()
+                        self.assertTrue(t.publish())
+                (a,) = _asides(d)
+                g = mapdata.classify(rel[:-1] + (a,), True)
+                self.assertEqual((g.tag, g.kind), ("ASIDE", kind), a)
+
+    def test_wr_roads_product_dir_names(self):
+        import mapcells
+        md = object.__new__(mapdata.MapData)
+        md.cache_dir = self.td
+        md.release = "2026-11-18.0"
+        md.pmtiles = None
+        key = mapcells.CellKey(14, 4823, 6159)
+        for name in ("foo", "dec", "lanes.1.2.3.old", "tmp", "lanes2"):
+            with self.subTest(name):
+                self.assertRaises(ValueError, md.roads_product_dir, key, name)
+        d = md.roads_product_dir(key, "lanes")
+        self.assertEqual(mapdata.classify(tuple(Path(d).relative_to(self.mroot).parts), True)[:2], ("ENTRY", "LANES"))
 
 
 def _spawn_worker(td):
