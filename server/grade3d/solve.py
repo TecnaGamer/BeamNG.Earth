@@ -46,7 +46,8 @@ W_PORTAL = 1000.0           # times the approach's earthwork weight per m: a tun
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
-CLEAR_STEP_M = 4.0          # m: the stations of a clearance's pairs are this far apart at most
+CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
+                            # dipped 11 cm short between two stations at Popoli's A25)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
