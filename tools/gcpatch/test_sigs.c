@@ -118,6 +118,16 @@ static int test_synthetic(void) {
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--synthetic")) return test_synthetic();
+#if IS_TERFAST
+    if (argc == 2 && !strcmp(argv[1], "--status")) {     // terfast's install lines for every hook outcome (tf_status_lines)
+        for (int k = 0; k < 4; k++) {
+            char first[400], found[256];
+            tf_status_lines(first, sizeof first, found, sizeof found, k & 1, (k >> 1) & 1, 0x10, 0x20, 0x30, "ab");
+            printf("mats %d holes %d\tfirst\t%s\tfound\t%s\n", k & 1, (k >> 1) & 1, first, found);
+        }
+        return 0;
+    }
+#endif
 #if defined(PATCH_CLOUDCTL)
     if (argc == 2 && !strcmp(argv[1], "--control")) return test_cloudctl();
 #endif

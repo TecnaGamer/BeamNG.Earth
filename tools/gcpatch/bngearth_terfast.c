@@ -490,6 +490,22 @@ static const char *tf_locate(const struct bnge_main *m, struct tf_targets *t, ch
     return NULL;
 }
 
+// The install's status lines, one verdict for both (r290: a hole hook that failed still said "installed" first):
+// first, the constructor's line: "installed" only with all three hooks in (the bounds' failed earlier: not applied),
+// else "half applied: <what>"; found, the targets that every later line of the watcher carries, with "HALF APPLIED:
+// <what>" in it then. Both read as a failure by launcher.patch_state and enginepatches.classify (the launcher keeps
+// the first line it sees, the mod and the telemetry a later one: the same verdict).
+static void tf_status_lines(char *first, size_t nfirst, char *found, size_t nfound, int mats_ok, int holes_ok,
+                            unsigned long bounds, unsigned long mats, unsigned long holes, const char *build) {
+    const char *missing = !mats_ok && !holes_ok ? "the layer scan's entry and the hole scan could not be patched"
+                          : !mats_ok ? "the layer scan's entry could not be patched"
+                          : !holes_ok ? "the hole scan could not be patched" : NULL;
+    snprintf(found, nfound, "found by signature: bounds %#lx, layers %#lx, holes %#lx; build id %s%s%s", bounds, mats,
+             holes, build, missing ? "; HALF APPLIED: " : "", missing ? missing : "");
+    if (missing) snprintf(first, nfirst, "half applied: %s", missing);
+    else snprintf(first, nfirst, "installed (stock until the BeamNG.Earth level starts)");
+}
+
 #ifndef BNGE_SIGTEST
 __attribute__((constructor)) static void bngearth_terfast(void) {
     if (!bnge_is_main_game()) return;
@@ -520,11 +536,9 @@ __attribute__((constructor)) static void bngearth_terfast(void) {
     int mats_ok = hook(t.mats, ENTRY_MATS, tramp + 64, fast_mats);
     mprotect(tramp, 4096, PROT_READ | PROT_EXEC);
     int holes_ok = hook_holes(&t);
-    snprintf(g_found, sizeof g_found, "found by signature: bounds %#lx, layers %#lx, holes %#lx; build id %s%s%s",
-             (unsigned long)(t.bounds - m.base), (unsigned long)(t.mats - m.base), (unsigned long)(t.vb_scan - m.base), build,
-             mats_ok ? "" : "; HALF APPLIED: the layer scan's entry could not be patched",
-             holes_ok ? "" : "; the hole scan could not be patched");
-    report(mats_ok ? "installed (stock until the BeamNG.Earth level starts)" : "half applied: the layer scan's entry could not be patched");
+    tf_status_lines(msg, sizeof msg, g_found, sizeof g_found, mats_ok, holes_ok, (unsigned long)(t.bounds - m.base),
+                    (unsigned long)(t.mats - m.base), (unsigned long)(t.vb_scan - m.base), build);
+    report(msg);        // (before the watcher, whose lines follow; no thread: that line replaces this one at once)
     pthread_t th;
     if (pthread_create(&th, NULL, watch_flag, NULL) != 0) { report_sticky("not applied: no thread for the level flag (stock)"); return; }
     pthread_detach(th);

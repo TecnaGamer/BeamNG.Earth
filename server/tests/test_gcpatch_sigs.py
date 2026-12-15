@@ -180,6 +180,43 @@ def harness(patch):
     return _HARNESS[patch]
 
 
+class TerfastInstallVerdict(unittest.TestCase):
+    """r290: terfast's install lines (tf_status_lines) for every hook outcome: the constructor's first line (the one
+    the launcher keeps) and each line of the watcher (they carry the targets line: what the mod and the telemetry
+    read) give one verdict: on only with all hooks in, else failed (a failed hole hook said "installed" first)."""
+
+    WATCHER = ("applied (BeamNG.Earth level)", "ready (stock outside the BeamNG.Earth level)",
+               "ready (held stock by BNGEARTH_TERFAST_CTL)")
+
+    def test_watcher_lines_carry_the_targets_line(self):
+        body = c_function((GCPATCH / "bngearth_terfast.c").read_text(), "static void *watch_flag(")
+        for w in self.WATCHER:
+            self.assertIn(f'"{w}"', body)
+        self.assertRegex(body, re.compile(r'stock %llu \(%s\)".*?g_found\);', re.S), "every watcher line has g_found")
+        ctor = c_function((GCPATCH / "bngearth_terfast.c").read_text(), "__attribute__((constructor)) static void bngearth_terfast(")
+        self.assertNotIn('"installed', ctor, "the first line comes from tf_status_lines only")
+        self.assertIn("tf_status_lines(msg, sizeof msg, g_found, sizeof g_found, mats_ok, holes_ok", ctor)
+
+    @unittest.skipUnless(shutil.which("gcc"), "needs gcc")
+    def test_one_verdict_for_every_hook_outcome(self):
+        r = subprocess.run([harness("terfast"), "--status"], capture_output=True, text=True, timeout=60, check=True)
+        rows = [line.split("\t") for line in r.stdout.strip().splitlines()]
+        self.assertEqual(len(rows), 4, r.stdout)
+        t = 1795300000
+        for head, _, first, _, found in rows:
+            with self.subTest(head):
+                ok = head == "mats 1 holes 1"
+                want = "on" if ok else "failed"
+                self.assertEqual(launcher.patch_state(f"{t} pid 1: {first}", t)[0], want, first)
+                for w in self.WATCHER:
+                    line = f"{t} pid 1: {w}: cell scans fast 0 bounds / 0 layers / 0 holes, stock 0 ({found})"
+                    self.assertEqual(launcher.patch_state(line, t)[0], want, line)
+                if not ok:
+                    self.assertIn("could not be patched", first)
+                    for part, bit in (("layer scan", "mats 0"), ("hole scan", "holes 0")):
+                        self.assertEqual(part in first, bit in head, first)
+
+
 class StaleLibrary(unittest.TestCase):
     """launcher.gcpatch_stale_source: a source checkout's tools/gcpatch/build library older than its sources is named
     (2026-12-05: a 2026-11-14 build reported texkeep / terfast off on 0.40.6.0.312033, the signatures' own build)."""
