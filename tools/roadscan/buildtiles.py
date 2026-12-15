@@ -29,7 +29,9 @@ def build_tiles(tree, job):
     out = Path(job["out"])
     out.mkdir(parents=True, exist_ok=True)
     import mapdata
-    mapdata.start_pruner(str(job["cache"]))     # (this process prunes the mirror it writes: tq1660 design 2)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(str(job["cache"]))  # (this process prunes the mirror it writes: tq1660 design 2)
     bad = 0
     for t in job["tiles"]:
         d = out / t["key"]

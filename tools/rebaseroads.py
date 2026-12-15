@@ -81,7 +81,9 @@ def main():
     ctx = mp.get_context("spawn")
     import mapdata
     # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
-    mapdata.start_pruner(cache)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(cache)
     pool = cf.ProcessPoolExecutor(args.procs, mp_context=ctx, initializer=blockworker.init,
                                   initargs=(cache, args.offline, True, True, True, True, None, 30, False, True, 0,
                                             None, True))

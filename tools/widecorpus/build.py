@@ -151,7 +151,9 @@ def build(place, cache, out, radius, offline):
     common.pin_dem_cdn(cache, offline)      # (before the Dem: its release is read at construction; tq477)
     bw.init(str(cache), offline, True, True, True, True, None, logging.WARNING, False, True)
     import mapdata
-    mapdata.start_pruner(str(cache))   # (this process prunes the mirror it writes: tq1660 design 2)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(str(cache))  # (this process prunes the mirror it writes: tq1660 design 2)
     lat, lon = place["lat"], place["lon"]
     frame = geodesy.EnuFrame(lat, lon)
     zoom = dem.zoom_for(lat, 1.25, dem.FINE_ZOOM)

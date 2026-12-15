@@ -533,7 +533,9 @@ def child(a):
 
     import mapdata
     # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
-    mapdata.start_pruner(a.cache)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     if a.online:            # (the server's main process downloads the airports table; the workers read the copy)
         import airports as airportsmod
         import netfetch

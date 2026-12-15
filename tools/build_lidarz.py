@@ -261,7 +261,9 @@ def main():
     os.makedirs(a.cache, exist_ok=True)
     # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
     import mapdata
-    mapdata.start_pruner(a.cache)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     import cdn
     import netfetch
     if "BNGE_DEM_CDN" not in os.environ:    # (the DEM packs' release from the switch file, as a player's server)
