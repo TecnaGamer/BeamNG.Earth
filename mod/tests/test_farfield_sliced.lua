@@ -525,4 +525,71 @@ do
   farfield.MISSING_WAIT_S = wait
 end
 
+------------------------------------------------------------------------------------------
+-- C17f (F10 narrowing vs the memo; slice 4's owe() narrows a live `every` entry in place): anchor 1's O (2_10_10) and
+-- Q (2_12_10), a rebase; a late group names a piece P never sent (no box from its key): P owed everywhere, the pass
+-- holds O and Q by P (their memo: P, its generation). P's far_tile then arrives (poly: 1_21_21's square, inside O) and
+-- fails; a new swap names it: P narrowed to its footprint (same entry). The pass after it re-tests P's holders (the
+-- generation changed): Q (outside the footprint) swept, O kept and drawn; a pair may be tested twice (at most 2).
+-- Mutation: no generation bump in owe() leaves Q pinned by the stale memo.
+do
+  rebased({ { 2, 10, 10 }, { 2, 12, 10 } })
+  local O, Q, P = '2_10_10', '2_12_10', '1_21_21_c10_0_0'
+  local b = keyBox('1_21_21')
+  lateGroup(1, { P }, {})
+  local e = owed(P)
+  T.check(e ~= nil and e.every == true and farfield.stats().groups == 0, 'c17f: setup: P owed everywhere, the group ran')
+  T.check(oldKept(1, O) and oldKept(1, Q) and passState() == false, 'c17f: setup: the pass held O and Q')
+  local oq = farfield._old(1, Q)
+  T.check(oq ~= nil and oq.hk == e, 'c17f: setup: Q\'s memo names P')
+  local m = { type = 'far_tile', anchorId = 2, key = P, level = 1, pos = { b[1], b[2], 100 }, err = 1,
+    shape = '/temp/beamngEarth/t/cv_2_' .. P .. '.cdae', state = 'group',
+    poly = { b[1], b[2], b[3], b[2], b[3], b[4], b[1], b[4] } }
+  bad[m.shape] = true
+  tile(m)
+  swap(2, 2, { P })
+  local c = { (b[1] + b[3]) / 2, (b[2] + b[4]) / 2 }
+  local holes = run(60, { c })
+  T.check(owed(P) == e and not e.every and e[1] == b[1] and e[4] == b[4], 'c17f: the same entry narrowed to P\'s box')
+  T.check(farfield.stats().groups == 0 and passState() == false, 'c17f: the group ran, no pass active')
+  T.check(not oldKept(1, Q), 'c17f: Q (outside P\'s box) swept, not pinned by the stale memo')
+  T.check(oldKept(1, O) and oldDrawn(O), 'c17f: O (under P\'s box) kept and drawn')
+  T.check(holes == 0, 'c17f: ground at P\'s centre in every frame (' .. holes .. ')')
+  T.check(pairTests() >= 1 and pairTests() <= 2, 'c17f: a pair tested at most twice (max ' .. pairTests() .. ')')
+end
+
+------------------------------------------------------------------------------------------
+-- C17g (step 3 waits on a spent budget; slice 3's far_remove of an old tile under an owed box): old O (2_10_10); a
+-- group naming 30 far keys then G (1_21_21, inside O), never sent: the group waits (MISSING_WAIT_S), all 31 owed in that
+-- order, no pass (a group waits). far_remove of O (due: a later pending tile P), cap 10: step 3's scan of O visits 10
+-- entries a frame, so the removal waits 3 frames (O kept and drawn, the entry still queued) and is consumed at the 4th
+-- (G holds O): O kept, the queue empty, 31 box tests in all. Mutation: dropping step 3's `if h == nil then break`
+-- dooms O in the first frame.
+do
+  rebased({ { 2, 10, 10 } })
+  local O, G = '2_10_10', '1_21_21'
+  local add = {}
+  for i = 0, 29 do add[#add + 1] = far(i) end
+  add[#add + 1] = G
+  swap(2, 1, add)
+  far_done(2)
+  run(1, {})
+  T.check(owedIndex(G) == 31 and farfield.stats().groups == 1, 'c17g: setup: 31 owed, G last, the group waiting')
+  far_remove(1, O)
+  tile(lmsg(2, 2, 50, 50)) -- P: a later pending tile (the removal is due before it)
+  T.check(farfield._removals() == 1, 'c17g: setup: O\'s removal queued')
+  farfield.SWEEP_TESTS_FRAME = 10
+  local b0 = ctr('sweepBoxTests')
+  local wrong = 0
+  for _ = 1, 3 do
+    step()
+    if not (oldDrawn(O) and farfield._removals() == 1) then wrong = wrong + 1 end
+  end
+  T.check(wrong == 0, 'c17g: the budget spent: O kept and drawn, its removal still queued, 3 frames (' .. wrong .. ')')
+  step()
+  T.check(farfield._removals() == 0 and oldDrawn(O), 'c17g: the 4th frame: the removal consumed, O kept (G holds it)')
+  T.check(ctr('sweepBoxTests') - b0 == 31, 'c17g: 31 box tests in all (' .. (ctr('sweepBoxTests') - b0) .. ')')
+  farfield.SWEEP_TESTS_FRAME = CAP0
+end
+
 T.done('test_farfield_sliced')
