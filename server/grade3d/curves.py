@@ -19,7 +19,8 @@ from scipy.interpolate import BSpline
 
 KNOT_M = 100.0          # m: no breakpoints further apart than this
 MIN_KNOT_M = 8.0        # m: nor nearer (two events nearer are one place)
-FIT_TOL_M = 0.25        # m: a road on the ground is fitted to its ground within this where its breakpoints can be refined
+FIT_TOL_M = 0.02        # m: a road on the ground is fitted to its ground within this where its breakpoints can be refined (the drivability
+                        # measure's tolerance on a step, tests/drivability.METRICS: a smooth road bends a few mm per metre)
 DEGREE = 3
 
 
