@@ -1515,6 +1515,31 @@ class CandidateCapTest(unittest.TestCase):
             self.assertEqual(ag._groups(la.ravel(), lo.ravel()), [])
         self.assertLess(n["pairs"] + n["boxes"], self.LIMIT, n)
 
+    def test_far_path_skips_influence_box_of_crowded_groups(self):
+        """The far path (a box over MAX_CELLS cells) drops crowded / capped groups before their influence_box (tq1588-g
+        fix read 3: ~1.8 s of the r6 witness's 3.4 s cold far tile was influence_box on 10,012 capped singletons). Both
+        are pure filters: the groups kept are the same; a kept group's box is still computed."""
+        import airports
+        import mapcells
+        db = self._db()
+        ag = airportgrade.AirportGrader(db, PlaneDem())
+        la, lo = np.array([-0.25, 0.25]), np.array([-0.25, 0.25])
+        with self.assertRaises(ValueError):
+            mapcells.cells_for_bbox(-0.25, -0.25, 0.25, 0.25, max_cells=airportgrade.MAX_CELLS)
+        calls = []
+        real = airports.AirportDB.influence_box
+        with mock.patch.object(airports.AirportDB, "influence_box", lambda s, g: calls.append(g) or real(s, g)):
+            self.assertEqual(ag._groups(la, lo), [])
+        self.assertEqual(len(calls), 0, "(every group crowded: no influence box)")
+        db2, _, kept = self._mixed_db()
+        ag2 = airportgrade.AirportGrader(db2, PlaneDem())
+        la, lo = 40.0 + np.array([-0.25, 0.25]), np.array([-0.25, 0.25])
+        calls.clear()
+        with mock.patch.object(airports.AirportDB, "influence_box", lambda s, g: calls.append(g) or real(s, g)):
+            got = ag2._groups(la, lo)
+        self.assertEqual([sorted(r.id for r in g) for g in got], [list(range(5000, 5006))])
+        self.assertEqual(len(calls), 1, "(the kept group's box)")
+
     @staticmethod
     def _mixed_rows():
         """-> (airports, rows, capped ids, kept ids). A chain of 400 strips 1,800 m apart (over GROUP_CAP connected:

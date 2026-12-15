@@ -526,6 +526,41 @@ class BoundsTest(unittest.TestCase):
         again = pickle.loads(pickle.dumps(db))
         self.assertEqual((again._cells, again._group_of), ({}, {}), "a loaded copy starts with empty memos")
 
+    def test_select_is_computed_once_per_selection(self):
+        """The selection mask (quality, closed, _ok) is computed once per (quality, closed) per snapshot copy, not on
+        every group() miss (tq1588-g fix read 3: O(N) a search, quadratic on a dense capped cluster). The memo is a
+        read-only array; lean() and a loaded copy start without it (their own, never shared)."""
+        import pickle
+        db, calls = self.db, []
+        real = airports.AirportDB._select_mask
+
+        def counted(s, q, c):
+            calls.append((q, c))
+            return real(s, q, c)
+        with mock.patch.object(airports.AirportDB, "_select_mask", counted):
+            a = db._select("derived", False)
+            for _ in range(3):
+                for rw in db.runways:
+                    db.group(rw)
+                    db.capped(rw)
+                    db.count_near(rw, 20000.0)
+                db.groups_in_box(-80.0, -179.0, 80.0, 179.0)
+                db.near(45.0, 7.0, 5000.0)
+            b = db._select("derived", False)
+            c = db._select("arp", True)
+            db._select("arp", True)
+        self.assertEqual(calls, [("derived", False), ("arp", True)], "once per selection")
+        self.assertIs(a, b)
+        self.assertFalse(a.flags.writeable, "(a shared mask: read only)")
+        np.testing.assert_array_equal(a, real(db, "derived", False))
+        np.testing.assert_array_equal(c, real(db, "arp", True))
+        lean = db.lean()
+        self.assertEqual(lean._sel, {}, "lean(): a memo of its own")
+        self.assertIsNot(lean._sel, db._sel)
+        self.assertEqual(pickle.loads(pickle.dumps(db))._sel, {}, "a loaded copy starts without it")
+        other = airports.AirportDB.from_csv(*bounds_world())
+        self.assertIsNot(other._select("derived", False), a, "(per snapshot: never shared)")
+
 
 
 class MalformedEndsTest(unittest.TestCase):
