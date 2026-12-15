@@ -823,23 +823,50 @@ class GrewTest(_Base):
             else:
                 os.remove(grew)
 
-    # WITNESS: anything but a one-link regular file at .grew (a folder, a link, a FIFO, a hard-linked file) silences every worker: no credit, no pass until the next start
-    @unittest.expectedFailure
+    # (was a WITNESS: anything but a one-link regular file at .grew (a folder, a link, a FIFO, a hard-linked file)
+    # silenced every worker: no credit, no pass until the next start. Now the pruner falls back to a pass per
+    # MIRROR_PRUNE_S while the signal cannot be written, and deletes nothing more)
     def test_h21_a_non_file_at_grew_does_not_silence_the_workers(self):
-        top = self._fresh()
-        p = B._pruner(self.td)
-        try:
-            (top / ".grew").mkdir()
-            p.step()
-            c = p.credit
-            for _ in range(3):
-                mapdata._signal_reset()
-                mapdata._signal(str(top), 400 * mapdata.SIGNAL_UNIT)   # (three workers, 400 MiB each)
-                p.clock.t += 1000
-                p.step()
-            self.assertGreater(p.credit + 1e6 * p.passes, c, "the workers' growth reaches the pruner")
-        finally:
-            p.root.close()
+        makes = {"folder": lambda g, out: (g.mkdir(), (g / "x").write_bytes(b"k"))}
+        if POSIX:
+            makes.update({"link": lambda g, out: os.symlink(out, g), "fifo": lambda g, out: os.mkfifo(g),
+                          "hard link": lambda g, out: os.link(out, g)})
+        for how, make in makes.items():
+            with self.subTest(how=how):
+                top = self._fresh()
+                out = Path(self.td) / "precious"
+                out.write_bytes(b"p")
+                os.utime(out, (1000, 1000))
+                p = B._pruner(self.td)
+                try:
+                    grew = top / ".grew"
+                    make(grew, out)
+                    p.step()
+                    c, n = p.credit, p.passes
+                    for _ in range(3):
+                        mapdata._signal_reset()
+                        mapdata._signal(str(top), 400 * mapdata.SIGNAL_UNIT)   # (three workers, 400 MiB each)
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertGreater(p.credit + 1e6 * (p.passes - n), c, "the workers' growth reaches the pruner")
+                    self.assertEqual(p.passes - n, 3, "a pass per MIRROR_PRUNE_S while the signal is not a file")
+                    self.assertEqual((out.read_bytes(), out.stat().st_mtime), (b"p", 1000))
+                    self.assertTrue(os.path.lexists(grew), "the pruner deletes nothing at .grew")
+                    if how == "folder":
+                        self.assertTrue((grew / "x").exists())
+                        shutil.rmtree(grew)
+                    else:
+                        os.remove(grew)
+                    p.clock.t += 1000
+                    p.step()                    # (the signal back: absent, then the workers' file)
+                    n = p.passes
+                    for _ in range(2):
+                        p.clock.t += 1000
+                        p.step()
+                    self.assertEqual(p.passes, n, "no signal, no pass: the fallback ends with the anomaly")
+                finally:
+                    p.root.close()
+                    out.unlink()
 
 
 class NtNamesTest(unittest.TestCase):
