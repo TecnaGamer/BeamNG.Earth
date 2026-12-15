@@ -47,6 +47,21 @@ class FootbridgeTest(unittest.TestCase):
         self.assertAlmostEqual(float(y.max() - y.min()), footbridges.WIDTH_DEFAULT_M + 2 * footbridges.PARAPET_T,
                                delta=0.1, msg="the path's width between its parapets")
 
+    def test_narrow_asphalt_footbridge_uses_its_width_and_has_an_open_collidable_railing(self):
+        f = bridge(line=((115., 128.), (145., 128.)))
+        f.attrs['osm_width'] = np.array([1.])
+        f.attrs['osm_surface'] = np.array(['asphalt'])
+        _, _, width, style = footbridges.parts(FRAME, [f], (0., 0., 256., 256.))[0]
+        self.assertEqual(width, 1.)
+        self.assertTrue(style.light)
+        mesh = railways.collision_mesh(railways.tile_mesh(FRAME, 0, 0, [f], valley))
+        vertices, tris, _, materials, mids = mesh
+        tread = vertices[np.unique(tris[mids == materials.index('bne_bridge_asphalt')])]
+        self.assertAlmostEqual(np.ptp(tread[:, 1]), 1., delta=.02)
+        rails = vertices[np.unique(tris[mids == materials.index(footbridges.RAIL_MATERIAL)])]
+        self.assertGreater(rails[:, 2].max() - tread[:, 2].max(), 1.)
+        self.assertNotIn('bne_barrier_metal', railways.RENDER_ONLY_LEAN)
+
     def test_width_by_class_and_piers_under_a_long_one(self):
         parts = footbridges.parts(FRAME, [bridge("cycleway")], (0.0, 0.0, 256.0, 256.0))
         self.assertEqual(len(parts), 1)
