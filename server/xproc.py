@@ -394,29 +394,33 @@ def seek_penalty(path):
         k32.CloseHandle(h)
 
 
+_SHARD_NAME = re.compile(r"[0-9a-f]{2}\Z")                       # where(): h[:2]
+_LOCK_NAME = re.compile(r"[0-9a-f]{16}-(?=[^/\\]{1,60}\Z)[^/\\]*\.(?:lock|claim)\Z")    # h[2:18]-basename[-60:]
+
+
 def prune_local(max_age_s=LOCAL_KEEP_S):
     """Files in the local folder older than max_age_s removed (left by processes that ended holding them: a held
     lock is touched every HEARTBEAT_S, a claim lives a tile's decode). Returns how many. Each one's age looked at
     again and the file removed under its guard (_guard, as take and the DEM mirror's claims take one over): one taken
-    over since the first look is a new holder's, kept (Codex 1672 r1 P2 #2). The guard files are never removed."""
+    over since the first look is a new holder's, kept (Codex 1672 r1 P2 #2). Only files named as where() names them
+    (_LOCK_NAME) in folders named as where() names its shards (_SHARD_NAME), neither a link, are ever looked at: a
+    deletion boundary by what this module makes, nothing else in the folder however old (Codex 1672 r2 P1)."""
     d = _local_dir()
     n = 0
     if d is None:
         return n
     try:
-        shards = os.listdir(d)
+        shards = [e for e in os.scandir(d) if _SHARD_NAME.match(e.name) and e.is_dir(follow_symlinks=False)]
     except OSError:
         return n
     for s in shards:
-        if s == GUARDS:
-            continue
-        p = os.path.join(d, s)
         try:
-            names = os.listdir(p)
+            names = [e.name for e in os.scandir(s.path)
+                     if _LOCK_NAME.match(e.name) and e.is_file(follow_symlinks=False)]
         except OSError:
             continue
         for name in names:
-            q = os.path.join(p, name)
+            q = os.path.join(s.path, name)
             try:
                 if time.time() - os.stat(q).st_mtime <= max_age_s:
                     continue
