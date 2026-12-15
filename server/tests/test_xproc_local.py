@@ -287,7 +287,8 @@ class SwitchTest(unittest.TestCase):
         os.environ[xproc.LOCAL_ENV] = self.tmp
         xproc._LOCAL[:] = [None, False, None]
         os.makedirs(os.path.join(self.tmp, "ab"))
-        old, new = os.path.join(self.tmp, "ab", "1-x.lock"), os.path.join(self.tmp, "ab", "2-y.lock")
+        old, new = (os.path.join(self.tmp, "ab", "0123456789abcdef-x.lock"),
+                    os.path.join(self.tmp, "ab", "fedcba9876543210-y.lock"))
         for p in (old, new):
             open(p, "wb").close()
         t = time.time() - xproc.LOCAL_KEEP_S - 60
@@ -405,13 +406,17 @@ class SharedCacheTest(_Servers, unittest.TestCase):
         self.here(self.cache, "on", self.temp_a)
         self.assertFalse(xproc.take(self.work), "a link's spelling hashed to another lock file")
 
-    def test_a_server_of_another_pc_keeps_this_ones_locks_in_the_cache(self):
-        """A cache shared over the network: the other PC's server moved its locks to its own temporary folder; this
-        server cannot see them there, so it moves none (and says so) rather than split the claims further."""
+    def test_a_server_of_another_pc_that_moved_its_locks_stops_this_one(self):
+        """Codex 1672 r2 P2 #5: a cache shared over the network (its drive not seen as shared: an admin share, say);
+        the other PC's server moved its locks to its own temporary folder, where this server cannot see them. Kept
+        beside the work here, both took the same claim; now this server does not start (no split), whatever its
+        switch."""
         d, got = self.server(self.cache, "on", self.temp_a, self.work, host="other-pc")
         self.assertNotEqual(d, "None")
-        with self.assertLogs("earthd.xproc", "WARNING"):
-            self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+        for mode in ("on", "off"):
+            with self.subTest(mode=mode), self.assertRaises(xproc.Undecided):
+                self.here(self.cache, mode, self.temp_b)
+            self.assertEqual(os.environ.get(xproc.LOCAL_ENV) or "", "")
 
     def test_a_cache_used_from_another_pc_lately_is_not_moved(self):
         d, got = self.server(self.cache, "off", self.temp_a, self.work, host="other-pc")
@@ -432,6 +437,208 @@ class SharedCacheTest(_Servers, unittest.TestCase):
         reg = os.path.join(self.cache, xproc.SERVERS_DIR)
         self.assertEqual([n for n in os.listdir(reg) if n.endswith(".json")],
                          [os.path.basename(xproc._SERVER[0])], "the ended server's entry removed, this one's written")
+
+
+@unittest.skipIf(os.name == "nt", "the other server's temporary folder is set by TMPDIR (Linux)")
+class RegistryRound2Test(_Servers, unittest.TestCase):
+    """Codex 1672 r2 P2 #2, #3: a running server is seen by every later one (its liveness an OS lock, not a heartbeat's
+    freshness), and a server that cannot read or write the cache's registry does not guess where the locks are."""
+
+    def setUp(self):
+        self.servers_setup()
+        self.work = os.path.join(self.cache, "dem", "locks", "14-1-2.lock")
+        self.reg = os.path.join(self.cache, xproc.SERVERS_DIR)
+
+    def entries(self):
+        return sorted(n for n in os.listdir(self.reg) if n.endswith(".json"))
+
+    def test_a_missed_heartbeat_never_hides_a_running_server(self):
+        """#2: A moved its locks; its entry not refreshed for 121 s (a suspend, a stalled disk); A takes a fresh lock.
+        B (off) followed nothing, removed A's entry and took the same work."""
+        d, got = self.server(self.cache, "on", self.temp_a, self.work)
+        self.assertEqual(got, "taken")
+        self.assertNotEqual(d, "None")
+        t = time.time() - xproc.STALE_S - 1
+        for n in os.listdir(self.reg):
+            os.utime(os.path.join(self.reg, n), (t, t))
+        mine = self.here(self.cache, "off", self.temp_b)
+        self.assertEqual(mine, d, "B did not follow the running server")
+        self.assertFalse(xproc.take(self.work), "both servers took the same work")
+        self.assertEqual(len(self.entries()), 2, "A's entry removed while A runs")
+
+    def test_a_dead_servers_entry_with_its_pid_reused_is_dropped(self):
+        """A same-PC entry whose process is gone, its pid now another live process's (this test's parent): not live
+        (nobody holds its lock), removed; this server decides alone."""
+        os.makedirs(self.reg)
+        ghost = os.path.join(self.reg, f"{xproc._host()}-{os.getppid()}.json")
+        with open(ghost, "w") as fh:
+            fh.write('{"host": "%s", "pid": %d, "dir": "%s"}' % (xproc._host(), os.getppid(), self.temp_a))
+        self.assertIsNone(self.here(self.cache, "off", self.temp_b))
+        self.assertFalse(os.path.exists(ghost))
+
+    def test_the_decision_guard_held_too_long_decides_nothing(self):
+        """#3: A holds the cache's decision guard and stalls before writing its entry; B gave up waiting and decided
+        alone. Now B waits, and past DECIDE_GIVEUP_S does not start."""
+        os.makedirs(self.reg)
+        fd = os.open(os.path.join(self.reg, "decide.guard"), os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(xproc._try_lock(fd))
+        with mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 0.4, create=True), \
+                self.assertRaises(xproc.Undecided):
+            self.here(self.cache, "off", self.temp_b)
+        self.assertEqual(self.entries(), [], "an entry written without the guard")
+
+    def test_a_guard_let_go_within_the_wait_is_waited_for(self):
+        os.makedirs(self.reg)
+        fd = os.open(os.path.join(self.reg, "decide.guard"), os.O_RDWR | os.O_CREAT, 0o644)
+        self.assertTrue(xproc._try_lock(fd))
+        import threading
+        threading.Timer(0.5, xproc._unlock, (fd,)).start()
+        with mock.patch.object(xproc, "DECIDE_WAIT_S", 0.1), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 30.0, create=True):
+            self.assertIsNone(self.here(self.cache, "off", self.temp_b))
+        self.assertEqual(len(self.entries()), 1)
+
+    def test_an_entry_that_cannot_be_written_moves_nothing_and_does_not_start(self):
+        """#3: the entry not written (os.replace failed): the server moved its locks anyway, unseen by the next one."""
+        with mock.patch.object(xproc, "_write_entry", return_value=False), self.assertRaises(xproc.Undecided):
+            self.here(self.cache, "on", self.temp_b)
+        self.assertEqual(os.environ.get(xproc.LOCAL_ENV) or "", "")
+
+    def test_a_registry_that_cannot_be_listed_decides_nothing(self):
+        """#3: A moved its locks; B's listing of the registry failed and read as empty: B kept its locks in the
+        cache, both took the same work."""
+        d, got = self.server(self.cache, "on", self.temp_a, self.work)
+        self.assertNotEqual(d, "None")
+        real = os.listdir
+
+        def listdir(p="."):
+            if os.path.normpath(os.fspath(p)) == os.path.normpath(self.reg):
+                raise PermissionError(13, "denied", p)
+            return real(p)
+        with mock.patch("os.listdir", listdir), mock.patch.object(xproc, "DECIDE_GIVEUP_S", 0.3, create=True), \
+                self.assertRaises(xproc.Undecided):
+            self.here(self.cache, "off", self.temp_b)
+
+
+class SharedDriveTest(_Servers, unittest.TestCase):
+    """Codex 1672 r2 P2 #5: a cache whose drive is shared with other PCs moves no locks (on as well as auto): a PC
+    that comes later could not see them. Windows: a share on the cache's drive in LanmanServer's list (or a list
+    that cannot be read); elsewhere a cache on a network file system."""
+
+    def setUp(self):
+        self.servers_setup()
+
+    def test_a_shared_drive_moves_nothing(self):
+        with mock.patch.object(xproc, "_shared", return_value=True):
+            self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+
+    def test_a_drive_not_shared_moves_with_on(self):
+        with mock.patch.object(xproc, "_shared", return_value=False):
+            self.assertIsNotNone(self.here(self.cache, "on", self.temp_b))
+
+    def test_windows_shares_on_the_caches_drive(self):
+        shares = {"Games": ["CSCFlags=0", "MaxUses=4294967295", r"Path=E:\Games", "Permissions=0", "Type=0"],
+                  "Music": [r"Path=D:\Music", "Type=0"]}
+        with mock.patch.object(xproc, "_IS_NT", True), mock.patch.object(xproc, "_real", side_effect=lambda p: p):
+            for cache, shared, table in ((r"E:\BeamNG.Earth\cache", True, shares),
+                                         (r"F:\cache", False, shares),
+                                         (r"F:\cache", False, {}),
+                                         (r"F:\cache", True, None),             # (the list cannot be read)
+                                         (r"\\nas\share\cache", True, {})):
+                with self.subTest(cache=cache, table=table), mock.patch.object(xproc, "_lanman_shares",
+                                                                              return_value=table):
+                    self.assertEqual(xproc._shared(cache), shared)
+
+    def test_a_network_file_system_elsewhere(self):
+        mounts = ("/dev/sda1 / ext4 rw 0 0\n"
+                  "nas:/vol /mnt/nas nfs4 rw 0 0\n"
+                  "//nas/share /mnt/smb cifs rw 0 0\n"
+                  "/dev/sdb1 /mnt/usb ext4 rw 0 0\n")
+        with mock.patch.object(xproc, "_IS_NT", False), mock.patch.object(xproc, "_real", side_effect=lambda p: p):
+            for cache, shared in (("/mnt/nas/cache", True), ("/mnt/smb/x/cache", True), ("/mnt/usb/cache", False),
+                                  ("/home/u/cache", False), ("/mnt/nasty/cache", False)):
+                with self.subTest(cache=cache):
+                    self.assertEqual(xproc._shared(cache, mounts), shared)
+            self.assertTrue(xproc._shared("/x", None) in (True, False))
+
+
+class PruneGrammarTest(_Local, unittest.TestCase):
+    """Codex 1672 r2 P1: the prune removed every old file of every folder in the local one. Now only lock and claim
+    files named as where() names them, in a shard folder named as where() names it; nothing else, however old."""
+
+    def setUp(self):
+        self.local_on()
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def old(self, p, body=b""):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.write(body)
+        t = time.time() - 2 * xproc.LOCAL_KEEP_S
+        os.utime(p, (t, t))
+        return p
+
+    def test_only_its_own_lock_and_claim_files_go(self):
+        lock = self.old(xproc.where(os.path.join(self.dir, "dem", "locks", "a-1-2.lock")))
+        claim = self.old(xproc.where(os.path.join(self.dir, "decoded", "v4", "15", "9727.f32z.claim")))
+        shard = os.path.dirname(lock)
+        keep = [self.old(os.path.join(self.local, "data", "old.csv")),                        # another folder
+                self.old(os.path.join(shard, "notes.txt")),                                    # not a lock, in a shard
+                self.old(os.path.join(shard, "0123456789abcdef-report.csv")),                  # the prefix, not a lock
+                self.old(os.path.join(shard, "short-x.lock")),                                 # not a hash prefix
+                self.old(os.path.join(self.local, "data", "0123456789abcdef-x.lock")),         # a lock's name elsewhere
+                self.old(os.path.join(self.local, "abc", "0123456789abcdef-x.lock")),          # not a shard's name
+                self.old(os.path.join(self.local, "0123456789abcdef-x.lock"))]                 # at the top
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        keep.append(self.old(os.path.join(outside, "0123456789abcdef-y.lock")))
+        os.symlink(outside, os.path.join(self.local, "cd"))                                    # a shard's name, a link
+        self.assertEqual(xproc.prune_local(), 2)
+        self.assertFalse(os.path.exists(lock))
+        self.assertFalse(os.path.exists(claim))
+        for p in keep:
+            self.assertTrue(os.path.exists(p), p)
+
+
+@unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "a folder denied by its mode")
+class UnwritableGuardsTest(_Servers, unittest.TestCase):
+    """Codex 1672 r2 P2 #4: the local folder took the probe file but its guards folder (or an existing shard) did not:
+    take() worked unlocked, no lock file at all. Probed too: the locks stay beside their work."""
+
+    def setUp(self):
+        self.servers_setup()
+        user = os.getuid() if hasattr(os, "getuid") else 0
+        self.d = os.path.join(self.temp_b, f"bnge-xproc-{user}", "locks")
+
+    def denied(self, sub):
+        p = os.path.join(self.d, sub)
+        os.makedirs(p)
+        os.chmod(p, 0o500)
+        self.addCleanup(os.chmod, p, 0o700)
+
+    def check(self):
+        with self.assertLogs("earthd.xproc", "WARNING"):
+            self.assertIsNone(self.here(self.cache, "on", self.temp_b))
+        work = os.path.join(self.cache, "dem", "locks", "x.lock")
+        self.assertTrue(xproc.take(work))
+        self.assertTrue(os.path.exists(work), "the lock made beside its work")
+        xproc.release(work)
+
+    def test_an_unwritable_guards_folder(self):
+        self.denied(xproc.GUARDS)
+        self.check()
+
+    def test_an_unwritable_shard(self):
+        self.denied("7f")
+        self.check()
+
+    def test_an_unopenable_guard_file(self):
+        os.makedirs(os.path.join(self.d, xproc.GUARDS))
+        g = os.path.join(self.d, xproc.GUARDS, "17.guard")
+        open(g, "w").close()
+        os.chmod(g, 0o400)
+        self.check()
 
 
 class PruneRaceTest(_Local, unittest.TestCase):
