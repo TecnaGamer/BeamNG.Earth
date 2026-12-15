@@ -33,6 +33,8 @@ ERA_YEARS = (1885, 1920, 1950, 1970, 1990, 2010)    # a period's year where only
 FLOOR_CLASS = (3, 4, 5, 6, 7, 8, 11, 14)            # a storey class's storeys where only the class is drawn
 PARTY_OUT_M = .4                # a neighbour this far off a wall shares it
 PARTY_TALLER_M = 1.5            # ... and hides it, unless the wall stands higher than the neighbour by more
+GRID_MAX = 400                  # grid cells (32 m) a neighbour may span: a longer thin one (a station's shed) is none
+STOREY_M = (2.55, 4.8)          # the storeys a mapped height may give: outside, the mapped storeys win, at the nearest
 
 
 @lru_cache(maxsize=1)
@@ -135,7 +137,7 @@ def party_walls(rings, tops, groups=None, skip=()):
         if j in skip:
             continue
         (x0, y0), (x1, y1) = np.floor(lo[j] / cell).astype(int).tolist(), np.floor(hi[j] / cell).astype(int).tolist()
-        if (x1 - x0) * (y1 - y0) > 400:
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > GRID_MAX:
             continue                            # (a station, a mall: no party wall of a block of flats)
         for gx in range(x0, x1 + 1):
             for gy in range(y0, y1 + 1):
@@ -244,8 +246,11 @@ def adapt(spec, attrs, lat, lon):
         floors = max(1, int(round((total - gh) / fh)) + 1)
     floors = max(1, int(round(floors)))
     plain_h = gh + (floors - 1) * fh
-    k = min(max(total / plain_h, .55), 1.9) if total is not None else 1.
-    height = total if total is not None else plain_h
+    # (a height and storeys that disagree, 10 storeys in 10 m, drew 0.9 m storeys: the storeys win, at the nearest
+    # height they can have)
+    fit = total / plain_h if total is not None else 1.
+    k = min(max(fit, STOREY_M[0] / fh), STOREY_M[1] / fh)
+    height = total if total is not None and k == fit else plain_h * k
     gh, fh = (gh * k, (height - gh * k) / (floors - 1)) if floors > 1 else (height, height)
     old = p["front"] == "old"
     attic = floors >= (5 if old else 4) and h("attic") < p["attic"] and area >= 90 and not part

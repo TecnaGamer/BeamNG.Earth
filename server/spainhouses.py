@@ -242,7 +242,7 @@ def adapt(spec, attrs, lat, lon):
     if mapped_rise is not None and mapped_rise > 0 and roof != "flat":
         rise = mapped_rise
     if total is not None:
-        if not known:
+        if not known or total < 2.3 * floors:   # (3 storeys mapped in 4 m drew 1.3 m storeys: the height wins)
             floors = max(1, min(3, int(round(max(2.5, total - rise) / FLOOR_M))))
         rise = min(rise, max(0., total - 2.3 * floors))
         wall_h = total - rise

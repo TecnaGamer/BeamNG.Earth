@@ -116,6 +116,16 @@ class TypeTest(On):
                 self.assertIsNotNone(self.flat(BCN, "bloque", k, roof_shape="gabled").fr_house["tiles"])
             self.assertEqual(self.flat(BCN, "bloque", k, facade_material="glass").fr_house, None)
 
+    def test_storeys_and_a_height_that_disagree(self):
+        for k in range(8):
+            s = self.flat(MAD, "bloque", k, num_floors=10, height=10.)     # (10 storeys in 10 m: the storeys win)
+            self.assertEqual(s.floors, 10)
+            self.assertGreater(s.fr_house["fh"], 2.2)
+            s = self.flat(MAD, "bloque", k, num_floors=3, height=30.)      # (3 in 30 m: no 12 m storeys)
+            self.assertLess(s.fr_house["fh"], 4.9)
+            s = self.flat(VLC, "ensanche", k, height=20.)                  # (a height that fits: it wins)
+            self.assertEqual(s.height, 20.)
+
     def test_other_buildings_keep_the_stock_generator(self):
         for at in ({"class": "church"}, {"class": "industrial"}, {"class": "school"}, {"class": "hotel"},
                    {"class": "apartments", "min_height": 6.}, {"class": "apartments", "name": "Hospital Clínic, hôpital"}):
@@ -138,6 +148,11 @@ class PartyTest(unittest.TestCase):
         rings = [lot(10, 15), lot(10, 15, 10.1), lot(10, 15, 40.)]
         self.assertEqual(town.party_walls(rings, [20., 20., 20.]), [{1: True}, {3: True}, {}])
         self.assertEqual(town.party_walls(rings, [20., 6., 20.])[0], {1: True})      # (blank over a lower neighbour)
+
+    def test_a_long_thin_footprint_is_no_neighbour(self):
+        # (one grid row 500 cells long counted as 0 cells: GRID_MAX, whatever the rows it spans)
+        rings = [lot(10, 15, 0., 5.), lot(16000., 10., 10.1, 5.)]
+        self.assertEqual(town.party_walls(rings, [20., 20.])[0], {})
 
     def test_its_own_lower_part_hides_nothing(self):
         rings = [lot(10, 15), lot(10, 15, 10.)]

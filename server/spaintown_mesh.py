@@ -21,6 +21,8 @@ GLASS = (.30, .36, .38)
 SIGNS = ((.16, .20, .24), (.55, .12, .10), (.10, .28, .22), (.82, .80, .74), (.72, .50, .14), (.14, .24, .42))
 ATTIC_BACK_M = 2.6          # a top storey set back from the street
 MASK = (1 << 64) - 1
+FOLD = 0x100000001B3            # (FNV-1's 64-bit prime)
+INV53 = 1. / (1 << 53)
 
 
 class Quads:
@@ -32,22 +34,24 @@ class Quads:
         self.key = int(float(seed) * (1 << 52)) & MASK
 
     def rnd(self, *k):
-        """0..1 from the building's seed and some integers (splitmix64: the same on every machine)."""
+        """0..1 from the building's seed and some integers: the integers folded in (x * FOLD + v + 1), then one
+        splitmix64 finaliser. Integers only: the same on every machine. (One mix, not one a key: the meshes' hottest
+        call, ~40 a window.)"""
         x = self.key
         for v in k:
-            x = (x + 0x9E3779B97F4A7C15 * (int(v) + 1)) & MASK
-            x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & MASK
-            x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & MASK
-            x ^= x >> 31
-        return (x >> 11) / (1 << 53)
+            x = (x * FOLD + int(v) + 1) & MASK
+        x = (x + 0x9E3779B97F4A7C15) & MASK
+        x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+        x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & MASK
+        return ((x ^ (x >> 31)) >> 11) * INV53
 
     def add(self, p, uv, look):
         i = self.ix.get(look)
         if i is None:
             i = self.ix[look] = len(self.tokens)
             self.tokens.append(self.mats[look])
-        self.P += p
-        self.UV += uv
+        self.P.extend(p)
+        self.UV.extend(uv)
         self.mid.append(i)
 
     def flush(self, m):
@@ -69,21 +73,27 @@ class Wall:
 
     def panel(self, s0, s1, z0, z1, o, look, uv=None, tu=TILE_M, tv=TILE_M):
         """A quad flat on the wall, o (m) out of it. uv: (u0, v0, u1, v1), else tiled."""
-        (px, py), (qx, qy) = self.at(s0, o), self.at(s1, o)
+        ax, ay, dx, dy = self.ax, self.ay, self.dx, self.dy      # (at(), inlined: the hottest path)
+        ox, oy = self.ox * o, self.oy * o
+        px, py, qx, qy = ax + dx * s0 + ox, ay + dy * s0 + oy, ax + dx * s1 + ox, ay + dy * s1 + oy
         u0, v0, u1, v1 = uv or (s0 / tu, 0., s1 / tu, (z1 - z0) / tv)
-        self.q.add([px, py, z0, qx, qy, z0, qx, qy, z1, px, py, z1], [u0, v0, u1, v0, u1, v1, u0, v1], look)
+        self.q.add((px, py, z0, qx, qy, z0, qx, qy, z1, px, py, z1), (u0, v0, u1, v0, u1, v1, u0, v1), look)
 
     def side(self, s, o0, o1, z0, z1, look, left, tu=TILE_M, tv=TILE_M):
         """A quad standing out of the wall at s, seen from the wall's start (left) or its end."""
         if left:
             o0, o1 = o1, o0
-        (px, py), (qx, qy) = self.at(s, o0), self.at(s, o1)
+        bx, by = self.ax + self.dx * s, self.ay + self.dy * s
+        px, py, qx, qy = bx + self.ox * o0, by + self.oy * o0, bx + self.ox * o1, by + self.oy * o1
         u, v = abs(o1 - o0) / tu, (z1 - z0) / tv
-        self.q.add([px, py, z0, qx, qy, z0, qx, qy, z1, px, py, z1], [0., 0., u, 0., u, v, 0., v], look)
+        self.q.add((px, py, z0, qx, qy, z0, qx, qy, z1, px, py, z1), (0., 0., u, 0., u, v, 0., v), look)
 
     def deck(self, s0, s1, o0, o1, z, look, up=True, z1=None, tile=TILE_M):
         """A level quad from o0 to o1 out of the wall (z1: its outer edge's height), facing up or down."""
-        (ax, ay), (bx, by), (cx, cy), (dx, dy) = self.at(s0, o1), self.at(s1, o1), self.at(s1, o0), self.at(s0, o0)
+        x0, y0 = self.ax + self.dx * s0, self.ay + self.dy * s0
+        x1, y1 = self.ax + self.dx * s1, self.ay + self.dy * s1
+        ox0, oy0, ox1, oy1 = self.ox * o0, self.oy * o0, self.ox * o1, self.oy * o1
+        ax, ay, bx, by, cx, cy, dx, dy = x0 + ox1, y0 + oy1, x1 + ox1, y1 + oy1, x1 + ox0, y1 + oy0, x0 + ox0, y0 + oy0
         zo = z if z1 is None else z1
         p = [ax, ay, zo, bx, by, zo, cx, cy, z, dx, dy, z]
         u0, u1, v = s0 / tile, s1 / tile, (o1 - o0) / tile

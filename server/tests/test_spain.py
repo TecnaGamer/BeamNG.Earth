@@ -119,6 +119,10 @@ class HouseTest(On):
         s = self.house(39.45, -3.61, 750, facade_color="#804020")
         self.assertIn("0.502_0.251_0.125", s.fr_house["wall"])
 
+    def test_a_height_too_low_for_its_storeys(self):
+        s = self.house(39.45, -3.61, 750, num_floors=3, height=4.)     # (3 storeys mapped in 4 m)
+        self.assertGreaterEqual(s.height / s.floors, 2.3)
+
     def test_a_recent_house_is_seldom_adobe(self):
         share = lambda year: np.mean([self.house(42.01, -4.75, 780, str(k), _osm_year=year).fr_house["family"] == "adobe"
                                       for k in range(200)])
@@ -356,6 +360,15 @@ class CatastroTest(unittest.TestCase):
             catastro._unpack(b"<html><body>Servicio no disponible</body></html>")
         self.assertEqual(catastro._unpack(b"<ows:ExceptionReport><ows:ExceptionText>No se han encontrado objetos"
                                           b"</ows:ExceptionText></ows:ExceptionReport>"), b"")
+
+
+class DeterminismTest(unittest.TestCase):
+    def test_no_float_powers(self):
+        """CONTRIBUTING: the same bits on every machine: products, not ** (pow is the platform's)."""
+        import re
+        for name in ("spainhouses", "spainhouse_mesh", "spaintown", "spaintown_mesh", "traditional", "catastro", "utm"):
+            code = re.sub(r"#.*|\"\"\"[\s\S]*?\"\"\"", "", (ROOT / "server" / f"{name}.py").read_text("utf-8"))
+            self.assertNotRegex(code, r"[^*]\*\*[^*]", name)
 
 
 class UtmTest(unittest.TestCase):

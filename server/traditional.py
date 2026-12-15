@@ -202,7 +202,7 @@ class Kit:
         for sign in (-1, 1):
             q = [(-L - eave, sign * (W + eave), lo), (L + eave, sign * (W + eave), lo), (L + eave, 0, top),
                  (-L - eave, 0, top)]
-            run = math.sqrt((W + eave) ** 2 + (top - lo) ** 2) / 2.4
+            run = math.sqrt((W + eave) * (W + eave) + (top - lo) * (top - lo)) / 2.4
             self.face(q, roof, (0, sign * k, 1), [(0, 0), ((2 * (L + eave)) / 2.4, 0), ((2 * (L + eave)) / 2.4, run), (0, run)])
             self.face([(a, b_, c - under) for a, b_, c in q], wall, (0, -sign * k, -1))
             self.face([(sign * L, -W, z), (sign * L, W, z), (sign * L, 0, top)], wall, (sign, 0, 0),
@@ -213,7 +213,7 @@ class Kit:
         k = rise / W
         lo, top, l1, w1 = z - eave * k, z + rise, L + eave, W + eave
         r = max(0., L - W)
-        run = math.sqrt(w1 ** 2 + (top - lo) ** 2) / 2.4
+        run = math.sqrt(w1 * w1 + (top - lo) * (top - lo)) / 2.4
         for sign in (-1, 1):
             self.face([(-l1, sign * w1, lo), (l1, sign * w1, lo), (r, 0, top), (-r, 0, top)], roof, (0, sign * k, 1),
                       [(0, 0), (2 * l1 / 2.4, 0), ((l1 + r) / 2.4, run), ((l1 - r) / 2.4, run)])
@@ -348,7 +348,7 @@ def palomar(m, spec, gmin, mat, lite=False, tokens=None):
         for j in range(n):
             (a, c), (d, e) = pts[j], pts[j + 1]
             w = 2 * max(r0, r1) * dmath.sin(math.pi / n) * scale / 2.4
-            h = math.sqrt((r1 - r0) ** 2 + (z1 - z0) ** 2) / 2.4
+            h = math.sqrt((r1 - r0) * (r1 - r0) + (z1 - z0) * (z1 - z0)) / 2.4
             sign = -1 if inward else 1
             o = (a + d, c + e, 0.) if abs(r0 - r1) < .01 else (0., 0., 1.)
             k.face([(a * r0, c * r0, z0), (d * r0, e * r0, z0), (d * r1, e * r1, z1), (a * r1, c * r1, z1)], mat_,
@@ -482,7 +482,7 @@ def plaza_toros(m, spec, gmin, mat, lite=False, tokens=None):
 
     def band(r0, z0, r1, z1, mat_, out):
         w = 2 * math.pi * max(r0, r1) / n / 2.4
-        d = math.sqrt((r1 - r0) ** 2 + (z1 - z0) ** 2) / 2.4
+        d = math.sqrt((r1 - r0) * (r1 - r0) + (z1 - z0) * (z1 - z0)) / 2.4
         for j in range(n):
             (a, b_), (c, e) = cs[j], cs[j + 1]
             o = (0, 0, 1) if out == 0 else ((a + c) * out, (b_ + e) * out, 0)

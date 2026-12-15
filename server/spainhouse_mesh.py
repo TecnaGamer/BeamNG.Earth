@@ -173,6 +173,8 @@ def roof(m, spec, ring, ze, mats, collision=False):
             for i, a in enumerate(ring):
                 q = ring[(i + 1) % len(ring)]
                 length = float(dnp.norm(q - a))
+                if length < .05:            # (a doubled corner: no wall, as draw() skips it; not a division by 0)
+                    continue
                 d = (q - a) / length
                 out = np.array([d[1], -d[0]])
                 panel(m, a, d, out, 0, length, ze, ze + up, wall, 0.)
