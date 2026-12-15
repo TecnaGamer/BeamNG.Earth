@@ -1,4 +1,4 @@
-﻿"""Step 7 of the 3D solve: each path's height as a curve (curves.py), the least earthwork that holds every join, clearance
+"""Step 7 of the 3D solve: each path's height as a curve (curves.py), the least earthwork that holds every join, clearance
 and law, one linear program on the curves' control heights.
 
     solve(problem) -> Solution        the area's problem, one linear program
