@@ -634,5 +634,187 @@ class MirrorPruneFixTest(unittest.TestCase):
             self.assertIsNone(md._mirror_load(lay))
 
 
+class MirrorLeaseTest(unittest.TestCase):
+    """The walk's lease (mapdata-mirror/.pruning: O_EXCL, a heartbeat, MIRROR_LEASE_S) and completion stamp (.pruned)."""
+
+    def _root(self, td):
+        root = Path(td) / "mapdata-mirror"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def test_fresh_lease_loses_without_touching_it(self):
+        # (spec test 6a; Codex r2 P2: a second claimant whose O_EXCL create failed refreshed the first's brand-new
+        # lease and walked too)
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            lease = root / ".pruning"
+            real_open = os.open
+
+            def racing_open(p, flags, *a, **kw):        # (another process creates it between held() and ours)
+                if os.path.basename(os.fspath(p)) == ".pruning" and flags & os.O_EXCL and not lease.exists():
+                    lease.write_text("other", encoding="ascii")
+                    os.utime(lease, (time.time() - 5, time.time() - 5))
+                return real_open(p, flags, *a, **kw)
+            with mock.patch("os.open", side_effect=racing_open):
+                wait, _ = _claim(root)
+            self.assertGreater(wait, 0, "the second claimant loses")
+            self.assertLess(time.time() - os.lstat(lease).st_mtime, mapdata.MIRROR_LEASE_S)
+            self.assertGreater(time.time() - os.lstat(lease).st_mtime, 4, "the other's lease not touched")
+            self.assertEqual(lease.read_text(), "other")
+
+    def _stale(self, root):
+        lease = root / ".pruning"
+        lease.write_text("dead", encoding="ascii")
+        old = time.time() - mapdata.MIRROR_LEASE_S - 10
+        os.utime(lease, (old, old))
+        return lease
+
+    def _rename_hook(self, before):
+        """os.rename with before() run once ahead of the first rename of the lease."""
+        real, done = os.rename, []
+
+        def rename(a, b, *x, **kw):
+            if os.path.basename(os.fspath(a)) == ".pruning" and not done:
+                done.append(1)
+                before()
+            return real(a, b, *x, **kw)
+        return mock.patch("os.rename", side_effect=rename)
+
+    def test_stale_lease_two_claimants_winner_first(self):
+        # (spec test 6b, design review: A took the stale lease over and made a fresh one; B, which saw the stale one,
+        # then renamed A's fresh lease away and won too. B finds its renamed file fresh, puts it back and loses.)
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            lease = self._stale(root)
+
+            def a_takes_over():
+                os.remove(lease)
+                lease.write_text("A", encoding="ascii")
+            with self._rename_hook(a_takes_over):
+                wait, _ = _claim(root)
+            self.assertGreater(wait, 0, "B loses")
+            self.assertEqual(lease.read_text(), "A", "A's lease back in place")
+            self.assertEqual([n for n in os.listdir(root) if n.endswith(".stale")], [])
+
+    def test_stale_lease_two_claimants_rename_first(self):
+        # (spec test 6b, the other order: A's rename of the stale lease comes before B's)
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            lease = self._stale(root)
+            with self._rename_hook(lambda: os.rename(lease, root / ".pruning.A.stale")):
+                wait, _ = _claim(root)
+            self.assertGreater(wait, 0, "B loses")
+            self.assertFalse(lease.exists())
+
+    def test_heartbeat_keeps_a_long_walk_leased(self):
+        # (spec test 6c; Codex r2 P2: a 30 s lease with no heartbeat expires under a long walk. The heartbeat is an
+        # explicit utime: NTFS updates an open handle's write time lazily.)
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            wait, token = _claim(root)
+            self.assertEqual(wait, 0)
+            lease = root / ".pruning"
+            clock = [100.0]
+            with mock.patch.object(mapdata.time, "monotonic", side_effect=lambda: clock[0]):
+                beat = mapdata._Lease(str(root), token)
+                for _ in range(20):                         # a 42 s walk
+                    old = time.time() - mapdata.MIRROR_LEASE_S + 3
+                    os.utime(lease, (old, old))
+                    clock[0] += mapdata._HEARTBEAT_S + 0.1
+                    beat.beat()
+                    self.assertLess(time.time() - os.lstat(lease).st_mtime, 3)
+                    self.assertGreater(_claim(root)[0], 0, "held off all along")
+            self.assertTrue(beat.release())
+            self.assertFalse(lease.exists())
+
+    def test_release_spares_a_lease_taken_over(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            wait, token = _claim(root)
+            (root / ".pruning").write_text("another", encoding="ascii")
+            self.assertFalse(mapdata._Lease(str(root), token).release())
+            self.assertEqual((root / ".pruning").read_text(), "another")
+
+    def test_linked_stamp_files_are_never_followed(self):
+        # (spec test 10; Codex r2 P3: the stamp's open("ab") and utime followed a link out of the mirror)
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            ext = []
+            for name in (".pruned", ".pruning"):
+                f = Path(td) / ("ext" + name)
+                f.write_text("keep", encoding="ascii")
+                os.utime(f, (1000.0, 1000.0))
+                try:
+                    os.symlink(f, root / name)
+                except (OSError, NotImplementedError):
+                    self.skipTest("no symlinks")
+                ext.append(f)
+            mapdata.prune_mirror(td)
+            for f in ext:
+                self.assertEqual((f.read_text(), os.stat(f).st_mtime), ("keep", 1000.0))
+            self.assertFalse(os.path.islink(root / ".pruned"), "the stamp replaced the link itself")
+
+
+class MirrorWalkErrorTest(unittest.TestCase):
+    """Which walk errors keep the completion stamp off (design review R2)."""
+
+    def _tree(self, td):
+        mroot = Path(td) / "mapdata-mirror"
+        for i, n in enumerate(("a", "b", "c")):
+            d = mroot / "14" / n
+            d.mkdir(parents=True)
+            (d / mapdata.PACK_FILE).write_bytes(b"x" * 60000)
+            (d / "ok").write_text(PACK_OK, encoding="ascii")
+            os.utime(d / "ok", (1000.0 + i, 1000.0 + i))
+        return mroot
+
+    def _prune_with(self, td, bad, err):
+        real = os.scandir
+
+        def scandir(p="."):
+            if os.path.abspath(os.fspath(p)) == os.fspath(bad):
+                raise OSError(err, os.strerror(err), os.fspath(p))
+            return real(p)
+        with mock.patch.object(mapdata, "MIRROR_MB", 0.10), mock.patch("os.scandir", side_effect=scandir):
+            return mapdata.prune_mirror(td)
+
+    def test_root_emfile_leaves_no_stamp(self):
+        # (spec test 7; Codex r2 P2: os.walk ignored a failed root scandir, found nothing and stamped a finished walk)
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = self._tree(td)
+            self.assertEqual(self._prune_with(td, mroot, errno.EMFILE), 0)
+            self.assertFalse((mroot / ".pruned").exists())
+            self.assertFalse((mroot / ".pruning").exists(), "the lease released")
+
+    def test_subfolder_emfile_leaves_no_stamp_but_evicts_what_was_found(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = self._tree(td)
+            self._prune_with(td, mroot / "14" / "b", errno.EMFILE)
+            self.assertFalse((mroot / ".pruned").exists())
+            self.assertFalse((mroot / ".pruning").exists())
+            self.assertFalse((mroot / "14" / "a").exists(), "120 KB found: the oldest evicted")
+            self.assertTrue((mroot / "14" / "b" / "ok").exists())
+
+    def test_enoent_mid_walk_still_stamps(self):
+        # (design review R2: a writer's rename under the walk is the normal case on a first visit; it must not
+        # remove the 120 s throttle)
+        for err in (errno.ENOENT, errno.ENOTDIR):
+            with self.subTest(errno.errorcode[err]), tempfile.TemporaryDirectory() as td:
+                td = os.path.realpath(td)
+                mroot = self._tree(td)
+                self._prune_with(td, mroot / "14" / "b", err)
+                self.assertTrue((mroot / ".pruned").exists())
+
+    def test_persistent_eacces_folder_still_stamps(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = os.path.realpath(td)
+            mroot = self._tree(td)
+            self._prune_with(td, mroot / "14" / "b", errno.EACCES)
+            self.assertTrue((mroot / ".pruned").exists())
+            self.assertFalse((mroot / "14" / "a").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
