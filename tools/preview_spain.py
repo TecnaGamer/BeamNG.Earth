@@ -218,7 +218,9 @@ ZONE_TOWNS = [("Sevilla · casco: cal, albero, forja", 37.3900, -5.9930, 10, 11,
               ("Las Palmas · Vegueta: color, balcón de madera", 28.1000, -15.4140, 10, 14, CASCO),
               ("Palma · casco: marés, persiana verde", 39.5705, 2.6495, 20, 15, CASCO),
               ("Zaragoza · casco: ladrillo", 41.6520, -.8800, 210, 16, CASCO),
-              ("Melilla · ensanche modernista", 35.2930, -2.9410, 20, 17, ENSANCHE)]
+              ("Melilla · ensanche modernista", 35.2930, -2.9410, 20, 17, ENSANCHE),
+              ("Benidorm · costa turística: terrazas, vidrio, toldos", 38.5370, -.1240, 10, 18,
+               (("bloque", 1968, 18, 8), ("pau", 1985, 22, 9), ("torre", 1975, 20, 18), ("bloque", 1972, 16, 10)))]
 
 
 def street(lat, lon, alt, first, plots=STREET, depth=15.):

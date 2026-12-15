@@ -54,11 +54,16 @@ cubierta) manda siempre. Con año de construcción, una casa posterior a 1965 ca
   Bilbao, Zaragoza, Palma, Las Palmas…), como círculos de centro y radio. Dentro, la época de un edificio sin año sale de
   `old_town_era` (sobre todo anterior a 1940) y lo anterior a 1940 es `casco`. Son una aproximación visual: el centro de
   cada uno cae en su provincia (`test_spain_places`), pero los radios no siguen el perímetro oficial.
+- `ensanches` (13: Abando, el centro de Donostia, los ensanches de Pamplona, A Coruña, Vigo, Palma, Melilla…) y
+  `resorts` (30 de la costa turística: Benidorm, Torremolinos, Marbella, Salou, Lloret, Playa del Inglés, Playa de
+  las Américas…), igual que los cascos, con su época (`ensanche_era`: sobre todo 1900-1939; `resort_era`: 1960-1999).
+  La costa turística tiene además su aspecto (`resort_look`): revoco blanco, terrazas corridas, barandilla de vidrio
+  u obra y toldos. Si un punto cae en varios, manda el casco, luego el ensanche y luego la costa.
 
 La zona se decide por la posición de cada edificio, no por el centro de su tesela: antes una tesela entera tomaba una
 sola zona, con hasta una tesela de error en el borde de una provincia o de una zona.
 
-**Añadir un casco**: una línea en `old_towns` con su provincia. **Añadir una ciudad**: una entrada en `cities` con los códigos INE y lo que difiera, y `tools/build_spain_towns.py` para
+**Añadir un casco, un ensanche o un pueblo de costa**: una línea en `old_towns`, `ensanches` o `resorts` con su provincia. **Añadir una ciudad**: una entrada en `cities` con los códigos INE y lo que difiera, y `tools/build_spain_towns.py` para
 regenerar `es_towns.bin`. No hace falta código.
 
 **Época sin año conocido.** Se sortea, siempre igual para el mismo edificio, con
@@ -116,7 +121,7 @@ generador.
 
 ## Comprobarlo en el juego
 
-1. **Antes de abrir el juego**: `python tools/check_spain.py`. Construye en los dieciséis puntos de abajo una calle de pisos y
+1. **Antes de abrir el juego**: `python tools/check_spain.py`. Construye en los 17 puntos de abajo una calle de pisos y
    una casa como lo haría una tesela y dice `PASS` o qué falla (ciudad, tipos esperados, triángulos, materiales, modelos que
    fallan). `--json salida.json` guarda las cifras.
 2. **Instala con `install.py`**: las texturas `.dds` de `es_houses` se generan al instalar; sin ellas el juego no las tiene.
@@ -124,7 +129,7 @@ generador.
    ```lua
    extensions.load('beamngEarth_esselftest')
    beamngEarth_esselftest.run()      -- aquí: materiales cargados, sus .dds, el servidor, las mallas de alrededor, beamng.log
-   beamngEarth_esselftest.tour()     -- los 16 puntos: comprobaciones, tiempos de fotograma y una captura de día y de noche
+   beamngEarth_esselftest.tour()     -- los 17 puntos: comprobaciones, tiempos de fotograma y una captura de día y de noche
    ```
    Cada punto acaba en líneas `PASS` / `FAIL` (también en `beamng.log`, etiqueta `esselftest`). La gira escribe
    `settings/beamngEarth/es_selftest_on.json` y las capturas en `screenshots/beamng_earth_es/`.
@@ -151,6 +156,7 @@ de noche y que los edificios se parezcan a los de cada barrio.
 | `bilbao` | 43.2630, -2.9350 | Abando: miradores, bajos de sillería |
 | `las_palmas` | 28.1000, -15.4140 | Vegueta: color, balcón de madera |
 | `melilla` | 35.2930, -2.9410 | Ensanche modernista |
+| `benidorm` | 38.5370, -0.1240 | Costa turística: torres, terrazas, vidrio |
 | `albacete` | 38.9943, -1.8585 | Control: sin perfil ni casco |
 
 ## Pendiente de comprobar
@@ -159,7 +165,7 @@ de noche y que los edificios se parezcan a los de cada barrio.
   barandillas se mantiene hasta el mip de 32 px y la malla lejana no las lleva, pero el parpadeo solo se ve en el juego.
 - Barcelona y València solo se han probado con solares sintéticos; Madrid, con huellas reales de 8 teselas.
 - Las cuotas de balcones, colores, miradores o esgrafiado de cada ciudad y de cada zona son criterio visual, sin muestreo
-  de fachadas. Los círculos de `old_towns` son aproximados (centro y radio, no el perímetro de cada casco).
+  de fachadas. Los círculos de `old_towns`, `ensanches` y `resorts` son aproximados (centro y radio, no el perímetro real).
 - idealista18 son anuncios de 2018, no un censo, y el Catastro redondea años antiguos (1900, 1940, 1950).
 - La respuesta en vivo del Catastro: el servicio contesta, pero el lector solo se ha probado con GML reales guardados (dos parcelas; no se incluyen por la licencia). El texto
   exacto que devuelve para una zona sin edificios es una suposición (`catastro._unpack`).

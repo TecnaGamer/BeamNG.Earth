@@ -15,6 +15,8 @@
  ],
  "default_era": [28, 132, 134, 442, 146, 118],
  "old_town_era": [420, 300, 110, 90, 50, 30],
+ "ensanche_era": [60, 420, 230, 170, 70, 50],
+ "resort_era": [5, 10, 45, 420, 330, 190],
  "types": {
   "casco": {
    "front": "old", "floor_h": 3.1, "ground_h": 3.8, "bay": 2.7, "win": [1.0, 2.25], "depth": 0.42,
@@ -148,7 +150,7 @@
   "madrid_sagra": {"casco": {"brick": 0.3, "tiles": 0.9}},
   "ceuta_melilla": {"*": {"walls": ["#f2e6c8", "#e8c9a8", "#d9e0d0", "#f4efe4", "#e9d3b8"]}, "ensanche": {"tribuna": 0.3, "crown": {"plain": 0.35, "balustrade": 0.4, "pediment": 0.15, "wavy": 0.1}}}
  },
- "old_towns_note": "Cascos historicos fuera de los barrios de idealista18: circulos (lat, lon, radio en m), aproximacion visual; dentro, el periodo de un edificio sin ano sale de old_town_era y el anterior a 1940 es casco.",
+ "old_towns_note": "Cascos historicos fuera de los barrios de idealista18: circulos (lat, lon, radio en m), aproximacion visual; dentro, el periodo de un edificio sin ano sale de old_town_era y el anterior a 1940 es casco. ensanches y resorts (costa turistica, con resort_look) igual, con ensanche_era y resort_era; manda el primero de old_towns, ensanches, resorts.",
  "old_towns": [
   {"name": "sevilla", "prov": "41", "at": [37.3905, -5.992, 1100]},
   {"name": "cadiz", "prov": "11", "at": [36.5325, -6.297, 800]},
@@ -200,5 +202,53 @@
   {"name": "tarragona", "prov": "43", "at": [41.1185, 1.2575, 400]},
   {"name": "lleida", "prov": "25", "at": [41.616, 0.6255, 450]},
   {"name": "melilla", "prov": "52", "at": [35.2935, -2.9305, 250]}
- ]
+ ],
+ "ensanches": [
+  {"name": "bilbao_abando", "prov": "48", "at": [43.2625, -2.933, 700]},
+  {"name": "donostia_centro", "prov": "20", "at": [43.319, -1.982, 450]},
+  {"name": "pamplona_ensanches", "prov": "31", "at": [42.813, -1.645, 450]},
+  {"name": "zaragoza_centro", "prov": "50", "at": [41.644, -0.888, 600]},
+  {"name": "a_coruna_ensanche", "prov": "15", "at": [43.366, -8.406, 400]},
+  {"name": "santander_ensanche", "prov": "39", "at": [43.463, -3.802, 350]},
+  {"name": "gijon_centro", "prov": "33", "at": [43.5395, -5.662, 450]},
+  {"name": "oviedo_ensanche", "prov": "33", "at": [43.364, -5.85, 400]},
+  {"name": "vigo_ensanche", "prov": "36", "at": [42.237, -8.72, 400]},
+  {"name": "alicante_ensanche", "prov": "03", "at": [38.344, -0.49, 450]},
+  {"name": "palma_eixample", "prov": "07", "at": [39.576, 2.658, 500]},
+  {"name": "logrono_ensanche", "prov": "26", "at": [42.463, -2.444, 350]},
+  {"name": "melilla_ensanche", "prov": "52", "at": [35.293, -2.941, 500]}
+ ],
+ "resorts": [
+  {"name": "benidorm", "prov": "03", "at": [38.539, -0.131, 2200]},
+  {"name": "calp", "prov": "03", "at": [38.643, 0.05, 1400]},
+  {"name": "torrevieja", "prov": "03", "at": [37.979, -0.685, 2500]},
+  {"name": "torremolinos", "prov": "29", "at": [36.622, -4.499, 1800]},
+  {"name": "benalmadena", "prov": "29", "at": [36.596, -4.54, 1500]},
+  {"name": "fuengirola", "prov": "29", "at": [36.541, -4.625, 1800]},
+  {"name": "marbella", "prov": "29", "at": [36.51, -4.885, 2000]},
+  {"name": "almunecar", "prov": "18", "at": [36.733, -3.69, 1000]},
+  {"name": "salou", "prov": "43", "at": [41.076, 1.14, 1500]},
+  {"name": "cambrils", "prov": "43", "at": [41.068, 1.059, 1200]},
+  {"name": "lloret", "prov": "17", "at": [41.699, 2.845, 1200]},
+  {"name": "platja_d_aro", "prov": "17", "at": [41.817, 3.067, 1000]},
+  {"name": "roses", "prov": "17", "at": [42.264, 3.176, 1200]},
+  {"name": "gandia_platja", "prov": "46", "at": [38.999, -0.162, 1300]},
+  {"name": "cullera", "prov": "46", "at": [39.163, -0.238, 1200]},
+  {"name": "peniscola", "prov": "12", "at": [40.359, 0.405, 1000]},
+  {"name": "oropesa", "prov": "12", "at": [40.075, 0.125, 1500]},
+  {"name": "benicassim", "prov": "12", "at": [40.056, 0.065, 1300]},
+  {"name": "magaluf", "prov": "07", "at": [39.51, 2.535, 900]},
+  {"name": "s_arenal", "prov": "07", "at": [39.5, 2.75, 1500]},
+  {"name": "port_d_alcudia", "prov": "07", "at": [39.842, 3.125, 1500]},
+  {"name": "sant_antoni", "prov": "07", "at": [38.98, 1.303, 1000]},
+  {"name": "playa_del_ingles", "prov": "35", "at": [27.758, -15.573, 1800]},
+  {"name": "puerto_del_carmen", "prov": "35", "at": [28.922, -13.665, 1200]},
+  {"name": "corralejo", "prov": "35", "at": [28.73, -13.867, 1000]},
+  {"name": "playa_de_las_americas", "prov": "38", "at": [28.06, -16.725, 2000]},
+  {"name": "puerto_de_la_cruz", "prov": "38", "at": [28.414, -16.548, 1200]},
+  {"name": "sanxenxo", "prov": "36", "at": [42.399, -8.807, 1000]},
+  {"name": "matalascanas", "prov": "21", "at": [36.993, -6.545, 1000]},
+  {"name": "laredo", "prov": "39", "at": [43.412, -3.425, 1000]}
+ ],
+ "resort_look": {"*": {"brick": 0.12, "walls": ["#f7f5ef", "#f4f0e4", "#efe9dc", "#f2e6c8", "#e8eef0", "#f0e2bd"], "shop": 0.7, "awning": 0.5, "awning_rgb": ["#2f5f8a", "#e9e6dc", "#2f6b45", "#c9772e"]}, "bloque": {"balcony": {"terrace": 0.95, "none": 0.05}, "rail": {"glass": 0.3, "solid": 0.5, "barrote": 0.2}}, "pau": {"balcony": {"terrace": 0.95, "none": 0.05}, "rail": {"glass": 0.45, "solid": 0.35, "barrote": 0.2}}, "torre": {"balcony": {"terrace": 0.95, "none": 0.05}, "rail": {"glass": 0.3, "solid": 0.55, "barrote": 0.15}}}
 }

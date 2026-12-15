@@ -27,6 +27,8 @@ POINTS = {
     "bilbao": (43.2630, -2.9350, "Abando, the ensanche: bay windows, ashlar ground floors", None, None),
     "las_palmas": (28.1000, -15.4140, "Vegueta: colour, wooden balconies", None, {"casco"}),
     "melilla": (35.2930, -2.9410, "the modernist ensanche", None, None),
+    "benidorm": (38.5370, -.1240, "tourist coast (resorts): towers, terraces, glass rails", None,
+                 {"bloque", "pau", "torre"}),
     "albacete": (38.9943, -1.8585, "control: no city profile, no old town", None, None),
 }
 SAMPLE = 24                     # flats planned at a point: the neighbourhood's mix of periods

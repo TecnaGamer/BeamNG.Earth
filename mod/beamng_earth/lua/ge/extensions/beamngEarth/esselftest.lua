@@ -3,7 +3,7 @@
 --
 --   extensions.load('beamngEarth_esselftest')
 --   beamngEarth_esselftest.run()                    -- here, now: materials, textures, the server, the tiles round the car
---   beamngEarth_esselftest.tour()                   -- the sixteen points (POINTS), each: checks, frame times, a day and a
+--   beamngEarth_esselftest.tour()                   -- the seventeen points (POINTS), each: checks, frame times, a day and a
 --   beamngEarth_esselftest.tour({'raval', 'aluche'})   night screenshot; then the report
 --   beamngEarth_esselftest.stop()
 --   beamngEarth_esselftest.compare()                -- frame times with the setting on against off (two tours' reports)
@@ -19,7 +19,7 @@ M.POINTS = {    -- (server spaincheck.POINTS: the same names and places, test_sp
   { 'sanchinarro', 40.4920, -3.6600 }, { 'valencia_gran_via', 39.4640, -0.3680 }, { 'cabanyal', 39.4690, -0.3270 },
   { 'zaragoza', 41.6520, -0.8800 }, { 'sevilla', 37.3900, -5.9930 }, { 'a_coruna', 43.3693, -8.3990 },
   { 'bilbao', 43.2630, -2.9350 }, { 'las_palmas', 28.1000, -15.4140 }, { 'melilla', 35.2930, -2.9410 },
-  { 'albacete', 38.9943, -1.8585 } }
+  { 'benidorm', 38.5370, -0.1240 }, { 'albacete', 38.9943, -1.8585 } }
 M.MATERIAL_FILES = { '/levels/beamng_earth/art/shapes/beamngEarth/es_houses/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/main.materials.json' }    -- (Spain's models use both)
 M.MAP_FIELDS = { 'baseColorMap', 'normalMap', 'roughnessMap', 'opacityMap', 'colorMap', 'ambientOcclusionMap',
