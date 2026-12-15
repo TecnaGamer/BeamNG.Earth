@@ -978,7 +978,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertEqual(self.mapdata(cache=cache)[0].cell(mf.CELL).digest(), digest)
         self.assertIsNotNone(md2._mirror_load(p), "mirrored again")
         with mock.patch.object(mapdata, "MIRROR_MB", 1e-6):
-            md2._mirror_prune()
+            mapdata.prune_mirror(cache)     # (design 2: the root process's pruner; here one synchronous pass)
         root = os.path.join(cache, "mapdata-mirror")
         left = [d for d, _, f in os.walk(root) if "ok" in f]
         self.assertEqual(left, [])

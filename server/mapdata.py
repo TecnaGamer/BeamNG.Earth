@@ -308,7 +308,10 @@ MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per root process 
 MIRROR_RETRY_S = 30.0   # a pass that could not finish (descriptors or memory ran out) is tried again this soon
 POLL_S = 5.0            # the pruner thread looks at the workers' signal (mapdata-mirror/.grew) this often
 SIGNAL_UNIT = 1 << 20   # a pool worker appends one byte to .grew per this many bytes it wrote to the mirror
-AUTO_PRUNE = True       # a root process's first mirror write starts its pruner (a fallback: hosts call start_pruner)
+# a root process's first mirror write starts its pruner (a fallback: every pool host calls start_pruner itself).
+# Off in the test runner (tools/run_tests.py sets BNGE_MIRROR_AUTO_PRUNE=0): no background pass races a test's
+# assertions on its temp mirror; tests start a pruner explicitly (design 2 review P3).
+AUTO_PRUNE = os.environ.get("BNGE_MIRROR_AUTO_PRUNE", "1") != "0"
 _ASK = object()         # (MapData._rails / _lanes: the tag data's version not asked for yet)
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
