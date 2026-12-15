@@ -1427,6 +1427,84 @@ class AntimeridianDiscoveryTest(unittest.TestCase):
         self.assertEqual([r.id for r in db.group(db.runways[9999])], [10999])
 
 
+def _dense_witness_rows(shuffle=None):
+    """Codex r6's witness: 12 surveyed east-west 150 m strips 1,800 m apart on the equator (midpoints x = -21,600 ..
+    -1,800 m), cluster A of 5,000 strips within 10 m of (0, 0) and cluster B of 5,000 within 10 m of (1,800, 1,800)
+    (2,546 m from A: past the pair test's ~2,326 m, inside its band). Ids ascending west to east, then A, then B."""
+    ap = fx.airport(1, "KDNS", 0.0, 0.0, 100)
+    m = 1.0 / 111195.0                              # degrees per metre (at the equator)
+    rng = np.random.default_rng(15886)
+    pts = [(0.0, float(x)) for x in range(-21600, 0, 1800)]
+    pts += [tuple(rng.uniform(-7.0, 7.0, 2)) for _ in range(5000)]
+    pts += [tuple(1800.0 + rng.uniform(-7.0, 7.0, 2)) for _ in range(5000)]
+    rows = [fx.runway(1000 + k, ap, y * m, (x - 75.0) * m, 90.0, 150.0, width_m=18.0) for k, (y, x) in enumerate(pts)]
+    if shuffle is not None:
+        shuffle.shuffle(rows)
+    return ap, rows
+
+
+class CandidateCapTest(unittest.TestCase):
+    """Codex r6 P2: a chain of strips led a query into dense clusters, and every A member's band held all of B (pair
+    tests A x B: 25,000,000 _related, 12,497,500 box tests) before the crowd and group limits. A query's candidate
+    set is capped (airports.GROUP_CAP): a P-component of more runways, or a member whose band holds more, is capped,
+    graded by nothing (airportgrade's crowded path), whichever member asks first."""
+
+    LIMIT = 200000
+
+    def _db(self, shuffle=None):
+        import airports
+        ap, rows = _dense_witness_rows(shuffle)
+        return airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+
+    def _counted(self):
+        """A context counting _related calls and _components box tests; over LIMIT in all raises (quadratic)."""
+        import contextlib
+        import airports
+        n = {"pairs": 0, "boxes": 0}
+        real_c, real_r = runwaygeom._components, airports.AirportDB._related
+        limit = self.LIMIT
+
+        def related(s, i, j):
+            n["pairs"] += 1
+            if n["pairs"] + n["boxes"] > limit:
+                raise AssertionError(f"over {limit} pair and box tests (quadratic): {n}")
+            return real_r(s, i, j)
+
+        def components(boxes, stats=None):
+            st = {}
+            out = real_c(boxes, st)
+            n["boxes"] += st.get("tests", 0)
+            if stats is not None:
+                stats.update(st)
+            if n["pairs"] + n["boxes"] > limit:
+                raise AssertionError(f"over {limit} pair and box tests (quadratic): {n}")
+            return out
+
+        @contextlib.contextmanager
+        def ctx():
+            with mock.patch.object(runwaygeom, "_components", components), \
+                    mock.patch.object(airports.AirportDB, "_related", related):
+                yield n
+        return ctx()
+
+    def test_r6_witness_is_bounded_and_off(self):
+        db = self._db()
+        self.assertEqual(len(db.runways), 10012)
+        west = db.runways[0]
+        with self._counted() as n:
+            g = db.group(west)
+            a, b = db.group(db.runways[12]), db.group(db.runways[-1])
+        self.assertEqual([r.id for r in g], [west.id])
+        self.assertEqual(([r.id for r in a], [r.id for r in b]), ([db.runways[12].id], [db.runways[-1].id]))
+        self.assertLess(n["pairs"] + n["boxes"], self.LIMIT, n)
+        ag = airportgrade.AirportGrader(db, PlaneDem())
+        self.assertTrue(ag._crowded(g), "(capped: no airport ground)")
+        la, lo = np.meshgrid(np.linspace(-0.001, 0.001, 9), west.center[1] + np.linspace(-0.001, 0.001, 9))
+        with self._counted() as n:
+            self.assertEqual(ag._groups(la.ravel(), lo.ravel()), [])
+        self.assertLess(n["pairs"] + n["boxes"], self.LIMIT, n)
+
+
 class FartexWholeTest(unittest.TestCase):
     """Codex r2 #6e (design2 table, test only): a far tile's geometry built on short airport ground carries the fault
     in its record (far_geometry stamps its scope's), and the server's texture render takes it (received(built)) into
