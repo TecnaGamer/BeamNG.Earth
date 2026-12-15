@@ -71,13 +71,17 @@ def bank(xy):
 
 
 def seam_tops(cells_by_tile):
-    """[{(x, y) rounded: z}] of each tile's railway mesh vertices near the span's start at x = 254 (y 124..132),
-    in the frame of tile 0: tile_mesh(FRAME, tx, 0, cells, bank) per (tx, cells)."""
+    """[{(x, y) rounded: sorted set of every rounded z drawn there}] of each tile's railway mesh vertices near the
+    span's start at x = 254 (y 124..132), in the frame of tile 0: tile_mesh(FRAME, tx, 0, cells, bank) per (tx, cells).
+    Every height at a point is kept (no overwriting): a walking strip raised in one tile only shows as a different set."""
     tops = []
     for tx, cells in cells_by_tile:
         P = np.asarray(railways.tile_mesh(FRAME, tx, 0, cells, bank)[0]) + [256. * tx, 0., 0.]
         near = P[(np.abs(P[:, 1] - 128.) < 4.) & (P[:, 0] > 252.) & (P[:, 0] < 262.)]
-        tops.append({(round(float(p[0]), 4), round(float(p[1]), 4)): float(p[2]) for p in near})
+        zs = {}
+        for p in near:
+            zs.setdefault((round(float(p[0]), 4), round(float(p[1]), 4)), set()).add(round(float(p[2]), 6))
+        tops.append({k: sorted(v) for k, v in zs.items()})
     return tops
 
 
@@ -113,6 +117,19 @@ class FootbridgeTest(unittest.TestCase):
         rails = vertices[np.unique(tris[mids == materials.index(footbridges.RAIL_MATERIAL)])]
         self.assertGreater(rails[:, 2].max() - tread[:, 2].max(), 1.)
         self.assertNotIn('bne_barrier_metal', railways.RENDER_ONLY_LEAN)
+        # open: below the lower rail only the posts cross the gap (no triangle of rail material that spans the gap is
+        # longer than a post is wide), and the posts stand every RAIL_POST_M on both sides
+        (_, xy, _, _), = footbridges.parts(FRAME, [f], (0., 0., 256., 256.))
+        mid = tread[:, 2].max() + footbridges.PARAPET_H / 4
+        tri = vertices[tris[mids == materials.index(footbridges.RAIL_MATERIAL)]]
+        across = tri[(tri[:, :, 2].min(1) < mid) & (tri[:, :, 2].max(1) > mid)]
+        self.assertGreater(len(across), 0, "posts")
+        self.assertLess(np.ptp(across[:, :, 0], axis=1).max(), 3 * footbridges.RAIL_WIDTH_M, "a wall, not posts")
+        for side in (across.mean(1)[:, 1] > 128., across.mean(1)[:, 1] < 128.):
+            xs = np.sort(across.mean(1)[side][:, 0])
+            columns = 1 + int((np.diff(xs) > .5).sum())
+            self.assertEqual(columns, 1 + int(np.ceil(railways._arc(xy)[-1] / footbridges.RAIL_POST_M)))
+            self.assertLess(np.diff(xs)[np.diff(xs) > .5].max(), footbridges.RAIL_POST_M + .05)
 
     # The grounded landing of #1605 is parked (handoffs/tq1605-reduced.md). The tests below show what is kept does not
     # depend on it: the deck's edges are at deck()'s heights (no landing), and the three seam witnesses Codex found
