@@ -330,4 +330,20 @@ end
 local t1 = trace()
 T.check(#t1 > 0 and t1 == trace(), 'deterministic placements')
 
+-- the live animation's garbage (tq549): a billow's move takes no new vec3 of plumes.lua's (the engine copies the scale
+-- it is given, as trees.lua's itemVec), so a plume in view makes none a frame (the stub objects' own copies not counted)
+do
+  local realVec3, made = vec3, 0
+  vec3 = function(...)
+    if (debug.getinfo(2, 'S').source or ''):find('plumes.lua', 1, true) then made = made + 1 end
+    return realVec3(...)
+  end
+  local moves0 = S.calls.setPosRot or 0
+  for _ = 1, 120 do P.update(1 / 60, 0, 0, 0) end
+  local moves = (S.calls.setPosRot or 0) - moves0
+  vec3 = realVec3
+  T.check(moves > 100 and made == 0, ('a plume in view: %d billow moves, %d vec3 made by plumes.lua'):format(moves, made))
+  T.check(t1 == trace(), 'deterministic placements, the same as before the check')
+end
+
 T.done('test_plumes')
