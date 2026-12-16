@@ -2430,7 +2430,7 @@ class LockTest(unittest.TestCase):
 
     def test_waiter_reads_the_holders_urgency_once(self):
         self.assertTrue(xproc.take(self.lock, "demand"))
-        with mock.patch.object(xproc, "_holder", wraps=xproc._holder) as lu:
+        with mock.patch.object(xproc, "_holder_at", wraps=xproc._holder_at) as lu:    # (once's: the lock mapped once)
             got, mine = xproc.once(self.lock, lambda: None, 0.3, "demand")
         self.assertEqual((got, mine), (None, False), "waited out wait_s")
         self.assertEqual(lu.call_count, 1)

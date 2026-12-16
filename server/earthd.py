@@ -14675,6 +14675,25 @@ def main():
         serverlog.shutdown()
 
 
+def _local_locks(ap, cache_dir):
+    """The cross-process lock and claim files off a cache on a hard disk of its own (xproc.local_locks), said once
+    in the log; the ones dead processes left there pruned in the background. Where the cache's other servers keep
+    theirs cannot be told: beside their work, said in a warning (xproc._fall_back). A running server seen keeping
+    theirs where this one cannot use them (xproc.Refused): this server does not start, rather than split every claim."""
+    import xproc
+    try:
+        d = xproc.local_locks(cache_dir)
+    except xproc.Refused as e:
+        log.error("lock files: %s", e)
+        ap.error(f"lock files: {e}")
+    except Exception as e:          # (beside their work then, as before)
+        log.warning("lock files: kept in the cache (%s)", e)
+        return
+    if d:
+        log.info("lock files: in %s (the cache's drive is a hard disk of its own, or another server on this cache "
+                 "keeps them there; %s=off on every server of the cache keeps them in the cache)", d, xproc.SWITCH_ENV)
+        threading.Thread(target=xproc.prune_local, name="xproc-prune", daemon=True).start()
+
 def run(ap, args):
     try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
@@ -14692,6 +14711,7 @@ def run(ap, args):
     if lay:             # (before any fetch; raw options: the supervisors' parse refuses the same with this text)
         ap.error(lay)
     args.cache_dir = os.path.abspath(os.path.expanduser(args.cache_dir))
+    _local_locks(ap, args.cache_dir)    # (before any worker starts: they inherit where the lock files go)
     os.environ["BNE_BRIDGE_PROFILE"] = args.bridge_profile     # read by roads.py here and in the block workers
     args.cells = resolve_cells(args.cells, args.near_visual)
     args.block = resolve_block(args.block, args.near_visual)
