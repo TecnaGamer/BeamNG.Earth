@@ -218,6 +218,8 @@ def run(a):
     os.environ.setdefault("BNE_LIDAR_GAPS_WAIT", "120")
     import earthd
     earthd.raise_open_files()
+    import mapdata
+    mapdata.start_pruner(a.cache)   # (the workers write the mirror and only signal; this process prunes it)
     pool = multiprocessing.get_context("spawn").Pool(a.procs, initializer=_init_worker, initargs=(a.cache,))
     chunk = mpshare.CHUNK
     pending = {}                    # cell -> AsyncResult

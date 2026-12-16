@@ -1064,6 +1064,11 @@ def world(a, b, inputs, build, outdir, meta, layers, build_bnwt):
     b.store = False                 # (each cell's layers are built once: no layer files kept, nor read back)
     _B["data"] = {k: inputs["data"][k] for k in ("rails", "lanes", "osmtags")}     # (the build's: never two)
     same_data(b)
+    import mapdata
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     if a.jobs <= 1:
         _B["b"] = b
         results = map(build_unit, jobs)
