@@ -44,7 +44,7 @@ def _init_worker(cache):
     import blockworker as bw
     import earthd
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, False)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, False)
     _w["bw"] = bw
     _warm_versions()
 

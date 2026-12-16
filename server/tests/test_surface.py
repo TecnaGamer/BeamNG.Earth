@@ -497,7 +497,7 @@ class ServerSurfaceTest(unittest.TestCase):
         import blockworker
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        st = blockworker._State(tmp.name, True, False, False, False, True, gas_stations=True)
+        st = blockworker._State(tmp.name, True, False, False, False, True, airports=False, gas_stations=True)
         self.assertTrue(st.surface.gas_pads)
         old, blockworker._s = getattr(blockworker, "_s", None), st
         try:                            # (the server's pads for the block, taken in: build / base_photo fuel_pads)
@@ -508,7 +508,7 @@ class ServerSurfaceTest(unittest.TestCase):
         finally:
             blockworker._s = old
         st.surface.close()
-        st = blockworker._State(tmp.name, True, False, False, False, True)
+        st = blockworker._State(tmp.name, True, False, False, False, True, airports=False)
         self.assertFalse(st.surface.gas_pads)
         st.surface.close()
 

@@ -72,7 +72,7 @@ def _worker(args):
     import mapcells
     import roadz
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     md = bw._s.md
     if bd.wait_weekly(md) is None:          # (the roads' lane tags: a player's server has them)
         return {"error": "the weekly datasets' manifests could not be had", "cells": []}

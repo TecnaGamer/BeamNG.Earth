@@ -149,7 +149,7 @@ def _worker(args):
     import roadz
     earthd.raise_open_files()
     # (a terrain block process's settings: roads, grading, measured widths, surface, airports, sea, gas stations)
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     rec = open(out_jsonl, "a")
     orig_store = plancache.PlanCache.store
     orig_facts = roads._facts_store
@@ -251,7 +251,7 @@ def _ways_worker(args):
     import earthd
     import mapcells
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     md = bw._s.md
     start = wait_weekly(md)
     if start is None:

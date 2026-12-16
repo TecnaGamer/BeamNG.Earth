@@ -695,7 +695,7 @@ class PackStyleTest(unittest.TestCase):
         seen = []
         with mock.patch.object(revisit, "load", side_effect=lambda _c, kind, k: seen.append((kind, k)) or None), \
                 mock.patch.object(blockworker, "_far_geo_build", return_value=None), \
-                mock.patch.object(blockworker, "_s", mock.Mock(cache_dir="/nonexistent", md=None)), \
+                mock.patch.object(blockworker, "_s", mock.Mock(cache_dir="/nonexistent", md=None, airports=None)), \
                 mock.patch.object(blockworker, "_md_versions", return_value="v"), \
                 mock.patch.object(blockworker, "_nyc_key", return_value=None):
             gx, gy = geotiles.tile_of(40.758, -73.985, geotiles.SKY_Z)

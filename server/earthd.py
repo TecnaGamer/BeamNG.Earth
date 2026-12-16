@@ -4532,14 +4532,15 @@ class Server:
             z = emb.apply(la, lo, z)
         return self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
 
-    def ground(self, frame, la, lo, z, grader=None, yards=True):
+    def ground(self, frame, la, lo, z, grader=None, yards=True, airports=True):
         """blockworker.ground here: runways graded in, the sea floor carved, the land off the roads roughened (off the
-        built roads' sides with grader, the Grader that grades it after this); yards=False: the bus stations' yards
-        left out (the tunnels' raw ground, as blockworker.ground's)."""
+        built roads' sides with grader, the Grader that grades it after this); yards=False, airports=False: the bus
+        stations' yards and the airports left out (the tunnels' raw ground, as blockworker.ground's)."""
         z = np.asarray(z, np.float64) + gradingmod.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                                  grader)
-        if self.airports is not None:
-            z = self.airports.apply(la, lo, z)
+        air = blockworker.airports_of(self) if airports else None     # (none inside blockworker.airport_free)
+        if air is not None:
+            z = air.apply(la, lo, z)
         if getattr(self, "lids", None) is not None:
             z = self.lids.apply(la, lo, z)
         if yards:
@@ -4568,7 +4569,7 @@ class Server:
                 grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
                 grader.water = self.sea.water if self.sea is not None else None
                 grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
-                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
+                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
                 grader.dem = self.dem                # (its urgent lane: _plan_missing)
                 grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
                 anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
@@ -5259,7 +5260,8 @@ class Server:
             z = self.dem.sample(la, lo, anchor.hm_zoom, progress)
             part_s["dem"] += time.perf_counter() - t1
             if provisional:             # the runways only (the sea floor waits on the water cells)
-                return self.airports.apply(la, lo, z) if self.airports is not None else z
+                air = blockworker.airports_of(self)
+                return air.apply(la, lo, z) if air is not None else z
             t1 = time.perf_counter()
             z = self.ground(anchor.frame, la, lo, z, g)
             part_s["sea"] += time.perf_counter() - t1
@@ -5425,10 +5427,11 @@ class Server:
                 cls = roadsmod.BridgeProfiles
             else:
                 def setup(t):
+                    t.elev = blockworker.airport_free(t.elev)     # (its own _ground; Codex r2 #5)
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
                     t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
-                                                       yards=False)
+                                                       yards=False, airports=False)
                     if g is not None:
                         t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
                         t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731
@@ -7891,7 +7894,8 @@ class Server:
             sk = seasonmod.season_key(im.season_mode, farfield.global_frame_ll(tile.z, tile.x, tile.y)[0])
             return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, [s.name for s in im.chain],
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
-                                  farfield.global_dem_zoom(tile.z, self.layout.cells), *sn)
+                                  farfield.global_dem_zoom(tile.z, self.layout.cells), *sn,
+                                  *self._far_tex_tag(anchor, tile))
         if isinstance(tile, farfield.Piece):
             tile = tile.base
         # (the generated ground's near rings, render_far: its trees and map data, as blockworker._far_tile_key's; the
@@ -7905,7 +7909,23 @@ class Server:
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,
                               self.road_widths is not None, self.surface is not None, self.layout.cells,
-                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)))
+                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)),
+                              *self._far_tex_tag(anchor, tile))
+
+    def _far_tex_tag(self, anchor, tile):
+        """Codex r2 #4: a far texture's rock and snow come from its geometry's grid, so its key takes the geometry's
+        airport tag (blockworker.far_tag / far_global_tag) where that is an area tag; () off, beyond reach and at a
+        coarse level (dev's key there). farfin inherits it through its base key. Codex r5 #3: at an anchor level <= 0
+        with grading and joint bridge profiles on (blockworker.far_policy_r) the geometry's ("rules", ...): this
+        server's ground rules, the whole snapshot."""
+        ag = getattr(self, "airports", None)
+        if isinstance(tile, farfield.GTile):
+            tag = blockworker.far_global_tag(ag, tile.z, tile.x, tile.y)
+        else:
+            tag = blockworker.far_tag(ag, anchor.lat, anchor.lon, tile,
+                                      grading=bool(getattr(self, "grading", False)),
+                                      rules=lambda: Server.ground_rules(self))
+        return (tag,) if isinstance(tag, tuple) else ()
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region
@@ -8193,8 +8213,10 @@ class Server:
         """Geometry for direct builds and photo-driven cliff refreshes, without retaining meshes in RAM. The Built
         carries its fault record (revisit.stamp: the far-tile process's, or this build's own scope here), taken by
         the texture rendered on its grid (rule K)."""
-        base = self.airports.wrap(self.dem) if self.airports is not None else self.dem
+        def base_for(graded):           # (airportgrade's integer level rule, as blockworker._far_dem)
+            return self.airports.wrap(self.dem) if self.airports is not None and graded else self.dem
         if isinstance(tile, farfield.GTile):
+            base = base_for(airportgrademod.graded_zoom(tile.z))
             zoom = farfield.global_dem_zoom(tile.z, self.layout.cells)
             ref = farfield.global_dem_zoom(tile.z + 1, self.layout.cells)
             if self.far_pool is not None:
@@ -8210,6 +8232,7 @@ class Server:
         zoom = anchor.zooms[max(lvl, 0)]
         ref = anchor.zooms[lvl - 1] if lvl > 0 else None
         q = self.anchor_q(anchor) if lvl <= 0 else None
+        base = base_for(airportgrademod.graded_level(lvl))
         if self.far_pool is not None:
             built = self.far_pool.submit(blockworker.far_geometry, anchor.id, anchor.lat, anchor.lon, node,
                                         zoom, q, ref, self.near_visual in BLOCK_DRAWN, self.layout).result()
@@ -14041,6 +14064,13 @@ async def main_async(args, restart=None):
     except Exception as e:
         log.info("lidarz: prune: %s: %s", type(e).__name__, e)
     roadsurfmod.mark_run_start()                # (likewise: the photo's road surfaces made before it are this run's)
+    airports_db, airports_run = None, False
+    if args.airports == "on":       # before any worker pool is made: they grade on exactly these rows (#1588 G design3)
+        # (airports_run: the workers' airports init arg, the run file of main's rows; past airportsmod.RUN_LOAD_S or on
+        # any failure (None, False): no airports for the whole run, dev's airports-off keys)
+        airports_db, airports_run = airportsmod.load_for_run(args.cache_dir, net)
+        if airports_db is not None:
+            log.info("airports: %s (run file %s)", airports_db.summary(), os.path.basename(airports_run[0]))
     lean = getattr(args, "tier", None) in ("lean", "emergency") and LEAN_POOLS
     # (the compact layout: the lean tiers', and the small tier's (SMALL_COMPACT): a block process for both lanes, the far
     # buildings in the road processes, those replaced every budget.tasks_per_child() jobs)
@@ -14075,7 +14105,7 @@ async def main_async(args, restart=None):
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on",
                           warm_q.path if isinstance(warm_q, v2host.WarmBoard) else warm_q,
-                          logging.getLogger().level, args.airports == "on", args.sea == "on", 0,
+                          logging.getLogger().level, airports_run, args.sea == "on", 0,
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on",
                           args.regional_poles)), warm_q))
         if args.near_visual == "detail" and photo_process():
@@ -14085,7 +14115,7 @@ async def main_async(args, restart=None):
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on", None,
-                          logging.getLogger().level, args.airports == "on", args.sea == "on", 0,
+                          logging.getLogger().level, airports_run, args.sea == "on", 0,
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on"))
         far_n = max(args.workers, getattr(args, "far_max", args.workers))
         far_base = min(args.workers, FAR_DRIVE)
@@ -14097,19 +14127,12 @@ async def main_async(args, restart=None):
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
-                                logging.getLogger().level, args.airports == "on", args.sea == "on", NICE_FAR,
+                                logging.getLogger().level, airports_run, args.sea == "on", NICE_FAR,
                                 roadsmod.ROADS_IN_GROUND))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
         far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)
                     if FAR_ELASTIC and far_n > far_base else poolsmod.RespawningPool("far tile", far_n, **far_kw))
-    airports_db = None
-    if args.airports == "on":       # before any worker process starts: they read this copy
-        try:
-            airports_db = airportsmod.Store(args.cache_dir, net).load()
-            log.info("airports: %s", airports_db.summary())
-        except airportsmod.AirportsUnavailable as e:
-            log.warning("airports: no runway grading (%s)", e)
     road_pool = None
     # (bound once: the small tier's compact layout on the local SlotPool route takes its jobs by class; ROAD_ORDER
     # roads-first: the other layouts' road pool on that route, smallorder.py)
@@ -14126,7 +14149,7 @@ async def main_async(args, restart=None):
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
+                      airports_run, args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
                       False, args.regional_poles),
             **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0))
     make_fast_pool = None
@@ -14136,7 +14159,7 @@ async def main_async(args, restart=None):
                 "fast pre-cache", n, mp_context=ctx, initializer=blockworker.init,
                 initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                           args.surface == "on", None, logging.getLogger().level,
-                          args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
+                          airports_run, args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
                           False, args.regional_poles))
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
@@ -14144,7 +14167,7 @@ async def main_async(args, restart=None):
             "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
+                      airports_run, args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
     late_pool = None
     if road_pool is not None and not compact and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
@@ -14152,7 +14175,7 @@ async def main_async(args, restart=None):
             "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
+                      airports_run, args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
                       args.gas_stations == "on", args.regional_poles))
     log.info("startup: preparing world folders and services")
     server = Server(args.user_dir, args.cache_dir, max(args.workers, getattr(args, "far_max", args.workers)), kfun, args.hysteresis,

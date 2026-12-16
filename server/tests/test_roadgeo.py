@@ -322,7 +322,7 @@ class RealDataTest(unittest.TestCase):
         copy = work_cache()
         cache = copy.__enter__()
         self.addCleanup(copy.__exit__, None, None, None)
-        bw._s = bw._State(cache, True, True, True, True, True, True, True)
+        bw._s = bw._State(cache, True, True, True, True, True, bw.AIRPORTS_POINTER, True)
         out = tempfile.mkdtemp(prefix="roadgeo_")
         try:
             f = geodesy.EnuFrame(LAT, LON)
