@@ -842,6 +842,60 @@ class PlanTest(unittest.TestCase):
         P, UV, T, M, mats, C = bld.build([(s, 0.0, 0.0)])
         self.assertIn(bld.MATERIALS.index(bld.SHOP), set(M.tolist()))
 
+    def test_big_school_or_hospital_has_windows_not_a_big_box(self):
+        # (a 1,500 m2 school or a 3,200 m2 hospital of one or two storeys came out a blank precast box with a store's
+        # sign, the same as a retail big box)
+        road = [(np.array([(-50.0, -10.0), (9000.0, -10.0)]), 6.0, "primary", True)]
+        for cls, w, d in (("school", 60, 25), ("hospital", 80, 40), ("university", 70, 30), ("government", 50, 30)):
+            for town in (False, True):
+                for k in range(20):
+                    s = bld.plan(rect(k * 200, 0, w, d), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6,
+                                 town=town)
+                    self.assertIsNot(s.windows, False, (cls, town, k))
+                    self.assertFalse(str(s.wall or "").startswith(bld.PANEL), (cls, town, k))
+                    rows = bld.doors([(s, 0.0, 0.0)], road, 0.0, 0.0)
+                    self.assertFalse([r for r in rows if str(r[0]).startswith("wallsign")], (cls, town, k))
+                    self.assertIsNone(s.sign, (cls, town, k))
+        # (a plain building of that size keeps the big box)
+        blank = [bld.plan(rect(k * 200, 0, 60, 25), {"class": "", "seed_id": f"b{k}"}, 0, 39.3, -76.6, town=True)
+                 for k in range(10)]
+        self.assertTrue(all(s.windows is False for s in blank))
+
+    def test_small_institution_not_a_house(self):
+        # (a kindergarten, a small school, a mosque or a fire station under 260 m2 got siding, a porch and a driveway)
+        road = (np.array([(-50.0, -10.0), (9000.0, -10.0)]), 6.0, "residential", True)
+        for cls in ("kindergarten", "school", "mosque", "fire_station", "civic"):
+            for k in range(30):
+                s = bld.plan(rect(k * 200, 0, 16, 14), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6)
+                self.assertFalse(s.porch, (cls, k))
+                self.assertFalse(str(s.facade or "").startswith(bld.SIDING), (cls, k))
+                self.assertIsNone(s.wall, (cls, k))
+                drives = []
+                bld.doors([(s, 0.0, 0.0)], [road], 0.0, 0.0, drives=drives)
+                self.assertEqual(drives, [], (cls, k))
+        # (a house of that size still is one)
+        houses = [bld.plan(rect(k * 200, 0, 16, 14), {"class": "house", "seed_id": f"h{k}"}, 0, 39.3, -76.6)
+                  for k in range(30)]
+        self.assertTrue(any(s.porch for s in houses))
+        self.assertTrue(any(str(s.facade or "").startswith(bld.SIDING) for s in houses))
+
+    def test_civic_building_no_shopfront(self):
+        # (a town hall, OSM building=civic, had shop windows and sign bands as a store's; nor a hospital in a dense
+        # core, nor an institution on a main street)
+        main = [(np.array([(-50.0, -6.0), (9000.0, -6.0)]), 6.0, "primary", True)]
+        for k in range(30):
+            c = bld.plan(rect(k * 200, 0, 30, 20), {"class": "civic", "seed_id": f"c{k}"}, 0, 39.3, -76.6)
+            self.assertFalse(c.shop, k)
+            h = bld.plan(rect(k * 200, 0, 40, 30), {"class": "hospital", "num_floors": 8, "seed_id": f"h{k}"}, 0,
+                         40.75, -73.99, dense=True)
+            self.assertFalse(h.shop, k)
+            for s in (c, h):
+                bld.doors([(s, 0.0, 0.0)], main, 0.0, 0.0)
+                self.assertFalse(s.shop, k)
+                self.assertIsNone(s.sign, k)
+        # (a retail building there still has its shopfront)
+        self.assertTrue(bld.plan(rect(0, 0, 30, 20), {"class": "retail"}, 0, 39.3, -76.6).shop)
+
     def test_named_kinds(self):
         big = rect(0, 0, 200, 60)
         t = bld.plan(big, {"class": "", "name": "Main Terminal"}, 0, 39.17, -76.67)
