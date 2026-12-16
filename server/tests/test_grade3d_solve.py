@@ -400,7 +400,10 @@ def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and
     ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 6, 100, 6, 41))]
     net, sm, _lw, pr, sol, got = _run(ms, tilted)
     assert got["lean_excess_max"] < 1e-6 and {c[4] for c in pr.couplings} == {"lean"}
-    assert abs(_z(net, sm, sol, "a", x=0.0) - _z(net, sm, sol, "b", x=0.0)) <= 0.05 + 1e-6
+    # (one surface within the banking limit, the coordinator's ruling on #690: no step between the two, a cross-slope of at
+    # most grading.BANK_E_MAX, not one height; the 15 % ground between them is not driveable)
+    import grading
+    assert abs(_z(net, sm, sol, "a", x=0.0) - _z(net, sm, sol, "b", x=0.0)) <= 0.05 + grading.BANK_E_MAX * 6.0 + 1e-6
     ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 60, 100, 60, 41))]
     net, sm, _lw, pr, sol, got = _run(ms, tilted)
     assert pr.couplings == []
