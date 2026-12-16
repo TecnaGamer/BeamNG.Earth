@@ -219,9 +219,41 @@ def shared_ground(network, sm):
     o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
+    a, b, j, t, d, stretch = a[first], b[first], j[first], t[first], d[first], stretch[first]
+    # (the foot's own sample, the nearer of the two it lies between; a pair whose foot is on a tunnel or a deck is none, and
+    # one where exactly one of its two sides is on an approach: a path's ground run from one of its tunnel or deck ends
+    # back to its nearest join. A ramp climbing out from under the street beside it cannot also be held to the street's
+    # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
+    foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
+    app = approaches(network, sm)
+    ok = ground[foot] & (app[a] == app[foot])
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
-            for x, y, jj, tt, dd, c in zip(a[first].tolist(), b[first].tolist(), j[first].tolist(), t[first].tolist(),
-                                           d[first].tolist(), stretch[first].tolist())]
+            for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
+                                           d[ok].tolist(), stretch[ok].tolist())]
+
+
+def approaches(network, sm):
+    """(N,) bool: the samples on a path's approach: its ground run from one of its own tunnel or deck ends (a sample not
+    on the ground next to one on it) back along the path to the nearest join of it (not the join's own sample), or to the
+    path's end."""
+    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
+    out = np.zeros(len(sm.s), bool)
+    joined = {}
+    for pa, ia, pb, ib in sm.joins:
+        for p, i in ((pa, ia), (pb, ib)):
+            joined.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
+    for p in range(len(sm.h)):
+        lo, hi = int(sm.off[p]), int(sm.off[p + 1])
+        g = ground[lo:hi]
+        if g.all() or not g.any():
+            continue
+        js = joined.get(p, ())
+        for i in np.flatnonzero(g[:-1] != g[1:]).tolist():
+            step, k = (-1, i) if g[i] else (1, i + 1)        # (the ground sample at the structure's end, going away)
+            while 0 <= k < len(g) and g[k] and k not in js:
+                out[lo + k] = True
+                k += step
+    return out
 
 
 def _to_line(sm, pid, a, b):
