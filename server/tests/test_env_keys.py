@@ -409,8 +409,9 @@ IGNORED_UNREAD = {
 }
 # (BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT are the exception to "set by no start": earthd sets them for its own workers,
 # from BNGE_LOCKS_LOCAL; where lock files go, never what is made.)
-# Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one
-# but BNGE_DEM_LEDGER_KEY, and only in a tokened session, whose keys are the start's own anyway).
+# Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
+# only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), and BNGE_DEM_LEDGER_KEY in a tokened
+# session, whose keys are the start's own anyway; none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT"})
