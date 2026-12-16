@@ -1980,6 +1980,14 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # (its manifest pinned where the tile's key reads it: the map data's folder, blockworker._nyc_key)
         _tanks = nyctanks.Fetch(frame, box[0], box[1], box[2], box[3],
                                 getattr(_s.md, "cache_dir", None) or cache_dir) if props is not None else None
+        # (the tile's 3dmr.eu / local models, then the model bridges reaching it: before the props, whose ground waits
+        # on the road plans; neither reads the props, decks, ground or buildings. The same requests in the same order
+        # as when road_tile_items found them after the buildings: tq529 D1)
+        _custom = buildingsmod.tile_models(frame, tx, ty, cache_dir)
+        _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
+            frame, tx, ty, cache_dir,
+            cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
+        mark("3dmr")
         # stock towers, containers, billboards and barns; a replaced barn's id is left out of the buildings
         try:
             import worldprops
@@ -1994,10 +2002,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         items, _custom = buildingsmod.road_tile_items(frame, tx, ty, _s.md, elev,
                                                       decks=_tile_decks(bridges, cells, tx, ty) + _tile_decks(tunnels, cells, tx, ty),
                                                       skip=skip, cache_dir=cache_dir, urban_fn=urban, widths=_s.widths,
-                                                      left_hand=left_hand)
-        _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
-            frame, tx, ty, cache_dir,
-            cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
+                                                      left_hand=left_hand, custom=_custom)
         if bands:
             items = [item for item in items if not bands.intersects(item[0].ring + np.asarray(box[:2]), filled=True)]
             bridge_ids = {model for _, _, model in _bridge_fps}
