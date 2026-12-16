@@ -466,6 +466,7 @@ def adjust_specs(feats, specs):
     import roads
     rules = feats.rules
     out = list(specs)
+    seen = ax.__dict__.setdefault("_surveyed", {})     # (the layer's specs are made again for its neighbours' pairing)
     for i, sp in enumerate(out):
         if sp is None or sp.cls in SKIP or roads.is_ring(feats, i):
             continue
@@ -473,7 +474,10 @@ def adjust_specs(feats, specs):
         b = feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]
         if b - a < 2:
             continue
-        got = surveyed(ax, feats.lonlat[a:b], bool(sp.oneway), sp.median)
+        k = (int(a), int(b), bool(sp.oneway), sp.median)
+        if k not in seen:
+            seen[k] = surveyed(ax, feats.lonlat[a:b], bool(sp.oneway), sp.median)
+        got = seen[k]
         if got is None:
             continue
         width, lanes, surf, halved = got
