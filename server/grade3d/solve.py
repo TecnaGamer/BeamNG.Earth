@@ -192,12 +192,33 @@ def _bounds(c, u):
     from . import samples as _samples
     C = _laws.DRIVE_CHORD_M
     read = C * C / (C * C + _samples.STEP_M ** 2 / 2.0)
-    return {"curve": 1.0 / _limit(c, u, "R"), "drive": read / _limit(c, u, "drive")}
+    curve = 1.0 / _limit(c, u, "R")
+    u = np.asarray(u, np.float64)
+    land = _land(c, u)
+    if land.any() and c["curve"].length > 0:
+        # (a road on its land: no stricter than its terrain's own, tau's z'' there, where its class has a curve law)
+        own = np.abs(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64))
+        curve = np.where(land & (curve > 0), np.maximum(curve, own), curve)
+    return {"curve": curve, "drive": read / _limit(c, u, "drive")}
+
+
+def _land(c, u):
+    """(k,) bool: whether every sample within a sample step of each station u of path c is on land (laws: on the ground,
+    not stacked), where the road follows its terrain's own curve."""
+    land = np.asarray(c.get("land", np.zeros(len(c["s"]), bool)), bool)
+    s = np.asarray(c["s"], np.float64)
+    h = float(c["step"]) + 1e-9
+    a = np.searchsorted(s, u - h, "left")
+    b = np.searchsorted(s, u + h, "right")
+    run = np.r_[0, np.cumsum(~land)]
+    return run[b] - run[a] == 0
 
 
 def _grade_limit(c):
     """(n_control - 1,) the grade law of each control coefficient of the grade: the strictest of the segments its span
-    covers (curves.grade_rows: d_k is the grade's coefficient on [u_{k+1}, u_{k+4}] of the full knot vector u)."""
+    covers (curves.grade_rows: d_k is the grade's coefficient on [u_{k+1}, u_{k+4}] of the full knot vector u). Where
+    every sample of its span is on land (laws), no stricter than the coefficient of tau, the road's own terrain curve:
+    tau always holds its limit, so a road on its ground never has to leave it."""
     curve = c["curve"]
     g = np.asarray(c["glim"], np.float64)
     nc = curve.n_control
@@ -208,7 +229,15 @@ def _grade_limit(c):
     i0 = np.clip(np.searchsorted(s, u[1:nc], "right") - 1, 0, len(g) - 1)
     i1 = np.clip(np.searchsorted(s, u[4:nc + 3], "left") - 1, 0, len(g) - 1)
     out = np.array([g[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
-    return np.where(out > 0, out, np.inf)
+    out = np.where(out > 0, out, np.inf)
+    land = np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
+    if land.any():
+        D, _den = _curves.grade_rows(curve)
+        own = np.abs(np.asarray(D @ np.asarray(c["tau"], np.float64)).ravel())
+        run = np.r_[0, np.cumsum(~land)]
+        whole = run[i1 + 2] - run[i0] == 0          # (segments i0 .. i1: samples i0 .. i1 + 1)
+        out = np.where(whole & np.isfinite(out), np.maximum(out, own), out)
+    return out
 
 
 def _clears(couplings, why, ab, s, pid):
@@ -590,9 +619,13 @@ def measure(problem, sol):
         cp = sol.c[coff[p]:coff[p + 1]]
         s = np.unique(np.r_[np.arange(0.0, curve.length, 1.0), curve.knots])
         g = _curves.basis(curve, s, 1) @ cp
-        glim = np.asarray(c["glim"], np.float64)
-        if len(glim):
-            lim = glim[np.clip(np.searchsorted(c["s"], s, "right") - 1, 0, len(glim) - 1)]
+        lim_k = _grade_limit(c)
+        if len(lim_k):
+            # (the grade at a station is between those of the 3 coefficients of its span: its limit the greatest of them)
+            j = np.clip(np.searchsorted(curve.knots, s, "right") - 1, 0, curve.n - 1)
+            pad = np.r_[lim_k, np.inf, np.inf]
+            lim = np.maximum.reduce([pad[np.minimum(j + q, len(pad) - 1)] for q in range(3)])
+            lim = np.where(np.isfinite(lim), lim, 0.0)
             gx.append(float(max(0.0, np.max(np.abs(g) - lim, where=lim > 0, initial=0.0))))
         zz = np.abs(_curves.basis(curve, curve.knots, 2) @ cp)
         for key, out in (("curve", cx), ("drive", dx)):

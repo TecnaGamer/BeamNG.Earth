@@ -39,7 +39,8 @@ import numpy as np
 from . import problem as _problem
 
 MOUTH_M = 4.0               # m: grading.MOUTH_PLAN_M, the mouth's own grading into the tube
-SOIL_M = 0.7                # m: roads.BORE_FIT_M, the soil kept between a tube's vault and a road over it
+COVER_TOL_M = 1.0e-4        # m: the solve holds the cover to the clearance's rows (SOIL_M on top of the need) to its LP's tolerance
+SOIL_M = 0.7              # m: roads.BORE_FIT_M, the soil kept between a tube's vault and a road over it
 UPPER = ("ground",)         # the upper member's kinds: a road on the ground (a track's beds are the railways')
 
 
@@ -145,7 +146,7 @@ def spans(net, sm, pr, z, lo=None, hi=None):
         cover = min(cover, min(float(z[ou + j] - z[ol + il]) for j in ru)) - float(lay.need)
         portals = _to_portals(net, sm, pl, il)
         gap = min(portals) - float(mU.half) / sin
-        if gap >= MOUTH_M and cover >= SOIL_M:
+        if gap >= MOUTH_M and cover >= SOIL_M - COVER_TOL_M:
             continue
         # (square ends: each end's acute corner, at the upper's half width or its wider core, lies |cos| r + |sin| w
         # along the lower road from the crossing, its way along it the end's times the sign of the cosine; where the

@@ -126,33 +126,49 @@ def test_under_a_deck_the_road_keeps_its_ground_and_the_deck_s_approaches_yield(
     assert np.all(w[np.abs(x) > 290.0] > 0.0)             # (far off, on its terrain)
 
 
+def _posed(ms, elev):
+    from grade3d import problem
+    net, sm, lw = _lay(ms, elev)
+    return net, sm, lw, problem.pose(net, sm, lw)
+
+
 def test_a_road_may_follow_ground_steeper_than_its_grade():
-    net, sm, lw = _lay([_m("a", _line(0, 0, 400, 0, 41), cls="motorway", kmh=110)],
-                       lambda xy: 10.0 + 0.2 * xy[:, 0])                   # (a 20 % slope under a motorway)
+    # (the limit of each segment of its curve is the larger of its class's and its terrain curve tau's: a 20 % slope under
+    # a motorway, tau at 20 %, the limit 20 %)
+    from grade3d import solve
+    net, sm, lw, pr = _posed([_m("a", _line(0, 0, 400, 0, 41), cls="motorway", kmh=110)],
+                             lambda xy: 10.0 + 0.2 * xy[:, 0])
     p = _p(net, "a")
-    gl = lw.glim[sm.of(p)][:-1]
-    assert lw.grade[sm.of(p)].max() < 0.1 and np.allclose(gl, 0.2)
+    assert lw.land[sm.of(p)].all() and lw.grade[sm.of(p)].max() < 0.1 and np.allclose(lw.glim[sm.of(p)][:-1], lw.grade[sm.of(p)][:-1])
+    lim = solve._grade_limit(pr.chains[p])
+    assert np.all(lim >= 0.2 - 1e-3)                    # (tau's own coefficients, within the fit's tolerance of 20 %)
+    D, _den = solve._curves.grade_rows(pr.chains[p]["curve"])
+    assert np.all(lim >= np.abs(D @ pr.chains[p]["tau"]) - 1e-12)
 
 
-def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_read_over_the_measure_s_chord():
+def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_fitted_by_tau():
     # (the user, 2026-12-04, #321: Plymouth's Normandy Hill, its class's 193 m curve tighter than nothing it drives, sank
-    # 3.7 m into its hill; on a deck the class's laws hold, a major road keeps its drive law)
+    # 3.7 m into its hill; on a deck the class's laws hold, a major road keeps its drive law. The terrain is tau's: its
+    # fit within FIT_TOL_M, so tau itself holds every limit)
+    from grade3d import solve
     hump = lambda xy: 10.0 - (xy[:, 0] - 200.0) ** 2 / (2.0 * 20.0)        # (a crest of radius 20 m)
-    net, sm, lw = _lay([_m("st", _line(0, 0, 400, 0, 101), cls="residential", kmh=30),
-                        _m("mw", _line(0, 300, 400, 300, 101), cls="motorway", kmh=110),
-                        _m("dk", _line(0, 600, 400, 600, 101), "deck", cls="residential", kmh=30, level=1.0)], hump)
+    net, sm, lw, pr = _posed([_m("st", _line(0, 0, 400, 0, 101), cls="residential", kmh=30),
+                              _m("mw", _line(0, 300, 400, 300, 101), cls="motorway", kmh=110),
+                              _m("dk", _line(0, 600, 400, 600, 101), "deck", cls="residential", kmh=30, level=1.0)], hump)
     st, mw, dk = _p(net, "st"), _p(net, "mw"), _p(net, "dk")
-
-    def on_its_terrain(p):
-        # (the road lying on its terrain, straight between its samples, within its grade and curve laws)
-        sl = sm.of(p)
-        ds = np.diff(sm.s[sl])
-        g = np.diff(lw.t[sl]) / ds
-        bend = np.abs(np.diff(g)) - (ds[:-1] + ds[1:]) / 2.0 / lw.R[sl][1:-1]
-        return bool((np.abs(g) <= lw.glim[sl][:-1] + 1e-9).all() and (bend <= 1e-9).all())
-    assert on_its_terrain(st) and on_its_terrain(mw)
-    assert lw.R[sm.of(st)].min() < 20.0                                     # (tighter than its class's 35.7 m)
-    assert lw.R[sm.of(dk)].min() > 35.0 and not on_its_terrain(dk)         # (a deck: its class's)
+    for p in (st, mw, dk):
+        c = pr.chains[p]
+        knots = c["curve"].knots
+        bound = solve._bounds(c, knots)["curve"]
+        tau2 = np.abs(solve._curves.basis(c["curve"], knots, 2) @ c["tau"])
+        if p == dk:                                                          # (a deck: its class's)
+            assert not lw.land[sm.of(p)].any() and bound.max() < 1.0 / 35.0 + 1e-9
+        else:                                                                # (tau's curve holds)
+            assert lw.land[sm.of(p)].all() and np.all(bound >= tau2 - 1e-9) and bound.max() > 1.0 / 35.0
+        lim = solve._grade_limit(c)
+        D, _den = solve._curves.grade_rows(c["curve"])
+        assert p == dk or np.all(lim >= np.abs(D @ c["tau"]) - 1e-9)
+    assert lw.R[sm.of(st)].min() > 20.0                                     # (the class's own, not the terrain's)
     v = laws.DRIVE_MS["motorway"]
     assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
 
@@ -160,7 +176,7 @@ def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_read_over_the_m
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"s", "t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "step"}
+    assert set(ch) == {"s", "t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "land", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
 
