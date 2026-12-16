@@ -139,6 +139,7 @@ class EnvReadTest(unittest.TestCase):
     def test_not_switches_stay_out(self):
         self.assertFalse(revisit.keyed_env("BNGE_DEM_CDN"))
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
+        self.assertFalse(revisit.keyed_env("BNE_LANGUAGE"), "the launcher's interface language builds no different world")
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
     def test_retired_tunnels_switch_keys_as_unset(self):

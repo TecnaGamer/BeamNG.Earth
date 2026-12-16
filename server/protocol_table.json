@@ -600,8 +600,10 @@
    }
   },
   "update_now": {
-   "doc": "the update notice's \"Update now\" (selfupdate.py)",
-   "fields": {}
+   "doc": "download the version shown in the update notice (selfupdate.py)",
+   "fields": {
+    "version": {"type": "str", "doc": "the version the player chose"}
+   }
   },
   "addons_list": {
    "doc": "the Add-ons page (addons.lua <-> addons.py; additive): the list, one add-on's page, Install / Update (consent: the player agreed to its notice; mp: a BeamMP session, refused), and the mod's answer after the game's mod manager took the file or enabled / disabled / removed the mod",
@@ -841,12 +843,15 @@
     "current": {"type": "str"},
     "latest": {"type": "str"},
     "url": {"type": "str", "doc": "a newer version on GitHub (updates.py)"},
-    "dev": {"type": "bool", "optional": true, "doc": "(a development build's check: whether the newer one is one too)"}
+    "dev": {"type": "bool", "optional": true, "doc": "(a development build's check: whether the newer one is one too)"},
+    "checkedDownload": {"type": "bool", "optional": true, "doc": "the server checks the approved version"}
    }
   },
   "update_status": {
    "fields": {
     "state": {"type": "str"},
+    "offerVersion": {"type": "str", "optional": true, "doc": "approved version, for matching status to the notice"},
+    "reason": {"type": "str", "optional": true, "doc": "offer_changed when the release changed"},
     "text": {"type": "str"},
     "done": {"type": "int", "optional": true},
     "total": {"type": "int", "optional": true},

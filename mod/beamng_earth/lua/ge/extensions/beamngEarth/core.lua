@@ -1319,6 +1319,17 @@ function M._setCloudCtl(on)
   if w and w.setCloudCtl then w.setCloudCtl(on) end
 end
 
+-- "Update now" only for a checked offer of the connection in use (Codex r1 P1 on #1484): the app that checked it went
+-- with its connection, and an older app reached next sends none (its handler downloads its own latest, not the version
+-- the notice shows). The notice stays (the releases page); a download in flight went with its app. A field: the
+-- 200-local limit.
+function M._forgetCheckedOffer()
+  if not updateInfo then return end
+  updateInfo.checkedDownload = false
+  local us = updateInfo.status
+  if us and us.state == 'progress' then updateInfo.status = nil end
+end
+
 local function onMessage(msg)
   local t = msg.type
   if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
@@ -1333,6 +1344,7 @@ local function onMessage(msg)
   end
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
+    M._forgetCheckedOffer()
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
     -- slotsHeld: the pooled shape slots our objects hold, if the server is the one that sent them (a reconnect)
     local leaseSession, leaseId = net.lease()
@@ -1374,6 +1386,9 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
+    -- (only this connection's: an earlier one's, queued behind tiles while the game reconnected in the menu and handled
+    -- when the level drained that queue, discarded the new connection's checked offer, Codex r2 P3 on #1484)
+    if net.isCurrent(msg) then M._forgetCheckedOffer() end
     M._setCloudCtl(false)
     st.roadPatch = nil
     if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
@@ -1938,15 +1953,22 @@ local function onMessage(msg)
     credits.onMessage(msg)
   elseif t == 'update' then
     -- a newer version on GitHub (server updates.py): said once a session in game, and on the settings page
-    if type(msg.latest) == 'string' then
+    -- (not one decoded on a replaced transport: that app's checked offer is not this connection's; an older app
+    -- downloads its own latest whatever version the notice shows, Codex r1 P1 on #1484)
+    if type(msg.latest) == 'string' and net.isCurrent(msg) then
+      local was = updateInfo
       updateInfo = { current = tostring(msg.current or ''), latest = msg.latest, url = tostring(msg.url or ''),
-        dev = msg.dev == true }     -- (a development build: devbuild.lua)
+        dev = msg.dev == true, checkedDownload = msg.checkedDownload == true }
+      -- (the release changed under "Update now": the server offers the new one; the notice keeps saying why)
+      if was and was.latest ~= msg.latest and was.status and was.status.offerChanged then
+        updateInfo.status = was.status
+      end
     end
   elseif t == 'update_status' then
     -- the "Update now" download (server selfupdate.py): progress, ready, error; shown in the update notice
-    if updateInfo then
+    if updateInfo and net.isCurrent(msg) and msg.offerVersion == updateInfo.latest then
       updateInfo.status = { state = tostring(msg.state or ''), text = tostring(msg.text or ''),
-        done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
+        offerChanged = msg.reason == 'offer_changed', done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
       if msg.state == 'ready' or msg.state == 'error' then updateHidden = false end
     end
   elseif t == 'app_paths' then
@@ -2786,6 +2808,12 @@ function M._updateNoticeCopy(info)
   end
   local status = info.status
   local text = status and (status.checking and copy.checking or status.text)
+  if status and status.offerChanged then
+    if not copy.offerChanged then
+      copy.offerChanged = i18n.critical('launcher.update.offerChanged', nil, status.text)
+    end
+    text = copy.offerChanged
+  end
   local progress = text and text ~= '' and status.state == 'progress' and status.total > 0
   local done = progress and math.floor(status.done / 1048576) or nil
   local total = progress and math.floor(status.total / 1048576) or nil
@@ -2818,10 +2846,11 @@ local function drawUpdateNotice()
       end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
-    if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
+    if updateInfo.checkedDownload and not (us and (us.state == 'progress' or us.state == 'ready'))
+      and net.isConnected() then
       if im.Button(copy.update) then
         updateInfo.status = { state = 'progress', checking = true, text = copy.checking, done = 0, total = 0 }
-        net.send({ type = 'update_now' })
+        net.send({ type = 'update_now', version = updateInfo.latest })
       end
       im.SameLine()
     end
