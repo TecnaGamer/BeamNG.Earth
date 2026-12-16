@@ -819,6 +819,19 @@ HOUSE_CLASSES = {"house", "detached", "semidetached_house", "bungalow", "residen
 # blank precast box with a big-box sign, a town hall ("civic") with shop windows and sign bands
 INSTITUTION_CLASSES = {"school", "kindergarten", "college", "university", "hospital", "civic", "public", "government",
                        "townhall", "fire_station", "police", "religious", "mosque", "temple", "synagogue", "monastery"}
+WORSHIP_CLASSES = {"religious", "mosque", "temple", "synagogue", "monastery"}     # (their storeys: as before)
+# The others' storeys with no height or floors mapped, by class: ((lo, hi) in a city, (lo, hi) in a small town), hashed
+# per building; at most INSTITUTION_SMALL_FLOORS on a footprint under INSTITUTION_SMALL_M2 (a hospital of 3,200 m2 came
+# out two storeys in a city and one in a town, a school's wing as high as a hospital's)
+INSTITUTION_FLOORS = {"hospital": ((3, 6), (2, 3)), "university": ((2, 4), (2, 3)), "college": ((2, 4), (2, 3)),
+                      "school": ((2, 3), (1, 2)), "kindergarten": ((1, 2), (1, 1))}
+INSTITUTION_FLOORS_OTHER = ((2, 3), (1, 2))     # town halls, government offices, fire and police stations
+INSTITUTION_SMALL_M2 = 400.0
+INSTITUTION_SMALL_FLOORS = 2
+# ... and their storey's height (classrooms, wards, offices and halls: taller than a home's FLOOR_M), which also counts
+# the storeys in a mapped height (a 12 m school: three storeys of windows, not four)
+INSTITUTION_FLOOR_M = 3.8
+HOSPITAL_FLOOR_M = 4.2
 ROW_CLASSES = {"terrace"}
 GARAGE_MIN_M2 = 400.0       # a "parking" building this big is a parking structure
 INDUSTRIAL_CLASSES = {"industrial", "warehouse", "manufacture", "factory", "hangar"}
@@ -1337,6 +1350,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         floor_h = 4.5
     if church:
         floor_h = 7.5
+    inst_storeys = inst and cls not in WORSHIP_CLASSES
+    if inst_storeys:
+        floor_h = HOSPITAL_FLOOR_M if cls == "hospital" else INSTITUTION_FLOOR_M
     # (a big shed is a barn; a row of garages, a carport or a canopy is not)
     barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter"))
     if barn:
@@ -1352,6 +1368,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             floor_h = next(m for a_, m in NZ_LOW_FLOOR_M if area <= a_) if nf == 1 else NZ_LOW_UPPER_FLOOR_M
         elif row:
             nf = 2 if seed < 0.25 else (3 if seed < 0.85 else 4)
+        elif inst_storeys:
+            lo, hi = INSTITUTION_FLOORS.get(cls, INSTITUTION_FLOORS_OTHER)[1 if (town or west_town) else 0]
+            if area < INSTITUTION_SMALL_M2:
+                lo, hi = min(lo, INSTITUTION_SMALL_FLOORS), min(hi, INSTITUTION_SMALL_FLOORS)
+            nf = lo + int(_hash01(seed, "institution floors") * (hi - lo + 1))
         elif west_town and not industrial and cls != "apartments":
             # Bishop's and Moab's photos (2026-10-14): one-storey shops with false fronts, ranch houses
             nf = 1 if seed < WEST_TOWN_ONE_STOREY else 2

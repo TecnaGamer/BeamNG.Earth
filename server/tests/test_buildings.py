@@ -896,6 +896,33 @@ class PlanTest(unittest.TestCase):
         # (a retail building there still has its shopfront)
         self.assertTrue(bld.plan(rect(0, 0, 30, 20), {"class": "retail"}, 0, 39.3, -76.6).shop)
 
+    def test_institution_storeys_by_class(self):
+        # (a 3,200 m2 hospital with no height mapped came out two storeys in a city, one in a small town)
+        def floors(cls, w, d, town=False, n=40):
+            return [bld.plan(rect(k * 300, 0, w, d), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6,
+                             town=town).floors for k in range(n)]
+        city, small = floors("hospital", 80, 40), floors("hospital", 80, 40, town=True)
+        self.assertTrue(all(3 <= f <= 6 for f in city), city)
+        self.assertGreater(len(set(city)), 2, "hashed per building")
+        self.assertTrue(all(2 <= f <= 3 for f in small), small)
+        self.assertTrue(all(2 <= f <= 3 for f in floors("school", 60, 25)))
+        self.assertTrue(all(1 <= f <= 2 for f in floors("school", 60, 25, town=True)))
+        self.assertTrue(all(f == 1 for f in floors("kindergarten", 30, 20, town=True)))
+        # (a small footprint: at most two, a huge campus building with no height: the class's range)
+        self.assertTrue(all(f <= bld.INSTITUTION_SMALL_FLOORS for f in floors("hospital", 18, 15)))
+        self.assertTrue(all(3 <= f <= 6 for f in floors("hospital", 300, 120, n=10)))
+        # (a mapped height: storeys of the class's height; mapped floors win)
+        s = bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0}, 0, 39.3, -76.6)
+        self.assertEqual(s.floors, 3)
+        h = bld.plan(rect(0, 0, 80, 40), {"class": "hospital", "num_floors": 5}, 0, 39.3, -76.6)
+        self.assertEqual(h.floors, 5)
+        self.assertAlmostEqual(h.floor_h * 5, 5 * bld.HOSPITAL_FLOOR_M + 0.6, places=6)
+        self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0, "num_floors": 4}, 0, 39.3,
+                                  -76.6).floors, 4)
+        # (homes, offices and places of worship keep theirs)
+        self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "office", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
+        self.assertEqual(bld.plan(rect(0, 0, 20, 20), {"class": "mosque", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
+
     def test_named_kinds(self):
         big = rect(0, 0, 200, 60)
         t = bld.plan(big, {"class": "", "name": "Main Terminal"}, 0, 39.17, -76.67)
