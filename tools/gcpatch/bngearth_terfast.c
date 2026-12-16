@@ -448,36 +448,29 @@ static void *watch_flag(void *arg) {
 }
 
 
-static const char *found_once(const struct bnge_main *m, const struct bnge_sig *s, uintptr_t *at, char *why, size_t n) {
-    int k = bnge_sig_find(m, s, at);
-    if (k == 1) return NULL;
-    snprintf(why, n, "%s: %d matches of its code", s->name, k);
-    return why;
-}
-
 // NULL when every function and constant is as the patch expects, else why not (the status file says it).
 static int is_code(const struct bnge_main *m, uintptr_t a, size_t n) { return bnge_mapped(m, a - m->base, n, PF_X); }
 
 static const char *tf_locate(const struct bnge_main *m, struct tf_targets *t, char *why, size_t n) {
     memset(t, 0, sizeof *t);
-    if (found_once(m, &tf_bounds, &t->bounds, why, n) || found_once(m, &tf_mats, &t->mats, why, n) ||
-        found_once(m, &tf_vb, &t->vb, why, n)) return why;
+    if (bnge_found_once(m, &tf_bounds, &t->bounds, why, n) || bnge_found_once(m, &tf_mats, &t->mats, why, n) ||
+        bnge_found_once(m, &tf_vb, &t->vb, why, n)) return why;
     t->xform = bnge_rel_target(t->bounds, B_XFORM_REL);
     t->get_transform = bnge_rel_target(t->bounds, B_GETXF_DISP);
     t->mats_tail = bnge_rel_target(t->mats, M_TAIL_REL);
     if (!is_code(m, t->xform, tf_xform.len) || !bnge_sig_at(&tf_xform, (const unsigned char *)t->xform))
-        return "the world box function (the bounds' tail call) differs";
+        return bnge_refuse(why, n, "the world box function (the bounds' tail call) differs");
     if (!is_code(m, t->get_transform, tf_get_transform.len) ||
         !bnge_sig_at(&tf_get_transform, (const unsigned char *)t->get_transform))
-        return "SceneObject::getTransform differs";
+        return bnge_refuse(why, n, "SceneObject::getTransform differs");
     if (!is_code(m, t->mats_tail, tf_mats_tail.len) || !bnge_sig_at(&tf_mats_tail, (const unsigned char *)t->mats_tail))
-        return "the layer scan's tail call differs";
+        return bnge_refuse(why, n, "the layer scan's tail call differs");
     // the constants the replacements reproduce: the box's start (+-FLT_MAX), the radius' 0.5, the hole scan's 1 / 64
     uintptr_t lo = bnge_rel_target(t->bounds, B_INIT_LO_DISP), hi = bnge_rel_target(t->bounds, B_INIT_HI_DISP);
     uintptr_t half = bnge_rel_target(t->bounds, B_HALF_DISP), step = bnge_rel_target(t->vb, VB_STEP_DISP);
     if (!bnge_mapped(m, lo - m->base, 8, PF_R) || !bnge_mapped(m, hi - m->base, 16, PF_R) ||
         !bnge_mapped(m, half - m->base, 4, PF_R) || !bnge_mapped(m, step - m->base, 4, PF_R))
-        return "a constant of the cell functions is not mapped";
+        return bnge_refuse(why, n, "a constant of the cell functions is not mapped");
     const float big = 3.4028234663852886e+38f;
     float init[6], h;
     memcpy(init, (const void *)hi, 16);
@@ -485,16 +478,32 @@ static const char *tf_locate(const struct bnge_main *m, struct tf_targets *t, ch
     memcpy(&h, (const void *)half, 4);
     memcpy(&t->step_k, (const void *)step, 4);
     if (init[0] != big || init[1] != big || init[2] != big || init[3] != -big || init[4] != -big || init[5] != -big)
-        return "the cell box's start values differ";
-    if (h != 0.5f || t->step_k != 0.015625f) return "a constant of the cell functions differs";
+        return bnge_refuse(why, n, "the cell box's start values differ");
+    if (h != 0.5f || t->step_k != 0.015625f) return bnge_refuse(why, n, "a constant of the cell functions differs");
     if (memcmp((const void *)(t->bounds + ENTRY_SKIP), ENTRY_BOUNDS, ENTRY_LEN) != 0 ||
         memcmp((const void *)(t->mats + ENTRY_SKIP), ENTRY_MATS, ENTRY_LEN) != 0)
-        return "a function's entry differs";
+        return bnge_refuse(why, n, "a function's entry differs");
     t->vb_scan = t->vb + VB_SCAN_OFF;
     t->vb_body = t->vb + VB_BODY_OFF;
     t->vb_after = t->vb + VB_AFTER_OFF;
-    if (memcmp((const void *)t->vb_scan, VB_SITE, sizeof VB_SITE) != 0) return "the hole scan differs";
+    if (memcmp((const void *)t->vb_scan, VB_SITE, sizeof VB_SITE) != 0) return bnge_refuse(why, n, "the hole scan differs");
     return NULL;
+}
+
+// The install's status lines, one verdict for both (r290: a hole hook that failed still said "installed" first):
+// first, the constructor's line: "installed" only with all three hooks in (the bounds' failed earlier: not applied),
+// else "half applied: <what>"; found, the targets that every later line of the watcher carries, with "HALF APPLIED:
+// <what>" in it then. Both read as a failure by launcher.patch_state and enginepatches.classify (the launcher keeps
+// the first line it sees, the mod and the telemetry a later one: the same verdict).
+static void tf_status_lines(char *first, size_t nfirst, char *found, size_t nfound, int mats_ok, int holes_ok,
+                            unsigned long bounds, unsigned long mats, unsigned long holes, const char *build) {
+    const char *missing = !mats_ok && !holes_ok ? "the layer scan's entry and the hole scan could not be patched"
+                          : !mats_ok ? "the layer scan's entry could not be patched"
+                          : !holes_ok ? "the hole scan could not be patched" : NULL;
+    snprintf(found, nfound, "found by signature: bounds %#lx, layers %#lx, holes %#lx; build id %s%s%s", bounds, mats,
+             holes, build, missing ? "; HALF APPLIED: " : "", missing ? missing : "");
+    if (missing) snprintf(first, nfirst, "half applied: %s", missing);
+    else snprintf(first, nfirst, "installed (stock until the BeamNG.Earth level starts)");
 }
 
 #ifndef BNGE_SIGTEST
@@ -507,8 +516,10 @@ __attribute__((constructor)) static void bngearth_terfast(void) {
     char why[160], msg[400], build[48];
     bnge_build_id(build, sizeof build);
     struct tf_targets t;
-    if (tf_locate(&m, &t, why, sizeof why)) {
-        snprintf(msg, sizeof msg, "not applied: another game build (%s; build id %s); stock", why, build);
+    why[0] = 0;
+    const char *refused = tf_locate(&m, &t, why, sizeof why);     // (NULL or why, written: bnge_refuse)
+    if (refused) {
+        snprintf(msg, sizeof msg, "not applied: another game build (%s; build id %s); stock", refused, build);
         report_sticky(msg);
         return;
     }
@@ -525,11 +536,9 @@ __attribute__((constructor)) static void bngearth_terfast(void) {
     int mats_ok = hook(t.mats, ENTRY_MATS, tramp + 64, fast_mats);
     mprotect(tramp, 4096, PROT_READ | PROT_EXEC);
     int holes_ok = hook_holes(&t);
-    snprintf(g_found, sizeof g_found, "found by signature: bounds %#lx, layers %#lx, holes %#lx; build id %s%s%s",
-             (unsigned long)(t.bounds - m.base), (unsigned long)(t.mats - m.base), (unsigned long)(t.vb_scan - m.base), build,
-             mats_ok ? "" : "; HALF APPLIED: the layer scan's entry could not be patched",
-             holes_ok ? "" : "; the hole scan could not be patched");
-    report(mats_ok ? "installed (stock until the BeamNG.Earth level starts)" : "half applied: the layer scan's entry could not be patched");
+    tf_status_lines(msg, sizeof msg, g_found, sizeof g_found, mats_ok, holes_ok, (unsigned long)(t.bounds - m.base),
+                    (unsigned long)(t.mats - m.base), (unsigned long)(t.vb_scan - m.base), build);
+    report(msg);        // (before the watcher, whose lines follow; no thread: that line replaces this one at once)
     pthread_t th;
     if (pthread_create(&th, NULL, watch_flag, NULL) != 0) { report_sticky("not applied: no thread for the level flag (stock)"); return; }
     pthread_detach(th);

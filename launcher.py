@@ -2126,19 +2126,74 @@ def split_launch_options(line):
     """(env, wrapper, options) of Steam's launch options line: NAME=VALUE tokens before %command% are variables for
     the game's environment, other tokens before it are a command that wraps it (gamemoderun, mangohud), the tokens
     after it are the game's own options. Without %command% the whole line is the game's options (Steam needs
-    %command% to export variables too, so none was meant)."""
+    %command% to export variables too, so none was meant). The part before %command% is split as a shell does (its
+    quotes); a value's $NAME is expanded at the start (launch_env). The options after it are split at spaces (the
+    Windows start reads them too: a shell's backslash rules would eat its paths)."""
     import re
+    import shlex
     pre, have_cmd, post = line.partition("%command%")
     if not have_cmd:
         return {}, [], pre.split()
     env, wrapper = {}, []
-    for t in pre.split():
+    try:        # (Steam runs the line in a shell: VAR="a b" is one variable without its quotes; r290)
+        words = shlex.split(pre)
+    except ValueError:          # (an unbalanced quote: as before)
+        words = pre.split()
+    for t in words:
         name, eq, value = t.partition("=")
         if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             env[name] = value
         else:
             wrapper.append(t)
     return env, wrapper, post.split()
+
+
+_LAUNCH_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def launch_env(env, steam_env):
+    """The Steam launch options' variables as Steam's shell gives them to the game: $NAME and ${NAME} in a value are
+    env's (the game's environment before them; "" when unset), so the README's LD_PRELOAD=".../lib.so:$LD_PRELOAD" is
+    a list of libraries, not a path with a quote and a literal $LD_PRELOAD in it (r290). (A single-quoted value is
+    expanded too: split_launch_options keeps no quoting.)"""
+    return {k: _LAUNCH_VAR.sub(lambda m: env.get(m.group(1) or m.group(2), ""), v) for k, v in steam_env.items()}
+
+
+def game_preload(env, adopted, lib, overlay=None):
+    """(LD_PRELOAD for the game or None, the gcpatch copies dropped): the one rule of both native starts (start_game,
+    direct_start; what they print is what they pass). The libraries are env's, or the launch options' when they set
+    LD_PRELOAD (adopted: launch_env's; the player's list wins for every other library), without any copy of the gcpatch
+    library (GCPATCH_NAME: an older build there loaded instead of, or beside, the one the launcher checked; with
+    --no-gcpatch none at all), then lib first and Steam's overlay library (overlay, Game Mode) after it."""
+    raw = adopted["LD_PRELOAD"] if "LD_PRELOAD" in adopted else env.get("LD_PRELOAD", "")
+    entries = [e.strip("\"'") for e in re.split(r"[:\s]+", raw or "")]      # (ld.so: colons or spaces)
+    entries = [e for e in entries if e]
+    dropped = [e for e in entries if os.path.basename(e) == GCPATCH_NAME and e != lib]
+    entries = [e for e in entries if os.path.basename(e) != GCPATCH_NAME]
+    if overlay and overlay not in entries:
+        entries.insert(0, overlay)
+    if lib:
+        entries.insert(0, lib)
+    return (":".join(entries) or None), dropped
+
+
+def native_game_env(env, steam_env, lib, user_dir=None, overlay=None):
+    """env (clean_env's, the Steam ids set) updated for a native game the launcher spawns: BNGEARTH_USER_DIR with the
+    library (the launch options may set their own), the launch options' variables (launch_env), and LD_PRELOAD from
+    game_preload last, so nothing after it changes what the start prints. Says each gcpatch copy it dropped."""
+    adopted = launch_env(env, steam_env or {})
+    preload, dropped = game_preload(env, adopted, lib, overlay)
+    if lib and user_dir:            # where the mod raises the patch's level flag (tools/gcpatch)
+        env["BNGEARTH_USER_DIR"] = user_dir
+    env.update(adopted)             # (the launch options' variables after the patch's: the player's win)
+    if preload:
+        env["LD_PRELOAD"] = preload
+    else:
+        env.pop("LD_PRELOAD", None)
+    for d in dropped:
+        say(f"  (LD_PRELOAD named another copy of the engine patch library, {d}: not passed to the game; "
+            + (f"it gets {lib})" if lib else "--no-gcpatch: it gets none)"))
+    return env
 
 
 # The game's compiled-shader cache (tq262). In one game test (tq260: native Vulkan, 0.40.6, one PC) BeamNG seemed to key
@@ -2235,15 +2290,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             env["SteamGameId"] = os.environ.get("SteamGameId") if under_gamescope() and os.environ.get("SteamGameId") \
                 else APP_ID
             overlay = steam_overlay_lib() if under_gamescope() else None
-            if overlay and overlay not in env.get("LD_PRELOAD", ""):
-                env["LD_PRELOAD"] = overlay + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
             lib = gcpatch_lib() if use_gcpatch else None
-            if lib:
-                env["LD_PRELOAD"] = lib + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
-                if user_dir:        # where the mod raises the patch's level flag (tools/gcpatch)
-                    env["BNGEARTH_USER_DIR"] = user_dir
+            native_game_env(env, steam_env, lib, user_dir, overlay)
             runtime = steam_runtime(exe)
-            env.update(steam_env)       # the launch options' variables (after the patch's: the player's win)
             row("Game", "starting" + ("  (with the grass patch)" if lib else ""))
             if wrapper or steam_opts:
                 row("Steam options", " ".join(wrapper + ["%command%"] + steam_opts))
@@ -2307,11 +2356,7 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         for k in ("SteamAppId", "SteamGameId", "SteamOverlayGameId"):      # (no Steam: none of its ids)
             env.pop(k, None)
         lib = gcpatch_lib() if use_gcpatch else None
-        if lib:
-            env["LD_PRELOAD"] = lib + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
-            if user_dir:
-                env["BNGEARTH_USER_DIR"] = user_dir
-        env.update(steam_env)
+        native_game_env(env, steam_env, lib, user_dir)
         # (the Steam Linux Runtime of a Steam library's copy, when there: the game's UI needs its libraries on SteamOS;
         # it is files, not the Steam client)
         runtime = steam_runtime(exe)
