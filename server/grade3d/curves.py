@@ -14,10 +14,13 @@ along the whole curve. Pure: nothing solves on it and nothing in the build reads
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import sparse
+from scipy import linalg, sparse
 from scipy.interpolate import BSpline
 
-KNOT_M = 100.0          # m: no breakpoints further apart than this
+REFINE_STEPS = 4        # fit: corrections of the banded solve from the residual of its equations
+HELD_PIVOT = 1e-3       # fit: the least pivot of the Cholesky factor of the normal equations, of the greatest, that counts every control
+                        # as held (below it the solve is the dense, least-norm one)
+KNOT_M = 100.0         # m: no breakpoints further apart than this
 MIN_KNOT_M = 8.0        # m: nor nearer (two events nearer are one place)
 FIT_TOL_M = 0.02        # m: a road on the ground is fitted to its ground within this where its breakpoints can be refined (the drivability
                         # measure's tolerance on a step, tests/drivability.METRICS: a smooth road bends a few mm per metre)
@@ -106,22 +109,40 @@ def basis(curve, s, d=0):
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
 
 
-def fit(curve, s, t, smooth=0.0):
+def fit(curve, s, t, smooth=0.0, B=None):
     """The control heights (n_control,) of the curve nearest (least squares) the heights t at the stations s. With smooth
     > 0, the second differences of the control heights are also asked to be 0, smooth (squared m^-1 of height) against
     each station's squared miss: a stretch no station reaches (a tunnel's, where the terrain is the hill's, not the
     road's) is the straight line between those either side; without it, a control height no station reaches is the
-    least-norm one."""
-    B = basis(curve, s, 0).toarray()
+    least-norm one (the dense least-squares solve). B: basis(curve, s) where the caller has it."""
+    B = basis(curve, s, 0) if B is None else B
     t = np.asarray(t, np.float64)
-    if smooth > 0 and B.shape[1] > 2:
-        n = B.shape[1]
-        D = np.zeros((n - 2, n))
+    n = B.shape[1]
+    A, y = B, t
+    if smooth > 0 and n > 2:
         k = np.arange(n - 2)
-        D[k, k], D[k, k + 1], D[k, k + 2] = 1.0, -2.0, 1.0
-        B = np.vstack([B, np.sqrt(smooth) * D])
-        t = np.r_[t, np.zeros(n - 2)]
-    return np.linalg.lstsq(B, t, rcond=None)[0]
+        D = sparse.csr_matrix((np.r_[np.ones(n - 2), np.full(n - 2, -2.0), np.ones(n - 2)],
+                               (np.r_[k, k, k], np.r_[k, k + 1, k + 2])), shape=(n - 2, n))
+        A = sparse.vstack([B, np.sqrt(smooth) * D]).tocsr()
+        y = np.r_[t, np.zeros(n - 2)]
+    # (the normal equations are banded, a control meets only the three either side: a Cholesky solve of them, corrected
+    # from the residual of the equations themselves (they square the condition), is the least squares as the dense solve
+    # gives it wherever every control is held, by a station or by the smoothing; where some are not (a stretch no station
+    # reaches, a single station) the least-norm solution is wanted, which the dense solve gives)
+    N = (A.T @ A).tocsr()
+    ab = np.zeros((4, n))
+    for j in range(4):                                          # (the upper bands: ab[3 - j, i + j] = N[i, i + j])
+        ab[3 - j, j:] = N.diagonal(j)
+    try:
+        ch = linalg.cholesky_banded(ab, lower=False)
+    except linalg.LinAlgError:
+        return np.linalg.lstsq(A.toarray(), y, rcond=None)[0]
+    if ch[3].min() < HELD_PIVOT * ch[3].max():
+        return np.linalg.lstsq(A.toarray(), y, rcond=None)[0]
+    c = linalg.cho_solve_banded((ch, False), A.T @ y)
+    for _ in range(REFINE_STEPS):
+        c = c + linalg.cho_solve_banded((ch, False), A.T @ (y - A @ c))
+    return c
 
 
 def _merge(ev, length):
@@ -141,6 +162,24 @@ def _merge(ev, length):
             pts[k:k + 2] = [(pts[k] + pts[k + 1]) / 2.0]
 
 
+def _by_path(sm):
+    """({path: its samples at the joins and crossings}, {path: the volumes it is in}), made once for the samples: each
+    path's events were found by running through every join, crossing and volume of the block."""
+    lists = (sm.joins, sm.crossings, sm.volumes)
+    got = sm.__dict__.get("_curves_by_path")
+    if got is None or any(a is not b for a, b in zip(got[0], lists)) or got[1] != tuple(len(x) for x in lists):
+        ends, vols = {}, {}
+        for pa, ia, pb, ib, *_ in sm.joins + sm.crossings:
+            ends.setdefault(pa, []).append(ia)
+            ends.setdefault(pb, []).append(ib)
+        for v in sm.volumes:
+            vols.setdefault(v[0], []).append(v)
+            if v[2] != v[0]:
+                vols.setdefault(v[2], []).append(v)
+        got = sm.__dict__["_curves_by_path"] = (lists, tuple(len(x) for x in lists), ends, vols)
+    return got[2], got[3]
+
+
 def _events(network, sm, p):
     """The stations of path p's events: each join and crossing, each part's start (a portal, a bridge end, a level change),
     each end of a stretch where its volume meets another path's (a pair of volumes: the first and last of its run of
@@ -148,12 +187,10 @@ def _events(network, sm, p):
     sl = sm.of(p)
     s = sm.s[sl]
     ev = [float(x) for x in network.paths[p].start[1:]]
-    for pa, ia, pb, ib, *_ in sm.joins + sm.crossings:
-        for q, k in ((pa, ia), (pb, ib)):
-            if q == p:
-                ev.append(float(s[k]))
+    ends, vols = _by_path(sm)
+    ev += [float(s[k]) for k in ends.get(p, ())]
     runs = {}
-    for pa, ia, pb, ib, _lay in sm.volumes:
+    for pa, ia, pb, ib, _lay in vols.get(p, ()):
         # (a path's own pairs at two levels are its neighbours at a change of level, its part boundaries above, unless the
         # two places are a turn apart: a helix over itself)
         if pa == pb == p and abs(float(s[ia]) - float(s[ib])) < 2.0 * MIN_KNOT_M:
@@ -198,7 +235,8 @@ def knots_of(network, sm, p, ground_t):
     s, t = s[kinds], np.asarray(ground_t, np.float64)[kinds]
     while True:
         curve = Curve(knots)
-        off = np.abs(basis(curve, s) @ fit(curve, s, t) - t) > FIT_TOL_M
+        B = basis(curve, s)
+        off = np.abs(B @ fit(curve, s, t, B=B) - t) > FIT_TOL_M
         where = np.unique(np.clip(np.searchsorted(knots, s[off], side="right") - 1, 0, len(knots) - 2))
         where = where[(knots[where + 1] - knots[where]) >= 2.0 * MIN_KNOT_M]
         if not len(where):
