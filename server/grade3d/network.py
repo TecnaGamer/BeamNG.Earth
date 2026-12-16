@@ -607,19 +607,20 @@ def lead_m(m):
 
 
 def edge_cuts(net, rel, cell_of):
-    """{member i: [arc length s]} where a member on the ground (a road, a track) crosses an edge of the map cells
+    """{member i: [arc length s]} where a member (a road, a track, a deck, a tunnel) crosses an edge of the map cells
     (cell_of(points (k, 2)) -> (k,) the id of each point's cell) with nothing near it: no join, crossing or touch of its
-    own within lead_m of the crossing along it (rel: relations(net)), and not within two joins' reach of its own ends. A
-    structure is never cut: it stays whole, owned by the cell its middle is in. The crossing is where the member's
-    line, read every DENSE_M, changes cell: a function of its geometry alone, so every cell that reads the member cuts it
-    at the same place."""
+    own within lead_m of the crossing along it (rel: relations(net)), no end of its own within lead_m when it is a
+    structure (a bridge's landing, a tunnel's portal), and not within two joins' reach of its own ends. One rule for all:
+    with nothing within lead_m there is no coupling at the cut, so a cut holding height and grade is as sound on a span as
+    on the ground. The crossing is where the member's line, read every DENSE_M, changes cell: a function of its geometry
+    alone, so every cell that reads the member cuts it at the same place."""
     at = {}
     for i, j, _kind, si, sj, _q in rel:
         at.setdefault(i, []).append(float(si))
         at.setdefault(j, []).append(float(sj))
     out = {}
     for i, m in enumerate(net.m):
-        if m.kind not in ("ground", "rail") or len(net.lines[i]) < 2:
+        if len(net.lines[i]) < 2:
             continue
         line = _dense(net.lines[i])
         ids = np.asarray(cell_of(line))
@@ -628,7 +629,8 @@ def edge_cuts(net, rel, cell_of):
             continue
         s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
         L = float(s[-1])
-        near = np.asarray(at.get(i, ()), np.float64)
+        ends = [] if m.kind in ("ground", "rail") else [0.0, L]
+        near = np.asarray(at.get(i, []) + ends, np.float64)
         lead = lead_m(m)
         cuts = []
         for k in flip.tolist():
@@ -666,8 +668,7 @@ def _split(m, cuts):
 
 
 def cut_at_edges(members, cell_of):
-    """(members, no_chain): members with each road and track on the ground cut where edge_cuts says (it crosses a map
-    cell's edge with nothing near it); no_chain {(i, j)} the index pairs of the two pieces of a cut, which join (one
+    """(members, no_chain): members cut where edge_cuts says (a member crosses a map cell's edge with nothing near it); no_chain {(i, j)} the index pairs of the two pieces of a cut, which join (one
     height, one grade) but are not chained into one path: the path ends there, and each cell's solve owns the paths whose
     middles it holds. Members are one_way's."""
     import linenet
@@ -689,8 +690,8 @@ def cut_at_edges(members, cell_of):
 def build(members, network=None, box=None, cell_of=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
-    were read over, open_ends). cell_of (points (k, 2) -> the id of each one's map cell): the roads and tracks on the
-    ground are cut where they cross a cell's edge with nothing near (cut_at_edges)."""
+    were read over, open_ends). cell_of (points (k, 2) -> the id of each one's map cell): the members are cut where
+    they cross a cell's edge with nothing near (cut_at_edges)."""
     members = one_way(solved(members))
     no_chain = set()
     if cell_of is not None:

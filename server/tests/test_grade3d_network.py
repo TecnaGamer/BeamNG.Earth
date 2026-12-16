@@ -479,8 +479,15 @@ def test_a_road_with_a_join_or_a_crossing_near_a_cells_edge_is_not_cut_there():
     assert len(network.build(far, cell_of=_east_of_zero).members) == 3
 
 
-def test_a_structure_is_never_cut_at_a_cells_edge():
-    ms = [_m("a", _line(-300, 0, -100, 0)), _m("d", _line(-100, 0, 100, 0, 21), "deck", level=1),
-          _m("c", _line(100, 0, 300, 0))]
-    net = network.build(ms, cell_of=_east_of_zero)
+def test_a_structure_is_cut_at_a_cells_edge_by_the_same_rule_with_its_own_ends_near():
+    lead = network.lead_m(_m("d", _line(0, 0, 1, 0), "deck", level=1))
+    long_deck = [_m("a", _line(-900, 0, -700, 0)), _m("d", _line(-700, 0, 700, 0, 141), "deck", level=1),
+                 _m("c", _line(700, 0, 900, 0))]
+    assert 700 > lead
+    net = network.build(long_deck, cell_of=_east_of_zero)
+    assert len(net.members) == 4 and len(net.paths) == 2           # (the span is cut at x = 0; the cut is a join, not a chain)
+    short_deck = [_m("a", _line(-300, 0, -40, 0)), _m("d", _line(-40, 0, 40, 0, 9), "deck", level=1),
+                  _m("c", _line(40, 0, 300, 0))]
+    assert lead > 40                                               # (the edge is within the lead of both landings)
+    net = network.build(short_deck, cell_of=_east_of_zero)
     assert len(net.members) == 3 and len(net.paths) == 1
