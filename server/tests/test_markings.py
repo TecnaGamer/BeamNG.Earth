@@ -87,6 +87,29 @@ class LanePlanTest(unittest.TestCase):
         self.assertEqual(sorted(set(lk)), [("centre", -0.12), ("centre", 0.12)], "a double solid yellow line")
 
 
+class CrosswalkChunksTest(unittest.TestCase):
+    """A crosswalk's paint by its mapped style (drivefeat.restyle) and the country's ladder."""
+    CW = {"a": np.array([0.0, -4.0, 0.0]), "b": np.array([0.0, 4.0, 0.0]), "w": 3.0}
+
+    def mats(self, cw, ladder):
+        return [(c["m"], c["w"]) for c in roads.crosswalk_chunks(cw, roads.junctions.CROSSWALK, ladder)]
+
+    def test_styles(self):
+        bars = (roads.junctions.CROSSWALK["m"], 3.0)
+        side = (roads.EDGE_LINE["m"], roads.LADDER_LINE_W)
+        self.assertEqual(self.mats(self.CW, True), [bars, side, side], "guessed, a ladder country: as before")
+        self.assertEqual(self.mats(self.CW, False), [bars], "guessed elsewhere: as before")
+        for ladder in (True, False):
+            self.assertEqual(self.mats({**self.CW, "style": "zebra"}, ladder), [bars], "a mapped zebra: bars alone")
+            self.assertEqual(self.mats({**self.CW, "style": "ladder"}, ladder), [bars, side, side])
+            self.assertEqual(self.mats({**self.CW, "style": "lines"}, ladder), [side, side], "the two lines alone")
+        stop = {**self.CW, "w": 0.45, "stop": True, "style": "lines"}
+        self.assertEqual(self.mats(stop, True), [(roads.junctions.STOP_LINE["m"], 0.45)], "a stop line as before")
+        # the side lines along the crosswalk's edges
+        sides = roads.crosswalk_chunks({**self.CW, "style": "lines"}, roads.junctions.CROSSWALK, False)
+        self.assertEqual(sorted(round(c["n"][0][0], 2) for c in sides), [-1.5, 1.5])
+
+
 class BuswayStripeTest(unittest.TestCase):
     LINE = np.array([[0.0, 0, 0], [80.0, 0, 0]])
 
