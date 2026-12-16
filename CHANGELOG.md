@@ -27,6 +27,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - Small young trees under about 4.5 m tall (a tall tree drawn scaled down) may now be driven through instead of stopping the car dead; taller trees, small mature trees such as olives and junipers, rocks, barriers, poles and signs should still collide as before. This may also reduce collision work in young forests. Not tested by us in the game yet (thanks OmdevShastri).
+- The imagery credits should now mark changed data and carry the required years and wording (for example Spain's, Czechia's, Japan's and the German states'); no imagery source was removed.
 
 ### Fixed
 - Detail ground mode: the world server could render the ground photo of the block you were parked on again and again (hundreds of times in a test drive, about once a second), when one part of the server still saw some map data as missing while another saw it as ready. It now waits before trying again when nothing changed (5 seconds, doubling up to a minute), and tries again at once when new data, a snow change, a new photo size, a rebuilt block or a restarted worker process arrives. This may reduce server CPU use and frame-time spikes on first visits; not yet checked in a game.
