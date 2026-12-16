@@ -12,11 +12,14 @@ the largest z'' of the chord. Each member keeps
 its own along a path of several: a link going on into its motorway is a link up to where it joins it (Pregerson's HOV
 connector, chained into the Century Freeway, climbed under the freeway's 844 m curves, its block with no answer). A
 road on the ground may follow its own terrain (the user, 2026-12-04, AGENTS.md 3): its grade and vertical curve no
-stricter than its terrain's own, read over the measure's chord (DRIVE_CHORD_M): the grade over a chord C centred on
-each segment, the radius C^2 / |t(s - C) - 2 t(s) + t(s + C)| at each sample. The real road is drivable as built: held to
-its class's 11.2 % and 193 m, Plymouth's Normandy Hill, climbing 14.5 % over the railway, sank 3.7 m into its hill
-with the side streets joining it (#321). Where both its samples lie on the terrain: on a deck, in a tunnel, or stacked
-over or under another line (STACK_M) its class's laws hold. A major road keeps its drive law whatever its terrain.
+stricter than its terrain's own. The terrain is its fitted curve tau (curves.fit: the terrain within curves.FIT_TOL_M,
+its breakpoints refined to it), not the raw heightmap read over a 5 m chord, whose jitter let a road climb only where a
+chord was steep: on each segment of the curve the limit is the larger of the class's and tau's own (solve._grade_limit
+and _bounds), so tau itself always holds it and a road alone on its ground never digs (Popoli's track 1a17c404, a
+1.5 km climb of 14.4 % held to 12 %, sank 27 m into its hill). The real road is drivable as built: held to its class's
+11.2 % and 193 m, Plymouth's Normandy Hill, climbing 14.5 % over the railway, sank 3.7 m into its hill with the side
+streets joining it (#321). Where its samples lie on the terrain (land): on a deck, in a tunnel, or stacked over or
+under another line (STACK_M) its class's laws hold. A major road keeps its drive law whatever its terrain.
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
@@ -63,8 +66,6 @@ CITY_STEP_M = 50.0          # m between a track's places where its city is read 
 DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the class's speed, at most (lift_g)
 DRIVE_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # m/s (drivability.SPEED_MS)
 DRIVE_CHORD_M = 5.0         # m: half the chord the vertical acceleration is read over (drivability.LIFT_HALF)
-MIN_CHORD_M = DRIVE_CHORD_M / 2.0   # m: a path's terrain curve is read over half a chord this long at least (a path
-                            # of 5 m: shorter, the terrain's own noise; the class's curve holds)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
 EARTH_KINDS = ("ground", "rail")
 
@@ -73,10 +74,10 @@ EARTH_KINDS = ("ground", "rail")
 class Laws:
     """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
-    costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last); drive (the
-    radius, m, its drive law reads a chord's change of grade at, drive_radius; 0: none), lo (the least height it may
-    have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not its ground,
-    solve._tube_line)."""
+    costs; 0: nothing), glim (the class's grade allowed from it to the next sample of its path; 0 at a path's last);
+    drive (the radius, m, its drive law reads a chord's change of grade at, drive_radius; 0: none), lo (the least height
+    it may have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not its ground,
+    solve._tube_line); land (on the ground and not stacked: where the road may follow its own terrain's curve)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -87,15 +88,17 @@ class Laws:
     drive: np.ndarray
     lo: np.ndarray
     tube: np.ndarray = None
+    land: np.ndarray = None
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: s (its samples' arc lengths), t, w, xy (its samples' places), ds (m between
-        its samples), glim (per segment), R, drive, lo and tube (per sample), step."""
+        its samples), glim (per segment), R, drive, lo, tube and land (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
+        land = np.zeros(sl.stop - sl.start, bool) if self.land is None else self.land[sl]
         return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube,
+                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land,
                     step=float(samples.h[p]))
 
 
@@ -316,32 +319,9 @@ def lay(network, samples, ground, shore=None):
         n = sl.stop - sl.start
         if n < 2:
             continue
-        # (its own terrain, read over the measure's chord C, where the samples lie on the terrain: the grade over a
-        # chord centred on each segment, the radius at each sample; a segment across a joint of two members, the joint
-        # inside it, the grade of either)
-        # (a chord on the path: shortened alike either side where the path ends nearer than C)
-        s, g = samples.s[sl], t[sl]
-        mid = (s[:-1] + s[1:]) / 2.0
-        h = np.maximum(np.minimum(DRIVE_CHORD_M / 2.0, np.minimum(mid - s[0], s[-1] - mid)), 1e-3)
-        own = np.abs(np.interp(mid + h, s, g) - np.interp(mid - h, s, g)) / (2.0 * h)
-        seg = np.maximum(grade[sl][:-1], grade[sl][1:])
-        glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
-        # (its curve over the whole chord centred on a sample, every sample of it on its ground; a sample nearer the
-        # path's end than half a chord reads the nearest sample's whose chord is the path's longest, not one cut short:
-        # cut to a metre it read the terrain's own noise, a 0.48 m radius by Vienna's Suedtiroler Platz, not the
-        # measure's chord)
-        hk = np.minimum(DRIVE_CHORD_M, np.minimum(s - s[0], s[-1] - s))
-        bend = np.abs(np.interp(s - hk, s, g) - 2.0 * g + np.interp(s + hk, s, g))
-        off_c = np.r_[0, np.cumsum(~on)]
-        lo_k = np.searchsorted(s, s - hk - 1e-9, "left")
-        hi_k = np.searchsorted(s, s + hk + 1e-9, "right")
-        whole = on & (off_c[hi_k] - off_c[lo_k] == 0)
-        own_k = np.where(whole & (bend > 1e-9), hk * hk / np.maximum(bend, 1e-9), np.inf)
-        ck = np.flatnonzero(hk >= hk.max() - 1e-9)     # (the samples whose chord is the path's longest: one run of them)
-        near = np.clip(np.arange(n), ck[0], ck[-1])
-        inner = on & (hk.max() > MIN_CHORD_M) & whole[near]
-        own_r = own_k[near]
-        R[sl] = np.where(inner & (R[sl] > 0), np.minimum(R[sl], own_r), R[sl])
+        # (the class's grade of a segment across a joint of two members, the joint inside it: the steeper of either; its
+        # terrain's own, where the road is on land, is read off the fitted curve tau, solve._grade_limit)
+        glim[sl.start:sl.stop - 1] = np.maximum(grade[sl][:-1], grade[sl][1:])
     # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
     keep, free = yields(network, samples, grade, R)
     keep &= np.isin(kind[samples.member], EARTH_KINDS)
@@ -352,7 +332,7 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel")
+    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth)
 
 
 def summary(laws):
