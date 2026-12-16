@@ -638,6 +638,16 @@ def _coincide(net, e, se, o):
     return bool((dnp.hypot(pe[:, None, 0] - po[None, :, 0], pe[:, None, 1] - po[None, :, 1]) <= NODE_EPS_M).any())
 
 
+def _node_s(net, i, x, y):
+    """Arc length along member i's line of the point nearest the map node (x, y) it holds: kept on net, a node of
+    several members is projected onto each of them once, not once for every pair of them (_joins)."""
+    memo = net.__dict__.setdefault("_node_s", {})
+    k = (i, x, y)
+    if k not in memo:
+        memo[k] = float(proj(net.lines[i], net.s[i], np.array([x, y], np.float64))[0])
+    return memo[k]
+
+
 def _joins(net, i, j, ends):
     """[(s on i, s on j)]: where the map's node graph joins members i and j, at any levels:
     - at each map node both hold (Member.nodes), where their lines meet by it (_meet, within NODE_M of where each
@@ -654,8 +664,7 @@ def _joins(net, i, j, ends):
             on_j.setdefault(c, []).append((x, y))
         for c, x, y in mi.node_xy:
             for xj, yj in on_j.get(c, ()):
-                si0 = float(proj(net.lines[i], net.s[i], np.array([x, y], np.float64))[0])
-                sj0 = float(proj(net.lines[j], net.s[j], np.array([xj, yj], np.float64))[0])
+                si0, sj0 = _node_s(net, i, x, y), _node_s(net, j, xj, yj)
                 # (where an end of either lies on the other by the node, there: Perth's two short ways place their
                 # node 3.3 m apart, the nearest approach of their lines beside the end where they meet)
                 by_end = [(max(abs(a - si0), abs(b - sj0)), a, b) for a, b in
