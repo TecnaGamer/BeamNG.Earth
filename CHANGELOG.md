@@ -16,7 +16,7 @@ Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the
 level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
 Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.4-beta).
 
-Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
+Works with BeamNG.drive 0.40.6 (driven and tested on 0.40.6.0.312033 with tools/compat_check.py). Also loaded and checked on 0.41.0 (startup, the engine patches and the UI pages with tools/compat_check.py); driving has not been tested there yet.
 
 ### Added
 - The mod's in-game interface can now be shown in any of the 13 BeamNG.drive interface languages (English, German, Spanish (Spain and Latin America), French, Japanese, Korean, Polish, Portuguese (Brazil and Portugal), Russian and Chinese (Simplified and Traditional)): settings, pause menu, maps, welcome screen, HUD messages and dialogs. It follows the game's language by default, or pick one under Interface language in the settings. Translations by ProGraMajster (GitHub #1484), prepared with AI assistance and awaiting review by native speakers; wording may be off in places, and missing text falls back to English. Not yet checked in the game by us. The Add-ons page is still in English for now.
