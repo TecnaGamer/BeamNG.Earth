@@ -945,7 +945,8 @@ class PublishTest(unittest.TestCase):
                 md._mirrored(None, "dem", lay, _arrays())
 
         def repack():
-            md._repack(str(rp), "9 9", _arrays())
+            with mock.patch.object(md, "_mirror_note"):     # (no daemon pruner sweeping the asides it asserts on)
+                md._repack(str(rp), "9 9", _arrays())
         return [("_mirrored", d, mirrored), ("_repack", rp, repack),
                 ("roadlayercache._write", dec, lambda: roadlayercache._write(str(dec), "new", [], b"abc", {})),
                 ("roadsurf3._disk_store", lanes,
