@@ -632,3 +632,16 @@ def test_the_heights_do_not_depend_on_the_order_the_members_come_in():
     second = heights([ms[k] for k in rng.permutation(len(ms))])
     assert first.keys() == second.keys()
     assert max(abs(first[k] - second[k]) for k in first) < 1e-3
+
+
+def test_the_two_paths_of_a_road_cut_at_a_cells_edge_meet_at_one_height_and_one_grade():
+    # (the cut is a join the solve holds as any smooth one: height and grade, #698)
+    ms = [_m("a", _line(-400, 0, 400, 0, 81), cls="primary", kmh=50)]
+    net = network.build(ms, cell_of=lambda xy: (np.asarray(xy)[:, 0] >= 0.0).astype(np.int64))
+    sm = samples.sample(net, layers.order(net))
+    lw = laws.lay(net, sm, ground.smooth(sm, ground.read(lambda xy: 10.0 + 0.04 * np.asarray(xy)[:, 0] + 3.0 * np.sin(np.asarray(xy)[:, 0] / 60.0), sm)))
+    pr = problem.pose(net, sm, lw)
+    assert {"eq", "grade"} <= {c[4] for c in pr.couplings}
+    sol = solve.solve(pr)
+    got = solve.measure(pr, sol)
+    assert got["join_gap_max"] < 1e-6 and got["grade_gap_max"] < 1e-6
