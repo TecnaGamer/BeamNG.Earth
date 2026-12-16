@@ -54,9 +54,10 @@ extensions = { hook = function(name, info) hooks[#hooks + 1] = { name, info } en
 
 local api = require('beamngEarth/api')
 
-T.check(api.version() == 1 and select(2, api.version()) == 13,
-  'version 1.13 (groundHeight, frameChange; 1.12 contentChanged ...; 1.9-1.11 taken by open pull requests)')
+T.check(api.version() == 1 and select(2, api.version()) == 14,
+  'version 1.14 (shapes; 1.13 groundHeight, frameChange; 1.12 contentChanged ...; 1.9-1.11 taken by open pull requests)')
 T.check(api.has('groundHeight') and api.has('frameChange'), '1.13 features')
+T.check(api.has('shapes'), '1.14 features')
 T.check(api.has('pose') and api.has('events') and not api.has('flying'), 'features')
 T.check(api.earthVersion() == '1.8.2-beta', 'the app version from the server hello')
 
