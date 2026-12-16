@@ -56,3 +56,18 @@ def canonical(mapping, win=None):
     for k, v in mapping.items():
         put(out, k, v, win)
     return out
+
+
+# Variables for this start's own worker processes only (spawned from os.environ, which keeps them): a child that is
+# no worker (a third-party companion add-on, the browser, the radio synth) never gets them. BNGE_DEM_LEDGER_KEY:
+# demledger.ENV, the session answer ledger's port and HMAC secret (tq334, Codex r1 P2-3).
+WORKER_ONLY = ("BNGE_DEM_LEDGER_KEY",)
+
+
+def drop_worker_only(env):
+    """env without WORKER_ONLY's names, in every ASCII case variant (on any system: an alias is never meant). Returns
+    env."""
+    names = {n.translate(_ASCII_UPPER) for n in WORKER_ONLY}
+    for k in [k for k in env if k.translate(_ASCII_UPPER) in names]:
+        del env[k]
+    return env

@@ -14107,8 +14107,10 @@ async def main_async(args, restart=None):
         # (long stalls always: GitHub #725's server.log had 19 s with no line right after a block was built, the
         # block's terrain_ready 25 s late and the car held at the edge; nothing said what the loop was doing)
         reported, long_at, dumped = None, None, [-LAG_DUMP_S]
+        import demledger as demledgermod
         while True:
             time.sleep(LAG_TICK_S)
+            demledgermod.check(log)     # (tq334: a dead ledger listener warns once; throttled inside, none here: free)
             b = beat[0]
             lag = time.perf_counter() - b - LAG_TICK_S
             if long_at is not None and long_at != b:
@@ -14742,6 +14744,10 @@ def run(ap, args):
                      "built is kept under keys of its own)", why)
     elif revisitmod.mint_endpoint_token():     # (BNE_MT_ENDPOINT=on given: per start too, round 2 #4)
         log.info("elevation: endpoint session asked for: keys of this start's own")
+    # (tq334: a start's token gets its session answer ledger, before any worker starts: they inherit its port; no
+    # token, no ledger, and a BNGE_DEM_LEDGER_KEY inherited from elsewhere removed)
+    import demledger as demledgermod
+    demledgermod.start_for_env(log)
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:

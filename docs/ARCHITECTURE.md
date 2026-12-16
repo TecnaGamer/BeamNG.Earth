@@ -105,6 +105,9 @@ Same pattern as MSFS "anchor space", Cesium origin-shifting, and KSP floating or
 - Builders: terrain mesh (RTIN/simplified grid, skirts, flattened under
   roads/buildings), mipmapped DDS imagery, extruded buildings, road ribbons,
   and navgraph node tables.
+- **Endpoint session answer ledger (tq334).** `server/demledger.py` + earthfast `demledger.rs`: the server process holds a
+  per-start ledger of the first digest of every live Mapterhorn tile answer (a localhost socket, HMAC; internal env
+  `BNGE_DEM_LEDGER_KEY`, not a `BNE_*` switch); `Dem._bound` asks it before a tokened read is kept, and a differing answer is never kept.
 - Output: atomic files in `<user>/temp/beamngEarth/<session>/` (versioned names,
   because the engine caches by path), plus small JSON control messages.
 - The game connection (protocol 4: a u32 LE length + UTF-8 JSON, at most 16 MiB a frame) is served by asyncio, or

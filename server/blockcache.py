@@ -168,6 +168,10 @@ _ENV_IGNORED = frozenset({
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
     "BNGE_SHORT_CLIMB",
+    # (tq334's session answer ledger, demledger.ENV: "port:secret", new each start and only with a token, whose keys
+    # are per start already; which process answers a read, never what is kept, and the secret stays out of keys and
+    # note names)
+    "BNGE_DEM_LEDGER_KEY",
 })
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB"})
