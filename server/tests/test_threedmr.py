@@ -4,6 +4,7 @@ The glTF decoding tests use small GLBs built in the tests themselves (_glb, _tex
 multi-material models and the extensions 3dmr.eu models use (KHR_draco_mesh_compression,
 KHR_mesh_quantization, non-finite vertices) - no model from the library is shipped with the tests."""
 
+import http.client
 import inspect
 import json
 import logging
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -22,6 +24,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockworker  # noqa: E402
 import cdae  # noqa: E402
+import jobtrace  # noqa: E402
 import revisit  # noqa: E402
 import staging  # noqa: E402
 import threedmr  # noqa: E402
@@ -1072,6 +1075,19 @@ class ModelInfoTest(unittest.TestCase):
                 os.path.isdir(cache), "a failed info fetch leaves nothing cached"
             )
 
+    def test_an_error_record_is_kept_and_read_back_as_on_dev(self):
+        # (tq515 fallback D, Codex g1: an info reply with no coordinates, {"error": ...}, is stored as dev stores it, so
+        # a build's two scans (road_tile_items, bridge_footprints) both read the same record and both skip the model;
+        # a recovering reply is not asked for again. Backlog tq520: an expiring negative record instead)
+        good = {"id": 55, "lat": 1.5, "lon": 2.5}
+        replies = [b'{"error": "unavailable"}', json.dumps(good).encode()]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("threedmr._urllib_fetch", side_effect=lambda url, timeout: replies.pop(0)) as fetch:
+            for _scan in range(2):
+                with self.assertRaises(KeyError):
+                    threedmr.model_position(55, d)
+            self.assertEqual(fetch.call_count, 1)
+
 
 class DescPositionTest(unittest.TestCase):
     """threedmr.desc_position: id 22's own desc (its api point sits 26 km off, in the mountains: the
@@ -1915,6 +1931,37 @@ class OsmYawTest(unittest.TestCase):
         m.assert_not_called()
 
 
+def _http_error(code):
+    return urllib.error.HTTPError(threedmr.OSM_MAP_URL, code, "status", {}, None)
+
+
+class FetchFailureTest(unittest.TestCase):
+    """tq515 (fallback D): the failure cases of the OSM /map and 3dmr.eu lookups behave as before tq515 (backlog: a
+    durable failure record with an expiry, ~/bnge-aiops/handoffs/tq515-backlog-real-fix.md)."""
+
+    def test_a_4xx_is_an_answer_stored(self):
+        # (OSM's 4xx for a box - 400 for too many nodes, say - is its answer: "no ring", stored, not asked again)
+        for code in (400, 404, 410):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(threedmr, "_osm_down_until", 0.0), \
+                    mock.patch("threedmr._urllib_fetch", side_effect=_http_error(code)) as fetch, revisit.scope() as b:
+                self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
+                self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
+                self.assertEqual(fetch.call_count, 1)
+                self.assertTrue(b.complete)
+                with open(threedmr._ring_cache_path(d, 0.0, 0.0)[1]) as f:
+                    self.assertEqual(json.load(f), {"ring": None, "tagged": False})
+
+    def test_a_cut_search_reply_raises_as_on_dev(self):
+        # (tq515 fallback D, Codex g1: a cold 3dmr.eu search cut short, http.client.IncompleteRead, raises out of
+        # region_ids and so out of road_tile_items: the tile build fails rather than serving a tile whose two scans
+        # disagree when the next search answers. Backlog tq520: contain it with one discovery per build)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}), \
+                mock.patch("threedmr._urllib_fetch", side_effect=http.client.IncompleteRead(b"[1", 64)):
+            with self.assertRaises(http.client.HTTPException):
+                threedmr.region_ids(10.2, 20.2, d)
+
+
 class RotateBeforeCenterTest(unittest.TestCase):
     def test_rotate_before_center(self):
         # an off-centre mesh (its bbox centred on (100, 50), not the origin), rotated by rotate_xz and then
@@ -2430,3 +2477,67 @@ class DownloadTlsTest(unittest.TestCase):
                 mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
             self.assertEqual(threedmr._urllib_fetch("https://3dmr.eu/api/search/0/0/100", 5), b"[1, 2]")
         self.assertEqual(seen, [ctx])
+
+
+class FetchTraceTest(unittest.TestCase):
+    """_urllib_fetch's job-trace wait (tq515): net_<host>, trace only."""
+    URL = "https://3dmr.eu/api/search/0/0/100?x=1"
+
+    class Resp:
+        def __init__(self, data=b"ok"):
+            self.data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n):
+            return self.data
+
+    def test_off_records_nothing_reads_no_clock(self):
+        urlopen = lambda *a, **k: self.Resp()
+        with mock.patch.object(jobtrace, "ON", False), \
+                mock.patch.object(jobtrace, "wait", side_effect=AssertionError("wait")), \
+                mock.patch.object(threedmr.time, "perf_counter", side_effect=AssertionError("clock")), \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            self.assertEqual(threedmr._urllib_fetch(self.URL, 5), b"ok")
+
+    def test_on_records_host_wait_once(self):
+        def urlopen(*a, **k):
+            time.sleep(0.05)
+            return self.Resp()
+        with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "wait") as w, \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            self.assertEqual(threedmr._urllib_fetch(self.URL, 5), b"ok")
+        self.assertEqual(w.call_count, 1)
+        kind, secs = w.call_args[0]
+        self.assertEqual(kind, "net_3dmr_eu")
+        self.assertGreaterEqual(secs, 0.045)
+        self.assertLess(secs, 2.0)
+
+    def test_on_records_failure_and_propagates(self):
+        def urlopen(*a, **k):
+            time.sleep(0.02)
+            raise OSError("down")
+        with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "wait") as w, \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            with self.assertRaises(OSError):
+                threedmr._urllib_fetch(self.URL, 5)
+        self.assertEqual(w.call_count, 1)
+        self.assertEqual(w.call_args[0][0], "net_3dmr_eu")
+
+    def test_trace_exception_never_reaches_caller(self):
+        urlopen = lambda *a, **k: self.Resp()
+        with mock.patch.object(jobtrace, "ON", True), \
+                mock.patch.object(jobtrace, "wait", side_effect=RuntimeError("boom")), \
+                mock.patch.object(threedmr.urllib.request, "urlopen", urlopen):
+            self.assertEqual(threedmr._urllib_fetch(self.URL, 5), b"ok")
+        def bad(*a, **k):
+            raise OSError("down")
+        with mock.patch.object(jobtrace, "ON", True), \
+                mock.patch.object(jobtrace, "wait", side_effect=RuntimeError("boom")), \
+                mock.patch.object(threedmr.urllib.request, "urlopen", bad):
+            with self.assertRaises(OSError):
+                threedmr._urllib_fetch(self.URL, 5)

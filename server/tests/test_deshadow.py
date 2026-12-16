@@ -446,9 +446,19 @@ class DeshadowObjectTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def copy_cache(self):
+    def copy_cache(self, region=None):
+        """A copy of the class cache (region: only that region's finished files). setUpClass's worker and fetches can
+        still be writing in it (im.close() only signals): a temporary file ("<path>[.<thread>].tmp", deshadow and
+        imagery atomic writes) listed and then renamed made copytree raise; a finished file is only ever replaced
+        whole (os.replace), so the copy skips the temporary names."""
         dst = tempfile.mkdtemp(dir=self.tmp.name)
-        shutil.copytree(self.cache, dst, dirs_exist_ok=True)
+        if region is None:
+            shutil.copytree(self.cache, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.tmp"))
+            return dst
+        rel = os.path.join("deshadow", ds.SOURCE, str(ds.REGION_Z), str(region[0]))
+        os.makedirs(os.path.join(dst, rel))
+        for name in (f"{region[1]}.json", f"{region[1]}.npz"):
+            shutil.copy2(os.path.join(self.cache, rel, name), os.path.join(dst, rel, name))
         return dst
 
     def test_region_fitted_in_the_background(self):
@@ -614,7 +624,12 @@ class DeshadowObjectTest(unittest.TestCase):
             shutil.rmtree(f)        # (the finished pyramid's relit tiles too)
         d = ds.Deshadow(root, FakeDem(block=gate), "full", wait_s=0)
         heard, done = [], threading.Event()
-        d.add_listener(lambda rk, changed: (heard.append((rk, changed, threading.current_thread().name)), done.set()))
+
+        def listener(rk, changed):
+            heard.append((rk, changed, threading.current_thread().name))
+            if rk == RK:
+                done.set()
+        d.add_listener(listener)
         im = RegionImagery(os.path.join(root, "imagery"), deshadow=d, tone=0.0)
         d.prepare(*region_xy(1800, -4000))
         pending = set()
@@ -624,7 +639,10 @@ class DeshadowObjectTest(unittest.TestCase):
         self.assertIsNone(d.status(RK))
         gate.set()
         self.assertTrue(done.wait(120))
-        self.assertEqual(heard, [(RK, True, "deshadow")])
+        # (the worker goes on with the queued neighbours meanwhile: one already on disk, from setUpClass's worker, is
+        # reported at once, deshadow._report; so only the region under test is checked here. The neighbour report:
+        # test_region_on_disk_reported_once)
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, True, "deshadow")])
         self.assertIs(d.status(RK), True)
         pending = set()
         rgb, used = im.render(self.frame, *self.square, pending=pending)
@@ -633,11 +651,37 @@ class DeshadowObjectTest(unittest.TestCase):
         self.assertTrue((rgb == self.relit).all())
         # without pending= (or beyond REQUEST_M) nothing is reported
         self.assertIsNone(d.pending_region((im.chain[0], 9, 0, 0), None))
-        far = ds.Deshadow(root, FakeDem(fail=True), "full", wait_s=0)
+        d.close()
+        d._thread.join(60)              # (every report the worker made is in heard)
+        self.assertFalse(d._thread.is_alive())
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, True, "deshadow")], "the region reported once")
+        self.assertEqual({h[2] for h in heard}, {"deshadow"}, "listeners are called on the worker thread")
+        far =ds.Deshadow(root, FakeDem(fail=True), "full", wait_s=0)
         far._center = (0.0, 0.0)            # an anchor far away: the test region is beyond REQUEST_M
         key = (im.chain[0], 14, RK[0] * 4, RK[1] * 4)
         self.assertIsNone(far.pending_region(key, imagery.as_tile(np.zeros((256, 256, 3), np.uint8) + 7)))
         far.close()
+
+    def test_region_on_disk_reported_once(self):
+        """A queued region whose parameters are already on disk (an earlier session) is reported to the listeners
+        once, from the worker, as a computed one is (deshadow._report: a texture rendered while it was queued waits
+        for that report, earthd cm_waiting); queued twice before the worker gets to it, still once."""
+        root = self.copy_cache(RK)          # (setUpClass computed RK: on disk, relights; only its files)
+        dem = FakeDem(fail=True)            # (a recompute would fail: no report, and RK would not say True)
+        d = ds.Deshadow(root, dem, "full", wait_s=0)
+        heard, done = [], threading.Event()
+        d.add_listener(lambda rk, changed: (heard.append((rk, changed, threading.current_thread().name)), done.set()))
+        with d._lock:
+            d._enqueue(RK)
+            d._enqueue(RK)
+            self.assertEqual([e[2] for e in d._queue], [RK], "queued once")     # (the worker waits for the lock)
+        self.assertTrue(done.wait(30))
+        d.close()
+        d._thread.join(30)                  # (the worker exits only between regions: no report still to come)
+        self.assertFalse(d._thread.is_alive())
+        self.assertEqual(heard, [(RK, True, "deshadow")])
+        self.assertEqual(dem.calls, 0, "loaded from disk, not computed")
+        self.assertIs(d.status(RK), True)
 
     def test_gated_region_unchanged_status(self):
         root = tempfile.mkdtemp(dir=self.tmp.name)
@@ -649,10 +693,11 @@ class DeshadowObjectTest(unittest.TestCase):
         d.prepare(*region_xy(1800, -4000))
         self.assertFalse(d.region(RK).params["ok"])     # waits for the worker
         for _ in range(200):
-            if heard:
+            if any(h[0] == RK for h in heard):
                 break
             time.sleep(0.01)
-        self.assertEqual(heard, [(RK, False)])          # gated off: tiles rendered raw stay right
+        # gated off: tiles rendered raw stay right (the queued neighbours are reported too as each is done: RK's only)
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, False)])
         self.assertIs(d.status(RK), False)
 
 
@@ -718,9 +763,12 @@ class FlagOffTest(unittest.TestCase):
                 ds.Deshadow(tmp, None, "off")
 
     def test_cli_flag_defaults_off(self):
+        import earthargs
         import earthd
-        src = Path(earthd.__file__).read_text()
-        self.assertIn('ap.add_argument("--deshadow", choices=deshadowmod.MODES, default="off"', src)
+        # (earthd.main parses with earthargs.build_parser(parser_spec(), home): test_earthargs checks that)
+        ap = earthargs.build_parser(earthd.parser_spec(), "/home/x")
+        act = next(a for a in ap._actions if "--deshadow" in a.option_strings)
+        self.assertEqual((act.default, tuple(act.choices)), ("off", tuple(ds.MODES)))
         self.assertEqual(ds.MODES[0], "off")
 
 

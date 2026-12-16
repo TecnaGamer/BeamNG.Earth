@@ -62,6 +62,21 @@ T.check(id == 'edge' and level == 'error' and text == 'Paused at the edge of the
   'connected but not answering terrain: the edge line alone')
 id, _, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, stuck = true }), 100)
 T.check(id == 'ok' and text == '', 'not answering terrain, far from the edge: nothing to say yet')
+-- the server answers, the next block is late (tq187: a slow first visit read as a server failure): a calm info line, no
+-- red, no instruction to resume
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, building = 'hold' }), 100)
+T.check(id == 'building' and level == 'info' and text == 'Next ground is still building: paused until it is ready',
+  'answering, held at the edge: the building line ' .. tostring(id) .. ' ' .. tostring(level) .. ' ' .. tostring(text))
+T.check(not text:find('resume', 1, true) and not text:find('answers terrain requests', 1, true), '... no resume, no blame')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, building = 'warn' }), 100)
+T.check(id == 'building' and level == 'info' and text == 'Next ground is still building', 'answering, near the edge: info')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, note = 'degraded',
+  noteDetail = 'usgs unreachable', building = 'hold' }), 100)
+T.check(id == 'degraded' and level == 'warn' and text:find('\nNext ground is still building', 1, true) ~= nil,
+  'degraded + building: the building line under the note, the note\'s level kept')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, stuck = true,
+  edge = 'hold', building = 'hold' }), 100)
+T.check(level == 'error' and not text:find('still building', 1, true), 'the edge line wins: never both')
 
 ------------------------------------------------------------------------------------------
 -- the server's note
@@ -117,6 +132,10 @@ T.check(s.id == 'offline', 'offline note wins over the connected line')
 i.note = nil
 s = banner.update(0.1, i)
 T.check(s.id == 'ok', 'offline -> fine: no connected line (the server never left)')
+s = banner.update(0.1, info({ net = 'connected', everConnected = true, session = true, building = 'hold' }))
+T.check(s.id == 'building' and s.level == 'info' and s.visible, 'update: the building line')
+s = banner.update(0.1, info({ net = 'connected', everConnected = true, session = true }))
+T.check(s.id == 'ok' and not s.visible, '... the block came: hidden, no "connected" line (the server never left)')
 -- a normal start: no "connected" line
 banner._reset()
 s = banner.update(0.1, info({ net = 'connected', everConnected = true, session = true }))
@@ -225,7 +244,43 @@ T.check(id == 'edge' and text:find('\nThe world is ' .. dl, 1, true) ~= nil, 'ed
 id, _, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, dropHold = true,
   download = dl }), 100)
 T.check(text == banner.DROP_HOLD_TEXT .. '\nThe world is ' .. dl, 'drop hold: its downloads ' .. tostring(text))
+id, level, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, building = 'hold',
+  download = dl }), 100)
+T.check(id == 'building' and level == 'info' and text == banner.BUILDING_TEXT.hold .. '\nThe world is ' .. dl,
+  'building: its downloads ' .. tostring(text))
 id, _, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, download = dl }), 100)
 T.check(id == 'ok' and text == '', 'no hold: no download line (the loading line has it)')
+
+local loadprogress = require('beamngEarth/loadprogress')
+local i18n = require('beamngEarth/i18n')
+local originalDownloadText, originalTranslate = loadprogress.downloadText, i18n.t
+local formats = 0
+loadprogress.downloadText = function(net)
+  formats = formats + 1
+  return originalDownloadText(net)
+end
+banner._reset()
+local input = info({ net = 'connected', session = true, everConnected = true, building = 'hold',
+  downloadNet = {8, 1, 0.1, 'photo tiles', true} })
+local first = banner.update(0, input)
+T.check(first.text:find('8 files', 1, true) and formats == 1, 'the first hold formats the download line')
+input.downloadNet = {8, 999, 0.1, 'photo tiles', true}
+for _ = 1, 20 do T.check(banner.update(0, input) == first, 'equal visible counters reuse the state') end
+T.check(formats == 1, 'no formatting on unchanged frames')
+input.downloadNet[1] = 2
+local second = banner.update(0, input)
+T.check(second ~= first and second.text:find('2 files', 1, true) and formats == 2, 'in-place change invalidates cached text')
+input.downloadNet[3] = 1.5
+T.check(banner.update(0, input).text:find('1.5 MB/s', 1, true), 'the displayed rate invalidates the cache')
+local localizedBefore = formats
+i18n.t = function(key, params, fallback)
+  if key == 'hud.banner.download' then return 'Localized ' .. params.download end
+  return originalTranslate(key, params, fallback)
+end
+i18n.revision = i18n.revision + 1
+T.check(banner.update(0, input).text:find('Localized ', 1, true) and formats == localizedBefore + 1, 'language revision rebuilds')
+input.building = nil
+T.check(banner.update(0, input).text == '' and formats == localizedBefore + 1, 'ending a hold drops the old line without formatting')
+loadprogress.downloadText, i18n.t = originalDownloadText, originalTranslate
 
 T.done('test_banner')

@@ -58,7 +58,7 @@ class Fetcher(TerrariumFetcher):
                      for k, x0 in SHEETS.items()}
         self.downloads, self.queries = [], []
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         u = urllib.parse.urlsplit(url)
         if u.hostname == hklidar.SHEET_HOST:
             self.downloads.append(u.path)
@@ -352,6 +352,7 @@ class DemTest(unittest.TestCase):
     """dem.py's near tile over Hong Kong: Mapterhorn's while short (not mirrored, a revisit fault), the DTM blended in
     from the next run (mirrored apart, credited), the sea Mapterhorn's."""
 
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)     # (the fake host stands for the pinned one)
     def test_cold_then_read(self):
         f = Fetcher()
         with tempfile.TemporaryDirectory() as d:
@@ -416,9 +417,14 @@ class NotSharedTest(unittest.TestCase):
 
     def test_share_tools_turn_it_off(self):
         """What sharehelper and bake_area plan in Hong Kong is made with neither (in their own process)."""
+        # (r279-flip3 #5: the tools set their switches at the run's start, prepare_env() the first line of run() /
+        # main(), no longer at import: the run's order here, importing the tool loads no planning module, then
+        # prepare_env, then the planning imports, which read the switches at import)
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
         for d, m in (("server", "sharehelper"), ("tools", "bake_area")):
-            code = (f"import sys; sys.path.insert(0, {os.path.join(root, d)!r}); import {m}, roadz, mapcells; "
+            code = (f"import sys; sys.path.insert(0, {os.path.join(root, d)!r}); import {m}; "
+                    "assert not {'roadz', 'hkdtm', 'plancache'} & set(sys.modules), 'a planning import before'; "
+                    f"{m}.prepare_env(); import roadz, mapcells; "
                     "print(roadz.hk_tags(tuple(mapcells.cell_of(22.383, 114.208))))")
             env = {k: v for k, v in os.environ.items() if k not in ("BNE_HKDTM", "BNE_ROADZ_HK")}
             got = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)

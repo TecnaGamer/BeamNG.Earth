@@ -29,12 +29,17 @@ M.FALLBACK_COLOR = '0.97 0.97 0.97 1'   -- texture file missing: a blank white p
 -- townsigns.clear_around): hidden within CLEAR_M of a sign (trees.lua's hiders)
 M.CLEAR_M = 6.0
 M.TREE_GROUPS = { deciduous = true, conifer = true, shrub = true, pine_west = true, oak_west = true, palm = true,
-  juniper = true, tropical = true, desert_shrub = true, mediterranean = true }
+  juniper = true, tropical = true, desert_shrub = true, mediterranean = true,
+  nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true, nz_shrub_north = true,
+  nz_shrub_south = true }
 M.ANCHORS_KEPT = 3     -- the signs of this many latest anchors are kept (an older anchor's tiles are gone)
 
 local faces = {}       -- group -> true: the face groups registered
-local spots = {}       -- anchor -> { 'cx,cy' (CLEAR_M cells) -> { 'x,y' -> { x, y } } }: the signs' places
+local spots = {}       -- anchor -> { cell key (CLEAR_M cells, CELL_K) -> { 'x,y' -> { x, y } } }: the signs' places
 local anchors = {}     -- the anchors in spots, oldest first
+-- anchor -> { cell key -> { {x, y}, ... } }: each sign listed in its own cell and the eight round it, so hides looks up
+-- one cell, not nine (tq549: it runs for every tree row a pass looks at)
+local near = {}
 local mats = {}        -- material name -> the texture it was made (or adopted) with
 M.count = 0            -- Materials made
 
@@ -122,6 +127,9 @@ function M.isFace(group) return faces[group] == true end
 local function cellOf(x, y)
   return math.floor(x / M.CLEAR_M), math.floor(y / M.CLEAR_M)
 end
+-- A cell's key: one number (cx * 2^26 + cy, exact for any cell a level holds), not the string 'cx,cy': hides runs for
+-- every tree row a pass looks at, and its nine string keys a row were garbage (tq549)
+local CELL_K = 67108864
 
 -- A road tile's signs (its props' items {group index, x, y, ...} and groups, the anchor's frame): their places kept,
 -- and the trees.lua tiles near the new ones looked at again, once for the tile's new signs together (their trees
@@ -137,15 +145,32 @@ function M.addSigns(trees, anchor, items, groups)
       if not spots[anchor] then
         spots[anchor] = {}
         anchors[#anchors + 1] = anchor
-        while #anchors > M.ANCHORS_KEPT do spots[table.remove(anchors, 1)] = nil end
+        near[anchor] = {}
+        while #anchors > M.ANCHORS_KEPT do
+          local old = table.remove(anchors, 1)
+          spots[old], near[old] = nil, nil
+        end
       end
       local cx, cy = cellOf(x, y)
-      local ck = cx .. ',' .. cy
+      local ck = cx * CELL_K + cy
+      if ck ~= ck then ck = 'nan' end         -- (an infinite place: no NaN table key)
       local cell = spots[anchor][ck]
       if not cell then cell = {}; spots[anchor][ck] = cell end
       local pk = string.format('%.1f,%.1f', x, y)
       if not cell[pk] then
-        cell[pk] = { x, y }
+        local p = { x, y }
+        cell[pk] = p
+        if ck ~= 'nan' then
+          local nr = near[anchor]
+          for dx = -1, 1 do
+            for dy = -1, 1 do
+              local k = (cx + dx) * CELL_K + (cy + dy)
+              local list = nr[k]
+              if not list then list = {}; nr[k] = list end
+              list[#list + 1] = p
+            end
+          end
+        end
         n = n + 1
         x0, y0, x1, y1 = math.min(x0, x), math.min(y0, y), math.max(x1, x), math.max(y1, y)
       end
@@ -161,19 +186,15 @@ end
 -- trees.lua's hider: is an item of the group at (x, y) of the anchor a tree or bush within CLEAR_M of a town sign?
 function M.hides(group, x, y, anchor)
   if not M.TREE_GROUPS[group] then return false end
-  local a = spots[anchor]
+  local a = near[anchor]
   if not a then return false end
   local cx, cy = cellOf(x, y)
+  local list = a[cx * CELL_K + cy]
+  if not list then return false end
   local r2 = M.CLEAR_M * M.CLEAR_M
-  for dx = -1, 1 do
-    for dy = -1, 1 do
-      local cell = a[(cx + dx) .. ',' .. (cy + dy)]
-      if cell then
-        for _, p in pairs(cell) do
-          if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 < r2 then return true end
-        end
-      end
-    end
+  for i = 1, #list do
+    local p = list[i]
+    if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 < r2 then return true end
   end
   return false
 end
@@ -185,6 +206,7 @@ function M.reset()
   mats = {}
   spots = {}
   anchors = {}
+  near = {}
 end
 
 return M

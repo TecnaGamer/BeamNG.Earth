@@ -1,7 +1,7 @@
 <template>
   <!-- the 3D map screen (map3d.lua): transparent over the game; the mouse moves the orbit camera (the UI takes it from
        the camera, as the vanilla big map's screen), the controls as the 2D map's -->
-  <div class="earth-map3d" tabindex="-1" ref="rootEl" @keydown.esc.stop="back"
+  <div class="earth-map3d" :dir="direction" tabindex="-1" ref="rootEl" @keydown.esc.stop="back"
        @keydown="onKey($event, true)" @keyup="onKey($event, false)"
        @mousedown="onDown" @wheel.prevent="onWheel" @contextmenu.prevent @click="ctx = null">
     <!-- the labels (map3dLabels.js: projected each frame from map3d.lua's camera, no overlaps, fading) -->
@@ -10,9 +10,9 @@
          make the ui almost the same on both maps"; "set waypoints by clicking on the map and have a right click menu
          like the 2d map") -->
     <div class="map-top" @mousedown.stop @wheel.stop>
-      <div class="map-title">BeamNG.Earth map <span class="m3-mode" title="The 3D map is new: expect rough edges">3D (experimental)</span></div>
+      <div class="map-title">{{ t('map3d.beamNGEarthMap') }} <span class="m3-mode" :title="t('map3d.the3DMapIsNew')">{{ t('map3d.experimentalBadge') }}</span></div>
       <div class="search">
-        <input v-model="query" class="search-input" placeholder="Search addresses, places, or lat, lon" maxlength="120"
+        <input v-model="query" class="search-input" :placeholder="t('map3d.searchAddressesPlacesOrLat')" maxlength="120"
                @focus="typing(true)" @blur="typing(false)" @keydown.stop="onSearchKey" />
         <div v-if="results.length" class="search-results">
           <div v-for="(r, i) in results" :key="'r' + i" class="search-result" :class="{ active: i === resultIndex }"
@@ -20,32 +20,32 @@
             <span class="result-name">{{ r.saved ? "★ " : "" }}{{ r.name }}</span>
             <span class="result-coords">{{ r.detail || fmt(r.lat, r.lon) }}</span>
           </div>
-          <div class="search-credit">Search: © OpenStreetMap contributors (Nominatim, Photon), Wikipedia, Wikidata</div>
+          <div class="search-credit">{{ t('map3d.searchOpenStreetMapContributorsNominatimPhoton') }}</div>
         </div>
-        <div v-if="searchMsg && !results.length" class="search-msg">{{ searchMsg }}</div>
-        <div v-else-if="searching && !results.length" class="search-msg">Searching…</div>
+        <div v-if="searchMsg && !results.length" class="search-msg">{{ mapMessage(searchMsg) }}</div>
+        <div v-else-if="searching && !results.length" class="search-msg">{{ t('map3d.searching') }}</div>
       </div>
-      <button class="map-btn" @click="zoom(-3)" title="Zoom in">+</button>
-      <button class="map-btn" @click="zoom(3)" title="Zoom out">-</button>
-      <button class="map-btn" @click="toCar" title="Fly to the car">Me</button>
+      <button class="map-btn" @click="zoom(-3)" :title="t('map3d.zoomIn')">+</button>
+      <button class="map-btn" @click="zoom(3)" :title="t('map3d.zoomOut')">-</button>
+      <button class="map-btn" @click="toCar" :title="t('map3d.flyToTheCar')">{{ t('map3d.me') }}</button>
       <div class="layers-wrap">
-        <button class="map-btn" :class="{ on: panel === 'places' }" @click="togglePlaces" title="Saved and recent places">Places</button>
+        <button class="map-btn" :class="{ on: panel === 'places' }" @click="togglePlaces" :title="t('map3d.savedAndRecentPlaces')">{{ t('map3d.places') }}</button>
         <div v-if="panel === 'places'" class="layers-panel m3-places" @mousedown.stop @wheel.stop>
-          <div class="panel-sub">Save this view</div>
+          <div class="panel-sub">{{ t('map3d.saveThisView') }}</div>
           <div class="m3-row">
-            <input v-model="saveName" class="search-input" placeholder="Name" maxlength="60"
+            <input v-model="saveName" class="search-input" :placeholder="t('map3d.name')" maxlength="60"
                    @focus="typing(true)" @blur="typing(false)" @keydown.stop @keydown.enter="saveView" />
-            <button class="map-btn small" @click="saveView">Save</button>
+            <button class="map-btn small" @click="saveView">{{ t('map3d.save') }}</button>
           </div>
           <div v-if="placesMsg" class="panel-empty">{{ placesMsg }}</div>
-          <div class="panel-sub">Saved</div>
+          <div class="panel-sub">{{ t('map3d.saved') }}</div>
           <div v-for="p in savedPlaces" :key="'p' + p.id" class="panel-item">
             <div class="item-text" @click="goPlace(p)"><div class="item-name">&#9733; {{ p.name }}</div>
               <div class="item-sub">{{ p.text || fmt(p.lat, p.lon) }}</div></div>
           </div>
-          <div v-if="!savedPlaces.length" class="panel-empty">No saved places yet.</div>
+          <div v-if="!savedPlaces.length" class="panel-empty">{{ t('map3d.noSavedPlacesYet') }}</div>
           <template v-if="recentPlaces.length">
-            <div class="panel-sub">Recent</div>
+            <div class="panel-sub">{{ t('map3d.recent') }}</div>
             <div v-for="(p, i) in recentPlaces" :key="'c' + i" class="panel-item">
               <div class="item-text" @click="goPlace(p)"><div class="item-name">{{ p.name || p.text }}</div>
                 <div class="item-sub">{{ p.name ? p.text : "" }}</div></div>
@@ -53,8 +53,8 @@
           </template>
         </div>
       </div>
-      <button class="map-btn" @click="to2d" title="The flat world map">2D map</button>
-      <button class="map-btn close" @click="back" title="Fly back down to the car (Esc / M)">Close</button>
+      <button class="map-btn" @click="to2d" :title="t('map3d.theFlatWorldMap')">{{ t('map3d.switchTo2D') }}</button>
+      <button class="map-btn close" @click="back" :title="t('map3d.flyBackDownToThe')">{{ t('map3d.close') }}</button>
     </div>
 
     <!-- where the view is (the 3D map's own: place, coordinates, height) -->
@@ -63,51 +63,69 @@
       <div class="m3-sub">{{ latlon }} &middot; {{ height }}</div>
     </div>
 
-    <div v-if="toast" class="map-toast">{{ toast }}</div>
+    <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
 
     <!-- right-click menu (the 2D map's) -->
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmt(ctx.lat, ctx.lon) }}</div>
-      <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">Teleport here</div>
-      <div class="ctx-item" @click="ctxGps">Set GPS destination</div>
-      <div class="ctx-item" @click="ctxSave">Save this place</div>
-      <div class="ctx-item" @click="ctxCopy">Copy coordinates</div>
-      <div v-if="ms.gps" class="ctx-item" @click="clearGps">Clear GPS</div>
+      <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">{{ criticalText("map3d.teleportHere", "Teleport here") }}</div>
+      <div class="ctx-item" @click="ctxGps">{{ t('map3d.setGPSDestination') }}</div>
+      <div v-if="ms.gps" class="ctx-item" @click="ctxStop">{{ t('map.stops.addHere') }}</div>
+      <div class="ctx-item" @click="ctxSave">{{ t('map3d.saveThisPlace') }}</div>
+      <div class="ctx-item" @click="ctxCopy">{{ t('map3d.copyCoordinates') }}</div>
+      <div v-if="ms.gps" class="ctx-item" @click="clearGps">{{ t('map3d.clearGPS') }}</div>
     </div>
 
     <!-- the GPS destination (the 2D map's box) -->
     <div v-if="ms.gps" class="gps-stack" @mousedown.stop>
       <div class="gps-chip">
         <div class="gps-chip-row">
-          <span>GPS: {{ ms.gps.name || fmt(ms.gps.lat, ms.gps.lon) }}</span>
-          <span v-if="ms.gps.planning" class="gps-dist">planning route…</span>
+          <span>{{ t('map3d.routeDestination', { ms: ms.gps.name || fmt(ms.gps.lat, ms.gps.lon) }) }}</span>
+          <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
-            v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template></span>
-          <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">no road route: heading straight there</span>
-          <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">Show</button>
-          <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">Teleport</button>
+            v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
+            v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
+          <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
+          <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
+          <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"
-                  :title="ms.gps.autodrive ? 'Stop driving by itself' : 'The car drives itself along the route (in its lane, at the speed limit)'">
-            {{ ms.gps.autodrive ? "Autodrive on" : "Autodrive" }}</button>
-          <button class="map-btn small" @click="clearGps">Clear</button>
+                  :title="ms.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
+            {{ ms.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}</button>
+          <button class="map-btn small" @click="clearGps">{{ t('map3d.clear') }}</button>
+        </div>
+        <!-- the stops on the way (right-click "Add stop here"), in the order driven; a stop passed leaves the list -->
+        <div v-if="stops.length" class="gps-stops">
+          <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
+            <span class="stop-num">{{ i + 1 }}</span>
+            <span class="stop-name" :title="fmt(s.lat, s.lon)">{{ s.name || fmt(s.lat, s.lon) }}</span>
+            <span v-if="stopRows && stopRows[i].dist != null" class="gps-dist">{{ fmtMiles(stopRows[i].dist) }}</span>
+            <button class="map-btn small stop-btn" :disabled="i === 0" :title="t('map.stops.earlier')" @click="moveStopAt(i, -1)">&#9650;</button>
+            <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" :title="t('map.stops.later')" @click="moveStopAt(i, 1)">&#9660;</button>
+            <button class="map-btn small stop-btn" :title="t('map.stops.remove')" @click="removeStopAt(i)">&#10005;</button>
+          </div>
+          <div class="gps-stop">
+            <button class="map-btn small" @click="clearStops">{{ t('map.stops.clear') }}</button>
+            <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
+          </div>
         </div>
       </div>
     </div>
 
     <!-- a clicked spot: the 2D map's confirmation (its pin stands on the ground: map3d.setMarker) -->
     <div v-if="target" class="confirm" @mousedown.stop>
-      <div class="confirm-title">Teleport here?</div>
+      <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
       <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
       <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
-      <div v-if="msg" class="confirm-warn">{{ msg }}</div>
+      <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
       <div class="confirm-btns">
-        <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">Teleport</button>
-        <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">Set GPS</button>
-        <button class="map-btn" @click="setTarget(null)">Cancel</button>
+        <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
+        <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
+        <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">{{ t('map.stops.add') }}</button>
+        <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
       </div>
     </div>
-    <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ msg }}</div>
-    <div class="m3-compass" @mousedown.stop @click="north" title="Face north">
+    <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ mapMessage(msg) }}</div>
+    <div class="m3-compass" @mousedown.stop @click="north" :title="t('map3d.faceNorth')">
       <!-- a compass needle: its red half points north, the "N" at its tip (the user, 2026-11-08: "add an arrow to the compass") -->
       <svg class="m3-needle" viewBox="-26 -26 52 52" :style="{ transform: `rotate(${-headingDeg}deg)` }">
         <polygon points="0,-15 5,0 -5,0" fill="#ff5a4a" />
@@ -116,15 +134,18 @@
         <text x="0" y="-17" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ff7a6b">N</text>
       </svg>
     </div>
-    <div class="m3-help" @mousedown.stop>Click: pick a spot &middot; Right click: menu &middot; Drag: move &middot; Right drag: turn and tilt &middot; Wheel: zoom &middot; WASD: move &middot; Q E: turn &middot; R F: tilt</div>
+    <div class="m3-help" @mousedown.stop>{{ t('map3d.clickPickASpotRight') }}</div>
     <div class="m3-cross"></div>
   </div>
 </template>
 
 <script setup>
+import { mapMessage } from "./mapMessages.js"
+import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { LabelLayer } from "./map3dLabels.js"
+import * as stp from "./mapstops.js"
 
 const rootEl = ref(null)
 const labelsEl = ref(null)
@@ -172,10 +193,12 @@ function runSearch(full) {
       if (seq !== searchSeq) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiGeocodeResult(${r.id}) or nil`, res => {
         if (seq !== searchSeq) return
-        if (!res) { if (++tries < 60) setTimeout(poll, 150); else { searching.value = false; searchMsg.value = "No answer from the address search" }; return }
+        if (!res) { if (++tries < 60) setTimeout(poll, 150); else { searching.value = false; searchMsg.value = notice('map3d.searchNoReply') }; return }
         searching.value = false
         results.value = toArray(res.results)
-        if (!results.value.length) searchMsg.value = res.error ? "Address search unavailable" : full ? "Nothing found" : "Press Enter to search streets and addresses too"
+        if (!results.value.length) searchMsg.value = res.error
+          ? res.text || notice('map3d.searchUnavailable')
+          : full ? notice('map3d.searchNothingFound') : notice('map3d.searchEnter')
       })
     }
     setTimeout(poll, 150)
@@ -218,12 +241,19 @@ function saveView() {
     if (res && res.ok !== false) { placesMsg.value = `Saved "${name}"`; saveName.value = "" }
   })
 }
+// the screen's GPS buttons: a route to the view's target (map3d.gpsHere: a plain destination) / none; both through the
+// one write with the GPS state's revision (settings.uiMapRoute, tq257)
 function routeHere() {
-  engineLua(`beamngEarth_map3d.gpsHere(${luaStr((place.value || "").split(",")[0])})`, r => {
-    msg.value = r && r.ok === false ? "No route: the GPS could not plan one" : ""
+  const rev = stp.currentRev(ms.value)
+  if (rev === null) { msg.value = notice('map.stops.notReady'); pollMap(); return }
+  gpsWrites++
+  engineLua(`beamngEarth_map3d.gpsHere(${luaStr((place.value || "").split(",")[0])}, ${rev})`, r => {
+    msg.value = r && r.stale ? r.error : r && r.ok === false ? notice('map3d.gpsNoRoute') : ""
+    if (r && r.ok) ms.value = { ...ms.value, gpsRev: r.rev, gps: ms.value.gps && { ...ms.value.gps, stopsRev: r.rev, waypoints: null } }
+    pollMap()
   })
 }
-function clearRoute() { engineLua("if beamngEarth_settings and beamngEarth_settings.uiMapGps then beamngEarth_settings.uiMapGps(nil) end") }
+function clearRoute() { sendGps([], null) }
 
 // ---- the 2D map's state, menus and boxes (settings.uiMapState: the GPS, whether a teleport may go now, the car)
 const ms = ref({})
@@ -231,9 +261,11 @@ const ctx = ref(null)
 const target = ref(null)
 const toast = ref("")
 let toastTimer = null
+let gpsWrites = 0       // GPS writes sent: a poll sent before one has the GPS from before it (stp.adoptPoll)
 function pollMap() {
+  const writes = gpsWrites
   engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", r => {
-    if (r) ms.value = r
+    if (r) ms.value = stp.adoptPoll(r, ms.value, writes, gpsWrites)
   })
 }
 function showToast(t) { toast.value = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.value = "" }, 1500) }
@@ -243,19 +275,19 @@ function copyText(text) {
       const ta = document.createElement("textarea")
       ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0"
       document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta)
-      showToast("Copied")
-    } catch (e) { showToast("Copy failed") }
+      showToast(notice("map.clipboardCopied"))
+    } catch (e) { showToast(notice("map.clipboardFailed")) }
   }
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => showToast("Copied"), fallback)
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => showToast(notice("map.clipboardCopied")), fallback)
   else fallback()
 }
 function fmtMiles(m) {
   if (ms.value.metric || (ms.value.gps && ms.value.gps.metric)) {
     const km = m / 1000
-    return km < 1 ? `${Math.round(m / 10) * 10} m` : `${km < 10 ? km.toFixed(1) : Math.round(km)} km`
+    return km < 1 ? `${Math.round(m / 10) * 10} m` : `${km < 10 ? number(km, 1) : number(Math.round(km))} km`
   }
   const mi = m / 1609.344
-  return mi < 0.1 ? `${Math.round(m * 3.28084)} ft` : `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`
+  return mi < 0.1 ? `${Math.round(m * 3.28084)} ft` : `${mi < 10 ? number(mi, 1) : number(Math.round(mi))} mi`
 }
 function fmtDur(sec) { const m = Math.round(sec / 60); return m < 60 ? `${Math.max(1, m)} min` : `${Math.floor(m / 60)} h ${m % 60} min` }
 function setTarget(t) {
@@ -265,10 +297,53 @@ function setTarget(t) {
   // (the place loads while the box is open: earthd preload_place)
   if (t) engineLua(`if beamngEarth_settings and beamngEarth_settings.uiMapPreload then beamngEarth_settings.uiMapPreload(${num(t.lat)}, ${num(t.lon)}) end`)
 }
-function setGps(lat, lon, name) {
-  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${num(lat)}, ${num(lon)}, ${luaStr(name || "")}) or nil`, r => {
-    if (r && r.ok) { ms.value = { ...ms.value, gps: { lat, lon, name, planning: true } }; showToast("GPS destination set") }
+// The route's stops (tq250, GitHub #935 / #886; mapstops.js, the 2D map's): gps.lua keeps them (its waypoints still
+// ahead, read back every poll); every change sends the whole list again with the destination (one new plan).
+const stops = computed(() => stp.toStops(ms.value.gps && ms.value.gps.waypoints))
+const stopRows = computed(() => {
+  const g = ms.value.gps
+  return g && stops.value.length ? stp.legRows(g.legs, stops.value.length, g.remaining, g.eta, g.queue) : null
+})
+// Every GPS write (tq257; EarthMap.vue's sendGps): points, the stops and the destination last (one: a plain
+// destination; none: Clear), with the GPS state's revision the page has, through settings.uiMapRoute. Taken: the
+// answer's revision and gps (null: cleared) adopted. Stale: nothing written, said, polled at once.
+function sendGps(points, gps, then) {
+  const call = stp.routeCall(points, stp.currentRev(ms.value))
+  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? notice('map.stops.notReady') : notice('map.stops.invalidPlace')); pollMap(); return }
+  gpsWrites++
+  engineLua(call, r => {
+    if (!r || !r.ok) {
+      showToast((r && r.error) || notice('map.stops.rejected'))
+      if (r && r.stale) pollMap()
+      return
+    }
+    ms.value = { ...ms.value, gpsRev: r.rev, gps: gps && { ...gps, stopsRev: r.rev } }
+    if (then) then()
   })
+}
+function sendRoute(list, dest, then) {
+  sendGps(stp.routePoints(list, dest), { ...(ms.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
+    waypoints: list, legs: null, remaining: null, eta: null, planning: true }, then)
+}
+function addStopAt(lat, lon, name) {
+  const g = ms.value.gps
+  const r = stp.addStop(stops.value, { lat, lon: ((lon + 180) % 360 + 360) % 360 - 180, name }, g)
+  if (r.error) { showToast(r.error); return }
+  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(notice('map.stops.added', { stop: r.stops.length })))
+}
+function gpsDest() { const g = ms.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
+function removeStopAt(i) { if (ms.value.gps) sendRoute(stp.removeStop(stops.value, i), gpsDest()) }
+function moveStopAt(i, dir) { if (ms.value.gps) sendRoute(stp.moveStop(stops.value, i, dir), gpsDest()) }
+function clearStops() { if (ms.value.gps) sendRoute([], gpsDest()) }
+// A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
+function setGps(lat, lon, name, then, plain) {
+  if (!plain && stops.value.length) {
+    const c = stp.checkDest(stops.value, { lat, lon })
+    if (c.error) return showToast(c.error)
+    return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
+  }
+  const p = stp.place(lat, lon, name)
+  sendGps([p], { lat: p.lat, lon: p.lon, name, planning: true }, () => { showToast(t('map.gpsSet')); if (then) then() })
 }
 function setAutodrive(on) {
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiGpsAutodrive(${on ? "true" : "false"}) or nil`, r => {
@@ -279,15 +354,15 @@ function setAutodrive(on) {
 }
 function clearGps() {
   ctx.value = null
-  engineLua("beamngEarth_settings and beamngEarth_settings.uiMapGps(nil) or nil", () => { ms.value = { ...ms.value, gps: null } })
+  sendGps([], null)
 }
 function teleportTo(lat, lon, name) {
   if (ms.value.cannotGo || lat == null) return
   busy.value = true
   msg.value = ""
   engineLua(`beamngEarth_map3d.driveHere(${num(lat)}, ${num(lon)}, ${luaStr(name || "")})`, r => {
-    if (!r || !r.ok) { busy.value = false; msg.value = (r && r.error) || "Teleport failed" }
-    else if (r.pending) { target.value = null; msg.value = "Loading the place, then down to the car..." }
+    if (!r || !r.ok) { busy.value = false; msg.value = (r && r.error) || notice('map3d.teleportFailed') }
+    else if (r.pending) { target.value = null; msg.value = notice('map3d.teleportLoading') }
     else busy.value = false
   })
 }
@@ -298,6 +373,7 @@ function toCar() {
 function closeCtx() { ctx.value = null }
 function ctxTeleport() { const c = ctx.value; if (!c || ms.value.cannotGo) return; closeCtx(); teleportTo(c.lat, c.lon, "") }
 function ctxGps() { const c = ctx.value; if (!c) return; closeCtx(); setGps(c.lat, c.lon, "") }
+function ctxStop() { const c = ctx.value; if (!c) return; closeCtx(); addStopAt(c.lat, c.lon, "") }
 function ctxCopy() { const c = ctx.value; if (!c) return; closeCtx(); copyText(`${c.lat.toFixed(6)}, ${c.lon.toFixed(6)}`) }
 function ctxSave() {
   const c = ctx.value
@@ -305,7 +381,7 @@ function ctxSave() {
   closeCtx()
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlaceAdd and beamngEarth_settings.uiPlaceAdd("", ${luaStr(`${c.lat.toFixed(6)}, ${c.lon.toFixed(6)}`)}) or nil`, res => {
     loadPlaces(res)
-    showToast(res && res.ok !== false ? "Saved" : "Not saved")
+    showToast(res && res.ok !== false ? t('map3d.saveSuccess') : t('map3d.saveFailed'))
   })
 }
 // the ground under a screen point (map3d.pick: the camera's ray on the earth)
@@ -335,7 +411,8 @@ const height = computed(() => {
   const d = st.value.dist || 0
   const up = d * Math.sin(st.value.pitch || 0.9)
   const mi = up / 1609.344
-  return mi >= 0.5 ? `${mi.toFixed(mi < 10 ? 1 : 0)} mi up` : `${Math.round(up * 3.28084)} ft up`
+  const distance = mi >= 0.5 ? `${number(mi, mi < 10 ? 1 : 0)} mi` : `${number(Math.round(up * 3.28084))} ft`
+  return t("map3d.heightAbove", { distance })
 })
 
 function poll() {
@@ -373,7 +450,7 @@ function onUp(e) {
   const x = d.x0, y = d.y0
   if (d.button === 0) pick(x, y, r => setTarget({ lat: r.lat, lon: r.lon }))
   else if (d.button === 2) pick(x, y, r => {
-    ctx.value = { x: Math.min(x, window.innerWidth - 210), y: Math.min(y, window.innerHeight - 200), lat: r.lat, lon: r.lon }
+    ctx.value = { x: Math.min(x, window.innerWidth - 210), y: Math.min(y, window.innerHeight - 240), lat: r.lat, lon: r.lon }
   })
 }
 
@@ -545,6 +622,14 @@ onUnmounted(() => {
 .gps-chip-row { display: flex; gap: 8px; align-items: center; }
 .gps-dist { color: #9fd3ff; }
 .gps-warn { color: #ffb08a; font-size: 12px; }
+.gps-stops { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid #2a3a4a; padding-top: 5px; }
+.gps-stop { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.stop-num {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; background: #ffb81a; color: #3a2600; font-size: 10px;
+  font-weight: 700; line-height: 16px; text-align: center;
+}
+.stop-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-btn.small.stop-btn { padding: 1px 5px; font-size: 10px; }
 .map-notice {
   position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 9;
   padding: 7px 14px; background: rgba(120, 40, 30, 0.85); border-radius: 4px; font-size: 13px;

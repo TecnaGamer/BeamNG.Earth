@@ -35,6 +35,10 @@ FUNCS = {
     "tk_loader": (0x173f2df, "TerrainCellMaterial's pack loader (both createTexture calls)"),
     "tk_request_delete": (0xc6a630, "GFXTextureManager::requestDeleteTexture(GFXTextureObject*)"),
     "tk_destroy_self": (0xc7d4d0, "GFXTextureObject::destroySelf (vtable[2])"),
+    "cc_regen": (0x13bc1f0, "CloudLayer::regenerateWeatherMap"),
+    "cc_offset": (0x13bc1b0, "CloudLayer::setWeatherOffsetKm"),
+    "cc_ctor": (0x13bb8c0, "CloudLayer constructor (primary vtable and settings layout)"),
+    "cc_panel": (0xc74e30, "volumetric cloud settings panel"),
 }
 
 JUMPS = re.compile(r"^(call|jmp|j[a-z]{1,3})\b")

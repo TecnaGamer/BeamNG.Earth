@@ -137,7 +137,7 @@ _META_LOCK = threading.Lock()
 def _mt_depth(x6, y6):
     """Mapterhorn's deepest zoom under z6 tile (x6, y6) from the file list this process has read (dem's), or None."""
     import dem
-    idx = dem._coverage.get("index")
+    idx = dem.cached_coverage()
     if idx is None:
         return None
     return int(idx.get((x6, y6), dem.GLOBAL_ZOOM))

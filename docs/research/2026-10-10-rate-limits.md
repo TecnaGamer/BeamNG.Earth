@@ -267,8 +267,8 @@ Risk scale:
   ~36/h at 250 m/s (72 calls/h); 1 at start/teleport.
 - **Risk:** **low** (1–2 % of the hourly limit).
 - **Action:**
-  - 1 concurrent, ≥10 s between calls.
-  - Self-cap 1,000 calls/day.
+  - 1 concurrent, 0.25 requests/s, burst 4 (approved 2026-11-30).
+  - Daily politeness caps of 1,000 soft and 1,500 hard requests, or 2,000 soft and 3,000 hard forecast calls.
   - Breaker on 429/5xx: keep the last weather, retry after max(Retry-After, 120 s, backoff).
   - Dedupe in-flight requests in `Service.get`.
   - Keep "Weather data by Open-Meteo.com".
@@ -623,8 +623,8 @@ still needed.
 - Per-host counters: requests, bytes, 2xx/3xx/4xx/429/5xx, retries, breaker trips, budget left.
 - Persisted per UTC day in `<cache>/netstats/<date>.json`, written every 60 s and at exit.
 - At 80 % of the soft budget: one warning, and prefetch stops for that host.
-- At 100 %: demand still allowed at half rate, plus one warning per hour. With `daily_hard` (Open-Meteo
-  1,000 calls, Nominatim, Overpass): the source is skipped and the chain falls over.
+- At 100 %: demand still allowed at half rate, plus one warning per hour. At the `daily_hard` cap
+  (e.g. 1,500 requests for Open-Meteo or 48 requests for NOAA IMS), the source is skipped.
 - A one-line summary per minute in the server log (as `imagery.summary()` does now). The per-host
   state goes in `status` for the devtools window.
 
@@ -638,7 +638,8 @@ Rates are per player. "Prefetch" means the host may be asked ahead of need.
 | tiles.maps.eox.at | 6/s, 30 | 4 | 20k | yes (≥50 %) | forever | 90 d |
 | tiles.mapterhorn.com | 20/s, 80 | 8 | 30k | yes | forever, revalidate 180 d | 90 d |
 | s3.amazonaws.com (elevation) | 50/s, 100 | 8 | — | yes | forever | forever |
-| api.open-meteo.com | 0.1/s, 2 | 1 | 500 req (1,000 calls) | no | 15-min slot | — |
+| api.open-meteo.com | 0.25/s, 4 | 1 | 1,000 (1,500) req, or 2,000 (3,000) forecast calls | no | 15-min slot | — |
+| noaadata.apps.nsidc.org (NOAA IMS, on demand) | 0.2/s, 2 | 1 | 24 (48) req | no | Last three day files in `snowfield` | — |
 | downloads.sourceforge.net | 1/s, 1 | 1 | — | n/a | forever (SHA-256) | — |
 | National XYZ/WMTS (default) | 5/s, 20 | 4 | 20k | ≥50 % | per licence | 90 d |
 | wmts.geo.admin.ch | 10/s, 40 | 4 | 50k | ≥50 % | per licence | 90 d |

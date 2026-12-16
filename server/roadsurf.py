@@ -163,6 +163,11 @@ def _tags(cells):
     return ("rs" + hashlib.blake2s("|".join(parts).encode(), digest_size=6).hexdigest(),)
 
 
+def cells_tags(cells):
+    """() or (tag,): the verdicts of these cells (a cache key's part: vegetation's cells, vegetation.rs_tag)."""
+    return _tags(cells)
+
+
 def cell_tags(key):
     """() or (tag,): the verdicts of cell key and the eight round it (a cache key's part: plans)."""
     import mapcells

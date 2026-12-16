@@ -452,6 +452,65 @@ do
   core_levels, extensions = nil, savedExt
 end
 
+-- our level missing from core_levels' list (read while the level's files were being written): the list is dropped
+-- once (onFilesChanged) and read again; a second miss within 10 s neither drops it again nor calls the stock function
+-- (it would index nil every frame and leave the minimap's ImGui window open); other levels stay stock
+do
+  local levelTable = { levelName = 'beamng_earth', spawnPoints = info.spawnPoints }
+  local listed, refreshes, refreshArg, stockCalls, seen = false, 0, nil, 0, nil
+  local stock = function(id, elements)
+    stockCalls = stockCalls + 1
+    seen = {}
+    for _, sp in ipairs(core_levels.getLevelByName(id).spawnPoints) do seen[#seen + 1] = sp.objectname end
+  end
+  local other = { levelName = 'italy', spawnPoints = { { objectname = 'spawn_a' } } }
+  core_levels = {
+    onGetRawPoiListForLevel = stock,
+    getLevelByName = function(id) if id == 'italy' then return other end return listed and levelTable or nil end,
+    onFilesChanged = function(files) refreshes = refreshes + 1; refreshArg = files end,
+  }
+  local savedExt, savedClock = extensions, os.clock
+  extensions = { hookUpdate = function() end }
+  local clock = 1000
+  os.clock = function() return clock end
+  li._poiRefreshAt = nil
+  T.check(li.hookSpawnPois(), 'POIs miss: wrapped')
+  -- missing, and still missing after the refresh: one refresh, no stock call, no error
+  local ok = pcall(core_levels.onGetRawPoiListForLevel, 'beamng_earth', {})
+  T.check(ok and refreshes == 1 and stockCalls == 0, 'POIs miss: the list dropped once, the stock function not called')
+  T.check(type(refreshArg) == 'table' and refreshArg[1] and refreshArg[1].filename == li.PATH,
+    'POIs miss: onFilesChanged told of our info.json')
+  clock = 1009
+  ok = pcall(core_levels.onGetRawPoiListForLevel, 'beamng_earth', {})
+  T.check(ok and refreshes == 1 and stockCalls == 0, 'POIs miss: a second miss within 10 s does not drop the list again')
+  -- after 10 s the list is dropped again; this time it holds our level: the stock function runs, ours left out
+  clock = 1010.5
+  core_levels.onFilesChanged = function(files) refreshes = refreshes + 1; listed = true end
+  ok = pcall(core_levels.onGetRawPoiListForLevel, 'Beamng_Earth', {})
+  T.check(ok and refreshes == 2 and stockCalls == 1 and #seen == 1 and seen[1] == li.DEFAULT,
+    'POIs miss: after 10 s dropped again, found, ours left out')
+  T.check(levelTable.spawnPoints == info.spawnPoints, 'POIs miss: the level keeps every spawn point')
+  -- found at once: no refresh
+  ok = pcall(core_levels.onGetRawPoiListForLevel, 'beamng_earth', {})
+  T.check(ok and refreshes == 2 and stockCalls == 2, 'POIs: found at once, no refresh')
+  -- a throwing onFilesChanged, or none at all: still no error, no stock call
+  listed, clock = false, 2000
+  core_levels.onFilesChanged = function() error('boom') end
+  ok = pcall(core_levels.onGetRawPoiListForLevel, 'beamng_earth', {})
+  T.check(ok and stockCalls == 2, 'POIs miss: a failing onFilesChanged is caught')
+  core_levels.onFilesChanged, clock = nil, 3000
+  ok = pcall(core_levels.onGetRawPoiListForLevel, 'beamng_earth', {})
+  T.check(ok and stockCalls == 2, 'POIs miss: no onFilesChanged, the spawn points left out')
+  -- another level: stock, no refresh
+  refreshes = 0
+  core_levels.onFilesChanged = function() refreshes = refreshes + 1 end
+  core_levels.onGetRawPoiListForLevel('italy', {})
+  T.check(refreshes == 0 and stockCalls == 3 and #seen == 1 and seen[1] == 'spawn_a', 'POIs: another level as stock')
+  li.unhookSpawnPois()
+  os.clock, li._poiRefreshAt = savedClock, nil
+  core_levels, extensions = nil, savedExt
+end
+
 -- "Where you left off": the car's place, saved while driving (at most every POS_EVERY_S, once moved POS_MOVE_M), and
 -- at once on a teleport, level end and game close (force)
 local PF = places.POS_FILE

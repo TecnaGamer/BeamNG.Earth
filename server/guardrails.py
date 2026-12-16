@@ -501,6 +501,74 @@ def _deck_segments(decks):
 RAIL_CLEAR_M = 0.25             # m a rail across a road's line keeps clear of its carriageway's edge
 LANE_CENTER_M = 1.5             # m of the centre line that stays put: a median, not a side rail drawn in the lane
 CROSS_SAMPLES = 7               # points along a module checked
+# Nor across a deck's lanes at its own height (a stacked interchange, tq337: rails mapped 34-90 deg across a
+# motorway deck, related to a nearer aligned deck, stood at the crossed deck's height, 38 modules in its lanes at one
+# junction). The test is made at the height a row is given, against every deck at that level, so the deck it is
+# related to and the one whose height it took need not be the same, and it holds whichever that is.
+LANE_PARALLEL_DOT = 0.97        # |cos| of 14 deg: a module this well aligned with a deck runs along it
+LANE_INSET_M = 0.3              # m inside a deck's drawn outline (its uncertainty) a skewed module may reach
+LANE_LEVEL_TOL_M = 2.5          # m: a deck this near a module's height is its level (stacked decks: 5 m and more)
+# Known gaps of this test (reviewed residuals, not done):
+#  - It does not cover rails crossing at 14 deg or less (treated as aligned), nor rails crossing a road at ground
+#    level (the ground mode is unchanged: only deck and median rows are tested).
+#  - The deck height is taken on the deck's own line, and the module's height is linear between its ends (a flat-z
+#    test), not a height sampled across the carriageway, so a banked or sloping deck can differ a little.
+#  - The lane test uses the drawn pavement width; a shoulder-only flare inside that width, outside the travel lanes,
+#    is judged the same as a rail across the lanes.
+
+
+def _deck_level_segments(decks):
+    """Deck centre-line segments with their end heights: start, unit, length, half width, z0, z1. Decks and segments
+    without a finite height are left out (no level: never tested against)."""
+    cols = {"a": [], "unit": [], "len": [], "half": [], "z0": [], "z1": []}
+    for deck in decks or ():
+        line = np.asarray(deck.get("n", ()), np.float64)
+        if line.ndim != 2 or len(line) < 2 or line.shape[1] < 3:
+            continue
+        d = np.diff(line[:, :2], axis=0)
+        length = dnp.hypot(d[:, 0], d[:, 1])
+        width = float(deck.get("w", 0.0))
+        keep = (length > 1e-6) & np.isfinite(line[:-1, 2]) & np.isfinite(line[1:, 2])
+        if not keep.any():
+            continue
+        cols["a"].append(line[:-1, :2][keep])
+        cols["unit"].append(d[keep] / length[keep, None])
+        cols["len"].append(length[keep])
+        cols["half"].append(np.full(int(keep.sum()), max(0.0, width if np.isfinite(width) else 0.0) / 2.0))
+        cols["z0"].append(line[:-1, 2][keep])
+        cols["z1"].append(line[1:, 2][keep])
+    if not cols["a"]:
+        return None
+    return {key: np.concatenate(val) for key, val in cols.items()}
+
+
+def _across_deck_lanes(a, b, za, zb, lsegs):
+    """Whether a module (a to b, at heights za to zb) stands across a deck's lanes at its own height: one of
+    CROSS_SAMPLES points along it is more than LANE_INSET_M inside the drawn half width of a deck segment it is not
+    aligned with (|dot| < LANE_PARALLEL_DOT) whose height there is within LANE_LEVEL_TOL_M of its own, and inside the
+    outline (half + RAIL_CLEAR_M) of no aligned segment at that level (the deck it runs along: its centre or median
+    rail, a ramp's rail where outlines overlap). Order-free (any over all segments). A function of the module's line
+    and heights only: a cap, on its module's line, gets the module's decision."""
+    if lsegs is None:
+        return False
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    direction = b - a
+    length = float(dnp.hypot(direction[0], direction[1]))
+    if length < 1e-6:
+        return False
+    s = np.linspace(0.0, 1.0, CROSS_SAMPLES)
+    pts = a + s[:, None] * direction
+    zr = float(za) + s * (float(zb) - float(za))
+    su, sl, sh = lsegs["unit"], lsegs["len"], lsegs["half"]
+    par = np.abs(dnp.matmul(su, direction / length)) >= LANE_PARALLEL_DOT
+    v = pts[:, None, :] - lsegs["a"][None]
+    along = np.clip(np.sum(v * su[None], axis=2), 0.0, sl[None])
+    d = dnp.hypot(*(v - along[..., None] * su[None]).transpose(2, 0, 1))
+    zs = lsegs["z0"][None] + (lsegs["z1"] - lsegs["z0"])[None] * (along / sl[None])
+    level = np.abs(zs - zr[:, None]) <= LANE_LEVEL_TOL_M
+    deep = ((d < sh[None] - LANE_INSET_M) & level & ~par[None]).any(axis=1)
+    owned = ((d < sh[None] + RAIL_CLEAR_M) & level & par[None]).any(axis=1)
+    return bool(np.any(deep & ~owned))
 
 
 def _road_segments(roads):
@@ -1117,6 +1185,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 sample_deck_hints.append(None)
     heights, ground_z, deck_z = _surface_info(frame, np.asarray(sample_points, np.float64), elev, decks,
                                               deck_preference=sample_deck_hints)
+    lsegs = _deck_level_segments(decks)
     rows = []
     for i, pl in enumerate(placements):
         j = slice(3 * i, 3 * i + 3)
@@ -1137,6 +1206,8 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
             z, za, zb = (float(dz[0]) if np.isfinite(dz[0]) else z,
                          float(dz[1]) if np.isfinite(dz[1]) else za,
                          float(dz[2]) if np.isfinite(dz[2]) else zb)
+            if _across_deck_lanes(pl["ma"], pl["mb"], za, zb, lsegs):
+                continue                # across the lanes of a deck at the height it stands at: no rail stands there
         elif mode == "join":
             gz = ground_z[j]
             at = pl["axis_at"]

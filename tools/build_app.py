@@ -168,6 +168,11 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'bridges_us.npz')}{SEP}.",     # (bridgetypes.DB_PATH: beside the modules)
            "--add-data", f"{os.path.join(server, 'bridges_wd.npz')}{SEP}.",     # (bridgetypes.WD_PATH)
            "--add-data", f"{os.path.join(server, 'koppen_1991_2020_0p1.png')}{SEP}.",  # (climate.PATH)
+           # (PR #1545's species maps: shipped, nothing reads them yet; a CCI map joins leaftype.PATHS and here once built)
+           "--add-data", f"{os.path.join(server, 'ecoregions_2017_0p05.png')}{SEP}.",  # (ecoregion.PATH)
+           "--add-data", f"{os.path.join(server, 'ecoregions_2017.json')}{SEP}.",  # (ecoregion.META_PATH)
+           "--add-data", f"{os.path.join(server, 'leaftype_2019.png')}{SEP}.",  # (leaftype.PATH, leaftype.PATHS)
+           "--add-data", f"{os.path.join(server, 'treegenus_2020.npz')}{SEP}.",  # (treegenus.PATH)
            "--add-data", f"{os.path.join(server, 'oil_wells.npz')}{SEP}.",  # (oilwells.PATH)
            "--add-data", f"{os.path.join(server, 'wind_turbine_phase1.json')}{SEP}.",  # (windturbines.DATA_PATH)
            "--add-data", f"{os.path.join(server, 'wind_turbines.npz')}{SEP}.",  # (windturbines.INDEX_PATH)
@@ -187,6 +192,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'sign_states.geojson')}{SEP}.",
            # server/data/ (billboardsource.PATH: the mapped billboards; missing from 1.8.0's exe, a warning per worker)
            "--add-data", f"{os.path.join(server, 'data')}{SEP}data",
+           "--add-data", f"{os.path.join(server, 'elevation_sources.json')}{SEP}.",
            "--add-data", f"{os.path.join(server, 'mile_markers_us.json')}{SEP}.",
            "--add-data", f"{os.path.join(server, 'ky_interstate_medians.json')}{SEP}.",
            # threedmr.position_fix's offline table (probe/position_audit.json's own OSM-measured corrections)

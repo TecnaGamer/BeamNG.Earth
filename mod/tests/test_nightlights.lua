@@ -6,6 +6,7 @@ local S = dofile(dir .. '/stubs.lua')
 os.clockhp = function() return 0 end
 
 local nl = require('beamngEarth/nightlights')
+local trees = require('beamngEarth/trees')
 local groups = { 'streetlight', 'lamplens', 'pole' }
 nl.onRows('1:0_0', { { 0, 0, 0, 0 }, { 1, 10, 0, 8 }, { 1, 50, 0, 8 }, { 2, 5, 5, 0 }, { 1, 400, 0, 8 } }, groups)
 nl.onRows('1:1_0', { { 1, 20, 3, 8 } }, groups)
@@ -73,12 +74,30 @@ clock = clock + 1; nl.update()
 T.check(nl.nearest(0,0,30,1)[1][6] == true, 'high-mast lighting profile retained')
 T.check(light and light.id == id and light.fields.range == '70' and light.fields.color == nl.HIGH_MAST.color,
         'same bounded light pool serves high-mast floodlighting')
+for _, percent in ipairs({0, 25, 50, 100}) do
+  nl.setBrightness(percent)
+  T.near(tonumber(light.fields.brightness), nl.HIGH_MAST.brightness * percent / 100, 1e-9, 'live brightness')
+end
+nl.setBrightness(25)
+nl.setBeam(150)
+T.check(tonumber(light.fields.outerAngle) == 175 and tonumber(light.fields.innerAngle) == 105, 'wide high-mast beam')
+T.check(light.id == id and tonumber(light.fields.brightness) == 3 and light.fields.range == '70', 'beam preserves intensity and range')
 nl.dropKey('high-mast')
+nl.providers.test = function() return {{1, 0, 8, 0}} end
+clock = clock + 1; nl.update()
+T.check(tonumber(light.fields.brightness) == nl.LIGHT.brightness and tonumber(light.fields.outerAngle) == nl.LIGHT.outer,
+        'pool slot restores the independent light profile')
+nl.providers.test = nil
+nl.setBeam(50)
 nl.onRows('double-arm', { {0, 4.9, 0, 12.62, 0}, {0, -4.9, 0, 12.62, 180} }, {'lamplens'})
 T.check(nl.status().lenses == 2, 'double-arm pole supplies two separately aimed lamps')
 clock = clock + 1; nl.update()
 T.check(light and light.fields.range == '36' and light.fields.color == nl.LIGHT.color,
         'high-mast pool slot restores the ordinary lamp profile')
+T.check(tonumber(light.fields.outerAngle) == nl.LIGHT.outer / 2 and tonumber(light.fields.brightness) == nl.LIGHT.brightness / 4,
+        'new street lamps inherit both slider values')
+nl.setBeam(100)
+nl.setBrightness(100)
 core_environment.getLightState = function() return { isNight = false } end
 clock = clock + 2; nl.update()
 T.check(light and light.fields.isEnabled == 'false' and nl.status().errors == 0, 'day disables without errors')
@@ -131,7 +150,7 @@ core_environment = { getLightState = function() return { isNight = true } end,
                      getTimeOfDay = function() return { time = tod } end }
 T.check(math.abs(nl.hour()) < 1e-9, 'the clock hour from the stock time')
 local mats = {}
-for _, name in ipairs({ 'bne_bld_facade', 'bne_bld_shop', 'bne_lamp_lens' }) do
+for _, name in ipairs({ 'bne_bld_facade', 'bne_bld_shop', 'bne_lamp_lens', 'bne_lamp_glow0', 'bne_fr_glass' }) do
   local o = S.newObject('Material'); o:registerObject(name); mats[name] = o
 end
 clock = clock + 2; nl.update()
@@ -152,11 +171,29 @@ before = S.calls.reload_Material or 0
 clock = clock + 2; nl.update()
 T.check(mats.bne_bld_facade.fields.emissiveFactor == '0 0 0' and mats.bne_bld_facade.fields.emissiveMap == nl.MAPS.bne_bld_facade[3],
   'by day the glow off, the map not swapped')
+nl.setGlow(0)
+nl.update()
+nl.setGlow(25)
+nl.update()
+T.check(trees.groupOff.lampglow == true, 'raising glow during the day keeps the far halos off')
+nl.setGlow(0)
 core_environment.getLightState = function() return { isNight = true } end
 tod = (20 - 12) / 24                                  -- (the next evening: the evening's map back with the glow)
 clock = clock + 2; nl.update()
+T.check(trees.groupOff.lampglow == true, 'dusk keeps the far halos off at zero glow')
 T.check(mats.bne_bld_facade.fields.emissiveMap == nl.MAPS.bne_bld_facade[1] and nl.status().errors == 0,
   'the evening: its map back')
+for _, percent in ipairs({25, 0, 1, 100}) do
+  nl.setGlow(percent)
+  nl.update()
+  T.check((trees.groupOff.lampglow == true) == (percent == 0), 'nighttime lampglow group at ' .. percent .. '%')
+  for _, name in ipairs({'bne_lamp_lens', 'bne_lamp_glow0', 'bne_fr_glass'}) do
+    local m = mats[name].fields
+    T.near(tonumber(m.emissiveIntensityNits), nl.MATERIALS[name][2] * percent / 100, 1e-6, 'live glow for ' .. name)
+    T.check(m.emissiveFactor == (percent == 0 and '0 0 0' or nl.MATERIALS[name][1]), 'emission factor for ' .. name)
+  end
+  T.check(tonumber(mats.bne_bld_facade.fields.emissiveIntensityNits) == 200, 'window glow is independent')
+end
 nl.reset()
 -- the mapped lamps' colours (BNE_LAMP_TAGS: server furniture.LENS_COLOURS): their lens groups kept, each its profile
 nl.onRows('col', { { 0, 1, 0, 8 }, { 1, 2, 0, 8 }, { 2, 3, 0, 8 } }, { 'lamplens', 'lamplens_white', 'lamplens_yellow' })

@@ -492,7 +492,12 @@ class ConstantsTest(unittest.TestCase):
             self.assertEqual(lay.exact_level, lay.min_level)
         far = (LUA / "farfield.lua").read_text(encoding="utf-8")
         # the lookup key is the server's tile key (Tile.key: L_i_j, i = floor(x / S))
-        self.assertIn("local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)", lua_function(far, "shownAt"))
+        # (the key is kept per level while the player stays in one tile, made the same way: ix, iy never 0 there,
+        # whose "-0" spelling a floor(-0.0) would give)
+        shown = lua_function(far, "shownAt")
+        self.assertIn("local ix, iy = floor(x / s), floor(y / s)", shown)
+        self.assertIn("k = l .. '_' .. ix .. '_' .. iy", shown)
+        self.assertIn("ix ~= 0 and iy ~= 0", shown)
         self.assertEqual(ff.Tile(-2, 3, -1).key, "-2_3_-1")
         core = (LUA / "core.lua").read_text(encoding="utf-8")
         self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)", core)
@@ -897,7 +902,9 @@ class ServerMessagesTest(test_server.ServerHarness):
         b = until(lambda m: m["type"] == "anchor_ready")
         c.send({"type": "commit_anchor", "anchorId": b["anchorId"]})
         c.send({"type": "commit_terrain", "anchorId": b["anchorId"], "cx": 0, "cy": 0})
-        self.pose(b["anchorId"], 0, 0)
+        # (held: as the mod sends farfield.heldAnchors() in every pose, the server keeps the first anchor's files, whose
+        # textures are read below; without it the harness's 0.5 s prune_delay raced the reading, tq371)
+        self.pose(b["anchorId"], 0, 0, held=[aid])
         until(lambda m: m["type"] == "far_done" and m["anchorId"] == b["anchorId"], 120)
         seen += c.drain(0.3)
         kinds = {m["type"] for m in seen}

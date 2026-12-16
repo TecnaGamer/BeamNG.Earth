@@ -139,6 +139,13 @@ def main():
             json.dump(res, f)
 
 
+def _by_section(secs):
+    """A part's built sections (n, fid, spec, xy, z, open) by section number, then fid, closed before open. Two cells
+    can build the same section (one part clipped differently in two cells), and a plain sorted() then compares the
+    Spec and the numpy arrays and raises (tq267). Ties keep the order they were built in (stable sort)."""
+    return sorted(secs, key=lambda q: (q[0], q[1], bool(q[5])))
+
+
 def scan(cache, lat, lon, R):
     import numpy as np
     import blockworker
@@ -309,7 +316,7 @@ def scan(cache, lat, lon, R):
         res["length_m"] += L
         if DUMP:
             line = [pid[:14], spec.cls, round(L), ll(xy[0]), ll(xy[-1]), "drowned" if tun._drowned.get(pid) else ""]
-            for n, fid, _sp, sxy, sz, is_open in sorted(subs.get(pid, [])):
+            for n, fid, _sp, sxy, sz, is_open in _by_section(subs.get(pid, [])):
                 kd = "open" if is_open else ("low%.1f" % tun.height(fid) if tun.height(fid) < TH_FULL - 0.05 else "full")
                 cv = raw_xy(sxy) - sz
                 line.append((n, kd, round(float(arc(sxy)[-1])), round(float(sz[0]), 1), round(float(sz[-1]), 1),
@@ -320,7 +327,7 @@ def scan(cache, lat, lon, R):
             drowned = tun._drowned.get(pid)
             res["left_out"].append((round(L), pid[:14], spec.cls, ll(xy[len(xy) // 2]), bool(drowned)))
             continue
-        ss = sorted(subs[pid])
+        ss = _by_section(subs[pid])
         if all(o for *_, o in ss):
             xyall = np.vstack([q[3] for q in ss])
             zall = np.concatenate([q[4] for q in ss])
@@ -448,7 +455,7 @@ def scan(cache, lat, lon, R):
                                                     "deck:" + dspec.cls, ll(pt)))
     if PROFILE is not None:
         for pid in sorted(subs):
-            for n, fid, spec_, sxy, sz, is_open in sorted(subs[pid]):
+            for n, fid, spec_, sxy, sz, is_open in _by_section(subs[pid]):
                 d = np.hypot(sxy[:, 0], sxy[:, 1])
                 if d.min() > PROFILE:
                     continue

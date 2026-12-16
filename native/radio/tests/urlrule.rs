@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 struct Mock {
     answers: RefCell<VecDeque<Result<Vec<IpAddr>, UrlError>>>,
     calls: RefCell<Vec<String>>,
+    local: Vec<(IpAddr, u8)>,
 }
 
 impl Mock {
@@ -22,11 +23,19 @@ impl Mock {
         Self {
             answers: RefCell::new(replies),
             calls: RefCell::new(vec![]),
+            local: vec![],
         }
     }
 }
 
 impl Resolver for Mock {
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+        for &(ip, prefix) in &self.local {
+            report(ip, prefix);
+        }
+        Ok(())
+    }
+
     fn resolve(
         &self,
         host: &str,
@@ -254,6 +263,96 @@ fn ipv4_special_ranges_are_refused_as_literals_and_answers() {
 }
 
 #[test]
+fn cloud_metadata_and_platform_addresses_are_refused() {
+    for (ip, literal) in [
+        ("168.63.129.16", "168.63.129.16"), // Azure platform
+        ("169.254.169.254", "169.254.169.254"), // Cloud IMDS
+        ("169.254.169.253", "169.254.169.253"), // AWS DNS
+        ("169.254.169.123", "169.254.169.123"), // AWS Time Sync
+        ("169.254.170.2", "169.254.170.2"), // AWS container endpoint
+        ("192.0.0.192", "192.0.0.192"), // Oracle Compute Classic
+        ("100.100.100.200", "100.100.100.200"), // Alibaba IMDS
+        ("fd00:ec2::254", "[fd00:ec2::254]"), // AWS IPv6 IMDS
+        ("fd20:ce::254", "[fd20:ce::254]"), // Google Cloud IPv6 IMDS
+    ] {
+        assert_eq!(StreamUrl::parse(&format!("https://{literal}/")), Err(UrlError::NonPublic));
+        let mock = Mock::new(&[&["8.8.8.8", ip]]);
+        assert_eq!(open("https://radio.example", &mock).unwrap_err(), UrlError::NonPublic);
+    }
+    for ip in ["168.63.129.15", "168.63.129.17"] {
+        assert!(open("https://radio.example", &Mock::new(&[&[ip]])).is_ok());
+    }
+}
+
+#[test]
+fn assigned_public_ipv4_and_ipv6_are_refused_as_answers_and_literals() {
+    for (ip, literal, prefix) in [
+        ("8.8.8.8", "8.8.8.8", 32),
+        ("2606:4700::1", "[2606:4700::1]", 128),
+        ("8.8.8.8", "8.8.8.8", 128),
+    ] {
+        let mut mock = Mock::new(&[&["93.184.216.34", ip], &["93.184.216.34"]]);
+        assert!(open(&format!("https://{literal}"), &mock).is_ok());
+        let local = if ip == "8.8.8.8" && prefix == 128 {
+            "::ffff:8.8.8.8"
+        } else {
+            ip
+        };
+        mock.local.push((local.parse().unwrap(), prefix));
+        for url in ["https://radio.example".to_owned(), format!("https://{literal}")] {
+            assert_eq!(open(&url, &mock).unwrap_err(), UrlError::NonPublic);
+        }
+        assert!(open("https://radio.example", &mock).is_ok());
+        assert_eq!(*mock.calls.borrow(), ["radio.example.", "radio.example."]);
+    }
+}
+
+#[test]
+fn assigned_public_subnets_refuse_neighbours_but_allow_off_link_addresses() {
+    for (local, prefix, neighbour, literal, off_link) in [
+        ("8.8.8.130", 25, "8.8.8.129", "8.8.8.129", "8.8.8.127"),
+        (
+            "2606:4700:1:2::42",
+            64,
+            "2606:4700:1:2::1",
+            "[2606:4700:1:2::1]",
+            "2606:4700:1:3::1",
+        ),
+        ("::ffff:8.8.8.130", 121, "8.8.8.129", "8.8.8.129", "8.8.8.127"),
+    ] {
+        let mut mock = Mock::new(&[&[off_link, neighbour], &[off_link]]);
+        mock.local.push((local.parse().unwrap(), prefix));
+        assert_eq!(open("https://radio.example", &mock).unwrap_err(), UrlError::NonPublic);
+        assert_eq!(open(&format!("https://{literal}"), &mock).unwrap_err(), UrlError::NonPublic);
+        assert_eq!(
+            open("https://radio.example", &mock).unwrap().addrs()[0].socket_addr().ip(),
+            off_link.parse::<IpAddr>().unwrap()
+        );
+    }
+}
+
+#[test]
+fn unavailable_interface_prefixes_fail_closed() {
+    struct Unavailable;
+    impl Resolver for Unavailable {
+        fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+            report("1.1.1.1".parse().unwrap(), 32);
+            Err(UrlError::LocalAddresses)
+        }
+
+        fn resolve(&self, _: &str, _: Instant, _: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+            unreachable!("a literal needs no DNS answer")
+        }
+    }
+
+    let url = "https://8.8.8.8";
+    assert_eq!(open(url, &Unavailable).unwrap_err(), UrlError::LocalAddresses);
+    let mut mock = Mock::new(&[]);
+    mock.local.push(("1.1.1.1".parse().unwrap(), 33));
+    assert_eq!(open(url, &mock).unwrap_err(), UrlError::LocalAddresses);
+}
+
+#[test]
 fn ipv6_special_ranges_transitions_and_zones() {
     for h in [
         "::1",
@@ -410,6 +509,10 @@ fn transport_uses_pinned_addresses_and_the_next_open_resolves_again() {
 fn timeout_or_partial_dns_error_refuses_the_target() {
     struct Timeout(Instant);
     impl Resolver for Timeout {
+        fn local_addresses(&self, _: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+            Ok(())
+        }
+
         fn resolve(
             &self,
             _: &str,
@@ -456,7 +559,7 @@ fn relative_locations_queries_fragments_and_dot_segments() {
 }
 
 #[test]
-fn recheck_each_redirect_and_count_https_to_http() {
+fn recheck_each_redirect_and_refuse_https_to_http() {
     let mock = Mock::new(&[PUBLIC, PUBLIC, PUBLIC, &["10.1.2.3"]]);
     let base = open("https://radio.example/a/live", &mock).unwrap();
     for bad in [
@@ -469,11 +572,16 @@ fn recheck_each_redirect_and_count_https_to_http() {
     }
     let rel = base.redirect("../next", &mock).unwrap();
     assert_eq!(rel.url().request_target(), "/next");
-    let http = rel.redirect("http://cdn.example/live", &mock).unwrap();
-    assert!(!http.url().tls());
-    assert_eq!(http.redirect_count(), 2);
     assert_eq!(
-        http.redirect("//other.example/live", &mock).unwrap_err(),
+        rel.redirect("hTtP://cdn.example/live?sig=x", &mock).unwrap_err(),
+        UrlError::Downgrade
+    );
+    assert_eq!(mock.calls.borrow().len(), 2);
+    let https = rel.redirect("https://cdn.example/live", &mock).unwrap();
+    assert!(https.url().tls());
+    assert_eq!(https.redirect_count(), 2);
+    assert_eq!(
+        https.redirect("//other.example/live", &mock).unwrap_err(),
         UrlError::NonPublic
     );
     assert_eq!(

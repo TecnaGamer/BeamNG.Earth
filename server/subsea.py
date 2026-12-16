@@ -5,6 +5,9 @@ optimization runs in the exact Rust QP core also proposed for carriageways in PR
 """
 import logging
 import math
+import os
+import threading
+from collections import Counter
 
 import numpy as np
 
@@ -13,7 +16,6 @@ import fast
 import dnp
 
 log = logging.getLogger("earthd.roads")
-import os
 
 GRADE = .08                # maximum modeled grade; an engineering bound, not a survey
 # BNE_SUBSEA_RELAX=on: a network whose bounds cannot be met is solved again with the dry ground within a pinned
@@ -84,29 +86,13 @@ def node(p):
     return round(float(p[0]), 6), round(float(p[1]), 6)
 
 
-# What a network that cannot be solved for good answers: no floors, the parts' marks as they are (left out whole, as
-# an unsolved one's), and NO revisit.fault: a stub ending in the water, a loop, fewer than two portals, or bounds the
-# solver proves cannot be met. None (the caller faults: nothing built on it is kept) is for a network that may still
-# change: an input missing or short, map cells its resolve did not read, the solver out of time.
+# A complete network with no usable profile is omitted as a whole. The caller faults on None
+# while an input is short, a continuation may still exist, or a solver verdict warrants a retry.
 LEFT_OUT = ({}, {})
-
-# An unsolved network is final only on bounds that cross before the solver runs ("InconsistentBounds") or on Clarabel's
-# strict "PrimalInfeasible" with the bounds' own proof (_proven). Not its "Almost" statuses (reduced tolerances: a
-# numerically troubled solve) nor the dual ones (they prove nothing about the bounds): those stay awaiting (a fault).
-PROOF_M = .01               # m: how far out of a portal's grade reach a bound must be to prove the network infeasible
-
-
-def _proven(lowers, uppers, svals):
-    """Do the bounds prove the network infeasible without the solver: some chain's bound out of reach, by more than
-    PROOF_M, of a portal pinned on that chain at the grade (z_i >= p - GRADE |s_i - s_p| and z_i <= p + GRADE |s_i -
-    s_p| hold for every floor). A plain sum and comparison of the inputs: the same verdict on every platform, whatever
-    the solver's arithmetic. Only a check: a network infeasible for its curves alone is not proven (awaiting)."""
-    for lo, up, s in zip(lowers, uppers, svals):
-        for i in np.flatnonzero(np.isfinite(lo)):
-            reach = GRADE * np.abs(s - s[i])
-            if (lo[i] - reach - up).max() > PROOF_M or (lo - (lo[i] + reach)).max() > PROOF_M:
-                return True
-    return False
+_FINAL_SOLVE_STATUSES = {"InconsistentBounds", "PrimalInfeasible", "MaxIterations", "ConstraintViolation",
+                         "NumericalError", "InsufficientProgress"}
+_failure_counts = Counter()
+_failure_lock = threading.Lock()
 
 
 def _final(owner, points, why):
@@ -285,7 +271,7 @@ def _approaches_again(z, held, k0, targets, weights, lowers, uppers, params, off
                 zz, info = fast._ef.carriageway_profiles(
                     np.ascontiguousarray(t[a:e]), np.ascontiguousarray(w[a:e]), np.ascontiguousarray(lo[a:e]),
                     np.ascontiguousarray(up[a:e]), np.asarray([0, e - a], np.int64), prm, np.zeros((0, 5), np.int64),
-                    np.zeros(0), 150, 30.)
+                    np.zeros(0), carriageways.ROUNDS, math.inf)
                 if info["converged"] and info["feasible"]:
                     solved = np.asarray(zz, np.float64)
                     break
@@ -350,7 +336,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
                          local[b], spans[local[b]][0] + k, 0])
     if any(bool((lo > up + 1e-9).any()) for lo, up in zip(lowers, uppers)):
         return None
-    fast.require(156, "subsea profiles")
+    fast.require(677, "subsea profiles")
     # (the model's curve first; a network that cannot run through its portals on it (water close behind a portal with a
     # short approach: the floor has to be under the bed's cover there, the Harbor Tunnel's north end) on a tighter one,
     # APPROACH_K: still one curve through the mouth, 0.1 / 0.2 g at 70 mph for 10 / 5 m per %)
@@ -359,7 +345,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
         prm_k[:, 1] = k
         z, info = fast._ef.carriageway_profiles(
             pack(targets), pack(weights), pack(lowers), pack(uppers), offsets, prm_k,
-            np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+            np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
         if info["converged"] and info["feasible"]:
             break
         if info["timed_out"] or not info["infeasible"]:
@@ -526,7 +512,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     key, rev = chains[i]["keys"][0 if at == 0 else 1]
                     joins.add((key, bool((at != 0) != rev)))
             return result, membership, approaches, joins, olds
-    targets, weights, lowers, uppers, reaches, svals, params = [], [], [], [], [], [], []
+    targets, weights, lowers, uppers, reaches, params = [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; wet = c["wet"]
         t = dnp.interp(s, [0., s[-1]], c["portal"])
@@ -551,18 +537,16 @@ def _profiles(owner, comp, pool, roads_ground=None):
             if np.isfinite(lower[at]):
                 reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
         targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
-        svals.append(s)
         params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
     rows = []
     for adjacent in ends.values():
         selected = [(local[i], at) for i, at in adjacent if i in local]
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
-    fast.require(156, "subsea profiles")
+    fast.require(677, "subsea profiles")
     solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
-        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
-    bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
     ok = lambda info: info["converged"] and info["feasible"]
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
         # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
@@ -574,22 +558,19 @@ def _profiles(owner, comp, pool, roads_ground=None):
         up = pack(reaches)
         if not np.array_equal(up, pack(uppers)):
             z, info = solve(up)
-            bounds = reaches
             if ok(info):
                 log.info("subsea profile at %s solved with its dry ground under its portals' reach",
                          chains[active[0]]["name"] or "an unnamed tunnel")
     if not ok(info):
-        log.warning("subsea profile unsolved: %s; grade %.6g, curve %.6g, bounds %.3g/%.3g m", info["status"],
-                    info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"], info["upper_excess_m"])
-        # Infeasible is the same answer on every build of the same inputs: once the map holds no more of the network
-        # (_final), it is left out for good, as an unsolved one, and its cells kept. Infeasible here: bounds that
-        # cross, or the solver's strict primal infeasibility AND the bounds' own proof (_proven). Anything else (an
-        # "Almost" or dual status, a time or iteration limit, a numerical failure), or a cell or input still short:
-        # awaiting (None, a fault): a numerically troubled solve must never become an omission kept for good.
-        final = info["status"] == "InconsistentBounds" or (
-            info["status"] == "PrimalInfeasible" and _proven(lowers, bounds, svals))
-        if final and not info["timed_out"] and _final(
-                owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({info['status']})"):
+        status = info["status"]
+        with _failure_lock:
+            _failure_counts[status] += 1
+            count = _failure_counts[status]
+        log.warning("subsea profile unsolved: %s (occurrence %d); grade %.6g, curve %.6g, bounds %.3g/%.3g m",
+                    status, count, info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"],
+                    info["upper_excess_m"])
+        if status in _FINAL_SOLVE_STATUSES and not info["timed_out"] and _final(
+                owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({status})"):
             return LEFT_OUT
         return None
     result = {}

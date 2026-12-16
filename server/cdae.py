@@ -385,6 +385,29 @@ def mesh_arrays(m):
             "primitives": arr("primitives", "<i4", 3)}
 
 
+def drawn_triangles(meshes):
+    """Standard deck meshes in writer order (CCW), with UVs and one material index per triangle, or None without geometry/UVs."""
+    P, UV, T, M = [], [], [], []
+    nv = 0
+    for m in meshes:
+        a = mesh_arrays(m)
+        v = np.asarray(a["verts"], np.float64)
+        tv = np.asarray(a["tverts"], np.float64)
+        if len(tv) != len(v):
+            return None
+        idx = np.asarray(a["indices"], np.int64)
+        for start, count, flags in np.asarray(a["primitives"]).reshape(-1, 3):
+            tri = idx[start:start + count].reshape(-1, 3)[:, ::-1]      # (stored clockwise: cdae's convention)
+            T.append(tri + nv)
+            M.append(np.full(len(tri), int(flags) & PRIM_MATERIAL_MASK, np.int64))
+        P.append(v)
+        UV.append(np.column_stack((tv[:, 0], 1.0 - tv[:, 1])))
+        nv += len(v)
+    if not T:
+        return None
+    return np.vstack(P), np.vstack(UV), np.vstack(T), np.concatenate(M)
+
+
 # --- writer ---------------------------------------------------------------------------
 def face_normal_sum(positions, tris):
     """Vertex normals the way the engine derives them for a DAE without normals: the

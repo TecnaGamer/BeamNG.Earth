@@ -516,12 +516,12 @@ class ProductTest(unittest.TestCase):
                           "a cell measured here is no CDN cell any more")
 
     def cell_file(self, cache):
-        return os.path.join(cache, "roadz", f"v{roadz.VERSION}", "lidar", str(KEY.z), str(KEY.x), f"{KEY.y}.npz")
+        return roadz.RoadZ(cache, None)._path("lidar", KEY)
 
     def evict_all_but_the_cell(self, cache):
         """What cache eviction may leave of a kept CDN cell: its lines and gaps files, every other file of it gone
         (cache.py evicts the roadz files one by one)."""
-        d = os.path.join(cache, "roadz", f"v{roadz.VERSION}", "lidar", str(KEY.z), str(KEY.x))
+        d = os.path.dirname(self.cell_file(cache))
         keep = {f"{KEY.y}.npz", f"{KEY.y}.npz.gaps.json"}
         gone = [n for n in os.listdir(d) if n.startswith(f"{KEY.y}.") and n not in keep]
         for n in gone:
@@ -612,6 +612,64 @@ class ProductTest(unittest.TestCase):
             self.assertIsNotNone(got)
             self.assertEqual(asked, [])
             self.assertTrue(rz.lidar_on_disk(KEY))
+
+
+# (a fresh builder process: build_lidarz.main with the DEM packs' release from a switch file on disk (no network),
+# its places' build replaced by what a block's pool does for the key: spawned workers' lidarz.lkey, then the parent's)
+BUILDER_LKEYS = r"""
+import json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import build_lidarz as bl
+
+def place(a, name, box, seed):
+    import multiprocessing
+    import os
+    import lidarz
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        worker = pool.apply(lidarz.lkey)[0]
+    print("LKEYS " + json.dumps({"worker": worker, "parent": lidarz.lkey()[0],
+                                 "dem_cdn": os.environ.get("BNGE_DEM_CDN")}), flush=True)
+
+bl.build_place = place
+sys.argv = ["build_lidarz.py", "build", "--places", "40.76,-73.98,0.5", "--cache", sys.argv[3], "--out", sys.argv[4],
+            "--key", sys.argv[5], "--procs", "1"]
+bl.main()
+"""
+
+
+@unittest.skipUnless(HAVE, "earthfast lidarz not built")
+class BuilderLkeyTest(unittest.TestCase):
+    def test_workers_lkey_is_the_parents(self):
+        """tools/build_lidarz.py resolves the DEM packs' release (BNGE_DEM_CDN, from the switch file) after it imported
+        mtrelease, which reads that variable once at its import; its spawned workers import it with the release set.
+        The parent's lkey (dem.source_cache_id: the packs' release) must be the workers', or every place is "made
+        another lkey: not packed"."""
+        import subprocess
+        here = Path(__file__).resolve()
+        with tempfile.TemporaryDirectory() as d:
+            cache = os.path.join(d, "cache")
+            os.makedirs(os.path.join(cache, "cdn"))
+            with open(os.path.join(cache, "cdn", "cdn.json"), "w") as f:     # (fresh: cdn.switch reads no network)
+                json.dump({"dem": {"bngmt": {"enabled": True, "release": "0.0.13"}}}, f)
+            key = os.path.join(d, "seed")
+            with open(key, "w") as f:
+                f.write(SEED.hex() + "\n")
+            # (the release unset, as on the builder; no job trace, TLS key log or bytecode written; temporary files in
+            # d; HOME, the working folder and this interpreter's flags as the runner's, so the same packages are
+            # imported, relative PYTHONPATH / PYTHONUSERBASE too)
+            drop = ("BNGE_DEM_CDN", "SSLKEYLOGFILE")
+            env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("BNGE_JOBTRACE")}
+            env.update(TMPDIR=d, PYTHONDONTWRITEBYTECODE="1")
+            flags = ["-I"] if sys.flags.isolated else ((["-E"] if sys.flags.ignore_environment else [])
+                                                       + (["-s"] if sys.flags.no_user_site else []))
+            p = subprocess.run([sys.executable, "-B", *flags, "-c", BUILDER_LKEYS, str(here.parents[1]),
+                                str(here.parents[2] / "tools"), cache, os.path.join(d, "out"), key],
+                               env=env, capture_output=True, text=True, timeout=300)
+            self.assertEqual(p.returncode, 0, p.stderr[-3000:])
+            got = [json.loads(ln[6:]) for ln in p.stdout.splitlines() if ln.startswith("LKEYS ")]
+            self.assertEqual(len(got), 1, p.stdout[-3000:])
+            self.assertEqual(got[0]["dem_cdn"], "0.0.13", "the release from the switch file on disk")
+            self.assertEqual(got[0]["parent"], got[0]["worker"])
 
 
 if __name__ == "__main__":

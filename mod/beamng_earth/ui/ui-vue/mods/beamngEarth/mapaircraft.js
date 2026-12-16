@@ -14,27 +14,28 @@ export const PLANE = "M0,-11 L1.6,-8 L1.6,-3 L10,2 L10,4 L1.6,1.5 L1.2,7 L4,9.5 
 export function label(a) {
   return String(a.f || a.h || "").slice(0, 12)
 }
-export function title(a) {
+export function title(a, translate) {
   const parts = [label(a)]
   if (a.t) parts.push(String(a.t).slice(0, 8))
-  if (a.g) parts.push("on the ground")
+  if (a.g) parts.push(translate ? translate("map.aircraft.ground") : "on the ground")
   else if (typeof a.alt === "number") parts.push(a.alt >= 18000 ? "FL" + String(Math.round(a.alt / 100)).padStart(3, "0") : Math.round(a.alt / 100) * 100 + " ft")
   if (typeof a.gs === "number" && !a.g) parts.push(a.gs + " kt")
   if (a.o && a.d) parts.push(String(a.o).slice(0, 4) + " > " + String(a.d).slice(0, 4))
-  return parts.join("  ") + " (click: GPS to here)"
+  const data = parts.join("  ")
+  return translate ? translate("map.aircraft.select", { data }) : data + " (click: GPS to here)"
 }
 
 // The markers to draw at zoom z: { ...item, sx, sy, rot, showLabel, label, title }, those on screen, at most
 // MAX_MARKERS (the list comes sorted by hex: the same ones kept as the view moves). project(lat, lon) -> {x, y};
 // onScreen({x, y}) -> bool.
-export function markers(items, z, project, onScreen) {
+export function markers(items, z, project, onScreen, translate) {
   if (z < ICON_Z || !Array.isArray(items)) return []
   const out = []
   for (const a of items) {
     if (typeof a.lat !== "number" || typeof a.lon !== "number") continue
     const s = project(a.lat, a.lon)
     if (!onScreen(s)) continue
-    out.push({ ...a, sx: s.x, sy: s.y, rot: ((Number(a.trk) || 0) % 360 + 360) % 360, label: label(a), title: title(a) })
+    out.push({ ...a, sx: s.x, sy: s.y, rot: ((Number(a.trk) || 0) % 360 + 360) % 360, label: label(a), title: title(a, translate) })
     if (out.length >= MAX_MARKERS) break
   }
   const labels = z >= LABEL_Z || out.length <= LABEL_FEW

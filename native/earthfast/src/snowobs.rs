@@ -212,6 +212,19 @@ fn ims_check_tags(tail: &[u8], base: usize, ifd: usize) -> Result<(), String> {
 /// through the stream (the file is inflated once, only the windows kept: ~600 MB inflate, a few MB held). The file's
 /// tags are checked after the read; any layout other than v1.3's is an error.
 pub fn ims_windows(gz: &[u8], boxes: &[(usize, usize, usize, usize)]) -> Result<Vec<ImsWindow>, String> {
+    ims_windows_inner(gz, boxes, None)
+}
+
+#[cfg(feature = "snowpack-inputs")]
+pub fn ims_windows_limited(gz: &[u8], boxes: &[(usize, usize, usize, usize)], max_tail: u64)
+    -> Result<Vec<ImsWindow>, String>
+{
+    ims_windows_inner(gz, boxes, Some(max_tail))
+}
+
+fn ims_windows_inner(gz: &[u8], boxes: &[(usize, usize, usize, usize)], max_tail: Option<u64>)
+    -> Result<Vec<ImsWindow>, String>
+{
     for &(r0, r1, c0, c1) in boxes {
         if r0 > r1 || c0 > c1 || r1 >= IMS_N || c1 >= IMS_N {
             return Err(format!("IMS: bad window {r0}..{r1} x {c0}..{c1}"));
@@ -244,7 +257,15 @@ pub fn ims_windows(gz: &[u8], boxes: &[(usize, usize, usize, usize)]) -> Result<
         }
     }
     let mut tail = Vec::new();
-    z.read_to_end(&mut tail).map_err(|e| format!("IMS: tags: {e}"))?;
+    match max_tail {
+        Some(max) => {
+            z.take(max.saturating_add(1)).read_to_end(&mut tail).map_err(|e| format!("IMS: tags: {e}"))?;
+            if tail.len() as u64 > max {
+                return Err("IMS: TIFF tag data exceeds byte cap".into());
+            }
+        }
+        None => { z.read_to_end(&mut tail).map_err(|e| format!("IMS: tags: {e}"))?; }
+    }
     ims_check_tags(&tail, data_end, ifd)?;
     Ok(out)
 }

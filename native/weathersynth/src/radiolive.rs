@@ -387,9 +387,9 @@ pub enum Net {
 
 
 impl Net {
-    fn spawn(&self, name: String, worker: radio::stream::slot::SlotWorker, urls: Vec<StreamUrl>, report: Arc<Mutex<Report>>) {
+    fn spawn(&self, slot: &mut Slot, name: String, urls: Vec<StreamUrl>, report: Arc<Mutex<Report>>) -> std::io::Result<()> {
         let net = self.clone();
-        let r = std::thread::Builder::new().name(name).spawn(move || {
+        slot.spawn(name, move |worker| {
             let _ = match net {
                 Net::System => match TcpTransport::new() {
                     Ok(t) => station::play(worker, &urls, t, SystemResolver, &report),
@@ -401,11 +401,7 @@ impl Net {
                 #[cfg(feature = "radio-fixture")]
                 Net::Fixture(fx) => station::play(worker, &urls, fx, FixtureResolver, &report),
             };
-        });
-        // (no thread: the worker was dropped with the closure, the slot reads Failed(Cancelled) and is retried)
-        if let Err(e) = r {
-            elog!("live-serve: radio: no slot thread: {e}");
-        }
+        })
     }
 }
 
@@ -478,21 +474,34 @@ impl RadioLive {
         self.line.as_ref().is_some_and(|l| l.on)
     }
 
-    fn connect(&mut self, i: usize, now: Instant) {
+    fn connect(&mut self, i: usize) -> bool {
         let s = &mut self.slots[i];
-        let Some(want) = s.want.as_ref() else { return };
+        let Some(want) = s.want.as_ref() else { return false };
         let mut urls = want.urls.clone();
-        let len = urls.len().max(1);
-        urls.rotate_left(s.rotate % len);
-        let worker = s.slot.connect();
-        s.report = Arc::new(Mutex::new(Report::default()));
+        let len = urls.len();
+        let retrying = s.retry_at.is_some();
+        if len > 0 {
+            urls.rotate_left((s.rotate + usize::from(retrying)) % len);
+        }
+        let report = Arc::new(Mutex::new(Report::default()));
+        match self.net.spawn(&mut s.slot, format!("radio-slot{i}"), urls, report.clone()) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return false,
+            Err(e) => {
+                elog!("live-serve: radio: no slot thread: {e}");
+            }
+            Ok(()) => {}
+        }
+        if retrying {
+            s.tries += 1;
+            s.rotate += 1;
+        }
+        s.report = report;
         s.retry_at = None;
         s.parked = false;
         s.connects += 1;
         s.playing_since = None;
-        let _ = now;
-        elog!("live-serve: radio: slot {i} opens {:?} ({} URLs, try {})", want.key.as_str(), urls.len(), s.tries + 1);
-        self.net.spawn(format!("radio-slot{i}"), worker, urls, s.report.clone());
+        elog!("live-serve: radio: slot {i} opens {:?} ({} URLs, try {})", want.key.as_str(), len, s.tries + 1);
+        true
     }
 
     /// A radio line: start, stop or keep each slot, then publish the controls.
@@ -512,18 +521,21 @@ impl RadioLive {
             };
             if !same {
                 s.slot.stop();
+                s.report = Arc::default();
                 s.want = desired;
                 s.tries = 0;
                 s.rotate = 0;
                 s.retry_at = None;
                 s.parked = false;
                 if s.want.is_some() {
-                    self.connect(i, now);
+                    self.connect(i);
                 }
             } else {
                 s.want = desired;
                 if s.parked && s.want.is_some() && !line.quiet {
-                    self.connect(i, now);
+                    s.parked = false;
+                    s.retry_at = None;
+                    self.connect(i);
                 }
             }
         }
@@ -560,6 +572,10 @@ impl RadioLive {
                 continue;
             }
             let state = s.slot.status().state;
+            if state == State::Idle {
+                changed |= self.connect(i);
+                continue;
+            }
             match state {
                 State::Playing | State::Rebuffering => {
                     let since = *s.playing_since.get_or_insert(now);
@@ -578,10 +594,7 @@ impl RadioLive {
                         s.retry_at = Some(now + Duration::from_secs_f64(RETRY_S[s.tries]));
                     }
                     Some(t) if now >= t => {
-                        s.tries += 1;
-                        s.rotate += 1;
-                        self.connect(i, now);
-                        changed = true;
+                        changed |= self.connect(i);
                     }
                     _ => {}
                 }
@@ -890,9 +903,9 @@ impl Probed {
 fn probe_one(net: &Net, url: &str, seconds: f64) -> Result<Probed, String> {
     let url = StreamUrl::parse(url).map_err(|e| e.to_string())?;
     let mut slot = Slot::default();
-    let worker = slot.connect();
     let report = Arc::new(Mutex::new(Report::default()));
-    net.spawn("radio-probe".into(), worker, vec![url], report.clone());
+    net.spawn(&mut slot, "radio-probe".into(), vec![url], report.clone())
+        .map_err(|e| e.to_string())?;
     let shared = Arc::new(Shared::default());
     {
         let mut st = lock(&shared.mix);
@@ -1117,17 +1130,31 @@ pub(crate) mod tests {
         assert!(r.slots[0].parked && r.slots[0].slot.status().state == State::Idle);
         assert!(r.state_json().contains("\"st\":\"closed\""));
         let c = r.slots[0].connects;
-        r.apply(on_line(voice, ""), t0 + Duration::from_secs_f64(HANG_CLOSE_S + 2.0));
+        let reopen = t0 + Duration::from_secs_f64(HANG_CLOSE_S + 2.0);
+        r.apply(on_line(voice, ""), reopen);
+        wait_for_connect(&mut r, 0, c + 1, reopen);
         assert!(!r.slots[0].parked && r.slots[0].connects == c + 1);
         r.stop_all(t0 + Duration::from_secs_f64(HANG_CLOSE_S + 3.0));
         assert_eq!(r.slots[0].slot.status().state, State::Idle);
     }
 
     #[cfg(feature = "radio-fixture")]
-    fn wait_playing(r: &RadioLive, slots: &[usize]) {
+    fn wait_for_connect(r: &mut RadioLive, slot: usize, count: u64, now: Instant) {
         let t = Instant::now();
+        while r.slots[slot].connects < count {
+            assert!(t.elapsed() < Duration::from_secs(10), "{}", r.state_json());
+            r.tick(now);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(feature = "radio-fixture")]
+    fn wait_playing(r: &mut RadioLive, slots: &[usize]) {
+        let t = Instant::now();
+        let now = r.last_line.unwrap();
         while !slots.iter().all(|&i| r.slots[i].slot.status().state == State::Playing) {
             assert!(t.elapsed() < Duration::from_secs(10), "{}", r.state_json());
+            r.tick(now);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1156,7 +1183,7 @@ pub(crate) mod tests {
         let a = r#"{"slot":0,"key":"rg:tone_a","urls":["http://h2.fixture.example/a.mp3"],"gain":1}"#;
         let b_warm = r#"{"slot":1,"key":"rg:tone_b","urls":["http://h3.fixture.example/b.ogg"],"gain":0,"warm":true}"#;
         r.apply(on_line(&format!("{a},{b_warm}"), ""), t0);
-        wait_playing(&r, &[0, 1]);
+        wait_playing(&mut r, &[0, 1]);
         let s = r.state_json();
         assert!(s.contains("\"key\":\"rg:tone_a\",\"st\":\"playing\",\"codec\":\"mp3\",\"sr\":44100,\"ch\":1"), "{s}");
         assert!(s.contains("\"key\":\"rg:tone_b\",\"st\":\"playing\",\"codec\":\"vorbis\",\"sr\":48000,\"ch\":2"), "{s}");
@@ -1187,7 +1214,9 @@ pub(crate) mod tests {
         assert!(before > 0.05 && after > 0.05, "a before ({before}) and b after ({after}) both heard");
         // retune slot 0: the old stream stops, a new one opens; a voice left out stops; off stops all
         let c = r.slots[0].connects;
-        r.apply(on_line(r#"{"slot":0,"key":"rg:tone_c","urls":["http://h4.fixture.example/b.ogg"],"gain":1}"#, ""), t0 + Duration::from_secs(2));
+        let retune = t0 + Duration::from_secs(2);
+        r.apply(on_line(r#"{"slot":0,"key":"rg:tone_c","urls":["http://h4.fixture.example/b.ogg"],"gain":1}"#, ""), retune);
+        wait_for_connect(&mut r, 0, c + 1, retune);
         assert_eq!(r.slots[0].connects, c + 1);
         assert!(r.slots[1].want.is_none() && r.slots[1].slot.status().state == State::Idle);
         r.apply(line(r#"{"radio":{"on":false}}"#), t0 + Duration::from_secs(3));
@@ -1207,6 +1236,7 @@ pub(crate) mod tests {
         let t = Instant::now();
         while !(r.state_json().contains("a.mp3") && lock(&r.slots[2].report).title.is_some()) {
             assert!(t.elapsed() < Duration::from_secs(10), "{}", r.state_json());
+            r.tick(t0);
             std::thread::sleep(Duration::from_millis(5));
         }
         let s = r.state_json();
@@ -1226,7 +1256,7 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let v = r#"{"slot":0,"key":"rg:healthy","urls":["http://h7.fixture.example/a.mp3"],"gain":1}"#;
         r.apply(on_line(v, ""), t0);
-        wait_playing(&r, &[0]);
+        wait_playing(&mut r, &[0]);
         r.slots[0].tries = 4; // (as after four failures in a row)
         r.tick(t0 + Duration::from_secs(1));
         assert_eq!(r.slots[0].tries, 4);
@@ -1261,6 +1291,8 @@ pub(crate) mod tests {
             now += Duration::from_secs_f64(RETRY_S[k]);
             r.apply(on_line(v, ""), now); // (the lines keep coming: not a hang)
             r.tick(now);
+            let connects = k as u64 + 2;
+            wait_for_connect(&mut r, 0, connects, now);
             assert_eq!(r.slots[0].tries, k + 1);
             let t = Instant::now();
             while !matches!(r.slots[0].slot.status().state, State::Failed(_)) {

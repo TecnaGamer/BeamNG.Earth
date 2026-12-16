@@ -1214,7 +1214,13 @@ class DriveBase(unittest.TestCase):
 
         # --- evaluation --------------------------------------------------------------------
         log = Path(self.errlog.name).read_text()
-        bad = [ln for ln in log.splitlines() if re.search(r"Traceback| ERROR | WARNING ", ln)]
+        bad = [ln for ln in log.splitlines() if re.search(r"Traceback| ERROR | WARNING ", ln)
+               and "pinned Mapterhorn list" not in ln       # (until the CDN has the release's list: the live one is read)
+               # (tq205b: a session with no start place stays pinned, the fresh user folder here has none, and the
+               # teleport's place may lie in archives the CDN's binding has no copy of yet: Server.unbound_place says
+               # so once per archive; the drive's checks are of the far field and the blocks, roads are off)
+               and not re.search(r" WARNING earthd: elevation: .* which this session cannot read \(no bound copy\)",
+                                 ln)]
         built = re.findall(r"INFO earthd: terrain \((\d+), (-?[\d.]+), (-?[\d.]+)\) z", log)
         hm_built = len(built)
         asked = set(re.findall(r"terrain_ready \((\d+), (-?[\d.]+), (-?[\d.]+)\)", log))

@@ -71,3 +71,32 @@ def places(ids=None, public_only=False, extra=()):
             raise ValueError(f"invalid or duplicate place {key}")
         by_id[key] = p
     return [by_id[i] for i in ids.split(",")] if ids else data
+
+
+def resolve_dem_cdn(cache, offline):
+    """The release string a player's server would run with (earthd.main): the switch file's "dem" -> "bngmt" release, else
+    "off". The switch is read from <cache>/cdn (online: fetched and kept there; offline: the copy on disk, however old).
+    One pin per worker process (pin_dem_cdn); a launcher that must give a warm, its offline replays and a baseline tree one
+    release can hand it to every worker as BNGE_DEM_CDN (not done: tq477 follow-up)."""
+    import cdn
+    import netfetch
+    try:
+        rel = cdn.dem_release(netfetch.Fetcher(offline=offline), str(cache))
+    except Exception:
+        rel = None
+    return rel or "off"
+
+
+def pin_dem_cdn(cache, offline):
+    """Mapterhorn's CDN release for this process, as a player's server has it (BNGE_DEM_CDN, else resolve_dem_cdn),
+    before blockworker.init makes the Dem. Without it Dem.cdn_release is None and every DEM tile of z12 or lower (the
+    anchor survey's z10) comes from the live endpoint as a stand-in kept in memory only: a warm kept nothing and the
+    offline build failed with DemUnavailable for 10/239/422 (tq477), and the world was the endpoint's, not the pinned
+    release. Returns the release or None (off)."""
+    import mtrelease
+    if "BNGE_DEM_CDN" not in os.environ:
+        os.environ["BNGE_DEM_CDN"] = resolve_dem_cdn(cache, offline)
+    env = os.environ["BNGE_DEM_CDN"].strip()
+    rel = None if env.lower() in ("", "off", "0", "none") else env
+    mtrelease.MT_CDN_RELEASE = rel if rel is not None and mtrelease.release_ok(rel) else None
+    return mtrelease.MT_CDN_RELEASE

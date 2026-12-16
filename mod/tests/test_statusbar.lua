@@ -61,4 +61,43 @@ do
   T.check(joined == long:gsub('%s+', ' '), 'nothing lost, nothing broken inside a part')
   T.check(#sb.wrap('averyveryverylongpartwithoutseparators', 50, measure) == 1, 'a part wider than the screen: its own line')
 end
+-- tq263: M.text keeps compose's text while nothing it reads changed, and follows every change
+do
+  sb.reset()
+  sb.onResult({ street = 'Main St', place = 'Town', region = 'State', country = 'Land' })
+  local a = sb.text()
+  T.check(a == sb.compose(sb.location(), nil, nil) and sb.text() == a, 'text memo: same text as compose, kept')
+  sb.onResult({ street = 'Second St' })
+  T.check(sb.text() == 'Second St  |  Town, State, Land', 'text memo: a new street shows at once')
+  sb.onResult({ place = 'City', region = 'State', country = 'Land' })
+  T.check(sb.text() == 'Second St  |  City, State, Land', 'text memo: a new place shows at once')
+  local sep = sb.SEP; sb.SEP = ' / '
+  T.check(sb.text() == 'Second St / City, State, Land', 'text memo: a new separator shows at once')
+  sb.SEP = sep
+  sb.reset()
+  T.check(sb.text() == '', 'text memo: reset empties it')
+  sb.onResult({ street = 'Third St' })
+  local show = sb.SHOW_FPS; sb.SHOW_FPS = true; sb.frame(20)
+  T.check(sb.text() == 'Third St  |  50 fps', 'text memo: the fps (not memoised) shows')
+  sb.SHOW_FPS = show
+  T.check(sb.text() == 'Third St', 'text memo: and goes again')
+  sb.reset()
+end
+-- (round 17 sweep: the memo is written only after compose returned: a compose that throws leaves the memo as it was,
+-- so the next call composes the new location, never a stale or half-written memo)
+do
+  sb.reset()
+  sb.onResult({ street = 'Main St', place = 'Town', region = 'State', country = 'Land' })
+  local a = sb.text()
+  sb.onResult({ street = 'Other St', place = 'City' })
+  -- (compose itself, SEP and the location unchanged: only a transient failure inside compose, so a memo written
+  -- before compose returned would match these inputs and hand out the old text)
+  local realConcat = table.concat
+  table.concat = function() table.concat = realConcat; error('injected failure inside compose') end
+  local ok = pcall(sb.text)
+  table.concat = realConcat
+  T.check(not ok, 'compose threw (test setup)')
+  T.check(sb.text() == sb.compose(sb.location(), nil, nil) and sb.text() ~= a, 'after a failed compose: the new text')
+  sb.reset()
+end
 T.done('test_statusbar')

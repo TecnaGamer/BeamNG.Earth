@@ -3,12 +3,13 @@
 //! where numpy has one):
 //! - deck_trim_overlaps: roadmesh.trim_overlaps' cut of each deck ribbon's edges where another deck overlaps it in plan
 //!   at another height;
+//! - deck_overlay_clamp: fit legacy deck sidewalk rows to their owning slab after those cuts;
 //! - keep_up_mask: roadmesh._keep_up's triangles facing the ribbon's way;
 //! - shared_points: roadmesh._shared's equal points (position and uv to 0.1 mm) made one.
 use crate::dm::Dm;
 
-use numpy::ndarray::Array1;
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::ndarray::{Array1, ArrayView1, ArrayView2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 fn nmax(a: f64, b: f64) -> f64 {
@@ -184,6 +185,121 @@ pub fn deck_trim_overlaps<'py>(
         tr_out.extend(tr);
     }
     Ok((Array1::from_vec(tl_out).into_pyarray(py), Array1::from_vec(tr_out).into_pyarray(py)))
+}
+
+type Point = [f64; 2];
+
+struct SlabSegment {
+    start: Point,
+    delta: Point,
+    length2: f64,
+    normal: Point,
+    // Signed lateral coordinates of the trimmed right and left edges at each end.
+    bounds: [[f64; 2]; 2],
+}
+
+impl SlabSegment {
+    fn new(a: Point, b: Point, left: [Point; 2], right: [Point; 2]) -> Option<Self> {
+        let delta = [b[0] - a[0], b[1] - a[1]];
+        let length = delta[0].dhypot(delta[1]);
+        if length == 0.0 {
+            return None;
+        }
+        let normal = [-delta[1] / length, delta[0] / length];
+        let offset = |p: Point, mid: Point| (p[0] - mid[0]) * normal[0] + (p[1] - mid[1]) * normal[1];
+        Some(Self {
+            start: a, delta, length2: delta[0] * delta[0] + delta[1] * delta[1], normal,
+            bounds: [[offset(right[0], a), offset(left[0], a)], [offset(right[1], b), offset(left[1], b)]],
+        })
+    }
+}
+
+fn clamp_overlay_row(left: Point, right: Point, segments: &[SlabSegment]) -> (Point, Point, bool) {
+    let mid = [(left[0] + right[0]) * 0.5, (left[1] + right[1]) * 0.5];
+    let mut best = f64::INFINITY;
+    let mut nearest = None;
+    for seg in segments {
+        let d = [mid[0] - seg.start[0], mid[1] - seg.start[1]];
+        let t = ((d[0] * seg.delta[0] + d[1] * seg.delta[1]) / seg.length2).clamp(0.0, 1.0);
+        let q = [seg.start[0] + t * seg.delta[0], seg.start[1] + t * seg.delta[1]];
+        let distance = (mid[0] - q[0]).dhypot(mid[1] - q[1]);
+        if distance < best {
+            nearest = Some((seg, t, q));
+            best = distance;
+        }
+    }
+    let Some((seg, t, q)) = nearest else { return (left, right, false) };
+    let bound = |i: usize| seg.bounds[0][i] + t * (seg.bounds[1][i] - seg.bounds[0][i]);
+    let (lo, hi) = (bound(0), bound(1));
+    let offset = |p: Point| (p[0] - q[0]) * seg.normal[0] + (p[1] - q[1]) * seg.normal[1];
+    let (l, r) = (offset(left), offset(right));
+    if !lo.is_finite() || !hi.is_finite() || lo > hi {
+        return (left, right, false);
+    }
+    if l.max(r) < lo || l.min(r) > hi {
+        // Empty intersection: collapse both ends at the slab boundary.
+        let s = offset(mid);
+        let delta = s.clamp(lo, hi) - s;
+        let edge = [mid[0] + delta * seg.normal[0], mid[1] + delta * seg.normal[1]];
+        return (edge, edge, false);
+    }
+    // An oblique or reversed strip stays on its own row. Preserve in-bounds coordinates bit for bit.
+    let cut = |p: Point, other: Point, s: f64, end: f64| {
+        if s >= lo && s <= hi {
+            return p;
+        }
+        let f = (s.clamp(lo, hi) - s) / (end - s);
+        [p[0] + f * (other[0] - p[0]), p[1] + f * (other[1] - p[1])]
+    };
+    let a = cut(left, right, l, r);
+    let b = cut(right, left, r, l);
+    (a, b, (a[0] - b[0]).dhypot(a[1] - b[1]) >= 0.05)
+}
+
+type OverlayClamp<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<bool>>);
+
+fn valid_slab_offsets(off: ArrayView1<'_, i64>, rows: usize) -> bool {
+    off.first() == Some(&0) && off.last() == Some(&(rows as i64))
+        && off.iter().zip(off.iter().skip(1)).all(|(a, b)| a <= b)
+}
+
+/// All overlay rows of one owning fid. Its slab may have several pieces: off indexes the original
+/// centre lines and their matching slab top edges. Never join neighbouring pieces.
+#[pyfunction]
+pub fn deck_overlay_clamp<'py>(
+    py: Python<'py>, left: PyReadonlyArray2<'py, f64>, right: PyReadonlyArray2<'py, f64>,
+    mid: PyReadonlyArray2<'py, f64>, slab_left: PyReadonlyArray2<'py, f64>, slab_right: PyReadonlyArray2<'py, f64>,
+    off: PyReadonlyArray1<'py, i64>,
+) -> PyResult<OverlayClamp<'py>> {
+    let (left, right, mid) = (left.as_array(), right.as_array(), mid.as_array());
+    let (sl, sr, off) = (slab_left.as_array(), slab_right.as_array(), off.as_array());
+    if left.ncols() != 2 || left.dim() != right.dim() || mid.ncols() != 2 ||
+        sl.dim() != mid.dim() || sr.dim() != mid.dim() || !valid_slab_offsets(off, mid.nrows()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("deck_overlay_clamp: invalid arrays or slab offsets"));
+    }
+    let point = |rows: &ArrayView2<'_, f64>, i| [rows[[i, 0]], rows[[i, 1]]];
+    let mut segments = Vec::new();
+    for piece in 1..off.len() {
+        let start = off[piece - 1] as usize;
+        let end = off[piece] as usize;
+        for j in start + 1..end {
+            let ends = |rows| [point(rows, j - 1), point(rows, j)];
+            if let Some(seg) = SlabSegment::new(point(&mid, j - 1), point(&mid, j), ends(&sl), ends(&sr)) {
+                segments.push(seg);
+            }
+        }
+    }
+    let (mut l, mut r) = (left.to_owned(), right.to_owned());
+    let mut keep = Vec::with_capacity(l.nrows());
+    for i in 0..l.nrows() {
+        let (a, b, kept) = clamp_overlay_row(point(&left, i), point(&right, i), &segments);
+        for axis in 0..2 {
+            l[[i, axis]] = a[axis];
+            r[[i, axis]] = b[axis];
+        }
+        keep.push(kept);
+    }
+    Ok((l.into_pyarray(py), r.into_pyarray(py), keep.into_pyarray(py)))
 }
 
 /// One coplanar cut (deck_trim_coplanar): a target row's cut (m in from its edge, >= 0) and its side (true: left)
@@ -453,4 +569,66 @@ pub fn shared_points<'py>(py: Python<'py>, key: PyReadonlyArray2<'py, i64>) -> P
         inv[i] = first.len() as i64 - 1;
     }
     Ok((Array1::from_vec(first).into_pyarray(py), Array1::from_vec(inv).into_pyarray(py)))
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn slab(right: [f64; 2], left: [f64; 2]) -> SlabSegment {
+        SlabSegment::new([0., 0.], [10., 0.], [[0., left[0]], [10., left[1]]],
+                         [[0., right[0]], [10., right[1]]]).unwrap()
+    }
+
+    #[test]
+    fn clamps_to_interpolated_edges_and_keeps_supported_width() {
+        let slab = [slab([-5., -3.], [6., 2.])]; // at x=5 the kept interval is [-4, 4]
+        for (left, right, want_left, want_right) in [
+            (3., 1., 3., 1.), (6., 2., 4., 2.), (-2., -6., -2., -4.),
+            (7., -7., 4., -4.), (-7., 7., -4., 4.),
+        ] {
+            assert_eq!(clamp_overlay_row([5., left], [5., right], &slab),
+                       ([5., want_left], [5., want_right], true));
+        }
+    }
+
+    #[test]
+    fn rejects_outside_and_subthreshold_rows() {
+        let slab = [slab([-5.; 2], [0.; 2])];
+        let row = |a, b| clamp_overlay_row([5., a], [5., b], &slab);
+        assert_eq!(row(2., 1.), ([5., 0.], [5., 0.], false));
+        assert!(!row(-6., -8.).2);
+        assert!(!row(0., -0.049).2);
+        assert_eq!(row(0., -0.05), ([5., 0.], [5., -0.05], true));
+    }
+
+    #[test]
+    fn first_equidistant_piece_wins() {
+        let pieces = [slab([-5.; 2], [3.; 2]), slab([-5.; 2], [5.; 2])];
+        assert_eq!(clamp_overlay_row([5., 4.], [5., 2.], &pieces), ([5., 3.], [5., 2.], true));
+    }
+
+    #[test]
+    fn rejects_nan_rows_and_bounds() {
+        let valid = slab([-5.; 2], [5.; 2]);
+        assert!(!clamp_overlay_row([f64::NAN, 2.], [5., 1.], &[valid]).2);
+        let invalid = slab([-5.; 2], [5., f64::NAN]);
+        assert!(!clamp_overlay_row([5., 2.], [5., 1.], &[invalid]).2);
+    }
+
+    #[test]
+    fn skips_zero_length_segments() {
+        let point = [1., 2.];
+        let repeated = SlabSegment::new(point, point, [point; 2], [point; 2]);
+        assert!(repeated.is_none());
+        let pieces: Vec<_> = repeated.into_iter().chain([slab([-5.; 2], [3.; 2])]).collect();
+        assert_eq!(clamp_overlay_row([5., 4.], [5., 2.], &pieces), ([5., 3.], [5., 2.], true));
+    }
+
+    #[test]
+    fn empty_offsets_and_empty_slab() {
+        assert!(!valid_slab_offsets(ArrayView1::from(&[][..]), 0));
+        assert!(valid_slab_offsets(ArrayView1::from(&[0][..]), 0));
+        assert!(!clamp_overlay_row([5., 2.], [5., 1.], &[]).2);
+    }
 }

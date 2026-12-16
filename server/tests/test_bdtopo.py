@@ -189,13 +189,16 @@ class FakeFetcher:
     def __init__(self, features, delay=0.0, fail=False):
         self.features, self.delay, self.fail, self.calls = features, delay, fail, 0
 
-    def get(self, url, kind="demand", lane=None, headers=None):
+    def get(self, url, kind="demand", lane=None, headers=None, **kw):
         import json
         self.calls += 1
         time.sleep(self.delay)
         if self.fail:
             raise IOError("offline")
-        return Res(json.dumps({"features": self.features}).encode())
+        # (the service's page: a FeatureCollection with its counts, as roadz.wfs_page wants; tq457)
+        n = len(self.features)
+        return Res(json.dumps({"type": "FeatureCollection", "features": self.features, "totalFeatures": n,
+                               "numberMatched": n, "numberReturned": n}).encode())
 
 
 class SourceTest(unittest.TestCase):

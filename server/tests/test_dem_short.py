@@ -238,15 +238,14 @@ class KeptStandInTest(unittest.TestCase):
             self.assertNotIn(k2, dem._lru_short)
 
     def test_old_mirror_generation_not_read(self):
-        """A tile in the mirror's older folder (decoded/v<DECODED_VERSION>/, where a child of a stand-in ancestor may
-        have been written as complete before 2026-11-18) is not read: the tile is made again."""
+        """Generation 2 mirrors predate the release folder. Ignore them even when they decode cleanly."""
         from unittest import mock
         key = (12, 5, 7)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(demmod, "MIRROR_MB", 100.0):
             dem = StandInDem(d)
             new = dem._mirror_path(key)
             self.assertIn(f"v{demmod.DECODED_VERSION}m{demmod.MIRROR_GEN}", new)
-            old = new.replace(f"v{demmod.DECODED_VERSION}m{demmod.MIRROR_GEN}", f"v{demmod.DECODED_VERSION}")
+            old = str(Path(d, "decoded", f"v{demmod.DECODED_VERSION}m2", *Path(new).parts[-4:]))
             with mock.patch.object(dem, "_mirror_path", lambda k: old):     # (written where the older code wrote)
                 self.assertIsNotNone(dem._mirror_put(key, np.full((T, T), 1.0, np.float32)))
                 self.assertIsNotNone(dem._mirror_get(key))                  # (the file itself reads)

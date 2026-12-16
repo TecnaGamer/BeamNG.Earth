@@ -1419,7 +1419,8 @@ class Integration(unittest.TestCase):
                 import bldhz
                 with mock.patch.object(s, "roads_geo_ok", return_value=True), mock.patch.object(s, "far_geo_ok", return_value=True), \
                      mock.patch.object(buildings, "PACK_ON", True), mock.patch.object(bldhz, "on", return_value=True):
-                    for cap, expect in [({}, False), ({"roadPatch": True}, False), ({"roadPatch": 1}, True)]:
+                    for cap, expect in [({}, False), ({"roadPatch": True, "deckPieces": True}, False),
+                                        ({"deckPieces": 1}, False), ({"roadPatch": 1}, True)]:
                         w = _Writer()
                         c = earthd.Connection(s, None, w)
                         c.dispatch({"type": "hello", "protocol": earthd.PROTOCOL, "format": 4,
@@ -1429,6 +1430,7 @@ class Integration(unittest.TestCase):
                         self.assertIsInstance(c.roads, roads.GeoTracker)
                         self.assertTrue(c.road_geo and c.far_geo and c.far_pack and c.far_hz)
                         self.assertEqual(c.road_patch, expect)
+                        self.assertEqual(c.deck_pieces, cap == {"deckPieces": 1})
                         self.assertEqual(hello.get("roadPatch"), 1 if expect else None)
             finally:
                 s.hm_pool.shutdown()

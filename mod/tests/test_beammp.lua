@@ -59,7 +59,10 @@ beammp.show = realShow
 
 -- the dialog: the game's showConfirmationDialog with three buttons; the recommended one is the default
 local d = beammp.dialog()
-T.check(d.title == beammp.TITLE and d.text == beammp.TEXT and #d.buttons == 3, 'dialog: title, text, three buttons')
+T.check(d.title == beammp.TITLE and d.text == beammp.TEXT:gsub('<br><br>', '\n\n') and #d.buttons == 3, 'dialog: title, text, three buttons')
+-- (Codex r1 P2-1 on #1484) the body goes through BeamNG's BBCode parser and is compiled as a Vue template: catalog text
+-- is shown as written (no markup reaches it), the paragraph break is a newline (BBCode turns it into one again)
+T.check(not d.text:find('[<>%[%]{}]') and d.text:find('\n\n', 1, true), 'dialog: the body carries no markup')
 local get = d.buttons[3]
 T.check(get.default == true and get.luaCallback:find("onChoice('get')", 1, true), 'the install button is the default')
 for _, b in ipairs(d.buttons) do T.check(loadstring(b.luaCallback) ~= nil, 'valid Lua callback: ' .. b.label) end

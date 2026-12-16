@@ -120,16 +120,24 @@ def build_step(p, seed, step, radius, out, code, token):
     and the corpus checks of them in out/step.json."""
     from run import build_process
     from checks import measure
+    from compare import validate_metrics
     result = out / (step + ".json")
     identity = digest([p, radius, code, degrade.env(step)])
+    tiles = out / step
     if result.is_file():
         try:
             row = read(result)
             if row.get("identity") == identity and row.get("snapshot") == token and row.get("tiles"):
-                return row
+                try:
+                    validate_metrics(row, step)
+                    return row
+                except ValueError:
+                    # measured before a check class existed (a --resume run keeps the old fingerprint): measure the
+                    # kept tiles again with the current checks, never let compare read the absent keys as 0
+                    if tiles.is_dir():
+                        return remeasure(p, row, tiles, result)
         except ValueError:
             pass
-    tiles = out / step
     shutil.rmtree(tiles, ignore_errors=True)
     with tempfile.TemporaryDirectory(prefix="deg-", dir=CACHE / "work") as d:
         work = Path(d)
@@ -153,10 +161,24 @@ def build_step(p, seed, step, radius, out, code, token):
     return row
 
 
+def remeasure(p, row, tiles, result):
+    """The corpus checks of an existing step's kept tiles again (the build itself unchanged), saved over result."""
+    from checks import measure
+    from compare import validate_metrics
+    t1 = time.monotonic()
+    measured = measure(p, tiles, ROOT / "bin/scan", ROOT / "bin/roadsys")
+    for junk in ("scan.bin", "lanes.bin", "base.bin", "audit.bin"):
+        (tiles / junk).unlink(missing_ok=True)
+    row = dict(row, tiles=measured, measure_s=round(time.monotonic() - t1, 1))
+    validate_metrics(row, "remeasured")
+    save(result, row)
+    return row
+
+
 def compare_step(p, out, step, areas):
     """degrade_metrics of step against D0: rows_STEP.npz, bld_STEP.json, cmp_STEP.json (the corpus checks' pair)."""
     import degrade_metrics as dm
-    from compare import pair
+    from compare import pair, validate_metrics
     full = dm.Build(out / "D0", p)
     deg = dm.Build(out / step, p)
     rows = dm.place_rows(full, deg, areas)
@@ -165,6 +187,9 @@ def compare_step(p, out, step, areas):
     b = dm.building_rows(full.buildings, deg.buildings, mapped)
     save(out / f"bld_{step}.json", {k: v.tolist() for k, v in b.items()})
     a, c = read(out / "D0.json"), read(out / (step + ".json"))
+    # (pair() reads an absent key as 0: a record from before a check class must not reach it, compare.record's rule)
+    validate_metrics(a, "D0")
+    validate_metrics(c, step)
     a = dict(a, code="same")
     c = dict(c, code="same")
     save(out / f"cmp_{step}.json", pair(p, a, c))

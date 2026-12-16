@@ -39,7 +39,17 @@ function M.isCliffStrip(what) return type(what) == 'string' and what:match('^cli
 -- PR #1412's cliffs (server BNE_CLIFFS): their parts join the tile loops only after hello says cliffs are on
 -- (M.configureCliffs); off, every list and loop is the one without them (no entries, no per-part matching).
 M._cliffsOn = false
-local function withCliffs(list)
+M.DECK_PIECES, M.DECK_PIECE_SET = {}, {}
+for i = 1, 48 do
+  local what = 'deckCol'..i
+  M.DECK_PIECES[i], M.DECK_PIECE_SET[what] = what, true
+end
+local function withDeckPieces(list)
+  for _, what in ipairs(M.DECK_PIECES) do list[#list+1] = what end
+  return list
+end
+local function withStreamParts(list)
+  withDeckPieces(list)
   if not M._cliffsOn then return list end
   for _, what in ipairs(M.CLIFF_WHATS) do list[#list+1] = what end
   for _, what in ipairs(M.CLIFF_STRIPS) do list[#list+1] = what end
@@ -76,6 +86,8 @@ M.enabled = true
 -- (signData) to show again at once
 M.signsEnabled = true
 M.SIGN_WHATS = { 'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn' }
+local streamedSignParts = {}
+for _, what in ipairs(M.SIGN_WHATS) do streamedSignParts[what] = true end
 -- be:reloadCollision() at most this often: every rebuild is a ~20 ms physics frame (2026-10-13, the
 -- engine's frame metrics), and while driving new sidewalk tiles arrive all the time. They arrive ~640 m
 -- ahead (11 s at 58 m/s), so a few seconds before they collide do not matter. A terrain commit rebuilds
@@ -156,6 +168,7 @@ M.KIND_SPLIT = true
 M.WALK_KIND = { road = 'roadSurf', walk = 'roadSurf', bank = 'roadSurf', walkcol = 'roadCol', bldcol = 'roadCol', railcol = 'roadCol',
   railcol2 = 'roadCol', railcol3 = 'roadCol', buscol = 'roadCol', barrier = 'roadCol', deck = 'roadDrive',
   tunnel = 'roadDrive' }
+for _, what in ipairs(M.DECK_PIECES) do M.WALK_KIND[what] = 'roadDrive' end
 M.DUE = true
 M.DUE_S = 10
 M.DUE_MIN_M = 150
@@ -164,6 +177,15 @@ M.RENDER_AFTER_M = 200
 M.URGENT_SURFACES = true
 M.URGENT_SURFACE_S = 4
 M.URGENT_SURFACE_MIN_M = 40
+-- ... and above this many queued meshes the walk loop sorts the queue once a frame by nextWalk's key instead of
+-- scanning it per pop (nextWalk is O(n) a call; a post-teleport queue holds thousands of entries, and at the
+-- governor's few meshes a frame the scans were O(n) each, every frame until it drained)
+M.WALK_SORT_MIN = 16
+-- ... once this many meshes were admitted in the frame (the selection is built when the next one is: a heapify of
+-- the keys that pick's scan recorded). 1, measured (tq507 micro-benchmark, 100 / 2,000 / 25,000 queued): a frame of
+-- 2 imports pays 0.82-0.96 of dev's queue work, 3 or more 0.17-0.73, 1 import +1-5% (the recording scan);
+-- with 2 the 2- and 3-import frames paid about dev's
+M.WALK_SORT_AFTER = 1
 -- The governor kind of a walkQ mesh (KIND_SPLIT above), and the far geotiles' parts'.
 function M.walkKind(what)
   if not M.KIND_SPLIT then return 'roadWalk' end
@@ -235,9 +257,27 @@ local parked = {}          -- walkQ entries of colliders whose tile is not near 
 local sinceCollideCheck = stopwatch.new()
 local held = {}            -- walkQ entries of colliding meshes held while the player is in their boxes
 local noteNewColliders, playerIn, releaseHeld, objectBox, logReload, extGap
+local playerNow
 local tiles = {}            -- key "a:tx_ty" -> { anchor, objs = { DecalRoad ids }, queued = n, walk = TSStatic id,
                             --   road = TSStatic id }
 local walkQ = {}            -- { key, walk = {shape, pos}, what = 'walk' | 'road' } FIFO
+-- the walk loop's once-a-frame selection over walkQ (M.update): a binary min-heap (selHeap) of the queue
+-- positions at the build, ordered by nextWalk's full-precision key (selKey, after the render/drive adjustments: the
+-- lane test), exact ties by queue position - so it pops exactly what repeated nextWalk pops. selQ holds the entry
+-- at each built position; selDueF whether it counted toward dueN (within the due reach, not behind: the DUE test).
+-- A pop removes with table.remove, so the survivors keep their queue order (a tail swap would change later frames'
+-- tie order); an entry's walkQ index is its built position less the popped positions before it (selGone: a
+-- frame's few pops). walkQ itself keeps its FIFO order (urgentWalk and the no-car fallback scan it as before).
+-- The selection is built only once the frame has admitted more than one mesh, from the keys the scan of that pick
+-- recorded (nextWalk(walkQ, true): selRecN, selRecDue) - a heapify, not a sort and not another ranking pass -
+-- so a single-import, budget-blocked or idle frame does no selection work at all. A heap, not a sort: a frame
+-- pops a handful of meshes, and a full table.sort of a 25,000-entry queue (a Lua comparator) cost more than 20
+-- linear scans (tq507 micro-benchmark). (M.update's walk loop reaches the selection's helpers through M rather
+-- than as upvalues: LuaJIT caps a function at 60 upvalues and M.update is already at the cap - one more
+-- file-scope local it references and the file fails to load, "more than 60 upvalues")
+local selQ, selKey, selDueF, selHeap, selGone = {}, {}, {}, {}, {}
+local selN, selB, selGoneN, peekI, dueN, selRecN, selRecDue = 0, 0, 0, nil, 0, 0, 0
+local selBuild, selPeek, selPop, selDue, selClear
 local createQ = {}          -- { key, chunk } FIFO
 local deleteQ = {}          -- object ids
 local loadedMaterials = false
@@ -495,9 +535,28 @@ end
 
 local function now() return os.clock() * 1000 end
 
+-- (TRACE_TAIL, tq527: one line per walk made, for a traced teleport run; off = one table-field test per walk, nothing else.
+-- The flag and the line function are fields of M, not locals: M.update already holds 60 upvalues, LuaJIT's limit, and a
+-- local more fails the module's load. On: require('beamngEarth/roads').setTraceTail(true) from run_lua,
+-- tools/teleport_time.py --trace-tail)
+M.traceTail = false
+function M.setTraceTail(on) M.traceTail = on == true end
+function M.traceWalk(what, kind, ms, lane, left)
+  log('I', 'beamngEarth', string.format('tail walk what=%s kind=%s ms=%.1f lane=%s left=%d', tostring(what), tostring(kind),
+    ms, tostring(lane), left))
+end
+
 -- a tile's track mesh is cut into "rail", "rail2", "rail3" (server railways.split_mesh: 16-bit indices); with a lean
 -- "railcol" (and its "railcol2", "railcol3") they only render
 local function isRailDrawn(what) return what == 'rail' or what == 'rail2' or what == 'rail3' end
+function M.isRailCol(what) return what == 'railcol' or what == 'railcol2' or what == 'railcol3' end
+local function hasRailCol(tbl, withShape)
+  if type(tbl) ~= 'table' then return false end
+  if not withShape then return tbl.railcol ~= nil or tbl.railcol2 ~= nil or tbl.railcol3 ~= nil end
+  return (type(tbl.railcol) == 'table' and tbl.railcol.shape ~= nil)
+    or (type(tbl.railcol2) == 'table' and tbl.railcol2.shape ~= nil)
+    or (type(tbl.railcol3) == 'table' and tbl.railcol3.shape ~= nil)
+end
 
 -- Main-thread cost of each kind of unit (n, total ms, worst ms) since the level loaded: road chunks, deletes, each
 -- mesh kind of a road tile (road, walk, bld, bldcol, deck ...), far building tiles, collision reloads. status().units
@@ -579,7 +638,7 @@ local function dropTile(key)
   if t.road then deleteQ[#deleteQ + 1] = t.road end
   if t.puddle then deleteQ[#deleteQ + 1] = t.puddle end
   if t.deck then deleteQ[#deleteQ + 1] = t.deck end
-  for _, w in ipairs(withCliffs({ 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol' })) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
+  for _, w in ipairs(withStreamParts({ 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol' })) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
   if t.wire then deleteQ[#deleteQ + 1] = t.wire end
   for _, w in ipairs(M.SIGN_WHATS) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
   if t.signs then deleteQ[#deleteQ + 1] = t.signs end
@@ -847,9 +906,7 @@ end
 
 -- collide: true ('Visible Mesh Final'), a collision type name, or false / nil (render only); bld: a building's
 -- (into the Buildings group)
-local function createWalk(walk, collide, bld)
-  require('beamngEarth/texdbg').log('shape', walk.shape)
-  local o = createObject('TSStatic')
+local function registerWalk(o, walk, collide, bld, deckPiece)
   o:setField('shapeName', 0, walk.shape)
   -- 'Visible Mesh Final' (the engine's own suggestion: 'Performance: Mesh is using visible collision ... switch the
   -- mesh to Visible Mesh Final'); the same collision (in-game rays, 2026-10-17)
@@ -858,13 +915,26 @@ local function createWalk(walk, collide, bld)
   o:setField('dynamic', 0, 'true')    -- no redraw of the cached sun shadow map for each tile (farfield.lua spawn)
   o.canSave = false
   o:setPosition(vec3(walk.pos[1], walk.pos[2], walk.pos[3]))
-  o:registerObject('')
+  local registered = o:registerObject('')
+  if deckPiece and registered == false then error('could not register ' .. walk.shape) end
   if walk.rot then        -- (a geotile's part: placed from its tile's frame, M.geoWalk)
     local r = walk.rot
     o:setPosRot(walk.pos[1], walk.pos[2], walk.pos[3], r[1], r[2], r[3], r[4])
   end
   if bld then buildingsGroup():addObject(o) else group():addObject(o) end
   return o:getID()
+end
+
+local function createWalk(walk, collide, bld, deckPiece)
+  if deckPiece and not FS:fileExists(walk.shape) then error('missing deck collider ' .. walk.shape) end
+  require('beamngEarth/texdbg').log('shape', walk.shape)
+  local o = createObject('TSStatic')
+  if not deckPiece then return registerWalk(o, walk, collide, bld) end
+  local ok, id = pcall(registerWalk, o, walk, collide, bld, true)
+  if ok and id and id ~= 0 then return id end
+  -- Registration or placement may already have added this object to the scene.
+  pcall(function() o:delete() end)
+  error(ok and ('invalid deck collider ' .. walk.shape) or id)
 end
 
 -- A custom 3dmr mesh (server/threedmr.py, tile field "b3dmr" {shape, pos, col}): already at its correct ground
@@ -1107,14 +1177,39 @@ local function geoRows(key, t, data, replacing)
   end
 end
 
+-- Previous cached manifests may have merged several short hold boxes into a
+-- single piece on a slope. Use the original deck and its local heights.
+local function discardCoarsePieces(data)
+  if data.deckCol1 and data.colliders and type(data.colliders.deck) == 'table'
+      and #data.colliders.deck > #M.DECK_PIECES then
+    for _, w in ipairs(M.DECK_PIECES) do data[w], data.colliders[w] = nil, nil end
+  end
+end
+
+local function geoRenderOnly(what, t)
+  local parts = t.parts
+  return (what == 'deck' and parts.deckCol1 ~= nil and not t.deckFallback)
+    or (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or what == 'wire' or what == 'signs'
+    or (parts.bldcol ~= nil and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
+    or (hasRailCol(parts) and isRailDrawn(what))
+end
+
+-- A swapped deck follows the same distance-parking rules as a freshly made deck.
+local function trackInstalledDeck(key, t)
+  local q = { key = key, tile = t, what = 'deck', geo = true, renderOnly = geoRenderOnly('deck', t) }
+  if not q.renderOnly then
+    t.cq = t.cq or {}
+    t.cq.deck = q
+    t.colWant.deck = true
+  end
+end
+
 -- The mesh parts of geotile t queued (each its placement's, made by update); t.exactShape[what]: its exact variant.
 local function queueGeoParts(key, t, data)
-  local lean = t.parts.bldcol ~= nil
-  local leanRail = t.parts.railcol ~= nil
   for _, what in ipairs(M.CONTENT_WHATS) do
     if t.parts[what] and not t[what] then
       local q = { key = key, what = what, tile = t, geo = true,
-        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or what == 'wire' or what == 'signs' or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol') or (leanRail and isRailDrawn(what)) }
+        renderOnly = geoRenderOnly(what, t) }
       if not q.renderOnly then t.colWant[what] = true end
       if q.renderOnly or M.collideNear(t) then walkQ[#walkQ + 1] = q else parked[#parked + 1] = q end
     end
@@ -1146,6 +1241,7 @@ function M.onGeoTile(msg, currentAnchor, a)
     lastError = 'unreadable road geotile ' .. tostring(msg.path)
     return false
   end
+  discardCoarsePieces(data)
   local key = geoKey(msg.key)
   local old = tiles[key]
   local h = msg.h or data.h
@@ -1203,7 +1299,9 @@ function M.onGeoTile(msg, currentAnchor, a)
         relief = tonumber(e.relief) or 0 }
       if sl then t.slots[what] = sl end
       if cols[what] then t.colliders[what] = cols[what] end
-      pivots, np = pivots + (tonumber(e.pivot) or 0), np + 1
+      if not M.DECK_PIECE_SET[what] then   -- count the deck once in the furniture pivot
+        pivots, np = pivots + (tonumber(e.pivot) or 0), np + 1
+      end
     else
       slotDrop(msgSlot(msg, what))
     end
@@ -1214,12 +1312,13 @@ function M.onGeoTile(msg, currentAnchor, a)
       t.exactShape[what] = sl and sl.path or path
       t.exactOf[what] = currentAnchor
       if sl then t.slots['x:' .. what] = sl end
+    else
+      slotDrop(msgSlot(msg, 'x:' .. what))
     end
   end
   if installed then
     t.deck = installed
-    t.cq = { deck = { key = key, tile = t, what = 'deck', geo = true } }
-    t.colWant.deck = true
+    trackInstalledDeck(key, t)
   end
   t.rowPivot = np > 0 and pivots / np or 0
   t.data = data
@@ -1399,7 +1498,7 @@ function M.onStageDeck(msg, currentAnchor)
   local deck = { path = msg.path, h = msg.h, anchor = currentAnchor, key = key }
   sw.decks[t] = deck
   walkQ[#walkQ + 1] = { key = key, tile = t, what = 'deck', stage = sw.gen, deckStage = deck,
-    walk = { shape = msg.path, pos = { x, y, z }, rot = pp.q } }
+    renderOnly = geoRenderOnly('deck', t), walk = { shape = msg.path, pos = { x, y, z }, rot = pp.q } }
   sw.expect, sw.skins = sw.expect + 1, sw.skins + 1
   return true
 end
@@ -1504,8 +1603,7 @@ function M.swapFinish(gen)
     slotDrop(deck.slot)
     if t.oldPart then t.oldPart.deck = nil end
     if t.oldPartSlot then slotDrop(t.oldPartSlot.deck); t.oldPartSlot.deck = nil end
-    t.cq = t.cq or {}
-    t.cq.deck = { key = deck.key, tile = t, what = 'deck', geo = true }
+    trackInstalledDeck(deck.key, t)
     t.deckFor = deck.h
   end
   for t in pairs(sw.tiles) do M.dropOldSkin(t) end       -- (deleted under the governor: hidden already)
@@ -1686,7 +1784,9 @@ function M.onExact(msg, currentAnchor)
     return false
   end
   for what, path in pairs(msg.parts) do
-    if t.parts[what] then
+    if M.DECK_PIECE_SET[what] and (t.deckFallback or not t.parts[what]) then
+      slotDrop(msgSlot(msg, what))
+    elseif t.parts[what] then
       local sl = msgSlot(msg, what)
       if t.slots['x:' .. what] then t.oldPartSlot = t.oldPartSlot or {}; t.oldPartSlot[what] = t.slots['x:' .. what] end
       t.slots['x:' .. what] = sl
@@ -1707,10 +1807,8 @@ function M.onExact(msg, currentAnchor)
         local keep = {}
         for _, q in ipairs(walkQ) do if not (q.tile == t and q.what == what) then keep[#keep + 1] = q end end
         walkQ = keep
-        local lean = t.parts.bldcol ~= nil
         local q = { key = geoKey(msg.key), what = what, tile = t, geo = true, swap = true,
-          renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or what == 'wire' or what == 'signs' or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
-            or (t.parts.railcol ~= nil and isRailDrawn(what)) }
+          renderOnly = geoRenderOnly(what, t) }
         walkQ[#walkQ + 1] = q
       end
     end
@@ -1852,10 +1950,11 @@ function M.onTile(msg, currentAnchor, a)
     lastError = 'unreadable road tile ' .. tostring(msg.path)
     return false
   end
+  discardCoarsePieces(data)
   M.loadWalkMaterials(data.walk)
   -- pooled shape files: the server's slot paths instead of the tile's own files
   local slots = {}
-  for _, what in ipairs(withCliffs({ 'road', 'deck', 'walk', 'walkcol', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'wire', 'signs', 'tunnel', 'rail', 'rail2', 'rail3',
+  for _, what in ipairs(withStreamParts({ 'road', 'deck', 'walk', 'walkcol', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'wire', 'signs', 'tunnel', 'rail', 'rail2', 'rail3',
       'railcol', 'railcol2', 'railcol3', 'barrier', 'buscol', 'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn' })) do
     local sl = msgSlot(msg, what)
     if sl then
@@ -1960,17 +2059,19 @@ function M.onTile(msg, currentAnchor, a)
   -- (railcol: the track's bed and decks without its rails and sleepers, server railways.collision_mesh; mpsteppe's, from
   -- Madderose's PR #41)
   local lean = type(data.bldcol) == 'table' and data.bldcol.shape ~= nil
+  local leanDeck = type(data.deckCol1) == 'table' and data.deckCol1.shape ~= nil
   local leanWalk = type(data.walkcol) == 'table' and data.walkcol.shape ~= nil
-  local leanRail = type(data.railcol) == 'table' and data.railcol.shape ~= nil
+  local leanRail = hasRailCol(data, true)
   -- tunnels (server roadmesh.tunnel: tubes and portals) and railway tracks (server railways.py) collide like the decks
-  for _, what in ipairs(withCliffs({ 'walk', 'deck', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3',
+  for _, what in ipairs(withStreamParts({ 'walk', 'deck', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3',
       'buscol' })) do
     local w = data[what]
     if M._cliffsOn and M.isCliffStrip(what) and not require('beamngEarth/cliffcontact').ready then w = nil end
     if type(w) == 'table' and w.shape and type(w.pos) == 'table' then
       local q = { key = key, walk = w, what = what, tile = tiles[key],
-        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol') or (leanWalk and what == 'walk')
-          or (leanRail and isRailDrawn(what)) }
+        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
+          or (leanDeck and what == 'deck') or (leanWalk and what == 'walk') or (leanRail and isRailDrawn(what)) }
+      if leanDeck and what == 'deck' then tiles[key].deckWalk = w end
       if not q.renderOnly then tiles[key].colWant[what] = true end
       if q.renderOnly or M.collideNear(tiles[key]) then walkQ[#walkQ + 1] = q else parked[#parked + 1] = q end
     end
@@ -2775,6 +2876,8 @@ local WHATS = { 'walk', 'road', 'puddle', 'deck', 'bld', 'bld2', 'bld3', 'bld4',
 
 -- hello's cliffs ({available, natural, roadCuts}; core.lua): the cliff parts join WHATS, CONTENT_WHATS and SKIN_WHATS
 -- (rebuilt in place) when cliffs are on; off (the default) the lists stay exactly the ones without cliffs.
+withDeckPieces(WHATS)
+withDeckPieces(M.CONTENT_WHATS)
 M._cliffBase = {}
 for k, list in pairs({ whats = WHATS, content = M.CONTENT_WHATS, skin = M.SKIN_WHATS }) do
   local copy = {}
@@ -2936,6 +3039,47 @@ local function releaseGhosts(player)
   if not left then ghostSince = nil end
 end
 
+-- A failed piece invalidates the split for this tile. Keep its working pieces
+-- until the whole deck passes the usual player hold at the collision rebuild.
+function M._fallbackDeck(t, key)
+  if t.deckFallback then return end
+  t.deckFallback, t.colWant.deck = true, true
+  local deck
+  for _, queue in ipairs({walkQ, held, parked}) do
+    for i = #queue, 1, -1 do
+      local q = queue[i]
+      if q.tile == t then
+        if M.DECK_PIECE_SET[q.what] then table.remove(queue, i)
+        elseif q.what == 'deck' then deck = q end
+      end
+    end
+  end
+  for _, w in ipairs(M.DECK_PIECES) do
+    t.colWant[w] = nil
+    if t.cq then t.cq[w] = nil end
+  end
+  if deck then
+    deck.renderOnly = false
+  else
+    if t.deck then
+      t.oldPart = t.oldPart or {}
+      t.oldPart.deck, t.deck = t.deck, nil
+    end
+    walkQ[#walkQ+1] = {key=key, tile=t, what='deck', geo=t.geo, walk=t.deckWalk, swap=true}
+  end
+end
+
+local function retireDeckPieces(t)
+  for _, w in ipairs(M.DECK_PIECES) do
+    if t[w] then retireFar(t[w]); t[w] = nil end
+    if t.oldPart and t.oldPart[w] then retireFar(t.oldPart[w]); t.oldPart[w] = nil end
+    if t.oldPartSlot then slotDrop(t.oldPartSlot[w]); t.oldPartSlot[w] = nil end
+    slotDrop(t.slots[w]); t.slots[w] = nil
+    slotDrop(t.slots['x:'..w]); t.slots['x:'..w] = nil
+    if t.parts then t.parts[w], t.pls[w], t.exactShape[w], t.exactOf[w] = nil, nil, nil, nil end
+  end
+end
+
 -- Once per frame (core onUpdate): deletions, then creations, within the governor's budget.
 local viewAt = nil  -- core.viewAway(): the camera's { x, y } when it is away from the car, else nil (M.nextWalk)
 local prewarmId, prewarmPath, prewarmWant = nil, nil, nil     -- (the materials' prewarm shape, below)
@@ -3023,6 +3167,12 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   step('held')
   updateCollideRange()
   step('collideRange')
+  -- (the queue's pop order kept once a frame, not scanned per pop: nextWalk is O(n) a call and its keys do not
+  -- change within the frame. The selection is built only once the frame has admitted more than one mesh - a
+  -- single-import, budget-blocked or idle frame pays its linear scans as before - and the car's position is read
+  -- inside nextWalk / playerIn when there is work, not up front. Small queues keep the per-pop scan.)
+  local sortQ = false         -- (false: the per-pop scan; true: the selection is live; 'off': not this frame)
+  local admitted = 0
   local forced = nil
   if #walkQ > 0 and sinceUrgent >= M.URGENT_EVERY_FRAMES and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
     local surface
@@ -3036,18 +3186,43 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     -- (lanes, governor.lua: a mesh within NEAR_FIRST_M of the car, or a forced one, is 'near'; the rest 'mid', which
     -- shares with the far tiles while they wait)
     local idx, key, nearest = forced, nil, nil
-    if not idx then idx, key, nearest = M.nextWalk(walkQ) end
+    if not idx and sortQ == true then
+      idx, key = M._selPeek()
+      if not idx then M._selClear(); sortQ = 'off' end      -- (walkQ changed under the selection: per-pop scans)
+    end
+    -- (the pick after WALK_SORT_AFTER admitted meshes, from a long queue: the scan records every key too, and the selection built once
+    -- that pick is admitted heapifies them instead of ranking the queue again)
+    if not idx then idx, key, nearest = M.nextWalk(walkQ, sortQ == false and admitted >= M.WALK_SORT_AFTER and #walkQ > M.WALK_SORT_MIN) end
+    if not idx then break end
     local lane = (key and key > M.NEAR_FIRST_M) and 'mid' or 'near'     -- (no car: as before, unrestricted)
     local kind = M.walkKind(walkQ[idx].what)
     -- (DUE: the queue's nearest mesh within the due reach raises the governor's target; the next one, waiting for
-    -- tokens while due work waits, keeps them from the far tiles)
-    local due = M.DUE and nearest ~= nil and nearest <= M.dueReach(lastSpeed)
+    -- tokens while due work waits, keeps them from the far tiles. Under the selection the remaining due entries
+    -- are counted and updated on every removal, forced ones included: a removed mesh no longer reserves budget
+    -- against the far tiles.)
+    local due = M.DUE and (sortQ == true and M._selDue() or (nearest ~= nil and nearest <= M.dueReach(lastSpeed)))
     if due and not dueSaid and gov.setDue then gov:setDue(true); dueSaid = true end
     if not forced and not gov:try(kind, lane) then
       if due and gov.reserve then gov:reserve(kind) end
       break
     end
-    local q = table.remove(walkQ, idx)
+    -- (the selection is built when the frame's mesh after the first WALK_SORT_AFTER is admitted: a frame that
+    -- admits fewer builds nothing. selBuild refuses a frame with no car, a non-finite car position or a NaN key -
+    -- 'off': this frame keeps the per-pop scan, as dev)
+    if sortQ == false and admitted >= M.WALK_SORT_AFTER and #walkQ > M.WALK_SORT_MIN then
+      sortQ = M._selBuild(true) or 'off'
+      if sortQ == true then
+        idx, key = M._selPeek()
+        if not idx then break end
+      end
+    end
+    local q
+    if sortQ == true then
+      q = M._selPop()
+    else
+      q = table.remove(walkQ, idx)
+    end
+    admitted = admitted + 1
     if forced then forced, sinceUrgent, M.urgentWalks = nil, 0, (M.urgentWalks or 0) + 1 end
     local t = tiles[q.key]
     if t and q.tile and q.tile ~= t then t = nil end
@@ -3078,9 +3253,10 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       loadMaterials()
       local isRoad = q.what == 'road' or q.what == 'wire' or q.renderOnly   -- render-only meshes
       -- the buildings' and sidewalks' lean meshes are a collision detail (server cdae collision_only): never drawn
-      local collide = (q.what == 'bldcol' or q.what == 'walkcol' or q.what == 'railcol' or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
-      local ok, id = pcall(createWalk, walk, staged and 'None' or collide, q.what:sub(1, 3) == 'bld')
-      if ok then slotMade(id, walk.shape, (q.what == 'deck' or q.what == 'tunnel') and t.waterguard or nil) end
+      local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
+      local ok, id = pcall(createWalk, walk, staged and 'None' or collide, q.what:sub(1, 3) == 'bld',
+        M.DECK_PIECE_SET[q.what])
+      if ok then slotMade(id, walk.shape, (q.what == 'deck' or q.what == 'tunnel' or M.DECK_PIECE_SET[q.what]) and t.waterguard or nil) end
       if ok and q.what == 'puddle' and not M.puddlesShown then          -- (dry: drawn not at all, M.setPuddles)
         local o = scenetree.findObjectById(id)
         if o then o:setHidden(true) end
@@ -3120,13 +3296,25 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
           t[q.what] = id; markTileCollider(t); newColliders[#newColliders + 1] = { id, q, objectBox(id) }
           t.colAt = t.colAt or {}; t.colAt[q.what] = now()
         end
-      elseif not ok then lastError = tostring(id) end
+      elseif not ok then
+        lastError = tostring(id)
+        if M.DECK_PIECE_SET[q.what] and not staged then
+          log('W', 'beamngEarth', 'roads: using whole deck for ' .. q.key .. ': ' .. lastError)
+          M._fallbackDeck(t, q.key)
+          -- (the fallback removes and appends queue entries mid-loop: drop the stale selection, and keep the
+          -- per-pop scan for the rest of the frame)
+          if sortQ == true then M._selClear() end
+          sortQ = 'off'
+        end
+      end
       local ms = now() - t0
       gov:charge(kind, ms, lane)
       noteUnit(tostring(q.what), ms, walk and walk.shape)
+      if M.traceTail then M.traceWalk(q.what, kind, ms, lane, #walkQ) end
       sinceChange = stopwatch.new()
     end
   end
+  if sortQ == true then M._selClear() end   -- (the frame's selection does not outlive the walk loop; no work without one)
   step('walks')
   M.stepRetiring()              -- dropped tiles' buildings whose far LOD is ready: handed over this frame (flushFar)
   updateFar(gov)                -- far buildings: only with the near meshes all made (they share the budget)
@@ -3245,26 +3433,33 @@ local function overWalk(p, outline)
   return inside
 end
 
-playerIn = function(boxes, what, t)
+M.DECK_PIECE_MARGIN_M = 0.5
+local deckFootprint = require('beamngEarth/deckfootprint')
+playerIn = function(boxes, what, t, footprints)
   -- (a drop hold: the car does not move until its ground and colliders are in, then it is set on top of them)
   if holdActive or type(boxes) ~= 'table' or #boxes == 0 then return false end
   local veh = getPlayerVehicle and getPlayerVehicle(0)
   if not veh then return false end
-  local p = colliderPosition(veh:getPosition(), t, what)
+  local pos = veh:getPosition()
+  local p = colliderPosition(pos, t, what)
   local walk = what == 'walk' or what == 'walkcol'
   local r, dz = walk and M.WALK_PLAYER_R or M.PLAYER_R, M.PLAYER_DZ
   if what == 'barrier' then r = 1.0 end -- only a car intersecting the narrow median holds its collision
   for _, b in ipairs(boxes) do
-    if p.x >= b[1] - r and p.x <= b[4] + r and p.y >= b[2] - r and p.y <= b[5] + r then
-      if what == 'deck' then
-        -- a deck: only with the car under its surface (in its slab, or under it within a car's height): driving up
-        -- onto a late deck the car was always in its box, the deck held until the car was past, and the car fell
-        -- through it (I-95, Baltimore, a Deck test drive 2026-10-20)
-        local surf = b[3] + M.DECK_BOX_BELOW_M
-        if p.z < surf - M.DECK_ON_M and p.z > surf - M.DECK_BOX_BELOW_M - dz then return true end
-      elseif p.z >= b[3] - dz and p.z <= b[6] + dz and (not walk or overWalk(p, b[7])) then
-        return true
+    local inBox = p.x >= b[1] - r and p.x <= b[4] + r and p.y >= b[2] - r and p.y <= b[5] + r
+    if what == 'deck' or M.DECK_PIECE_SET[what] then
+      -- Driving onto a late deck should make it immediately. Only hold below
+      -- the surface, in the slab or within a car's height underneath it.
+      local surf = b[3] + M.DECK_BOX_BELOW_M
+      if p.z < surf - M.DECK_ON_M and p.z > surf - M.DECK_BOX_BELOW_M - dz then
+        if M.DECK_PIECE_SET[what] and type(b[7]) == 'table' and #b[7] >= 2 then
+          if deckFootprint.overlaps(veh, p, t, what, colliderPosition, b, footprints, M.DECK_PIECE_MARGIN_M, r) then
+            return true
+          end
+        elseif inBox then return true end
       end
+    elseif inBox and p.z >= b[3] - dz and p.z <= b[6] + dz and (not walk or overWalk(p, b[7])) then
+      return true
     end
   end
   return false
@@ -3272,31 +3467,33 @@ end
 
 releaseHeld = function()
   if #held == 0 then return end
-  local keep = {}
+  local keep, footprints = {}, {}
   for _, q in ipairs(held) do
     local t = tiles[q.key]
     if t then
-      if playerIn(t.colliders[q.what], q.what, t) then keep[#keep + 1] = q else walkQ[#walkQ + 1] = q end
+      if playerIn(t.colliders[q.what], q.what, t, footprints) then keep[#keep + 1] = q else walkQ[#walkQ + 1] = q end
     end
   end
   held = keep
 end
 
 noteNewColliders = function()
-  local removed = 0
+  local removed, footprints = 0, {}
   for _, c in ipairs(newColliders) do
     local q = c[2]
     local t = tiles[q.key]
-    if t and t[q.what] == c[1] and playerIn(t.colliders[q.what], q.what, t) then
+    if t and t[q.what] == c[1] and playerIn(t.colliders[q.what], q.what, t, footprints) then
       local o = scenetree.findObjectById(c[1])
       if o then o:delete() end
       M._buildingGone(c[1])
       slotObjGone(c[1])
       t[q.what] = nil
-      held[#held + 1] = q
+      if not (t.deckFallback and M.DECK_PIECE_SET[q.what]) then held[#held + 1] = q end
       removed = removed + 1
       M.solidAround = (M.solidAround or 0) + 1
       log('I', 'beamngEarth', 'roads: a ' .. tostring(q.what) .. ' mesh around the player held until it is clear')
+    elseif t and t.deckFallback and t.deck == c[1] then
+      retireDeckPieces(t)
     end
   end
   newColliders = {}
@@ -3305,11 +3502,12 @@ end
 M._noteNewColliders = noteNewColliders
 
 -- The player's position and motion now: p (vec3) and its unit horizontal direction at FAST_MS or more, else nil.
-local function playerNow()
+playerNow = function()
   local veh = getPlayerVehicle and getPlayerVehicle(0)
   if not veh then return nil end
   return veh:getPosition(), lastDir
 end
+M._playerNow = playerNow
 
 -- The last RELOAD_LOG collision rebuilds, why and what they made solid (M.reloadLog(); diagnostics):
 -- { at = os.clock() s, why = 'urgent' | 'due' | 'deletes' | 'hold' | 'commit', v = m/s, n = colliders made since the
@@ -3347,42 +3545,255 @@ function M.reloadLog() return reloadLog end
 -- by the same distance, not after every one of them (a building's collision mesh 600 m ahead came before the sidewalk
 -- the car was about to reach: keep-up measure 2026-11-13, tools/keepup.py). false: as before.
 M.SURFACE_FIRST = true
+local function walkCentre(t, what)
+  local boxes = M.DECK_PIECE_SET[what] and t.colliders and t.colliders[what]
+  local b = boxes and boxes[1]
+  if not b then return t.cx, t.cy end
+  local x, y = (b[1]+b[4])*0.5, (b[2]+b[5])*0.5
+  local pp = t.pls and t.pls[what]
+  if pp then return pp.xf:apply(x, y, (b[3]+b[6])*0.5) end
+  return x, y
+end
+
+-- One walkQ entry's nextWalk key: k (the ranking key, after the render-only and the drive-first adjustments),
+-- rk (the key before them: `nearest`), behind. Shared by nextWalk and the walk loop's once-a-frame sort, so the
+-- two rank identically. fresh: the first entry of a scan (p, dir and viewAt fixed for the scan). Within a scan,
+-- adjacent entries of a tile share the tile's position costs (its centre's and the camera's: a pure cache, the
+-- same values recomputed); split deck colliders each have their own centre. (The memo is block-local, not a
+-- file-scope local: the main chunk's locals and M.update's upvalues are near LuaJIT's limits.)
+local walkEntryKey
+do
+  local memoKey, memoT, memoCost, memoBehind, memoCam
+  walkEntryKey = function(e, p, dir, fresh)
+    if fresh or e.key ~= memoKey then
+      memoKey, memoT = e.key, tiles[e.key]
+      memoCost, memoBehind, memoCam = nil, nil, nil
+    end
+    local t = memoT
+    local deckPiece = M.DECK_PIECE_SET[e.what]
+    local k, behind = memoCost, memoBehind
+    if deckPiece or k == nil then
+      k, behind = 1e9, false
+      if t and t.cx then
+        local cx, cy = walkCentre(t, e.what)
+        local dx, dy = cx - p.x, cy - p.y
+        if dir then       -- moving: by the way along the path ahead, sideways counting SIDE_PENALTY times (the server's
+          local along = dx * dir.x + dy * dir.y               -- roads.path_key); behind the car after all of those
+          if along < -M.TILE_M / 2 then                       -- (its centre half a tile behind: left behind)
+            k, behind = math.sqrt(dx * dx + dy * dy) * 3 + M.LEAD_MAX_M, true
+          else
+            local side = math.abs(dx * dir.y - dy * dir.x)
+            if deckPiece then k = math.sqrt(dx * dx + dy * dy) + (M.SIDE_PENALTY - 1) * side
+            else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+          end
+        else k = math.sqrt(dx * dx + dy * dy) end
+      end
+      if not deckPiece then memoCost, memoBehind = k, behind end
+    end
+    local drawn = e.renderOnly or e.what == 'wire'
+    if viewAt and drawn and t and t.cx then
+      if memoCam == nil then
+        local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
+        memoCam = math.sqrt(vx * vx + vy * vy)
+      end
+      if memoCam < k then k, behind = memoCam, false end
+    end
+    local rk = k
+    if drawn and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
+      k = k + (M.RENDER_AFTER_M or 1e6)
+    end
+    if deckPiece then
+      k = k - M.DRIVE_FIRST_M
+    elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
+      k = math.max(0, k - M.DRIVE_FIRST_M)
+    end
+    return k, rk, behind
+  end
+end
+
 -- Also returns the key, and the queue's nearest mesh (m: its key before RENDER_AFTER_M, nil for those left behind; the
--- DUE test).
-function M.nextWalk(q)
+-- DUE test). rec (the walk loop only, q = walkQ): the scan also records each entry's key and due flag for selBuild
+-- (selKey, selDueF; selRecN = #q, or -1 when a key is NaN; selRecDue = the due count).
+function M.nextWalk(q, rec)
   if #q == 0 then return 1 end
   local p = playerNow()
   if not p then return 1 end
   local dir = orderDir
   local best, bestKey, nearest = 1, math.huge, nil
+  rec = rec and q == walkQ
+  local reach, nd, bad = rec and M.dueReach(lastSpeed), 0, false
   for i, e in ipairs(q) do
-    local t = tiles[e.key]
-    local k = 1e9
-    local behind = false
-    if t and t.cx then
-      local dx, dy = t.cx - p.x, t.cy - p.y
-      k = math.sqrt(dx * dx + dy * dy)
-      if dir then         -- moving: by the way along the path ahead, sideways counting SIDE_PENALTY times (the server's
-        local along = dx * dir.x + dy * dir.y               -- roads.path_key); behind the car after all of those
-        local side = math.abs(dx * dir.y - dy * dir.x)
-        if along < -M.TILE_M / 2 then k, behind = k * 3 + M.LEAD_MAX_M, true     -- (its centre half a tile behind: left behind)
-        else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
-      end
-      if viewAt and (e.renderOnly or e.what == 'wire') then
-        local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
-        local kv = math.sqrt(vx * vx + vy * vy)
-        if kv < k then k, behind = kv, false end
-      end
-    end
-    if not behind and (not nearest or k < nearest) then nearest = k end
-    if (e.renderOnly or e.what == 'wire') and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
-      k = k + (M.RENDER_AFTER_M or 1e6)
-    end
-    if e.what == 'deck' or e.what == 'tunnel' then k = math.max(0, k - M.DRIVE_FIRST_M) end
+    local k, rk, behind = walkEntryKey(e, p, dir, i == 1)
+    if not behind and (not nearest or rk < nearest) then nearest = rk end
     if k < bestKey then best, bestKey = i, k end
+    if rec then
+      local d = not behind and rk <= reach
+      selKey[i], selDueF[i] = k, d
+      if d then nd = nd + 1 end
+      if k ~= k or rk ~= rk then bad = true end
+    end
   end
+  if rec then selRecN, selRecDue = bad and -1 or #q, nd end
   return best, bestKey, nearest
 end
+
+do
+  -- (the selection's binary min-heap: h holds queue positions, ordered by K[position], exact ties by position -
+  -- the order repeated nextWalk pops in. Keys are never NaN here: selBuild and _selOrder refuse those.)
+  local function siftDown(h, K, i, n)
+    local x = h[i]
+    local kx = K[x]
+    while true do
+      local c = i + i
+      if c > n then break end
+      local hc = h[c]
+      local kc = K[hc]
+      if c < n then
+        local hd = h[c + 1]
+        local kd = K[hd]
+        if kd < kc or (kd == kc and hd < hc) then c, hc, kc = c + 1, hd, kd end
+      end
+      if kc < kx or (kc == kx and hc < x) then h[i] = hc; i = c else break end
+    end
+    h[i] = x
+  end
+  local function heapify(h, K, n)
+    for i = 1, n do h[i] = i end
+    for i = math.floor(n / 2), 1, -1 do siftDown(h, K, i, n) end
+  end
+  local function heapPop(h, K, n)          -- removes the top; returns the new size
+    h[1] = h[n]
+    h[n] = nil
+    n = n - 1
+    if n > 1 then siftDown(h, K, 1, n) end
+    return n
+  end
+
+  -- Pure: the entries of q in the selection's pop order (what the walk loop keeps once a frame instead of
+  -- scanning per pop), the queue's nearest (min rk of the non-behind entries), and the full-precision keys
+  -- aligned with the order (keys: after the render/drive adjustments, the lane test). Exact key ties keep the
+  -- queue's order. The M.update loop's selBuild is this over walkQ, plus the removal bookkeeping. A non-finite
+  -- car position or any NaN key (a NaN car position has been seen in game): the order is the repeated nextWalk
+  -- one itself, as selBuild refuses such a frame (NaN compares false both ways: no heap order matches dev's).
+  function M._selOrder(q)
+    local p, dir = playerNow(), orderDir
+    if not p or #q == 0 then return q, nil, nil end
+    local n = #q
+    local ks = {}
+    local nearest = nil
+    local finite = p.x - p.x == 0 and p.y - p.y == 0
+    for i = 1, n do
+      local k, rk, behind = walkEntryKey(q[i], p, dir, i == 1)
+      ks[i] = k
+      if k ~= k or rk ~= rk then finite = false end
+      if not behind and (not nearest or rk < nearest) then nearest = rk end
+    end
+    local out, keys = {}, {}
+    if not finite then
+      local live = {}
+      for i = 1, n do live[i] = q[i] end
+      local _, _, nearest0 = M.nextWalk(live)
+      while #live > 0 do
+        local i, k = M.nextWalk(live)
+        out[#out + 1], keys[#keys + 1] = live[i], k
+        table.remove(live, i)
+      end
+      return out, nearest0, keys
+    end
+    local h, m = {}, n
+    heapify(h, ks, n)
+    for oi = 1, n do
+      local i = h[1]
+      out[oi], keys[oi] = q[i], ks[i]
+      m = heapPop(h, ks, m)
+    end
+    return out, nearest, keys
+  end
+
+  -- Builds the frame's selection over walkQ (called once a second mesh has been admitted). useRec: take the keys
+  -- the scan of that pick recorded (nextWalk(walkQ, true)) when they cover the queue as it is; else rank the
+  -- queue here. Returns true when built; false (nothing kept) with no car, a non-finite car position or any NaN
+  -- key: NaN compares false both ways, so no order matches dev's per-pop scan (which keeps the queue head with
+  -- its +inf start key there, the 'mid' lane); that frame keeps the per-pop scan.
+  selBuild = function(useRec)
+    local p, dir = playerNow(), orderDir
+    local n = #walkQ
+    local rec = useRec and selRecN or 0
+    selRecN = 0
+    if not p or p.x - p.x ~= 0 or p.y - p.y ~= 0 or rec == -1 or n == 0 then return false end
+    for i = n + 1, selB do selQ[i] = nil end   -- (a longer selection a frame did not finish: its tail dropped)
+    local due = 0
+    if rec == n then
+      due = selRecDue
+    else
+      local reach = M.dueReach(lastSpeed)
+      for i = 1, n do
+        local k, rk, behind = walkEntryKey(walkQ[i], p, dir, i == 1)
+        if k ~= k or rk ~= rk then return false end
+        local d = not behind and rk <= reach
+        selKey[i], selDueF[i] = k, d
+        if d then due = due + 1 end
+      end
+    end
+    for i = 1, n do selQ[i] = walkQ[i] end
+    heapify(selHeap, selKey, n)
+    selN, selB, selGoneN, peekI, dueN = n, n, 0, nil, due
+    M.selBuilt = (M.selBuilt or 0) + 1      -- (diagnostics; the tests: built at most once a frame)
+    return true
+  end
+
+  -- (the walkQ index of built position i now: i less the positions popped before it)
+  local function liveIndex(i)
+    local idx = i
+    for g = 1, selGoneN do if selGone[g] < i then idx = idx - 1 end end
+    return idx
+  end
+
+  -- The selection's next entry as a walkQ index, with its full-precision ranking key (the lane test); nil when
+  -- it is spent or walkQ no longer holds that entry there (changed under the selection: the caller drops it).
+  -- Remembers the entry for selPop.
+  selPeek = function()
+    peekI = nil
+    if selN == 0 then return nil end
+    local i = selHeap[1]
+    local idx = liveIndex(i)
+    if walkQ[idx] ~= selQ[i] then return nil end
+    peekI = i
+    return idx, selKey[i]
+  end
+
+  -- Removes the peeked entry from walkQ with table.remove (the survivors keep their queue order) and from the
+  -- heap; the DUE count follows (selDueF). Returns the entry.
+  selPop = function()
+    local i = peekI
+    peekI = nil
+    if not i or selN == 0 or selHeap[1] ~= i then return nil end
+    local idx = liveIndex(i)
+    local e = selQ[i]
+    if walkQ[idx] ~= e then return nil end
+    table.remove(walkQ, idx)
+    selN = heapPop(selHeap, selKey, selN)
+    selGoneN = selGoneN + 1
+    selGone[selGoneN] = i
+    if selDueF[i] then dueN = dueN - 1 end
+    return e
+  end
+
+  -- Are any remaining entries within the due reach? (the DUE test; updated on every removal - a forced urgent
+  -- pop happens before the selection is built, so it is simply not counted in)
+  selDue = function() return dueN > 0 end
+
+  -- Clears the frame's selection (called after a walk loop that built one, and where a mid-loop fallback
+  -- invalidates it): selQ's built slots are emptied (releasing the queue entries; a plain array loop, run only
+  -- on a frame that built), the number arrays keep their size for the next recording scan (replacing them made
+  -- every build regrow them: ~1.4 scans of a 25,000 queue, micro-benchmark). Nothing walks them with pairs().
+  selClear = function()
+    for i = 1, selB do selQ[i] = nil end
+    selN, selB, selGoneN, peekI, dueN, selRecN, selRecDue = 0, 0, 0, nil, 0, 0, 0
+  end
+end
+
+M._selBuild, M._selPeek, M._selPop, M._selDue, M._selClear = selBuild, selPeek, selPop, selDue, selClear
 
 -- The road tiles whose drawn surfaces are urgent (URGENT_SURFACES): the one under the car at p and those it reaches
 -- within URGENT_SURFACE_S along dir (a set of tile keys; geotiles and anchor tiles alike).
@@ -3418,9 +3829,10 @@ function M.urgentWalk(q, quiet)
   local best, bd = nil, math.huge
   for i, e in ipairs(q) do
     local t = tiles[e.key]
-    if e.what == 'deck' or e.what == 'tunnel' then
+    if not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel' or M.DECK_PIECE_SET[e.what]) then
       if t and t.cx and not t.ghost and (not e.tile or e.tile == t) then
-        local dx, dy = t.cx - p.x, t.cy - p.y
+        local cx, cy = walkCentre(t, e.what)
+        local dx, dy = cx - p.x, cy - p.y
         local d = math.sqrt(dx * dx + dy * dy)
         if d <= reach and d < bd and (not dir or dx * dir.x + dy * dir.y > -M.TILE_M / 2) then best, bd = i, d end
       end
@@ -3893,10 +4305,8 @@ function M.setSignsEnabled(on)
   on = on and true or false
   if M.signsEnabled == on then return false end
   M.signsEnabled = on
-  local isSign = {}
-  for _, w in ipairs(M.SIGN_WHATS) do isSign[w] = true end
   local keep = {}
-  for _, q in ipairs(walkQ) do if not isSign[q.what] then keep[#keep + 1] = q end end
+  for _, q in ipairs(walkQ) do if not streamedSignParts[q.what] then keep[#keep + 1] = q end end
   walkQ = keep
   for key, t in pairs(tiles) do
     for _, what in ipairs(M.SIGN_WHATS) do

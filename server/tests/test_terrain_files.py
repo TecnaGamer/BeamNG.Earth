@@ -198,6 +198,7 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         async def build(*args, **kwargs):
             started.set()
             await finish.wait()
+            self.s.retire_terrain(earthd.block_files(self.s.hm[key]))     # (as _hm_done: the old revision stayed cached)
             self.s.hm[key] = new
             return new
 

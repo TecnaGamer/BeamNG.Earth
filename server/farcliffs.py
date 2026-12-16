@@ -98,6 +98,8 @@ def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
             rgb = fast._ef.cliff_far_photo_field(np.asarray(im.convert('RGB')), sigma)
     except (OSError, ValueError) as e:
         log.debug('cliff colour fallback for %s: %s', texture, e)
+        import revisit
+        revisit.fault(here=True)    # (reference colours under the DDS's digest: not kept, rule K)
         return None
     return _sample_colors(rgb, uv, periodic=False)
 

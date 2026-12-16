@@ -38,12 +38,13 @@ T.check(ok, 'collectHardware without the engine APIs: ' .. tostring(hw))
 T.check(ok and hw.os == nil and hw.gpu == nil and hw.graphicsApi == nil, 'missing APIs leave fields out')
 
 -- 2) the engine APIs (field names as core/hardwareinfo.lua uses them), one of them throwing
+local cpuReads, memoryUsed = 0, 1
 Engine = {
   Platform = {
     getOSInfo = function() return { fullname = 'Linux', type = 'linux', bits = 64 } end,
-    getCPUInfo = function() return { name = 'Test CPU', coresPhysical = 6, nested = { x = 1 } } end,
+    getCPUInfo = function() cpuReads = cpuReads + 1; return { name = 'Test CPU', coresPhysical = 6, nested = { x = 1 } } end,
     getGPUInfo = function() error('no gpu api') end,
-    getMemoryInfo = function() return { osPhysAvailable = 16 * 1073741824, osPhysUsed = 1 } end,
+    getMemoryInfo = function() return { osPhysAvailable = 16 * 1073741824, osPhysUsed = memoryUsed } end,
     getVideoDriver = function() return 'x11' end,
   },
   Render = { getAdapterType = function() return 'Vulkan' end },
@@ -59,6 +60,10 @@ T.check(hw.gpu == nil, 'a throwing API is left out')
 T.check(hw.graphicsApi == 'Vulkan' and hw.videoMode.width == 1920, 'API and video mode')
 T.check(hw.settings.vsync == true and hw.settings.GraphicMeshQuality == 'High', 'settings')
 T.check(hw.game.versiond == '0.38.0.0' and hw.modVersion == '0.4.0' and hw.server.serverVersion == '1.0', 'versions')
+hw.cpu.name, memoryUsed = 'changed copy', 2
+hw = report.collectHardware()
+T.check(cpuReads == 1 and hw.cpu.name == 'Test CPU' and hw.mem.osPhysUsed == 2,
+  'static device descriptions are reused as copies while memory is sampled live')
 
 -- 3) a saved report: report.json, hardware.json, issue.md, one index line; a re-save adds no line
 beamngEarth_core.status = function() return '{ player = { lat = 39.28, lon = -76.59 }, anchorId = 3 }' end
@@ -121,6 +126,15 @@ jsonDecode = function() return { kind = 'map', title = 'Trees in the water', lat
 files[folder .. 'screenshot.jpg'] = '\255\216\255'
 local clicks = {}
 local im2 = ui_imgui
+local i18n = require('beamngEarth/i18n')
+local translate = i18n.t
+local shown = {}
+i18n.t = function(key, params, fallback)
+  if key == 'report.upload.position' then return 'Location without coordinates' end
+  if key:find('report.upload.', 1, true) == 1 then return '—' end
+  return translate(key, params, fallback)
+end
+im2.TextUnformatted = function(text) shown[#shown + 1] = text end
 
 im2.Begin = function() return true end
 im2.Button = function(name) return clicks[name] == true end
@@ -132,10 +146,52 @@ im2.CollapsingHeader1 = function() return false end
 report.openSend(folder)
 report.onUpdate()
 T.check(report.status().sendOpen and #netSent == 0 and not files[folder .. 'send.json'], 'nothing is sent before Send')
-clicks['Exact location: 39.28000, -76.59000##bngeSendLoc'] = false
-clicks['Send##bngeSendGo'] = true
+clicks['—###bngeSendGo'] = true
+report.onUpdate()
+T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report')
+T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
+  'the English privacy disclosure remains visible')
+-- (Codex r1 P2-2 on #1484 slice a) an ellipsis, a zero-width space or a Hangul filler is no more readable than the em dash
+-- (Codex r2 finding 1: nor Japanese punctuation, U+30FB x3, or a lone combining mark, U+3099)
+for _, unreadable in ipairs({'…', '\226\128\139', '\227\133\164', '\227\131\187\227\131\187\227\131\187',
+  '\227\130\153'}) do
+  i18n.t = function(key, params, fallback)
+    if key == 'report.upload.position' then return 'Location without coordinates' end
+    if key:find('report.upload.', 1, true) == 1 then return unreadable end
+    return translate(key, params, fallback)
+  end
+  shown = {}
+  clicks = { [unreadable .. '###bngeSendGo'] = true }
+  report.onUpdate()
+  T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report: ' .. unreadable)
+  T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
+    'the English privacy disclosure replaces an unreadable one: ' .. unreadable)
+end
+-- (Codex r3 finding 4 on #1484 slice a) a label translation with ImGui's '##' would hide the disclosure or the action:
+-- the English label is drawn instead; a single '#' is kept
+local labels = {}
+local button, check, before = im2.Button, im2.Checkbox, i18n.t
+im2.Button = function(name) labels[#labels + 1] = name return false end
+im2.Checkbox = function(label, p) labels[#labels + 1] = label return false end
+i18n.t = function(key, params, fallback)
+  if key == 'report.upload.position' then return '##' .. params.location end
+  if key == 'report.upload.action' then return '##Send' end
+  if key == 'report.close' then return 'Zamknij #1' end
+  return translate(key, params, fallback)
+end
+report.onUpdate()
+local drawn = '\n' .. table.concat(labels, '\n') .. '\n'
+for _, want in ipairs({'Exact location: 39.28000, -76.59000###bngeSendLoc', 'Send###bngeSendGo',
+  'Zamknij #1###bngeSendClose'}) do
+  T.check(drawn:find('\n' .. want .. '\n', 1, true) ~= nil, 'label drawn: ' .. want .. ' in ' .. drawn)
+end
+im2.Button, im2.Checkbox, i18n.t = button, check, before
+clicks = {}
+clicks['Exact location: 39.28000, -76.59000###bngeSendLoc'] = false
+clicks['Send###bngeSendGo'] = true
 report.onUpdate()
 clicks = {}
+i18n.t = translate
 local name = folder:match('([^/]+)/$')
 T.check(#netSent == 1 and netSent[1].type == 'report_send' and netSent[1].folder == name, 'Send: report_send')
 local sj = files[folder .. 'send.json'] or ''
@@ -143,5 +199,19 @@ T.check(sj:find('"exactLocation":false', 1, true) and sj:find('"screenshot":true
 report.onServerMessage({ type = 'report_status', folder = name, state = 'sent', id = 'ABCD-EFGH' })
 local st = require('beamngEarth/reportsend').status(name)
 T.check(st and st.state == 'sent' and st.id == 'ABCD-EFGH', 'the id from the server')
+
+local statusCalls, sampleCalls = 0, 0
+beamngEarth_core = {
+  status = function() statusCalls = statusCalls + 1; return '{}' end,
+  profileSample = function() sampleCalls = sampleCalls + 1; return { trees = 123 } end,
+}
+report.profiler(0)
+report.onPreRender(.016)
+local profile
+for p, data in pairs(files) do
+  if p:match('_profile_%d+/report%.json$') then profile = data end
+end
+T.check(statusCalls == 2 and sampleCalls == 1 and profile and profile:find('"trees":123', 1, true),
+  'periodic profile samples use the small snapshot while both endpoints keep detailed status')
 
 T.done('test_report')

@@ -407,8 +407,8 @@ class StartTest(Tmp):
         launcher.start_game(False, user_dir="/u/BeamNG.drive/current", steam_args=({"X": "1"}, ["gamemoderun"], ["-o"]),
                             launch=launch(self.root, "steam", "direct", False))
         argv, env = po.call_args[0][0], po.call_args[1]["env"]
-        self.assertEqual(argv, ["gamemoderun", os.path.join(self.root, GI.LINUX_GAME), "-nosteam", "-userpath",
-                                "/u/BeamNG.drive", "-o"])
+        self.assertEqual(argv, ["gamemoderun", os.path.join(self.root, GI.LINUX_GAME), "-noLoadShaderCache", "-nosteam",
+                                "-userpath", "/u/BeamNG.drive", "-o"])
         self.assertNotIn("SteamAppId", env)
         self.assertEqual(env["X"], "1")
         self.steam_lin.assert_not_called()

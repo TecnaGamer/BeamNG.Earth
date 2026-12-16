@@ -460,6 +460,15 @@ class RailTags(Shards):
                 for c in columns:
                     cols[c][i] = t.get(c)
         for c in columns:
+            prev = feats.attrs.get("osm_" + c) if c == "highway" else None
+            if prev is not None and len(prev) == len(feats):
+                # (osmtags' osm_highway, construction / proposed roads: the rail rows' value only, the roads keep theirs)
+                # (a Unicode column's .tolist(): plain str, not np.str_ scalars the road layer cache cannot give back)
+                vals = prev.tolist() if isinstance(prev, np.ndarray) and prev.dtype.kind == "U" else list(prev)
+                keep = np.empty(len(vals), object)
+                keep[:] = vals
+                keep[rail] = cols[c][rail]
+                cols[c] = keep
             feats.attrs["osm_" + c] = cols[c]
         lon0, lat0, lon1, lat1 = (float(v) for v in key.bounds())
         pad = 0.002

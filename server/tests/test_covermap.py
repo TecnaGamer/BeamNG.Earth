@@ -65,8 +65,9 @@ class CoverMapTest(unittest.TestCase):
         return cm
 
     def test_keys_by_class(self):
-        cm = self.make(["dem/mapterhorn/15/100/200.webp", "dem/aws-terrarium/15/100/200.png",   # one tile, two sources
-                        "dem/mapterhorn/16/1/2.404", "imagery/usgs/17/5/6.jpg", "imagery/eoxmap/10/1/1.jpg",
+        cm = self.make(["dem/mapterhorn/0.0.13/15/100/200.webp", "dem/aws-terrarium/15/100/200.png",   # one tile, two sources
+                        "dem/mapterhorn/16/1/3.webp", "dem/mapterhorn/0.0.14/16/1/4.webp",
+                        "dem/mapterhorn/0.0.13/16/1/2.404", "imagery/usgs/17/5/6.jpg", "imagery/eoxmap/10/1/1.jpg",
                         "imagery/usgs-ds1-full/16/1/1.png", "dem/decoded/v4/g1/12/1/1.npy", "mapdata/raw/x.blk",
                         layer_key("roads", 4700, 6250), "mapdata/v2/overture/2026-01-01.0/roads.7/14/1/1.npz",
                         "mapdata/v2/overture/" + REL + "/roads.6/14/1/1.npz", "gravity/egm.npz"])
@@ -78,9 +79,9 @@ class CoverMapTest(unittest.TestCase):
     def test_detail_from_children_and_parents(self):
         """A z12 parent covers its z14 cell whole; z16 children over a quarter of it are a partial z16; over half,
         the cell's detail is z16. Coarser grids see the same tiles as parts of their cells."""
-        keys = ["dem/mapterhorn/12/1000/1500.webp"]
-        keys += [f"dem/mapterhorn/16/{16000 + i}/{24000 + j}.webp" for i in range(2) for j in range(4)]   # half of 4000/6000
-        keys += [f"dem/mapterhorn/16/{16004 + i}/{24000 + j}.webp" for i in range(2) for j in range(2)]  # a quarter of 4001
+        keys = ["dem/mapterhorn/0.0.13/12/1000/1500.webp"]
+        keys += [f"dem/mapterhorn/0.0.13/16/{16000 + i}/{24000 + j}.webp" for i in range(2) for j in range(4)]   # half of 4000/6000
+        keys += [f"dem/mapterhorn/0.0.13/16/{16004 + i}/{24000 + j}.webp" for i in range(2) for j in range(2)]  # a quarter of 4001
         cm = self.make(keys, mapdata=False)
         cells, r = levels(cm, 14, 4000, 6000, 4002, 6000, "elevation")
         self.assertEqual((r["w"], r["h"]), (3, 1))
@@ -100,8 +101,8 @@ class CoverMapTest(unittest.TestCase):
         """404 markers: the source has nothing finer there; the summary counts the cell as resolved, the elevation
         view shows only real data."""
         x, y = 4680, 6260                          # a z14 cell near Baltimore
-        keys = [f"dem/mapterhorn/12/{x >> 2}/{y >> 2}.webp"]
-        keys += [f"dem/mapterhorn/16/{(x << 2) + i}/{(y << 2) + j}.404" for i in range(4) for j in range(4)]
+        keys = [f"dem/mapterhorn/0.0.13/12/{x >> 2}/{y >> 2}.webp"]
+        keys += [f"dem/mapterhorn/0.0.13/16/{(x << 2) + i}/{(y << 2) + j}.404" for i in range(4) for j in range(4)]
         keys += [f"imagery/usgs/16/{(x << 2) + i}/{(y << 2) + j}.jpg" for i in range(4) for j in range(4)]
         keys += [layer_key(n, x, y) for n in covermap.DRIVE_LAYERS]
         cm = self.make(keys)
@@ -195,7 +196,7 @@ class CoverMapTest(unittest.TestCase):
         c.scan()
         cm = covermap.CoverMap(c, root)
         self.assertTrue(cm.build(wait=1.0))
-        p = os.path.join(root, "dem", "mapterhorn", "16", "18740", "25070.webp")
+        p = os.path.join(root, "dem", "mapterhorn", "0.0.13", "16", "18740", "25070.webp")
         os.makedirs(os.path.dirname(p))
         with open(p, "wb") as f:
             f.write(b"x" * 100)

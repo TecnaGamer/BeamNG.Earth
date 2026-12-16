@@ -57,6 +57,7 @@ import time
 from collections import OrderedDict
 
 import fast
+import jobtrace
 import netfetch
 
 log = logging.getLogger("earthd.decisions")
@@ -608,6 +609,8 @@ class Store:
                      "rejected" if bad else "unavailable", type(e).__name__, e)
             with self._lock:
                 self._failed[(vk, bx, by)] = time.monotonic() - (0 if bad else RETRY_S - NET_RETRY_S)
+            if jobtrace.ON:     # (BNGE_JOBTRACE: refused (signature, hash, size) or unavailable; its cells' reason)
+                jobtrace.lz_block(self.WHAT, vk, bx, by, e)
             return None
         _write(path, body)
         old = os.path.dirname(path)     # (the block's older copies: a rebuild's new name replaces them)
@@ -622,6 +625,8 @@ class Store:
             self.stats["fetched"] += 1
             self.stats["bytes"] += len(body)
             self.stats["fetch_s"] += dt
+        if jobtrace.ON:
+            jobtrace.lz_block(self.WHAT, vk, bx, by, None, len(body), dt)
         log.info("%s: block %s/%s of %s: %.0f KB in %.2f s", self.WHAT, bx, by, vk, len(body) / 1e3, dt)
         return body
 

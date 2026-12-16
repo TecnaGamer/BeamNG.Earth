@@ -348,28 +348,57 @@ function M.setMarker(lat, lon)
   lat, lon = tonumber(lat), tonumber(lon)
   marker = (lat and lon) and {lat = lat, lon = lon} or nil
 end
-local pinTarget, pinGps = nil, nil
-local function drawPin(a, lat, lon, colour)
-  if not debugDrawer then return end
+local pinTarget, pinGps, pinStop, pinTextOk = nil, nil, nil, true
+-- The pins' places on the ground ({ {base, colour, number}... }), found again only when the GPS state changes
+-- (gps.stopsRev), the anchor or the clicked spot does, or every PIN_REFRESH_S (the ground streams in under them): a
+-- route with 10 stops costs no surface queries and no gps.status() per frame (tq257, Codex r250b).
+M.PIN_REFRESH_S = 2
+local pins = { list = {}, rev = nil, anchor = nil, marker = nil, at = -math.huge }
+local function pinAt(a, lat, lon, colour, number)
   local g = core_camera.getGlobalCameras()[M.CAMERA]
   local x, y, z = a:geodeticToEnu(lat, lon, (g and g.ground) or 0)
   local gz = be and be:getSurfaceHeightBelow(vec3(x, y, z + 9000))
   if gz and gz == gz and gz > z - 600 and gz < z + 9000 then z = gz end
-  local base = vec3(x, y, z)
-  local d = math.max(1, (core_camera.getPosition() - base):length())
-  local s = d * 0.012
-  debugDrawer:drawCylinder(base, base + vec3(0, 0, s * 4), s * 0.12, colour)
-  debugDrawer:drawSphere(base + vec3(0, 0, s * 4), s * 0.7, colour)
+  pins.list[#pins.list + 1] = { base = vec3(x, y, z), colour = colour, number = number }
 end
-local function drawPins(a)
+local function placePins(a)
+  local okG, gps = pcall(require, 'beamngEarth/gps')
+  local rev = okG and gps.stopsRev and gps.stopsRev() or nil
+  local now = os.clock()
+  if rev ~= nil and rev == pins.rev and a == pins.anchor and marker == pins.marker
+    and now - pins.at < M.PIN_REFRESH_S then return end
+  pins.list, pins.rev, pins.anchor, pins.marker, pins.at = {}, rev, a, marker, now
   if marker then
     pinTarget = pinTarget or ColorF(1, 0.42, 0.11, 0.95)
-    drawPin(a, marker.lat, marker.lon, pinTarget)
+    pinAt(a, marker.lat, marker.lon, pinTarget)
   end
-  local okG, gs = pcall(function() return require('beamngEarth/gps').status() end)
-  if okG and gs and gs.lat and gs.lon then
+  local gs = okG and gps.status and gps.status()
+  if gs and gs.lat and gs.lon then
     pinGps = pinGps or ColorF(0.16, 0.55, 1, 0.95)
-    drawPin(a, gs.lat, gs.lon, pinGps)
+    pinAt(a, gs.lat, gs.lon, pinGps)
+    -- the route's stops still ahead, numbered in the order driven (gps.status().waypoints is nil without any)
+    if gs.waypoints then
+      pinStop = pinStop or ColorF(1, 0.72, 0.1, 0.95)
+      for i, w in ipairs(gs.waypoints) do pinAt(a, w.lat, w.lon, pinStop, i) end
+    end
+  end
+end
+local function drawPins(a)
+  if not debugDrawer then return end
+  placePins(a)
+  if pins.list[1] == nil then return end    -- (no pins: no camera fetch per frame)
+  local cam = core_camera.getPosition()
+  for _, p in ipairs(pins.list) do
+    local base, number = p.base, p.number
+    local s = math.max(1, (cam - base):length()) * 0.012
+    if number then s = s * 0.8 end
+    debugDrawer:drawCylinder(base, base + vec3(0, 0, s * 4), s * 0.12, p.colour)
+    debugDrawer:drawSphere(base + vec3(0, 0, s * 4), s * 0.7, p.colour)
+    -- a stop's number above its pin (pcall'd: a build without drawTextAdvanced keeps the plain pins)
+    if number and pinTextOk and rawget(_G, 'String') then
+      pinTextOk = pcall(debugDrawer.drawTextAdvanced, debugDrawer, base + vec3(0, 0, s * 5.4), String(tostring(number)),
+        ColorF(1, 1, 1, 1), true, false, ColorI(150, 85, 0, 220))
+    end
   end
 end
 M._drawPins = drawPins
@@ -845,12 +874,13 @@ local function drawRoute(a, dt)
   end
 end
 
--- the screen's GPS buttons: a route to the view's target / none
-function M.gpsHere(name)
+-- the screen's GPS button: a route to the view's target (a plain destination), through the maps' one write
+-- (settings.uiMapRoute: rev, the GPS state's revision the page saw; a stale one is refused)
+function M.gpsHere(name, rev)
   local s = M.state()
   local stg = rawget(_G, 'beamngEarth_settings')
-  if not s.lat or not stg or not stg.uiMapGps then return {ok = false} end
-  return stg.uiMapGps(s.lat, s.lon, name or '')
+  if not s.lat or not stg or not stg.uiMapRoute then return {ok = false} end
+  return stg.uiMapRoute({ { s.lat, s.lon, name or '' } }, rev)
 end
 
 -- The world's origin follows the view (the user, 2026-11-07: zooming into a spot a continent away "the screen stays
@@ -889,6 +919,8 @@ local clock = 0
 -- miles up): off above SHADOW_EYE_M while the map is open, the sky's own setting back otherwise.
 M.SHADOW_EYE_M = 1600
 local shadowSaved = nil         -- the sky's castShadows while the map holds it off
+local previewSent = true        -- farfield.setPreview(true) may be on: sent since the map last closed (tq263; true at
+                                -- load, so a reloaded map3d still turns a preview left on off once)
 local function holdShadows(off)
   local sky = scenetree.findObject('sunsky')
   if not sky then shadowSaved = nil return end
@@ -905,8 +937,12 @@ end
 
 function M.onUpdate(dtReal)
   if not active then
-    holdShadows(false)
-    pcall(function() require('beamngEarth/farfield').setPreview(false) end)
+    -- (closed, the default in every level: nothing to restore makes holdShadows(false) a no-op, and setPreview(false)
+    -- once is enough as only this file turns the preview on: no engine lookup or closure a frame, tq263)
+    if shadowSaved ~= nil then holdShadows(false) end
+    if previewSent then         -- (cleared only once it worked: a failure is tried again the next frame)
+      previewSent = not pcall(function() require('beamngEarth/farfield').setPreview(false) end)
+    end
     if labels.sent ~= -1 then       -- (the map closed: the screen's labels go)
       labels.sent = -1
       hook('BngEarthMap3dLabels', {v = -1, items = {}})
@@ -919,6 +955,7 @@ function M.onUpdate(dtReal)
       local eye = gc.dist * math.sin(gc.pitch)
       holdShadows(eye > M.SHADOW_EYE_M)
       -- (each new far tile shown as it loads, not when its whole swap group has: farfield.setPreview)
+      previewSent = true
       pcall(function() require('beamngEarth/farfield').setPreview(true, eye) end)
     end
   end

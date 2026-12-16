@@ -24,6 +24,15 @@ def sw(doc):
 
 
 class Keys(unittest.TestCase):
+    def test_dem_release_is_a_safe_distinct_directory(self):
+        for rel in ("0.0.13", "1.0-RC_2"):
+            with sw({"dem": {"bngmt": {"enabled": True, "release": rel}}}):
+                self.assertEqual(cdn.dem_release(None, "x"), rel)
+        for rel in ("12", "g1", "0..1", "1/2", "1\\2", "1a" * 33, 0.13):
+            with self.subTest(rel=rel), sw({"dem": {"bngmt": {"enabled": True, "release": rel}}}):
+                with self.assertLogs(cdn.log, "WARNING"):
+                    self.assertIsNone(cdn.dem_release(None, "x"))
+
     def test_bnwt_on_for_the_matching_release(self):
         with sw({"bnwt": {"enabled": True, "release": REL}}):
             self.assertEqual(cdn.bnwt_base(None, "x", REL), cdn.CDN_BASE)

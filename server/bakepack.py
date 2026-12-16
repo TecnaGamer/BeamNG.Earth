@@ -118,8 +118,10 @@ def _matches(pack, expect):
 
 
 def find(cache_dir, key, expect):
-    """The bytes of item key from a pack whose meta has every (key, value) of expect, or None."""
-    if not cache_dir:
+    """The bytes of item key from a pack whose meta has every (key, value) of expect, or None (always in an endpoint
+    session: the packs are made on the pinned heights, round 2 #16)."""
+    import revisit
+    if not cache_dir or revisit.endpoint_session():
         return None
     for p in packs(cache_dir):
         if key in p.items and _matches(p, expect):
@@ -212,8 +214,9 @@ def sync(cache_dir, net, md, lat, lon, signature, now=None):
     import math
     import time as _t
     now = _t.monotonic() if now is None else now
-    if _sync["busy"] or now - _sync["at"] < CHECK_S or net is None or md is None:
-        return []
+    import revisit
+    if _sync["busy"] or now - _sync["at"] < CHECK_S or net is None or md is None or revisit.endpoint_session():
+        return []                   # (an endpoint session: no pack fits its heights, none fetched; round 2 #16)
     expect = _expect_for(md, signature)
     if any(v is None for v in (expect["versions"] or {}).values() if not isinstance(v, (list, dict))):
         _sync["at"] = now - CHECK_S + CHECK_RETRY_S     # (the weekly tags' versions not known yet: soon again)

@@ -54,7 +54,7 @@ def rules(mapdata=None):
     with map data, the current version of every layer (an older layer version or release is never read again)."""
     import dem as demmod
     import imagery as imagerymod
-    out = [(f"dem/{demmod.MAPTERHORN['name']}/", DEM, 0), (f"dem/{demmod.AWS['name']}/", DEM, 0)]
+    out = [(demmod.mapterhorn_cache_prefix(), DEM, 0), (f"dem/{demmod.AWS['name']}/", DEM, 0)]
     out += [(f"imagery/{name}/", IMG, 0) for name in sorted(imagerymod.SOURCES)]
     if mapdata is not None:
         import mapcells
@@ -73,12 +73,14 @@ class CoverMap:
     def __init__(self, cache, cache_dir, mapdata=None, signature=None):
         fast.require(101, "CoverIndex")
         import mapdata as mapdatamod
+        import dem as demmod
         self.cache = cache
         self.cache_dir = cache_dir
         self.signature = signature or (lambda: {})
         self.layers = [LAYER0 + i for i in range(len(mapdatamod.ALL_LAYERS))] if mapdata is not None else []
         self.drive_mask = sum(1 << mapdatamod.ALL_LAYERS.index(n) for n in DRIVE_LAYERS) if mapdata is not None else 0
         self.rules = rules(mapdata)
+        self.mt_prefix = demmod.mapterhorn_cache_prefix()
         self.idx = fast._ef.CoverIndex(self.rules)
         self.fresh = (None, -1e18)          # (the last freshened view, when)
         self.lock = threading.Lock()        # the index (a Rust object: one caller at a time)
@@ -90,7 +92,7 @@ class CoverMap:
         self.offsets = {}                   # sidecar path -> bytes read
         self.sidecar_at = -1e18
         self.caps_id = None
-        self.misses = {}                    # column key ("dem/mapterhorn/16/1") -> (ys of index lines, ys of marker files)
+        self.misses = {}                    # column key ("dem/mapterhorn/<release>/16/1") -> (ys of index lines, ys of marker files)
         self.root = os.path.abspath(cache_dir) + os.sep
         self._thread = None
 
@@ -125,6 +127,8 @@ class CoverMap:
         out = []
         for item in items:
             key, added, line = item[0], item[1], len(item) > 2
+            if key.startswith("dem/mapterhorn/") and not key.startswith(self.mt_prefix):
+                continue
             col, _, name = key.rpartition("/")
             if name == missindex.NAME:
                 lines, files = self.misses.setdefault(col, (set(), set()))
@@ -316,7 +320,7 @@ class CoverMap:
     def _caps(self):
         """Mapterhorn's deepest zoom per z6 tile into the index (once per new coverage list)."""
         import dem as demmod
-        cov = demmod._coverage.get("index")
+        cov = demmod.cached_coverage()
         if cov is None or id(cov) == self.caps_id:
             return
         with self.lock:

@@ -1,0 +1,13 @@
+[package]
+name = "satdecode"
+version = "0.1.0"
+edition = "2021"
+description = "Offline range decoding and navigation for geostationary cloud products"
+license = "MIT"
+
+[dependencies]
+miniz_oxide = "=0.8.9"
+wxsky_frames = { path = "../wxsky_frames" }
+
+[dev-dependencies]
+sha2 = "=0.10.9"

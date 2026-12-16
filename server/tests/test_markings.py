@@ -25,6 +25,10 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(markings.style(None, 10.0).centre, "line_white")
         self.assertEqual(markings.style("SE").centre_rural, (3.0, 9.0))
         self.assertEqual(markings.style("HK").centre_urban, (3.0, 5.0), "Hong Kong: one centre line module")
+        self.assertEqual(markings.style("PL").centre_rural, (4.0, 8.0))
+        self.assertEqual(markings.style("PL").centre_urban, (2.0, 4.0))
+        self.assertEqual(markings.style("PL").centre, "line_white", "Poland's permanent markings are white")
+        self.assertEqual(markings.style("PL").edge_motorway, 0.24)
 
 
 class DashTest(unittest.TestCase):
@@ -224,6 +228,55 @@ class HongKongTest(unittest.TestCase):
         self.assertEqual(self.lines(self.extras(urban=True, country="GB"), "centre"), {(0.10, 2.0): 20})
         self.assertEqual(self.lines(self.extras(14.0, "motorway", oneway=True, country="GB"), "edge"),
                          {(0.20, 118.0): 2})
+
+
+class PolandTest(unittest.TestCase):
+    LINE = np.array([[0.0, 0, 0], [118, 0, 0]])
+
+    lines = staticmethod(SwedenTest.lines)
+
+    def extras(self, width=7.0, cls="primary", urban=False, oneway=False, osm=None):
+        sp = roads.Spec(width, "paved", urban, cls, oneway)
+        return roads.extras(sp, self.LINE, 19.0, country="PL", osm=osm)
+
+    def test_a_rural_road_is_p1a_with_a_0_12_m_edge_line(self):
+        ex = self.extras()
+        self.assertEqual({(w, n) for w, _, n in self.lines(ex, "centre")}, {(0.12, 4.0)}, "P-1a: 4 + 8 m")
+        self.assertEqual(len(self.lines(ex, "centre")), 10)
+        self.assertEqual({(w, n) for w, _, n in self.lines(ex, "edge")}, {(0.12, 118.0)}, "P-7d, solid")
+
+    def test_a_town_road_is_p1b(self):
+        got = self.lines(self.extras(urban=True), "centre")
+        self.assertEqual({(w, n) for w, _, n in got}, {(0.12, 2.0)}, "P-1b: 2 + 4 m")
+        self.assertEqual(len(got), 20)
+
+    def test_a_motorway_has_a_0_24_m_edge_and_0_12_m_lane_lines(self):
+        ex = self.extras(14.0, "motorway", oneway=True)
+        self.assertEqual({(w, n) for w, _, n in self.lines(ex, "edge")}, {(0.24, 118.0)}, "P-7b")
+        lanes = self.lines(self.extras(14.0, "motorway", oneway=True), "lane")
+        self.assertEqual({(w, n) for w, _, n in lanes}, {(0.12, 4.0)})
+
+    def test_a_dual_carriageway_has_the_p7b_edge_whatever_its_class(self):
+        # (one carriageway of a divided expressway / primary: the divided-road classification, Spec.median)
+        for cls in ("trunk", "primary"):
+            sp = roads.Spec(7.0, "paved", False, cls, True, median=20.0)
+            got = self.lines(roads.extras(sp, self.LINE, 19.0, country="PL"), "edge")
+            self.assertEqual({(w, n) for w, _, n in got}, {(0.24, 118.0)}, cls)
+        one_way = self.lines(self.extras(7.0, "primary", oneway=True), "edge")
+        self.assertEqual({(w, n) for w, _, n in one_way}, {(0.12, 118.0)}, "a one-way street, not divided: P-7d")
+        hk = roads.Spec(7.0, "paved", False, "trunk", True, median=20.0)
+        got = self.lines(roads.extras(hk, self.LINE, 114.2, country="HK"), "edge")
+        self.assertEqual({w for w, _, _ in got}, {markings.style("HK").edge}, "Hong Kong's own widths kept")
+
+    def test_a_road_under_5_8_m_has_no_centre_line(self):
+        self.assertEqual(self.lines(self.extras(5.7), "centre"), [])
+        self.assertTrue(self.lines(self.extras(5.9), "centre"))
+
+    def test_no_overtaking_is_two_solid_lines(self):
+        # (P-4: two continuous 0.12 m lines at the style's double_gap)
+        osm = {"lanes:forward": "1", "lanes:backward": "1", "overtaking": "no"}
+        got = self.lines(self.extras(osm=osm), "centre")
+        self.assertEqual(sorted(got), [(0.12, -0.12, 118.0), (0.12, 0.12, 118.0)])
 
 
 class AiLanesTest(unittest.TestCase):

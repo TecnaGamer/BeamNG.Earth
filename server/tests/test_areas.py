@@ -239,7 +239,7 @@ class AreasTest(unittest.TestCase):
     def test_items_failing_every_pass_end_as_unavailable(self):
         """GitHub #917: a DEM tile no host has failed every pass, and the area stood at 99 % all night (a pass every
         half hour). After MAX_FAILED_PASSES passes in a row the area is done, the tile counted unavailable; a restart
-        keeps the note, Resume tries again."""
+        keeps the note (a done area has no Resume button: the note says to Pre-cache again)."""
         s = StubServer()
         bad = next(st[1:] for st in areas.Areas(self.tmp.name, s).steps(BOX) if st[0] == "dem")
         real = s.dem.predownload
@@ -280,7 +280,7 @@ class AreasTest(unittest.TestCase):
             self.assertIn("tiles.mapterhorn.com", m["msg"])
 
     def test_pins_and_room(self):
-        keys = ["dem/mapterhorn/16/18823/24979.webp", "dem/mapterhorn/16/1/1.webp", "mapdata/raw/x.blk"]
+        keys = ["dem/mapterhorn/0.0.13/16/18823/24979.webp", "dem/mapterhorn/0.0.13/16/1/1.webp", "mapdata/raw/x.blk"]
         s = StubServer(cap=20e9, keys=keys)
         a, _ = self.make(server=s, start=True)
         self.assertEqual(s.cache.pinned, a.pinned)
@@ -317,8 +317,8 @@ class AreasTest(unittest.TestCase):
                 areas.check_route(*bad)
         with self.assertRaisesRegex(ValueError, "square miles"):
             areas.check_route([30.0, 45.0], [-100.0, -80.0], 5000)     # ~2,400 km long, 10 km wide
-        a, s = self.make(server=StubServer(cap=20e9, keys=["dem/mapterhorn/16/18823/24979.webp",
-                                                           "dem/mapterhorn/16/1/1.webp"]), start=True)
+        a, s = self.make(server=StubServer(cap=20e9, keys=["dem/mapterhorn/0.0.13/16/18823/24979.webp",
+                                                           "dem/mapterhorn/0.0.13/16/1/1.webp"]), start=True)
         route = {"lat": lats, "lon": lons, "half": 800.0}
         box = areas.route_bounds(route)
         steps = a.steps(box, route=route)
@@ -343,9 +343,10 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(m["route"][-1], [round(lats[-1], 6), round(lons[-1], 6)])
         # pins: a key under the corridor's cells, not one far off; a DEM tile containing them (an ancestor) too
         x, y = fast._ef.corridor_tiles(lats[:1], lons[:1], 0.0, 16, 0)[0][:2]
-        self.assertEqual(a.pinned([f"dem/mapterhorn/16/{x}/{y}.webp", "dem/mapterhorn/16/1/1.webp",
-                                   f"dem/mapterhorn/10/{x >> 6}/{y >> 6}.webp", "mapdata/raw/x.blk"]),
-                         [True, False, True, False])
+        self.assertEqual(a.pinned([f"dem/mapterhorn/0.0.13/16/{x}/{y}.webp", "dem/mapterhorn/0.0.13/16/1/1.webp",
+                                   f"dem/mapterhorn/0.0.13/10/{x >> 6}/{y >> 6}.webp", f"dem/mapterhorn/16/{x}/{y}.webp",
+                                   "mapdata/raw/x.blk"]),
+                         [True, False, True, False, False])
         a.close()
         # the store keeps the route
         b, _ = self.make(server=s)
@@ -594,6 +595,8 @@ class AreasTest(unittest.TestCase):
             area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
             v = a.validity(area)
             self.assertEqual(v, a.validity(dict(area)))
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
+                self.assertNotEqual(a.validity(area), v)
             with mock.patch.dict(mapdatamod.LAYER_VERSIONS, {"roads": mapdatamod.LAYER_VERSIONS.get("roads", 0) + 1}):
                 self.assertNotEqual(a.validity(area), v)
             self.assertNotEqual(a.validity(dict(area, mode="world")), v)
@@ -850,6 +853,145 @@ class AreasTest(unittest.TestCase):
         self.assertTrue(ok)
 
 
+def _unpinned():
+    import dem as demmod
+    return demmod.Unpinned("no pinned Mapterhorn tile for 0.0.13", "https://tiles.mapterhorn.com/12/1/2.webp",
+                           "tiles.mapterhorn.com")
+
+
+def _busy():
+    return netfetch.Deferred("no spare tokens", "https://tiles.mapterhorn.com/12/1/2.webp", "tiles.mapterhorn.com")
+
+
+class UnpinnedStepTest(unittest.TestCase):
+    """GitHub #1627: a fast pre-cache stood near 80 %. dem.Unpinned (only the unversioned Mapterhorn endpoint has the
+    tile; a download ahead never reads it) is a netfetch.Deferred, and _step asked it again as a busy host's:
+    FAST_DEFER_TRIES x FAST_DEFER_S (a minute) a tile on every fast thread, every pass. Asking again at once cannot
+    change it: the step fails at once (one call a pass), the pass builds the rest and ends, the next pass asks again,
+    and after MAX_FAILED_PASSES the tiles are unavailable. A real Deferred (a busy host) still waits as before."""
+    setUp = AreasTest.setUp
+    make = AreasTest.make
+
+    def _server(self, err, n_bad=3):
+        s = StubServer()
+        steps = areas.Areas(self.tmp.name, s).steps(BOX)
+        dems = [st[1:4] for st in steps if st[0] == "dem"]
+        self.assertGreater(len(dems), n_bad)
+        bad = set(dems[::len(dems) // n_bad][:n_bad])
+        calls = {}
+        lock = threading.Lock()
+        real = s.dem.predownload
+
+        def predownload(z, x, y):
+            with lock:
+                calls[(z, x, y)] = calls.get((z, x, y), 0) + 1
+            if (z, x, y) in bad:
+                raise err()
+            return real(z, x, y)
+        s.dem.predownload = predownload
+        return s, steps, bad, calls
+
+    def _first_pass(self, s, fast):
+        if fast:
+            s.fast_precache = lambda on: None
+        a, _ = self.make(server=s, start=True)
+        ok, aid = a.add(*BOX, fast=fast)
+        self.assertTrue(ok, aid)
+        self.assertTrue(wait_for(lambda: a.areas[0].get("failedPasses", 0) == 1, 30.0), a.message())
+        return a
+
+    def _check_skipped_once(self, a, s, steps, bad, calls):
+        m = a.message()["areas"][0]
+        self.assertEqual({k: calls[k] for k in bad}, {k: 1 for k in bad}, "an Unpinned tile is asked once a pass")
+        dems = [st[1:4] for st in steps if st[0] == "dem"]
+        self.assertEqual(sorted(calls), sorted(dems), "every DEM step asked")
+        self.assertTrue(all(n == 1 for n in calls.values()))
+        self.assertEqual(m["state"], "queued")
+        self.assertEqual(m["done"], m["total"] - len(bad), "every step that can be had is done")
+        self.assertEqual(len(s.mapdata.got), sum(1 for st in steps if st[0] == "cell"))
+        self.assertIn(f"{len(bad)} items failed (tiles.mapterhorn.com unpinned (read during play only))", m["msg"])
+        self.assertTrue(all(not s.dem.has(*k) for k in bad), "a skipped tile is not marked present")
+        self.assertFalse(a.areas[0]["complete"])
+
+    def test_unpinned_is_not_retried_fast(self):
+        s, steps, bad, calls = self._server(_unpinned)
+        with mock.patch.object(areas, "FAST_DEFER_S", 0.0):     # (the old loop: 240 calls a tile at once)
+            a = self._first_pass(s, fast=True)
+        self._check_skipped_once(a, s, steps, bad, calls)
+        self.assertEqual(a.message()["fast"], "", "fast mode ends with the pass")
+
+    def test_unpinned_is_not_retried_slow(self):
+        s, steps, bad, calls = self._server(_unpinned)
+        a = self._first_pass(s, fast=False)
+        self._check_skipped_once(a, s, steps, bad, calls)
+        dems = [st[1:4] for st in steps if st[0] == "dem"]
+        self.assertEqual(s.dem.got, [k for k in dems if k not in bad], "the others in the plan's order, once each")
+
+    def test_unpinned_tiles_end_unavailable(self):
+        s, steps, bad, calls = self._server(_unpinned)
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0), mock.patch.object(areas, "FAST_DEFER_S", 0.0):
+            s.fast_precache = lambda on: None
+            a, _ = self.make(server=s, start=True)
+            a.add(*BOX, fast=True)
+            self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done", 30.0), a.message())
+        m = a.message()["areas"][0]
+        self.assertEqual({k: calls[k] for k in bad}, {k: areas.MAX_FAILED_PASSES for k in bad}, "once a pass")
+        self.assertTrue(all(n == 1 for k, n in calls.items() if k not in bad), "the others had in the first pass")
+        self.assertEqual(a.areas[0]["unavailable"], len(bad))
+        self.assertIn(f"{len(bad)} items unavailable (tiles.mapterhorn.com unpinned", m["msg"])
+        self.assertTrue(all(not s.dem.has(*k) for k in bad))
+
+    def _busy_first_pass(self, fast, tries):
+        s, steps, bad, calls = self._server(_busy)
+        with mock.patch.object(areas, "FAST_DEFER_S", 0.0):
+            a = self._first_pass(s, fast=fast)
+        self.assertEqual({k: calls[k] for k in bad}, {k: tries for k in bad}, "a busy host: asked as before")
+        m = a.message()["areas"][0]
+        self.assertEqual(m["done"], m["total"] - len(bad))
+        self.assertIn("tiles.mapterhorn.com busy", m["msg"])
+
+    def test_a_busy_host_still_waits_fast(self):
+        self._busy_first_pass(True, areas.FAST_DEFER_TRIES)
+
+    def test_a_busy_host_still_waits_slow(self):
+        self._busy_first_pass(False, areas.DEFER_TRIES)
+
+    def test_a_buildable_area_is_walked_as_before(self):
+        s = StubServer()
+        steps = areas.Areas(self.tmp.name, s).steps(BOX)
+        a, _ = self.make(server=s, start=True)
+        a.add(*BOX)
+        self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
+        m = a.message()["areas"][0]
+        self.assertEqual((m["done"], m["msg"], a.areas[0]["failedPasses"], a.areas[0]["unavailable"]),
+                         (m["total"], "", 0, 0))
+        self.assertEqual(s.dem.got, [st[1:4] for st in steps if st[0] == "dem"])
+        self.assertEqual(s.mapdata.got, [(st[1:4], st[4]) for st in steps if st[0] == "cell"])
+
+    def test_the_real_unpinned_skips_but_faults_no_build(self):
+        """dem's own: a Deferred (netfetch.FetchError faults no build for one, so a guess's never spoils a live build's
+        keep), with retry_soon False and its own reason; a busy host's Deferred keeps the old ones."""
+        import dem as demmod
+        import revisit
+        from test_dem import TileSetFetcher
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", None):
+            reader = demmod.Dem(root, fetcher=TileSetFetcher(lambda z, x, y: True))
+            with revisit.scope() as build:
+                with self.assertRaises(demmod.Unpinned) as got:
+                    reader.predownload(11, 1, 3)
+                for kind in ("prefetch", "background"):
+                    with self.assertRaises(demmod.Unpinned):
+                        reader._download(demmod.MAPTERHORN, 11, 1, 3, kind=kind)
+            self.assertTrue(build.complete, build.why_not())
+            self.assertFalse(reader.has(11, 1, 3))
+        err = got.exception
+        self.assertIsInstance(err, netfetch.Deferred)
+        self.assertIs(err.retry_soon, False)
+        self.assertEqual(areas.reason(err), "tiles.mapterhorn.com unpinned (read during play only)")
+        self.assertIsNone(getattr(_busy(), "retry_soon", None))
+        self.assertEqual(areas.reason(_busy()), "tiles.mapterhorn.com busy")
+
+
 class ProducerHooksTest(unittest.TestCase):
     """The producers' download-ahead entry points: the imagery chain for a square (lazy sources and hosts without
     offline use left out and named), a DEM tile and a map data cell layer stored without being loaded."""
@@ -877,7 +1019,9 @@ class ProducerHooksTest(unittest.TestCase):
         import dem as demmod
         from test_netfetch import fetcher
         f, _, _, tr = fetcher({"mapterhorn": [(200, {}, b"RIFF\x00\x00\x00\x00WEBPVP8 tile", 0.0)]})
-        with tempfile.TemporaryDirectory() as d:
+        # (the DEM packs off: with BNGE_DEM_CDN set the packs' index.bin was asked too, 2 calls; tq287)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE), \
+                mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", None):
             dm = demmod.Dem(d, fetcher=f)
             self.assertTrue(dm.predownload(12, 1176, 1561))
             self.assertTrue(dm.has(12, 1176, 1561))

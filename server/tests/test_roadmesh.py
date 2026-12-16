@@ -1,9 +1,11 @@
 """Road surfaces and markings as a mesh (roadmesh.py): ribbons laid on the ground, facing up, lifted by
 layer, one material per chunk material, written as a cdae."""
+import hashlib
 import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -395,6 +397,160 @@ class TrimOverlapsTest(unittest.TestCase):
             np.testing.assert_array_equal(r[1], b[1])
         width = np.hypot(*(got[0][0][0] - got[0][0][1]).T)
         self.assertLess(width.min(), 4.0)           # (the gore: cut where the ramp's line runs under the deck's)
+
+
+class DeckWalkTest(unittest.TestCase):
+    origin = (0., 0., 0.)
+
+    def setUp(self):
+        import roadsys
+        import roadsurf3
+        self.roadsys = roadsys
+        for module, name, value in ((roadsys, "STRUCTURES", False), (roadsys, "HEIGHTS", False),
+                                    (roadmesh.shells, "ON", False), (roadmesh._roadshape, "PROFILE_BUILT", False),
+                                    (roadmesh, "SURFACE_V2", False), (roadsurf3, "ON", False),
+                                    (cdae, "PACKED", False), (cdae, "COLLIDER_UNALIGN_M", .001)):
+            switch = patch.object(module, name, value)
+            switch.start()
+            self.addCleanup(switch.stop)
+
+    @staticmethod
+    def roadway(fid, y, z):
+        import roads
+
+        def ribbon(material, width, offset, height):
+            return dict(chunk(material, width, [(0, y + offset, height), (40, y + offset, height)]),
+                        fid=fid, fixed=True)
+
+        return [dict(ribbon("road_asphalt_2lane", 16., 0., z), deck=True),
+                *(ribbon(roads.DECK_WALK["m"], 3., off, z + roads.DECK_WALK_LIFT_M) for off in (6.5, -6.5))]
+
+    def skin(self, chunks, **kwargs):
+        return roadmesh.build(FRAME, chunks, slope, self.origin, **kwargs)
+
+    @staticmethod
+    def triangles(mesh, material):
+        p, t, _, mats, mi = mesh
+        return p[t[mi == mats.index(material)]]
+
+    def digest(self, mesh, collider=False):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mesh.cdae"
+            roadmesh.write(str(path), mesh, collider=collider)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_stacked_walks_supported(self):
+        import roads
+        chunks = self.roadway("low", 0., 10.) + self.roadway("high", 12., 13.)
+        walks = self.triangles(self.skin(chunks), roads.DECK_WALK["m"])
+        # All four walks survive, including the two which lose part of their width.
+        centers = walks.mean(axis=1)
+        for y0, y1 in ((-8., -5.), (5., 6.), (6., 7.), (17., 20.)):
+            self.assertTrue(((centers[:, 1] > y0) & (centers[:, 1] < y1)).any(), (y0, y1))
+        self.assert_walks_supported(walks, roadmesh.deck(chunks, self.origin))
+
+    def assert_walks_supported(self, walks, deck):
+        # Intersect a vertical ray with the up-facing slab triangles at each walk centroid.
+        self.assertGreater(len(walks), 0)
+        tops = self.triangles(deck, roadmesh.DECK_TOP)
+        a, b, c = tops.transpose(1, 0, 2)
+        normals = np.cross(b - a, c - a)
+        up = normals[:, 2] > 0.
+        a, b, c, nz = a[up], b[up], c[up], normals[up, 2]
+        for q in walks.mean(axis=1):
+            u = ((q[0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (q[1] - a[:, 1]) * (c[:, 0] - a[:, 0])) / nz
+            v = ((b[:, 0] - a[:, 0]) * (q[1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (q[0] - a[:, 0])) / nz
+            inside = (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1. + 1e-9)
+            gap = (q[2] - (a[:, 2] + u * (b[:, 2] - a[:, 2]) + v * (c[:, 2] - a[:, 2])))[inside]
+            self.assertTrue(((gap >= 0.) & (gap <= .05)).any(), (q, gap))
+
+    def test_curved_deck_walks(self):
+        import roads
+        angle = np.linspace(0., 1.2, 19)
+        centre = np.c_[25. * np.sin(angle), 25. * (1. - np.cos(angle)), np.full(len(angle), 10.)]
+        deck, left, right = self.roadway("bend", 0., 10.)
+        deck["n"] = centre
+        for walk, offset in ((left, 6.5), (right, -6.5)):
+            walk["n"] = roads.offset_polyline(centre, offset) + [0., 0., roads.DECK_WALK_LIFT_M]
+        other = dict(deck, fid="upper", n=roads.offset_polyline(centre, 12.) + [0., 0., 3.])
+        areas = []
+        for neighbours in ([], [other]):
+            walks = self.triangles(self.skin([deck, left, right], context=neighbours), left["m"])
+            self.assert_walks_supported(walks, roadmesh.deck([deck], self.origin, context=neighbours))
+            a, b, c = walks.transpose(1, 0, 2)
+            areas.append(np.cross(b - a, c - a)[:, 2].sum() / 2)
+        self.assertGreater(areas[0] - areas[1], 10., "the upper deck cuts the inside walk on the bend")
+
+    def test_one_sided_walk_on_tapered_deck(self):
+        import roads
+        from types import SimpleNamespace
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                width, dc = roads._deck_frame(SimpleNamespace(width=10.), (3., [side]))
+                deck, left, right = self.roadway("one", 0., 10.)
+                walk = left if side == 1 else right
+                deck.update(w=width, ws=[width, width - 4.], n=[[0., dc, 10.], [40., dc, 10.]])
+                walks = self.triangles(self.skin([deck, walk]), walk["m"])
+                self.assert_walks_supported(walks, roadmesh.deck([deck], self.origin))
+                x, y = walks[:, :, 0], side * walks[:, :, 1]
+                self.assertAlmostEqual(y[x == 0.].max(), 8.)
+                self.assertAlmostEqual(y[x == 40.].max(), 6. + roadmesh.PARAPET_W)
+
+    def test_walk_enters_tile_without_owner(self):
+        import roads
+        from test_roads import features
+        spec = roads.road_specs(features([[(0, 0), (60, 0)]], ["residential"]))[0]._replace(width=10.)
+        line = np.array([[-10., 0., 10.], [50., 0., 10.]])
+        box = (0., 4., 40., 20.)
+        chunks = roads._deck_chunks([("owner", spec, line, LON), ("upper", spec, line + [0., 12., 3.], LON)],
+                                    box, walks={"owner": (3., [1])})
+        local = [c for c in chunks if not c.get("ctx")]
+        ctx = [c for c in chunks if c.get("ctx")]
+        self.assertFalse(any(c.get("deck") and c["fid"] == "owner" for c in local))
+        owner = [c for c in ctx if c["fid"] == "owner"]
+        self.assertTrue(owner)
+        walks = self.triangles(self.skin(local, context=ctx, clip=box), roads.DECK_WALK["m"])
+        self.assert_walks_supported(walks, roadmesh.deck(owner, self.origin, context=ctx))
+        # Halfway from the offset deck centre (y=1.5) to the upper deck at y=12.
+        self.assertAlmostEqual(walks[:, :, 1].min(), 5.)
+        self.assertAlmostEqual(walks[:, :, 1].max(), 6.75 - roadmesh.TRIM_GAP_M + roadmesh.PARAPET_W)
+
+    def test_negative_median_reach(self):
+        deck, walk, _ = self.roadway("owner", 0., 10.)
+        deck["tdir"] = 1
+        other = dict(self.roadway("opposite", 15., 10.)[0], tdir=-1, ctx=True)
+        walks = self.triangles(self.skin([deck, walk], context=[other]), walk["m"])
+        slab = roadmesh.deck([deck], self.origin, context=[other])
+        self.assert_walks_supported(walks, slab)
+        tops = self.triangles(slab, roadmesh.DECK_TOP)
+        for tris in (tops, walks):
+            y = tris[:, :, 1][(tris[:, :, 0] > 10.) & (tris[:, :, 0] < 30.)]
+            self.assertAlmostEqual(y.max(), 7.5, msg="barrier halfway across the 1 m overlap")
+
+    def test_walk_split_by_context_on_second_slab_piece(self):
+        low, walk, _ = self.roadway("low", 0., 10.)
+        first = dict(low, n=[[0., 0., 10.], [40., 0., 10.]])
+        second = dict(low, n=[[40., 0., 10.], [80., 0., 10.]])
+        walk = dict(walk, n=[[0., 6.5, 10.03], [80., 6.5, 10.03]])
+        neighbor = dict(low, fid="high", n=[[50., 6., 13.], [55., 6., 13.]])
+        p, t, _, mats, mi = roadmesh.build(FRAME, [first, walk, second], slope, self.origin, context=[neighbor])
+        x = p[t[mi == mats.index(walk["m"])], 0]
+        self.assertTrue((x.max(axis=1) <= 40.).any())
+        self.assertTrue((x.min(axis=1) >= 65.).any())
+        self.assertTrue(((x.max(axis=1) < 50.) | (x.min(axis=1) > 55.)).all(),
+                        "no triangle may bridge the dropped rows on the second piece")
+
+    def test_single_deck_skin_bytes(self):
+        # Plain CDAE hashes captured on 8eceb7858 with the same chunks and writer.
+        self.assertEqual(self.digest(self.skin(self.roadway("low", 0., 10.))), "71077b7e4879a80a4eb265f24afc4bf37c7775c686b168d2cc744e76c505c110")
+
+    def test_surface_skin_and_slab_bytes(self):
+        # Surface can retain fallback decks. They exercise the explicit gate even with visible walks.
+        chunks = self.roadway("low", 0., 10.) + self.roadway("high", 12., 13.)
+        chunks.extend(dict(c, rs_hide=True) for c in self.roadway("hidden", 6., 11.))
+        with patch.multiple(self.roadsys, MODE="surface", STRUCTURES=True, SURFACE=True, HEIGHTS=True):
+            self.assertEqual(self.digest(self.skin(chunks)), "a902a5209de5febeb9c1ceff473780f8271b065bb74de30b9cd5a7f22fd8a004")
+            self.assertEqual(self.digest(roadmesh.deck(chunks, self.origin), collider=True), "cfaa6569d15165bf53a5d87652eaafb33e29e65e08cd9b9c7dfe0e5703dbbf87")
 
 
 class MedianGapTest(unittest.TestCase):

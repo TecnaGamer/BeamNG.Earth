@@ -428,4 +428,45 @@ do
     'Generated rain: own cabin and open-shelter loops')
 end
 
+-- tq263: the expiry scan runs only when the tiles or the anchor changed or a ghost's time ran out; each still expires.
+do
+  amb.clear()
+  clock = 1000
+  amb.onTile(7, '0_0', { biome = { 0, 0 }, audio = {} })
+  amb.update(7); amb.update(7)
+  T.check(amb.status().tiles == 1, 'expiry gate: the current anchor\'s tile stays')
+  amb.onTile(6, '1_0', { biome = { 0, 0 }, audio = {} })      -- (a late message for the old anchor: goes next update)
+  amb.update(7)
+  T.check(amb.status().tiles == 1, 'expiry gate: a tile added for another anchor goes at once')
+  amb.update(8)
+  T.check(amb.status().tiles == 0, 'expiry gate: an anchor change without a tile change still expires')
+  amb.onTile(8, '0_0', { biome = { 0, 0 }, audio = {} })
+  amb.transform({ apply = function(_, x, y, z) return x, y, z end })   -- (a ghost from clock 1000)
+  amb.onTile(9, '5_5', { biome = { 0, 0 }, audio = {} })
+  clock = 1000 + amb.GHOST_MAX_S
+  amb.update(9)
+  T.check(amb.status().tiles == 2, 'expiry gate: a ghost at exactly GHOST_MAX_S stays')
+  clock = 1000 + amb.GHOST_MAX_S + 0.001
+  amb.update(9)
+  T.check(amb.status().tiles == 1, 'expiry gate: the ghost goes once past GHOST_MAX_S with nothing else changed')
+end
+
+-- tq263 r263a: a rebase cut short by an error (a ghost stamped on one tile, the next tile's mapping throws) still bumps
+-- tilesVer first: the stamped ghost expires on time instead of never (ghostDue stayed math.huge with tilesVer equal).
+do
+  amb.clear()
+  clock = 2000
+  amb.onTile(7, '0_0', { biome = { 0, 0 }, audio = {} })
+  amb.onTile(7, '1_0', { biome = { 0, 0 }, audio = {} })
+  amb.update(7); amb.update(7)
+  local calls = 0
+  local bad = { apply = function(_, x, y, z) calls = calls + 1; if calls == 2 then error('injected mapping failure') end; return x, y, z end }
+  T.check(not pcall(amb.transform, bad), 'failing mapping: transform threw (test setup)')
+  amb.update(7)
+  T.check(amb.status().tiles == 2, 'partial rebase: both tiles kept before GHOST_MAX_S')
+  clock = 2000 + amb.GHOST_MAX_S + 0.001
+  amb.update(7)
+  T.check(amb.status().tiles == 1, 'partial rebase: the ghost stamped before the error still expires')
+end
+
 T.done('test_ambience')

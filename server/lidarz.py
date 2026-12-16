@@ -1,7 +1,7 @@
 """The lidar road heights as a prebuilt input on the project's CDN ("lidarz", the user's go 2026-11-15; work plan
 .claude/work/expo-7s-nyc-2026-11-15.md step 0a): what roadz.RoadZ._lidar measures in the USGS 3DEP point clouds for a
 z14 map cell (its decks', elevated stretches' and approaches' lines, the stretches' answers: a Lines with .gaps, kept
-on disk as roadz/v<VERSION>/lidar/<z>/<x>/<y>.npz + .gaps.json), built once by the project's own machine
+on disk as roadz/v<VERSION>/<DEM key>/lidar/<z>/<x>/<y>.npz + .gaps.json), built once by the project's own machine
 (tools/build_lidarz.py, the server's own roadz code) and signed with the decision archives' key. A cold Manhattan read
 698 MB of EPT nodes in 2,538 requests for ~2 MB of answers, and its first plans were made without them (the rule) and
 made again once they came: with the product the answers are a few block reads.
@@ -30,7 +30,7 @@ change while it runs, and a cell is checked when it is read from disk into it.
 The key (staleness: nothing measured under other rules or another DEM may stand in). The version key (lkey: sha256
 of lkey_doc) holds this product's layout (FORMAT), roadz.VERSION (the local cells' folder: any change of what the lidar
 read gives bumps it), the roadz kernels' versions, every roadz constant the measuring reads (params), the ground
-stretches' switch (roads.LIDAR_GAPS_ON) and the DEM's decoding (dem.DECODED_VERSION) and sampling zoom. Not the
+stretches' switch (roads.LIDAR_GAPS_ON), the DEM's source identity and the sampling zoom. Not the
 Overture release, the weekly datasets or the server's version: each item's key holds the digest of the inputs this
 server's own map gives the cell (lz_inputs_digest), so a new map release misses exactly the cells whose bridges or
 candidates changed, and a server update keeps the product unless roadz.VERSION changes.
@@ -53,6 +53,7 @@ import numpy as np
 
 import decisions
 import fast
+import jobtrace
 import mapcells
 
 log = logging.getLogger("earthd.lidarz")
@@ -91,7 +92,8 @@ def lkey_doc():
     import roadz
     return {"lz": FORMAT, "roadz": roadz.VERSION, "native": [roadz.NATIVE, roadz.GAP_NATIVE],
             "params": {k: getattr(roadz, k) for k in PARAMS}, "gaps": bool(roads.LIDAR_GAPS_ON),
-            "dem": [dem.DECODED_VERSION, roadz.DEM_ZOOM], "cell": int(fast._ef.LZ_CELL_FORMAT)}
+            "dem": [dem.DECODED_VERSION, roadz.DEM_ZOOM, dem.SOURCE_ID, dem.source_cache_id()],
+            "cell": int(fast._ef.LZ_CELL_FORMAT)}
 
 
 def lkey():
@@ -126,13 +128,14 @@ def inputs_digest(key, parts, cands, names):
                                            [str(n) for n in names]))
 
 
-def measure(rz, key):
+def measure(rz, key, inputs=None):
     """The builder's: (Lines with .gaps, calls, samples (m, 2) lat / lon, dem digest) of cell key measured from the
-    point clouds (rz._lidar), with every DEM read it made (roadz._tl.dem_log) and the digest of what it read."""
+    point clouds (rz._lidar), with every DEM read it made (roadz._tl.dem_log) and the digest of what it read. inputs:
+    the (parts, cands, names) measured along (rz.lidar_inputs(key) as the caller read it; None: read in rz._lidar)."""
     import roadz
     log_ = roadz._tl.dem_log = []
     try:
-        got = rz._lidar(key)
+        got = rz._lidar(key) if inputs is None else rz._lidar(key, inputs=inputs)
     finally:
         roadz._tl.dem_log = None
     calls = [len(la) for la, _lo, _v in log_]
@@ -180,13 +183,32 @@ def decode(buf):
     return got, bytes(dem), [int(c) for c in calls], np.asarray(samples, np.float64)
 
 
-def record_for(rz, key):
-    """The builder's: (Lines, record, item key) of cell key, or None (nothing a server would read there)."""
-    parts, cands, names = rz.lidar_inputs(key)
+class Refused(RuntimeError):
+    """The builder's: a cell whose inputs or measuring read something short (a fault: a short, stand-in or stale road
+    or DEM read, a point-cloud read that failed), so its record would be a short one under its key: none is made."""
+
+
+def thread_faults():
+    """This thread's fault counts (revisit.thread_faults, thread_lidar_faults): record_for's since."""
+    import revisit
+    return revisit.thread_faults(), revisit.thread_lidar_faults()
+
+
+def record_for(rz, key, inputs=None, since=None):
+    """The builder's: (Lines, record, item key) of cell key, or None (nothing a server would read there). inputs: the
+    (parts, cands, names) of rz.lidar_inputs(key) the caller read (None: read here, once); the record is keyed by and
+    measured along exactly these (the roads are not read again for the measuring). since: this thread's fault counts
+    (thread_faults) from before the caller read inputs (None: from now, before this call's own read). Refused when
+    they moved by the end of the measuring: something it keyed or measured was read short."""
+    f0 = thread_faults() if since is None else since
+    parts, cands, names = rz.lidar_inputs(key) if inputs is None else inputs
     if not parts or not names:
         return None
     ikey = item_key((int(key[0]), int(key[1]), int(key[2])), inputs_digest(key, parts, cands, names))
-    got, calls, samples, dem = measure(rz, key)
+    got, calls, samples, dem = measure(rz, key, (parts, cands, names))
+    f1 = thread_faults()
+    if f1 != f0:
+        raise Refused(f"cell {key}: its inputs or measuring read something short (faults {f0} -> {f1}): no record")
     return got, encode(got, dem, calls, samples), ikey
 
 
@@ -232,23 +254,34 @@ def kept_ok(rz, key, lines):
     """May a CDN cell kept on disk (its lines as loaded, with their identity lines.lidarz) stand for cell key now? The
     product on, the same lkey, the same inputs from this server's map, the same DEM heights where the builder read
     them, and the record's lines those on disk. Never raises."""
+    why = _kept_why(rz, key, lines)
+    if jobtrace.ON:         # (BNGE_JOBTRACE: why, in this cell's "lidar" record)
+        jobtrace.lz_note(kept=why)
+    return why == "kept"
+
+
+def _kept_why(rz, key, lines):
+    """kept_ok's checks in their order: "kept", or the first that failed (off, refused_lkey, no_inputs,
+    refused_inputs, refused_lines, refused_dem, error). The DEM replay runs only past the lines, as before."""
     try:
         if not enabled():
-            return False
+            return "off"
         vk, ikey, rec = lines.lidarz
         if vk != lkey()[0]:
-            return False
+            return "refused_lkey"
         parts, cands, names = rz.lidar_inputs(key)
         if not parts or not names:
-            return False
+            return "no_inputs"
         k = (int(key[0]), int(key[1]), int(key[2]))
         if ikey != item_key(k, inputs_digest(key, parts, cands, names)):
-            return False
+            return "refused_inputs"
         got, dem, calls, samples = decode(rec)
-        return same_lines(got, lines) and dem_replay(rz, calls, samples) == dem
+        if not same_lines(got, lines):
+            return "refused_lines"
+        return "kept" if dem_replay(rz, calls, samples) == dem else "refused_dem"
     except Exception as e:
         log.info("lidarz: kept cell %s: %s: %s", key, type(e).__name__, e)
-        return False
+        return "error"
 
 
 class Store(decisions.Store):
@@ -277,18 +310,25 @@ class Store(decisions.Store):
         got = self.block(vk, vkb, bx, by, fetch)
         if got is None:
             self._count("misses")
+            if jobtrace.ON:     # (BNGE_JOBTRACE: why there is no block, its last download's refusal if any)
+                jobtrace.lz_note(cdn=jobtrace.lz_block_why(self.WHAT, vk, bx, by))
             return None
         ks = self.keys(vk, bx, by, got)
         if ikey not in ks:
             if any(base_key(k) == base_key(ikey) for k in ks):
                 self._count("stale")        # (built from other inputs: another map's bridges or candidates)
             self._count("misses")
+            if jobtrace.ON:     # (BNGE_JOBTRACE: the block has no section for this cell, or one of other inputs)
+                jobtrace.lz_note(cdn="item_other_inputs" if any(base_key(k) == base_key(ikey) for k in ks)
+                                 else "item_absent")
             return None
         try:
             return fast._ef.dec_block_item(got[1], ikey, domain=self.DOMAIN)
         except ValueError as e:         # (a damaged file on disk: dropped, read here)
             log.warning("lidarz: block %s/%s: %s", bx, by, e)
             self._drop(vk, bx, by, got[0])
+            if jobtrace.ON:
+                jobtrace.lz_note(cdn="item_damaged")
             return None
 
 
@@ -312,6 +352,8 @@ def cell(rz, key, parts, cands, names, fetch=True):
         cache_dir = os.path.dirname(os.path.dirname(rz.dir))     # (<cache>/roadz/v<VERSION>)
         k = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
         if k.z != CELL_Z:
+            if jobtrace.ON:
+                jobtrace.lz_note(cdn="other_z")
             return None
         s = store_for(cache_dir)
         ikey = item_key((k.z, k.x, k.y), inputs_digest(k, parts, cands, names))
@@ -322,13 +364,19 @@ def cell(rz, key, parts, cands, names, fetch=True):
         if dem != dem_replay(rz, calls, samples):
             s._count("dem")             # (our DEM is not the builder's there: measured here)
             log.info("lidarz: cell %s: the DEM differs from the builder's: the lidar read here", k)
+            if jobtrace.ON:
+                jobtrace.lz_note(cdn="refused_dem")
             return None
         s._count("hits")
         got.lidarz = (lkey()[0], ikey, bytes(data))     # (its identity, kept with it on disk: keep)
         log.debug("lidarz: cell %s from the CDN: %d lines, %d stretches", k, len(got), len(got.gaps))
+        if jobtrace.ON:
+            jobtrace.lz_note(cdn="accepted", src="cdn")
         return got
     except Exception as e:              # (never in the way: the lidar read here)
         log.info("lidarz: cell %s: %s: %s", key, type(e).__name__, e)
+        if jobtrace.ON:
+            jobtrace.lz_note(cdn="error")
         return None
 
 

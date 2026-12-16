@@ -213,6 +213,58 @@ class PavementCornerTest(unittest.TestCase):
         self.assertFalse(road[44, 84], "(10, 10) stays free")
 
 
+class PassageTest(unittest.TestCase):
+    """A bus station's drive lanes are the map's roads in the corners and specs, for the road tiles and the trees alike
+    (tq410: they were widened by busstations.PASSAGE_IDS, the lanes this process's road jobs had found, so the corners
+    followed job order; Codex r384-vegkey r2 P1 keyed the road tiles' corners by that set's size)."""
+
+    def test_a_station_lane_does_not_change_the_corners(self):
+        import inspect
+        f = crossing(cls="service")
+        with patch.object(roadcorners, "_CACHE", type(roadcorners._CACHE)()):
+            entry = roadcorners._entry([f], frame=FRAME)
+            plain = roads.road_specs(f)[0].width
+            widths = lambda e: sorted(sp.width for _, sp, *_ in e[1])       # noqa: E731
+            self.assertEqual(set(widths(entry)), {plain}, "the map's width, as for any service road")
+            self.assertEqual(vegetation.Vegetation(None, None)._specs(f)[0].width, plain, "the trees' specs the same")
+            self.assertIs(roadcorners._entry([f], frame=FRAME), entry, "kept, keyed by the cells alone")
+        for fn in (roadcorners._entry, roadcorners.pads, roads.road_specs, roads._road_specs_kept):
+            self.assertNotIn("passages", inspect.signature(fn).parameters, fn.__name__)
+
+    def test_measured_widths_memo_holds_no_widened_lane(self):
+        # (Codex r384-vegkey r3 P1: the measured widths' specs were made from widened ones and remembered so; tq410:
+        # nothing widens them now)
+        f = crossing(cls="service")
+        plain = roads.road_specs(crossing(cls="service"))[0].width
+        with patch.object(roads, "_measured_widths", lambda feats, specs, widths: specs):
+            w = object()
+            self.assertEqual(roads.road_specs(f, None, w)[0].width, plain)
+            self.assertEqual(roads.road_specs(f)[0].width, plain)
+
+    def test_older_measured_widths_facts_not_read(self):
+        # (Codex r384-vegkey r4 P1: the measured widths' facts kept before round 3 hold widened lanes, under the same
+        # key; they are versioned now, roads.MEASURED_SPECS, and older ones are not asked for)
+        # (7.5 m: the two-way lane width busstations.PASSAGE_W_TWOWAY_M had, deleted in tq410)
+        import json
+        plain = roads.road_specs(crossing(cls="service"))
+        old = json.loads(json.dumps(roads._specs_json([s._replace(width=7.5) for s in plain])))
+        asked = []
+
+        def load(feats, kind, extra):
+            if kind != "specs":
+                return None
+            asked.append(extra)
+            measured_old = extra[0] and getattr(roads, "MEASURED_SPECS", None) not in extra
+            return old if measured_old else None        # (an older process's measured widths' facts)
+        with patch.object(roads, "_facts_load", load), \
+                patch.object(roads, "_measured_widths", lambda feats, specs, widths: specs):
+            got = roads.road_specs(crossing(cls="service"), None, object())
+        self.assertEqual(got[0].width, plain[0].width)
+        self.assertTrue(any(roads.MEASURED_SPECS in e for e in asked))
+        self.assertFalse(any(roads.MEASURED_SPECS in e for e in asked if e and e[0] is False),
+                         "only the measured widths' moved")
+
+
 class ApplyCutsTest(unittest.TestCase):
     def test_a_cut_left_behind_its_node_ends_the_line_there(self):
         # (the line leaves the cut where it starts behind the node, along -1 m, not across t: its end was extrapolated
@@ -226,6 +278,38 @@ class ApplyCutsTest(unittest.TestCase):
         self.assertAlmostEqual(ends[-1], 50.0)
         self.assertAlmostEqual(ends[1], -1.0, delta=0.5)
         self.assertAlmostEqual(ends[2], 10.0, delta=0.01)
+
+    def test_many_cuts_at_once(self):
+        # (the cuts evaluated in one (samples, cuts) pass instead of a loop: the pinned pieces and their exact
+        # cut ends are the per-cut loop's, bit for bit)
+        import junctions
+        line = np.c_[np.linspace(-50.0, 50.0, 21), np.full(21, 3.0), np.zeros(21)]
+        cuts = [
+            (np.array([-20.0, 0.0]), np.array([1.0, 0.0]), 0.0),     # removes -21 < x < -20
+            (np.array([10.0, 0.0]), np.array([1.0, 0.0]), 4.0),      # removes 9 < x < 14
+            (np.array([30.0, 0.0]), np.array([0.0, 1.0]), 5.0),      # angled: removes y < 8, |x - 30| < 40
+        ]
+        pieces = junctions.apply_cuts(line, cuts)
+        self.assertEqual([f for _, f in pieces], [(False, True), (True, True)])
+        self.assertEqual([len(p) for p, _ in pieces], [59, 21])
+        for p, (x0, x1) in zip((p for p, _ in pieces), ((-50.0, -20.5), (-20.0, -10.0))):
+            self.assertAlmostEqual(p[0, 0], x0, delta=1e-9)
+            self.assertAlmostEqual(p[-1, 0], x1, delta=1e-9)
+            np.testing.assert_array_equal(p[:, 1], 3.0)
+            np.testing.assert_array_equal(p[:, 2], 0.0)
+
+    def test_ramp_ranges_pinned(self):
+        import junctions
+        run = np.c_[np.linspace(0.0, 60.0, 13), np.zeros(13), np.zeros(13)]
+        ramps = [
+            (np.array([10.0, -2.0]), np.array([1.0, 0.0]), 8.0, 14.0),
+            (np.array([35.0, 2.0]), np.array([1.0, 0.0]), 33.0, 38.0),   # past the run's end: no range
+            (np.array([500.0, 0.0]), np.array([1.0, 0.0]), 1.0, 2.0),     # off the run: no range
+        ]
+        got = junctions.ramp_ranges(run, ramps)
+        self.assertEqual(len(got), 1)
+        self.assertAlmostEqual(got[0][0], 18.0, delta=1e-9)
+        self.assertAlmostEqual(got[0][1], 24.0, delta=1e-9)
 
 
 class RuralTeeTest(unittest.TestCase):

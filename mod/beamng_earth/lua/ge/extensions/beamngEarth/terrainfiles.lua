@@ -17,6 +17,7 @@ local function using(st, terrain)
   local function add(tr) if tr then keep[tr] = true end end
   add(st.blockMsg)
   add(st.terrainPending and st.terrainPending.msg)
+  add(st.terrainPending and st.terrainPending.refresh) -- (a refresh kept for the request's answer, core.lua)
   add(st.pending and st.pending.msg and st.pending.msg.terrain)
   add(st.rebasing and st.rebasing.terrain)
   add(st.refreshLater)

@@ -603,4 +603,297 @@ do
   _, _, pick = G.recoverPick(G.edgeSegments(carNodes), -150, -38, 1, 0.19, 50, -2.9, 1, 0, 6.5, 150)
   T.check(pick and pick.segment.a:sub(1, 1) == 't', 'a car down on the track road stays on its own road')
 end
+-- tq266: the maps' stops are a queue of plain destinations (G.setQueue). The route goes to the first stop alone; it is
+-- arrived at by the destination's rule (G.arrived), then once the next entry is planned; routeArrived only at the end.
+do
+  local check = G.CHECK_S
+  G.CHECK_S = 0
+  local sent, answers, events = {}, {}, {}
+  local savedCore, savedGet, savedApi = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle'), rawget(_G, 'beamngEarth_api')
+  beamngEarth_api = { _event = function(e, info) events[#events + 1] = { e, info } end }
+  beamngEarth_core = {
+    requestRoute = function(id, la0, lo0, la1, lo1, b, via) sent[#sent + 1] = { id = id, la1 = la1, lo1 = lo1, via = via }
+      return true end,
+    takeRoute = function(id) local r = answers[id]; answers[id] = nil return r end }    -- (by id, as core's mailbox)
+  getPlayerVehicle = function() return nil end
+  local savedGm, paths = rawget(_G, 'core_groundMarkers'), {}
+  core_groundMarkers = { setPath = function(t) paths[#paths + 1] = t or 'none' return true end }
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }   -- (a degree: 1 km)
+  local function at(y) return { x = 0, y = y, lat = y / 1000, lon = 0 } end
+  G.clear()
+  local rev0 = G.stopsRev()
+  T.check(G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'S2' }, { lat = 0, lon = 0, name = 'Home' } }),
+    'queue set')
+  local st = G.status()
+  T.check(st.name == 'Home' and #st.waypoints == 2 and st.queue == true and st.stopsRev > rev0,
+    'the destination last, two stops, a queue, a new revision')
+  G.update(anchor, at(0))
+  T.check(#sent == 1 and sent[1].la1 == 1 and sent[1].via == nil, 'planned to the first stop alone, no via list')
+  T.check(G.status() ~= nil and #events == 0, 'at Home (0 m) with stops ahead: not arrived')
+  answers[sent[1].id] = { points = { { 0, 0 }, { 1, 0 } }, dist = 1000, dur = 60 }
+  G.update(anchor, at(0))
+  T.check(G.route() and G.route().dist == 1000, 'the plan to S1 taken')
+  G.setAutodrive(true)
+  G.update(anchor, at(500))
+  T.check(#G.status().waypoints == 2 and #events == 0, 'halfway: S1 still ahead')
+  local rev1 = G.stopsRev()
+  G.update(anchor, at(980))     -- (20 m of the plan left, on it: the destination's rule)
+  st = G.status()
+  T.check(st and #st.waypoints == 1 and st.waypoints[1].name == 'S2' and st.queue == true, 'S1 reached: S2 next')
+  T.check(#events == 1 and events[1][1] == 'waypointReached' and events[1][2].name == 'S1' and events[1][2].left == 1,
+    'one waypointReached, no routeArrived')
+  T.check(G.route() == nil and not G.autodrive() and G.stopsRev() > rev1,
+    'a new leg (no plan), autodrive stopped at the stop, a new revision')
+  G.update(anchor, at(980))
+  T.check(#sent == 2 and sent[2].la1 == 2 and sent[2].via == nil and #events == 1, 'the next check plans S2 alone, once')
+  answers[sent[1].id] = { points = { { 0, 0 }, { 1, 0 } }, dist = 1000, dur = 60 }   -- (a late answer for S1: not taken)
+  G.update(anchor, at(1000))
+  T.check(G.route() == nil and #G.status().waypoints == 1, "S1's old plan is not this leg's")
+  G.update(anchor, at(1975))    -- (no plan yet: 25 m straight from S2)
+  st = G.status()
+  T.check(st and st.waypoints == nil and st.queue == nil and #events == 2 and events[2][2].name == 'S2'
+    and events[2][2].left == 0, 'S2 reached: on to the destination, a plain one now')
+  G.update(anchor, at(1975))
+  T.check(sent[#sent].la1 == 0 and sent[#sent].via == nil, 'planned to Home')
+  G.update(anchor, at(10))
+  T.check(G.status() == nil and #events == 3 and events[3][1] == 'routeArrived' and events[3][2].name == 'Home',
+    'Home: arrived, routeArrived once, at the end only')
+
+  -- Codex v266a P2: the arrows to a reached stop go with it, also when the next leg has no plan and no graph node
+  do
+    local savedMap, savedVec = rawget(_G, 'map'), rawget(_G, 'vec3')
+    vec3 = savedVec or function(x, y, z) return { x = x, y = y, z = z } end
+    local graph = { nodes = { n = { pos = { x = 0, y = 1000, z = 0 } } } }   -- (a node at S1)
+    map = { getMap = function() return graph end }
+    G.clear()
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 0, lon = 0, name = 'Home' } })
+    G.update(anchor, at(500))     -- (no plan comes: the arrows toward S1 over the graph)
+    T.check(G.status().arrows == 'final' and type(paths[#paths]) == 'table', 'arrows to S1 up')
+    graph.nodes = {}              -- (the next leg: no plan, no graph node near)
+    G.update(anchor, at(990))
+    T.check(G.status() and G.status().waypoints == nil, 'S1 reached')
+    G.update(anchor, at(990))
+    T.check(paths[#paths] == 'none' and G.status().arrows == nil, "S1's arrows cleared with it, none set for Home")
+    G.clear()
+    map, vec3 = savedMap, savedVec
+  end
+
+  -- a listener that sets or clears the GPS: what it set stays (events fire after the check)
+  events = {}
+  G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 0, lon = 0, name = 'Home' } })
+  beamngEarth_api = { _event = function(e, info)
+    events[#events + 1] = { e, info }
+    if e == 'waypointReached' then G.setDestination(5, 0, 'Elsewhere') end end }
+  G.update(anchor, at(990))
+  T.check(G.status() and G.status().name == 'Elsewhere' and G.status().waypoints == nil, "a listener's new destination stays")
+  beamngEarth_api = { _event = function(e, info) events[#events + 1] = { e, info }
+    if e == 'routeArrived' then G.setDestination(6, 0, 'Next job') end end }
+  G.update(anchor, at(5000))
+  T.check(G.status() and G.status().name == 'Next job', "routeArrived's listener sets the next job, and it stays")
+
+  -- Clear in the middle of a queue: nothing left, no request after it
+  G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'S2' }, { lat = 3, lon = 0, name = 'Home' } })
+  G.update(anchor, at(0))
+  local n, revC = #sent, G.stopsRev()
+  G.clear()
+  G.update(anchor, at(0))
+  T.check(G.status() == nil and #sent == n and G.stopsRev() > revC, 'Clear: no destination, no stops, no request, a new revision')
+
+  -- Codex v266c P2: the active stop edited (removed, moved) while Autodrive runs: it stops with the brakes, as at a
+  -- stop reached, not left driving the old path while the new leg plans. Codex v266d P2: only then (and at a stop
+  -- reached): any other new destination keeps Autodrive on and it picks up the new leg, as on dev
+  do
+    local cmds = {}
+    getPlayerVehicle = function() return { queueLuaCommand = function(_, c) cmds[#cmds + 1] = c end } end
+    local function braked(n) return #cmds == n + 1 and cmds[#cmds]:find('arrive()', 1, true) ~= nil end
+    local function kept(n, what)
+      T.check(G.autodrive() and #cmds == n and G.route() == nil, what .. ': autodrive kept on, no brakes, a new leg')
+      G.update(anchor, at(0))
+      return sent[#sent]
+    end
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true)
+    T.check(G.autodrive(), 'autodrive on toward S1')
+    local n = #cmds
+    G.setQueue({ { lat = 2, lon = 0, name = 'Home' } })        -- (S1 removed on the map)
+    T.check(not G.autodrive() and braked(n), 'the active stop removed: autodrive stopped with the brakes')
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true); n = #cmds
+    G.setQueue({ { lat = 1.5, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })   -- (S1 moved in place)
+    T.check(not G.autodrive() and braked(n), 'the active stop moved: autodrive stopped with the brakes')
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 3, lon = 0, name = 'S2' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true); n = #cmds
+    G.setQueue({ { lat = 3, lon = 0, name = 'S2' }, { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    T.check(not G.autodrive() and braked(n), 'the active stop moved down the list: autodrive stopped with the brakes')
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 3, lon = 0, name = 'S2' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true); n = #cmds
+    G.setQueue({ { lat = 1 + 1e-12, lon = 0, name = 'S1' }, { lat = 4, lon = 0, name = 'S2' }, { lat = 2, lon = 0, name = 'Home' } })
+    local r = kept(n, 'a later stop moved')   -- (S1 as the page sent it back: through %.14g JSON, the last bits apart)
+    T.check(math.abs(r.la1 - 1) < 1e-9, 'still planned to S1')
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 5, lon = 0, name = 'S3' }, { lat = 4, lon = 0, name = 'S2' },
+      { lat = 2, lon = 0, name = 'Home' } })
+    kept(n, 'a stop added after the active one')
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' } })          -- (the stops after S1 removed: S1 the destination now)
+    r = kept(n, 'the later stops removed')
+    T.check(r.la1 == 1, 'planned to S1, the destination')
+
+    G.clear()
+    G.setAutodrive(true); n = #cmds                                -- (enabled just before a destination is set)
+    G.setDestination(6, 0, 'Plain')
+    r = kept(n, 'a plain destination (gpsSet, the station finder)')
+    T.check(r.la1 == 6, 'planned to the new destination')
+    G.setDestination(7, 0, 'Retarget')
+    r = kept(n, 'a plain destination retargeted')
+    T.check(r.la1 == 7, 'planned to the retargeted destination')
+    G.setRoute({ { lat = 8, lon = 0, name = 'W' }, { lat = 9, lon = 0, name = 'Far' } })
+    r = kept(n, 'a through route (gpsSetRoute)')
+    T.check(r.la1 == 9 and r.via and #r.via == 1, 'planned through W to Far')
+    G.setQueue({ { lat = 10, lon = 0, name = 'Click' } })      -- (a map click with no stops)
+    r = kept(n, 'a map click with no stops')
+    T.check(r.la1 == 10, 'planned to the clicked place')
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setRoute({ { lat = 8, lon = 0, name = 'W' }, { lat = 9, lon = 0, name = 'Far' } })
+    kept(n, "a through route over the maps' stops")
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    n = #cmds
+    G.clear()                                                    -- (the map's Clear over the stops)
+    T.check(not G.autodrive() and braked(n), 'the stops cleared: autodrive stopped with the brakes')
+    G.setDestination(6, 0, 'Plain')
+    G.setAutodrive(true); n = #cmds
+    G.clear()
+    T.check(not G.autodrive() and #cmds == n + 1 and not cmds[#cmds]:find('arrive()', 1, true),
+      'a plain destination cleared: autodrive off, control handed back (dev)')
+    getPlayerVehicle = function() return nil end
+  end
+
+  -- the API's route through waypoints keeps its contract: one request through them, passed within ARRIVE_M
+  G.setRoute({ { lat = 1, lon = 0, name = 'W' }, { lat = 2, lon = 0, name = 'Home' } })
+  G.update(anchor, at(0))
+  T.check(sent[#sent].la1 == 2 and #sent[#sent].via == 1 and G.status().queue == nil, 'setRoute: one route through, no queue')
+  G.setDestination(1, 1, 'plain')
+  T.check(G.status().queue == nil and G.status().waypoints == nil, 'a plain destination ends the queue')
+  G.clear()
+
+  -- bad input refused whole, nothing changed
+  local r0 = G.stopsRev()
+  T.check(not G.setQueue({ { lat = 0 / 0, lon = 0 }, { lat = 1, lon = 1 } }) and not G.setDestination(0 / 0, 1)
+    and not G.setDestination(1, 200) and G.status() == nil and G.stopsRev() == r0, 'NaN or out of range: refused, nothing set')
+  G.CHECK_S = check
+  beamngEarth_core, getPlayerVehicle, beamngEarth_api, core_groundMarkers = savedCore, savedGet, savedApi, savedGm
+end
+-- tq266 (Codex r250c #7, v266a / v266b P1): a revision is epoch * 2^32 + count, the epoch drawn once per fresh load.
+-- A codeswap (globals kept) goes on past the old load; a Ctrl+L (globals gone) in the same wall second, after many
+-- edits, draws a new epoch: none of the old load's revisions comes again unless both drew the same epoch (1 in 16383)
+do
+  local savedClock, savedTime = os.clock, os.time
+  local wall, clock = 1800000000, 100
+  os.time = function() return wall end
+  os.clock = function() return clock end
+  local function load()
+    package.loaded['beamngEarth/gps'] = nil
+    return require('beamngEarth/gps')
+  end
+  local C = 2 ^ 32
+  local function epoch(r) return math.floor(r / C) end
+  rawset(_G, 'beamngEarthGpsRev', nil)
+  local a = load()
+  local r0 = a.stopsRev()
+  T.check(r0 % C == 0 and epoch(r0) >= 1 and epoch(r0) < 2 ^ 14, 'a fresh load: count 0 of an epoch in 1 .. 2^14 - 1')
+  for k = 1, 3000 do a.setDestination(1, k / 1000, 'A') end
+  T.check(a.stopsRev() - r0 >= 3000 and epoch(a.stopsRev()) == epoch(r0), 'each change counts on in the epoch')
+  local b = load()                      -- (a codeswap: the global kept, the clocks not moved)
+  T.check(b.stopsRev() == a.stopsRev() + 1, 'codeswap after a burst: goes on past the old load')
+  -- 1000 Ctrl+L, all in the same wall second, each with another process clock (another seed); the first load made
+  -- 50000 edits, the others a few each. A revision two loads both gave must come from loads that drew one epoch.
+  local by, ep, shared, nShared, crossBad = {}, {}, {}, 0, 0
+  local function give(i, r)
+    local j = by[r]
+    if j and j ~= i and not shared[j .. ':' .. i] then
+      shared[j .. ':' .. i], nShared = true, nShared + 1
+      if ep[j] ~= ep[i] then crossBad = crossBad + 1 end
+    end
+    by[r] = i
+  end
+  ep[0] = epoch(b.stopsRev())
+  give(0, b.stopsRev())
+  for k = 1, 50000 do b.setDestination(2, k / 100000, 'B') give(0, b.stopsRev()) end
+  local loads, perEpoch = 1000, { [ep[0]] = 1 }
+  for i = 1, loads do
+    rawset(_G, 'beamngEarthGpsRev', nil)  -- (Ctrl+L: globals gone)
+    clock = clock + 0.001 * (i % 37 + 1)
+    local c = load()
+    ep[i] = epoch(c.stopsRev())
+    perEpoch[ep[i]] = (perEpoch[ep[i]] or 0) + 1
+    give(i, c.stopsRev())
+    for k = 1, i % 5 do c.setDestination(3, k / 1000, 'C') give(i, c.stopsRev()) end
+  end
+  local pairs_ = 0
+  for _, n in pairs(perEpoch) do pairs_ = pairs_ + n * (n - 1) / 2 end
+  -- (1001 loads: C(1001, 2) / 16383 = 30.6 pairs of one epoch expected; the clock seeds gave every load a revision
+  -- of the first one's burst)
+  T.check(nShared <= 60 and crossBad == 0,
+    'Ctrl+L, same wall second, after many edits: only loads of one epoch share a revision')
+  T.check(pairs_ >= 10 and pairs_ <= 60, 'epochs collide as often as 1 in 16383 predicts')
+  print('  (epoch pairs: ' .. pairs_ .. ', load pairs sharing a revision: ' .. nShared .. ')')
+  -- the top of the range prints exactly through the game's JSON (%.14g) and a count at 2^32 draws another epoch
+  local top = (2 ^ 14 - 1) * C + C - 2
+  rawset(_G, 'beamngEarthGpsRev', top)
+  local c = load()                      -- (a codeswap from there)
+  local r = c.stopsRev()
+  T.check(r == 2 ^ 46 - 1 and string.format('%.14g', r) == string.format('%d', r) and r < 1e14,
+    'the largest revision prints exactly')
+  c.setDestination(3, 3, 'C')
+  T.check(c.stopsRev() % C == 0 and epoch(c.stopsRev()) ~= 2 ^ 14 - 1 and epoch(c.stopsRev()) >= 1,
+    'the count wraps into another epoch')
+  rawset(_G, 'beamngEarthGpsRev', 1.8e12 + 0.5)  -- (not one of ours: a fresh epoch)
+  c = load()
+  T.check(c.stopsRev() % C == 0, 'a global that is no revision: a fresh epoch')
+  c.clear()
+  c.setQueue({ { 1, 0, 'S' }, { 2, 0, 'H' } })
+  require('beamngEarth/codeswap').keepGps()          -- (a codeswap's carry of the running GPS)
+  local carry = rawget(_G, 'beamngEarthGpsCarry')
+  T.check(carry and carry.queue == true and #carry == 2 and carry[2].name == 'H', 'codeswap carries the queue as one')
+  local d = load()
+  T.check(d.status() and d.status().queue == true and #d.status().waypoints == 1, 'a carried queue stays a queue')
+  d.clear()
+  os.clock, os.time = savedClock, savedTime
+  package.loaded['beamngEarth/gps'] = G
+end
+-- A new route replaces the old one: the car's place along the old route (progressS) is not carried into it (it would
+-- pull the car onto the far stretch of a hairpin's way back).
+do
+  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
+  local check = G.CHECK_S
+  G.CHECK_S = 0
+  local answer = nil
+  beamngEarth_core = { requestRoute = function() return true end,
+    takeRoute = function() local r = answer; answer = nil return r end }
+  getPlayerVehicle = function() return nil end
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
+  G.setDestination(0, 0.4, 'East')
+  G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 })
+  answer = { points = { { 0, 0 }, { 0, 0.4 } }, dist = 400, dur = 30 }
+  G.update(anchor, { x = 300, y = 0, lat = 0, lon = 0.3 })
+  G.update(anchor, { x = 300, y = 0, lat = 0, lon = 0.3 })       -- (300 m along the first route)
+  local v1 = G.route().version
+  local reroute = G.REROUTE_S
+  G.REROUTE_S = -1
+  G.update(anchor, { x = 300, y = 300, lat = 0.3, lon = 0.3 })     -- (off the route: a new one is asked for)
+  G.REROUTE_S = reroute
+  -- the replacement: out along y = 0, round, and back along y = 20 (the car at 100, 8 is on the way out, 100 m along)
+  answer = { points = { { 0, 0 }, { 0, 0.2 }, { 0.02, 0.2 }, { 0.02, 0 } }, dist = 420, dur = 40 }
+  G.update(anchor, { x = 100, y = 8, lat = 0.008, lon = 0.1 })
+  T.check(G.route().version > v1, 'the replacement route was accepted on the first update')
+  T.check(G.status().routeVersion == G.route().version and math.abs(G.status().remaining - 328) < 30,
+    'the first update matched the car onto the new route\'s way out (about 330 m left), not a stretch carried from the old one')
+  G.update(anchor, { x = 100, y = 8, lat = 0.008, lon = 0.1 })
+  T.check(G.status().progress == 1, 'a new route starts the car at its own place, not the old route\'s distance')
+  G.clear()
+  G.CHECK_S = check
+  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+end
 T.done('test_gps')

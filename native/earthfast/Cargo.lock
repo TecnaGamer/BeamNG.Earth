@@ -431,6 +431,7 @@ dependencies = [
  "ispc_rt",
  "laz",
  "libc",
+ "libloading",
  "libm",
  "num_cpus",
  "numpy",
@@ -448,6 +449,7 @@ dependencies = [
  "wgpu",
  "windows",
  "windows-sys",
+ "wxsky_frames",
  "zstd",
  "zune-jpeg",
 ]
@@ -1989,6 +1991,16 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "wxsky_frames"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "sha2",
+ "zstd",
+ "zstd-sys",
+]
 
 [[package]]
 name = "zerocopy"
