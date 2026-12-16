@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import grading as _grading
+
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
@@ -222,16 +224,20 @@ def pose(network, samples, laws):
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
         add((pu, iu, pl, il, "ge", need), why)
-    pavement(network, samples, clears, add)
+    pavement(network, samples, clears, add, chains)
     return pr
 
 
-def pavement(network, samples, clears, add):
+def pavement(network, samples, clears, add, chains):
     """The roads on the ground that are one pavement (samples.shared, #230): each sample of one with the other's line where
     it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling (pa, ia, pb, j, "lean",
-    value, t): |z_a - z_b there| <= value, SHARED_EPS_M where their carriageways overlap and JUNCTION_GRADE times the ground
-    between their lanes beyond (how far a pavement between two roads leans). The two roads' heights are the pair's own
-    alone: a pair a clearance holds (one passes over the other there: the clearance is its law) is no pavement."""
+    value, t): |z_a - z_b there| <= value: where their carriageways overlap, one surface that may bank: SHARED_EPS_M plus
+    grading.BANK_E_MAX (the camber limit of invariant 1) times the distance between their lines; side by side, their lanes
+    apart, the larger of SHARED_EPS_M plus JUNCTION_GRADE times the ground between their lanes (how far a pavement between
+    two roads leans) and the terrain's own difference between the two lines at the foot (the coordinator, #690, #707: the
+    rule keeps roads that share asphalt from parting, it does not flatten a hillside). The two roads' heights
+    are the pair's own alone: a pair a clearance holds (one passes over the other there: the clearance is its law) is no
+    pavement."""
     held = set()
     for pu, iu, pl, il in clears:
         held.add((pu, iu, pl))
@@ -250,5 +256,11 @@ def pavement(network, samples, clears, add):
             if key in posed:
                 continue
             posed.add(key)
-        add((pa, ia, pb, jb, "lean", SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0), float(t)), ("ground", c))
+        ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
+        if d <= la + lb:        # (one surface, banked within the grading limit: grading.BANK_E_MAX across the lines' distance)
+            lean = SHARED_EPS_M + _grading.BANK_E_MAX * d
+        else:                   # (side by side, their lanes apart: the strip between them lies as the terrain does)
+            hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
+            lean = max(SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb), hill)
+        add((pa, ia, pb, jb, "lean", lean, float(t)), ("ground", c))
 
