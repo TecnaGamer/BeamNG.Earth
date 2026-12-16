@@ -52,6 +52,16 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock 
 -- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
 -- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
 M.capsNow = M.GROUP_MAX_M
+-- New Zealand's shrub caps (server vegetation.nz_groups): not in GROUP_MAX_M until a tile holding an item of one of
+-- these groups loads (addTile, once), so elsewhere the caps list and the band work are as before (Codex r1 P2 on
+-- #1574). A header marked nzp = 1 names New Zealand's groups only where the tile has an item of one (vegetation
+-- tile_groups): its names decide, no row is read (r1 P2-2 on the S2 take). An unmarked header naming one (a tile of
+-- the S2 draft kept by a stale revisit, a header of every name) may name a group it has no item of: its rows decide,
+-- as before the marker (r2 P2-2), rather than no caps, which would leave real NZ shrubs uncapped. Server tiles
+-- elsewhere name none (no scan). M.clear takes the caps away again. Same 250 m as shrub.
+M.NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250 }
+local NZ_CAP_GROUPS = { 'nz_shrub_north', 'nz_shrub_south' }
+local nzCapsOn = false
 M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
 -- of the car count PROP_LEAD_S seconds of driving nearer (PROP_LEAD_MAX_M at most) for them: a door's 120 m is 2.4 s at
@@ -134,6 +144,7 @@ M.TREE_GROUPS = {
   oak_west = true, tropical = true, mediterranean = true, eucalyptus = true, poplar = true,
   oak = true, beech = true, birch = true, pine = true, fir = true, redwood = true,
   cypress = true, olive = true, holm_oak = true, leafoff_n = true, leafoff_s = true,
+  nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true,
 }
 
 local SCALE_MIN, SCALE_MAX = 0.3, 2.5      -- (M.pick's scale limits: an item is drawn at its mesh's height times these)
@@ -763,12 +774,14 @@ for group, a in pairs(require('beamngEarth/europeStopAssets')) do
   M.ONE_SPELLING[group] = true
 end
 -- The prop draw distance (settings propDistance; tq383 stage 1, opt-in): the class of each capped group it scales,
--- by what the object is (never a place). Only groups GROUP_MAX_M holds here, at module load, with a cap under 1000 m;
+-- by what the object is (never a place). Only groups GROUP_MAX_M holds here, at module load, with a cap under 1000 m
+-- (and New Zealand's shrubs, M.NZ_CAPS, registered with their first tile and scaled then as setPropDistance would);
 -- every other group (rocks, talus, town signs, the round speed signs, lamp glow, caps of 1000 m or more, anything
 -- registered later) keeps its base cap at every level. Factors and the ladder are proposals (fable-r4 Part 2).
 M.PROP_CLASS = {
   tuft = 'ground', fern = 'ground',
   shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
+  nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
   hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
@@ -1438,7 +1451,22 @@ function M.tileMaxCap(t)
   return mc
 end
 
-local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
+-- New Zealand's shrub caps into GROUP_MAX_M (once): scaled at once if a prop distance level is in force (as
+-- setPropDistance), and every tile's quick-reject radius made again.
+local function registerNzCaps()
+  nzCapsOn = true
+  for _, g in ipairs(NZ_CAP_GROUPS) do
+    local cap = M.NZ_CAPS[g]
+    M.GROUP_MAX_M[g] = cap
+    if M.capsNow ~= M.GROUP_MAX_M then
+      local f = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0
+      if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
+    end
+  end
+  for _, ot in pairs(tiles) do ot.maxCap = M.tileMaxCap(ot) end
+end
+
+local function addTile(anchorId, tileKey, flat, stride, groups, geo, count, nzSparse)
   local key = geo and ('g:' .. tostring(tileKey)) or (anchorId .. ':' .. tostring(tileKey))
   local old = tiles[key]
   local tx, ty = tostring(tileKey):match('(%-?%d+)_(%-?%d+)$')
@@ -1461,7 +1489,13 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   t.furn = tostring(tileKey):match('^[pg]g%d') ~= nil or tostring(tileKey):match('^p') ~= nil  -- (street furniture, rails)
   -- the largest cap among its groups (the pass's quick reject: beyond it, band cannot change);
   -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
-  -- always under the rings' largest finite boundary)
+  -- always under the rings' largest finite boundary), New Zealand's shrubs' with the first tile holding one
+  if not nzCapsOn and t.groups then
+    local names = t.groups
+    for i = 1, #names do
+      if M.NZ_CAPS[names[i]] and (nzSparse or M.tileHasGroup(t, names[i])) then registerNzCaps(); break end
+    end
+  end
   t.maxCap = M.tileMaxCap(t)
   -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
   -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
@@ -1512,10 +1546,10 @@ function M.onTile(msg, currentAnchor, anchorObj)
   if ok and type(data) == 'table' and type(data.flat) == 'table' and stride and stride >= M.STRIDE
       and stride == math.floor(stride) then
     local flat, count = M.packFlat(data.flat, stride)
-    addTile(msg.anchorId, msg.key, flat, stride, data.groups, geo, count)
+    addTile(msg.anchorId, msg.key, flat, stride, data.groups, geo, count, data.nzp == 1)
   elseif ok and type(data) == 'table' and type(data.items) == 'table' then
     local flat, count = M.flatten(data.items, M.STRIDE)
-    addTile(msg.anchorId, msg.key, flat, M.STRIDE, data.groups, geo, count)
+    addTile(msg.anchorId, msg.key, flat, M.STRIDE, data.groups, geo, count, data.nzp == 1)
   else
     M.errors = M.errors + 1
     return
@@ -2609,6 +2643,13 @@ function M.clear()
   tiles, tileList, tileAt, frameN, dirty, lastPass = {}, {}, {}, 0, true, nil
   retirePending, retireAnchor = false, nil
   liveItems = 0
+  if nzCapsOn then          -- (New Zealand's shrub caps: back to the registry as loaded, until an NZ tile comes again)
+    nzCapsOn = false
+    for _, g in ipairs(NZ_CAP_GROUPS) do
+      M.GROUP_MAX_M[g] = nil
+      if M.capsNow ~= M.GROUP_MAX_M then rawset(M.capsNow, g, nil) end
+    end
+  end
 end
 
 -- Level end: the level deletes its objects itself.
