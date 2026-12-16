@@ -240,10 +240,24 @@ def contacts(network, pieces, lids=None):
         lid_b = lid[a_] & lid[b_]                               # (the other's segment a lid: both its ends)
         band_b = np.where(lid_b, slab_band[mb], band[mb])
         ground_b = ground[mb] & ~lid_b
+        # (a pair is near only where its ray meets the other's capsule within `room` of the point: the hit lies within
+        # lane[mb] of the segment, so a segment further than room + lane[mb] from the point is near on neither side.
+        # The kd reach is one radius for all of them, 96 % of its pairs were dropped by `near` after their rays)
+        wall_b = np.where(ground_p[k] & ground_b, wall, 0.0)
+        room = lane[ma] + band_p[k] + band_b + wall_b
+        e = P[b_] - P[a_]
+        t = np.clip(((P[k] - P[a_]) * e).sum(1) / np.maximum((e * e).sum(1), 1e-12), 0.0, 1.0)
+        d = P[a_] + t[:, None] * e - P[k]
+        close = np.hypot(d[:, 0], d[:, 1]) <= room + lane[mb] + 1e-6
+        if not close.all():
+            k, a_, b_, mb, ma = k[close], a_[close], b_[close], mb[close], ma[close]
+            lid_b, band_b, ground_b, wall_b = lid_b[close], band_b[close], ground_b[close], wall_b[close]
+            if not len(k):
+                continue
         for col, side in ((0, 1.0), (1, -1.0)):
             u = _ray_capsule(P[k], side * N[k], P[a_], P[b_], lane[mb])
             gap = u - lane[ma]                                    # (travel edge to travel edge, along the ray)
-            near = gap < band_p[k] + band_b + np.where(ground_p[k] & ground_b, wall, 0.0)
+            near = gap < band_p[k] + band_b + wall_b
             if not near.any():
                 continue
             kk, aa, bb, mm, uu, gg = k[near], a_[near], b_[near], mb[near], u[near], gap[near]
