@@ -80,10 +80,17 @@ MATERIALS = (
     ("bngEarthGroundDryGrass", "GRASS"),
     ("bngEarthGroundCrop", "DIRT"),
     ("bngEarthGroundSand", "SAND"),
+    # New Zealand's bush floor (2026-11-27): no grass under its trees; ferns and jungle plants grow on it
+    # (groundcover.lua)
+    ("bngEarthGroundBush", "DIRT"),
 )
 ASPHALT, GRASS, DUSTY, LOOSE, ROCK, SNOW, MUD, COBBLE, LAWN, \
     GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, PAVERS, BRICK, DIRT, \
-    FOREST, DRYGRASS, CROP, SAND = range(len(MATERIALS))
+    FOREST, DRYGRASS, CROP, SAND, BUSH = range(len(MATERIALS))
+NZ_BOX = (-47.6, 166.0, -34.0, 179.0)      # south, west, north, east: where tree cover is BUSH (vegetation.NZ_BOX)
+# New Zealand's bush grows on far steeper ground than ROCK_SLOPE_DEG: tree cover there stays bush up to this (2026-12-13:
+# in a Northland bush, 79 % of the "rock" within 200 m stood at 35-50 deg, bare patches with no undergrowth)
+NZ_BUSH_ROCK_DEG = 50.0
 # WorldCover class -> material (§5.4 of the world-data research). Built-up land is the plain dirt layer
 # (2026-10-14): its yards, lawns and lots took the asphalt layer's grey detail and macro textures, which
 # washed whole towns pale grey in the street photos (Moab, Frederick); the roads are painted asphalt anyway
@@ -102,6 +109,7 @@ LAWN_PATCH_M = 30.0
 # Past Web Mercator's limit (+-85.05 deg) there are no map cells: all of it is ice, Antarctica's ice sheet and the
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
+TREE_CLASS = 10             # WorldCover's tree cover
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
 # pixels give stair-stepped, ruler-straight class borders, which the grass makes visible. Every
@@ -145,10 +153,30 @@ def classify(classes, u, square, lat=None, lon=None):
             grid = climate._load()
     else:
         lat = lon = None
-    return fast._ef.landcover_classify(classes, np.asarray(u, np.float64), square, lat, lon, grid, climate.RES, _LUT,
-                                       (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
-                                       dmath.tan(math.radians(ROCK_SLOPE_DEG)),
-                                       (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
+    u = np.asarray(u, np.float64)
+
+    def materials(rock_deg):
+        return fast._ef.landcover_classify(classes, u, square, lat, lon, grid, climate.RES, _LUT,
+                                           (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
+                                           dmath.tan(math.radians(rock_deg)),
+                                           (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
+    out = materials(ROCK_SLOPE_DEG)
+    # (New Zealand's forest floor: its bush, without grass. A block whose latitudes all lie north or south of the box
+    # skips the per-sample test: most of the world, at two reductions; NaN takes the per-sample path)
+    if lat is not None and lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
+        nz = _in_nz(lat, lon)
+        steep = nz & (classes == TREE_CLASS) & (out == ROCK)
+        if steep.any():             # (its bush holds on up to NZ_BUSH_ROCK_DEG)
+            out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
+        bush = (out == FOREST) & nz
+        if bush.any():
+            out = np.where(bush, np.uint8(BUSH), out)
+    return out
+
+
+def _in_nz(lat, lon):
+    """Per point: inside NZ_BOX."""
+    return (lat >= NZ_BOX[0]) & (lat <= NZ_BOX[2]) & (lon >= NZ_BOX[1]) & (lon <= NZ_BOX[3])
 
 
 def warp(lat, lon):
@@ -425,7 +453,7 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
         # Material layers drive BeamNG's stock GroundCover. Keep the strip green
         # even on WorldCover's built-up village pixels, while roads and footways
         # still win below.
-        out[mask(grass_verge) & np.isin(out, (GRASS, LAWN, DIRT, FOREST, DRYGRASS, CROP))] = GRASS
+        out[mask(grass_verge) & np.isin(out, (GRASS, LAWN, DIRT, FOREST, DRYGRASS, CROP, BUSH))] = GRASS
     if footpaths[0]:
         out[mask(footpaths)] = ROAD_MATERIAL["paved"]
     for k in ROAD_ORDER:
@@ -1105,7 +1133,7 @@ def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=
 # the ground cover goes by the layer samples (2 m then, 1 m since 2026-11-01), and tufts stood on the asphalt along its
 # edges in many places (the user, 2026-10-20: "grass on the road")
 VERGE_M = 1.0 + 0.5 * heightmap.SQUARE     # (1.5 m at 1 m squares, 2 m at 2 m)
-VERGE_FROM = (GRASS, LAWN, DUSTY, FOREST, DRYGRASS)
+VERGE_FROM = (GRASS, LAWN, DUSTY, FOREST, DRYGRASS, BUSH)
 VERGE = DIRT
 AISLE_STALLS_M = 5.5        # a parking aisle's stall rows (parking.LOT_SPOT_D_M), painted with it
 PARKING_CLASSES = {"parking"}     # Overture infrastructure (transit) polygons drawn as asphalt: no grass on a lot
@@ -1274,7 +1302,7 @@ def paint_frontage_pads(idx, lat, lon, pads, material=ASPHALT):
         hit = polygon.contains_points(xy, np.c_[x.ravel(), y.ravel()])
         y, x = y.ravel()[hit], x.ravel()[hit]
         if material == GRASS:
-            keep = np.isin(out[y, x], (DIRT, LAWN, DUSTY, FOREST, DRYGRASS, CROP))
+            keep = np.isin(out[y, x], (DIRT, LAWN, DUSTY, FOREST, DRYGRASS, CROP, BUSH))
             y, x = y[keep], x[keep]
         out[y, x] = material
     return out
@@ -1475,6 +1503,9 @@ def paint_natural(idx, lat, lon, land):
     import natural
     mats = {"rock": ROCK, "loose": LOOSE, "sand": SAND, "snow": SNOW, "mud": MUD, "grass": GRASS, "forest": FOREST,
             "bare": (DIRT, DUSTY, LOOSE, ROCK, SAND)}     # (the land cover's open ground: no vegetation, snow or water)
+    # (a glacier's ice over neither tree-cover floor: classify gives each sample its own, so a block over NZ_BOX's line
+    # holds both, whichever side its middle lies; no other cell holds BUSH, so elsewhere nothing changes)
+    mats["forest_all"] = (FOREST, BUSH)
     return natural.paint_ground(idx, lat, lon, land, mats, grid_affine_coef(lat, lon))
 
 
@@ -1511,14 +1542,24 @@ def mask_names(stem):
     return [f"{stem}_m{i}.png" for i in range(len(MATERIALS))]
 
 
+def message_materials(layers):
+    """MATERIALS as far as a block's masks go (write_masks: no bush mask without bush), for the terrain message: its
+    fallback without the .ter's own list names every material given (earthd.Connection.terrain_msg)."""
+    return MATERIALS[:len(layers)] if layers else MATERIALS
+
+
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
-    atomically. Returns the file names (in out_dir), in MATERIALS order."""
+    atomically. Returns the file names (in out_dir), in MATERIALS order: without the bush layer's (the last) where no
+    sample is bush (every block outside New Zealand: the 20 masks it had before, no empty one to encode and write; the
+    rewriters, photo_lawns and snow_layers, never make bush, and the message lists only these: message_materials)."""
     fast.require(564, "terrain layer masks")
     idx = np.asarray(idx, np.uint8)
     if south_first:
         idx = idx[::-1]
     names = mask_names(stem)
+    if not (idx == BUSH).any():
+        names = names[:BUSH]
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
         with staging.staged_write(path) as tmp:
@@ -1599,7 +1640,7 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
 # the snow layer (the plan's 3.1 "better" half): its detail texture and ground model, no 3D grass. Land layers only:
 # roads, paving and squares stay theirs (plowed or not is W3's), as do the wetlands' mud and the snow itself.
 SNOW_FROM = (GRASS, DUSTY, LOOSE, ROCK, LAWN, GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, DIRT, FOREST, DRYGRASS,
-             CROP, SAND)
+             CROP, SAND, BUSH)
 SNOW_DEPTH_BIN = 3
 SNOW_COVER = 230            # of 255
 SNOW_STEP = 4               # samples between the cover's evaluations (nearest in between: 4 m at 1 m squares)
@@ -1705,7 +1746,7 @@ def used_materials(idx):
 # pair one ground model), then folds its least used land-cover layers whatever their size: a visible but rare loss,
 # against a 250-560 ms swap with ten materials (in-game probes 2026-10-18). BNE_LAYER_FOLD=off: every layer kept.
 FOLD_ON = os.environ.get("BNE_LAYER_FOLD", "on").lower() not in ("off", "0", "false", "no")
-FOLD_FROM = (GRASS, LAWN, DUSTY, ROCK, SNOW, FOREST, DRYGRASS, CROP, SAND)
+FOLD_FROM = (GRASS, LAWN, DUSTY, ROCK, SNOW, FOREST, DRYGRASS, CROP, SAND, BUSH)
 FOLD_SHARE = 0.01
 FOLD_CORE_R_M = 2.0
 FOLD_CORE_M2 = 256.0
