@@ -847,16 +847,23 @@ _V2_WARM_DIR = None
 # and the watchdog replaced the block and far processes instead, ten times in 25 minutes (Baltimore 2026-11-26).
 # BNGE_ROAD_SLOTS=off: one executor of n processes, as before.
 ROAD_SLOTS = os.environ.get("BNGE_ROAD_SLOTS", "on").lower() not in ("off", "0", "false", "no")
+# roads-first (tq528 D6, smallorder.RoadsFirstSlotPool): the default tier's road pool starts the road tiles before a
+# trees batch queued with them (a 0.5 s grace). Default off (unset: a plain SlotPool, as before); set by no start, to
+# be measured with tq529 D1 before its default changes. Read once here; keyed in the terrain blocks' env_key when set.
+ROAD_ORDER = os.environ.get("BNGE_ROAD_ORDER", "").strip().lower()
 
 
 def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
     """A worker process pool of n processes: pools.RespawningPool (slots: a pools.SlotPool of n single-process pools,
-    its jobs in order; classed too: smallorder.ClassedSlotPool, its jobs by class), or with BNE_V2_HOST (v2host.py) a
-    pools.SlotPool whose jobs the Rust scheduler starts by class and deadline (cls: its lane's own class; lane: the
-    lane's name)."""
+    its jobs in order; classed too: smallorder.ClassedSlotPool, its jobs by class; classed smallorder.ROADS_FIRST:
+    smallorder.RoadsFirstSlotPool), or with BNE_V2_HOST (v2host.py) a pools.SlotPool whose jobs the Rust scheduler
+    starts by class and deadline (cls: its lane's own class; lane: the lane's name)."""
     if not v2host.ON:
         if slots:
-            return (smallordermod.ClassedSlotPool if classed else poolsmod.SlotPool)(None, name, n, **kwargs)
+            if not classed:
+                return poolsmod.SlotPool(None, name, n, **kwargs)
+            return (smallordermod.RoadsFirstSlotPool if classed == smallordermod.ROADS_FIRST
+                    else smallordermod.ClassedSlotPool)(None, name, n, **kwargs)
         return poolsmod.RespawningPool(name, n, **kwargs)
     return poolsmod.SlotPool(v2host.sched(), name, n, cls=cls, lane=lane or name, **kwargs)
 
@@ -13920,11 +13927,15 @@ async def main_async(args, restart=None):
         except airportsmod.AirportsUnavailable as e:
             log.warning("airports: no runway grading (%s)", e)
     road_pool = None
-    # (bound once: the small tier's compact layout on the local SlotPool route takes its jobs by class, smallorder.py)
-    small_order = smallordermod.wanted(getattr(args, "tier", None), compact, v2host.ON, ROAD_SLOTS)
+    # (bound once: the small tier's compact layout on the local SlotPool route takes its jobs by class; ROAD_ORDER
+    # roads-first: the other layouts' road pool on that route, smallorder.py)
+    small_order = smallordermod.wanted(getattr(args, "tier", None), compact, v2host.ON, ROAD_SLOTS, ROAD_ORDER)
     if ctx is not None and args.roads == "on" and args.road_processes > 0:
-        if small_order:
+        if small_order == "small":
             log.info("road processes: road tiles first, a trees batch soon, far geotiles after (the small tier)")
+        elif small_order:
+            log.info("road processes: road tiles first, then trees batches after a %.1f s grace (roads-first order)",
+                     smallordermod.GRACE_S)
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
             "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, classed=small_order, mp_context=ctx,
             initializer=blockworker.init,

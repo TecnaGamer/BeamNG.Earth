@@ -280,6 +280,7 @@ ENV_INVENTORY = {
     "BNGE_XPROC_LOCAL": (ROUTE, "xproc: the run's folder for lock and claim files, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_ROOT": (ROUTE, "xproc: the cache folder whose locks go to that folder, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
     # --- keyed ---
+    "BNGE_ROAD_ORDER": (KEYED, "earthd (tq528 D6, set by no start, default off): the default tier's road pool order (roads first, trees after a grace); not shown to change no kept byte (trees batch composition, who plans), and ROUTE would need blockcache._ENV_IGNORED, inside the closure"),
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
     "BNGE_3DMR_NO_REPOSITION": (KEYED, "threedmr: skips the model's repositioning (model placement)"),
     "BNGE_3DMR_NO_YAW": (KEYED, "threedmr: skips the model's yaw (model placement)"),
