@@ -83,10 +83,38 @@ def approaches(network, samples, problem, z=None):
     the street the trunk then runs beside, a clearance over the one and a shortfall beside the other). One entry per
     lower path the stretch is measured against. None where no shortfall
     of the pair touches the clearance."""
-    pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)) if z is None else z)
-    if not pcs:
-        return []
-    c = shoulders.contacts(network, pcs, None)
+    kept = problem.__dict__.setdefault("plan_approaches", [])
+    for k_net, k_sm, k_z, k_copy, got in kept:      # (decks.find, ceilings and moves ask the same crossings of one solve)
+        if k_net is network and k_sm is samples and (k_z is z or (z is not None and k_z is not None and np.array_equal(
+                k_copy, z, equal_nan=True))):
+            return got
+    got = _approaches(network, samples, problem, z)
+    kept.append((network, samples, z, None if z is None else np.array(z, np.float64), got))
+    return got
+
+
+def _plain_contacts(network, samples, problem):
+    """(pieces, contacts) of the paths at height 0 (no solve's heights), None where there are no pieces: kept on the
+    problem for approaches (without z) and reach, which ask the same."""
+    got = getattr(problem, "plan_plain", None)
+    if got is None or got[0] is not network or got[1] is not samples:
+        pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)))
+        got = (network, samples, (pcs, shoulders.contacts(network, pcs, None)) if pcs else None)
+        problem.plan_plain = got
+    return got[2]
+
+
+def _approaches(network, samples, problem, z):
+    if z is None:
+        plain = _plain_contacts(network, samples, problem)
+        if plain is None:
+            return []
+        c = plain[1]
+    else:
+        pcs = outputs.pieces_on_paths(network, samples, z)
+        if not pcs:
+            return []
+        c = shoulders.contacts(network, pcs, None)
     rows = shortfalls(samples, problem, c, np.zeros(len(c.P), bool), walled=z is not None)
     if not rows:
         return []
@@ -369,9 +397,9 @@ def reach(network, samples, problem):
     got = getattr(problem, "plan_reach", None)
     if got is None:
         got = np.zeros((0, 2))
-        pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)))
-        if pcs:
-            c = shoulders.contacts(network, pcs, None)
+        plain = _plain_contacts(network, samples, problem)
+        if plain is not None:
+            c = plain[1]
             rows = shortfalls(samples, problem, c, np.zeros(len(c.P), bool), walled=False,
                               runs=approaches(network, samples, problem))
             got = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
