@@ -545,6 +545,13 @@
     "limit": {"type": "num", "optional": true}
    }
   },
+  "place_details": {
+   "doc": "the modding API's place details: address, phones, websites, socials, brand, category path of up to 20 places a places answer gave (api.lua placeDetails; placedetails.py)",
+   "fields": {
+    "id": {"type": "int"},
+    "places": {"type": "list", "doc": "[{id, lat, lon}]"}
+   }
+  },
   "ground": {
    "doc": "the modding API's ground heights past the terrain block (api.groundHeight 1.13, ground.lua's 16 m lattice corners; earthd ground: the DEM at a zoom set by each point's distance from the origin; a bad coordinate false for that point only)",
    "fields": {
@@ -939,6 +946,15 @@
     "error": {"type": "str", "optional": true}
    }
   },
+  "place_details_result": {
+   "doc": "the modding API's place details (placedetails.py rows; missing: the ids with no details to be had)",
+   "fields": {
+    "id": {"type": "int"},
+    "details": {"type": "list"},
+    "missing": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
   "globe": {
    "fields": {
     "anchorId": {"type": "int"},
@@ -980,6 +996,7 @@
   "hello": {
    "fields": {
     "airTrafficTest": {"type": "bool", "optional": true},
+    "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails); api.has() is false for them without it. Optional: protocol stays 4"},
     "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},
     "cliffs": {"type": "dict", "optional": true},
     "runtimeProfiler": {"type": "int", "optional": true},

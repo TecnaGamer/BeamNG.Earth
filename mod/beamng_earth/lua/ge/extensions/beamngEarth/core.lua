@@ -1442,6 +1442,17 @@ local function onMessage(msg)
     roads.setSession(msg.sessionId)   -- the road / building tiles' pooled shape files belong to this server
     lastHello = {}           -- the server's version and options, for the reports' hardware.json
     for k, v in pairs(msg) do if k ~= 'attribution' and type(v) ~= 'table' then lastHello[k] = v end end
+    if net.isCurrent(msg) then   -- (a queued hello of a replaced transport must not touch the current connection's list)
+      M._apiCaps = nil           -- (the optional APIs the connected app lists in its hello: api.has; each current hello replaces
+                                 -- them, a queued old '_disconnected' does not clear them, and api.lua asks net.isReady() first)
+      if type(msg.apiCaps) == 'table' then
+        M._apiCaps = {}
+        for i, v in ipairs(msg.apiCaps) do
+          if i > 32 then break end
+          if type(v) == 'string' and #v <= 32 then M._apiCaps[#M._apiCaps + 1] = v end
+        end
+      end
+    end
     -- road tiles belong to the session that sent them: a restarted server (anchor ids start again
     -- at 1) never drops the old session's tiles, so they stayed forever (2026-10-11: meshes of four
     -- sessions in the scene, some built by older code)
@@ -1867,6 +1878,9 @@ local function onMessage(msg)
   elseif t == 'towns_result' then            -- the modding API's towns (api.lua; server placenames.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onTowns then api._onTowns(msg) end
+  elseif t == 'place_details_result' then    -- the modding API's place details (api.lua; server placedetails.py)
+    local api = rawget(_G, 'beamngEarth_api')
+    if api and api._onPlaceDetails then api._onPlaceDetails(msg) end
   elseif t == 'ground_result' then           -- the land's heights past the block (ground.lua; server earthd ground)
     local gm = package.loaded['beamngEarth/ground']
     if gm and gm.onResult then gm.onResult(msg) end
@@ -4063,6 +4077,14 @@ function M.serverHello()
   if not lastHello then return nil end
   local c = {}
   for k, v in pairs(lastHello) do c[k] = v end
+  return c
+end
+
+-- The optional APIs the connected app answers (its hello's apiCaps; nil before a first hello). Kept across a disconnect: api.lua hides them until the current transport's hello is in (net.isReady).
+function M.apiCaps()
+  if not M._apiCaps then return nil end
+  local c = {}
+  for i, v in ipairs(M._apiCaps) do c[i] = v end
   return c
 end
 
