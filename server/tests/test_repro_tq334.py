@@ -451,7 +451,9 @@ class LedgerWitnessTest(unittest.TestCase):
             self.assertEqual(got, _tile(10.0))
             self.assertFalse(complete, "a read the ledger could not check is keepable")
             self.assertIsNone(dl.known(TOKEN, K))
-            self.assertEqual(w.stats_snapshot().get(counter), 1, w.stats_snapshot())
+            snap = w.stats_snapshot()
+            counters = (counter,) if isinstance(counter, str) else counter
+            self.assertEqual(sum(snap.get(c, 0) for c in counters), 1, snap)
             heal(dl)
             self.assertEqual(self._read(w), (_tile(10.0), True))
             return elapsed
@@ -473,7 +475,10 @@ class LedgerWitnessTest(unittest.TestCase):
             with mock.patch.object(dl, "DIRECT", False):
                 yield
             os.environ[dl.ENV] = env
-        self._faulted_then_heals(stopped, lambda dl: dl.start(TOKEN), "dem:ledger_error")
+        # (a loopback connect to a closed port is refused at once on Linux but takes ~2 s on Windows, past the read's wait:
+        # there the stopped ledger counts dem:bind_timeout; test_demledger.STOPPED_LISTENER_STATUSES says the same)
+        self._faulted_then_heals(stopped, lambda dl: dl.start(TOKEN),
+                                 ("dem:ledger_error", "dem:bind_timeout") if sys.platform == "win32" else "dem:ledger_error")
 
     def test_w4_wrong_mac(self):
         @contextlib.contextmanager
