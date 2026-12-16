@@ -407,6 +407,35 @@ def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and
     assert _z(net, sm, sol, "b", x=0.0) - _z(net, sm, sol, "a", x=0.0) > 5.0      # (each on its ground)
 
 
+def _ramp_beside_street(first):
+    # (a ramp coming up the line x = 3 from 300 m south, beside a street that runs on north; it joins the street at its
+    # node, 200 m on: its last 60 m on the ground, the first 240 m of the kind `first`)
+    return [_m("street", _line(3, -300, 3, 600, 181), cls="primary", kmh=30),
+            _m("ramp", _line(-5, -300, -5, -60, 49), first, cls="service", level=-1.0 if first == "tunnel" else 0.0),
+            _m("up", np.r_[_line(-5, -60, -5, -2, 30), _line(3, 0, 3, 0, 1)], "ground", cls="service")]
+
+
+def test_a_tunnel_s_ground_approach_is_not_one_pavement_with_the_street_it_climbs_beside():
+    # (#708, Vienna block (0, 6): a tunnel's ground approach, held to within 0.1 m of the street it passes 3.95 m under
+    # by #691's one pavement, could not climb out in the 16 m it had: no answer, HiGHS "Not Set". An approach is a path's
+    # ground run from one of its tunnel or deck ends back to its nearest join: a pair with the street where exactly one of
+    # the two is on an approach is none, a pair whose foot is on a tunnel or a deck is none)
+    def pairs(first):
+        net = network.build(_ramp_beside_street(first))
+        sm = samples.sample(net, layers.order(net))
+        ramp = net.at[[str(m.key) for m in net.members].index("up")][0]
+        street = net.at[[str(m.key) for m in net.members].index("street")][0]
+        return net, sm, ramp, [c for c in sm.shared if c[0] == ramp and c[2] == street]
+    _n, _s, _r, ground_first = pairs("ground")
+    net, sm, ramp, tunnel_first = pairs("tunnel")
+    assert ground_first and len(tunnel_first) < len(ground_first)
+    approach = samples.approaches(net, sm)
+    assert approach[sm.of(ramp)].any() and not approach[sm.of(ramp)][-1]      # (not its join's own sample)
+    assert all(not approach[sm.off[c[0]] + c[1]] for c in tunnel_first)
+    _net, _sm, _lw, _pr, sol, _got = _run(_ramp_beside_street("tunnel"))
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+
+
 _HELIX_UP = [(25.1, 26.3), (25.1, 26.4), (25.5, 28.1), (28.4, 31.0), (32.2, 31.0), (40.9, 24.8)]
 _HELIX_DOWN = [(22.2, 24.8), (26.7, 30.6), (30.1, 31.8), (32.6, 31.8), (34.7, 29.8), (35.9, 26.9), (35.9, 23.1),
                (33.4, 20.6), (31.8, 20.2), (30.1, 19.8), (26.8, 21.4), (25.1, 24.3), (25.1, 26.3)]
