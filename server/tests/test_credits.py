@@ -625,6 +625,51 @@ class DefaultServerTest(test_server.ServerHarness):
         self.assertIsNone(self.conn().credits.msg)
 
 
+class MapCreditsHelloTest(test_server.ServerHarness):
+    """hello.imageryCredits (the world map's credits by area) come from the map's own chain (earthd.map_imagery), not the
+    ground's: with the generated ground on the ground's chain is Sentinel-2 alone while the map draws the whole chain
+    (Codex r1 finding 6 on #1613: the map showed regional photos and credited only Sentinel-2). hello.attribution (the
+    ground's credit line) is unchanged."""
+    near_visual = "mesh"
+    with_imagery = True
+    cells = 64
+
+    def hello_msg(self):
+        self.c.send({"type": "hello", "protocol": 4, "format": self.MOD_FORMAT, "modVersion": "0.4.0"})
+        m, _ = self.c.until(lambda m: m["type"] == "hello", timeout=10)
+        return m
+
+    def setUp(self):
+        super().setUp()
+        # the generated ground's chain (genground.chain of the default chain: Sentinel-2 alone), as --ground generated
+        # sets it (earthd main)
+        self.server.imagery.close()
+        self.server.imagery = test_server.FakeImagery(os.path.join(self.tmp.name, "cache", "imagery"),
+                                                      chain=genground.chain(imagery.DEFAULT_CHAIN))
+
+    def test_map_chain_credits(self):
+        self.assertNotIn("flanders", [s_.name for s_ in self.server.imagery.chain])
+        ground = self.server.imagery.credits_by_area()
+        line = self.server.attribution()
+        flanders = imagery.SOURCES["flanders"]
+        self.assertNotIn(flanders.attribution, [c[0] for c in ground], "the ground's chain has no regional source")
+        m = self.hello_msg()
+        self.assertEqual(m["imageryCredits"], ground, "no map tiles: the ground's chain")
+        net = netfetch.Fetcher(offline=True)
+        mim = imagery.Imagery(os.path.join(self.tmp.name, "cache", "imagery"), ["flanders", "bngs2", "eox2016"],
+                              fetcher=net)
+        self.addCleanup(mim.close)
+        self.server.map_tiles = types.SimpleNamespace(imagery=mim)
+        m = self.hello_msg()
+        got = {c[0]: c[1:] for c in m["imageryCredits"]}
+        self.assertIn(flanders.attribution, got, "the map's regional source is credited")
+        s_, w_, n_, e_ = flanders.bounds
+        self.assertEqual(got[flanders.attribution], [w_, s_, e_, n_], "with its box")
+        self.assertEqual(m["imageryCredits"], mim.credits_by_area())
+        self.assertEqual(m["attribution"], line, "the ground's credit line unchanged")
+        self.assertNotIn(flanders.attribution, m["attribution"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
