@@ -751,6 +751,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Os mosaicos na fila piscam. As 10 próximas importações são numeradas por ordem de carregamento. Apenas nesta sessão.",
   "settings.item.loading.name": "Mapa de calor do carregamento",
+  "settings.item.loadmap.desc": "O que o servidor constrói à sua frente, visto de cima: a zona prevista pela velocidade e curva, as suas células prontas, a carregar, em fila ou em falta, e até onde estão prontas. Apenas nesta sessão.",
+  "settings.item.loadmap.name": "Mapa de carregamento",
   "settings.item.lodPx.desc": "Avançado. Define o detalhe distante pelo maior salto em píxeis ao mudar de nível, contando com a resolução e o campo de visão. 0: desativado, usa só Detalhe do terreno (predefinição). 1–2: transições discretas, mais detalhe em montanhas e falésias e menos em planícies. Valores superiores usam menos peças e tornam as transições mais visíveis. Efeito imediato.",
   "settings.item.lodPx.name": "Erro do terreno em píxeis",
   "settings.item.log.desc": "Últimos 50 eventos do mod: aplicação do terreno, mudanças de origem, aparecimentos bruscos, falhas e estado. Apenas nesta sessão.",

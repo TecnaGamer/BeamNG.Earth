@@ -745,6 +745,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "队列中的瓦片会闪烁，接下来的 10 项导入按加载顺序编号。仅本次会话。",
   "settings.item.loading.name": "加载热图",
+  "settings.item.loadmap.desc": "从上方查看服务器在你前方构建的内容：根据速度和转向预测的区域，其地图单元已就绪、加载中、排队或缺失，以及就绪到多远。仅本次会话。",
+  "settings.item.loadmap.name": "加载地图",
   "settings.item.lodPx.desc": "高级设置。依据远处地形切换细节时允许的最大像素跳变选择细节级别，考虑分辨率和视野。0：关闭，仅由地形细节决定（默认）。1–2：切换不明显，山地和悬崖更精细，平地较粗略、所需部件少。更高：部件更少，切换更明显。立即生效。",
   "settings.item.lodPx.name": "地形像素误差",
   "settings.item.log.desc": "最近 50 条模组事件，包括地形应用、原点重定位、突现、失败和状态。仅本次会话。",

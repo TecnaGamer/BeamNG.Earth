@@ -751,6 +751,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Los mosaicos en cola parpadean. Las próximas 10 importaciones se numeran por orden de carga. Solo para esta sesión.",
   "settings.item.loading.name": "Mapa de calor de carga",
+  "settings.item.loadmap.desc": "Lo que el servidor construye por delante, visto desde arriba: la zona que predice según tu velocidad y giro, sus celdas listas, cargando, en cola o faltantes, y hasta dónde están listas. Solo esta sesión.",
+  "settings.item.loadmap.name": "Mapa de carga",
   "settings.item.lodPx.desc": "Avanzado. Elige el detalle lejano por el salto máximo en píxeles al cambiar de nivel, teniendo en cuenta resolución y campo de visión. 0: desactivado, solo rige Detalle del terreno (por defecto). 1–2: cambios casi invisibles, más detalle en montañas y acantilados y menos en llanuras. Valores altos usan menos piezas con cambios más visibles. Se aplica al instante.",
   "settings.item.lodPx.name": "Error del terreno en píxeles",
   "settings.item.log.desc": "Últimos 50 eventos del mod: aplicación de terreno, cambios de origen, saltos visuales, errores y estado. Solo para esta sesión.",

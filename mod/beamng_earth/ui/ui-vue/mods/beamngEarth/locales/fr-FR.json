@@ -751,6 +751,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Les tuiles en attente clignotent. Les 10 prochains imports sont numérotés par ordre de chargement. Pour la session uniquement.",
   "settings.item.loading.name": "Carte thermique du chargement",
+  "settings.item.loadmap.desc": "Ce que le serveur construit devant vous, vu de dessus : la zone prédite selon votre vitesse et votre virage, ses cellules prêtes, en chargement, en attente ou manquantes, et jusqu'où elles sont prêtes. Pour la session uniquement.",
+  "settings.item.loadmap.name": "Carte du chargement",
   "settings.item.lodPx.desc": "Avancé. Le détail lointain dépend du saut maximal en pixels lors d’un changement de niveau, selon la résolution et le champ de vision. 0 : désactivé, seul Détail du terrain compte (par défaut). 1–2 : transitions discrètes, plus de détail en montagne et moins en plaine. Plus haut : moins de morceaux, transitions plus visibles. Effet immédiat.",
   "settings.item.lodPx.name": "Erreur de terrain en pixels",
   "settings.item.log.desc": "Les 50 derniers événements du mod : application du terrain, recentrages, apparitions brusques, échecs et état. Pour la session uniquement.",

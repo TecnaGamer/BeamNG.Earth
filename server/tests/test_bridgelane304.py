@@ -1204,7 +1204,7 @@ class SwapInventoryTest(unittest.TestCase):
         "earthd Server.stale_probe anchor.stale =": "the verdict: an older version shown, busy",
         "earthd Server.stale_of anchor.stale_closed =": "the wait given up: a late verdict is ignored, the probe term ends",
         "earthd Server.stale_wait_swap anchor.stale_why =": "asks stale_run for the swap; only while anchor.stale",
-        "earthd Server.build_roads_geo anchor.stale_missing add": "a tile built behind (only while stale: st)",
+        "earthd Server._build_roads_geo anchor.stale_missing add": "a tile built behind (only while stale: st)",
         "earthd Connection.__init__ self.swap_gen =": "no capability yet",
         "earthd Connection.__init__ self.swap_token =": "None: idle",
         "earthd Connection.__init__ self.swap_done =": "None",

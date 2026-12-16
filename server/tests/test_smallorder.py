@@ -417,7 +417,7 @@ class CallSitesTest(unittest.TestCase):
         for names in (("submit", "submit_low", "submit_low_lazy"), ("submit",)):     # (SlotPool / RespawningPool)
             pool = FarStub(names)
             earthd.Server.build_far_geo(far_server(pool), "bldfar", 3, 4)
-            self.assertEqual(pool.calls, [("submit", blockworker.far_geo, ("bldfar", 3, 4, 13, "/o", "/v", "lamps"),
+            self.assertEqual(pool.calls, [("submit", blockworker.far_geo, ("bldfar", 3, 4, 13, "/o", "/v", "lamps", None),
                                            {})])
 
     def test_far_geo_classed_route_same_args(self):
@@ -428,13 +428,13 @@ class CallSitesTest(unittest.TestCase):
         earthd.Server.build_far_geo(far_server(pool), "bldsky", 3, 4, owner=9)
         earthd.Server.build_far_geo(far_server(pool), "bldsky", 5, 6)
         self.assertEqual(pool.calls, [
-            ("submit_far", 9, blockworker.far_geo, ("bldsky", 3, 4, 13, "/o", "/v", "lamps"), {}),
-            ("submit_far", None, blockworker.far_geo, ("bldsky", 5, 6, 13, "/o", "/v", "lamps"), {})])
+            ("submit_far", 9, blockworker.far_geo, ("bldsky", 3, 4, 13, "/o", "/v", "lamps", None), {}),
+            ("submit_far", None, blockworker.far_geo, ("bldsky", 5, 6, 13, "/o", "/v", "lamps", None), {})])
 
     def test_far_geo_default_route_ignores_owner(self):
         pool = FarStub(("submit", "submit_low", "submit_low_lazy"))
         earthd.Server.build_far_geo(far_server(pool), "bldfar", 3, 4, owner=9)
-        self.assertEqual(pool.calls, [("submit", blockworker.far_geo, ("bldfar", 3, 4, 13, "/o", "/v", "lamps"), {})])
+        self.assertEqual(pool.calls, [("submit", blockworker.far_geo, ("bldfar", 3, 4, 13, "/o", "/v", "lamps", None), {})])
 
     def test_far_builder_captures_the_pose_anchor(self):
         """F1/F2: the far tracker's builder (made per pose, earthfast pose.rs) carries the pose's anchor, read when it
