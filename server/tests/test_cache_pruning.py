@@ -1073,6 +1073,18 @@ def _real(mroot, leaf, layer="roads.3"):
     return Path(mroot) / f"v{mapdata.VERSION}" / "overture" / "2025-01-22.0" / layer / "14" / "4823" / leaf
 
 
+def _layer_folder(mroot, layer="roads.3"):
+    """The folders _real's entries go in, made (empty) before a test's pruner pins the mirror root: a used mirror's
+    shape. On btrfs (the gate's TMPDIR, /var/tmp) the first readdir of a directory descriptor does not list a child
+    made after the descriptor was opened (or after its last rewind) until it is seeked to 0 again, so a root that was
+    still empty at the pin walked as empty: the pass found nothing and called itself complete (t7, tn1: red in the
+    gate, green on tmpfs). The folders below the root are opened fresh by every walk: entries made in them later are
+    seen."""
+    d = _real(mroot, "x", layer).parent
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 class SignalTest(unittest.TestCase):
     """Pool workers never prune: they append to <mirror>/.grew, one byte per MiB written (design 2 sec. 3b)."""
 
@@ -1167,6 +1179,7 @@ class PrunerTest(unittest.TestCase):
 
     def test_t7_workers_signals_prune_in_main(self):
         # ("keep worker pruning"; r3: workers rotated out before they walked)
+        _layer_folder(self.mroot)                       # (before the pin: _layer_folder, btrfs)
         p = self._p()
         dirs = _entries(self.mroot, 8)                   # 160 KB over the 100 KB cap
         self.assertIsNone(p.step(), "no credit yet")
@@ -2008,6 +2021,7 @@ class HostTest(unittest.TestCase):
         try:
             mroot = Path(td) / "mapdata-mirror"
             mroot.mkdir()
+            _layer_folder(mroot)                        # (before the pin: _layer_folder, btrfs)
             with mock.patch.object(mapdata, "MIRROR_MB", 0.10), mock.patch.object(mapdata, "AUTO_PRUNE", False,
                                                                                     create=True), \
                     mock.patch.object(mapdata, "MIRROR_PRUNE_S", 0.0):
