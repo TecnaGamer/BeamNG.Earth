@@ -102,13 +102,32 @@ def basis(curve, s, d=0):
         return sparse.csr_matrix(np.ones((len(s), 1)) if d == 0 else np.zeros((len(s), 1)))
     u = curve.full
     if d == 0:
-        return _design(s, u, 3)
+        return exact(_design(s, u, 3))
     D, _den = grade_rows(curve)
     if d == 1:
-        return (_design(s, u[1:-1], 2) @ D).tocsr()
+        return exact(_design(s, u[1:-1], 2) @ D)
     if d == 2:
-        return (_design(s, u[2:-2], 1) @ (_curvature_rows(curve) @ D)).tocsr()
+        return exact(_design(s, u[2:-2], 1) @ (_curvature_rows(curve) @ D))
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
+
+
+EXACT_REL = 1.0e-12         # of a row's largest entry: smaller ones are round-off of an exact 0
+
+
+def exact(M):
+    """csr M without its round-off: the entries under EXACT_REL of their row's largest (a B-spline is 0 outside its
+    support; at a knot the design matrix gives those zeros as 1e-47 .. 1e-39, and a product of rows as their
+    cancellations; the linear program reads them as coefficients, #709)."""
+    M = sparse.csr_matrix(M)
+    if not M.nnz:
+        return M
+    big = np.maximum.reduceat(np.abs(M.data), M.indptr[:-1][np.diff(M.indptr) > 0])
+    top = np.zeros(M.shape[0])
+    top[np.diff(M.indptr) > 0] = big
+    keep = np.abs(M.data) >= EXACT_REL * np.repeat(top, np.diff(M.indptr))
+    M.data = np.where(keep, M.data, 0.0)
+    M.eliminate_zeros()
+    return M
 
 
 def _merge(ev, length):

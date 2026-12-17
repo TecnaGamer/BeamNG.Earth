@@ -39,7 +39,6 @@ import time
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.optimize import linprog
 
 from . import curves as _curves
 
@@ -52,7 +51,7 @@ CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this fa
                             # dipped 11 cm short between two stations at Popoli's A25)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
-# HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
+# HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
 # down when that thread ends. On Windows the thread then never ends: its join waits for ever (scipy 1.17.1, 2026-11-27: a
 # thread that ran one linprog and returned hung its join in PyThread_join_thread; Popoli's plans waited on a pool's
 # shutdown for 30 min, no road in the game). So every solve of the process runs on HIGHS_THREADS threads of its own that
@@ -62,14 +61,62 @@ _HIGHS_LOCK = threading.Lock()
 _HIGHS_RUNNING = []
 
 
+@dataclass
+class Result:
+    """What HiGHS made of an LP: status ("Optimal", "Infeasible", or the model status it ended on), x, fun, row_dual (one
+    per row), nit (simplex and IPM iterations), ray (an "Infeasible" end's certificate, one multiplier per row: the rows
+    whose combination no x holds, Farkas'), queued_s, wall_s (s), cpu_s (its thread's)."""
+    status: str
+    x: np.ndarray
+    fun: float
+    row_dual: np.ndarray
+    nit: int
+    ray: np.ndarray = None
+    queued_s: float = 0.0
+    wall_s: float = 0.0
+    cpu_s: float = 0.0
+
+
+def _run(lp, options):
+    import highspy
+    h = highspy.Highs()
+    h.setOptionValue("output_flag", False)
+    for k, v in options.items():
+        h.setOptionValue(k, v)
+    inf = highspy.kHighsInf
+    m = highspy.HighsLp()
+    A = sp.csc_matrix(lp.A)
+    m.num_col_, m.num_row_ = int(A.shape[1]), int(A.shape[0])
+    m.col_cost_ = np.asarray(lp.cost, np.float64)
+    m.col_lower_, m.col_upper_, m.row_lower_, m.row_upper_ = (np.clip(np.asarray(v, np.float64), -inf, inf)
+                                                              for v in (lp.col_lo, lp.col_hi, lp.lo, lp.hi))
+    m.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+    m.a_matrix_.start_ = A.indptr.astype(np.int32)
+    m.a_matrix_.index_ = A.indices.astype(np.int32)
+    m.a_matrix_.value_ = A.data.astype(np.float64)
+    m.a_matrix_.num_col_, m.a_matrix_.num_row_ = m.num_col_, m.num_row_
+    h.passModel(m)
+    h.run()
+    ms = h.getModelStatus()
+    status = h.modelStatusToString(ms)
+    sol, info = h.getSolution(), h.getInfo()
+    nit = int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
+    ray = None
+    if status == "Infeasible":
+        _st, has, vals = h.getDualRay()
+        ray = np.asarray(vals, np.float64) if has else None
+    return Result(status, np.asarray(sol.col_value, np.float64), float(info.objective_function_value),
+                  np.asarray(sol.row_dual, np.float64), nit, ray=ray)
+
+
 def _highs_worker():
     while True:
-        fut, args, kw, queued = _HIGHS_Q.get()
+        fut, lp, options, queued = _HIGHS_Q.get()
         if not fut.set_running_or_notify_cancel():
             continue
         try:
             t0, c0 = time.perf_counter(), time.thread_time()
-            res = linprog(*args, method="highs", **kw)
+            res = _run(lp, options)
             # (what the solve took: queued, its wall time, its own thread's CPU time; the log line says them)
             res.queued_s, res.wall_s, res.cpu_s = t0 - queued, time.perf_counter() - t0, time.thread_time() - c0
             fut.set_result(res)
@@ -77,21 +124,20 @@ def _highs_worker():
             fut.set_exception(e)
 
 
-def highs(*args, **kw):
-    """scipy.optimize.linprog(*args, method="highs", **kw) on one of the process's HiGHS threads, waited for; the result
-    also says the seconds it was queued (queued_s), its wall seconds (wall_s) and its thread's CPU seconds (cpu_s).
-    Without HiGHS's presolve, for every program: its presolve failed on programs that solve as they are (Popoli's block
-    (-3, -2), its least-cost program optimal in 2 s with presolve off and "Solve error", Status 4, with it on, whatever
-    row group or tiny coefficient was changed; Storrow's and Bowker's "Not Set" alike: found by agent de0f6896). One
-    setting for every solve, no retry."""
-    kw["options"] = dict(kw.get("options") or {}, presolve=False)
+def highs(lp, options=None):
+    """The Result of HiGHS on the LP, run on one of the process's HiGHS threads and waited for. Without HiGHS's presolve,
+    for every program: its presolve failed on programs that solve as they are (Popoli's block (-3, -2), its least-cost
+    program optimal in 2 s with presolve off and "Solve error", Status 4, with it on; Storrow's and Bowker's "Not Set"
+    alike: found by agent de0f6896). One setting for every solve, no retry; options adds HiGHS options (the elastic
+    program's IPM)."""
+    options = dict(options or {}, presolve="off")
     with _HIGHS_LOCK:
         while len(_HIGHS_RUNNING) < HIGHS_THREADS:
             t = threading.Thread(target=_highs_worker, daemon=True, name="highs_%d" % len(_HIGHS_RUNNING))
             t.start()
             _HIGHS_RUNNING.append(t)
     fut = Future()
-    _HIGHS_Q.put((fut, args, kw, time.perf_counter()))
+    _HIGHS_Q.put((fut, lp, options, time.perf_counter()))
     return fut.result()
 
 
@@ -124,31 +170,77 @@ def _shift(M, col0, ncol):
     return sp.csr_matrix((M.data, M.indices + col0, M.indptr), shape=(M.shape[0], ncol))
 
 
+@dataclass
+class LP:
+    """min cost x over lo <= A x <= hi, col_lo <= x <= col_hi: one row per law (a |.| <= lim is one ranged row, a join
+    one equality, #709); groups one per row (a join, one crossing's clearances, a path's law; None for the rows that
+    define the costs' parts, never relaxed); lay the layout (Z, off, coff, N, ...)."""
+    cost: np.ndarray
+    A: sp.csr_matrix
+    lo: np.ndarray
+    hi: np.ndarray
+    col_lo: np.ndarray
+    col_hi: np.ndarray
+    groups: list
+    lay: dict = field(default_factory=dict)
+
+
+def lp_of(cost, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None):
+    """The LP of a program written as A_ub x <= b_ub, A_eq x = b_eq, bounds [(lo or None, hi or None)] per column (the
+    plan's)."""
+    n = len(cost)
+    blocks, lo, hi = [], [], []
+    if A_ub is not None and A_ub.shape[0]:
+        blocks.append(sp.csr_matrix(A_ub))
+        lo.append(np.full(A_ub.shape[0], -np.inf))
+        hi.append(np.asarray(b_ub, np.float64))
+    if A_eq is not None and A_eq.shape[0]:
+        blocks.append(sp.csr_matrix(A_eq))
+        lo.append(np.asarray(b_eq, np.float64))
+        hi.append(np.asarray(b_eq, np.float64))
+    A = sp.vstack(blocks, format="csr") if blocks else sp.csr_matrix((0, n))
+    bounds = bounds if bounds is not None else [(0.0, None)] * n
+    col_lo = np.array([-np.inf if a is None else float(a) for a, _b in bounds])
+    col_hi = np.array([np.inf if b is None else float(b) for _a, b in bounds])
+    return LP(np.asarray(cost, np.float64), A, np.concatenate(lo) if lo else np.zeros(0),
+              np.concatenate(hi) if hi else np.zeros(0), col_lo, col_hi, [])
+
+
 class _Rows:
-    """The rows of A x <= b over ncol columns, by group (a join, one crossing's clearances, a path's law)."""
+    """The rows lo <= A x <= hi over ncol columns, by group."""
 
     def __init__(self, ncol):
-        self.ncol, self.m, self.b, self.g = ncol, [], [], []
+        self.ncol, self.m, self.lo, self.hi, self.g = ncol, [], [], [], []
 
-    def add(self, M, b, group):
-        """Rows M x <= b (M csr (k, ncol); b scalar or (k,))."""
+    def _put(self, M, lo, hi, group):
         k = M.shape[0]
         if not k:
             return
-        self.m.append(M)
-        self.b.append(np.broadcast_to(np.asarray(b, np.float64), (k,)))
+        self.m.append(sp.csr_matrix(M))
+        self.lo.append(np.broadcast_to(np.asarray(lo, np.float64), (k,)))
+        self.hi.append(np.broadcast_to(np.asarray(hi, np.float64), (k,)))
         self.g += group if isinstance(group, list) else [group] * k
 
-    def two(self, M, lim, group):
-        """|M x| <= lim."""
-        group = group if isinstance(group, list) else [group] * M.shape[0]
-        self.add(M, lim, group)
-        self.add(-M, lim, group)
+    def add(self, M, b, group):
+        """M x <= b (M csr (k, ncol); b scalar or (k,))."""
+        self._put(M, -np.inf, b, group)
 
-    def matrix(self):
+    def two(self, M, lim, group):
+        """|M x| <= lim: one ranged row each."""
+        lim = np.asarray(lim, np.float64)
+        self._put(M, -lim, lim, group)
+
+    def eq(self, M, v, group):
+        """M x = v."""
+        self._put(M, v, v, group)
+
+    def lp(self, cost, col_lo, col_hi, lay):
         if not self.m:
-            return sp.csr_matrix((0, self.ncol)), np.zeros(0)
-        return sp.vstack(self.m, format="csr"), np.concatenate(self.b)
+            A, lo, hi = sp.csr_matrix((0, self.ncol)), np.zeros(0), np.zeros(0)
+        else:
+            A, lo, hi = sp.vstack(self.m, format="csr"), np.concatenate(self.lo), np.concatenate(self.hi)
+        return LP(np.asarray(cost, np.float64), A, lo, hi, np.asarray(col_lo, np.float64), np.asarray(col_hi, np.float64),
+                  list(self.g), lay)
 
 
 def _free(couplings, off, ab, n, w):
@@ -341,11 +433,9 @@ def _profile(chains, joined, off, coff, N, Z):
 
 
 def program(problem):
-    """The linear program of the problem: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, lay), x = [c (N control heights),
-    P, Q (z's controls that cost: c - tau = P - Q, the earthwork's P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its
-    |.| VP + VQ), PP, PQ (a tunnel entrance's height off its approach's), TP, TQ (a tube's control height off its
-    profile, _profile)]; groups one per A_ub row; lay a dict of its
-    layout (Z, off, coff, ...)."""
+    """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - tau = P - Q, the earthwork's
+    P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its |.| VP + VQ), PP, PQ (a tunnel entrance's height off its
+    approach's), TP, TQ (a tube's control height off its profile, _profile)]."""
     chains, couplings, why = problem.chains, problem.couplings, problem.why
     off, ab = _flat(chains, couplings)
     n = int(off[-1])
@@ -384,7 +474,7 @@ def program(problem):
                    format="csr") if kp else sp.csr_matrix((0, N))
     joined = set(ab[[k for k, c in enumerate(couplings) if c[4] == "eq"]].ravel().tolist())
     tubes = _profile(chains, joined, off, coff, N, Z)
-    Rt = sp.vstack([r for _p, r, _w in tubes], format="csr") if tubes else sp.csr_matrix((0, N))
+    Rt = _curves.exact(sp.vstack([r for _p, r, _w in tubes], format="csr")) if tubes else sp.csr_matrix((0, N))
     kt = Rt.shape[0]
     ncol = N + 2 * m + 2 * K + 2 * kp + 2 * kt
     rows = _Rows(ncol)
@@ -395,7 +485,7 @@ def program(problem):
     eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
     if eq:
         e = np.asarray(eq)
-        rows.two(sample_rows(ab[e, 0], ab[e, 1]), 0.0, [why[k] for k in eq])
+        rows.eq(sample_rows(ab[e, 0], ab[e, 1]), 0.0, [why[k] for k in eq])
     # (grade of a at its station = factor x b's: the grades read off the curves' derivative rows)
     for k, c in enumerate(couplings):
         if c[4] == "grade":
@@ -404,7 +494,7 @@ def program(problem):
             sb = float(chains[pb]["s"][ib % len(chains[pb]["s"])])
             Ga = _shift(_curves.basis(chains[pa]["curve"], [sa], 1), int(coff[pa]), ncol)
             Gb = _shift(_curves.basis(chains[pb]["curve"], [sb], 1), int(coff[pb]), ncol)
-            rows.two(Ga - float(c[5]) * Gb, 0.0, why[k])
+            rows.eq(Ga - float(c[5]) * Gb, 0.0, why[k])
     ge = _clears(couplings, why, ab, s_flat, pid)
     if ge:
         g = np.asarray(ge)
@@ -440,33 +530,24 @@ def program(problem):
             on = np.flatnonzero(lim > 0)
             if len(on):
                 rows.two(_shift(Dp[on], 0, ncol), lim[on], (group, p))
-    A, b = rows.matrix()
-    eqs = []
-    eq_b = []
+    # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = tau)
-        eqs.append(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                              sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"))
-        eq_b.append(tau[mw])
+        rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
+                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"), tau[mw], None)
     if K:   # (z'' = VP - VQ)
-        eqs.append(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt))],
-                             format="csr"))
-        eq_b.append(np.zeros(K))
+        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt))],
+                          format="csr"), 0.0, None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
-        eqs.append(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
-                              sp.csr_matrix((kp, 2 * kt))], format="csr"))
-        eq_b.append(np.array([h for _p, _s, h, _w in portals]))
+        rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
+                           sp.csr_matrix((kp, 2 * kt))], format="csr"), np.array([h for _p, _s, h, _w in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
-        eqs.append(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
-                             format="csr"))
-        eq_b.append(np.zeros(kt))
-    A_eq = sp.vstack(eqs, format="csr") if eqs else None
-    b_eq = np.concatenate(eq_b) if eqs else None
+        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
+                          format="csr"), 0.0, None)
     lam = LAMBDA * unit * span
     wt = TUBE_W * unit * (np.concatenate([w_ for _p, _r, w_ in tubes]) if tubes else np.zeros(0))
     cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, [x[3] for x in portals], [x[3] for x in portals], wt, wt]
-    bounds = [(None, None)] * N + [(0.0, None)] * (ncol - N)
     lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
-    return cvec, A, b, A_eq, b_eq, bounds, rows.g, lay
+    return rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], np.full(ncol, np.inf), lay)
 
 
 def _named(chains, couplings, why, names, core):
@@ -499,41 +580,77 @@ def _named(chains, couplings, why, names, core):
     return out
 
 
-def _where(A, b, A_eq, b_eq, bounds, gid, todo):
-    """The groups of todo the problem's conflict rests on: each group's rows given one slack of its own, their sum the
-    least it can be (the elastic program, always with an answer while the earthwork's rows have one); the groups with a
-    row whose price (its dual) is not 0. Those prices are a certificate that the problem has no answer (Farkas'), read on
-    those rows alone. [] when it has no answer."""
+VIOLATION_M = 1.0e-6        # m (or its law's units): an elastic slack over this is a row the program cannot hold
+
+
+def _gid(lp):
+    """{group: [rows]} of the LP's relaxable groups (not None)."""
+    gid = {}
+    for r, g in enumerate(lp.groups):
+        if g is not None:
+            gid.setdefault(g, []).append(r)
+    return gid
+
+
+def _elastic(lp, gid, todo):
+    """The elastic program of the LP on the groups of todo: each group's rows given two slacks of their own (one under,
+    one over its range), their sum the least it can be; it has an answer whenever the rows that define the costs' parts
+    have one. (Result, {group: its slacks' sum})."""
     G = len(todo)
-    rows = np.concatenate([np.asarray(gid[g], np.int64) for g in todo])
+    rows = np.concatenate([np.asarray(gid[g], np.int64) for g in todo]) if G else np.zeros(0, np.int64)
     cols = np.repeat(np.arange(G), [len(gid[g]) for g in todo])
-    S = sp.csr_matrix((np.full(len(rows), -1.0), (rows, cols)), shape=(A.shape[0], G))
-    Ae = sp.hstack([A, S], format="csr")
-    Aeq = None if A_eq is None else sp.hstack([A_eq, sp.csr_matrix((A_eq.shape[0], G))], format="csr")
-    res = highs(np.r_[np.zeros(A.shape[1]), np.ones(G)], A_ub=Ae, b_ub=b, A_eq=Aeq, b_eq=b_eq,
-                bounds=list(bounds) + [(0.0, None)] * G)
-    if res.status != 0:
+    S = sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(lp.A.shape[0], G))
+    n = lp.A.shape[1]
+    e = LP(np.r_[np.zeros(n), np.ones(2 * G)], sp.hstack([lp.A, -S, S], format="csr"), lp.lo, lp.hi,
+           np.r_[lp.col_lo, np.zeros(2 * G)], np.r_[lp.col_hi, np.full(2 * G, np.inf)], [])
+    res = highs(e)
+    s = res.x[n:n + G] + res.x[n + G:] if len(res.x) == n + 2 * G else np.zeros(G)
+    return res, {g: float(v) for g, v in zip(todo, s)}
+
+
+NAMED_MOST = 12             # groups a NotSolved names at the most (the largest first)
+
+
+def _certificate(lp, ray):
+    """[group]: the groups of the rows an infeasibility certificate combines (|multiplier| over 1e-9 of its largest),
+    the largest first; the rows that define the costs' parts are none."""
+    y = np.abs(np.asarray(ray, np.float64))
+    if not len(y) or y.max() <= 0:
         return []
-    price = np.abs(np.asarray(res.ineqlin.marginals, np.float64))
+    out = {}
+    for r in np.flatnonzero(y > 1e-9 * y.max()):
+        g = lp.groups[r]
+        if g is not None:
+            out[g] = max(out.get(g, 0.0), float(y[r]))
+    return [g for g, _v in sorted(out.items(), key=lambda kv: -kv[1])]
+
+
+def _where(lp, gid, todo):
+    """The groups of todo the problem's conflict rests on: those with a row whose price in the elastic program (its dual)
+    is not 0. Those prices are a certificate that the problem has no answer (Farkas'), read on those rows alone. [] when
+    the elastic program ends without an answer."""
+    res, _s = _elastic(lp, gid, todo)
+    if res.status != "Optimal":
+        return []
+    price = np.abs(res.row_dual)
     return [g for g in todo if (price[gid[g]] > 1e-9).any()]
 
 
-def _irreducible(A, b, A_eq, b_eq, bounds, groups):
+def _irreducible(lp):
     """An irreducible set of the groups (a join, a path's grade, a path's curve, one clearance) that has no answer with the
-    earthwork's rows: each taken out in turn, a half of those left first, and left out for good while what remains still
-    has none. Read among the groups the conflict rests on (_where: the elastic program's prices, one program)."""
-    gid = {}
-    for r, g in enumerate(groups):
-        gid.setdefault(g, []).append(r)
-    zero = np.zeros(A.shape[1])
+    rows that define the costs' parts: each taken out in turn, a half of those left first, and left out for good while
+    what remains still has none. Read among the groups the conflict rests on (_where: the elastic program's prices, one
+    program)."""
+    gid = _gid(lp)
+    zero = np.zeros(lp.A.shape[1])
 
     def feasible(mask):
-        return highs(zero, A_ub=A[mask], b_ub=b[mask], A_eq=A_eq, b_eq=b_eq, bounds=bounds).status == 0
-    mask = np.zeros(len(b), bool)
-    todo = _where(A, b, A_eq, b_eq, bounds, gid, list(gid))
+        return highs(LP(zero, lp.A[mask], lp.lo[mask], lp.hi[mask], lp.col_lo, lp.col_hi, [])).status == "Optimal"
+    base = np.array([g is None for g in lp.groups], bool)
+    todo = _where(lp, gid, list(gid))
+    alive = base.copy()
     for g in todo:
-        mask[gid[g]] = True
-    alive = mask
+        alive[gid[g]] = True
     core = []
     chunk = len(todo)
     while todo:
@@ -552,30 +669,37 @@ def _irreducible(A, b, A_eq, b_eq, bounds, groups):
 
 def _lp_time(res):
     """{queued_s, wall_s, cpu_s, nit} of a highs() result (its log's)."""
-    return dict(queued_s=round(res.queued_s, 2), wall_s=round(res.wall_s, 2), cpu_s=round(res.cpu_s, 2),
-                nit=int(getattr(res, "nit", 0) or 0))
-
-
-def _infeasible(res):
-    """Whether a highs() result says its program has no answer: scipy's status 2, or HiGHS's own "Unknown" model status
-    with an infeasible primal that scipy passes on as status 4 (a program with free columns and no presolve)."""
-    return res.status == 2 or "primal_status is Infeasible" in str(res.message)
+    return dict(queued_s=round(res.queued_s, 2), wall_s=round(res.wall_s, 2), cpu_s=round(res.cpu_s, 2), nit=int(res.nit))
 
 
 def solve(problem, what="the area"):
-    """The Solution of the problem: one linear program (NotSolved naming what when it has no answer)."""
+    """The Solution of the problem: one linear program. Where it ends without an answer, its elastic program says why
+    (NotSolved): the groups it cannot hold, each by its place and its paths, or that the program has an answer HiGHS
+    did not reach. A diagnosis: no heights are made of it (#709)."""
     t0 = time.perf_counter()
     if not problem.chains or not sum(len(c["t"]) for c in problem.chains):
         return Solution(np.zeros(0), 0.0, dict(status="Solved", rows=0), np.zeros(0))
-    c, A, b, A_eq, b_eq, bounds, _groups, lay = program(problem)
-    rows = int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0]))
-    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
-    if _infeasible(res):
-        raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
-                        "(%d paths, %d rows, LP %s; what contradicts: server/evals/block_conflict.py)" % (
-                            what, len(problem.chains), rows, _lp_time(res)))
-    if res.status != 0:
-        raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
+    lp = program(problem)
+    lay = lp.lay
+    rows = int(lp.A.shape[0])
+    res = highs(lp)
+    if res.status != "Optimal":
+        head = "grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins (%d paths, " \
+               "%d rows, HiGHS %s, LP %s" % (what, len(problem.chains), rows, res.status, _lp_time(res))
+        gid = _gid(lp)
+        if res.ray is not None:
+            held = _certificate(lp, res.ray)
+            if held:
+                raise NotSolved("%s; its certificate's %d groups): %s" % (head, len(held), "; ".join(
+                    _named(problem.chains, problem.couplings, problem.why, problem.names, held[:NAMED_MOST]))))
+        el, slack = _elastic(lp, gid, list(gid))
+        held = [g for g, v in sorted(slack.items(), key=lambda kv: -kv[1]) if v > VIOLATION_M]
+        if el.status == "Optimal" and held:
+            raise NotSolved("%s; elastic %.3f over %d groups in %.1f s): %s" % (
+                head, sum(slack.values()), len(held), el.wall_s, "; ".join(
+                    _named(problem.chains, problem.couplings, problem.why, problem.names, held[:NAMED_MOST]))))
+        raise NotSolved("grade3d: %s not solved: HiGHS %s (LP %s); its elastic program %s, %.3g over its rows" % (
+            what, res.status, _lp_time(res), el.status, sum(slack.values())))
     x = np.asarray(res.x[:lay["N"]], np.float64)
     z = np.asarray(lay["Z"] @ x).ravel()
     diag = dict(status="Solved", rows=rows, unknowns=int(lay["ncol"]), controls=int(lay["N"]),
@@ -586,14 +710,13 @@ def solve(problem, what="the area"):
 def conflict(problem):
     """The contradiction of the problem when it has no answer: an irreducible set of its joins, clearances and laws that
     cannot hold together, each named by its place and its paths; [] when it has an answer. The test and eval side's
-    search (NotSolved names only where): it solves the problem many times."""
+    search: it solves the problem many times."""
     if not problem.chains:
         return []
-    c, A, b, A_eq, b_eq, bounds, groups, _lay = program(problem)
-    if not _infeasible(highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)):
+    lp = program(problem)
+    if highs(lp).status == "Optimal":
         return []
-    return _named(problem.chains, problem.couplings, problem.why, problem.names,
-                  _irreducible(A, b, A_eq, b_eq, bounds, groups))
+    return _named(problem.chains, problem.couplings, problem.why, problem.names, _irreducible(lp))
 
 
 def measure(problem, sol):
