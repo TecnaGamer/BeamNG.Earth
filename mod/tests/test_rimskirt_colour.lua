@@ -2,7 +2,9 @@
 -- rimskirt per-vertex colour (tq566-rimcolour, format 2):
 --  * GROUND_RGB equals server/l0roads.py's, the aliases resolve, the road set equals surface.py's ASPHALT_OLD names;
 --  * palette: ids resolved through the .ter's own listing (unknown / past the listing: dirt), the curtain shade;
---  * the side's far colour (integer mean, round half up, holes and roads excluded; none: dirt) and the road grey;
+--  * the rim's desaturation (RIM_DESAT_PCT toward the integer luma, round half up; in the palette key);
+--  * the side's far colour (integer mean, round half up, holes and roads excluded; none: dirt; then desaturated) and
+--    the road grey (the mean's luma, not desaturated);
 --  * per quad (checked against each corner's own position, not the planner's corner order): inner corners the
 --    neighbour's colour, outer the far colour (the fade), curtains 85 %, roads grey on both edges, collapsed slots far,
 --    every vertex written (a pre-filled buffer keeps nothing), alpha 255;
@@ -68,7 +70,7 @@ T.check(palIs(ID.unknown, DIRT) and palIs(7, DIRT) and palIs(200, DIRT) and palI
   'unknown name, ids past the listing and 255: dirt')
 T.check(pal.road[ID.asphalt] and pal.road[ID.pavers] and not pal.road[ID.grass] and not pal.road[7]
   and not pal.road[255], 'road flags')
-T.check(#pal.key == 1024 and R.palette(NAMES).key == pal.key, 'palette key: 4 bytes an id, stable')
+T.check(#pal.key == 2 + 1024 and R.palette(NAMES).key == pal.key, 'palette key: the two constants, 4 bytes an id, stable')
 local swapped = { NAMES[2], NAMES[1] }
 T.check(R.palette(swapped).key ~= R.palette({ NAMES[1], NAMES[2] }).key, 'palette key follows the listing order')
 T.check(R.palette({}).key == R.palette(nil).key and R.palette({ 'bngEarthGroundSomethingNew' }).key == R.palette({}).key,
@@ -84,7 +86,75 @@ local function unpack4(v) return v % 256, floor(v / 256) % 256, floor(v / 65536)
 do
   local r, g, b, a = unpack4(pal.dcol[ID.grass])
   local G = rgbOf('bngEarthGroundGrass')
-  T.check(r == R.dark(G[1]) and g == R.dark(G[2]) and b == R.dark(G[3]) and a == 255, 'dcol: dark per channel')
+  local dr, dg, db = R.desat(G[1], G[2], G[3], R.RIM_DESAT_PCT)
+  T.check(r == R.dark(dr) and g == R.dark(dg) and b == R.dark(db) and a == 255, 'dcol: dark per desaturated channel')
+  T.check(pal.col[ID.grass] == R._pack(dr, dg, db), 'col: the desaturated colour')
+end
+
+------------------------------------------------------------------------------------------
+-- the rim's desaturation: each channel RIM_DESAT_PCT % toward the integer luma, round half up, integers only
+T.check(R.RIM_DESAT_PCT == 40 and pal.desat == 40, 'RIM_DESAT_PCT 40 (one constant), recorded in the palette')
+T.check(R.luma(92, 106, 64) == 100 and R.luma(0, 0, 0) == 0 and R.luma(255, 255, 255) == 255, 'luma values')
+do
+  -- grass (92, 106, 64), Y = floor((54*92 + 183*106 + 19*64 + 128) / 256) = 100:
+  -- r = floor((92*60 + 100*40 + 50) / 100) = 95, g = floor((106*60 + 4000 + 50) / 100) = 104, b = 78
+  local r, g, b = R.desat(92, 106, 64, 40)
+  T.check(r == 95 and g == 104 and b == 78, 'grass at 40 %: (95, 104, 78) (' .. r .. ', ' .. g .. ', ' .. b .. ')')
+  -- a tie rounds up: (1, 0, 0) has Y = 0; at 50 % red is exactly 0.5 -> 1
+  T.check(R.luma(1, 0, 0) == 0 and R.desat(1, 0, 0, 50) == 1, 'desat: a half rounds up')
+  local ok, between, grey, ident, full = true, true, true, true, true
+  for _, c in ipairs({ { 0, 0, 0 }, { 255, 255, 255 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 214, 200, 160 },
+    { 62, 70, 42 }, { 1, 2, 3 }, { 250, 3, 128 } }) do
+    local y = R.luma(c[1], c[2], c[3])
+    for pct = 0, 100, 5 do
+      local o = { R.desat(c[1], c[2], c[3], pct) }
+      for i = 1, 3 do
+        local v = o[i]
+        if v ~= floor(v) or v < 0 or v > 255 then ok = false end
+        -- round half up: v - 0.5 <= exact < v + 0.5, in integer hundredths
+        local h = c[i] * (100 - pct) + y * pct
+        if not (100 * v - 50 <= h and h < 100 * v + 50) then ok = false end
+        if not (v >= math.min(c[i], y) and v <= math.max(c[i], y)) then between = false end
+        if pct == 0 and v ~= c[i] then ident = false end
+        if pct == 100 and v ~= y then full = false end
+      end
+    end
+  end
+  for v = 0, 255 do
+    local r, g, b = R.desat(v, v, v, 40)
+    if r ~= v or g ~= v or b ~= v then grey = false end
+  end
+  T.check(ok, 'desat: integers 0..255, rounded half up (in exact hundredths)')
+  T.check(between, 'desat: each channel between itself and the luma')
+  T.check(ident and full, 'desat: 0 % is the colour, 100 % its luma')
+  T.check(grey, 'desat: a grey stays the same grey')
+end
+-- the key follows the constant (output made with another percent is never reused); col follows it, r / g / b do not
+do
+  local saved = R.RIM_DESAT_PCT
+  R.RIM_DESAT_PCT = 0
+  local p0 = R.palette(NAMES)
+  R.RIM_DESAT_PCT = 41
+  local p41 = R.palette(NAMES)
+  R.RIM_DESAT_PCT = saved
+  T.check(p0.key ~= pal.key and p41.key ~= pal.key and p0.key:sub(3) == pal.key:sub(3),
+    'palette key changes with RIM_DESAT_PCT (the colour part alone would not)')
+  local G = rgbOf('bngEarthGroundGrass')
+  T.check(p0.col[ID.grass] == R._pack(G[1], G[2], G[3]) and pal.col[ID.grass] ~= p0.col[ID.grass]
+    and p0.r[ID.grass] == pal.r[ID.grass], '0 %: GROUND_RGB as is; r / g / b stay GROUND_RGB at any percent')
+  local saved2 = R.CURTAIN_PCT
+  R.CURTAIN_PCT = 80
+  T.check(R.palette(NAMES).key ~= pal.key, 'palette key changes with CURTAIN_PCT')
+  R.CURTAIN_PCT = saved2
+  local grassLine = {}
+  for i = 0, 511 do grassLine[i] = ID.grass end
+  local cs0 = R.sideColour('S', 512, grassLine, p0)
+  T.check(cs0.F == p0.col[ID.grass], '0 %: far of an all-grass side is grass as is')
+  R.RIM_DESAT_PCT = 101
+  T.check(not pcall(R.palette, NAMES), 'RIM_DESAT_PCT past 100 rejected')
+  R.RIM_DESAT_PCT = 12.5
+  T.check(not pcall(R.palette, NAMES), 'fractional RIM_DESAT_PCT rejected')
+  R.RIM_DESAT_PCT = saved
 end
 
 ------------------------------------------------------------------------------------------
@@ -96,10 +166,16 @@ do
   local mat = filled(255)
   mat[5], mat[9] = ID.grass, ID.dusty
   local cs = R.sideColour('W', N, mat, pal)
-  T.check(cs.rgb[1] == 124 and cs.rgb[2] == 124 and cs.rgb[3] == 88, 'far: mean, round half up ('
-    .. table.concat(cs.rgb, ',') .. ')')
-  T.check(cs.grey == floor((54 * 124 + 183 * 124 + 19 * 88 + 128) / 256), 'grey: integer luma of far')
-  T.check(cs.F == R._pack(124, 124, 88) and cs.dF == R._pack(R.dark(124), R.dark(124), R.dark(88)), 'far packed')
+  T.check(cs.mean[1] == 124 and cs.mean[2] == 124 and cs.mean[3] == 88, 'mean: of GROUND_RGB, round half up ('
+    .. table.concat(cs.mean, ',') .. ')')
+  local y = floor((54 * 124 + 183 * 124 + 19 * 88 + 128) / 256)
+  T.check(cs.grey == y, 'grey: integer luma of the mean (not desaturated)')
+  -- far = the mean desaturated: Y = floor(31188 / 256) = 121; (124*60 + 121*40 + 50) / 100 = 123.3 -> 123,
+  -- 88 -> (5280 + 4840 + 50) / 100 = 101.7 -> 101
+  local fr, fg, fb = R.desat(124, 124, 88, R.RIM_DESAT_PCT)
+  T.check(y == 121 and fr == 123 and fg == 123 and fb == 101 and cs.rgb[1] == fr and cs.rgb[2] == fg
+    and cs.rgb[3] == fb, 'far: the mean desaturated 40 % (' .. table.concat(cs.rgb, ',') .. ')')
+  T.check(cs.F == R._pack(fr, fg, fb) and cs.dF == R._pack(R.dark(fr), R.dark(fg), R.dark(fb)), 'far packed')
   local r, g, b, a = unpack4(cs.G)
   T.check(r == cs.grey and g == cs.grey and b == cs.grey and a == 255, 'road grey neutral')
   -- roads and holes do not count; padding slots (W slot 0 / N-1 read mat[1] / mat[N-2]) do not count
@@ -110,8 +186,9 @@ do
   local cs2 = R.sideColour('W', N, mat, pal)
   T.check(cs2.F ~= cs.F, 'W slot 1 counts')
   local all = filled(ID.asphalt)
-  T.check(R.sideColour('S', N, all, pal).F == R._pack(DIRT[1], DIRT[2], DIRT[3]), 'all road: far = dirt')
-  T.check(R.sideColour('S', N, filled(255), pal).F == R._pack(DIRT[1], DIRT[2], DIRT[3]), 'all hole: far = dirt')
+  local dd = R._pack(R.desat(DIRT[1], DIRT[2], DIRT[3], R.RIM_DESAT_PCT))
+  T.check(R.sideColour('S', N, all, pal).F == dd, 'all road: far = dirt (desaturated)')
+  T.check(R.sideColour('S', N, filled(255), pal).F == dd, 'all hole: far = dirt (desaturated)')
   -- S counts its corner slots (slot 0 reads mat[1], slot N-1 mat[N-2]): an independent sum in slot order
   local m2 = filled(ID.grass)
   for i = 100, 140 do m2[i] = ID.dusty end
@@ -122,8 +199,8 @@ do
     if m ~= 255 and not pal.road[m] then sr, sg, sb, n = sr + pal.r[m], sg + pal.g[m], sb + pal.b[m], n + 1 end
   end
   local cs3 = R.sideColour('S', N, m2, pal)
-  T.check(cs3.rgb[1] == floor(sr / n + 0.5) and cs3.rgb[2] == floor(sg / n + 0.5) and cs3.rgb[3] == floor(sb / n + 0.5),
-    'S far: independent mean')
+  T.check(cs3.mean[1] == floor(sr / n + 0.5) and cs3.mean[2] == floor(sg / n + 0.5)
+    and cs3.mean[3] == floor(sb / n + 0.5), 'S mean: independent mean')
 end
 
 ------------------------------------------------------------------------------------------

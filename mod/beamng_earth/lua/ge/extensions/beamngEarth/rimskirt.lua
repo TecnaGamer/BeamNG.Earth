@@ -5,7 +5,8 @@
 -- Each side is a copy of a prebuilt template (tools/make_rim_template.py: rim_<N>.cdae + rim_<N>.json) with its
 -- vertices, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
 -- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
--- mean ground colour at the outer edge, the curtain 15 % darker; roads a neutral grey (see M.sideColour).
+-- mean ground colour at the outer edge, both desaturated RIM_DESAT_PCT % toward their luma, the curtain 15 % darker;
+-- roads a neutral grey (see M.palette, M.sideColour).
 -- Per slot along a side: the ring square (horizontal, its inner heights carried flat to the block's outer edge, inset
 -- INSET m), a curtain down to zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E.
 -- A slot whose neighbouring real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to
@@ -121,18 +122,37 @@ M.GROUND_ALIAS = {
 M.ROAD = { bngEarthGroundAsphalt = true, bngEarthGroundPavers = true }
 M.DIRT = 'beamngEarthDirt'
 M.CURTAIN_PCT = 85            -- the curtains' shade: 85 % of the colour above them
+-- The rim's own desaturation (integer percent, 0 = GROUND_RGB as is, 100 = grey): each channel of a ground colour moves
+-- this far toward the colour's integer luma (M.luma). GROUND_RGB is only the server's stand-in; the real terrain takes
+-- its colour from the aerial photo, paler than the stand-in's grass (in game, vulkan, 2026-12-17: the strip olive green
+-- against beige ground). Applied to the inner (neighbour) colours when the palette is built and to the side's mean
+-- (M.sideColour), never to the road grey; part of the palette key. Tuned from in-game pairs: change only this number.
+M.RIM_DESAT_PCT = 40
 
 local function pack(r, g, b) return r + 256 * g + 65536 * b + 4278190080 end    -- RGBA bytes, alpha 255 (uint32 LE)
 function M.dark(c) return floor((c * M.CURTAIN_PCT + 50) / 100) end
 M._pack = pack
+-- integer luma, Rec. 709 weights (Y = (54 R + 183 G + 19 B) / 256, round half up); a grey (r = g = b) is its own luma
+function M.luma(r, g, b) return floor((54 * r + 183 * g + 19 * b + 128) / 256) end
+-- (r, g, b) desaturated pct % toward its luma: c' = (c (100 - pct) + Y pct) / 100, round half up (all terms
+-- non-negative integers: exact). c' lies between c and Y, so stays 0..255; pct 0 gives (r, g, b) back, a grey stays.
+function M.desat(r, g, b, pct)
+  local y, k = M.luma(r, g, b), 100 - pct
+  return floor((r * k + y * pct + 50) / 100), floor((g * k + y * pct + 50) / 100), floor((b * k + y * pct + 50) / 100)
+end
 
 -- names: the .ter's own material listing (1-based Lua list: names[id + 1]). Returns the palette for ids 0..255:
--- { r, g, b (0-based arrays), road (bool), col / dcol (packed RGBA, and its curtain shade), key (every id's resolved
--- r, g, b, road: the content key's colour part) }.
+-- { r, g, b (0-based arrays: GROUND_RGB as resolved, the side mean's input), road (bool), col / dcol (packed RGBA of
+-- the colour desaturated RIM_DESAT_PCT %, and its curtain shade), desat (the percent used), key (RIM_DESAT_PCT and
+-- CURTAIN_PCT, then every id's resolved r, g, b, road: the content key's colour part, so output made with other
+-- constants is never reused) }.
 function M.palette(names)
   names = names or {}
-  local p = { r = {}, g = {}, b = {}, road = {}, col = {}, dcol = {} }
-  local kb, ch = {}, string.char
+  local pct = M.RIM_DESAT_PCT
+  assert(type(pct) == 'number' and pct == floor(pct) and pct >= 0 and pct <= 100, 'RIM_DESAT_PCT')
+  local p = { r = {}, g = {}, b = {}, road = {}, col = {}, dcol = {}, desat = pct }
+  local ch = string.char
+  local kb = { ch(pct, M.CURTAIN_PCT) }
   local dirt = M.GROUND_RGB[M.DIRT]
   for id = 0, 255 do
     local nm = id < 255 and names[id + 1] or nil
@@ -140,19 +160,21 @@ function M.palette(names)
     local r, g, b = c[1], c[2], c[3]
     p.r[id], p.g[id], p.b[id] = r, g, b
     p.road[id] = (nm and M.ROAD[nm]) and true or false
-    p.col[id] = pack(r, g, b)
-    p.dcol[id] = pack(M.dark(r), M.dark(g), M.dark(b))
+    local dr, dg, db = M.desat(r, g, b, pct)
+    p.col[id] = pack(dr, dg, db)
+    p.dcol[id] = pack(M.dark(dr), M.dark(dg), M.dark(db))
     kb[#kb + 1] = ch(r, g, b, p.road[id] and 1 or 0)
   end
   p.key = table.concat(kb)
   return p
 end
 
--- A side's colours (computed in its first plan unit): far = the integer mean (round half up) of the palette colours of
--- its real, non-hole, non-road slots in slot order (none: dirt), every outer corner's colour, so the outer edge is one
--- tone along the whole side (the block next door meets the same far field); road = a neutral grey at far's brightness
--- (Y = (54 R + 183 G + 19 B) / 256, Rec. 709 weights): a road crossing the edge continues grey to the outer edge
--- instead of printing a dark asphalt bar (78) or a brown one. Returns { pal, F, dF, G, dG } (packed RGBA).
+-- A side's colours (computed in its first plan unit): mean = the integer mean (round half up) of the palette's
+-- GROUND_RGB colours of its real, non-hole, non-road slots in slot order (none: dirt); far = mean desaturated as the
+-- palette's (pal.desat %), every outer corner's colour, so the outer edge is one tone along the whole side (the block
+-- next door meets the same far field); road = a neutral grey at the mean's brightness (M.luma, not desaturated: it is
+-- grey already): a road crossing the edge continues grey to the outer edge instead of printing a dark asphalt bar (78)
+-- or a brown one. Returns { pal, mean, rgb (far), grey, F, dF, G, dG } (F..dG packed RGBA).
 function M.sideColour(side, N, mat, pal)
   local sr, sg, sb, n = 0, 0, 0, 0
   local pr, pg, pb, road, hole = pal.r, pal.g, pal.b, pal.road, M.HOLE
@@ -172,9 +194,11 @@ function M.sideColour(side, N, mat, pal)
   else
     fr, fg, fb = floor((2 * sr + n) / (2 * n)), floor((2 * sg + n) / (2 * n)), floor((2 * sb + n) / (2 * n))
   end
-  local y = floor((54 * fr + 183 * fg + 19 * fb + 128) / 256)
+  local y = M.luma(fr, fg, fb)
   local dy = M.dark(y)
-  return { pal = pal, rgb = { fr, fg, fb }, grey = y, F = pack(fr, fg, fb),
+  local mr, mg, mb = fr, fg, fb
+  fr, fg, fb = M.desat(fr, fg, fb, pal.desat)
+  return { pal = pal, mean = { mr, mg, mb }, rgb = { fr, fg, fb }, grey = y, F = pack(fr, fg, fb),
     dF = pack(M.dark(fr), M.dark(fg), M.dark(fb)), G = pack(y, y, y), dG = pack(dy, dy, dy) }
 end
 
