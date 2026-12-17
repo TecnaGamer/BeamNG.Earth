@@ -116,7 +116,8 @@ do
   local orig = {}
   for _, k in ipairs({ 'readTerLines', 'planSide', '_lohi', '_radius2', 'patchParts', '_replace' }) do orig[k] = R[k] end
   local realCreate = createObject
-  local RATE = { row = 0.09, colRow = 4.37 / 1024, slot = 3.27 / 1024, vert = 1.0 / 8200, parts = 0.3, write = 1.9,
+  local RATE = { row = 0.09, colRow = 4.37 / 1024, slot = (3.27 + 0.34) / 1024,  -- (+ colour: <= 0.17 ms / 512 slots, luajit -joff)
+    vert = 1.0 / 8200, parts = 0.3, write = 1.9,
     register = 2.0, cdae = 2.0, json = 1.0, decode = 3.0 }
   R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
     now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR,

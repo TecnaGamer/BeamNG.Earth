@@ -155,11 +155,14 @@ end
 -- instead of printing a dark asphalt bar (78) or a brown one. Returns { pal, F, dF, G, dG } (packed RGBA).
 function M.sideColour(side, N, mat, pal)
   local sr, sg, sb, n = 0, 0, 0, 0
-  for s = 0, N - 1 do
-    local _, _, im, isReal = M.slotSource(side, s, N)
-    local m = mat[im]
-    if isReal and m ~= M.HOLE and not pal.road[m] then
-      sr, sg, sb, n = sr + pal.r[m], sg + pal.g[m], sb + pal.b[m], n + 1
+  local pr, pg, pb, road, hole = pal.r, pal.g, pal.b, pal.road, M.HOLE
+  local ns = side == 'S' or side == 'N'
+  -- (slots in order, their material samples as M.slotSource: S / N slots 0..N-1 clamped to [1, N-2]; W / E real
+  -- slots 1..N-2)
+  for s = ns and 0 or 1, ns and N - 1 or N - 2 do
+    local m = mat[s < 1 and 1 or s > N - 2 and N - 2 or s]
+    if m ~= hole and not road[m] then
+      sr, sg, sb, n = sr + pr[m], sg + pg[m], sb + pb[m], n + 1
     end
   end
   local fr, fg, fb
@@ -229,6 +232,7 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
   local ns = side == 'S' or side == 'N'
   local col, cs = p.col, p.cs
   local pcol, pdcol, proad = cs and cs.pal.col, cs and cs.pal.dcol, cs and cs.pal.road
+  local cF, cdF, cG, cdG = cs and cs.F, cs and cs.dF, cs and cs.G, cs and cs.dG
   for s = s0 or 0, (s1 or N) - 1 do
     local ia, ib, im, isReal = M.slotSource(side, s, N)
     local ha, hb = hq[ia] * scale, hq[ib] * scale
@@ -238,14 +242,14 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
     local qr = (s == 0 or s == N - 1) and M.quadIndex(s, 2, N) or nil
     if col then
       if hole then
-        local f = cs.F
+        local f = cF
         putCol(col, vmap, qh, f, f, f, f)
         putCol(col, vmap, qc, f, f, f, f)
         if qr then putCol(col, vmap, qr, f, f, f, f) end
       else
         local ci, co, di, dO
-        if proad[m] then ci, co, di, dO = cs.G, cs.G, cs.dG, cs.dG
-        else ci, co, di, dO = pcol[m], cs.F, pdcol[m], cs.dF end
+        if proad[m] then ci, co, di, dO = cG, cG, cdG, cdG
+        else ci, co, di, dO = pcol[m], cF, pdcol[m], cdF end
         -- (corner order as putQuad's below: o = outer edge, i = inner)
         if side == 'S' then putCol(col, vmap, qh, co, co, ci, ci)          -- o o i i
         elseif side == 'N' then putCol(col, vmap, qh, ci, ci, co, co)      -- i i o o
