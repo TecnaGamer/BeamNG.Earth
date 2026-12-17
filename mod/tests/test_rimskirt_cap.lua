@@ -149,6 +149,7 @@ for _ = 1, 200 do R.step(gov) end
 T.check(tries == t0 and R.state().writes == cap and R._rimPending, 'deferred: 200 frames, no unit, still pending')
 clock = clock + R.WRITE_WINDOW_MS
 C.sides(R, gov, 4)
+for _ = 1, 6 do R.step(gov) end        -- (the retired generation's delete unit follows the last side)
 st = R.state()
 T.check(not st.deferring and st.cur.queued == 0 and live() == 4 and not R._rimPending,
   'window passed: the deferred sides built, none dropped')

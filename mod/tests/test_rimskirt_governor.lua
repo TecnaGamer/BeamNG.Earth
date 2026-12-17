@@ -103,9 +103,8 @@ do
   local frames = 0
   while R._rimPending and frames < 400 do frames = frames + 1; frame(g, R._rimPending) end
   T.check(not R._rimPending and R.state().retired == 0 and #S.liveOf('TSStatic') == 4, 'reinstall completes, retired deleted (' .. frames .. ' frames)')
-  local units = 0
-  for _, side in ipairs(R.SIDES) do units = units + R.sideUnits(N, side) end
-  T.check(#g.charges == units, 'reinstall: one rim charge per unit, template kept (' .. #g.charges .. ')')
+  -- same terrain content: every side is an equal-content reuse (no write), one unit each; the delete unit is its own kind
+  T.check(#g.charges == 4 and R.state().reused == 4, 'reinstall: four rim charges, all reused, template kept (' .. #g.charges .. ')')
 end
 
 -- modeled unit costs: the module's pure parts wrapped to advance the shared clock by the in-game rates (tq566 s5)
