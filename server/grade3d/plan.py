@@ -84,9 +84,10 @@ def approaches(network, samples, problem, z=None):
     the clearance holds, sample after sample on the upper's path; its ends the samples next past them, where the
     room's rule is met again. The lower road: its path and the paths it goes on in where it ends (the map's joins at
     its path's ends: Marseille by the Vieux-Port, the service road out of its tube under the trunk, ending at a node of
-    the street the trunk then runs beside, a clearance over the one and a shortfall beside the other). One entry per
-    lower path the stretch is measured against. None where no shortfall
-    of the pair touches the clearance."""
+    the street the trunk then runs beside, a clearance over the one and a shortfall beside the other), and the paths on
+    one pavement with it (#691, one surface there: Marseille's trunk_link 4b64606a over af944fc4's tube, beside the
+    trunk_link 8628106f that shares af944fc4's pavement past its own portal). One entry per lower path the stretch is
+    measured against. None where no shortfall of the pair touches the clearance."""
     kept = problem.__dict__.setdefault("plan_approaches", [])
     for k_net, k_sm, k_z, k_copy, got in kept:      # (decks.find, ceilings and moves ask the same crossings of one solve)
         if k_net is network and k_sm is samples and (k_z is z or (z is not None and k_z is not None and np.array_equal(
