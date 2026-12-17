@@ -27,23 +27,23 @@ to their lines (a variable per sample of every path within REACH_M of a shortfal
   slope along it within MUTCD's taper rate at its speed, its bend within 0.5 m/s^2 at that speed;
 - a map node moves as one point, every road joined there taking its move at its end (or where it passes) and easing it
   out along itself (the user: a road "can be pushed around to solve a junction"); held where they are: a bridge, a
-  tunnel, a track, a road a clearance holds over or under another line (the stretch a deck over a tube, a lid, can
-  be made of: whatever the heights), a node any of those meets or a path beyond REACH_M meets, and a road's end that
-  meets nothing (the edge of the map as the block reads it);
+  tunnel, a track, a node any of those meets or a path beyond REACH_M meets, and a road's end that meets nothing (the
+  edge of the map as the block reads it). A deck over a tube the heights make (decks.find, a lid) is not held, before
+  the heights or after them: it moves with its road, its ends found on the moved line within region.DECK_ON_LINE_M;
 - the pairs are every two roads on the ground beside each other short of the wall's room, whatever their heights, and
-  the program gives each as much room as the moves can (the most room in all); the earth moved counts only between
-  equal answers: each sample's metres of road times its half width times |move|, at its speed squared (laws.REF_KMH's
-  scale, as the earthwork's): the narrower, slower road moves first, the faster least.
+  each pair of paths is asked alone (laws) how much room the moves can give it (the most room in all); the earth moved
+  counts only between equal answers: each sample's metres of road times its half width times |move|, at its speed
+  squared (laws.REF_KMH's scale, as the earthwork's): the narrower, slower road moves first, the faster least.
 
-A pair the program leaves short of its room by more than TOL_M gets the room's law in the height program: the two
+A pair no move gives its room even alone (short by more than TOL_M) gets the room's law in the height program: the two
 within grading.WALL_CUT_M of each other there (couplings "within": no wall stands between them, the earth between is a
-slope). A pair given its room may stand at any heights. Where the heights cannot keep a short pair within
+slope). A pair the moves can give its room may stand at any heights. Where the heights cannot keep a short pair within
 WALL_CUT_M (their own laws: a link that cannot climb its grade inside its gore), the height solve has no answer and its
-NotSolved names the room's law and what it contradicts. After the heights (moves, step 11) the same program, its pairs
-those the heights stand apart, gives each its room at the least earth moved: they are pairs the first program gave
-their room, under the same rows, held samples, approaches and tolerance, so its answer is one of this one's and the
-moves always have one (the coordinator's ruling on #764). Each sample keeps the height the solve gave it and moves
-with its road; the earth follows the road (grading reads the moved line)."""
+NotSolved names the room's law and what it contradicts. After the heights (moves, step 11) the same program over the
+pairs the heights stand apart gives each its room at the least earth moved, under the same rows, held samples,
+approaches and tolerance: it has no answer only where two such pairs compete for the same moves, and its NotSolved
+names them (the coordinator's ruling on #764). Each sample keeps the height the solve gave it and moves with its road;
+the earth follows the road (grading reads the moved line)."""
 import numpy as np
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
@@ -56,6 +56,7 @@ TOL_M = 0.01                # m of shortfall that is none
 TIE = 1.0e-4                # (laws: the moves' cost against a metre of room, between equal answers)
 REACH_M = 400.0             # m round a shortfall the roads that may move lie within (speed_taper_m's longest taper)
 BESIDE_SIN = _problem.MIN_SIN   # the sine of the angle two roads beside each other run at, at most (a crossing beyond)
+SLACK_COST = 1.0e6          # (no answer's diagnosis: a metre left short costs this many times the dearest metre moved)
 
 
 def taper_limits(kmh):
@@ -83,9 +84,10 @@ def approaches(network, samples, problem, z=None):
     the clearance holds, sample after sample on the upper's path; its ends the samples next past them, where the
     room's rule is met again. The lower road: its path and the paths it goes on in where it ends (the map's joins at
     its path's ends: Marseille by the Vieux-Port, the service road out of its tube under the trunk, ending at a node of
-    the street the trunk then runs beside, a clearance over the one and a shortfall beside the other). One entry per
-    lower path the stretch is measured against. None where no shortfall
-    of the pair touches the clearance."""
+    the street the trunk then runs beside, a clearance over the one and a shortfall beside the other), and the paths on
+    one pavement with it (#691, one surface there: Marseille's trunk_link 4b64606a over af944fc4's tube, beside the
+    trunk_link 8628106f that shares af944fc4's pavement past its own portal). One entry per lower path the stretch is
+    measured against. None where no shortfall of the pair touches the clearance."""
     kept = problem.__dict__.setdefault("plan_approaches", [])
     for k_net, k_sm, k_z, k_copy, got in kept:      # (decks.find, ceilings and moves ask the same crossings of one solve)
         if k_net is network and k_sm is samples and (k_z is z or (z is not None and k_z is not None and np.array_equal(
@@ -137,6 +139,10 @@ def _approaches(network, samples, problem, z):
                 tied.setdefault(pa, set()).add(pb)
             if end(pb, ib):
                 tied.setdefault(pb, set()).add(pa)
+    for cp, (what, _k) in zip(problem.couplings, problem.why):     # (one pavement, #691: the two one surface there)
+        if cp[4] == "lean" and cp[0] != cp[2]:
+            tied.setdefault(cp[0], set()).add(cp[2])
+            tied.setdefault(cp[2], set()).add(cp[0])
     uppers = {pu for pu, _pl in clear}
     on = {}                         # (upper path, other path) -> {upper sample the pair is short at}
     for k, _side, a, b, t, _short in rows:
@@ -247,7 +253,7 @@ class _Program:
     p, q (n each: each sample's move d = p - q, + to its path's left), (vx, vy) per free node, then extra (the caller's);
     rows <= (taper, the shortfalls) and = (the nodes)."""
 
-    def __init__(self, network, samples, c, at, stacked, extra=0):
+    def __init__(self, network, samples, c, at, extra=0):
         mem = network.members
         self.c, self.samples = c, samples
         self.sign = _sign_of(c)
@@ -266,9 +272,6 @@ class _Program:
         nrm = np.zeros((n, 2))          # (each path's own left at its samples, as problem.tangent)
         span = np.zeros(n)
         held = self.kind != "ground"
-        for p, i, _o in stacked:        # (a road a clearance holds over or under another line: a lid's stretch, held)
-            if p in self.base:
-                held[self.base[p] + i] = True
         for p in self.paths:
             sl = samples.of(p)
             xy, s, b0 = samples.xy[sl], samples.s[sl], self.base[p]
@@ -393,19 +396,24 @@ def _sign_of(c):
 
 
 def laws(network, samples, problem):
-    """The room's one program, before the heights (region step 6): over every two roads on the ground beside each other
-    short of the wall's room, whatever their heights (shortfalls, walled=False), the moves aside in plan that give each
-    pair as much room as they can (the most room in all; the earth moved, the narrower and slower road first, only
-    between equal answers). Holds what the heights cannot change (_Program's held: a bridge, a tunnel, a track, a road
-    a clearance holds over or under another line, the nodes those meet, a road's end that meets nothing). A pair left
-    short of its room by more than TOL_M gets the height program's room law: the two within grading.WALL_CUT_M of each
-    other (couplings "within", why ("room", (path a, path b))): one level, the earth between them a slope, no wall. Its
-    moves are not the build's (they move every close pair, at any heights): moves runs the same program after the
-    heights over the pairs they split. Kept on the problem for moves: plan_reach (the shortfalls' points) and plan_short
-    ({(path, sample, other path)} of the pairs left short). The number of "within" couplings added."""
+    """The room's law, before the heights (region step 6): of every two roads on the ground beside each other short of
+    the wall's room, whatever their heights (shortfalls, walled=False), each pair of paths is asked alone whether a move
+    aside in plan gives it that room: the module's one program over every shortfall's reach (moves' own), its room rows
+    those of pairs that share no path, round after round (pairs that share no path do not compete: the coordinator's
+    ruling on #764), the most room in all, the earth moved only between equal answers. Holds what the heights cannot change (_Program's held: a bridge, a tunnel,
+    a track, the nodes those meet, a road's end that meets nothing). Where no move gives a pair its room even alone (short
+    by more than TOL_M), the height program gets the room's law there: the two within grading.WALL_CUT_M of each other
+    (couplings "within", why ("room", (path a, path b))): one level, the earth between them a slope, no wall. Asked
+    alone, not with every other pair: a program over all of them gives the room to some at the cost of others, and gave
+    Marseille's trunk_link climbing over a tube beside the road it merges into one level 6 m from its 5.05 m clearance,
+    no answer (the coordinator's ruling on #764). The moves are not the build's (they move every close pair, at any
+    heights): moves runs the program after the heights over the pairs they split. Kept on the problem for moves:
+    plan_reach (the shortfalls' points) and plan_short ({(path, sample, other path)} of the pairs left short); and
+    plan_cost (s, the pairs' programs' time). The number of "within" couplings added."""
+    import time
     import grading
     from .solve import NotSolved
-    problem.plan_reach, problem.plan_short = np.zeros((0, 2)), set()
+    problem.plan_reach, problem.plan_short, problem.plan_cost = np.zeros((0, 2)), set(), 0.0
     plain = _plain_contacts(network, samples, problem)
     if plain is None:
         return 0
@@ -415,34 +423,62 @@ def laws(network, samples, problem):
     if not rows:
         return 0
     problem.plan_reach = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
-    pr = _Program(network, samples, c, problem.plan_reach, _stacked(problem, samples), extra=len(rows))
-    for i, row in enumerate(rows):          # (room_i <= the two moves apart: room_i + apart <= 0)
-        pr.le(pr.apart(row), 0.0, [(pr.X + i, 1.0)])
+    pairs = {}
+    for row in rows:
+        pa, pb = int(c.PA[row[0]]), int(c.PA[row[2]])
+        pairs.setdefault((min(pa, pb), max(pa, pb)), []).append(row)
+    t0 = time.perf_counter()
+    order = sorted(pairs)
+    flat = [row for pair in order for row in pairs[pair]]
+    col = np.cumsum([0] + [len(pairs[pair]) for pair in order])      # (each pair's first room column, past pr.X)
+    rounds = []                             # [(paths used, [pair index])]: pairs that share no path, asked together
+    for i, pair in enumerate(order):
+        for used, members in rounds:
+            if not used & set(pair):
+                used.update(pair)
+                members.append(i)
+                break
+        else:
+            rounds.append((set(pair), [i]))
+    pr = _Program(network, samples, c, problem.plan_reach, extra=len(flat))
     unit = TIE / max(float(pr.cost.max()), 1e-9)
-    cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(rows))]
-    res = pr.solve(cvec, pr.bounds() + [(0.0, short) for *_r, short in rows])
-    if res.status != "Optimal":
-        raise NotSolved("grade3d: the room between roads beside each other not solved (#319): HiGHS %s" % res.status)
-    room = res.x[pr.X:]
+    cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(flat))]
+    base, ub0 = pr.bounds(), [len(x) for x in pr.ub]
+    room = np.zeros(len(flat))
+    for _used, members in rounds:
+        bounds = base + [(0.0, 0.0)] * len(flat)
+        for i in members:
+            for j in range(col[i], col[i + 1]):     # (room_j <= the two moves apart: room_j + apart <= 0)
+                pr.le(pr.apart(flat[j]), 0.0, [(pr.X + j, 1.0)])
+                bounds[pr.X + j] = (0.0, flat[j][5])
+        res = pr.solve(cvec, bounds)
+        for x, n in zip(pr.ub, ub0):
+            del x[n:]
+        if res.status != "Optimal":
+            raise NotSolved("grade3d: the room between roads beside each other not solved (#319): HiGHS %s" % res.status)
+        for i in members:
+            room[col[i]:col[i + 1]] = res.x[pr.X + col[i]:pr.X + col[i + 1]]
     seen, n0 = set(), len(problem.couplings)
-    for (k, _side, a, b, _t, short), got in zip(rows, room):
-        if short - got <= TOL_M:
-            continue
-        mine = [j for j, _w in pr.at_s(k)]
-        theirs = {j for j, _w in pr.at_s(a)} | {j for j, _w in pr.at_s(b)}
-        pa, pb = int(c.PA[k]), int(c.PA[a])
-        problem.plan_short.update((pa, ja - pr.base[pa], pb) for ja in mine)
-        problem.plan_short.update((pb, jb - pr.base[pb], pa) for jb in theirs)
-        why = ("room", (min(pa, pb), max(pa, pb)))
-        for ja in mine:
-            for jb in sorted(theirs):
-                ia, ib = ja - pr.base[pa], jb - pr.base[pb]
-                key = (min((pa, ia), (pb, ib)), max((pa, ia), (pb, ib)))
-                if key in seen or key[0] == key[1]:
-                    continue
-                seen.add(key)
-                problem.couplings.append((pa, ia, pb, ib, "within", float(grading.WALL_CUT_M)))
-                problem.why.append(why)
+    for i, pair in enumerate(order):
+        prow = flat[col[i]:col[i + 1]]
+        for (k, _side, a, b, _t, short), got in zip(prow, room[col[i]:col[i + 1]]):
+            if short - got <= TOL_M:
+                continue
+            mine = [j for j, _w in pr.at_s(k)]
+            theirs = {j for j, _w in pr.at_s(a)} | {j for j, _w in pr.at_s(b)}
+            pa, pb = int(c.PA[k]), int(c.PA[a])
+            problem.plan_short.update((pa, ja - pr.base[pa], pb) for ja in mine)
+            problem.plan_short.update((pb, jb - pr.base[pb], pa) for jb in theirs)
+            for ja in mine:
+                for jb in sorted(theirs):
+                    ia, ib = ja - pr.base[pa], jb - pr.base[pb]
+                    key = (min((pa, ia), (pb, ib)), max((pa, ia), (pb, ib)))
+                    if key in seen or key[0] == key[1]:
+                        continue
+                    seen.add(key)
+                    problem.couplings.append((pa, ia, pb, ib, "within", float(grading.WALL_CUT_M)))
+                    problem.why.append(("room", pair))
+    problem.plan_cost = time.perf_counter() - t0
     return len(problem.couplings) - n0
 
 
@@ -450,9 +486,9 @@ def moves(network, samples, problem, pieces, z, where=None):
     """[(k, 2) move (m, frame)] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))] at the solve's heights z
     (per sample): laws' program again, its pairs those the heights stand more than grading.WALL_CUT_M apart, each given
     its room (less TOL_M), at the least earth moved. The same rows, held samples, approaches (before the heights),
-    reach and tolerance as laws', and its pairs a subset of those laws gave their room: laws' answer is one of this
-    program's, so it always has one (the coordinator's ruling on #764). A pair laws left short is the height program's
-    (at one level) and is not a row here."""
+    reach and tolerance as laws', and its pairs ones laws gave their room alone: it has no answer only where two of them
+    compete for the same moves, and its NotSolved names them (the coordinator's ruling on #764). A pair laws left short
+    is the height program's (at one level) and is not a row here."""
     from .solve import NotSolved
     out = [np.zeros((len(xy), 2)) for _i, xy, _z, _p, _s in pieces]
     if not pieces or not len(getattr(problem, "plan_reach", ())):
@@ -469,13 +505,13 @@ def moves(network, samples, problem, pieces, z, where=None):
             rows.append(row)
     if not rows:
         return out
-    pr = _Program(network, samples, c, problem.plan_reach, _stacked(problem, samples))
-    for row in rows:
-        pr.le(pr.apart(row), -(row[5] - TOL_M))
-    res = pr.solve(np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)], pr.bounds())
+    pr = _Program(network, samples, c, problem.plan_reach)
+    short_rows = [pr.le(pr.apart(row), -(row[5] - TOL_M)) for row in rows]
+    cvec = np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)]
+    bounds = pr.bounds()
+    res = pr.solve(cvec, bounds)
     if res.status != "Optimal":
-        raise NotSolved("%s: the moves aside in plan have no answer though the room's program before the heights had "
-                        "one (#764): HiGHS %s" % (where or "a 3D block", res.status))
+        raise NotSolved(_no_answer(network, pr, rows, short_rows, cvec, bounds, where, "HiGHS " + res.status))
     n = pr.n
     d = res.x[:n] - res.x[n:2 * n]
     node_move = {}
@@ -499,3 +535,37 @@ def moves(network, samples, problem, pieces, z, where=None):
         mv[np.abs(mv) < 1e-9] = 0.0
         out[m_] = mv
     return out
+
+
+def _no_answer(network, pr, rows, short_rows, cvec, bounds, where, why):
+    """What NotSolved says where the moves cannot make up the shortfalls: the program solved again with each
+    shortfall's row let go at SLACK_COST a metre, the pairs it still leaves short (the rows that bind), and what is
+    held in its reach."""
+    from .solve import highs, lp_of
+    c = pr.c
+    S = len(short_rows)
+    A, E = pr.A, pr.E
+    slack = sp.csr_matrix((-np.ones(S), (short_rows, np.arange(S))), shape=(A.shape[0], S))
+    A2 = sp.hstack([A, slack]).tocsr()
+    E2 = sp.hstack([E, sp.csr_matrix((E.shape[0], S))]).tocsr() if E is not None else None
+    c2 = np.r_[cvec, np.full(S, SLACK_COST * max(float(cvec.max()), 1.0))]
+    got = highs(lp_of(c2, A_ub=A2, b_ub=pr.b_ub, A_eq=E2, b_eq=pr.b_eq, bounds=list(bounds) + [(0.0, None)] * S))
+    left = []
+    if got.status == "Optimal":
+        for r, (k, _side, a, _b, _t, short) in zip(got.x[len(cvec):], rows):
+            if r > TOL_M:
+                left.append((float(r), short, k, a))
+    left.sort(key=lambda x: -x[0])
+    said = ["%s and %s at (%.1f, %.1f): %.2f m of %.2f m left short" % (
+        _road(network, int(c.M[k])), _road(network, int(c.M[a])), c.P[k][0], c.P[k][1], r, short)
+        for r, short, k, a in left[:3]]
+    kinds = sorted(set(pr.kind[pr.held].tolist()))
+    held = ", ".join(kinds + ["the nodes they meet"]) if kinds else "nothing"
+    return "%s: no move of its roads aside in plan gives the wall its room (#319, #764: two pairs the heights split compete for the same moves): %s; held in their reach: %s (%s)" % (
+        where or "a 3D block", "; ".join(said) or "its taper limits alone", held, why)
+
+
+def _road(network, i):
+    """A member's road as a contradiction names it: its key's way, kind and class."""
+    m = network.members[int(i)]
+    return "%s %s %s" % (outputs.fid_of(m), m.kind, m.cls)
