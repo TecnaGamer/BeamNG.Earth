@@ -390,6 +390,7 @@ end
 -- rain), none in a message scaled below THUNDER_MIN_K (scaleMsg's noThunder).
 M.THUNDER_MIN_K = 0.25
 local i18n = require('beamngEarth/i18n')
+local ambience = require('beamngEarth/ambience')
 local storm = require('beamngEarth/storm')
 local trafficwind = require('beamngEarth/trafficwind')   -- (the game's simple_traffic cars take more of the same wind)
 function M.thunderOf(msg)
@@ -1145,57 +1146,58 @@ end
 
 M.PRECIP_NONE = 0.005    -- a share below this is none (a stuck tiny value kept a faint rain on)
 
--- The snow object's flake kind (M.FLAKES): its fields set and the flakes made again (postApply), only on a change.
-local function applyFlakes(o, kind, st)
+-- Apply all changes to a precipitation object together: each postApply rebuilds its
+-- drops and can reset the visible percentage, even if the weather has not changed.
+local function applyFlakes(o, kind)
   local f = M.FLAKES[kind]
-  if not f or S.flake == kind then return end
+  if not f or S.flake == kind then return false end
   for k, v in pairs(f) do o:setField(k, 0, tostring(v)) end
-  o:postApply()
   S.flake = kind
-  st.pct = nil            -- (the share written again after the object is made again)
+  return true
 end
 
--- The near fade (phase B, M.NEAR_FADE; off until the probe shows it draws on DX11 and Vulkan): our own drop vertex
--- shader (shaders/beamngEarth/precipNearV.hlsl: the stock one plus a fade from 2.5 m to 0.8 m from the camera, so a
--- drop passing the lens is no blob) as a ShaderData of our own, named in both datablocks, the objects made again.
--- Once per level, at the first drops.
-M.NEAR_FADE = true         -- (on since phase C: it draws on DX11 and Vulkan, broker shots wc1 / wc2, and with the 0.14 drops the
-                           -- nearest ones no longer read as white flakes)
+-- The seat camera needs a larger clear space than an exterior camera. Use the same
+-- camera classification as the rain sound. Snow always keeps the normal near fade.
+M.NEAR_FADE = true
 M.NEAR_SHADER = 'bngEarthPrecipNearShader'
-local function setupNearFade(o)
-  if not M.NEAR_FADE or S.nearFade ~= nil then return end
-  S.nearFade = false
-  if not scenetree.findObject(M.NEAR_SHADER) then
+M.CABIN_SHADER = 'bngEarthPrecipCabinShader'
+local function bindDropShader(o, shader)
+  local dbName = o:getField('dataBlock', 0)
+  local db = scenetree.findObject(dbName)
+  if not db then return end
+  if not scenetree.findObject(shader) then
     local sd = createObject('ShaderData')
     if not sd then return end
-    sd.DXVertexShaderFile = 'shaders/beamngEarth/precipNearV.hlsl'
+    sd.DXVertexShaderFile = shader == M.CABIN_SHADER and 'shaders/beamngEarth/precipCabinV.hlsl'
+      or 'shaders/beamngEarth/precipNearV.hlsl'
     sd.DXPixelShaderFile = 'shaders/common/precipP.hlsl'
     sd.pixVersion = 5.0
-    sd:registerObject(M.NEAR_SHADER)
+    sd:registerObject(shader)
   end
-  for _, db in ipairs({ 'bngEarthRainDrop', 'bngEarthSnowflake' }) do
-    local d = scenetree.findObject(db)
-    if d then d:setField('dropShader', 0, M.NEAR_SHADER) end
-  end
-  for _, nm in ipairs({ M.RAIN_NAME, M.SNOW_NAME }) do
-    local p = M._precipObject(nm)
-    if p then
-      local dbName = p:getField('dataBlock', 0)
-      p:setField('dataBlock', 0, dbName)
-      p:postApply()
-    end
-  end
-  S.nearFade = true
-  log('I', 'beamngEarth', 'weather: near fade shader in use (' .. tostring(o and o:getField('dataBlock', 0)) .. ')')
+  if db:getField('dropShader', 0) == shader then return false end   -- scene survived a Lua reload
+  db:setField('dropShader', 0, shader)
+  o:setField('dataBlock', 0, dbName)
+  return true
 end
 
 local function drivePrecip(name, pct, pool, flake)
   local o = M._precipObject(name)
   if not o then return end
-  if pct > 0 and M.NEAR_FADE and S.nearFade == nil then pcall(setupNearFade, o) end
   if pct < M.PRECIP_NONE then pct = 0 end
   local st = S.precip[name]
-  if pct > 0 and flake then applyFlakes(o, flake, st) end
+  local changed = false
+  if pct > 0 and M.NEAR_FADE then
+    local shader = name == M.RAIN_NAME and ambience.cabinCam() and M.CABIN_SHADER or M.NEAR_SHADER
+    if st.shader ~= shader then
+      local ok, bound = pcall(bindDropShader, o, shader)
+      if not ok then
+        log('W', 'beamngEarth', 'weather: cannot bind ' .. shader .. ': ' .. tostring(bound))
+      end
+      if bound ~= nil then st.shader = shader end
+      changed = ok and bound
+    end
+  end
+  if pct > 0 and flake then changed = applyFlakes(o, flake) or changed end
   if pct > 0 and not st.noCollision then
     -- (no drop collision, once per level: the level file says so, but a level saved by an editor or an older install
     -- may not. Thousands of colliding drops each cast rays every fall, the 2026-11-26 playtest's lost frame rate; the
@@ -1204,14 +1206,17 @@ local function drivePrecip(name, pct, pool, flake)
     local okc, dc = pcall(function() return o:getField('doCollision', 0) end)
     if okc and (dc == '1' or dc == 'true') then
       o:setField('doCollision', 0, '0')
-      st.pool = nil         -- (made again below, with the pool)
+      changed = true
     end
   end
   if pct > 0 and st.pool ~= pool then
     o.numDrops = pool
     o:setField('numDrops', 0, tostring(pool))
-    o:postApply()
     st.pool = pool
+    changed = true
+  end
+  if changed then
+    o:postApply()
     st.pct = nil
   end
   if st.pct == nil or math.abs(pct - st.pct) > 0.01 or (pct == 0 and st.pct ~= 0) then
@@ -1246,11 +1251,8 @@ local function shelterCheck()
   local cam = rawget(_G, 'core_camera')
   local p = cam and cam.getPosition and cam.getPosition()
   if not p then return false, nil end
-  local amb = package.loaded['beamngEarth/ambience']
-  if amb and type(amb.shelterAt) == 'function' then
-    local ok, kind = pcall(amb.shelterAt, p.x, p.y, p.z)
-    if ok and kind then return true, kind end
-  end
+  local ok, kind = pcall(ambience.shelterAt, p.x, p.y, p.z)
+  if ok and kind then return true, kind end
   if type(castRayStatic) ~= 'function' then return false, nil end
   local rx, ry = 1, 0
   local okr, r = pcall(function() return cam.getRight and cam.getRight() end)

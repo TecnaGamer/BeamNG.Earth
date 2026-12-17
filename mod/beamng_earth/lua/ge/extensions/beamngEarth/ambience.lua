@@ -821,9 +821,8 @@ local function camName()
   return ok and n or nil
 end
 
-local function cabinCam()
-  local n = camName()
-  return M.camKind(n) == 'cabin'
+function M.cabinCam()
+  return M.camKind(camName()) == 'cabin'
 end
 
 -- The plain roof's share outside now (M.roofNearFor: the camera's mode and its distance to the player's car).
@@ -984,7 +983,7 @@ local function updateExtras(now, dt, w)
   if extraOk == nil then extraOk = FS and FS.fileExists and FS:fileExists(M.RAIN_DIR .. M.EXTRA_FILES.wind_light) or false end
   if not extraOk then return end
   local mix = M.extraMix(windMs, dripping and M.dripsLevel(wet, now - dryAt) or { 0, 0 }, hail,
-    w and tonumber(w.shelter) or 1, inTunnel(listener.x, listener.y, listener.z), cabinCam())
+    w and tonumber(w.shelter) or 1, inTunnel(listener.x, listener.y, listener.z), M.cabinCam())
   -- (each layer moves at most its full gain in EXTRA_FADE_S: a gust's change is followed, a start or stop fades)
   local step = 0.5 * dt / M.EXTRA_FADE_S
   for name, want in pairs(mix) do
@@ -1011,7 +1010,7 @@ local function updateRain()
       liveaudio.tick(now, liveaudio.mode() == 'live' and { rainMmH = w and tonumber(w.rainMmHNow) or 0,
         windMs = w and tonumber(w.windMsNow) or 0, shelter = w and tonumber(w.shelter) or 1,
         rainVol = want, rainSet = M.RAIN_SET,
-        tunnel = inTunnel(listener.x, listener.y, listener.z), cabin = cabinCam(), duck = M.duckFactor(now),
+        tunnel = inTunnel(listener.x, listener.y, listener.z), cabin = M.cabinCam(), duck = M.duckFactor(now),
         roofNear = roofNear(), enclosed = not openShelterNow(w) } or nil)
     end
     want = want * liveaudio.ownFactor(now)
@@ -1027,7 +1026,7 @@ local function updateRain()
   M.rainVol = rainVol
   if layersOk then
     local mix = M.rainMix(rainVol * M.duckFactor(now), w and tonumber(w.rainMmHNow) or 0, w and tonumber(w.shelter) or 1, tunnel,
-      cabinCam(), roofNear(), openShelterNow(w))
+      M.cabinCam(), roofNear(), openShelterNow(w))
     for name, v in pairs(mix) do setLayer(name, v) end
     return
   end
