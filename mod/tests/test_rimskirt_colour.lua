@@ -20,34 +20,34 @@ local R = require('beamngEarth/rimskirt')
 local floor = math.floor
 
 ------------------------------------------------------------------------------------------
--- the tables against the server's
-local l0 = C.readReal(dir .. '/../../server/l0roads.py')
-T.check(l0 ~= nil, 'server/l0roads.py read')
-local body = l0 and l0:match('\nGROUND_RGB = (%b{})') or ''
-local py, npy = {}, 0
-for name, r, g, b in body:gmatch('"([%w_]+)"%s*:%s*%((%d+),%s*(%d+),%s*(%d+)%)') do
-  py[name] = { tonumber(r), tonumber(g), tonumber(b) }
-  npy = npy + 1
-end
-T.check(npy >= 15, 'GROUND_RGB parsed from l0roads.py (' .. npy .. ' entries)')
+-- the tables against the server's: the evaluated server tables in fixtures/rim_colour_tables.json (written and
+-- checked by tools/make_rim_template.py from the parsed Python, any formatting; the fixture against the imported
+-- tables: server/tests/test_l0roads.py RimColourFixtureTest), so an entry the server adds in any spelling shows here
+local fx = J.decode(C.readReal(dir .. '/fixtures/rim_colour_tables.json') or 'null')
+T.check(type(fx) == 'table' and type(fx.GROUND_RGB) == 'table' and type(fx.ROAD) == 'table', 'colour fixture read')
+fx = fx or {}
+local py, npy = fx.GROUND_RGB or {}, 0
+for _ in pairs(py) do npy = npy + 1 end
+T.check(npy >= 15, 'GROUND_RGB in the fixture (' .. npy .. ' entries)')
 local same, nlua = true, 0
 for name, c in pairs(R.GROUND_RGB) do
   nlua = nlua + 1
   local p = py[name]
-  if not (p and p[1] == c[1] and p[2] == c[2] and p[3] == c[3]) then
+  if not (p and #p == 3 and p[1] == c[1] and p[2] == c[2] and p[3] == c[3]) then
     same = false
     print('  differs: ' .. name)
   end
 end
+for name in pairs(py) do
+  if not R.GROUND_RGB[name] then same = false; print('  missing in rimskirt.lua: ' .. name) end
+end
 T.check(same and nlua == npy, 'GROUND_RGB in rimskirt.lua equals server/l0roads.py (' .. nlua .. ' / ' .. npy .. ')')
-T.check(l0 and l0:find('dirt = GROUND_RGB["beamngEarthDirt"]', 1, true) and R.DIRT == 'beamngEarthDirt',
-  'dirt is the server fallback too')
+T.check(fx.DIRT == 'beamngEarthDirt' and R.DIRT == fx.DIRT, 'dirt is the server fallback too')
 for alias, target in pairs(R.GROUND_ALIAS) do
   T.check(R.GROUND_RGB[target] ~= nil and R.GROUND_RGB[alias] == nil, 'alias ' .. alias .. ' -> ' .. target)
 end
-local surf = C.readReal(dir .. '/../../server/surface.py') or ''
 local roads, nr = {}, 0
-for name in surf:gmatch('%("([%w_]+)",%s*"ASPHALT_OLD"%)') do roads[name] = true; nr = nr + 1 end
+for _, name in ipairs(fx.ROAD or {}) do roads[name] = true; nr = nr + 1 end
 local roadSame = nr > 0
 for k in pairs(roads) do if not R.ROAD[k] then roadSame = false end end
 for k in pairs(R.ROAD) do if not roads[k] then roadSame = false end end
