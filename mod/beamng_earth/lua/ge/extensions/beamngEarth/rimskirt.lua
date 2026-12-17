@@ -24,9 +24,9 @@ local M = {}
 
 M.KIND = 'rim'                -- governor unit kind of one unit of a side's build (buildSide; governor.lua PRIOR rim)
 M.DELETE_KIND = 'delete'      -- the retired objects' deletes
-M.MATERIAL = 'bngEarthRim'
+M.MATERIAL = 'bngEarthRim2'  -- (format 2, vertex colours: renamed so the format-1 flat material never binds)
 M.VERSION_WORD = 0x007C001F   -- cdae.VERSION_WORD
-M.FORMAT = 1                  -- sidecar format (make_rim_template.FORMAT)
+M.FORMAT = 2                  -- sidecar format (make_rim_template.FORMAT; 2: vertex colours)
 M.INSET = 0.01                -- m: the outer edge inside the block's edge
 M.DROP = 8                    -- m: the curtain's bottom below zBase
 M.HOLE = 255
@@ -224,11 +224,12 @@ local TRIPLES = { shapeCenter = 3, meshCenter = 3, shapeBounds = 6, meshBounds =
 
 -- Check a template (bytes) and its sidecar (decoded JSON) for block size N; error()s on anything wrong (call it in
 -- pcall). Returns the prepared template { bytes, nv, patches (sorted by offset), vmap, pieces }. In parts (the rim's
--- governed units, buildSide): _tplBegin (sidecar, header, vmap, offsets), _tplVerts / _tplNorms over vertex ranges (the
--- blobs' contents), _tplFinish.
+-- governed units, buildSide): _tplBegin (sidecar, header, vmap, offsets), _tplVerts / _tplColors / _tplNorms over
+-- vertex ranges (the blobs' contents), _tplFinish.
 function M.validateTemplate(bytes, sc, N)
   local v = M._tplBegin(bytes, sc, N)
   M._tplVerts(v, 0, v.nv)
+  M._tplColors(v, 0, v.nv)
   M._tplNorms(v, 0, v.nv)
   return M._tplFinish(v)
 end
@@ -264,8 +265,8 @@ function M._tplBegin(bytes, sc, N)
     assert(type(o[f]) == 'table' and #o[f] == n, f)
     for k = 1, n do scalar(o[f][k], f, k) end
   end
-  local blob = 12 * nv
-  for _, f in ipairs({ 'verts', 'norms' }) do
+  for _, f in ipairs({ 'verts', 'colors', 'norms' }) do
+    local blob = (f == 'colors' and 4 or 12) * nv
     local at = o[f]
     assert(isInt(at, 8, L - blob), f .. ' blob out of range')
     -- its msgpack bin header (bin16 / bin32) states exactly this length
@@ -282,11 +283,12 @@ function M._tplBegin(bytes, sc, N)
   for i = 2, #patches do
     assert(patches[i].at >= patches[i - 1].at + patches[i - 1].len, 'patched fields overlap')
   end
-  -- field identity (both blobs have the same header and length): verts before norms (the mesh's vector order,
-  -- cdae.MESH_VECTORS), the verts blob through vmap exactly the generator's placeholder positions
+  -- field identity (verts and norms have the same header and length): verts, colors, norms in the mesh's vector order
+  -- (cdae.MESH_VECTORS), the verts blob through vmap exactly the generator's placeholder positions
   -- (make_rim_template.placeholder: quad q corner c at 2q + 0.375 + dx, 0.625 + dy, 0.125 + q / 4096, all exact in
-  -- float32), the norms blob unit vectors. Read in place: no buffer.
-  assert(o.verts < o.norms, 'verts / norms order')
+  -- float32), the colors blob through vmap its placeholder colours, the norms blob unit vectors. Read in place: no
+  -- buffer.
+  assert(o.verts < o.colors and o.colors < o.norms, 'verts / colors / norms order')
   return { bytes = bytes, N = N, nv = nv, patches = patches, vmap = vmap, ident = ident, o = o }
 end
 
@@ -299,6 +301,18 @@ function M._tplVerts(v, k0, k1)
     local dx, dy = (c == 1 or c == 2) and 1 or 0, c >= 2 and 1 or 0
     assert(lef32(bytes, at) == 2 * q + 0.375 + dx and lef32(bytes, at + 4) == 0.625 + dy
       and lef32(bytes, at + 8) == 0.125 + q / 4096, 'verts blob is not the template placeholder')
+  end
+end
+
+-- vertices [k0, k1) of the colors blob: through vmap exactly the generator's placeholder colours
+-- (make_rim_template.placeholder_colors: vertex k -> k % 251, floor(k / 251) % 251, 128, 255)
+function M._tplColors(v, k0, k1)
+  local bytes, vmap, base = v.bytes, v.vmap, v.o.colors
+  for k = k0, k1 - 1 do
+    local at = base + 4 * vmap[k + 1] + 1
+    local r, g, b, a = bytes:byte(at, at + 3)
+    assert(r == k % 251 and g == floor(k / 251) % 251 and b == 128 and a == 255,
+      'colors blob is not the template placeholder')
   end
 end
 
@@ -370,9 +384,10 @@ function M.bounds(pos, nv)
 end
 
 -- The patched file as a list of strings (the template's pieces with the fields between them): pos / nrm (stored order,
--- nv * 3 floats each, ffi float arrays) and the bounds written in. Written as is (M._replace takes the list): the file
--- is never one string here.
-function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr)
+-- nv * 3 floats each, ffi float arrays), col (stored order, nv uint32 RGBA little-endian; nil: the template's
+-- placeholder colours, tests only) and the bounds written in. Written as is (M._replace takes the list): the file is
+-- never one string here.
+function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
   local val = {
     shapeRadius = sr, tubeRadius = sr, meshRadius = mr,
     shapeCenter = c, meshCenter = c,
@@ -385,6 +400,8 @@ function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr)
     if p.len == 5 then
       local v = val[p.field]
       parts[#parts + 1] = be32(p.k > 0 and v[p.k] or v)
+    elseif p.field == 'colors' then
+      parts[#parts + 1] = col and ffi.string(col, p.len) or t.bytes:sub(p.at + 1, p.at + p.len)
     else
       parts[#parts + 1] = ffi.string(p.field == 'verts' and pos or nrm, p.len)
     end
@@ -395,10 +412,10 @@ function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr)
   return parts
 end
 
--- The template's bytes with pos / nrm and the bounds written in, as one string (tests, tools).
-function M.patchTemplate(t, pos, nrm)
+-- The template's bytes with pos / nrm / col and the bounds written in, as one string (tests, tools).
+function M.patchTemplate(t, pos, nrm, col)
   local lo, hi, c, sr, mr = M.bounds(pos, t.nv)
-  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr))
+  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col))
   assert(#out == #t.bytes, 'patched length')
   return out
 end
@@ -776,7 +793,7 @@ local function range(n, k, i) return floor(n * i / k), floor(n * (i + 1) / k) en
 
 -- The prepared template for N, loaded inside a side's coroutine (validated in pcall before any buffer exists), one
 -- governed unit each: the .cdae read ('tpl'), the sidecar read ('tplJson'), its decode ('tplDecode'), the header,
--- vmap and offsets ('tplHead'), then the blobs' contents in CHECK_VERTS units ('tplCheck'; in game the read + decode in
+-- vmap and offsets ('tplHead'), then the three blobs' contents in CHECK_VERTS units ('tplCheck'; in game the read + decode in
 -- one unit measured p95 6.4 / max 12.6 ms, 2026-12-17). nil when rejected (remembered: false).
 local function decodeJson(text)
   local dec = ctx.decodeJson or rawget(_G, 'jsonDecode')
@@ -807,7 +824,7 @@ local function loadTemplate(N)
     ok, err = pcall(function() v = M._tplBegin(bytes, sc, N) end)
   end
   local t
-  for _, check in ipairs({ M._tplVerts, M._tplNorms }) do
+  for _, check in ipairs({ M._tplVerts, M._tplColors, M._tplNorms }) do
     if not ok then break end
     local k = parts(v.nv, M.CHECK_VERTS)
     for i = 0, k - 1 do
@@ -832,8 +849,8 @@ function M.sideUnits(N, side)
   local reads = M.lines(side, N) == 'row' and 1 or parts(N, M.READ_ROWS)
   return reads + parts(N, M.PLAN_SLOTS) + 2 * parts(4 * M.quadCount(N), M.BOUNDS_VERTS) + 2   -- (+ write, register)
 end
--- (.cdae read, sidecar read, decode, header + the blob checks)
-function M.templateUnits(N) return 4 + 2 * parts(4 * M.quadCount(N), M.CHECK_VERTS) end
+-- (.cdae read, sidecar read, decode, header + the blob checks: verts, colors, norms)
+function M.templateUnits(N) return 4 + 3 * parts(4 * M.quadCount(N), M.CHECK_VERTS) end
 
 local function buffers(t)
   local b = R.buf[t.N]

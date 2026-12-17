@@ -171,7 +171,7 @@ do
     T.check(per.write == 4 and per.register == 4, n .. ': write and register separate units, 4 each ('
       .. tostring(per.write) .. ', ' .. tostring(per.register) .. ')')
     T.check(per.tpl == 1 and per.tplJson == 1 and per.tplDecode == 1 and per.tplHead == 1
-      and per.tplCheck == 2 * math.ceil(4 * R.quadCount(n) / R.CHECK_VERTS), n .. ': template units split')
+      and per.tplCheck == 3 * math.ceil(4 * R.quadCount(n) / R.CHECK_VERTS), n .. ': template units split (verts, colors, norms)')
     T.check(g.est.rim and g.est.rim <= 4.5, string.format('%d: learned rim estimate %.2f ms', n, g.est.rim or -1))
     print(string.format('modeled N=%d: %d units, max %.2f ms (%s), whole E side %.1f ms, est %.2f, %d frames', n, #ms,
       mx, tostring(mxUnit), wholeE, g.est.rim or -1, frames))

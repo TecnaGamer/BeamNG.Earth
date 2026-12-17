@@ -2,10 +2,11 @@
 
 The terrain block's outer ring of squares is a hole (the .ter writer forces material 255 on rows / columns 0 and N-1,
 native terrainblock.rs). rimskirt.lua fills it per side with one TSStatic (collisionType None) whose shape is a copy of
-this template with its vertices, normals and bounds written in place: no mesh is built at runtime.
+this template with its vertices, colours, normals and bounds written in place: no mesh is built at runtime.
 
 One template per block size N (512 / 1024 / 2048), shared by the four sides. N slots along the side; each slot has its
-own vertices (nothing shared, so a slot collapses to one point without touching its neighbours):
+own vertices (nothing shared, so a slot collapses to one point without touching its neighbours) and its own vertex
+colours (format 2: the side's ground colour per slot, rimskirt.lua; the material bngEarthRim2 multiplies by them):
   quad 'h' (kind 0)  the ring square, horizontal                 4 vertices
   quad 'c' (kind 1)  the curtain down from its outer edge         4 vertices
   quad 'r' (kind 2)  a return curtain, slots 0 and N-1 only       4 vertices
@@ -14,10 +15,12 @@ triangles (0, 1, 2), (0, 2, 3), counter-clockwise from its front in cdae.encode'
 outside); rimskirt.lua writes each quad's corners so that this order is CCW seen from above ('h') or from outside
 ('c', 'r').
 
-The placeholder positions are non-integral, so every scalar rimskirt.lua patches (shape radius, tubeRadius, centre[3],
-bounds[6]; the mesh's bounds[6], centre[3], radius) is packed as a 5-byte msgpack float32 (0xca): cdae._pack writes an
+The placeholder colours are (k % 251, (k // 251) % 251, 128, 255) for template vertex k (no two alike), so the
+colours blob through vmap identifies itself like the verts blob. The placeholder positions are non-integral, so every
+scalar rimskirt.lua patches (shape radius, tubeRadius, centre[3], bounds[6]; the mesh's bounds[6], centre[3], radius)
+is packed as a 5-byte msgpack float32 (0xca): cdae._pack writes an
 integral float as an int, whose width would differ. The sidecar rim_<N>.json lists the byte offset of each such tag,
-the verts and norms blobs, and vmap: for template vertex 4*q + corner, the vertex index the file stores it at (the
+the verts, colors and norms blobs, and vmap: for template vertex 4*q + corner, the vertex index the file stores it at (the
 encoder renumbers vertices by first use, cdae._mesh_data).
 
   python3 tools/make_rim_template.py            write all three (+ sidecars) and check each
@@ -45,9 +48,9 @@ import numpy as np  # noqa: E402
 import cdae  # noqa: E402
 
 SIZES = (512, 1024, 2048)
-MATERIAL = "bngEarthRim"
+MATERIAL = "bngEarthRim2"       # (format 2: a new name, so a format-1 flat material can never bind)
 OBJECT = "rim"
-FORMAT = 1
+FORMAT = 2                      # 2: vertex colours (tq566-rimcolour)
 OUT_DIR = os.path.join(HERE, "mod", "beamng_earth", "levels", "beamng_earth", "art", "shapes", "beamngEarth", "rim")
 KIND_H, KIND_C, KIND_R = 0, 1, 2
 
@@ -76,6 +79,12 @@ def placeholder(n):
         T[2 * q] = (4 * q, 4 * q + 1, 4 * q + 2)
         T[2 * q + 1] = (4 * q, 4 * q + 2, 4 * q + 3)
     return P, T
+
+
+def placeholder_colors(n):
+    """(4q, 4) uint8 RGBA in template order: vertex k -> (k % 251, (k // 251) % 251, 128, 255)."""
+    k = np.arange(4 * len(quads(n)))
+    return np.stack([k % 251, (k // 251) % 251, np.full_like(k, 128), np.full_like(k, 255)], 1).astype(np.uint8)
 
 
 def _tag_at(b, i, what):
@@ -122,7 +131,7 @@ def offsets(b):
     s.float()
     for name in cdae.MESH_VECTORS:
         n, size, data = s.vector()
-        if name in ("verts", "norms"):
+        if name in ("verts", "colors", "norms"):
             o[name] = s.i - len(data)
             o[name + "Count"] = n
     return o
@@ -158,9 +167,9 @@ def bounds_of(V):
     return lo, hi, c, shape_r, mesh_r
 
 
-def patch(b, side, V_template_order, N_template_order):
-    """The template bytes with stored vertices / normals / bounds replaced (the reference for rimskirt.lua's
-    patchTemplate): V, N in template order (4q + corner)."""
+def patch(b, side, V_template_order, N_template_order, C_template_order=None):
+    """The template bytes with stored vertices / normals / bounds (and colours, (nv, 4) uint8 RGBA, when given)
+    replaced (the reference for rimskirt.lua's patchTemplate): V, N, C in template order (4q + corner)."""
     vmap = side["vmap"]
     o = side["offsets"]
     nv = len(vmap)
@@ -188,6 +197,10 @@ def patch(b, side, V_template_order, N_template_order):
     put(o["meshRadius"], mesh_r)
     out[o["verts"]:o["verts"] + 12 * nv] = V.astype("<f4").tobytes()
     out[o["norms"]:o["norms"] + 12 * nv] = NN.astype("<f4").tobytes()
+    if C_template_order is not None:
+        CC = np.zeros((nv, 4), np.uint8)
+        CC[vmap] = np.asarray(C_template_order, np.uint8)
+        out[o["colors"]:o["colors"] + 4 * nv] = CC.tobytes()
     return bytes(out)
 
 
@@ -198,6 +211,8 @@ def verify(b, side=None):
         raise cdae.CdaeError("one mesh expected")
     m = d["meshes"][0]
     V = cdae.mesh_arrays(m)["verts"]
+    if m["colors"][0] != len(V) or m["colors"][1] != 4:
+        raise cdae.CdaeError("one RGBA colour per vertex expected (format 2)")
     lo, hi, c, shape_r, mesh_r = bounds_of(V)
     want_b = [f32(x) for x in lo] + [f32(x) for x in hi]
     for name, got, want in (("shape bounds", d["bounds"], want_b), ("mesh bounds", m["bounds"], want_b),
@@ -220,10 +235,11 @@ def verify(b, side=None):
 
 def build(n):
     P, T = placeholder(n)
-    b = cdae.encode(P, T, material=MATERIAL, object_name=OBJECT, close=False, packed=False)
+    b = cdae.encode(P, T, material=MATERIAL, object_name=OBJECT, close=False, packed=False,
+                    colors=placeholder_colors(n))
     o = offsets(b)
     nv = len(P)
-    if o["vertsCount"] != nv or o["normsCount"] != nv or nv >= cdae.VERTS_MAX:
+    if o["vertsCount"] != nv or o["normsCount"] != nv or o["colorsCount"] != nv or nv >= cdae.VERTS_MAX:
         raise cdae.CdaeError(f"vertex count {o['vertsCount']} / {o['normsCount']} != {nv} (or past one mesh)")
     vmap = first_use_map(P, b)
     side = {"format": FORMAT, "N": n, "versionWord": cdae.VERSION_WORD, "fileLength": len(b), "material": MATERIAL,
@@ -244,9 +260,11 @@ def check(n, b, side, P=None):
         if not 0 <= at < len(b) - 4 or b[at] != 0xCA:
             raise cdae.CdaeError(f"offset {at} is not a float32 tag")
     nv = side["nv"]
-    for name in ("verts", "norms"):
-        if not 0 < o[name] <= len(b) - 12 * nv:
+    for name, el in (("verts", 12), ("colors", 4), ("norms", 12)):
+        if not 0 < o[name] <= len(b) - el * nv:
             raise cdae.CdaeError(f"{name} blob out of range")
+    if not o["verts"] < o["colors"] < o["norms"]:
+        raise cdae.CdaeError("blob order")
     if side["N"] != n or side["fileLength"] != len(b) or side["versionWord"] != struct.unpack_from("<I", b)[0]:
         raise cdae.CdaeError("sidecar header")
     if len(quads(n)) * 4 != nv or len(side["vmap"]) != nv:
@@ -261,6 +279,9 @@ def check(n, b, side, P=None):
     stored = np.frombuffer(b, "<f4", 3 * nv, o["verts"]).reshape(nv, 3)
     if not np.array_equal(stored[side["vmap"]], P32):
         raise cdae.CdaeError("verts blob / vmap do not give the placeholder positions back")
+    storedC = np.frombuffer(b, np.uint8, 4 * nv, o["colors"]).reshape(nv, 4)
+    if not np.array_equal(storedC[side["vmap"]], placeholder_colors(n)):
+        raise cdae.CdaeError("colors blob / vmap do not give the placeholder colours back")
     verify(b, side)
     # round trip: a random rim (positions in a block's range, some quads collapsed), patched, decoded, compared
     rng = np.random.default_rng(n)
@@ -270,19 +291,23 @@ def check(n, b, side, P=None):
         V[4 * q:4 * q + 4] = V[4 * q]
     NN = rng.normal(size=(nv, 3))
     NN /= np.linalg.norm(NN, axis=1)[:, None]
-    pb = patch(b, side, V, NN)
+    CC = rng.integers(0, 256, (nv, 4)).astype(np.uint8)
+    pb = patch(b, side, V, NN, CC)
     d = verify(pb, side)
     m = cdae.mesh_arrays(d["meshes"][0])
     if not np.array_equal(m["verts"][side["vmap"]], V.astype(np.float32)):
         raise cdae.CdaeError("round trip: verts")
     if not np.array_equal(m["norms"][side["vmap"]], NN.astype(np.float32)):
         raise cdae.CdaeError("round trip: norms")
+    mc = np.frombuffer(d["meshes"][0]["colors"][2], np.uint8).reshape(-1, 4)
+    if not np.array_equal(mc[side["vmap"]], CC):
+        raise cdae.CdaeError("round trip: colors")
     # nothing else moved: the patched file differs from the template only inside the patched fields
     allowed = np.zeros(len(b), bool)
     for at in scalars:
         allowed[at + 1:at + 5] = True
-    for name in ("verts", "norms"):
-        allowed[o[name]:o[name] + 12 * nv] = True
+    for name, el in (("verts", 12), ("colors", 4), ("norms", 12)):
+        allowed[o[name]:o[name] + el * nv] = True
     diff = np.frombuffer(pb, np.uint8) != np.frombuffer(b, np.uint8)
     if (diff & ~allowed).any():
         raise cdae.CdaeError("round trip changed bytes outside the patched fields")
