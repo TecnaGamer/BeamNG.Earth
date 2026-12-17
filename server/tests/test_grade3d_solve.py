@@ -335,16 +335,16 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert _z(net, sm, sol, "deck", x=0.0) - need >= 10.0 - 1e-3                  # (the deck clears it)
 
 
-def _street_and_ramp(kind, level, start):
-    """A street on the ground along x, and a ramp of kind (a tunnel, a deck) from start (x, y) running into it at a
-    shallow angle, up to its node on the street at (0, 0): its last 28 m inside the street's width."""
+def _street_and_ramp(kind, level, start, cls="service"):
+    """A street on the ground along x, and a ramp of kind (a tunnel, a deck) and class cls from start (x, y) running into
+    it at a shallow angle, up to its node on the street at (0, 0): its last 28 m inside the street's width."""
     line = [list(start), [-28.0, -4.0], [0.0, 0.0]]
     n = int(np.hypot(*np.diff(np.asarray(line), axis=0).T).sum() / 2.0) + 1
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(np.asarray(line), axis=0).T))]
     t = np.linspace(0.0, s[-1], n)
     ramp = np.stack([np.interp(t, s, np.asarray(line)[:, 0]), np.interp(t, s, np.asarray(line)[:, 1])], axis=1)
     return [_m("street", _line(-600, 0, 600, 0, 121), cls="primary", kmh=30),
-            _m("ramp", ramp, kind, cls="service", level=level)]
+            _m("ramp", ramp, kind, cls=cls, level=level)]
 
 
 @pytest.mark.parametrize("kind,level", [("tunnel", -1.0), ("deck", 1.0)])
@@ -384,6 +384,29 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
         elif x < need / g - 8.0:
             assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     assert _z(net, sm, sol, "street", x=-150.0) - _z(net, sm, sol, "ramp", x=-150.0) >= need - 1e-5
+    _held(got)
+
+
+def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_its_drive_curve():
+    # (#725, Shanghai: the trunk_link onto the Beiheng elevated leaves Tianmu West Road along the road's own line, a deck
+    # from 54 m on. At its 12 % it climbs the 6.35 m clearance in 53 m, so the pairs from there were held over the road;
+    # leaving the road level with it, on its 400 m drive curve, it climbs 3.6 m in 54 m, and the block had no answer.
+    # The merge is as far as its grade, eased in on its curve, needs)
+    from grade3d import laws as _laws
+    ms = _street_and_ramp("deck", 1.0, (-300.0, -4.0), cls="trunk_link")
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    g, rad, _kmh, drive = _laws.law_of(ms[1])
+    r = max(rad, drive)
+    held = [(lay, float(-sm.xy[sm.of(pa)][i][0])) for pa, i, pb, _j, lay in sm.volumes if pa != pb]
+    need = max(lay.need for lay, _x in held)
+    ease = need / g + g * r / 2.0         # (m from the node: need = g (x - g r / 2), its grade reached at g r)
+    assert g * r < ease and ease > need / g + 15.0
+    for lay, x in held:
+        if ease + 8.0 < x < 270.0:
+            assert lay.upper is not None, (x, lay.why)
+        elif x < ease - 8.0:
+            assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     _held(got)
 
 

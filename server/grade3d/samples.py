@@ -348,15 +348,16 @@ def _merging(sm, a, b, stretch):
 def _merges(network, sm, pid, reach, lay, ka, kb, joins):
     """Whether the pair of samples ka and kb (Layer lay, a clearance), on a stretch that runs into the joins [(sample,
     sample)] of its two paths, is the one merging into the other there: from one of those joins its structures' own
-    paths (a deck's, a tunnel's) climb less than the clearance to the pair, each at its grade (reach.climb), the road on
-    the ground it joins standing where it is. With no structure in the pair, never."""
+    paths (a deck's, a tunnel's) climb less than the clearance to the pair, each leaving the join level with the road
+    on the ground it joins, that road standing where it is: its grade grows on its vertical curve (reach.eased, #725).
+    With no structure in the pair, never."""
     kind = [network.members[int(sm.member[k])].kind for k in (ka, kb)]
     sides = [k for k, kd in zip((ka, kb), kind) if kd in _gsh.STRUCTURES]
     if not sides:
         return False
     for ja, jb in joins:
         at = {int(pid[ja]): ja, int(pid[jb]): jb}
-        if sum(reach.climb(int(pid[k]), float(sm.s[k]), float(sm.s[at[int(pid[k])]])) for k in sides) < lay.need:
+        if sum(reach.eased(int(pid[k]), float(sm.s[at[int(pid[k])]]), float(sm.s[k])) for k in sides) < lay.need:
             return True
     return False
 
@@ -370,7 +371,8 @@ def volumes(network, sm, reach):
     that road's width, at a shallow angle for tens of metres, and where the map has it a tunnel or a deck up to their
     node the pairs of that stretch asked it clear under or over the very road it meets there. On the stretch of two
     paths' overlap that runs into a join of the two (_merging), a pair holds its clearance only where the structure's
-    own path climbs it from the join at its grade (_merges): the road on the ground it joins is not bent to make the
+    own path climbs it from the join, eased onto its grade on its vertical curve (_merges): the road on the ground it
+    joins is not bent to make the
     room. layers' "joined" counts both roads' climb, the street's own 14 % too: Issy's car park exit, a tunnel to its
     node on Rue Aristide Briand, was held 5.15 m under the street 20 m from there, 0.33 m more than the two can part
     and the block had no answer; where they could, the street rose 1.05 m and fell 1.18 m on flat ground for it (#199).
