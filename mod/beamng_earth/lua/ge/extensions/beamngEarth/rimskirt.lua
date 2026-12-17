@@ -12,6 +12,8 @@
 -- be:reloadCollision or touches Forest.
 -- Flag off: core never requires this module (PART 2 wiring), so nothing here runs, allocates or touches files. The
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
+-- Disk: 8 pooled files in POOL_DIR (MAX_POOL_BYTES, WRITE_CAP_BYTES below); clear(true) (level end, setting off) and
+-- sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on.
 --
 -- Core wires it through init(ctx) and the event functions (onInstall / onAnchor / onLoadFail / setShown / step /
 -- clear); see M.init for the ctx fields.
@@ -33,6 +35,14 @@ M.POOL_DIR = '/temp/beamngEarth/rim/'
 M.COLOR = '0.36 0.32 0.25 1'  -- flat earth
 M.TER_PATH = '^/temp/beamngEarth/[^/]+/[^/]+%.ter$'
 M._rimPending = false         -- cached: work waits (core's beginFrame demand; ctx.onPending mirrors it)
+-- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 8 fixed paths (4 sides x
+-- a/b, overwritten in place), so its footprint is at most 8 files + one .tmp: 9 x 885,801 B at N = 2048 (~8 MB).
+-- MAX_POOL_BYTES is the enforced backstop (a write that would pass it is refused); the write rate is capped too: a side
+-- whose content equals the retired generation's same side reuses that object (no write), and past WRITE_CAP_BYTES in the
+-- last WRITE_WINDOW_MS the queued sides wait (deferred, never dropped; state().deferring).
+M.MAX_POOL_BYTES = 50 * 1024 * 1024
+M.WRITE_WINDOW_MS = 60000
+M.WRITE_CAP_BYTES = 40 * 1024 * 1024
 
 local max, min, sqrt, floor = math.max, math.min, math.sqrt, math.floor
 local INF = math.huge
@@ -355,14 +365,22 @@ end
 -- state: install generations, ownership, pool
 
 local ctx = {}
-local R -- { gen, cur, retired, holders, tpl, buf, shown, material, warned }
+local R -- { gen, cur, retired, holders, tpl, buf, shown, material, warned, onDisk, writeLog, counters }
 
 local function newState(gen)
-  return { gen = gen or 0, cur = nil, retired = {}, holders = {}, tpl = {}, buf = {}, shown = false, warned = {} }
+  return { gen = gen or 0, cur = nil, retired = {}, holders = {}, tpl = {}, buf = {}, shown = false, warned = {},
+    onDisk = {},          -- pool path -> bytes this module wrote there (the footprint the hard bound counts)
+    writeLog = {},        -- { t (ms), bytes } of the writes in the rolling window, oldest first
+    written = 0, writes = 0, reused = 0, refused = 0, deferredFrames = 0, deferring = false, swept = 0 }
 end
 R = newState()
 
-local function now() return (ctx.now and ctx.now()) or os.clock() * 1000 end
+-- ms, wall time (os.clockhp in game; os.clock is process CPU time on Linux, wall time on Windows)
+local function now()
+  if ctx.now then return ctx.now() end
+  if os.clockhp then return os.clockhp() * 1000 end
+  return os.clock() * 1000
+end
 local function warn(key, msg)
   if R.warned[key] then return end
   R.warned[key] = true
@@ -375,7 +393,7 @@ end
 --   inViewFrame() -> bool       core.inViewFrame
 --   onPending(bool)             mirrors M._rimPending (core's beginFrame demand)
 --   log(level, tag, msg)        default the game's log
---   now() -> ms                 default os.clock
+--   now() -> ms                 wall clock (governor charges, the write window); default os.clockhp
 --   open(path, mode)            default io.open (tests)
 --   readFile(path) -> bytes     template bytes (default io.open 'rb' / readFile)
 --   readJson(path) -> table     sidecar (default jsonReadFile)
@@ -461,6 +479,46 @@ local function freePath(side)
     end
   end
   return nil
+end
+
+local function poolDir() return ctx.poolDir or M.POOL_DIR end
+
+-- Every rim_* file in the pool folder that no object holds deleted (crash leftovers, a stray .tmp, a pool file from an
+-- earlier run): core calls it when the setting turns on, clear(true) at the level's end / setting off. Never creates
+-- the folder. Returns the files deleted.
+function M.sweepPool()
+  if not (FS and FS.findFiles) then return 0 end
+  local dir = poolDir()
+  local ok, found = pcall(FS.findFiles, FS, dir, 'rim_*', 0, false, false)
+  if not ok or type(found) ~= 'table' then return 0 end
+  local held, ldir = {}, dir:lower()
+  for p in pairs(R.holders) do held[p:lower()] = true end
+  local n = 0
+  for _, p in ipairs(found) do
+    local lp = type(p) == 'string' and p:lower()
+    -- (the game may hand back another case: compared lowered; only names directly in the pool folder)
+    if lp and lp:sub(1, #ldir) == ldir and not lp:sub(#ldir + 1):find('/', 1, true) and not lp:find('..', 1, true)
+        and lp:sub(#ldir + 1, #ldir + 4) == 'rim_' and not held[lp] then
+      if FS:fileExists(p) then FS:removeFile(p); n = n + 1 end
+      for q in pairs(R.onDisk) do if q:lower() == lp then R.onDisk[q] = nil end end
+    end
+  end
+  R.swept = R.swept + n
+  return n
+end
+
+-- Bytes written in the last WRITE_WINDOW_MS (older entries dropped in place: no table per call).
+local function windowBytes()
+  local t, wl, sum = now(), R.writeLog, 0
+  while wl[1] and t - wl[1].t >= M.WRITE_WINDOW_MS do table.remove(wl, 1) end
+  for i = 1, #wl do sum = sum + wl[i].n end
+  return sum
+end
+
+local function footprint()
+  local s = 0
+  for _, n in pairs(R.onDisk) do s = s + n end
+  return s
 end
 
 local function readBytes(path)
@@ -566,11 +624,15 @@ function M.clear(withMaterial)
       for _, side in ipairs(M.SIDES) do
         for _, w in ipairs({ 'a', 'b' }) do
           local p = M.poolPath(side, w)
-          if not R.holders[p] and FS:fileExists(p) then FS:removeFile(p) end
+          if not R.holders[p] then
+            if FS:fileExists(p) then FS:removeFile(p) end
+            R.onDisk[p] = nil
+          end
         end
       end
+      M.sweepPool()       -- (any other rim_* leftover: a .tmp, a crash's)
     end
-    R.tpl, R.buf = {}, {}
+    R.tpl, R.buf, R.poolDir = {}, {}, nil
   end
   recompute()
 end
@@ -605,7 +667,36 @@ function M.setShown(on)
   recompute()
 end
 
--- Build one side of the current generation (no governor here: step charges it). Failures abandon the side only.
+-- Everything a side's file content depends on besides the template of N (fixed) and the module's constants: N, the
+-- square size, the height scale and the side's height and material lines. Equal keys = byte-identical files (the
+-- block's position is the object's, not the file's). Exact (no hash): ~6 kB at N = 2048.
+function M.sideKey(N, sq, maxH, hq, mat)
+  local parts, ch = { string.format('%d|%.17g|%.17g|', N, sq, maxH) }, string.char
+  for i = 0, N - 1 do parts[#parts + 1] = ch(hq[i] % 256, floor(hq[i] / 256), mat[i]) end
+  return table.concat(parts)
+end
+
+-- The retired generation's object of side with content key, still alive, taken back for cur (no file written): moved
+-- to cur's position, shown as cur is. nil when there is none.
+local function reuse(cur, side, key)
+  for i, e in ipairs(R.retired) do
+    if e.side == side and e.key == key then
+      local o = objById(e.id)
+      if not o then return nil end
+      table.remove(R.retired, i)
+      o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
+      setHidden(o, not R.shown)
+      e.gen = cur.gen
+      cur.sides[side] = e
+      R.reused = R.reused + 1
+      return e
+    end
+  end
+  return nil
+end
+
+-- Build one side of the current generation (no governor here: step charges it). Failures abandon the side only;
+-- (false, 'deferred'): the write window is full, the side stays queued.
 function M.buildSide(cur, side)
   local t = template(cur.N)
   if not t then return false, 'template' end
@@ -614,9 +705,13 @@ function M.buildSide(cur, side)
     warn('ter' .. cur.gen .. side, 'terrain lines ' .. side .. ': ' .. tostring(hq))
     return false, 'ter'
   end
+  local key = M.sideKey(cur.N, cur.sq, cur.maxH, hq, mat)
+  if reuse(cur, side, key) then return true, 'reused' end
   local b = buffers(t)
   local real = M.planSide({ side = side, N = cur.N, sq = cur.sq, maxH = cur.maxH }, hq, mat, b.pos, b.nrm, t.vmap)
   if real == 0 then return true, 'empty' end
+  local n = #t.bytes      -- (the patched file's exact length)
+  if windowBytes() + n > M.WRITE_CAP_BYTES then return false, 'deferred' end
   local okP, data = pcall(M.patchTemplate, t, b.pos, b.nrm)
   if not okP then
     warn('patch', 'patch: ' .. tostring(data))
@@ -624,14 +719,23 @@ function M.buildSide(cur, side)
   end
   local path = freePath(side)
   if not path then return false, 'pool' end
+  -- the hard bound: the pool after this write, with its .tmp beside the old file while it is written
+  if footprint() - (R.onDisk[path] or 0) + 2 * n > M.MAX_POOL_BYTES then
+    R.refused = R.refused + 1
+    warn('cap', 'pool over ' .. M.MAX_POOL_BYTES .. ' bytes: not written')
+    return false, 'cap'
+  end
   if not R.poolDir then
     R.poolDir = true
-    if FS.directoryCreate then FS:directoryCreate(ctx.poolDir or M.POOL_DIR) end
+    if FS.directoryCreate then FS:directoryCreate(poolDir()) end
   end
-  if not M._replace(path, data) then
+  if not M._replace(path, data) then      -- (the target left as it was: onDisk still right)
     warn('write' .. side, 'write failed: ' .. path)
     return false, 'write'
   end
+  R.onDisk[path] = n
+  R.writeLog[#R.writeLog + 1] = { t = now(), n = n }
+  R.written, R.writes = R.written + n, R.writes + 1
   ensureMaterial()
   local o = createObject('TSStatic')
   o:setField('shapeName', 0, path)
@@ -644,7 +748,7 @@ function M.buildSide(cur, side)
   o:registerObject('bngEarthRim_' .. cur.gen .. '_' .. side)
   scenetree.MissionGroup:addObject(o)
   local id = o:getID()
-  cur.sides[side] = { id = id, path = path, side = side, gen = cur.gen }
+  cur.sides[side] = { id = id, path = path, side = side, gen = cur.gen, key = key }
   R.holders[path] = id
   if R.shown then setHidden(o, false) end
   return true, 'built'
@@ -666,9 +770,21 @@ function M.step(gov)
   if not M._rimPending then return false end
   local cur = R.cur
   if cur and #cur.queue > 0 then
+    -- the write window full: wait without a unit (no governor try, no .ter read; a template not loaded yet counts 0,
+    -- buildSide checks again before its write)
+    local t = R.tpl[cur.N]
+    if windowBytes() + (t and #t.bytes or 0) > M.WRITE_CAP_BYTES then
+      R.deferring, R.deferredFrames = true, R.deferredFrames + 1
+      return false
+    end
+    R.deferring = false
     local side = cur.queue[1]
-    local ran, ok, res = M.runUnit(gov, M.KIND, M.buildSide, cur, side)
+    local ran, ok, res, why = M.runUnit(gov, M.KIND, M.buildSide, cur, side)
     if not ran then return false end
+    if ok and why == 'deferred' then
+      R.deferring, R.deferredFrames = true, R.deferredFrames + 1
+      return true
+    end
     table.remove(cur.queue, 1)
     if not ok then warn('build', 'side ' .. side .. ': ' .. tostring(res)) end
     recompute()
@@ -688,7 +804,12 @@ end
 -- (tests / debug) a copy of the state's shape
 function M.state()
   local cur = R.cur
-  local s = { gen = R.gen, shown = R.shown, pending = M._rimPending, retired = #R.retired, holders = 0 }
+  local s = { gen = R.gen, shown = R.shown, pending = M._rimPending, retired = #R.retired, holders = 0,
+    footprint = footprint(), written = R.written, writes = R.writes, reused = R.reused, refused = R.refused,
+    deferring = R.deferring, deferredFrames = R.deferredFrames, swept = R.swept }
+  local wb = 0
+  for i = 1, #R.writeLog do wb = wb + R.writeLog[i].n end
+  s.windowBytes = wb      -- (as last pruned)
   for _ in pairs(R.holders) do s.holders = s.holders + 1 end
   if cur then
     s.cur = { gen = cur.gen, session = cur.session, aid = cur.aid, queued = #cur.queue, sides = {} }

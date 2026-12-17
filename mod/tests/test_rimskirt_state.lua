@@ -50,7 +50,7 @@ local function init()
     readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
 end
 init()
-local function info(aid) return { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = 2048, session = 's1', aid = aid or 1 } end
+local function info(aid, maxH) return { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = maxH or 2048, session = 's1', aid = aid or 1 } end
 local free = { try = function() return true end, charge = function() end }
 local function pump(n) for _ = 1, n or 1 do R.step(free) end end
 local function live() return #S.liveOf('TSStatic') end
@@ -115,7 +115,7 @@ T.check(R.state().cur == nil and live() == 0, 'onAnchor then onLoadFail clears')
 R.clear(true)
 renderOn = false
 local e1 = R.onInstall(info(1)); pump(4)
-local e2 = R.onInstall(info(1)); pump(4)
+local e2 = R.onInstall(info(1, 4096)); pump(4)        -- (other content: an equal side would reuse, test_rimskirt_cap)
 T.check(R.state().retired == 4 and live() == 8 and not R._rimPending, 'not shown: retired kept, no pending work')
 R.setShown(true)
 T.check(R._rimPending, 'shown: retired delete is pending work')

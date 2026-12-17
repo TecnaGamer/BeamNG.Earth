@@ -241,9 +241,13 @@ T.check(fieldsOk, 'collisionType None, dynamic, shown (render on)')
 T.check(st.cur.aid == 7 and st.cur.session == 's1', 'ownership recorded')
 local firstPaths = {}
 for _, o in ipairs(statics) do firstPaths[o.fields.shapeName] = true end
--- a second install: the old rim hidden and retired, the new one in the other pool path
+-- a second install (other content: an equal side would reuse the retired object, test_rimskirt_cap.lua): the old rim
+-- hidden and retired, the new one in the other pool path
 renderOn = false
-local g2 = R.onInstall(info)
+local info2 = {}
+for k, v in pairs(info) do info2[k] = v end
+info2.maxH = MAXH * 2
+local g2 = R.onInstall(info2)
 T.check(g2 == g1 + 1 and R.state().retired == 4 and not R.state().shown, 'reinstall: old retired, not shown')
 for _, o in ipairs(S.liveOf('TSStatic')) do T.check(o.hidden, 'retired hidden') end
 for _ = 1, 4 do R.step(gov) end

@@ -27,13 +27,43 @@ function C.vopen(p, mode)
   return io.open(realOf(p), mode)
 end
 
--- install the FS global the module uses (counts renames)
+-- install the FS global the module uses (counts renames, folder creations); findFiles lists the virtual paths this
+-- helper mapped (C.realOf) that exist, directly in dir, matching a '<prefix>*' pattern
+C.dirCreates = 0
+local function exists(p) local f = io.open(realOf(p), 'rb'); if f then f:close() end; return f ~= nil end
+function C.virtualFiles(dir, pattern)
+  local pre = (pattern or '*'):gsub('%*$', '')
+  local out = {}
+  for vp in pairs(real) do
+    local rest = vp:sub(#dir + 1)
+    if vp:sub(1, #dir) == dir and not rest:find('/', 1, true) and rest:sub(1, #pre) == pre and exists(vp) then
+      out[#out + 1] = vp
+    end
+  end
+  table.sort(out)
+  return out
+end
+-- bytes on disk of the files directly in virtual folder dir
+function C.dirBytes(dir)
+  local s = 0
+  for _, vp in ipairs(C.virtualFiles(dir)) do
+    local f = io.open(realOf(vp), 'rb')
+    s = s + f:seek('end')
+    f:close()
+  end
+  return s
+end
 function C.installFS()
   FS = {
-    fileExists = function(_, p) local f = io.open(realOf(p), 'rb'); if f then f:close() end; return f ~= nil end,
+    fileExists = function(_, p) return exists(p) end,
     removeFile = function(_, p) os.remove(realOf(p)) end,
-    renameFile = function(_, a, b) C.renames = C.renames + 1; return os.rename(realOf(a), realOf(b)) and 0 or -1 end,
-    directoryCreate = function() end,
+    renameFile = function(_, a, b)
+      C.renames = C.renames + 1
+      if C.onRename then C.onRename(a, b) end
+      return os.rename(realOf(a), realOf(b)) and 0 or -1
+    end,
+    directoryCreate = function() C.dirCreates = C.dirCreates + 1 end,
+    findFiles = function(_, dir, pattern) return C.virtualFiles(dir, pattern) end,
   }
 end
 

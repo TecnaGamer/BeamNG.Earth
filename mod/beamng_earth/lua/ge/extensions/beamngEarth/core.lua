@@ -515,6 +515,7 @@ function M.setRimSkirt(on)
     r.init({ isRenderEnabled = terrain.isRenderEnabled, inViewFrame = M.inViewFrame,
       onPending = function(v) M._rimPending = v and true or false end })
     M._rim, M._rimPending = r, r._rimPending and true or false
+    if r.sweepPool then M._rimCall('sweepPool') end     -- (an earlier run's leftover pool files; once per turn-on)
     if st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
       M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
     end
