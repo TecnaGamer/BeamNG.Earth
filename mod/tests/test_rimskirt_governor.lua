@@ -114,11 +114,16 @@ end
 -- modeled unit costs: the module's pure parts wrapped to advance the shared clock by the in-game rates (tq566 s5)
 do
   local orig = {}
-  for _, k in ipairs({ 'readTerLines', 'planSide', '_lohi', '_radius2', 'patchParts', '_replace' }) do orig[k] = R[k] end
+  for _, k in ipairs({ 'readTerLines', 'planSide', '_lohi', '_radius2', 'patchParts', '_replace', '_tplVerts',
+    '_tplColors', '_tplNorms', 'palette', 'sideColour' }) do orig[k] = R[k] end
   local realCreate = createObject
+  -- (check: a template vertex of one tplCheck pass, modeled at twice a bounds vertex (three float reads or four byte
+  -- reads and compares); palette: its 256 ids resolved, desaturated, packed and keyed, in the last read unit; mean:
+  -- the side's far colour in its first plan unit, +0.05 ms offline)
   local RATE = { row = 0.09, colRow = 4.37 / 1024, slot = (3.27 + 0.34) / 1024,  -- (+ colour: <= 0.17 ms / 512 slots, luajit -joff)
     vert = 1.0 / 8200, parts = 0.3, write = 1.9,
-    register = 2.0, cdae = 2.0, json = 1.0, decode = 3.0 }
+    register = 2.0, cdae = 2.0, json = 1.0, decode = 3.0,
+    check = 2.0 / 8200, palette = 0.1, mean = 0.1 }
   R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
     now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR,
     readFile = function(p) now = now + (p:find('%.json$') and RATE.json or RATE.cdae); return C.readReal(p) end,
@@ -136,6 +141,12 @@ do
   R._radius2 = function(pos, k0, k1, c, mr) now = now + (k1 - k0) * RATE.vert; return orig._radius2(pos, k0, k1, c, mr) end
   R.patchParts = function(...) now = now + RATE.parts; return orig.patchParts(...) end
   R._replace = function(...) now = now + RATE.write; return orig._replace(...) end
+  for _, k in ipairs({ '_tplVerts', '_tplColors', '_tplNorms' }) do
+    R[k] = function(v, k0, k1) now = now + (k1 - k0) * RATE.check; return orig[k](v, k0, k1) end
+  end
+  local nPal, nMean = 0, 0
+  R.palette = function(names) now = now + RATE.palette; nPal = nPal + 1; return orig.palette(names) end
+  R.sideColour = function(...) now = now + RATE.mean; nMean = nMean + 1; return orig.sideColour(...) end
   createObject = function(cls, ...)
     if cls == 'TSStatic' then now = now + RATE.register end
     return realCreate(cls, ...)
@@ -156,6 +167,7 @@ do
     local wholeE = RATE.colRow * n + RATE.slot * n + 2 * (4 * R.quadCount(n)) * RATE.vert + RATE.parts + RATE.write
       + RATE.register
     R.onInstall(info)
+    nPal, nMean = 0, 0
     local frames = 0
     while R._rimPending and frames < 3000 do frames = frames + 1; frame(g, R._rimPending) end
     local units, mx, mxUnit = R.templateUnits(n), 0, ''
@@ -174,6 +186,16 @@ do
     T.check(per.tpl == 1 and per.tplJson == 1 and per.tplDecode == 1 and per.tplHead == 1
       and per.tplCheck == 3 * math.ceil(4 * R.quadCount(n) / R.CHECK_VERTS), n .. ': template units split (verts, colors, norms)')
     T.check(g.est.rim and g.est.rim <= 4.5, string.format('%d: learned rim estimate %.2f ms', n, g.est.rim or -1))
+    -- the colour work is in the model: every template check unit costs its vertices, the palette and the side mean
+    -- once a side, each inside a charged unit
+    local nvN, minCheck, sumCheck = 4 * R.quadCount(n), math.huge, 0
+    for _, c in ipairs(ms) do
+      if c.unit == 'tplCheck' then minCheck, sumCheck = math.min(minCheck, c.v), sumCheck + c.v end
+    end
+    T.check(minCheck >= math.floor(nvN / (per.tplCheck / 3)) * RATE.check - 1e-9
+      and sumCheck >= 3 * nvN * RATE.check - 1e-6, string.format('%d: template check units carry their modeled cost '
+      .. '(min %.3f, sum %.2f ms)', n, minCheck, sumCheck))
+    T.check(nPal == 4 and nMean == 4, n .. ': palette and side mean modeled once a side (' .. nPal .. ', ' .. nMean .. ')')
     print(string.format('modeled N=%d: %d units, max %.2f ms (%s), whole E side %.1f ms, est %.2f, %d frames', n, #ms,
       mx, tostring(mxUnit), wholeE, g.est.rim or -1, frames))
   end
