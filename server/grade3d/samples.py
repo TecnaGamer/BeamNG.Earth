@@ -121,9 +121,10 @@ def grid(length, events, step=STEP_M):
 
 def sample(network, layers=()):
     """The Samples of the network's paths (step 1) and its crossings' Layers (step 2; their order is the network's
-    crossings'), a sample exactly at each join and crossing."""
+    crossings'), a sample exactly at each join and crossing, and at each part start (a portal, a bridge end, a level
+    change: the first sample of the part that starts there; a breakpoint and a tunnel entrance's row are read there, #755)."""
     net = network.net
-    events = [[] for _ in network.paths]
+    events = [[float(x) for x in path.start[1:]] for path in network.paths]
     for a, sa, b, sb in network.joins:
         for i, si in ((a, sa), (b, sb)):
             p, sp = network.path_s(i, si)
@@ -246,6 +247,10 @@ def shared_ground(network, sm):
     if not len(a):
         return []
     j, t, d = _foot(sm, pid, a, b)
+    # (a foot this near one of its two samples is at it, as an event is (EVENT_MERGE_M): a sample at a node the two roads
+    # share falls a micrometre off the other's, and its row would read the next sample's by that sliver, #755)
+    seg = sm.s[np.minimum(j + 1, sm.off[pid[b] + 1] - 1)] - sm.s[j]
+    t = np.where(t * seg <= EVENT_MERGE_M, 0.0, np.where((1.0 - t) * seg <= EVENT_MERGE_M, 1.0, t))
     # (one row per sample and other path: its nearest place on that path's line)
     o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]

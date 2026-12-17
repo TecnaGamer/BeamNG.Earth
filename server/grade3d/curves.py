@@ -303,18 +303,27 @@ def _fill(knots):
     return np.asarray(out)
 
 
+def _on(st, x):
+    """The stations st (ascending) nearest each of x."""
+    k = np.clip(np.searchsorted(st, x), 1, len(st) - 1)
+    return np.where(x - st[k - 1] <= st[k] - x, st[k - 1], st[k])
+
+
 def knots_all(network, sm, paths, ground_t):
     """[knots_of(network, sm, p, ground_t[k]) for k, p in enumerate(paths)]: the paths of a solve unit refined together, each
     round's fits of the paths still off their ground one banded solve."""
     out = [None] * len(paths)
     live = []                                                   # (index, knots, stations of the ground, their ground)
+    stations = []
     for k, p in enumerate(paths):
-        length = float(network.paths[p].length)
+        sl = sm.of(p)
+        st = np.asarray(sm.s[sl], np.float64)
+        stations.append(st)
+        length = float(st[-1])
         if length < MIN_KNOT_M:
             out[k] = np.array([0.0, length])
             continue
-        out[k] = _fill(_merge(_events(network, sm, p), length))
-        sl = sm.of(p)
+        out[k] = np.unique(_on(st, _fill(_merge(_events(network, sm, p), length))))
         mem, inv = np.unique(sm.member[sl], return_inverse=True)
         kinds = np.array([network.members[int(i)].kind in ("ground", "rail") for i in mem])[inv.ravel()]
         if kinds.any():
@@ -327,8 +336,10 @@ def knots_all(network, sm, paths, ground_t):
             off = np.abs(fitted - t) > FIT_TOL_M
             where = np.unique(np.clip(np.searchsorted(knots, s[off], side="right") - 1, 0, len(knots) - 2))
             where = where[(knots[where + 1] - knots[where]) >= 2.0 * MIN_KNOT_M]
-            if len(where):
-                out[k] = np.sort(np.r_[knots, (knots[where] + knots[where + 1]) / 2.0])
+            mid = _on(stations[k], (knots[where] + knots[where + 1]) / 2.0)        # (the station nearest the middle)
+            mid = mid[(mid > knots[where]) & (mid < knots[where + 1])]
+            if len(mid):
+                out[k] = np.sort(np.r_[knots, mid])
                 again.append((k, s, t))
         live = again
     return out
@@ -340,5 +351,10 @@ def knots_of(network, sm, p, ground_t):
     refined: while the least-squares fit of its ground ground_t (the smoothed ground at the path's samples) is off by more
     than FIT_TOL_M at a sample of the ground, the interval holding that sample is split in two, down to MIN_KNOT_M. A
     road on hilly ground gets more breakpoints and a flat one fewer, by the one rule. A path shorter than MIN_KNOT_M is one
-    segment."""
+    segment.
+
+    Every breakpoint is one of the path's sample stations (each placed where its rule puts it, then on the station nearest
+    that): a station is on a breakpoint or a sample step or more off it, never a sliver. A station a hair past a knot
+    reads its cubic B-splines as (d/h)^3/6, 1e-12 .. 1e-8 of its row, which the linear program cannot tell from round-off
+    (#755: Perth 915's dual simplex ends with no status on them)."""
     return knots_all(network, sm, [p], [ground_t])[0]

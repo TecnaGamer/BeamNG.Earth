@@ -121,7 +121,25 @@ def test_a_deck_is_not_refined_to_the_ground_under_it_and_a_part_start_is_a_brea
     under = (s > 100.0) & (s < 160.0)
     ground = np.where(under, 50.0 * np.sin(s), 0.0)
     k = curves.knots_of(net, sm, p, ground)
-    np.testing.assert_allclose(k, [0.0, 100.0, 160.0, 230.0, 300.0], atol=1e-6)
+    # (the fill's 230 m on the station nearest it: 228 and 232 are as near, the lower is taken, #755)
+    np.testing.assert_allclose(k, [0.0, 100.0, 160.0, 228.0, 300.0], atol=1e-6)
+
+
+def test_every_breakpoint_is_a_station_so_no_station_reads_a_sliver_of_a_cubic():
+    # (#755: knots from means, fills and midpoints fell mm off stations, whose rows then read a cubic B-spline as 1e-12 ..
+    # 1e-8 of their largest, and Perth 915's dual simplex ended with no status)
+    x = np.unique(np.r_[np.linspace(0.0, 1000.0, 101), 301.7, 702.9])
+    ms = [_m("a", np.stack([x, np.zeros(len(x))], axis=1)), _m("b", _line(301.7, 0, 301.7, -100, 11)),
+          _m("c", _line(702.9, 0, 702.9, 100, 11))]
+    net, sm = _paths(ms)
+    p = net.at[0][0]
+    s = sm.s[sm.of(p)]
+    k = curves.knots_of(net, sm, p, 5.0 * np.sin(2.0 * np.pi * s / 80.0))
+    assert len(k) > 11 and np.isin(k, s).all()
+    B = curves.basis(curves.Curve(k), s).tocsr()
+    for r in range(B.shape[0]):
+        v = np.abs(B.data[B.indptr[r]:B.indptr[r + 1]])
+        assert v.min() > 1e-6 * v.max(), (s[r], v)
 
 
 def test_breakpoints_nearer_than_8_m_are_one_and_a_short_path_is_one_segment():
