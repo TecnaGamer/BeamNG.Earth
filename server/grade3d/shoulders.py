@@ -34,6 +34,7 @@ path further along (a hairpin's other leg), does. Where a height is not known (t
 before.
 
 Left is the left of the piece's own direction (the member's line's), as its points are."""
+import hashlib
 import itertools
 
 import numpy as np
@@ -178,12 +179,38 @@ class _Contacts:
         self.__dict__.update(kw)
 
 
+KEPT_CONTACTS = 2       # the contacts of this many different pieces are kept on a network
+
+
 def contacts(network, pieces, lids=None):
     """_Contacts of pieces [(member, xy (k, 2), z (k,), path, s (k,))] (lids as edges'): for every point and side,
     where the ray square to its line from its travel edge meets another path's (or its own further along) travel lanes
     within its band, the other's band and the wall's of it, and the two hold the same place there (_clash). Edges
     shares the room so found out among the bands; the plan step (grade3d.plan) moves a road on the ground aside where
-    there is less room than the wall between two of them needs."""
+    there is less room than the wall between two of them needs. Read-only: the last KEPT_CONTACTS pieces' (their
+    members, points, heights, paths, arc lengths and lids, to the bit) are kept on the network, and a caller that asks
+    again gets the same object (the approaches of the solved heights and the moves ask the same pieces)."""
+    import grading
+    h = hashlib.md5(repr((wall_band(), float(grading.WALL_CUT_M), len(pieces))).encode())
+    for i, xy, z, p, s in pieces:
+        h.update(repr((int(i), int(p), len(xy))).encode())
+        for a in (xy, z, s):
+            h.update(np.ascontiguousarray(a, np.float64).tobytes())
+    lid = np.concatenate([np.asarray(v, bool) for v in lids]) if lids is not None and len(lids) else np.zeros(0, bool)
+    h.update(lid.tobytes() if lid.any() else b"-")          # (no lid, as None or as all False, is one thing)
+    key = h.digest()
+    kept = network.__dict__.setdefault("_contacts_kept", [])
+    for k, got in kept:
+        if k == key:
+            return got
+    got = _contacts_of(network, pieces, lids)
+    kept.append((key, got))
+    del kept[:-KEPT_CONTACTS]
+    return got
+
+
+def _contacts_of(network, pieces, lids):
+    """contacts, made."""
     mem = network.members
     lane = np.array([float(m.lane if m.lane is not None else m.half) for m in mem], np.float64)
     half = np.array([built(m) for m in mem], np.float64)
