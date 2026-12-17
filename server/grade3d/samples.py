@@ -252,39 +252,88 @@ def shared_ground(network, sm):
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
     a, b, j, t, d, stretch = a[first], b[first], j[first], t[first], d[first], stretch[first]
     # (the foot's own sample, the nearer of the two it lies between; a pair whose foot is on a tunnel or a deck is none, and
-    # one where exactly one of its two sides is on an approach: a path's ground run from one of its tunnel or deck ends
-    # back to its nearest join. A ramp climbing out from under the street beside it cannot also be held to the street's
+    # one whose two sides are not on approaches the same way: up (to a deck) or down (into a tunnel, approaches; under a
+    # clearance it passes under, leads), the two parting there. A ramp climbing out from under the street beside it cannot also be held to the street's
     # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
     foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
-    app = approaches(network, sm)
-    ok = ground[foot] & (app[a] == app[foot])
+    up = approaches(network, sm, ("deck", "rail_deck"))
+    down = approaches(network, sm, ("tunnel",)) | leads(network, sm)
+    ok = ground[foot] & (up[a] == up[foot]) & (down[a] == down[foot])
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
             for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
                                            d[ok].tolist(), stretch[ok].tolist())]
 
 
-def approaches(network, sm):
-    """(N,) bool: the samples on a path's approach: its ground run from one of its own tunnel or deck ends (a sample not
-    on the ground next to one on it) back along the path to the nearest join of it (not the join's own sample), or to the
-    path's end."""
-    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
+def approaches(network, sm, kinds=_gsh.STRUCTURES):
+    """(N,) bool: the samples on a path's approach to a structure of kinds (a deck's, a tunnel's): its ground run from one
+    of its own such structure's ends (a sample not on the ground next to one on it), or from where the map joins it to
+    such a structure's middle (a road leaving a bridge's span: it is at the deck's height there, not at its ground; #722,
+    La Defense's car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge), back along the path to the
+    nearest join of it (not the join's own sample), or to the path's end."""
+    kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
+    ground = np.isin(kind, ("ground", "rail"))
     out = np.zeros(len(sm.s), bool)
     joined = {}
     for pa, ia, pb, ib in sm.joins:
         for p, i in ((pa, ia), (pb, ib)):
             joined.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
+
+    def run(p, k, step):
+        lo, hi = int(sm.off[p]), int(sm.off[p + 1])
+        js = joined.get(p, ())
+        while 0 <= k < hi - lo and ground[lo + k] and k not in js:
+            out[lo + k] = True
+            k += step
     for p in range(len(sm.h)):
         lo, hi = int(sm.off[p]), int(sm.off[p + 1])
         g = ground[lo:hi]
         if g.all() or not g.any():
             continue
-        js = joined.get(p, ())
         for i in np.flatnonzero(g[:-1] != g[1:]).tolist():
-            step, k = (-1, i) if g[i] else (1, i + 1)        # (the ground sample at the structure's end, going away)
-            while 0 <= k < len(g) and g[k] and k not in js:
-                out[lo + k] = True
-                k += step
+            if kind[lo + (i + 1 if g[i] else i)] in kinds:
+                run(p, *((i, -1) if g[i] else (i + 1, 1)))  # (the ground sample at the structure's end, going away)
+    net = network.net
+    for (a, sa, b, sb), (pa, ia, pb, ib) in zip(network.joins, sm.joins):
+        for (i, si, p, k), (j, sj) in (((a, sa, pa, ia), (b, sb)), ((b, sb, pb, ib), (a, sa))):
+            mj = network.members[j]
+            if network.members[i].kind not in ("ground", "rail") or mj.kind not in kinds:
+                continue
+            if min(float(sj), float(net.L[j]) - float(sj)) <= _gsh.JOIN_M:
+                continue                # (at the structure's end: its own path's approach, above, or a join of ends)
+            n = int(sm.off[p + 1] - sm.off[p])
+            k = int(k) % n
+            for step in (-1, 1):        # (from the join's own sample, each way along the path)
+                if 0 <= k + step < n:
+                    run(p, k + step, step)
     return out
+
+
+def leads(network, sm):
+    """(N,) bool: the samples of a road on the ground within the lead of a clearance it passes under (sm.crossings', its
+    lower at that crossing's sample): the length it needs to part from the upper by the clearance, its grade eased in
+    on its vertical curve (1 / the larger of its curve and drive radii, laws.law_of): need / g + g r / 2, or sqrt(2 r
+    need) short of its grade. There it parts from what lies beside it, behind a wall where it is cut (invariant 4), not on
+    one pavement with it (#724, Birmingham's Six Ways Island: the A34 in its cutting under the roundabout's deck, the slip
+    road off the roundabout drawn beside it, held one surface with it 20 m from the clearance)."""
+    from . import laws as _laws
+    out = np.zeros(len(sm.s), bool)
+    for pa, ia, pb, ib, lay in sm.crossings:
+        if lay.upper is None:
+            continue
+        p, i, m = (pb, ib, lay.b) if lay.upper == "a" else (pa, ia, lay.a)
+        mem = network.members[m]
+        if mem.kind not in ("ground", "rail"):
+            continue
+        g, rad, _kmh, drive = _laws.law_of(mem)
+        r, need = max(float(rad), float(drive)), float(lay.need)
+        if g <= 0:
+            continue
+        lead = need / g + g * r / 2.0 if need >= g * g * r / 2.0 else np.sqrt(2.0 * r * need)
+        sl = sm.of(p)
+        s = sm.s[sl]
+        out[sl.start + np.flatnonzero(np.abs(s - s[int(i) % len(s)]) <= lead)] = True
+    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
+    return out & ground
 
 
 def _to_line(sm, pid, a, b):

@@ -81,3 +81,38 @@ def test_grid_moves_the_nearest_sample_or_puts_one_in():
     s = samples.grid(40.0, [9.0, 9.02, 21.9, 40.0])
     assert np.allclose(s, [0, 4, 9.0, 12, 16, 20, 21.9, 28, 32, 36, 40][:len(s)]) or (9.0 in s and 21.9 in s)
     assert 9.0 in s and 21.9 in s and np.all(np.diff(s) > 0) and s[0] == 0 and s[-1] == 40.0
+
+
+def test_a_road_the_map_joins_to_a_bridge_s_span_is_on_its_approach_and_no_pavement_with_the_road_under():
+    # (#722, La Defense: car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge, read as ground, were one
+    # pavement with the service road running under the bridge beside them, held 6.35 m under the bridge 80 m on)
+    ms = [_m("w", _line(-300, 0, -100, 0, 21)), _m("bridge", _line(-100, 0, 100, 0, 21), "deck", 1.0),
+          _m("e", _line(100, 0, 300, 0, 21)),
+          _m("spur", _line(0, 0, 0, 40, 9)),                   # (off the span's middle)
+          _m("under", _line(6, 60, 6, -100, 33))]              # (beside the spur, then under the bridge)
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    app = samples.approaches(net, sm)
+    p = net.at[3][0]
+    sl = sm.of(p)
+    assert app[sl][np.hypot(*(sm.xy[sl] - [0.0, 0.0]).T) > 1.0].all()     # (all but the join's own sample)
+    q = net.at[4][0]
+    assert not any((a == p and b == q) or (a == q and b == p) for a, _i, b, _j, _t, _d, _c in sm.shared)
+
+
+def test_a_road_within_the_lead_of_a_clearance_it_passes_under_is_no_pavement_with_the_road_beside_it():
+    # (#724, Six Ways Island: the A34 in its cutting under the roundabout's deck, the slip road off the roundabout drawn
+    # beside it, held one surface with it 20 m from the clearance)
+    ms = [_m("deck", _line(-40, 0, 40, 0, 9), "deck", 1.0),
+          _m("low", _line(0, -200, 0, 200, 81)),
+          _m("slip", _line(5, 20, 5, 200, 37))]
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    lead = samples.leads(net, sm)
+    p = net.at[1][0]
+    sl = sm.of(p)
+    y = sm.xy[sl][:, 1]
+    assert lead[sl][np.abs(y) < 20.0].all() and not lead[sl][np.abs(y) > 150.0].any()
+    q = net.at[2][0]
+    near = [(a, i) for a, i, b, _j, _t, _d, _c in sm.shared if {a, b} == {p, q}]
+    assert near and all(abs(sm.xy[sm.of(a)][i][1]) > 30.0 for a, i in near)
