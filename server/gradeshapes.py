@@ -234,19 +234,26 @@ def part_depth(m, length):
     return RAIL_DECK_DEPTH_M if m.kind in RAILS else COVER_M       # (a track on the ground too: structure_depth)
 
 
-def structure_depth(net, u):
-    """m of structure under the road of upper part u (part_depth). A track over what passes under it is a rail deck's
-    depth on the ground too: the railways carry it over a road's tunnel on a span (railways._span_clip, a rail deck's
-    section) or lay it on its bed and ballast, as deep under its rails' top. Held to an underpass's roof, the Rome-Pescara
-    line over the SR17's tunnel at Popoli stood 5.35 m over the road for the 5.15 asked, its span's underside 3.9 m over
-    the road, the tube's vault 1 m into the span (#269)."""
+def structure_depth(net, u, d=None):
+    """m of structure under the road of upper part u (part_depth), over lower part d where one is given. A track over
+    what passes under it is a rail deck's depth on the ground too: the railways carry it over a road's tunnel on a span
+    (railways._span_clip, a rail deck's section) or lay it on its bed and ballast, as deep under its rails' top. Held to
+    an underpass's roof, the Rome-Pescara line over the SR17's tunnel at Popoli stood 5.35 m over the road for the 5.15
+    asked, its span's underside 3.9 m over the road, the tube's vault 1 m into the span (#269).
+
+    A car park's road over a car park's road (both Member.park) stands on its storey's floor slab, CAR_PARK_SLAB_M, on
+    the ground too: the storey under it is the car park's own, not an underpass (invariant 10: "the structure under a
+    storey is its floor slab"). Held to an underpass's roof, Compiegne's car park road over its underground aisle
+    (way 39193587, parking_aisle, tunnel, layer -1) was asked 3.25 m where the slab asks 2.60 (#723)."""
+    if d is not None and getattr(net.m[u], "park", False) and getattr(net.m[d], "park", False):
+        return CAR_PARK_SLAB_M
     return part_depth(net.m[u], net.L[u])
 
 
 def clearance_need(net, u, d, q=None):
     """How far the road on upper part u stands over lower part d where they cross (at q): the headroom d needs there
-    and u's structure (structure_depth)."""
-    return headroom(net.m[d], q) + structure_depth(net, u)
+    and u's structure over d (structure_depth)."""
+    return headroom(net.m[d], q) + structure_depth(net, u, d)
 
 
 def arclen(line):

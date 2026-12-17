@@ -100,7 +100,7 @@ def ceilings(network, samples, problem, z):
         mu = network.members[int(samples.member[u])]
         if not (mu.kind in ("deck",) + _gsh.RAILS or (mu.kind == "ground" and on_deck[u])):
             continue
-        under = float(z[u]) - _gsh.structure_depth(net, int(samples.member[u]))
+        under = float(z[u]) - _gsh.structure_depth(net, int(samples.member[u]), int(samples.member[l]))
         low[l] = min(low[l], under)
         if mu.kind == "rail":
             track[l] = min(track[l], under)
