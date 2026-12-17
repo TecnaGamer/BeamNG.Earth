@@ -439,6 +439,29 @@ def test_a_tunnel_s_ground_approach_is_not_one_pavement_with_the_street_it_climb
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
 
 
+def test_a_tunnel_leaving_one_carriageway_under_the_other_of_one_pavement_is_joined_there():
+    # (#714, Marseille's Vieux-Port, drivability's block (-1, -1): a trunk's two carriageways 3 m apart, held as one
+    # surface, and a service tunnel leaving a node of one of them under the other 3 m on. layers.Reach saw only the map's
+    # joins and asked the other carriageway 5.85 m over the tunnel there: no answer. Two carriageways held as one pavement
+    # are one road for anything joined to either: the crossing is "joined", no clearance)
+    ms = [_m("a", _line(-200, 0, 200, 0, 81), cls="trunk"), _m("b", _line(-200, 3, 200, 3, 81), cls="trunk"),
+          _m("svc", _line(0, 3, 0, -80, 18), "tunnel", "service", level=-1.0),
+          _m("svc_up", _line(0, -80, 0, -200, 25), cls="service")]
+    net = network.build(ms)
+    keys = [str(m.key) for m in net.members]
+    a, svc = keys.index("a"), keys.index("svc")
+    lay = [x for x in layers.order(net) if {x.a, x.b} == {a, svc}]
+    assert lay and all(x.upper is not None for x in lay), "the map's joins alone part them: a clearance"
+    sm = samples.sample(net, layers.order(net))
+    assert any(c[0] != c[2] for c in sm.shared), "the carriageways are one pavement"
+    got = [x for *_r, x in sm.crossings if {x.a, x.b} == {a, svc}]
+    assert got and all(x.upper is None and x.why == "joined" for x in got), got
+    assert not [x for *_r, x in sm.volumes if {x.a, x.b} == {a, svc} and x.upper is not None]
+    _net, _sm, _lw, _pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+
+
 _HELIX_UP = [(25.1, 26.3), (25.1, 26.4), (25.5, 28.1), (28.4, 31.0), (32.2, 31.0), (40.9, 24.8)]
 _HELIX_DOWN = [(22.2, 24.8), (26.7, 30.6), (30.1, 31.8), (32.6, 31.8), (34.7, 29.8), (35.9, 26.9), (35.9, 23.1),
                (33.4, 20.6), (31.8, 20.2), (30.1, 19.8), (26.8, 21.4), (25.1, 24.3), (25.1, 26.3)]
