@@ -312,16 +312,17 @@ def approaches(network, sm):
 
 def _to_line(sm, pid, a, b):
     """The distance from each sample a to the line of sample b's path by b (its segments either side of b)."""
-    q = sm.xy[a]
-    best = np.hypot(*(q - sm.xy[b]).T)
-    for j0, j1 in ((b - 1, b), (b, b + 1)):
-        ok = (j0 >= sm.off[pid[b]]) & (j1 < sm.off[pid[b] + 1])
-        u = sm.xy[np.where(ok, j0, b)]
-        ab = sm.xy[np.where(ok, j1, b)] - u
-        t = np.clip(np.einsum("ij,ij->i", q - u, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
-        best = np.where(ok, np.minimum(best, np.hypot(*(u + t[:, None] * ab - q).T)), best)
+    X, Y = np.ascontiguousarray(sm.xy[:, 0]), np.ascontiguousarray(sm.xy[:, 1])
+    qx, qy, bx, by = X[a], Y[a], X[b], Y[b]
+    best = np.hypot(qx - bx, qy - by)
+    # (a segment past the path's end is the point b alone: a segment of no length, whose nearest point is b's own)
+    lo, hi = sm.off[pid[b]], sm.off[pid[b] + 1]
+    for j0, j1 in ((np.maximum(b - 1, lo), b), (b, np.minimum(b + 1, hi - 1))):
+        ux, uy = X[j0], Y[j0]
+        abx, aby = X[j1] - ux, Y[j1] - uy
+        t = np.clip(((qx - ux) * abx + (qy - uy) * aby) / np.maximum(abx * abx + aby * aby, 1e-12), 0.0, 1.0)
+        best = np.minimum(best, np.hypot(ux + t * abx - qx, uy + t * aby - qy))
     return best
-
 
 def _stretches(sm, pid, a, b):
     """(stretch of each pair (a[k], b[k]): an int), for pairs of samples a sample's line inside the other's volume: one
