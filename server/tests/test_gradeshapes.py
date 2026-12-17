@@ -197,6 +197,20 @@ def test_a_car_parks_roads_have_a_car_parks_laws():
     assert not Member("d", _line(0, 0, 1, 0), "deck", "service", None, 1.0, 3.0, None).park
 
 
+def test_a_car_park_road_over_its_car_park_s_aisle_stands_on_its_slab_on_the_ground_too():
+    # (invariant 10, #723: Compiegne's car park road on the ground over its underground aisle (way 39193587) was held
+    # over it by an underpass's roof, 1.0 m, where the storey's slab is 0.35; over a street's tunnel it is a roof still)
+    from types import SimpleNamespace
+    ground = Member("g", _line(0, 0, 200, 0), "ground", "service", None, 0.0, 3.0, None, park=True)
+    aisle = Member("a", _line(100, -50, 100, 50), "tunnel", "service", None, -1.0, 3.0, None, park=True)
+    street = Member("t", _line(100, -50, 100, 50), "tunnel", "residential", None, -1.0, 3.0, None)
+    net = SimpleNamespace(m=[ground, aisle, street], L=np.array([200.0, 100.0, 100.0]))
+    assert ix.structure_depth(net, 0, 1) == ix.CAR_PARK_SLAB_M
+    assert ix.structure_depth(net, 0, 2) == ix.structure_depth(net, 0) == ix.COVER_M
+    assert ix.clearance_need(net, 0, 1) == ix.headroom(aisle) + ix.CAR_PARK_SLAB_M
+    assert ix.clearance_need(net, 0, 2) == ix.headroom(street) + ix.COVER_M
+
+
 def _scan_rounds(members, rounds, ground):
     """find_interchanges over the members of each round in turn, one Scan kept (a growth's rounds: owner.grow): the
     last round's (net, found)."""
