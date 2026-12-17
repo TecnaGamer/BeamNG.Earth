@@ -398,8 +398,9 @@ def _sign_of(c):
 def laws(network, samples, problem):
     """The room's law, before the heights (region step 6): of every two roads on the ground beside each other short of
     the wall's room, whatever their heights (shortfalls, walled=False), each pair of paths is asked alone whether a move
-    aside in plan gives it that room: the module's program over that pair's shortfalls only (the most room in all, the
-    earth moved only between equal answers). Holds what the heights cannot change (_Program's held: a bridge, a tunnel,
+    aside in plan gives it that room: the module's one program over every shortfall's reach (moves' own), its room rows
+    those of pairs that share no path, round after round (pairs that share no path do not compete: the coordinator's
+    ruling on #764), the most room in all, the earth moved only between equal answers. Holds what the heights cannot change (_Program's held: a bridge, a tunnel,
     a track, the nodes those meet, a road's end that meets nothing). Where no move gives a pair its room even alone (short
     by more than TOL_M), the height program gets the room's law there: the two within grading.WALL_CUT_M of each other
     (couplings "within", why ("room", (path a, path b))): one level, the earth between them a slope, no wall. Asked
@@ -427,17 +428,40 @@ def laws(network, samples, problem):
         pa, pb = int(c.PA[row[0]]), int(c.PA[row[2]])
         pairs.setdefault((min(pa, pb), max(pa, pb)), []).append(row)
     t0 = time.perf_counter()
-    seen, n0 = set(), len(problem.couplings)
-    for pair, prow in sorted(pairs.items()):
-        pr = _Program(network, samples, c, np.array([c.P[k] for k, *_r in prow]).reshape(-1, 2), extra=len(prow))
-        for i, row in enumerate(prow):          # (room_i <= the two moves apart: room_i + apart <= 0)
-            pr.le(pr.apart(row), 0.0, [(pr.X + i, 1.0)])
-        unit = TIE / max(float(pr.cost.max()), 1e-9)
-        cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(prow))]
-        res = pr.solve(cvec, pr.bounds() + [(0.0, short) for *_r, short in prow])
+    order = sorted(pairs)
+    flat = [row for pair in order for row in pairs[pair]]
+    col = np.cumsum([0] + [len(pairs[pair]) for pair in order])      # (each pair's first room column, past pr.X)
+    rounds = []                             # [(paths used, [pair index])]: pairs that share no path, asked together
+    for i, pair in enumerate(order):
+        for used, members in rounds:
+            if not used & set(pair):
+                used.update(pair)
+                members.append(i)
+                break
+        else:
+            rounds.append((set(pair), [i]))
+    pr = _Program(network, samples, c, problem.plan_reach, extra=len(flat))
+    unit = TIE / max(float(pr.cost.max()), 1e-9)
+    cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(flat))]
+    base, ub0 = pr.bounds(), [len(x) for x in pr.ub]
+    room = np.zeros(len(flat))
+    for _used, members in rounds:
+        bounds = base + [(0.0, 0.0)] * len(flat)
+        for i in members:
+            for j in range(col[i], col[i + 1]):     # (room_j <= the two moves apart: room_j + apart <= 0)
+                pr.le(pr.apart(flat[j]), 0.0, [(pr.X + j, 1.0)])
+                bounds[pr.X + j] = (0.0, flat[j][5])
+        res = pr.solve(cvec, bounds)
+        for x, n in zip(pr.ub, ub0):
+            del x[n:]
         if res.status != "Optimal":
             raise NotSolved("grade3d: the room between roads beside each other not solved (#319): HiGHS %s" % res.status)
-        for (k, _side, a, b, _t, short), got in zip(prow, res.x[pr.X:]):
+        for i in members:
+            room[col[i]:col[i + 1]] = res.x[pr.X + col[i]:pr.X + col[i + 1]]
+    seen, n0 = set(), len(problem.couplings)
+    for i, pair in enumerate(order):
+        prow = flat[col[i]:col[i + 1]]
+        for (k, _side, a, b, _t, short), got in zip(prow, room[col[i]:col[i + 1]]):
             if short - got <= TOL_M:
                 continue
             mine = [j for j, _w in pr.at_s(k)]
