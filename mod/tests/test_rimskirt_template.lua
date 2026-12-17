@@ -130,6 +130,38 @@ bad(function()
   local b = good:sub(1, gsc.offsets.verts - 2) .. string.char(0xc5, 0, 1) .. good:sub(gsc.offsets.verts + 1)
   return R.validateTemplate(b, gsc, N)
 end, 'verts bin header length wrong')
+-- the CDAE vector's count / element size before each blob's bin header, and the embedded material name (not only the
+-- sidecar's): one byte changed each, everything else intact
+local function flip(at1, to)       -- byte at 1-based at1 set to to
+  return good:sub(1, at1 - 1) .. string.char(to) .. good:sub(at1 + 1)
+end
+local function badWhy(fn, why, msg)   -- rejected, for this reason
+  local ok, err = pcall(fn)
+  T.check(not ok and tostring(err):find(why, 1, true) ~= nil, msg .. ' (' .. tostring(err) .. ')')
+end
+for _, f in ipairs({ 'verts', 'colors', 'norms' }) do
+  local h = gsc.offsets[f] - 2                 -- (bin16 at N = 512: the header's 0xc5, 1-based)
+  T.check(good:byte(h) == 0xC5, f .. ': bin16 header where expected')
+  local el = f == 'colors' and 4 or 12
+  T.check(good:byte(h - 1) == el and good:byte(h - 4) == 0xCD, f .. ': count (uint16) and element size precede it')
+  local why = f .. ' vector count / element size'
+  badWhy(v(flip(h - 1, el == 4 and 12 or 4), gsc), why, f .. ': wrong element size before the blob')
+  badWhy(v(flip(h - 2, (good:byte(h - 2) + 1) % 256), gsc), why, f .. ': wrong vector count before the blob')
+  badWhy(v(flip(h - 4, 0xCE), gsc), why, f .. ': count packed as another int type')
+end
+do
+  local mat = 'bngEarthRim2'
+  local at = good:find(string.char(0xAC) .. mat, 1, true)
+  T.check(at ~= nil and at > #good - 64, 'material name in the tail')
+  if at then
+    badWhy(v(flip(at + #mat, string.byte('3')), gsc), 'embedded material', 'embedded material renamed (bngEarthRim3)')
+    badWhy(v(flip(at - 1, 2), gsc), 'embedded material', 'embedded material count 2')
+    -- the format-1 material name (one byte shorter) in the file: rejected even with a matching sidecar
+    local f1 = good:sub(1, at - 1) .. string.char(0xAB) .. 'bngEarthRim' .. good:sub(at + 1 + #mat)
+    local s1 = mut(function(s) s.fileLength = #f1 end)
+    badWhy(v(f1, s1), 'embedded material', 'embedded format-1 material')
+  end
+end
 T.check(pcall(R.validateTemplate, good, gsc, N), 'control: the untouched pair still validates')
 
 -- readTerLines: raises before reading past the header / before any allocation

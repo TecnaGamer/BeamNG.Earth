@@ -347,6 +347,14 @@ local function lef32(s, at)
 end
 
 local function isInt(v, lo, hi) return type(v) == 'number' and v == floor(v) and v >= lo and v <= hi end
+-- v (an integer 0..2^32-1) as msgpack packs an unsigned int (cdae.py _pack_int: fixint, uint8, uint16, uint32)
+local function mpUint(v)
+  local ch = string.char
+  if v <= 0x7F then return ch(v) end
+  if v <= 0xFF then return ch(0xCC, v) end
+  if v <= 0xFFFF then return ch(0xCD, floor(v / 256), v % 256) end
+  return ch(0xCE, floor(v / 16777216) % 256, floor(v / 65536) % 256, floor(v / 256) % 256, v % 256)
+end
 
 local SCALARS = { 'shapeRadius', 'tubeRadius', 'meshRadius' }
 local TRIPLES = { shapeCenter = 3, meshCenter = 3, shapeBounds = 6, meshBounds = 6 }
@@ -395,19 +403,34 @@ function M._tplBegin(bytes, sc, N)
     for k = 1, n do scalar(o[f][k], f, k) end
   end
   for _, f in ipairs({ 'verts', 'colors', 'norms' }) do
-    local blob = (f == 'colors' and 4 or 12) * nv
+    local el = f == 'colors' and 4 or 12
+    local blob = el * nv
     local at = o[f]
     assert(isInt(at, 8, L - blob), f .. ' blob out of range')
     -- its msgpack bin header (bin16 / bin32) states exactly this length
+    local h       -- (the header's first byte, 1-based)
     if blob <= 0xFFFF then
       local hi, lo = bytes:byte(at - 1, at)
       assert(bytes:byte(at - 2) == 0xC5 and hi * 256 + lo == blob, f .. ' bin header')
+      h = at - 2
     else
       local a, b, c, d = bytes:byte(at - 3, at)
       assert(bytes:byte(at - 4) == 0xC6 and ((a * 256 + b) * 256 + c) * 256 + d == blob, f .. ' bin header')
+      h = at - 4
     end
+    -- and the CDAE vector's count and element size before it (server/cdae.py _Stream.vector: n, size, data) are nv
+    -- and this blob's element size, as the encoder packs them (smallest msgpack unsigned int)
+    local pre = mpUint(nv) .. mpUint(el)
+    assert(h > #pre and bytes:sub(h - #pre, h - 1) == pre, f .. ' vector count / element size')
     patches[#patches + 1] = { at = at, len = blob, field = f }
   end
+  -- the embedded material: the shape's one material (numSequences 0, material count 1, then its name as a msgpack
+  -- fixstr) is M.MATERIAL, in the file's tail (materials are the shape's last fields; their other fields are < 40
+  -- bytes), not only the sidecar's word for it
+  local mname = M.MATERIAL
+  assert(#mname < 32, 'material name')
+  assert(bytes:find('\0\1' .. string.char(0xA0 + #mname) .. mname, max(1, L - 63 - #mname), true),
+    'embedded material is not ' .. mname)
   table.sort(patches, function(a, b) return a.at < b.at end)
   for i = 2, #patches do
     assert(patches[i].at >= patches[i - 1].at + patches[i - 1].len, 'patched fields overlap')
