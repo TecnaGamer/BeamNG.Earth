@@ -107,27 +107,26 @@ def program_key(args, kw, version):
     with one key get one answer."""
     import hashlib
     h = hashlib.sha256(version.encode())
-    names = ("c", "A_ub", "b_ub", "A_eq", "b_eq", "bounds")
-    parts = dict(zip(names, args))
-    parts.update({k: v for k, v in kw.items() if k in names})
-    for k in names:
+    lp = args[0] if args else kw.get("lp")
+    for k in ("cost", "A", "lo", "hi", "col_lo", "col_hi"):
         h.update(k.encode())
-        _arrays_digest(h, parts.get(k))
-    rest = {k: v for k, v in kw.items() if k not in names}
-    h.update(repr(sorted((k, sorted(v.items()) if isinstance(v, dict) else v) for k, v in rest.items())).encode())
+        _arrays_digest(h, getattr(lp, k))
+    options = (args[1] if len(args) > 1 else kw.get("options")) or {}
+    h.update(repr(sorted(options.items())).encode())
     return h.hexdigest()
 
 
 def keep_answers(solve, folder, stats):
     """Wrap solve.highs (grade3d.solve's one door to HiGHS) so each program's answer is kept in folder under
-    program_key: a program solved by an earlier run, unchanged and by the same solver code (solve.highs's own source,
-    scipy's version), gets that run's answer without solving. stats counts the calls, the answers kept and the seconds
-    HiGHS took."""
+    program_key: a program solved by an earlier run, unchanged and by the same solver code (solve.highs's and _run's own
+    source, highspy's version), gets that run's answer without solving. stats counts the calls, the answers kept and the
+    seconds HiGHS took."""
     import inspect
     import pickle
-    import scipy
+    import highspy
     os.makedirs(folder, exist_ok=True)
-    version = "%s\0%s" % (scipy.__version__, inspect.getsource(solve.highs))
+    version = "%s\0%s\0%s" % (getattr(highspy, "__version__", ""), inspect.getsource(solve.highs),
+                              inspect.getsource(solve._run))
     inner = solve.highs
 
     def highs(*args, **kw):
