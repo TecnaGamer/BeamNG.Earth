@@ -661,6 +661,21 @@ def test_a_program_highs_presolve_broke_on_solves():
     assert res.status == "Optimal", res.status
 
 
+def test_an_order_of_solves_holds_the_first_s_least_whatever_the_second_costs():
+    # (#728: invariant 1 is lexicographic. An entrance's offset x0 and the earthwork x1 share a row x0 + x1 >= 1. One
+    # weighted cost moved the entrance wherever the earthwork cost more than its weight; the order takes x0's least first
+    # (0), then x1's least with x0 held to within solve.PORTAL_HOLD_M of it)
+    import scipy.sparse as sp
+    lp = solve.LP(np.array([0.0, 1.0]), sp.csr_matrix(np.array([[1.0, 1.0]])), np.array([1.0]), np.array([np.inf]),
+                  np.zeros(2), np.full(2, np.inf), [None])
+    assert solve.highs(lp).x[1] < 1e-9                  # (one cost: the earthwork's least moves the entrance by 1 m)
+    lp.first, lp.hold = np.array([1.0, 0.0]), solve.PORTAL_HOLD_M
+    res = solve.highs(lp)
+    assert res.status == "Optimal" and res.first_s is not None
+    assert res.x[0] <= solve.PORTAL_HOLD_M + 1e-9 and abs(res.x[0] + res.x[1] - 1.0) < 1e-9
+    assert len(res.row_dual) == 1                      # (the held row is the order's own, not the program's)
+
+
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
     # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
