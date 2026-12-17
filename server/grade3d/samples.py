@@ -252,8 +252,8 @@ def shared_ground(network, sm):
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
     a, b, j, t, d, stretch = a[first], b[first], j[first], t[first], d[first], stretch[first]
     # (the foot's own sample, the nearer of the two it lies between; a pair whose foot is on a tunnel or a deck is none, and
-    # one where exactly one of its two sides is on an approach: a path's ground run from one of its tunnel or deck ends
-    # back to its nearest join. A ramp climbing out from under the street beside it cannot also be held to the street's
+    # one where exactly one of its two sides is on an approach (approaches: to its own structure's end, or to a structure
+    # it is joined to mid-span). A ramp climbing out from under the street beside it cannot also be held to the street's
     # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
     foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
     app = approaches(network, sm)
@@ -264,41 +264,65 @@ def shared_ground(network, sm):
 
 
 def approaches(network, sm):
-    """(N,) bool: the samples on a path's approach: its ground run from one of its own tunnel or deck ends (a sample not
-    on the ground next to one on it) back along the path to the nearest join of it (not the join's own sample), or to the
-    path's end."""
-    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
+    """(N,) bool: the samples on a path's approach to a structure (a deck, a tunnel): its ground run from one of its
+    own structure's ends (a sample not on the ground next to one on it), or from where the map joins it to a
+    structure's middle (a road leaving a bridge's span: it is at the deck's height there, not at its ground; #722,
+    La Defense's car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge), back along the path to the
+    nearest join of it (not that join's own sample), or to the path's end. The mid-span join's own sample is on it: it is
+    on the span (one such, its join sample tied one pavement with the service road under the bridge, kept the block with
+    no answer)."""
+    kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
+    ground = np.isin(kind, ("ground", "rail"))
     out = np.zeros(len(sm.s), bool)
     joined = {}
     for pa, ia, pb, ib in sm.joins:
         for p, i in ((pa, ia), (pb, ib)):
             joined.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
+
+    def run(p, k, step):
+        lo, hi = int(sm.off[p]), int(sm.off[p + 1])
+        js = joined.get(p, ())
+        while 0 <= k < hi - lo and ground[lo + k] and k not in js:
+            out[lo + k] = True
+            k += step
     for p in range(len(sm.h)):
         lo, hi = int(sm.off[p]), int(sm.off[p + 1])
         g = ground[lo:hi]
         if g.all() or not g.any():
             continue
-        js = joined.get(p, ())
         for i in np.flatnonzero(g[:-1] != g[1:]).tolist():
-            step, k = (-1, i) if g[i] else (1, i + 1)        # (the ground sample at the structure's end, going away)
-            while 0 <= k < len(g) and g[k] and k not in js:
-                out[lo + k] = True
-                k += step
+            run(p, *((i, -1) if g[i] else (i + 1, 1)))      # (the ground sample at the structure's end, going away)
+    net = network.net
+    for (a, sa, b, sb), (pa, ia, pb, ib) in zip(network.joins, sm.joins):
+        for (i, si, p, k), (j, sj) in (((a, sa, pa, ia), (b, sb)), ((b, sb, pb, ib), (a, sa))):
+            mj = network.members[j]
+            if network.members[i].kind not in ("ground", "rail") or mj.kind not in _gsh.STRUCTURES:
+                continue
+            if min(float(sj), float(net.L[j]) - float(sj)) <= _gsh.JOIN_M:
+                continue                # (at the structure's end: its own path's approach, above, or a join of ends)
+            n = int(sm.off[p + 1] - sm.off[p])
+            k = int(k) % n
+            out[int(sm.off[p]) + k] = True      # (the join's own sample too: it is at the deck's height, on its span)
+            for step in (-1, 1):        # (from the join's own sample, each way along the path)
+                if 0 <= k + step < n:
+                    run(p, k + step, step)
     return out
+
 
 
 def _to_line(sm, pid, a, b):
     """The distance from each sample a to the line of sample b's path by b (its segments either side of b)."""
-    q = sm.xy[a]
-    best = np.hypot(*(q - sm.xy[b]).T)
-    for j0, j1 in ((b - 1, b), (b, b + 1)):
-        ok = (j0 >= sm.off[pid[b]]) & (j1 < sm.off[pid[b] + 1])
-        u = sm.xy[np.where(ok, j0, b)]
-        ab = sm.xy[np.where(ok, j1, b)] - u
-        t = np.clip(np.einsum("ij,ij->i", q - u, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
-        best = np.where(ok, np.minimum(best, np.hypot(*(u + t[:, None] * ab - q).T)), best)
+    X, Y = np.ascontiguousarray(sm.xy[:, 0]), np.ascontiguousarray(sm.xy[:, 1])
+    qx, qy, bx, by = X[a], Y[a], X[b], Y[b]
+    best = np.hypot(qx - bx, qy - by)
+    # (a segment past the path's end is the point b alone: a segment of no length, whose nearest point is b's own)
+    lo, hi = sm.off[pid[b]], sm.off[pid[b] + 1]
+    for j0, j1 in ((np.maximum(b - 1, lo), b), (b, np.minimum(b + 1, hi - 1))):
+        ux, uy = X[j0], Y[j0]
+        abx, aby = X[j1] - ux, Y[j1] - uy
+        t = np.clip(((qx - ux) * abx + (qy - uy) * aby) / np.maximum(abx * abx + aby * aby, 1e-12), 0.0, 1.0)
+        best = np.minimum(best, np.hypot(ux + t * abx - qx, uy + t * aby - qy))
     return best
-
 
 def _stretches(sm, pid, a, b):
     """(stretch of each pair (a[k], b[k]): an int), for pairs of samples a sample's line inside the other's volume: one

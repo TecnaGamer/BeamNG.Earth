@@ -362,8 +362,9 @@ def _line_id(net, i):
     return got
 
 
-def _relations(net, i):
-    """Member i's joints and crossings with the members near it: [(j, "join"|"cross", s on i, s on j, q)], j ascending.
+def _relations(net, i, above=-1):
+    """Member i's joints and crossings with the members near it: [(j, "join"|"cross", s on i, s on j, q)], j ascending,
+    of the members j > above only (a caller that keeps the pairs i < j asks for those: each pair's contact is its own).
     The pairs' geometry is the process's line network's (linenet: the lines near each other paired once, as they are
     added), what each contact is _pair_from's on this net's members. A member of fewer than two points has none (no
     segment: no line to meet; the pairs' own geometry cannot project onto it)."""
@@ -371,7 +372,7 @@ def _relations(net, i):
         return []
     import linenet
     out = []
-    geo = linenet.geometry(net, i)
+    geo = [g for g in linenet.geometry(net, i) if g[0] > above]
     # (the end crossings of all of i's pairs at once: one numpy pass, not one per end)
     near = iter(_end_crossings_many(net, [(j, se, i) if swap else (i, se, j)
                                           for j, _hits, ends in geo for swap, se, _so, _q in ends]))
