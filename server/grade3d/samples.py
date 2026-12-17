@@ -121,9 +121,10 @@ def grid(length, events, step=STEP_M):
 
 def sample(network, layers=()):
     """The Samples of the network's paths (step 1) and its crossings' Layers (step 2; their order is the network's
-    crossings'), a sample exactly at each join and crossing."""
+    crossings'), a sample exactly at each join and crossing, and at each part start (a portal, a bridge end, a level
+    change: the first sample of the part that starts there; a breakpoint and a tunnel entrance's row are read there, #755)."""
     net = network.net
-    events = [[] for _ in network.paths]
+    events = [[float(x) for x in path.start[1:]] for path in network.paths]
     for a, sa, b, sb in network.joins:
         for i, si in ((a, sa), (b, sb)):
             p, sp = network.path_s(i, si)

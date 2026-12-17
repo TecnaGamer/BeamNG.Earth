@@ -26,9 +26,12 @@ def test_an_even_step_from_end_to_end_on_each_member():
     sm = samples.sample(net)
     (h,) = sm.h
     assert abs(h - 301.0 / 75) < 1e-12 and len(sm) == 76
-    assert np.allclose(np.diff(sm.s), h)
+    # (even, but for the sample at each part start: the deck's two ends, 101 and 161, #755)
     xs = sm.xy[:, 0] if sm.xy[0, 0] < 1 else sm.xy[::-1, 0]
-    assert np.allclose(xs, np.linspace(0, 301, 76), atol=1e-9) and np.allclose(sm.xy[:, 1], 0)
+    even = np.linspace(0, 301, 76)
+    at_start = np.isin(np.arange(76), [np.argmin(np.abs(even - 101)), np.argmin(np.abs(even - 161))])
+    assert np.allclose(xs[~at_start], even[~at_start], atol=1e-9) and np.allclose(sm.xy[:, 1], 0)
+    assert np.allclose(np.sort(xs[at_start]), [101.0, 161.0], atol=1e-9)
     on_deck = sm.member == 1
     x = sm.xy[on_deck, 0]
     assert x.min() >= 101 - 1e-9 and x.max() <= 161 + 1e-9 and on_deck.sum() >= 14

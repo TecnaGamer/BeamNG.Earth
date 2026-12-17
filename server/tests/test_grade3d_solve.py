@@ -607,7 +607,9 @@ def test_a_crest_by_the_sea_is_cut_by_its_laws_no_deeper_than_its_floor():
         _held(got)
         assert got["floor_short_max"] < 1e-6, got
         top[name] = _z(net, sm, sol, "road", y=0.0)
-    assert top["inland"] < floor - 0.3, top
+    # (inland its laws cut the crest under where the sea's floor would stop it; how far under is the curve's, not the
+    # rule's: the depth moved with the breakpoints, #755)
+    assert top["inland"] < floor, top
     assert floor - 1e-6 <= top["sea"] < floor + 0.05, top
 
 

@@ -386,7 +386,11 @@ def _portals(chains, wm):
                 continue
             st = np.asarray(c["starts"], np.float64)
             at = st[(st > min(s[a], s[b]) - 1e-9) & (st <= max(s[a], s[b]) + 1e-9)]
-            out.append((p, float(at[0]) if len(at) else float(s[b]), float(c["t"][a]), W_PORTAL * float(near.max())))
+            # (the entrance's own sample: samples.grid puts one at each part start, or within EVENT_MERGE_M of it, and
+            # a breakpoint on it; read off its row, not a hair beside it, #755)
+            e = float(at[0]) if len(at) else float(s[b])
+            out.append((p, float(s[a] if abs(s[a] - e) < abs(s[b] - e) else s[b]), float(c["t"][a]),
+                        W_PORTAL * float(near.max())))
     return out
 
 
