@@ -27,9 +27,9 @@ to their lines (a variable per sample of every path within REACH_M of a shortfal
   slope along it within MUTCD's taper rate at its speed, its bend within 0.5 m/s^2 at that speed;
 - a map node moves as one point, every road joined there taking its move at its end (or where it passes) and easing it
   out along itself (the user: a road "can be pushed around to solve a junction"); held where they are: a bridge, a
-  tunnel, a track, a road a clearance holds over or under another line (the stretch a deck over a tube, a lid, can
-  be made of: whatever the heights), a node any of those meets or a path beyond REACH_M meets, and a road's end that
-  meets nothing (the edge of the map as the block reads it);
+  tunnel, a track, a node any of those meets or a path beyond REACH_M meets, and a road's end that meets nothing (the
+  edge of the map as the block reads it). A deck over a tube the heights make (decks.find, a lid) is not held, before
+  the heights or after them: it moves with its road, its ends found on the moved line within region.DECK_ON_LINE_M;
 - the pairs are every two roads on the ground beside each other short of the wall's room, whatever their heights, and
   the program gives each as much room as the moves can (the most room in all); the earth moved counts only between
   equal answers: each sample's metres of road times its half width times |move|, at its speed squared (laws.REF_KMH's
@@ -247,7 +247,7 @@ class _Program:
     p, q (n each: each sample's move d = p - q, + to its path's left), (vx, vy) per free node, then extra (the caller's);
     rows <= (taper, the shortfalls) and = (the nodes)."""
 
-    def __init__(self, network, samples, c, at, stacked, extra=0):
+    def __init__(self, network, samples, c, at, extra=0):
         mem = network.members
         self.c, self.samples = c, samples
         self.sign = _sign_of(c)
@@ -266,9 +266,6 @@ class _Program:
         nrm = np.zeros((n, 2))          # (each path's own left at its samples, as problem.tangent)
         span = np.zeros(n)
         held = self.kind != "ground"
-        for p, i, _o in stacked:        # (a road a clearance holds over or under another line: a lid's stretch, held)
-            if p in self.base:
-                held[self.base[p] + i] = True
         for p in self.paths:
             sl = samples.of(p)
             xy, s, b0 = samples.xy[sl], samples.s[sl], self.base[p]
@@ -396,8 +393,8 @@ def laws(network, samples, problem):
     """The room's one program, before the heights (region step 6): over every two roads on the ground beside each other
     short of the wall's room, whatever their heights (shortfalls, walled=False), the moves aside in plan that give each
     pair as much room as they can (the most room in all; the earth moved, the narrower and slower road first, only
-    between equal answers). Holds what the heights cannot change (_Program's held: a bridge, a tunnel, a track, a road
-    a clearance holds over or under another line, the nodes those meet, a road's end that meets nothing). A pair left
+    between equal answers). Holds what the heights cannot change (_Program's held: a bridge, a tunnel, a track, the
+    nodes those meet, a road's end that meets nothing). A pair left
     short of its room by more than TOL_M gets the height program's room law: the two within grading.WALL_CUT_M of each
     other (couplings "within", why ("room", (path a, path b))): one level, the earth between them a slope, no wall. Its
     moves are not the build's (they move every close pair, at any heights): moves runs the same program after the
@@ -415,7 +412,7 @@ def laws(network, samples, problem):
     if not rows:
         return 0
     problem.plan_reach = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
-    pr = _Program(network, samples, c, problem.plan_reach, _stacked(problem, samples), extra=len(rows))
+    pr = _Program(network, samples, c, problem.plan_reach, extra=len(rows))
     for i, row in enumerate(rows):          # (room_i <= the two moves apart: room_i + apart <= 0)
         pr.le(pr.apart(row), 0.0, [(pr.X + i, 1.0)])
     unit = TIE / max(float(pr.cost.max()), 1e-9)
@@ -469,7 +466,7 @@ def moves(network, samples, problem, pieces, z, where=None):
             rows.append(row)
     if not rows:
         return out
-    pr = _Program(network, samples, c, problem.plan_reach, _stacked(problem, samples))
+    pr = _Program(network, samples, c, problem.plan_reach)
     for row in rows:
         pr.le(pr.apart(row), -(row[5] - TOL_M))
     res = pr.solve(np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)], pr.bounds())
