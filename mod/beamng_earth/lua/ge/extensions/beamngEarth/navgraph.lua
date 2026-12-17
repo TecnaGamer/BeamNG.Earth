@@ -11,6 +11,7 @@
 local M = {}
 local localplayers = require('beamngEarth/localplayers')
 local overtake = require('beamngEarth/overtake')
+local ghostroads = require('beamngEarth/ghostroads')
 local controlled = {}
 
 M.EDGE_M = 60           -- graph nodes this far inside the block's ground box only
@@ -134,7 +135,7 @@ local lastApply = -math.huge
 local persistent = nil  -- the node table handed out once (research §2.7.2)
 local ours = false
 local foreign = false
-local urgent = false      -- a rebase moved the graph: applied again without waiting for MIN_GAP_S (M.transform)
+local rebase               -- pending frame transform: apply without waiting for MIN_GAP_S (M.transform)
 M.HEADS_ONLY = true      -- setupSignals sees only our signal heads, not every TSStatic (applySignals)
 local stats = { applies = 0, lastMs = 0, nodes = 0, edges = 0 }
 -- (the stopwatch's wall clock for the parts of an apply; in the game os.clock reads the same, measured 2026-11-09 on
@@ -625,7 +626,7 @@ local function rulesKey()
 end
 
 -- pre: toNodes' results built ahead (buildNodes), else made here
-local function apply(b, pre, moved)
+local function apply(b, pre, xf)
   setRules()
   local tN = wall()
   local nodes, nn, ne, cl
@@ -677,13 +678,17 @@ local function apply(b, pre, moved)
     persistent = m.nodes
   end
   local tA = wall()
-  if keep then pcall(gps.afterGraph, keep, m.nodes, moved) end    -- before the vehicles' new map
+  if keep then pcall(gps.afterGraph, keep, m.nodes, xf ~= nil) end    -- before the vehicles' new map
   stats.gpsMs = stats.gpsMs + (wall() - tA)
   be:queueAllObjectLua('mapmgr.requestMap()')
   -- the minimap (the navigation app, in 0.40's freeroam layout and ours) indexes the map's roads once and keeps them:
   -- it showed the first graph's streets, or none, as the player drove on (the user, 2026-10-22)
   local mr = rawget(_G, 'ui_apps_minimap_roads')
   if mr and mr.reset then pcall(mr.reset) end
+  if rawget(_G, 'ghostTraffic') then
+    local ok, err = pcall(ghostroads.refresh, xf)
+    if not ok then log('W', 'beamngEarth', 'navgraph: Ghost Traffic: ' .. tostring(err)) end
+  end
   pendingSignals = ts and nodes or nil     -- next frame: a second, smaller hitch instead of one big one
   cuts = cl
   stats.applies, stats.lastMs, stats.nodes, stats.edges = stats.applies + 1, wall() - t0, nn, ne
@@ -1430,7 +1435,7 @@ function M.transform(xf, anchorId)
   end
   graph = { anchor = anchorId, serial = graph.serial, nodes = nodes, edges = graph.edges, signals = graph.signals,
             rules = graph.rules, lines = lines, trafficProfile = graph.trafficProfile, mph = graph.mph, moved = true }
-  dirty, urgent = true, true
+  dirty, rebase = true, xf
   if applied then applied.box = nil end
   return true
 end
@@ -1675,11 +1680,11 @@ function M.update(aid, b, gov)
   if not (dirty or foreign) and applied and M.boxMoved(applied.box, b) >= M.RECLIP_M then dirty = true end
   if not (dirty or foreign) then return end
   local t = os.clock()
-  if t - lastApply < M.MIN_GAP_S and not foreign and not urgent then return end
+  if t - lastApply < M.MIN_GAP_S and not foreign and not rebase then return end
   -- (a moved graph, M.transform: built in one go and applied in this frame, whatever the frame budget: until the cars
   -- have it their AI drives on points of the old frame)
   local pre
-  if urgent then
+  if rebase then
     setRules()
     pre = { M.toNodes(graph, b and { b[1], b[2], b[3], b[4] } or nil, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M,
                       M.FAST_HALO_M) }
@@ -1689,10 +1694,8 @@ function M.update(aid, b, gov)
   end
   prep = nil
   lastApply = t
-  local forced = foreign or urgent
+  local forced = foreign or rebase
   dirty, foreign = false, false
-  local moved = urgent
-  urgent = false
   local sw = stopwatch.new()
   local okA
   if not forced and sameAsApplied(pre, aid) then
@@ -1700,7 +1703,8 @@ function M.update(aid, b, gov)
     cuts = pre[4]
     okA = true
   else
-    okA = apply(b, pre, moved)
+    okA = apply(b, pre, rebase)
+    if okA then rebase = nil end
     if okA and snap then snap.anchor = aid end
   end
   if gov and gov.noteFrame then gov:noteFrame(sw()) end
@@ -1771,6 +1775,7 @@ function M.reset()
   end
   heads = {}            -- (the level took them with it)
   graph, applied, dirty, lastApply, persistent, ours, foreign = nil, nil, false, -math.huge, nil, false, false
+  rebase = nil
   started, respawnAll, lastGuard, heldActive = false, false, -math.huge, nil
   adaptive = newAdaptive()
   launchCount, launchWait, lastLaunchScan, junctionNodes, junctionOf = {}, {}, -math.huge, nil, nil
