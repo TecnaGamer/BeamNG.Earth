@@ -22,7 +22,7 @@
 local ffi = require('ffi')
 local M = {}
 
-M.KIND = 'rim'                -- governor unit kind of one side's piece (governor.lua PRIOR rim)
+M.KIND = 'rim'                -- governor unit kind of one unit of a side's build (buildSide; governor.lua PRIOR rim)
 M.DELETE_KIND = 'delete'      -- the retired objects' deletes
 M.MATERIAL = 'bngEarthRim'
 M.VERSION_WORD = 0x007C001F   -- cdae.VERSION_WORD
@@ -94,7 +94,13 @@ end
 -- plan (pure): one side's corners, in the block's local frame (x - x0, y - y0, z - zBase)
 
 -- Writes template quad q's corners a, b, c, d (CCW from its front) and its face normal into pos / nrm (0-based float
--- arrays, 3 per stored vertex; vmap: 1-based Lua list, template vertex k -> stored index, nil = identity).
+-- arrays, 3 per stored vertex; vmap: 1-based Lua list, template vertex k -> stored index, nil = identity). No table per
+-- quad (tq566 split: the old 12-value list was 336 KB of garbage per side at N = 1024); same stores, same order.
+local function putVert(pos, nrm, vmap, k, x, y, z, nx, ny, nz)
+  local s = vmap and vmap[k + 1] or k
+  pos[3 * s], pos[3 * s + 1], pos[3 * s + 2] = x, y, z
+  nrm[3 * s], nrm[3 * s + 1], nrm[3 * s + 2] = nx, ny, nz
+end
 local function putQuad(pos, nrm, vmap, q, ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz)
   local ux, uy, uz = bx - ax, by - ay, bz - az
   local vx, vy, vz = dx - ax, dy - ay, dz - az
@@ -102,12 +108,10 @@ local function putQuad(pos, nrm, vmap, q, ax, ay, az, bx, by, bz, cx, cy, cz, dx
   local l = sqrt(nx * nx + ny * ny + nz * nz)
   if l > 0 then nx, ny, nz = nx / l, ny / l, nz / l else nx, ny, nz = 0, 0, 1 end
   local k = 4 * q
-  local P = { ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz }
-  for c = 0, 3 do
-    local s = vmap and vmap[k + c + 1] or (k + c)
-    pos[3 * s], pos[3 * s + 1], pos[3 * s + 2] = P[3 * c + 1], P[3 * c + 2], P[3 * c + 3]
-    nrm[3 * s], nrm[3 * s + 1], nrm[3 * s + 2] = nx, ny, nz
-  end
+  putVert(pos, nrm, vmap, k, ax, ay, az, nx, ny, nz)
+  putVert(pos, nrm, vmap, k + 1, bx, by, bz, nx, ny, nz)
+  putVert(pos, nrm, vmap, k + 2, cx, cy, cz, nx, ny, nz)
+  putVert(pos, nrm, vmap, k + 3, dx, dy, dz, nx, ny, nz)
 end
 
 local function collapseQuad(pos, nrm, vmap, q, x, y, z)
@@ -116,13 +120,14 @@ end
 
 -- One side's geometry. p = { side, N, sq, maxH }; hq / mat: 0-based arrays along the side's height / material line
 -- (.ter u16 samples, material bytes); heights z = hq * maxH / 65536 above zBase, in doubles (float32 on store).
--- Returns (real slots drawn, slots collapsed).
-function M.planSide(p, hq, mat, pos, nrm, vmap)
+-- s0, s1: only slots [s0, s1) (default all; each slot writes only its own quads, so planning a side in ranges gives
+-- the same buffers byte for byte). Returns (real slots drawn, slots collapsed) of the range.
+function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
   local side, N, sq, scale = p.side, p.N, p.sq, p.maxH / 65536
   local ins, zb, far = M.INSET, -M.DROP, N * sq - M.INSET
   local real, collapsed = 0, 0
   local ns = side == 'S' or side == 'N'
-  for s = 0, N - 1 do
+  for s = s0 or 0, (s1 or N) - 1 do
     local ia, ib, im, isReal = M.slotSource(side, s, N)
     local ha, hb = hq[ia] * scale, hq[ib] * scale
     local hole = not isReal or M.isHole(mat[im])
@@ -218,8 +223,17 @@ local SCALARS = { 'shapeRadius', 'tubeRadius', 'meshRadius' }
 local TRIPLES = { shapeCenter = 3, meshCenter = 3, shapeBounds = 6, meshBounds = 6 }
 
 -- Check a template (bytes) and its sidecar (decoded JSON) for block size N; error()s on anything wrong (call it in
--- pcall). Returns the prepared template { bytes, nv, patches (sorted by offset), vmap }.
+-- pcall). Returns the prepared template { bytes, nv, patches (sorted by offset), vmap, pieces }. In parts (the rim's
+-- governed units, buildSide): _tplBegin (sidecar, header, vmap, offsets), _tplVerts / _tplNorms over vertex ranges (the
+-- blobs' contents), _tplFinish.
 function M.validateTemplate(bytes, sc, N)
+  local v = M._tplBegin(bytes, sc, N)
+  M._tplVerts(v, 0, v.nv)
+  M._tplNorms(v, 0, v.nv)
+  return M._tplFinish(v)
+end
+
+function M._tplBegin(bytes, sc, N)
   assert(ffi.abi('le'), 'rimskirt: big-endian host')
   assert(type(bytes) == 'string' and type(sc) == 'table', 'template or sidecar missing')
   assert(sc.format == M.FORMAT, 'sidecar format')
@@ -273,73 +287,119 @@ function M.validateTemplate(bytes, sc, N)
   -- (make_rim_template.placeholder: quad q corner c at 2q + 0.375 + dx, 0.625 + dy, 0.125 + q / 4096, all exact in
   -- float32), the norms blob unit vectors. Read in place: no buffer.
   assert(o.verts < o.norms, 'verts / norms order')
-  for k = 0, nv - 1 do
+  return { bytes = bytes, N = N, nv = nv, patches = patches, vmap = vmap, ident = ident, o = o }
+end
+
+-- vertices [k0, k1) of the verts blob: through vmap exactly the generator's placeholder positions
+function M._tplVerts(v, k0, k1)
+  local bytes, vmap, base = v.bytes, v.vmap, v.o.verts
+  for k = k0, k1 - 1 do
     local q, c = floor(k / 4), k % 4
-    local at = o.verts + 12 * vmap[k + 1] + 1
+    local at = base + 12 * vmap[k + 1] + 1
     local dx, dy = (c == 1 or c == 2) and 1 or 0, c >= 2 and 1 or 0
     assert(lef32(bytes, at) == 2 * q + 0.375 + dx and lef32(bytes, at + 4) == 0.625 + dy
       and lef32(bytes, at + 8) == 0.125 + q / 4096, 'verts blob is not the template placeholder')
   end
-  for k = 0, nv - 1 do
-    local at = o.norms + 12 * k + 1
+end
+
+-- vertices [k0, k1) of the norms blob: unit vectors
+function M._tplNorms(v, k0, k1)
+  local bytes, base = v.bytes, v.o.norms
+  for k = k0, k1 - 1 do
+    local at = base + 12 * k + 1
     local x, y, z = lef32(bytes, at), lef32(bytes, at + 4), lef32(bytes, at + 8)
     assert(math.abs(x * x + y * y + z * z - 1) < 1e-3, 'norms blob is not unit normals')
   end
-  return { bytes = bytes, N = N, nv = nv, patches = patches, vmap = (not ident) and vmap or nil }
 end
 
--- Bounds of nv stored vertices (float32 values): lo, hi, centre (3 each), shape radius, mesh radius (both a hair
--- outward, so float32 rounding never culls the outermost vertex).
-function M.bounds(pos, nv)
-  local lo, hi = { INF, INF, INF }, { -INF, -INF, -INF }
-  for k = 0, nv - 1 do
+-- The prepared template; pieces: the constant bytes between the patched fields (cut once here, so a side's patch
+-- copies none of them).
+function M._tplFinish(v)
+  local b, pieces, cur = v.bytes, {}, 1
+  for _, p in ipairs(v.patches) do
+    if p.len == 5 then
+      pieces[#pieces + 1] = b:sub(cur, p.at + 1)            -- through the 0xca tag (0-based at)
+      cur = p.at + 6
+    else
+      pieces[#pieces + 1] = b:sub(cur, p.at)
+      cur = p.at + p.len + 1
+    end
+  end
+  pieces[#pieces + 1] = b:sub(cur)
+  return { bytes = b, N = v.N, nv = v.nv, patches = v.patches, vmap = (not v.ident) and v.vmap or nil,
+    pieces = pieces }
+end
+
+-- Bounds in parts (buildSide's units; M.bounds runs them all): lo / hi over stored vertices [k0, k1), the centre and
+-- shape radius from them, the squared mesh radius over [k0, k1). Min / max only: any split gives the same values.
+function M._lohi(pos, k0, k1, lo, hi)
+  for k = k0, k1 - 1 do
     for a = 1, 3 do
       local v = pos[3 * k + a - 1]
       if v < lo[a] then lo[a] = v end
       if v > hi[a] then hi[a] = v end
     end
   end
+end
+function M._centre(lo, hi)
   local c, hr = {}, 0
   for a = 1, 3 do
     c[a] = f32(f32(lo[a] + hi[a]) * 0.5)
     local h = f32(f32(hi[a] - lo[a]) * 0.5)
     hr = hr + h * h
   end
-  local mr = 0
-  for k = 0, nv - 1 do
+  return c, sqrt(hr) * 1.000001 + 1e-4
+end
+function M._radius2(pos, k0, k1, c, mr)
+  for k = k0, k1 - 1 do
     local dx, dy, dz = pos[3 * k] - c[1], pos[3 * k + 1] - c[2], pos[3 * k + 2] - c[3]
     local d = dx * dx + dy * dy + dz * dz
     if d > mr then mr = d end
   end
-  return lo, hi, c, sqrt(hr) * 1.000001 + 1e-4, sqrt(mr) * 1.000001 + 1e-4
+  return mr
+end
+local function radiusOf(mr2) return sqrt(mr2) * 1.000001 + 1e-4 end
+
+-- Bounds of nv stored vertices (float32 values): lo, hi, centre (3 each), shape radius, mesh radius (both a hair
+-- outward, so float32 rounding never culls the outermost vertex).
+function M.bounds(pos, nv)
+  local lo, hi = { INF, INF, INF }, { -INF, -INF, -INF }
+  M._lohi(pos, 0, nv, lo, hi)
+  local c, sr = M._centre(lo, hi)
+  return lo, hi, c, sr, radiusOf(M._radius2(pos, 0, nv, c, 0))
 end
 
--- The template's bytes with pos / nrm (stored order, nv * 3 floats each, ffi float arrays) and the bounds written in.
-function M.patchTemplate(t, pos, nrm)
-  local nv, b = t.nv, t.bytes
-  local lo, hi, c, sr, mr = M.bounds(pos, nv)
+-- The patched file as a list of strings (the template's pieces with the fields between them): pos / nrm (stored order,
+-- nv * 3 floats each, ffi float arrays) and the bounds written in. Written as is (M._replace takes the list): the file
+-- is never one string here.
+function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr)
   local val = {
     shapeRadius = sr, tubeRadius = sr, meshRadius = mr,
     shapeCenter = c, meshCenter = c,
     shapeBounds = { lo[1], lo[2], lo[3], hi[1], hi[2], hi[3] },
   }
   val.meshBounds = val.shapeBounds
-  local parts, cur = {}, 1
-  for _, p in ipairs(t.patches) do
+  local parts, pieces, n = {}, t.pieces, 0
+  for i, p in ipairs(t.patches) do
+    parts[#parts + 1] = pieces[i]
     if p.len == 5 then
-      parts[#parts + 1] = b:sub(cur, p.at + 1)            -- through the 0xca tag (0-based at)
       local v = val[p.field]
       parts[#parts + 1] = be32(p.k > 0 and v[p.k] or v)
-      cur = p.at + 6
     else
-      parts[#parts + 1] = b:sub(cur, p.at)
       parts[#parts + 1] = ffi.string(p.field == 'verts' and pos or nrm, p.len)
-      cur = p.at + p.len + 1
     end
   end
-  parts[#parts + 1] = b:sub(cur)
-  local out = table.concat(parts)
-  assert(#out == #b, 'patched length')
+  parts[#parts + 1] = pieces[#t.patches + 1]
+  for i = 1, #parts do n = n + #parts[i] end
+  assert(n == #t.bytes, 'patched length')
+  return parts
+end
+
+-- The template's bytes with pos / nrm and the bounds written in, as one string (tests, tools).
+function M.patchTemplate(t, pos, nrm)
+  local lo, hi, c, sr, mr = M.bounds(pos, t.nv)
+  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr))
+  assert(#out == #t.bytes, 'patched length')
   return out
 end
 
@@ -360,9 +420,13 @@ end
 
 -- (hq, mat): 0-based Lua arrays of side's height line (u16) and material line (bytes) from a v9 .ter of size N.
 -- error()s on a bad path, header, size or short read (call it in pcall); the file is always closed.
-function M.readTerLines(path, N, side, open)
+-- j0, j1: only indices [j0, j1) along the side (default all; buildSide reads a W/E column in row ranges, one seek pair
+-- per row: ~4 us a row in game, tq566 s5), into hq / mat when given (else new tables).
+function M.readTerLines(path, N, side, open, j0, j1, hq, mat)
   assert(M.validTerPath(path), 'ter path')
   assert(M.SIZES[N], 'N')
+  j0, j1 = j0 or 0, j1 or N
+  assert(isInt(j0, 0, N - 1) and isInt(j1, j0 + 1, N), 'ter range')
   local f = assert((open or io.open)(path, 'rb'), 'ter open')
   local ok, a, b = pcall(function()
     local head = f:read(5)
@@ -372,21 +436,22 @@ function M.readTerLines(path, N, side, open)
     assert(size and size >= Mo + N * N + 4, 'ter size')
     local function seek(at) assert(f:seek('set', at) == at, 'ter seek') end   -- (every seek checked)
     local axis, hl, ml = M.lines(side, N)
-    local hq, mat = {}, {}
+    hq, mat = hq or {}, mat or {}
     if axis == 'row' then
-      seek(H + 2 * hl * N)
-      local s = f:read(2 * N)
-      assert(s and #s == 2 * N, 'ter short read')
-      for i = 0, N - 1 do
+      local n = j1 - j0
+      seek(H + 2 * (hl * N + j0))
+      local s = f:read(2 * n)
+      assert(s and #s == 2 * n, 'ter short read')
+      for i = 0, n - 1 do
         local lo, hi = s:byte(2 * i + 1, 2 * i + 2)
-        hq[i] = lo + 256 * hi
+        hq[j0 + i] = lo + 256 * hi
       end
-      seek(Mo + ml * N)
-      s = f:read(N)
-      assert(s and #s == N, 'ter short read')
-      for i = 0, N - 1 do mat[i] = s:byte(i + 1) end
+      seek(Mo + ml * N + j0)
+      s = f:read(n)
+      assert(s and #s == n, 'ter short read')
+      for i = 0, n - 1 do mat[j0 + i] = s:byte(i + 1) end
     else
-      for j = 0, N - 1 do
+      for j = j0, j1 - 1 do
         seek(H + 2 * (j * N + hl))
         local s = f:read(2)
         assert(s and #s == 2, 'ter short read')
@@ -569,9 +634,16 @@ function M._replace(path, data)
   local tmp = path .. '.tmp'
   local f = open(tmp, 'wb')
   if not f then return false, 0 end
-  local ok = f:write(data)
+  -- data: a string, or a list of strings written in order (patchParts: never concatenated)
+  local ok, wrote
+  if type(data) == 'table' then
+    ok, wrote = f:write(unpack(data)), 0
+    for i = 1, #data do wrote = wrote + #data[i] end
+  else
+    ok, wrote = f:write(data), #data
+  end
   local closed = f:close()
-  local wrote = #data         -- (a failed write may have written part of it: counted whole)
+  -- (a failed write may have written part of it: counted whole)
   if ok and closed then
     local moved = FS:renameFile(tmp, path)
     if moved == 0 or moved == true then return true, wrote end
@@ -670,24 +742,55 @@ local function readBytes(path)
   return readFile and readFile(path)
 end
 
--- The prepared template for N (validated in pcall before any buffer exists), or nil.
-local function template(N)
-  local t = R.tpl[N]
-  if t ~= nil then return t or nil end
+-- Work split into governed units (tq566 s5, real game, N = 1024: one whole side was a p95 18.7 ms unit against the
+-- 4 ms budget). A side is a coroutine (buildSide) that yields between units, naming the next one; step resumes it
+-- once per unit. Per-unit sizes (each split evenly, ceil(n / size) parts):
+M.READ_ROWS = 512             -- rows of a W/E column read (one seek pair a row: ~4.3 us a row in game)
+M.PLAN_SLOTS = 512            -- slots planned (~3.2 us a slot in game before putQuad lost its table)
+M.BOUNDS_VERTS = 12288        -- stored vertices of one bounds pass (lo / hi, then the mesh radius)
+M.CHECK_VERTS = 4096          -- template vertices checked (verts, then norms blob; once per N and session)
+
+local yield = coroutine.yield
+local function parts(n, size) return math.ceil(n / size) end
+local function range(n, k, i) return floor(n * i / k), floor(n * (i + 1) / k) end
+
+-- The prepared template for N, loaded inside a side's coroutine (validated in pcall before any buffer exists): the
+-- files and header in one unit, the blobs' contents in CHECK_VERTS units. nil when rejected (remembered: false).
+local function loadTemplate(N)
   local dir = ctx.templateDir or M.TEMPLATE_DIR
-  local ok, res = pcall(function()
+  local v
+  local ok, err = pcall(function()
     local bytes = readBytes(dir .. 'rim_' .. N .. '.cdae')
     local sc = (ctx.readJson or jsonReadFile)(dir .. 'rim_' .. N .. '.json')
-    return M.validateTemplate(bytes, sc, N)
+    v = M._tplBegin(bytes, sc, N)
   end)
+  local t
+  for _, check in ipairs({ M._tplVerts, M._tplNorms }) do
+    if not ok then break end
+    local k = parts(v.nv, M.CHECK_VERTS)
+    for i = 0, k - 1 do
+      yield('tpl')
+      ok, err = pcall(check, v, range(v.nv, k, i))
+      if not ok then break end
+    end
+  end
+  if ok then ok, t = pcall(M._tplFinish, v); err = t end
   if not ok then
-    warn('tpl' .. N, 'template rim_' .. N .. ' rejected: ' .. tostring(res))
+    warn('tpl' .. N, 'template rim_' .. N .. ' rejected: ' .. tostring(err))
     R.tpl[N] = false
     return nil
   end
-  R.tpl[N] = res
-  return res
+  R.tpl[N] = t
+  return t
 end
+
+-- (tests, rimcheck) governed units of one side that is planned and written (not reused, not empty), template loaded;
+-- and of loading the template of N (once per N and session, before the first side's read)
+function M.sideUnits(N, side)
+  local reads = M.lines(side, N) == 'row' and 1 or parts(N, M.READ_ROWS)
+  return reads + parts(N, M.PLAN_SLOTS) + 2 * parts(4 * M.quadCount(N), M.BOUNDS_VERTS) + 1
+end
+function M.templateUnits(N) return 1 + 2 * parts(4 * M.quadCount(N), M.CHECK_VERTS) end
 
 local function buffers(t)
   local b = R.buf[t.N]
@@ -834,32 +937,75 @@ local function reuse(cur, side, key)
   return nil
 end
 
--- Build one side of the current generation (no governor here: step charges it), registered hidden. Returns
--- (true, 'built' | 'reused' | 'empty'), (false, 'deferred': the write window is full, the side stays queued), or
--- (false, why): a failure, the generation is abandoned (step).
+-- Build one side of the current generation, registered hidden: runs as a coroutine (step: one resume per governed
+-- unit, charged there), yielding the next unit's name between units ('tpl', 'read', 'plan', 'bounds', 'radius',
+-- 'write'; 'deferred': the write window is full, the write waits). Units (N = 1024, template loaded): S / N 6, W / E 7:
+--   read (a row line whole; a column in READ_ROWS parts), then the content key and the equal-content reuse;
+--   plan in PLAN_SLOTS parts (an all-hole side ends here: empty); lo / hi in BOUNDS_VERTS parts;
+--   the mesh radius in BOUNDS_VERTS parts, the last one also cutting the file's parts (patchParts);
+--   write: the window, the pool path, the hard bound, tmp + rename, and the TSStatic registered (the path is held
+--   from the moment it is written: write and register stay one unit).
+-- Nothing is shared between units but this coroutine's locals and the per-N buffers (only one side builds at a time).
+-- Returns (true, 'built' | 'reused' | 'empty') or (false, why): a failure, the generation is abandoned (step).
 function M.buildSide(cur, side)
-  local t = template(cur.N)
-  if not t then return false, 'template' end
-  local ok, hq, mat = pcall(M.readTerLines, cur.terPath, cur.N, side, ctx.open)
-  if not ok then
-    warn('ter' .. cur.gen .. side, 'terrain lines ' .. side .. ': ' .. tostring(hq))
-    return false, 'ter'
+  local N = cur.N
+  local t = R.tpl[N]
+  if t == nil then
+    t = loadTemplate(N)
+    if t then yield('read') end
   end
-  local key = M.sideKey(cur.N, cur.sq, cur.maxH, hq, mat)
+  if not t then return false, 'template' end
+  local axis = M.lines(side, N)
+  local hq, mat = {}, {}
+  local k = axis == 'row' and 1 or parts(N, M.READ_ROWS)
+  for i = 0, k - 1 do
+    if i > 0 then yield('read') end
+    local j0, j1 = range(N, k, i)
+    local ok, err = pcall(M.readTerLines, cur.terPath, N, side, ctx.open, j0, j1, hq, mat)
+    if not ok then
+      warn('ter' .. cur.gen .. side, 'terrain lines ' .. side .. ': ' .. tostring(err))
+      return false, 'ter'
+    end
+  end
+  local key = M.sideKey(N, cur.sq, cur.maxH, hq, mat)
   if reuse(cur, side, key) then return true, 'reused' end
   local b = buffers(t)
-  local real = M.planSide({ side = side, N = cur.N, sq = cur.sq, maxH = cur.maxH }, hq, mat, b.pos, b.nrm, t.vmap)
+  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH }
+  local real = 0
+  k = parts(N, M.PLAN_SLOTS)
+  for i = 0, k - 1 do
+    yield('plan')
+    local s0, s1 = range(N, k, i)
+    real = real + M.planSide(p, hq, mat, b.pos, b.nrm, t.vmap, s0, s1)
+  end
   if real == 0 then         -- (every slot a hole: nothing to draw, intentionally)
     cur.sides[side] = { side = side, gen = cur.gen, key = key, empty = true }
     return true, 'empty'
   end
-  local n = #t.bytes      -- (the patched file's exact length)
-  if windowBytes() + n > M.WRITE_CAP_BYTES then return false, 'deferred' end
-  local okP, data = pcall(M.patchTemplate, t, b.pos, b.nrm)
+  local nv = t.nv
+  local lo, hi = { INF, INF, INF }, { -INF, -INF, -INF }
+  k = parts(nv, M.BOUNDS_VERTS)
+  for i = 0, k - 1 do
+    yield('bounds')
+    local k0, k1 = range(nv, k, i)
+    M._lohi(b.pos, k0, k1, lo, hi)
+  end
+  local c, sr = M._centre(lo, hi)
+  local mr2 = 0
+  for i = 0, k - 1 do
+    yield('radius')
+    local k0, k1 = range(nv, k, i)
+    mr2 = M._radius2(b.pos, k0, k1, c, mr2)
+  end
+  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2))
   if not okP then
     warn('patch', 'patch: ' .. tostring(data))
     return false, 'patch'
   end
+  local n = #t.bytes      -- (the patched file's exact length)
+  yield('write')
+  -- (step checks the window before resuming a write: this only catches a clock that moved in between)
+  while windowBytes() + n > M.WRITE_CAP_BYTES do yield('deferred') end
   local path = freePath(side)
   if not path then return false, 'pool' end
   -- the hard bound: the pool after this write, with its .tmp beside the old file while it is written (a leftover the
@@ -931,6 +1077,18 @@ function M.runUnit(gov, kind, fn, ...)
   return true, unpack(res)
 end
 
+-- One unit of a side's coroutine: (true, res, why) when the side finished, false when it yielded (job.next: the next
+-- unit). An error inside it raises here (runUnit's pcall: the generation is abandoned).
+local function resumeJob(job)
+  R.lastUnit = job.next
+  job.units = job.units + 1
+  local ok, a, b = coroutine.resume(job.co)
+  if not ok then error(a, 0) end
+  if coroutine.status(job.co) == 'dead' then return true, a, b end
+  job.next = a
+  return false
+end
+
 -- A side of cur failed: the whole generation goes (its objects and the retired ones deleted, failures kept retired),
 -- no rim for this install.
 local function abandon(cur, side, why)
@@ -953,23 +1111,32 @@ function M.step(gov)
   if not M._rimPending then return false end
   local cur = R.cur
   if cur and #cur.queue > 0 then
-    -- the write window full: wait without a unit (no governor try, no .ter read; a template not loaded yet counts 0,
-    -- buildSide checks again before its write)
-    local t = R.tpl[cur.N]
-    if windowBytes() + (t and #t.bytes or 0) > M.WRITE_CAP_BYTES then
-      R.deferring, R.deferredFrames = true, R.deferredFrames + 1
-      return false
+    local job = cur.job
+    -- a write due and the write window full: wait without a unit (no governor try); the side keeps its work so far
+    if job and (job.next == 'write' or job.next == 'deferred') then
+      local t = R.tpl[cur.N]
+      if windowBytes() + (t and #t.bytes or 0) > M.WRITE_CAP_BYTES then
+        R.deferring, R.deferredFrames = true, R.deferredFrames + 1
+        return false
+      end
     end
     R.deferring = false
-    local side = cur.queue[1]
-    local ran, ok, res, why = M.runUnit(gov, M.KIND, M.buildSide, cur, side)
+    if not job then
+      local side = cur.queue[1]
+      job = { side = side, next = R.tpl[cur.N] == nil and 'tpl' or 'read', units = 0 }
+      job.co = coroutine.create(function() return M.buildSide(cur, side) end)
+      cur.job = job
+    end
+    local side = job.side
+    local ran, ok, fin, res, why = M.runUnit(gov, M.KIND, resumeJob, job)
     if not ran then return false end
-    if ok and not res and why == 'deferred' then
-      R.deferring, R.deferredFrames = true, R.deferredFrames + 1
+    if ok and not fin then
+      if job.next == 'deferred' then R.deferring, R.deferredFrames = true, R.deferredFrames + 1 end
       return true
     end
+    cur.job = nil
     if not ok or not res then
-      abandon(cur, side, ok and why or ('error: ' .. tostring(res)))
+      abandon(cur, side, ok and why or ('error: ' .. tostring(fin)))
       return true
     end
     table.remove(cur.queue, 1)
@@ -998,14 +1165,15 @@ function M.state()
   local s = { gen = R.gen, shown = R.shown, pending = M._rimPending, retired = #R.retired, holders = 0,
     footprint = footprint(), written = R.written, writes = R.writes, reused = R.reused, refused = R.refused,
     deferring = R.deferring, deferredFrames = R.deferredFrames, swept = R.swept, abandoned = R.abandoned,
-    failedWrites = R.failedWrites, deleteFails = R.deleteFails, leftover = 0 }
+    failedWrites = R.failedWrites, deleteFails = R.deleteFails, leftover = 0, lastUnit = R.lastUnit }
   local wb = 0
   for i = 1, #R.writeLog do wb = wb + R.writeLog[i].n end
   s.windowBytes = wb      -- (as last pruned)
   for _ in pairs(R.holders) do s.holders = s.holders + 1 end
   for _, n in pairs(R.leftover) do s.leftover = s.leftover + n end
   if cur then
-    s.cur = { gen = cur.gen, session = cur.session, aid = cur.aid, queued = #cur.queue, done = cur.done, sides = {} }
+    s.cur = { gen = cur.gen, session = cur.session, aid = cur.aid, queued = #cur.queue, done = cur.done, sides = {},
+      building = cur.job and cur.job.side, nextUnit = cur.job and cur.job.next, units = cur.job and cur.job.units }
     for k, e in pairs(cur.sides) do s.cur.sides[k] = e.id or false end
   end
   return s

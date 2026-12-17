@@ -5,7 +5,8 @@
 --    disk after every step and at every rename, the .tmp beside the old file), and state().footprint matches the disk;
 --  * per-block write volume (4 sides of distinct content); an equal side reuses the retired object (no write);
 --  * the stray sweep deletes unheld rim_* files in the pool folder only;
---  * the write window: past WRITE_CAP_BYTES in WRITE_WINDOW_MS the queued sides wait (no governor try), then build.
+--  * the write window: past WRITE_CAP_BYTES in WRITE_WINDOW_MS a side due to write waits (no governor try; its read /
+--    plan / bounds units already ran), then builds.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
 local C = dofile(dir .. '/rimtest_common.lua')
@@ -71,12 +72,13 @@ for k = 1, 50 do
   renderOn = (k % 5 ~= 0)
   local w0 = R.state().written
   local g = R.onInstall(info(2048 + k, -1024 + k, k))
-  for _ = 1, 6 do
-    pump(1)
+  local function probe()
     local b = C.dirBytes(POOL)
     if b > peak then peak = b end
     if R.state().footprint ~= b then agree = false end
   end
+  C.sides(R, free, 4, probe)
+  for _ = 1, 2 do pump(1); probe() end      -- (the retired deletes)
   if k == 1 then perBlock = R.state().written - w0 end
   R.onAnchor(g, k + 100)
   if k % 7 == 0 then R.onAnchor(nil) end
@@ -93,16 +95,16 @@ print(string.format('measured: N=2048 template %d B, per block %d B, peak footpr
 -- an equal block reinstalled (another anchor position): its sides reuse the retired objects, nothing written
 renderOn = true
 clock = clock + R.WRITE_WINDOW_MS + 1
-R.onInstall(info(5000)); pump(6)
+R.onInstall(info(5000)); C.sides(R, free, 4); pump(2)
 local w0, ids = R.state().written, {}
 for _, o in ipairs(S.liveOf('TSStatic')) do ids[o.id] = true end
-R.onInstall(info(5000, 512)); pump(6)
+R.onInstall(info(5000, 512)); C.sides(R, free, 4); pump(2)
 local same = true
 for _, o in ipairs(S.liveOf('TSStatic')) do if not ids[o.id] or o.pos.x ~= 512 or o.hidden then same = false end end
 T.check(R.state().written == w0 and live() == 4 and same and R.state().retired == 0 and not R._rimPending,
   'equal content: retired objects reused at the new position, shown, no write')
 T.check(R.state().reused >= 4, 'reuse counted')
-R.onInstall(info(5001)); pump(6)
+R.onInstall(info(5001)); C.sides(R, free, 4); pump(2)
 T.check(R.state().written == w0 + 4 * TPL and live() == 4, 'changed content: written again')
 
 -- the stray sweep: unheld rim_* in the pool folder go; held files, other names and other folders stay
@@ -135,7 +137,8 @@ local k, maxWin = 0, 0
 repeat
   k = k + 1
   R.onInstall(info(6000 + k))
-  for _ = 1, 6 do R.step(gov); maxWin = math.max(maxWin, R.state().windowBytes) end
+  C.sides(R, gov, 4, function() maxWin = math.max(maxWin, R.state().windowBytes) end)
+  for _ = 1, 2 do R.step(gov) end
 until R.state().deferring or k > 40
 local st = R.state()
 T.check(st.writes == cap and st.deferring and st.cur.queued == 4 * k - cap,
@@ -145,7 +148,7 @@ local t0 = tries
 for _ = 1, 200 do R.step(gov) end
 T.check(tries == t0 and R.state().writes == cap and R._rimPending, 'deferred: 200 frames, no unit, still pending')
 clock = clock + R.WRITE_WINDOW_MS
-for _ = 1, 6 do R.step(gov) end
+C.sides(R, gov, 4)
 st = R.state()
 T.check(not st.deferring and st.cur.queued == 0 and live() == 4 and not R._rimPending,
   'window passed: the deferred sides built, none dropped')

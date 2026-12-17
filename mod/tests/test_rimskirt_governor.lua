@@ -3,7 +3,11 @@
 -- gov:beginFrame(<other queues> or M._rimPending); the rim's step is admitted with Gov:try('rim') and charged once.
 --  * negative control: demand false (the pre-fix expression) -> the governor never grants a budget: the rim never builds;
 --  * flag OFF / nothing pending: step does no work, charges nothing, asks nothing;
---  * pending: sides complete in a bounded number of frames, one 'rim' charge per frame at most.
+--  * pending: sides complete in a bounded number of frames, one 'rim' charge per frame at most, one charge per unit
+--    (R.templateUnits + R.sideUnits: a side is several units since the tq566 split);
+--  * modeled unit costs (the in-game rates of tq566 s5, N = 1024: column read 4.37 ms / 1024 rows, row read 0.09 ms,
+--    plan 3.27 ms / 1024 slots, bounds ~1 ms a pass of 8200 vertices, parts 0.3 ms, write p95 1.9 ms, register 2 ms
+--    assumed): at N = 1024 and 2048 every charged unit stays <= 4.5 ms, while one whole column side would cost > 4.5.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
 local C = dofile(dir .. '/rimtest_common.lua')
@@ -22,11 +26,11 @@ governor.PRIOR.rim = governor.PRIOR.rim or 4.0
 local N = 512
 local TS = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 C.writeTer(TS, N, function(i, j) return 2000 + i + j end)
+local now = 0
 R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
-  open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
+  now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
 local INFO = { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = 2048, session = 's1', aid = 1 }
 
-local now = 0
 -- one core frame: beginFrame(demand) then at most the rim's step; returns the governor's try / charge counts for 'rim'
 local function newGov()
   local g = governor.new({ clock = function() return now end })
@@ -76,9 +80,11 @@ do
     if frame(g, R._rimPending) then built = built + 1 end
     perFrame[#perFrame + 1] = #g.charges - before
   end
+  local units = R.templateUnits(N)
+  for _, side in ipairs(R.SIDES) do units = units + R.sideUnits(N, side) end
   T.check(not R._rimPending and R.state().cur.queued == 0, 'all sides built within 400 frames (took ' .. frames .. ')')
-  T.check(built == 4 and #S.liveOf('TSStatic') == 4, 'four sides built, four TSStatics')
-  T.check(#g.charges == 4, 'charged once per side as rim (' .. #g.charges .. ')')
+  T.check(built == units and #S.liveOf('TSStatic') == 4, 'four sides built in ' .. built .. ' units, four TSStatics')
+  T.check(#g.charges == units, 'charged once per unit as rim (' .. #g.charges .. ' of ' .. units .. ')')
   local mx = 0
   for _, n in ipairs(perFrame) do if n > mx then mx = n end end
   T.check(mx == 1, 'at most one rim charge in a frame')
@@ -97,7 +103,66 @@ do
   local frames = 0
   while R._rimPending and frames < 400 do frames = frames + 1; frame(g, R._rimPending) end
   T.check(not R._rimPending and R.state().retired == 0 and #S.liveOf('TSStatic') == 4, 'reinstall completes, retired deleted (' .. frames .. ' frames)')
-  T.check(#g.charges == 4, 'reinstall: four rim charges')
+  local units = 0
+  for _, side in ipairs(R.SIDES) do units = units + R.sideUnits(N, side) end
+  T.check(#g.charges == units, 'reinstall: one rim charge per unit, template kept (' .. #g.charges .. ')')
+end
+
+-- modeled unit costs: the module's pure parts wrapped to advance the shared clock by the in-game rates (tq566 s5)
+do
+  local orig = {}
+  for _, k in ipairs({ 'readTerLines', 'planSide', '_lohi', '_radius2', 'patchParts', '_replace' }) do orig[k] = R[k] end
+  local realCreate = createObject
+  local RATE = { row = 0.09, colRow = 4.37 / 1024, slot = 3.27 / 1024, vert = 1.0 / 8200, parts = 0.3, write = 1.9,
+    register = 2.0 }
+  R.readTerLines = function(path, n, side, open, j0, j1, hq, mat)
+    local a, b = orig.readTerLines(path, n, side, open, j0, j1, hq, mat)
+    now = now + (R.lines(side, n) == 'row' and RATE.row or ((j1 or n) - (j0 or 0)) * RATE.colRow)
+    return a, b
+  end
+  R.planSide = function(p, hq, mat, pos, nrm, vmap, s0, s1)
+    now = now + ((s1 or p.N) - (s0 or 0)) * RATE.slot
+    return orig.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
+  end
+  R._lohi = function(pos, k0, k1, lo, hi) now = now + (k1 - k0) * RATE.vert; return orig._lohi(pos, k0, k1, lo, hi) end
+  R._radius2 = function(pos, k0, k1, c, mr) now = now + (k1 - k0) * RATE.vert; return orig._radius2(pos, k0, k1, c, mr) end
+  R.patchParts = function(...) now = now + RATE.parts; return orig.patchParts(...) end
+  R._replace = function(...) now = now + RATE.write; return orig._replace(...) end
+  createObject = function(cls, ...)
+    if cls == 'TSStatic' then now = now + RATE.register end
+    return realCreate(cls, ...)
+  end
+  for _, n in ipairs({ 1024, 2048 }) do
+    R.clear(true)
+    local ter = '/temp/beamngEarth/s1/hm_1_0_0_' .. n .. '.ter'
+    C.writeTer(ter, n, function(i, j) return 2000 + ((i * 7 + j * 3) % 900) end)
+    local info = { terPath = ter, N = n, sq = 1, x0 = -n / 2, y0 = -n / 2, zBase = -20, maxH = 2048, session = 's1', aid = 1 }
+    local g = newGov()
+    local ms = {}
+    local charge = g.charge
+    g.charge = function(self, kind, v, lane)
+      if kind == 'rim' then ms[#ms + 1] = { v = v, unit = R.state().lastUnit, side = R.state().cur and R.state().cur.building } end
+      return charge(self, kind, v, lane)
+    end
+    -- the whole-side negative control: one column side at the old one-unit granularity
+    local wholeE = RATE.colRow * n + RATE.slot * n + 2 * (4 * R.quadCount(n)) * RATE.vert + RATE.parts + RATE.write
+      + RATE.register
+    R.onInstall(info)
+    local frames = 0
+    while R._rimPending and frames < 3000 do frames = frames + 1; frame(g, R._rimPending) end
+    local units, mx, mxUnit = R.templateUnits(n), 0, ''
+    for _, side in ipairs(R.SIDES) do units = units + R.sideUnits(n, side) end
+    for _, c in ipairs(ms) do if c.v > mx then mx, mxUnit = c.v, c.unit end end
+    T.check(not R._rimPending and #S.liveOf('TSStatic') == 4, n .. ': built under the real governor (' .. frames .. ' frames)')
+    T.check(#ms == units, n .. ': one charge per unit (' .. #ms .. ' of ' .. units .. ')')
+    T.check(mx <= 4.5, string.format('%d: every modeled unit <= 4.5 ms (max %.2f, %s)', n, mx, tostring(mxUnit)))
+    T.check(wholeE > 4.5, string.format('%d: negative control, one whole column side modeled %.1f ms', n, wholeE))
+    T.check(g.est.rim and g.est.rim <= 4.5, string.format('%d: learned rim estimate %.2f ms', n, g.est.rim or -1))
+    print(string.format('modeled N=%d: %d units, max %.2f ms (%s), whole E side %.1f ms, est %.2f, %d frames', n, #ms,
+      mx, tostring(mxUnit), wholeE, g.est.rim or -1, frames))
+  end
+  for k, f in pairs(orig) do R[k] = f end
+  createObject = realCreate
 end
 
 R.clear(true)

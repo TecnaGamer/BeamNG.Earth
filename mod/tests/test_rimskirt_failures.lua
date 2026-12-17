@@ -55,8 +55,10 @@ do
   end
   R.onInstall(info(3000))
   local seen = {}
-  for _ = 1, 6 do R.step(free); seen[#seen + 1] = visible() end
-  T.check(table.concat(seen, ',') == '0,0,0,0,0,0', 'failed 2nd .ter open: no side ever visible (' .. table.concat(seen, ',') .. ')')
+  C.sides(R, free, 4, function() seen[#seen + 1] = visible() end)
+  local anyVis = false
+  for _, v in ipairs(seen) do if v ~= 0 then anyVis = true end end
+  T.check(#seen > 0 and not anyVis, 'failed 2nd .ter open: no side ever visible (' .. table.concat(seen, ',') .. ')')
   local st = R.state()
   T.check(st.cur == nil and live() == 0 and st.holders == 0 and not R._rimPending and st.abandoned == 1,
     'the generation abandoned: no object, no holder, nothing pending')
@@ -64,12 +66,15 @@ do
   open = C.vopen
   R.onInstall(info(3001))
   seen = {}
-  for _ = 1, 4 do R.step(free); seen[#seen + 1] = visible() end
+  local early = 0         -- (visible objects at any unit before the last side finished)
+  local function watch() if R.state().cur and R.state().cur.queued > 0 then early = math.max(early, visible()) end end
+  for _ = 1, 4 do C.sides(R, free, 1, watch); seen[#seen + 1] = visible() end
+  T.check(early == 0, 'complete generation: nothing visible at any unit before the last side')
   T.check(table.concat(seen, ',') == '0,0,0,4', 'complete generation: 0,0,0 then all 4 at once (' .. table.concat(seen, ',') .. ')')
   -- reinstall with equal content but render shown: reused sides stay hidden until the generation completes
   R.onInstall(info(3001, { x0 = 0 }))
   seen = {}
-  for _ = 1, 4 do R.step(free); seen[#seen + 1] = visible() end
+  for _ = 1, 4 do C.sides(R, free, 1, watch); seen[#seen + 1] = visible() end
   T.check(R.state().reused >= 2 and seen[1] == 0 and seen[3] == 0 and seen[4] == 4, 'reused sides hidden until complete ('
     .. table.concat(seen, ',') .. ')')
 end
@@ -81,7 +86,7 @@ do
   C.writeTer(HT, N, function(i, j) return 2000 + i end,
     function(i, j) return (j <= 1 or j == N - 1 or i == 0 or i == N - 1) and 255 or 3 end)   -- S material line holed
   R.onInstall(info(2048, { terPath = HT }))
-  for _ = 1, 4 do R.step(free) end
+  C.sides(R, free, 4)
   local st = R.state()
   T.check(st.cur and st.cur.done and st.cur.sides.S == false and live() == 3 and visible() == 3 and st.abandoned == 0,
     'all-hole S side: empty, not a failure; the other 3 shown')
@@ -94,10 +99,10 @@ do
   R.WRITE_CAP_BYTES = 2 * TPL
   R.onInstall(info(4000))
   local maxVis = 0
-  for _ = 1, 10 do R.step(free); maxVis = math.max(maxVis, visible()) end
+  C.sides(R, free, 4, function() maxVis = math.max(maxVis, visible()) end)
   T.check(R.state().deferring and maxVis == 0 and R.state().cur.queued == 2, 'window full after 2 sides: none visible')
   clock = clock + R.WRITE_WINDOW_MS + 1
-  for _ = 1, 4 do R.step(free) end
+  C.sides(R, free, 4)
   T.check(visible() == 4 and R.state().cur.done, 'window passed: all 4 shown together')
   R.WRITE_CAP_BYTES = cap0
 end
@@ -110,7 +115,7 @@ do
   local realAdd = mg.addObject
   mg.addObject = function(self, o) adds = adds + 1; if adds == 2 then error('addObject boom') end; return realAdd(self, o) end
   R.onInstall(info(5000))
-  for _ = 1, 4 do R.step(free) end
+  C.sides(R, free, 4)
   T.check(live() == 0 and R.state().holders == 0 and R.state().cur == nil, 'addObject raised: no unrecorded object left')
   R.clear(true)
   T.check(live() == 0 and R.state().holders == 0, 'after clear(true): no surviving TSStatic, no holder')
@@ -120,11 +125,11 @@ end
 -- P2-2: a retired object's delete raises: kept retired, its path held, not reused as a free path
 do
   fresh()
-  R.onInstall(info(5100)); for _ = 1, 4 do R.step(free) end
+  R.onInstall(info(5100)); C.sides(R, free, 4)
   local victim = S.liveOf('TSStatic')[1]
   local realDel = victim.delete
   victim.delete = function() error('delete boom') end
-  R.onInstall(info(5101)); for _ = 1, 5 do R.step(free) end
+  R.onInstall(info(5101)); C.sides(R, free, 4); R.step(free)
   local st = R.state()
   T.check(st.retired == 1 and S.objects[victim.id] ~= nil and st.deleteFails >= 1, 'failed delete: entry kept retired')
   local heldByVictim = false
@@ -145,7 +150,7 @@ do
   fresh()
   local realRename = FS.renameFile
   FS.renameFile = function() return -1 end
-  for k = 1, 4 do R.onInstall(info(6000 + k)); R.step(free) end
+  for k = 1, 4 do R.onInstall(info(6000 + k)); C.sides(R, free, 1) end
   local st = R.state()
   T.check(st.windowBytes == 4 * TPL and st.failedWrites == 4 and st.writes == 0,
     'refused renames counted: ' .. st.windowBytes .. ' B in the window (4 x ' .. TPL .. ')')
@@ -182,7 +187,7 @@ do
   R.MAX_POOL_BYTES = 4 * TPL
   T.check(R.sweepPool() == 0 and FS:fileExists(LEFT), 'sweep: the undeletable leftover is not counted as deleted')
   T.check(R.state().leftover == 3 * TPL and R.state().footprint == 3 * TPL, 'its bytes stay in the footprint')
-  R.onInstall(info(7000)); for _ = 1, 4 do R.step(free) end
+  R.onInstall(info(7000)); C.sides(R, free, 4)
   T.check(R.state().refused >= 1 and R.state().writes == 0 and live() == 0, 'a write past the bound refused')
   -- the sweep that fails to list: the pool's own names still checked
   local realFind = FS.findFiles

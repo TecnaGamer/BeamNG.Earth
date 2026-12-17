@@ -224,10 +224,15 @@ local refused = { try = function() return false end, charge = function() error('
 T.check(R.step(refused) == false and R.state().cur.queued == 4, 'refused unit: nothing built')
 local charged = {}
 local gov = { try = function() return true end, charge = function(_, k, ms) charged[#charged + 1] = { k, ms } end }
-for _ = 1, 4 do R.step(gov) end
+local function drain(g) local k = 0; while R._rimPending and k < 1000 do R.step(g); k = k + 1 end; return k end
+drain(gov)
 local st = R.state()
-T.check(st.cur.queued == 0 and not R._rimPending and pend[#pend] == false, 'four pieces, then idle')
-T.check(#charged == 4 and charged[1][1] == 'rim', 'each piece charged as rim')
+T.check(st.cur.queued == 0 and not R._rimPending and pend[#pend] == false, 'four sides, then idle')
+local want = R.templateUnits(N)
+for _, side in ipairs(R.SIDES) do want = want + R.sideUnits(N, side) end
+local allRim = true
+for _, c in ipairs(charged) do if c[1] ~= 'rim' then allRim = false end end
+T.check(#charged == want and allRim, 'each unit charged once as rim (' .. #charged .. ' of ' .. want .. ')')
 local statics = S.liveOf('TSStatic')
 T.check(#statics == 4, 'four TSStatics')
 local fieldsOk = true
@@ -250,7 +255,7 @@ info2.maxH = MAXH * 2
 local g2 = R.onInstall(info2)
 T.check(g2 == g1 + 1 and R.state().retired == 4 and not R.state().shown, 'reinstall: old retired, not shown')
 for _, o in ipairs(S.liveOf('TSStatic')) do T.check(o.hidden, 'retired hidden') end
-for _ = 1, 4 do R.step(gov) end
+drain(gov)
 local reused = false
 for _, o in ipairs(S.liveOf('TSStatic')) do
   if R.state().cur and o.name:find('^bngEarthRim_' .. g2) and firstPaths[o.fields.shapeName] then reused = true end

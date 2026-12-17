@@ -88,6 +88,27 @@ function C.writeTer(vp, N, hfn, mfn)
   f:close()
 end
 
+-- Step R (rimskirt) with gov until n more sides of the current generation finished (a side is several governed units
+-- since the tq566 split), the generation is complete, gone (abandoned / replaced) or deferring (a step that ran nothing
+-- while the write window is full), or limit steps passed. onStep() after every step. Returns (sides finished, steps).
+function C.sides(R, gov, n, onStep, limit)
+  local done, steps = 0, 0
+  limit = limit or 5000
+  while done < n and steps < limit do
+    local st = R.state()
+    if not st.cur or st.cur.queued == 0 or not R._rimPending then break end
+    local q, gen = st.cur.queued, st.cur.gen
+    local ran = R.step(gov)
+    steps = steps + 1
+    if onStep then onStep() end
+    local s2 = R.state()
+    if not s2.cur or s2.cur.gen ~= gen then break end
+    if s2.cur.queued < q then done = done + 1 end
+    if not ran and s2.deferring then break end
+  end
+  return done, steps
+end
+
 function C.cleanup()
   for _, p in pairs(real) do os.remove(p); os.remove(p .. '.tmp') end
 end

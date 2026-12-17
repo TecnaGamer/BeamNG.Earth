@@ -107,8 +107,9 @@ M.LANE_GRACE_MS = 4.0      -- ... a mid lane this far ahead of its share still r
 -- (scaled from 256 by the shape's share, ~3.9).
 -- 'retex' (far_retex: a material's colorMap switched, flush + reload, the new texture loaded) is not
 -- measured yet: a guess between a material (0.3) and a textured import (4).
--- 'rim' (rimskirt.lua: one side of the terrain rim skirt, a template .cdae patched, written and its TSStatic made) ~4 ms, a
--- guess until timed in game.
+-- 'rim' (rimskirt.lua: one unit of a terrain rim skirt side: a .ter read part, a plan part, a bounds pass, or the write +
+-- TSStatic; tq566 split, since one whole side measured p95 18.7 ms in game); 4.0 until the split units are timed in game
+-- (rimcheck s5): then the measured p95.
 -- 'roadChunk' (roads.lua: one DecalRoad of <= 100 nodes, insertNodeNoRegen + regenerate) ~0.45 ms in
 -- probe P3; 'roadDelete' 0.02-0.04 ms (P3); 'roadWalk' (a road tile's sidewalk TSStatic, a .cdae like a far tile) ~3 ms, a guess.
 -- 'fuel' (gasstations.lua: one station, ~12-30 TSStatics of cached West Coast shapes + its areas) ~3 ms, a guess until

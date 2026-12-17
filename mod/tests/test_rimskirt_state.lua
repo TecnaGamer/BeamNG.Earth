@@ -53,12 +53,13 @@ init()
 local function info(aid, maxH) return { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = maxH or 2048, session = 's1', aid = aid or 1 } end
 local free = { try = function() return true end, charge = function() end }
 local function pump(n) for _ = 1, n or 1 do R.step(free) end end
+local function sides(n) C.sides(R, free, n) end
 local function live() return #S.liveOf('TSStatic') end
 
 -- rim-local counter: starts from the module's own count, +1 per onInstall (accepted or not), never core's numbers
 local g1 = R.onInstall(info(1))
 T.check(g1 == 1, 'first generation is 1')
-pump(4)
+sides(4)
 T.check(live() == 4 and R.state().cur.gen == g1, 'g1 fully built')
 local g2 = R.onInstall(info(1))
 T.check(g2 == g1 + 1, 'counter +1')
@@ -68,12 +69,12 @@ T.check(R.state().cur == nil and live() == 0 and not R._rimPending, 'rejected in
 
 -- a successful rollback is a new generation; the abandoned generation's queued / partial sides are cancelled + deleted
 local a = R.onInstall(info(2))
-pump(2)                                            -- g(a): S and N built, W / E queued
+sides(2)                                           -- g(a): S and N built, W / E queued
 T.check(live() == 2 and R.state().cur.queued == 2, 'partial generation: 2 built, 2 queued')
 local b = R.onInstall(info(3))                      -- rollback installs a new generation
 T.check(b == a + 1 and R.state().cur.queued == 4 and R.state().cur.gen == b, 'rollback: new generation, fresh queue')
 T.check(R.state().retired == 2, 'partial sides of the abandoned generation retired')
-pump(5)                                            -- 4 sides, then the delete unit
+sides(4); pump(1)                                  -- 4 sides, then the delete unit
 T.check(R.state().retired == 0 and live() == 4 and R.state().cur.aid == 3, 'abandoned partial deleted once the new one stands')
 -- the abandoned generation can no longer claim the rim
 R.onAnchor(a, 9)
@@ -81,7 +82,7 @@ T.check(R.state().cur == nil and live() == 0, 'onAnchor(abandoned gen) clears')
 
 -- failed rollback that stands: core calls onAnchor with the generation still installed; the rim keeps, same counter
 local c = R.onInstall(info(4))
-pump(4)
+sides(4)
 local genBefore = R.state().gen
 R.onAnchor(c, 5)
 T.check(R.state().cur.gen == c and R.state().cur.aid == 5 and R.state().gen == genBefore and live() == 4,
@@ -98,8 +99,8 @@ T.check(R.state().cur == nil and live() == 0, 'onAnchor(gen) with no rim stays e
 
 -- any loadBlock failure clears the rim (built, partial, queued; also with a retired generation pending)
 for _, steps in ipairs({ 0, 1, 4 }) do
-  R.onInstall(info(1)); pump(steps)
-  if steps == 4 then R.onInstall(info(1)); pump(1) end    -- retired old + partial new
+  R.onInstall(info(1)); sides(steps)
+  if steps == 4 then R.onInstall(info(1)); sides(1) end    -- retired old + partial new
   R.onLoadFail()
   T.check(R.state().cur == nil and R.state().retired == 0 and live() == 0 and not R._rimPending,
     'onLoadFail clears (steps ' .. steps .. ')')
@@ -108,14 +109,14 @@ end
 local d = R.onInstall(info(7))
 T.check(d == R.state().gen and R.state().cur.queued == 4, 'install after failure starts a fresh queue')
 -- a failure after a failed-rollback-kept onAnchor, in sequence
-pump(4); R.onAnchor(d, 8); R.onLoadFail()
+sides(4); R.onAnchor(d, 8); R.onLoadFail()
 T.check(R.state().cur == nil and live() == 0, 'onAnchor then onLoadFail clears')
 
 -- reinstall while render is off: retired objects wait until the new one is shown
 R.clear(true)
 renderOn = false
-local e1 = R.onInstall(info(1)); pump(4)
-local e2 = R.onInstall(info(1, 4096)); pump(4)        -- (other content: an equal side would reuse, test_rimskirt_cap)
+local e1 = R.onInstall(info(1)); sides(4)
+local e2 = R.onInstall(info(1, 4096)); sides(4)        -- (other content: an equal side would reuse, test_rimskirt_cap)
 T.check(R.state().retired == 4 and live() == 8 and not R._rimPending, 'not shown: retired kept, no pending work')
 R.setShown(true)
 T.check(R._rimPending, 'shown: retired delete is pending work')

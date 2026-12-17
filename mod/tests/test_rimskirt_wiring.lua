@@ -136,7 +136,8 @@ T.check(#log_ == n, 'off again: nothing reaches the module')
 package.loaded['beamngEarth/rimskirt'] = nil
 
 -- the real governor, fake clock: 'rim' has its prior; a unit runs with demand, none without (negative control)
-T.check(governor.PRIOR.rim == 4.0, 'governor PRIOR rim = 4.0')
+T.check(type(governor.PRIOR.rim) == 'number' and governor.PRIOR.rim > 0 and governor.PRIOR.rim <= 5,
+  'governor PRIOR rim set, at most 5 ms (the split units, tq566)')
 -- (core: gov:beginFrame(... or M._rimPending); the step charges 'rim' through gov:try / gov:charge, rimskirt.runUnit)
 local function frames(demand, k)
   local now = 0
