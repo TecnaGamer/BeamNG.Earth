@@ -364,8 +364,12 @@ def _relations(net, i):
         return []
     import linenet
     out = []
-    for j, hits, ends in linenet.geometry(net, i):
-        out.extend((j,) + r_ for r_ in _pair_from(net, i, j, hits, ends))
+    geo = linenet.geometry(net, i)
+    # (the end crossings of all of i's pairs at once: one numpy pass, not one per end)
+    near = iter(_end_crossings_many(net, [(j, se, i) if swap else (i, se, j)
+                                          for j, _hits, ends in geo for swap, se, _so, _q in ends]))
+    for j, hits, ends in geo:
+        out.extend((j,) + r_ for r_ in _pair_from(net, i, j, hits, ends, [next(near) for _ in ends]))
     return out
 
 
@@ -634,6 +638,16 @@ def _coincide(net, e, se, o):
     return bool((dnp.hypot(pe[:, None, 0] - po[None, :, 0], pe[:, None, 1] - po[None, :, 1]) <= NODE_EPS_M).any())
 
 
+def _node_s(net, i, x, y):
+    """Arc length along member i's line of the point nearest the map node (x, y) it holds: kept on net, a node of
+    several members is projected onto each of them once, not once for every pair of them (_joins)."""
+    memo = net.__dict__.setdefault("_node_s", {})
+    k = (i, x, y)
+    if k not in memo:
+        memo[k] = float(proj(net.lines[i], net.s[i], np.array([x, y], np.float64))[0])
+    return memo[k]
+
+
 def _joins(net, i, j, ends):
     """[(s on i, s on j)]: where the map's node graph joins members i and j, at any levels:
     - at each map node both hold (Member.nodes), where their lines meet by it (_meet, within NODE_M of where each
@@ -650,8 +664,7 @@ def _joins(net, i, j, ends):
             on_j.setdefault(c, []).append((x, y))
         for c, x, y in mi.node_xy:
             for xj, yj in on_j.get(c, ()):
-                si0 = float(proj(net.lines[i], net.s[i], np.array([x, y], np.float64))[0])
-                sj0 = float(proj(net.lines[j], net.s[j], np.array([xj, yj], np.float64))[0])
+                si0, sj0 = _node_s(net, i, x, y), _node_s(net, j, xj, yj)
                 # (where an end of either lies on the other by the node, there: Perth's two short ways place their
                 # node 3.3 m apart, the nearest approach of their lines beside the end where they meet)
                 by_end = [(max(abs(a - si0), abs(b - sj0)), a, b) for a, b in
@@ -715,26 +728,81 @@ def _pair_geometry(net, i, j):
     return hits, ends
 
 
-def _end_crossings(net, e, se, o):
-    """[(s on e, s on o, q)]: where member e's line, within CROSS_END_M + JOIN_M of its end at se, crosses member o's
-    line through (the crossings so near an end that _pair_geometry's hits leave them to the end's contact); not where
-    either line only touches the other with an end."""
-    s, L = net.s[e], float(net.L[e])
+def _end_crossings_many(net, queries):
+    """[[(s on e, s on o, q)] for (e, se, o) in queries]: where member e's line, within CROSS_END_M + JOIN_M of its end at
+    se, crosses member o's line through (the crossings so near an end that _pair_geometry's hits leave them to the end's
+    contact); not where either line only touches the other with an end. The segment tests of all the queries in one
+    numpy pass (_seg_hits_many)."""
     reach = CROSS_END_M + JOIN_M
-    k = np.flatnonzero((s >= se - reach) & (s <= se + reach))
-    if not len(k):
-        k = np.array([0 if se <= L / 2 else len(s) - 1])
-    lo, hi = max(0, int(k.min()) - 1), min(len(s) - 1, int(k.max()) + 1)
+    wins, lines = [], []
+    for e, se, o in queries:
+        s, L = net.s[e], float(net.L[e])
+        k0 = int(np.searchsorted(s, se - reach, "left"))
+        k1 = int(np.searchsorted(s, se + reach, "right")) - 1       # (s only grows: the samples of the window)
+        if k0 > k1:
+            k0 = k1 = 0 if se <= L / 2 else len(s) - 1
+        lo, hi = max(0, k0 - 1), min(len(s) - 1, k1 + 1)
+        wins.append((lo, hi))
+        lines.append((net.lines[e][lo:hi + 1], net.lines[o]))
+    found = _seg_hits_many(lines)
     out = []
-    for a_i, b_j, ta, tb, q in _seg_hits(net.lines[e][lo:hi + 1], net.lines[o]):
-        sa = float(s[lo + a_i] + ta * (s[lo + a_i + 1] - s[lo + a_i]))
-        sb = float(net.s[o][b_j] + tb * (net.s[o][b_j + 1] - net.s[o][b_j]))
-        if min(sa, L - sa) > NODE_EPS_M and min(sb, float(net.L[o]) - sb) > NODE_EPS_M:
-            out.append((sa, sb, np.asarray(q, np.float64)))
+    for (e, se, o), (lo, _hi), hit in zip(queries, wins, found):
+        s, L = net.s[e], float(net.L[e])
+        got = []
+        for a_i, b_j, ta, tb, q in hit:
+            sa = float(s[lo + a_i] + ta * (s[lo + a_i + 1] - s[lo + a_i]))
+            sb = float(net.s[o][b_j] + tb * (net.s[o][b_j + 1] - net.s[o][b_j]))
+            if min(sa, L - sa) > NODE_EPS_M and min(sb, float(net.L[o]) - sb) > NODE_EPS_M:
+                got.append((sa, sb, np.asarray(q, np.float64)))
+        out.append(got)
     return out
 
 
-def _pair_from(net, i, j, hits, ends):
+SEG_PAIRS_MAX = 4096
+
+
+def _seg_hits_many(pairs):
+    """[_seg_hits(a, b) for (a, b) in pairs]: every pair's segment pairs tested together (their boxes, then the
+    crossing: the same arithmetic per segment pair, so the same numbers; the pairs in each one's order). A pair of more
+    than SEG_PAIRS_MAX segment pairs is _seg_hits' own (its box preselection)."""
+    out = [[] for _ in pairs]
+    todo = []
+    for n, (a, b) in enumerate(pairs):
+        if len(a) < 2 or len(b) < 2:
+            continue
+        if (len(a) - 1) * (len(b) - 1) > SEG_PAIRS_MAX:
+            out[n] = _seg_hits(a, b)
+        else:
+            todo.append(n)
+    if not todo:
+        return out
+    na = np.array([len(pairs[n][0]) - 1 for n in todo], np.int64)
+    nb = np.array([len(pairs[n][1]) - 1 for n in todo], np.int64)
+    A = np.concatenate([pairs[n][0] for n in todo])
+    B = np.concatenate([pairs[n][1] for n in todo])
+    a0, b0 = np.cumsum(na + 1) - (na + 1), np.cumsum(nb + 1) - (nb + 1)      # (each line's first point in A, in B)
+    cnt = na * nb
+    q = np.repeat(np.arange(len(todo)), cnt)
+    w = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    ii, jj = w // nb[q], w % nb[q]
+    pa, pb = a0[q] + ii, b0[q] + jj                              # (the segment's first point in A, in B)
+    lo_a, hi_a = np.minimum(A[pa], A[pa + 1]), np.maximum(A[pa], A[pa + 1])
+    lo_b, hi_b = np.minimum(B[pb], B[pb + 1]), np.maximum(B[pb], B[pb + 1])
+    keep = np.flatnonzero(((lo_a <= hi_b) & (hi_a >= lo_b)).all(1))
+    q, ii, jj, pa, pb = q[keep], ii[keep], jj[keep], pa[keep], pb[keep]
+    p, R = A[pa], A[pa + 1] - A[pa]
+    S, D = B[pb + 1] - B[pb], B[pb] - p
+    den = R[:, 0] * S[:, 1] - R[:, 1] * S[:, 0]
+    ok = np.abs(den) > 1e-12
+    den = np.where(ok, den, 1.0)
+    ta = (D[:, 0] * S[:, 1] - D[:, 1] * S[:, 0]) / den
+    tb = (D[:, 0] * R[:, 1] - D[:, 1] * R[:, 0]) / den
+    for k in np.flatnonzero(ok & (ta >= 0.0) & (ta <= 1.0) & (tb >= 0.0) & (tb <= 1.0)).tolist():
+        out[todo[q[k]]].append((int(ii[k]), int(jj[k]), float(ta[k]), float(tb[k]), p[k] + ta[k] * R[k]))
+    return out
+
+
+def _pair_from(net, i, j, hits, ends, crossings=None):
     """_pair_relations from the pair's geometry (_pair_geometry's): the joins of the map's node graph (_joins), and the
     contacts that are no join, each away from a join (NODE_M along both):
     - "cross": the two lines cross through each other in plan (hits; by an end, _end_crossings);
@@ -754,9 +822,10 @@ def _pair_from(net, i, j, hits, ends):
                 or any(r_[1] != "join" and abs(r_[2] - si) < 1.0 and abs(r_[3] - sj) < 1.0 for r_ in out))
 
     near = []
-    for swap, se, so, _q in ends:
-        e, o = (j, i) if swap else (i, j)
-        for se_, so_, q in _end_crossings(net, e, se, o):
+    if crossings is None:
+        crossings = _end_crossings_many(net, [(j, se, i) if swap else (i, se, j) for swap, se, _so, _q in ends])
+    for (swap, _se, _so, _q), got in zip(ends, crossings):
+        for se_, so_, q in got:
             near.append(((so_, se_) if swap else (se_, so_)) + (q,))
     for si, sj, q in list(hits) + near:
         if not taken(si, sj):
