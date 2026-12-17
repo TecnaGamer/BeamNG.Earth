@@ -18,10 +18,10 @@ outside); rimskirt.lua writes each quad's corners so that this order is CCW seen
 The placeholder colours are (k % 251, (k // 251) % 251, 128, 255) for template vertex k (no two alike), so the
 colours blob through vmap identifies itself like the verts blob. The placeholder positions are non-integral, so every
 scalar rimskirt.lua patches (shape radius, tubeRadius, centre[3], bounds[6]; the mesh's bounds[6], centre[3], radius)
-is packed as a 5-byte msgpack float32 (0xca): cdae._pack writes an
-integral float as an int, whose width would differ. The sidecar rim_<N>.json lists the byte offset of each such tag,
-the verts, colors and norms blobs, and vmap: for template vertex 4*q + corner, the vertex index the file stores it at (the
-encoder renumbers vertices by first use, cdae._mesh_data).
+is packed as a 5-byte msgpack float32 (0xca): cdae._pack writes an integral float as an int, whose width would differ.
+The sidecar rim_<N>.json lists the byte offset of each such tag, the verts, colors and norms blobs, and vmap: for
+template vertex 4*q + corner, the vertex index the file stores it at (the encoder renumbers vertices by first use,
+cdae._mesh_data).
 
   python3 tools/make_rim_template.py            write all three (+ sidecars) and check each
   python3 tools/make_rim_template.py --check    only check the committed files (decode, offsets, round trip)

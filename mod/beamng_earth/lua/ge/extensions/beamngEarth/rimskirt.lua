@@ -5,9 +5,9 @@
 -- Each side is a copy of a prebuilt template (tools/make_rim_template.py: rim_<N>.cdae + rim_<N>.json) with its
 -- vertices, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
 -- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
--- mean ground colour at the outer edge, the curtain 15 % darker; roads a neutral grey (see M.sideColour). Per slot along a side: the ring square
--- (horizontal, its inner heights carried flat to the block's outer edge, inset INSET m), a curtain down to
--- zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E. A slot whose neighbouring
+-- mean ground colour at the outer edge, the curtain 15 % darker; roads a neutral grey (see M.sideColour).
+-- Per slot along a side: the ring square (horizontal, its inner heights carried flat to the block's outer edge, inset
+-- INSET m), a curtain down to zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E. A slot whose neighbouring
 -- real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to S/N), collapse to one point.
 --
 -- Collision: none ever. collisionType None (a None TSStatic never collides: probe 2026-12-17), and nothing here calls
@@ -943,8 +943,8 @@ local function range(n, k, i) return floor(n * i / k), floor(n * (i + 1) / k) en
 
 -- The prepared template for N, loaded inside a side's coroutine (validated in pcall before any buffer exists), one
 -- governed unit each: the .cdae read ('tpl'), the sidecar read ('tplJson'), its decode ('tplDecode'), the header,
--- vmap and offsets ('tplHead'), then the three blobs' contents in CHECK_VERTS units ('tplCheck'; in game the read + decode in
--- one unit measured p95 6.4 / max 12.6 ms, 2026-12-17). nil when rejected (remembered: false).
+-- vmap and offsets ('tplHead'), then the three blobs' contents in CHECK_VERTS units ('tplCheck'; in game the read +
+-- decode in one unit measured p95 6.4 / max 12.6 ms, 2026-12-17). nil when rejected (remembered: false).
 local function decodeJson(text)
   local dec = ctx.decodeJson or rawget(_G, 'jsonDecode')
   assert(dec, 'no JSON decoder')
