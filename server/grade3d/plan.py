@@ -368,13 +368,13 @@ class _Program:
         return [(j, wa * w) for j, w in self.at_s(k)] + [(j, -wb * w) for j, w in self.at_s(a if t <= 0.5 else b)]
 
     def solve(self, cvec, bounds):
-        from .solve import highs
+        from .solve import highs, lp_of
         r, cc, v, bb = self.ub
         A = sp.csr_matrix((v, (r, cc)), shape=(len(bb), self.N))
         r, cc, v, be = self.eq
         E = sp.csr_matrix((v, (r, cc)), shape=(len(be), self.N)) if be else None
         self.A, self.b_ub, self.E, self.b_eq = A, np.asarray(bb, np.float64), E, (np.asarray(be) if be else None)
-        return highs(cvec, A_ub=A, b_ub=self.b_ub, A_eq=E, b_eq=self.b_eq, bounds=bounds)
+        return highs(lp_of(cvec, A_ub=A, b_ub=self.b_ub, A_eq=E, b_eq=self.b_eq, bounds=bounds))
 
     def bounds(self):
         return [(0.0, 0.0) if h else (0.0, None) for h in self.held] * 2 + [(None, None)] * (self.X - 2 * self.n)
@@ -426,8 +426,8 @@ def moves(network, samples, problem, pieces, lids=None, where=None, z=None):
     cvec = np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)]
     bounds = pr.bounds()
     res = pr.solve(cvec, bounds)
-    if res.status != 0:
-        raise NotSolved(_no_answer(network, pr, rows, short_rows, cvec, bounds, where, res.message))
+    if res.status != "Optimal":
+        raise NotSolved(_no_answer(network, pr, rows, short_rows, cvec, bounds, where, "HiGHS " + res.status))
     n = pr.n
     d = res.x[:n] - res.x[n:2 * n]
     node_move = {}
@@ -458,7 +458,7 @@ def _no_answer(network, pr, rows, short_rows, cvec, bounds, where, why):
     """What NotSolved says where the moves cannot make up the shortfalls: the program solved again with each
     shortfall's row let go at SLACK_COST a metre, the pairs it still leaves short (the rows that bind), and what is
     held in its reach."""
-    from .solve import highs
+    from .solve import highs, lp_of
     c = pr.c
     S = len(short_rows)
     A, E = pr.A, pr.E
@@ -466,9 +466,9 @@ def _no_answer(network, pr, rows, short_rows, cvec, bounds, where, why):
     A2 = sp.hstack([A, slack]).tocsr()
     E2 = sp.hstack([E, sp.csr_matrix((E.shape[0], S))]).tocsr() if E is not None else None
     c2 = np.r_[cvec, np.full(S, SLACK_COST * max(float(cvec.max()), 1.0))]
-    got = highs(c2, A_ub=A2, b_ub=pr.b_ub, A_eq=E2, b_eq=pr.b_eq, bounds=list(bounds) + [(0.0, None)] * S)
+    got = highs(lp_of(c2, A_ub=A2, b_ub=pr.b_ub, A_eq=E2, b_eq=pr.b_eq, bounds=list(bounds) + [(0.0, None)] * S))
     left = []
-    if got.status == 0:
+    if got.status == "Optimal":
         for r, (k, _side, a, _b, _t, short) in zip(got.x[len(cvec):], rows):
             if r > TOL_M:
                 left.append((float(r), short, k, a))
