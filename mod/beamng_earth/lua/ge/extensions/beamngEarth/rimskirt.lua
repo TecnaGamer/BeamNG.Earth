@@ -3,7 +3,9 @@
 -- shows through the gap at the block's edge.
 --
 -- Each side is a copy of a prebuilt template (tools/make_rim_template.py: rim_<N>.cdae + rim_<N>.json) with its
--- vertices, normals and bounds written in place: no mesh is built here. Per slot along a side: the ring square
+-- vertices, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
+-- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
+-- mean ground colour at the outer edge, the curtain 15 % darker; roads a neutral grey (see M.sideColour). Per slot along a side: the ring square
 -- (horizontal, its inner heights carried flat to the block's outer edge, inset INSET m), a curtain down to
 -- zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E. A slot whose neighbouring
 -- real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to S/N), collapse to one point.
@@ -14,8 +16,8 @@
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
 -- Disk: 8 pooled files in POOL_DIR (MAX_POOL_BYTES, WRITE_CAP_BYTES below); clear(true) (level end, setting off) and
 -- sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
--- that cannot be deleted stays counted in the bound. Volume: ~3.5 MB per block load at N = 2048 (4 sides), ~150 MB per
--- 8-minute drive over the same 8 files; footprint <= ~8 MB.
+-- that cannot be deleted stays counted in the bound. Volume: ~3.8 MB per block load at N = 2048 (4 sides), ~160 MB per
+-- 8-minute drive over the same 8 files; footprint <= ~8.6 MB.
 --
 -- Core wires it through init(ctx) and the event functions (onInstall / onAnchor / onLoadFail / setShown / step /
 -- clear); see M.init for the ctx fields.
@@ -34,7 +36,7 @@ M.SIDES = { 'S', 'N', 'W', 'E' }
 M.SIZES = { [512] = true, [1024] = true, [2048] = true }
 M.TEMPLATE_DIR = '/levels/beamng_earth/art/shapes/beamngEarth/rim/'
 M.POOL_DIR = '/temp/beamngEarth/rim/'
-M.COLOR = '0.36 0.32 0.25 1'  -- flat earth
+M.COLOR = '1 1 1 1'           -- baseColorFactor: the vertex colours carry the ground's colour
 -- The .ter a rim reads: /temp/beamngEarth/<session>/<name>, the session folder the install's own (info.session), the
 -- name the server's terrain grammar (earthd.py hm_stem + block_names: hm_<aid>_<cx>_<cy>_<serial>.ter) or core's rewet
 -- copy of one (_rewetBlock: <stem>_wet.ter).
@@ -42,7 +44,7 @@ M.TER_DIR = '/temp/beamngEarth/'
 M.TER_NAMES = { '^hm_%d+_%-?%d+_%-?%d+_%d+%.ter$', '^hm_%d+_%-?%d+_%-?%d+_%d+_wet%.ter$' }
 M._rimPending = false         -- cached: work waits (core's beginFrame demand; ctx.onPending mirrors it)
 -- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 8 fixed paths (4 sides x
--- a/b, overwritten in place), so its footprint is at most 8 files + one .tmp: 9 x 885,801 B at N = 2048 (~8 MB).
+-- a/b, overwritten in place), so its footprint is at most 8 files + one .tmp: 9 x 951,375 B at N = 2048 (~8.6 MB).
 -- MAX_POOL_BYTES is the enforced backstop (a write that would pass it is refused); the write rate is capped too: a side
 -- whose content equals the retired generation's same side reuses that object (no write), and past WRITE_CAP_BYTES in the
 -- last WRITE_WINDOW_MS the queued sides wait (deferred, never dropped; state().deferring).
@@ -91,6 +93,88 @@ function M.quadIndex(s, kind, N)
 end
 
 ------------------------------------------------------------------------------------------
+-- colour (pure, integers only: the bytes are the same on every host)
+
+-- The ground stand-in's aerial-photo tones per terrain material name, sRGB 0-255: a copy of server/l0roads.py
+-- GROUND_RGB (test_rimskirt_colour checks the two tables are equal). The terrain materials carry no colour of their
+-- own (the photo does; the detail textures are zero-mean), so this is the rim's colour source.
+M.GROUND_RGB = {
+  bngEarthGroundAsphalt = { 78, 78, 80 }, bngEarthGroundGrass = { 92, 106, 64 },
+  bngEarthGroundDusty = { 156, 141, 112 }, bngEarthGroundLoose = { 146, 136, 118 },
+  bngEarthGroundRock = { 122, 118, 110 }, bngEarthGroundSnow = { 232, 236, 240 },
+  bngEarthGroundMud = { 96, 88, 72 }, bngEarthGroundCobble = { 116, 110, 102 },
+  bngEarthGroundLawn = { 88, 112, 62 }, bngEarthGroundGolfRough = { 86, 108, 58 },
+  bngEarthGroundGolfFairway = { 96, 128, 66 }, bngEarthGroundGolfGreen = { 100, 136, 70 },
+  bngEarthGroundGolfBunker = { 214, 200, 160 }, bngEarthGroundBush = { 62, 70, 42 },
+  beamngEarthDirt = { 126, 118, 102 },
+}
+-- Terrain materials GROUND_RGB has no entry for, by the material they look like (same texture or the same kind of
+-- ground): sand = the bunker's sand, forest floor = the bush's, brick = cobble, crop = dirt, dry grass = dusty.
+-- Anything else (and ids past the .ter's listing): dirt, as the server's ground_palette falls back.
+M.GROUND_ALIAS = {
+  bngEarthGroundSand = 'bngEarthGroundGolfBunker', bngEarthGroundForest = 'bngEarthGroundBush',
+  bngEarthGroundBrick = 'bngEarthGroundCobble', bngEarthGroundCrop = 'beamngEarthDirt',
+  bngEarthGroundDryGrass = 'bngEarthGroundDusty',
+}
+-- Paved ground (server/surface.py groundmodel ASPHALT_OLD): drawn grey, not its own (dark) tone (M.sideColour)
+M.ROAD = { bngEarthGroundAsphalt = true, bngEarthGroundPavers = true }
+M.DIRT = 'beamngEarthDirt'
+M.CURTAIN_PCT = 85            -- the curtains' shade: 85 % of the colour above them
+
+local function pack(r, g, b) return r + 256 * g + 65536 * b + 4278190080 end    -- RGBA bytes, alpha 255 (uint32 LE)
+function M.dark(c) return floor((c * M.CURTAIN_PCT + 50) / 100) end
+M._pack = pack
+
+-- names: the .ter's own material listing (1-based Lua list: names[id + 1]). Returns the palette for ids 0..255:
+-- { r, g, b (0-based arrays), road (bool), col / dcol (packed RGBA, and its curtain shade), key (every id's resolved
+-- r, g, b, road: the content key's colour part) }.
+function M.palette(names)
+  names = names or {}
+  local p = { r = {}, g = {}, b = {}, road = {}, col = {}, dcol = {} }
+  local kb, ch = {}, string.char
+  local dirt = M.GROUND_RGB[M.DIRT]
+  for id = 0, 255 do
+    local nm = id < 255 and names[id + 1] or nil
+    local c = nm and (M.GROUND_RGB[nm] or M.GROUND_RGB[M.GROUND_ALIAS[nm] or '']) or dirt
+    local r, g, b = c[1], c[2], c[3]
+    p.r[id], p.g[id], p.b[id] = r, g, b
+    p.road[id] = (nm and M.ROAD[nm]) and true or false
+    p.col[id] = pack(r, g, b)
+    p.dcol[id] = pack(M.dark(r), M.dark(g), M.dark(b))
+    kb[#kb + 1] = ch(r, g, b, p.road[id] and 1 or 0)
+  end
+  p.key = table.concat(kb)
+  return p
+end
+
+-- A side's colours (computed in its first plan unit): far = the integer mean (round half up) of the palette colours of
+-- its real, non-hole, non-road slots in slot order (none: dirt), every outer corner's colour, so the outer edge is one
+-- tone along the whole side (the block next door meets the same far field); road = a neutral grey at far's brightness
+-- (Y = (54 R + 183 G + 19 B) / 256, Rec. 709 weights): a road crossing the edge continues grey to the outer edge
+-- instead of printing a dark asphalt bar (78) or a brown one. Returns { pal, F, dF, G, dG } (packed RGBA).
+function M.sideColour(side, N, mat, pal)
+  local sr, sg, sb, n = 0, 0, 0, 0
+  for s = 0, N - 1 do
+    local _, _, im, isReal = M.slotSource(side, s, N)
+    local m = mat[im]
+    if isReal and m ~= M.HOLE and not pal.road[m] then
+      sr, sg, sb, n = sr + pal.r[m], sg + pal.g[m], sb + pal.b[m], n + 1
+    end
+  end
+  local fr, fg, fb
+  if n == 0 then
+    local d = M.GROUND_RGB[M.DIRT]
+    fr, fg, fb = d[1], d[2], d[3]
+  else
+    fr, fg, fb = floor((2 * sr + n) / (2 * n)), floor((2 * sg + n) / (2 * n)), floor((2 * sb + n) / (2 * n))
+  end
+  local y = floor((54 * fr + 183 * fg + 19 * fb + 128) / 256)
+  local dy = M.dark(y)
+  return { pal = pal, rgb = { fr, fg, fb }, grey = y, F = pack(fr, fg, fb),
+    dF = pack(M.dark(fr), M.dark(fg), M.dark(fb)), G = pack(y, y, y), dG = pack(dy, dy, dy) }
+end
+
+------------------------------------------------------------------------------------------
 -- plan (pure): one side's corners, in the block's local frame (x - x0, y - y0, z - zBase)
 
 -- Writes template quad q's corners a, b, c, d (CCW from its front) and its face normal into pos / nrm (0-based float
@@ -118,8 +202,23 @@ local function collapseQuad(pos, nrm, vmap, q, x, y, z)
   putQuad(pos, nrm, vmap, q, x, y, z, x, y, z, x, y, z, x, y, z)
 end
 
--- One side's geometry. p = { side, N, sq, maxH }; hq / mat: 0-based arrays along the side's height / material line
--- (.ter u16 samples, material bytes); heights z = hq * maxH / 65536 above zBase, in doubles (float32 on store).
+-- quad q's four corner colours (packed RGBA) into col (0-based uint32 array, one per stored vertex)
+local function putCol(col, vmap, q, c0, c1, c2, c3)
+  local k = 4 * q
+  if vmap then
+    col[vmap[k + 1]], col[vmap[k + 2]], col[vmap[k + 3]], col[vmap[k + 4]] = c0, c1, c2, c3
+  else
+    col[k], col[k + 1], col[k + 2], col[k + 3] = c0, c1, c2, c3
+  end
+end
+
+-- One side's geometry. p = { side, N, sq, maxH, col, cs }; hq / mat: 0-based arrays along the side's height / material
+-- line (.ter u16 samples, material bytes); heights z = hq * maxH / 65536 above zBase, in doubles (float32 on store).
+-- col (optional): a uint32 array, one packed RGBA per stored vertex, written with cs (M.sideColour) for every vertex
+-- of the range, collapsed ones included (the per-N buffer is shared: nothing stale stays). Per real slot the ring
+-- square's inner corners take its neighbour's colour (pal), its outer corners the side's far colour, the curtain the
+-- outer shade (dark), a return curtain dark(inner) to dark(outer); a road slot is grey on both edges; a collapsed slot
+-- is far everywhere.
 -- s0, s1: only slots [s0, s1) (default all; each slot writes only its own quads, so planning a side in ranges gives
 -- the same buffers byte for byte). Returns (real slots drawn, slots collapsed) of the range.
 function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
@@ -127,12 +226,37 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
   local ins, zb, far = M.INSET, -M.DROP, N * sq - M.INSET
   local real, collapsed = 0, 0
   local ns = side == 'S' or side == 'N'
+  local col, cs = p.col, p.cs
+  local pcol, pdcol, proad = cs and cs.pal.col, cs and cs.pal.dcol, cs and cs.pal.road
   for s = s0 or 0, (s1 or N) - 1 do
     local ia, ib, im, isReal = M.slotSource(side, s, N)
     local ha, hb = hq[ia] * scale, hq[ib] * scale
-    local hole = not isReal or M.isHole(mat[im])
+    local m = mat[im]
+    local hole = not isReal or M.isHole(m)
     local qh, qc = M.quadIndex(s, 0, N), M.quadIndex(s, 1, N)
     local qr = (s == 0 or s == N - 1) and M.quadIndex(s, 2, N) or nil
+    if col then
+      if hole then
+        local f = cs.F
+        putCol(col, vmap, qh, f, f, f, f)
+        putCol(col, vmap, qc, f, f, f, f)
+        if qr then putCol(col, vmap, qr, f, f, f, f) end
+      else
+        local ci, co, di, dO
+        if proad[m] then ci, co, di, dO = cs.G, cs.G, cs.dG, cs.dG
+        else ci, co, di, dO = pcol[m], cs.F, pdcol[m], cs.dF end
+        -- (corner order as putQuad's below: o = outer edge, i = inner)
+        if side == 'S' then putCol(col, vmap, qh, co, co, ci, ci)          -- o o i i
+        elseif side == 'N' then putCol(col, vmap, qh, ci, ci, co, co)      -- i i o o
+        elseif side == 'W' then putCol(col, vmap, qh, co, ci, ci, co)      -- o i i o
+        else putCol(col, vmap, qh, ci, co, co, ci) end                     -- E: i o o i
+        putCol(col, vmap, qc, dO, dO, dO, dO)
+        if qr then
+          if (side == 'S') == (s == 0) then putCol(col, vmap, qr, di, dO, dO, di)   -- S slot 0, N slot N-1: i o o i
+          else putCol(col, vmap, qr, dO, di, di, dO) end                            -- S slot N-1, N slot 0: o i i o
+        end
+      end
+    end
     if ns then
       local xa = s == 0 and ins or s * sq
       local xb = s == N - 1 and far or (s + 1) * sq
@@ -439,7 +563,12 @@ end
 -- error()s on a bad path, header, size or short read (call it in pcall); the file is always closed.
 -- j0, j1: only indices [j0, j1) along the side (default all; buildSide reads a W/E column in row ranges, one seek pair
 -- per row: ~4 us a row in game, tq566 s5), into hq / mat when given (else new tables).
-function M.readTerLines(path, N, side, open, j0, j1, hq, mat)
+-- names (optional, a table): filled with the file's own material listing after the layer map (u32 count, then a
+-- length byte and the name each; native terrainblock.rs block_write_ter), names[id + 1] = the name of local material id
+-- (the material bytes are indices into this same file's listing; ids past 254 are never read: 255 is the hole). A
+-- listing that does not fit the file raises.
+M.TER_LIST_MAX = 4 + 255 * 256  -- bytes of the listing read at most (255 names of 255 bytes)
+function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names)
   assert(M.validTerPath(path), 'ter path')
   assert(M.SIZES[N], 'N')
   j0, j1 = j0 or 0, j1 or N
@@ -478,6 +607,20 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat)
         assert(s and #s == 1, 'ter short read')
         mat[j] = s:byte(1)
       end
+    end
+    if names then
+      local tail = size - (Mo + N * N)
+      seek(Mo + N * N)
+      local s = f:read(min(tail, M.TER_LIST_MAX))
+      assert(s and #s >= 4, 'ter listing short read')
+      local cnt, at = min(u32le(s, 1), 255), 5
+      for k = 1, cnt do
+        local len = s:byte(at)
+        assert(len and at + len <= #s, 'ter listing does not fit')
+        names[k] = s:sub(at + 1, at + len)
+        at = at + 1 + len
+      end
+      for k = #names, cnt + 1, -1 do names[k] = nil end
     end
     return hq, mat
   end)
@@ -613,6 +756,7 @@ local function ensureMaterial()
     m:setField('mapTo', 0, M.MATERIAL)
     m:setField('version', 0, '1.5')
     m:setField('baseColorFactor', 0, M.COLOR)
+    m:setField('vertColor', 0, '1')      -- (stage 0: the shape's vertex colours multiply the base colour)
     m:setField('roughnessFactor', 0, '1')
     m:setField('metallicFactor', 0, '0')
     m.canSave = false
@@ -690,8 +834,12 @@ function M._replace(path, data)
 end
 
 -- Two pooled paths per side; a path is written only when no object holds it (delete-before-reuse: a stale holder is
--- deleted first, so the engine loads the new file, farfield.lua freeSlot).
-function M.poolPath(side, which) return (ctx.poolDir or M.POOL_DIR) .. 'rim_' .. side .. '_' .. which .. '.cdae' end
+-- deleted first, so the engine loads the new file, farfield.lua freeSlot). The name carries the template format
+-- (rim_f2_*): a format-1 file left on disk (no colours, the old material) is never a pool path, so it is never loaded
+-- as one (its 'rim_' prefix keeps it in sweepPool's reach).
+function M.poolPath(side, which)
+  return (ctx.poolDir or M.POOL_DIR) .. 'rim_f' .. M.FORMAT .. '_' .. side .. '_' .. which .. '.cdae'
+end
 local function freePath(side)
   for _, w in ipairs({ 'a', 'b' }) do
     local p = M.poolPath(side, w)
@@ -710,8 +858,8 @@ end
 -- Every rim_* file in the pool folder that no object holds deleted (crash leftovers, a stray .tmp, a pool file from an
 -- earlier run): core calls it when the setting turns on, clear(true) at the level's end / setting off. Never creates
 -- the folder. Each deletion is checked: a file still there is counted in the footprint (R.leftover), so the hard bound
--- holds against it. When the folder cannot be listed, the pool's own 8 names and their .tmp are checked instead.
--- Returns the files deleted.
+-- holds against it. When the folder cannot be listed, the pool's own 8 names (and format 1's) and their .tmp are
+-- checked instead. Returns the files deleted.
 function M.sweepPool()
   if not (FS and FS.fileExists) then return 0 end
   local dir = poolDir()
@@ -722,9 +870,11 @@ function M.sweepPool()
     found = {}
     for _, side in ipairs(M.SIDES) do
       for _, w in ipairs({ 'a', 'b' }) do
-        local p = M.poolPath(side, w)
-        found[#found + 1] = p
-        found[#found + 1] = p .. '.tmp'
+        -- (and format 1's names: rim_<side>_<a|b>.cdae)
+        for _, p in ipairs({ M.poolPath(side, w), dir .. 'rim_' .. side .. '_' .. w .. '.cdae' }) do
+          found[#found + 1] = p
+          found[#found + 1] = p .. '.tmp'
+        end
       end
     end
   end
@@ -855,7 +1005,7 @@ function M.templateUnits(N) return 4 + 3 * parts(4 * M.quadCount(N), M.CHECK_VER
 local function buffers(t)
   local b = R.buf[t.N]
   if not b then
-    b = { pos = ffi.new('float[?]', 3 * t.nv), nrm = ffi.new('float[?]', 3 * t.nv) }
+    b = { pos = ffi.new('float[?]', 3 * t.nv), nrm = ffi.new('float[?]', 3 * t.nv), col = ffi.new('uint32_t[?]', t.nv) }
     R.buf[t.N] = b
   end
   return b
@@ -994,11 +1144,13 @@ function M.setShown(on)
   recompute()
 end
 
--- Everything a side's file content depends on besides the template of N (fixed) and the module's constants: N, the
--- square size, the height scale and the side's height and material lines. Equal keys = byte-identical files (the
--- block's position is the object's, not the file's). Exact (no hash): ~6 kB at N = 2048.
-function M.sideKey(N, sq, maxH, hq, mat)
-  local parts, ch = { string.format('%d|%.17g|%.17g|', N, sq, maxH) }, string.char
+-- Everything a side's file content depends on besides the template of N (fixed) and the module's constants: the
+-- format, N, the square size, the height scale, the side's height and material lines and the colour each material id
+-- resolves to in this .ter's own listing (palKey: M.palette's key; the same material bytes in another .ter can mean
+-- other materials). Equal keys = byte-identical files (the block's position is the object's, not the file's). Exact
+-- (no hash): ~7 kB at N = 2048.
+function M.sideKey(N, sq, maxH, hq, mat, palKey)
+  local parts, ch = { string.format('f%d|%d|%.17g|%.17g|', M.FORMAT, N, sq, maxH), palKey or '-', '|' }, string.char
   for i = 0, N - 1 do parts[#parts + 1] = ch(hq[i] % 256, floor(hq[i] / 256), mat[i]) end
   return table.concat(parts)
 end
@@ -1046,25 +1198,27 @@ function M.buildSide(cur, side)
   end
   if not t then return false, 'template' end
   local axis = M.lines(side, N)
-  local hq, mat = {}, {}
+  local hq, mat, names = {}, {}, {}
   local k = axis == 'row' and 1 or parts(N, M.READ_ROWS)
   for i = 0, k - 1 do
     if i > 0 then yield('read') end
     local j0, j1 = range(N, k, i)
-    local ok, err = pcall(M.readTerLines, cur.terPath, N, side, ctx.open, j0, j1, hq, mat)
+    local ok, err = pcall(M.readTerLines, cur.terPath, N, side, ctx.open, j0, j1, hq, mat, i == 0 and names or nil)
     if not ok then
       warn('ter' .. cur.gen .. side, 'terrain lines ' .. side .. ': ' .. tostring(err))
       return false, 'ter'
     end
   end
-  local key = M.sideKey(N, cur.sq, cur.maxH, hq, mat)
+  local pal = M.palette(names)
+  local key = M.sideKey(N, cur.sq, cur.maxH, hq, mat, pal.key)
   if reuse(cur, side, key) then return true, 'reused' end
   local b = buffers(t)
-  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH }
+  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH, col = b.col }
   local real = 0
   k = parts(N, M.PLAN_SLOTS)
   for i = 0, k - 1 do
     yield('plan')
+    if i == 0 then p.cs = M.sideColour(side, N, mat, pal) end   -- (the side's mean: charged in the first plan unit)
     local s0, s1 = range(N, k, i)
     real = real + M.planSide(p, hq, mat, b.pos, b.nrm, t.vmap, s0, s1)
   end
@@ -1087,7 +1241,7 @@ function M.buildSide(cur, side)
     local k0, k1 = range(nv, k, i)
     mr2 = M._radius2(b.pos, k0, k1, c, mr2)
   end
-  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2))
+  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2), b.col)
   if not okP then
     warn('patch', 'patch: ' .. tostring(data))
     return false, 'patch'
