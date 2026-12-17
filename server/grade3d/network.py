@@ -323,9 +323,8 @@ def relations(net):
     (i < j), in member order."""
     out = []
     for i in range(len(net.m)):
-        for j, kind, si, sj, q in _gsh._relations(net, i):
-            if j > i:
-                out.append((i, j, kind, float(si), float(sj), q))
+        for j, kind, si, sj, q in _gsh._relations(net, i, i):
+            out.append((i, j, kind, float(si), float(sj), q))
     return out
 
 
