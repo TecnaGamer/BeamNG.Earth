@@ -7225,15 +7225,14 @@ def _deck_z_hook(frame, lines, fids=None):
             zz, got = pl._shape_at(xy, xy, fid, modes)
             z = solved_line(xy, zz, "deck %s" % fid)
             laid = {m for m in got if m is not None}
-            if laid == {"set"}:
-                depth = _gsh.COVER_M
-            elif z is not None:
-                # (a car park's storey: the slab the solve held under it, gradeshapes.part_depth, as its members read
-                # it: roads.car_park_road on the cell's limits)
+            if z is not None:
+                # (a car park's storey: the slab the solve held under it, gradeshapes.structure_depth, as its members
+                # read it: roads.car_park_road on the cell's limits; a road on the ground the solve made a deck of over
+                # a tube: the tube's roof, a car park's road its slab over its car park's aisle, #723)
                 mid = len(la) // 2
                 lims = pl._cell_enu(mapcells.cell_of(float(la[mid]), float(lo[mid]))).get("height_limits") or []
-                if roadsmod.car_park_road(xy, lims):
-                    depth = _gsh.CAR_PARK_SLAB_M
+                park = roadsmod.car_park_road(xy, lims)
+                depth = _gsh.CAR_PARK_SLAB_M if park else _gsh.COVER_M if laid == {"set"} else None
         if z is None:
             out.append(None)
             continue
