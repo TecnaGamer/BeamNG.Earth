@@ -36,8 +36,7 @@ def neighbours_hook(md, key, joins=None):
         """The eight layers (None where a cell has none); want: only the cells with these names are read (the others
         None unless at hand already): a caller that needs a few of them (a road's home cell, the cells a road
         crosses) does not have the rest decoded, and theirs (2026-11-11: most of a cold first block's halo)."""
-        import roads
-        lock, refs = by_mode[bool(roads.in_map_only())]
+        lock, refs = by_mode[_map_only()]
         with lock:
             got = [r() if r is not None and r is not _UNREAD else None for r in refs]
             # (a held stand-in past its time, or a layer marked short since STAND_IN_S, asked for, is read again:
@@ -62,6 +61,25 @@ def neighbours_hook(md, key, joins=None):
 
 
 _UNREAD = object()
+_NEAR = threading.local()
+
+
+class map_neighbours:
+    """In its with block this thread reads the cells round a cell (run, _neighbours) as the map has them (roads.map_only),
+    whatever it reads its own cell as: a reader of a cell's decks asks the neighbours only for the lines its pairing and
+    flow read, which the 3D solve's plan moves by a metre or two at most, and not for the blocks under them."""
+
+    def __enter__(self):
+        self.was = getattr(_NEAR, "on", False)
+        _NEAR.on = True
+
+    def __exit__(self, *exc):
+        _NEAR.on = self.was
+
+
+def _map_only():
+    import roads
+    return bool(roads.in_map_only() or getattr(_NEAR, "on", False))
 
 
 def _layer_stale(f):
@@ -82,7 +100,7 @@ def _neighbours(md, key, keys=None):
     keys = _neighbour_keys(key) if keys is None else keys
     # (the caller's view on the pool's threads: the solve reads the map's own, map_only. A pool each: the build's read
     # of a cell waits for the 3D blocks under it, whose solve reads its cells' neighbours on the map's pool)
-    mine = bool(roads.in_map_only())
+    mine = _map_only()
     with _POOL_LOCK:
         pool = _POOLS.get(mine)
         if pool is None:

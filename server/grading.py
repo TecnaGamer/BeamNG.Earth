@@ -4289,7 +4289,8 @@ class _Planner:
             revisit.replay(short)
             return got
         try:
-            with revisit.scope() as made:
+            import neighbours
+            with revisit.scope() as made, neighbours.map_neighbours():
                 out = self._cell_enu_calc(k, ground)
             with self.lock:
                 self.enu_cache[key] = out
