@@ -258,4 +258,5 @@ def test_a_stretch_climbs_at_the_grade_of_the_members_it_runs_along_not_one_touc
     first, second = (grade[str(net.members[i].key)] for i, _f in path.parts)
     assert abs(reach.climb(p, node, node + 24.0) - 24.0 * second) < 1e-9
     assert abs(reach.climb(p, node - 24.0, node) - 24.0 * first) < 1e-9
-    assert abs(reach.climb(p, node - 12.0, node + 12.0) - 24.0 * max(first, second)) < 1e-9    # (across it: both)
+    # (across it: each its own length at its own grade, not the steeper over the whole, #724; the coordinator's ruling)
+    assert abs(reach.climb(p, node - 12.0, node + 12.0) - (12.0 * first + 12.0 * second)) < 1e-9
