@@ -749,3 +749,19 @@ def test_the_two_paths_of_a_road_cut_at_a_cells_edge_meet_at_one_height_and_one_
     sol = solve.solve(pr)
     got = solve.measure(pr, sol)
     assert got["join_gap_max"] < 1e-6 and got["grade_gap_max"] < 1e-6
+
+
+def test_two_roads_no_move_can_give_a_wall_s_room_stand_at_one_level():
+    # (#764: two short roads 5 m apart whose ends meet nothing, the one on ground 4 m over the other's: no taper reaches a
+    # wall's room, so the room's law (plan.laws, before the heights) holds them within grading.WALL_CUT_M of each other,
+    # the earth between them a slope, where each on its own would follow its ground)
+    import grading
+    from grade3d import plan
+    ms = [_m("high", _line(-12, 0, 12, 0, 13), kmh=90.0), _m("low", _line(-12, 5, 12, 5, 13), kmh=90.0)]
+    net, sm, _lw, pr = _pose(ms, lambda xy: np.where(np.asarray(xy)[:, 1] < 2.5, 14.0, 10.0))
+    assert plan.laws(net, sm, pr) > 0
+    sol = solve.solve(pr)
+    got = solve.measure(pr, sol)
+    _held(got)
+    assert got["room_excess_max"] < 1e-6, got
+    assert abs(_z(net, sm, sol, "high", x=0.0) - _z(net, sm, sol, "low", x=0.0)) <= grading.WALL_CUT_M + 1e-6

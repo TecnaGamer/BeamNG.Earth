@@ -27,13 +27,20 @@ def _cut(x, depth=5.6, flat=35.0, ramp=60.0):
     return depth * np.clip((flat + ramp - np.abs(x)) / ramp, 0.0, 1.0)
 
 
-def _moves(ms, z_of):
+def _laws(ms):
     net = network.build(ms)
     sm = samples.sample(net)
+    pr = problem.Problem([], names=[problem.name(net, p) for p in net.paths])
+    plan.laws(net, sm, pr)
+    return net, sm, pr
+
+
+def _moves(ms, z_of):
+    """The room's program (before the heights, whatever they are) and its moves of the pieces at the heights z_of."""
+    net, sm, pr = _laws(ms)
     z = np.array([z_of[net.members[int(i)].key](sm.xy[n]) for n, i in enumerate(sm.member)], np.float64)
     pcs = outputs.pieces_on_paths(net, sm, z)
-    pr = problem.Problem([], names=[problem.name(net, p) for p in net.paths])
-    mv = plan.moves(net, sm, pr, pcs, None, "test")
+    mv = plan.moves(net, sm, pr, pcs, z, "test")
     by = {}
     for (i, xy, _z, _p, s), v in zip(pcs, mv):
         by.setdefault(net.members[i].key, []).append((xy, v))
@@ -107,12 +114,16 @@ def test_a_road_that_ends_beside_the_cutting_keeps_its_end_and_the_other_gives_w
     assert vp[np.argmin(np.abs(xp[:, 0])), 1] < -0.5
 
 
-def test_no_answer_where_nothing_can_move_far_enough_names_the_two_roads():
-    # (two short roads whose ends meet nothing, a deep cutting in their middle: no taper reaches the move)
+def test_two_roads_no_move_gives_room_are_held_at_one_level_by_the_height_program():
+    # (two short roads whose ends meet nothing: no taper reaches the move, so the height program holds them within
+    # WALL_CUT_M of each other: couplings "within", the room's law, #764)
+    import grading
     ms = [_m("primary", _line(-12, 0, 12, 0, n=13), 3.3, 7.3, "primary", kmh=90.0),
           _m("residential", _line(-12, 5.5, 12, 5.5, n=13), 1.75, 3.75, "residential", kmh=90.0)]
-    with pytest.raises(NotSolved, match="primary.*residential|residential.*primary"):
-        _moves(ms, {"primary": lambda xy: 100.0 - 5.0, "residential": lambda xy: 100.0})
+    net, sm, pr = _laws(ms)
+    within = [(c, w) for c, w in zip(pr.couplings, pr.why) if c[4] == "within"]
+    assert within and all(c[5] == grading.WALL_CUT_M and w[0] == "room" for c, w in within)
+    assert {c[0] for c, _w in within} | {c[2] for c, _w in within} == {0, 1}
 
 
 def test_a_node_moves_with_every_road_joined_there():

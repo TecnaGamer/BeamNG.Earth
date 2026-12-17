@@ -518,6 +518,11 @@ def program(problem):
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
     for p, idx in _under(chains, couplings).items():
         rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
+    within = [k for k, c in enumerate(couplings) if c[4] == "within"]
+    if within:      # (the room's law: two roads beside each other plan cannot give a wall's room, at one level, plan.laws)
+        w_ = np.asarray(within)
+        rows.two(sample_rows(ab[w_, 0], ab[w_, 1]), np.array([float(couplings[k][5]) for k in within]),
+                 [why[k] for k in within])
     lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
     for k, c in enumerate(couplings):
         if c[4] == "lean":
@@ -574,11 +579,14 @@ def _named(chains, couplings, why, names, core):
     and its path."""
     out = []
     for g in core:
-        if g[0] in ("clear", "join", "ground"):
+        if g[0] in ("clear", "join", "ground", "room"):
             k = next(j for j, w in enumerate(why) if w == g)
             pa, ia, pb, ib = couplings[k][:4]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
-            if g[0] == "ground":
+            if g[0] == "room":
+                out.append("no room for a wall at (%.1f, %.1f): [%s] within %.2f m of [%s]" % (
+                    q[0], q[1], names[pa], couplings[k][5], names[pb]))
+            elif g[0] == "ground":
                 out.append("one pavement at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
             elif g[0] == "clear":
                 out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (couplings[k][5], q[0], q[1], names[pa],
@@ -777,7 +785,7 @@ def measure(problem, sol):
             on = lim > 0
             out.append(float(max(0.0, np.max(zz[on] - lim[on], initial=0.0))))
     moved = np.concatenate(moved) if moved else np.zeros(1)
-    gap, ggap, short, n_short, lean_x = 0.0, 0.0, 0.0, 0, 0.0
+    gap, ggap, short, n_short, lean_x, room_x = 0.0, 0.0, 0.0, 0, 0.0, 0.0
     for c, (what, _k) in zip(problem.couplings, problem.why):
         pa, ia, pb, ib = c[:4]
         if c[4] == "lean":
@@ -796,6 +804,8 @@ def measure(problem, sol):
         v = float(z[off[pa] + ia % (off[pa + 1] - off[pa])] - z[off[pb] + ib % (off[pb + 1] - off[pb])])
         if c[4] == "eq":
             gap = max(gap, abs(v - c[5]))
+        elif c[4] == "within":
+            room_x = max(room_x, abs(v) - float(c[5]))
         elif what == "clear":
             sh = max(0.0, c[5] - v)
             short = max(short, sh)
@@ -809,4 +819,4 @@ def measure(problem, sol):
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
                 drive_excess_max=max(dx), join_gap_max=gap, grade_gap_max=ggap, clear_short_max=short,
                 clear_short_count=n_short, floor_short_max=sunk, lean_excess_max=max(0.0, lean_x),
-                under_short_max=under)
+                under_short_max=under, room_excess_max=max(0.0, room_x))
