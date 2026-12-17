@@ -41,7 +41,7 @@ C.installFS()
 local R = require('beamngEarth/rimskirt')
 local POOL = R.POOL_DIR
 local N = 2048
-local TER = '/temp/beamngEarth/sess1/block_0_0.ter'
+local TER = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 C.writeTer(TER, N, function(i, j) return 3000 + ((i * 7 + j * 13) % 4000) end)
 local TPL = #C.readReal(C.TPL_DIR .. 'rim_2048.cdae')
 local clock, renderOn = 0, true

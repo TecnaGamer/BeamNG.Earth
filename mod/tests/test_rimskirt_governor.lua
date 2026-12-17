@@ -20,7 +20,7 @@ T.check(governor.PRIOR.rim ~= nil, "governor.PRIOR has a 'rim' kind (plan: 4 ms 
 governor.PRIOR.rim = governor.PRIOR.rim or 4.0
 
 local N = 512
-local TS = '/temp/beamngEarth/sess1/block_0_0.ter'
+local TS = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 C.writeTer(TS, N, function(i, j) return 2000 + i + j end)
 R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
   open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })

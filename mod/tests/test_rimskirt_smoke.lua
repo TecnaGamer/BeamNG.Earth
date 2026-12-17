@@ -60,7 +60,7 @@ T.check(not pcall(R.quadIndex, 5, 2, N), 'no return quad mid-side')
 -- a synthetic .ter (v9): heights q(i, j) = 1000 + 7 i + 13 j, materials 3, the forced ring 255, one hole away from
 -- the corners at square (100, 1) (the S material line)
 local function q(i, j) return 1000 + 7 * i + 13 * j end
-local terV = '/temp/beamngEarth/sess1/block_0_0.ter'
+local terV = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 do
   local parts = { string.char(9, N % 256, math.floor(N / 256) % 256, 0, 0) }
   for j = 0, N - 1 do
@@ -275,7 +275,8 @@ R.step(gov)
 R.onLoadFail()
 T.check(R.state().cur == nil and #S.liveOf('TSStatic') == 0 and not R._rimPending, 'load failure clears')
 -- a .ter that fails validation abandons its sides, nothing registered
-R.onInstall({ terPath = '/temp/beamngEarth/sess1/missing.ter', N = N, sq = SQ, x0 = 0, y0 = 0, zBase = 0, maxH = 1 })
+R.onInstall({ terPath = '/temp/beamngEarth/s1/hm_1_0_0_99.ter', N = N, sq = SQ, x0 = 0, y0 = 0, zBase = 0, maxH = 1,
+  session = 's1' })
 for _ = 1, 4 do R.step(gov) end
 T.check(#S.liveOf('TSStatic') == 0 and not R._rimPending, 'bad .ter: no object')
 R.clear(true)

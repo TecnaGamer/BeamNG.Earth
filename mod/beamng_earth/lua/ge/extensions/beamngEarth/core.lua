@@ -515,15 +515,26 @@ function M.setRimSkirt(on)
     r.init({ isRenderEnabled = terrain.isRenderEnabled, inViewFrame = M.inViewFrame,
       onPending = function(v) M._rimPending = v and true or false end })
     M._rim, M._rimPending = r, r._rimPending and true or false
+    r.active = true         -- (terrain.setRenderEnabled forwards to it only while set)
     if r.sweepPool then M._rimCall('sweepPool') end     -- (an earlier run's leftover pool files; once per turn-on)
     if st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
       M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
     end
     return true
   end
-  if M._rim then M._rimCall('clear', true) end
+  if M._rim then M._rimCall('clear', true); M._rim.active = false end
   M._rim, M._rimPending, M._rimLastGen = nil, false, nil
+  gov:forget('rim')         -- (its learned cost no longer weighs on maxUnit)
   return true
+end
+-- The rimSkirt setting as settings.lua holds it, applied (core's load / reload while settings stays loaded: its APPLY
+-- does not run again).
+function M._rimFromSettings()
+  local stg = rawget(_G, 'beamngEarth_settings')
+  if stg and stg.get then
+    local ok, v = pcall(stg.get, 'rimSkirt')
+    if ok and v == true then M.setRimSkirt(true) end
+  end
 end
 
 -- Wet city streets at once (the 2026-11-26 playtest: "ground dosnt look super wet"): wetlook.lua's step reaches the
@@ -3971,6 +3982,8 @@ local function onExtensionLoaded()
   -- the level select's spawn points: the saved places (levelinfo.lua), from the main menu on
   pcall(places.list)
   pcall(places.syncLevel)
+  -- the rimSkirt setting read now: a core-only reload while settings stays loaded gets no APPLY call (v3)
+  M._rimFromSettings()
   -- loaded while a level is already running (e.g. extensions.reload from the console)
   if scenetree.MissionGroup and getCurrentLevelIdentifier() then onLevelStart() end
 end
@@ -3999,7 +4012,7 @@ local function onExtensionUnloaded()
   levelinfo.unhookSpawnPois()
   groundcover.enginePatch(false)
   farfield.clear()
-  if M._rim then M._rimCall('clear', true) end
+  if M._rim then M._rimCall('clear', true); M._rim.active = false end
   M._rim, M._rimPending, M._rimLastGen = nil, false, nil
   M._swapTeardown()     -- (a generation swap under way: its hold released, nothing of it left)
   M._restartTeardown()  -- (a world server restart's hold released)

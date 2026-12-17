@@ -56,8 +56,8 @@ for _, N in ipairs({ 512, 1024, 2048 }) do
     end
     return 3
   end
-  local solid = '/temp/beamngEarth/fix/solid_' .. N .. '.ter'
-  local holed = '/temp/beamngEarth/fix/holed_' .. N .. '.ter'
+  local solid = '/temp/beamngEarth/fix/hm_1_0_0_' .. N .. '.ter'
+  local holed = '/temp/beamngEarth/fix/hm_1_1_0_' .. N .. '.ter'
   C.writeTer(solid, N, q, nil)
   C.writeTer(holed, N, q, mfn)
   for _, sq in ipairs({ 1, 2 }) do

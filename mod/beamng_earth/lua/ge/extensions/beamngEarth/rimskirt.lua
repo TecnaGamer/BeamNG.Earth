@@ -13,7 +13,9 @@
 -- Flag off: core never requires this module (PART 2 wiring), so nothing here runs, allocates or touches files. The
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
 -- Disk: 8 pooled files in POOL_DIR (MAX_POOL_BYTES, WRITE_CAP_BYTES below); clear(true) (level end, setting off) and
--- sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on.
+-- sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
+-- that cannot be deleted stays counted in the bound. Volume: ~3.5 MB per block load at N = 2048 (4 sides), ~150 MB per
+-- 8-minute drive over the same 8 files; footprint <= ~8 MB.
 --
 -- Core wires it through init(ctx) and the event functions (onInstall / onAnchor / onLoadFail / setShown / step /
 -- clear); see M.init for the ctx fields.
@@ -33,7 +35,11 @@ M.SIZES = { [512] = true, [1024] = true, [2048] = true }
 M.TEMPLATE_DIR = '/levels/beamng_earth/art/shapes/beamngEarth/rim/'
 M.POOL_DIR = '/temp/beamngEarth/rim/'
 M.COLOR = '0.36 0.32 0.25 1'  -- flat earth
-M.TER_PATH = '^/temp/beamngEarth/[^/]+/[^/]+%.ter$'
+-- The .ter a rim reads: /temp/beamngEarth/<session>/<name>, the session folder the install's own (info.session), the
+-- name the server's terrain grammar (earthd.py hm_stem + block_names: hm_<aid>_<cx>_<cy>_<serial>.ter) or core's rewet
+-- copy of one (_rewetBlock: <stem>_wet.ter).
+M.TER_DIR = '/temp/beamngEarth/'
+M.TER_NAMES = { '^hm_%d+_%-?%d+_%-?%d+_%d+%.ter$', '^hm_%d+_%-?%d+_%-?%d+_%d+_wet%.ter$' }
 M._rimPending = false         -- cached: work waits (core's beginFrame demand; ctx.onPending mirrors it)
 -- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 8 fixed paths (4 sides x
 -- a/b, overwritten in place), so its footprint is at most 8 files + one .tmp: 9 x 885,801 B at N = 2048 (~8 MB).
@@ -195,6 +201,17 @@ local function u32le(s, at) -- at: 1-based
   return a + 256 * (b + 256 * (c + 256 * d))
 end
 
+-- a little-endian float32 at 1-based at (no ffi: validation allocates nothing)
+local function lef32(s, at)
+  local a, b, c, d = s:byte(at, at + 3)
+  local sign = d >= 128 and -1 or 1
+  local e = (d % 128) * 2 + floor(c / 128)
+  local m = (c % 128) * 65536 + b * 256 + a
+  if e == 255 then return m == 0 and sign * INF or 0 / 0 end
+  if e == 0 then return sign * m * 2 ^ -149 end
+  return sign * (1 + m / 8388608) * 2 ^ (e - 127)
+end
+
 local function isInt(v, lo, hi) return type(v) == 'number' and v == floor(v) and v >= lo and v <= hi end
 
 local SCALARS = { 'shapeRadius', 'tubeRadius', 'meshRadius' }
@@ -250,6 +267,23 @@ function M.validateTemplate(bytes, sc, N)
   table.sort(patches, function(a, b) return a.at < b.at end)
   for i = 2, #patches do
     assert(patches[i].at >= patches[i - 1].at + patches[i - 1].len, 'patched fields overlap')
+  end
+  -- field identity (both blobs have the same header and length): verts before norms (the mesh's vector order,
+  -- cdae.MESH_VECTORS), the verts blob through vmap exactly the generator's placeholder positions
+  -- (make_rim_template.placeholder: quad q corner c at 2q + 0.375 + dx, 0.625 + dy, 0.125 + q / 4096, all exact in
+  -- float32), the norms blob unit vectors. Read in place: no buffer.
+  assert(o.verts < o.norms, 'verts / norms order')
+  for k = 0, nv - 1 do
+    local q, c = floor(k / 4), k % 4
+    local at = o.verts + 12 * vmap[k + 1] + 1
+    local dx, dy = (c == 1 or c == 2) and 1 or 0, c >= 2 and 1 or 0
+    assert(lef32(bytes, at) == 2 * q + 0.375 + dx and lef32(bytes, at + 4) == 0.625 + dy
+      and lef32(bytes, at + 8) == 0.125 + q / 4096, 'verts blob is not the template placeholder')
+  end
+  for k = 0, nv - 1 do
+    local at = o.norms + 12 * k + 1
+    local x, y, z = lef32(bytes, at), lef32(bytes, at + 4), lef32(bytes, at + 8)
+    assert(math.abs(x * x + y * y + z * z - 1) < 1e-3, 'norms blob is not unit normals')
   end
   return { bytes = bytes, N = N, nv = nv, patches = patches, vmap = (not ident) and vmap or nil }
 end
@@ -312,8 +346,16 @@ end
 ------------------------------------------------------------------------------------------
 -- .ter lines (validated before anything is read past the header)
 
-function M.validTerPath(path)
-  return type(path) == 'string' and path:find(M.TER_PATH) ~= nil and not path:find('..', 1, true)
+-- session: the originating session (nil: any one session folder, readTerLines' own check after onInstall's).
+function M.validTerPath(path, session)
+  if type(path) ~= 'string' or #path > 256 or path:find('[%c\\]') or path:find('..', 1, true) then return false end
+  if path:sub(1, #M.TER_DIR) ~= M.TER_DIR then return false end
+  local sess, name = path:sub(#M.TER_DIR + 1):match('^([%w%-_]+)/([^/]+)$')
+  if not sess or (session ~= nil and sess ~= session) then return false end
+  for _, pat in ipairs(M.TER_NAMES) do
+    if name:find(pat) then return true end
+  end
+  return false
 end
 
 -- (hq, mat): 0-based Lua arrays of side's height line (u16) and material line (bytes) from a v9 .ter of size N.
@@ -328,27 +370,28 @@ function M.readTerLines(path, N, side, open)
     local size = f:seek('end')
     local H, Mo = 5, 5 + 2 * N * N
     assert(size and size >= Mo + N * N + 4, 'ter size')
+    local function seek(at) assert(f:seek('set', at) == at, 'ter seek') end   -- (every seek checked)
     local axis, hl, ml = M.lines(side, N)
     local hq, mat = {}, {}
     if axis == 'row' then
-      f:seek('set', H + 2 * hl * N)
+      seek(H + 2 * hl * N)
       local s = f:read(2 * N)
       assert(s and #s == 2 * N, 'ter short read')
       for i = 0, N - 1 do
         local lo, hi = s:byte(2 * i + 1, 2 * i + 2)
         hq[i] = lo + 256 * hi
       end
-      f:seek('set', Mo + ml * N)
+      seek(Mo + ml * N)
       s = f:read(N)
       assert(s and #s == N, 'ter short read')
       for i = 0, N - 1 do mat[i] = s:byte(i + 1) end
     else
       for j = 0, N - 1 do
-        f:seek('set', H + 2 * (j * N + hl))
+        seek(H + 2 * (j * N + hl))
         local s = f:read(2)
         assert(s and #s == 2, 'ter short read')
         hq[j] = s:byte(1) + 256 * s:byte(2)
-        f:seek('set', Mo + j * N + ml)
+        seek(Mo + j * N + ml)
         s = f:read(1)
         assert(s and #s == 1, 'ter short read')
         mat[j] = s:byte(1)
@@ -363,15 +406,27 @@ end
 
 ------------------------------------------------------------------------------------------
 -- state: install generations, ownership, pool
+--
+-- A generation's sides are registered hidden and shown together once all four have succeeded (an all-hole side is an
+-- intentional empty side, not a failure). Any side failing (template, .ter, patch, pool, cap, write, register, an
+-- error) abandons the whole generation: its objects and the retired ones are deleted and no rim stands for this
+-- install (v3: skip the rim for this install; the retired generation belongs to the block that was replaced). The
+-- write window only defers a side: nothing is shown meanwhile.
+-- Ownership: an object is recorded (cur.sides / retired, and its path in holders) as soon as it is registered, and
+-- stays recorded until its delete or move succeeded; a path is written only when nothing holds it.
 
 local ctx = {}
-local R -- { gen, cur, retired, holders, tpl, buf, shown, material, warned, onDisk, writeLog, counters }
+local R -- { gen, cur, retired, holders, tpl, buf, shown, material, warned, onDisk, leftover, writeLog, counters }
+
+M.DELETE_TRIES = 3            -- a retired object whose delete failed this often waits for the next clear / install
 
 local function newState(gen)
   return { gen = gen or 0, cur = nil, retired = {}, holders = {}, tpl = {}, buf = {}, shown = false, warned = {},
     onDisk = {},          -- pool path -> bytes this module wrote there (the footprint the hard bound counts)
+    leftover = {},        -- lowered path -> bytes of a rim_* file in the pool folder that could not be deleted
     writeLog = {},        -- { t (ms), bytes } of the writes in the rolling window, oldest first
-    written = 0, writes = 0, reused = 0, refused = 0, deferredFrames = 0, deferring = false, swept = 0 }
+    written = 0, writes = 0, reused = 0, refused = 0, deferredFrames = 0, deferring = false, swept = 0,
+    abandoned = 0, failedWrites = 0, deleteFails = 0 }
 end
 R = newState()
 
@@ -398,6 +453,7 @@ end
 --   readFile(path) -> bytes     template bytes (default io.open 'rb' / readFile)
 --   readJson(path) -> table     sidecar (default jsonReadFile)
 --   templateDir, poolDir        default M.TEMPLATE_DIR / M.POOL_DIR
+-- (M.active: core's flag, true while the setting is on; terrain.setRenderEnabled forwards only then.)
 function M.init(c)
   ctx = c or {}
 end
@@ -409,23 +465,52 @@ local function setPending(v)
   if ctx.onPending then pcall(ctx.onPending, v) end
 end
 
-local function fullyBuilt(cur) return cur ~= nil and #cur.queue == 0 end
+-- every side of cur succeeded (built, reused or empty)
+local function fullyBuilt(cur) return cur ~= nil and cur.done == true end
+
+-- a retired object whose delete is still worth a unit (not failed DELETE_TRIES times)
+local function retiredDue()
+  for _, e in ipairs(R.retired) do
+    if (e.fails or 0) < M.DELETE_TRIES then return true end
+  end
+  return false
+end
 
 local function recompute()
   local cur = R.cur
   setPending((cur ~= nil and #cur.queue > 0)
-    or (#R.retired > 0 and fullyBuilt(cur) and R.shown))
+    or (fullyBuilt(cur) and R.shown and retiredDue()))
 end
 
 -- engine-facing helpers (only reached once a rim exists, i.e. with the flag on)
 local function objById(id) return id and scenetree.findObjectById(id) end
 local function setHidden(o, h) if o.setHidden then o:setHidden(h) else o.hidden = h end end
 
+-- Delete e's object: true when it is gone (deleted now, or already), its path released; false (the delete raised):
+-- nothing released, e.fails counted (the caller keeps e).
 local function deleteObj(e)
-  if not e then return end
+  if not e or not e.id then return true end
   local o = objById(e.id)
-  if o then o:delete() end
+  if o then
+    local ok, err = pcall(o.delete, o)
+    if not ok then
+      e.fails = (e.fails or 0) + 1
+      R.deleteFails = R.deleteFails + 1
+      warn('delete', 'delete failed: ' .. tostring(err))
+      return false
+    end
+  end
   if e.path and R.holders[e.path] == e.id then R.holders[e.path] = nil end
+  return true
+end
+
+-- Every entry of list deleted; returns those whose delete failed (still owned: their paths stay held).
+local function deleteAll(list)
+  local keep = {}
+  for _, e in ipairs(list) do
+    if not deleteObj(e) then keep[#keep + 1] = e end
+  end
+  return keep
 end
 
 local function ensureMaterial()
@@ -445,21 +530,54 @@ local function ensureMaterial()
   R.material = m:getID()
 end
 
+local function poolDir() return ctx.poolDir or M.POOL_DIR end
+
+-- A file's size (the pool's accounting of a file it could not delete); unknown: MAX_POOL_BYTES (the bound assumes
+-- the worst, so no write passes it).
+local function fileSize(p)
+  local okO, f = pcall(ctx.open or io.open, p, 'rb')
+  if okO and f then
+    local n = f:seek('end')
+    f:close()
+    if n then return n end
+  end
+  if FS and FS.stat then
+    local ok, s = pcall(FS.stat, FS, p)
+    if ok and type(s) == 'table' and tonumber(s.filesize) then return tonumber(s.filesize) end
+  end
+  return M.MAX_POOL_BYTES
+end
+
+-- p (a pool file or its .tmp) deleted: true when it is not on disk afterwards
+local function removeGone(p)
+  if not FS:fileExists(p) then return true, false end
+  pcall(FS.removeFile, FS, p)
+  return not FS:fileExists(p), true
+end
+
+-- p could not be deleted: it counts in the footprint (bytes, or its size on disk)
+local function noteLeftover(p, bytes)
+  R.leftover[p:lower()] = bytes or fileSize(p)
+  warn('leftover', 'could not delete ' .. p .. ': counted in the pool bound')
+end
+
 -- tmp + rename (cloudctl._replace): the engine never sees a short file; on failure the target is left alone and
--- the caller does not register anything.
+-- the caller does not register anything. Returns (ok, bytes written to disk: the .tmp's, whether or not the rename
+-- went through, for the write window).
 function M._replace(path, data)
   local open = ctx.open or io.open
   local tmp = path .. '.tmp'
   local f = open(tmp, 'wb')
-  if not f then return false end
+  if not f then return false, 0 end
   local ok = f:write(data)
   local closed = f:close()
+  local wrote = #data         -- (a failed write may have written part of it: counted whole)
   if ok and closed then
     local moved = FS:renameFile(tmp, path)
-    if moved == 0 or moved == true then return true end
+    if moved == 0 or moved == true then return true, wrote end
   end
-  if FS:fileExists(tmp) then FS:removeFile(tmp) end
-  return false
+  if not removeGone(tmp) then noteLeftover(tmp, wrote) end
+  return false, wrote
 end
 
 -- Two pooled paths per side; a path is written only when no object holds it (delete-before-reuse: a stale holder is
@@ -470,10 +588,9 @@ local function freePath(side)
     local p = M.poolPath(side, w)
     if not R.holders[p] then return p end
   end
-  -- both held (not expected: an install deletes every older retired object): free the retired one
+  -- both held (not expected: an install deletes every older retired object): free the retired one if it deletes
   for i, e in ipairs(R.retired) do
-    if e.side == side then
-      deleteObj(e)
+    if e.side == side and deleteObj(e) then
       table.remove(R.retired, i)
       return e.path
     end
@@ -481,16 +598,27 @@ local function freePath(side)
   return nil
 end
 
-local function poolDir() return ctx.poolDir or M.POOL_DIR end
-
 -- Every rim_* file in the pool folder that no object holds deleted (crash leftovers, a stray .tmp, a pool file from an
 -- earlier run): core calls it when the setting turns on, clear(true) at the level's end / setting off. Never creates
--- the folder. Returns the files deleted.
+-- the folder. Each deletion is checked: a file still there is counted in the footprint (R.leftover), so the hard bound
+-- holds against it. When the folder cannot be listed, the pool's own 8 names and their .tmp are checked instead.
+-- Returns the files deleted.
 function M.sweepPool()
-  if not (FS and FS.findFiles) then return 0 end
+  if not (FS and FS.fileExists) then return 0 end
   local dir = poolDir()
-  local ok, found = pcall(FS.findFiles, FS, dir, 'rim_*', 0, false, false)
-  if not ok or type(found) ~= 'table' then return 0 end
+  local ok, found = false, nil
+  if FS.findFiles then ok, found = pcall(FS.findFiles, FS, dir, 'rim_*', 0, false, false) end
+  if not ok or type(found) ~= 'table' then
+    warn('sweepList', 'pool folder not listed: its own names checked')
+    found = {}
+    for _, side in ipairs(M.SIDES) do
+      for _, w in ipairs({ 'a', 'b' }) do
+        local p = M.poolPath(side, w)
+        found[#found + 1] = p
+        found[#found + 1] = p .. '.tmp'
+      end
+    end
+  end
   local held, ldir = {}, dir:lower()
   for p in pairs(R.holders) do held[p:lower()] = true end
   local n = 0
@@ -499,8 +627,17 @@ function M.sweepPool()
     -- (the game may hand back another case: compared lowered; only names directly in the pool folder)
     if lp and lp:sub(1, #ldir) == ldir and not lp:sub(#ldir + 1):find('/', 1, true) and not lp:find('..', 1, true)
         and lp:sub(#ldir + 1, #ldir + 4) == 'rim_' and not held[lp] then
-      if FS:fileExists(p) then FS:removeFile(p); n = n + 1 end
-      for q in pairs(R.onDisk) do if q:lower() == lp then R.onDisk[q] = nil end end
+      local gone, existed = removeGone(p)
+      local bytes
+      for q, b in pairs(R.onDisk) do
+        if q:lower() == lp then bytes = b; R.onDisk[q] = nil end
+      end
+      if gone then
+        R.leftover[lp] = nil
+        if existed then n = n + 1 end
+      else
+        noteLeftover(p, R.leftover[lp] or bytes)
+      end
     end
   end
   R.swept = R.swept + n
@@ -518,6 +655,7 @@ end
 local function footprint()
   local s = 0
   for _, n in pairs(R.onDisk) do s = s + n end
+  for _, n in pairs(R.leftover) do s = s + n end
   return s
 end
 
@@ -564,14 +702,15 @@ local function finite(v) return type(v) == 'number' and v == v and v > -INF and 
 
 -- A block installed (loadBlock's commit, or a successful rewet / rollback): a new rim generation that supersedes the
 -- current one (its queued and partial sides are abandoned). info = { terPath, N, sq, x0, y0, zBase, maxH, session,
--- aid }. Returns the generation, or nil (info rejected: the rim cleared).
+-- aid }; terPath must lie in info.session's own folder. Returns the generation, or nil (info rejected: the rim
+-- cleared).
 function M.onInstall(info)
-  local ok = type(info) == 'table' and M.validTerPath(info.terPath) and M.SIZES[info.N]
-    and finite(info.sq) and info.sq > 0 and finite(info.x0) and finite(info.y0) and finite(info.zBase)
-    and finite(info.maxH) and info.maxH > 0
-  -- every object of older generations goes now; the current one's are hidden and retired until this one is shown
-  for _, e in ipairs(R.retired) do deleteObj(e) end
-  R.retired = {}
+  local ok = type(info) == 'table' and type(info.session) == 'string' and M.validTerPath(info.terPath, info.session)
+    and M.SIZES[info.N] and finite(info.sq) and info.sq > 0 and finite(info.x0) and finite(info.y0)
+    and finite(info.zBase) and finite(info.maxH) and info.maxH > 0
+  -- every object of older generations goes now (a failed delete stays retired, its path held); the current one's are
+  -- hidden and retired until this one is shown
+  R.retired = deleteAll(R.retired)
   local old = R.cur
   if old then
     for _, side in ipairs(M.SIDES) do
@@ -586,8 +725,7 @@ function M.onInstall(info)
   R.gen = R.gen + 1
   if not ok then
     R.cur = nil
-    for _, e in ipairs(R.retired) do deleteObj(e) end
-    R.retired = {}
+    R.retired = deleteAll(R.retired)
     warn('info', 'install info rejected')
     recompute()
     return nil
@@ -595,7 +733,7 @@ function M.onInstall(info)
   R.cur = {
     gen = R.gen, session = info.session, aid = info.aid, terPath = info.terPath, N = info.N, sq = info.sq,
     x0 = info.x0, y0 = info.y0, zBase = info.zBase, maxH = info.maxH,
-    sides = {}, queue = { 'S', 'N', 'W', 'E' },
+    sides = {}, queue = { 'S', 'N', 'W', 'E' }, done = false,
   }
   -- (r3 b) shown from the terrain's state now: setRenderEnabled returns early when unchanged, so no later callback
   local re = ctx.isRenderEnabled and ctx.isRenderEnabled()
@@ -607,31 +745,25 @@ end
 M.onRewet = M.onInstall
 
 -- Every object and the state gone (the material too with withMaterial: mission end / flag off). The pool files stay
--- (overwritten atomically by the next rim) unless withMaterial.
+-- (overwritten atomically by the next rim) unless withMaterial. An object whose delete fails stays retired (owned).
 function M.clear(withMaterial)
+  local list = {}
   if R.cur then
-    for _, side in ipairs(M.SIDES) do deleteObj(R.cur.sides[side]) end
+    for _, side in ipairs(M.SIDES) do
+      local e = R.cur.sides[side]
+      if e and e.id then list[#list + 1] = e end
+    end
   end
-  for _, e in ipairs(R.retired) do deleteObj(e) end
-  R.cur, R.retired = nil, {}
+  for _, e in ipairs(R.retired) do list[#list + 1] = e end
+  R.cur = nil
+  R.retired = deleteAll(list)
   if withMaterial then
     if R.material and R.materialOwned then
       local m = objById(R.material)
       if m then m:delete() end
     end
     R.material, R.materialOwned = nil, nil
-    if FS and FS.fileExists then
-      for _, side in ipairs(M.SIDES) do
-        for _, w in ipairs({ 'a', 'b' }) do
-          local p = M.poolPath(side, w)
-          if not R.holders[p] then
-            if FS:fileExists(p) then FS:removeFile(p) end
-            R.onDisk[p] = nil
-          end
-        end
-      end
-      M.sweepPool()       -- (any other rim_* leftover: a .tmp, a crash's)
-    end
+    M.sweepPool()       -- (every unheld rim_* file: the pool's own, a .tmp, a crash's; each deletion checked)
     R.tpl, R.buf, R.poolDir = {}, {}, nil
   end
   recompute()
@@ -651,19 +783,22 @@ function M.onAnchor(gen, aid)
   cur.aid = aid or cur.aid
 end
 
+-- cur's objects shown or hidden together (only a complete generation is ever shown)
+local function showSides(cur, on)
+  for _, side in ipairs(M.SIDES) do
+    local e = cur.sides[side]
+    local o = e and objById(e.id)
+    if o then setHidden(o, not on) end
+  end
+end
+
 -- terrain.setRenderEnabled's real changes (on: the terrain drawn), and core's view frame entered / left. Never shown
--- in a view frame (r3 b, as onInstall).
+-- in a view frame (r3 b, as onInstall); a generation still building stays hidden.
 function M.setShown(on)
   local vf = ctx.inViewFrame and ctx.inViewFrame()
   R.shown = (on and not vf) and true or false
   local cur = R.cur
-  if cur then
-    for _, side in ipairs(M.SIDES) do
-      local e = cur.sides[side]
-      local o = e and objById(e.id)
-      if o then setHidden(o, not R.shown) end
-    end
-  end
+  if fullyBuilt(cur) then showSides(cur, R.shown) end
   recompute()
 end
 
@@ -677,15 +812,19 @@ function M.sideKey(N, sq, maxH, hq, mat)
 end
 
 -- The retired generation's object of side with content key, still alive, taken back for cur (no file written): moved
--- to cur's position, shown as cur is. nil when there is none.
+-- to cur's position, hidden until cur is complete. It leaves R.retired only once the move went through. nil when
+-- there is none.
 local function reuse(cur, side, key)
   for i, e in ipairs(R.retired) do
-    if e.side == side and e.key == key then
+    if e.side == side and e.key == key and not e.fails then
       local o = objById(e.id)
       if not o then return nil end
+      local ok = pcall(function()
+        o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
+        setHidden(o, true)
+      end)
+      if not ok then return nil end       -- (still retired, still owned: the side is written anew)
       table.remove(R.retired, i)
-      o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
-      setHidden(o, not R.shown)
       e.gen = cur.gen
       cur.sides[side] = e
       R.reused = R.reused + 1
@@ -695,8 +834,9 @@ local function reuse(cur, side, key)
   return nil
 end
 
--- Build one side of the current generation (no governor here: step charges it). Failures abandon the side only;
--- (false, 'deferred'): the write window is full, the side stays queued.
+-- Build one side of the current generation (no governor here: step charges it), registered hidden. Returns
+-- (true, 'built' | 'reused' | 'empty'), (false, 'deferred': the write window is full, the side stays queued), or
+-- (false, why): a failure, the generation is abandoned (step).
 function M.buildSide(cur, side)
   local t = template(cur.N)
   if not t then return false, 'template' end
@@ -709,7 +849,10 @@ function M.buildSide(cur, side)
   if reuse(cur, side, key) then return true, 'reused' end
   local b = buffers(t)
   local real = M.planSide({ side = side, N = cur.N, sq = cur.sq, maxH = cur.maxH }, hq, mat, b.pos, b.nrm, t.vmap)
-  if real == 0 then return true, 'empty' end
+  if real == 0 then         -- (every slot a hole: nothing to draw, intentionally)
+    cur.sides[side] = { side = side, gen = cur.gen, key = key, empty = true }
+    return true, 'empty'
+  end
   local n = #t.bytes      -- (the patched file's exact length)
   if windowBytes() + n > M.WRITE_CAP_BYTES then return false, 'deferred' end
   local okP, data = pcall(M.patchTemplate, t, b.pos, b.nrm)
@@ -719,8 +862,16 @@ function M.buildSide(cur, side)
   end
   local path = freePath(side)
   if not path then return false, 'pool' end
-  -- the hard bound: the pool after this write, with its .tmp beside the old file while it is written
-  if footprint() - (R.onDisk[path] or 0) + 2 * n > M.MAX_POOL_BYTES then
+  -- the hard bound: the pool after this write, with its .tmp beside the old file while it is written (a leftover the
+  -- sweep could not delete counts: swept once more before refusing)
+  local function over()
+    return footprint() - (R.onDisk[path] or 0) - (R.leftover[path:lower()] or 0) + 2 * n > M.MAX_POOL_BYTES
+  end
+  if over() and next(R.leftover) and not cur.swept then
+    cur.swept = true
+    M.sweepPool()
+  end
+  if over() then
     R.refused = R.refused + 1
     warn('cap', 'pool over ' .. M.MAX_POOL_BYTES .. ' bytes: not written')
     return false, 'cap'
@@ -729,28 +880,44 @@ function M.buildSide(cur, side)
     R.poolDir = true
     if FS.directoryCreate then FS:directoryCreate(poolDir()) end
   end
-  if not M._replace(path, data) then      -- (the target left as it was: onDisk still right)
+  local okW, wrote = M._replace(path, data)
+  if wrote > 0 then         -- (on disk whether or not it was published: the window counts it)
+    R.writeLog[#R.writeLog + 1] = { t = now(), n = wrote }
+    R.written = R.written + wrote
+  end
+  if not okW then           -- (the target left as it was: onDisk still right)
+    R.failedWrites = R.failedWrites + 1
     warn('write' .. side, 'write failed: ' .. path)
     return false, 'write'
   end
-  R.onDisk[path] = n
-  R.writeLog[#R.writeLog + 1] = { t = now(), n = n }
-  R.written, R.writes = R.written + n, R.writes + 1
+  R.onDisk[path], R.leftover[path:lower()] = n, nil
+  R.writes = R.writes + 1
   ensureMaterial()
   local o = createObject('TSStatic')
-  o:setField('shapeName', 0, path)
-  o:setField('collisionType', 0, 'None')
-  o:setField('decalType', 0, 'None')
-  o:setField('dynamic', 0, 'true')
-  o.canSave = false
-  o.hidden = true
-  o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
-  o:registerObject('bngEarthRim_' .. cur.gen .. '_' .. side)
-  scenetree.MissionGroup:addObject(o)
+  local okR, errR = pcall(function()
+    o:setField('shapeName', 0, path)
+    o:setField('collisionType', 0, 'None')
+    o:setField('decalType', 0, 'None')
+    o:setField('dynamic', 0, 'true')
+    o.canSave = false
+    o.hidden = true
+    o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
+    o:registerObject('bngEarthRim_' .. cur.gen .. '_' .. side)
+  end)
+  if not okR then
+    pcall(o.delete, o)
+    warn('register', 'register failed: ' .. tostring(errR))
+    return false, 'register'
+  end
+  -- owned from here on: recorded before anything else can raise (the generation's abandonment deletes it)
   local id = o:getID()
   cur.sides[side] = { id = id, path = path, side = side, gen = cur.gen, key = key }
   R.holders[path] = id
-  if R.shown then setHidden(o, false) end
+  local okA, errA = pcall(function() scenetree.MissionGroup:addObject(o) end)
+  if not okA then
+    warn('add', 'addObject failed: ' .. tostring(errA))
+    return false, 'add'
+  end
   return true, 'built'
 end
 
@@ -764,7 +931,23 @@ function M.runUnit(gov, kind, fn, ...)
   return true, unpack(res)
 end
 
--- At most one unit a frame: the next side of the current generation, else (once it is built and shown) the retired
+-- A side of cur failed: the whole generation goes (its objects and the retired ones deleted, failures kept retired),
+-- no rim for this install.
+local function abandon(cur, side, why)
+  warn('abandon' .. tostring(why), 'generation ' .. cur.gen .. ' abandoned at side ' .. side .. ': ' .. tostring(why))
+  R.abandoned = R.abandoned + 1
+  local list = {}
+  for _, s in ipairs(M.SIDES) do
+    local e = cur.sides[s]
+    if e and e.id then list[#list + 1] = e end
+  end
+  for _, e in ipairs(R.retired) do list[#list + 1] = e end
+  if R.cur == cur then R.cur = nil end
+  R.retired = deleteAll(list)
+  recompute()
+end
+
+-- At most one unit a frame: the next side of the current generation, else (once it is complete and shown) the retired
 -- objects' deletes. Returns true when a unit ran.
 function M.step(gov)
   if not M._rimPending then return false end
@@ -781,21 +964,29 @@ function M.step(gov)
     local side = cur.queue[1]
     local ran, ok, res, why = M.runUnit(gov, M.KIND, M.buildSide, cur, side)
     if not ran then return false end
-    if ok and why == 'deferred' then
+    if ok and not res and why == 'deferred' then
       R.deferring, R.deferredFrames = true, R.deferredFrames + 1
       return true
     end
+    if not ok or not res then
+      abandon(cur, side, ok and why or ('error: ' .. tostring(res)))
+      return true
+    end
     table.remove(cur.queue, 1)
-    if not ok then warn('build', 'side ' .. side .. ': ' .. tostring(res)) end
+    if #cur.queue == 0 then       -- all four succeeded: shown together
+      cur.done = true
+      if R.shown then showSides(cur, true) end
+    end
     recompute()
     return true
   end
-  if #R.retired > 0 and fullyBuilt(cur) and R.shown then
-    local ran = M.runUnit(gov, M.DELETE_KIND, function()
-      for _, e in ipairs(R.retired) do deleteObj(e) end
-    end)
+  if fullyBuilt(cur) and R.shown and retiredDue() then
+    local ran, ok, keep = M.runUnit(gov, M.DELETE_KIND, deleteAll, R.retired)
     if not ran then return false end
-    R.retired = {}
+    if ok then R.retired = keep
+    else          -- (raised part-way: every entry kept; an object already gone is released at the next try)
+      for _, e in ipairs(R.retired) do e.fails = (e.fails or 0) + 1 end
+    end
   end
   recompute()
   return false
@@ -806,13 +997,15 @@ function M.state()
   local cur = R.cur
   local s = { gen = R.gen, shown = R.shown, pending = M._rimPending, retired = #R.retired, holders = 0,
     footprint = footprint(), written = R.written, writes = R.writes, reused = R.reused, refused = R.refused,
-    deferring = R.deferring, deferredFrames = R.deferredFrames, swept = R.swept }
+    deferring = R.deferring, deferredFrames = R.deferredFrames, swept = R.swept, abandoned = R.abandoned,
+    failedWrites = R.failedWrites, deleteFails = R.deleteFails, leftover = 0 }
   local wb = 0
   for i = 1, #R.writeLog do wb = wb + R.writeLog[i].n end
   s.windowBytes = wb      -- (as last pruned)
   for _ in pairs(R.holders) do s.holders = s.holders + 1 end
+  for _, n in pairs(R.leftover) do s.leftover = s.leftover + n end
   if cur then
-    s.cur = { gen = cur.gen, session = cur.session, aid = cur.aid, queued = #cur.queue, sides = {} }
+    s.cur = { gen = cur.gen, session = cur.session, aid = cur.aid, queued = #cur.queue, done = cur.done, sides = {} }
     for k, e in pairs(cur.sides) do s.cur.sides[k] = e.id or false end
   end
   return s

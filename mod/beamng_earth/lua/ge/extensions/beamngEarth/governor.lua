@@ -246,6 +246,13 @@ function Gov:frameCap() return self.cover and M.COVER_FRAME_MS or M.FRAME_CAP_MS
 -- A unit's planned cost: its Lua estimate plus its learned engine share.
 function Gov:cost(kind) return (self.est[kind] or 1) + (self.def[kind] or 0) end
 
+-- A kind no longer in use (a feature turned off): out of maxUnit, its estimate back to its prior, its engine share
+-- forgotten.
+function Gov:forget(kind)
+  self.used[kind], self.def[kind] = nil, nil
+  self.est[kind] = M.PRIOR[kind]
+end
+
 -- Largest planned unit cost among the kinds in use.
 function Gov:maxUnit()
   local m = 0

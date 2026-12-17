@@ -41,7 +41,7 @@ io.open, createObject = realOpen, realCreate
 -- state machine
 C.installFS()
 local R = require('beamngEarth/rimskirt')
-local TS = '/temp/beamngEarth/sess1/block_0_0.ter'
+local TS = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 C.writeTer(TS, N, function(i, j) return 2000 + i + j end)
 local renderOn, pendLog = true, {}
 local function init()

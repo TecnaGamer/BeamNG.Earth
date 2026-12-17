@@ -33,7 +33,7 @@ for _, N in ipairs({ 512, 1024, 2048 }) do
       if (i == 1 or i == N - 2) and (j == 40 or j == N - 4) then return 255 end
       return 3
     end
-    local vp = '/temp/beamngEarth/tpl/t_' .. N .. '.ter'
+    local vp = '/temp/beamngEarth/tpl/hm_1_0_0_' .. N .. '.ter'
     C.writeTer(vp, N, q, mfn)
     for _, side in ipairs(R.SIDES) do
       local hq, mat = R.readTerLines(vp, N, side, C.vopen)
@@ -113,38 +113,38 @@ end, 'verts bin header length wrong')
 T.check(pcall(R.validateTemplate, good, gsc, N), 'control: the untouched pair still validates')
 
 -- readTerLines: raises before reading past the header / before any allocation
-local vp = '/temp/beamngEarth/tpl/f.ter'
+local vp = '/temp/beamngEarth/tpl/hm_1_0_0_1.ter'
 C.writeTer(vp, N, q)
 local function trunc(path, n)
   local data = C.readReal(C.realOf(vp))
   local f = assert(io.open(C.realOf(path), 'wb')); f:write(data:sub(1, n)); f:close()
 end
-trunc('/temp/beamngEarth/tpl/short.ter', 5 + 2 * N * N + N * N)       -- missing the trailer
-trunc('/temp/beamngEarth/tpl/head.ter', 3)
-trunc('/temp/beamngEarth/tpl/empty.ter', 0)
+trunc('/temp/beamngEarth/tpl/hm_1_0_0_2.ter', 5 + 2 * N * N + N * N)       -- missing the trailer
+trunc('/temp/beamngEarth/tpl/hm_1_0_0_3.ter', 3)
+trunc('/temp/beamngEarth/tpl/hm_1_0_0_4.ter', 0)
 local function lines(p, n, side) return function() return R.readTerLines(p, n or N, side or 'S', C.vopen) end end
 T.check(pcall(lines(vp)), 'control: the fixture reads')
-bad(lines('/temp/beamngEarth/tpl/short.ter'), 'truncated .ter')
-bad(lines('/temp/beamngEarth/tpl/head.ter'), 'header-only .ter')
-bad(lines('/temp/beamngEarth/tpl/empty.ter'), 'empty .ter')
-bad(lines('/temp/beamngEarth/tpl/missing.ter'), 'missing .ter')
+bad(lines('/temp/beamngEarth/tpl/hm_1_0_0_2.ter'), 'truncated .ter')
+bad(lines('/temp/beamngEarth/tpl/hm_1_0_0_3.ter'), 'header-only .ter')
+bad(lines('/temp/beamngEarth/tpl/hm_1_0_0_4.ter'), 'empty .ter')
+bad(lines('/temp/beamngEarth/tpl/hm_1_0_0_5.ter'), 'missing .ter')
 bad(lines(vp, 1024), '.ter of another N')
 bad(lines(vp, 513), 'unsupported N')
 bad(lines(vp, N, 'X'), 'unknown side')
-bad(lines('/temp/beamngEarth/../tpl/f.ter'), '.. in the path')
-bad(lines('/levels/x/f.ter'), 'path outside /temp/beamngEarth')
+bad(lines('/temp/beamngEarth/../tpl/hm_1_0_0_1.ter'), '.. in the path')
+bad(lines('/levels/x/hm_1_0_0_1.ter'), 'path outside /temp/beamngEarth')
 bad(lines(nil), 'nil path')
 -- wrong version byte
 do
   local data = C.readReal(C.realOf(vp))
-  local f = assert(io.open(C.realOf('/temp/beamngEarth/tpl/v8.ter'), 'wb')); f:write(string.char(8) .. data:sub(2)); f:close()
-  bad(lines('/temp/beamngEarth/tpl/v8.ter'), '.ter version 8')
+  local f = assert(io.open(C.realOf('/temp/beamngEarth/tpl/hm_1_0_0_6.ter'), 'wb')); f:write(string.char(8) .. data:sub(2)); f:close()
+  bad(lines('/temp/beamngEarth/tpl/hm_1_0_0_6.ter'), '.ter version 8')
 end
 
 -- non-finite install info: onInstall rejects (nil), registers nothing, opens nothing
 R.init({ open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
 local opened0 = C.opened
-local base = { terPath = vp, N = N, sq = 2, x0 = 0, y0 = 0, zBase = 0, maxH = MAXH }
+local base = { terPath = vp, N = N, sq = 2, x0 = 0, y0 = 0, zBase = 0, maxH = MAXH, session = 'tpl' }
 for _, k in ipairs({ 'sq', 'x0', 'y0', 'zBase', 'maxH' }) do
   for _, badv in ipairs({ 0 / 0, math.huge, -math.huge }) do
     local info = {}
