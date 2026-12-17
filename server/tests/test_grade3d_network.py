@@ -439,6 +439,18 @@ def test_a_four_way_node_ends_its_paths_but_the_straight_through_pair():
     assert network.census(net)["ends"]["fork or merge"] == 2     # (n and s end there; w and e go through)
 
 
+def test_two_ways_meeting_past_the_box_read_are_not_chained():
+    # (#724, Birmingham: the A38(M) and the A5127 fork at a node 110 m past the block's read, the way coming into the
+    # node not read. Two ends seen there are not the node's in the map: the two diverging ways were one path turning
+    # back on itself. Read with the node inside the box, they chain as before)
+    ms = [_m("a", _line(0, 0, 300, 0)), _m("b", _line(300, 0, 0, 20))]
+    out = (np.array([-50.0, -50.0]), np.array([200.0, 50.0]))
+    assert sorted(_paths(network.build(ms, box=out))) == [["a"], ["b"]]
+    linenet.reset()
+    inside = (np.array([-50.0, -50.0]), np.array([350.0, 50.0]))
+    assert [sorted(p) for p in _paths(network.build(ms, box=inside))] == [["a", "b"]]
+
+
 def test_the_census_names_why_each_path_ends():
     ms = [_m("a", _line(0, 0, 100, 0, 11)), _m("b", _line(100, 0, 200, 0)), _m("c", _line(100, 0, 200, 80)),   # (a fork)
           _m("d", _line(50, 0, 50, -80)),                                                                    # (a T on a)

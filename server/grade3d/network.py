@@ -381,11 +381,16 @@ def through(net, ends):
     return None if best is None else best[1]
 
 
-def chain(net, rel, no_chain=()):
+def chain(net, rel, no_chain=(), box=None):
     """[Path] of the members of net chained where exactly two ends of one family meet and nothing else touches, and
     through a fork or merge where two of its ends go on straight (through): rel is relations(net). A ring of such
     meetings is one closed path, walked from its member of the least key. no_chain: the member pairs (i, j) whose join is
-    not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there."""
+    not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there. box (lo, hi): the
+    area the members were read over; an end outside it is chained to nothing. What meets there was read only where it
+    reaches into the box, so the ends seen there are not the node's in the map (invariant 12: ways chain only through
+    nodes where no other road joins): Birmingham's A38(M) and the A5127 fork at a node 110 m past block (2, -6)'s read,
+    the A5127 coming into it not read, and the two diverging ways were one path turning back on itself, its two
+    carriageways asked 6.35 m over each other 30 m from the node (#724)."""
     n = len(net.m)
     par = list(range(2 * n))            # (an end: 2 i + 0 its start, 2 i + 1 its end)
 
@@ -394,7 +399,15 @@ def chain(net, rel, no_chain=()):
             par[a] = par[par[a]]
             a = par[a]
         return a
-    busy = set()                        # (ends something touches on its middle, or another family meets)
+    busy = set()                        # (ends something touches on its middle, or another family meets, or past the box)
+    if box is not None:
+        lo, hi = np.asarray(box[0], np.float64), np.asarray(box[1], np.float64)
+        for i in range(n):
+            line = np.asarray(net.lines[i], np.float64)[:, :2]
+            if len(line):
+                for e, xy in ((0, line[0]), (1, line[-1])):
+                    if not (np.all(xy >= lo) and np.all(xy <= hi)):
+                        busy.add(2 * i + e)
     for i, j, kind, si, sj, _q in rel:
         if kind != "join":
             continue
@@ -690,7 +703,7 @@ def cut_at_edges(members, cell_of):
 def build(members, network=None, box=None, cell_of=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
-    were read over, open_ends). cell_of (points (k, 2) -> the id of each one's map cell): the members are cut where
+    were read over, open_ends; no path goes on through an end outside it, chain). cell_of (points (k, 2) -> the id of each one's map cell): the members are cut where
     they cross a cell's edge with nothing near (cut_at_edges)."""
     members = one_way(solved(members))
     no_chain = set()
@@ -698,7 +711,7 @@ def build(members, network=None, box=None, cell_of=None):
         members, no_chain = cut_at_edges(members, cell_of)
     net = _gsh.Net(members, network)
     rel = relations(net)
-    paths = chain(net, rel, no_chain)
+    paths = chain(net, rel, no_chain, box)
     at = {}
     for p, path in enumerate(paths):
         for k, (i, _f) in enumerate(path.parts):
