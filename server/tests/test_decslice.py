@@ -777,5 +777,252 @@ class LidarzKeyParityTest(unittest.TestCase):
                 self.assertEqual((h, d.hex()), (full[:32], full))
 
 
+# --- review r1 vectors (Codex diff review P2 a/b/c): what the base read, in its order -----------------------------------
+# The inputs sit between the two P2-INPUTS markers; scratch/vectors/gen_p2.py execs that very text on the BASE server
+# tree (git archive da48d6fe3 server) and printed P2_GOLD / P2_CANON_GOLD / P2_ORDER_GOLD below. Never regenerate them
+# to clear a difference.
+# P2-INPUTS-BEGIN
+P2X, P2Y = -76.585, 39.275          # (inside CELL)
+
+
+def deep(n, leaf=0):
+    """A list nested n deep (past decslice's 900: Python 3.14 itself writes tens of thousands)."""
+    v = leaf
+    for _ in range(n):
+        v = [v]
+    return v
+
+
+P2_NODES = {
+    # (a) nodes that are not lists: nd[1] of a dict raises KeyError (the index's try lets it through), of a str a
+    # one-character str, of an int / None TypeError
+    "dict": [{}], "dictkeys": [{"1": P2X, "2": P2Y}], "str": ["157"], "strshort": ["x"], "int": [5], "none": [None],
+    "dict_after_inf": [[1, INF, P2Y], {}], "inf_after_dict": [{}, [1, INF, P2Y]],
+    "dict_after_short": [[1], {}], "dict_after_far": [[2, 100.0, 10.0], {}],
+    # (b) coordinates as str: Python's float() (Unicode digits, underscores, spaces, words), then `<=` refuses a str
+    "uni_far": [[1, "１２", P2Y]], "under_far": [[1, "1_0", P2Y]], "space_far": [[1, " 5 ", P2Y]],
+    "strnan": [[1, "nan", P2Y]], "strinf": [[1, "inf", P2Y]], "strneginf": [[1, "-Infinity", P2Y]],
+    "uni_in": [[1, "-７６.５８５", "３９.２７５"]], "arabic_in": [[1, "-٧٦.٥٨٥", "٣٩.٢٧٥"]],
+    "under_in": [[1, "-7_6.585", "39.27_5"]], "space_in": [[1, " -76.585\n", " 39.275 "]],
+    "uni_lat_nan": [[1, P2X, "ｎａｎ"]], "bad_under": [[1, "1__0", P2Y]], "biglon": [[1, 10 ** 400, P2Y]],
+    "biglat_in": [[1, P2X, -(10 ** 400)]],
+    # (c) payloads the base never read, and the order of the errors
+    "deep_far": [[2, 100.0, 10.0, deep(1000)]], "deep_in_850": [[1, P2X, P2Y, deep(850)]],
+    "badcoord_then_deep": [[1, "x", P2Y], [2, 100.0, 10.0, {"t": deep(1000)}]],
+    "nan_then_badcoord": [[1, P2X, P2Y, NAN], [2, "-76.585", P2Y]],
+    "deep_in_then_badcoord": [[1, P2X, P2Y, deep(1000)], [2, "x", P2Y]],
+    "deep_far_then_dict": [[2, 100.0, 10.0, deep(1000)], {}],
+    "nan_and_bigint_payload": [[1, P2X, P2Y, {"b": 10 ** 5000, "a": NAN}]],
+}
+P2_CANON = {"nan_before_deep": {"b": deep(1000), "a": NAN}, "set_before_bigint": {"b": 10 ** 5000, "a": {1, 2}},
+            "bigint_before_set": {"a": 10 ** 5000, "b": {1, 2}}, "nan_then_deep": [NAN, deep(1000)]}
+
+
+def p2_order(decisions, name):
+    """(the calls slice_digest made, in order; its digest, None or error type) of scenario name: the I/O order and
+    the first error kept (dedecks, osmtags, rails fetched and sliced, then lanes; each None stops it)."""
+    import threading
+    from unittest import mock
+    calls = []
+    good = {"ways": {"101": {"lanes": "2"}}, "nodes": [[1, P2X, P2Y, {"k": "v"}]]}
+    bad = {"ways": {}, "nodes": [[1, P2X, P2Y], {}]}
+    bad64 = {"ways": {}, "nodes": [[1, P2X, P2Y], {}] + [[1000 + i, 100.0 + i, 10.0] for i in range(62)]}
+    badtype = {"ways": {}, "nodes": [[1, P2X, "39.275"]]}
+
+    class Src:
+        def __init__(self, tag, sh, built="b1"):
+            self.tag, self.sh, self.built = tag, sh, built
+            self.lock = threading.Lock()
+            self.shards = {(4706 >> 7, 6245 >> 7): sh}
+
+        def known(self):
+            calls.append((self.tag, "known"))
+            return self.built
+
+        def of_cell(self, key):
+            calls.append((self.tag, "of_cell", key.z, key.x, key.y))
+            return self.sh
+
+    class Osm:
+        def __init__(self, d):
+            self.d = d
+
+        def cell_slice(self, key, fetch=True):
+            calls.append(("osmtags", key.z, key.x, key.y, fetch))
+            return self.d
+
+    def ident(network=True):
+        calls.append(("dedecks", network))
+        return None if name == "dedecks_none" else "b-2026"
+
+    rails, lanes, osm, fetch = good, good, "d1", True
+    if name == "osm_none":
+        osm = None
+    if name == "rails_none":
+        rails = None
+    if name == "rails_bad_before_lanes":
+        rails = bad
+    if name == "rails_bad_index":
+        rails = bad64
+    if name == "lanes_bad":
+        lanes = badtype
+    if name.startswith("fetch_false"):
+        fetch = False
+    srcs = {"rails": Src("rails", rails, None if name == "fetch_false_unknown" else "b1"), "lanes": Src("lanes", lanes),
+            "osmtags": Osm(osm)}
+    try:
+        with mock.patch("roadz.de_cell", return_value=True), mock.patch("dedom.identity", side_effect=ident):
+            got = decisions.slice_digest(srcs, (14, 4706, 6245), ["101"], fetch=fetch)
+    except Exception as e:      # noqa: BLE001 (the type is the vector)
+        got = type(e).__name__
+    return calls, got
+
+
+P2_ORDER = ("all_ok", "dedecks_none", "osm_none", "rails_none", "rails_bad_before_lanes", "rails_bad_index",
+            "lanes_bad", "fetch_false", "fetch_false_unknown")
+# P2-INPUTS-END
+P2_GOLD = {('dict', 63): 'KeyError',
+           ('dict', 64): 'KeyError',
+           ('dictkeys', 63): 'KeyError',
+           ('dictkeys', 64): 'KeyError',
+           ('str', 63): 'TypeError',
+           ('str', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('strshort', 63): 'IndexError',
+           ('strshort', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('int', 63): 'TypeError',
+           ('int', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('none', 63): 'TypeError',
+           ('none', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('dict_after_inf', 63): 'KeyError',
+           ('dict_after_inf', 64): 'OverflowError',
+           ('inf_after_dict', 63): 'KeyError',
+           ('inf_after_dict', 64): 'KeyError',
+           ('dict_after_short', 63): 'IndexError',
+           ('dict_after_short', 64): 'KeyError',
+           ('dict_after_far', 63): 'KeyError',
+           ('dict_after_far', 64): 'KeyError',
+           ('uni_far', 63): 'TypeError',
+           ('uni_far', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('under_far', 63): 'TypeError',
+           ('under_far', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('space_far', 63): 'TypeError',
+           ('space_far', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('strnan', 63): 'TypeError',
+           ('strnan', 64): 'ValueError',
+           ('strinf', 63): 'TypeError',
+           ('strinf', 64): 'OverflowError',
+           ('strneginf', 63): 'TypeError',
+           ('strneginf', 64): 'OverflowError',
+           ('uni_in', 63): 'TypeError',
+           ('uni_in', 64): 'TypeError',
+           ('arabic_in', 63): 'TypeError',
+           ('arabic_in', 64): 'TypeError',
+           ('under_in', 63): 'TypeError',
+           ('under_in', 64): 'TypeError',
+           ('space_in', 63): 'TypeError',
+           ('space_in', 64): 'TypeError',
+           ('uni_lat_nan', 63): 'TypeError',
+           ('uni_lat_nan', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('bad_under', 63): 'TypeError',
+           ('bad_under', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('biglon', 63): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('biglon', 64): 'OverflowError',
+           ('biglat_in', 63): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('biglat_in', 64): 'OverflowError',
+           ('deep_far', 63): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('deep_far', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('deep_in_850', 63): 'd848862b6cf104bf3b55637e45edc286',
+           ('deep_in_850', 64): 'd848862b6cf104bf3b55637e45edc286',
+           ('badcoord_then_deep', 63): 'TypeError',
+           ('badcoord_then_deep', 64): '57b753cffe2cb931ce93ed5d1d0331fa',
+           ('nan_then_badcoord', 63): 'TypeError',
+           ('nan_then_badcoord', 64): 'TypeError',
+           ('deep_in_then_badcoord', 63): 'TypeError',
+           ('deep_in_then_badcoord', 64): '4b8e4c02997318e386fd8b5fbe156a3c',
+           ('deep_far_then_dict', 63): 'KeyError',
+           ('deep_far_then_dict', 64): 'KeyError',
+           ('nan_and_bigint_payload', 63): 'ValueError',
+           ('nan_and_bigint_payload', 64): 'ValueError'}
+P2_CANON_GOLD = {'nan_before_deep': 'ValueError',
+                 'set_before_bigint': 'TypeError',
+                 'bigint_before_set': 'ValueError',
+                 'nan_then_deep': 'ValueError'}
+P2_ORDER_GOLD = {'all_ok': ([('dedecks', True),
+                             ('osmtags', 14, 4706, 6245, True),
+                             ('rails', 'of_cell', 14, 4706, 6245),
+                             ('lanes', 'of_cell', 14, 4706, 6245)],
+                            'c33df23df0a2c51e9064a6a801a7f6ec'),
+                 'dedecks_none': ([('dedecks', True)], None),
+                 'osm_none': ([('dedecks', True), ('osmtags', 14, 4706, 6245, True)], None),
+                 'rails_none': ([('dedecks', True),
+                                 ('osmtags', 14, 4706, 6245, True),
+                                 ('rails', 'of_cell', 14, 4706, 6245)],
+                                None),
+                 'rails_bad_before_lanes': ([('dedecks', True),
+                                             ('osmtags', 14, 4706, 6245, True),
+                                             ('rails', 'of_cell', 14, 4706, 6245)],
+                                            'KeyError'),
+                 'rails_bad_index': ([('dedecks', True),
+                                      ('osmtags', 14, 4706, 6245, True),
+                                      ('rails', 'of_cell', 14, 4706, 6245)],
+                                     'KeyError'),
+                 'lanes_bad': ([('dedecks', True),
+                                ('osmtags', 14, 4706, 6245, True),
+                                ('rails', 'of_cell', 14, 4706, 6245),
+                                ('lanes', 'of_cell', 14, 4706, 6245)],
+                               'TypeError'),
+                 'fetch_false': ([('dedecks', False),
+                                  ('osmtags', 14, 4706, 6245, False),
+                                  ('rails', 'known'),
+                                  ('lanes', 'known')],
+                                 'c33df23df0a2c51e9064a6a801a7f6ec'),
+                 'fetch_false_unknown': ([('dedecks', False), ('osmtags', 14, 4706, 6245, False), ('rails', 'known')],
+                                         None)}
+
+
+@unittest.skipUnless(HAVE, "earthfast too old for the decision slices")
+class ReviewR1Test(unittest.TestCase):
+    """Codex diff review r1: what the base read of malformed shards, and in its order (63 nodes: no index; 64: the
+    index). Needs the module built with these fixes (the 703 trial binary of 2026-12-17 predates them)."""
+    def test_nodes_not_lists(self):
+        """(P2-a) a dict node raises KeyError on both sides of the index (the index's try does not catch it); a str /
+        int / None node: the filter's error under 64 nodes, skipped by the index at 64; the first error in order."""
+        self._nodes(("dict", "dictkeys", "str", "strshort", "int", "none", "dict_after_inf", "inf_after_dict",
+                     "dict_after_short", "dict_after_far"))
+
+    def test_str_coordinates(self):
+        """(P2-b) Python's float(): Unicode digits, underscores, spaces, "nan" / "inf" words, a too-big int; `<=`
+        then refuses a str in the cell's bucket."""
+        self._nodes(("uni_far", "under_far", "space_far", "strnan", "strinf", "strneginf", "uni_in", "arabic_in",
+                     "under_in", "space_in", "uni_lat_nan", "bad_under", "biglon", "biglat_in"))
+
+    def test_payloads_read_and_error_order(self):
+        """(P2-c) a payload the base never read (deep, far) does not raise; every node is filtered before any sort
+        key; canonical's errors in sorted-key order (a NaN before a too-deep or too-long value)."""
+        self._nodes(("deep_far", "deep_in_850", "badcoord_then_deep", "nan_then_badcoord", "deep_in_then_badcoord",
+                     "deep_far_then_dict", "nan_and_bigint_payload"))
+        for name, v in P2_CANON.items():
+            with self.subTest(canonical=name):
+                try:
+                    got = decisions.canonical(v).decode("ascii")
+                except Exception as e:      # noqa: BLE001 (the type is the vector)
+                    got = type(e).__name__
+                self.assertEqual(got, P2_CANON_GOLD[name])
+
+    def test_io_order(self):
+        """(P3) slice_digest's lookups in the base's order and its first error / None: dedecks, osmtags, rails
+        fetched and sliced (a malformed rail shard raises before lanes are fetched), lanes; fetch=False."""
+        for name in P2_ORDER:
+            with self.subTest(case=name):
+                self.assertEqual(p2_order(decisions, name), P2_ORDER_GOLD[name])
+
+    def _nodes(self, names):
+        for name in names:
+            for total in (63, 64):
+                with self.subTest(case=name, nodes=total):
+                    nodes = P2_NODES[name]
+                    self.assertEqual(outcome(CELL, nodes + fillers(total - len(nodes))), P2_GOLD[(name, total)])
+
+
 if __name__ == "__main__":
     unittest.main()
