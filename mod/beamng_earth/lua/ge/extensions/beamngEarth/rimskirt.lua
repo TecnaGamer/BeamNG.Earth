@@ -589,9 +589,11 @@ function M.onAnchor(gen, aid)
   cur.aid = aid or cur.aid
 end
 
--- terrain.setRenderEnabled's real changes.
+-- terrain.setRenderEnabled's real changes (on: the terrain drawn), and core's view frame entered / left. Never shown
+-- in a view frame (r3 b, as onInstall).
 function M.setShown(on)
-  R.shown = on and true or false
+  local vf = ctx.inViewFrame and ctx.inViewFrame()
+  R.shown = (on and not vf) and true or false
   local cur = R.cur
   if cur then
     for _, side in ipairs(M.SIDES) do

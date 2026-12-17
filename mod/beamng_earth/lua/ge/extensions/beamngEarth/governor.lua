@@ -107,6 +107,8 @@ M.LANE_GRACE_MS = 4.0      -- ... a mid lane this far ahead of its share still r
 -- (scaled from 256 by the shape's share, ~3.9).
 -- 'retex' (far_retex: a material's colorMap switched, flush + reload, the new texture loaded) is not
 -- measured yet: a guess between a material (0.3) and a textured import (4).
+-- 'rim' (rimskirt.lua: one side of the terrain rim skirt, a template .cdae patched, written and its TSStatic made) ~4 ms, a
+-- guess until timed in game.
 -- 'roadChunk' (roads.lua: one DecalRoad of <= 100 nodes, insertNodeNoRegen + regenerate) ~0.45 ms in
 -- probe P3; 'roadDelete' 0.02-0.04 ms (P3); 'roadWalk' (a road tile's sidewalk TSStatic, a .cdae like a far tile) ~3 ms, a guess.
 -- 'fuel' (gasstations.lua: one station, ~12-30 TSStatics of cached West Coast shapes + its areas) ~3 ms, a guess until
@@ -114,7 +116,7 @@ M.LANE_GRACE_MS = 4.0      -- ... a mid lane this far ahead of its share still r
 -- 'roadSurf' / 'roadCol' / 'roadDrive' / 'roadFar' (roads.lua walkKind): a road tile's drawn surfaces, its lean collision
 -- meshes, its decks and tunnels, the far geotiles' parts, each its own estimate ('roadWalk': the rest, drawn buildings,
 -- rails, wires), started at roadWalk's guess.
-M.PRIOR = { cdae = 3.0, dae = 8.0, reveal = 0.05, delete = 0.3, cdaeTex = 3.0, material = 0.3, matDelete = 0.2, cdaeTex128 = 3.9, cdaeTex256 = 4.0, cdaeTex512 = 4.2, retex = 1.0, roadChunk = 0.5, roadDelete = 0.05, roadWalk = 3.0, roadSurf = 3.0, roadCol = 3.0, roadDrive = 3.0, roadFar = 3.0, fuel = 3.0 }
+M.PRIOR = { cdae = 3.0, dae = 8.0, reveal = 0.05, delete = 0.3, cdaeTex = 3.0, material = 0.3, matDelete = 0.2, cdaeTex128 = 3.9, cdaeTex256 = 4.0, cdaeTex512 = 4.2, retex = 1.0, roadChunk = 0.5, roadDelete = 0.05, roadWalk = 3.0, roadSurf = 3.0, roadCol = 3.0, roadDrive = 3.0, roadFar = 3.0, fuel = 3.0, rim = 4.0 }
 -- Due work (setDue / reserve; 2026-11-14, Steam Deck 45 mph drives in Fells Point and Des Moines: the road surface was
 -- missing under the car in 23 % of checks with its tile's data in, parts drawn a median 4.3 s after their data; the
 -- road meshes waited on the bucket in 98 % of the frames they waited at all - 2 ms a frame, the far tiles' 4 ms units

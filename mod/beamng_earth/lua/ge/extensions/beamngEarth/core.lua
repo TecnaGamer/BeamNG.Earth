@@ -419,6 +419,7 @@ local function loadBlock(tr, aid)
     end
   end
   local ter = M.TER_SWAP and type(tr.ter) == 'string'
+  M._rimLastGen = nil
   if ter and terrain.swap(tr.ter, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize)) then
     M._rewetDrop(tr.ter)
     if not layers then groundcover.leaveLayers() end
@@ -427,11 +428,14 @@ local function loadBlock(tr, aid)
     groundcover.afterBlockChange()
     M._blockPhotoInstalled(base)
     st.blockMsg = tr            -- (the block in use, as it was sent: a generation swap's rollback installs it again)
+    M._groundInstalled(tr, aid, true, x, y, sq, maxH)
     return true, nil, true
   end
   local ok, err = terrain.load(tr.heightmap, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize))
+  local holed = false
   if ok and ter and terrain.swap(tr.ter, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize)) then
     roads.terrainSwapped()
+    holed = true
   end
   -- every block import / move drops all the grass on it; rebuild it before this frame is drawn
   groundcover.afterBlockChange()
@@ -440,10 +444,85 @@ local function loadBlock(tr, aid)
     st.blockLoads = (st.blockLoads or 0) + 1
     M._blockPhotoInstalled(base)
     st.blockMsg = tr
+    M._groundInstalled(tr, aid, holed, x, y, sq, maxH)
   else
     groundcover.restoreLayers(bushWas)
+    M._groundFailed()
   end
   return ok, err
+end
+
+-- Terrain rim skirt (tq566, rimskirt.lua; the rimSkirt setting, default off): the block's edge ring of holes (the .ter
+-- writer's material 255 on rows / columns 0 and N-1) filled by four draw-only TSStatics. Off: the module is never
+-- required and nothing here does more than test M._rim. The block's holed state is kept either way (tri-state):
+-- st.groundHoled true = its .ter installed (the ring is holes), false = PNG-only and known current, nil = unknown /
+-- failed; with the install's own records (the blockMsg table, blockLoads, aid, session) for a later rewet's promotion.
+M._rim = nil            -- the module while the setting is on
+M._rimPending = false   -- its cached demand (rimskirt.lua M._rimPending, mirrored by ctx.onPending): beginFrame
+M._rimLastGen = nil     -- the rim generation the last loadBlock installed (nil: none), for the anchor switch after it
+function M._rimCall(fn, ...)    -- (never raises into the caller)
+  local r = M._rim
+  if not r then return nil end
+  local ok, res = pcall(r[fn], ...)
+  if not ok then
+    log('W', 'beamngEarth', 'rimskirt ' .. fn .. ': ' .. tostring(res))
+    return nil
+  end
+  return res
+end
+function M._groundInstalled(tr, aid, holed, x, y, sq, maxH)
+  st.groundHoled = holed and true or false
+  st.groundMsg, st.groundLoads = tr, st.blockLoads
+  st.groundAid, st.groundSession = aid or st.anchorId, st.sessionId     -- (the originating session: never retagged)
+  st.groundX, st.groundY, st.groundSq, st.groundMaxH = x, y, sq, maxH  -- (scalars: no table while the setting is off)
+  if not M._rim then return end
+  M._rimLastGen = nil
+  if holed then M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+  else M._rimCall('onLoadFail') end        -- (no holes to fill: the old block's rim goes)
+end
+function M._groundFailed()
+  st.groundHoled = nil
+  if M._rim then M._rimCall('onLoadFail') end
+end
+-- rimskirt.onInstall's info for the recorded block (nil: it has no .ter)
+function M._rimInfo()
+  local tr = st.groundMsg
+  if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
+  return { terPath = tr.ter, N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
+    zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
+end
+-- The anchor switch (teleport, rebase): gen = the generation this switch's own load installed, nil clears the rim.
+function M._rimAnchor(gen, aid)
+  if M._rim then M._rimCall('onAnchor', gen, aid) end
+end
+-- The block in use is still the one whose holed state was recorded (a rewet's promotion, the setting turned on).
+function M._groundCurrent()
+  local tr = st.blockMsg
+  return type(tr) == 'table' and st.groundMsg == tr and st.groundLoads == st.blockLoads and type(tr.ter) == 'string'
+    and st.groundAid == st.anchorId and st.groundSession == st.anchorSession
+    and st.block ~= nil and st.block.cx == tr.cx and st.block.cy == tr.cy
+end
+-- The rimSkirt setting (settings.lua APPLY): on requires the module (here, never per frame) and gives the block in use
+-- its rim if it is holed; off clears every object, the material and the pool files, and drops the module.
+function M.setRimSkirt(on)
+  if on == true then
+    if M._rim then return true end
+    local ok, r = pcall(require, 'beamngEarth/rimskirt')
+    if not ok or type(r) ~= 'table' then
+      log('W', 'beamngEarth', 'rimskirt: ' .. tostring(r))
+      return false
+    end
+    r.init({ isRenderEnabled = terrain.isRenderEnabled, inViewFrame = M.inViewFrame,
+      onPending = function(v) M._rimPending = v and true or false end })
+    M._rim, M._rimPending = r, r._rimPending and true or false
+    if st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
+      M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+    end
+    return true
+  end
+  if M._rim then M._rimCall('clear', true) end
+  M._rim, M._rimPending, M._rimLastGen = nil, false, nil
+  return true
 end
 
 -- Wet city streets at once (the 2026-11-26 playtest: "ground dosnt look super wet"): wetlook.lua's step reaches the
@@ -488,6 +567,12 @@ function M._rewetBlock(force)
   roads.terrainSwapped()      -- (its collision follows by itself next frame, the same heights)
   groundcover.afterBlockChange()
   terrain.wetDirty = false
+  -- a PNG-only block (its .ter swap failed at install) now has its .ter, ring holes and all: promoted, a new rim
+  -- generation (only from a known false and the same install; never from nil: unknown / failed)
+  if st.groundHoled == false and M._groundCurrent() then
+    st.groundHoled = true
+    if M._rim then M._rimLastGen = M._rimCall('onInstall', M._rimInfo()) end
+  end
   return 'rewet'
 end
 
@@ -657,6 +742,7 @@ local function commitTeleport(msg)
   end
   farfield.switchAnchor(msg.anchorId, keepOld, { cx = tr.cx, cy = tr.cy, zBase = tr.zBase, cover = tr.cover }, st.sessionId,
     newA)
+  if M._rim then M._rimAnchor(M._rimLastGen, msg.anchorId) end      -- (this load's rim, or none)
   st.loadingUntil = st.clock + LOADING_AFTER_TELEPORT_S
   st.teleportAt = st.clock         -- (the loading cover past loadingUntil: M._loadCover)
   st.placeFrames = PLACE_DELAY_FRAMES
@@ -749,6 +835,8 @@ local function finishRebase()
   -- is the new session's): they go once the new session's tiles cover them
   farfield.switchAnchor(msg.anchorId, true, tr and { cx = tr.cx, cy = tr.cy, zBase = tr.zBase, cover = tr.cover } or false,
     st.sessionId, rb.newAnchor)
+  -- (the rim: this rebase's own load's, else none: a view rebase's tr = false, a failed import)
+  if M._rim then M._rimAnchor(tr and ok and M._rimLastGen or nil, msg.anchorId) end
   -- (the 3D map's own camera is placed by latitude / longitude: nothing of it to shift)
   local cs = viewMove and { points = 0, triples = 0, viaDebug = true }
     or camshift.shift(xf, rb.playerOld[1], rb.playerOld[2], rb.playerOld[3])
@@ -813,6 +901,7 @@ function M._enterViewFrame(xf)
     vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, block = st.block, carAt = { p.x, p.y, p.z } }
     st.viewFrame = vf
     M._setViewHidden(vf, true)
+    if M._rim then M._rimCall('setShown', false) end
     log('I', 'beamngEarth', string.format('view frame: the car kept in %.5f, %.5f (hidden)', vf.carLat, vf.carLon))
   end
   vf.carAt = { xf:apply(vf.carAt[1], vf.carAt[2], vf.carAt[3]) }
@@ -823,6 +912,8 @@ function M._leaveViewFrame()
   if not vf then return end
   st.viewFrame = nil
   M._setViewHidden(vf, false)
+  -- (a rim installed in the view frame waits hidden: the terrain's render flag may not change, so no setShown came)
+  if M._rim then M._rimCall('setShown', terrain.isRenderEnabled()) end
   log('I', 'beamngEarth', 'view frame left: back in the car\'s frame')
 end
 
@@ -3446,7 +3537,7 @@ local function onUpdate(dtReal, dtSim)
   gov:setFarCap(governor.FAR_CAP_MS)    -- (PR #1128's far cap; FAR_CAP_MS 0: off, the old behaviour as a whole)
   gov:setLoading(cover or st.slowFor > SLOW_S)
   gov:setCover(cover and M._cover.GOV)   -- (governor.lua: the cover's budget, frame cap and heavy slots)
-  gov:beginFrame(farfield.hasWork() or roads.hasWork() or M._trafficvisuals.hasWork())
+  gov:beginFrame(farfield.hasWork() or roads.hasWork() or M._trafficvisuals.hasWork() or M._rimPending)
   gov:chargeEngine(engineTickMs())     -- what the engine spent on last frame's new tiles (governor.lua)
   -- The server's messages, in order, up to a budget a frame (NET_BUDGET_MS; NET_BUSY_MS while NET_BUSY_N or more wait;
   -- none while loading), at least one: a burst was handled in one frame, 40-170 ms "net" hitches on a 120 mph drive,
@@ -3545,6 +3636,8 @@ local function onUpdate(dtReal, dtSim)
     gov.farWait = farfield.importWaiting()
     roads.update(gov, st.anchorId, st.player, M.viewAway(), st.anchor, dtSim or dtReal, dtReal)
     gasstations.update(gov)
+    -- the terrain rim skirt: one side's piece a frame at most, charged as 'rim' (rimskirt.step; a flag test when off)
+    if M._rimPending then M._rimCall('step', gov) end
     do      -- power plants: nothing while none is held / the plumes have no source (plantstream.lua, plumes.lua)
       local ps, pl = package.loaded['beamngEarth/plantstream'], package.loaded['beamngEarth/plumes']
       local c = st.cam
@@ -3842,6 +3935,8 @@ local function onClientEndMission()
   -- runs before the level deletes its objects (server/server.lua:19 vs :34): delete the far tiles
   -- ourselves first, so their per-tile materials (not level objects) can go after them
   farfield.clear()
+  if M._rim then M._rimCall('clear', true) end      -- (the rim's objects, then its material)
+  M._rimLastGen = nil
   horizon.restoreSky() -- M1h: the level's sky planet radius (its LevelInfo goes with the level)
   groundcover.reset() -- its objects go with the level
   groundcover.enginePatch(false)
@@ -3903,6 +3998,8 @@ local function onExtensionUnloaded()
   levelinfo.unhookSpawnPois()
   groundcover.enginePatch(false)
   farfield.clear()
+  if M._rim then M._rimCall('clear', true) end
+  M._rim, M._rimPending, M._rimLastGen = nil, false, nil
   M._swapTeardown()     -- (a generation swap under way: its hold released, nothing of it left)
   M._restartTeardown()  -- (a world server restart's hold released)
   roads.clear()

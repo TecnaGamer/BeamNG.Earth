@@ -517,6 +517,9 @@ function M.setRenderEnabled(on)
   renderEnabled = on
   local tb = M.get()
   if tb then applyRender(tb, true) end
+  -- the terrain rim skirt (rimskirt.lua) follows the block's drawing; never required here (setting off: not loaded)
+  local r = package.loaded['beamngEarth/rimskirt']
+  if r then pcall(r.setShown, on) end
 end
 
 function M.isRenderEnabled() return renderEnabled end
