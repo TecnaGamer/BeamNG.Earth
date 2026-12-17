@@ -81,3 +81,20 @@ def test_grid_moves_the_nearest_sample_or_puts_one_in():
     s = samples.grid(40.0, [9.0, 9.02, 21.9, 40.0])
     assert np.allclose(s, [0, 4, 9.0, 12, 16, 20, 21.9, 28, 32, 36, 40][:len(s)]) or (9.0 in s and 21.9 in s)
     assert 9.0 in s and 21.9 in s and np.all(np.diff(s) > 0) and s[0] == 0 and s[-1] == 40.0
+
+
+def test_a_road_the_map_joins_to_a_bridge_s_span_is_on_its_approach_and_no_pavement_with_the_road_under():
+    # (#722, La Defense: car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge, read as ground, were one
+    # pavement with the service road running under the bridge beside them, held 6.35 m under the bridge 80 m on)
+    ms = [_m("w", _line(-300, 0, -100, 0, 21)), _m("bridge", _line(-100, 0, 100, 0, 21), "deck", 1.0),
+          _m("e", _line(100, 0, 300, 0, 21)),
+          _m("spur", _line(0, 0, 0, 40, 9)),                   # (off the span's middle)
+          _m("under", _line(6, 60, 6, -100, 33))]              # (beside the spur, then under the bridge)
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    app = samples.approaches(net, sm)
+    p = net.at[3][0]
+    sl = sm.of(p)
+    assert app[sl][np.hypot(*(sm.xy[sl] - [0.0, 0.0]).T) > 1.0].all()     # (all but the join's own sample)
+    q = net.at[4][0]
+    assert not any((a == p and b == q) or (a == q and b == p) for a, _i, b, _j, _t, _d, _c in sm.shared)

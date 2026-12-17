@@ -34,6 +34,8 @@ path further along (a hairpin's other leg), does. Where a height is not known (t
 before.
 
 Left is the left of the piece's own direction (the member's line's), as its points are."""
+import itertools
+
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -224,8 +226,9 @@ def contacts(network, pieces, lids=None):
     for c0 in range(0, len(P), 2048):
         rows = np.arange(c0, min(c0 + 2048, len(P)))
         hits = tree.query_ball_point(P[rows], reach[rows])
-        k = np.repeat(rows, [len(h) for h in hits])
-        j = np.concatenate([np.asarray(h, np.int64) for h in hits]) if len(k) else np.zeros(0, np.int64)
+        n = np.fromiter(map(len, hits), np.int64, len(hits))
+        k = np.repeat(rows, n)
+        j = np.fromiter(itertools.chain.from_iterable(hits), np.int64, int(n.sum()))
         if not len(k):
             continue
         a_, b_ = sa[j], sb[j]
