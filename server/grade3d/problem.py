@@ -176,13 +176,17 @@ def pose(network, samples, laws):
             ch["drive"] = np.zeros(len(ch["t"]))
         ch["ground"] = ground[samples.member[samples.of(p)]]
         ch["starts"] = np.asarray(network.paths[p].start[1:], np.float64)
-        ch["curve"] = curves.Curve(curves.knots_of(network, samples, p, ch["t"]))
-        # (the terrain's own curve: fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's
-        # stretch between is the line between, and a path with no such ground is fitted to its terrain whole)
-        on = np.asarray(ch["w"]) > 0
-        on = on if on.any() else np.ones(len(on), bool)
-        ch["tau"] = curves.fit(ch["curve"], ch["s"][on], ch["t"][on], smooth=TAU_SMOOTH)
         chains.append(ch)
+    for ch, knots in zip(chains, curves.knots_all(network, samples, range(len(chains)), [ch["t"] for ch in chains])):
+        ch["curve"] = curves.Curve(knots)
+    # (the terrain's own curve: fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's
+    # stretch between is the line between, and a path with no such ground is fitted to its terrain whole)
+    on = [np.asarray(ch["w"]) > 0 for ch in chains]
+    on = [o if o.any() else np.ones(len(o), bool) for o in on]
+    taus = curves.fit_all([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)],
+                          [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
+    for ch, tau in zip(chains, taus):
+        ch["tau"] = tau
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 
     def add(c, why):

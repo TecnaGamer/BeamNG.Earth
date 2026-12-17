@@ -16,7 +16,12 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import sparse
 from scipy.interpolate import BSpline
+from scipy.sparse.linalg import splu
 
+REFINE_STEPS = 2        # fit: corrections of the solve from the residual of its system
+SMOOTH_MIN = 1e-12      # fit: the least weight of the straightness term (squared m^-1 of height): it holds every control, and moves
+                        # one a station holds by under a micrometre; a station that holds one by a sliver of its support is not chased
+                        # (the unregularised fit puts such a control millions of metres off) and a lone station is a level road
 KNOT_M = 100.0          # m: no breakpoints further apart than this
 MIN_KNOT_M = 8.0        # m: nor nearer (two events nearer are one place)
 FIT_TOL_M = 0.02        # m: a road on the ground is fitted to its ground within this where its breakpoints can be refined (the drivability
@@ -106,24 +111,6 @@ def basis(curve, s, d=0):
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
 
 
-def fit(curve, s, t, smooth=0.0):
-    """The control heights (n_control,) of the curve nearest (least squares) the heights t at the stations s. With smooth
-    > 0, the second differences of the control heights are also asked to be 0, smooth (squared m^-1 of height) against
-    each station's squared miss: a stretch no station reaches (a tunnel's, where the terrain is the hill's, not the
-    road's) is the straight line between those either side; without it, a control height no station reaches is the
-    least-norm one."""
-    B = basis(curve, s, 0).toarray()
-    t = np.asarray(t, np.float64)
-    if smooth > 0 and B.shape[1] > 2:
-        n = B.shape[1]
-        D = np.zeros((n - 2, n))
-        k = np.arange(n - 2)
-        D[k, k], D[k, k + 1], D[k, k + 2] = 1.0, -2.0, 1.0
-        B = np.vstack([B, np.sqrt(smooth) * D])
-        t = np.r_[t, np.zeros(n - 2)]
-    return np.linalg.lstsq(B, t, rcond=None)[0]
-
-
 def _merge(ev, length):
     """The breakpoints of the sorted events ev (in 0..length) with the path's two ends: those nearer than MIN_KNOT_M are
     one: an end absorbs what is near it, two events that near are their mean."""
@@ -141,6 +128,113 @@ def _merge(ev, length):
             pts[k:k + 2] = [(pts[k] + pts[k + 1]) / 2.0]
 
 
+def _cubics(u, s, i):
+    """(m, 4): the four cubic B-splines of the knot vector u not 0 at the stations s, which are in the knot span i (de Boor's
+    recursion): the first is control i - 3's."""
+    vals = np.zeros((len(s), 4))
+    vals[:, 0] = 1.0
+    left, right = np.zeros((4, len(s))), np.zeros((4, len(s)))
+    for j in range(1, 4):
+        left[j], right[j] = s - u[i + 1 - j], u[i + j] - s
+        saved = 0.0
+        for r in range(j):
+            tmp = vals[:, r] / (right[r + 1] + left[j - r])
+            vals[:, r] = saved + right[r + 1] * tmp
+            saved = left[j - r] * tmp
+        vals[:, j] = saved
+    return vals
+
+
+def _times(start, vals, c):
+    """The rows' product with the control heights c."""
+    return (vals * c[start[:, None] + np.arange(4)]).sum(axis=1)
+
+
+def _fit_many(knots, s, t, smooth):
+    """([control heights], [the curves' heights at their stations]) of the paths with breakpoints knots[p] (each 0 to its
+    length, which is more than 0) fitted to the heights t[p] at the stations s[p] (see fit), all in one sparse system: the
+    paths' systems are blocks of one matrix, so the setup and the solve are paid once however many paths."""
+    P = len(knots)
+    nseg = np.array([len(k) - 1 for k in knots])
+    nc = nseg + DEGREE
+    length = np.array([k[-1] for k in knots])
+    place = np.r_[0.0, np.cumsum(length + 1.0)[:-1]]            # (the paths' knot vectors one after the other along a line)
+    ubase = np.r_[0, np.cumsum(nseg + 2 * DEGREE + 1)[:-1]]
+    cbase = np.r_[0, np.cumsum(nc)[:-1]]
+    u = np.concatenate([np.r_[[k[0]] * DEGREE, k, [k[-1]] * DEGREE] for k in knots])
+    cnt = np.array([len(x) for x in s])
+    pid = np.repeat(np.arange(P), cnt)
+    ss = np.clip(np.concatenate(s) if len(pid) else np.zeros(0), 0.0, length[pid])
+    i = np.clip(np.searchsorted(u + np.repeat(place, nseg + 2 * DEGREE + 1), ss + place[pid], side="right") - 1,
+                ubase[pid] + DEGREE, ubase[pid] + nseg[pid] + DEGREE - 1)
+    vals = _cubics(u, ss, i)
+    start = i - ubase[pid] - DEGREE + cbase[pid]
+    y = np.concatenate(t) if len(pid) else np.zeros(0)
+    n = int(nc.sum())
+    m = len(pid)
+    # (the least squares of A c = y, A the stations' rows over the straightness rows, as the saddle-point system
+    # [I A; A' 0] (r, c) = (y, 0): the normal equations would square A's condition, which the stations that hold a control by
+    # a sliver of its support make 1e8; corrected from the residual of the system itself)
+    w, e = np.sqrt(max(float(smooth), SMOOTH_MIN)), np.sqrt(SMOOTH_MIN)
+    k2 = np.concatenate([np.arange(c0, c0 + q - 2) for c0, q in zip(cbase, nc)])         # (the second differences' rows)
+    k1 = np.concatenate([np.arange(c0, c0 + q - 1) for c0, q in zip(cbase, nc)])         # (the first differences': they hold the
+    #                                                                                      slope of a lone station, nothing else)
+    r2 = m + np.arange(len(k2))
+    r1 = m + len(k2) + np.arange(len(k1))
+    rows = np.r_[np.repeat(np.arange(m), 4), np.repeat(r2, 3), np.repeat(r1, 2)]
+    cols = np.r_[(start[:, None] + np.arange(4)).ravel(), (k2[:, None] + np.arange(3)).ravel(), (k1[:, None] + np.arange(2)).ravel()]
+    data = np.r_[vals.ravel(), np.tile([w, -2.0 * w, w], len(k2)), np.tile([-e, e], len(k1))]
+    q = m + len(k2) + len(k1)
+    A = sparse.csr_matrix((data, (rows, cols)), shape=(q, n))
+    K = sparse.bmat([[sparse.identity(q), A], [A.T, None]], format="csc")
+    lu = splu(K)
+    rhs = np.r_[y, np.zeros(q - m + n)]
+    z = lu.solve(rhs)
+    for _ in range(REFINE_STEPS):
+        z = z + lu.solve(rhs - K @ z)
+    c = z[q:]
+    return np.split(c, np.cumsum(nc)[:-1]), np.split(_times(start, vals, c), np.cumsum(cnt)[:-1])
+
+
+def fit_all(curves, s, t, smooth=0.0):
+    """[fit(curve, s, t, smooth) for each curve with its stations s and heights t], in one sparse solve."""
+    out = [np.array([float(np.mean(x)) if len(x) else 0.0]) for x in t]    # (a path of no length: its one height)
+    some = [p for p, c in enumerate(curves) if c.length > 0]
+    if some:
+        got, _at = _fit_many([curves[p].knots for p in some], [np.asarray(s[p], np.float64) for p in some],
+                             [np.asarray(t[p], np.float64) for p in some], smooth)
+        for p, c in zip(some, got):
+            out[p] = c
+    return out
+
+
+def fit(curve, s, t, smooth=0.0):
+    """The control heights (n_control,) of the curve nearest (least squares) the heights t at the stations s, the second
+    differences of the control heights also asked to be 0: smooth (at least SMOOTH_MIN), squared m^-1 of height against each
+    station's squared miss. A stretch no station reaches (a tunnel's, where the terrain is the hill's, not the road's) is
+    the straight line between those either side, and a lone station a level road. So every control is held, and the system is
+    banded (a control meets only the three either side): one sparse LU solve for all the paths of a call (fit_all)."""
+    return fit_all([curve], [s], [t], smooth)[0]
+
+
+def _by_path(sm):
+    """({path: its samples at the joins and crossings}, {path: the volumes it is in}), made once for the samples: each
+    path's events were found by running through every join, crossing and volume of the block."""
+    lists = (sm.joins, sm.crossings, sm.volumes)
+    got = sm.__dict__.get("_curves_by_path")
+    if got is None or any(a is not b for a, b in zip(got[0], lists)) or got[1] != tuple(len(x) for x in lists):
+        ends, vols = {}, {}
+        for pa, ia, pb, ib, *_ in sm.joins + sm.crossings:
+            ends.setdefault(pa, []).append(ia)
+            ends.setdefault(pb, []).append(ib)
+        for v in sm.volumes:
+            vols.setdefault(v[0], []).append(v)
+            if v[2] != v[0]:
+                vols.setdefault(v[2], []).append(v)
+        got = sm.__dict__["_curves_by_path"] = (lists, tuple(len(x) for x in lists), ends, vols)
+    return got[2], got[3]
+
+
 def _events(network, sm, p):
     """The stations of path p's events: each join and crossing, each part's start (a portal, a bridge end, a level change),
     each end of a stretch where its volume meets another path's (a pair of volumes: the first and last of its run of
@@ -148,12 +242,10 @@ def _events(network, sm, p):
     sl = sm.of(p)
     s = sm.s[sl]
     ev = [float(x) for x in network.paths[p].start[1:]]
-    for pa, ia, pb, ib, *_ in sm.joins + sm.crossings:
-        for q, k in ((pa, ia), (pb, ib)):
-            if q == p:
-                ev.append(float(s[k]))
+    ends, vols = _by_path(sm)
+    ev += [float(s[k]) for k in ends.get(p, ())]
     runs = {}
-    for pa, ia, pb, ib, _lay in sm.volumes:
+    for pa, ia, pb, ib, _lay in vols.get(p, ()):
         # (a path's own pairs at two levels are its neighbours at a change of level, its part boundaries above, unless the
         # two places are a turn apart: a helix over itself)
         if pa == pb == p and abs(float(s[ia]) - float(s[ib])) < 2.0 * MIN_KNOT_M:
@@ -179,6 +271,37 @@ def _fill(knots):
     return np.asarray(out)
 
 
+def knots_all(network, sm, paths, ground_t):
+    """[knots_of(network, sm, p, ground_t[k]) for k, p in enumerate(paths)]: the paths of a solve unit refined together, each
+    round's fits of the paths still off their ground one banded solve."""
+    out = [None] * len(paths)
+    live = []                                                   # (index, knots, stations of the ground, their ground)
+    for k, p in enumerate(paths):
+        length = float(network.paths[p].length)
+        if length < MIN_KNOT_M:
+            out[k] = np.array([0.0, length])
+            continue
+        out[k] = _fill(_merge(_events(network, sm, p), length))
+        sl = sm.of(p)
+        mem, inv = np.unique(sm.member[sl], return_inverse=True)
+        kinds = np.array([network.members[int(i)].kind in ("ground", "rail") for i in mem])[inv.ravel()]
+        if kinds.any():
+            live.append((k, sm.s[sl][kinds], np.asarray(ground_t[k], np.float64)[kinds]))
+    while live:
+        _c, at = _fit_many([out[k] for k, _s, _t in live], [s for _k, s, _t in live], [t for _k, _s, t in live], 0.0)
+        again = []
+        for (k, s, t), fitted in zip(live, at):
+            knots = out[k]
+            off = np.abs(fitted - t) > FIT_TOL_M
+            where = np.unique(np.clip(np.searchsorted(knots, s[off], side="right") - 1, 0, len(knots) - 2))
+            where = where[(knots[where + 1] - knots[where]) >= 2.0 * MIN_KNOT_M]
+            if len(where):
+                out[k] = np.sort(np.r_[knots, (knots[where] + knots[where + 1]) / 2.0])
+                again.append((k, s, t))
+        live = again
+    return out
+
+
 def knots_of(network, sm, p, ground_t):
     """Path p's breakpoints (an ascending array from 0 to its length): its ends and its events (_events), more between
     them evenly so that none are more than KNOT_M apart, then on a road on the ground (the part's kind ground or rail)
@@ -186,21 +309,4 @@ def knots_of(network, sm, p, ground_t):
     than FIT_TOL_M at a sample of the ground, the interval holding that sample is split in two, down to MIN_KNOT_M. A
     road on hilly ground gets more breakpoints and a flat one fewer, by the one rule. A path shorter than MIN_KNOT_M is one
     segment."""
-    length = float(network.paths[p].length)
-    if length < MIN_KNOT_M:
-        return np.array([0.0, length])
-    knots = _fill(_merge(_events(network, sm, p), length))
-    sl = sm.of(p)
-    s = sm.s[sl]
-    kinds = np.array([network.members[int(i)].kind in ("ground", "rail") for i in sm.member[sl]])
-    if not kinds.any():
-        return knots
-    s, t = s[kinds], np.asarray(ground_t, np.float64)[kinds]
-    while True:
-        curve = Curve(knots)
-        off = np.abs(basis(curve, s) @ fit(curve, s, t) - t) > FIT_TOL_M
-        where = np.unique(np.clip(np.searchsorted(knots, s[off], side="right") - 1, 0, len(knots) - 2))
-        where = where[(knots[where + 1] - knots[where]) >= 2.0 * MIN_KNOT_M]
-        if not len(where):
-            return knots
-        knots = np.sort(np.r_[knots, (knots[where] + knots[where + 1]) / 2.0])
+    return knots_all(network, sm, [p], [ground_t])[0]
