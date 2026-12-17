@@ -152,10 +152,41 @@ def sample(network, layers=()):
     cat = (lambda v, w: np.concatenate(v) if v else np.zeros(w))
     sm = Samples(cat(xys, (0, 2)).reshape(-1, 2), np.asarray(off, np.int64), cat(ss, 0), h,
                  cat(mems, 0).astype(np.int64), joins, crossings)
+    from dataclasses import replace
     from . import layers as _layers
-    sm.volumes = volumes(network, sm, _layers.Reach(network))
     sm.shared = shared_ground(network, sm)
+    # (a clearance between two places the map's joins and the one-pavement ties cannot part by its need is none: "joined",
+    # the ties read as layers.Reach's; #714)
+    reach = _layers.Reach(network, ties(network, sm))
+    for k, (pa, ia, pb, ib, x) in enumerate(sm.crossings):
+        if x.upper is not None:
+            y = _layers.layer(network, x.a, x.sa, x.b, x.sb, x.q, reach)
+            if y.upper is None:
+                sm.crossings[k] = (pa, ia, pb, ib, replace(x, upper=None, need=0.0, why=y.why))
+    sm.volumes = volumes(network, sm, reach)
     return sm
+
+
+def ties(network, sm):
+    """[(path a, s a, path b, s b, climb)]: the one-pavement pairs (shared_ground) of two members at one level, each sample
+    with its foot on the other's line, climb the most the two may stand apart there before their terrain (problem.lean):
+    the places layers.Reach holds together besides the map's joins. Two on the ground the map orders at two levels (a
+    ground part past its own structure's end keeps the structure's level, layers._ordered_as) are no tie: their own
+    clearance holds them apart."""
+    from . import layers as _layers
+    from . import problem as _problem
+    out = []
+    ms = network.members
+    for pa, ia, pb, jb, t, d, _c in sm.shared:
+        a = int(sm.off[pa]) + ia
+        j = int(sm.off[pb]) + jb
+        j1 = min(j + 1, int(sm.off[pb + 1]) - 1)
+        ma, mb = ms[int(sm.member[a])], ms[int(sm.member[j1 if t > 0.5 else j])]
+        if _layers._key(ma) != _layers._key(mb):
+            continue
+        out.append((pa, float(sm.s[a]), pb, float(sm.s[j] + t * (sm.s[j1] - sm.s[j])),
+                    _problem.lean(d, float(ma.lane), float(mb.lane))))
+    return out
 
 
 def _foot(sm, pid, a, b):

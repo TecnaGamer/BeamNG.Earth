@@ -33,7 +33,10 @@ the map does not put one path over the other there:
   from where they meet (Vienna's Suedtiroler Platz); La Defense's service tunnel starting at a node of the road
   whose 1.2 m junction piece it passes 5.25 m under 9 m on, the two joined through that road alone. Was: within
   20 m of a path's end and joined to each other directly within 40 m along both: each of these left its block with
-  no answer (#135)."""
+  no answer (#135). Two carriageways the solve holds as one pavement are one road for this too (samples.ties, the
+  coordinator's ruling on #714): Marseille's trunk, its two carriageways 3 m apart one surface, was asked 5.85 m over a
+  service tunnel leaving the other carriageway's node 10 m away, and its block had no answer. Samples re-lay each
+  clearance with those ties once it has them (samples.sample)."""
 import heapq
 from dataclasses import dataclass
 
@@ -165,9 +168,13 @@ class Reach:
     4.7 m at the tracks' 2.5 %; a rail deck branching off another, held 7.83 m under it from 112 m past their switch,
     where they part that far from 157 m). A path's joins with itself count (a loop coming back onto the path: Perth's
     Tonkin Highway, one path out over its deck carriageway and back 4.6 km later on its ground one, the two ending on
-    one node, crossing 7 m before it)."""
+    one node, crossing 7 m before it).
 
-    def __init__(self, network):
+    ties: [(path a, s a, path b, s b, climb)]: two places the solve holds within climb of each other besides the map's
+    joins, the one-pavement ties (samples.ties: two carriageways held as one surface are one road for anything joined to
+    either, #714)."""
+
+    def __init__(self, network, ties=()):
         self.net = network
         self.grades = [[_grade(network.members[i]) for i, _f in path.parts] for path in network.paths]
         self.at = {}            # path -> sorted [(s, node)] of its joins
@@ -185,6 +192,10 @@ class Reach:
             a, b = node(*network.path_s(i, si)), node(*network.path_s(j, sj))
             self.adj.setdefault(a, []).append((b, 0.0))
             self.adj.setdefault(b, []).append((a, 0.0))
+        for pa, sa, pb, sb, c in ties:
+            a, b = node(pa, sa), node(pb, sb)
+            self.adj.setdefault(a, []).append((b, float(c)))
+            self.adj.setdefault(b, []).append((a, float(c)))
         for p, lst in self.at.items():
             lst.sort()
             for (s0, a), (s1, b) in zip(lst, lst[1:]):
