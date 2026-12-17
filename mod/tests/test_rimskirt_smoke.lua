@@ -177,9 +177,12 @@ end
 if ok then
   -- the S side again (the last planned was E): patch it and read the fields back
   local hq, mat = R.readTerLines(terV, N, 'S', vopen)
-  R.planSide({ side = 'S', N = N, sq = SQ, maxH = MAXH }, hq, mat, pos, nrm, t.vmap)
-  local out = R.patchTemplate(t, pos, nrm)
+  local col = ffi.new('uint32_t[?]', nv)
+  local cs = R.sideColour('S', N, mat, R.palette({}))
+  R.planSide({ side = 'S', N = N, sq = SQ, maxH = MAXH, col = col, cs = cs }, hq, mat, pos, nrm, t.vmap)
+  local out = R.patchTemplate(t, pos, nrm, col)
   T.check(#out == #tplBytes, 'patched length')
+  T.check(out:sub(sc.offsets.colors + 1, sc.offsets.colors + 4 * nv) == ffi.string(col, 4 * nv), 'colors blob')
   T.check(out:sub(sc.offsets.verts + 1, sc.offsets.verts + 12 * nv) == ffi.string(pos, 12 * nv), 'verts blob')
   T.check(out:sub(sc.offsets.norms + 1, sc.offsets.norms + 12 * nv) == ffi.string(nrm, 12 * nv), 'norms blob')
   local lo, hi = R.bounds(pos, nv)

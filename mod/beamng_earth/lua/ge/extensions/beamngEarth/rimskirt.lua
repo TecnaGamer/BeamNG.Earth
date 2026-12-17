@@ -7,8 +7,9 @@
 -- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
 -- mean ground colour at the outer edge, the curtain 15 % darker; roads a neutral grey (see M.sideColour).
 -- Per slot along a side: the ring square (horizontal, its inner heights carried flat to the block's outer edge, inset
--- INSET m), a curtain down to zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E. A slot whose neighbouring
--- real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to S/N), collapse to one point.
+-- INSET m), a curtain down to zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E.
+-- A slot whose neighbouring real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to
+-- S/N), collapse to one point.
 --
 -- Collision: none ever. collisionType None (a None TSStatic never collides: probe 2026-12-17), and nothing here calls
 -- be:reloadCollision or touches Forest.

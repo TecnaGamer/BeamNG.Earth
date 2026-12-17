@@ -122,8 +122,8 @@ do
     now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR,
     readFile = function(p) now = now + (p:find('%.json$') and RATE.json or RATE.cdae); return C.readReal(p) end,
     decodeJson = function(t) now = now + RATE.decode; return J.decode(t) end })
-  R.readTerLines = function(path, n, side, open, j0, j1, hq, mat)
-    local a, b = orig.readTerLines(path, n, side, open, j0, j1, hq, mat)
+  R.readTerLines = function(path, n, side, open, j0, j1, hq, mat, names)
+    local a, b = orig.readTerLines(path, n, side, open, j0, j1, hq, mat, names)
     now = now + (R.lines(side, n) == 'row' and RATE.row or ((j1 or n) - (j0 or 0)) * RATE.colRow)
     return a, b
   end

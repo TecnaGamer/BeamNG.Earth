@@ -25,7 +25,9 @@ for _, N in ipairs({ 512, 1024, 2048 }) do
   T.check(ok, 'rim_' .. N .. ' validates: ' .. tostring(not ok and t or ''))
   if ok then
     local nv = t.nv
-    local pos, nrm = ffi.new('float[?]', 3 * nv), ffi.new('float[?]', 3 * nv)
+    local pos, nrm, col = ffi.new('float[?]', 3 * nv), ffi.new('float[?]', 3 * nv), ffi.new('uint32_t[?]', nv)
+    local pal = R.palette({ 'bngEarthGroundGrass', 'bngEarthGroundAsphalt', 'bngEarthGroundGrass',
+      'bngEarthGroundSand' })
     -- a holed fixture: two holes per line (a collapsed square mid-side, one next to a corner) -> collapsed shapes
     local function mfn(i, j)
       if j == 0 or j == N - 1 or i == 0 or i == N - 1 then return 255 end
@@ -37,10 +39,13 @@ for _, N in ipairs({ 512, 1024, 2048 }) do
     C.writeTer(vp, N, q, mfn)
     for _, side in ipairs(R.SIDES) do
       local hq, mat = R.readTerLines(vp, N, side, C.vopen)
-      local realN, col = R.planSide({ side = side, N = N, sq = 2, maxH = MAXH }, hq, mat, pos, nrm, t.vmap)
-      T.check(col > 0 and realN > 0, N .. side .. ': has collapsed and drawn squares')
-      local out = R.patchTemplate(t, pos, nrm)
+      local p = { side = side, N = N, sq = 2, maxH = MAXH, col = col, cs = R.sideColour(side, N, mat, pal) }
+      local realN, ncol = R.planSide(p, hq, mat, pos, nrm, t.vmap)
+      T.check(ncol > 0 and realN > 0, N .. side .. ': has collapsed and drawn squares')
+      local out = R.patchTemplate(t, pos, nrm, col)
       T.check(#out == #tplBytes(N), N .. side .. ': patched length unchanged')
+      local co = sidecar(N).offsets.colors
+      T.check(out:sub(co + 1, co + 4 * nv) == ffi.string(col, 4 * nv), N .. side .. ': colours blob written')
       local lo, hi = R.bounds(pos, nv)
       T.check(lo[1] <= hi[1] and lo[3] <= hi[3], N .. side .. ': bounds ordered')
       if havePy and (side == 'S' or side == 'W' or N == 512) then

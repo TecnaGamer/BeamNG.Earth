@@ -68,8 +68,8 @@ function C.installFS()
 end
 
 -- Write a v9 .ter of size N at virtual path vp: hfn(i, j) -> u16, mfn(i, j) -> material byte (default: ring 255,
--- inside 3). i = column, j = row.
-function C.writeTer(vp, N, hfn, mfn)
+-- inside 3). i = column, j = row. names: the material listing (default none: every id resolves to dirt).
+function C.writeTer(vp, N, hfn, mfn, names)
   mfn = mfn or function(i, j) return (j == 0 or j == N - 1 or i == 0 or i == N - 1) and 255 or 3 end
   local parts = { string.char(9, N % 256, math.floor(N / 256) % 256, 0, 0) }
   for j = 0, N - 1 do
@@ -82,7 +82,10 @@ function C.writeTer(vp, N, hfn, mfn)
     for i = 0, N - 1 do row[#row + 1] = string.char(mfn(i, j)) end
     parts[#parts + 1] = table.concat(row)
   end
-  parts[#parts + 1] = string.char(0, 0, 0, 0)
+  names = names or {}
+  local n = #names
+  parts[#parts + 1] = string.char(n % 256, math.floor(n / 256) % 256, 0, 0)
+  for _, nm in ipairs(names) do parts[#parts + 1] = string.char(#nm) .. nm end
   local f = assert(io.open(realOf(vp), 'wb'))
   f:write(table.concat(parts))
   f:close()
