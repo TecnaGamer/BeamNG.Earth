@@ -9,6 +9,10 @@
 --       forgets 'rim';
 --  P2-6 a leftover the sweep cannot delete stays counted and the hard bound refuses writes past it;
 --  P3   swapped verts / norms sidecar offsets rejected; a failed .ter seek raises.
+-- And the split review (r1) P2s: publication all or nothing (a setHidden raising or a missing object abandons, the
+-- shown ones hidden again); registration ownership (registerObject false, getID raising, its delete raising); write and
+-- register separate units (a pending path released when abandoned in between); a raised open / write / close / rename
+-- cleans up its .tmp and counts its bytes in the window.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
 local C = dofile(dir .. '/rimtest_common.lua')
@@ -24,7 +28,7 @@ local clock, open = 0, C.vopen
 local function init()
   R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
     now = function() return clock end, open = function(p, m) return open(p, m) end, templateDir = C.TPL_DIR,
-    readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
+    readFile = C.readReal, decodeJson = J.decode })
 end
 init()
 local free = { try = function() return true end, charge = function() end }
@@ -215,6 +219,174 @@ do
       seek = function(_, whence, at) if whence == 'set' and at > 5 then return nil end; return h:seek(whence, at) end }
   end
   T.check(not pcall(R.readTerLines, TER, N, 'W', badSeek), 'a failed seek raises')
+end
+
+------------------------------------------------------------------------------------------
+-- split r1 (Codex P2-3): publication is all or nothing
+local function objOf(side)
+  for _, o in ipairs(S.liveOf('TSStatic')) do if o.name and o.name:find('_' .. side .. '$') then return o end end
+end
+-- W's setHidden(false) raises at publication: S and N (shown first) hidden again, the generation abandoned
+do
+  fresh()
+  R.onInstall(info(8000)); C.sides(R, free, 3)
+  local w = objOf('W')
+  w.setHidden = function(self, h) if h == false then error('setHidden boom') end; self.hidden = h end
+  local dels = {}
+  for _, o in ipairs(S.liveOf('TSStatic')) do dels[o] = o.delete; o.delete = function() error('delete boom') end end
+  local maxVis = 0
+  C.sides(R, free, 1, function() maxVis = math.max(maxVis, visible()) end)
+  local st = R.state()
+  T.check(st.cur == nil and st.abandoned == 1, 'show raised: the generation abandoned')
+  T.check(maxVis <= 2 and visible() == 0 and live() == 3 and st.retired == 3 and st.holders == 3,
+    'show raised: S, N hidden again, the 3 undeletable kept retired with their paths held, E deleted (vis '
+    .. visible() .. ', retired ' .. st.retired .. ')')
+  for o, d in pairs(dels) do o.delete = d end
+  R.clear(true)
+  T.check(live() == 0 and R.state().holders == 0, 'then deletable: clear(true) leaves nothing')
+end
+-- an object missing at publication: nothing shown, abandoned
+do
+  fresh()
+  R.onInstall(info(8100)); C.sides(R, free, 3)
+  objOf('S'):delete()
+  local maxVis = 0
+  C.sides(R, free, 1, function() maxVis = math.max(maxVis, visible()) end)
+  local st = R.state()
+  T.check(maxVis == 0 and st.cur == nil and live() == 0 and st.holders == 0 and st.abandoned == 1,
+    'a missing object: nothing ever shown, the generation abandoned, nothing left')
+end
+-- setShown(true) after a hide, N's setHidden raising: abandoned, nothing visible
+do
+  fresh()
+  R.onInstall(info(8200)); C.sides(R, free, 4)
+  T.check(visible() == 4, 'control: built and shown')
+  R.setShown(false)
+  T.check(visible() == 0, 'setShown(false): hidden')
+  local n = objOf('N')
+  n.setHidden = function(self, h) if h == false then error('setHidden boom') end; self.hidden = h end
+  R.setShown(true)
+  local st = R.state()
+  T.check(visible() == 0 and st.cur == nil and live() == 0 and st.holders == 0, 'setShown raising: abandoned, none visible')
+end
+
+------------------------------------------------------------------------------------------
+-- split r1 (Codex P2-4): registration ownership
+local realCreate = createObject
+local function onNthTSStatic(k, fn)
+  local c = 0
+  createObject = function(cls, ...)
+    local o = realCreate(cls, ...)
+    if cls == 'TSStatic' then c = c + 1; if c == k then fn(o) end end
+    return o
+  end
+end
+-- registerObject returns false on the 2nd side: the object deleted, the path released, abandoned
+do
+  fresh()
+  local deleted = false
+  onNthTSStatic(2, function(o)
+    o.registerObject = function() return false end
+    local d = o.delete
+    o.delete = function(self) deleted = true; return d(self) end
+  end)
+  R.onInstall(info(8300)); C.sides(R, free, 4)
+  createObject = realCreate
+  local st = R.state()
+  T.check(deleted and st.cur == nil and live() == 0 and st.holders == 0 and st.abandoned == 1,
+    'registerObject false: deleted, path released, generation abandoned')
+end
+-- getID raises after a successful registration: deleted through its reference, nothing unrecorded left
+do
+  fresh()
+  onNthTSStatic(2, function(o) o.getID = function() error('getID boom') end end)
+  R.onInstall(info(8400)); C.sides(R, free, 4)
+  createObject = realCreate
+  local st = R.state()
+  T.check(st.cur == nil and live() == 0 and st.holders == 0, 'getID raised: the registered object deleted, no holder')
+end
+-- getID raises and its delete raises too: owned (retired, path held), never overwritten; deleted once it works
+do
+  fresh()
+  local victim
+  onNthTSStatic(2, function(o)
+    victim = o
+    o.getID = function() error('getID boom') end
+    o.delete = function() error('delete boom') end
+  end)
+  R.onInstall(info(8500)); C.sides(R, free, 4)
+  createObject = realCreate
+  local st = R.state()
+  local vpath = victim.fields.shapeName
+  T.check(st.cur == nil and st.retired == 1 and st.holders == 1 and S.objects[victim.id] == victim,
+    'getID + delete raised: kept retired, its path held')
+  R.onInstall(info(8501)); C.sides(R, free, 4)
+  local reused = false
+  for _, o in ipairs(S.liveOf('TSStatic')) do if o ~= victim and o.fields.shapeName == vpath then reused = true end end
+  T.check(R.state().cur and R.state().cur.done and not reused, 'the next generation never writes the held path')
+  victim.delete = function(self) S.objects[self.id] = nil end
+  R.clear(true)
+  T.check(live() == 0 and R.state().holders == 0 and R.state().retired == 0, 'deletable again: clear(true) frees it')
+end
+
+------------------------------------------------------------------------------------------
+-- split (tq566): write and register are separate units; abandoned in between, the pending path is released
+local function toUnit(name)
+  for _ = 1, 500 do
+    local st = R.state()
+    if st.cur and st.cur.nextUnit == name then return true end
+    R.step(free)
+  end
+  return false
+end
+do
+  fresh()
+  R.onInstall(info(8600))
+  T.check(toUnit('register'), 'reached a register unit')
+  local st = R.state()
+  T.check(st.holders == 1 and st.writes == 1 and live() == 0, 'written, held (pending), no object yet')
+  local pooled = C.virtualFiles(R.POOL_DIR, 'rim_')
+  R.onInstall(info(8601))       -- superseded between write and register
+  st = R.state()
+  T.check(st.holders == 0 and live() == 0 and st.footprint == TPL and #pooled == 1,
+    'superseded: the pending path released, its file still counted (' .. st.footprint .. ' B)')
+  C.sides(R, free, 4)
+  T.check(R.state().cur.done and live() == 4 and visible() == 4 and R.state().holders == 4, 'the next generation builds')
+  R.onInstall(info(8602))
+  T.check(toUnit('register'), 'reached a register unit again')
+  R.clear(true)                 -- level end while pending
+  T.check(R.state().holders == 0 and live() == 0 and #C.virtualFiles(R.POOL_DIR, 'rim_') == 0,
+    'clear(true) while pending: released and swept, nothing on disk')
+end
+
+------------------------------------------------------------------------------------------
+-- split r1 (Codex P2-5): a raised open / write / close / rename: the .tmp cleaned up, the bytes in the window
+local function tmpWrapper(how)
+  return function(p, m)
+    if not p:find('%.tmp$') then return C.vopen(p, m) end
+    if how == 'open' then error('open boom') end
+    local h = C.vopen(p, m)
+    return {
+      write = function(_, ...) h:write(...); if how == 'write' then error('write boom') end; return true end,
+      close = function() h:close(); if how == 'close' then error('close boom') end; return true end,
+    }
+  end
+end
+for _, how in ipairs({ 'open', 'write', 'close', 'rename' }) do
+  fresh()
+  local realRename = FS.renameFile
+  if how == 'rename' then FS.renameFile = function() error('rename boom') end
+  else open = tmpWrapper(how) end
+  R.onInstall(info(8700)); C.sides(R, free, 4)
+  FS.renameFile = realRename
+  open = C.vopen
+  local st = R.state()
+  local want = how == 'open' and 0 or TPL
+  T.check(st.cur == nil and st.failedWrites == 1 and st.writes == 0 and live() == 0 and st.holders == 0,
+    how .. ' raised: a failed write, the generation abandoned')
+  T.check(#C.virtualFiles(R.POOL_DIR, 'rim_') == 0 and st.leftover == 0, how .. ' raised: no .tmp left')
+  T.check(st.windowBytes == want and st.written == want, how .. ' raised: ' .. st.windowBytes .. ' B in the window (want '
+    .. want .. ')')
 end
 
 ------------------------------------------------------------------------------------------

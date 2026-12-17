@@ -7,7 +7,10 @@
 --    (R.templateUnits + R.sideUnits: a side is several units since the tq566 split);
 --  * modeled unit costs (the in-game rates of tq566 s5, N = 1024: column read 4.37 ms / 1024 rows, row read 0.09 ms,
 --    plan 3.27 ms / 1024 slots, bounds ~1 ms a pass of 8200 vertices, parts 0.3 ms, write p95 1.9 ms, register 2 ms
---    assumed): at N = 1024 and 2048 every charged unit stays <= 4.5 ms, while one whole column side would cost > 4.5.
+--    assumed; the template's .cdae read 2, sidecar read 1, decode 3 ms assumed: their one unit measured p95 6.4 ms in
+--    game, 2026-12-17): at N = 1024 and 2048 every charged unit stays <= 4.5 ms, while one whole column side, the old
+--    one-unit template load or the old write + register unit would cost more (negative controls); write and register
+--    are separate units, one each per side.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
 local C = dofile(dir .. '/rimtest_common.lua')
@@ -17,18 +20,19 @@ local governor = require('beamngEarth/governor')
 local R = require('beamngEarth/rimskirt')
 C.installFS()
 
--- The plan gives 'rim' a 4 ms prior in governor.lua (PRIOR). Without one, maxUnit() counts the kind as 0 ms (est nil)
+-- The plan gives 'rim' a prior in governor.lua (PRIOR; 3 ms since the in-game unit timings, 2026-12-17). Without one,
+-- maxUnit() counts the kind as 0 ms (est nil)
 -- while try() assumes 1 ms, so the token bucket is capped at 0 and the rim is never admitted. Assert it; then inject the
 -- plan's value if it is still missing so the rest of the file tests the rim's behaviour, not that gap.
-T.check(governor.PRIOR.rim ~= nil, "governor.PRIOR has a 'rim' kind (plan: 4 ms prior)")
-governor.PRIOR.rim = governor.PRIOR.rim or 4.0
+T.check(governor.PRIOR.rim ~= nil, "governor.PRIOR has a 'rim' kind")
+governor.PRIOR.rim = governor.PRIOR.rim or 3.0
 
 local N = 512
 local TS = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 C.writeTer(TS, N, function(i, j) return 2000 + i + j end)
 local now = 0
 R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
-  now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
+  now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, decodeJson = J.decode })
 local INFO = { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = 2048, session = 's1', aid = 1 }
 
 -- one core frame: beginFrame(demand) then at most the rim's step; returns the governor's try / charge counts for 'rim'
@@ -113,7 +117,11 @@ do
   for _, k in ipairs({ 'readTerLines', 'planSide', '_lohi', '_radius2', 'patchParts', '_replace' }) do orig[k] = R[k] end
   local realCreate = createObject
   local RATE = { row = 0.09, colRow = 4.37 / 1024, slot = 3.27 / 1024, vert = 1.0 / 8200, parts = 0.3, write = 1.9,
-    register = 2.0 }
+    register = 2.0, cdae = 2.0, json = 1.0, decode = 3.0 }
+  R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
+    now = function() return now end, open = C.vopen, templateDir = C.TPL_DIR,
+    readFile = function(p) now = now + (p:find('%.json$') and RATE.json or RATE.cdae); return C.readReal(p) end,
+    decodeJson = function(t) now = now + RATE.decode; return J.decode(t) end })
   R.readTerLines = function(path, n, side, open, j0, j1, hq, mat)
     local a, b = orig.readTerLines(path, n, side, open, j0, j1, hq, mat)
     now = now + (R.lines(side, n) == 'row' and RATE.row or ((j1 or n) - (j0 or 0)) * RATE.colRow)
@@ -156,6 +164,14 @@ do
     T.check(#ms == units, n .. ': one charge per unit (' .. #ms .. ' of ' .. units .. ')')
     T.check(mx <= 4.5, string.format('%d: every modeled unit <= 4.5 ms (max %.2f, %s)', n, mx, tostring(mxUnit)))
     T.check(wholeE > 4.5, string.format('%d: negative control, one whole column side modeled %.1f ms', n, wholeE))
+    T.check(RATE.cdae + RATE.json + RATE.decode > 4.5 and RATE.write + RATE.register > 3.0,
+      'negative controls: the old template unit and the old write + register unit modeled over budget')
+    local per = {}
+    for _, c in ipairs(ms) do per[c.unit] = (per[c.unit] or 0) + 1 end
+    T.check(per.write == 4 and per.register == 4, n .. ': write and register separate units, 4 each ('
+      .. tostring(per.write) .. ', ' .. tostring(per.register) .. ')')
+    T.check(per.tpl == 1 and per.tplJson == 1 and per.tplDecode == 1 and per.tplHead == 1
+      and per.tplCheck == 2 * math.ceil(4 * R.quadCount(n) / R.CHECK_VERTS), n .. ': template units split')
     T.check(g.est.rim and g.est.rim <= 4.5, string.format('%d: learned rim estimate %.2f ms', n, g.est.rim or -1))
     print(string.format('modeled N=%d: %d units, max %.2f ms (%s), whole E side %.1f ms, est %.2f, %d frames', n, #ms,
       mx, tostring(mxUnit), wholeE, g.est.rim or -1, frames))

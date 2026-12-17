@@ -211,7 +211,7 @@ R.init({
   inViewFrame = function() return viewFrame end,
   onPending = function(v) pend[#pend + 1] = v end,
   open = vopen, templateDir = TPL_DIR,
-  readFile = readReal, readJson = function(p) return J.decode(readReal(p)) end,
+  readFile = readReal, decodeJson = J.decode,
 })
 T.check(R.step(nil) == false and opened == openedBefore, 'no install: step touches no file')
 local info = { terPath = terV, N = N, sq = SQ, x0 = -512, y0 = -512, zBase = -20, maxH = MAXH, session = 's1', aid = 7 }

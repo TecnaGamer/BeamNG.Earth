@@ -23,7 +23,7 @@ T.check(cnt.io == 0 and cnt.fs == 0 and cnt.create == 0, 'require: no file / FS 
 local function ctxCall(name) return function() cnt.ctx = cnt.ctx + 1 end end
 R0.init({
   isRenderEnabled = ctxCall(), inViewFrame = ctxCall(), onPending = ctxCall(), log = ctxCall(), now = ctxCall(),
-  open = function() cnt.ctx = cnt.ctx + 1 end, readFile = ctxCall(), readJson = ctxCall(),
+  open = function() cnt.ctx = cnt.ctx + 1 end, readFile = ctxCall(), decodeJson = ctxCall(),
 })
 T.check(cnt.io == 0 and cnt.fs == 0 and cnt.create == 0 and cnt.ctx == 0, 'init: no file, FS, engine or ctx call')
 local tried = 0
@@ -47,7 +47,7 @@ local renderOn, pendLog = true, {}
 local function init()
   R.init({ isRenderEnabled = function() return renderOn end, inViewFrame = function() return false end,
     onPending = function(v) pendLog[#pendLog + 1] = v end, open = C.vopen, templateDir = C.TPL_DIR,
-    readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
+    readFile = C.readReal, decodeJson = J.decode })
 end
 init()
 local function info(aid, maxH) return { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = maxH or 2048, session = 's1', aid = aid or 1 } end

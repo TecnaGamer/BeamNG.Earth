@@ -142,7 +142,7 @@ do
 end
 
 -- non-finite install info: onInstall rejects (nil), registers nothing, opens nothing
-R.init({ open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, readJson = function(p) return J.decode(C.readReal(p)) end })
+R.init({ open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal, decodeJson = J.decode })
 local opened0 = C.opened
 local base = { terPath = vp, N = N, sq = 2, x0 = 0, y0 = 0, zBase = 0, maxH = MAXH, session = 'tpl' }
 for _, k in ipairs({ 'sq', 'x0', 'y0', 'zBase', 'maxH' }) do
@@ -165,7 +165,7 @@ do
   local scratchBad = {}
   R._reset()
   R.init({ open = C.vopen, templateDir = C.TPL_DIR, readFile = function(p) return (C.readReal(p) or ''):sub(1, 1000) end,
-    readJson = function(p) return J.decode(C.readReal(p)) end })
+    decodeJson = J.decode })
   local S = dofile(dir .. '/stubs.lua')
   local g = R.onInstall(base)
   local gov = { try = function() return true end, charge = function() end }

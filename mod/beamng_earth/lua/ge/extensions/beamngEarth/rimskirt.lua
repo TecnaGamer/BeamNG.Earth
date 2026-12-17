@@ -477,8 +477,9 @@ end
 -- error) abandons the whole generation: its objects and the retired ones are deleted and no rim stands for this
 -- install (v3: skip the rim for this install; the retired generation belongs to the block that was replaced). The
 -- write window only defers a side: nothing is shown meanwhile.
--- Ownership: an object is recorded (cur.sides / retired, and its path in holders) as soon as it is registered, and
--- stays recorded until its delete or move succeeded; a path is written only when nothing holds it.
+-- Ownership: a path is held (holders) from the moment it is written (a pending entry until the next unit registers
+-- its object), an object recorded (cur.sides / retired) as soon as it is registered, and both stay recorded until its
+-- delete or move succeeded; a path is written only when nothing holds it.
 
 local ctx = {}
 local R -- { gen, cur, retired, holders, tpl, buf, shown, material, warned, onDisk, leftover, writeLog, counters }
@@ -515,8 +516,8 @@ end
 --   log(level, tag, msg)        default the game's log
 --   now() -> ms                 wall clock (governor charges, the write window); default os.clockhp
 --   open(path, mode)            default io.open (tests)
---   readFile(path) -> bytes     template bytes (default io.open 'rb' / readFile)
---   readJson(path) -> table     sidecar (default jsonReadFile)
+--   readFile(path) -> bytes     template and sidecar bytes (default io.open 'rb' / readFile)
+--   decodeJson(text) -> table   the sidecar decoded (default the game's jsonDecode)
 --   templateDir, poolDir        default M.TEMPLATE_DIR / M.POOL_DIR
 -- (M.active: core's flag, true while the setting is on; terrain.setRenderEnabled forwards only then.)
 function M.init(c)
@@ -551,11 +552,19 @@ end
 local function objById(id) return id and scenetree.findObjectById(id) end
 local function setHidden(o, h) if o.setHidden then o:setHidden(h) else o.hidden = h end end
 
--- Delete e's object: true when it is gone (deleted now, or already), its path released; false (the delete raised):
--- nothing released, e.fails counted (the caller keeps e).
+-- An entry (cur.sides / retired) is one of: empty (an all-hole side: no path, no object); pending (its file written,
+-- no object yet: write and register are separate units); owned (id: a registered object; or obj: an object whose
+-- registration failed half-way, id unknown, kept until its delete succeeds). R.holders[path] = the entry holding it.
+local function release(e)
+  if e.path and R.holders[e.path] == e then R.holders[e.path] = nil end
+end
+local function owns(e) return e ~= nil and (e.id ~= nil or e.obj ~= nil or e.pending == true) end
+
+-- Delete e's object: true when it is gone (deleted now, or already; a pending entry has none), its path released;
+-- false (the delete raised): nothing released, e.fails counted (the caller keeps e).
 local function deleteObj(e)
-  if not e or not e.id then return true end
-  local o = objById(e.id)
+  if not e then return true end
+  local o = (e.id and objById(e.id)) or e.obj
   if o then
     local ok, err = pcall(o.delete, o)
     if not ok then
@@ -565,7 +574,8 @@ local function deleteObj(e)
       return false
     end
   end
-  if e.path and R.holders[e.path] == e.id then R.holders[e.path] = nil end
+  e.obj, e.pending = nil, nil
+  release(e)
   return true
 end
 
@@ -627,28 +637,38 @@ local function noteLeftover(p, bytes)
 end
 
 -- tmp + rename (cloudctl._replace): the engine never sees a short file; on failure the target is left alone and
--- the caller does not register anything. Returns (ok, bytes written to disk: the .tmp's, whether or not the rename
--- went through, for the write window).
+-- the caller does not register anything. Never raises (open, write, close and rename each in pcall): a failure
+-- deletes the .tmp (or counts it as a leftover). Returns (ok, bytes written to disk: the .tmp's, whether or not the
+-- rename went through, for the write window; 0 when the .tmp was never opened).
 function M._replace(path, data)
-  local open = ctx.open or io.open
   local tmp = path .. '.tmp'
-  local f = open(tmp, 'wb')
-  if not f then return false, 0 end
+  local okO, f = pcall(ctx.open or io.open, tmp, 'wb')
+  if not okO or not f then
+    if not okO then         -- (raised: the .tmp may exist, empty)
+      local okG, gone = pcall(removeGone, tmp)
+      if not (okG and gone) then pcall(noteLeftover, tmp, nil) end
+    end
+    return false, 0
+  end
   -- data: a string, or a list of strings written in order (patchParts: never concatenated)
-  local ok, wrote
+  local wrote = 0
   if type(data) == 'table' then
-    ok, wrote = f:write(unpack(data)), 0
     for i = 1, #data do wrote = wrote + #data[i] end
   else
-    ok, wrote = f:write(data), #data
+    wrote = #data
   end
-  local closed = f:close()
+  local okW, w = pcall(function()
+    if type(data) == 'table' then return f:write(unpack(data)) end
+    return f:write(data)
+  end)
+  local okC, closed = pcall(f.close, f)
   -- (a failed write may have written part of it: counted whole)
-  if ok and closed then
-    local moved = FS:renameFile(tmp, path)
-    if moved == 0 or moved == true then return true, wrote end
+  if okW and w and okC and closed then
+    local okR, moved = pcall(FS.renameFile, FS, tmp, path)
+    if okR and (moved == 0 or moved == true) then return true, wrote end
   end
-  if not removeGone(tmp) then noteLeftover(tmp, wrote) end
+  local okG, gone = pcall(removeGone, tmp)
+  if not (okG and gone) then pcall(noteLeftover, tmp, wrote) end
   return false, wrote
 end
 
@@ -754,22 +774,44 @@ local yield = coroutine.yield
 local function parts(n, size) return math.ceil(n / size) end
 local function range(n, k, i) return floor(n * i / k), floor(n * (i + 1) / k) end
 
--- The prepared template for N, loaded inside a side's coroutine (validated in pcall before any buffer exists): the
--- files and header in one unit, the blobs' contents in CHECK_VERTS units. nil when rejected (remembered: false).
+-- The prepared template for N, loaded inside a side's coroutine (validated in pcall before any buffer exists), one
+-- governed unit each: the .cdae read ('tpl'), the sidecar read ('tplJson'), its decode ('tplDecode'), the header,
+-- vmap and offsets ('tplHead'), then the blobs' contents in CHECK_VERTS units ('tplCheck'; in game the read + decode in
+-- one unit measured p95 6.4 / max 12.6 ms, 2026-12-17). nil when rejected (remembered: false).
+local function decodeJson(text)
+  local dec = ctx.decodeJson or rawget(_G, 'jsonDecode')
+  assert(dec, 'no JSON decoder')
+  return dec(text)
+end
 local function loadTemplate(N)
-  local dir = ctx.templateDir or M.TEMPLATE_DIR
-  local v
+  local base = (ctx.templateDir or M.TEMPLATE_DIR) .. 'rim_' .. N
+  local v, bytes, text, sc
   local ok, err = pcall(function()
-    local bytes = readBytes(dir .. 'rim_' .. N .. '.cdae')
-    local sc = (ctx.readJson or jsonReadFile)(dir .. 'rim_' .. N .. '.json')
-    v = M._tplBegin(bytes, sc, N)
+    bytes = readBytes(base .. '.cdae')
+    assert(type(bytes) == 'string', 'template not read')
   end)
+  if ok then
+    yield('tplJson')
+    ok, err = pcall(function()
+      text = readBytes(base .. '.json')
+      assert(type(text) == 'string', 'sidecar not read')
+    end)
+  end
+  if ok then
+    yield('tplDecode')
+    ok, err = pcall(function() sc = decodeJson(text) end)
+    text = nil
+  end
+  if ok then
+    yield('tplHead')
+    ok, err = pcall(function() v = M._tplBegin(bytes, sc, N) end)
+  end
   local t
   for _, check in ipairs({ M._tplVerts, M._tplNorms }) do
     if not ok then break end
     local k = parts(v.nv, M.CHECK_VERTS)
     for i = 0, k - 1 do
-      yield('tpl')
+      yield('tplCheck')
       ok, err = pcall(check, v, range(v.nv, k, i))
       if not ok then break end
     end
@@ -788,9 +830,10 @@ end
 -- and of loading the template of N (once per N and session, before the first side's read)
 function M.sideUnits(N, side)
   local reads = M.lines(side, N) == 'row' and 1 or parts(N, M.READ_ROWS)
-  return reads + parts(N, M.PLAN_SLOTS) + 2 * parts(4 * M.quadCount(N), M.BOUNDS_VERTS) + 1
+  return reads + parts(N, M.PLAN_SLOTS) + 2 * parts(4 * M.quadCount(N), M.BOUNDS_VERTS) + 2   -- (+ write, register)
 end
-function M.templateUnits(N) return 1 + 2 * parts(4 * M.quadCount(N), M.CHECK_VERTS) end
+-- (.cdae read, sidecar read, decode, header + the blob checks)
+function M.templateUnits(N) return 4 + 2 * parts(4 * M.quadCount(N), M.CHECK_VERTS) end
 
 local function buffers(t)
   local b = R.buf[t.N]
@@ -821,7 +864,9 @@ function M.onInstall(info)
       if e and e.id then
         local o = objById(e.id)
         if o then setHidden(o, true); R.retired[#R.retired + 1] = e
-        elseif R.holders[e.path] == e.id then R.holders[e.path] = nil end
+        else release(e) end
+      elseif owns(e) then           -- (pending: released; a half-registered object: deleted or kept retired)
+        if not deleteObj(e) then R.retired[#R.retired + 1] = e end
       end
     end
   end
@@ -854,7 +899,7 @@ function M.clear(withMaterial)
   if R.cur then
     for _, side in ipairs(M.SIDES) do
       local e = R.cur.sides[side]
-      if e and e.id then list[#list + 1] = e end
+      if owns(e) then list[#list + 1] = e end
     end
   end
   for _, e in ipairs(R.retired) do list[#list + 1] = e end
@@ -886,13 +931,40 @@ function M.onAnchor(gen, aid)
   cur.aid = aid or cur.aid
 end
 
--- cur's objects shown or hidden together (only a complete generation is ever shown)
+-- cur's objects shown or hidden together (only a complete generation is ever shown). All or nothing: every non-empty
+-- side's object must exist (else nothing is touched); a setHidden that raises while showing hides the ones already
+-- shown (while hiding, the rest are still hidden). Returns true, or (false, why): the caller abandons the generation.
 local function showSides(cur, on)
+  local objs = {}
   for _, side in ipairs(M.SIDES) do
     local e = cur.sides[side]
-    local o = e and objById(e.id)
-    if o then setHidden(o, not on) end
+    if e and not e.empty then
+      local o = e.id and objById(e.id)
+      if not o then return false, 'side ' .. side .. ' has no object' end
+      objs[#objs + 1] = o
+    end
   end
+  local bad
+  for i, o in ipairs(objs) do
+    local ok, err = pcall(setHidden, o, not on)
+    if not ok then
+      bad = tostring(err)
+      if on then
+        for k = 1, i do pcall(setHidden, objs[k], true) end
+        break
+      end
+    end
+  end
+  if bad then return false, bad end
+  return true
+end
+
+-- A complete generation shown / hidden; a failure (see showSides) abandons it: no partial rim stays.
+local abandon
+local function publish(cur, on)
+  local ok, why = showSides(cur, on)
+  if not ok then abandon(cur, 'show', 'show: ' .. tostring(why)) end
+  return ok
 end
 
 -- terrain.setRenderEnabled's real changes (on: the terrain drawn), and core's view frame entered / left. Never shown
@@ -901,7 +973,7 @@ function M.setShown(on)
   local vf = ctx.inViewFrame and ctx.inViewFrame()
   R.shown = (on and not vf) and true or false
   local cur = R.cur
-  if fullyBuilt(cur) then showSides(cur, R.shown) end
+  if fullyBuilt(cur) then publish(cur, R.shown) end
   recompute()
 end
 
@@ -919,7 +991,7 @@ end
 -- there is none.
 local function reuse(cur, side, key)
   for i, e in ipairs(R.retired) do
-    if e.side == side and e.key == key and not e.fails then
+    if e.id and e.side == side and e.key == key and not e.fails then
       local o = objById(e.id)
       if not o then return nil end
       local ok = pcall(function()
@@ -938,13 +1010,14 @@ local function reuse(cur, side, key)
 end
 
 -- Build one side of the current generation, registered hidden: runs as a coroutine (step: one resume per governed
--- unit, charged there), yielding the next unit's name between units ('tpl', 'read', 'plan', 'bounds', 'radius',
--- 'write'; 'deferred': the write window is full, the write waits). Units (N = 1024, template loaded): S / N 6, W / E 7:
+-- unit, charged there), yielding the next unit's name between units ('tpl', 'tplJson', 'tplDecode', 'tplHead',
+-- 'tplCheck', 'read', 'plan', 'bounds', 'radius', 'write', 'register'; 'deferred': the write window is full, the write
+-- waits). Units (N = 1024, template loaded): S / N 7, W / E 8:
 --   read (a row line whole; a column in READ_ROWS parts), then the content key and the equal-content reuse;
 --   plan in PLAN_SLOTS parts (an all-hole side ends here: empty); lo / hi in BOUNDS_VERTS parts;
 --   the mesh radius in BOUNDS_VERTS parts, the last one also cutting the file's parts (patchParts);
---   write: the window, the pool path, the hard bound, tmp + rename, and the TSStatic registered (the path is held
---   from the moment it is written: write and register stay one unit).
+--   write: the window, the pool path, the hard bound, tmp + rename; the path is held from here on (a pending entry);
+--   register: the TSStatic created and registered (in game the write + register unit was max 27 ms, 2026-12-17).
 -- Nothing is shared between units but this coroutine's locals and the per-N buffers (only one side builds at a time).
 -- Returns (true, 'built' | 'reused' | 'empty') or (false, why): a failure, the generation is abandoned (step).
 function M.buildSide(cur, side)
@@ -1026,21 +1099,31 @@ function M.buildSide(cur, side)
     R.poolDir = true
     if FS.directoryCreate then FS:directoryCreate(poolDir()) end
   end
-  local okW, wrote = M._replace(path, data)
+  local okW, wrote = M._replace(path, data)     -- (never raises)
+  data = nil
   if wrote > 0 then         -- (on disk whether or not it was published: the window counts it)
     R.writeLog[#R.writeLog + 1] = { t = now(), n = wrote }
     R.written = R.written + wrote
   end
   if not okW then           -- (the target left as it was: onDisk still right)
+    -- (a rename that raised after moving the file: what is at path now is counted)
+    if not R.onDisk[path] and FS:fileExists(path) then R.onDisk[path] = n end
     R.failedWrites = R.failedWrites + 1
     warn('write' .. side, 'write failed: ' .. path)
     return false, 'write'
   end
   R.onDisk[path], R.leftover[path:lower()] = n, nil
   R.writes = R.writes + 1
+  -- held from the moment it is written: a pending entry (no object yet) until the next unit registers it. Abandoned
+  -- in between (a new install, clear, a failure), the pending entry only releases the path: the file stays counted in
+  -- onDisk, unheld (overwritten by a later write or swept); no object ever loaded it.
+  local e = { path = path, side = side, gen = cur.gen, key = key, pending = true }
+  cur.sides[side] = e
+  R.holders[path] = e
+  yield('register')
   ensureMaterial()
   local o = createObject('TSStatic')
-  local okR, errR = pcall(function()
+  local okR, id = pcall(function()
     o:setField('shapeName', 0, path)
     o:setField('collisionType', 0, 'None')
     o:setField('decalType', 0, 'None')
@@ -1048,17 +1131,21 @@ function M.buildSide(cur, side)
     o.canSave = false
     o.hidden = true
     o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
-    o:registerObject('bngEarthRim_' .. cur.gen .. '_' .. side)
+    if o:registerObject('bngEarthRim_' .. cur.gen .. '_' .. side) == false then error('registerObject returned false') end
+    local i = o:getID()
+    if i == nil then error('no object id') end
+    return i
   end)
   if not okR then
-    pcall(o.delete, o)
-    warn('register', 'register failed: ' .. tostring(errR))
+    -- (registered or not, id known or not: the object is deleted through its reference; a delete that fails keeps it
+    -- owned, its path held, for the abandonment's delete and the retired list)
+    warn('register', 'register failed: ' .. tostring(id))
+    e.pending, e.obj = nil, o
+    if deleteObj(e) then cur.sides[side] = nil end
     return false, 'register'
   end
   -- owned from here on: recorded before anything else can raise (the generation's abandonment deletes it)
-  local id = o:getID()
-  cur.sides[side] = { id = id, path = path, side = side, gen = cur.gen, key = key }
-  R.holders[path] = id
+  e.pending, e.id = nil, id
   local okA, errA = pcall(function() scenetree.MissionGroup:addObject(o) end)
   if not okA then
     warn('add', 'addObject failed: ' .. tostring(errA))
@@ -1091,13 +1178,13 @@ end
 
 -- A side of cur failed: the whole generation goes (its objects and the retired ones deleted, failures kept retired),
 -- no rim for this install.
-local function abandon(cur, side, why)
+function abandon(cur, side, why)  -- (the local declared above publish)
   warn('abandon' .. tostring(why), 'generation ' .. cur.gen .. ' abandoned at side ' .. side .. ': ' .. tostring(why))
   R.abandoned = R.abandoned + 1
   local list = {}
   for _, s in ipairs(M.SIDES) do
     local e = cur.sides[s]
-    if e and e.id then list[#list + 1] = e end
+    if owns(e) then list[#list + 1] = e end
   end
   for _, e in ipairs(R.retired) do list[#list + 1] = e end
   if R.cur == cur then R.cur = nil end
@@ -1140,9 +1227,9 @@ function M.step(gov)
       return true
     end
     table.remove(cur.queue, 1)
-    if #cur.queue == 0 then       -- all four succeeded: shown together
+    if #cur.queue == 0 then       -- all four succeeded: shown together (or, failing that, abandoned: publish)
       cur.done = true
-      if R.shown then showSides(cur, true) end
+      if R.shown and not publish(cur, true) then return true end
     end
     recompute()
     return true

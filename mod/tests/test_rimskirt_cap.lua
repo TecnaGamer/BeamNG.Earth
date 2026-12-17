@@ -48,7 +48,7 @@ local TPL = #C.readReal(C.TPL_DIR .. 'rim_2048.cdae')
 local clock, renderOn = 0, true
 R.init({ isRenderEnabled = function() return renderOn end, inViewFrame = function() return false end,
   now = function() return clock end, open = C.vopen, templateDir = C.TPL_DIR, readFile = C.readReal,
-  readJson = function(p) return J.decode(C.readReal(p)) end })
+  decodeJson = J.decode })
 local free = { try = function() return true end, charge = function() end }
 local function pump(n) for _ = 1, n or 1 do R.step(free) end end
 local function live() return #S.liveOf('TSStatic') end
