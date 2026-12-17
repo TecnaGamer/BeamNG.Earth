@@ -3,9 +3,13 @@
 //! separators=(",", ":"), ensure_ascii=True, allow_nan=False); the shard slice's node pad, index and order).
 //! Pure Rust over `Val` (decslice.rs turns Python values into it); no PyO3 here, so it builds alone for parity checks.
 //!
-//! Inputs are JSON-decoded data. Narrowed from json.dumps (documented, never reached by such data): a dict key that is
-//! not a str raises TypeError (Python wrote int / float / bool / None keys as text), nesting past MAX_DEPTH raises
-//! RecursionError (Python's limit depends on its stack), a node that is not a list or tuple raises TypeError.
+//! Inputs are JSON-decoded data. Narrowed from json.dumps (documented): a dict key that is not a str raises TypeError
+//! (Python wrote int / float / bool / None keys as text; never in JSON data), nesting past MAX_DEPTH raises
+//! RecursionError (Python 3.14's limit is its C stack's, tens of thousands deep: malformed JSON deeper than 900 can
+//! reach it; the shards' schema is 3 deep). Such errors are values (`Val::BadKey`, `Val::Raise`) raised where the
+//! encoder meets them, so they come in Python's order (sorted keys) and never from data the Python did not read.
+//! The node filter and the node index's coordinates are read by decslice.rs through Python itself (nd[1], nd[2],
+//! float(), `<=`): their errors are Python's own.
 use std::collections::HashMap;
 
 use sha2::{Digest, Sha256};
@@ -38,6 +42,8 @@ impl PStr {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
+    /// an error the encoder raises when it gets here (nesting past MAX_DEPTH, an int too long for int.__repr__)
+    Raise(E),
     Null,
     Bool(bool),
     Int(i64),
@@ -53,26 +59,13 @@ pub enum Val {
     Unsupported(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum E {
     Type(String),
     Value(String),
     Index(String),
     Overflow(String),
     Recursion(String),
-}
-
-pub fn type_name(v: &Val) -> &str {
-    match v {
-        Val::Null => "NoneType",
-        Val::Bool(_) => "bool",
-        Val::Int(_) | Val::Big(_) => "int",
-        Val::Float(_) => "float",
-        Val::Str(_) => "str",
-        Val::List(_) => "list",
-        Val::Dict(_) | Val::BadKey(_) => "dict",
-        Val::Unsupported(t) => t,
-    }
 }
 
 // --- canonical JSON ---------------------------------------------------------------------------------------------
@@ -158,6 +151,7 @@ pub fn encode(v: &Val, out: &mut Vec<u8>, compact: bool, allow_nan: bool, depth:
             return Err(E::Type(format!("keys must be str in the decision digests (JSON data only), not {t}")));
         }
         Val::Unsupported(t) => return Err(E::Type(format!("Object of type {t} is not JSON serializable"))),
+        Val::Raise(e) => return Err(e.clone()),
     }
     Ok(())
 }
@@ -218,74 +212,7 @@ pub fn dep_digest(mut slices: Vec<((i64, i64, i64), String)>, hex: usize) -> Res
     Ok(sha_hex(&canonical(&doc)?, hex))
 }
 
-// --- numbers as Python compares and converts them ---------------------------------------------------------------
-
-const TWO53: f64 = 9007199254740992.0;
-
-fn big_sign(t: &str) -> i32 {
-    if t.starts_with('-') { -1 } else { 1 }
-}
-
-/// Python's `b <= v` for a float b (finite) and a JSON value v: Some(result) or a TypeError.
-fn le(b: f64, v: &Val) -> Result<bool, E> {
-    Ok(match v {
-        Val::Float(x) => b <= *x,
-        Val::Bool(t) => b <= if *t { 1.0 } else { 0.0 },
-        Val::Int(i) => {
-            if (*i as f64).abs() < TWO53 { b <= *i as f64 } else { *i > 0 }
-        }
-        Val::Big(t) => big_sign(t) > 0,
-        _ => return Err(E::Type(format!("'<=' not supported between instances of 'float' and '{}'", type_name(v)))),
-    })
-}
-
-/// Python's `v <= b`.
-fn ge(b: f64, v: &Val) -> Result<bool, E> {
-    Ok(match v {
-        Val::Float(x) => *x <= b,
-        Val::Bool(t) => (if *t { 1.0 } else { 0.0 }) <= b,
-        Val::Int(i) => {
-            if (*i as f64).abs() < TWO53 { (*i as f64) <= b } else { *i < 0 }
-        }
-        Val::Big(t) => big_sign(t) < 0,
-        _ => return Err(E::Type(format!("'<=' not supported between instances of '{}' and 'float'", type_name(v)))),
-    })
-}
-
-/// Python's float(s) for a str (whitespace stripped, underscores between digits, inf / nan words).
-fn float_of_str(s: &PStr) -> Result<f64, E> {
-    let bad = || E::Value("could not convert string to float".into());
-    let t: String = match s {
-        PStr::U(t) => t.trim().to_string(),
-        PStr::Cp(_) => return Err(bad()),
-    };
-    let b: Vec<char> = t.chars().collect();
-    for (i, c) in b.iter().enumerate() {
-        if *c == '_' && !(i > 0 && i + 1 < b.len() && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit()) {
-            return Err(bad());
-        }
-    }
-    let t: String = b.into_iter().filter(|c| *c != '_').collect();
-    if t.is_empty() || !t.is_ascii() {
-        return Err(bad());
-    }
-    t.parse::<f64>().map_err(|_| bad())
-}
-
-/// Python's float(v); TypeError / ValueError are the index's "skip", OverflowError is not.
-fn float_of(v: &Val) -> Result<f64, E> {
-    match v {
-        Val::Float(x) => Ok(*x),
-        Val::Bool(t) => Ok(if *t { 1.0 } else { 0.0 }),
-        Val::Int(i) => Ok(*i as f64),
-        Val::Big(t) => match t.parse::<f64>() {
-            Ok(x) if x.is_finite() => Ok(x),
-            _ => Err(E::Overflow("int too large to convert to float".into())),
-        },
-        Val::Str(s) => float_of_str(s),
-        _ => Err(E::Type(format!("float() argument must be a string or a real number, not '{}'", type_name(v)))),
-    }
-}
+// --- numbers as Python converts them ----------------------------------------------------------------------------
 
 /// Python's int(x) for a float x (toward zero), then `% n` (floor modulo); None: not reduced (the y rows).
 fn int_of(x: f64) -> Result<f64, E> {
@@ -319,58 +246,47 @@ fn py_max(a: f64, b: f64) -> f64 {
 
 /// A shard's nodes by z-cell (z of the cell that first asked), each bucket in the nodes' order.
 pub struct NodeIndex {
+    z: i64,
     pub buckets: HashMap<(i64, i64, i64), Vec<usize>>,
 }
 
-fn item(nd: &Val, i: usize) -> Result<&Val, E> {
-    match nd {
-        Val::List(l) => l.get(i).ok_or_else(|| E::Index("list index out of range".into())),
-        _ => Err(E::Type(format!("a decision slice node must be a list, not '{}'", type_name(nd)))),
-    }
-}
-
 impl NodeIndex {
-    pub fn build(nodes: &[Val], z: i64) -> Result<NodeIndex, E> {
+    /// An empty index at zoom z (the asking cell's).
+    pub fn new(z: i64) -> Result<NodeIndex, E> {
         if !(0..=62).contains(&z) {
             return Err(E::Value(format!("zoom {z} out of range")));
         }
-        let n = 1i64 << z;
+        Ok(NodeIndex { z, buckets: HashMap::new() })
+    }
+
+    /// Node k at (lo, la) = (float(nd[1]), float(nd[2])) (the caller skips a node whose coordinates Python could
+    /// not read: TypeError / ValueError / IndexError); int(nan) raises ValueError, int(inf) OverflowError, as the
+    /// Python's did outside its try.
+    pub fn add(&mut self, k: usize, lo: f64, la: f64) -> Result<(), E> {
+        let (z, n) = (self.z, 1i64 << self.z);
         let nf = n as f64;
-        let mut buckets: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
-        for (k, nd) in nodes.iter().enumerate() {
-            let lo = match item(nd, 1).and_then(float_of) {
-                Ok(v) => v,
-                Err(E::Type(_) | E::Value(_) | E::Index(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            let la = match item(nd, 2).and_then(float_of) {
-                Ok(v) => v,
-                Err(E::Type(_) | E::Value(_) | E::Index(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            let mut xs: Vec<i64> = Vec::with_capacity(2);
-            for d in [-INDEX_PAD, INDEX_PAD] {
-                let x = mod_n(int_of((lo + d + 180.0) / 360.0 * nf)?, n);
-                if !xs.contains(&x) {
-                    xs.push(x);
-                }
-            }
-            let mut ys: Vec<i64> = Vec::with_capacity(2);
-            for d in [-INDEX_PAD, INDEX_PAD] {
-                let r = py_max(-85.05, py_min(85.05, la + d)) * (std::f64::consts::PI / 180.0);
-                let yv = (1.0 - libm::log(libm::tan(r) + 1.0 / libm::cos(r)) / std::f64::consts::PI) / 2.0 * nf;
-                ys.push(int_of(yv)? as i64); // det-ok: an index (Python: the platform's tan / cos / log)
-            }
-            let (x0, x1) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
-            let xr: Vec<i64> = if x1 - x0 <= 1 { (x0..=x1).collect() } else { xs.clone() };
-            let (y0, y1) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
-            for x in xr {
-                for y in y0..=y1 {
-                    buckets.entry((z, x, y)).or_default().push(k);
-                }
+        let mut xs: Vec<i64> = Vec::with_capacity(2);
+        for d in [-INDEX_PAD, INDEX_PAD] {
+            let x = mod_n(int_of((lo + d + 180.0) / 360.0 * nf)?, n);
+            if !xs.contains(&x) {
+                xs.push(x);
             }
         }
-        Ok(NodeIndex { buckets })
+        let mut ys: Vec<i64> = Vec::with_capacity(2);
+        for d in [-INDEX_PAD, INDEX_PAD] {
+            let r = py_max(-85.05, py_min(85.05, la + d)) * (std::f64::consts::PI / 180.0);
+            let yv = (1.0 - libm::log(libm::tan(r) + 1.0 / libm::cos(r)) / std::f64::consts::PI) / 2.0 * nf;
+            ys.push(int_of(yv)? as i64); // det-ok: an index (Python: the platform's tan / cos / log)
+        }
+        let (x0, x1) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
+        let xr: Vec<i64> = if x1 - x0 <= 1 { (x0..=x1).collect() } else { xs.clone() };
+        let (y0, y1) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
+        for x in xr {
+            for y in y0..=y1 {
+                self.buckets.entry((z, x, y)).or_default().push(k);
+            }
+        }
+        Ok(())
     }
 
     pub fn of(&self, cell: (i64, i64, i64)) -> &[usize] {
@@ -387,7 +303,8 @@ pub struct ShardReads {
     pub found: Vec<Val>,
     /// Some([(column, [value or Null per id])]): the lane shard's road rules (Rules, ids non-empty)
     pub rules: Option<Vec<(PStr, Vec<Val>)>>,
-    /// the candidate nodes (every node under INDEX_MIN, else the index bucket of the cell), in the shard's order
+    /// the kept nodes: list(nd) of each candidate (every node under 64, else the index bucket of the cell) inside
+    /// pad_bounds (decslice.rs tests that with Python's own nd[1] / nd[2] / `<=`), in the shard's order
     pub nodes: Vec<Val>,
 }
 
@@ -401,8 +318,15 @@ fn slice_tags(t: &Val, lifecycle_on: bool, lifecycle: &[String]) -> Val {
     t.clone()
 }
 
-/// decisions._shard_slice: {"ways", "rules"?, "nodes"} of one shard for cell.
-pub fn shard_slice(r: ShardReads, cell: (i64, i64, i64), lifecycle_on: bool, lifecycle: &[String]) -> Result<Val, E> {
+/// The node filter's bounds of cell: (lon0 - PAD, lon1 + PAD, lat0 - PAD, lat1 + PAD) (decisions._shard_slice's
+/// `lon0 - pad <= nd[1] <= lon1 + pad and lat0 - pad <= nd[2] <= lat1 + pad`).
+pub fn pad_bounds(cell: (i64, i64, i64)) -> (f64, f64, f64, f64) {
+    let (lon0, lat0, lon1, lat1) = bounds(cell.0, cell.1, cell.2);
+    (lon0 - PAD, lon1 + PAD, lat0 - PAD, lat1 + PAD)
+}
+
+/// decisions._shard_slice: {"ways", "rules"?, "nodes"} of one shard (the nodes already filtered: pad_bounds).
+pub fn shard_slice(r: ShardReads, lifecycle_on: bool, lifecycle: &[String]) -> Result<Val, E> {
     let pair = |i: &Val, v: Val| Val::List(vec![i.clone(), v]);
     let mut out: Vec<(PStr, Val)> = Vec::new();
     let ways = r.ids.iter().zip(r.found.iter()).filter(|(_, t)| !matches!(t, Val::Null))
@@ -417,15 +341,7 @@ pub fn shard_slice(r: ShardReads, cell: (i64, i64, i64), lifecycle_on: bool, lif
         }
         out.push((PStr::U("rules".into()), Val::Dict(by)));
     }
-    let (lon0, lat0, lon1, lat1) = bounds(cell.0, cell.1, cell.2);
-    let mut kept: Vec<(Vec<u8>, Val)> = Vec::new();
-    for nd in r.nodes {
-        let inside = le(lon0 - PAD, item(&nd, 1)?)? && ge(lon1 + PAD, item(&nd, 1)?)?
-            && le(lat0 - PAD, item(&nd, 2)?)? && ge(lat1 + PAD, item(&nd, 2)?)?;
-        if inside {
-            kept.push((Vec::new(), nd));
-        }
-    }
+    let mut kept: Vec<(Vec<u8>, Val)> = r.nodes.into_iter().map(|nd| (Vec::new(), nd)).collect();
     for k in kept.iter_mut() {
         encode(&k.1, &mut k.0, false, true, 0)?; // (the sort key: json.dumps(nd, sort_keys=True))
     }
@@ -483,9 +399,13 @@ mod tests {
 
     #[test]
     fn index_errors_as_python() {
-        let nodes: Vec<Val> = vec![Val::List(vec![Val::Int(1), Val::Float(f64::INFINITY), Val::Float(1.0)])];
-        assert!(matches!(NodeIndex::build(&nodes, 14), Err(E::Overflow(_))));
-        let nodes: Vec<Val> = vec![Val::List(vec![Val::Int(1)]), Val::List(vec![Val::Int(1), s("x"), Val::Float(1.0)])];
-        assert!(NodeIndex::build(&nodes, 14).unwrap().buckets.is_empty());
+        let mut ix = NodeIndex::new(14).unwrap();
+        assert!(matches!(ix.add(0, f64::INFINITY, 1.0), Err(E::Overflow(_))));
+        assert!(matches!(ix.add(0, f64::NAN, 1.0), Err(E::Value(_))));
+        assert!(ix.buckets.is_empty());
+        ix.add(3, 0.0, 0.0).unwrap();
+        assert_eq!(ix.of((14, 8192, 8192)), &[3]);
+        assert!(matches!(canonical(&Val::List(vec![Val::Float(f64::NAN), Val::Raise(E::Recursion("r".into()))])),
+                         Err(E::Value(_))));
     }
 }

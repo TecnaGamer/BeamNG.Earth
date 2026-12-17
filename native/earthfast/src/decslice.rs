@@ -1,7 +1,12 @@
 //! The decision archives' digests for server/decisions.py (tq567): Python values into decslice_core's `Val` (as
 //! json's C encoder reads them: None, True / False, str, int, float, list / tuple, dict; subclasses by their base's
-//! data), the node index as a Python object (decisions keeps one per shard, LRU of 8), and the dec_* functions.
-//! decisions.SLICE_NATIVE names the module version they need (fast.require).
+//! data), the node index as a Python object (decisions keeps one per shard, the last 8 made: FIFO), and the dec_*
+//! functions. decisions.SLICE_NATIVE names the module version they need (fast.require).
+//!
+//! What the Python read, and in its order (Codex diff review r1): a node's coordinates are read with Python's own
+//! nd[1] / nd[2] / float() / `<=` (its exceptions, KeyError of a dict node and float("１２") included); a node's
+//! payload is converted only when the node is kept; a conversion never raises for JSON data (too deep, an int
+//! too long for its text: `Val::Raise`, raised where the encoder meets it, in sorted-key order).
 use pyo3::exceptions::{PyIndexError, PyOverflowError, PyRecursionError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -32,10 +37,11 @@ fn type_of(v: &Bound<'_, PyAny>) -> String {
     v.get_type().name().map(|n| n.to_string()).unwrap_or_else(|_| "object".into())
 }
 
-/// v as json's encoder sees it (in its order of checks); errors only from Python itself (a dict's items(), a str).
+/// v as json's encoder sees it (in its order of checks). Its errors are values (`Val::Raise`, raised by the encoder
+/// where it meets them); a PyErr only from Python itself on data that is not JSON's (a dict subclass's items()).
 pub fn to_val(v: &Bound<'_, PyAny>, depth: usize) -> PyResult<Val> {
     if depth > MAX_DEPTH {
-        return Err(PyRecursionError::new_err("maximum recursion depth exceeded while encoding a JSON object"));
+        return Ok(Val::Raise(E::Recursion("maximum recursion depth exceeded while encoding a JSON object".into())));
     }
     if v.is_none() {
         return Ok(Val::Null);
@@ -50,8 +56,12 @@ pub fn to_val(v: &Bound<'_, PyAny>, depth: usize) -> PyResult<Val> {
         if let Ok(i) = v.extract::<i64>() {
             return Ok(Val::Int(i));
         }
-        let t = v.py().get_type::<PyInt>().call_method1("__repr__", (v,))?; // (int.__repr__, as json writes it)
-        return Ok(Val::Big(t.cast::<PyString>()?.to_str()?.to_string()));
+        // (int.__repr__, as json writes it; past sys.set_int_max_str_digits it raises ValueError)
+        return match v.py().get_type::<PyInt>().call_method1("__repr__", (v,)) {
+            Ok(t) => Ok(Val::Big(t.cast::<PyString>()?.to_str()?.to_string())),
+            Err(e) if e.is_instance_of::<PyValueError>(v.py()) => Ok(Val::Raise(E::Value(e.to_string()))),
+            Err(e) => Err(e),
+        };
     }
     if let Ok(f) = v.cast::<PyFloat>() {
         return Ok(Val::Float(f.value()));
@@ -111,14 +121,57 @@ pub struct DecNodeIndex {
     index: NodeIndex,
 }
 
-/// The node index of a shard's nodes at zoom z (raises as decisions._nodes_near did: OverflowError / ValueError
-/// for a coordinate int() refuses; a node it cannot read is left out).
+/// Python's float(x) (an exact float as it is, anything else through float itself: "１２", " 5 ", "1_0", "nan").
+fn py_float(x: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if let Ok(f) = x.cast_exact::<PyFloat>() {
+        return Ok(f.value());
+    }
+    x.py().get_type::<PyFloat>().call1((x,))?.extract()
+}
+
+/// The node index of a shard's nodes at zoom z, as decisions._nodes_near made it: per node in order,
+/// `lo, la = float(nd[1]), float(nd[2])` with Python's own [] and float(), a node raising TypeError / ValueError /
+/// IndexError (or a subclass) skipped, any other error (KeyError of a dict node, OverflowError of a huge int)
+/// raised; then int() of the cell maths (ValueError for nan, OverflowError for inf: outside the try).
 #[pyfunction]
 pub fn dec_node_index(nodes: &Bound<'_, PyAny>, z: i64) -> PyResult<DecNodeIndex> {
-    let objs: Vec<Bound<'_, PyAny>> = nodes.try_iter()?.collect::<PyResult<_>>()?;
-    let vals: Vec<Val> = objs.iter().map(|x| to_val(x, 1)).collect::<PyResult<_>>()?;
-    let index = NodeIndex::build(&vals, z).map_err(err)?;
-    Ok(DecNodeIndex { nodes: objs.into_iter().map(|x| x.unbind()).collect(), index })
+    let py = nodes.py();
+    let mut index = NodeIndex::new(z).map_err(err)?;
+    let mut objs: Vec<Py<PyAny>> = Vec::new();
+    for nd in nodes.try_iter()? {
+        let nd = nd?;
+        let got = (|| -> PyResult<(f64, f64)> { Ok((py_float(&nd.get_item(1)?)?, py_float(&nd.get_item(2)?)?)) })();
+        match got {
+            Ok((lo, la)) => index.add(objs.len(), lo, la).map_err(err)?,
+            Err(e) if e.is_instance_of::<PyTypeError>(py) || e.is_instance_of::<PyValueError>(py)
+                || e.is_instance_of::<PyIndexError>(py) => {}
+            Err(e) => return Err(e),
+        }
+        objs.push(nd.unbind());
+    }
+    Ok(DecNodeIndex { nodes: objs, index })
+}
+
+/// The candidates kept by decisions._shard_slice's filter, `lon0 - pad <= nd[1] <= lon1 + pad and lat0 - pad <= nd[2]
+/// <= lat1 + pad` (Python's [] and `<=`, chained and short-circuited as Python's), each as list(nd); every candidate
+/// is tested before any is converted (the Python's list comprehension, then its sort keys).
+fn kept_nodes<'py>(py: Python<'py>, cell: (i64, i64, i64), cands: impl Iterator<Item = PyResult<Bound<'py, PyAny>>>)
+                   -> PyResult<Vec<Val>> {
+    let (x0, x1, y0, y1) = core::pad_bounds(cell);
+    let (x0, x1, y0, y1) = (PyFloat::new(py, x0), PyFloat::new(py, x1), PyFloat::new(py, y0), PyFloat::new(py, y1));
+    let mut kept = Vec::new();
+    for nd in cands {
+        let nd = nd?;
+        let lo = nd.get_item(1)?;
+        if !(x0.le(&lo)? && lo.le(&x1)?) {
+            continue;
+        }
+        let la = nd.get_item(2)?;
+        if y0.le(&la)? && la.le(&y1)? {
+            kept.push(py.get_type::<PyList>().call1((nd,))?); // list(nd)
+        }
+    }
+    kept.iter().map(|l| to_val(l, 1)).collect()
 }
 
 /// One shard's slice of a cell (decisions._shard_reads' lookups: ids, the ways' tags or None, [(column, values)] or
@@ -144,13 +197,13 @@ pub fn dec_shard_slice(py: Python<'_>, cell: (i64, i64, i64), ids: &Bound<'_, Py
         Some(out)
     };
     let nodes = if index.is_none() {
-        seq(nodes)?
+        kept_nodes(nodes.py(), cell, nodes.try_iter()?)?
     } else {
         let ix = index.cast::<DecNodeIndex>()?.get();
-        ix.index.of(cell).iter().map(|&k| to_val(ix.nodes[k].bind(py), 1)).collect::<PyResult<_>>()?
+        kept_nodes(py, cell, ix.index.of(cell).iter().map(|&k| PyResult::Ok(ix.nodes[k].bind(py).clone())))?
     };
     let r = ShardReads { ids: seq(ids)?, found: seq(found)?, rules, nodes };
-    Ok(DecSlice { v: core::shard_slice(r, cell, lifecycle_on, &lifecycle_tags).map_err(err)? })
+    Ok(DecSlice { v: core::shard_slice(r, lifecycle_on, &lifecycle_tags).map_err(err)? })
 }
 
 /// decisions.slice_digest's digest of its parts ([(name, value)] in its order: "dedecks" the build's name,

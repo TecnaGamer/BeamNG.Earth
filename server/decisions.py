@@ -226,8 +226,8 @@ _NODE_LOCK = threading.Lock()
 
 
 def _node_index(sh, cell, nodes):
-    """The shard's node index (dec_node_index, at cell's zoom; kept for the last 8 shards), or None under 64 nodes
-    (every node a candidate)."""
+    """The shard's node index (dec_node_index, at cell's zoom; kept for the last 8 shards indexed: FIFO, a hit does
+    not refresh it, as before), or None under 64 nodes (every node a candidate)."""
     if len(nodes) < 64:
         return None
     with _NODE_LOCK:
