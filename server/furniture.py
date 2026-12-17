@@ -297,6 +297,7 @@ def _arms(roads):
 
 LINK_M = 30.0           # a road this short joining two signalled junctions is a link inside one intersection (the
                         # crossing of a divided road's median): no signal on it
+SHORT_APPROACH_M = 15.0  # m: a minor road shorter than this between two junctions is a short link (navgraph's value)
 
 
 def _outbound(a):
@@ -439,7 +440,7 @@ def _mapped_priority(a, priority):
     return G_STOP if priority[hit, 2].any() else G_YIELD
 
 
-def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=None, priority=None):
+def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=None, priority=None, stop_link=None):
     """[(arm, G_SIGNAL | G_STOP | G_YIELD)] of a junction's arms (fid, spec, unit vector away, point): signals on
     every arm where two or more major roads meet, stop signs on the minor arms meeting a major road, on the
     stem of a minor T and on half the minor four-ways (hashed by the roads meeting there; k is unused). Shared with
@@ -450,12 +451,17 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
     arms lower than the road through and nothing between roads of a class, as trafikförordningen (1998:1276): the
     right-hand rule is 3 kap. 18 §, give-way entering a main road 21 §, and a stop sign is a local exception "där väjningsplikt
     inte fungerar" (Transportstyrelsen's decision TSV 2011-1541, 2012-01-09); priority: the signs the map has
-    (secrossings.nodes), on top of those, as a stop sign is only ever the map's."""
+    (secrossings.nodes), on top of those, as a stop sign is only ever the map's.
+    stop_link: an optional arm -> bool predicate (built by _stop_link_check)."""
     if ring and sum(1 for a in arms if a[0] in ring) >= 2:
         return [(a, G_YIELD) for a in arms if a[0] not in ring and not _outbound(a)]
     major = [a for a in arms if a[1].cls in MAJOR]
     minor = [a for a in arms if a[1].cls in MINOR and not _outbound(a)]    # (no stop sign on a one-way out of it)
     stops = priority_controls(arms, ring, signals, country)
+
+    def stopped(a):
+        """The arm's stop survives the stop_link guard."""
+        return not (stop_link is not None and stop_link(a))
     if not stops and _is_signalled(arms, signals):
         # one head per way in: none on a one-way arm leaving it, none on a short link to the next signalled
         # junction (a divided road crossing a street is two junctions 20 m apart: the user's report 2026-10-14,
@@ -474,34 +480,57 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
                 put.append((a, what))
         return put
     if stops:
-        return [(a, G_STOP) for a in stops]
+        return [(a, G_STOP) for a in stops if stopped(a)]
     if major:
-        return [(a, G_STOP) for a in minor]
+        return [(a, G_STOP) for a in minor if stopped(a)]
     if len(arms) == 3:
         # the stem: the arm least in line with another
         def straightest(a):
             return max(-float(dnp.matmul(a[2], b[2])) for b in arms if b is not a)
         incoming = [a for a in arms if not _outbound(a)]
         stem = min(incoming, key=straightest) if incoming else None
-        return [(stem, G_STOP)] if all(a[1].cls in MINOR for a in arms) and stem is not None else []
+        return [(stem, G_STOP)] if all(a[1].cls in MINOR for a in arms) and stem is not None and stopped(stem) else []
     # the all-way coin flip: keyed on the roads that meet there (their map ids, sorted: the arms' order differs between
     # the road tiles and the road graph), the same from both and from every anchor (an 8 m cell of the junction in
     # the anchor's frame flipped junctions at a rebase: geotiles, 2026-10-29)
     key = tuple(sorted(str(a[0]) for a in arms))
-    return [(a, G_STOP) for a in minor] if _h01("allway", key) < 0.5 else []
+    return [(a, G_STOP) for a in minor if stopped(a)] if _h01("allway", key) < 0.5 else []
+
+
+def _junction_by_road(junctions):
+    """(fid, at start) -> the junction's arms, so a link check can look up an arm's far end."""
+    where = {}
+    for arms in junctions.values():
+        for a in arms:
+            where[(a[0], a[4])] = arms
+    return where
 
 
 def _link_check(junctions, signals=None):
     """link_ok(arm) for junction_controls: is the junction at the other end of arm's road a signalled urban one?"""
-    where = {}                                  # (fid, at start) -> the junction's arms
-    for arms in junctions.values():
-        for a in arms:
-            where[(a[0], a[4])] = arms
+    where = _junction_by_road(junctions)
     def link_ok(a):
         other = where.get((a[0], not a[4]))
         return other is not None and len(other) >= 3 and _controlled_here(other, signals) and \
             _is_signalled(other, signals)
     return link_ok
+
+
+def _stop_link_check(junctions):
+    """stop_link(arm) for junction_controls: is the arm a short link (SHORT_APPROACH_M) whose far end is a junction of
+    three or more arms carrying a higher-ranked MAJOR road? Then the minor road meets the major one again a few metres
+    on (a divided road's two carriageways at a split junction) and this arm's stop belongs at that junction: no second
+    sign a car meets behind the first (GitHub #1756). A driveway, a two-arm class change, or a road of the same or a
+    lower rank or of a minor class at the far end is not the main road again, so the arm keeps its only sign. The AI's
+    navgraph._signals rule is its own and broader: props and AI can still differ at a driveway."""
+    where = _junction_by_road(junctions)
+    def short_link(a):
+        other = where.get((a[0], not a[4]))
+        rank = priority_rank(a[1])
+        return (other is not None and len(other) >= 3 and len(a) >= 6 and a[5] < SHORT_APPROACH_M
+                and rank is not None and any(b[1].cls in MAJOR and priority_rank(b[1]) is not None
+                                             and priority_rank(b[1]) > rank for b in other))
+    return short_link
 
 
 def _controlled_here(arms, signals=None):
@@ -576,10 +605,12 @@ def give_way_arms(roads, signals=None, country=None, priority=None, stops=False)
     ring, lines, out = islands.ring_fids(roads), {fid: pts for fid, _, pts, _ in roads}, []
     junctions = _arms(roads)
     link_ok = _link_check(junctions, signals)
+    stop_link = _stop_link_check(junctions)
     for k, arms in junctions.items():
         if len(arms) >= 3:
             wide = max(a[1].width for a in arms) / 2
-            for a, what in junction_controls(arms, k, link_ok if stops else None, ring, signals, country, priority):
+            for a, what in junction_controls(arms, k, link_ok if stops else None, ring, signals, country, priority,
+                                             stop_link=stop_link):
                 if a[1].kind != "paved" or (what != G_YIELD) != stops:
                     continue
                 arm = (a[0], a[1], np.asarray(lines[a[0]] if a[4] else lines[a[0]][::-1], np.float64), wide)
@@ -618,6 +649,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     rows = []
     junctions = _arms(roads)
     link_ok = _link_check(junctions, signals)
+    stop_link = _stop_link_check(junctions)
     import islands
     ring = islands.ring_fids(roads)
     lines = [(spec.width / 2, np.asarray(pts, np.float64)) for _, spec, pts, _ in roads if len(pts) >= 2]
@@ -676,7 +708,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         if not (_owns(box, p[0], p[1])):
             continue
         if put is None:
-            put = junction_controls(arms, k, link_ok, ring, signals, country, priority)
+            put = junction_controls(arms, k, link_ok, ring, signals, country, priority, stop_link)
         if sweden and not here:
             put = [c for c in put if c[1] != G_SIGNAL]      # (no signals guessed out here)
         if not put:

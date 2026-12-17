@@ -7,6 +7,9 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
+### Fixed
+- Two stop signs no longer stand one behind another where a side street meets a divided main road (GitHub #1756).
+
 ## 1.11.4 beta (2026-12-16)
 
 **TLDR: which file do I need?**
