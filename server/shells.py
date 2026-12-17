@@ -11,8 +11,8 @@ direction; n points out of the opening's missing face's back):
            the loop's mean point and n give), facing -n
 A loop the plan / plane ear clipping cannot take whole (not simple there) is fanned from its mean point, so no
 opening is left whatever its shape. New vertices are copies (their uv / colour the loop vertex's; a cap's normals
-the cap's own when the mesh came with normals). mouths=False (the tunnels' tubes): plane loops left open, the
-tubes' mouths being the way in. Pure, deterministic."""
+the cap's own when the mesh came with normals). mouths=False (the tunnels' tubes): leave the mouths open,
+including loops that run up a wall to the vault and back along the foot. Pure, deterministic."""
 import os
 
 import numpy as np
@@ -254,13 +254,21 @@ def _close(P, T, TM=None, per_vertex=(), mouths=True, sink=SINK_M, open_tris=Non
     for loop in ls:
         L = np.asarray(loop, np.int64)
         Q = P[L]
-        n = np.cross(Q, np.roll(Q, -1, 0)).sum(0) * 0.5
+        nxt_q = np.roll(Q, -1, 0)
+        n = np.cross(Q, nxt_q).sum(0) * 0.5
         nl = dnp.norm(n)
         if nl < SLIT_M2:        # a T-junction's slit (collinear edges along another's): no gap to close
             continue
         mat = int(tm[tri_of[L[0]]]) if tm is not None else 0
         k = len(L)
         if n[2] >= UNDER_NZ * nl and skirt:
+            if not mouths:
+                # A partial cover can give the whole mouth an upward normal. Each edge of a
+                # real bottom must also admit an upward normal: its horizontal projection
+                # is at least UNDER_NZ of its length. Never fan across a tube's walls.
+                edge = nxt_q - Q
+                if np.any(dnp.hypot(edge[:, 0], edge[:, 1]) < UNDER_NZ * dnp.norm(edge, axis=1)):
+                    continue
             # skirt: the loop's vertices copied (top ring) down to a coarse lowered ring (the bottom's)
             K = _coarse(Q)
             top = base + len(src)

@@ -5137,8 +5137,13 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                     // opening (a wedge from the road up the cliff beside the mouth; the road in front stays)
                     let ext = if low { 0.0 } else { std::f64::consts::FRAC_1_SQRT_2 * square / l2.sqrt() };
                     let (lo_t, hi_t) = (if j == 0 { -ext } else { 0.0 }, if j == k - 2 { 1.0 + ext } else { 1.0 });
-                    if t0 < lo_t || t0 > hi_t { continue; }
-                    let beyond = !(0.0..=1.0).contains(&t0);
+                    // Outside a bend the centre can project past the incoming segment
+                    // and short of the outgoing one. Test this wedge at their shared
+                    // station, not as ground beyond a portal. Keep the end cuts flat.
+                    let bend = !low && j > 0 && t0 < 0.0
+                        && (xx - ax) * (ax - xv[[j - 1, 0]]) + (yy - ay) * (ay - xv[[j - 1, 1]]) > 0.0;
+                    if (t0 < lo_t && !bend) || t0 > hi_t { continue; }
+                    let beyond = !bend && !(0.0..=1.0).contains(&t0);
                     let t = t0.clamp(0.0, 1.0);
                     let d = (xx - (ax + t * abx)).dhypot(yy - (ay + t * aby));
                     let hit = if low {

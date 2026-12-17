@@ -25,7 +25,7 @@ use crate::tile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-pub const PIECE_FORMAT: u64 = 2;       // 2 (M2): the profiles of QP_FORMAT 2, whole components read
+pub const PIECE_FORMAT: u64 = 3;       // 3: profiles of QP_FORMAT 12 and crossing face holds; 2: whole components read
 pub const HALO_M: f64 = 920.0;
 pub const NEAR_M: f64 = 60.0;
 pub const PROF_HALO_M: f64 = 30.0;

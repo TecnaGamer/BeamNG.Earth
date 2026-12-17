@@ -970,6 +970,24 @@ class BuildTileTest(unittest.TestCase):
                 self.assertEqual(json.load(fh)["chunks"][0]["m"], "x")
 
 
+    def test_a_sagging_road_is_exported_without_an_underside_across_the_lanes(self):
+        import cdae
+        import shells
+
+        x = np.arange(0., 181., 5.)
+        y = 0.001 * (x - 90.) ** 2
+        z = 10. + y / 8.
+        p = np.c_[np.repeat(x, 2), np.repeat(y, 2) + np.tile([-4., 4.], len(x)), np.repeat(z, 2)]
+        a = np.arange(0, len(p) - 2, 2)
+        t = np.c_[a, a + 2, a + 1, a + 1, a + 2, a + 3].reshape(-1, 3)
+        skin = p, t, p[:, :2], ["road_asphalt_2lane"], np.zeros(len(t), np.int64)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(shells, "ON", True):
+            roads.write_tile(d, "/v", 1, 0, 0, [], road_mesh=skin)
+            shape = cdae.read(os.path.join(d, "road_1_0_0.cdae"))
+        arrays = [cdae.mesh_arrays(m) for m in shape["meshes"] if m["type"] == 0]
+        actual = np.concatenate([a["verts"][a["indices"].reshape(-1, 3)] for a in arrays])
+        np.testing.assert_array_equal(actual, p.astype(np.float32)[t[:, ::-1]])
+
     def test_write_tile_no_buildings(self):
         # (the user, 2026-10-29: "the third canopy is a building") a tile whose buildings are on but that has none (its
         # only one a gas station's canopy outline, left out) says so: the mod then hides its far building tile, which

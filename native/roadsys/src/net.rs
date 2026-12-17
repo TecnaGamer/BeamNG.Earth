@@ -1546,26 +1546,18 @@ fn xsec_slots(net: &mut Net, parts: &[Part], oneway: bool, slots: &mut Vec<Slot>
     }
 }
 
-/// m of clearance under a structure over lower road seg at its arc fraction x (M5, the user 2026-11-24: "use real when
-/// can"): its height limit there (a maxheight sign, + SIGN_MARGIN_M; within SIGN_MIN_M..SIGN_MAX_M, roads.road_sign_at's
-/// range), else the unsigned clearance its class keeps (roads.LOWER_CLEAR_M, the 2026-11-17 clearance study): main
-/// roads by country (US 16 ft, UK 16 ft 6 in, Germany 4.50 + 0.20 m, France 4.75 m, Canada 5.0 m, Japan 4.5 m), other
-/// public roads 4.5 m (France 4.3 m, the UK and Canada their main roads'), service roads and tracks 4.0 m, foot, cycle
-/// and bridle ways 2.5 m. (Was today's 6.15 m headroom over every road: decks lifted over farm tracks 1.7 m too high.)
+/// Free space under the soffit, not the height of the deck surface. A local height sign takes precedence
+/// over the unsigned truck envelope. Tracks, service roads and non-motor routes keep their smaller gauges.
 pub fn clearance_of(seg: &Seg, x: f64) -> f64 {
     if let Some(h) = seg.maxh.iter().filter(|m| x >= m.0 - 1e-6 && x <= m.1 + 1e-6 && m.2 >= SIGN_MIN_M && m.2 <= SIGN_MAX_M)
         .map(|m| m.2).fold(None, |a: Option<f64>, h| Some(a.map_or(h, |a| a.min(h)))) {
         return h + SIGN_MARGIN_M;
     }
-    let c = seg.code.to_ascii_uppercase();
-    let main = |c: &str| match c { "CA" => 5.0, "DE" => 4.7, "FR" => 4.75, "GB" => 5.03, "JP" => 4.5, "NL" => 4.5, _ => 4.9 };
     let cls = seg.cls_s.as_str();
-    let base = cls.strip_suffix("_link").unwrap_or(cls);
-    match base {
-        "motorway" | "trunk" | "primary" => main(&c),
+    match cls.strip_suffix("_link").unwrap_or(cls) {
         "service" | "track" => 4.0,
         "footway" | "path" | "cycleway" | "pedestrian" | "bridleway" | "steps" | "corridor" => 2.5,
-        _ => match c.as_str() { "GB" => 5.03, "CA" => 5.0, "DE" => 4.7, "FR" => 4.3, "JP" => 4.5, _ => 4.5 },
+        _ => TODAY_HEADROOM_M,
     }
 }
 

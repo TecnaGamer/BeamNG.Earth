@@ -3466,14 +3466,17 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
 
     local = isinstance(wear, dict) and wear.get("local_skin")
     if mesh is not None:
-        roadmeshmod.write(os.path.join(out_dir, names["road"]), mesh, materials=local_names(mesh[3]) if local else None)
+        # The ground or the separate deck supports both skins. A bottom spanning
+        # the outline can cut across the lanes above a sag or a banked bend.
+        roadmeshmod.write(os.path.join(out_dir, names["road"]), mesh, close=False,
+                          materials=local_names(mesh[3]) if local else None)
         data["road"] = {"shape": f"{vfs_dir}/{names['road']}", "pos": list(origin)}
         # the puddles (roadwear.puddle_chunks): a mesh of their own, draped as the road's, which the mod draws only
         # while the ground is wet (roads.lua setPuddles)
         pmesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
                                   clip_poly=quad, puddles=True) if any(c.get("puddle") for c in chunks) else None
         if pmesh is not None:
-            roadmeshmod.write(os.path.join(out_dir, names["puddle"]), pmesh)
+            roadmeshmod.write(os.path.join(out_dir, names["puddle"]), pmesh, close=False)
             # (with the spots the mod's aquaplaning looks the tyres up in: roadwear.puddle_spots)
             data["puddle"] = {"shape": f"{vfs_dir}/{names['puddle']}", "pos": list(origin),
                               "spots": roadwear.puddle_spots(chunks, pmesh, origin)}

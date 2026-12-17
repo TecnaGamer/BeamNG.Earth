@@ -2,6 +2,7 @@
 terrain block's holes at the portals."""
 import math
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -58,6 +59,18 @@ class Profile(unittest.TestCase):
 
 
 class Holes(unittest.TestCase):
+    def test_the_outer_lane_at_a_bend_is_clear_but_the_road_over_it_stays(self):
+        xy = np.array([[-20., 0.], [0., 0.], [14., 14.]])
+        u = np.full((64, 64), 11.)     # a metre of ground in the tube
+        u[28:30, 33:35] = 19.         # a square wholly above its vault
+        for line_ in (xy, xy[::-1]):
+            part = ("t", Spec(9., "paved", False, "primary"), line_, np.full(3, 10.), 0.)
+            m = roads.tunnel_hole_mask([part], u, 0., 0., 1.)
+            self.assertTrue(m[30, 32], "centre (0.5, -1.5) projects outside both segments")
+            self.assertFalse(m[28, 33], "ground above the roof")
+            self.assertFalse(m[25, 36], "outside the tube")
+            self.assertFalse(m[32, 11], "the approach before the portal")
+
     def test_a_cut_into_a_cliff_opens(self):
         # GitHub #403 (Malibu Canyon Road): the road at the cliff's foot, the next sample far over the vault: no sample
         # between floor and vault, yet the square from the road up the cliff stood across the opening. The squares
@@ -117,6 +130,38 @@ class Mesh(unittest.TestCase):
         cen = P[tri].mean(axis=1)
         to_axis = np.c_[np.zeros(len(cen)), -cen[:, 1], 5.0 + roadmesh.TUNNEL_H / 2 - cen[:, 2]]
         self.assertTrue(((nrm * to_axis).sum(1) > -1e-9).all())
+
+    def test_exported_partial_cover_leaves_both_portals_clear(self):
+        import cdae
+        import portals
+        import shells
+
+        xyz = np.c_[line(0, 80), np.full(21, 5.)]
+        ch = roads._chunk(roads.TUNNEL, 9., xyz)
+        ch.update(fixed=True, deck=True, tunnel=True, portal=[True, True],
+                  ground=np.where((xyz[:, 0] < 16) | (xyz[:, 0] > 64), 9., 25.).tolist())
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(shells, "ON", True), mock.patch.object(portals, "ON", True):
+            tube = roadmesh.tunnel([ch], (0., 0., 0.))
+            deck = roadmesh.deck([ch], (0., 0., 0.))
+            roads.write_tile(d, "/v", 1, 0, 0, [ch], deck_mesh=deck, tunnel_mesh=tube)
+
+            def faces(kind):
+                shape = cdae.read(Path(d) / f"{kind}_1_0_0.cdae")
+                arrays = [cdae.mesh_arrays(m) for m in shape["meshes"] if m["type"] == 0]
+                return np.concatenate([a["verts"][a["indices"].reshape(-1, 3)] for a in arrays])
+
+            t = faces("tunnel")
+            slab = faces("deck")
+        for x in (0., 80.):
+            end = t[np.abs(t[:, :, 0] - x).min(1) < 24.]
+            lo, hi = end.min(1), end.max(1)
+            lanes = (lo[:, 1] < 4.) & (hi[:, 1] > -4.)
+            self.assertFalse((lanes & (hi[:, 2] > 5.1) & (lo[:, 2] < 9.5)).any(), x)
+            self.assertTrue((lanes & (lo[:, 2] > 11.)).any(), "vault")
+            self.assertTrue(((lo[:, 2] <= 5.1) & (hi[:, 2] > 9.5)).any(), "walls")
+            floor = slab[np.abs(slab[:, :, 0] - x).min(1) < 1.]
+            self.assertAlmostEqual(float(floor[:, :, 2].max()), 5., delta=.02)
+            self.assertLess(float(floor[:, :, 2].min()), 4.9, "solid slab")
 
     def test_no_tunnel_no_mesh(self):
         ch = roads._chunk(roads.DECK, 7.0, np.c_[line(0, 40), np.full(11, 5.0)])

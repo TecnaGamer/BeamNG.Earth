@@ -874,11 +874,12 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
 # a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
 ROADSYS_SURFACE_VERSION = 25
+# BNE_ROADSYS 18: the crossing face holds, unsigned clearance and bounded end match change heights in all live modes.
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 18, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 
@@ -1085,7 +1086,8 @@ GENS_FILE = "generations.json"
 # (the kinds read so: a geotile's road content, an anchor's skin of it, a geotile's trees, an anchor's sign tile, a
 # block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet). block 2: a block's
 # material map may hold surface.BUSH (index 20, New Zealand's bush floor, PR #1574), which older code cannot write
-READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 2}
+# 3: do not show old colliders, draped skins or terrain holes in place of the corrected road geometry.
+READ_FORMAT = {"roadsg": 3, "rskin": 3, "vegg": 1, "signs": 1, "basephoto": 1, "block": 3}
 STALE_KINDS = frozenset(READ_FORMAT) - {"block"}
 ALTS_KEPT = 50000
 _alts = {}                  # current key -> [(generation id, that generation's key)] (key() in a stale scope)

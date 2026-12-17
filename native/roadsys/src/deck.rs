@@ -408,10 +408,29 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             if !g.is_finite() { continue; }
             let mis = g - pr.at(si, e);
             if !(absf(mis) > 0.0005 && absf(mis) <= BLEND_MAX_M) { continue; }
-            let span = absf(other - e);
-            let len = clampf((5.7735 * absf(mis) / BLEND_A).sqrt(), BLEND_MIN_M, BLEND_LEN_MAX_M).min(span * 0.5);
-            if !(len > 1.0) { continue; }
+            // This is the last profile edit before triangulation. Neither end may borrow the
+            // knots bracketing a skewed crossing, including one on the lower of two decks.
             let h = pr.h[si];
+            let mut room = f64::INFINITY;
+            let faces = net.crossings.iter().filter_map(|c| prof::held_face(&net, c, si))
+                .chain(net.rail_floors.iter().filter(|r| r.si == si).map(|r| (r.s, r.s)));
+            for (a, b) in faces {
+                if b < e.min(other) || a > e.max(other) { continue; }
+                let near = if dir > 0.0 { (a / h).floor() * h } else { (b / h).ceil() * h };
+                room = room.min((near - e) * dir);
+            }
+            // Without a hold separating the two blends, split the available length.
+            if !room.is_finite() { room = absf(other - e) * 0.5; }
+            if room <= 1.0 { continue; }
+            // Peak derivatives of the quintic: 1.875 and 10/sqrt(3). A shortened
+            // blend takes only the change it can fit, not the original full step.
+            let v = (net.strokes[si].kmh / 3.6).max(5.0);
+            let curvature = BLEND_A.min(1.962 / (v * v));
+            let grade = prof::grade_limit(&net, si);
+            let want = (5.77351 * absf(mis) / curvature).sqrt().max(1.875 * absf(mis) / grade);
+            let len = clampf(want, BLEND_MIN_M, BLEND_LEN_MAX_M).min(room);
+            let cap = (curvature * len * len / 5.77351).min(grade * len / 1.875);
+            let mis = clampf(mis, -cap, cap);
             for i in 0..pr.z[si].len() {
                 let s = i as f64 * h;
                 let dd = (s - e) * dir;          // (m into the deck; < 0: the approach)
@@ -939,6 +958,27 @@ mod tests {
         assert!(absf(xmax_at(yl) - xmax_at(yr)) < 0.02);
         let file = encode_input_skewed(&place(false), Q, (4000.0, 2000.0), &[], &lines(), false, &sk);
         assert_eq!(&file[..8], b"RSDECK02");
+    }
+
+    #[test]
+    fn final_ground_blend_cannot_lower_the_face_next_to_an_abutment() {
+        let mut p = place(false);
+        p.segs[3].pts = vec![[-33.5, -300.0], [-33.5, 300.0]];
+        let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 18.0], [40.0, 0.0, 18.0]] }];
+        let o = build(&p, Q, &|pts| pts.iter().map(|q| if q[0] < -40.0 { 17.0 } else { 10.0 }).collect(),
+                      &ls, Opts::default());
+        let mut samples = 0;
+        for (tri, &kind) in o.t.iter().zip(&o.kind) {
+            if kind >= K_STRIP { continue; }
+            for &i in tri {
+                let [x, _, z] = o.v[i as usize];
+                if absf(x + 33.5) <= 4.0 {
+                    assert!(absf(z - 18.0) < 0.002, "x={x}, z={z}");
+                    samples += 1;
+                }
+            }
+        }
+        assert!(samples > 0);
     }
 
     #[test]

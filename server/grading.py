@@ -1740,10 +1740,16 @@ def _plan_lines(ps):
 
 
 def _plan_ranks(ps, specs):
-    """(plans,) int64: each plan's grade_rank (from its Spec, -10**9 where none) or, without specs, its own rank."""
+    """A planned road's negative rank is deliberate, e.g. a dip below a deck. Only an unassigned
+    input needs the Spec to supply its rank."""
+    rank = np.array([int(getattr(p, "rank", GRADE_RANK_NONE)) for p in ps], np.int64)
     if specs is not None:
-        return np.array([grade_rank(sp) if sp is not None else -10 ** 9 for sp in specs], np.int64)
-    return np.array([int(getattr(p, "rank", GRADE_RANK_NONE)) for p in ps], np.int64)
+        for i, sp in enumerate(specs):
+            if sp is None:
+                rank[i] = GRADE_RANK_NONE
+            elif ps[i].rid < 0 and rank[i] == GRADE_RANK_NONE:
+                rank[i] = grade_rank(sp)
+    return rank
 
 
 def _replan(p, xy, z, abut=None, cut=False):
@@ -10187,14 +10193,8 @@ def _raised_under(xy, dz, decks):
 
 
 def weld_continuations(plans, specs=None):
-    """One road planned in pieces (an OSM way cut at its side roads) meets itself at one height at each shared end:
-    the higher end's, eased over WELD_TAPER_M along the lower piece. The pieces of a primary 10-26 cm apart made a
-    dip across its whole width at a junction (the user, 2026-11-10). Never lowers a piece; a step over
-    WELD_MAX_STEP_M, a true junction of different classes, or a bridge end is left alone. plans ([(fid, Plan)] or a
-    plain [Plan]) in place; specs: their Specs (their grade_rank), else each plan's own rank. The ends within
-    CHAIN_JOIN_M found through a grid of CHAIN_JOIN_M cells (every pair of ends compared was 85 s of a 126 s cold plan
-    of 16 Fells Point road tiles), in Rust (native/earthfast planset.rs: in numpy it was ~12 CPU-s of a cold teleport
-    to Santa Fe NM, 2026-11-11)."""
+    """Meet at one height and, for mutual through continuations, ease to one grade. Abutments, open
+    tunnels and dipped plans keep their profiles. Use the same eligibility as merge_plan_set."""
     if not plans:
         return
     import fast
@@ -10203,8 +10203,11 @@ def weld_continuations(plans, specs=None):
     ps = list(plans) if plain else [p for _f, p in plans]
     xy, off, z = _plan_lines(ps)
     abut = np.array([p.abut for p in ps], bool).reshape(-1, 2)
-    zn, changed = fast._ef.plan_weld(xy, off, z, abut, _plan_ranks(ps, specs), float(CHAIN_JOIN_M),
-                                     float(WELD_MAX_STEP_M), float(WELD_TAPER_M))
+    rank = _plan_ranks(ps, specs)
+    rid = np.array([p.rid for p in ps], np.int64)
+    zn, changed = fast._ef.plan_weld(xy, off, z, abut, rank, rid, _plan_flags(ps), float(CHAIN_JOIN_M),
+                                     float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
+                                     -dmath.cos(math.radians(CONT_TURN_DEG)))
     for i in np.flatnonzero(changed).tolist():
         q = _replan(ps[i], ps[i].xy, zn[off[i]:off[i + 1]].copy(), cut=True)
         plans[i] = q if plain else (plans[i][0], q)

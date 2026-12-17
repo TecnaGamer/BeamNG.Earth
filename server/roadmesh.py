@@ -3575,8 +3575,11 @@ def write(path, mesh, close=True, collider=False, materials=None):
     P, T, UV, mats, M = mesh[:5]
     uvs2 = mesh[5] if len(mesh) > 5 else None
     colors = None if uvs2 is None else np.full((len(P), 4), 255, np.uint8)
-    over = np.array([overlay_material(m) for m in mats], bool) if len(mats) else np.zeros(0, bool)
-    open_tris = over[np.asarray(M, np.int64)] if over.any() and M is not None else None
+    open_tris = None
+    if close and M is not None:
+        over = np.array([overlay_material(m) for m in mats], bool)
+        if over.any():
+            open_tris = over[np.asarray(M, np.int64)]
     import roadsurf3
     return cdae.write(path, P, T, uvs=UV, uvs2=uvs2, material=mats if materials is None else materials, tri_materials=M, object_name="road", open_tris=open_tris,
                       colors=colors, close=close, split_drawn=SURFACE_V2 or roadsurf3.ON, unaligned=bool(collider))
