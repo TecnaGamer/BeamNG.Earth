@@ -631,8 +631,12 @@ class StacksTest(Traced):
         """fix 2 (Codex trace3 P2): the prefixes come from the environment's HOME alone, made once; no HOME: no
         account lookup (expanduser, pwd), the repository's paths still relative; any other absolute path (a home
         folder then, another mount, the system's Python) as <abs>/…/ and its last two names, never whole."""
+        import contextlib
         import os
-        import pwd
+        try:
+            import pwd          # POSIX's account database; Windows has none, so nothing there to look up
+        except ImportError:
+            pwd = None
 
         def no(*a, **k):
             raise AssertionError("account lookup")
@@ -641,9 +645,13 @@ class StacksTest(Traced):
         home = str(Path.home())
         capped = f"Thread 0x{me:016x} [x] (most recent call first):\n  File \"a.py\", line 1 in f\n...\n"
         env = {k: v for k, v in os.environ.items() if k != "HOME"}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(jobtrace, "_roots", []), \
-                mock.patch.object(os.path, "expanduser", no), mock.patch.object(pwd, "getpwuid", no), \
-                mock.patch.object(pwd, "getpwnam", no):
+        with contextlib.ExitStack() as lookups:
+            if pwd is not None:
+                lookups.enter_context(mock.patch.object(pwd, "getpwuid", no))
+                lookups.enter_context(mock.patch.object(pwd, "getpwnam", no))
+            lookups.enter_context(mock.patch.dict(os.environ, env, clear=True))
+            lookups.enter_context(mock.patch.object(jobtrace, "_roots", []))
+            lookups.enter_context(mock.patch.object(os.path, "expanduser", no))
             out = jobtrace.stacks_more(capped)
             red = jobtrace._redact_path()
             self.assertIn('File "server/tests/test_jobtrace_sites.py", line', out)

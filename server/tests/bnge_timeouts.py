@@ -53,6 +53,10 @@ LONG = {
     "test_roadgeo.py::RealDataTest": MAX_S,                  # 226 and 198 s measured
     "test_fargeo.py::RealDataTest": MAX_S,                   # 197 and 179 s measured
     "test_otto_bridge.py": MAX_S,                             # 212 s in the class's setup (the first test's)
+    # the curve solve's builds, 2026-12-17 (#756), one test alone: past 60 s when the run was loaded, not integration drives
+    "test_skiramps.py::GapLandingCells::test_build_order": 180,     # 84 s measured
+    "test_bumps.py::OnTest::test_continuous_everywhere": 120,       # 63 s measured
+    "test_walls.py::GridBandTest::test_a_break_shows_in_teeth_within_jag_band_of_it_whatever_its_angle_and_place": 120,   # 45 s
 }
 # TOO SLOW, TO BE SPLIT OR SPED UP (node id prefixes, as LONG's): they run into the MAX_S cap, so they run only when asked
 # (BNGE_SLOW=1) and have the cap then. Every pull request ran them in the whole suite, the run 25 to 47 min, #396.
