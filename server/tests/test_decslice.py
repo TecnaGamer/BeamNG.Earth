@@ -93,6 +93,7 @@ def both(**kw):
     return {"rails": FakeShards(rails), "lanes": FakeShards(lanes)}
 
 
+@unittest.skipUnless(HAVE, "earthfast too old for the decision digests")
 class CanonicalTest(unittest.TestCase):
     def test_fixed_bytes(self):
         self.assertEqual(decisions.canonical(CANON_IN), CANON_OUT.encode("ascii"))
@@ -111,6 +112,13 @@ class CanonicalTest(unittest.TestCase):
     def test_not_json_refused(self):
         with self.assertRaises(TypeError):
             decisions.canonical({"a": {1, 2}})
+
+    @unittest.skipUnless(NEED, "the Rust port's narrowing (Python wrote such keys as text)")
+    def test_non_str_keys_refused(self):
+        """Documented narrowing (decslice_core.rs): every input is JSON data, whose keys are str."""
+        for v in ({1: 2}, {"a": {None: 1}}, {(1,): 2}):
+            with self.assertRaises(TypeError):
+                decisions.canonical(v)
 
 
 @unittest.skipUnless(HAVE, "earthfast too old for the decision slices")

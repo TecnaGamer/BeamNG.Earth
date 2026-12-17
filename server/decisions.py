@@ -63,6 +63,8 @@ import netfetch
 log = logging.getLogger("earthd.decisions")
 
 NATIVE = 282
+SLICE_NATIVE = 703              # earthfast's dec_canonical / dec_ring / dec_dep_digest / dec_slice_digest / dec_node_index
+                                # (decslice.rs, tq567: the digests below in Rust; the number lib.rs VERSION gets at the merge)
 FORMAT = 2                      # the archives' layout and vkey_doc's (2: weekly datasets per item, hashed block
                                 # names; the block and manifest files themselves are still decisions.rs FORMAT 1)
 RING_PLANS = 2                  # cells round a cell whose weekly slices its plans' digest holds (its facts' ring + 1)
@@ -103,7 +105,10 @@ def pubkeys():
 
 
 def canonical(v):
-    return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+    """json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False) as ASCII bytes
+    (decslice.rs; a dict key that is not a str raises TypeError: every input is JSON data)."""
+    fast.require(SLICE_NATIVE, "decision digests (dec_canonical)")
+    return fast._ef.dec_canonical(v)
 
 
 def vkey_doc(versions):
@@ -167,9 +172,8 @@ def base_key(key):
 
 def ring(cell, r):
     """The z14 cells within r cells of cell (z, x, y) (itself included; x wraps, rows past the poles left out)."""
-    z, x, y = (int(v) for v in cell)
-    n = 1 << z
-    return [(z, (x + dx) % n, y + dy) for dy in range(-r, r + 1) for dx in range(-r, r + 1) if 0 <= y + dy < n]
+    fast.require(SLICE_NATIVE, "decision digests (dec_ring)")
+    return fast._ef.dec_ring(tuple(int(v) for v in cell), int(r))
 
 
 # --- the weekly datasets' slices (FORMAT 2) ------------------------------------------------------------------------
@@ -199,63 +203,42 @@ def ids_of(feats):
 
 def _shard_slice(sh, cell, ids, rules):
     """What a join of cell's ways (ids) reads of shard sh (railtags.RailTags.join / LaneTags.join): the tags of the
-    ways in it, the road rules of those (lanes), the nodes within the join's pad of the cell."""
-    import mapcells
+    ways in it, the road rules of those (lanes), the nodes within the joins' pad of the cell (dec_shard_slice, from
+    the lookups made here; made before the next shard is fetched, as before)."""
     import railtags
     ways = sh.get("ways") or {}
     found = railtags._tags_of(ways, ids) if ids else []
-    out = {"ways": [[i, railtags.slice_tags(t)] for i, t in zip(ids, found) if t is not None]}
+    got = None
     if rules:
         rs = sh.get("rules")
         if isinstance(rs, dict):
             rs = railtags.Rules(rs)
         if isinstance(rs, railtags.Rules) and ids:
-            out["rules"] = {c: [[i, v] for i, v in zip(ids, rs.get_many(c, ids)) if v is not None]
-                            for c in railtags.RULE_COLUMNS}
-    lon0, lat0, lon1, lat1 = (float(v) for v in mapcells.CellKey(*cell).bounds())
-    pad = 0.002                     # (the joins' own)
-    out["nodes"] = sorted([list(nd) for nd in _nodes_near(sh, cell)
-                           if lon0 - pad <= nd[1] <= lon1 + pad and lat0 - pad <= nd[2] <= lat1 + pad],
-                          key=lambda nd: json.dumps(nd, sort_keys=True))
-    return out
+            got = [(c, rs.get_many(c, ids)) for c in railtags.RULE_COLUMNS]
+    nodes = sh.get("nodes") or ()
+    index = _node_index(sh, cell, nodes)
+    return fast._ef.dec_shard_slice(tuple(int(v) for v in cell), ids, found, got, nodes, index,
+                                    bool(railtags.LIFECYCLE_ON), list(railtags.LIFECYCLE_TAGS))
 
 
-_NODE_INDEX = OrderedDict()         # id(shard) -> (shard, {(z, x, y): [node]}): a shard's nodes by cell, made once
+_NODE_INDEX = OrderedDict()         # id(shard) -> (shard, DecNodeIndex): a shard's nodes by cell, made once
 _NODE_LOCK = threading.Lock()
 
 
-def _nodes_near(sh, cell):
-    """The shard's nodes that may lie within the joins' pad of cell (a superset: the caller filters exactly)."""
-    import math
-    nodes = sh.get("nodes") or ()
+def _node_index(sh, cell, nodes):
+    """The shard's node index (dec_node_index, at cell's zoom; kept for the last 8 shards), or None under 64 nodes
+    (every node a candidate)."""
     if len(nodes) < 64:
-        return nodes
+        return None
     with _NODE_LOCK:
         got = _NODE_INDEX.get(id(sh))
     if got is None or got[0] is not sh:
-        z = int(cell[0])
-        n = 1 << z
-        pad = 0.003                 # (wider than the joins' 0.002: a candidate test)
-        idx = {}
-        for nd in nodes:
-            try:
-                lo, la = float(nd[1]), float(nd[2])
-            except (TypeError, ValueError, IndexError):
-                continue
-            xs = {int((lo + d + 180.0) / 360.0 * n) % n for d in (-pad, pad)}
-            ys = set()
-            for d in (-pad, pad):
-                r = math.radians(max(-85.05, min(85.05, la + d)))
-                ys.add(int((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * n))   # det-ok: an index
-            for x in range(min(xs), max(xs) + 1) if max(xs) - min(xs) <= 1 else xs:
-                for y in range(min(ys), max(ys) + 1):
-                    idx.setdefault((z, x, y), []).append(nd)
-        got = (sh, idx)
+        got = (sh, fast._ef.dec_node_index(nodes, int(cell[0])))
         with _NODE_LOCK:
             _NODE_INDEX[id(sh)] = got
             while len(_NODE_INDEX) > 8:
                 _NODE_INDEX.popitem(last=False)
-    return got[1].get(tuple(int(v) for v in cell), [])
+    return got[1]
 
 
 def slice_digest(sources, cell, ids, fetch=True):
@@ -265,26 +248,27 @@ def slice_digest(sources, cell, ids, fetch=True):
     as the join reads them); None when a shard cannot be had (fetch False: when it is not in memory)."""
     import mapcells
     import roadz
-    doc = {}
+    fast.require(SLICE_NATIVE, "decision digests (dec_slice_digest)")
+    doc = []                        # ((name, part) in this order: the parts' fetches and their None as before)
     if roadz.de_cell(cell):         # (Germany's measured decks: the build its plans read, versions' "dedecks")
         import dedom
         ident = dedom.identity(network=fetch)
         if ident is None:
             return None
-        doc["dedecks"] = ident
+        doc.append(("dedecks", ident))
     if "osmtags" in sources:
         t = sources["osmtags"]
         if t is None:
-            doc["osmtags"] = "off"
+            doc.append(("osmtags", None))
         else:
             d = t.cell_slice(mapcells.CellKey(*(int(v) for v in cell)), fetch)
             if d is None:
                 return None
-            doc["osmtags"] = d
+            doc.append(("osmtags", d))
     for name in ("rails", "lanes"):
         t = sources.get(name)
         if t is None:
-            doc[name] = "off"
+            doc.append((name, None))
             continue
         key = mapcells.CellKey(*(int(v) for v in cell))
         if fetch:
@@ -297,13 +281,14 @@ def slice_digest(sources, cell, ids, fetch=True):
                 sh = t.shards.get((key.x >> shift, key.y >> shift))
         if sh is None:
             return None
-        doc[name] = _shard_slice(sh, cell, ids, name == "lanes")
-    return hashlib.sha256(canonical(doc)).hexdigest()[:32]
+        doc.append((name, _shard_slice(sh, cell, ids, name == "lanes")))
+    return fast._ef.dec_slice_digest(doc)
 
 
 def dep_digest(slices):
     """An item's digest (HASH_HEX hex) of its ring's slices ([(cell, slice digest)])."""
-    return hashlib.sha256(canonical([[f"{c[0]}/{c[1]}/{c[2]}", d] for c, d in sorted(slices)])).hexdigest()[:HASH_HEX]
+    fast.require(SLICE_NATIVE, "decision digests (dec_dep_digest)")
+    return fast._ef.dec_dep_digest([(tuple(int(v) for v in c), d) for c, d in slices], HASH_HEX)
 
 
 _SOURCES = []
