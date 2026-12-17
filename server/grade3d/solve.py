@@ -523,12 +523,13 @@ def program(problem):
         if c[4] == "lean":
             lean.setdefault(c[2], []).append(k)
     for pb, ks in lean.items():
-        sb = np.asarray(chains[pb]["s"], np.float64)
-        jb = np.array([couplings[k][3] % len(sb) for k in ks])
-        tb = np.array([float(couplings[k][6]) for k in ks])
-        foot = sb[jb] + tb * (sb[np.minimum(jb + 1, len(sb) - 1)] - sb[jb])
-        Bb = _shift(_curves.basis(chains[pb]["curve"], foot, 0), int(coff[pb]), ncol)
-        rows.two(Zc[ab[ks, 0]] - Bb, np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
+        # (the foot is between b's samples j and j + 1 at t of the way, on the line between them: its height is theirs
+        # interpolated, read off their rows, #755)
+        nb = len(chains[pb]["s"])
+        jb = np.array([couplings[k][3] % nb for k in ks])
+        tb = sp.diags(np.array([float(couplings[k][6]) for k in ks]))
+        Bb = (sp.identity(len(ks)) - tb) @ Zc[off[pb] + jb] + tb @ Zc[off[pb] + np.minimum(jb + 1, nb - 1)]
+        rows.two(_curves.exact(Zc[ab[ks, 0]] - Bb), np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
     for p, c in enumerate(chains):
         curve = c["curve"]
         D, _den = _curves.grade_rows(curve)
@@ -781,10 +782,9 @@ def measure(problem, sol):
     for c, (what, _k) in zip(problem.couplings, problem.why):
         pa, ia, pb, ib = c[:4]
         if c[4] == "lean":
-            sb = np.asarray(chains[pb]["s"], np.float64)
-            j = ib % len(sb)
-            foot = sb[j] + float(c[6]) * (sb[min(j + 1, len(sb) - 1)] - sb[j])
-            zb = float((_curves.basis(chains[pb]["curve"], [foot], 0) @ sol.c[coff[pb]:coff[pb + 1]])[0])
+            nb = off[pb + 1] - off[pb]
+            j = ib % nb
+            zb = (1.0 - float(c[6])) * float(z[off[pb] + j]) + float(c[6]) * float(z[off[pb] + min(j + 1, nb - 1)])
             lean_x = max(lean_x, abs(float(z[off[pa] + ia % (off[pa + 1] - off[pa])]) - zb) - float(c[5]))
             continue
         if c[4] == "grade":
