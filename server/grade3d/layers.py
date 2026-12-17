@@ -152,11 +152,11 @@ def _near_open_end(network, i, s):
     return any(abs(sp - se) <= NEAR_END_M for se in network.open_ends.get(p, ()))
 
 
-def _grade(m):
-    """(out of a city, in one): the steepest grade the laws hold member m to (a track's by its city, laws.cities; a
-    road's either way)."""
+def _law(m):
+    """(out of a city, in one): the law the laws hold member m to (laws.law_of: grade, vertical curve radius, km/h, drive
+    radius; a track's by its city, laws.cities; a road's either way)."""
     from . import laws
-    return laws.law_of(m, False)[0], laws.law_of(m, True)[0]
+    return laws.law_of(m, False), laws.law_of(m, True)
 
 
 class Reach:
@@ -176,7 +176,7 @@ class Reach:
 
     def __init__(self, network, ties=()):
         self.net = network
-        self.grades = [[_grade(network.members[i]) for i, _f in path.parts] for path in network.paths]
+        self.laws = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths]
         self.at = {}            # path -> sorted [(s, node)] of its joins
         self.adj = {}           # node -> [(node, height it can climb on the way)]
         ids = {}
@@ -203,23 +203,57 @@ class Reach:
                 self.adj.setdefault(a, []).append((b, c))
                 self.adj.setdefault(b, []).append((a, c))
 
+    def _runs(self, p, lo, hi):
+        """[(length, law)] of the members path p runs along between arc lengths lo < hi, in its order, each its length
+        there and its law (laws.law_of: grade, vertical curve radius, km/h, drive radius); not one only touching the
+        stretch at an end (CLIMB_TOL_M). A track's member at its city law where any of its places there is in a city
+        (laws.city_in), else at its law outside one."""
+        from . import laws
+        path = self.net.paths[p]
+        ends = list(path.start[1:]) + [path.length]
+        out = []
+        for (lo_law, city_law), a, b in zip(self.laws[p], path.start, ends):
+            if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M:
+                law = city_law if city_law != lo_law and laws.city_in(self.net, p, max(a, lo), min(b, hi)) else lo_law
+                out.append((min(b, hi) - max(a, lo), law))
+        return out
+
     def climb(self, p, s0, s1):
         """The most path p can climb or fall between arc lengths s0 and s1: their distance times the steepest grade of
         the members it runs along there, not of one only touching it at an end (#155: Bologna's trench, read at the 11 %
         of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node where the laws
-        allow 5.02, and a 5.15 m clearance there had no answer). A track's member at its city grade where any of its
-        places there is in a city (laws.city_in), else at its grade outside one."""
-        from . import laws
-        path = self.net.paths[p]
+        allow 5.02, and a 5.15 m clearance there had no answer)."""
         lo, hi = min(s0, s1), max(s0, s1)
         if hi - lo <= 2 * CLIMB_TOL_M:
             return 0.0
-        ends = list(path.start[1:]) + [path.length]
-        g = 0.0
-        for (out, city), a, b in zip(self.grades[p], path.start, ends):
-            if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M:
-                g = max(g, city if city != out and laws.city_in(self.net, p, max(a, lo), min(b, hi)) else out)
-        return (hi - lo) * g
+        return (hi - lo) * max((law[0] for _length, law in self._runs(p, lo, hi)), default=0.0)
+
+    def eased(self, p, s0, s1):
+        """The most path p can climb or fall from arc length s0, where it leaves level with the road it goes on from, to
+        s1: its grade grows from none by its vertical curve, 1 / the larger of the member's curve radius and its drive
+        radius (laws.law_of: the solve holds both) per metre, up to the member's grade, and climb() past that. A ramp
+        leaving a street at the street's grade does not climb its grade from its first metre: Shanghai's trunk_link onto
+        the Beiheng elevated, a deck 54 m from where it forks off Tianmu West Road along the road's own line, held 6.35 m
+        over that road there, could climb 6.5 m at its 12 % but 3.6 m on its 400 m drive curve, and its block had no
+        answer (#725)."""
+        lo, hi = min(s0, s1), max(s0, s1)
+        if hi - lo <= 2 * CLIMB_TOL_M:
+            return 0.0
+        runs = self._runs(p, lo, hi)
+        if s1 < s0:
+            runs = runs[::-1]
+        z = q = 0.0
+        for length, (g, rad, _kmh, drive) in runs:
+            r = max(float(rad), float(drive))
+            q = min(q, g)
+            if r <= 0.0 or q >= g:
+                z += length * g
+                q = g
+                continue
+            x = min(length, (g - q) * r)            # (m over which the grade grows to g)
+            z += q * x + x * x / (2.0 * r) + (length - x) * g
+            q = q + x / r
+        return float(z)
 
     def apart(self, p, s, r, t, need):
         """Whether place s of path p and place t of path r can be need (m) apart in height: no route between them
