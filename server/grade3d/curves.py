@@ -12,6 +12,7 @@ spline whose control coefficients are the differences of the heights', so a limi
 whole curve with no dense samples; z'' is piecewise linear between the breakpoints, so a limit at every breakpoint is one
 along the whole curve. Pure: nothing solves on it and nothing in the build reads it."""
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 from scipy import sparse
@@ -55,10 +56,12 @@ class Curve:
     def n_control(self):
         return 1 if self.length <= 0 else self.n + 3
 
-    @property
+    @cached_property
     def full(self):
-        """The clamped knot vector: each end four times."""
-        return np.r_[[self.knots[0]] * DEGREE, self.knots, [self.knots[-1]] * DEGREE]
+        """The clamped knot vector: each end four times (read-only: it is made once per curve)."""
+        u = np.r_[[self.knots[0]] * DEGREE, self.knots, [self.knots[-1]] * DEGREE]
+        u.flags.writeable = False
+        return u
 
 
 def _design(x, t, k):
@@ -70,7 +73,14 @@ def grade_rows(curve):
     """(D, denominators): D csr (n + 2, n + 3), the control coefficients of the grade (the cubic's derivative, a quadratic
     spline on the knots u[1:-1] of the full knot vector u): d_k = 3 (c_{k+1} - c_k) / (u_{k+4} - u_{k+1}), linear in the
     control heights c; denominators (n + 2,) the u_{k+4} - u_{k+1}. The grade lies between the least and the greatest d_k of
-    the span it is in, everywhere. A path of no length has none."""
+    the span it is in, everywhere. A path of no length has none. Made once per curve: do not change what it returns."""
+    got = curve.__dict__.get("_grade_rows")
+    if got is None:
+        got = curve.__dict__["_grade_rows"] = _grade_rows(curve)
+    return got
+
+
+def _grade_rows(curve):
     if curve.length <= 0:
         return sparse.csr_matrix((0, 1)), np.zeros(0)
     u = curve.full
@@ -107,7 +117,10 @@ def basis(curve, s, d=0):
     if d == 1:
         return exact(_design(s, u[1:-1], 2) @ D)
     if d == 2:
-        return exact(_design(s, u[2:-2], 1) @ (_curvature_rows(curve) @ D))
+        second = curve.__dict__.get("_second_rows")                  # (the control coefficients of z'': once per curve)
+        if second is None:
+            second = curve.__dict__["_second_rows"] = _curvature_rows(curve) @ D
+        return exact(_design(s, u[2:-2], 1) @ second)
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
 
 
