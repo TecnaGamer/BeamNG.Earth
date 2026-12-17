@@ -33,7 +33,8 @@ T.check(tried == 0 and cnt.io == 0 and cnt.fs == 0 and cnt.create == 0 and cnt.c
 T.check(R0._rimPending == false and R0.state().cur == nil and R0.state().retired == 0, 'idle state')
 R0.setShown(true); R0.setShown(false)                       -- terrain callbacks while the flag is off
 R0.onAnchor(nil); R0.onLoadFail(); R0.clear(false)          -- core's hooks with no rim
-T.check(cnt.io == 0 and cnt.create == 0 and cnt.ctx == 0 and tried == 0, 'hooks with no rim: no work')
+-- setShown reads core's inViewFrame() boolean (a plain upvalue read, no engine call): at most 2 ctx reads allowed
+T.check(cnt.io == 0 and cnt.fs == 0 and cnt.create == 0 and cnt.ctx <= 2 and tried == 0, 'hooks with no rim: no file/engine work')
 io.open, createObject = realOpen, realCreate
 
 ------------------------------------------------------------------------------------------
