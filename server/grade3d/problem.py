@@ -257,10 +257,20 @@ def pavement(network, samples, clears, add, chains):
                 continue
             posed.add(key)
         ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
-        if d <= la + lb:        # (one surface, banked within the grading limit: grading.BANK_E_MAX across the lines' distance)
-            lean = SHARED_EPS_M + _grading.BANK_E_MAX * d
-        else:                   # (side by side, their lanes apart: the strip between them lies as the terrain does)
+        v = lean(d, la, lb)
+        if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
             hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
-            lean = max(SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb), hill)
-        add((pa, ia, pb, jb, "lean", lean, float(t)), ("ground", c))
+            v = max(v, hill)
+        add((pa, ia, pb, jb, "lean", v, float(t)), ("ground", c))
+
+
+def lean(d, la, lb):
+    """m: how far apart in height two roads of one pavement (samples.shared) stand, their lines d m apart, their lanes'
+    half widths la and lb, before their terrain: where their carriageways overlap one surface, banked within the grading
+    limit (SHARED_EPS_M plus grading.BANK_E_MAX across the lines' distance); side by side, their lanes apart, the strip
+    between them leaning JUNCTION_GRADE at most. The pavement's rows add the terrain's own difference to the second
+    (pavement); layers.Reach reads it as the tie's climb (samples.ties)."""
+    if d <= la + lb:
+        return SHARED_EPS_M + _grading.BANK_E_MAX * d
+    return SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb)
 
