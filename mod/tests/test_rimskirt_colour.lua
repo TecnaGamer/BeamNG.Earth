@@ -356,6 +356,53 @@ end
 local nm = {}
 R.readTerLines(TER, N, 'W', C.vopen, 0, 10, nil, nil, nm)
 T.check(#nm == #NAMES and nm[1] == NAMES[1] and nm[#NAMES] == NAMES[#NAMES], 'listing read from the .ter itself')
+-- listing count boundaries: 255 names read whole; a declared count past 255 rejected as declared (never cut to 255),
+-- whether 255 or 256 entries follow; the side fails with that reason in the log
+do
+  local many = {}
+  for k = 1, 256 do many[k] = 'bngEarthGroundX' .. k end
+  local function terWith(path, names, count)
+    C.writeTer(path, N, hfn, mfn, names)
+    if count then
+      local f = io.open(C.realOf(path), 'rb'); local d = f:read('*all'); f:close()
+      local at = 5 + 3 * N * N        -- the u32 count after the header, heights and layer map
+      d = d:sub(1, at) .. string.char(count % 256, floor(count / 256) % 256, 0, 0) .. d:sub(at + 5)
+      f = io.open(C.realOf(path), 'wb'); f:write(d); f:close()
+    end
+  end
+  local T255, T256a, T256b = '/temp/beamngEarth/s1/hm_1_0_0_10.ter', '/temp/beamngEarth/s1/hm_1_0_0_11.ter',
+    '/temp/beamngEarth/s1/hm_1_0_0_12.ter'
+  local first255 = {}
+  for k = 1, 255 do first255[k] = many[k] end
+  terWith(T255, first255)
+  local got = {}
+  local ok = pcall(R.readTerLines, T255, N, 'S', C.vopen, nil, nil, nil, nil, got)
+  T.check(ok and #got == 255 and got[1] == many[1] and got[255] == many[255], '255 names: read whole')
+  terWith(T256a, first255, 256)          -- 256 declared, 255 complete entries
+  local ok2, err2 = pcall(R.readTerLines, T256a, N, 'S', C.vopen, nil, nil, nil, nil, {})
+  T.check(not ok2 and tostring(err2):find('declares 256 materials', 1, true) ~= nil,
+    '256 declared, 255 complete: rejected by count (' .. tostring(err2) .. ')')
+  terWith(T256b, many)                   -- 256 declared, 256 complete entries (fits the file): still rejected
+  local ok3, err3 = pcall(R.readTerLines, T256b, N, 'S', C.vopen, nil, nil, nil, nil, {})
+  T.check(not ok3 and tostring(err3):find('declares 256 materials', 1, true) ~= nil, '256 complete names: rejected')
+  local ok4, err4 = pcall(R.readTerLines, TER3, N, 'S', C.vopen, nil, nil, nil, nil, {})
+  T.check(not ok4 and tostring(err4):find('does not fit', 1, true) ~= nil, 'truncated listing: does not fit')
+  -- end to end: the generation fails with the reason logged, no rim object for it
+  local logs = {}
+  R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end, open = C.vopen,
+    templateDir = TPL, readFile = C.readReal, decodeJson = J.decode,
+    log = function(_, _, m) logs[#logs + 1] = m end })
+  local bi = {}
+  for k, v in pairs(info) do bi[k] = v end
+  bi.terPath = T256a
+  local ab0 = R.state().abandoned
+  R.onInstall(bi)
+  C.sides(R, free, 4)
+  local logged = false
+  for _, m in ipairs(logs) do if m:find('declares 256 materials', 1, true) then logged = true end end
+  T.check(logged and R.state().abandoned > ab0, 'a 256-count listing: the side fails, reason logged')
+  T.check(not R._rimPending and #S.liveOf('TSStatic') == 0, 'nothing pending, no rim object left after the failed listing')
+end
 R.clear(true)
 T.check(S.calls.reloadCollision == nil, 'never reloads collision')
 C.cleanup()

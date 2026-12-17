@@ -571,7 +571,7 @@ end
 -- names (optional, a table): filled with the file's own material listing after the layer map (u32 count, then a
 -- length byte and the name each; native terrainblock.rs block_write_ter), names[id + 1] = the name of local material id
 -- (the material bytes are indices into this same file's listing; ids past 254 are never read: 255 is the hole). A
--- listing that does not fit the file raises.
+-- listing that does not fit the file, or declares more than 255 names, raises.
 M.TER_LIST_MAX = 4 + 255 * 256  -- bytes of the listing read at most (255 names of 255 bytes)
 function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names)
   assert(M.validTerPath(path), 'ter path')
@@ -618,7 +618,9 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names)
       seek(Mo + N * N)
       local s = f:read(min(tail, M.TER_LIST_MAX))
       assert(s and #s >= 4, 'ter listing short read')
-      local cnt, at = min(u32le(s, 1), 255), 5
+      -- (a declared count past 255 is no listing this format can have: rejected as declared, never cut down to 255)
+      local cnt, at = u32le(s, 1), 5
+      if cnt > 255 then error('ter listing declares ' .. cnt .. ' materials (at most 255)', 0) end
       for k = 1, cnt do
         local len = s:byte(at)
         assert(len and at + len <= #s, 'ter listing does not fit')
