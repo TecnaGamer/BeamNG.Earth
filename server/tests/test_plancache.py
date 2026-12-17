@@ -83,7 +83,7 @@ class PlanCacheTest(unittest.TestCase):
         old = features([[(-300, 0), (300, 0)]], ["primary"])
         new = features([[(-300, 150), (300, 150)]], ["primary"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-80, 80, 10), np.zeros(10), 0.)
-        with mock.patch.object(plancache, "PLANS_FORMAT", 114):
+        with mock.patch.object(plancache, "PLANS_FORMAT", 115):
             previous = self.grader(FakeMD(old)).apply(la, lo, np.zeros(10))
             os.environ[plancache.RUN_ENV] = "warm"
             md = FakeMD(new)

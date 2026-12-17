@@ -19,8 +19,8 @@
 //! enforced on the upper road against the lower one's Tier A. (A grid bound on components was tried: bounded reads,
 //! but one-sided floors at the squares' borders left 9 % of Newark's floors unmet against 1 %: not kept.)
 //!
-//! Hard limits as an active set (penalties, at most ROUNDS rounds; fixed order): grade (class limit, or the DEM's own
-//! local grade + 10 % where steeper), comfort |z''| <= 0.3 m/s^2 / v^2 at the design speed, the crossing floors
+//! Limits as an active set (penalties, at most ROUNDS rounds; fixed order): class grade, a gentler target on fast
+//! roads, comfort |z''| <= 0.3 m/s^2 / v^2 at the design speed, the crossing floors
 //! (clearance + the structure's drawn depth), deck over ground by 1.5 m away from abutments, tunnels 8 m under ground
 //! away from portals. A violated limit joins the set; one whose penalty's multiplier turns wrong-signed (the solution
 //! held back on its feasible side) leaves it again, at most RELEASES times (M3: penalty rounds alone kept every limit
@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 12;          // 12: unsigned truck clearance and grade/curvature bounds over the crossing faces
+pub const QP_FORMAT: u64 = 13;          // 13: mapped speeds and source-relative stations; 12: crossing faces
 // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
@@ -52,6 +52,7 @@ const W_PIN: f64 = 1e7;
 const W_COUPLE: f64 = 1e9;          // (M2) couplings over every other term: a nose, joint or deck node never parts
 const W_FLOOR: f64 = 1e6;
 const W_GRADE: f64 = 1e5;
+const W_SPEED_GRADE: f64 = 5e4;     // give way to a crossing, required cut/cover or a held end before the class ceiling
 const W_COMFORT: f64 = 1e5;
 const W_SIDE: f64 = 1e5;
 const W_TWIN: f64 = 1e6;            // (M5) a twin deck's knot to its neighbour's height (per knot)
@@ -322,10 +323,29 @@ fn add_sq(trip: &mut Vec<(usize, usize, f64)>, rhs: &mut [f64], f: &Lin, r: f64,
     }
 }
 
-pub(crate) fn grade_limit(net: &Net, si: usize) -> f64 {
+/// Longitudinal grade (rise/run). Interpolate from 10% at 50 km/h through the trunk and motorway
+/// ceilings (6% at 90, 5% at 100), then 4% at 120. Stop at 130 as for the lane taper design speed.
+/// A lower posted speed can never steepen a class's grade. Zero means no mapped limit.
+pub fn grade_for_speed(class: f64, kmh: f64) -> f64 {
+    if !kmh.is_finite() || kmh <= 0.0 { return class; }
+    let pct = if kmh <= 100.0 { 5.0 + (100.0 - kmh) / 10.0 } else { 5.0 - (kmh.min(130.0) - 100.0) / 20.0 };
+    class.min(pct / 100.0)
+}
+
+/// Maximum change of grade per metre at the profile's comfort acceleration.
+pub fn comfort_curvature(kmh: f64) -> f64 {
+    let v = (kmh / 3.6).max(5.0);
+    A_MAX / (v * v)
+}
+
+fn class_grade(net: &Net, si: usize) -> f64 {
     let st = &net.strokes[si];
     let link = st.parts.iter().any(|p| net.segs[net.edges[p.edge].seg].link);
     if st.cls == 1 && !link { 0.05 } else if st.cls == 2 && !link { 0.06 } else if link { 0.07 } else { 0.10 }
+}
+
+pub(crate) fn grade_limit(net: &Net, si: usize) -> f64 {
+    grade_for_speed(class_grade(net, si), net.strokes[si].posted_kmh)
 }
 
 /// The cost of moving a stroke, by class (motorway 10, trunk 6, primary and ramps 2, the rest 1).
@@ -335,10 +355,11 @@ fn class_weight(net: &Net, si: usize) -> f64 {
     if link { 2.0 } else { match st.cls { 1 => 10.0, 2 => 6.0, 3 => 2.0, _ => 1.0 } }
 }
 
-/// The approach reach of a stroke: 2 x the vertical curve that takes its class's grade at the comfort limit.
+/// Keep the full class-grade run available. A gentler target must not shorten the solve's approach,
+/// reduce the clearance deemed reachable or change the excavation allowed at a landing.
 pub fn reach_m(net: &Net, si: usize) -> f64 {
     let v = (net.strokes[si].kmh / 3.6).max(5.0);
-    2.0 * clampf(v * v * grade_limit(net, si) / A_MAX, 30.0, 400.0)
+    2.0 * clampf(v * v * class_grade(net, si) / A_MAX, 30.0, 400.0)
 }
 
 // ------------------------------------------------------------------------------------------- the solve store
@@ -477,7 +498,7 @@ fn reachable(net: &Net, sp: Span, h: f64, z: &[f64], s: f64, sign: f64) -> f64 {
     let b = (sp.i1 as f64 * h - s).max(0.0);
     if a + b == 0.0 { return z[sp.i0]; }
     let (za, zb) = (sign * z[sp.i0], sign * z[sp.i1]);
-    let gl = grade_limit(net, sp.si);
+    let gl = class_grade(net, sp.si);
     let v = (net.strokes[sp.si].kmh / 3.6).max(5.0);
     let chord = za + (zb - za) * (a / (a + b));
     let peak = chord + 0.5 * A_MAX * a * b / (v * v);
@@ -570,7 +591,7 @@ fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: 
     let sup = st.support_at(us);
     if sup.kind != SUP_STRUCT || net.strokes[lo].support_at(ls).kind != SUP_GROUND || g[up].is_empty() || g[lo].is_empty() { return (DIG_MAX, f64::INFINITY); }
     let len = st.len();
-    let gl = grade_limit(net, up);
+    let gl = class_grade(net, up);
     let (a, b) = (sup.s0.max(0.0), sup.s1.min(len));
     // (free: not where the structure goes on past the stroke's end, nor into another structure interval of its own)
     let fa = !(cont[up].0 && a <= END_CONT_M) && !(a > LANDING_STEP_M && st.support_at(a - LANDING_STEP_M).kind == SUP_STRUCT);
@@ -587,9 +608,9 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
     for sp in spans {
         let st = &net.strokes[sp.si];
         let (hh, gs) = (h[sp.si], &g[sp.si]);
-        let gl = grade_limit(net, sp.si);
-        let v = (st.kmh / 3.6).max(5.0);
-        let kappa = A_MAX / (v * v);
+        let gl = class_grade(net, sp.si);
+        let target = grade_for_speed(gl, st.posted_kmh);
+        let kappa = comfort_curvature(st.kmh);
         let ls = clampf(0.4 * st.kmh, 15.0, 60.0);
         let lam = ls * ls * ls * ls;
         let m = gs.len();
@@ -645,8 +666,15 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             let sup = st.support_at(i as f64 * hh);
             let lim = if sup.kind == SUP_GROUND && dg * 1.1 > gl { dg * 1.1 } else { gl };
             let f = mklin(&[(var(i + 1), 1.0), (var(i), -1.0)]);
-            qp.cons.push(Ineq { f: f.clone(), bound: lim * hh, ge: false, w: W_GRADE, kind: 1, orig: f64::NAN });
-            qp.cons.push(Ineq { f, bound: -lim * hh, ge: true, w: W_GRADE, kind: 1, orig: f64::NAN });
+            if target < gl {
+                // A real sustained climb may remain, but the speed target does not add another 10% to it.
+                let signed = if sup.kind == SUP_GROUND { target.max(dg) } else { target };
+                qp.cons.push(Ineq { f: f.clone(), bound: signed * hh, ge: false, w: W_SPEED_GRADE, kind: 1, orig: f64::NAN });
+                qp.cons.push(Ineq { f: f.clone(), bound: -signed * hh, ge: true, w: W_SPEED_GRADE, kind: 1, orig: f64::NAN });
+            }
+            let kind = if target < gl { 0 } else { 1 }; // report a steep edge once, against the tighter target
+            qp.cons.push(Ineq { f: f.clone(), bound: lim * hh, ge: false, w: W_GRADE, kind, orig: f64::NAN });
+            qp.cons.push(Ineq { f, bound: -lim * hh, ge: true, w: W_GRADE, kind, orig: f64::NAN });
         }
         for i in (sp.i0 + 1)..sp.i1 {
             if measured(i - 1) && measured(i) && measured(i + 1) { continue; }   // (M2: a measured deck's own curves)
@@ -1671,6 +1699,43 @@ mod tests {
         crate::io::Seg { fid: fid.into(), code: "US".into(), cls_s: "secondary".into(), pave: 7.0, drive: 7.0, inferred: 2, cls: 4, dir: 1,
               lanes: 2, lfw: -1, lbw: -1, kmh: 60.0, lane_w: 3.5, pts: pts.to_vec(), cons: Vec::new(),
               bridge: bridge.into_iter().collect(), level: bridge.map(|b| vec![(b.0, b.1, 1.0)]).unwrap_or_default(), ..Default::default() }
+    }
+
+    #[test]
+    fn posted_speed_flattens_a_deck_but_not_its_real_hillside() {
+        let run = |kmh: f64| {
+            let mut road = seg("p", &[[0.0, 0.0], [800.0, 0.0]], Some((0.4, 0.6)));
+            road.kmh = kmh;
+            let place = crate::io::Place { segs: vec![road], ..Default::default() };
+            let net = crate::net::build(&place, &[0]);
+            let pr = solve(&net, &|p| p.iter().map(|q| 10.0 + 0.07 * q[0]).collect(), None);
+            let slope = |s: f64| (pr.at(0, s + 20.0) - pr.at(0, s - 20.0)).abs() / 40.0;
+            (slope(400.0), slope(80.0), net.strokes[0].kmh)
+        };
+        let (slow, _, _) = run(50.0);
+        let (fast, hill, _) = run(120.0);
+        let (unsigned, _, design) = run(0.0);
+        assert!(slow > 0.065 && unsigned > 0.065, "{slow} {unsigned}");
+        assert!(fast <= 0.043 && hill > 0.06, "deck {fast}, hill {hill}");
+        assert_eq!(design, 60.0);
+    }
+
+    #[test]
+    fn a_fast_overpass_keeps_the_truck_floor_and_its_approach_run() {
+        let mut road = seg("p", &[[-700.0, 0.0], [700.0, 0.0]], Some((0.45, 0.55)));
+        road.kmh = 120.0;
+        let place = crate::io::Place { segs: vec![road, seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)],
+                                       ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        let pr = solve(&net, &|p| vec![10.0; p.len()], None);
+        let c = &net.crossings[0];
+        let lo = if c.upper == c.a { c.b } else { c.a };
+        let z = pr.at(lo, 600.0);
+        for s in [696.5, 700.0, 703.5] {
+            assert!(pr.at(c.upper, s) - z >= c.floor - 0.06, "s={s}, {:?}", pr.stats);
+        }
+        let max = pr.z[c.upper].windows(2).map(|p| (p[1] - p[0]).abs() / pr.h[c.upper]).fold(0.0, f64::max);
+        assert!(max < 0.043, "{max}");
     }
 
     #[test]

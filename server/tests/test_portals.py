@@ -85,6 +85,26 @@ class Entrance(unittest.TestCase):
         z0 = min(float(np.asarray(c["n"])[:, 2].min()) for c in tube)
         self.assertLess(P[:, 2].max(), z0 + th + max(lk[6] for lk in portals.LOOKS.values()) + 0.5)
 
+    def test_the_lintel_laps_the_kept_hillside_without_putting_soil_in_the_bore(self):
+        # The cut removes a row of steep squares. The next row used to float many
+        # metres above the lintel with daylight between them.
+        from test_roads import FRAME
+        xyz = np.c_[np.arange(0., 41., 4.), np.zeros((11, 2))]
+        part = ("a.0#0", roads.Spec(10., "paved", False, "motorway"), xyz[:, :2], xyz[:, 2], 0.)
+        fit = {"st": 0, "fx": [-9., 0., 9.], "fg": [21., 23., 20.], "sb": 3.,
+               "sl": 2., "sr": 2., "ws": [], "wl": None, "wr": None, "rz": []}
+        ch = roads._chunk(roads.TUNNEL, 10., xyz)
+        ch.update(fixed=True, deck=True, tunnel=True, portal=[True, False], fit=[fit, None])
+        p, t, _, mats, m = roadmesh.tunnel([ch], (0., 0., 0.))
+        soil = p[t[m == mats.index(roadmesh.TUNNEL_SOIL)]]
+        self.assertGreater(soil[:, :, 2].min(), roadmesh.TUNNEL_H)
+        # Both sides of the rear return straddle the bench. There is no open edge.
+        rear = soil[np.all(np.isclose(soil[:, :, 0], soil[:, :, 0].max()), axis=1)]
+        x = rear[0, 0, 0]
+        ground = roads.arch_raise([part], {}, np.array([x]), np.array([0.]), np.array([23.]), frame=FRAME)
+        self.assertLess(rear[:, :, 2].min(), ground[0])
+        self.assertGreater(rear[:, :, 2].max(), ground[0])
+
     def test_a_road_over_the_mouth_keeps_its_surface(self):
         # the user's report 72 (Atlanta's infield tunnel, 2026-11-17): a service road passing over a mouth had the
         # headwall's parapet standing across its lanes. BNE_TUNNEL_ROAD_OVER: fit gives each column a crossing road

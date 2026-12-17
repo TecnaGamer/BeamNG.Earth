@@ -430,14 +430,25 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             let want = (5.77351 * absf(mis) / curvature).sqrt().max(1.875 * absf(mis) / grade);
             let len = clampf(want, BLEND_MIN_M, BLEND_LEN_MAX_M).min(room);
             let cap = (curvature * len * len / 5.77351).min(grade * len / 1.875);
-            let mis = clampf(mis, -cap, cap);
-            for i in 0..pr.z[si].len() {
+            // Include the unchanged neighbour at either end of the taper. A measured
+            // deck and the earlier end match may already use most of this budget.
+            let weight = |s: f64| {
+                let dd = (s - e) * dir;
+                if dd <= 0.0 { 1.0 } else if dd >= len { 0.0 } else { 1.0 - quintic(dd / len) }
+            };
+            let last = pr.z[si].len() - 1;
+            let bounds = |past: f64, into: f64| {
+                let (a, b) = (e - dir * past, e + dir * into);
+                (a.min(b) / h).ceil() as usize..=((a.max(b) / h).floor() as usize).min(last)
+            };
+            let samples = bounds(2.0 * h, len + 2.0 * h).map(|i| {
                 let s = i as f64 * h;
-                let dd = (s - e) * dir;          // (m into the deck; < 0: the approach)
-                if dd < -EXT_M || dd > len { continue; }
-                let w = if dd <= 0.0 { 1.0 } else { 1.0 - quintic(dd / len) };
-                pr.z[si][i] += mis * w;
-            }
+                (s, pr.z[si][i], weight(s))
+            });
+            let [down, up] = crate::endmatch::profile_bounds(samples, grade, curvature, cap);
+            let mis = clampf(mis, -down, up);
+            if absf(mis) <= 0.0005 { continue; }
+            for i in bounds(EXT_M, len) { pr.z[si][i] += mis * weight(i as f64 * h); }
             blends += 1;
             blend_max_mm = blend_max_mm.max(absf(mis) * 1000.0);
         }
@@ -939,6 +950,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn connector_length_does_not_move_deck_faces_or_height_signs() {
+        for reverse in [false, true] {
+            let mut p = place(false);
+            p.segs[0].pts[1][0] -= 2.0;
+            let b = &mut p.segs[1];
+            if reverse {
+                b.pts.reverse();
+                for (_, i) in &mut b.cons { *i = 1 - *i; }
+            }
+            b.maxh = vec![(0.495, 0.505, 3.8)];
+            let n = net::build(&p, &[0, 1, 2, 3]);
+            let (si, st) = n.strokes.iter().enumerate().find(|(_, s)| !s.sup.is_empty()).unwrap();
+            let at = |x| st.line.project([x, 0.0], 0.0, st.len()).0;
+            assert_eq!(net::clearance_at(&n, si, at(0.0)), net::clearance_of(&p.segs[1], 0.5));
+            assert_eq!(net::clearance_at(&n, si, at(-2.0)), net::clearance_of(&p.segs[1], 0.475));
+            let out = build(&p, Q, &g, &lines(), Opts::default());
+            let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
+            for (t, &kind) in out.t.iter().zip(&out.kind) {
+                if kind >= K_STRIP { continue; }
+                for &i in t {
+                    let x = out.v[i as usize][0];
+                    extent = [extent[0].min(x), extent[1].max(x)];
+                }
+            }
+            assert!(absf(extent[0] + 40.0) < 0.01 && absf(extent[1] - 40.0) < 0.01, "{extent:?}");
+        }
+    }
+
+    #[test]
+    fn a_connected_pair_of_decks_carries_the_link_between_them() {
+        let p = Place { segs: vec![
+            seg("a", &[[-40.0, 0.0], [-1.0, 0.0]], &[("n", 1)], Some((0.0, 1.0))),
+            seg("b", &[[1.0, 0.0], [40.0, 0.0]], &[("n", 0)], Some((0.0, 1.0))),
+        ], ..Default::default() };
+        let n = net::build(&p, &[0, 1]);
+        let st = &n.strokes[0];
+        for s in [0.0, 40.0, 79.9] { assert_eq!(st.support_at(s).kind, SUP_STRUCT); }
+    }
+
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
     /// along it, the top's corners at -40 -/+ (half width) * cot 60 deg; the square end stays square; the input file
     /// (RSDECK02) builds it again.
@@ -983,8 +1034,12 @@ mod tests {
 
     #[test]
     fn a_ground_end_meets_the_ground_just_past_it() {
-        let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 10.3], [0.0, 0.0, 16.0], [40.0, 0.0, 10.3]] }];
-        let o = build(&place(false), Q, &g, &ls, Opts::default());
+        // A feasible ground match: both end runs have room for the correction and
+        // no existing grade or crest already consumes the budget.
+        let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 10.3], [40.0, 0.0, 10.3]] }];
+        let mut p = place(false);
+        p.segs.truncate(3);
+        let o = build(&p, Q, &g, &ls, Opts::default());
         assert!(o.json.contains("\"blends\":2"), "{}", o.json);
         let tops: Vec<[f64; 3]> = o.t.iter().zip(o.kind.iter()).filter(|(_, &k)| k < K_STRIP)
             .flat_map(|(t, _)| t.iter().map(|&i| o.v[i as usize])).collect();
@@ -994,7 +1049,27 @@ mod tests {
             assert!(!zs.is_empty());
             for z in zs { assert!(absf(z - want) < 0.01, "{x}: {z} vs {want}"); }
         }
-        for z in near(0.0) { assert!(absf(z - 16.0) < 0.01, "{z}"); }
+        for z in near(0.0) { assert!(absf(z - 10.3) < 0.01, "{z}"); }
+    }
+
+    #[test]
+    fn a_steep_deck_is_not_steepened_to_meet_lower_ground() {
+        let mut p = place(false);
+        p.segs.truncate(3);
+        let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 10.4], [0.0, 0.0, 16.0], [40.0, 0.0, 10.4]] }];
+        let out = build(&p, Q, &g, &ls, Opts::default());
+        let mut ends = [false; 2];
+        for (tri, &kind) in out.t.iter().zip(&out.kind) {
+            if kind >= K_STRIP { continue; }
+            for &i in tri {
+                let [x, y, z] = out.v[i as usize];
+                if absf(absf(x) - 40.0) < 0.05 && absf(y) < 0.5 {
+                    assert!(z >= 10.39, "{x}: {z}");
+                    ends[usize::from(x > 0.0)] = true;
+                }
+            }
+        }
+        assert_eq!(ends, [true; 2]);
     }
 
     #[test]

@@ -508,14 +508,27 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
     Ok(PyArray1::from_vec(py, out))
 }
 
-/// Deck corrections and approach ramps must come from the same constrained match.
+/// Deck corrections and approach ramps must come from the same constrained match. limits holds class
+/// defaults (grade, m/s); kmh is the posted limit per deck, zero where the map has none.
 #[pyfunction]
+#[pyo3(signature = (parts, ends, holds, runs, limits, prm, kmh=None))]
 pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, f64>)>,
                              ends: Vec<(f64, f64)>, holds: Vec<Vec<f64>>, runs: Vec<(f64, f64)>,
-                             limits: Vec<(f64, f64)>, prm: (f64, f64, f64))
+                             mut limits: Vec<(f64, f64)>, prm: (f64, f64, f64), kmh: Option<Vec<f64>>)
                              -> PyResult<(Vec<Bound<'py, PyArray1<f64>>>, Vec<[f64; 4]>, f64)> {
     if [ends.len(), holds.len(), runs.len(), limits.len()].iter().any(|&n| n != parts.len()) {
         return Err(PyValueError::new_err("roadsys_end_lifts: one ends pair, holds, runs and limits per part"));
+    }
+    if let Some(kmh) = kmh {
+        if kmh.len() != limits.len() {
+            return Err(PyValueError::new_err("roadsys_end_lifts: one speed per part"));
+        }
+        for ((grade, speed), posted) in limits.iter_mut().zip(kmh) {
+            if posted.is_finite() && posted > 0.0 {
+                *grade = roadsys::prof::grade_for_speed(*grade, posted);
+                *speed = (posted / 3.6).max(5.0);
+            }
+        }
     }
     let mut pp = Vec::with_capacity(parts.len());
     for (p, z) in &parts {
@@ -551,6 +564,17 @@ pub fn roadsys_approach_run<'py>(py: Python<'py>, lines: Vec<(PyReadonlyArray2<'
 #[pyfunction]
 pub fn roadsys_ramp_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, dz0: f64, ramp: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
     Ok(PyArray1::from_vec(py, roadsys::endmatch::ramp_dz(s.as_slice()?, dz0, ramp)))
+}
+
+/// Fit a complete short ground run between a deck and its next fixed height.
+#[pyfunction]
+pub fn roadsys_link_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, ground: PyReadonlyArray1<'py, f64>,
+                            start: f64, tangent: f64, limits: (f64, f64), kmh: f64,
+                            ride_a: f64) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
+    let speed = if kmh.is_finite() && kmh > 0.0 { (kmh / 3.6).max(5.0) } else { limits.1 };
+    let grade = roadsys::prof::grade_for_speed(limits.0, kmh);
+    Ok(roadsys::endmatch::link_dz(s.as_slice()?, ground.as_slice()?, start, tangent, grade, ride_a / (speed * speed))
+        .map(|v| PyArray1::from_vec(py, v)))
 }
 
 /// (M3) The floors the squares hold over other roads inside a box: [(x, y, map feature)] (square.rs floor_points),
@@ -950,6 +974,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_link_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;

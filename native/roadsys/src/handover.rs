@@ -291,18 +291,6 @@ impl Ends {
         (best.1, best.0)
     }
 
-    /// The fraction of DROP_M end k lowers its ground by at q (0 off its band), before the ground roads' exclusion.
-    fn weight(&self, k: usize, q: P2) -> f64 {
-        let e = &self.ends[k];
-        let (d, lat) = self.local(k, q);
-        if lat > e.hw { return 0.0; }
-        let d0 = D0_SQUARES * self.s;
-        if d < d0 { return 0.0; }
-        if d <= FULL_M { return 1.0; }
-        if d >= FULL_M + TAPER_M { return 0.0; }
-        (FULL_M + TAPER_M - d) / TAPER_M
-    }
-
     /// Is q on a ground road's own surface (projecting inside one of its segments within its half width + CLEAR_M),
     /// other than end k's approaches and the junction at a short approach's far end?
     fn on_ground(&self, k: usize, q: P2) -> bool {
@@ -382,15 +370,20 @@ impl Ends {
     /// m the ground at (x, y) is lowered by (0 almost everywhere).
     pub fn drop_at(&self, x: f64, y: f64) -> f64 {
         let q = [x, y];
-        let mut best: f64 = 0.0;
-        for k in 0..self.ends.len() {
-            if !inside(&self.ends[k].bb, x, y) { continue; }
-            let w = self.weight(k, q);
-            if w <= 0.0 || DROP_M * w <= best { continue; }
-            if self.on_ground(k, q) { continue; }
-            best = DROP_M * w;
+        // Staggered twin decks can share a strip. Use the nearer centreline, as for the
+        // hand-over squares: the first deck's taper must not lower the other's approach.
+        let mut owner = None;
+        let mut near = f64::INFINITY;
+        for (k, e) in self.ends.iter().enumerate() {
+            if !inside(&e.bb, x, y) { continue; }
+            let (d, lat) = self.local(k, q);
+            if lat > e.hw || lat >= near || d >= FULL_M + TAPER_M { continue; }
+            near = lat;
+            owner = Some((k, d));
         }
-        best
+        let Some((k, d)) = owner else { return 0.0 };
+        if d < D0_SQUARES * self.s || self.on_ground(k, q) { return 0.0; }
+        DROP_M * ((FULL_M + TAPER_M - d) / TAPER_M).min(1.0)
     }
 
     /// The same oriented search window used by the zone, with room for its lattice corners.
@@ -776,7 +769,13 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                     // behind the end is its deck, not its slab past the end)
                     let cc = [(i as f64 + 0.5) * s, (j as f64 + 0.5) * s];
                     let (dc, lc) = ends.local(k, cc);
-                    if dc < d0 && lc <= ends.ends[k].hw + OWN_BAND_M && (dc >= -NEAR_END_M || ends.near_approach(k, cc)) { c = Cls::U; }
+                    // A tunnel floor in the same mesh is concrete, not a protruding
+                    // bridge end. The round cap of a short approach can reach several
+                    // metres inside it. Away from the end, require actual deck coverage.
+                    if dc < d0 && lc <= ends.ends[k].hw + OWN_BAND_M
+                        && (dc >= -NEAR_END_M || (cs.iter().any(|pt| dk[pt].is_some()) && ends.near_approach(k, cc))) {
+                        c = Cls::U;
+                    }
                 }
                 Raw::H | Raw::D => {
                     let side = r == Raw::H && cs.iter().any(|&(a, b)| g.node(a, b).unwrap().1 <= 0.0 && end_side(k, a, b));
@@ -784,22 +783,25 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                     // (the end side's squares, and every square of the blend whose undropped corners hand over: its
                     // sides too, so the zone does not meet the kept deck beside its hand-over)
                     let want = side || dmin <= d0 + BLEND_M;
-                    let mut zs: Vec<f64> = Vec::new();
-                    let mut ok = want;
-                    for &(a, b) in &cs {
-                        if !ok { break; }
-                        let (_z, dr) = g.node(a, b).unwrap();
-                        match dk[&(a, b)] {
-                            None => { if dr > 0.0 { ok = false; } }
-                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(g.pre(a, b).unwrap() - dz) > END_TOL_M { ok = false; } }
-                        }
-                    }
-                    if ok && !zs.is_empty() {
-                        let lo = zs.iter().cloned().fold(f64::INFINITY, f64::min);
-                        let hi = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                        ok = hi - lo <= ZRANGE_M;
-                    }
-                    if ok && !zs.is_empty() { c = Cls::Z; if r == Raw::H { hand.insert((i, j)); } }
+                    // An undropped corner can belong to a road underneath. Its top query
+                    // can miss (more than 3 m away) or hit a different deck. Include that
+                    // corner in the range before replacing the original load-bearing face.
+                    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                    let same_surface = want && cs.iter().all(|&(a, b)| {
+                        let dz = dk[&(a, b)];
+                        let z = if g.node(a, b).unwrap().1 > 0.0 {
+                            let Some(z) = dz else { return false };
+                            z
+                        } else {
+                            let ground = g.pre(a, b).unwrap();
+                            if dz.is_some_and(|z| absf(ground - z) > END_TOL_M) { return false; }
+                            ground
+                        };
+                        lo = lo.min(z);
+                        hi = hi.max(z);
+                        hi - lo <= ZRANGE_M
+                    });
+                    if same_surface { c = Cls::Z; if r == Raw::H { hand.insert((i, j)); } }
                 }
             }
         }
@@ -1334,6 +1336,66 @@ mod tests {
         let (out2, _) = zone(&soup, 1, &e, &g, 4.0);
         assert_eq!(out.p.len(), out2.p.len());
         assert!(out.p.iter().zip(out2.p.iter()).all(|(a, b)| a == b));
+    }
+
+    #[test]
+    fn a_lower_road_inside_the_blend_cannot_pull_down_the_deck() {
+        let deck = Part { pts: vec![[0.3, 0.2], [60., 0.2]], hw: 4. };
+        let approach = Part { pts: vec![[-40., 0.2], [0.3, 0.2]], hw: 4. };
+        let below = Part { pts: vec![[5., -30.], [5., 30.]], hw: 0.4 };
+        let e = Ends::new(&[deck], vec![approach, below], &[], 1.);
+        let mut g = flat_grid(-10, -10, 30, 1., 10., &e);
+        for row in g.z.chunks_mut(g.nx) { row[(5 - g.i0) as usize] = 2.; }
+        let soup = deck_soup(0.3, 20., 4.45, 10.);
+        let (plan, mut tops) = seat_plan(&soup, 1, &e, &g);
+        assert!(plan.iter().all(|&((x, _), _)| x != 5));
+        for other_top in [None, Some(2.)] {
+            for j in -5..=5 { tops.insert((5, j), other_top); }
+            let (out, st) = zone_tops(&soup, 1, &e, &g, 4., &tops);
+            assert!(st.squares_z > 0);
+            for x in [4.25, 4.75, 5., 5.25, 5.75] {
+                for y in [-3.1, 0.1, 3.1] {
+                    let mut hits = out.t.iter().filter_map(|t| ray_tri(&t.map(|v| out.p[v as usize]), x, y)).peekable();
+                    assert!(hits.peek().is_some() && hits.all(|z| absf(z - 10.) < 1e-8), "bad deck at {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_approach_keeps_the_floor_of_the_next_tunnel() {
+        let b = Part { pts: vec![[0.3, 0.2], [60.0, 0.2]], hw: 7.0 };
+        let road = Part { pts: vec![[-18.0, 0.2], [0.3, 0.2]], hw: 7.0 };
+        let tube = vec![[-60.0, 0.2], [-18.0, 0.2]];
+        let e = Ends::new(&[b], vec![road], &[tube], 1.0);
+        let grid = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
+        let mut soup = deck_soup(0.3, 40.0, 7.45, 10.01);
+        let floor = deck_soup(-35.0, -18.0, 7.0, 10.0);
+        let base = soup.p.len() as u32;
+        soup.p.extend(floor.p);
+        soup.uv.extend(floor.uv);
+        for t in floor.t { soup.t.push(t.map(|v| v + base)); soup.m.push(0); }
+        let (out, st) = zone(&soup, 1, &e, &grid, 4.0);
+        assert!(st.squares_z > 0);
+        for x in [-18.1, -20.1, -25.1] {
+            for y in [-5., 0., 5.] {
+                assert!(out.t.iter().any(|t| ray_tri(&t.map(|v| out.p[v as usize]), x, y).is_some()),
+                        "missing tunnel floor at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_staggered_twin_does_not_drop_the_nearer_approach() {
+        let part = |a, b, y| Part { pts: vec![[a, y], [b, y]], hw: 7. };
+        let mut b = [part(0., 60., 0.), part(6., 60., 10.)];
+        for _ in 0..2 {
+            let e = Ends::new(&b, vec![part(-35., 0., 0.), part(-35., 6., 10.)], &[], 1.);
+            assert_eq!(e.drop_at(6.5, 6.), 0.);
+            assert!(e.drop_at(6.5, 4.) > 0.);
+            assert_eq!(e.drop_at(9., 6.), DROP_M);
+            b.reverse();
+        }
     }
 
     #[test]

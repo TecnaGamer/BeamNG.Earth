@@ -19,6 +19,40 @@ fn capacity(len: f64, grade: f64, speed: f64, ride_a: f64) -> f64 {
 
 fn smooth(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
 
+/// Allowed magnitudes of a negative and a positive change. Each sample is (arc, height, weight).
+/// Bound the grade and the three-point curvature of z + change * weight, not just of the change.
+/// A measured profile already outside a limit may improve but must not get worse.
+pub(crate) fn profile_bounds(samples: impl Iterator<Item = (f64, f64, f64)>, grade: f64,
+                             curvature: f64, cap: f64) -> [f64; 2] {
+    let mut bounds = [cap; 2];
+    let mut constrain = |base: f64, rate: f64, limit: f64| {
+        if absf(rate) <= 1e-12 { return; }
+        let up = usize::from(rate > 0.0);
+        bounds[up] = bounds[up].min((limit - base).max(0.0) / absf(rate));
+        bounds[1 - up] = bounds[1 - up].min((limit + base).max(0.0) / absf(rate));
+    };
+    let mut samples = samples;
+    let Some((mut x, mut z, mut w)) = samples.next() else { return bounds };
+    let mut prev = None;
+    for (s, h, f) in samples {
+        let ds = s - x;
+        if ds <= 1e-6 { continue; }
+        let (g, r) = ((h - z) / ds, (f - w) / ds);
+        constrain(g, r, grade);
+        if let Some((d0, g0, r0)) = prev {
+            let k = 2.0 / (ds + d0);
+            constrain((g - g0) * k, (r - r0) * k, curvature);
+        }
+        prev = Some((ds, g, r));
+        (x, z, w) = (s, h, f);
+    }
+    bounds
+}
+
+fn fade(d: f64, room: f64) -> f64 {
+    if d < room { smooth(1.0 - d / room) } else { 0.0 }
+}
+
 /// How far each end can move along the deck before it meets a protected vertex. Interpolating
 /// through zero at a hold *between* two vertices would still move the actual collision triangle.
 fn room(arc: &[f64], holds: &[f64]) -> [f64; 2] {
@@ -106,30 +140,62 @@ pub fn match_ends(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], holds: &[V
         if !changed { break; }
     }
 
-    // Limit a node once, before writing either incident part. An existing grade uses up
-    // headroom only in its own direction. Opposing changes share one unprotected span.
-    let mut cap = vec![f64::INFINITY; nodes.len()];
+    // With no hold the two weights sum to one: only the difference changes the ride.
+    // With a hold each end tapers to zero at its own bracketing vertex.
+    let mut spans = Vec::new();
     for (i, (_, z)) in parts.iter().enumerate() {
+        let [n, m] = of[i];
+        if c[n] == 0.0 && c[m] == 0.0 { continue; }
         let (grade, speed) = limits[i];
+        let curve = prm.ride_a / (speed * speed);
         let arc = &arcs[i];
         let len = arc[arc.len() - 1];
-        let split = holds[i].is_empty() && c[of[i][0]] * c[of[i][1]] < 0.0;
-        for k in 0..2 {
-            let n = of[i][k];
-            if c[n] == 0.0 { continue; }
-            let l = rooms[i][k];
-            let sign = if (k == 0) == (c[n] > 0.0) { -1.0 } else { 1.0 };
-            let mut spare = grade;
-            for j in 1..arc.len() {
-                if (k == 0 && arc[j - 1] >= l) || (k == 1 && len - arc[j] >= l) { continue; }
-                let ds = arc[j] - arc[j - 1];
-                if ds > 1e-6 { spare = spare.min(grade - sign * (z[j] - z[j - 1]) / ds); }
+        let [a, b] = rooms[i];
+        if holds[i].is_empty() {
+            let samples = arc.iter().zip(z).map(|(&s, &h)| (s, h, fade(s, len)));
+            let bounds = profile_bounds(samples, grade, curve, capacity(len, grade, speed, prm.ride_a));
+            spans.push((n, m, bounds));
+            continue;
+        }
+        for (node, run, start) in [(n, a, true), (m, b, false)] {
+            if c[node] == 0.0 { continue; }
+            let samples = arc.iter().zip(z).map(|(&s, &h)| (s, h, fade(if start { s } else { len - s }, run)));
+            let [down, up] = profile_bounds(samples, grade, curve, capacity(run, grade, speed, prm.ride_a));
+            c[node] = clampf(c[node], -down, up);
+        }
+        // A single held knot can see both tapers in the same curvature stencil.
+        if c[n] * c[m] > 0.0 && a + b >= len - 1e-6 {
+            let j = arc.partition_point(|&s| s < a);
+            if j > 0 && j + 1 < arc.len() {
+                let samples = (j - 1..=j + 1).map(|k| {
+                    let s = arc[k];
+                    (s, z[k], c[n] * fade(s, a) + c[m] * fade(len - s, b))
+                });
+                let scale = profile_bounds(samples, grade, curve, 1.0)[1];
+                c[n] *= scale;
+                if n != m { c[m] *= scale; }
             }
-            let bound = capacity(l, spare.max(0.0), speed, prm.ride_a);
-            cap[n] = cap[n].min(if split { 0.5 * bound } else { bound });
         }
     }
-    for (v, lim) in c.iter_mut().zip(cap) { *v = clampf(*v, -lim, lim); }
+    // A cap at a shared joint can tighten the next span. Move endpoints only towards
+    // zero; a tighter bound can travel at most one simple path through the joints.
+    for _ in 0..nodes.len() {
+        let mut changed = false;
+        for &(n, m, [down, up]) in &spans {
+            let (hi, lo, limit) = if c[n] >= c[m] { (n, m, up) } else { (m, n, down) };
+            let delta = c[hi] - c[lo];
+            if delta <= limit + 1e-12 { continue; }
+            if c[lo] >= 0.0 { c[hi] = c[lo] + limit; }
+            else if c[hi] <= 0.0 { c[lo] = c[hi] - limit; }
+            else {
+                let scale = limit / delta;
+                c[hi] *= scale;
+                c[lo] *= scale;
+            }
+            changed = true;
+        }
+        if !changed { break; }
+    }
 
     let mut ramps = vec![[0.0; 4]; parts.len()];
     let mut short = 0.0f64;
@@ -139,9 +205,7 @@ pub fn match_ends(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], holds: &[V
         let [a, b] = rooms[i];
         let [n, m] = of[i];
         for x in arc {
-            let left = if *x < a { c[n] * smooth(1.0 - *x / a) } else { 0.0 };
-            let right = if len - *x < b { c[m] * smooth(1.0 - (len - *x) / b) } else { 0.0 };
-            *x = left + right;
+            *x = c[n] * fade(*x, a) + c[m] * fade(len - *x, b);
         }
         for k in 0..2 {
             let node = of[i][k];
@@ -219,9 +283,11 @@ pub fn approach_run(lines: &[RunLine], li: usize, s0: f64, fwd: bool, max_m: f64
             if d > RUN_EPS && d < ev_d { ev_d = d; kind = 2; }
         }
         let take = ev_d.min(max_m - walked).max(0.0);
-        let k = ((take / 2.0).ceil() as usize).max(1);
-        for j in 0..=k {
-            if j == 0 && !pts.is_empty() { continue; }
+        // At a connector the first line can already be at its end. Emit the joint
+        // once: a duplicate zero-length interval has no tangent for a short link.
+        if pts.is_empty() { pts.push(point_at(&l.pts, s)); }
+        let k = (take / 2.0).ceil() as usize;
+        for j in 1..=k {
             let d = take * j as f64 / k as f64;
             pts.push(point_at(&l.pts, if fwd { s + d } else { s - d }));
         }
@@ -253,11 +319,64 @@ pub fn ramp_dz(s: &[f64], dz0: f64, ramp: f64) -> Vec<f64> {
     }).collect()
 }
 
+/// The clear run of an ordinary ramp can be longer than the entire road between a deck
+/// and a portal. Fit that *road*, not a correction superimposed on its existing climb.
+/// Keep the far height exactly; approach the measured tangents only as far as the grade
+/// and acceleration of the resulting cubic allow. No feasible chord means no link.
+pub fn link_dz(s: &[f64], ground: &[f64], start: f64, tangent: f64,
+               grade: f64, curvature: f64) -> Option<Vec<f64>> {
+    let n = s.len();
+    if n < 3 || ground.len() != n || !start.is_finite() || !tangent.is_finite()
+        || !ground.iter().all(|z| z.is_finite()) || !s.windows(2).all(|p| p[1] > p[0]) {
+        return None;
+    }
+    let len = s[n - 1] - s[0];
+    let slope = (ground[n - 1] - start) / len;
+    if absf(slope) > grade { return None; }
+    let last = (ground[n - 1] - ground[n - 2]) / (s[n - 1] - s[n - 2]);
+    let (a, b) = (tangent - slope, last - slope);
+    // The three Bezier controls of the derivative are slope + scale * [a, -a-b, b].
+    // Curvature is linear, so its maximum is at an end.
+    let mut scale = 1.0f64;
+    for d in [a, -a - b, b] {
+        if d > 0.0 { scale = scale.min((grade - slope) / d); }
+        if d < 0.0 { scale = scale.min((-grade - slope) / d); }
+    }
+    let bend = absf(4.0*a + 2.0*b).max(absf(2.0*a + 4.0*b));
+    if bend > 0.0 { scale = scale.min(curvature * len / bend); }
+    let mut dz = Vec::with_capacity(n);
+    for (&x, &h) in s.iter().zip(ground) {
+        let t = (x - s[0]) / len;
+        let v = start + (x - s[0]) * slope + len * scale * t * (1.0 - t) * (a * (1.0 - t) - b * t);
+        // A sample on another level is not a continuation of this approach.
+        if absf(v - h) > 3.0 { return None; }
+        dz.push(v - h);
+    }
+    dz[n - 1] = 0.0;
+    Some(dz)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn prm() -> MatchPrm { MatchPrm { ramp_min_m: 20.0, clear_m: 20.0, ride_a: 1.962 } }
+
+    #[test]
+    fn the_whole_short_link_can_fit_when_an_additive_ramp_cannot() {
+        let s: Vec<_> = (0..=18).map(|i| i as f64).collect();
+        let g: Vec<_> = s.iter().map(|x| 56.2 + 0.05 * x).collect();
+        let dz = link_dz(&s, &g, 57.6, 0.02, 0.05, 0.002).unwrap();
+        let h: Vec<_> = g.iter().zip(dz).map(|(z, d)| z + d).collect();
+        assert_eq!(h[0], 57.6);
+        assert_eq!(h[18], g[18]);
+        assert!(h.windows(2).all(|p| absf(p[1] - p[0]) <= 0.05));
+        assert!(h.windows(3).all(|p| absf(p[2] - 2.0*p[1] + p[0]) <= 0.00200001));
+        assert!(link_dz(&s, &g, 59.0, 0.02, 0.05, 0.002).is_none());
+        let mut lower = g;
+        lower[9] -= 6.0;
+        assert!(link_dz(&s, &lower, 57.6, 0.02, 0.05, 0.002).is_none());
+    }
 
     #[test]
     fn a_ten_metre_hollow_goes_onto_the_connected_approach() {
@@ -286,6 +405,43 @@ mod tests {
         assert!(dz[0][8..=12].iter().all(|&d| d == 0.0));
         assert!(dz[0].windows(2).all(|p| absf(p[1] - p[0]) <= 5.0 * 0.05));
         assert!(dz[0].windows(3).all(|p| absf(p[0] - 2.0*p[1] + p[2]) * 31.3 * 31.3 <= 25.0 * 1.962));
+    }
+
+    #[test]
+    fn a_measured_curve_uses_the_same_ride_budget_as_the_match() {
+        let v = 31.3;
+        let curvature = prm().ride_a / (v * v);
+        for (step, holds) in [(1.0, vec![]), (0.65, vec![]), (0.65, vec![10.0])] {
+            let mut x: Vec<_> = (0..=20).map(|i| i as f64).collect();
+            x[1] = step;
+            x[19] = 20.0 - step;
+            let xy: Vec<_> = x.iter().map(|&s| [s, 0.0]).collect();
+            let z: Vec<_> = x.iter().map(|&s| 0.5 * curvature * (s - 10.0) * (s - 10.0)).collect();
+            let run = |left, right| match_ends(&[(xy.clone(), z.clone())], &[(z[0] + left, z[20] + right)],
+                                               &[holds.clone()], &[(0.0, 0.0)], &[(0.05, v)], &prm());
+            let (dz, _, short) = run(0.133512, 0.0);
+            assert!(short > 0.13);
+            let final_z: Vec<_> = z.iter().zip(&dz[0]).map(|(h, d)| h + d).collect();
+            for j in 1..20 {
+                let g = |i| (final_z[i + 1] - final_z[i]) / (x[i + 1] - x[i]);
+                let a = 2.0 * (g(j) - g(j - 1)) * v * v / (x[j + 1] - x[j - 1]);
+                assert!(absf(a) <= prm().ride_a + 1e-8, "{a}");
+            }
+            if holds.is_empty() {
+                let (dz, _, short) = run(0.3, 0.3);
+                assert!(short < 1e-10 && dz[0].iter().all(|d| absf(*d - 0.3) < 1e-10));
+            }
+        }
+    }
+
+    #[test]
+    fn both_ends_share_the_curvature_at_one_held_sample() {
+        let part = ((0..=20).map(|i| [i as f64, 0.0]).collect(), vec![0.0; 21]);
+        let (dz, _, _) = match_ends(&[part], &[(1.0, 1.0)], &[vec![10.0]],
+                                    &[(0.0, 0.0)], &[(0.1, 25.0)], &prm());
+        assert_eq!(dz[0][10], 0.0);
+        assert!(dz[0][0] > 0.0 && dz[0][20] > 0.0);
+        assert!(dz[0].windows(3).all(|p| absf(p[0] - 2.0*p[1] + p[2]) * 625.0 <= 1.962 + 1e-9));
     }
 
     #[test]

@@ -894,6 +894,15 @@ class BuildTileTest(unittest.TestCase):
                       flags=[(0, "is_bridge", 0.2, 0.3), (0, "is_tunnel", 0.3, 0.8)])
         self.assertEqual([k for _, _, k in roads.level_ranges(f2, 0)], ["tunnel", "bridge", "tunnel"])
 
+    def test_structures_keep_posted_speeds_without_ground_specs(self):
+        f = features([[(0, 0), (200, 0)], [(0, 40), (200, 40)], [(0, 80), (200, 80)]],
+                     ["motorway"] * 3, flags=[(0, "is_bridge"), (1, "is_tunnel"), (2, "is_bridge")])
+        f.rules["max_speed_kmh"] = rules([(0, 120.)], "float")
+        f.attrs["osm_maxspeed"] = np.array([80., 100., np.nan])
+        self.assertEqual(roads.bridge_specs(f)[0].kmh, 120.)
+        self.assertEqual(roads.tunnel_specs(f)[1].kmh, 100.)
+        self.assertIsNone(roads.bridge_specs(f)[2].kmh)
+
     def test_partial_bridge_kept_and_decked(self):
         # 400 m street; level 1 on 40-60 % of it (a bridge in the middle): ground parts drawn, the
         # bridge part a deck between the two abutments' heights (the ground slopes 5 % east)
