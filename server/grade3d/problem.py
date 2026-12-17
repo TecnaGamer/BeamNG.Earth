@@ -8,6 +8,9 @@ and the clearances), every coupling a constraint.
   carriageway (the lower's samples within the upper's half width and CLEAR_PAD_M of the crossing, across the angle they
   cross at) and the upper over the lower's (over). A road crossing over itself (a car park's helix, #226) is held over
   its other pass where they stand over each other, never over a stretch of itself just before or after the crossing.
+  A road on the ground under it (not a structure's approach: samples.approaches) keeps its ground there: its chain's
+  "road" samples, held by solve's "under" rows (AGENTS.md 3: it is not dug under its ground to make room for another
+  structure; the upper's approaches rise from their landings instead, AGENTS.md 5; the coordinator, #716).
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
 - Two roads on the ground that overlap, or that run side by side into a join with no room for a wall between their lanes,
@@ -168,6 +171,9 @@ def pose(network, samples, laws):
     from . import curves
     chains = []
     ground = np.array([m.kind in ("ground", "rail") for m in network.members])
+    road = np.array([m.kind == "ground" for m in network.members])
+    from . import samples as _samples
+    approach = _samples.approaches(network, samples)
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
         ch["way"] = of_way[samples.member[samples.of(p)]]
@@ -175,14 +181,21 @@ def pose(network, samples, laws):
             ch["R"] = np.zeros(len(ch["t"]))
             ch["drive"] = np.zeros(len(ch["t"]))
         ch["ground"] = ground[samples.member[samples.of(p)]]
+        # (a road on the ground, not on a structure's approach: under another's clearance it keeps its ground, solve's
+        # "under" rows, #716)
+        ch["road"] = road[samples.member[samples.of(p)]] & ~approach[samples.of(p)]
         ch["starts"] = np.asarray(network.paths[p].start[1:], np.float64)
-        ch["curve"] = curves.Curve(curves.knots_of(network, samples, p, ch["t"]))
-        # (the terrain's own curve: fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's
-        # stretch between is the line between, and a path with no such ground is fitted to its terrain whole)
-        on = np.asarray(ch["w"]) > 0
-        on = on if on.any() else np.ones(len(on), bool)
-        ch["tau"] = curves.fit(ch["curve"], ch["s"][on], ch["t"][on], smooth=TAU_SMOOTH)
         chains.append(ch)
+    for ch, knots in zip(chains, curves.knots_all(network, samples, range(len(chains)), [ch["t"] for ch in chains])):
+        ch["curve"] = curves.Curve(knots)
+    # (the terrain's own curve: fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's
+    # stretch between is the line between, and a path with no such ground is fitted to its terrain whole)
+    on = [np.asarray(ch["w"]) > 0 for ch in chains]
+    on = [o if o.any() else np.ones(len(o), bool) for o in on]
+    taus = curves.fit_all([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)],
+                          [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
+    for ch, tau in zip(chains, taus):
+        ch["tau"] = tau
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 
     def add(c, why):
@@ -257,10 +270,20 @@ def pavement(network, samples, clears, add, chains):
                 continue
             posed.add(key)
         ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
-        if d <= la + lb:        # (one surface, banked within the grading limit: grading.BANK_E_MAX across the lines' distance)
-            lean = SHARED_EPS_M + _grading.BANK_E_MAX * d
-        else:                   # (side by side, their lanes apart: the strip between them lies as the terrain does)
+        v = lean(d, la, lb)
+        if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
             hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
-            lean = max(SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb), hill)
-        add((pa, ia, pb, jb, "lean", lean, float(t)), ("ground", c))
+            v = max(v, hill)
+        add((pa, ia, pb, jb, "lean", v, float(t)), ("ground", c))
+
+
+def lean(d, la, lb):
+    """m: how far apart in height two roads of one pavement (samples.shared) stand, their lines d m apart, their lanes'
+    half widths la and lb, before their terrain: where their carriageways overlap one surface, banked within the grading
+    limit (SHARED_EPS_M plus grading.BANK_E_MAX across the lines' distance); side by side, their lanes apart, the strip
+    between them leaning JUNCTION_GRADE at most. The pavement's rows add the terrain's own difference to the second
+    (pavement); layers.Reach reads it as the tie's climb (samples.ties)."""
+    if d <= la + lb:
+        return SHARED_EPS_M + _grading.BANK_E_MAX * d
+    return SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb)
 

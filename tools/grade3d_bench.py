@@ -199,7 +199,7 @@ def main(argv=None):
         if a.check:
             bad = {k: v for k, v in got.items() if k in ("grade_excess_max", "curve_excess_max", "drive_excess_max",
                                                          "join_gap_max", "grade_gap_max", "clear_short_max", "lean_excess_max",
-                                                         "floor_short_max") and v > 0.01}
+                                                         "floor_short_max", "under_short_max") and v > 0.01}
             print("check", "FAILED %s" % bad if bad else "ok: every hard row held to 1 cm")
             if bad:
                 raise SystemExit(1)

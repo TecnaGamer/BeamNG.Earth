@@ -129,3 +129,21 @@ def test_breakpoints_nearer_than_8_m_are_one_and_a_short_path_is_one_segment():
     np.testing.assert_allclose(curves._merge(np.array([996.0, 4.0]), 1000.0), [0.0, 1000.0])
     net, sm = _paths([_m("a", _line(0, 0, 6, 0, 3))])
     np.testing.assert_allclose(curves.knots_of(net, sm, 0, np.zeros(len(sm))), [0.0, 6.0])
+
+
+def test_a_lone_station_gives_a_level_road_and_an_unreached_stretch_a_straight_one():
+    c = curves.Curve(KNOTS)
+    np.testing.assert_allclose(curves.fit(c, [10.0], [4.0]), np.full(c.n_control, 4.0), atol=1e-9)
+    s = np.array([0.0, 5.0, c.length - 5.0, c.length])
+    coef = curves.fit(c, s, [1.0, 1.0, 9.0, 9.0])
+    np.testing.assert_allclose(np.diff(coef, 2)[3:-3], 0.0, atol=1e-6)
+
+
+def test_the_paths_of_a_call_are_fitted_as_each_alone():
+    a, b = curves.Curve(KNOTS), curves.Curve([0.0, 40.0, 120.0])
+    sa, sb = np.linspace(0.0, a.length, 50), np.linspace(0.0, 120.0, 30)
+    ta, tb = 3.0 + 0.01 * sa, 7.0 - 0.02 * sb + 0.5 * np.sin(sb / 9.0)
+    got = curves.fit_all([a, b], [sa, sb], [ta, tb], smooth=1e-3)
+    np.testing.assert_allclose(got[0], curves.fit(a, sa, ta, 1e-3), atol=1e-9)
+    np.testing.assert_allclose(got[1], curves.fit(b, sb, tb, 1e-3), atol=1e-9)
+    np.testing.assert_allclose(curves.fit_all([curves.Curve([0.0, 0.0])], [[0.0]], [[6.0]]), [[6.0]])
