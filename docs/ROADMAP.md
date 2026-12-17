@@ -102,6 +102,7 @@ whatever order tiles loaded, after any number of rebases, on any machine.
 13. **Outdriving the loading over 100 mph** on Chicago highways; choppy in dense woods.
 14. **Quality presets** (Steam Deck, low-end PCs).
 15. **Multiplayer (BeamMP)**: asked by five or more players; big, later.
+16. **Old distant ground tiles may pile up while driving far (accepted for now, user 2026-12-17).** After a rebase the previous anchor's coarse tiles stay drawn until the new anchor's own tiles replace them; the mod cannot always tell that a replacement is already live, because the server counts a tile as shown when it sends it. Measured on the Linux PC (PROBE 7c, 7d; see tq 560): about +100 old tiles per 9 km switch while moving (up to ~1,300 at 12 km), roughly +0.6 ms per frame (+4%, near noise) at ~440 drawn, about 106 MB of tile files held, and they drain at rest. GPU memory was not measured. Two mod-only fixes (re-asking orphan globals, retiring tiles covered by a global tile) failed Codex review; the real fix is the server acknowledging shown tiles (protocol change, design only, not started). Revisit if players report slowdowns or memory growth on long drives.
 Not possible / out of scope: a repo-only version (GeForce Now; the mod needs its server), Windows 7.
 
 ### Performance and loading
