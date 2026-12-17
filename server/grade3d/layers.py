@@ -33,7 +33,10 @@ the map does not put one path over the other there:
   from where they meet (Vienna's Suedtiroler Platz); La Defense's service tunnel starting at a node of the road
   whose 1.2 m junction piece it passes 5.25 m under 9 m on, the two joined through that road alone. Was: within
   20 m of a path's end and joined to each other directly within 40 m along both: each of these left its block with
-  no answer (#135)."""
+  no answer (#135). Two carriageways the solve holds as one pavement are one road for this too (samples.ties, the
+  coordinator's ruling on #714): Marseille's trunk, its two carriageways 3 m apart one surface, was asked 5.85 m over a
+  service tunnel leaving the other carriageway's node 10 m away, and its block had no answer. Samples re-lay each
+  clearance with those ties once it has them (samples.sample)."""
 import heapq
 from dataclasses import dataclass
 
@@ -149,11 +152,11 @@ def _near_open_end(network, i, s):
     return any(abs(sp - se) <= NEAR_END_M for se in network.open_ends.get(p, ()))
 
 
-def _grade(m):
-    """(out of a city, in one): the steepest grade the laws hold member m to (a track's by its city, laws.cities; a
-    road's either way)."""
+def _law(m):
+    """(out of a city, in one): the law the laws hold member m to (laws.law_of: grade, vertical curve radius, km/h, drive
+    radius; a track's by its city, laws.cities; a road's either way)."""
     from . import laws
-    return laws.law_of(m, False)[0], laws.law_of(m, True)[0]
+    return laws.law_of(m, False), laws.law_of(m, True)
 
 
 class Reach:
@@ -165,11 +168,15 @@ class Reach:
     4.7 m at the tracks' 2.5 %; a rail deck branching off another, held 7.83 m under it from 112 m past their switch,
     where they part that far from 157 m). A path's joins with itself count (a loop coming back onto the path: Perth's
     Tonkin Highway, one path out over its deck carriageway and back 4.6 km later on its ground one, the two ending on
-    one node, crossing 7 m before it)."""
+    one node, crossing 7 m before it).
 
-    def __init__(self, network):
+    ties: [(path a, s a, path b, s b, climb)]: two places the solve holds within climb of each other besides the map's
+    joins, the one-pavement ties (samples.ties: two carriageways held as one surface are one road for anything joined to
+    either, #714)."""
+
+    def __init__(self, network, ties=()):
         self.net = network
-        self.grades = [[_grade(network.members[i]) for i, _f in path.parts] for path in network.paths]
+        self.laws = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths]
         self.at = {}            # path -> sorted [(s, node)] of its joins
         self.adj = {}           # node -> [(node, height it can climb on the way)]
         ids = {}
@@ -185,6 +192,10 @@ class Reach:
             a, b = node(*network.path_s(i, si)), node(*network.path_s(j, sj))
             self.adj.setdefault(a, []).append((b, 0.0))
             self.adj.setdefault(b, []).append((a, 0.0))
+        for pa, sa, pb, sb, c in ties:
+            a, b = node(pa, sa), node(pb, sb)
+            self.adj.setdefault(a, []).append((b, float(c)))
+            self.adj.setdefault(b, []).append((a, float(c)))
         for p, lst in self.at.items():
             lst.sort()
             for (s0, a), (s1, b) in zip(lst, lst[1:]):
@@ -192,23 +203,60 @@ class Reach:
                 self.adj.setdefault(a, []).append((b, c))
                 self.adj.setdefault(b, []).append((a, c))
 
-    def climb(self, p, s0, s1):
-        """The most path p can climb or fall between arc lengths s0 and s1: their distance times the steepest grade of
-        the members it runs along there, not of one only touching it at an end (#155: Bologna's trench, read at the 11 %
-        of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node where the laws
-        allow 5.02, and a 5.15 m clearance there had no answer). A track's member at its city grade where any of its
-        places there is in a city (laws.city_in), else at its grade outside one."""
+    def _runs(self, p, lo, hi):
+        """[(length, law)] of the members path p runs along between arc lengths lo < hi, in its order, each its length
+        there and its law (laws.law_of: grade, vertical curve radius, km/h, drive radius); not one only touching the
+        stretch at an end (CLIMB_TOL_M). A track's member at its city law where any of its places there is in a city
+        (laws.city_in), else at its law outside one."""
         from . import laws
         path = self.net.paths[p]
+        ends = list(path.start[1:]) + [path.length]
+        out = []
+        for (lo_law, city_law), a, b in zip(self.laws[p], path.start, ends):
+            if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M:
+                law = city_law if city_law != lo_law and laws.city_in(self.net, p, max(a, lo), min(b, hi)) else lo_law
+                out.append((min(b, hi) - max(a, lo), law))
+        return out
+
+    def climb(self, p, s0, s1):
+        """The most path p can climb or fall between arc lengths s0 and s1: each member it runs along there at its own
+        grade along its own length, as the solve holds them; not one only touching it at an end (#155: Bologna's trench,
+        read at the 11 % of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node
+        where the laws allow 5.02, and a 5.15 m clearance there had no answer), nor the steepest member's over the whole
+        stretch: Birmingham's A38(M) carriageway (level 1) and the A5127 it forks from, read as one path round their node,
+        were 60 m of the primary's grade apart, 6.7 m, where 30 m of each at its own part them by 5.8; asked 6.35 m
+        apart there, the block had no answer (#724)."""
         lo, hi = min(s0, s1), max(s0, s1)
         if hi - lo <= 2 * CLIMB_TOL_M:
             return 0.0
-        ends = list(path.start[1:]) + [path.length]
-        g = 0.0
-        for (out, city), a, b in zip(self.grades[p], path.start, ends):
-            if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M:
-                g = max(g, city if city != out and laws.city_in(self.net, p, max(a, lo), min(b, hi)) else out)
-        return (hi - lo) * g
+        return float(sum(length * law[0] for length, law in self._runs(p, lo, hi)))
+
+    def eased(self, p, s0, s1):
+        """The most path p can climb or fall from arc length s0, where it leaves level with the road it goes on from, to
+        s1: its grade grows from none by its vertical curve, 1 / the larger of the member's curve radius and its drive
+        radius (laws.law_of: the solve holds both) per metre, up to the member's grade, and climb() past that. A ramp
+        leaving a street at the street's grade does not climb its grade from its first metre: Shanghai's trunk_link onto
+        the Beiheng elevated, a deck 54 m from where it forks off Tianmu West Road along the road's own line, held 6.35 m
+        over that road there, could climb 6.5 m at its 12 % but 3.6 m on its 400 m drive curve, and its block had no
+        answer (#725)."""
+        lo, hi = min(s0, s1), max(s0, s1)
+        if hi - lo <= 2 * CLIMB_TOL_M:
+            return 0.0
+        runs = self._runs(p, lo, hi)
+        if s1 < s0:
+            runs = runs[::-1]
+        z = q = 0.0
+        for length, (g, rad, _kmh, drive) in runs:
+            r = max(float(rad), float(drive))
+            q = min(q, g)
+            if r <= 0.0 or q >= g:
+                z += length * g
+                q = g
+                continue
+            x = min(length, (g - q) * r)            # (m over which the grade grows to g)
+            z += q * x + x * x / (2.0 * r) + (length - x) * g
+            q = q + x / r
+        return float(z)
 
     def apart(self, p, s, r, t, need):
         """Whether place s of path p and place t of path r can be need (m) apart in height: no route between them

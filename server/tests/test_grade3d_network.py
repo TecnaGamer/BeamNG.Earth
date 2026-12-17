@@ -266,7 +266,11 @@ def test_a_road_shorter_than_the_join_reach_joins_each_neighbour_at_its_own_end(
     net = network.build([passage, aisle, ring])
     got = {frozenset([(str(net.members[i].key), round(si, 1)), (str(net.members[j].key), round(sj, 1))])
            for i, si, j, sj in net.joins}
-    assert got == {frozenset([("aisle", 0.0), ("passage", 0.0)]), frozenset([("aisle", 2.0), ("ring", 20.0)])}
+    # (the aisle's start is where the passage ends: they are one road, the join inside its path not listed; its end is on the
+    # ring's middle, a T. A member shorter than the reach had both its ends read as its start: its start kept busy by the
+    # ring's T, the passage not chained to it, #587)
+    assert got == {frozenset([("aisle", 2.0), ("ring", 20.0)])}
+    assert sorted(sorted(p) for p in _paths(net)) == [["aisle", "passage"], ["ring"]]
     # (and the passage's portal, opening onto the aisle 2 m from the ring, is not held under the ring)
     assert _cleared(net) == []
 
@@ -401,12 +405,50 @@ def test_a_footbridge_over_a_road_is_in_the_network_and_its_crossing_is_listed()
     assert {str(net.members[i].key), str(net.members[j].key)} == {"a", "f"} and abs(q[0] - 30.0) < 1e-6
 
 
+def test_a_way_on_foot_on_the_ground_is_not_in_the_solve_and_is_not_the_roads_end():
+    # (a footway on the ground lies on its terrain: not a member. A footbridge landing at a road's node is a member of its own
+    # path and does not split the road there)
+    ms = [_m("w", _line(0, 0, 100, 0)), _m("e", _line(100, 0, 200, 0)), _foot("ground_foot", _line(0, 10, 100, 10)),
+          _foot("bridge", _line(100, 0, 100, 60), "deck", 1.0)]
+    net = network.build(ms)
+    assert sorted(str(m.key) for m in net.members) == ["bridge", "e", "w"]
+    assert sorted(sorted(p) for p in _paths(net)) == [["bridge"], ["e", "w"]]
+    assert network.is_foot("footway") and not network.is_foot("track") and not network.is_foot("service")
+    assert network.census(net)["ends"]["foot way's end"] == 2
+
+
+def test_a_loop_of_a_short_piece_and_a_long_one_is_one_closed_path():
+    # (Yokohama's service-road loop: a 2.06 m piece and a 34.7 m arc meeting end to end at both ends, the arc's own ends 2.06 m
+    # apart, within reach of each other: the short piece's end read as its start, three ends in one group, two paths)
+    def mm(key, line, at):
+        return Member(key, np.asarray(line, np.float64), "ground", "service", None, 0.0, 2.5, None,
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=2.5)
+    piece = mm("piece", [[2.0, 0.0], [0.0, 0.0]], [("a", 2.0, 0.0), ("b", 0.0, 0.0)])
+    arc = mm("arc", [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, -5.0], [2.0, -5.0], [2.0, 0.0]],
+             [("b", 0.0, 0.0), ("a", 2.0, 0.0)])
+    net = network.build([piece, arc])
+    (p,), = [net.paths]
+    assert p.closed and sorted(str(net.members[i].key) for i in p.members()) == ["arc", "piece"]
+
+
 def test_a_four_way_node_ends_its_paths_but_the_straight_through_pair():
     ms = [_m("w", _line(0, 0, 100, 0)), _m("e", _line(100, 0, 200, 0)), _m("n", _line(100, 0, 100, 100)),
           _m("s", _line(100, 0, 100, -100))]
     net = network.build(ms)
     assert sorted(sorted(p) for p in _paths(net)) == [["e", "w"], ["n"], ["s"]]
     assert network.census(net)["ends"]["fork or merge"] == 2     # (n and s end there; w and e go through)
+
+
+def test_two_ways_meeting_past_the_box_read_are_not_chained():
+    # (#724, Birmingham: the A38(M) and the A5127 fork at a node 110 m past the block's read, the way coming into the
+    # node not read. Two ends seen there are not the node's in the map: the two diverging ways were one path turning
+    # back on itself. Read with the node inside the box, they chain as before)
+    ms = [_m("a", _line(0, 0, 300, 0)), _m("b", _line(300, 0, 0, 20))]
+    out = (np.array([-50.0, -50.0]), np.array([200.0, 50.0]))
+    assert sorted(_paths(network.build(ms, box=out))) == [["a"], ["b"]]
+    linenet.reset()
+    inside = (np.array([-50.0, -50.0]), np.array([350.0, 50.0]))
+    assert [sorted(p) for p in _paths(network.build(ms, box=inside))] == [["a", "b"]]
 
 
 def test_the_census_names_why_each_path_ends():
@@ -421,3 +463,43 @@ def test_the_census_names_why_each_path_ends():
     assert c["ends"]["block edge"] == 3 and c["ends"]["dead end"] == 3 and c["ends"]["unexplained"] == 0
     assert sum(c["ends"].values()) == 2 * 5
     assert c["short"] == {"count": 0, "metres": 0.0}
+
+
+def _east_of_zero(xy):
+    # (two map cells, split by the line x = 0)
+    return (np.asarray(xy)[:, 0] >= 0.0).astype(np.int64)
+
+
+def test_a_road_on_the_ground_is_cut_where_it_crosses_a_cells_edge_with_nothing_near_and_joined_there():
+    # (the cut is a join, not a chain: two paths, one height and one grade at it; the solve's cell owns the paths whose
+    # middle it holds, so no path is solved twice)
+    ms = [_m("a", _line(-400, 0, 400, 0, 81))]
+    net = network.build(ms, cell_of=_east_of_zero)
+    assert len(net.paths) == 2 and len(net.members) == 2
+    assert all(abs(p.length - 400.0) <= network.DENSE_M for p in net.paths)      # (at the step of the dense line it is read by)
+    (i, _si, j, _sj), = net.joins
+    assert {net.members[i].key[-2], net.members[j].key[-2]} == {"cell"}
+    assert len(network.build(ms).paths) == 1                    # (no cells: no cut)
+
+
+def test_a_road_with_a_join_or_a_crossing_near_a_cells_edge_is_not_cut_there():
+    lead = network.lead_m(_m("a", _line(0, 0, 1, 0)))
+    assert lead > 20.0
+    near = [_m("a", _line(-400, 0, 400, 0, 81)), _m("t", _line(lead / 2.0, 0, lead / 2.0, 80, 5))]      # (a T within the lead)
+    assert len(network.build(near, cell_of=_east_of_zero).members) == 2
+    far = [_m("a", _line(-400, 0, 400, 0, 81)), _m("t", _line(3 * lead, 0, 3 * lead, 80, 5))]
+    assert len(network.build(far, cell_of=_east_of_zero).members) == 3
+
+
+def test_a_structure_is_cut_at_a_cells_edge_by_the_same_rule_with_its_own_ends_near():
+    lead = network.lead_m(_m("d", _line(0, 0, 1, 0), "deck", level=1))
+    long_deck = [_m("a", _line(-900, 0, -700, 0)), _m("d", _line(-700, 0, 700, 0, 141), "deck", level=1),
+                 _m("c", _line(700, 0, 900, 0))]
+    assert 700 > lead
+    net = network.build(long_deck, cell_of=_east_of_zero)
+    assert len(net.members) == 4 and len(net.paths) == 2           # (the span is cut at x = 0; the cut is a join, not a chain)
+    short_deck = [_m("a", _line(-300, 0, -40, 0)), _m("d", _line(-40, 0, 40, 0, 9), "deck", level=1),
+                  _m("c", _line(40, 0, 300, 0))]
+    assert lead > 40                                               # (the edge is within the lead of both landings)
+    net = network.build(short_deck, cell_of=_east_of_zero)
+    assert len(net.members) == 3 and len(net.paths) == 1

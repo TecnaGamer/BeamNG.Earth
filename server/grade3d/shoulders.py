@@ -34,6 +34,8 @@ path further along (a hairpin's other leg), does. Where a height is not known (t
 before.
 
 Left is the left of the piece's own direction (the member's line's), as its points are."""
+import itertools
+
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -224,8 +226,9 @@ def contacts(network, pieces, lids=None):
     for c0 in range(0, len(P), 2048):
         rows = np.arange(c0, min(c0 + 2048, len(P)))
         hits = tree.query_ball_point(P[rows], reach[rows])
-        k = np.repeat(rows, [len(h) for h in hits])
-        j = np.concatenate([np.asarray(h, np.int64) for h in hits]) if len(k) else np.zeros(0, np.int64)
+        n = np.fromiter(map(len, hits), np.int64, len(hits))
+        k = np.repeat(rows, n)
+        j = np.fromiter(itertools.chain.from_iterable(hits), np.int64, int(n.sum()))
         if not len(k):
             continue
         a_, b_ = sa[j], sb[j]
@@ -240,10 +243,32 @@ def contacts(network, pieces, lids=None):
         lid_b = lid[a_] & lid[b_]                               # (the other's segment a lid: both its ends)
         band_b = np.where(lid_b, slab_band[mb], band[mb])
         ground_b = ground[mb] & ~lid_b
+        # (the kd reach is one worst-case radius: a pair the ray cannot meet within the room (near) is dropped before its
+        # ray, by bounds that lose none: the segment within room + the other's lane of the point, and its capsule across
+        # the point's tangent and on the ray's side)
+        wall_b = np.where(ground_p[k] & ground_b, wall, 0.0)
+        room = lane[ma] + band_p[k] + band_b + wall_b
+        e = P[b_] - P[a_]
+        t = np.clip(((P[k] - P[a_]) * e).sum(1) / np.maximum((e * e).sum(1), 1e-12), 0.0, 1.0)
+        d = P[a_] + t[:, None] * e - P[k]
+        lb_ = lane[mb] + 1e-6
+        close = np.hypot(d[:, 0], d[:, 1]) <= room + lb_
+        if not close.all():
+            k, a_, b_, mb, ma = k[close], a_[close], b_[close], mb[close], ma[close]
+            lid_b, band_b, ground_b, wall_b, lb_ = lid_b[close], band_b[close], ground_b[close], wall_b[close], lb_[close]
+            if not len(k):
+                continue
+        ta, tb_ = ((P[a_] - P[k]) * T[k]).sum(1), ((P[b_] - P[k]) * T[k]).sum(1)
+        na, nb2 = ((P[a_] - P[k]) * N[k]).sum(1), ((P[b_] - P[k]) * N[k]).sum(1)
+        across = (np.minimum(ta, tb_) <= lb_) & (np.maximum(ta, tb_) >= -lb_)
         for col, side in ((0, 1.0), (1, -1.0)):
-            u = _ray_capsule(P[k], side * N[k], P[a_], P[b_], lane[mb])
+            ahead = across & ((np.maximum(na, nb2) if side > 0 else -np.minimum(na, nb2)) >= -lb_)
+            u = np.full(len(k), np.inf)
+            if ahead.any():
+                at = np.flatnonzero(ahead)
+                u[at] = _ray_capsule(P[k[at]], side * N[k[at]], P[a_[at]], P[b_[at]], lane[mb[at]])
             gap = u - lane[ma]                                    # (travel edge to travel edge, along the ray)
-            near = gap < band_p[k] + band_b + np.where(ground_p[k] & ground_b, wall, 0.0)
+            near = gap < band_p[k] + band_b + wall_b
             if not near.any():
                 continue
             kk, aa, bb, mm, uu, gg = k[near], a_[near], b_[near], mb[near], u[near], gap[near]
