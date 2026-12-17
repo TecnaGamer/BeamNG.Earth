@@ -8,6 +8,9 @@ and the clearances), every coupling a constraint.
   carriageway (the lower's samples within the upper's half width and CLEAR_PAD_M of the crossing, across the angle they
   cross at) and the upper over the lower's (over). A road crossing over itself (a car park's helix, #226) is held over
   its other pass where they stand over each other, never over a stretch of itself just before or after the crossing.
+  A road on the ground under it (not a structure's approach: samples.approaches) keeps its ground there: its chain's
+  "road" samples, held by solve's "under" rows (AGENTS.md 3: it is not dug under its ground to make room for another
+  structure; the upper's approaches rise from their landings instead, AGENTS.md 5; the coordinator, #716).
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
 - Two roads on the ground that overlap, or that run side by side into a join with no room for a wall between their lanes,
@@ -168,6 +171,9 @@ def pose(network, samples, laws):
     from . import curves
     chains = []
     ground = np.array([m.kind in ("ground", "rail") for m in network.members])
+    road = np.array([m.kind == "ground" for m in network.members])
+    from . import samples as _samples
+    approach = _samples.approaches(network, samples)
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
         ch["way"] = of_way[samples.member[samples.of(p)]]
@@ -175,6 +181,9 @@ def pose(network, samples, laws):
             ch["R"] = np.zeros(len(ch["t"]))
             ch["drive"] = np.zeros(len(ch["t"]))
         ch["ground"] = ground[samples.member[samples.of(p)]]
+        # (a road on the ground, not on a structure's approach: under another's clearance it keeps its ground, solve's
+        # "under" rows, #716)
+        ch["road"] = road[samples.member[samples.of(p)]] & ~approach[samples.of(p)]
         ch["starts"] = np.asarray(network.paths[p].start[1:], np.float64)
         chains.append(ch)
     for ch, knots in zip(chains, curves.knots_all(network, samples, range(len(chains)), [ch["t"] for ch in chains])):

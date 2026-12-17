@@ -16,7 +16,9 @@ them as z = B c). Rows are written only where something happens:
 - a grade law: every control coefficient of the grade at most its span's law (curves.grade_rows: the grade lies between
   them, so the whole curve holds it); a vertical curve law and a major road's drive law: |z''| at every breakpoint (z''
   is linear between them) at most 1 / R, 1 / the drive radius;
-- a sea floor: a sample by the sea never under it.
+- a sea floor: a sample by the sea never under it;
+- a road on the ground under another's clearance (problem's "road"): never under its ground's curve tau by more than
+  FIT_TOL_M there; the upper makes the room (AGENTS.md 3 and 5, #716).
 The earthwork is linear in depth, per control height: w_k |c_k - tau_k|, tau the control heights of the curve that fits
 the terrain, w_k the metres of path, times the carriageway's width, times (speed / REF)^2 that its basis function
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
@@ -353,6 +355,21 @@ def _clears(couplings, why, ab, s, pid):
     return sorted(keep)
 
 
+def _under(chains, couplings):
+    """{chain: (k,) its samples}: the lower samples of every clearance's pairs ("ge") that are a road on the ground (the
+    chain's "road", problem.pose): each held at its ground's curve (tau) less FIT_TOL_M at least, the clearance made by
+    the upper (AGENTS.md 3 and 5, #716)."""
+    out = {}
+    for c in couplings:
+        if c[4] != "ge":
+            continue
+        road = chains[c[2]].get("road")
+        i = c[3] % len(chains[c[2]]["t"])
+        if road is not None and bool(road[i]):
+            out.setdefault(c[2], set()).add(i)
+    return {p: np.array(sorted(v), np.int64) for p, v in out.items()}
+
+
 def _portals(chains, wm):
     """[(chain p, station, the approach road's line there, W_PORTAL x its earthwork weight per m)]: each end of a tunnel
     (chain "tube") whose other side is a road on the ground whose earthwork costs something: the station of the member
@@ -499,6 +516,8 @@ def program(problem):
     if ge:
         g = np.asarray(ge)
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
+    for p, idx in _under(chains, couplings).items():
+        rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
     lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
     for k, c in enumerate(couplings):
         if c[4] == "lean":
@@ -573,6 +592,7 @@ def _named(chains, couplings, why, names, core):
             law = ("grade %.3f" % float(np.min(c["glim"]))) if g[0] == "grade" else \
                 ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
                 ("sea floor") if g[0] == "floor" else \
+                ("its ground under another's clearance") if g[0] == "under" else \
                 ("drive %.2f g over a %.0f m chord (%.0f m)" % (_laws.DRIVE_LIFT_G, 2 * _laws.DRIVE_CHORD_M,
                                                                float(np.max(c["drive"]))))
             out.append("%s of [%s], (%.1f, %.1f) to (%.1f, %.1f)" % (law, names[g[1]], xy[0, 0], xy[0, 1], xy[-1, 0],
@@ -723,7 +743,8 @@ def measure(problem, sol):
     """{earthwork (the cost), moved_mean, moved_p99, moved_max (m off the terrain where that costs), grade_excess_max (the
     curves read every metre), curve_excess_max, drive_excess_max (1 / m of z'' at the breakpoints past the laws),
     join_gap_max (m), grade_gap_max (a road going on into another), clear_short_max (m; every pair of every clearance, not
-    the stations the rows hold), clear_short_count (more than 0.05 m), floor_short_max (m under a sample's floor)}."""
+    the stations the rows hold), clear_short_count (more than 0.05 m), floor_short_max (m under a sample's floor),
+    under_short_max (m a road on the ground under another's clearance is under its ground, past FIT_TOL_M: _under)}."""
     chains = problem.chains
     off = np.r_[0, np.cumsum([len(c["t"]) for c in chains])].astype(np.int64)
     coff = np.r_[0, np.cumsum([c["curve"].n_control for c in chains])].astype(np.int64)
@@ -779,7 +800,13 @@ def measure(problem, sol):
             sh = max(0.0, c[5] - v)
             short = max(short, sh)
             n_short += sh > 0.05
+    under = 0.0
+    for p, idx in _under(chains, problem.couplings).items():
+        c = chains[p]
+        ground_at = _curves.basis(c["curve"], np.asarray(c["s"], np.float64)[idx]) @ np.asarray(c["tau"], np.float64)
+        under = max(under, float(np.max(ground_at - _curves.FIT_TOL_M - z[off[p] + idx], initial=0.0)))
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
                 drive_excess_max=max(dx), join_gap_max=gap, grade_gap_max=ggap, clear_short_max=short,
-                clear_short_count=n_short, floor_short_max=sunk, lean_excess_max=max(0.0, lean_x))
+                clear_short_count=n_short, floor_short_max=sunk, lean_excess_max=max(0.0, lean_x),
+                under_short_max=under)

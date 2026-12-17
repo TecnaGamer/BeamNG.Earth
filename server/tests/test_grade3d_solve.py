@@ -478,15 +478,26 @@ def _helix():
 
 def _sea_crossing(ground, planner=None):
     # (a motorway's short deck over a residential street, both on flat ground at the given height, the deck's ends at
-    # junctions whose other motorways hold it: it cannot rise, so the street dips under it where it can. AGENTS.md 3: "a
-    # road that is neither an overpass nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted
-    # off it, to make room for another structure": a deck that can rise takes the clearance (laws.yields, #487); the
-    # floor is tested where it truly cannot. The sea 20 m east of the street unless planner says where the water is)
+    # junctions with other motorways. AGENTS.md 3: "a road that is neither an overpass nor a tunnel stays at ground level
+    # ... it is not dug under its ground, nor lifted off it, to make room for another structure": the street keeps its
+    # ground and the deck rises, its junctions' motorways with it (solve's "under" rows; the coordinator, #716: these
+    # tests once had the street dip under it). The sea 20 m east of the street unless planner says where the water is)
     h = SEA_DECK_M / 2.0
     ms = [_m("w", _line(-400, 0, -h, 0), cls="motorway"), _m("deck", _line(-h, 0, h, 0, 7), "deck", "motorway", 1.0),
           _m("e", _line(h, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential"),
           _m("w2", _line(-h, 0, -250, -220), cls="motorway"), _m("e2", _line(h, 0, 250, 220), cls="motorway")]
     return ms, _run(ms, lambda xy: np.full(len(xy), ground), _water_east_of(20.0) if planner is None else planner)
+
+
+def _street_keeps_its_ground(ms, net, sm, sol, got, ground):
+    """The street under _sea_crossing's deck on its ground (to the fit's tolerance), the deck over it by its need."""
+    from grade3d import curves
+    _held(got)
+    assert got["under_short_max"] < 1e-6, got
+    street = _z(net, sm, sol, "street", y=0.0)
+    assert street >= ground - curves.FIT_TOL_M - 1e-6, street
+    need = gsh.headroom(ms[3]) + gsh.deck_depth(SEA_DECK_M)
+    assert _z(net, sm, sol, "deck", x=0.0) - street >= need - 1e-5
 
 
 def test_a_road_crossing_over_itself_is_held_over_its_other_pass_not_over_its_own_stretch():
@@ -536,14 +547,10 @@ SEA_DECK_M = 60.0       # m: the held deck's length in _sea_crossing
 def test_a_road_away_from_the_sea_has_no_floor():
     # (seatiles splits the tiles away from a road dug under the sea that has no sea within LOW_ROAD_SHORE_M: no water
     # over it, so no floor; nor by a basin over the sea: Boston's Charles behind its dam, the Storrow Drive links)
-    import grading
-    import seatiles
-    floor = seatiles.SEA_E + grading.UNDER_SEA_M
     for planner in (_water_east_of(300.0), _water_east_of(20.0, level=2.0)):
-        _ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(1.5, planner)
-        _held(got)
+        ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(1.5, planner)
         assert np.all(np.isneginf(lw.lo[sm.of(net.at[3][0])])), "no floor under the street"
-        assert _z(net, sm, sol, "street", y=0.0) < floor - 1.0, "the street dips under the deck as anywhere inland"
+        _street_keeps_its_ground(ms, net, sm, sol, got, 1.5)
 
 
 def test_a_road_on_dry_ground_by_the_sea_is_never_dug_under_its_surface():
@@ -553,16 +560,32 @@ def test_a_road_on_dry_ground_by_the_sea_is_never_dug_under_its_surface():
     floor = seatiles.SEA_E + grading.UNDER_SEA_M
     ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(1.5)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    _held(got)
     assert got["floor_short_max"] < 1e-6, got
     street = sol.z[sm.of(net.at[3][0])]
     assert street.min() >= floor - 1e-6, street.min()
-    need = gsh.headroom(ms[3]) + gsh.deck_depth(SEA_DECK_M)
-    assert _z(net, sm, sol, "deck", x=0.0) - _z(net, sm, sol, "street", y=0.0) >= need - 1e-5
-    # (the street dips as far as its floor; the deck makes the rest)
-    assert abs(_z(net, sm, sol, "street", y=0.0) - floor) < 1e-2
+    _street_keeps_its_ground(ms, net, sm, sol, got, 1.5)
     lo = lw.lo[sm.of(net.at[3][0])]
     assert np.allclose(lo, floor)
+
+
+def test_a_crest_by_the_sea_is_cut_by_its_laws_no_deeper_than_its_floor():
+    # (the floor's own case, #716: a primary's drive law cuts a 1.5 m spike of its ground on land at the sea's level;
+    # inland the cut goes 0.3 m and more under where the floor would be, by the sea the crest is held at the floor)
+    import grading
+    import seatiles
+    floor = seatiles.SEA_E + grading.UNDER_SEA_M
+    spike = lambda xy: 1.5 * np.maximum(0.0, 1.0 - np.abs(np.asarray(xy, np.float64)[:, 1]) / 10.0)
+    top = {}
+    for name, planner in (("sea", _water_east_of(20.0)), ("inland", _water_east_of(300.0))):
+        linenet.reset()
+        ms = [_m("road", _line(0, -300, 0, 300, 151), cls="primary", kmh=90)]
+        net, sm, lw, _pr, sol, got = _run(ms, spike, planner)
+        assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+        _held(got)
+        assert got["floor_short_max"] < 1e-6, got
+        top[name] = _z(net, sm, sol, "road", y=0.0)
+    assert top["inland"] < floor - 0.3, top
+    assert floor - 1e-6 <= top["sea"] < floor + 0.05, top
 
 
 def test_a_road_on_ground_under_its_floor_is_not_lowered_and_a_polder_s_dips():
@@ -571,15 +594,15 @@ def test_a_road_on_ground_under_its_floor_is_not_lowered_and_a_polder_s_dips():
     floor = seatiles.SEA_E + grading.UNDER_SEA_M
     # (a bank under the floor, over a polder's: the road keeps its ground, it is not lowered)
     bank = (grading.UNDER_POLDER_M + floor) / 2
-    _ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(bank)
+    ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(bank)
     _held(got)
     assert _z(net, sm, sol, "street", y=0.0) >= bank - 1e-6
     assert np.allclose(lw.lo[sm.of(net.at[3][0])], bank)
-    # (a polder behind its dikes: no floor, the street dips under the deck as anywhere inland)
-    _ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(grading.UNDER_POLDER_M - 3.0)
-    _held(got)
+    # (a polder behind its dikes: no floor, the street keeps its ground under the deck as anywhere inland)
+    polder = grading.UNDER_POLDER_M - 3.0
+    ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(polder)
     assert np.all(np.isneginf(lw.lo[sm.of(net.at[3][0])]))
-    assert _z(net, sm, sol, "street", y=0.0) < grading.UNDER_POLDER_M - 3.0 - 0.5
+    _street_keeps_its_ground(ms, net, sm, sol, got, polder)
 
 
 def test_a_railway_over_a_road_on_the_ground_takes_the_clearance_the_road_keeps_its_ground():
@@ -639,6 +662,25 @@ def test_a_deck_over_a_road_it_crosses_clears_it_and_the_road_stays_on_its_groun
     assert np.abs(under - 10.0).max() < 0.05, np.abs(under - 10.0).max()
     need = gsh.headroom(ms[3]) + gsh.deck_depth(200.0)
     assert _z(net, sm, sol, "deck", x=0.0) - _z(net, sm, sol, "under", y=0.0) >= need - 1e-5
+
+
+def test_a_street_under_a_motorway_deck_near_its_landing_keeps_its_ground_the_deck_rises():
+    # (#716: Popoli's A25 deck climbs 6 % from where OSM lands it; the four local streets under it, cheaper to dig than
+    # the wide fast motorway's approaches to fill, were dug 4-6.5 m (6.0 m here). AGENTS.md 3: a road on the ground is
+    # not dug under its ground for another structure; 5: the deck and its approaches rise from their landings instead.
+    # The rows are lower bounds alone: lifting every height together holds them, so they never leave a block with no
+    # answer)
+    ms = [_m("w", _line(-600, 0, -40, 0, 57), cls="motorway"),
+          _m("deck", _line(-40, 0, 100, 0, 15), "deck", cls="motorway", level=1.0),
+          _m("e", _line(100, 0, 600, 0, 51), cls="motorway"), _m("street", _line(30, -300, 30, 300, 61), cls="residential")]
+    hill = lambda xy: 10.0 + 0.06 * xy[:, 0]
+    net, sm, _lw, pr, sol, got = _run(ms, hill)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    assert got["under_short_max"] < 1e-5, got
+    assert _z(net, sm, sol, "street", y=0.0) >= 10.0 + 0.06 * 30.0 - 0.05, _z(net, sm, sol, "street", y=0.0)
+    need = [c for c in pr.couplings if c[4] == "ge"][0][5]
+    assert _z(net, sm, sol, "deck", x=30.0) - _z(net, sm, sol, "street", y=0.0) >= need - 1e-5
 
 
 def test_a_ramp_leaving_a_road_has_one_height_and_one_grade_at_the_gore():
