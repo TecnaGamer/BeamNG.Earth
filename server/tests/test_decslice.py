@@ -1021,7 +1021,19 @@ class ReviewR1Test(unittest.TestCase):
             for total in (63, 64):
                 with self.subTest(case=name, nodes=total):
                     nodes = P2_NODES[name]
-                    self.assertEqual(outcome(CELL, nodes + fillers(total - len(nodes))), P2_GOLD[(name, total)])
+                    want = P2_GOLD[(name, total)]
+                    if NEED and (name, total) in P2_NARROWED:
+                        self.assertNotEqual(P2_NARROWED[(name, total)], want)   # (a difference, stated)
+                        want = P2_NARROWED[(name, total)]
+                    self.assertEqual(outcome(CELL, nodes + fillers(total - len(nodes))), want)
+
+
+# The port's DOCUMENTED narrowing (decslice_core.rs MAX_DEPTH 900; PORT-REPORT "Review r2"): a node KEPT in the cell
+# whose data nests past 900 raises RecursionError, where the base Python wrote it (its limit is its C stack's: tens of
+# thousands deep on Linux, less on a Windows thread, so no exact limit exists to copy). Shard nodes are
+# [id, lon, lat, flat tags] (3 deep) as the weekly builders write them; only a corrupt or forged shard reaches this.
+# Every other case (an unread deep node, 850 deep, the error order) is the base's own.
+P2_NARROWED = {("deep_in_then_badcoord", 64): "RecursionError"}
 
 
 if __name__ == "__main__":
