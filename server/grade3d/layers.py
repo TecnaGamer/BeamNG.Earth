@@ -219,14 +219,17 @@ class Reach:
         return out
 
     def climb(self, p, s0, s1):
-        """The most path p can climb or fall between arc lengths s0 and s1: their distance times the steepest grade of
-        the members it runs along there, not of one only touching it at an end (#155: Bologna's trench, read at the 11 %
-        of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node where the laws
-        allow 5.02, and a 5.15 m clearance there had no answer)."""
+        """The most path p can climb or fall between arc lengths s0 and s1: each member it runs along there at its own
+        grade along its own length, as the solve holds them; not one only touching it at an end (#155: Bologna's trench,
+        read at the 11 % of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node
+        where the laws allow 5.02, and a 5.15 m clearance there had no answer), nor the steepest member's over the whole
+        stretch: Birmingham's A38(M) carriageway (level 1) and the A5127 it forks from, read as one path round their node,
+        were 60 m of the primary's grade apart, 6.7 m, where 30 m of each at its own part them by 5.8; asked 6.35 m
+        apart there, the block had no answer (#724)."""
         lo, hi = min(s0, s1), max(s0, s1)
         if hi - lo <= 2 * CLIMB_TOL_M:
             return 0.0
-        return (hi - lo) * max((law[0] for _length, law in self._runs(p, lo, hi)), default=0.0)
+        return float(sum(length * law[0] for length, law in self._runs(p, lo, hi)))
 
     def eased(self, p, s0, s1):
         """The most path p can climb or fall from arc length s0, where it leaves level with the road it goes on from, to
