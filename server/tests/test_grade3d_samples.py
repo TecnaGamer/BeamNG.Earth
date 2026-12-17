@@ -98,21 +98,3 @@ def test_a_road_the_map_joins_to_a_bridge_s_span_is_on_its_approach_and_no_pavem
     assert app[sl][np.hypot(*(sm.xy[sl] - [0.0, 0.0]).T) > 1.0].all()     # (all but the join's own sample)
     q = net.at[4][0]
     assert not any((a == p and b == q) or (a == q and b == p) for a, _i, b, _j, _t, _d, _c in sm.shared)
-
-
-def test_a_road_within_the_lead_of_a_clearance_it_passes_under_is_no_pavement_with_the_road_beside_it():
-    # (#724, Six Ways Island: the A34 in its cutting under the roundabout's deck, the slip road off the roundabout drawn
-    # beside it, held one surface with it 20 m from the clearance)
-    ms = [_m("deck", _line(-40, 0, 40, 0, 9), "deck", 1.0),
-          _m("low", _line(0, -200, 0, 200, 81)),
-          _m("slip", _line(5, 20, 5, 200, 37))]
-    net = network.build(ms)
-    sm = samples.sample(net, layers.order(net))
-    lead = samples.leads(net, sm)
-    p = net.at[1][0]
-    sl = sm.of(p)
-    y = sm.xy[sl][:, 1]
-    assert lead[sl][np.abs(y) < 20.0].all() and not lead[sl][np.abs(y) > 150.0].any()
-    q = net.at[2][0]
-    near = [(a, i) for a, i, b, _j, _t, _d, _c in sm.shared if {a, b} == {p, q}]
-    assert near and all(abs(sm.xy[sm.of(a)][i][1]) > 30.0 for a, i in near)

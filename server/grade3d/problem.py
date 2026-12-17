@@ -173,8 +173,6 @@ def pose(network, samples, laws):
     ground = np.array([m.kind in ("ground", "rail") for m in network.members])
     road = np.array([m.kind == "ground" for m in network.members])
     from . import samples as _samples
-    # (the structure approaches alone, not the clearance leads (samples.leads) one pavement also reads: a road on the
-    # ground passing under a clearance keeps its ground there, #716; the coordinator, #722/#724)
     approach = _samples.approaches(network, samples)
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
