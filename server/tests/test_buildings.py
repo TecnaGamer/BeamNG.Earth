@@ -441,11 +441,15 @@ class NewZealandStyleTest(unittest.TestCase):
 
     def test_attached_school_elsewhere_keeps_its_big_box(self):
         """Codex r1 P2-1 on S1 of #1574: the attached-roof branch's own `low` overwrote the one-storey flag, so a
-        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption)."""
+        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption). Since schools
+        are institutions (INSTITUTION_CLASSES: never a big box, windows everywhere) the check is that it takes the
+        institutions' rules, not New Zealand's: their storey height, no NZ low-building floor."""
         s = bld.plan(rect(0, 0, 30, 50), {"class": "school", "num_floors": 1, "seed_id": "s1"}, 1, -33.87, 151.21)
         self.assertEqual(s.roof, "flat")
-        self.assertIs(s.windows, False, "dev's windowless panel walls")
-        self.assertTrue(str(s.wall).startswith(bld.PANEL + "|"), s.wall)
+        self.assertIsNot(s.windows, False, "an institution's windows")
+        self.assertIsNone(s.wall, "no big box's panel walls")
+        self.assertAlmostEqual(s.floor_h, bld.INSTITUTION_FLOOR_M + 0.6, delta=0.01)      # (and a flat roof's parapet)
+        self.assertNotIn(round(s.floor_h, 2), {round(m, 2) for _, m in bld.NZ_LOW_FLOOR_M} | {bld.NZ_LOW_UPPER_FLOOR_M})
 
     def test_a_long_building_is_one_height_across_a_tile_seam(self):
         """Codex r1 P2-3: a level 440 x 20 m Wellington warehouse, no mapped height, across two 256 m tiles, one of
@@ -643,7 +647,12 @@ class ElsewhereParityTest(unittest.TestCase):
 
     def run_cases(self):
         n = 0
+        # (a base from before the institutions' own rules, INSTITUTION_CLASSES: its schools were houses or big boxes by
+        # size, changed on purpose everywhere; compared again once the base has them)
+        skip = set() if hasattr(self.dev, "INSTITUTION_CLASSES") else set(bld.INSTITUTION_CLASSES)
         for ring, at, neighbours, where, kw in self.cases():
+            if at.get("class") in skip:
+                continue
             msg = (at, neighbours, where, kw, ring.tolist())
             got = bld.plan(ring, dict(at), neighbours, *where, cover=0.6 if kw["dense"] else 0.3, **kw)
             want = self.dev.plan(ring, dict(at), neighbours, *where, **kw)
@@ -651,7 +660,7 @@ class ElsewhereParityTest(unittest.TestCase):
             if n % 4 == 0:      # (a quarter of them drawn: the meshes cost the time)
                 self.assert_same_mesh(got, want, msg)
             n += 1
-        self.assertGreater(n, 1000)
+        self.assertGreater(n, 900 if skip else 1000)
 
     def test_plans_and_meshes_match_dev(self):
         self.run_cases()
