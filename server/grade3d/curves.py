@@ -187,7 +187,7 @@ def _fit_many(knots, s, t, smooth):
     q = m + len(k2) + len(k1)
     A = sparse.csr_matrix((data, (rows, cols)), shape=(q, n))
     K = sparse.bmat([[sparse.identity(q), A], [A.T, None]], format="csc")
-    lu = splu(K)
+    lu = splu(K, permc_spec="NATURAL")                           # (the columns in their own order: banded, so the fill is small)
     rhs = np.r_[y, np.zeros(q - m + n)]
     z = lu.solve(rhs)
     for _ in range(REFINE_STEPS):
