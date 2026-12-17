@@ -62,6 +62,7 @@ def under_decks(network, samples, raw):
              if m.kind in ("deck", "rail_deck") and len(m.line) >= 2]
     if not decks:
         return raw
+    decks = _grading._Decks(decks)      # (their boxes and segments made once; deck_capped tests each road's boxes natively)
     earth = np.isin(np.array([m.kind for m in network.members], dtype=object), _laws.EARTH_KINDS)
     out = np.asarray(raw, np.float64).copy()
     for p in range(len(samples.h)):
