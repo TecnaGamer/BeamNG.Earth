@@ -659,21 +659,31 @@ chmod 600 decisions-signing.key key.pem
 Then either set `BNGE_DECISIONS_PUBKEY=<public key hex>` on the clients (a comma-separated list; it **replaces** the
 compiled keys), or put your key into `TRUSTED` and build the native module yourself. Never commit or share the seed.
 
-**Build and upload.** [`hosting/decisions-builder/run.py`](../hosting/decisions-builder/run.py) wraps
-`tools/build_decisions.py` with the credentials mapping, a disk guard and a cache cap. The unit
-`hosting/systemd/bnge-decisions-builder.service` runs `run.py all`: it builds the place list, then uploads. It has no
-timer; start it after each release and after each weekly data build. By hand:
+**Build and publish.** [`hosting/decisions-builder/run.py`](../hosting/decisions-builder/run.py) wraps
+`tools/build_decisions.py` in runs and generations (its docstring has the layout and the exit codes):
 
-```sh
-python3 tools/build_decisions.py build --places "@top:200" --cache ~/bnge-builder/decisions-cache \
-    --out ~/bnge-builder/dec-out --key ~/bnge-builder/decisions-signing.key --procs 4
-# upload the <vkey> folder: the new block files first (by name: sync uploads only new names), the manifest last
-aws s3 sync ~/bnge-builder/dec-out/d2/<vkey>/12 s3://<bucket>/dec/d2/<vkey>/12 --exclude "*" --include "*.bngd" \
-    --endpoint-url "$R2_ENDPOINT" --content-type application/octet-stream \
-    --cache-control "public, max-age=31536000, immutable"
-aws s3 cp ~/bnge-builder/dec-out/d2/<vkey>/manifest.bngm s3://<bucket>/dec/d2/<vkey>/manifest.bngm \
-    --endpoint-url "$R2_ENDPOINT" --content-type application/octet-stream --cache-control "no-cache"
-```
+- `run.py build --config release.json` makes a run folder (`runs/<run_id>/`: the config's and places' bytes, the
+  pins of one seeded session, `inventory.json` written by tmp + fsync + rename). It then runs every job in a new
+  attempt folder (`tmp/<job>.<uuid>`, never reused). A job counts only when its `job.json` is the inventory's and its
+  blocks verify; it is then copied to `jobs/<job>` and renamed into place. After the jobs come the disk guard,
+  `assemble` and `client-check`. The result is a generation `gen/<vkey>/<gen_id>/` (fsynced, then one rename).
+  `build --run RUN [--accept F]` resumes a run from its own folder only: it runs new attempts of the missing jobs and
+  then assembles again. A run without `inventory.json` cannot be resumed (exit 2: start a new run).
+- The parent is the local generation whose manifest is the remote's. If none has it, exit 7 (foreign). If several
+  have it with another config, exit 7 (ambiguous). If the remote has no manifest, there is no parent.
+- `run.py publish --gen DIR` is the only step that writes to R2. It checks the generation, then runs a preflight
+  before any upload: the aws CLI must list `--if-match` and `--if-none-match`, and on `dec/_cas/probe` both
+  `--if-none-match '*'` (repeated) and `--if-match '"0000"'` must answer 412. Otherwise it exits 2. It then reads
+  the remote manifest. If that manifest is neither the generation's parent nor the generation itself, it exits 7
+  (stale: `build --run RUN` re-assembles). Otherwise it syncs and lists the blocks and puts the manifest **only
+  conditionally**: `--if-match <ETag>`, or `--if-none-match '*'` when absent. It then reads the manifest back. A lost
+  answer is decided by that read, and the same conditional put is retried (at most 3 times). Last, it reads the
+  public URL once: only a correct 200 allows the `cdn.json` flip. Nothing is ever removed from R2.
+- `run.py all --config F` = `build`, then `publish` of that generation. `run.py status` reads the folders only.
+  `run.py --scratch DIR build ...` keeps everything under DIR with `DIR/test.key`, and its `publish` exits 2.
+
+The unit `hosting/systemd/bnge-decisions-builder.service` has no timer; start it after each release and after each
+weekly data build. Its old `all --places-file` line now exits 2 until it is given `--config`.
 
 The builder needs a full server checkout at the release commit (with its native module), its own cache (10 to 15 GB)
 and many CPU hours: a block is 1 to 3.5 minutes at 4 processes once its area is cached (7 minutes cold), and
