@@ -9,6 +9,8 @@ What changed in each release of BeamNG.Earth, newest first.
   the real date. Select **Restart world server** to apply the change. Not yet tested in game.
 
 ### Changed
+- Deciduous woods worldwide should have fewer conifers. Winter trees have thinner crowns and fewer oaks and
+  beeches keep a full crown of dead leaves. Not yet verified in game.
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
 ## 1.11.4 beta (2026-12-16)

@@ -125,7 +125,7 @@ FEATURES = {
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
-    # (PR #1545's species maps: shipped, unused until the species rules land; the consumer names them where used)
+    # (PR #1545's species maps. The canopy uses the forest type map.)
     "eco:resolve": "RESOLVE (Dinerstein et al. 2017)",
     "genus:forestpaths": "ForestPaths European Tree Genus Map",
     "leaf:lc100": "Copernicus Land Cover 100 m",
@@ -171,6 +171,8 @@ LONG = {
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
 }
 SHORT.update(FEATURES)
+# Both canopy sources include the Meta/WRI credit. Show the forest type alongside it once.
+SHORT["canopy:meta-wri-chm"] += " (Forest type: " + FEATURES["leaf:lc100"] + ")"
 GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation"), ("map", "Map", "Far map"),
           ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"), ("sea", "Sea depth", "Far sea"),
           ("bridge", "Bridges", "Far bridges"), ("model", "3D models", "Far 3D models"),

@@ -168,7 +168,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'bridges_us.npz')}{SEP}.",     # (bridgetypes.DB_PATH: beside the modules)
            "--add-data", f"{os.path.join(server, 'bridges_wd.npz')}{SEP}.",     # (bridgetypes.WD_PATH)
            "--add-data", f"{os.path.join(server, 'koppen_1991_2020_0p1.png')}{SEP}.",  # (climate.PATH)
-           # (PR #1545's species maps: shipped, nothing reads them yet; a CCI map joins leaftype.PATHS and here once built)
+           # (PR #1545's species maps. Vegetation reads the forest type map in leaftype.PATHS.)
            "--add-data", f"{os.path.join(server, 'ecoregions_2017_0p05.png')}{SEP}.",  # (ecoregion.PATH)
            "--add-data", f"{os.path.join(server, 'ecoregions_2017.json')}{SEP}.",  # (ecoregion.META_PATH)
            "--add-data", f"{os.path.join(server, 'leaftype_2019.png')}{SEP}.",  # (leaftype.PATH, leaftype.PATHS)

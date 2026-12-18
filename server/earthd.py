@@ -179,6 +179,7 @@ import townentry as townentrymod  # noqa: E402     (PR #597's town entry and exi
 import heightmap  # noqa: E402
 import l0roads  # noqa: E402
 import staging  # noqa: E402
+import staticmaps  # noqa: E402
 import imagery as imagerymod  # noqa: E402
 import matslots as matslotsmod  # noqa: E402
 import maptiles as maptilesmod  # noqa: E402
@@ -1642,6 +1643,7 @@ class Server:
         self.cache_dir = cache_dir
         self.picking = None          # the settings page's file window open (apppaths.pick): for which path
         revisitmod.CACHE_DIR = cache_dir
+        staticmaps.CACHE_DIR = cache_dir
         self.refetched = 0              # far textures whose missing photo tiles were fetched here (make_tile)
         try:                            # (BeamMP sharing v2: a session's mark left by an earlier run; share_hub sets it)
             os.remove(os.path.join(cache_dir, "share", "active"))
@@ -6989,10 +6991,12 @@ class Server:
         return sum(h) >= FIN_WORKER_SHARE * len(h) or self.fin_worker_tries % FIN_WORKER_PROBE == 0
 
     def attribution_rest(self):
-        """The credit line's sources other than imagery (weather, local snow, elevation)."""
+        """The credit line's sources other than imagery (weather, local snow, forest type, elevation)."""
         parts = [weathermod.CREDIT] if self.weather is not None else []
         if getattr(self.snow, "field", None) is not None:
             parts.append(creditsmod.full_label(creditsmod.IMS_ID))
+        if getattr(self, "veg", None) is not None:
+            parts.append(creditsmod.full_label("leaf:lc100"))
         return "; ".join(parts + [ELEVATION_CREDIT])
 
     def restart_refusal(self, conn, msg):

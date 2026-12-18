@@ -2,7 +2,8 @@
 local M = {}
 
 -- Historical layouts. A v1 latch wrote unsuffixed copies, the v1 leaf cycle and v2 wrote kind and step.
-local layouts = { bare_v1 = 'twigs.materials.json', tint_v1 = 'tints.materials.json', tint_v2 = 'tints.materials.json' }
+local layouts = { bare_v1 = 'twigs.materials.json', bare_v2 = 'twigs.materials.json',
+  tint_v1 = 'tints.materials.json', tint_v2 = 'tints.materials.json' }
 local function copyLayout(name)
   if type(name) ~= 'string' then return end
   local version, hash, build = name:match('^([a-z]+_v%d+)_([0-9a-f]+)_([%w.]+)$')
@@ -27,7 +28,7 @@ local function copyFileName(name, layout, mirror)
   end
   local stem = name and name:match('^(.*)%.cdae$')
   if not stem then return false end
-  if layout == 'bare_v1' then return shapes[stem] end
+  if layout == 'bare_v1' or layout == 'bare_v2' then return shapes[stem] end
   local tinted = stem:match('^(.*)_[fsw][1-4]$')
   stem = tinted or (layout == 'tint_v1' and stem)
   return stem and shapes[stem] and not stem:match('^s_poplar_')

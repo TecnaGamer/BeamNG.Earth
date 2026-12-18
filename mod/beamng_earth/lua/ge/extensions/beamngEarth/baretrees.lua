@@ -21,7 +21,7 @@
 --   - nothing per frame: one lookup per tree row as it is first placed (trees.lua caches the shape per row).
 local M = {}
 
-M.VERSION = 1           -- the copies' folder: bump with any change of the copy or of the twig textures (the engine's far
+M.VERSION = 2           -- thinner twig cards. Bump with any change of the copy or of the twig textures (the engine's far
                         -- imposters are baked from them once and kept in it); the materials' own signature is in it too
 M.TEX = '/levels/beamng_earth/art/shapes/beamngEarth/bare/'
 M.FACTOR = { 0.85, 0.85, 0.92, 1 }     -- the twig colour, a touch cooler (Windows shots: sunlit far crowns read pink)
@@ -51,7 +51,8 @@ M.RENAME = {
 -- the young beeches (bushes, small trees) keep most of their dead leaves through winter
 M.YOUNG = { pattern = 'tree_beech_[bs][um][sa]', rename = { beech_leaves = { 'bne_twig_bcy', 'beech_young' } } }
 -- the share of a species' trees that keep their whole crown of dead leaves (the stock shape, seasonlook's winter tint)
-M.KEEP = { oak = 0.08, beech = 0.08, beech_young = 0.35, birch = 0, poplar = 0 }
+-- The twig cards themselves already retain scattered dead leaves, especially on young beeches.
+M.KEEP = { oak = 0.015, beech = 0.015, beech_young = 0.06, birch = 0, poplar = 0 }
 -- a snow state at the latch that takes the turning trees' leaves: air this cold (degC) or snow this deep (bin D3+)
 M.FROST = { airC = -8, depthBin = 3, amount = 0.75 }
 

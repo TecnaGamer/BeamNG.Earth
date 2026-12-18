@@ -219,7 +219,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
 - **Seasons** follow the real date by default. In **Settings > World > Season date**, choose **Manual** and
   pick a month and day to see how the trees, grass and ground colours change. Choose **Real time** to follow
   today's date again. Select **Restart world server** to apply either change while the game stays open.
-  Seasons depend on the location. Try July and late October in a temperate northern forest.
+  The global forest type map helps keep conifers sparse in deciduous woodland. Winter reveals more of the
+  branches on trees that shed their leaves. Try July, late October and January in a temperate northern forest.
   The date leaves the time of day, weather and snow alone, so real snow can still cover the grass.
 - **Real gravity**: the WGS84 gravity for your latitude and altitude plus the EGM2008 local anomalies, so
   gravity really is weaker on a mountain or at the equator.

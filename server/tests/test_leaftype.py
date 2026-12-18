@@ -15,6 +15,12 @@ import leaftype as lt  # noqa: E402
 
 
 class LeafTypeTest(unittest.TestCase):
+    def test_evergreen_share_counts_both_bands_and_skips_unknown_pixels(self):
+        g = np.array([[[25, 50], [255, 255]], [[0, 0], [200, 50]]], np.uint8)
+        with mock.patch.object(lt, "_load", return_value=g):
+            a = lt.evergreen_share([45, 45, -45, -45, 45], [-135, -45, -135, -45, -90])
+            np.testing.assert_allclose(a, [0.3, np.nan, 0, 1, 0.3])
+
     def test_places(self):
         s = lt.conifer_share(np.array([61.0, 49.25, 49.2, -3.1]), np.array([10.0, 19.95, 22.5, -60.0]))
         self.assertGreater(s[0], 0.85, "Norway's spruces and pines")
@@ -93,7 +99,7 @@ class HardeningTest(unittest.TestCase):
             lt._load(p)
 
     def test_points_of_different_lengths_refused(self):
-        for f in (lt.conifer_share, lt.evergreen_broad_share):
+        for f in (lt.conifer_share, lt.evergreen_broad_share, lt.evergreen_share):
             with self.subTest(f.__name__), self.assertRaises(ValueError):
                 f(np.array([61.0, 62.0]), np.array([10.0]))
 

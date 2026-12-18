@@ -233,16 +233,23 @@ class CheckTest(unittest.TestCase):
                     staticmaps._check(st, kind)
 
 
-class NotUsedYetTest(unittest.TestCase):
-    """(#1545 slice A: the maps and their loaders land unused) no module the cached items are made with imports them
-    yet, so the code key does not move. The species rules' slice (vegetation.py, blockworker.py setting CACHE_DIR)
-    replaces this with its own test that the server and its workers set the folder."""
+class ForestMapTest(unittest.TestCase):
+    """Trees now read the forest type map. Its loader is part of the vegetation tile code key."""
 
-    def test_outside_the_code_key(self):
+    def test_forest_map_in_code_key(self):
         import revisit
         closure = revisit.source_closure(str(Path(__file__).resolve().parents[1]))
-        for name in ("staticmaps.py", "ecoregion.py", "leaftype.py", "treegenus.py"):
-            self.assertNotIn(name, closure)
+        for name in ("staticmaps.py", "leaftype.py", "treegenus.py"):
+            self.assertIn(name, closure)
+        self.assertNotIn("ecoregion.py", closure)
+
+    def test_worker_shares_the_map_folder(self):
+        import blockworker
+        import revisit
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(staticmaps, "CACHE_DIR", None), \
+                mock.patch.object(revisit, "CACHE_DIR", None):
+            blockworker._State(d, offline=True, roads=False, grading=False, road_widths=False, surface=False)
+            self.assertEqual(staticmaps.folder(), os.path.join(d, staticmaps.SUB))
 
 
 if __name__ == "__main__":
