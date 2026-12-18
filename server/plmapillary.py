@@ -1,4 +1,5 @@
 """Mapillary traffic signs for the area being streamed. The access token stays on this computer."""
+from datetime import datetime, timezone
 from functools import lru_cache
 from mapillaryinputs import build_inputs, state, token
 import getpass
@@ -21,6 +22,10 @@ _retry_after = 0.
 TILE_MAX_REQUESTS = 12
 TILE_MAX_ROWS = 8_000
 TILE_MAX_SECONDS = 8.
+CELL_SOURCE = "pl-mapillary-v2"  # v1 rows had no observation date or image count.
+MAX_CELL_BYTES = 8 << 20
+MIN_IMAGES = 3
+MAX_YEARS = 2
 
 
 def atomic_write(path, data):
@@ -45,8 +50,9 @@ def configure(user_dir=None):
     value = getpass.getpass("Wklej token dostepu Mapillary i nacisnij Enter: ").strip()
     if not re.fullmatch(r"[!-~]{1,4096}", value):
         raise SystemExit("Nie zapisano tokenu. Potrzebny jest token dostepu klienta Mapillary.")
-    atomic_write(Path(user_dir) / "settings" / "beamngearth-mapillary.json", json.dumps({"token": value}).encode())
-    print("Token zapisany dla tego profilu gry. Uruchom ponownie BeamNG.Earth.")
+    profile = {"token": value, "enabled": False}
+    atomic_write(Path(user_dir) / "settings" / "beamngearth-mapillary.json", json.dumps(profile).encode())
+    print("Token zapisany. Aby pobierac dane, wlacz pobieranie w ustawieniach gry i zrestartuj serwer swiata.")
 
 
 @lru_cache(maxsize=1)
@@ -60,7 +66,8 @@ def mapillary_code(value):
 
 
 def read_pages(bounds, read, depth=0, *, sample_size=None):
-    args = {"bbox": ",".join(f"{v:.8f}" for v in bounds), "fields": "id,geometry,object_type,object_value",
+    args = {"bbox": ",".join(f"{v:.8f}" for v in bounds),
+            "fields": "id,geometry,object_type,object_value,last_seen_at,images",
             "object_values": "regulatory--*,warning--*,information--*,complementary--*", "limit": sample_size or 1000}
     seen = set()
     while True:
@@ -93,8 +100,49 @@ def read_pages(bounds, read, depth=0, *, sample_size=None):
         args["after"] = cursor
 
 
-def epoch():
-    return time.strftime("%Y-%m", time.gmtime())
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _image_count(images):
+    # Graph collections can wrap image IDs in {"data": [{"id": ...}]}.
+    # The feature API exposes contributing photos, not a classifier score.
+    if isinstance(images, dict):
+        images = images.get("data")
+    if not isinstance(images, list):
+        return 0
+    ids = set()
+    for image in images:
+        ident = image.get("id") if isinstance(image, dict) else image
+        if type(ident) in (str, int) and re.fullmatch(r"[1-9][0-9]{0,19}", str(ident)):
+            ids.add(str(ident))
+    return len(ids)
+
+
+def _recent(value, now):
+    """Most recent contributing observation, in UTC. Never use the download date."""
+    try:
+        if isinstance(value, str):
+            # Also accept Graph's compact UTC offset on Python 3.10.
+            if value.endswith("Z"):
+                value = value[:-1] + "+00:00"
+            elif re.search(r"[+-][0-9]{4}$", value):
+                value = value[:-2] + ":" + value[-2:]
+            seen = datetime.fromisoformat(value)
+            if seen.tzinfo is None:
+                return False
+        elif type(value) is int:
+            seconds, millis = divmod(value, 1000)
+            seen = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=millis * 1000)
+        else:
+            return False
+    except (ValueError, OverflowError, OSError):
+        return False
+    try:
+        cutoff = now.replace(year=now.year - MAX_YEARS)
+    except ValueError:  # 29 February
+        cutoff = now.replace(year=now.year - MAX_YEARS, day=28)
+    return cutoff <= seen <= now
 
 
 class _BudgetExhausted(Exception):
@@ -123,6 +171,7 @@ class _TileInputs:
     def __init__(self):
         self.cells = {}
         self.budget = None
+        self.now = _now()
 
 
 
@@ -144,15 +193,19 @@ def snapshot(key, cache_dir, fetcher):
     return frozen
 
 
-def _saved_cell(path):
+def _saved_cell(path, now):
     try:
-        stored = json.loads(path.read_bytes())
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CELL_BYTES + 1)
+        if len(raw) > MAX_CELL_BYTES:
+            return None, []
+        stored = json.loads(raw)
         rows = stored["rows"]
-        if isinstance(stored["epoch"], str) and isinstance(rows, list) and all(isinstance(row, list) and len(row) == 4 and
-                isinstance(row[0], str) and isinstance(row[3], str) and
-                all(isinstance(v, (int, float)) and math.isfinite(v) for v in row[1:3]) for row in rows):
-            return stored["epoch"], rows
-    except (OSError, KeyError, TypeError, ValueError):
+        if isinstance(stored["epoch"], str) and isinstance(rows, list) and len(rows) <= TILE_MAX_ROWS and all(
+                isinstance(row, list) and len(row) == 6 and isinstance(row[0], str) and isinstance(row[3], str)
+                and all(type(v) in (int, float) and math.isfinite(v) for v in row[1:3]) for row in rows):
+            return stored["epoch"], [r[:4] for r in rows if type(r[5]) is int and r[5] >= MIN_IMAGES and _recent(r[4], now)]
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         pass
     return None, []
 
@@ -161,9 +214,13 @@ def fetch_cell(key, cache_dir, fetcher):
     global _retry_after
     import netfetch
     import revisit
-    path = Path(cache_dir) / "pl-mapillary-v1" / str(key.z) / str(key.x) / f"{key.y}.json"
-    month = epoch()
-    stamp, old = _saved_cell(path)
+    if not token():
+        return []
+    path = Path(cache_dir) / CELL_SOURCE / str(key.z) / str(key.x) / f"{key.y}.json"
+    pinned = state("signs", _TileInputs)
+    now = pinned.now if pinned is not None else _now()
+    month = now.strftime("%Y-%m")
+    stamp, old = _saved_cell(path, now)
     if stamp == month:
         return old
     if fetcher is None:
@@ -172,7 +229,6 @@ def fetch_cell(key, cache_dir, fetcher):
         revisit.fault(here=True)
         return old
 
-    pinned = state("signs", _TileInputs)
     budget = pinned.budget if pinned is not None else None
     if budget is None:
         budget = _FetchBudget()
@@ -183,7 +239,7 @@ def fetch_cell(key, cache_dir, fetcher):
         budget.check()
         with (netfetch.request_window(budget.deadline, budget.cancel) as window,
               netfetch.request_lock(_locks[hash(key) % len(_locks)])):
-            stamp, old = _saved_cell(path)
+            stamp, old = _saved_cell(path, now)
             if stamp == month:
                 return old
             if time.monotonic() < _retry_after:
@@ -210,11 +266,15 @@ def fetch_cell(key, cache_dir, fetcher):
                 if not isinstance(value, str) or not f.get("id") or geom.get("type") != "Point" or not isinstance(coords, list) or len(coords) < 2:
                     continue
                 lon, lat = coords[:2]
-                if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (lon, lat)):
+                if not all(type(v) in (int, float) and math.isfinite(v) for v in (lon, lat)):
+                    continue
+                seen = f.get("last_seen_at")
+                count = _image_count(f.get("images"))
+                if count < MIN_IMAGES or not _recent(seen, now):
                     continue
                 ident = str(f["id"])
-                rows[ident] = [ident, lon, lat, value]
-            result = list(rows.values())
+                rows[ident] = [ident, lon, lat, value, seen, count]
+            result = [rows[k] for k in sorted(rows)]
             # Concurrent workers may finish different pages. Use the first complete
             # snapshot published for this refresh period in every layer.
             import xproc
@@ -222,15 +282,18 @@ def fetch_cell(key, cache_dir, fetcher):
                 window.remaining()
                 if not guard.ok:
                     raise OSError("Mapillary cell publication busy")
-                stamp, winner = _saved_cell(path)
+                stamp, winner = _saved_cell(path, now)
                 if stamp is not None and stamp >= month:
                     return winner
-                atomic_write(path, json.dumps({"epoch": month, "rows": result}, separators=(",", ":")).encode())
-            return result
+                data = json.dumps({"epoch": month, "rows": result}, separators=(",", ":")).encode()
+                if len(data) > MAX_CELL_BYTES:
+                    raise _BudgetExhausted
+                atomic_write(path, data)
+            return [r[:4] for r in result]
     except (_BudgetExhausted, netfetch.RequestCancelled):
         revisit.fault(here=True)
-        return _saved_cell(path)[1]
-    except (OSError, ValueError) as exc:
+        return _saved_cell(path, now)[1]
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
         revisit.fault(here=True)
         delay = max(30., float(getattr(exc, "retry_after", 0.) or 0.))
         _retry_after = time.monotonic() + delay

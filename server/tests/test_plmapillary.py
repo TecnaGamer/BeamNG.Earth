@@ -1,4 +1,5 @@
 """Local coverage, caching, and the connection between an original SVG and a streamed sign."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -27,23 +28,40 @@ import signstream
 import speedsigns
 
 
+NOW = datetime(2026, 6, 10, 12, tzinfo=timezone.utc)
+ROADS = [("way", SimpleNamespace(width=6., oneway=False), [[-1., -50.], [-1., 50.]])]
+
+
 def feature(ident, lon, lat, kind):
     return {"id": ident, "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "last_seen_at": "2026-04-04T15:00:00+0000", "images": {"data": [{"id": str(i)} for i in (1, 2, 3)]},
             "object_type": "trafficsign", "object_value": kind}
 
 
 class PolishMapillary(unittest.TestCase):
-    def test_game_profile_token_and_explicit_rules_only_override(self):
+    def setUp(self):
+        clock = mock.patch.object(api, "_now", return_value=NOW)
+        self.now = clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_game_profile_token_and_explicit_mapillary_disable(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp,
                 MAPILLARY_ACCESS_TOKEN="legacy-test"):
             path = Path(tmp, "settings", "beamngearth-mapillary.json")
             self.assertEqual(mapillaryinputs.read_profile_token(tmp), "")
-            for data, expected in [({"token":"game-test"}, "game-test"), ({"token":""}, ""), ({"token":[]}, ""), ({}, "")]:
+            for data, expected in [({"token": "game-test"}, ""), ({"token": "t", "enabled": False}, ""),
+                                   ({"token": "t", "enabled": 1}, ""), ({"token": "t", "enabled": "true"}, ""),
+                                   ({"token": "game-test", "enabled": True}, "game-test"),
+                                   ({"token": "", "enabled": True}, ""), ({"token": [], "enabled": True}, ""), ({}, "")]:
                 api.atomic_write(path, json.dumps(data).encode())
                 self.assertEqual(mapillaryinputs.read_profile_token(tmp), expected)
 
-            api.atomic_write(path, b'{"token":"test"}' + b" " * (32 * 1024))
+            api.atomic_write(path, b'{"token":"test","enabled":true}' + b" " * (32 * 1024))
             self.assertEqual(mapillaryinputs.read_profile_token(tmp), "")
+            with mock.patch.object(api.getpass, "getpass", return_value="test"), mock.patch("builtins.print"):
+                api.configure(tmp)
+            self.assertEqual(mapillaryinputs.read_profile_token(tmp), "")
+            self.assertIs(json.loads(path.read_bytes())["enabled"], False)
 
     def test_late_spawn_uses_startup_choice_until_server_restart(self):
         from concurrent.futures import ProcessPoolExecutor
@@ -51,10 +69,10 @@ class PolishMapillary(unittest.TestCase):
         import blockworker
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp):
             path = Path(tmp, "settings", "beamngearth-mapillary.json")
-            api.atomic_write(path, b'{"token":"first"}')
+            api.atomic_write(path, b'{"token":"first","enabled":true}')
             for initializer, saved, edited in ((blockworker.init, "first", ""), (blockworker.init_late, "", "second")):
                 token = mapillaryinputs.read_profile_token(tmp)
-                api.atomic_write(path, json.dumps({"token": edited}).encode())
+                api.atomic_write(path, json.dumps({"token": edited, "enabled": True}).encode())
                 with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"),
                                          initializer=initializer,
                                          initargs=(tmp, True, False, False, False, False, None, 20, False,
@@ -73,6 +91,7 @@ class PolishMapillary(unittest.TestCase):
             self.assertNotIn("private-test-token", url)
             self.assertEqual(headers["Authorization"], "OAuth private-test-token")
             params = parse_qs(urlparse(url).query)
+            self.assertTrue({"images", "last_seen_at"} <= set(params["fields"][0].split(",")))
             np.testing.assert_allclose([float(v) for v in params["bbox"][0].split(",")], cell.bounds(), atol=1e-7)
             page = ({"data": [known, east], "paging": {"next": "https://unused.example/", "cursors": {"after": "page2"}}}
                     if "after" not in params else {"data": [known, ambiguous, None]})
@@ -80,7 +99,7 @@ class PolishMapillary(unittest.TestCase):
         fetcher = SimpleNamespace(get=get, offline_flag=False)
         box = (-20., -20., 20., 20.)
         def render(la, lo):
-            return plsigns.tile_rows(geodesy.EnuFrame(la, lo), box, [], lambda la, lo: np.zeros_like(la), tmp, fetcher)
+            return plsigns.tile_rows(geodesy.EnuFrame(la, lo), box, ROADS, lambda la, lo: np.zeros_like(la), tmp, fetcher)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "token", return_value="private-test-token"), \
                 mock.patch.object(plsigns, "index", return_value={}), mock.patch.object(plsigns, "ON", True):
             rows = render(lat, lon)
@@ -90,11 +109,65 @@ class PolishMapillary(unittest.TestCase):
             self.assertEqual(render(52.52, 13.4), [])
             self.assertEqual(render(52., 180.), [])
             fetcher.offline_flag = True
-            with mock.patch.object(api, "epoch", return_value="next-month"):
-                self.assertEqual(rows, render(lat, lon))
+            self.now.return_value = NOW.replace(month=7)
+            self.assertEqual(rows, render(lat, lon))
             with mock.patch.object(plsigns, "ON", False):
                 self.assertEqual(render(lat, lon), [])
             self.assertEqual(len(calls), 2)
+
+    def test_only_recent_multi_image_signs_pass_and_expire_on_a_warm_tile(self):
+        key = mapcells.cell_of(53.69, 17.56)
+        lat, lon = key.center()
+        frame = geodesy.EnuFrame(lat, lon)
+        box = (-20., -20., 20., 20.)
+        base = feature("known", lon, lat, "regulatory--priority-road--g1")
+        # Two years ago to the second, once in Graph format and once as epoch milliseconds.
+        edge = NOW.replace(year=2024)
+        features = [dict(base, id="a", last_seen_at="2024-06-10T14:00:00+0200"),
+                    dict(base, id="b", last_seen_at=int(edge.timestamp()) * 1000, images=[1, "2", 3])]
+        for i, bad in enumerate([{"images": ["1", 1, 2]}, {"images": [1, 2, True, "", {}]},
+                                 {"images": None}, {"last_seen_at": None}, {"last_seen_at": "bad"},
+                                 {"last_seen_at": "2024-06-10T11:59:59Z"},
+                                 {"last_seen_at": "2026-06-10T12:00:01Z"}]):
+            features.append(dict(base, id=str(i), **bad))
+        get = mock.Mock(return_value=SimpleNamespace(body=json.dumps({"data": features}).encode()))
+        fetcher = SimpleNamespace(offline_flag=False, get=get)
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "token", return_value="test"),
+              mock.patch.object(api, "_retry_after", 0.), mock.patch.object(plsigns, "ON", True),
+              mock.patch.object(plsigns, "live_cells", return_value=[key]), mock.patch.object(revisit, "ON", True),
+              mock.patch.object(revisit, "SKIP", set())):
+            md = SimpleNamespace(cache_dir=tmp, fetcher=fetcher)
+
+            def tile_key():
+                return revisit.key("roadsg", *plsigns.cache_parts(frame, box, md=md))
+
+            with api.build_inputs():
+                before = tile_key()
+                self.assertEqual([r[0] for r in api.snapshot(key, tmp, fetcher)], ["a", "b"])
+                self.assertTrue(revisit.store(tmp, "roadsg", before, {"tile": b"observed"}))
+                self.now.return_value = NOW.replace(second=1)
+                self.assertEqual(tile_key(), before)  # the time and observations are pinned together
+            fetcher.offline_flag = True
+            self.assertTrue(revisit.has(tmp, "roadsg", before))
+            self.assertEqual(api.snapshot(key, tmp, fetcher), ())
+            self.assertFalse(revisit.has(tmp, "roadsg", tile_key()))
+            self.now.return_value = NOW
+            self.assertEqual(tile_key(), before)
+            with mock.patch.object(api, "token", return_value=""):
+                self.assertFalse(revisit.has(tmp, "roadsg", tile_key()))
+                self.assertEqual(api.snapshot(key, tmp, fetcher), ())
+            get.assert_called_once()
+
+    def test_legacy_and_unverified_saved_observations_cannot_supply_a_sign(self):
+        key = mapcells.cell_of(53.69, 17.56)
+        fetcher = SimpleNamespace(offline_flag=True, get=mock.Mock(side_effect=AssertionError))
+        row = ["example", 17.56, 53.69, "regulatory--priority-road--g1"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "token", return_value="test"):
+            for folder, records in (("pl-mapillary-v1", [row]), (api.CELL_SOURCE, [row]),
+                                    (api.CELL_SOURCE, [row + [NOW.isoformat(), 2], row + [None, 4]])):
+                path = Path(tmp, folder, str(key.z), str(key.x), f"{key.y}.json")
+                api.atomic_write(path, json.dumps({"epoch": "2026-06", "rows": records}).encode())
+                self.assertEqual(api.snapshot(key, tmp, fetcher), ())
 
     def test_key_and_placement_share_cell_snapshot(self):
         lat, lon = 53.69, 17.56
@@ -110,11 +183,11 @@ class PolishMapillary(unittest.TestCase):
             with api.build_inputs():
                 before = plsigns.cache_parts(frame, box, md=md)
                 with api.build_inputs():
-                    self.assertEqual(len(plsigns.tile_rows(frame, box, [], None, tmp, md.fetcher)), 1)
+                    self.assertEqual(len(plsigns.tile_rows(frame, box, ROADS, None, tmp, md.fetcher)), 1)
                 fetch.assert_called_once()
             with api.build_inputs():
                 self.assertNotEqual(plsigns.cache_parts(frame, box, md=md), before)
-                self.assertEqual(plsigns.tile_rows(frame, box, [], None, tmp, md.fetcher), [])
+                self.assertEqual(plsigns.tile_rows(frame, box, ROADS, None, tmp, md.fetcher), [])
 
     def test_request_budget_covers_subdivision_pagination_and_next_cell(self):
         key = mapcells.cell_of(53.69, 17.56)
@@ -131,15 +204,15 @@ class PolishMapillary(unittest.TestCase):
         fetcher = SimpleNamespace(offline_flag=False, get=get)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "TILE_MAX_REQUESTS", 3), \
                 mock.patch.object(api, "_retry_after", 0.), mock.patch.object(api, "token", return_value="test"):
-            saved = Path(tmp, "pl-mapillary-v1", str(key.z), str(key.x), f"{key.y}.json")
-            api.atomic_write(saved, json.dumps({"epoch": "old", "rows": old}).encode())
+            saved = Path(tmp, api.CELL_SOURCE, str(key.z), str(key.x), f"{key.y}.json")
+            api.atomic_write(saved, json.dumps({"epoch": "old", "rows": [old[0] + [NOW.isoformat(), 3]]}).encode())
             with api.build_inputs(), revisit.scope() as initial:
                 self.assertEqual(api.snapshot(key, tmp, fetcher), tuple(map(tuple, old)))
                 self.assertEqual(api.snapshot(neighbour, tmp, fetcher), ())
                 with revisit.scope() as replay:
                     self.assertEqual(api.snapshot(key, tmp, fetcher), tuple(map(tuple, old)))
             self.assertEqual(get.call_count, 3)
-            self.assertEqual(api._saved_cell(saved), ("old", old))
+            self.assertEqual(api._saved_cell(saved, NOW), ("old", old))
             self.assertGreater(initial.n, 0)
             self.assertEqual(replay.n, 1)
 
@@ -155,8 +228,8 @@ class PolishMapillary(unittest.TestCase):
             self.assertEqual(api.snapshot(b, tmp, fetcher), ())
             self.assertEqual(reads.n, 1)
             self.assertEqual(fetcher.get.call_count, 2)
-            self.assertTrue(Path(tmp, "pl-mapillary-v1", str(a.z), str(a.x), f"{a.y}.json").exists())
-            self.assertFalse(Path(tmp, "pl-mapillary-v1", str(b.z), str(b.x), f"{b.y}.json").exists())
+            self.assertTrue(Path(tmp, api.CELL_SOURCE, str(a.z), str(a.x), f"{a.y}.json").exists())
+            self.assertFalse(Path(tmp, api.CELL_SOURCE, str(b.z), str(b.x), f"{b.y}.json").exists())
 
     def test_deadline_is_shared_by_the_cells_and_checked_before_publication(self):
         a = mapcells.cell_of(53.69, 17.56)
@@ -176,8 +249,8 @@ class PolishMapillary(unittest.TestCase):
             self.assertEqual(api.snapshot(b, tmp, fetcher), ())
             self.assertEqual(reads.n, 1)
             self.assertEqual(fetcher.get.call_count, 2)
-            self.assertTrue(Path(tmp, "pl-mapillary-v1", str(a.z), str(a.x), f"{a.y}.json").exists())
-            self.assertFalse(Path(tmp, "pl-mapillary-v1", str(b.z), str(b.x), f"{b.y}.json").exists())
+            self.assertTrue(Path(tmp, api.CELL_SOURCE, str(a.z), str(a.x), f"{a.y}.json").exists())
+            self.assertFalse(Path(tmp, api.CELL_SOURCE, str(b.z), str(b.x), f"{b.y}.json").exists())
 
     def test_speed_mesh_follows_road_rows_for_either_fetch_order(self):
         frame = geodesy.EnuFrame(53.69, 17.56)
@@ -188,6 +261,8 @@ class PolishMapillary(unittest.TestCase):
         stop = OSError("Mapillary unavailable")
         context = SimpleNamespace(around=lambda *a: [])
         highway = SimpleNamespace(context=lambda *a: context)
+        # A west-shoulder observation on a two-way road faces the southbound traffic.
+        roads = [("way", SimpleNamespace(width=6., oneway=False), [[7., -50.], [7., 50.]])]
         generated = np.array([[3., 3., 0., -1., 50., 0., 3., 3., 1.]])
         with mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value={}), \
                 mock.patch.object(plsigns, "live_cells", return_value=[key]), mock.patch.object(api, "token", return_value="test"), \
@@ -203,7 +278,9 @@ class PolishMapillary(unittest.TestCase):
                         mock.patch.object(api, "_retry_after", 0.), mock.patch("euguardrails.enabled", return_value=False):
                     fetcher = SimpleNamespace(offline_flag=False, get=mock.Mock(side_effect=[first, second]))
                     md = SimpleNamespace(highway_signs=highway, cache_dir=tmp, fetcher=fetcher)
-                    rows = plsigns.tile_rows(frame, (0., 0., 256., 256.), [], None, tmp, fetcher)
+                    rows = plsigns.tile_rows(frame, (0., 0., 256., 256.), roads, None, tmp, fetcher)
+                    if first is ok:
+                        self.assertEqual(abs(rows[0][4]), 180.)
                     replacements = plstock.published_rows({"guardrails": {
                         "items": rows, "groups": guardrails.groups_for(rows)}})
                     self.assertEqual(bool(replacements), first is ok)

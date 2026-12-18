@@ -143,7 +143,7 @@ class PolishSigns(unittest.TestCase):
         self.assertEqual(guardrails.groups_for([[len(guardrails.STOCK_GROUPS)]]), guardrails.ALL_GROUPS)
         frame = geodesy.EnuFrame(52., 20.)
         la, lo, _ = frame.enu_to_geodetic(2., 5., 0.)
-        records = {plsigns.cell(lo, la): [(lo, la, "pl_b_20", 180., None)]}
+        records = {plsigns.cell(lo, la): [(lo, la, "B-20", 180.)]}
         road = mock.Mock(width=6., oneway=False)
         roads = [("way", road, [[0., -50.], [0., 50.]])]
         ground = lambda lat, lon: np.full_like(lat, 112.)
@@ -160,10 +160,60 @@ class PolishSigns(unittest.TestCase):
         with mock.patch.object(plsigns, "ON", False), mock.patch.object(plsigns, "index", side_effect=AssertionError):
             self.assertEqual(plsigns.tile_rows(frame, (0., 0., 10., 10.), roads, ground), [])
 
+    def test_source_priority_is_per_approach_across_cell_and_tile_edges(self):
+        frame = geodesy.EnuFrame(52., 20.)  # y=0 also separates two survey cells
+        roads = [("way", mock.Mock(width=6., oneway=False), [[0., -50.], [0., 50.]])]
+        boxes = [(-20., -20., 20., 0.), (-20., 0., 20., 20.)]
+        groups = guardrails.polish_groups()
+
+        def point(y):
+            lat, lon, _ = frame.enu_to_geodetic(4., y, 0.)
+            return lon, lat
+
+        for y in (-2., 2.):
+            # Reverse which cell is visited first. The shoulder and approach stay the same.
+            a, b = point(y), point(-y)
+            self.assertNotEqual(plsigns.cell(*a), plsigns.cell(*b))
+            local = {
+                plsigns.cell(*a): [(*a, "B-33-30", 180.), (*a, "A-7", 180.)],
+                plsigns.cell(*b): [(*b, "D-6", 0.)],
+            }
+            live = (("limit", *b, "regulatory--maximum-speed-limit-50--g1"),
+                    ("stop", *b, "regulatory--stop--g1"),
+                    ("crossing", *b, "information--pedestrians-crossing--g1"))
+            with (self.subTest(y=y), mock.patch.object(plsigns, "ON", True),
+                  mock.patch.object(plsigns, "index", return_value=local),
+                  mock.patch.object(plsigns, "live_cells", return_value=[(14, 1, 2)]),
+                  mock.patch.object(plsigns.plmapillary, "token", return_value="test"),
+                  mock.patch.object(plsigns.plmapillary, "snapshot", return_value=live)):
+                def render(box):
+                    return plsigns.tile_rows(frame, box, roads, None, "cache", object())
+
+                split = render(boxes[0]) + render(boxes[1])
+                self.assertCountEqual(split, render((-20., -20., 20., 20.)))
+                self.assertCountEqual([(groups[r[0]], r[2], abs(r[4])) for r in split],
+                                      [("pl_b_33_30", y, 0.), ("pl_a_7", y, 0.),
+                                       ("pl_d_6", -y, 180.), ("pl_d_6", -y, 0.)])
+
+    def test_mapillary_requires_a_nearby_road_and_a_resolved_direction(self):
+        frame = geodesy.EnuFrame(52., 20.)
+        box = (-20., -20., 20., 20.)
+        live = (("sign", frame.lon0, frame.lat0, "regulatory--priority-road--g1"),)
+        with (mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value={}),
+              mock.patch.object(plsigns, "live_cells", return_value=[(14, 1, 2)]),
+              mock.patch.object(plsigns.plmapillary, "token", return_value="test"),
+              mock.patch.object(plsigns.plmapillary, "snapshot", return_value=live)):
+            for x in (None, 30., 0., -4.):
+                roads = [] if x is None else [("way", mock.Mock(width=6., oneway=False), [[x, -50.], [x, 50.]])]
+                with self.subTest(road=x):
+                    rows = plsigns.tile_rows(frame, box, roads, None, "cache", object())
+                    self.assertEqual(len(rows), int(x == -4.))
+
     def test_export_is_wgs84_and_has_supported_faces(self):
         groups = set(plsigns.catalog())
         confirmed = set(json.loads((plsigns.DATA / "commons.json").read_bytes())) | set(plsigns.supported_codes())
-        for source in plsigns.SOURCES:
+        self.assertEqual(plsigns.SOURCES, ("osm",))
+        for source in (*plsigns.SOURCES, "mapillary"):
             records = json.loads((plsigns.DATA / (source + ".json")).read_text())
             self.assertEqual(len(records), len({r[0] for r in records}))
             for _, lon, lat, code, direction in records:
@@ -180,7 +230,7 @@ class PolishSigns(unittest.TestCase):
         self.assertTrue(plsigns.inside_poland(lo, la))
         de, dx, _ = frame.enu_to_geodetic(-4., 0., 0.)
         self.assertFalse(plsigns.inside_poland(dx, de))
-        records = {plsigns.cell(lo, la): [(lo, la, "pl_d_1", 180., None)]}
+        records = {plsigns.cell(lo, la): [(lo, la, "D-1", 180.)]}
         road = mock.Mock(width=18., oneway=False)
         with mock.patch.object(plsigns.plmapillary, "token", return_value="test"), \
                 mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value=records):

@@ -14,7 +14,9 @@ import plmapillary
 from roadsigns import ON
 
 DATA = Path(__file__).with_name("data") / "pl_signs"
-SOURCES = ("mapillary", "wroclaw", "osm")
+# The contributor Mapillary sample has no photo provenance. Only checked live
+# observations (including their offline copies) can supplement these surveys.
+SOURCES = ("osm",)
 HEIGHT = 2.75
 REACH = 24.0
 JUNCTION_MARGIN = 20.
@@ -97,10 +99,9 @@ def cache_parts(frame=None, box=None, rsigns=True, md=None, cache_dir=None):
             frame = geodesy.EnuFrame(*frame)
         if not covers(frame, box):
             return ()
-    live = "road-rules"
+    live = "local"
     if plmapillary.token():
         import plstock
-        live = "bundled"
         cache_dir = getattr(md, "cache_dir", cache_dir)
         if cache_dir and box is not None:
             # Road junction furniture looks 20 m into its neighbour. The post layout
@@ -111,7 +112,7 @@ def cache_parts(frame=None, box=None, rsigns=True, md=None, cache_dir=None):
                 rows = plmapillary.snapshot(key, cache_dir, getattr(md, "fetcher", None))
                 digest.update(json.dumps([list(key), rows], separators=(",", ":")).encode())
             live = digest.hexdigest()
-    return (("pl_signs", "roundabout-post-v3", signature(), live),)
+    return (("pl_signs", "roundabout-post-v4", signature(), live),)
 
 
 def cell(lon, lat):
@@ -171,30 +172,15 @@ def intersects_poland(bounds):
 @lru_cache(maxsize=1)
 def index():
     cells = defaultdict(list)
-    # Compare across cell boundaries; retain separately surveyed opposite-facing signs.
-    seen = defaultdict(list)
+    allowed = set(supported_codes())
     for source in SOURCES:
         path = DATA / (source + ".json")
         if not path.is_file():
             continue
         records = json.loads(path.read_text(encoding="utf8"))
-        allowed = set(supported_codes())
-        for ident, lon, lat, code, angle in records:
-            if code not in allowed:
-                continue
-            gx, gy = dmath.floor(lon * 10000), dmath.floor(lat * 10000)
-            nearby = (item for i in range(gx - 1, gx + 2) for j in range(gy - 1, gy + 2)
-                      for item in seen.get((i, j, code), ()))
-            def same(other):
-                ox, oy, a, src = other
-                if src == source or (a is not None and angle is not None and abs((angle - a + 180) % 360 - 180) > 30):
-                    return False
-                dx = (lon - ox) * 111320 * dmath.cos(dmath.radians(lat))
-                return dmath.hypot(dx, (lat - oy) * 111320) < 2.0
-            if any(same(item) for item in nearby):
-                continue
-            cells[cell(lon, lat)].append((lon, lat, group(code), angle, ident if source == "mapillary" else None))
-            seen[gx, gy, code].append((lon, lat, angle, source))
+        for _, lon, lat, code, angle in records:
+            if code in allowed:
+                cells[cell(lon, lat)].append((lon, lat, code, angle))
     return dict(cells)
 
 
@@ -224,7 +210,7 @@ def road_segments(roads, box):
     return a[keep], vector[keep] / length[keep, None], length[keep], np.repeat(widths, counts)[keep], np.repeat(directions, counts)[keep]
 
 
-def placement(point, angle, segments, measured=False):
+def placement(point, angle, segments):
     """Keep a marker on the shoulder. Infer travel from its side only when a side can be resolved."""
     starts, units, lengths, widths, directions = segments
     offsets = point - starts
@@ -244,8 +230,6 @@ def placement(point, angle, segments, measured=False):
             travel = unit if oneway > 0 else -unit
         elif abs(lateral) >= 0.8:
             travel = unit if lateral > 0 else -unit
-        elif measured:
-            travel = unit
         else:
             return None
     else:
@@ -257,67 +241,68 @@ def placement(point, angle, segments, measured=False):
     return point, travel
 
 
-@plmapillary.build_inputs()
-def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
-    if not ON or not plmapillary.token():
-        return []
-    x0, y0, x1, y1 = box
-    bounds = _polish_tile_bounds(frame, box, REACH)
-    if bounds is None:
-        return []
+def _surveys(bounds, cache_dir, fetcher):
+    """Keep source priority independent of the order of the spatial buckets."""
     west, south, east, north = bounds
     a, b = cell(west, south)
     c, d = cell(east, north)
-    records = [r for i in range(a, c + 1) for j in range(b, d + 1) for r in index().get((i, j), ())
-               if west <= r[0] <= east and south <= r[1] <= north]
-    if cache_dir and fetcher is not None and intersects_poland((west, south, east, north)):
-        by_id = {r[4]: r for r in records if r[4]}
-        local = [r for r in records if r[4] is None]
-        for key in live_cells(bounds):
-            for ident, lng, lat_, value in plmapillary.snapshot(key, cache_dir, fetcher):
-                if not (west <= lng <= east and south <= lat_ <= north):
-                    continue
+    cells = index()
+    local = [r for i in range(a, c + 1) for j in range(b, d + 1) for r in cells.get((i, j), ())
+             if west <= r[0] <= east and south <= r[1] <= north]
+    if local:
+        yield local
+    if not (cache_dir and fetcher is not None and plmapillary.token() and intersects_poland(bounds)):
+        return
+    by_id = {}
+    for key in live_cells(bounds):
+        for ident, lon, lat, value in plmapillary.snapshot(key, cache_dir, fetcher):
+            if west <= lon <= east and south <= lat <= north:
                 code = plmapillary.mapillary_code(value)
-                by_id.pop(ident, None)
-                if code not in supported_codes():
-                    continue
-                if not inside_poland(lng, lat_):
-                    continue
-                name = group(code)
-                match = next((r for r in local if r[2] == name and
-                              dmath.hypot((r[0]-lng)*111320*dmath.cos(dmath.radians(lat_)),
-                                         (r[1]-lat_)*111320) < 2), None)
-                if match is not None:
-                    local.remove(match)
-                by_id[ident] = (lng, lat_, name, match[3] if match else None, ident)
-        records = local + list(by_id.values())
-    if not records:
+                if code in supported_codes() and inside_poland(lon, lat):
+                    by_id[ident] = (lon, lat, code, None)
+    if by_id:
+        yield [by_id[k] for k in sorted(by_id)]
+
+
+@plmapillary.build_inputs()
+def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
+    if not ON:
         return []
-    import guardrails
-    import geotiles
+    bounds = _polish_tile_bounds(frame, box, REACH)
+    if bounds is None:
+        return []
     segments = road_segments(roads, box)
+    if segments is None:
+        return []
+    import geotiles
+    import guardrails
+    import plstock
+    accepted = []
     rows = []
     ground_points = []
-    for lng, lat, name, angle, mapillary_id in records:
-        east, north, _ = frame.geodetic_to_enu(lat, lng, 0.)
-        point = np.array([east, north])
-        pos = placement(point, angle, segments, measured=bool(mapillary_id)) if segments else None
-        if pos is None and mapillary_id:
-            # A sign on a cycle path can have no car road. Keep its measured point.
-            # Where direction is unresolved the front faces north.
-            pos = (point, (0., -1.))
-        if pos is None:
-            continue
-        (x, y), (tx, ty) = pos
-        if not geotiles.box_owns(box, float(x), float(y)):
-            continue
-        la, lo, _ = frame.enu_to_geodetic(np.array([x]), np.array([y]), 0.)
-        if not inside_poland(float(lo[0]), float(la[0])):
-            continue
-        ground_points.append((la[0], lo[0]))
-        fx, fy = round(float(ty), 6), round(float(-tx), 6)
-        rows.append([guardrails.polish_groups().index(name), round(float(x), 3), round(float(y), 3), 0.,
-                     round(dmath.degrees(dmath.atan2(fy, fx)), 2), 0., HEIGHT, 0., fx, fy, 0., -fy, fx, 0., 0., 0., 1.])
+    for layer in _surveys(bounds, cache_dir, fetcher):
+        # Match against valid higher-priority placements, including across a
+        # tile seam. Keep separate plates surveyed by the same source.
+        prior = plstock.Nearby(accepted) if accepted else None
+        for lng, lat, code, angle in layer:
+            east, north, _ = frame.geodetic_to_enu(lat, lng, 0.)
+            pos = placement(np.array([east, north]), angle, segments)
+            if pos is None:
+                continue
+            (x, y), (tx, ty) = pos
+            fx, fy = round(float(ty), 6), round(float(-tx), 6)
+            yaw = round(dmath.degrees(dmath.atan2(fy, fx)), 2)
+            if prior is not None and prior.matched(code, x, y, yaw):
+                continue
+            la, lo, _ = frame.enu_to_geodetic(np.array([x]), np.array([y]), 0.)
+            if not inside_poland(float(lo[0]), float(la[0])):
+                continue
+            row = [guardrails.polish_groups().index(group(code)), round(float(x), 3), round(float(y), 3), 0.,
+                   yaw, 0., HEIGHT, 0., fx, fy, 0., -fy, fx, 0., 0., 0., 1.]
+            accepted.append(row)
+            if geotiles.box_owns(box, float(x), float(y)):
+                ground_points.append((la[0], lo[0]))
+                rows.append(row)
     if rows and elev is not None:
         la, lo = np.asarray(ground_points).T
         heights = frame.geodetic_to_enu(la, lo, elev(la, lo))[2]

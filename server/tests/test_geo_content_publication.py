@@ -86,7 +86,8 @@ class GeoContentPublication(unittest.TestCase):
              patch.object(bw, "_frame_grader", return_value=None), \
              patch.object(bw, "_tile_parts", return_value=SimpleNamespace(fuel_pads=[])) as build, \
              patch.object(bw, "_write_geo_content", side_effect=write), \
-             patch.object(revisit, "ON", True), plmapillary.build_inputs():
+             patch.object(revisit, "ON", True), patch.object(plmapillary, "token", return_value="test"), \
+             plmapillary.build_inputs():
             if pinned_before_build:
                 assert plmapillary.snapshot(cell, cache_dir, fetcher) == ()
             args = (gx, gy, 15, str(out), "/temp/test", True, False, False, False, 0., None, "PL")
