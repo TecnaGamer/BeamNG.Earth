@@ -97,12 +97,13 @@ def canonical(v):
     return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def check_config(cfg, need_dem=True):
+def check_config(cfg, need_dem=True, need_vkey=True):
     """A run's config ({places_file, km, procs, overture, dem_release, cip: {"mode": "on", "release", "build"} |
-    {"mode": "off"}, expect_vkey, accept}), or Usage."""
+    {"mode": "off"}, expect_vkey, accept}), or Usage. The probe needs neither dem_release (step a) nor expect_vkey
+    (what it discovers)."""
     if not isinstance(cfg, dict):
         raise Usage("config: not a JSON object")
-    for k in ("overture", "expect_vkey") + (("dem_release",) if need_dem else ()):
+    for k in ("overture",) + (("expect_vkey",) if need_vkey else ()) + (("dem_release",) if need_dem else ()):
         if not isinstance(cfg.get(k), str) or not cfg[k]:
             raise Usage(f"config: {k} missing (a string)")
     cip = cfg.get("cip")
@@ -116,11 +117,11 @@ def check_config(cfg, need_dem=True):
 FROZEN_FIRST = ("cip", "mtrelease", "dem", "cdn", "decisions", "mapdata")   # (read the release's env at import)
 
 
-def release_env(cfg, modules=None):
+def release_env(cfg, modules=None, need_vkey=True):
     """The release's frozen environment (PLAN-v4 5.5, v6 4.2), before any server module that reads it is imported:
     the player's switches (player_env), the CIP mode and build, the explicit DEM release, the Overture release, the
     decision archives off. Drift when one of FROZEN_FIRST was imported already. Workers inherit it."""
-    check_config(cfg)
+    check_config(cfg, need_vkey=need_vkey)
     mods = sys.modules if modules is None else modules
     early = sorted(m for m in FROZEN_FIRST if m in mods)
     if early:
@@ -555,9 +556,18 @@ def _ways_worker(args):
 
 
 def _pool_map(fn, jobs):
-    """fn over jobs in fresh spawned processes (one task each: a worker's witness file is its own)."""
-    with multiprocessing.get_context("spawn").Pool(len(jobs), maxtasksperchild=1) as pool:
-        return pool.map(fn, jobs, chunksize=1)
+    """fn over jobs in fresh spawned processes (one task each: a worker's witness file is its own), results in jobs'
+    order. A worker that dies before its result (killed, a native abort) breaks the pool: JobFailed (exit 5), the
+    other workers ended, the attempt's folder left as it is (Codex tq557 r1 P2-E: Pool.map waited for ever)."""
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+    ex = ProcessPoolExecutor(len(jobs), mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1)
+    try:
+        return list(ex.map(fn, jobs))
+    except BrokenProcessPool as e:
+        raise JobFailed(f"a worker process died before its result ({e})")
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
 
 
 def plan_area(cache, cells, procs, work, label, attempt=None, pool_map=None):
@@ -938,7 +948,8 @@ def cmd_expand(a):
     import fast
     inv = {"run_id": os.path.basename(os.path.abspath(run)), "created": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                                                       time.gmtime()),
-           "commit": _commit(), "native": int(getattr(fast._ef, "VERSION", 0)), "expect_vkey": cfg["expect_vkey"],
+           "commit": a.commit or _commit(), "native": int(getattr(fast._ef, "VERSION", 0)),
+           "expect_vkey": cfg["expect_vkey"],
            "base_manifest_sha256": a.base, "fingerprint": pins["fingerprint"], "jobs": jobs}
     write_atomic(os.path.join(run, "inventory.json"), canonical(inv))
     print(f"{len(jobs)} jobs, {sum(len(j['cells']) for j in jobs)} cells", flush=True)
@@ -1000,21 +1011,24 @@ def cmd_pins(a):
 def cmd_probe(a):
     """The DEM bootstrap (PLAN-v4 5.5), one step per process: a config without dem_release: the release cdn picks
     now is printed (step a); with it: the release env, the map data's versions and the vkey printed (step b)."""
-    cfg = check_config(_load_json(a.config, "config"), need_dem=False)
+    cfg = check_config(_load_json(a.config, "config"), need_dem=False, need_vkey=False)
     if not cfg.get("dem_release"):
         import cdn
         import netfetch
         print(json.dumps({"dem_release": cdn.dem_release(netfetch.Fetcher(), a.cache) or "off"}), flush=True)
         return EXIT_OK
-    release_env(cfg)
+    release_env(cfg, need_vkey=False)
     import decisions
     check_env(a.cache)
     md = _md(a.cache)
     if wait_weekly(md) is None:
         raise Drift("the weekly datasets' manifests could not be had")
     vk = decisions.vkey(md.versions())
-    print(json.dumps({"vkey": vk[0] if vk else None, "expect_vkey": cfg["expect_vkey"]}), flush=True)
-    return EXIT_OK if vk and vk[0] == cfg["expect_vkey"] else EXIT_DRIFT
+    want = cfg.get("expect_vkey")
+    print(json.dumps({"vkey": vk[0] if vk else None, "expect_vkey": want}), flush=True)
+    if not vk:
+        return EXIT_DRIFT
+    return EXIT_OK if want in (None, vk[0]) else EXIT_DRIFT       # (equality enforced only when it is given)
 
 
 def _check_workers(results, expect_vkey, weekly_expect):
@@ -1122,6 +1136,24 @@ def _fsync_dir(d):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _makedirs_synced(path):
+    """path's missing folders made top-down, each new one's parent fsynced after it (a new folder is an entry of its
+    parent: the first generation's gen/ and gen/<vkey>/, .checked/; Codex tq557 r1 P3)."""
+    path = os.path.abspath(path)
+    missing, p = [], path
+    while not os.path.isdir(p):
+        missing.append(p)
+        if os.path.dirname(p) == p:
+            break
+        p = os.path.dirname(p)
+    for d in reversed(missing):
+        try:
+            os.mkdir(d)
+        except FileExistsError:
+            pass
+        _fsync_dir(os.path.dirname(d))
 
 
 def _write_synced(path, body):
@@ -1356,6 +1388,7 @@ def assemble(run, parent, gens, accept, seed):
             raise Usage(f"the run's base manifest {bsha} is no local generation (foreign): investigate by hand")
         bblocks = read_gen(bdir, vk, pubs)[2]
     out_blocks, counts_blocks, taken_all = {}, {}, set()
+    taken_by = {jid: set() for jid in mine}
     for b in sorted(set(pblocks) | set(jkeys)):
         pitems = pblocks.get(b, (None, {}))[1]
         if b not in jkeys:
@@ -1377,6 +1410,7 @@ def assemble(run, parent, gens, accept, seed):
             "plans": sum(1 for k in new if k.startswith("p/"))}
         for jid in mine:
             c = counts_jobs[jid]
+            taken_by[jid].update(k for k in take if k in mine[jid])
             c["taken"] = c.get("taken", 0) + sum(1 for k in take if k in mine[jid])
             c["superseded"] = c.get("superseded", 0) + sum(1 for k in sup if k in mine[jid])
         if any(not k.startswith("w/") for k in new):
@@ -1415,10 +1449,13 @@ def assemble(run, parent, gens, accept, seed):
            "key": pub.hex()[:16]}
     mbody = ef.dec_make_manifest(json.dumps(man, sort_keys=True).encode("utf-8"), seed)
     acc_sha = _sha(acc_body) if acc_body is not None else None
+    # (every job's own keys this generation took: client-check checks exactly these (P2-B))
+    tbody = canonical({jid: sorted(ks) for jid, ks in sorted(taken_by.items())})
     ident = {"manifest_sha256": _sha(mbody), "run_id": inv.get("run_id"), "parent_manifest_sha256": psha,
              "accept_sha256": acc_sha}
     gen_id = _sha(canonical(ident))[:16]
     gj = dict(ident, gen_id=gen_id, vkey=vk, base_manifest_sha256=bsha, fingerprint=inv.get("fingerprint"),
+              taken_sha256=_sha(tbody),
               commit=inv.get("commit"), native=inv.get("native"), config=cfg,
               accept=acc_body.decode("utf-8") if acc_body is not None else None, findings=findings,
               counts={"jobs": counts_jobs, "blocks": counts_blocks, "plans": len(new_cells), "blocks_n": len(names)})
@@ -1434,7 +1471,7 @@ def assemble(run, parent, gens, accept, seed):
         if not same:
             raise JobFailed(f"{final} exists with another gen.json")
         return final
-    os.makedirs(vdir, exist_ok=True)
+    _makedirs_synced(vdir)
     tmp = os.path.join(vdir, f".tmp-{uuid.uuid4().hex}")
     os.makedirs(tmp)
     dirs = {tmp}
@@ -1451,6 +1488,7 @@ def assemble(run, parent, gens, accept, seed):
             _write_synced(dst, body)
         dirs.update({os.path.dirname(dst), os.path.dirname(os.path.dirname(dst))})
     _write_synced(os.path.join(tmp, decisions.Store.MANIFEST), mbody)
+    _write_synced(os.path.join(tmp, TAKEN), tbody)
     _write_synced(os.path.join(tmp, "gen.json"), gbody)
     for d in sorted(dirs, key=len, reverse=True):
         _fsync_dir(d)
@@ -1461,6 +1499,29 @@ def assemble(run, parent, gens, accept, seed):
     os.rename(tmp, final)
     _fsync_dir(vdir)
     return final
+
+
+TAKEN = "taken.json"       # (in a generation: {job_id: [its keys the generation took]}, canonical)
+
+
+def checked_path(gen):
+    """The record of a successful client-check of the generation gen/<vkey>/<gen_id>: gen/<vkey>/.checked/<gen_id>.json
+    (outside the generation, which never changes; a dot name, skipped by every lister)."""
+    gen = os.path.abspath(gen)
+    return os.path.join(os.path.dirname(gen), ".checked", os.path.basename(gen) + ".json")
+
+
+def record_check(gen, checked):
+    """client-check passed: {gen_id, manifest_sha256, taken_sha256, checked} at checked_path (tmp, fsync, rename;
+    a new .checked/ fsynced in its parent). publish refuses a generation without the matching record (P2-B)."""
+    gj = _load_json(os.path.join(gen, "gen.json"), "the generation's gen.json")
+    if gj.get("gen_id") != os.path.basename(os.path.abspath(gen)):
+        raise JobFailed(f"{gen}: its gen.json is of generation {gj.get('gen_id')}")
+    path = checked_path(gen)
+    _makedirs_synced(os.path.dirname(path))
+    write_atomic(path, canonical({"gen_id": gj["gen_id"], "manifest_sha256": gj.get("manifest_sha256"),
+                                  "taken_sha256": gj.get("taken_sha256"), "checked": checked}))
+    return path
 
 
 class GenFetcher:
@@ -1486,8 +1547,9 @@ class GenFetcher:
 
 def client_check(run, gen, store_dir, sources=None):
     """A player's Store on a new empty cache folder reads the generation (PLAN-v6 6.5): the manifest and every block
-    the generation's; each key this run took (a job's own key in the generation): Store.dep == its @dep and Store.item
-    returns bytes. Returns {job_id: checked}; JobFailed (a check, or a job with taken keys and none checked)."""
+    the generation's; exactly the keys the generation's taken.json lists per job (assemble's; its sha256 = gen.json's
+    taken_sha256), each a job key in the generation: Store.dep == its @dep and Store.item returns bytes. Returns
+    {job_id: checked}; JobFailed (a check, a taken key missing, a count short)."""
     import decisions
     if os.path.exists(store_dir) and os.listdir(store_dir):
         raise Usage(f"{store_dir}: client-check needs a new empty cache folder")
@@ -1521,13 +1583,29 @@ def client_check(run, gen, store_dir, sources=None):
             raise JobFailed(f"block {bx}/{by}: the Store's is not the generation's")
         got[(bx, by)] = g
         gen_keys |= st.keys(vk, bx, by, g)
+    try:
+        with open(os.path.join(gen, TAKEN), "rb") as fh:
+            tb = fh.read()
+        taken_all = json.loads(tb)
+    except (OSError, ValueError) as e:
+        raise JobFailed(f"generation {gen}: {TAKEN}: {e}")
+    if _sha(tb) != gj.get("taken_sha256"):
+        raise JobFailed(f"the generation's {TAKEN} is not gen.json's")
+    jobs = inv.get("jobs") or []
+    if not isinstance(taken_all, dict) or set(taken_all) != {j["job_id"] for j in jobs}:
+        raise JobFailed(f"the generation's {TAKEN} is not of the run's jobs")
     out = {}
-    for j in inv.get("jobs", ()):
+    for j in jobs:
         with open(os.path.join(run, "jobs", j["job_id"], "job.json"), "rb") as fh:
             d = json.loads(fh.read())
-        taken = sorted(k for ks in d.get("keys", {}).values() for k in ks if not k.startswith("w/") and k in gen_keys)
+        own = {k for ks in d.get("keys", {}).values() for k in ks if not k.startswith("w/")}
+        taken = taken_all[j["job_id"]]
         n = 0
-        for k in taken:
+        for k in taken:                 # (exactly the keys assemble says this job got in: each one there, checked)
+            if k not in own:
+                raise JobFailed(f"job {j['job_id']}: {k}: taken but not a key of the job")
+            if k not in gen_keys:
+                raise JobFailed(f"job {j['job_id']}: {k}: taken but not in the generation")
             cell, r = key_cell(k)
             bx, by = decisions.block_of(cell)
             dep = st.dep(vk, bx, by, got[(bx, by)], cell, r)
@@ -1536,8 +1614,8 @@ def client_check(run, gen, store_dir, sources=None):
             if not isinstance(st.item(d["versions"], cell, decisions.base_key(k), r), (bytes, bytearray)):
                 raise JobFailed(f"job {j['job_id']}: {k}: a player's Store.item gave no bytes")
             n += 1
-        if taken and n == 0:
-            raise JobFailed(f"job {j['job_id']}: taken keys, none checked")
+        if n != len(taken):
+            raise JobFailed(f"job {j['job_id']}: {n} of its {len(taken)} taken keys checked")
         out[j["job_id"]] = n
     return out
 
@@ -1569,6 +1647,7 @@ def cmd_client_check(a):
         raise Drift("the weekly datasets' manifests could not be had")
     got = client_check(run, a.gen, os.path.join(run, "tmp", f"client-check.{uuid.uuid4().hex}"),
                        sources=decisions.weekly_of(md))
+    record_check(a.gen, got)
     print(json.dumps({"checked": got}), flush=True)
     return EXIT_OK
 
@@ -1590,6 +1669,7 @@ def main(argv=None):
             c.add_argument("--cache", required=True, help="the builder's own cache folder")
         if name == "expand":
             c.add_argument("--base", default=None, help="the remote manifest's sha256 when the run was made")
+            c.add_argument("--commit", default=None, help="the pinned checkout's commit (run.py: ./COMMIT; else git)")
         if name == "job":
             c.add_argument("--job-id", required=True)
             c.add_argument("--out", required=True, help="this attempt's folder (BNGE_JOIN_WITNESS; never reused)")

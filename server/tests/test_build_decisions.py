@@ -555,6 +555,15 @@ class EnvTest(unittest.TestCase):
             bd.check_config(dict(self.CFG, cip={"mode": "maybe"}))
         bd.check_config(self.CFG)
 
+    def test_probe_config_needs_no_vkey(self):
+        # (Codex tq557 r1 P3: the probe discovers the vkey; it may not need the vkey it prints)
+        cfg = {k: v for k, v in self.CFG.items() if k != "expect_vkey"}
+        bd.check_config(cfg, need_vkey=False)
+        with mock.patch.dict(os.environ, {}):
+            bd.release_env(cfg, modules={}, need_vkey=False)
+        with self.assertRaises(bd.Usage):
+            bd.release_env(cfg, modules={})
+
     def test_release_env_requires_xsec_off(self):
         import railtags
         import revisit
@@ -609,6 +618,33 @@ class ExpandTest(unittest.TestCase):
         cells = json.dumps(sorted(j["cells"]), separators=(",", ":"))
         self.assertEqual(j["job_id"], "0000-" + hashlib.sha256(cells.encode()).hexdigest()[:12])
         self.assertTrue(all(isinstance(v, int) for c in j["cells"] for v in c))
+
+    def test_expand_records_the_given_commit(self):
+        # (Codex tq557 r1 P3: src/ is a git archive, git rev-parse gives nothing; run.py passes ./COMMIT)
+        d = tempfile.mkdtemp(prefix="exp-")
+        self.addCleanup(shutil.rmtree, d, True)
+        Path(d, "config.json").write_text(json.dumps(EnvTest.CFG))
+        Path(d, "pins.json").write_text(json.dumps({"fingerprint": "f" * 64}))
+        Path(d, "places.txt").write_text("block 1177,1562\n")
+        with mock.patch("sys.stdout"):
+            self.assertEqual(bd.main(["expand", "--run", d, "--commit", "a" * 40]), 0)
+        self.assertEqual(json.loads(Path(d, "inventory.json").read_text())["commit"], "a" * 40)
+
+
+class PoolMapTest(unittest.TestCase):
+    def test_dead_worker_fails_not_hangs(self):
+        # (Codex tq557 r1 P2-E: a worker killed before its result (OOM, a native abort) must end the map with
+        # JobFailed (exit 5), never a wait for ever)
+        code = ("import os, sys; sys.path.insert(0, %r); import build_decisions as bd\n"
+                "try:\n    bd._pool_map(os._exit, [3, 3])\nexcept bd.JobFailed as e:\n    print('JobFailed', e)\n"
+                % str(Path(__file__).resolve().parents[2] / "tools"))
+        import subprocess
+        try:
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                               cwd=str(Path(__file__).resolve().parents[1]))
+        except subprocess.TimeoutExpired:
+            self.fail("_pool_map waited for a dead worker")
+        self.assertIn("JobFailed", r.stdout, r.stderr[-2000:])
 
 
 class PinsTest(unittest.TestCase):
@@ -1140,3 +1176,36 @@ class ClientCheckTest(AssembleBase):
             Path(gen, "manifest.bngm").write_bytes(Path(gen, "manifest.bngm").read_bytes() + b"x")
             with self.assertRaises(bd.JobFailed):
                 bd.client_check(run, gen, os.path.join(self.dir, "cc3"), sources=SRC)
+
+    def test_client_check_checks_the_taken_keys_assemble_wrote(self):
+        # (Codex tq557 r1 P2-B: the keys each job got into the generation are written by assemble (taken.json, its
+        # sha256 in gen.json); client-check checks exactly those: one missing from the generation fails it)
+        a, b = BLOCK[:8], BLOCK[8:]
+        run = self.make_run([(a, {c: b"A" for c in a}, {}), (b, {c: b"B" for c in b}, {})])
+        gen = self.assemble(run)
+        tb = Path(gen, "taken.json").read_bytes()
+        taken = json.loads(tb)
+        gj = self.gen_json(gen)
+        self.assertEqual(gj["taken_sha256"], hashlib.sha256(tb).hexdigest())
+        self.assertEqual(sorted(taken), sorted(gj["counts"]["jobs"]))
+        self.assertEqual({j: len(v) for j, v in taken.items()}, {j: c["taken"] for j, c in gj["counts"]["jobs"].items()})
+        self.assertEqual(tb, bd.canonical(taken))
+        pub = fast._ef.dec_public_key(SEED).hex()
+
+        def check(name):
+            return bd.client_check(run, gen, os.path.join(self.dir, name), sources=SRC)
+        with mock.patch.dict(os.environ, {"BNGE_DECISIONS_PUBKEY": pub}):
+            self.assertEqual(check("cc0"), {j: len(v) for j, v in taken.items()})
+            jid = sorted(taken)[0]
+            k = taken[jid][0]
+            bad = dict(taken, **{jid: sorted(taken[jid] + [k.split("@")[0] + "@" + "0" * 16])})
+            for n, body, sha in (("cc1", bd.canonical(bad), None), ("cc2", tb + b" ", None),
+                                 ("cc3", bd.canonical(bad), hashlib.sha256(bd.canonical(bad)).hexdigest())):
+                Path(gen, "taken.json").write_bytes(body)
+                if sha:
+                    Path(gen, "gen.json").write_bytes(bd.canonical(dict(gj, taken_sha256=sha)))
+                with self.assertRaises(bd.JobFailed, msg=n):
+                    check(n)
+            os.remove(Path(gen, "taken.json"))
+            with self.assertRaises(bd.JobFailed):
+                check("cc4")

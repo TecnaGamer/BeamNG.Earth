@@ -148,7 +148,7 @@ class FakeTool:
         if cmd == "expand":
             run = o["--run"]
             lines = Path(run, "places.txt").read_text().splitlines()
-            inv = {"run_id": os.path.basename(run), "created": "2026-12-17T00:00:00Z", "commit": None,
+            inv = {"run_id": os.path.basename(run), "created": "2026-12-17T00:00:00Z", "commit": o.get("--commit"),
                    "native": R.native(), "expect_vkey": self.t.vk, "base_manifest_sha256": o.get("--base"),
                    "fingerprint": "f" * 64, "jobs": bd.expand(lines, 6.0)}
             bd.write_atomic(os.path.join(run, "inventory.json"), bd.canonical(inv))
@@ -188,6 +188,7 @@ class FakeTool:
                                           sources=SRC)
                 except bd.JobFailed:
                     return 5, ""
+            bd.record_check(o["--gen"], got)
             self.checked.append(got)
             return 0, json.dumps({"checked": got}) + "\n"
         if cmd == "probe":
@@ -488,6 +489,70 @@ class RunTest(RunBase):
             self.assertEqual(self.main("publish", "--gen", g, env=CREDS), 0, self.out)
         self.assertEqual(self.aws.objs[f"dec/d2/{self.vk}/manifest.bngm"][0], Path(g, "manifest.bngm").read_bytes())
 
+    def test_unchecked_generation_not_publishable(self):
+        # (Codex tq557 r1 P2-B: a client-check that failed or never ran (killed after the generation's rename) leaves
+        # no record at gen/<vkey>/.checked/<gen_id>.json: publish refuses it (5) before any remote call)
+        for rc in (5, -9):
+            self.tool.cc_rc = rc
+            self.assertEqual(self.scratch("build", "--config", self.cfg), 5, self.out)
+            (gen,) = self.gens_of()
+            g = os.path.join(self.scr, "gen", self.vk, gen)
+            with mock.patch.object(R, "pubkeys", lambda c: [PUB]):
+                self.assertEqual(self.main("publish", "--gen", g, env=CREDS), 5, self.out)
+            self.assertIn("client-check", self.out)
+            self.assertEqual(self.aws.cmds, [], "nothing remote")
+            shutil.rmtree(g)
+        self.tool.cc_rc = None
+        (run,) = self.runs()[-1:]
+        self.assertEqual(self.scratch("build", "--run", run), 0, self.out)
+        (gen,) = self.gens_of()
+        g = os.path.join(self.scr, "gen", self.vk, gen)
+        rec = json.loads(Path(self.scr, "gen", self.vk, ".checked", gen + ".json").read_text())
+        gj = json.loads(Path(g, "gen.json").read_text())
+        self.assertEqual((rec["gen_id"], rec["manifest_sha256"], rec["taken_sha256"]),
+                         (gen, gj["manifest_sha256"], gj["taken_sha256"]))
+        Path(g, "taken.json").write_bytes(Path(g, "taken.json").read_bytes() + b" ")
+        with mock.patch.object(R, "pubkeys", lambda c: [PUB]):
+            self.assertEqual(self.main("publish", "--gen", g, env=CREDS), 5, "the record is of other taken keys")
+        self.assertEqual(self.aws.cmds, [])
+
+    def test_new_folders_parents_fsynced(self):
+        # (Codex tq557 r1 P3: a new runs/, run folder, jobs/ and gen/<vkey>/ are entries of their parents: those
+        # parents fsynced, not only the renamed folder's)
+        got = []
+        real, real_bd = R.fsync_dir, bd._fsync_dir
+
+        def rec(d):
+            got.append(os.path.abspath(d))
+            return real(d)
+
+        def rec_bd(d):
+            got.append(os.path.abspath(d))
+            return real_bd(d)
+        with mock.patch.object(R, "fsync_dir", rec), mock.patch.object(bd, "_fsync_dir", rec_bd):
+            self.assertEqual(self.scratch("build", "--config", self.cfg), 0, self.out)
+        (run,) = self.runs()
+        for d in (self.scr, os.path.join(self.scr, "runs"), run, os.path.join(self.scr, "gen"),
+                  os.path.join(self.scr, "gen", self.vk)):
+            self.assertIn(d, got, f"{d}: a new entry's parent")
+
+    def test_release_run_needs_commit_identity(self):
+        # (Codex tq557 r1 P3: ./COMMIT missing or not a commit: None must never compare equal across resumes)
+        for bad in (None, "", "abc", "C" * 40):
+            with mock.patch.object(R, "commit", lambda b=bad: b):
+                self.assertEqual(self.main("all", "--config", self.cfg, env=CREDS), 2, self.out)
+            self.assertIn("COMMIT", self.out)
+        self.assertEqual(self.tool.calls, [], "nothing run")
+        self.assertFalse(os.path.exists(os.path.join(self.home, "runs")))
+        self.assertEqual(self.aws.cmds, [])
+        self.tool.fail = {bd.expand([f"block {BX},{BY}"], 6)[0]["job_id"]: [5]}
+        self.assertEqual(self.main("build", "--config", self.cfg, env=CREDS), 5, self.out)
+        (run,) = self.runs(self.home)
+        self.assertEqual(json.loads(Path(run, "inventory.json").read_text())["commit"], "c" * 40,
+                         "the inventory holds ./COMMIT (expand --commit)")
+        with mock.patch.object(R, "commit", lambda: None):
+            self.assertEqual(self.main("build", "--run", run, env=CREDS), 6, self.out)
+
     def test_all_without_config_refuses(self):
         self.assertEqual(self.main("all"), 2)
         self.assertEqual(self.main("all", "--places-file", self.places), 2, "the old unit line fails closed")
@@ -580,6 +645,8 @@ class PublishBase(RunBase):
         self.psha = hashlib.sha256(Path(self.parent, "manifest.bngm").read_bytes()).hexdigest()
         run2 = self.make_run([(self.block, {c: b"B" for c in self.block}, {})], base=self.psha)
         self.gen = self.assemble(run2, parent=self.parent)
+        for g in (self.parent, self.gen):       # (client-checked: publish's precondition, P2-B)
+            bd.record_check(g, {j: 1 for j in json.loads(Path(g, "taken.json").read_text())})
         self.gbody = Path(self.gen, "manifest.bngm").read_bytes()
         self.prefix = f"dec/d2/{self.vk}"
         self.mkey = f"{self.prefix}/manifest.bngm"
@@ -693,13 +760,55 @@ class PublishTest(PublishBase):
                 body = fake.objs[self.mkey][0]
                 fake.objs[self.mkey] = (body, '"other-etag"', {})
             return orig(fake, cmd, env)
-        self.public = [(200, self.gbody)]
         with mock.patch.object(FakeAws, "__call__", racing):
-            self.assertEqual(self.publish(), 0, self.out)
+            # (PLAN-v6 7.6, Codex tq557 r1 P3: a 412 and G not live -> exit 7, not another put)
+            self.assertEqual(self.publish(), 7, self.out)
         for c in self.aws.puts():
             self.assertTrue("--if-match" in c or "--if-none-match" in c, c)
         self.assertNotIn("cp", [c[2] for c in self.aws.cmds if c[1] == "s3"])
-        self.assertEqual(self.live(), self.gbody)
+        self.assertEqual(len([c for c in self.aws.puts() if c[c.index("--key") + 1] == self.mkey]), 1)
+        self.assertEqual(self.live(), Path(self.parent, "manifest.bngm").read_bytes())
+
+    def test_already_live_rereads_the_manifest(self):
+        # (Codex tq557 r1 P3: another publish while the blocks are checked: the final read decides, exit 7)
+        self.remote(self.gen)
+        orig = FakeAws.__call__
+
+        def flip(fake, cmd, env):
+            if cmd[1:3] == ["s3api", "list-objects-v2"]:
+                fake.store(self.mkey, b"newer")
+            return orig(fake, cmd, env)
+        with mock.patch.object(FakeAws, "__call__", flip):
+            self.assertEqual(self.publish(), 7, self.out)
+        self.assertEqual(self.live(), b"newer")
+
+    def test_s3_errors_never_print_the_account(self):
+        # (Codex tq557 r1 P2-G: the endpoint holds the account id; aws stderr and exception text are redacted)
+        acct = "0123456789abcdef0123456789abcdef"
+        env = dict(CREDS, R2_ACCOUNT_ID=acct, R2_ACCESS_KEY_ID="KEYID12345678", R2_SECRET_ACCESS_KEY="SECRET87654321")
+        orig = FakeAws.__call__
+
+        def fail_get(fake, cmd, env_):
+            if cmd[1:3] == ["s3api", "get-object"]:
+                return subprocess.CompletedProcess(cmd, 255, "", f"Could not connect to the endpoint URL: "
+                                                                 f"\"https://{acct}.r2.cloudflarestorage.com/x\" "
+                                                                 f"key KEYID12345678 SECRET87654321")
+            return orig(fake, cmd, env_)
+        with mock.patch.object(FakeAws, "__call__", fail_get):
+            self.assertEqual(self.main("publish", "--gen", self.gen, env=env), 7, self.out)
+        self.assertIn("Could not connect", self.out)
+        for s in (acct, "KEYID12345678", "SECRET87654321"):
+            self.assertNotIn(s, self.out)
+
+        def timeout(cmd, env_):
+            raise subprocess.TimeoutExpired(cmd, 900)
+        with mock.patch.object(R, "run_cmd", timeout):
+            with mock.patch.dict(os.environ, env):
+                s3 = R.AwsS3(R.creds(), self.dir)
+                with self.assertRaises(R.S3Error) as e:
+                    s3.list("dec/")
+        self.assertNotIn(acct, str(e.exception))
+        self.assertIn("TimeoutExpired", str(e.exception))
 
     def test_already_live_checks_blocks(self):
         self.remote(self.gen)
@@ -792,6 +901,85 @@ class BuildRemoteTest(PublishBase):
         self.assertFalse([c for c, _ in calls if any(str(x).endswith("build_decisions.py") for x in c)])
 
 
+class LidarzTest(RunBase):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(R, "PRODUCT", R.PRODUCTS["lidarz"])
+        p.start()
+        self.addCleanup(p.stop)
+        self.vroot = os.path.join(self.home, "out", R.dfmt())
+        os.makedirs(os.path.join(self.vroot, "old"))
+        Path(self.vroot, "old", "manifest.bnlm").write_bytes(b"old")
+        self.calls, self.uploads, self.build = [], [], "fail"
+
+    def fake_run(self, cmd, **kw):
+        self.calls.append((list(cmd), dict(kw.get("env") or {})))
+        if any(str(x).endswith("build_lidarz.py") for x in cmd):
+            if self.build == "fail":
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            os.makedirs(os.path.join(self.vroot, "new"), exist_ok=True)
+            Path(self.vroot, "new", "manifest.bnlm").write_bytes(b"new")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1 if self.build == "nowarm" else 0, "", "")
+
+    def all(self):
+        def upload(a, vks=None):
+            self.uploads.append(vks)
+            return 0
+        env = dict(CREDS, AWS_SESSION_TOKEN="tok", AWS_PROFILE="p", R2_BUCKET="b")
+        with mock.patch.object(R.subprocess, "run", self.fake_run), mock.patch.object(R, "lz_upload", upload), \
+                mock.patch.object(R.time, "sleep", lambda s: None):
+            return self.main("--product", "lidarz", "all", "--places-file", self.places, env=env)
+
+    def test_failed_build_uploads_nothing_old(self):
+        # (Codex tq557 r1 P2-F: only output built by this run is uploaded; a failed build, warm-up or guard stop
+        # never publishes an older local manifest)
+        self.assertNotEqual(self.all(), 0, self.out)
+        self.assertEqual(self.uploads, [], "the old version folder is not uploaded")
+        self.assertIn("no upload", self.out)
+        self.build = "nowarm"
+        self.assertEqual(self.all(), 4, self.out)
+        self.assertEqual(self.uploads, [])
+        self.build = "ok"
+        self.assertEqual(self.all(), 0, self.out)
+        self.assertEqual(self.uploads, [["new"]], "only the version this run wrote")
+
+    def test_lidar_children_have_no_credentials(self):
+        # (Codex tq557 r1 P2-G: one sanitiser: every R2_* / AWS_* name, the session, witness and key override)
+        self.build = "ok"
+        self.all()
+        self.assertTrue(self.calls)
+        for _, env in self.calls:
+            self.assertEqual([k for k in env if k.startswith(("R2_", "AWS_"))], [])
+            self.assertNotIn("BNGE_PAGES_SESSION", env)
+
+    def test_upload_errors_redacted(self):
+        acct = "0123456789abcdef0123456789abcdef"
+        Path(self.vroot, "old", "12").mkdir()
+
+        def run_cmd(cmd, env, timeout=None):
+            return subprocess.CompletedProcess(cmd, 1, "", f"error at https://{acct}.r2.cloudflarestorage.com")
+        out = io.StringIO()
+        with mock.patch.object(R, "run_cmd", run_cmd), mock.patch.object(R, "lz_check", lambda vk: (1, 10)), \
+                mock.patch.dict(os.environ, dict(CREDS, R2_ACCOUNT_ID=acct)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            self.assertEqual(R.lz_upload(mock.Mock(vkey=None), ["old"]), 1)
+        self.assertIn("block upload failed", out.getvalue())
+        self.assertNotIn(acct, out.getvalue())
+
+
+class UnitTest(unittest.TestCase):
+    def test_checked_in_unit_runs_the_release_config(self):
+        # (Codex tq557 r1 P2-H: the unit's own ExecStart parses and is not the retired --places-file line)
+        unit = (HERE.parents[2] / "hosting" / "systemd" / "bnge-decisions-builder.service").read_text()
+        (line,) = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
+        argv = line.split("run.py", 1)[1].split()
+        a = R.parse(argv)
+        self.assertEqual((a.product, a.cmd, a.scratch), ("dec", "all", None))
+        self.assertEqual(a.config, "%h/bnge-builder/decisions/release.json")
+        self.assertIsNone(a.places_file)
+
+
 SHIM = """import os, sys
 TOOLS, SERVER = %r, %r
 sys.path[:0] = [TOOLS, SERVER]          # (before the shim's own folder: the real build_decisions)
@@ -856,8 +1044,8 @@ def install():
 _release_env = bd.release_env
 
 
-def release_env(cfg, modules=None):
-    _release_env(cfg, modules)
+def release_env(cfg, modules=None, **kw):
+    _release_env(cfg, modules, **kw)
     sys.path.insert(0, %r)
     install()
 
@@ -883,12 +1071,16 @@ class IntegrationTest(RunBase):
         cfg = dict(CFG, cip={"mode": "off"}, places_file=self.places, procs=1)
         with mock.patch.object(R, "tool", REAL_TOOL), mock.patch.object(R, "SRC", src), \
                 mock.patch.object(R, "commit", bd._commit):
-            Path(self.cfg).write_text(json.dumps(dict(cfg, expect_vkey="0" * 32)))
-            self.assertEqual(self.scratch("probe", "--config", self.cfg), 6, self.out)
+            # (the probe discovers the vkey: a config without expect_vkey prints it, exit 0; a wrong one: 6)
+            Path(self.cfg).write_text(json.dumps({k: v for k, v in cfg.items() if k != "expect_vkey"}))
+            self.assertEqual(self.scratch("probe", "--config", self.cfg), 0, self.out[-3000:])
             line = [ln for ln in self.out.splitlines() if ln.startswith('{"vkey"')]
             self.assertTrue(line, self.out[-3000:])
             got = json.loads(line[-1])
             vk = got["vkey"]
+            self.assertIsNone(got["expect_vkey"])
+            Path(self.cfg).write_text(json.dumps(dict(cfg, expect_vkey="0" * 32)))
+            self.assertEqual(self.scratch("probe", "--config", self.cfg), 6, self.out[-3000:])
             self.vk = vk                # (the release's player switches: not this process's, so not setUp's vkey)
             Path(self.cfg).write_text(json.dumps(dict(cfg, expect_vkey=vk)))
             # (this process's switches are not the release's: commit_job must not hash them)
@@ -910,6 +1102,8 @@ class IntegrationTest(RunBase):
         jd = json.loads(Path(run, "jobs", jid, "job.json").read_text())
         self.assertEqual(hashlib.sha256(decisions.canonical(jd["vkey_doc"])).hexdigest()[:32], vk)
         self.assertEqual(len(self.gens_of()), 1)
+        self.assertTrue(Path(self.scr, "gen", vk, ".checked", self.gens_of()[0] + ".json").is_file(),
+                        "the real client-check records its success")
         self.assertIn('"checked"', self.out)
         checked = json.loads([ln for ln in self.out.splitlines() if ln.startswith('{"checked"')][-1])["checked"]
         self.assertEqual(sorted(checked), [jid])

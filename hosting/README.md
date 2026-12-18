@@ -142,8 +142,8 @@ cp <repo>/hosting/systemd/bnge-decisions-builder.service ~/.config/systemd/user/
 
 **Run** after each release and after each weekly data build: `run.py build --config release.json`, then
 `run.py publish --gen gen/<vkey>/<gen_id>` through the unit's environment. `run.py all --config release.json` does
-both. The unit's `ExecStart` needs `all --config %h/bnge-builder/decisions/release.json`; the old `--places-file`
-line exits 2. Follow it with `journalctl --user -u bnge-decisions-builder -f`. On success it prints
+both. The unit's `ExecStart` runs `all --config %h/bnge-builder/decisions/release.json` (write that config first;
+the old `--places-file` line exits 2). Follow it with `journalctl --user -u bnge-decisions-builder -f`. On success it prints
 `published <vkey>: generation <id>` and then the public check (only `correct 200` allows the `cdn.json` flip). The
 unit has no `[Install]` section and there is no timer. Settings: `Nice=15`, idle IO priority, `CPUQuota=400%`,
 `MemoryMax=12G`. No job attempt, assemble or block sync starts with less than 20 GB free or with the cache over

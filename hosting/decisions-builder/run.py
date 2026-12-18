@@ -11,6 +11,7 @@ Layout (here, or under --scratch DIR):
        jobs/<job_id>/           job.json + 12/<bx>/<by>.<h>.bngd  (appears by one rename, never changed)
        tmp/<job_id>.<uuid>/     one attempt of a job: work files, wit/ (a new name every time, never reused)
   gen/<vkey>/<gen_id>/          manifest.bngm, 12/..., gen.json   (fsynced, one rename, never changed)
+  gen/<vkey>/.checked/<gen_id>.json   its client-check passed (publish refuses a generation without it)
 
 runs/ and gen/ are never removed by this code (status prints their sizes). Nothing here removes a remote file.
 
@@ -46,6 +47,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -107,7 +109,7 @@ PRODUCTS = {
 }
 PRODUCT = PRODUCTS["dec"]
 SECRET_NAMES = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY", "R2_ENDPOINT")
+                "AWS_SECRET_ACCESS_KEY", "R2_ENDPOINT", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN")
 
 
 # --- small helpers -----------------------------------------------------------------------------------------------------
@@ -142,6 +144,11 @@ def commit():
         return None
 
 
+def commit_ok(v):
+    """./COMMIT is a full commit id (40 lowercase hex): a release run's identity (src/ is a git archive: no .git)."""
+    return isinstance(v, str) and re.fullmatch(r"[0-9a-f]{40}", v) is not None
+
+
 def native():
     import fast
     return int(getattr(fast._ef, "VERSION", 0))
@@ -153,6 +160,24 @@ def fsync_dir(d):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def makedirs_synced(path):
+    """path's missing folders made top-down, each new one's parent fsynced after it (a new folder is an entry of its
+    parent: runs/, the run folder, jobs/; Codex tq557 r1 P3)."""
+    path = os.path.abspath(path)
+    missing, p = [], path
+    while not os.path.isdir(p):
+        missing.append(p)
+        if os.path.dirname(p) == p:
+            break
+        p = os.path.dirname(p)
+    for d in reversed(missing):
+        try:
+            os.mkdir(d)
+        except FileExistsError:
+            pass
+        fsync_dir(os.path.dirname(d))
 
 
 def write_atomic(path, body):
@@ -220,12 +245,29 @@ def pubkeys(c):
     return [fast._ef.dec_public_key(seed)]
 
 
+def clean_env(env=None):
+    """A child's environment (both products, every child: builds, warm-up): no R2_* / AWS_* name (credentials,
+    session tokens, profiles, the endpoint), no inherited session, witness or key override (P2-G)."""
+    return {k: v for k, v in (os.environ if env is None else env).items()
+            if k not in SECRET_NAMES and not k.startswith(("R2_", "AWS_"))
+            and k not in (SESSION_ENV, WITNESS_ENV, PUBKEY_ENV)}
+
+
+def redact(text, env=None):
+    """text without the account id, the endpoint and the credentials' values (aws CLI stderr, exception text: the
+    endpoint holds the account id)."""
+    text = "" if text is None else str(text)
+    env = os.environ if env is None else env
+    vals = {env.get(k) for k in SECRET_NAMES}
+    for v in sorted((v for v in vals if v and len(v) >= 4), key=len, reverse=True):
+        text = text.replace(v, "<redacted>")
+    return text
+
+
 def child_env(c, session=None, witness=None):
-    """A build process's environment: no R2 / AWS name, no inherited session, witness or key override; the run's
-    session and the attempt's witness folder when given; scratch: the test key accepted."""
-    env = {k: v for k, v in os.environ.items()
-           if k not in SECRET_NAMES and not k.startswith(("R2_", "AWS_"))
-           and k not in (SESSION_ENV, WITNESS_ENV, PUBKEY_ENV)}
+    """A build process's environment: clean_env; the run's session and the attempt's witness folder when given;
+    scratch: the test key accepted."""
+    env = clean_env()
     pubs = pubkeys(c)
     if pubs:
         env[PUBKEY_ENV] = ",".join(p.hex() for p in pubs)
@@ -280,8 +322,8 @@ def creds():
     return env
 
 
-def run_cmd(cmd, env):
-    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900)
+def run_cmd(cmd, env, timeout=900):
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
 
 
 class AwsS3:
@@ -292,10 +334,13 @@ class AwsS3:
         self.bucket = env.get("R2_BUCKET") or "bnge-tiles"
 
     def _run(self, args):
+        """The aws CLI's answer, its stderr (and any exception's text: a timeout names the endpoint) redacted."""
         try:
-            return run_cmd([AWS] + args, self.env)
+            r = run_cmd([AWS] + args, self.env)
         except (OSError, subprocess.SubprocessError) as e:
-            return subprocess.CompletedProcess(args, -1, "", f"{type(e).__name__}: {e}")
+            return subprocess.CompletedProcess(args, -1, "", redact(f"{type(e).__name__}: {e}", self.env))
+        r.stderr = redact(r.stderr, self.env)
+        return r
 
     def _api(self, op, args):
         return self._run(["s3api", op, "--endpoint-url", self.env["R2_ENDPOINT"], "--bucket", self.bucket] + args)
@@ -441,20 +486,27 @@ def new_run(c, a, cfg_body, places_body):
     one seeded session), the remote manifest's sha256 as the base, the inventory (build_decisions expand). Its
     folder."""
     cfg = load_config(cfg_body)
+    ident = commit()
+    if not c.scratch and not commit_ok(ident):
+        raise Stop(EXIT_USAGE, f"./COMMIT is {ident!r}, not the pinned checkout's 40-hex commit: a release run needs "
+                               f"its identity (write the commit of `git archive` there); nothing started")
     guard(c, a)
     base = remote_sha(c, cfg["expect_vkey"], a)
-    os.makedirs(c.runs, exist_ok=True)
-    os.makedirs(c.cache, exist_ok=True)
+    makedirs_synced(c.runs)
+    makedirs_synced(c.cache)
     run_id = f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}_{os.getpid()}"
     run = os.path.join(c.runs, run_id)
-    os.makedirs(run)
+    if os.path.exists(run):
+        raise Stop(EXIT_USAGE, f"{run} exists")
+    makedirs_synced(run)
     write_atomic(os.path.join(run, "config.json"), cfg_body)
     write_atomic(os.path.join(run, "places.txt"), places_body)
-    write_atomic(os.path.join(run, "run.json"), canonical({"commit": commit(), "native": native()}))
+    write_atomic(os.path.join(run, "run.json"), canonical({"commit": ident, "native": native()}))
     rc, _ = tool(c, ["pins", "--run", run, "--cache", c.cache], child_env(c))
     tool_ok(rc, "pins")
     pins = read_json(os.path.join(run, "pins.json"), EXIT_DRIFT, "pins.json")
-    rc, _ = tool(c, ["expand", "--run", run] + (["--base", base] if base else []),
+    rc, _ = tool(c, ["expand", "--run", run] + (["--base", base] if base else []) +
+                 (["--commit", ident] if commit_ok(ident) else []),
                  child_env(c, session=pins.get("session")))
     tool_ok(rc, "expand")
     print(f"run {run}", flush=True)
@@ -502,7 +554,7 @@ def commit_job(c, run, inv, job, att):
             raise Stop(EXIT_FAILED, f"job {jid}: block {bkey}: {e}")
         files.append(os.path.join(str(decisions.BLOCK_Z), str(bx), names[0]))
     jobs = os.path.join(run, "jobs")
-    os.makedirs(jobs, exist_ok=True)
+    makedirs_synced(jobs)
     stage = os.path.join(jobs, f".commit-{jid}.{uuid.uuid4().hex}")
     dirs = {stage}
     for rel in files + ["job.json"]:
@@ -537,7 +589,10 @@ def finish_run(c, a, run, accept=None):
     if rj.get("commit") != commit() or rj.get("native") != native() or inv.get("native") != native():
         raise Stop(EXIT_DRIFT, f"the run was made by commit {rj.get('commit')} / native {inv.get('native')}, this is "
                                f"{commit()} / {native()}")
-    if inv.get("commit") not in (None, commit()):
+    if not c.scratch and not commit_ok(commit()):
+        raise Stop(EXIT_DRIFT, f"./COMMIT is {commit()!r}, not a 40-hex commit: a release run is resumed by the "
+                               f"checkout that made it")
+    if inv.get("commit") not in ((None, commit()) if c.scratch else (commit(),)):
         raise Stop(EXIT_DRIFT, f"the inventory's commit {inv.get('commit')} is not {commit()}")
     session = pins.get("session")
     jobs_dir = os.path.join(run, "jobs")
@@ -730,6 +785,23 @@ def ensure_blocks(s3, gen, prefix, blocks):
                                  f"not put")
 
 
+def checked(gen, gj):
+    """The generation's client-check passed (build_decisions.record_check: gen/<vkey>/.checked/<gen_id>.json holds its
+    gen_id, manifest and taken.json hashes). ValueError otherwise (P2-B: a failed or killed check is no record)."""
+    name = os.path.basename(gen)
+    try:
+        with open(os.path.join(os.path.dirname(gen), ".checked", name + ".json"), "rb") as fh:
+            rec = json.loads(fh.read())
+        with open(os.path.join(gen, "taken.json"), "rb") as fh:
+            tsha = sha256(fh.read())
+    except (OSError, ValueError) as e:
+        raise ValueError(f"not client-checked ({e}): build --run RUN runs its client-check")
+    want = {"gen_id": name, "manifest_sha256": gj.get("manifest_sha256"), "taken_sha256": tsha}
+    if not isinstance(rec, dict) or gj.get("gen_id") != name or gj.get("taken_sha256") != tsha or \
+            any(rec.get(k) != v for k, v in want.items()):
+        raise ValueError("its client-check record is not of this generation: build --run RUN runs its client-check")
+
+
 def publish(c, a, gen):
     gen = os.path.abspath(gen)
     gj = read_json(os.path.join(gen, "gen.json"), EXIT_USAGE, f"{gen}/gen.json")
@@ -740,6 +812,7 @@ def publish(c, a, gen):
             mb = fh.read()
         if sha256(mb) != gsha:
             raise ValueError("its manifest's sha256 is not gen.json's")
+        checked(gen, gj)
         blocks = check_gen(gen, vk, pubkeys(c))
     except (OSError, ValueError) as e:
         raise Stop(EXIT_FAILED, f"generation {gen}: {e}: not published")
@@ -755,6 +828,11 @@ def publish(c, a, gen):
         if rsha == gsha:
             print(f"{vk}: generation {gj.get('gen_id')} already live; checking its blocks", flush=True)
             ensure_blocks(s3, gen, prefix, blocks)
+            now = s3.get(mkey)              # (the final, authoritative read: another publish meanwhile -> 7)
+            nsha = sha256(now[0]) if now else None
+            if nsha != gsha:
+                raise Stop(EXIT_PUBLISH, f"the remote manifest changed to {nsha and nsha[:16]} while the blocks were "
+                                         f"checked: another publish; investigate")
             public_check(vk, gsha)
             return 0
         if rsha != psha:
@@ -768,7 +846,10 @@ def publish(c, a, gen):
             nsha = sha256(now[0]) if now else None
             if nsha == gsha:
                 break
-            if nsha == psha:                # (not applied, or the parent put again under a new ETag: again)
+            if r == "412":                  # (PLAN-v6 7.6: a 412 and G not live -> 7, never a put again)
+                raise Stop(EXIT_PUBLISH, f"the manifest put answered 412 and the remote is {nsha and nsha[:16]} "
+                                         f"(not this generation): another publish; build --run RUN, then publish")
+            if nsha == psha:                # (not applied ("unknown"): the same conditional put again)
                 print(f"{vk}: manifest put {i + 1} answered {r}, the remote is still the parent: again", flush=True)
                 etag = now[1] if now else None
                 continue
@@ -887,8 +968,7 @@ def warm(env):
 def lz_build(a):
     cache, out, stats = lz_paths()
     lines = place_lines(a.places_file)
-    env = {k: v for k, v in os.environ.items()
-           if k not in SECRET_NAMES and k not in (SESSION_ENV, WITNESS_ENV, PUBKEY_ENV)}
+    env = clean_env()           # (the decision builds' sanitiser: no R2_* / AWS_* name at all, P2-G)
     os.makedirs(cache, exist_ok=True)
     os.makedirs(out, exist_ok=True)
     if not warm(env):
@@ -935,6 +1015,19 @@ def lz_build(a):
     return 1 if failed else 0
 
 
+def lz_manifests():
+    """{version folder: (mtime_ns, size, inode) of its manifest} (all: what this run's build wrote is what changed)."""
+    out = {}
+    root = os.path.join(lz_paths()[1], dfmt())
+    for vk in versions():
+        try:
+            st = os.stat(os.path.join(root, vk, PRODUCT[4]))
+        except OSError:
+            continue
+        out[vk] = (st.st_mtime_ns, st.st_size, st.st_ino)
+    return out
+
+
 def lz_check(vk):
     import decisions
     import fast
@@ -974,17 +1067,25 @@ def lz_upload(a, vks=None):
         n, size = lz_check(vk)
         root = os.path.join(lz_paths()[1], dfmt(), vk)
         dst = f"s3://{bucket}/{PRODUCT[1]}/{dfmt()}/{vk}"
-        r = subprocess.run([AWS, "s3", "sync"] + ep + [os.path.join(root, "12"), f"{dst}/12", "--exclude", "*",
-                                                       "--include", f"*.{PRODUCT[3]}", "--content-type", CTYPE,
-                                                       "--cache-control", BLOCK_CACHE], env=env)
+        try:        # (output captured and redacted: the aws CLI's errors name the endpoint, P2-G)
+            r = run_cmd([AWS, "s3", "sync"] + ep + [os.path.join(root, "12"), f"{dst}/12", "--exclude", "*",
+                                                    "--include", f"*.{PRODUCT[3]}", "--content-type", CTYPE,
+                                                    "--cache-control", BLOCK_CACHE], env, timeout=None)
+        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.CompletedProcess([], -1, "", f"{type(e).__name__}: {e}")
         if r.returncode != 0:
-            print(f"{vk}: block upload failed (exit {r.returncode}); manifest not uploaded", flush=True)
+            print(f"{vk}: block upload failed (exit {r.returncode}): {redact(r.stderr, env).strip()[:300]}; manifest "
+                  f"not uploaded", flush=True)
             return 1
-        r = subprocess.run([AWS, "s3", "cp"] + ep + [os.path.join(root, PRODUCT[4]), f"{dst}/{PRODUCT[4]}",
-                                                     "--content-type", CTYPE, "--cache-control", MANIFEST_CACHE],
-                           env=env)
+        try:
+            r = run_cmd([AWS, "s3", "cp"] + ep + [os.path.join(root, PRODUCT[4]), f"{dst}/{PRODUCT[4]}",
+                                                  "--content-type", CTYPE, "--cache-control", MANIFEST_CACHE], env,
+                        timeout=None)
+        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.CompletedProcess([], -1, "", f"{type(e).__name__}: {e}")
         if r.returncode != 0:
-            print(f"{vk}: manifest upload failed (exit {r.returncode})", flush=True)
+            print(f"{vk}: manifest upload failed (exit {r.returncode}): {redact(r.stderr, env).strip()[:300]}",
+                  flush=True)
             return 1
         print(f"uploaded {vk}: manifest of {n} blocks ({size / 1e6:.2f} MB) to {dst}/", flush=True)
     return 0
@@ -1034,8 +1135,16 @@ def main_lidarz(a):
         if not a.places_file:
             print("--product lidarz build / all needs --places-file", flush=True)
             return 2
+        if a.cmd == "build":
+            return lz_build(a)
+        before = lz_manifests()
         rc = lz_build(a)
-        return rc if a.cmd == "build" else (lz_upload(a) or rc)
+        after = lz_manifests()
+        built = [vk for vk in after if after[vk] != before.get(vk)]
+        if not built:       # (a failed warm-up, guard stop or build: never an older local manifest, P2-F)
+            print(f"nothing new built (exit {rc}): no upload", flush=True)
+            return rc or 1
+        return lz_upload(a, built) or rc
     if a.cmd == "upload":
         return lz_upload(a)
     if a.cmd == "prune-out":

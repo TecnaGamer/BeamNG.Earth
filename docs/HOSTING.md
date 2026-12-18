@@ -683,7 +683,8 @@ compiled keys), or put your key into `TRUSTED` and build the native module yours
   `run.py --scratch DIR build ...` keeps everything under DIR with `DIR/test.key`, and its `publish` exits 2.
 
 The unit `hosting/systemd/bnge-decisions-builder.service` has no timer; start it after each release and after each
-weekly data build. Its old `all --places-file` line now exits 2 until it is given `--config`.
+weekly data build. It runs `all --config %h/bnge-builder/decisions/release.json` (the old `all --places-file` line
+exits 2): write the release config there first (`run.py probe --config F` prints the vkey for its `expect_vkey`).
 
 The builder needs a full server checkout at the release commit (with its native module), its own cache (10 to 15 GB)
 and many CPU hours: a block is 1 to 3.5 minutes at 4 processes once its area is cached (7 minutes cold), and
@@ -693,9 +694,9 @@ rate limits.
 
 **Cache headers.** A block file never changes: a rebuild writes a new name, and the manifest names the current file of
 each block. So blocks are `immutable` with a long lifetime, and only the manifest is `no-cache`; no edge purge is ever
-needed. The builder keeps the names it replaced in `retired.json`. `run.py prune-out --keep <vkey>` removes them,
-here and in the bucket, after a grace period (7 days), so a client that still holds the previous manifest finds its
-blocks meanwhile. The collector does not yet have an endpoint for requesting missing blocks (TELEMETRY.md, section 8),
+needed. Nothing is removed from the bucket: a block a newer manifest no longer names stays, so a client that still
+holds the previous manifest finds its blocks. Local generations (`gen/`) and runs (`runs/`) are never removed by code
+either (`run.py status` prints their sizes). The collector does not yet have an endpoint for requesting missing blocks (TELEMETRY.md, section 8),
 so keep `"request": false` in the switch file.
 
 ## Lidar road heights
