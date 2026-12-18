@@ -1341,10 +1341,33 @@ class CarPark(float):
     __slots__ = ()
 
 
+class CarParkRamp(CarPark):
+    """A car park's entrance ramp's limit (car_park_ramps): the road from the street to the car park's entrance, a car
+    park's road (CarPark) with a ramp's own grades (CAR_PARK_RAMP_*). landing: the line's first point is where the
+    ramp meets the street (the chain's street end)."""
+    landing = False
+
+
 def car_park_road(line, limits):
     """Is a road's line (k, 2) a car park's road: more than half its length on the CarPark limit lines of limits
     [(xy (k, 2), m)] (the same frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
-    parks = [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2]
+    return _lies_on(line, [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2])
+
+
+def car_park_ramp(line, limits):
+    """None: a road's line (k, 2) is not on a car park's entrance ramp (car_park_ramps' CarParkRamp lines of limits
+    [(xy (k, 2), m)], the same frame, as car_park_road reads them); else the ramp's landings, where it meets the street
+    ((x, y), ...) of the ramp lines it lies on, none (()) where its street end is on another piece. Pure."""
+    got = [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2]
+    on = [(xy, h) for xy, h in ((xy, h) for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2)
+          if _lies_on(line, [np.asarray(xy, np.float64)[:, :2]])]
+    if not got or not on:
+        return None
+    return tuple((float(xy[0][0]), float(xy[0][1])) for xy, h in on if h.landing)
+
+
+def _lies_on(line, parks):
+    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks, read every CAR_PARK_STEP_M?"""
     line = np.asarray(line, np.float64)[:, :2]
     if not parks or len(line) < 2:
         return False
