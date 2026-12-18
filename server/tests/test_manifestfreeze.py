@@ -358,7 +358,9 @@ class PlanVersionsTest(unittest.TestCase):
         a2 = self.grader(self.md({"lanes": "A"})).shared
         self.assertNotEqual(a.dir, b.dir)
         self.assertEqual(a.dir, a2.dir)
-        self.assertEqual(os.path.dirname(a.dir), os.path.join(self.dir, "plans", "test", "r10"))
+        import revisit
+        self.assertEqual(os.path.dirname(a.dir), os.path.join(self.dir, "plans", "test", "r10", revisit.ISO_TAG))
+        self.assertEqual(revisit.ISO_TAG, "iso1")   # (the isolation epoch's folder: plancache.frames_dir, tq557 iso-F)
         self.assertTrue(os.path.basename(a.dir).startswith("w0s0.v"))
 
     def test_a_version_change_while_planning_is_not_kept(self):
