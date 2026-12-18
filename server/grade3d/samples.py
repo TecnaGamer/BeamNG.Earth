@@ -391,6 +391,32 @@ def _merges(network, sm, pid, reach, lay, ka, kb, joins):
     return False
 
 
+CROSSED_TOL_M = 2.0     # m: a crossing this near a stretch's ends along both paths is in it (the samples' spacing)
+
+
+def _crossed(network, sm, pid, pairs, stretch):
+    """{stretch}: the stretches of the pairs (flat samples, their stretch) where their two paths cross (the network's
+    crossings, step 1's): between its first and last sample along each path, give or take CROSSED_TOL_M. A stretch
+    of one path with itself counts as crossed (a helix's turns)."""
+    xs = {}
+    for i, si, j, sj, _q in network.crossings:
+        (p, sp), (r, sr) = network.path_s(i, si), network.path_s(j, sj)
+        xs.setdefault((p, r), []).append((sp, sr))
+        xs.setdefault((r, p), []).append((sr, sp))
+    span = {}
+    for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):
+        pa, pb = int(pid[ka]), int(pid[kb])
+        sa, sb = float(sm.s[ka]), float(sm.s[kb])
+        lo_a, hi_a, lo_b, hi_b = span.get(c, (pa, pb, sa, sa, sb, sb))[2:]
+        span[c] = (pa, pb, min(lo_a, sa), max(hi_a, sa), min(lo_b, sb), max(hi_b, sb))
+    out = set()
+    for c, (pa, pb, lo_a, hi_a, lo_b, hi_b) in span.items():
+        t = CROSSED_TOL_M
+        if pa == pb or any(lo_a - t <= sp <= hi_a + t and lo_b - t <= sr <= hi_b + t for sp, sr in xs.get((pa, pb), ())):
+            out.add(c)
+    return out
+
+
 def volumes(network, sm, reach):
     """[(path a, sample a, path b, sample b, Layer)]: where two paths' volumes at two levels intersect in plan (the
     module doc), each sample with the other path's nearest, the Layer that of their members there (reach:
@@ -417,7 +443,11 @@ def volumes(network, sm, reach):
     One stretch of two paths overlapping (_stretches: at any level) holds one order. Where the map's levels ask each
     over the other on it, the two are side by side, their structures' ends a few metres apart along them, and no pair
     of it holds a clearance ("beside"; the user agreed, #155: Porte Maillot's two tubes, their portals 3.4 m apart and
-    1 m apart along the road, each asked 5.15 m over the other there). A road stacked over another keeps one order."""
+    1 m apart along the road, each asked 5.15 m over the other there). A road stacked over another keeps one order.
+
+    An order by OSM's layer alone (layers.on_layer: a way with a layer and no bridge or tunnel tag) holds only on a
+    stretch where the two paths cross (_crossed): beside a road it runs along, the way is no deck over it ("layer"; the
+    coordinator on #803: Porte Maillot's westbound avenue, layer 1, was held 6.35 m over its eastbound carriageway)."""
     from dataclasses import replace
     from scipy.spatial import cKDTree
     from . import layers as _layers
@@ -457,12 +487,16 @@ def volumes(network, sm, reach):
             start[i], fwd[i] = s0, f
     mem = sm.member
     ms_s = np.where(fwd[mem], sm.s - start[mem], np.asarray(network.net.L, np.float64)[mem] - (sm.s - start[mem]))
+    crossed = _crossed(network, sm, pid, pairs, stretch)
     out, orders = [], {}
     for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):
         pa, pb, ma, mb = int(pid[ka]), int(pid[kb]), int(mem[ka]), int(mem[kb])
         lay = _layers.layer(network, ma, float(ms_s[ka]), mb, float(ms_s[kb]), (sm.xy[ka] + sm.xy[kb]) / 2.0, reach)
         if lay.upper is not None and c in merging and _merges(network, sm, pid, reach, lay, ka, kb, merging[c]):
             lay = replace(lay, upper=None, need=0.0, why="merge")
+        if lay.upper is not None and c not in crossed and _layers.on_layer(network, ma, float(ms_s[ka]), mb,
+                                                                           float(ms_s[kb])):
+            lay = replace(lay, upper=None, need=0.0, why="layer")
         out.append((pa, ka - int(sm.off[pa]), pb, kb - int(sm.off[pb]), lay))
         if lay.upper is not None:
             # (the order: which path is over; a path over itself, whether its later place is over its earlier one)

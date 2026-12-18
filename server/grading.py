@@ -3685,11 +3685,12 @@ class _Planner:
                                    _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core),
                                    park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
         nb = len(c["bridges"])
-        for line, cls, fid, lv, h, kmh, lane in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
-                                                    c.get("bridge_ids", [None] * nb),
-                                                    c.get("bridge_levels", [1.0] * nb),
-                                                    c.get("bridge_half", [4.0] * nb),
-                                                    c.get("bridge_kmh") or [None] * nb, c["bridge_lane"]):
+        for line, cls, fid, lv, h, kmh, lane, ly in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
+                                                        c.get("bridge_ids", [None] * nb),
+                                                        c.get("bridge_levels", [1.0] * nb),
+                                                        c.get("bridge_half", [4.0] * nb),
+                                                        c.get("bridge_kmh") or [None] * nb, c["bridge_lane"],
+                                                        c.get("bridge_layered") or [False] * nb):
             line = np.asarray(line, np.float64)[:, :2]
             mid = line[len(line) // 2]
             ids, at = _piece_nodes(nodes, fid, line)
@@ -3698,7 +3699,8 @@ class _Planner:
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
                                    cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane),
-                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
+                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims),
+                                   layered=bool(ly)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
         # track was level 1, a viaduct on level 3 under the road bridge on level 2 it crosses over)
@@ -3748,7 +3750,8 @@ class _Planner:
                 spec = rs[i] if rs[i] is not None else ts[i]
                 if spec is None:
                     continue
-                for ring in roadsmod.tunnel_parts(f, i):
+                tly = roadsmod.tunnel_layered(f, i)
+                for n, ring in enumerate(roadsmod.tunnel_parts(f, i)):
                     ring = np.asarray(ring, np.float64)
                     if len(ring) < 2:
                         continue
@@ -3764,7 +3767,8 @@ class _Planner:
                                            float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
                                            park=roadsmod.car_park_road(line, lims),
-                                           ramp=roadsmod.car_park_ramp(line, lims)))
+                                           ramp=roadsmod.car_park_ramp(line, lims),
+                                           layered=n < len(tly) and bool(tly[n])))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
@@ -4341,6 +4345,7 @@ class _Planner:
                 fid = str(f.ids[i])
                 # (a bridge part's level: OSM's layer as Overture's level rules, 1 without one; stacked decks' order)
                 blv = roadsmod.bridge_levels(f, i) if bs[i] is not None else []
+                bly = roadsmod.bridge_layered(f, i) if bs[i] is not None else []
                 for kind, sp, ps in (("bridge", bs[i], roadsmod.bridge_parts(f, i) if bs[i] is not None else ()),
                                      ("ground", rs[i], roadsmod.ground_parts(f, i) if rs[i] is not None else ())):
                     # (keyed as in every cell's copy: roads.part_keys; a long road's copies number them differently)
@@ -4348,8 +4353,9 @@ class _Planner:
                         ring = placement.ring(self.frame, f, i, np.asarray(ring, np.float64), sp, fid)
                         kk = (fid, kind, j)
                         lv = float(blv[n]) if kind == "bridge" and n < len(blv) else 0.0
+                        ly = bool(bly[n]) if kind == "bridge" and n < len(bly) else False
                         if len(ring) >= 2 and (kk not in parts or len(ring) > len(parts[kk][0])):
-                            parts[kk] = (ring, sp, lv)
+                            parts[kk] = (ring, sp, lv, ly)
             ts = roadsmod.tunnel_specs(f)
             for i in range(len(f)):
                 if ts[i] is None:
@@ -4389,14 +4395,16 @@ class _Planner:
         ground_lane = []                # (per ground part: half its travel width, roads.travel_width: its volume's,
                                         # #155)
         blane = []                      # (per bridge: the same)
+        blayered = []                   # (per bridge: OSM's layer alone, no bridge tag: roads.bridge_layered,
+                                        # gradeshapes.Member's layered)
         gkmh, bkmh = [], []             # (per ground part / bridge: its speed limit, km/h or None)
         items = sorted(parts.items())
         if items:               # (the frame's conversion once for every part: it is per call)
-            allr = np.concatenate([ring for _k, (ring, _sp, _lv) in items])
+            allr = np.concatenate([ring for _k, (ring, _sp, _lv, _ly) in items])
             ae, an, _ = self.frame.geodetic_to_enu(allr[:, 1], allr[:, 0], 0.0)
             axy = np.stack([np.asarray(ae, np.float64), np.asarray(an, np.float64)], axis=1)
         k0 = 0
-        for (fid, kind, j), (ring, sp, lv) in items:
+        for (fid, kind, j), (ring, sp, lv, ly) in items:
             line = axy[k0:k0 + len(ring)]
             k0 += len(ring)
             if kind == "bridge":
@@ -4406,6 +4414,7 @@ class _Planner:
                 bids.append(fid)
                 bparts.append(j)
                 blevels.append(lv)
+                blayered.append(ly)
                 # (one half width a bridge: two merged changes each appended it, and bridge i got bridge i // 2's)
                 bhalf.append(float(getattr(sp, "width", None) or 8.0) / 2)
                 blane.append(roadsmod.travel_width(sp) / 2)
@@ -4455,7 +4464,7 @@ class _Planner:
             me, mn, _ = self.frame.geodetic_to_enu(ml[:, 1], ml[:, 0], 0.0)
             mouths = np.stack([np.asarray(me, np.float64), np.asarray(mn, np.float64)], axis=1)
         return {"mouths": mouths, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids, "bridge_parts": bparts,
-                "bridge_levels": blevels,
+                "bridge_levels": blevels, "bridge_layered": blayered,
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
                 "ground_lane": ground_lane, "ground_core": ground_core,
