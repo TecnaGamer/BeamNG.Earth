@@ -35,6 +35,8 @@ that builds longer than SIDE_LIMIT_S (10 minutes, counted from its process's sta
 junction is timed out: an error row "timeout after N s", the run exits 1, and junction_page.py lists it under Timed out
 (invariant 13). A build fetches the map data the cache lacks, as the game does. An after side that stopped at a 3D block with no answer has what
 contradicts there searched (<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where.
+Every after side built is profiled by py-spy (server/evals/earth_profile.py: <out>/<name>/after/profile.raw and
+profile.txt, the run's roll-up <out>/profile.md); without py-spy the run does not start (#814).
 """
 import argparse
 import json
@@ -51,6 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))     # the Earth tree these evals live in
 sys.path.insert(0, HERE)
 import earth_view as ev  # noqa: E402
+import earth_profile  # noqa: E402
 
 SAME_M = 0.02                   # m a surface may move and still be the same (the height lattice's rounding)
 MINOR_M = 0.25                  # m ... and still be a minor change (a rebuild's noise, a smoothing pass)
@@ -148,12 +151,24 @@ def build_side(j, side, tree, a, log, res=None):
     limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
-    rc, line, timed = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit)
+    raw = None
+    if side == "after" and not a.reuse:     # (our side's build is profiled, every run, #814)
+        raw = os.path.join(out, earth_profile.RAW)
+        for p in (raw, os.path.join(out, earth_profile.TXT)):
+            if os.path.isfile(p):
+                os.remove(p)
+    rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw)
     secs = time.time() - t
     if res is not None:
         res["seconds"][side] = round(secs, 1)
         if timed:
             res["timed_out"].append(side)
+    if raw and spy_err:
+        log(f"  {side}: NO PROFILE: {spy_err}")
+        if res is not None:
+            res["profile_error"] = spy_err
+    elif raw:
+        log(f"  {side}: profile {earth_profile.write_summary(j['name'], raw, tree, round(secs, 1))}")
     if side == "after" and (line is not None or rc != 0 or timed):
         name_conflict(out, tree, a, env, log)
     if timed:
@@ -206,41 +221,49 @@ def kill_tree(p):
     p.wait()
 
 
-def run_watched(cmd, log_path, env, cwd, watch=None, limit=None):
-    """(returncode, the first log line watch matched or None, timed out): cmd run with its output in log_path, polled every
-    WATCH_S; with watch (a regex), its log read as it is written and the process tree stopped at the first line watch
-    matches. A run still going after limit seconds (None: no limit) has its process tree stopped (kill_tree: earth_view, its
-    server, its workers) and is timed out (True)."""
+def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+    """(returncode, the first log line watch matched or None, timed out, the profile's error or None): cmd run with its
+    output in log_path, polled every WATCH_S; with watch (a regex), its log read as it is written and the process tree
+    stopped at the first line watch matches. A run still going after limit seconds (None: no limit) has its process tree
+    stopped (kill_tree: earth_view, its server, its workers) and is timed out (True). With profile (a path), py-spy records
+    the process and the ones it starts there until it ends or is stopped (earth_profile)."""
     with open(log_path, "w", encoding="utf-8") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              start_new_session=sys.platform != "win32")
-        start = time.monotonic()
-        pos, rest = 0, ""
-        while True:
-            done = p.poll() is not None
-            if watch is not None:
-                with open(log_path, encoding="utf-8", errors="replace") as r:
-                    r.seek(pos)
-                    chunk = r.read()
-                    pos = r.tell()
-                lines = (rest + chunk).split("\n")
-                rest = lines.pop()          # (a line still being written: read whole next time)
-                if done:
-                    lines.append(rest)
-                for ln in lines:
-                    if watch.search(ln):
-                        kill_tree(p)
-                        return p.returncode, ln.strip(), False
+        spy = earth_profile.start(p.pid, profile) if profile else None
+        got = _watch(p, log_path, watch, limit)
+        return got + ((earth_profile.finish(spy, profile) if spy is not None else None),)
+
+
+def _watch(p, log_path, watch, limit):
+    """run_watched's wait for process p: (returncode, the line watch matched or None, timed out)."""
+    start = time.monotonic()
+    pos, rest = 0, ""
+    while True:
+        done = p.poll() is not None
+        if watch is not None:
+            with open(log_path, encoding="utf-8", errors="replace") as r:
+                r.seek(pos)
+                chunk = r.read()
+                pos = r.tell()
+            lines = (rest + chunk).split("\n")
+            rest = lines.pop()          # (a line still being written: read whole next time)
             if done:
-                return p.returncode, None, False
-            left = None if limit is None else limit - (time.monotonic() - start)
-            if left is not None and left <= 0:
-                kill_tree(p)
-                return p.returncode, None, True
-            try:
-                p.wait(WATCH_S if left is None else min(WATCH_S, left))     # (returns as the process ends)
-            except subprocess.TimeoutExpired:
-                pass
+                lines.append(rest)
+            for ln in lines:
+                if watch.search(ln):
+                    kill_tree(p)
+                    return p.returncode, ln.strip(), False
+        if done:
+            return p.returncode, None, False
+        left = None if limit is None else limit - (time.monotonic() - start)
+        if left is not None and left <= 0:
+            kill_tree(p)
+            return p.returncode, None, True
+        try:
+            p.wait(WATCH_S if left is None else min(WATCH_S, left))     # (returns as the process ends)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def compare(before, after, same_m=SAME_M):
@@ -557,12 +580,14 @@ def write_report(results, a):
     stopped = (["## Timed out", ""] + [f"- **{t['junction']}**: {', '.join(t['sides'])} side stopped at {limit:g} s (a critical zone)"
                                        for t in timed] + [""] if timed else ["## Timed out", "", "None.", ""])
     md = [f"# Earth before / after: {len(results)} junctions", "", f"- before: `{a.before}`", f"- after: `{a.after}`", "",
-          *stopped, *look, *rows, "", *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`.", ""]
+          *stopped, *look, *rows, "", *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`; "
+          f"where its build's time went `<name>/after/{earth_profile.TXT}`, the run's `{earth_profile.ROLLUP}`.", ""]
     with open(os.path.join(a.out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md))
     with open(os.path.join(a.out, "report.json"), "w", encoding="utf-8") as f:
         json.dump({"before": a.before, "after": a.after, "labels": list(getattr(a, "labels", SIDES)),
                    "timed_out": timed, "gate": {"limit_s": GATE_S, "over_120_s": over}, "junctions": results}, f, indent=1)
+    earth_profile.rollup(a.out, results, a.after, GATE_S)
     return "\n".join(rows)
 
 
@@ -611,6 +636,8 @@ def main(argv=None):
         sys.exit("--sides: before, or before,after")
     if len(a.labels) != 2 or not all(a.labels):
         sys.exit("--labels: two names, before,after")
+    if not a.reuse and "after" in a.sides:
+        earth_profile.pyspy()           # (stops here without py-spy: no run without its profiles, #814)
     os.makedirs(a.out, exist_ok=True)
     turn = (lambda: None)
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
