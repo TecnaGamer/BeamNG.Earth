@@ -48,8 +48,10 @@ SENTENCE = "no positive seen; coverage not established"
 GOLDEN_WHOLE = "5ed120dc34166c3301ebc2698f47d0f03b0cad14caa049768b5bddf845c3cc6a"
 GOLDEN_BYPASS = "01dd9e01c2243dd79a83c2159906811234de625e3f3a35b33e2d735cdce2c16e"
 GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733c4"
-# The cellfacts key of CID (switches pinned to "s"), as dev computes it: the code_key move does not reach it.
-GOLDEN_FACTS_KEY = "85905a4e8275de15507278fb127b108542c9736d"
+# The cellfacts key of CID (switches pinned to "s"): the code_key move does not reach it. tq557 iso-F's isolation salt
+# (revisit.ISO_TAG in format_marker) moved it from dev's 85905a4e8275de15507278fb127b108542c9736d (e65e78b81, the tree
+# before the salt, computes that; this tree with format_marker's ":iso1" left out computes it too) to:
+GOLDEN_FACTS_KEY = "5efb419d7ffc9ffc0f005d6f1d0023a7580ca322"
 
 
 def own_layer():
