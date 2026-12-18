@@ -151,6 +151,47 @@ class HubTest(unittest.TestCase):
         self.assertEqual(b.stats["kept"], 1)
         self.assertTrue(plan_store(self.dirs[1], run="other").has(cell))
 
+    def test_archive_on_session_never_uploads_and_keeps_markers(self):
+        """tq557 iso-A (c, Codex r4 P1-3): a marker an archive-off session left (exited before its hub sent it); an
+        archive-on session plans that cell (its own namespace): its hub uploads nothing and leaves the marker as it
+        is; the next archive-off session sends the archive-off plans."""
+        import decisions
+        env = {k: v for k, v in os.environ.items() if k not in (decisions.ENV, revisit.NS_ENV)}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.addCleanup(revisit._NS_MEMO.clear)
+            revisit._NS_MEMO.clear()
+            cell = (14, 4824, 6159)
+            off = self.build(0, cell)
+            out = os.path.join(self.dirs[0], "share", "out")
+            self.assertEqual(os.listdir(out), ["plans_w1s1_14_4824_6159"])
+            os.environ[decisions.ENV] = "on"
+            revisit._NS_MEMO.clear()
+            self.assertEqual(revisit.namespace(self.dirs[0])[:1], ("dec",))
+            on = self.hubs[0] = mpshare.Hub(self.wire[0].append, self.dirs[0], lambda: plan_store(self.dirs[0]))
+            self.assertTrue(on.hello())
+            pc = plan_store(self.dirs[0], run="on")
+            self.assertTrue(pc.store(cell, [], [], [], [], persist=True))
+            self.assertIsNotNone(pc._kept(cell), "the archive-on session's own plans")
+            self.assertEqual(on.upload_built(), 0, "an archive-on session uploads nothing")
+            self.flush(0)
+            self.assertEqual(os.listdir(out), ["plans_w1s1_14_4824_6159"], "the marker left as it was")
+            self.assertEqual(self.plugin.store, {}, "nothing sent")
+            on.close()
+            os.environ[decisions.ENV] = "off"
+            revisit._NS_MEMO.clear()
+            a = self.hubs[0] = mpshare.Hub(self.wire[0].append, self.dirs[0], lambda: plan_store(self.dirs[0]))
+            a.hello()
+            self.assertEqual(a.upload_built(), 1, "the archive-off session sends the plans")
+            self.flush(0)
+            self.assertEqual(os.listdir(out), [])
+            iid = mpshare.item_id(a.code, "plans/w1s1/14_4824_6159")
+            self.assertIn(iid, self.plugin.store)
+            b = self.hubs[1]
+            b.hello()
+            b.prefetch(*__import__("mapcells").CellKey(*cell).center())
+            self.flush(1)
+            self.assertEqual(plan_store(self.dirs[1], run="other")._kept(cell).read(), off, "the archive-off plans")
+
     def test_prefetch_asks_only_for_what_is_missing_and_not_again_soon(self):
         b = self.hubs[1]
         b.hello()

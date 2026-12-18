@@ -907,6 +907,15 @@ class RoadZ:
         elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
         root = self.lidar_root() if src == "lidar" else self.dir
+        if src == "lidar" and root:
+            # (measured along the roads' bridge ranges and widths, the decision archive's answers among them with it
+            # on: kept under the revisit namespace, a folder past the DEM's, so an archive-on run's cell is never read
+            # by an archive-off run nor the other way; namespace (): the path of before. The source's folder name
+            # stays the last but two (_cip_fill reads it). tq557 iso-A, Codex r4 P1-2)
+            import revisit
+            ns = revisit.namespace()
+            if ns:
+                root = os.path.join(root, "ns-" + "-".join(str(v) for v in ns))
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:

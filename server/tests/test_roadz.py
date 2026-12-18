@@ -817,6 +817,67 @@ class SlowGapsTest(unittest.TestCase):
         self.assertLess(t2 - t1, 2.5, "the second cell waited for the slow read itself")
 
 
+class ArchiveNamespaceTest(unittest.TestCase):
+    """tq557 iso-A (b, Codex r4 P1-2): a cell's lidar measurement (and Germany's decks: the same "lidar" source) is
+    measured along the roads' bridge ranges and widths, the decision archive's answers among them with it on: its
+    file is kept under the revisit namespace (a folder of its own past the DEM's), so an archive-on run's is never read
+    by an archive-off run nor the other way; namespace (): the path of before. The other sources (Hong Kong's, the
+    surveys') are measured from their own data: their paths unchanged."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        from unittest import mock
+        import revisit
+        self.mock, self.revisit = mock, revisit
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        p = mock.patch.dict(os.environ, {roadz.SESSION_ENV: f"w{time.monotonic_ns()}"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.key = mapcells.CellKey(14, 1, 2)
+        self.built = []
+
+    def ns(self, ns):
+        return self.mock.patch.object(self.revisit, "namespace", lambda cache_dir=None: ns)
+
+    def provider(self, tag):
+        rz = roadz.RoadZ(self.tmp, None)
+
+        def lidar(key, cdn_only=False):
+            self.built.append(tag)
+            ln = roadz.Lines.build([], corrected=True)
+            ln.gaps = [(tag, (0.0, 0.0), (1.0, 1.0))]
+            return ln
+        rz._lidar = lidar
+        rz._short_fit = lambda mk: None
+        return rz
+
+    def test_default_path_unchanged(self):
+        with self.ns(()):
+            rz = roadz.RoadZ(self.tmp, None)
+            src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
+            self.assertEqual(rz._path("lidar", self.key),
+                             os.path.join(rz.lidar_root(), src, "14", "1", "2.npz"), "namespace (): as before")
+            for s in ("hk", "ign", "nvdb"):
+                p = rz._path(s, self.key)
+                with self.ns(("dec", 1)):
+                    self.assertEqual(rz._path(s, self.key), p, f"{s}: its own data, one path")
+        with self.ns(("dec", 1)):
+            on = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
+        with self.ns(("decseen", 1)):
+            seen = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
+        self.assertEqual(len({on, seen, rz._path("lidar", self.key)}), 3)
+        self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(on)))), src,
+                         "the source's folder name kept (CIP's roadz_files reads it)")
+
+    def test_archive_on_and_off_never_read_each_other(self):
+        for ns, tag in ((("dec", 1), "on"), ((), "off"), (("dec", 1), "on"), ((), "off")):
+            with self.subTest(ns=ns), self.ns(ns):
+                got = self.provider(tag).lines("lidar", self.key)
+                self.assertEqual([g[0] for g in got.gaps], [tag], "its own namespace's measurement")
+        self.assertEqual(self.built, ["on", "off"], "each measured once, then read from its own file")
+
 class PrefetchWantsTest(unittest.TestCase):
     """The server's lidar prefetch (RoadZ.prefetch) and the cells planning asked for: read, and kept used, so a place
     visited again plans on its lidar and is kept (the terrain blocks, the plans, the road tiles: revisit.py)."""

@@ -652,6 +652,45 @@ class CellKeyTest(unittest.TestCase):
         self.assertEqual(self.path(), base)
         self.assertIsNone(veg.Vegetation(None, self.tmp.name)._path(KEY.x, KEY.y), "no map data identity: not kept")
 
+    def test_archive_namespace_keys_the_cells(self):
+        """tq557 iso-A (b, Codex r4 P1-2): the revisit namespace (decision archive on: ("dec", n); off on a cache that
+        had it: ("decseen", n)) in the cells' identity: a cell an archive-on run kept is not read by an archive-off
+        run, nor the other way; namespace () the folder and its key the same as before (no "ns" in the identity)."""
+        from unittest import mock
+        import revisit
+        built = []
+
+        def veg_at(ns):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+
+            def build(x, y):
+                built.append(ns)
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            return v
+        paths = {}
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                v = veg_at(ns)
+                self.assertEqual("ns" in v._ident(), bool(ns))
+                paths[ns] = v._path(KEY.x, KEY.y)
+                v._load(KEY.x, KEY.y)
+                self.assertTrue(os.path.exists(paths[ns]), "kept in its namespace")
+        self.assertEqual(len(set(paths.values())), 3, "one folder per namespace")
+        self.assertEqual(len(built), 3, "each namespace built its own (none read another's)")
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                got = veg_at(ns)._load(KEY.x, KEY.y)
+            self.assertEqual(float(got.lon[0]), float(built.index(ns) + 1), "its own namespace's cell read back")
+        self.assertEqual(len(built), 3, "read, not built again")
+        with mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            import hashlib
+            import json
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(paths[()], os.path.join(v.dir, hashlib.sha256(text.encode()).hexdigest()[:24],
+                                                     str(KEY.x), f"{KEY.y}.npz"), "namespace (): the folder of before")
+
     def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):
         # (Codex r384-vegkey r3 P1: BNE_ROADSURF_NOW's live verdicts; LidarBC's indexes, a repaired one, the same key)
         from unittest import mock
