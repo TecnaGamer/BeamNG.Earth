@@ -126,12 +126,12 @@ impl Plans {
 
 /// grading.weld_continuations: common heights at shared ends, common grades only on through pairs.
 /// Use the same road identity, rank, flags and continuation angle as the batched merge.
-#[pyfunction]
+#[pyfunction(signature = (xy, off, z, abut, rank, rid, flags, join_m, max_step, taper, cont_cos_min=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn plan_weld<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
                       z: PyReadonlyArray1<'py, f64>, abut: PyReadonlyArray2<'py, bool>, rank: PyReadonlyArray1<'py, i64>,
                       rid: PyReadonlyArray1<'py, i64>, flags: PyReadonlyArray1<'py, u8>,
-                      join_m: f64, max_step: f64, taper: f64, cont_cos_min: f64)
+                      join_m: f64, max_step: f64, taper: f64, cont_cos_min: Option<f64>)
                       -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>)> {
     let p = Plans::read(&xy, &off, &z, "plan_weld")?;
     let n = p.n();
@@ -184,14 +184,15 @@ impl Ease {
 
 #[allow(clippy::too_many_arguments)]
 fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], rid: &[i64], flags: &[u8],
-             join_m: f64, max_step: f64, taper: f64, cont_cos_min: f64)
+             join_m: f64, max_step: f64, taper: f64, cont_cos_min: Option<f64>)
              -> Result<(Vec<f64>, Vec<bool>), String> {
     let n = p.n();
     let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let mut ends = Vec::new();
     for i in 0..n {
         let q = p.xy(i);
-        if q.len() < 2 || rank[i] < 0 || flags[i] & crate::gradebins::OPEN_TUNNEL != 0 { continue; }
+        if q.len() < 2 || rank[i] < 0
+            || (cont_cos_min.is_some() && flags[i] & crate::gradebins::OPEN_TUNNEL != 0) { continue; }
         for e in 0..2 {
             if abut[i][e] { continue; }
             let at = |j| if e == 0 { j } else { q.len() - 1 - j };
@@ -200,12 +201,18 @@ fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], rid: &[i64], flags: &[
             if !fx.is_finite() || !fy.is_finite() {
                 return Err("plan_weld: a plan end off the grid (math.floor)".into());
             }
-            let Some((j, dir)) = (1..q.len()).find_map(|k| {
+            let direction = || (1..q.len()).find_map(|k| {
                 let v = q[at(k)];
                 let (dx, dy) = (v[0] - x[0], v[1] - x[1]);
                 let d = dx.dhypot(dy);
                 (d > 1e-6).then(|| (at(k), [dx / d, dy / d]))
-            }) else { continue };
+            });
+            let (j, dir) = if cont_cos_min.is_some() {
+                let Some(direction) = direction() else { continue };
+                direction
+            } else {
+                (at(0), [0.0; 2])
+            };
             let cell = (fx as i64, fy as i64);
             grid.entry(cell).or_default().push(ends.len());
             ends.push(WeldEnd { plan: i, end: e, xy: x, z: p.z(i)[at(0)], cell, next: j, dir });
@@ -226,6 +233,10 @@ fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], rid: &[i64], flags: &[
                     let (j, y, other) = (ends[b].plan, ends[b].xy, ends[b].dir);
                     if i == j || rank[i] != rank[j] || (end.z - ends[b].z).abs() > max_step
                         || (x[0] - y[0]).dhypot(x[1] - y[1]) > join_m { continue; }
+                    let Some(cont_cos_min) = cont_cos_min else {
+                        near[a].push(b);
+                        continue;
+                    };
                     let same = rid[i] >= 0 && rid[i] == rid[j];
                     let dot = end.dir[0] * other[0] + end.dir[1] * other[1];
                     if !(same && dot <= cont_cos_min)
@@ -255,9 +266,11 @@ fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], rid: &[i64], flags: &[
             if through(b).is_some() { main = main.max(ends[b].z); }
         }
         let target = if main.is_finite() { main } else { high };
-        ease[i][e].step = target - z;
+        if cont_cos_min.is_some() || target > z + 1e-6 {
+            ease[i][e].step = target - z;
+        }
         if through(a).is_some() { first[i][e] = Some(end.next); }
-        if (target != z || first[i][e].is_some()) && arcs[i].is_empty() { arcs[i] = arc(p.xy(i)); }
+        if (ease[i][e].step != 0.0 || first[i][e].is_some()) && arcs[i].is_empty() { arcs[i] = arc(p.xy(i)); }
     }
 
     // Evaluate the neighbouring samples with BOTH end heights applied, without
@@ -303,7 +316,14 @@ fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], rid: &[i64], flags: &[
         if s.is_empty() || ease[i].iter().all(|c| c.step == 0.0 && c.slope == 0.0) { continue; }
         let len = s[s.len() - 1];
         for (k, &d) in s.iter().enumerate() {
-            zout[p.off[i] + k] = base(i, k, &ease[i]) + ease[i][0].bend(d) + ease[i][1].bend(len - d);
+            zout[p.off[i] + k] = if cont_cos_min.is_some() {
+                base(i, k, &ease[i]) + ease[i][0].bend(d) + ease[i][1].bend(len - d)
+            } else {
+                let a = ease[i][0].height(d, taper);
+                let b = ease[i][1].height(len - d, taper);
+                let dz = (if a > 1e-6 { a } else { 0.0 }) + (if b > 1e-6 { b } else { 0.0 });
+                p.z(i)[k] + dz
+            };
         }
         changed[i] = true;
     }
@@ -1190,7 +1210,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
                        has_cut: PyReadonlyArray1<'py, bool>, wmax: PyReadonlyArray1<'py, f64>, weld: bool, trim: bool,
                        join_m: f64, max_step: f64, taper: f64, reach: f64, ramp_m: f64, dupe_m: f64,
                        cont_cos_min: f64, cont_join: f64, link_cos_min: f64, abut_near: f64, t_max: f64,
-                       leg_shift: u32, span_m: f64, turn_deg: f64) -> PyResult<Bound<'py, PyDict>> {
+                       leg_shift: u32, span_m: f64, turn_deg: f64, match_grade: bool) -> PyResult<Bound<'py, PyDict>> {
     let p = Plans::read(&xy, &off, &z, "plan_merge")?;
     let n = p.n();
     let mut inp = read_pack_in(n, &bank, &bank_off, &has_bank, &widen, &widen_off, &has_widen, &half, &road_half, &rid,
@@ -1210,7 +1230,8 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
         let mut weld_err = None;
         let mut welded = vec![false; n];
         if weld {
-            match weld_core(&p, &inp.abut, &inp.rank, &inp.rid, &inp.steep, join_m, max_step, taper, cont_cos_min) {
+            match weld_core(&p, &inp.abut, &inp.rank, &inp.rid, &inp.steep,
+                            join_m, max_step, taper, match_grade.then_some(cont_cos_min)) {
                 Ok((zout, changed)) => {
                     p.z = zout;
                     for j in 0..n {

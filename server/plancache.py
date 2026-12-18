@@ -131,7 +131,7 @@ def start_run(cache_dir):
 # The plans' output format: their key in the revisit cache (kept across updates) and in baked packs (bakepack.py), in
 # place of the code hash. Bump it whenever a change makes other plans (grading, its inputs' rules), or players keep the
 # old ones; tests/test_bake_formats.py fails until it is bumped (its fixture's digest is stored with the number).
-PLANS_FORMAT = 116    # 116: speed-aware plans, mapped bridge ends and covered underpasses
+PLANS_FORMAT = 117    # 117: preserve height-only welds without shared road-system profiles
                       # 115: end heights solved together, shared through grades, protected bridge approaches
                       # 114: a tunnel portal's ground reads its cells' own corrected decks, made for it, never the ones kept with the cells planned here, and skips the raceway step (a portal's height followed which cells were planned first, from disk or in another region, tq425), 2026-12-09; 113: a bus station's drive lanes graded at the map's width (road_specs no longer widens the lanes this process had found: plans followed which station tile was built first, tq410), 2026-12-09; 112: a deck's free-end step measured over END_STEP_RUN_M (PR #1450; 77 to 111 were used by
                       # other branches' plans in git history, so not reused); 76: deterministic constrained carriageway and subsea profiles (tq 141)

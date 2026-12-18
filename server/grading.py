@@ -8932,7 +8932,7 @@ def merge_plan_set(plans):
         bool(TRIM_SIDE_MOUTHS_ON), float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
         float(JUNCTION_REACH_M), float(TRIM_RAMP_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
         float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)), float(ABUT_NEAR_M), float(T_MAX),
-        int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M), float(roadsmod.MOUNTAIN_TURN_DEG))
+        int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M), float(roadsmod.MOUNTAIN_TURN_DEG), roadsmod.roadsys.HEIGHTS)
     if got["weld_err"] is not None:
         log.debug("grading: welded plan set: %s", got["weld_err"])
     wz = got["wz"]
@@ -10250,11 +10250,15 @@ def weld_continuations(plans, specs=None):
     ps = list(plans) if plain else [p for _f, p in plans]
     xy, off, z = _plan_lines(ps)
     abut = np.array([p.abut for p in ps], bool).reshape(-1, 2)
-    rank = _plan_ranks(ps, specs)
+    # Without the shared road-system profile the two plans can contain different local height corrections.
+    # Preserve the height weld there; matching those local grades can introduce a bump on both roads.
+    match_grade = roadsmod.roadsys.HEIGHTS
+    rank = (_plan_ranks(ps, specs) if match_grade or specs is None else
+            np.array([grade_rank(sp) if sp is not None else GRADE_RANK_NONE for sp in specs], np.int64))
     rid = np.array([p.rid for p in ps], np.int64)
     zn, changed = fast._ef.plan_weld(xy, off, z, abut, rank, rid, _plan_flags(ps), float(CHAIN_JOIN_M),
                                      float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
-                                     -dmath.cos(math.radians(CONT_TURN_DEG)))
+                                     -dmath.cos(math.radians(CONT_TURN_DEG)) if match_grade else None)
     for i in np.flatnonzero(changed).tolist():
         q = _replan(ps[i], ps[i].xy, zn[off[i]:off[i + 1]].copy(), cut=True)
         plans[i] = q if plain else (plans[i][0], q)
