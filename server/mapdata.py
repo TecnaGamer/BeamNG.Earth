@@ -689,35 +689,58 @@ class MapData:
     def _rails(self, key, layer, feats, built=_ASK):
         """The roads layer's rail segments with OSM's railway tags (railtags.py), once per build of them."""
         rt = getattr(self, "rail_tags", None)
-        if rt is None or layer != "roads" or feats is None or not len(feats):
+        if rt is None or layer != "roads" or feats is None:
+            return
+        import railtags
+        # (tq557 D3 S3: the join's evidence on the layer, railtags._joinev: none / skipped / joined; read by the decision
+        # archive's lookup only)
+        if not len(feats):
+            railtags._joinev(feats, "rails", ("none",))
             return
         sub = feats.attrs.get("subtype")
         if sub is None or not (np.asarray(sub).astype(str) == "rail").any():
+            railtags._joinev(feats, "rails", ("none",))
             return                          # (no rails: nothing to ask for)
         if built is _ASK:
             built = rt.version()
-        if built is None or feats.__dict__.get("_rails_built") == built:
+        if built is None:
+            railtags._joinev(feats, "rails", ("skipped", "nobuild"))
+            return
+        if feats.__dict__.get("_rails_built") == built:
             return
         try:
             if rt.join(feats, key) is not False:    # (False: its shard unreachable, joined again next time)
                 feats.__dict__["_rails_built"] = built
+            else:
+                railtags._joinev(feats, "rails", ("skipped", "unreachable"))
         except Exception as e:      # (Overture's classes alone: its reader's stand-in, decoded again, tq503 r1)
+            railtags._joinev(feats, "rails", ("skipped", "error"))
             revisit.fault(here=True)
             log.debug("railtags join %s: %s: %s", key, type(e).__name__, e)
 
     def _lanes(self, key, layer, feats, built=_ASK):
         """The roads layer's road segments with OSM's lane tags (railtags.LaneTags), once per build of them."""
         lt = getattr(self, "lane_tags", None)
-        if lt is None or layer != "roads" or feats is None or not len(feats):
+        if lt is None or layer != "roads" or feats is None:
+            return
+        import railtags
+        if not len(feats):
+            railtags._joinev(feats, "lanes", ("none",))     # (tq557 D3 S3, as _rails)
             return
         if built is _ASK:
             built = lt.version()
-        if built is None or feats.__dict__.get("_lanes_built") == built:
+        if built is None:
+            railtags._joinev(feats, "lanes", ("skipped", "nobuild"))
+            return
+        if feats.__dict__.get("_lanes_built") == built:
             return
         try:
             if lt.join(feats, key) is not False:    # (False: its shard unreachable, joined again next time)
                 feats.__dict__["_lanes_built"] = built
+            else:
+                railtags._joinev(feats, "lanes", ("skipped", "unreachable"))
         except Exception as e:      # (no lane data: the markings' guesses; its reader's stand-in, decoded again)
+            railtags._joinev(feats, "lanes", ("skipped", "error"))
             revisit.fault(here=True)
             log.debug("lanetags join %s: %s: %s", key, type(e).__name__, e)
 
@@ -2058,6 +2081,7 @@ class MapData:
                     f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
                     osm_ok = osm_ok and not bad
                     f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
+                    f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
                     if v0 is not None and _joins(self.versions()) != _joins(v0):
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
                     if (dec is not None and osm_ok and revisit.thread_faults() == read_faults

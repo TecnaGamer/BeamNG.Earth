@@ -3,10 +3,13 @@ import glob
 import gzip
 import json
 import os
+import re
+import shutil
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -761,3 +764,142 @@ class WaysTest(unittest.TestCase):
         empty = railtags.Ways.of({})
         self.assertFalse(empty)
         self.assertEqual(empty.get_many(["1"]), [None])
+
+
+ID_KEY = mapcells.CellKey(14, 4706, 6245)
+ID_TILE = (4706 >> 7, 6245 >> 7)
+
+
+def _lane_body(lanes="2"):
+    return gzip.compress(json.dumps({"ways": {"101": {"lanes": lanes}, "102": {"lanes": "1"}}, "nodes": []}).encode())
+
+
+class AnswerIdentityTest(unittest.TestCase):
+    """tq557 DESIGN-D3 S8: Shards.answer_id(key, sh, via) -> (route, build, digest16) | None, bound to the answer object
+    the join read; the build decided once per of_cell_route; a gz answer and the sidecar written from it one identity
+    in any process; a CIP slice identified by its content."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        import cip
+        self.reader = None
+        self.slices = {}
+        for p in (mock.patch.object(railtags, "ON", True),
+                  mock.patch.object(cip, "any_reader", lambda: self.reader),
+                  mock.patch.object(cip, "side_json", lambda r, name, key: self.slices.get(str(key)))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def lane_tags(self, root, body=None, built="l-w"):
+        """A fresh process's LaneTags of weekly build built, cache root, its network answer body (None: none)."""
+        lt = railtags.LaneTags(root, None)
+        lt.fetcher = mock.Mock()
+        lt.built = built
+        p = mock.patch.object(lt.manifest, "build", side_effect=lambda: lt.manifest.built)
+        p.start()
+        self.addCleanup(p.stop)
+
+        def get(rel, kind="demand"):
+            if body is None:
+                raise AssertionError("no network read expected")
+            return body
+        lt.get = get
+        return lt
+
+    def side(self, root):
+        return glob.glob(os.path.join(root, "**", "*" + railtags.IDX_SUFFIX), recursive=True)
+
+    def test_gz_writer_then_fresh_idx_reader_same_identity(self):
+        root = os.path.join(self.dir, "c")
+        a = self.lane_tags(root, _lane_body())
+        sh = a.of_cell(ID_KEY)
+        aid = a.answer_id(ID_KEY, sh, "weekly")
+        self.assertIsNotNone(aid)
+        self.assertEqual(aid[:2], ("weekly", "l-w"))
+        self.assertEqual(len(self.side(root)), 1, "the sidecar written from the gz answer")
+        self.assertIsNone(a.answer_id(ID_KEY, dict(sh), "weekly"), "not the answer installed: unidentified")
+        self.assertIsNone(a.answer_id(ID_KEY, sh, "cip"), "another route: unidentified")
+        a.clear_memory()
+        self.assertEqual(a.answer_id(ID_KEY, sh, "weekly"), aid, "the held answer keeps its identity past a shed")
+        b = self.lane_tags(root)            # (a fresh process: reads the sidecar)
+        sh2 = b.of_cell(ID_KEY)
+        self.assertIsInstance(sh2["ways"], railtags.Ways)
+        self.assertEqual(b.answer_id(ID_KEY, sh2, "weekly"), aid, "the sidecar's reader: the gz answer's identity")
+        for s in self.side(root):
+            os.remove(s)
+        c = self.lane_tags(root)            # (the gz file read back)
+        self.assertEqual(c.answer_id(ID_KEY, c.of_cell(ID_KEY), "weekly"), aid)
+        # (a sidecar written before D3: no token in it, identified by its own bytes: equal among its readers, never
+        # the gz answer's)
+        (s,) = self.side(root)
+        with np.load(s, allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files if k != "tok"}
+        with open(s, "wb") as fh:
+            np.savez(fh, **arrays)
+        d1, d2 = self.lane_tags(root), self.lane_tags(root)
+        i1, i2 = (d.answer_id(ID_KEY, d.of_cell(ID_KEY), "weekly") for d in (d1, d2))
+        self.assertIsNotNone(i1)
+        self.assertEqual(i1, i2)
+        self.assertNotEqual(i1, aid)
+
+    def test_weekly_read_uses_one_build(self):
+        root = os.path.join(self.dir, "c")
+        lt = self.lane_tags(root, built="l-w")
+        for build, lanes in (("l-w", "2"), ("l-p", "3")):
+            d = os.path.join(lt.dir, re.sub(r"[^0-9A-Za-z]+", "_", build))
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, f"{ID_TILE[0]}_{ID_TILE[1]}.json.gz"), "wb") as fh:
+                fh.write(_lane_body(lanes))
+        reader = SimpleNamespace(build="cip-1")
+        asked = []
+
+        def pin(network=True):              # (the pin appears between two questions)
+            asked.append(network)
+            return (None, None) if len(asked) == 1 else (reader, "l-p")
+        lt.cip_pin = pin
+        sh, via = lt.of_cell_route(ID_KEY)
+        self.assertEqual(len(asked), 1, "the build decided once")
+        self.assertEqual(via, "weekly")
+        self.assertEqual(sh["ways"].get("101"), {"lanes": "2"}, "the first build's shard file")
+        self.assertEqual(lt.answer_id(ID_KEY, sh, via)[:2], ("weekly", "l-w"))
+
+    def test_cip_slice_identity_is_content_bound(self):
+        def reader(build):
+            return SimpleNamespace(build=build, data_builds=lambda: {"lanes": "l-p"},
+                                   loaded_data_builds=lambda: {"lanes": "l-p"})
+
+        def slice_of(lanes):
+            sh = json.loads(gzip.decompress(_lane_body(lanes)))
+            sh["ways"] = railtags.Ways.of(sh["ways"])
+            return railtags.cell_slice(sh, ID_KEY, ["101", "102"])
+
+        def aid(build, lanes):
+            self.reader = reader(build)
+            self.slices = {str(ID_KEY): slice_of(lanes)}
+            lt = railtags.LaneTags(None, None)
+            sh, via = lt.of_cell_route(ID_KEY)
+            self.assertEqual(via, "cip")
+            self.assertIsNone(lt.answer_id(ID_KEY, sh, "weekly"), "another route: unidentified")
+            self.assertIsNone(lt.answer_id(ID_KEY, dict(sh), "cip"), "not the slice installed: unidentified")
+            return lt.answer_id(ID_KEY, sh, via)
+        base = aid("cip-1", "2")
+        self.assertIsNotNone(base)
+        self.assertEqual(base[:2], ("cip", "l-p"))
+        self.assertEqual(aid("cip-1", "2"), base, "the same content: the same identity")
+        self.assertNotEqual(aid("cip-1", "3"), base, "the same build, other section bytes: another identity")
+        self.assertNotEqual(aid("cip-2", "2"), base, "another reader build: another identity")
+
+    def test_identities_bounded(self):
+        """One identity per CIP cell read is kept, at most GENS_MAX: the oldest dropped is unidentified (a miss)."""
+        self.reader = SimpleNamespace(build="cip-1", data_builds=lambda: {"lanes": "l-p"},
+                                      loaded_data_builds=lambda: {"lanes": "l-p"})
+        keys = [mapcells.CellKey(14, 4706 + i, 6245) for i in range(3)]
+        self.slices = {str(k): {"kind": "Ways", "ways": [[101, {"lanes": str(i)}]], "nodes": []}
+                       for i, k in enumerate(keys)}
+        lt = railtags.LaneTags(None, None)
+        with mock.patch.object(railtags, "GENS_MAX", 2):
+            got = [lt.of_cell_route(k)[0] for k in keys]
+        self.assertIsNone(lt.answer_id(keys[0], got[0], "cip"), "the oldest dropped")
+        self.assertIsNotNone(lt.answer_id(keys[1], got[1], "cip"))
+        self.assertIsNotNone(lt.answer_id(keys[2], got[2], "cip"))

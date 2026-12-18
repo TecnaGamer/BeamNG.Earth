@@ -10,6 +10,7 @@ Overture's classes and flags, as before. Data (c) OpenStreetMap contributors, OD
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import zipfile
 import logging
@@ -30,7 +31,9 @@ from pagesdata import FETCH_WAIT_S, MANIFEST_TTL_S, PAGES, RETRY_S, data_url, fe
 log = logging.getLogger("earthd.railtags")
 
 ON = os.environ.get("BNE_RAILTAGS", "on") != "off"
+_ASK = object()         # (Shards.shard: the build to read not given, version() asked)
 SHARD_ZOOM = 7
+GENS_MAX = 1 << 14     # (Shards._gens: the answers' identities kept, one per z7 tile / CIP cell read)
 SHARD_RETRY_S = 600             # a shard that could not be had: asked again after this long (not by every tile meanwhile)
 COLUMNS = ("railway", "gauge", "electrified", "service", "usage", "highway")    # (highway: a rail trail, railways.drawn)
 # Tags read only with BNE_RAIL_LIFECYCLE (railways.heritage: a heritage line keeps its level crossings; road revamp
@@ -259,6 +262,10 @@ class Shards:
         _, pin = self.cip_pin()
         if pin:
             return pin
+        return self._weekly_build()
+
+    def _weekly_build(self):
+        """version() without a CIP pin: the manifest's build, None when off or without a fetcher."""
         if not ON or self.fetcher is None:
             return None
         return self.manifest.build()
@@ -275,9 +282,11 @@ class Shards:
         with self.lock:
             self.shards.clear()
 
-    def shard(self, x, y):
-        """The shard of z7 tile (x, y) (a dict), {} none there, None unreachable."""
-        built = self.version()
+    def shard(self, x, y, built=_ASK):
+        """The shard of z7 tile (x, y) (a dict), {} none there, None unreachable. built: the build to read (tq557 D3
+        S8: of_cell_route's, decided once with its route); asked of version() when not given."""
+        if built is _ASK:
+            built = self.version()
         if built is None:
             return None
         with self.lock:
@@ -294,10 +303,8 @@ class Shards:
             if got is not None:
                 if isinstance(got.get("rules"), dict):
                     got["rules"] = Rules(got["rules"])
-                with self.lock:
-                    src = self.__dict__.setdefault("_idx_src", {}).get(side)
-                    tok = src[1] if src is not None and toks[0] is not None and src[0] == toks[0] else toks[0]
-                    self._install((x, y), got, tok)
+                with self.lock:             # (the token of the gz answer it was written from, kept in it: S8)
+                    self._install((x, y), got, toks[0], built)
                 return got
         if path and os.path.exists(path):
             try:
@@ -330,22 +337,27 @@ class Shards:
         if isinstance(got, dict) and isinstance(got.get("ways"), dict):
             got["ways"] = Ways.of(got["ways"])
             if side and isinstance(got["ways"], Ways):
-                itok = _save_idx(side, got)     # (its "rules" still the shard's JSON: made Rules below, and on reading it)
-                if itok is not None:
-                    with self.lock:             # (read back after a shed: the same answer, the gz file's token)
-                        self.__dict__.setdefault("_idx_src", {})[side] = (itok, tok)
+                # (its "rules" still the shard's JSON: made Rules below, and on reading it; the gz answer's token kept
+                # in it: any process reading it back has this answer's identity, tq557 D3 S8)
+                _save_idx(side, got, tok)
         if isinstance(got, dict) and isinstance(got.get("rules"), dict):
             got["rules"] = Rules(got["rules"])        # (the lane shards' road rules)
         with self.lock:
-            self._install((x, y), got, tok)
+            self._install((x, y), got, tok, built)
         return got
 
-    def _install(self, wk, got, tok):
-        """(under self.lock) Shard wk's answer got in memory, tok the digest of the bytes it was decoded from (R11
-        round 3: _content_token; a sidecar's, that of the gz answer it was written from; None: not identified). Its
-        token is kept past clear_memory, by the answer's id (shard_token)."""
+    def _install(self, wk, got, tok, built):
+        """(under self.lock) Shard wk's answer got in memory (wk ("cip", cell): a CIP slice), tok the digest of the
+        bytes it was decoded from (R11 round 3: _content_token; a sidecar's, that of the gz answer it was written from;
+        a CIP slice's, _cip_token; None: not identified), built the build read. Its token and build are kept past
+        clear_memory, by the answer's id (shard_token, answer_id)."""
         self.shards[wk] = got
-        self.__dict__.setdefault("_gens", {})[wk] = (id(got), tok)
+        gens = self.__dict__.setdefault("_gens", {})
+        gens.pop(wk, None)                  # (the newest last: the oldest go first past GENS_MAX)
+        gens[wk] = (id(got), tok, built)
+        if len(gens) > GENS_MAX:            # (one per CIP cell read: bounded; a dropped one is unidentified, a miss)
+            for k in list(itertools.islice(gens, len(gens) - GENS_MAX)):
+                del gens[k]
 
     def shard_token(self, key, sh):
         """What shard answer sh (alive: the caller holds it) of cell key's z7 tile was read from (a file's token, or one
@@ -365,21 +377,25 @@ class Shards:
     def of_cell_route(self, key, route=None):
         """(of_cell's answer, its route: "cip" (the cell's CIP slice) or "weekly" (the shard)). route (decisions'
         route pinning, tq557): that route only ("weekly": no CIP slice read, so no CIP mark set; "cip": no shard
-        read); None: of_cell's order, CIP first under a pin."""
+        read); None: of_cell's order, CIP first under a pin. The pin is asked once: the shard read is of the build
+        decided here (tq557 D3 S8; shard() asking again could read another build's file)."""
         r, pin = self.cip_pin()
         if pin:
             if route != "weekly":
-                got = self._cip_slice(r, key)
+                got = self._cip_slice(r, key, pin)
                 if got is not None or route == "cip":
                     return got, "cip"
             if self.manifest.build() != pin:
                 return None, "weekly"
+            built = pin
         elif route == "cip":
             return None, "cip"
+        else:
+            built = self._weekly_build()
         shift = key.z - SHARD_ZOOM
-        return self.shard(key.x >> shift, key.y >> shift), "weekly"
+        return self.shard(key.x >> shift, key.y >> shift, built=built), "weekly"
 
-    def _cip_slice(self, r, key):
+    def _cip_slice(self, r, key, built):
         import cip
         k = ("cip", str(key))
         with self.lock:
@@ -390,10 +406,35 @@ class Shards:
         if sl is None:
             return None
         got = shard_of_slice(sl)
+        tok = _cip_token(r, sl)
         with self.lock:
-            self.shards[k] = got
+            self._install(k, got, tok, built)
             self.shards[("cipcell", key.z, key.x, key.y)] = True
         return got
+
+    def answer_id(self, key, sh, via):
+        """(route, build, digest16) of answer sh (alive: the caller holds it) of cell key read through route via
+        ("weekly": its z7 tile's shard; "cip": its CIP slice), or None: sh is not that route's last answer installed
+        here, or its token is not known (tq557 D3 S8). Best effort: never raises."""
+        try:
+            if key is None or sh is None:
+                return None
+            if via == "cip":
+                wk = ("cip", str(key))
+            elif via == "weekly":
+                shift = key.z - SHARD_ZOOM
+                wk = (key.x >> shift, key.y >> shift)
+            else:
+                return None
+            with self.lock:
+                g = self.__dict__.get("_gens", {}).get(wk)
+            if g is None or g[0] != id(sh) or g[1] is None or g[2] is None:
+                return None
+            kind, digest = g[1]
+            return via, g[2], hashlib.sha256(kind.encode("ascii") + b"\0" + digest).digest()[:16]
+        except Exception as e:
+            log.debug("%s answer id: %s: %s", self.name, type(e).__name__, e)
+            return None
 
     def cip_read(self, key):
         """Was cell key's CIP slice read (mapdata._tags_read's question for the CIP cells)?"""
@@ -550,9 +591,11 @@ class RailTags(Shards):
         shard cannot be had: False then, and a revisit fault (the caller joins again later)."""
         sub = feats.attrs.get("subtype")
         if sub is None or not len(feats):
+            _joinev(feats, "rails", ("none",))
             return
         rail = np.flatnonzero(np.asarray(sub).astype(str) == "rail")
         if not len(rail):
+            _joinev(feats, "rails", ("none",))
             return
         if joinwit.ON:          # (the builder's witness, tq557: the slice this join reads, its route, the shard, the ids)
             sh, via = self.of_cell_route(key)
@@ -563,8 +606,10 @@ class RailTags(Shards):
             sh, via = self.of_cell(key), "weekly"
         if sh is not None:
             self.note_join(key, via, sh)        # (R11: the route this layer's join took, for decisions' digests)
+            _joinev(feats, "rails", ("joined", via, self.answer_id(key, sh, via)))     # (D3 S3: the answer read)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
+                _joinev(feats, "rails", ("skipped", "nobuild"))
                 return None
             import revisit                  # (a known build's shard unreachable: what is built on the untagged
             revisit.fault()                 # layer is not kept, and the caller joins again next time)
@@ -706,39 +751,58 @@ def _token(data):
         return None
 
 
-def _save_idx(path, shard):
-    """Write shard's _load_idx file at path; its content token, or None (not written, or no token)."""
+def _cip_token(r, sl):
+    """The token of CIP slice sl read through reader r (tq557 D3 S8): ("c", sha256 of the reader's build and the
+    slice's canonical JSON), None when it cannot be had (best effort: unidentified, a miss)."""
+    try:
+        doc = json.dumps(sl, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return "c", hashlib.sha256(repr(getattr(r, "build", None)).encode("utf-8") + b"\0" + doc.encode("ascii")).digest()
+    except Exception as e:
+        log.debug("CIP slice token: %s: %s", type(e).__name__, e)
+        return None
+
+
+def _save_idx(path, shard, tok=None):
+    """Write shard's _load_idx file at path, with tok (the token of the gz answer it is made from, tq557 D3 S8: the
+    same identity for every process reading it back; None: none kept, the file identified by its own bytes)."""
     w = shard["ways"]
     rest = {k: v for k, v in shard.items() if k != "ways"}
     try:
+        extra = {}
+        if tok is not None and tok[0] == "d" and len(tok[1]) == 32:
+            extra["tok"] = np.frombuffer(b"d:" + tok[1], np.uint8)
         buf = io.BytesIO()
         np.savez(buf, ids=w.ids, idx=w.idx,
                  tags=np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
-                 rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8))
+                 rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8), **extra)
         data = buf.getvalue()
         tmp = _part(path)
         with open(tmp, "wb") as fh:
             fh.write(data)
         os.replace(tmp, path)
-        return _token(data)
     except OSError as e:
         log.debug("%s: %s", path, e)
-        return None
 
 
 def _load_idx(path, toks=None):
-    """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the token of the
-    bytes decoded appended (None: none had)."""
+    """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the answer's
+    token appended: the gz answer's kept in the file, else (a file written before tq557 D3) ("i", its own bytes'
+    digest); None: none had."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
-        if toks is not None:
-            toks.append(_token(data))
         with np.load(io.BytesIO(data), allow_pickle=False) as z:
             w = Ways.__new__(Ways)
             w.ids, w.idx = z["ids"].astype(np.int64, copy=False), z["idx"].astype(np.int32, copy=False)
             w.tags = json.loads(z["tags"].tobytes().decode("utf-8"))
             got = json.loads(z["rest"].tobytes().decode("utf-8"))
+            kept = z["tok"].tobytes() if "tok" in z.files else None
+        if toks is not None:
+            if kept is not None and kept[:2] == b"d:" and len(kept) == 34:
+                toks.append(("d", kept[2:]))
+            else:
+                t = _token(data)
+                toks.append(("i", t[1]) if t is not None else None)
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:    # (EOFError: empty, BadZipFile: cut short)
         log.debug("%s: %s", path, e)
         return None
@@ -746,6 +810,17 @@ def _load_idx(path, toks=None):
         return None
     got["ways"] = w
     return got
+
+
+def _joinev(feats, name, entry):
+    """Append entry to layer feats' evidence of its name ("rails" / "lanes") joins (tq557 D3 S3: feats._bnge_joinev,
+    read by the decision archive's lookup; never by what is made). Best effort: a failure leaves it as it was."""
+    try:
+        ev = feats.__dict__.setdefault("_bnge_joinev", {}).setdefault(name, [])
+        if entry != ("none",) or entry not in ev:
+            ev.append(entry)
+    except Exception as e:
+        log.debug("join evidence %s: %s: %s", name, type(e).__name__, e)
 
 
 def _tags_of(ways, keys):
@@ -780,10 +855,12 @@ class LaneTags(Shards):
         (2026-11-08). A shard whose ids are not plain numbers (Ways.of left it a dict) is read by way_id and the dict."""
         sub = feats.attrs.get("subtype")
         if sub is None or not len(feats):
+            _joinev(feats, "lanes", ("none",))
             return
         sub = np.asarray(sub)
         road = np.flatnonzero((sub if sub.dtype.kind == "U" else sub.astype(str)) == "road")
         if not len(road):
+            _joinev(feats, "lanes", ("none",))
             return
         if joinwit.ON:          # (the builder's witness, tq557: the slice this join reads, its route, the shard, the ids)
             sh, via = self.of_cell_route(key)
@@ -794,8 +871,10 @@ class LaneTags(Shards):
             sh, via = self.of_cell(key), "weekly"
         if sh is not None:
             self.note_join(key, via, sh)        # (R11: the route this layer's join took, for decisions' digests)
+            _joinev(feats, "lanes", ("joined", via, self.answer_id(key, sh, via)))     # (D3 S3: the answer read)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
+                _joinev(feats, "lanes", ("skipped", "nobuild"))
                 return None
             import revisit                  # (a known build's shard unreachable: what is built on the untagged
             revisit.fault()                 # layer is not kept, and the caller joins again next time)

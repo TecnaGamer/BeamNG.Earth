@@ -878,7 +878,7 @@ class DepRouteTest(unittest.TestCase):
         key = mapcells.CellKey(*CELL)
         self.lt.built = PIN
         with self.lt.lock:                  # (the pinned build's shard, read empty: an identified answer)
-            self.lt._install(self.weekly, {}, ("t", "empty"))
+            self.lt._install(self.weekly, {}, ("t", "empty"), PIN)
         sl = self.cip.pop(str(key))
         f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
         md = mapdata.MapData.__new__(mapdata.MapData)
@@ -1389,3 +1389,166 @@ class NamespaceScopeNoneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RAIL_BODY = {"ways": {"11": {"railway": "rail", "gauge": "1435"}}, "nodes": []}
+
+
+class EvidenceTest(unittest.TestCase):
+    """tq557 D3 commit 2 (S3, S8): each roads layer carries the evidence of its weekly joins, per dataset on, written
+    while it is decoded (feats._bnge_joinev {"rails": [...], "lanes": [...]}, entries appended): ("none",) nothing of the
+    dataset to join, ("skipped", why) applicable but not joined, ("joined", route, answer id of the answer read). A layer
+    restored from roadlayercache has none. The evidence changes no byte of anything made or kept (T11)."""
+
+    def setUp(self):
+        import cip
+        import railtags
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for p in (mock.patch.object(railtags, "ON", True), mock.patch.object(cip, "any_reader", lambda: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.n = 0
+
+    def tags(self, cls, shard, build=PIN):
+        """A fresh cls (LaneTags / RailTags) of weekly build build whose network answer is shard (None: unreachable)."""
+        import gzip
+        self.n += 1
+        t = cls(os.path.join(self.dir, f"c{self.n}"), None)
+        t.fetcher = mock.Mock()
+        t.built = build
+        p = mock.patch.object(t.manifest, "build", side_effect=lambda: t.manifest.built)
+        p.start()
+        self.addCleanup(p.stop)
+
+        def get(rel, kind="demand"):
+            if shard is None:
+                raise OSError("unreachable")
+            return gzip.compress(json.dumps(shard).encode())
+        t.get = get
+        return t
+
+    def md(self, lanes=None, rails=None):
+        import mapdata
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags, md.rail_tags = lanes, rails
+        return md
+
+    @staticmethod
+    def road():
+        f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+        f.attrs["src_record"] = np.array(["w101@1"])
+        return f
+
+    @staticmethod
+    def mixed():
+        f = features([[(0.0, 0.0), (30.0, 0.0)], [(0.0, 10.0), (30.0, 10.0)]], ["residential", "standard_gauge"],
+                     subtypes=["road", "rail"])
+        f.attrs["src_record"] = np.array(["w101@1", "w11@1"])
+        return f
+
+    @staticmethod
+    def ev(f):
+        return f.__dict__.get("_bnge_joinev")
+
+    def test_evidence_states(self):
+        import lanesections
+        import mapcells
+        import railtags
+        key = mapcells.CellKey(*CELL)
+        lt, rt = self.tags(railtags.LaneTags, lane_shard()), self.tags(railtags.RailTags, RAIL_BODY)
+        md = self.md(lt, rt)
+        # (no row of the dataset's subtype: proven unnecessary)
+        f = self.road()
+        md._rails(key, "roads", f)
+        self.assertEqual(self.ev(f), {"rails": [("none",)]})
+        rail = features([[(0.0, 0.0), (30.0, 0.0)]], ["standard_gauge"], subtypes=["rail"])
+        md._lanes(key, "roads", rail)
+        self.assertEqual(self.ev(rail), {"lanes": [("none",)]})
+        # (no build known: not joined)
+        f = self.road()
+        md._lanes(key, "roads", f, built=None)
+        self.assertEqual(self.ev(f), {"lanes": [("skipped", "nobuild")]})
+        # (the shard unreachable: the join's False)
+        f = self.road()
+        self.md(self.tags(railtags.LaneTags, None))._lanes(key, "roads", f)
+        self.assertIsNone(f.__dict__.get("_lanes_built"))
+        self.assertEqual(self.ev(f), {"lanes": [("skipped", "unreachable")]})
+        # (the join raised)
+        f = self.road()
+        bad = self.tags(railtags.LaneTags, lane_shard())
+        bad.join = mock.Mock(side_effect=RuntimeError("join"))
+        self.md(bad)._lanes(key, "roads", f)
+        self.assertEqual(self.ev(f), {"lanes": [("skipped", "error")]})
+        # (joined: the route and the identity of the answer the join read)
+        f = self.mixed()
+        md._rails(key, "roads", f)
+        md._lanes(key, "roads", f)
+        self.assertEqual(f.__dict__.get("_lanes_built"), PIN)
+        sl, sr = lt.of_cell(key), rt.of_cell(key)
+        al, ar = lt.answer_id(key, sl, "weekly"), rt.answer_id(key, sr, "weekly")
+        self.assertIsNotNone(al)
+        self.assertIsNotNone(ar)
+        self.assertEqual(self.ev(f), {"lanes": [("joined", "weekly", al)], "rails": [("joined", "weekly", ar)]})
+        md._lanes(key, "roads", f)          # (the same build again: no join, no entry)
+        self.assertEqual(len(self.ev(f)["lanes"]), 1)
+        # (a dataset off: no entry for it)
+        f = self.road()
+        self.md(lt, None)._rails(key, "roads", f)
+        self.assertIsNone(self.ev(f))
+        # (the lane-section split's new layer keeps the joins' state, the evidence with it)
+        self.assertIn("_bnge_joinev", lanesections.KEPT)
+        # (a layer restored from roadlayercache: no evidence)
+        import roadlayercache
+        f = self.mixed()
+        md._rails(key, "roads", f)
+        md._lanes(key, "roads", f)
+        self.assertTrue(self.ev(f))
+        d = os.path.join(self.dir, "dec", "c.dec")
+        self.assertGreater(roadlayercache.store(d, "k", f, []), 0)
+        md2 = self.md(self.tags(railtags.LaneTags, lane_shard()), self.tags(railtags.RailTags, RAIL_BODY))
+        md2._dec_dir = lambda k, layer: d
+        md2._dec_stamp = lambda layer, cell: None
+        g = md2._dec_load(key, "roads", "k")
+        self.assertIsNotNone(g)
+        self.assertEqual(g.__dict__.get("_lanes_built"), PIN)
+        self.assertIsNone(self.ev(g), "restored: no evidence of its joins")
+
+    @unittest.skipUnless(HAVE, f"earthfast {decisions.NATIVE} not built")
+    def test_evidence_changes_no_bytes(self):
+        """The roadlayercache file, the layer's arrays and the builder's join witness lines are the same with the
+        evidence code path and with it a no-op."""
+        import joinwit
+        import mapcells
+        import railtags
+        import roadlayercache
+        key = mapcells.CellKey(*CELL)
+
+        def run(noop):
+            wd = tempfile.mkdtemp(dir=self.dir)
+            joinwit._reset()
+            with mock.patch.object(joinwit, "DIR", wd), mock.patch.object(joinwit, "ON", True), \
+                    mock.patch.object(railtags, "_joinev", (lambda *a, **k: None) if noop else railtags._joinev):
+                md = self.md(self.tags(railtags.LaneTags, lane_shard()), self.tags(railtags.RailTags, RAIL_BODY))
+                f = self.mixed()
+                ctx = joinwit.begin(key, full=True)
+                md._rails(key, "roads", f)
+                md._lanes(key, "roads", f)
+                joinwit.end(ctx, True)
+                joinwit.close_file()
+            joinwit._reset()
+            self.assertEqual(self.ev(f) is None, noop)
+            d = os.path.join(wd, "c.dec")
+            self.assertGreater(roadlayercache.store(d, "k", f, []), 0)
+            kept = {p.name: p.read_bytes() for p in sorted(Path(d).iterdir())}
+            self.assertTrue(kept)
+            wit = []
+            for p in sorted(Path(wd, "wit").glob("*.jsonl")):
+                wit += p.read_text(encoding="utf-8").splitlines()
+            attrs = {k: [None if v is None else str(v) for v in np.asarray(f.attrs[k], object)] for k in sorted(f.attrs)}
+            state = {k: repr(f.__dict__.get(k)) for k in ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")}
+            return kept, wit, attrs, state, decisions.ids_of(f)
+        with_ev, without = run(False), run(True)
+        self.assertTrue(with_ev[1], "the witness wrote its lines")
+        for a, b, what in zip(with_ev, without, ("roadlayercache file", "witness lines", "attrs", "join state", "ids")):
+            self.assertEqual(a, b, what)
