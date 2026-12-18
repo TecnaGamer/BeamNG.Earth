@@ -474,7 +474,7 @@ def _feeders(frame, md, subs, layers, cells, seen, plan, memo=None):
                     # (its vertices where the layout stands them: the yards it ends in read alike in every tile;
                     # Codex's review of 0cf9fd9b: the raw mapped points disagreed with the moved ones)
                     e, n = _placed(frame, md, ring[idx], POLE_ROAD_CLEAR_M if pole else TOWER_ROAD_CLEAR_M,
-                                   (0, 0, 0, 0))
+                                   (0, 0, 0, 0), (e0[idx], n0[idx]))
                     xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
                     inside = np.zeros(len(idx), bool)
                     for paths in yards:
@@ -590,13 +590,12 @@ def _standalone(frame, box, elev, evidence, props, clearance):
                 props.append(row)
 
 
-def _placed(frame, md, ll, clear_m, box):
+def _placed(frame, md, ll, clear_m, box, mapped_xy):
     """(e, n): the frame places of line vertices ll (lon/lat) as laid out: moved off the roads (_off_roads, each vertex
     alike in every tile) and out of the bus stations' ground. BNE_POWER_YARDS: the stations round each vertex's own map
     cell, so a vertex stands at one place whichever tile asks (the yards' membership read from it: _feeders); else
     those round the tile's box (as before)."""
-    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-    e, n = _off_roads(frame, md, np.asarray(e, np.float64), np.asarray(n, np.float64), ll, clear_m)
+    e, n = _off_roads(frame, md, *mapped_xy, ll, clear_m)
     import busstationkeep
     if YARDS_ON:
         # (each vertex out of the stations round its own map cell: the same keepout whichever vertices a tile asks
@@ -643,11 +642,13 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
     if lines:
         lines.sort(key=lambda q: q[0])          # (the same order in every tile: shared towers decided alike)
         ll = np.concatenate([r for _, r in lines])
-        e, n = _placed(frame, md, ll, clear_m, box)
+        mapped_xy = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)[:2]
+        e, n = _placed(frame, md, ll, clear_m, box, mapped_xy)
         keep_vertices = None
         confirmed = {}
         if evidence is not None:
-            keep_vertices, confirmed = evidence.align(ll, e, n)
+            keep_vertices, confirmed = evidence.align(ll, e, n, mapped_xy)
+        del mapped_xy
         la2, lo2, _ = frame.enu_to_geodetic(e, n, np.zeros(len(e)))
         la2, lo2 = np.asarray(la2, np.float64), np.asarray(lo2, np.float64)
         _, _, z = frame.geodetic_to_enu(la2, lo2, np.asarray(elev(la2, lo2), np.float64))

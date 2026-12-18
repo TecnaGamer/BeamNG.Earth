@@ -828,8 +828,10 @@ class WireSeatTest(unittest.TestCase):
         f = infrastructure(frame, [line([[-90., 0.], [110., 0.]], "power_line", voltage="110000")])
         md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": f}))
 
-        def placed(fr, md, ll, clear, box):
-            return fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)[:2]
+        def placed(fr, md, ll, clear, box, mapped_xy):
+            expected = fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)[:2]
+            self.assertEqual(np.asarray(mapped_xy).tobytes(), np.asarray(expected).tobytes())
+            return expected
 
         for offset, expected in [(0., (0, 0)), (80., (2, len(powerlines.ARMS)))]:
             la, lo, _ = frame.enu_to_geodetic(0., offset, 0.)
