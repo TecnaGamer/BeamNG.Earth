@@ -36,6 +36,7 @@ MAPPED_SURFACE = {
     "compacted": "gravel", "fine_gravel": "gravel", "gravel": "gravel",
     "dirt": "gravel", "ground": "gravel", "unpaved": "gravel",
 }
+MAPPED_WALK_MAX_WIDTH = 12.
 
 
 class Walk(NamedTuple):
@@ -255,7 +256,7 @@ def plan(spec, country, lon, lat, name, sidewalk, mapped_width, frontage, infer)
 
 
 def mapped_walk(feats, i):
-    """Profile of a sidewalk mapped as its own line."""
+    """Low slab for a mapped sidewalk or an explicitly paved footway."""
     import mapgeom
     import roads
 
@@ -263,22 +264,27 @@ def mapped_walk(feats, i):
     if classes is None or str(classes[i]) != "footway" or int(feats.kind[i]) != mapgeom.LINE:
         return None
     footways = feats.attrs.get("osm_footway")
-    if not ((subclasses is not None and str(subclasses[i]) == "sidewalk")
-            or (footways is not None and str(footways[i]) == "sidewalk")
-            or roads._rule_value(feats.rules.get("subclass"), i) == "sidewalk"):
+    subclasses = (footways[i] if footways is not None else None,
+                  subclasses[i] if subclasses is not None else None,
+                  roads._rule_value(feats.rules.get("subclass"), i))
+    tags = (str(value).strip().lower() for value in subclasses)
+    subclass = next((tag for tag in tags if tag not in {"", "none", "null", "nan", "unknown"}), "")
+    if subclass not in {"", "sidewalk"} or roads.unbuilt(feats, i):
         return None
-    if roads.unbuilt(feats, i):
+
+    raw = str(roads._surface_value(feats, i) or "").strip().lower()
+    token = roads.surface_token(raw) if raw else None
+    surface = MAPPED_SURFACE.get(raw) or MAPPED_SURFACE.get(token)
+    if token == "paved":
+        surface = "slabs"
+    if surface is None and raw in {"", "unknown"} and subclass == "sidewalk":
+        surface = "slabs"
+    if surface is None or surface == "gravel":
         return None
-    a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
-    b = feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]
-    if b <= a or country_for(*feats.lonlat[(a + b) // 2]) is None:
-        return None
-    width = roads._osm(feats, "width", i, .55, 12.)
+    width = roads._osm(feats, "width", i, .55, MAPPED_WALK_MAX_WIDTH)
     if width is None:
         width = roads._rule_value(feats.rules.get("width"), i)
-    width = float(width) if width is not None and .55 <= float(width) <= 12. else 1.4
-    raw = str(roads._surface_value(feats, i) or "").strip().lower()
-    surface = MAPPED_SURFACE.get(raw, MAPPED_SURFACE.get(roads.surface_token(raw), "light_asphalt"))
+    width = float(width) if width is not None and .55 <= float(width) <= MAPPED_WALK_MAX_WIDTH else 1.4
     return Walk(width, .2, .035, surface)
 
 
