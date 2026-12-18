@@ -2,6 +2,8 @@
 //! shards, the ring digest and the ring itself, with the bytes the Python made (json.dumps(sort_keys=True,
 //! separators=(",", ":"), ensure_ascii=True, allow_nan=False); the shard slice's node pad, index and order).
 //! Pure Rust over `Val` (decslice.rs turns Python values into it); no PyO3 here, so it builds alone for parity checks.
+//! Slice rule 2 (tq557): a cell's `w/` ways record (write / strict parse), the joinfree slice (a cell without ways:
+//! its rails / lanes parts "noways" or "off") and the archive's three-way merge rule (tools/build_decisions assemble).
 //!
 //! Inputs are JSON-decoded data. Narrowed from json.dumps (documented): a dict key that is not a str raises TypeError
 //! (Python wrote int / float / bool / None keys as text; never in JSON data), nesting past MAX_DEPTH raises
@@ -10,7 +12,7 @@
 //! encoder meets them, so they come in Python's order (sorted keys) and never from data the Python did not read.
 //! The node filter and the node index's coordinates are read by decslice.rs through Python itself (nd[1], nd[2],
 //! float(), `<=`): their errors are Python's own.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sha2::{Digest, Sha256};
 
@@ -362,6 +364,317 @@ pub fn slice_digest(parts: Vec<(String, Option<Val>)>) -> Result<String, E> {
     Ok(sha_hex(&canonical(&Val::Dict(doc))?, 32))
 }
 
+// --- tq557: slice rule 2 (the ways record, the joinfree slice, the three-way merge; PLAN-v6 §4.1, §5.1) -----------
+
+/// The slice rule the vkey doc names (decisions.vkey_doc "slice_rule"): 2 = the joinfree slice and the ways record.
+pub const DEC_SLICE_RULE: i64 = 2;
+
+/// A trusted cell with no ways and no rail / road rows: exactly these bytes.
+pub const WAYS_MARKER: &[u8] = b"{\"noways\":true}";
+
+/// A cell's `w/` record: None when the cell's read is not trusted; its ids (the caller's order) as
+/// json.dumps(ids, separators=(",", ":")) writes them (build_decisions.py's form); no ids: WAYS_MARKER when both
+/// row counts are 0, else `[]`.
+pub fn ways_record(trusted: bool, ids: &[PStr], rail_rows: u64, road_rows: u64) -> Option<Vec<u8>> {
+    if !trusted {
+        return None;
+    }
+    if ids.is_empty() {
+        return Some(if rail_rows == 0 && road_rows == 0 { WAYS_MARKER.to_vec() } else { b"[]".to_vec() });
+    }
+    let mut out = vec![b'['];
+    for (i, s) in ids.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        push_str_ascii(&mut out, s);
+    }
+    out.push(b']');
+    Some(out)
+}
+
+fn pstr_of(cps: Vec<u32>) -> PStr {
+    // (surrogate pairs joined as json.loads joins them; a lone one stays a code point)
+    let mut out: Vec<u32> = Vec::with_capacity(cps.len());
+    let mut i = 0;
+    while i < cps.len() {
+        let c = cps[i];
+        if (0xd800..0xdc00).contains(&c) && i + 1 < cps.len() && (0xdc00..0xe000).contains(&cps[i + 1]) {
+            out.push(0x10000 + ((c - 0xd800) << 10) + (cps[i + 1] - 0xdc00));
+            i += 2;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    match out.iter().map(|&c| char::from_u32(c)).collect::<Option<String>>() {
+        Some(s) => PStr::U(s),
+        None => PStr::Cp(out),
+    }
+}
+
+/// A `w/` record's (ids, marker): exactly WAYS_MARKER, or a JSON array of strings in the very bytes ways_record
+/// writes for them (no spaces, ASCII, its escapes); anything else ValueError.
+pub fn ways_parse(b: &[u8]) -> Result<(Vec<PStr>, bool), E> {
+    if b == WAYS_MARKER {
+        return Ok((vec![], true));
+    }
+    let bad = || E::Value(format!("not a ways record: {:?}", String::from_utf8_lossy(&b[..b.len().min(64)])));
+    if b.first() != Some(&b'[') {
+        return Err(bad());
+    }
+    let mut i = 1;
+    let mut ids = Vec::new();
+    if b.get(i) == Some(&b']') {
+        i += 1;
+    } else {
+        loop {
+            if b.get(i) != Some(&b'"') {
+                return Err(bad());
+            }
+            i += 1;
+            let mut cps: Vec<u32> = Vec::new();
+            loop {
+                let c = *b.get(i).ok_or_else(bad)?;
+                i += 1;
+                match c {
+                    b'"' => break,
+                    b'\\' => {
+                        let e = *b.get(i).ok_or_else(bad)?;
+                        i += 1;
+                        cps.push(match e {
+                            b'"' => 0x22,
+                            b'\\' => 0x5c,
+                            b'n' => 0x0a,
+                            b'r' => 0x0d,
+                            b't' => 0x09,
+                            b'b' => 0x08,
+                            b'f' => 0x0c,
+                            b'u' => {
+                                let h = b.get(i..i + 4).ok_or_else(bad)?;
+                                if !h.iter().all(|x| x.is_ascii_hexdigit()) {
+                                    return Err(bad());
+                                }
+                                i += 4;
+                                u32::from_str_radix(std::str::from_utf8(h).map_err(|_| bad())?, 16).map_err(|_| bad())?
+                            }
+                            _ => return Err(bad()),
+                        });
+                    }
+                    0x20..=0x7e => cps.push(c as u32),
+                    _ => return Err(bad()),
+                }
+            }
+            ids.push(pstr_of(cps));
+            match b.get(i) {
+                Some(b',') => i += 1,
+                Some(b']') => {
+                    i += 1;
+                    break;
+                }
+                _ => return Err(bad()),
+            }
+        }
+    }
+    if i != b.len() {
+        return Err(bad());
+    }
+    // (strict: only the bytes the record's writer makes, so one list has one record)
+    if ways_record(true, &ids, 1, 0).as_deref() != Some(b) {
+        return Err(bad());
+    }
+    Ok((ids, false))
+}
+
+/// One part of a slice doc as the caller gave it: None ("off"), True (rails / lanes on, no ways: "noways", in a
+/// joinfree slice only), a shard slice (DecSlice), or any other value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Off,
+    NoWays,
+    Slice(Val),
+    Val(Val),
+}
+
+/// slice_digest of parts. joinfree (rule 2's cell without ways): a "rails" / "lanes" part is NoWays ("noways") or
+/// Off ("off"); a shard slice or any other value there is ValueError. Not joinfree: NoWays in "rails" / "lanes" is
+/// ValueError; the rest has the bytes slice_digest had (NoWays elsewhere: the value true).
+pub fn slice_parts(parts: Vec<(String, Part)>, joinfree: bool) -> Result<String, E> {
+    let mut ps = Vec::with_capacity(parts.len());
+    for (name, p) in parts {
+        let shard = name == "rails" || name == "lanes";
+        let v = match p {
+            Part::Off => None,
+            Part::NoWays if shard && joinfree => Some(Val::Str(PStr::U("noways".into()))),
+            Part::NoWays if shard => {
+                return Err(E::Value(format!("slice part {name}: True (source on, no ways) only in a joinfree slice")));
+            }
+            Part::NoWays => Some(Val::Bool(true)),
+            Part::Slice(_) | Part::Val(_) if shard && joinfree => {
+                return Err(E::Value(format!("a joinfree slice's {name} part is True or None, not a shard slice")));
+            }
+            Part::Slice(v) | Part::Val(v) => Some(v),
+        };
+        ps.push((name, v));
+    }
+    slice_digest(ps)
+}
+
+/// dec_merge's answer (each sorted): the job's full keys taken (items and the `w/` records that change), the
+/// parent's kept (items and `w/`), the job items superseded (P's item stays), the parent items retired (their ring
+/// holds a `w/` that changes; a retired item may also be replaced by a taken one of its base key).
+#[derive(Debug, PartialEq)]
+pub struct Merge {
+    pub take_job: Vec<String>,
+    pub keep_parent: Vec<String>,
+    pub superseded: Vec<String>,
+    pub retired: Vec<String>,
+}
+
+enum Key {
+    Ways,
+    Item { base: String, ring: Vec<String> },
+}
+
+fn cell_num(t: &str) -> Option<i64> {
+    // (decimal as int() writes it: digits, no sign, no leading zero)
+    if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) || (t.len() > 1 && t.starts_with('0')) {
+        return None;
+    }
+    t.parse().ok()
+}
+
+fn cell3(z: &str, x: &str, y: &str) -> Option<(i64, i64, i64)> {
+    let (z, x, y) = (cell_num(z)?, cell_num(x)?, cell_num(y)?);
+    if z > 62 || x >= 1i64 << z || y >= 1i64 << z {
+        return None;
+    }
+    Some((z, x, y))
+}
+
+fn ways_key((z, x, y): (i64, i64, i64)) -> String {
+    format!("w/{z}_{x}_{y}")
+}
+
+/// A full key: `w/<z>_<x>_<y>`, `p/<sig>/<z>_<x>_<y>@<dep>` (ring rp) or `f/<layer>/<kind>/<extra>/<z>/<x>/<y>@<dep>`
+/// (ring rf); the base key is the text before the first `@` (decisions.base_key).
+fn classify(k: &str, rp: i64, rf: i64) -> Result<Key, E> {
+    let bad = || E::Value(format!("not a decision key: {k:?}"));
+    if let Some(rest) = k.strip_prefix("w/") {
+        let f: Vec<&str> = rest.split('_').collect();
+        if f.len() != 3 || cell3(f[0], f[1], f[2]).is_none() {
+            return Err(bad());
+        }
+        return Ok(Key::Ways);
+    }
+    let (base, dep) = k.split_once('@').ok_or_else(bad)?;
+    if dep.is_empty() {
+        return Err(bad());
+    }
+    let (cell, r) = if base.starts_with("p/") {
+        let segs: Vec<&str> = base.split('/').collect();
+        let f: Vec<&str> = segs[segs.len() - 1].split('_').collect();
+        if segs.len() < 3 || f.len() != 3 {
+            return Err(bad());
+        }
+        (cell3(f[0], f[1], f[2]).ok_or_else(bad)?, rp)
+    } else if base.starts_with("f/") {
+        let segs: Vec<&str> = base.rsplitn(4, '/').collect();
+        if segs.len() != 4 || !segs[3].starts_with("f/") {
+            return Err(bad());
+        }
+        (cell3(segs[2], segs[1], segs[0]).ok_or_else(bad)?, rf)
+    } else {
+        return Err(bad());
+    };
+    let ring = ring(cell.0, cell.1, cell.2, r)?.into_iter().map(ways_key).collect();
+    Ok(Key::Item { base: base.to_string(), ring })
+}
+
+/// The three-way merge of one block (PLAN-v6 §5.1): base (B, the run's base), parent (P, the remote now) and job (J,
+/// the run's jobs, already agreed), each full key -> payload sha256.
+/// - P-changed: P's items (p/, f/) that B lacks or holds with other bytes.
+/// - A cell's `w/` changes when J has it with bytes other than P's. It is a conflict (P's `w/` stays) when J has it
+///   and (a) P's differs from B's and from J's, or (b) it changes and lies in the ring of a P-changed item.
+/// - A job item is taken iff its ring holds no conflict cell and P's keys (and bytes) of its base key equal B's;
+///   else superseded.
+/// - A parent item is retired when it is not P-changed and its ring holds a changing cell; else dropped when a taken
+///   item has its base key; else kept. A `w/` of P is kept unless J's changes it (then J's is taken).
+pub fn merge(base: &BTreeMap<String, String>, parent: &BTreeMap<String, String>, job: &BTreeMap<String, String>,
+             ring_plans: i64, ring_facts: i64) -> Result<Merge, E> {
+    if ring_plans < 0 || ring_facts < 0 {
+        return Err(E::Value(format!("rings must be >= 0: {ring_plans}, {ring_facts}")));
+    }
+    let mut keys: BTreeMap<&str, Key> = BTreeMap::new();
+    for m in [base, parent, job] {
+        for k in m.keys() {
+            if !keys.contains_key(k.as_str()) {
+                keys.insert(k, classify(k, ring_plans, ring_facts)?);
+            }
+        }
+    }
+    let item = |k: &str| match &keys[k] {
+        Key::Item { base, ring } => Some((base.as_str(), ring)),
+        Key::Ways => None,
+    };
+    let by_base = |m: &'_ BTreeMap<String, String>| {
+        let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        for (k, v) in m {
+            if let Some((b, _)) = item(k) {
+                out.entry(b.to_string()).or_default().insert(k.clone(), v.clone());
+            }
+        }
+        out
+    };
+    let (b_by, p_by) = (by_base(base), by_base(parent));
+    let p_changed: BTreeSet<&str> = parent.iter()
+        .filter(|(k, v)| item(k).is_some() && base.get(*k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+    let pc_ring: BTreeSet<&str> = p_changed.iter().flat_map(|k| item(k).unwrap().1.iter().map(|c| c.as_str())).collect();
+    let (mut conflict, mut changed): (BTreeSet<&str>, BTreeSet<&str>) = (BTreeSet::new(), BTreeSet::new());
+    for (k, jv) in job.iter().filter(|(k, _)| item(k).is_none()) {
+        let (pv, bv) = (parent.get(k), base.get(k));
+        let changes = pv != Some(jv);
+        if (pv != bv && changes) || (changes && pc_ring.contains(k.as_str())) {
+            conflict.insert(k);
+        } else if changes {
+            changed.insert(k);
+        }
+    }
+    let mut m = Merge { take_job: vec![], keep_parent: vec![], superseded: vec![], retired: vec![] };
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    for k in job.keys() {
+        match item(k) {
+            Some((b, ring)) => {
+                if !ring.iter().any(|c| conflict.contains(c.as_str())) && p_by.get(b) == b_by.get(b) {
+                    taken.insert(b);
+                    m.take_job.push(k.clone());
+                } else {
+                    m.superseded.push(k.clone());
+                }
+            }
+            None if changed.contains(k.as_str()) => m.take_job.push(k.clone()),
+            None => {}
+        }
+    }
+    for k in parent.keys() {
+        match item(k) {
+            Some((b, ring)) => {
+                if !p_changed.contains(k.as_str()) && ring.iter().any(|c| changed.contains(c.as_str())) {
+                    m.retired.push(k.clone());
+                } else if !taken.contains(b) {
+                    m.keep_parent.push(k.clone());
+                }
+            }
+            None if !changed.contains(k.as_str()) => m.keep_parent.push(k.clone()),
+            None => {}
+        }
+    }
+    for v in [&mut m.take_job, &mut m.keep_parent, &mut m.superseded, &mut m.retired] {
+        v.sort();
+    }
+    Ok(m)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +720,256 @@ mod tests {
         assert_eq!(ix.of((14, 8192, 8192)), &[3]);
         assert!(matches!(canonical(&Val::List(vec![Val::Float(f64::NAN), Val::Raise(E::Recursion("r".into()))])),
                          Err(E::Value(_))));
+    }
+
+    // --- tq557: the ways record, the joinfree slice, the three-way merge (PLAN-v6 §4.1, §5.1) ------------------
+
+    fn ids(v: &[&str]) -> Vec<PStr> {
+        v.iter().map(|t| PStr::U(t.to_string())).collect()
+    }
+
+    #[test]
+    fn ways_record_untrusted_none() {
+        assert_eq!(ways_record(false, &ids(&["1"]), 1, 1), None);
+        assert_eq!(ways_record(false, &[], 0, 0), None);
+    }
+
+    #[test]
+    fn ways_record_ids_list_bytes_equal_json_dumps() {
+        // (python3: json.dumps(["1", "22", "\u00e9"], separators=(",", ":")), build_decisions.py:379)
+        assert_eq!(ways_record(true, &ids(&["1", "22", "\u{e9}"]), 0, 0).unwrap(), br#"["1","22","\u00e9"]"#.to_vec());
+        assert_eq!(ways_record(true, &ids(&["987654321"]), 4, 2).unwrap(), br#"["987654321"]"#.to_vec());
+        // (the order as given: the caller's sorted ids)
+        assert_eq!(ways_record(true, &ids(&["2", "10"]), 0, 0).unwrap(), br#"["2","10"]"#.to_vec());
+    }
+
+    #[test]
+    fn ways_record_marker() {
+        assert_eq!(ways_record(true, &[], 0, 0).unwrap(), br#"{"noways":true}"#.to_vec());
+        assert_eq!(WAYS_MARKER, br#"{"noways":true}"#);
+    }
+
+    #[test]
+    fn ways_record_rows_without_ids_list() {
+        assert_eq!(ways_record(true, &[], 3, 0).unwrap(), b"[]".to_vec());
+        assert_eq!(ways_record(true, &[], 0, 1).unwrap(), b"[]".to_vec());
+    }
+
+    #[test]
+    fn ways_parse_strict() {
+        assert_eq!(ways_parse(br#"{"noways":true}"#).unwrap(), (vec![], true));
+        assert_eq!(ways_parse(b"[]").unwrap(), (vec![], false));
+        assert_eq!(ways_parse(br#"["1","22"]"#).unwrap(), (ids(&["1", "22"]), false));
+        assert_eq!(ways_parse(br#"["\u00e9","a\"b\\"]"#).unwrap(), (ids(&["\u{e9}", "a\"b\\"]), false));
+        assert_eq!(ways_parse(br#"["\ud83d\ude00"]"#).unwrap(), (ids(&["\u{1F600}"]), false));
+        assert_eq!(ways_parse(br#"["\ud800"]"#).unwrap(), (vec![PStr::Cp(vec![0xd800])], false));
+        for bad in [&br#"{"noways": true}"#[..], br#"{"noways":false}"#, br#"{"noways":true} "#, br#"{}"#, b"",
+                    b" []", b"[]\n", b"[ ]", br#"["1", "2"]"#, br#"["1",]"#, br#"[1]"#, br#"["1",2]"#, br#"[null]"#,
+                    br#"["1"]x"#, br#"["1""#, br#""1""#, br#"["\u0031"]"#, br#"["\x"]"#, br#"["\u00E9"]"#,
+                    br#"["\/"]"#, "[\"\u{e9}\"]".as_bytes(), b"[\"a\tb\"]", br#"[["1"]]"#, br#"["\ud83d"#] {
+            assert!(matches!(ways_parse(bad), Err(E::Value(_))), "{:?}", String::from_utf8_lossy(bad));
+        }
+        // (a record parses back to its ids, every form)
+        for v in [vec![], vec!["1"], vec!["3", "\u{e9}", "x\ny"]] {
+            for rows in [0, 5] {
+                let r = ways_record(true, &ids(&v), rows, 0).unwrap();
+                let (got, marker) = ways_parse(&r).unwrap();
+                assert_eq!(got, ids(&v));
+                assert_eq!(marker, v.is_empty() && rows == 0);
+            }
+        }
+    }
+
+    const OSM: &str = "0123456789abcdef0123456789abcdef";
+
+    fn parts(rails: Part, lanes: Part) -> Vec<(String, Part)> {
+        vec![("osmtags".into(), Part::Val(s(OSM))), ("rails".into(), rails), ("lanes".into(), lanes)]
+    }
+
+    #[test]
+    fn slice_joinfree_on_vs_off_differ() {
+        let on = slice_parts(parts(Part::NoWays, Part::Off), true).unwrap();
+        let off = slice_parts(parts(Part::Off, Part::Off), true).unwrap();
+        assert_ne!(on, off);
+        // (python3 hashlib over json.dumps(doc, sort_keys=True, separators=(",", ":"))[:32])
+        assert_eq!(on, "28c8fc570f58f9ad9a32f027c3c2fb57");
+        assert_eq!(off, "a1e14869c61cce5b3359274360268b58");
+        assert_eq!(slice_parts(parts(Part::NoWays, Part::NoWays), true).unwrap(), "f9331daa9908445064b39c1a1ec3d932");
+    }
+
+    #[test]
+    fn slice_joinfree_rejects_decslice() {
+        let sl = || Part::Slice(Val::Dict(vec![(PStr::U("ways".into()), Val::List(vec![]))]));
+        assert!(matches!(slice_parts(parts(sl(), Part::Off), true), Err(E::Value(_))));
+        assert!(matches!(slice_parts(parts(Part::Off, sl()), true), Err(E::Value(_))));
+        // (any other value in a joinfree rails / lanes part)
+        assert!(matches!(slice_parts(parts(Part::Val(s("noways")), Part::Off), true), Err(E::Value(_))));
+        assert!(matches!(slice_parts(parts(Part::Val(Val::Bool(false)), Part::Off), true), Err(E::Value(_))));
+        // (True without joinfree)
+        assert!(matches!(slice_parts(parts(Part::NoWays, Part::Off), false), Err(E::Value(_))));
+        assert!(matches!(slice_parts(parts(Part::Off, Part::NoWays), false), Err(E::Value(_))));
+    }
+
+    #[test]
+    fn golden_vectors() {
+        // (python3 as the oracle: sha256 of json.dumps(doc, sort_keys=True, separators=(",", ":")), first 32 hex)
+        let slice = Val::Dict(vec![
+            (PStr::U("ways".into()), Val::List(vec![Val::List(vec![s("5"),
+                Val::Dict(vec![(PStr::U("railway".into()), s("rail"))])])])),
+            (PStr::U("nodes".into()), Val::List(vec![])),
+        ]);
+        // the rule-1 form keeps its bytes through slice_parts and the old slice_digest
+        let old = vec![("osmtags".to_string(), Some(s(OSM))), ("rails".into(), Some(slice.clone())), ("lanes".into(), None)];
+        assert_eq!(slice_digest(old).unwrap(), "dfa8a086ecfbe62dc4a3c36fef29a4ee");
+        assert_eq!(slice_parts(parts(Part::Slice(slice), Part::Off), false).unwrap(), "dfa8a086ecfbe62dc4a3c36fef29a4ee");
+        // (True in a part that is not rails / lanes: the value, as before)
+        let t = vec![("osmtags".to_string(), Part::NoWays), ("rails".into(), Part::Off), ("lanes".into(), Part::Off)];
+        assert_eq!(slice_parts(t, false).unwrap(), "1371efca0a2e04cfe8b03c44d3f7bac6");
+        // a German cell's joinfree slice
+        let de = vec![("dedecks".to_string(), Part::Val(s("de-2026"))), ("osmtags".into(), Part::Val(s(OSM))),
+                      ("rails".into(), Part::NoWays), ("lanes".into(), Part::NoWays)];
+        assert_eq!(slice_parts(de, true).unwrap(), "07d1da1b9ba90aa2911b5076d592f848");
+        // a mixed ring's dep (source on / off, both rails and lanes on)
+        let a = slice_parts(parts(Part::NoWays, Part::Off), true).unwrap();
+        let b = slice_parts(parts(Part::Off, Part::Off), true).unwrap();
+        let c = slice_parts(parts(Part::NoWays, Part::NoWays), true).unwrap();
+        let sl: Vec<_> = ring(14, 4706, 6245, 1).unwrap().into_iter().enumerate()
+            .map(|(i, cell)| (cell, [&a, &b, &c][i % 3].clone())).collect();
+        assert_eq!(dep_digest(sl, 16).unwrap(), "34a48f5b2432f351");
+        assert_eq!(DEC_SLICE_RULE, 2);
+    }
+
+    // merge fixtures: X a plan item at 14/100/100 (ring 2: x, y 98..102), Y a facts item at 14/101/100 (ring 1),
+    // V a far plan item (14/200/200), C = 14/101/100 in both X's and Y's rings, D = 14/100/100.
+    const X: &str = "p/sig/14_100_100";
+    const Y: &str = "f/roads/lanes/{\"a\": 1}/14/101/100";
+    const V: &str = "p/sig/14_200_200";
+    const Q: &str = "f/roads/gradesep/null/14/102/101";
+    const C: &str = "w/14_101_100";
+    const D: &str = "w/14_100_100";
+
+    fn km(v: &[(&str, &str)]) -> BTreeMap<String, String> {
+        v.iter().map(|(k, h)| (k.to_string(), h.to_string())).collect()
+    }
+
+    fn at(base: &str, dep: &str) -> String {
+        format!("{base}@{dep}")
+    }
+
+    fn sorted(v: &[String]) -> Vec<String> {
+        let mut v = v.to_vec();
+        v.sort();
+        v
+    }
+
+    fn run(b: &BTreeMap<String, String>, p: &BTreeMap<String, String>, j: &BTreeMap<String, String>) -> Merge {
+        merge(b, p, j, 2, 1).unwrap()
+    }
+
+    #[test]
+    fn merge_p_equals_b_is_v4() {
+        let (x1, y1, v1, x2) = (at(X, "d1"), at(Y, "d2"), at(V, "d4"), at(X, "d3"));
+        let b = km(&[(&x1, "h1"), (&y1, "h2"), (&v1, "h4"), (C, "c0"), (D, "e0")]);
+        let j = km(&[(&x2, "h3"), (C, "c9"), (D, "e0")]);
+        let m = run(&b, &b, &j);
+        assert_eq!(m.take_job, sorted(&[x2.clone(), C.into()]));
+        assert_eq!(m.keep_parent, sorted(&[v1.clone(), D.into()]));
+        assert_eq!(m.superseded, Vec::<String>::new());
+        assert_eq!(m.retired, sorted(&[x1.clone(), y1.clone()]));
+        // (a job changing no ways: its item replaces the parent's, the rest is kept, nothing retired)
+        let j = km(&[(&x2, "h3"), (C, "c0"), (D, "e0")]);
+        let m = run(&b, &b, &j);
+        assert_eq!(m.take_job, vec![x2]);
+        assert_eq!(m.keep_parent, sorted(&[y1, v1, C.into(), D.into()]));
+        assert!(m.retired.is_empty() && m.superseded.is_empty());
+    }
+
+    #[test]
+    fn merge_parent_moved_item_superseded() {
+        let (x1, x5, x3, v1) = (at(X, "d1"), at(X, "d5"), at(X, "d3"), at(V, "d4"));
+        let b = km(&[(&x1, "h1"), (&v1, "h4"), (D, "e0")]);
+        let p = km(&[(&x5, "h5"), (&v1, "h4"), (D, "e0")]);
+        let j = km(&[(&x3, "h3"), (D, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.superseded, vec![x3]);
+        assert!(m.take_job.is_empty() && m.retired.is_empty());
+        assert_eq!(m.keep_parent, sorted(&[x5, v1, D.into()]));
+    }
+
+    #[test]
+    fn merge_conflict_cell_keeps_parent_ways() {
+        let (x1, x3, y1) = (at(X, "d1"), at(X, "d3"), at(Y, "d2"));
+        let b = km(&[(&x1, "h1"), (&y1, "h2"), (C, "c1"), (D, "e0")]);
+        let p = km(&[(&x1, "h1"), (&y1, "h2"), (C, "c2"), (D, "e0")]);
+        let j = km(&[(&x3, "h3"), (C, "c3"), (D, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.superseded, vec![x3]);
+        assert!(m.take_job.is_empty() && m.retired.is_empty());
+        assert_eq!(m.keep_parent, sorted(&[x1, y1, C.into(), D.into()]));
+        // (J back at B's ways while P moved on: a conflict too, J read stale ways)
+        let (x1, x3) = (at(X, "d1"), at(X, "d3"));
+        let j = km(&[(&x3, "h3"), (C, "c1"), (D, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.superseded, vec![x3]);
+        assert!(m.keep_parent.contains(&x1) && m.keep_parent.contains(&C.to_string()));
+        // (J equal to P's moved ways: no conflict, nothing changes, J's item taken)
+        let j = km(&[(&at(X, "d6"), "h6"), (C, "c2"), (D, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.take_job, vec![at(X, "d6")]);
+        assert!(m.superseded.is_empty() && m.retired.is_empty());
+    }
+
+    #[test]
+    fn merge_changed_ways_retires_ring() {
+        let (x1, y1, v1, v2, q1) = (at(X, "d1"), at(Y, "d2"), at(V, "d4"), at(V, "d7"), at(Q, "dq"));
+        // P changed V since B (far from C); J changes C's ways and makes Q
+        let b = km(&[(&x1, "h1"), (&y1, "h2"), (&v1, "h4"), (C, "c0"), (D, "e0")]);
+        let p = km(&[(&x1, "h1"), (&y1, "h2"), (&v2, "h7"), (C, "c0"), (D, "e0")]);
+        let j = km(&[(&q1, "hq"), (C, "c9"), (D, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.take_job, sorted(&[q1, C.into()]));
+        assert_eq!(m.retired, sorted(&[x1, y1]));
+        assert_eq!(m.keep_parent, sorted(&[v2, D.into()]));
+        assert!(m.superseded.is_empty());
+    }
+
+    #[test]
+    fn merge_parent_changed_item_beats_job_ways_change() {
+        // (PLAN-v6 §1.6's witness: P refreshed Y since B with C's w/ equal; J remakes X and changes C's w/)
+        let (x1, x2, y0, y1) = (at(X, "dx"), at(X, "dx2"), at(Y, "dy0"), at(Y, "dy1"));
+        let b = km(&[(&x1, "h1"), (&y0, "h2"), (C, "c0"), (D, "e0")]);
+        let p = km(&[(&x1, "h1"), (&y1, "h3"), (C, "c0"), (D, "e0")]);
+        let j = km(&[(&x2, "h9"), (C, "c9"), (D, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.keep_parent, sorted(&[x1, y1, C.into(), D.into()]));
+        assert_eq!(m.superseded, vec![x2]);
+        assert!(m.take_job.is_empty() && m.retired.is_empty());
+    }
+
+    #[test]
+    fn merge_unchanged_parent_item_still_retired() {
+        let (x1, y1, v1, v2, q1) = (at(X, "dx"), at(Y, "dy"), at(V, "dv"), at(V, "dv1"), at(Q, "dq"));
+        let b = km(&[(&x1, "h1"), (&y1, "h2"), (&v1, "h4"), (C, "c0"), (D, "e0")]);
+        let p = km(&[(&x1, "h1"), (&y1, "h2"), (&v2, "h5"), (C, "c0"), (D, "e0")]);
+        let j = km(&[(&q1, "hq"), (C, "c9")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.retired, sorted(&[x1.clone(), y1.clone()]));
+        assert_eq!(m.take_job, sorted(&[q1, C.into()]));
+        assert_eq!(m.keep_parent, sorted(&[v2, D.into()]));
+        // (a parent item whose key B had with other bytes is P-changed too: never retired)
+        let p2 = km(&[(&x1, "h1"), (&y1, "hY"), (&v1, "h4"), (C, "c0"), (D, "e0")]);
+        let m = run(&b, &p2, &j);
+        assert!(m.keep_parent.contains(&y1) && !m.retired.contains(&y1));
+    }
+
+    #[test]
+    fn merge_bad_keys_raise() {
+        let e = km(&[]);
+        for bad in ["x/1", "p/sig/14_1", "p/sig/14_1_2", "f/a/b/null/14/1@d", "w/14_1_2@d", "w/14_a_2",
+                    "p/sig/99_1_2@d"] {
+            let j = km(&[(bad, "h")]);
+            assert!(matches!(merge(&e, &e, &j, 2, 1), Err(E::Value(_))), "{bad}");
+            assert!(matches!(merge(&e, &j, &e, 2, 1), Err(E::Value(_))), "{bad}");
+        }
     }
 }

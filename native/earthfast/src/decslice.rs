@@ -11,7 +11,9 @@ use pyo3::exceptions::{PyIndexError, PyOverflowError, PyRecursionError, PyTypeEr
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
-use crate::decslice_core::{self as core, NodeIndex, PStr, ShardReads, Val, E, MAX_DEPTH};
+use std::collections::BTreeMap;
+
+use crate::decslice_core::{self as core, NodeIndex, PStr, Part, ShardReads, Val, E, MAX_DEPTH};
 
 fn err(e: E) -> PyErr {
     match e {
@@ -207,22 +209,76 @@ pub fn dec_shard_slice(py: Python<'_>, cell: (i64, i64, i64), ids: &Bound<'_, Py
 }
 
 /// decisions.slice_digest's digest of its parts ([(name, value)] in its order: "dedecks" the build's name,
-/// "osmtags" the digest, "rails" / "lanes" a DecSlice; None: "off").
+/// "osmtags" the digest, "rails" / "lanes" a DecSlice; None: "off"). joinfree (slice rule 2, a cell without ways:
+/// tq557): "rails" / "lanes" are True (source on: "noways") or None ("off"), a DecSlice there raises ValueError;
+/// without joinfree True there raises ValueError.
 #[pyfunction]
-pub fn dec_slice_digest(parts: &Bound<'_, PyAny>) -> PyResult<String> {
+#[pyo3(signature = (parts, joinfree=false))]
+pub fn dec_slice_digest(parts: &Bound<'_, PyAny>, joinfree: bool) -> PyResult<String> {
     let mut ps = Vec::new();
     for item in parts.try_iter()? {
         let (name, v): (String, Bound<PyAny>) = item?.extract()?;
         let v = if v.is_none() {
-            None
+            Part::Off
+        } else if v.cast::<PyBool>().is_ok_and(|b| b.is_true()) {
+            Part::NoWays
         } else if let Ok(sl) = v.cast::<DecSlice>() {
-            Some(sl.get().v.clone())
+            Part::Slice(sl.get().v.clone())
         } else {
-            Some(to_val(&v, 1)?)
+            Part::Val(to_val(&v, 1)?)
         };
         ps.push((name, v));
     }
-    core::slice_digest(ps).map_err(err)
+    core::slice_parts(ps, joinfree).map_err(err)
+}
+
+/// A cell's `w/` record (tq557): None when not trusted; else its way ids (str, the caller's order) as
+/// json.dumps(ids, separators=(",", ":")), or, no ids, b'{"noways":true}' when both row counts are 0 and b"[]" when
+/// not. A way id that is not a str: TypeError.
+#[pyfunction]
+pub fn dec_ways_record<'py>(py: Python<'py>, trusted: bool, ids: &Bound<'py, PyAny>, rail_rows: u64, road_rows: u64)
+                            -> PyResult<Option<Bound<'py, PyBytes>>> {
+    if !trusted {
+        return Ok(None);
+    }
+    let mut v = Vec::new();
+    for i in ids.try_iter()? {
+        let i = i?;
+        match i.cast::<PyString>() {
+            Ok(s) => v.push(pstr(s)?),
+            Err(_) => return Err(PyTypeError::new_err(format!("a way id is a str, not {}", type_of(&i)))),
+        }
+    }
+    Ok(core::ways_record(true, &v, rail_rows, road_rows).map(|b| PyBytes::new(py, &b)))
+}
+
+/// A `w/` record's (ids, marker): ([], True) for the marker, (ids, False) for a list in ways_record's own bytes;
+/// anything else ValueError.
+#[pyfunction]
+pub fn dec_ways_parse<'py>(py: Python<'py>, b: &[u8]) -> PyResult<(Vec<Bound<'py, PyAny>>, bool)> {
+    let (ids, marker) = core::ways_parse(b).map_err(err)?;
+    let mut out = Vec::with_capacity(ids.len());
+    for s in ids {
+        out.push(match s {
+            PStr::U(t) => PyString::new(py, &t).into_any(),
+            PStr::Cp(cps) => {
+                let raw: Vec<u8> = cps.iter().flat_map(|c| c.to_le_bytes()).collect();
+                PyBytes::new(py, &raw).call_method1("decode", ("utf-32-le", "surrogatepass"))?
+            }
+        });
+    }
+    Ok((out, marker))
+}
+
+/// The three-way merge of one block (tq557, PLAN-v6 §5.1; decslice_core::merge): base / parent / job keys, each
+/// {full key: payload sha256}, and the plans' and facts' rings. Returns sorted lists (take_job, keep_parent,
+/// superseded, retired). A key that is not a decision key: ValueError.
+#[pyfunction]
+pub fn dec_merge(base_keys: BTreeMap<String, String>, parent_keys: BTreeMap<String, String>,
+                 job_keys: BTreeMap<String, String>, ring_plans: i64, ring_facts: i64)
+                 -> PyResult<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
+    let m = core::merge(&base_keys, &parent_keys, &job_keys, ring_plans, ring_facts).map_err(err)?;
+    Ok((m.take_job, m.keep_parent, m.superseded, m.retired))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -232,6 +288,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dec_node_index, m)?)?;
     m.add_function(wrap_pyfunction!(dec_slice_digest, m)?)?;
     m.add_function(wrap_pyfunction!(dec_shard_slice, m)?)?;
+    m.add_function(wrap_pyfunction!(dec_ways_record, m)?)?;
+    m.add_function(wrap_pyfunction!(dec_ways_parse, m)?)?;
+    m.add_function(wrap_pyfunction!(dec_merge, m)?)?;
+    m.add("DEC_SLICE_RULE", core::DEC_SLICE_RULE)?;  // (tq557: decisions.vkey_doc's "slice_rule")
     m.add_class::<DecNodeIndex>()?;
     m.add_class::<DecSlice>()?;
     Ok(())
