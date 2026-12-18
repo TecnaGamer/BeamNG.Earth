@@ -1075,11 +1075,8 @@ def _facts_baked(feats, kind, extra):
             import roadz
             if roadz.hk_cell(decisions._cell_tuple(cid[0])):
                 return None     # (Hong Kong's measured heights: never shared, roadz.hk_cell)
+            # (the asking layer's alone: never stored under any key, nor shared, tq557 D3 S6)
             got = decisions.facts(revisit.CACHE_DIR, cid, kind, extra)
-            if got is not None:
-                k = _facts_key(feats, kind, extra)      # (kept under this server's own key: read from disk next time)
-                if k is not None:
-                    revisit.store(revisit.CACHE_DIR, "cellfacts", k, {"facts.json": got})
     return got
 
 

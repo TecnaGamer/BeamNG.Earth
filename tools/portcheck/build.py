@@ -479,7 +479,6 @@ def child(a):
     else:               # (the revisit cache as players have it; no baked pack nor decision archive)
         roads._facts_baked = lambda feats, kind, extra: None
     plancache.PlanCache._baked = lambda self, key: None
-    plancache.PlanCache._decided = lambda self, key: None
     made, kept, written, twice = {}, {}, {}, []
 
     orig_store = plancache.PlanCache.store

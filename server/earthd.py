@@ -15088,6 +15088,10 @@ def run(ap, args):
             log.warning("cdn: %s: %s", type(e).__name__, e)
             on = False
         os.environ["BNGE_DECISIONS"] = "on" if on else "off"    # (before the workers start: they inherit it)
+    # (tq557 D3 S7: the revisit keys' namespace of this run, decided once here from the switch and the cache's
+    # decisions/ folder, before any worker starts: they inherit it; one inherited from elsewhere is not taken)
+    os.environ.pop(revisitmod.NS_ENV, None)
+    os.environ[revisitmod.NS_ENV] = revisitmod.namespace_value(revisitmod.namespace(args.cache_dir))
     if "BNGE_LIDARZ" not in os.environ:      # (the lidar road heights from the CDN where the switch says: lidarz.py)
         import cdn as cdnmod
         try:

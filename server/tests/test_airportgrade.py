@@ -2001,10 +2001,8 @@ STORE_SITES = {
     ('mpshare.py', 'Hub._keep', 'revisit.store', 'plans'),
     ('paintlist.py', '_Set._shared', 'revisit.key', 'paint'),
     ('paintlist.py', '_Set._shared', 'revisit.store', 'paint'),
-    ('plancache.py', 'PlanCache._decided', 'revisit.store', 'plans'),
     ('plancache.py', 'PlanCache._revisit_key', 'revisit.format_key', 'plans'),
     ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
-    ('roads.py', '_facts_baked', 'revisit.store', 'cellfacts'),
     ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
     ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
 }

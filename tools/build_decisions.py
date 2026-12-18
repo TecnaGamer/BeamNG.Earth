@@ -136,6 +136,7 @@ def release_env(cfg, modules=None, need_vkey=True):
     os.environ["BNGE_DEM_CDN"] = cfg["dem_release"]
     os.environ["BNGE_OVERTURE_RELEASE"] = cfg["overture"]
     os.environ["BNGE_DECISIONS"] = "off"        # (decisions.ENV: the builder never reads an archive)
+    os.environ["BNGE_DEC_NS"] = "off"           # (revisit.NS_ENV: its keys are the plain ones, tq557 D3 S7 / S9)
 
 
 def check_env(cache):

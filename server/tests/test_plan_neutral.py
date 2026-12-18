@@ -62,7 +62,7 @@ ROOTS = (("blockworker", "init"), ("blockworker", "_State.anchor"), ("grading", 
          ("mapdata", "MapData.cell"), ("roads", "level_ranges"), ("roads", "road_specs"))
 # ... and what must be inside the closure (it is the planning, not a subset of it)
 MUST_REACH = (("grading", "_Planner._plan_cell"), ("grading", "PlanStore.planner_of_cell"),
-              ("plancache", "PlanCache.store"), ("plancache", "PlanCache._decided"), ("decisions", "plans"),
+              ("plancache", "PlanCache.store"),
               ("roads", "_facts_store"), ("roads", "_facts_key"), ("roads", "TunnelProfiles.parts_todo"),
               ("railways", "grade_plans"), ("gradesep", "_underpasses"), ("decisions", "vkey_doc"))
 # Tables of switch NAMES (keys, settings), not of their values: reading one is not reading a switch

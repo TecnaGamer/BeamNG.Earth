@@ -936,8 +936,56 @@ def code_key():
         return _code[0]
 
 
+# ---- one cache namespace per decision-archive state (tq557 D3 S7) -----------------------------------------------------
+# An archive-on run keeps everything under keys of its own, so an archive-off run never reads what it made from (or
+# took from) the archive; a cache that has had the archive on (its decisions/ folder) no longer reads the keys of
+# before either (entries made before D3 under them may hold archive answers). Nothing is deleted: entries age out.
+# A cache that never had the archive on keeps every key of before (the namespace is (), parts + () == parts).
+DEC_EPOCH = 1                   # (in no vkey: a new epoch moves every archive-on / archive-seen key)
+NS_ENV = "BNGE_DEC_NS"          # earthd's decision for the run ("off", "dec:1", "decseen:1"): workers inherit it
+_NS_MEMO = {}
+
+
+def namespace_value(ns):
+    """namespace()'s value as NS_ENV holds it."""
+    return ":".join(str(p) for p in ns) if ns else "off"
+
+
+def _ns_parse(v):
+    v = v.strip()
+    if v == "off":
+        return ()
+    name, _, epoch = v.partition(":")
+    if name in ("dec", "decseen") and epoch.isdigit():
+        return (name, int(epoch))
+    raise ValueError(f"{NS_ENV}={v!r}")
+
+
+def namespace(cache_dir=None):
+    """The revisit keys' namespace for this run: ("dec", DEC_EPOCH) with the decision archive on; ("decseen",
+    DEC_EPOCH) off on a cache whose decisions/ folder exists; else (). NS_ENV (earthd's export) wins; a process
+    without it decides the same way for cache_dir (default CACHE_DIR). Asked once per (cache, switch, export)."""
+    env = os.environ.get(NS_ENV)
+    import decisions
+    on = decisions.enabled()
+    cd = cache_dir if cache_dir is not None else CACHE_DIR
+    mk = (cd, on, env)
+    got = _NS_MEMO.get(mk)
+    if got is None:
+        if env is not None:
+            got = _ns_parse(env)
+        elif on:
+            got = ("dec", DEC_EPOCH)
+        elif cd and os.path.isdir(os.path.join(cd, decisions.SUBDIR)):
+            got = ("decseen", DEC_EPOCH)
+        else:
+            got = ()
+        _NS_MEMO[mk] = got
+    return got
+
+
 def _key(kind, code, parts):
-    return hashlib.sha1(repr((kind, code, parts)).encode()).hexdigest()
+    return hashlib.sha1(repr((kind, code, parts + namespace())).encode()).hexdigest()
 
 
 def key(kind, *parts):
@@ -1051,7 +1099,7 @@ def format_marker(kind, fmt):
 
 def format_key(kind, fmt, *parts):
     """key() for an item kept across code changes: its kind, its output format fmt and what it was built from."""
-    return hashlib.sha1(repr((kind, format_marker(kind, fmt), parts)).encode()).hexdigest()
+    return hashlib.sha1(repr((kind, format_marker(kind, fmt), parts + namespace())).encode()).hexdigest()
 
 
 def current_codes():

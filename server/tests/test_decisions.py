@@ -388,24 +388,19 @@ class SharedPlansTest(unittest.TestCase):
         revisit.CACHE_DIR = cache
         return cache, self.grader(cache, md)
 
-    def test_plans_from_the_archive(self):
+    def test_plans_never_from_the_archive(self):
+        """tq557 D3 S1: a block holding every cell's plans: the player plans them all here (same heights), nothing
+        downloaded for them."""
         za, items = self.build()
         publish(Handler.root, VERSIONS, items)
+        Handler.hits = []
         md = VersionedMD(self.f)
         cache, g = self.player("player", md)
         zb = g.apply(self.la, self.lo, np.zeros(50))
-        self.assertEqual(md.calls, 0, "nothing planned: no map data read")
+        self.assertGreater(md.calls, 0, "planned here: map data read")
         self.assertTrue(np.array_equal(za, zb))
-        st = decisions.store_for(cache).stats
-        self.assertEqual((st["hits"], st["bad"]), (len(items), 0))
-        # (kept in the player's own revisit cache: a later run reads them without the archive)
-        os.environ[plancache.RUN_ENV] = "later"
-        shutil.rmtree(os.path.join(cache, decisions.SUBDIR))
-        decisions._STORES.clear()
-        Handler.hits = []
-        md2 = VersionedMD(self.f)
-        self.assertTrue(np.array_equal(za, self.grader(cache, md2).apply(self.la, self.lo, np.zeros(50))))
-        self.assertEqual((md2.calls, Handler.hits), (0, []))
+        self.assertEqual(Handler.hits, [], "nothing asked of the archive")
+        self.assertFalse(os.path.exists(os.path.join(cache, decisions.SUBDIR)))
 
     def test_misses_fall_back_to_planning(self):
         za, items = self.build()
@@ -478,7 +473,11 @@ class SharedPlansTest(unittest.TestCase):
         cache, g = self.player("damaged", md)
         self.assertTrue(np.array_equal(za, g.apply(self.la, self.lo, np.zeros(50))))
         self.assertGreater(md.calls, 0)
-        self.assertGreater(decisions.store_for(cache).stats["bad"], 0)
+        # (the store asked directly: players never ask it for plans, tq557 D3 S1)
+        st = decisions.store_for(cache)
+        cell, keys = next(iter(items.items()))
+        self.assertIsNone(st.item(VERSIONS, cell, next(iter(keys)), decisions.RING_PLANS))
+        self.assertGreater(st.stats["bad"], 0)
         self.assertFalse(list(Path(cache, decisions.SUBDIR).rglob("*.bngd")), "never kept")
 
     def test_off_by_default(self):
@@ -492,7 +491,8 @@ class SharedPlansTest(unittest.TestCase):
             self.assertGreater(md.calls, 0)
             self.assertEqual(Handler.hits, [])
 
-    def test_facts_from_the_archive(self):
+    def test_facts_not_from_the_archive(self):
+        """tq557 D3 S1 / S6: scope "none": a block holding the layer's facts gives nothing, and nothing is kept."""
         cell = "14/4686/6270"
         cid = (cell, "roads", json.dumps(VERSIONS, sort_keys=True))
         extra = (True, False)
@@ -501,15 +501,16 @@ class SharedPlansTest(unittest.TestCase):
                                                              (data, False)}})
         cache = os.path.join(self.dir, "factsplayer")
         revisit.CACHE_DIR = cache
+        Handler.hits = []
 
         class F:
             pass
         f = F()
         f.__dict__["_bnge_cell"] = cid
-        self.assertEqual(roads._facts_baked(f, "specs", extra), data)
-        self.assertIsNone(roads._facts_baked(f, "ranges", None), "not in the block")
-        got = revisit.load(cache, "cellfacts", roads._facts_key(f, "specs", extra))
-        self.assertEqual(got[0]["facts.json"], data, "kept under the player's own key")
+        self.assertIsNone(roads._facts_baked(f, "specs", extra))
+        self.assertIsNone(roads._facts_baked(f, "ranges", None))
+        self.assertIsNone(revisit.load(cache, "cellfacts", roads._facts_key(f, "specs", extra)), "nothing kept")
+        self.assertEqual(Handler.hits, [], "nothing asked of the archive")
 
 
 HAVE_RULE2 = getattr(fast._ef, "VERSION", 0) >= decisions.SLICE_NATIVE and hasattr(fast._ef, "DEC_SLICE_RULE")
@@ -1236,6 +1237,154 @@ class StaleManifestTest(unittest.TestCase):
             self.assertIsNone(store.manifest(vk))
         self.assertFalse(b.complete, "no copy: short, as before")
         self.assertAlmostEqual(store._man[vk][1] - time.monotonic(), decisions.NET_RETRY_S, delta=5)
+
+
+def _fresh_ns():
+    """A new process's namespace (tq557 D3 S7): the memo of revisit.namespace() forgotten."""
+    getattr(revisit, "_NS_MEMO", {}).clear()
+
+
+class _Layer:
+    """A roads layer stand-in: only its cell id (roads._fact_cell) is read by the facts' keys."""
+
+    def __init__(self, cell):
+        self.__dict__["_bnge_cell"] = (f"{cell[0]}/{cell[1]}/{cell[2]}", "roads", json.dumps(VERSIONS, sort_keys=True))
+
+
+class NamespaceScopeNoneTest(unittest.TestCase):
+    """tq557 D3 commit 1 (S1 scope "none", S6, S7): the archive serves nothing (no plans ever, no facts in scope
+    "none"), nothing it answers is stored under any key, and the revisit cache has one namespace per archive state:
+    an archive-off run never reads what an archive-on run kept, nor (on a cache that had it on) the entries of before.
+    The archive's answers are Store.item / has_item patched: what a matching block would give."""
+    EXTRA = (True, False)
+    OTHER = (14, 4707, 6245)
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        env = {k: v for k, v in os.environ.items() if k not in (decisions.ENV, "BNGE_DEC_NS")}
+        p = mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        old = revisit.CACHE_DIR
+        self.addCleanup(setattr, revisit, "CACHE_DIR", old)
+        revisit.CACHE_DIR = self.dir
+        roadsurf._entries.clear()
+        roadsurf._digests.clear()
+        self.addCleanup(roadsurf._digests.clear)
+        self.addCleanup(roadsurf._entries.clear)
+        decisions._STORES.clear()
+        self.addCleanup(decisions._STORES.clear)
+        _fresh_ns()
+        self.addCleanup(_fresh_ns)
+        self.asked = []
+
+        def item(st, versions, cell, key, ring, fetch=True):
+            self.asked.append(key)
+            return b"ARCHIVE-PLANS" if key.startswith("p/") else json.dumps([{"kind": "archive"}]).encode()
+        for p in (mock.patch.object(decisions.Store, "item", item),
+                  mock.patch.object(decisions.Store, "has_item", lambda *a, **k: True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_as(self, on):
+        """A new process of a run with the archive on / off (its namespace decided again)."""
+        os.environ[decisions.ENV] = "on" if on else "off"
+        decisions._STORES.clear()
+        decisions.reset_stats()
+        _fresh_ns()
+
+    def pc(self):
+        p = plancache.PlanCache(os.path.join(self.dir, "plans", "r"), "w1s1")
+        p.persist = (self.dir, (plancache.FRAMES, "w1s1", VERSIONS))
+        return p
+
+    def test_on_off_restart_ignores_archive_entries(self):
+        """T1: an archive-on run's answers (an archive plan and fact asked for) and its own products (a plan and a fact
+        made there): none of them read by the archive-off run after it."""
+        self.run_as(True)
+        f, g = _Layer(CELL), _Layer(self.OTHER)
+        self.pc()._baked(CELL)
+        roads._facts_baked(f, "specs", self.EXTRA)
+        pc = self.pc()
+        self.assertTrue(revisit.store(self.dir, "plans", pc._revisit_key(self.OTHER), {"plans.npz": b"LOCAL"}))
+        self.assertTrue(roads._facts_store(g, "specs", self.EXTRA, [{"kind": "local"}]))
+        self.assertIsNotNone(self.pc()._kept(self.OTHER), "the on run reads its own products")
+        for seen in (False, True):
+            with self.subTest(decisions_folder=seen):
+                if seen:
+                    os.makedirs(os.path.join(self.dir, decisions.SUBDIR), exist_ok=True)
+                self.run_as(False)
+                pc = self.pc()
+                self.assertIsNone(pc._kept(CELL), "the archive's plans")
+                self.assertIsNone(pc._kept(self.OTHER), "the on run's plans")
+                self.assertIsNone(roads._facts_load(f, "specs", self.EXTRA), "the archive's facts")
+                self.assertIsNone(roads._facts_load(g, "specs", self.EXTRA), "the on run's facts")
+                self.assertEqual(self.asked, [] if not seen else self.asked, "nothing asked of the archive when off")
+
+    def test_pre_d2_entry_not_read_and_not_deleted(self):
+        """T3: an entry under the keys of before on a cache that has had the archive on (its decisions/ folder):
+        not read with the archive off; still there (read again once the folder is gone)."""
+        self.run_as(False)
+        f = _Layer(CELL)
+        self.assertTrue(roads._facts_store(f, "specs", self.EXTRA, [{"kind": "old"}]))
+        self.assertEqual(roads._facts_load(f, "specs", self.EXTRA), [{"kind": "old"}])
+        os.makedirs(os.path.join(self.dir, decisions.SUBDIR))
+        _fresh_ns()
+        self.assertIsNone(roads._facts_load(f, "specs", self.EXTRA), "a cache that had the archive on")
+        shutil.rmtree(os.path.join(self.dir, decisions.SUBDIR))
+        _fresh_ns()
+        self.assertEqual(roads._facts_load(f, "specs", self.EXTRA), [{"kind": "old"}], "never deleted")
+
+    def test_plans_never_from_archive(self):
+        """T4: a block holding the cell's plans: decisions.plans None, has_plans False, the plan cache finds nothing,
+        counted plans_local; no revisit entry written."""
+        self.run_as(True)
+        self.assertIsNone(decisions.plans(self.dir, "w1s1", CELL, VERSIONS))
+        self.assertFalse(decisions.has_plans(self.dir, "w1s1", CELL, VERSIONS))
+        pc = self.pc()
+        self.assertIsNone(pc._baked(CELL))
+        self.assertIsNone(pc.load(CELL))
+        self.assertFalse(pc.has(CELL))
+        self.assertEqual(decisions.stats()["ineligible"]["plans_local"], 1, "the one question asked of decisions")
+        self.assertIsNone(revisit.load(self.dir, "plans", pc._revisit_key(CELL)))
+        self.assertFalse([k for k in self.asked if k.startswith("p/")], "no plans item ever looked up")
+
+    def test_facts_not_served_in_scope_none(self):
+        """Scope "none": no facts from the archive either, and nothing kept."""
+        self.run_as(True)
+        f = _Layer(CELL)
+        self.assertEqual(decisions.SCOPE, "none")
+        self.assertIsNone(decisions.facts(self.dir, f.__dict__["_bnge_cell"], "specs", list(self.EXTRA)))
+        self.assertIsNone(roads._facts_baked(f, "specs", self.EXTRA))
+        self.assertIsNone(revisit.load(self.dir, "cellfacts", roads._facts_key(f, "specs", self.EXTRA)))
+        self.assertEqual(self.asked, [])
+
+    def test_archive_off_creates_no_decisions_folder(self):
+        """T5 (guard): a start's namespace and prune, a planned cell's questions, a layer's facts: no decisions/."""
+        self.run_as(False)
+        ns = getattr(revisit, "namespace", tuple)     # (a guard: the code before D3 has none)
+        ns()
+        decisions.prune(self.dir)
+        pc = self.pc()
+        self.assertIsNone(pc.load(CELL))
+        self.assertFalse(pc.has(CELL))
+        self.assertIsNone(decisions.plans(self.dir, "w1s1", CELL, VERSIONS))
+        self.assertIsNone(roads._facts_load(_Layer(CELL), "specs", self.EXTRA))
+        self.assertIsNone(decisions.prefetch_near(self.dir, VERSIONS, 39.28, -76.6) or None)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, decisions.SUBDIR)))
+        self.assertEqual(ns(), ())
+
+    def test_dec_namespace_not_shared_by_mpshare(self):
+        """T6: plans kept in an archive-on run are not offered to a BeamMP session; an off run's are (control)."""
+        import mpshare
+        for on, calls in ((True, 0), (False, 1)):
+            with self.subTest(on=on):
+                self.run_as(on)
+                with mock.patch.object(mpshare, "active", lambda c: True), \
+                        mock.patch.object(mpshare, "note_built") as nb:
+                    self.assertTrue(self.pc().store(CELL, [], [], [], [], persist=True))
+                self.assertEqual(nb.call_count, calls)
 
 
 if __name__ == "__main__":

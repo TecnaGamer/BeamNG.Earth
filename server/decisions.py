@@ -908,31 +908,56 @@ def store_for(cache_dir):
         return s
 
 
-# --- the hooks (plancache.PlanCache._baked, roads._facts_baked) ----------------------------------------------------
+# --- the hooks (roads._facts_baked) ---------------------------------------------------------------------------------
+# tq557 D3 S1: what the archive may serve. "none": nothing (plans never, facts not); "island" (commit 3): the facts of
+# a cell whose ring is an island, for a layer whose joins are evidenced.
+SCOPE = "none"
+
+_STATS_LOCK = threading.Lock()
+
+
+def _zero_stats():
+    return {"ineligible": {"not_island": 0, "plans_local": 0, "hk": 0}}
+
+
+_STATS = _zero_stats()
+
+
+def _count(group, why):
+    with _STATS_LOCK:
+        _STATS[group][why] = _STATS[group].get(why, 0) + 1
+
+
+def stats():
+    """This process's archive counters (S10): {"ineligible": {not_island, plans_local, hk}}."""
+    with _STATS_LOCK:
+        return {g: dict(v) for g, v in _STATS.items()}
+
+
+def reset_stats():
+    """The counters back to zero (tests: a new process)."""
+    global _STATS
+    with _STATS_LOCK:
+        _STATS = _zero_stats()
+
+
 def plans(cache_dir, signature, cell, versions, fetch=True):
-    """A shared archive's plans (plancache's npz bytes) of cell for these versions and grading signature, or None."""
-    if not enabled() or not cache_dir:
-        return None
-    try:
-        return store_for(cache_dir).item(versions, cell, plans_key(signature, cell), RING_PLANS, fetch)
-    except Exception as e:          # (never in the way: planned here)
-        log.info("decisions: plans of %s: %s: %s", cell, type(e).__name__, e)
-        return None
+    """None: plans are never taken from an archive (tq557 D3 S1; the builder still keeps them in its blocks). With the
+    archive on, the question is counted (ineligible.plans_local: planned here)."""
+    if enabled() and cache_dir:
+        _count("ineligible", "plans_local")
+    return None
 
 
 def has_plans(cache_dir, signature, cell, versions):
-    """Does a block already on this computer hold cell's plans for these versions? Nothing fetched or unpacked."""
-    if not enabled() or not cache_dir:
-        return False
-    try:
-        return store_for(cache_dir).has_item(versions, cell, plans_key(signature, cell), RING_PLANS)
-    except Exception:
-        return False
+    """False: no plans are ever taken from an archive (plans())."""
+    return False
 
 
 def facts(cache_dir, cid, kind, extra, fetch=True):
-    """A shared archive's facts (JSON bytes) of a layer's cell id (cell, layer, versions JSON), or None."""
-    if not enabled() or not cache_dir or cid is None:
+    """A shared archive's facts (JSON bytes) of a layer's cell id (cell, layer, versions JSON), or None: always None
+    in SCOPE "none" (nothing asked of the archive)."""
+    if SCOPE != "island" or not enabled() or not cache_dir or cid is None:
         return None
     try:
         cell = _cell_tuple(cid[0])
