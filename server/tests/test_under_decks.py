@@ -180,3 +180,32 @@ def test_a_cells_decks_are_kept_with_its_plans():
     finally:
         os.environ.pop(plancache.RUN_ENV, None)
         shutil.rmtree(d, True)
+
+
+def test_a_packs_cell_index_is_made_once_and_gives_the_pairs_made_without_it():
+    pack = grading.DeckPack([_deck(0, 60, 10, 10), _deck(20, 90, 3, 12, half=3.45)])
+    rng = np.random.default_rng(7)
+    px, py = rng.uniform(-20, 110, 400), rng.uniform(-30, 30, 400)
+    for extra in (grading.DECK_UNDER_REACH_M, 0.0):
+        fresh = grading._lane_pairs(px, py, pack.a, pack.b, pack.flat + extra)
+        for _ in range(2):                  # (the second call reads the pack's index)
+            grading._under_pairs(px, py, pack, extra)
+        index = pack.__dict__["_cell_index"][extra]
+        kept = grading._lane_pairs(px, py, pack.a, pack.b, pack.flat + extra, index)
+        assert np.array_equal(fresh[0], kept[0]) and np.array_equal(fresh[1], kept[1])
+    ground = np.full(len(px), 13.0)
+    first = grading.under_decks(px, py, ground, pack)
+    assert np.array_equal(first, grading.under_decks(px, py, ground, pack))
+    assert pack.__dict__["_cell_index"][grading.DECK_UNDER_REACH_M] is not None
+
+
+def test_tunnel_entrances_of_the_same_covers_are_made_once():
+    pl = grading._Planner.__new__(grading._Planner)
+    import threading
+    pl.lock = threading.RLock()
+    covers = [np.array([[0.0, 0.0], [50.0, 0.0]]), np.array([[200.0, 0.0], [260.0, 5.0], [300.0, 9.0]])]
+    got = pl._entrances_of(covers)
+    want = grading.tunnel_entrances([c[:, :2] for c in covers])
+    assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+    assert pl._entrances_of(covers) is got                      # (the same covers: the kept answer)
+    assert pl._entrances_of(covers[:1]) is not got

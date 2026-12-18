@@ -6708,12 +6708,29 @@ class _Planner:
             # a run whose plans came from the revisit cache fetched it again, test_plancache)
             with self.lock:
                 zones = _Planner._zones_of(self, self.covers, keys)
-            lanes = lane_surface(e, n, pack, lift, decks, tunnel_entrances([z[0][:, :2] for z in zones]))
+            lanes = lane_surface(e, n, pack, lift, decks, self._entrances_of([z[0] for z in zones]))
             if lanes is not None:
                 surf, share = lanes
                 on = share > 0
                 out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
         return out.reshape(shape)
+
+    def _entrances_of(self, covers):
+        """tunnel_entrances of the cell covers' lines (their (k, 2+) arrays as kept in self.covers), made once per set of
+        covers: it reads nothing but the lines, which a cover keeps for the planner's life (the memo holds them, so their
+        ids stay theirs)."""
+        memo = self.__dict__.setdefault("_entrances", OrderedDict())
+        mk = tuple(id(c) for c in covers)
+        with self.lock:
+            hit = memo.get(mk)
+        if hit is not None:
+            return hit[1]
+        got = tunnel_entrances([c[:, :2] for c in covers])
+        with self.lock:
+            if len(memo) >= PLAN_SETS_MAX:
+                memo.pop(next(iter(memo)))
+            memo[mk] = (covers, got)
+        return got
 
     def _over_tunnel_ground(self, keys, e, n, base, lift, tfeat=None):
         """base at the points over tunnel tfeat's cover graded under the plans of the cells keys that are not that
@@ -8309,8 +8326,9 @@ def _lane_segments(pack, px, py):
             (st[use] & PLAN_TUNNEL) != 0)
 
 
-def _lane_pairs(px, py, a, b, reach):
-    """(point, segment) index pairs of the points and the segments whose box (grown by reach) shares a LANE_CELL_M cell."""
+def _lane_index(a, b, reach):
+    """(key, seg) of the segments' LANE_CELL_M cells (each segment's box grown by reach), sorted by cell key: the
+    segments' side of _lane_pairs, which depends on no point. Pure."""
     lo = np.floor((np.minimum(a, b) - reach[:, None]) / LANE_CELL_M).astype(np.int64)
     hi = np.floor((np.maximum(a, b) + reach[:, None]) / LANE_CELL_M).astype(np.int64)
     nx, ny = hi[:, 0] - lo[:, 0] + 1, hi[:, 1] - lo[:, 1] + 1
@@ -8319,7 +8337,13 @@ def _lane_pairs(px, py, a, b, reach):
     k = np.arange(len(seg)) - np.repeat(np.cumsum(per) - per, per)
     key = (lo[seg, 0] + k % nx[seg]) * 1000003 + (lo[seg, 1] + k // nx[seg])
     order = np.argsort(key, kind="stable")
-    key, seg = key[order], seg[order]
+    return key[order], seg[order]
+
+
+def _lane_pairs(px, py, a, b, reach, index=None):
+    """(point, segment) index pairs of the points and the segments whose box (grown by reach) shares a LANE_CELL_M cell.
+    index: _lane_index(a, b, reach) where the caller holds it (a pack's segments are the same on every call)."""
+    key, seg = _lane_index(a, b, reach) if index is None else index
     pi = np.flatnonzero(np.isfinite(px) & np.isfinite(py))
     kp = np.floor(px[pi] / LANE_CELL_M).astype(np.int64) * 1000003 + np.floor(py[pi] / LANE_CELL_M).astype(np.int64)
     first, m = np.searchsorted(key, kp, "left"), np.searchsorted(key, kp, "right")
@@ -8579,12 +8603,18 @@ def under_decks(px, py, z, decks):
     return out
 
 
-def _under_pairs(px, py, decks, reach):
+def _under_pairs(px, py, decks, extra):
     """(point, segment, tc, d) of each point and each deck it lies under or beside: once per deck, by its segment
-    nearest the point, tc the place along that segment, d (m) from the deck's line, at most reach (m, per segment).
-    Past a deck's own end only as far as the deck it goes on into starts (the rule above)."""
+    nearest the point, tc the place along that segment, d (m) from the deck's line, at most reach (m, per segment:
+    its band's half width plus extra). Past a deck's own end only as far as the deck it goes on into starts (the rule
+    above). The segments' cell index is the pack's, made once per extra."""
     none = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
-    P, S = _lane_pairs(px, py, decks.a, decks.b, reach)
+    reach = decks.flat + extra
+    held = decks.__dict__.setdefault("_cell_index", {})
+    index = held.get(extra)
+    if index is None:
+        index = held[extra] = _lane_index(decks.a, decks.b, reach)
+    P, S = _lane_pairs(px, py, decks.a, decks.b, reach, index)
     if not len(P):
         return none
     abx, aby = decks.b[S, 0] - decks.a[S, 0], decks.b[S, 1] - decks.a[S, 1]
@@ -8608,7 +8638,7 @@ def _under_pairs(px, py, decks, reach):
 
 def _under_pick(px, py, z, decks):
     """under_decks' heights at the points, or None where no deck lowers any."""
-    P, S, tc, d = _under_pairs(px, py, decks, decks.flat + DECK_UNDER_REACH_M)
+    P, S, tc, d = _under_pairs(px, py, decks, DECK_UNDER_REACH_M)
     if not len(P):
         return None
     top = decks.za[S] + tc * (decks.zb[S] - decks.za[S])
@@ -8635,7 +8665,7 @@ def joined_tops(px, py, end, decks):
         rows = np.flatnonzero(joined.any(axis=1))
         if not len(rows):
             continue
-        P, S, tc, _d = _under_pairs(px[r][rows], py[r][rows], decks, decks.flat)
+        P, S, tc, _d = _under_pairs(px[r][rows], py[r][rows], decks, 0.0)
         mine = joined[rows[P], decks.of[S]]
         P, S, tc = P[mine], S[mine], tc[mine]
         got = np.full(len(rows), np.inf)
