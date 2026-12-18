@@ -1,4 +1,6 @@
 """Default signs on the three arms of a roundabout, with and without surveyed designs."""
+import hashlib
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -53,7 +55,7 @@ class PolishDefaults(unittest.TestCase):
 
             def build(*args):
                 near = plstock.Nearby([], templates=args[-1])
-                stock, mesh = plstock.split(self.frame, signs, table, [code], near, (0., 0.))
+                stock, mesh = plstock.split(signs, table, [code], near, (0., 0.))
                 builds.append("stock" if len(stock) else mesh[3][0])
                 (Path(tmp) / "signs_1_0_0.json").write_text("{}")
                 return "/tile/signs_1_0_0.json", 1
@@ -77,6 +79,49 @@ class PolishDefaults(unittest.TestCase):
             self.assertEqual(builds[:4], ["stock"] * 4)
             self.assertEqual(len(builds), 6)  # both valid versions hit on their second visit
             self.assertNotIn("stock", builds[4:])
+
+    def test_pinned_templates_follow_replacement_and_location_without_rehashing(self):
+        import plsignart
+        code = "A-7"
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(plstock, "BUNDLED", Path(tmp)),
+              mock.patch.dict(os.environ, BNGE_USER_DIR=tmp), mock.patch.object(plstock, "_plates", {}),
+              mock.patch.object(plsigns, "supported_codes", return_value=(code,))):
+            optional = plsignart.folder(tmp) / "pl_a_7_plate.dae"
+            optional.parent.mkdir(parents=True)
+            optional.write_bytes(b"first")
+            first = plstock.template_inputs()
+            with mock.patch.object(plstock.hashlib, "sha256", side_effect=AssertionError("rehashed")):
+                self.assertEqual(plstock.template_inputs(), first)
+            replacement = optional.with_suffix(".tmp")
+            replacement.write_bytes(b"other")
+            st = optional.stat()
+            os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.replace(replacement, optional)
+            other = plstock.template_inputs()
+            self.assertEqual(other, ({code: b"other"}, [(code, hashlib.sha256(b"other").hexdigest())]))
+            self.assertEqual(first[0][code], b"first")
+            bundled = Path(tmp) / optional.name
+            bundled.write_bytes(b"stock")
+            self.assertEqual(plstock.template_bytes(code), b"stock")
+            bundled.unlink()
+            self.assertEqual(plstock.template_inputs(), other)
+            optional.unlink()
+            self.assertEqual(plstock.template_inputs(), ({code: None}, [(code, None)]))
+
+    def test_terrain_positions_determine_both_stack_and_localization_once(self):
+        rows = np.array([[x, 5., 0., 1., self.rules.index("prio.give_way"), 1, x - 3., 5., 1., i, 0.]
+                         for i, x in enumerate((3., 7., 11.))])
+        lat, lon, _ = self.frame.enu_to_geodetic(rows[:, 0], rows[:, 1], 0.)
+        for row, la, lo in zip(rows, lat, lon):
+            self.assertEqual((la, lo), self.frame.enu_to_geodetic(*row[:2], 0.)[:2])
+        with (mock.patch.object(roadsigns, "place", return_value=rows),
+              mock.patch.object(plsigns, "inside_poland", side_effect=(True, False, True)) as inside,
+              mock.patch.object(self.frame, "enu_to_geodetic", wraps=self.frame.enu_to_geodetic) as project):
+            mesh = roadsigns.build_tile(None, self.frame, 0, 0, self.ground, None, country="PL", pl=self.empty)
+            project.assert_called_once()
+            self.assertEqual(inside.call_args_list, [mock.call(x, y) for x, y in zip(lon, lat)])
+            self.assertIn("pl_a_7", mesh[3])
+            self.assertIn("bne_signs_vienna_y", mesh[3])
 
     def test_roundabout_posts_clear_the_full_pavement_before_suppressing_signs(self):
         code = guardrails.polish_groups().index("pl_c_12")

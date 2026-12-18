@@ -49,6 +49,10 @@ The Road signs switch controls both surveyed and generated signs. In Poland, sup
 
 Each of the 53 bundled models and 311 optional models uses one 256 × 256 DDS face with nine mip levels. The builder fits the visible SVG outline to the physical plate, excluding transparent margins. Changing the size of a sign keeps its texture coordinates, material and 64 mm post diameter. The game uses a retroreflectivity setting of 0.35. Credits, file pages and source hashes for bundled artwork are in `tools/sign_art/pl/sources.json`. With numpy, Pillow and resvg-py installed, run `python tools/build_pl_signs.py --mesh-only` to rebuild only the DAE geometry. Omit the flag to rebuild the DDS files and materials too.
 
+Forest models have a full detail at 32 pixels and a lighter detail at 2 pixels. Both use the same material and face texture. The distant version simplifies the rim and posts, retaining separate arms on railway crossbucks. Collision stays the same at both distances. The server uses the first, full-detail mesh for generated replacement signs. Run the preparer again to update older optional models to revision 3. It reuses verified SVG originals when available.
+
+With road signs disabled, the mod skips the optional catalogue and sign materials at startup. When enabled it checks the mesh and texture of an optional model on first use, including prewarming models seen on the previous drive.
+
 ### Plate sizes
 
 The [Polish technical annex](https://eli.gov.pl/api/acts/DU/2019/2311/text/I/D20192311-c1.pdf#page=9) gives dimensions by group in section 1.2 and individual drawings in section 9. See also the [2021 drawings](https://eli.gov.pl/api/acts/DU/2021/2066/text.pdf#page=17), [2022 built-up area signs](https://dziennikustaw.gov.pl/D2022000237701.pdf#page=4) and [2026 supplemental signs](https://eli.gov.pl/api/acts/DU/2026/132/text.pdf#page=15).

@@ -124,7 +124,7 @@ def _prepare(root, originals):
         if missing:
             print("Brakujace warianty:", ", ".join(missing))
         if outdated:
-            print("Pozostaly starsze wymiary tarcz:", ", ".join(sorted(outdated)))
+            print("Pozostaly starsze modele tarcz:", ", ".join(sorted(outdated)))
 
     save()  # Drop stale materials and refresh previous builds even during a download pause.
     if not outdated and len(ready) + len(bundled) == len(inventory):

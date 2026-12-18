@@ -1,6 +1,7 @@
 """Build Polish Forest models from the untouched Commons originals."""
 import hashlib
 import io
+from itertools import groupby
 import json
 import struct
 from pathlib import Path
@@ -19,7 +20,7 @@ OUT = ROOT / "mod/beamng_earth" / VFS
 METAL = "bne_cable_steel"
 TOP = 2.75
 PIXELS = 512
-PLATE_REVISION = 2
+PLATE_REVISION = 3
 
 # Reference faces in millimetres. See docs/POLISH_ROAD_SIGNS.md for the drawings,
 # default size groups and the distinction between nominal and visible width.
@@ -156,6 +157,58 @@ def write_face_dds(path, image):
     path.write_bytes(header + b"".join(levels))
 
 
+def _distant_faces(positions, triangles):
+    """Keep the original front vertices and UVs, including the extrema of each plate."""
+    first = triangles[0][0]
+    if all(t[0] == first for t in triangles):
+        # A convex fan. Sample the rim in sixteen directions in its original winding.
+        rim = [first, triangles[0][1], *(t[2] for t in triangles)]
+        x, z = positions[rim, 0], positions[rim, 2]
+        keep = set()
+        for dx, dz in ((1, 0), (2, 1), (1, 1), (1, 2)):
+            for _ in range(4):
+                keep.add(int(np.argmax(dx*x + dz*z)))
+                dx, dz = -dz, dx
+        yield [rim[i] for i in sorted(keep)]
+        return
+
+    # Each nonconvex face consists of horizontal strips. Join short runs into
+    # trapezoids, always splitting where separated arms meet or divide.
+    quads = [(a, b, c, d) for (a, b, c), (_, _, d) in zip(triangles[::2], triangles[1::2])]
+    def levels(q):
+        return positions[q[0], 2], positions[q[2], 2]
+    left = min(positions[q[0], 0] for q in quads)
+    right = max(positions[q[1], 0] for q in quads)
+    start = end = []
+    for (low, high), row in groupby(sorted(quads, key=levels), key=levels):
+        spans = sorted(row, key=lambda q: positions[q[0], 0])
+        edges = [(positions[a, 0] == left, positions[b, 0] == right) for a, b, _, _ in spans]
+        if not start or low != last or high - base > .025 or edges != previous:
+            for bottom, top in zip(start, end):
+                yield [*bottom[:2], *top[2:]]
+            start, base = spans, low
+        end, last, previous = spans, high, edges
+    for bottom, top in zip(start, end):
+        yield [*bottom[:2], *top[2:]]
+
+
+def write_model(path, name, mesh, col):
+    """The far Forest detail shares materials with the close mesh and leaves collision alone."""
+    far = Mesh(4)
+    posts = np.asarray(col.p)
+    left, right = posts[:, 0].min() + .032, posts[:, 0].max() - .032
+    for x in ((0.,) if right - left < .001 else (left, right)):
+        far.cylinder(METAL, x, 0, posts[:, 2].min(), posts[:, 2].max(), .032, caps=False)
+    positions = np.asarray(mesh.p)
+    for group, triangles in mesh.tri.items():
+        if group == METAL:
+            continue
+        for indices in _distant_faces(positions, triangles):
+            far.face(group, positions[indices], [mesh.uv[i] for i in indices])
+            far.face(METAL, [(positions[i, 0], -.032, positions[i, 2]) for i in reversed(indices)])
+    write_dae(path, name, [(32, mesh), (2, far)], col, position_digits=7)
+
+
 def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0., mesh_only=False):
     path = art / (code + ".svg")
     if hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]:
@@ -220,7 +273,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0., 
                 spans.setdefault(span, y)
         if assembly is not None:
             return group
-        write_dae(out / (group + "_plate.dae"), group, [(2, mesh)], col, position_digits=7)
+        write_model(out / (group + "_plate.dae"), group, mesh, col)
         return group
     # Positive signed area in image coordinates gives the rear face's outward normal (+Y).
     centre = ring.mean(axis=0)
@@ -233,7 +286,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0., 
               [((left + x) / PIXELS, 1 - (top + y) / PIXELS) for x, y in outline])
     if assembly is not None:
         return group
-    write_dae(out / (group + "_plate.dae"), group, [(2, mesh)], col, position_digits=7)
+    write_model(out / (group + "_plate.dae"), group, mesh, col)
     return group
 
 
@@ -266,7 +319,7 @@ def build_roundabout_post(sources):
     for code, lift in (("C-12", 0.), ("A-7", 0.85)):
         make_model(code, sources[code], assembly=mesh, plate_lift=lift)
     name = "pl_a_7_c_12"
-    write_dae(OUT / (name + "_plate.dae"), name, [(2, mesh)], collision, position_digits=7)
+    write_model(OUT / (name + "_plate.dae"), name, mesh, collision)
 
 
 if __name__ == "__main__":

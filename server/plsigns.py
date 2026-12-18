@@ -280,8 +280,10 @@ def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
         # Match against valid higher-priority placements, including across a
         # tile seam. Keep separate plates surveyed by the same source.
         prior = plstock.Nearby(accepted) if accepted else None
-        for lng, lat, code, angle in layer:
-            east, north, _ = frame.geodetic_to_enu(lat, lng, 0.)
+        # The source supplies nonempty layers, in priority order. Project each layer in record order.
+        longitude, latitude = np.asarray([r[:2] for r in layer], dtype=np.float64).T
+        xs, ys, _ = frame.geodetic_to_enu(latitude, longitude, 0.)
+        for (_, _, code, angle), east, north in zip(layer, xs, ys):
             pos = placement(np.array([east, north]), angle, segments)
             if pos is None:
                 continue

@@ -175,6 +175,28 @@ class PreparedSigns(unittest.TestCase):
         self.assertAlmostEqual(max(x) - min(x), .6, places=5)
         self.assertAlmostEqual(max(z) - min(z), .75, places=5)
 
+    def test_distant_crossbuck_does_not_bridge_the_gap_between_arms(self):
+        import xml.etree.ElementTree as ET
+        import numpy as np
+        from build_pl_signs import make_model
+        original = (b'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">'
+                    b'<path stroke="red" stroke-width="14" d="M5 8L155 92M5 92L155 8"/></svg>')
+        (self.originals / "G-3.svg").write_bytes(original)
+        name = make_model("G-3", {"sha256": hashlib.sha256(original).hexdigest()}, self.originals, self.root)
+        close, far, _ = ET.parse(self.root / (name + "_plate.dae")).findall(".//{*}geometry")
+        def front(geometry):
+            pos = np.fromstring(geometry.find(".//{*}float_array").text, sep=" ").reshape(-1, 3)
+            face = geometry.find(f".//{{*}}triangles[@material='{name}-mat']")
+            return pos[np.fromstring(face.find("{*}p").text, sep=" ", dtype=int)].reshape(-1, 3, 3)
+        near, distant = front(close), front(far)
+        self.assertLess(len(distant), len(near) // 2)
+        np.testing.assert_array_equal(distant.min((0, 1)), near.min((0, 1)))
+        np.testing.assert_array_equal(distant.max((0, 1)), near.max((0, 1)))
+        tips = distant[distant[:, :, 2].min(1) > distant[:, :, 2].max() - .1]
+        self.assertTrue(len(tips))
+        self.assertTrue(np.all(np.abs(tips[:, :, 0]) > .2))
+        self.assertTrue(np.all(np.ptp(tips[:, :, 0], axis=1) < .5))
+
     def test_preparer_upgrades_previous_plates_from_retained_svg_offline(self):
         from build_pl_signs import PLATE_REVISION
         data = self.user / "data"

@@ -76,6 +76,37 @@ class PolishSigns(unittest.TestCase):
                     opaque = np.asarray(face.getchannel("A")) > 127
                     self.assertGreater((filled & opaque).sum() / (filled | opaque).sum(), 0.987)
 
+    def test_forest_details_share_materials_face_bounds_and_texture_coordinates(self):
+        from build_pl_signs import OUT, METAL
+        from build_rail_crossing_props import lod_name
+        paths = sorted(OUT.rglob("*_plate.dae"))
+        self.assertEqual(len(paths), 54)  # 53 individual designs and one shared post
+        for path in paths:
+            with self.subTest(path=path.name):
+                group = path.name.removesuffix("_plate.dae")
+                model = ET.parse(path)
+                close, far, collision = model.findall(".//{*}geometry")
+                for size, geo in ((32, close), (2, far)):
+                    node = model.find(f".//{{*}}node[@name='{lod_name(group, size)}']")
+                    self.assertEqual(node.find("{*}instance_geometry").get("url"), "#" + geo.get("id"))
+                self.assertEqual(collision.get("id"), group + "-col-g")
+
+                def panels(geo):
+                    xyz, _, uv = geo.findall(".//{*}float_array")
+                    points = np.column_stack((np.fromstring(xyz.text, sep=" ").reshape(-1, 3),
+                                              np.fromstring(uv.text, sep=" ").reshape(-1, 2)))
+                    return {t.get("material"): points[np.fromstring(t.find("{*}p").text, dtype=int, sep=" ")]
+                            for t in geo.findall(".//{*}triangles")}
+                full, distant = panels(close), panels(far)
+                self.assertEqual(full.keys(), distant.keys())
+                self.assertLess(sum(map(len, distant.values())), sum(map(len, full.values())))
+                for name, face in distant.items():
+                    if name == METAL + "-mat":
+                        continue
+                    self.assertTrue(set(map(tuple, face)).issubset(set(map(tuple, full[name]))))
+                    np.testing.assert_array_equal(face.min(0), full[name].min(0))
+                    np.testing.assert_array_equal(face.max(0), full[name].max(0))
+
     def test_nominal_and_rounded_plate_dimensions_in_the_shipped_meshes(self):
         import plstock
         for code, width, height in (("B-20", 800, 800), ("B-33-50", 800, 800), ("C-12", 800, 800),
@@ -222,6 +253,19 @@ class PolishSigns(unittest.TestCase):
             np.testing.assert_allclose(row[8:14], [1., 0., 0., 0., 1., 0.], atol=1e-5)
         with mock.patch.object(plsigns, "ON", False), mock.patch.object(plsigns, "index", side_effect=AssertionError):
             self.assertEqual(plsigns.tile_rows(frame, (0., 0., 10., 10.), roads, ground), [])
+
+    def test_survey_projection_preserves_order_at_rounding_boundaries(self):
+        frame = geodesy.EnuFrame(52., 20.)
+        x = np.array([4.00049, 4.0005, 4.00051, 4.00049, 4.00048])
+        lat, lon, _ = frame.enu_to_geodetic(x, np.full(len(x), 2.), 0.)
+        layer = [(lo, la, "B-20", 180.) for lo, la in zip(lon, lat)]
+        expected = [round(float(frame.geodetic_to_enu(la, lo, 0.)[0]), 3) for lo, la in zip(lon, lat)]
+        roads = [("way", mock.Mock(width=6., oneway=False), [[0., -50.], [0., 50.]])]
+        with (mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "_surveys", return_value=[layer]),
+              mock.patch.object(frame, "geodetic_to_enu", wraps=frame.geodetic_to_enu) as project):
+            rows = plsigns.tile_rows(frame, (-20., -20., 20., 20.), roads, None)
+            project.assert_called_once()
+            self.assertEqual([r[1] for r in rows], expected)
 
     def test_source_priority_is_per_approach_across_cell_and_tile_edges(self):
         frame = geodesy.EnuFrame(52., 20.)  # y=0 also separates two survey cells
