@@ -338,8 +338,9 @@ class Shards:
             got["ways"] = Ways.of(got["ways"])
             if side and isinstance(got["ways"], Ways):
                 # (its "rules" still the shard's JSON: made Rules below, and on reading it; the gz answer's token kept
-                # in it: any process reading it back has this answer's identity, tq557 D3 S8)
-                _save_idx(side, got, tok)
+                # in it where identities are read: any process reading it back has this answer's identity, tq557 D3
+                # S8; else none, the file db446ba51's bytes, Codex r4 P2-6)
+                _save_idx(side, got, tok if _tokens_wanted() else None)
         if isinstance(got, dict) and isinstance(got.get("rules"), dict):
             got["rules"] = Rules(got["rules"])        # (the lane shards' road rules)
         with self.lock:
@@ -368,8 +369,10 @@ class Shards:
     def of_cell_route(self, key, route=None):
         """(of_cell's answer, its route: "cip" (the cell's CIP slice) or "weekly" (the shard)). route (decisions'
         route pinning, tq557): that route only ("weekly": no CIP slice read, so no CIP mark set; "cip": no shard
-        read); None: of_cell's order, CIP first under a pin. The pin is asked once: the shard read is of the build
-        decided here (tq557 D3 S8; shard() asking again could read another build's file)."""
+        read); None: of_cell's order, CIP first under a pin. The decision archive on: the pin is asked once, the shard
+        read is of the build decided here (tq557 D3 S8; shard() asking again could read another build's file); off:
+        as db446ba51, shard() asks version() again (Codex r4 P2-6: archive-off behaviour unchanged)."""
+        one = _archive_on()
         r, pin = self.cip_pin()
         if pin:
             if route != "weekly":
@@ -378,11 +381,11 @@ class Shards:
                     return got, "cip"
             if self.manifest.build() != pin:
                 return None, "weekly"
-            built = pin
+            built = pin if one else _ASK
         elif route == "cip":
             return None, "cip"
         else:
-            built = self._weekly_build()
+            built = self._weekly_build() if one else _ASK
         shift = key.z - SHARD_ZOOM
         return self.shard(key.x >> shift, key.y >> shift, built=built), "weekly"
 
@@ -397,9 +400,14 @@ class Shards:
         if sl is None:
             return None
         got = shard_of_slice(sl)
-        tok = _cip_token(r, sl) if _tokens_wanted() else None     # (unread: not made, tq557 D3-4)
+        wanted = _tokens_wanted()
+        tok = _cip_token(r, sl) if wanted else None     # (unread: not made, tq557 D3-4)
         with self.lock:
-            self._install(k, got, tok, built)
+            if wanted:
+                self._install(k, got, tok, built)
+            else:                           # (archive off: in memory only, as db446ba51; no identity kept, any
+                self.shards[k] = got        # older one dropped: never another object's)
+                self.__dict__.get("_gens", {}).pop(k, None)
             self.shards[("cipcell", key.z, key.x, key.y)] = True
         return got
 
@@ -693,11 +701,14 @@ def token_stats():
         return {"cip": _TOKENS["cip"], "cip_s": round(_TOKENS["cip_s"], 6)}
 
 
-def _tokens_wanted():
-    if TOKENS_ALWAYS:
-        return True
+def _archive_on():
+    """Is the decision archive on (decisions.enabled())? Off, railtags reads as db446ba51 (Codex r4 P2-6)."""
     import decisions
     return decisions.enabled()
+
+
+def _tokens_wanted():
+    return TOKENS_ALWAYS or _archive_on()
 
 
 def _cip_token(r, sl):
@@ -717,19 +728,36 @@ def _cip_token(r, sl):
             _TOKENS["cip_s"] += dt
 
 
+_IDX_PAYLOAD = ("ids", "idx", "tags", "rest")
+
+
+def _payload_digest(arrays):
+    """sha256 of a sidecar's decoded payload (arrays: name -> its array as written / read back: dtype, shape and
+    bytes of each of _IDX_PAYLOAD, framed), what its kept token vouches for (Codex r4 P2-4)."""
+    h = hashlib.sha256(b"bnge-idx-payload-1")
+    for name in _IDX_PAYLOAD:
+        a = np.ascontiguousarray(arrays[name])
+        head = f"{name}\0{a.dtype.str}\0{a.shape}\0".encode("ascii")
+        h.update(len(head).to_bytes(4, "little") + head + a.nbytes.to_bytes(8, "little"))
+        h.update(a.tobytes())
+    return h.digest()
+
+
 def _save_idx(path, shard, tok=None):
     """Write shard's _load_idx file at path, with tok (the token of the gz answer it is made from, tq557 D3 S8: the
-    same identity for every process reading it back; None: none kept, the file identified by its own bytes)."""
+    same identity for every process reading it back; None: none kept, the file identified by its own bytes, and its
+    bytes db446ba51's). The token is kept with the digest of the payload written (b"d:" + gz digest + payload digest):
+    a reader holds the token to what it decoded (Codex r4 P2-4)."""
     w = shard["ways"]
     rest = {k: v for k, v in shard.items() if k != "ways"}
     try:
-        extra = {}
+        arrays = {"ids": w.ids, "idx": w.idx,
+                  "tags": np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
+                  "rest": np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8)}
         if tok is not None and tok[0] == "d" and len(tok[1]) == 32:
-            extra["tok"] = np.frombuffer(b"d:" + tok[1], np.uint8)
+            arrays["tok"] = np.frombuffer(b"d:" + tok[1] + _payload_digest(arrays), np.uint8)
         buf = io.BytesIO()
-        np.savez(buf, ids=w.ids, idx=w.idx,
-                 tags=np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
-                 rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8), **extra)
+        np.savez(buf, **arrays)
         data = buf.getvalue()
         tmp = _part(path)
         with open(tmp, "wb") as fh:
@@ -741,23 +769,28 @@ def _save_idx(path, shard, tok=None):
 
 def _load_idx(path, toks=None):
     """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the answer's
-    token appended: the gz answer's kept in the file, else (a file written before tq557 D3) ("i", its own bytes'
-    digest); None: none had."""
+    token appended: the gz answer's kept in the file when it vouches for the payload decoded (its payload digest
+    that of the arrays read; else None: identity unknown, Codex r4 P2-4); a file without one (written with the
+    archive off, or before tq557 D3) ("i", its own bytes' digest); None: none had."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
         with np.load(io.BytesIO(data), allow_pickle=False) as z:
+            raw = {name: z[name] for name in _IDX_PAYLOAD}
             w = Ways.__new__(Ways)
-            w.ids, w.idx = z["ids"].astype(np.int64, copy=False), z["idx"].astype(np.int32, copy=False)
-            w.tags = json.loads(z["tags"].tobytes().decode("utf-8"))
-            got = json.loads(z["rest"].tobytes().decode("utf-8"))
+            w.ids, w.idx = raw["ids"].astype(np.int64, copy=False), raw["idx"].astype(np.int32, copy=False)
+            w.tags = json.loads(raw["tags"].tobytes().decode("utf-8"))
+            got = json.loads(raw["rest"].tobytes().decode("utf-8"))
             kept = z["tok"].tobytes() if "tok" in z.files else None
         if toks is not None:
-            if kept is not None and kept[:2] == b"d:" and len(kept) == 34:
-                toks.append(("d", kept[2:]))
-            else:
+            if kept is None:
                 t = _token(data)
                 toks.append(("i", t[1]) if t is not None else None)
+            elif len(kept) == 66 and kept[:2] == b"d:" and kept[34:] == _payload_digest(raw):
+                toks.append(("d", kept[2:34]))
+            else:                       # (a token not of this payload, or not of this form: never trusted)
+                log.debug("%s: its kept token does not vouch for its payload: identity unknown", path)
+                toks.append(None)
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:    # (EOFError: empty, BadZipFile: cut short)
         log.debug("%s: %s", path, e)
         return None

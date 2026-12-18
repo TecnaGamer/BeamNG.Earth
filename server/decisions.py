@@ -399,13 +399,17 @@ class Store:
     def _verify_pick(self, sources, cell, fetch):
         """client-check (verify=True, fetch): each weekly dataset's answer for list cell cell, as slice_digest's pick,
         its answer id held to the one seen first for (dataset, cell) in this Store's walk: another one (the cell's
-        answer replaced between two overlapping lookups) raises IdentityChanged. An answer not identified (None)
-        is kept but compared with nothing. None: not verifying."""
-        if self._verify is None or not fetch:
+        answer replaced between two overlapping lookups) raises IdentityChanged. Every on dataset's answer is in the
+        pick, so slice_digest digests exactly the answers verified here (no second probe); one that cannot be
+        verified (unavailable, unidentified: no token, its identity dropped past railtags.GENS_MAX; or a memory-only
+        fetch=False question) raises AnswerUnverified (Codex r4 P2-5). None: not verifying."""
+        if self._verify is None:
             return None
-        import mapcells
-        key = mapcells.CellKey(*(int(v) for v in cell))
         c = tuple(int(v) for v in cell)
+        if not fetch:
+            raise AnswerUnverified(f"cell {c}: a memory-only (fetch=False) question is not verified")
+        import mapcells
+        key = mapcells.CellKey(*c)
         pick = {}
         for name in ("rails", "lanes"):
             t = sources.get(name)
@@ -413,13 +417,13 @@ class Store:
                 continue
             sh, via = t.of_cell_route(key)
             if sh is None:
-                continue                # (slice_digest's own question answers None: no digest)
+                raise AnswerUnverified(f"{name} of cell {c}: answer unavailable")
             aid = t.answer_id(key, sh, via) if hasattr(t, "answer_id") else None
+            if aid is None:
+                raise AnswerUnverified(f"{name} of cell {c}: answer unidentified ({via})")
             with self._lock:
-                prev = self._verify.get((name, c))
-                if prev is None:
-                    self._verify[(name, c)] = aid
-            if aid is not None and prev is not None and aid != prev:
+                prev = self._verify.setdefault((name, c), aid)
+            if aid != prev:
                 raise IdentityChanged(f"{name} of cell {c}: answer {prev!r} then {aid!r}")
             pick[name] = sh
         return pick
@@ -1050,6 +1054,11 @@ _N = [0]                    # (questions counted: the BNGE_DEC_STATS line at 1, 
 
 class IdentityChanged(ValueError):
     """client-check (Store(verify=True)): a cell's weekly answer not the one an earlier lookup of the walk read."""
+
+
+class AnswerUnverified(IdentityChanged):
+    """client-check (Store(verify=True)): a cell's weekly answer that cannot be verified (unavailable, unidentified,
+    a memory-only question): a failure, never a pass (Codex r4 P2-5)."""
 
 
 def _count(group, why=None):

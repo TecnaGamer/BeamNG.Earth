@@ -1688,6 +1688,12 @@ class ClientCheckTest(AssembleBase):
                 with self.assertRaises(bd.JobFailed) as cm:
                     bd.client_check(run, gen, os.path.join(self.dir, "cc3"), sources=SRC)
             self.assertIn("verify_identity", str(cm.exception))
+            for why in ("unavailable", "unidentified"):     # (Codex r4 P2-5: an answer not verified fails it too)
+                err = decisions.AnswerUnverified(f"lanes of 14/1/2: {why}")
+                with mock.patch.object(decisions.Store, "dep", side_effect=err):
+                    with self.assertRaises(bd.JobFailed) as cm:
+                        bd.client_check(run, gen, os.path.join(self.dir, f"cc4{why}"), sources=SRC)
+                self.assertIn(why, str(cm.exception))
 
     def test_client_check_checks_the_taken_keys_assemble_wrote(self):
         # (Codex tq557 r1 P2-B: the keys each job got into the generation are written by assemble (taken.json, its

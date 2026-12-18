@@ -236,6 +236,13 @@ class FakeShards:
         self.shards[(key.x >> (key.z - 7), key.y >> (key.z - 7))] = self.sh
         return self.sh
 
+    def answer_id(self, key, sh, via):
+        """(route, build, content digest16): client-check verifies identified answers only (Codex r4 P2-5)."""
+        if sh is None:
+            return None
+        doc = json.dumps(sh, sort_keys=True, default=repr).encode("utf-8")
+        return via, self.built, hashlib.sha256(doc).digest()[:16]
+
 
 class CellShards(FakeShards):
     """A builder's shards: each cell's own (its CIP slice read back, railtags.shard_of_slice)."""
@@ -1629,6 +1636,72 @@ class VerifyIdentityTest(unittest.TestCase):
         plain = decisions.Store(os.path.join(self.dir, "plain"), sources={"rails": None, "lanes": self.lt})
         self.assertIsNone(plain.verified())
         self.assertIsNone(self.facts_of(NEXT, plain), "a player's Store: a silent miss")
+
+    def verifying(self, tokens=True):
+        import railtags
+        os.environ[decisions.ENV] = "off"
+        p = mock.patch.object(railtags, "TOKENS_ALWAYS", tokens)
+        p.start()
+        self.addCleanup(p.stop)
+        return decisions.Store(os.path.join(self.dir, "cc"), sources={"rails": None, "lanes": self.lt}, verify=True)
+
+    def test_verify_unavailable_then_recovers_fails(self):
+        """Codex r4 P2-5: CELL's answer X recorded; the next verification probe finds it unavailable, a second probe
+        would recover answer Y (another identity, the same slice of CELL's ways): verification fails, it never digests
+        an answer it did not verify."""
+        import mapcells
+        st = self.verifying()
+        self.assertEqual(self.facts_of(CELL, st), self.data)
+        k = mapcells.CellKey(*CELL)
+        y = railtags_cell_slice(k, self.ids[CELL] + ["999"])      # (way 999 not CELL's: its slice the same)
+        seq = [None, y]
+        cip = self.cip
+
+        class Seq(dict):
+            def get(self, name, default=None):
+                if name == str(k) and seq:
+                    return seq.pop(0)
+                return cip.get(name, default)
+        self.reread(CELL)
+        self.cip = Seq(cip)
+        with self.assertRaises(decisions.IdentityChanged) as cm:
+            self.facts_of(NEXT, st)
+        self.assertIn("unavailable", str(cm.exception))
+
+    def test_verify_unidentified_fails(self):
+        """Codex r4 P2-5: an answer read without an identity (tokens off) is not verified: a failure, not a pass."""
+        st = self.verifying(tokens=False)
+        with self.assertRaises(decisions.IdentityChanged) as cm:
+            self.facts_of(CELL, st)
+        self.assertIn("unidentified", str(cm.exception))
+
+    def test_verify_gens_evicted_fails(self):
+        """Codex r4 P2-5: an answer still in memory whose identity was dropped past GENS_MAX: unidentified, a
+        failure."""
+        import mapcells
+        import railtags
+        st = self.verifying()
+        self.assertEqual(self.facts_of(CELL, st), self.data)
+        far = mapcells.CellKey(*FAR)
+        self.cip[str(far)] = railtags_cell_slice(far, [])
+        with mock.patch.object(railtags, "GENS_MAX", 1):
+            self.assertIsNotNone(self.lt.of_cell_route(far)[0])
+        self.assertIn(("cip", str(mapcells.CellKey(*CELL))), self.lt.shards, "CELL's answer still in memory")
+        with self.assertRaises(decisions.IdentityChanged) as cm:
+            self.facts_of(NEXT, st)
+        self.assertIn("unidentified", str(cm.exception))
+
+    def test_verify_fetch_false_fails(self):
+        """A verifying Store never digests a memory-only (fetch=False) answer it did not verify."""
+        st = self.verifying()
+        self.assertEqual(self.facts_of(CELL, st), self.data)
+        with self.assertRaises(decisions.IdentityChanged):
+            st.has_item(VERSIONS, NEXT, facts_item(NEXT), decisions.RING_FACTS)
+
+
+def railtags_cell_slice(key, ids):
+    import railtags
+    return railtags.cell_slice(lane_shard(), key, ids)
 
 
 @unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")
