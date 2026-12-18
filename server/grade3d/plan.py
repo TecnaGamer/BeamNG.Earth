@@ -303,6 +303,7 @@ class _Program:
         self.N = self.X + extra
         self.ub = ([], [], [], [])
         self.eq = ([], [], [], [])
+        self.frozen = (0, 0, sp.csr_matrix((0, self.N)))     # (freeze's)
         self.cost = np.maximum(span, 1e-3) * half * (kmh / _laws.REF_KMH) ** 2
         lim = {}
 
@@ -372,10 +373,18 @@ class _Program:
         wb = float(self.sign[a] * (c.N[a] @ ray))
         return [(j, wa * w) for j, w in self.at_s(k)] + [(j, -wb * w) for j, w in self.at_s(a if t <= 0.5 else b)]
 
+    def freeze(self):
+        """Builds the <= rows so far once, for a program solved round after round with a few rows more each (laws'):
+        solve builds only the rows added since. The rows past them are the ones a round may take back."""
+        r, cc, v, bb = self.ub
+        self.frozen = (len(r), len(bb), sp.csr_matrix((v, (r, cc)), shape=(len(bb), self.N)))
+
     def solve(self, cvec, bounds):
         from .solve import highs, lp_of
         r, cc, v, bb = self.ub
-        A = sp.csr_matrix((v, (r, cc)), shape=(len(bb), self.N))
+        n0, m0, A0 = self.frozen
+        A1 = sp.csr_matrix((v[n0:], (np.asarray(r[n0:], np.int64) - m0, cc[n0:])), shape=(len(bb) - m0, self.N))
+        A = sp.vstack([A0, A1], format="csr")
         r, cc, v, be = self.eq
         E = sp.csr_matrix((v, (r, cc)), shape=(len(be), self.N)) if be else None
         self.A, self.b_ub, self.E, self.b_eq = A, np.asarray(bb, np.float64), E, (np.asarray(be) if be else None)
@@ -444,6 +453,7 @@ def laws(network, samples, problem):
     unit = TIE / max(float(pr.cost.max()), 1e-9)
     cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(flat))]
     base, ub0 = pr.bounds(), [len(x) for x in pr.ub]
+    pr.freeze()
     room = np.zeros(len(flat))
     for _used, members in rounds:
         bounds = base + [(0.0, 0.0)] * len(flat)
