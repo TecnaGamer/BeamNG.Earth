@@ -798,6 +798,31 @@ class SliceRuleKeyTest(unittest.TestCase):
         self.assertNotEqual(hashlib.sha256(decisions.canonical(old)).hexdigest()[:32], decisions.vkey(VERSIONS)[0],
                             "a rule-2 archive never mixes with a rule-1 one")
 
+    VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
+
+    def test_vkey_doc_live_default_env(self):
+        """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
+        nothing else set), the live vkey doc of 1.11.4's versions is the frozen 1.11.4 doc with only slice_rule 2
+        added, and its vkey is the pinned literal; the frozen doc without slice_rule still hashes to 981b95."""
+        import subprocess
+        from test_decslice import DOC_1114, VKEY_1114
+        self.assertEqual(hashlib.sha256(decisions.canonical(DOC_1114)).hexdigest()[:32], VKEY_1114)
+        self.assertEqual(VKEY_1114, "981b95b5dc851af80bcc21b5b4fdb8d1")
+        rule2 = dict(DOC_1114, slice_rule=2)
+        self.assertEqual(hashlib.sha256(decisions.canonical(rule2)).hexdigest()[:32], self.VKEY_RULE2)
+        here = Path(__file__).resolve()
+        code = ("import json, sys\nsys.path[:0] = [%r, %r]\nimport build_decisions as bd\nbd.player_env()\n"
+                "import decisions\nv = json.loads(sys.argv[1])\n"
+                "print(json.dumps([decisions.vkey_doc(v), decisions.vkey(v)[0]]))"
+                % (str(here.parents[2] / "tools"), str(here.parents[1])))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
+        p = subprocess.run([sys.executable, "-I", "-c", code, json.dumps(DOC_1114["versions"])], env=env,
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stderr[-3000:])
+        doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
+        self.assertEqual(doc, rule2, "the live doc moved from 1.11.4's by more than slice_rule (a moved golden: stop)")
+        self.assertEqual(vk, self.VKEY_RULE2)
+
     def test_vkey_doc_requires_native_first(self):
         import types
         with mock.patch.object(fast, "_ef", types.SimpleNamespace(VERSION=decisions.SLICE_NATIVE - 1)):

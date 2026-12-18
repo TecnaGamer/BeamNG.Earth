@@ -594,10 +594,12 @@ fn classify(k: &str, rp: i64, rf: i64) -> Result<Key, E> {
 /// The three-way merge of one block (PLAN-v6 §5.1): base (B, the run's base), parent (P, the remote now) and job (J,
 /// the run's jobs, already agreed), each full key -> payload sha256.
 /// - P-changed: P's items (p/, f/) that B lacks or holds with other bytes.
-/// - A cell's `w/` changes when J has it with bytes other than P's. It is a conflict (P's `w/` stays) when J has it
-///   and (a) P's differs from B's and from J's, or (b) it changes and lies in the ring of a P-changed item.
+/// - J has a cell's `w/` with bytes other than P's: a conflict (P's `w/` stays) when (a) P's differs from B's, or
+///   (b) it lies in the ring of a P-changed item.
 /// - A job item is taken iff its ring holds no conflict cell and P's keys (and bytes) of its base key equal B's;
 ///   else superseded.
+/// - A cell's `w/` changes (J's taken) when J's differs from P's, it is no conflict and it lies in the ring of a taken
+///   item; otherwise P's stays (a `w/` no surviving item reads retires nothing).
 /// - A parent item is retired when it is not P-changed and its ring holds a changing cell; else dropped when a taken
 ///   item has its base key; else kept. A `w/` of P is kept unless J's changes it (then J's is taken).
 pub fn merge(base: &BTreeMap<String, String>, parent: &BTreeMap<String, String>, job: &BTreeMap<String, String>,
@@ -630,32 +632,34 @@ pub fn merge(base: &BTreeMap<String, String>, parent: &BTreeMap<String, String>,
     let p_changed: BTreeSet<&str> = parent.iter()
         .filter(|(k, v)| item(k).is_some() && base.get(*k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
     let pc_ring: BTreeSet<&str> = p_changed.iter().flat_map(|k| item(k).unwrap().1.iter().map(|c| c.as_str())).collect();
-    let (mut conflict, mut changed): (BTreeSet<&str>, BTreeSet<&str>) = (BTreeSet::new(), BTreeSet::new());
+    let (mut conflict, mut changes): (BTreeSet<&str>, BTreeSet<&str>) = (BTreeSet::new(), BTreeSet::new());
     for (k, jv) in job.iter().filter(|(k, _)| item(k).is_none()) {
         let (pv, bv) = (parent.get(k), base.get(k));
-        let changes = pv != Some(jv);
-        if (pv != bv && changes) || (changes && pc_ring.contains(k.as_str())) {
+        let differs = pv != Some(jv);
+        if (pv != bv && differs) || (differs && pc_ring.contains(k.as_str())) {
             conflict.insert(k);
-        } else if changes {
-            changed.insert(k);
+        } else if differs {
+            changes.insert(k);
         }
     }
     let mut m = Merge { take_job: vec![], keep_parent: vec![], superseded: vec![], retired: vec![] };
     let mut taken: BTreeSet<&str> = BTreeSet::new();
+    let mut taken_ring: BTreeSet<&str> = BTreeSet::new();
     for k in job.keys() {
-        match item(k) {
-            Some((b, ring)) => {
-                if !ring.iter().any(|c| conflict.contains(c.as_str())) && p_by.get(b) == b_by.get(b) {
-                    taken.insert(b);
-                    m.take_job.push(k.clone());
-                } else {
-                    m.superseded.push(k.clone());
-                }
+        if let Some((b, ring)) = item(k) {
+            if !ring.iter().any(|c| conflict.contains(c.as_str())) && p_by.get(b) == b_by.get(b) {
+                taken.insert(b);
+                taken_ring.extend(ring.iter().map(|c| c.as_str()));
+                m.take_job.push(k.clone());
+            } else {
+                m.superseded.push(k.clone());
             }
-            None if changed.contains(k.as_str()) => m.take_job.push(k.clone()),
-            None => {}
         }
     }
+    // (only a `w/` a taken item reads changes: one no surviving item needs keeps P's, and retires nothing; Codex tq557
+    // r1 P2-D, a wholly superseded job retired an unchanged parent fact with no `lost` verdict)
+    let changed: BTreeSet<&str> = changes.intersection(&taken_ring).copied().collect();
+    m.take_job.extend(changed.iter().map(|k| k.to_string()));
     for k in parent.keys() {
         match item(k) {
             Some((b, ring)) => {
@@ -960,6 +964,41 @@ mod tests {
         let p2 = km(&[(&x1, "h1"), (&y1, "hY"), (&v1, "h4"), (C, "c0"), (D, "e0")]);
         let m = run(&b, &p2, &j);
         assert!(m.keep_parent.contains(&y1) && !m.retired.contains(&y1));
+    }
+
+    #[test]
+    fn merge_superseded_job_retires_nothing() {
+        // (Codex tq557 r1 P2-D: the only job item X is superseded by a conflict at C; J also changes D2, a cell of X's
+        // ring that lies in the ring of an unchanged parent fact Y2 and outside the newer item Z's: no surviving item
+        // needs J's D2, so P's D2 stays and Y2 is kept, not retired with no `lost` verdict)
+        const Z: &str = "f/roads/gradesep/null/14/102/101";     // (ring 1: x 101..103, y 100..102; holds C, not D2)
+        const Y2: &str = "f/roads/lanes/{\"a\": 1}/14/97/97";   // (ring 1: x, y 96..98; holds D2, not C)
+        const D2: &str = "w/14_98_98";                          // (in X's ring 2)
+        let (x1, x3, y2, z0, z1) = (at(X, "dx"), at(X, "dx3"), at(Y2, "dy2"), at(Z, "dz0"), at(Z, "dz1"));
+        let b = km(&[(&x1, "h1"), (&y2, "hy"), (&z0, "hz0"), (C, "c0"), (D2, "e0")]);
+        // (P refreshed Z since B (the newer item): C is a conflict for J's change of it)
+        let p = km(&[(&x1, "h1"), (&y2, "hy"), (&z1, "hz1"), (C, "c0"), (D2, "e0")]);
+        let j = km(&[(&x3, "h3"), (C, "c9"), (D2, "e9")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.superseded, vec![x3.clone()]);
+        assert!(m.take_job.is_empty(), "{:?}", m.take_job);
+        assert!(m.retired.is_empty(), "{:?}", m.retired);
+        assert_eq!(m.keep_parent, sorted(&[x1.clone(), y2.clone(), z1.clone(), C.into(), D2.into()]));
+        // (the same with a conflict of kind (a): P's C moved from B's and J's differs)
+        let b = km(&[(&x1, "h1"), (&y2, "hy"), (C, "c0"), (D2, "e0")]);
+        let p = km(&[(&x1, "h1"), (&y2, "hy"), (C, "c1"), (D2, "e0")]);
+        let m = run(&b, &p, &j);
+        assert_eq!(m.superseded, vec![x3.clone()]);
+        assert!(m.take_job.is_empty() && m.retired.is_empty(), "{m:?}");
+        assert_eq!(m.keep_parent, sorted(&[x1.clone(), y2.clone(), C.into(), D2.into()]));
+        // (control: a surviving job item whose ring holds D2 takes it, and the parent items whose rings hold D2 are
+        // retired as before)
+        let w0 = at("p/sig/14_97_97", "dw");              // (ring 2: 95..99 holds D2, not C)
+        let j2 = km(&[(&x3, "h3"), (&w0, "hw"), (C, "c9"), (D2, "e9")]);
+        let m = run(&b, &p, &j2);
+        assert_eq!(m.superseded, vec![x3]);
+        assert_eq!(m.take_job, sorted(&[w0, D2.into()]));
+        assert_eq!(m.retired, sorted(&[x1, y2]));
     }
 
     #[test]

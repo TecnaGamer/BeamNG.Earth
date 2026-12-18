@@ -337,6 +337,7 @@ ENV_INVENTORY = {
     "BNGE_HOST_MERGE": (KEYED, _KEPT),
     "BNGE_HOST_RECORD": (KEYED, "protocol: a session recording; keyed as in 1.11.0"),
     "BNGE_HOST_RECORD_OUT": (KEYED, "protocol: ... with the answers; keyed as in 1.11.0"),
+    "BNGE_JOIN_WITNESS": (KEYED, "joinwit (tq557, the decisions builder only, set by no start): the join witness on, the roads decode cache off; witness runs get their own block keys"),
     "BNGE_L0_BLEND_POW": (KEYED, "l0roads: the provisional block's road blend"),
     "BNGE_L0_BLUR_M": (KEYED, "l0roads: the provisional block's road blur"),
     "BNGE_L0_GROUND": (KEYED, "l0roads: the provisional block's stand-in photo"),

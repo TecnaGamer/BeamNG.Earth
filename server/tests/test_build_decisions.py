@@ -593,14 +593,80 @@ class EnvTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {decisions.ENV: "off"}):
                 bd.check_env(tempfile.gettempdir())
 
+    # (a fixture job's planning in a fresh interpreter: <phase> <cache> <tools> <tests>. phase "release": the job's
+    # own environment (BNGE_JOIN_WITNESS, the real release_env, check_env) before anything else is imported; else a
+    # player's server run (BNE_REVISIT_SKIP as given). Every revisit store lookup (revisitpack.Store get / has /
+    # locate) is noted with its kind; the plans of a cell are made by grading over FakeMD features keyed like
+    # mapdata's (so the cell facts are keyed and kept too) in the plan run plan_area would start.)
+    FIXTURE_JOB = """
+import json, os, sys
+phase, cache, tools, tests = sys.argv[1:5]
+sys.path[:0] = [tools, os.path.dirname(tests), tests]
+if phase == "release":
+    import build_decisions as bd
+    os.environ["BNGE_JOIN_WITNESS"] = os.path.join(cache, "att")
+    bd.release_env(json.loads(sys.argv[5]))
+import numpy as np
+import revisit, revisitpack
+seen = []
+for name in ("get", "has", "locate"):
+    def wrap(self, kind, key, _o=getattr(revisitpack.Store, name), _n=name):
+        seen.append([_n, kind])
+        return _o(self, kind, key)
+    setattr(revisitpack.Store, name, wrap)
+if phase == "release":
+    bd.check_env(cache)
+import grading, plancache
+from test_grading import FakeMD
+from test_roads import features, FRAME
+revisit.CACHE_DIR = cache
+os.environ[plancache.RUN_ENV] = {"seed": "prev", "release": "a1_p0"}.get(phase, "next")
+f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+f.__dict__["_bnge_cell"] = ("14/4000/6000", "roads", json.dumps({"osm": "o1"}))
+la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+md = FakeMD(f)
+g = grading.Grader(FRAME, md, lambda a, b: 10.0 + 0.0 * np.asarray(a))
+g.shared = plancache.for_grader(cache, g, None, None)
+z = np.asarray(g.apply(la, lo, np.zeros(50)))
+print(json.dumps({"calls": md.calls, "seen": seen, "skip": sorted(revisit.SKIP), "z": z.tolist()}))
+"""
+    RAW_KINDS = frozenset()     # (revisit kinds of raw inputs a job may read: none on the planning path)
+
+    def _fixture_job(self, phase, cache, skip=None):
+        import subprocess
+        script = os.path.join(cache, "..", "fixture_job.py")
+        Path(script).write_text(self.FIXTURE_JOB)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
+        if skip is not None:
+            env["BNE_REVISIT_SKIP"] = skip
+        p = subprocess.run([sys.executable, "-I", script, phase, cache, str(HERE.parents[2] / "tools"),
+                            str(HERE.parent), json.dumps(self.CFG)], env=env, capture_output=True, text=True,
+                           timeout=300)
+        self.assertEqual(p.returncode, 0, p.stderr[-3000:])
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
     def test_job_loads_no_derived_kind(self):
-        """Reduced (no planning fixture here; the dry run is the whole job): under the release env's skip, the
-        revisit kinds a plan or a fact would be reused from are never looked up in the cache's stores."""
-        import revisit
-        with mock.patch.object(revisit, "SKIP", {"plans", "cellfacts"}), mock.patch.object(revisit, "ON", True), \
-                mock.patch("revisitpack.store_for", side_effect=AssertionError("a derived kind read")):
-            for kind in ("plans", "cellfacts"):
-                self.assertIsNone(revisit._load(tempfile.gettempdir(), kind, "k"))
+        """PLAN-v6 1.4 / R4: a fixture job's planning under the job's real environment (release_env, the witness
+        on, check_env) over a cache that holds the cell's plans and cell facts from an earlier player run: no revisit
+        kind outside RAW_KINDS is looked up (get / has / locate) and the plans are made again, not read. The same
+        cache read as a player's server (the control) does read them: the instrumentation sees a derived read."""
+        d = tempfile.mkdtemp(prefix="derived-")
+        self.addCleanup(shutil.rmtree, d, True)
+        cache = os.path.join(d, "cache")
+        os.makedirs(cache)
+        seed = self._fixture_job("seed", cache)         # (an earlier player run: plans and cell facts kept)
+        self.assertGreater(seed["calls"], 0)
+        player = self._fixture_job("player", cache)
+        self.assertEqual(player["calls"], 0, "control: a player's run reads the kept plans")
+        self.assertIn(["get", "plans"], player["seen"])
+        facts = self._fixture_job("player", cache, skip="plans")
+        self.assertIn(["get", "cellfacts"], facts["seen"], "control: with the plans skipped, the facts are read")
+        job = self._fixture_job("release", cache)
+        self.assertEqual([s for s in job["seen"] if s[1] not in self.RAW_KINDS], [],
+                         "the job looked up a derived kind in the revisit cache")
+        self.assertEqual(job["calls"], seed["calls"], "the job planned the cell again (nothing reused)")
+        self.assertEqual(job["z"], seed["z"])
+        self.assertEqual(job["skip"], ["cellfacts", "plans"])
 
 
 class ExpandTest(unittest.TestCase):
