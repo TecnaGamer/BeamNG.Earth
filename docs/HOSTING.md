@@ -669,6 +669,12 @@ compiled keys), or put your key into `TRUSTED` and build the native module yours
   `assemble` and `client-check`. The result is a generation `gen/<vkey>/<gen_id>/` (fsynced, then one rename).
   `build --run RUN [--accept F]` resumes a run from its own folder only: it runs new attempts of the missing jobs and
   then assembles again. A run without `inventory.json` cannot be resumed (exit 2: start a new run).
+- A generation counts as checked only when `gen/<vkey>/.checked/<gen_id>.json` records that its `client-check`
+  passed. That record holds the gen_id, the manifest and `taken.json` hashes, and the per-job counts of `gen.json`.
+  `publish` refuses a generation without a matching record. This happens after a crash or kill between the
+  generation's rename and the end of its check, or after a failed check. **Recovery:** run `run.py build --run RUN`
+  for that generation's run. It assembles again and runs `client-check`, which writes the record. Then publish the
+  generation it prints. Do not write or copy a `.checked` record by hand.
 - The parent is the local generation whose manifest is the remote's. If none has it, exit 7 (foreign). If several
   have it with another config, exit 7 (ambiguous). If the remote has no manifest, there is no parent.
 - `run.py publish --gen DIR` is the only step that writes to R2. It checks the generation, then runs a preflight

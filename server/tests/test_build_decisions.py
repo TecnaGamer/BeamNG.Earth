@@ -596,7 +596,9 @@ class EnvTest(unittest.TestCase):
     # (a fixture job's planning in a fresh interpreter: <phase> <cache> <tools> <tests>. phase "release": the job's
     # own environment (BNGE_JOIN_WITNESS, the real release_env, check_env) before anything else is imported; else a
     # player's server run (BNE_REVISIT_SKIP as given). Every revisit store lookup (revisitpack.Store get / has /
-    # locate) is noted with its kind; the plans of a cell are made by grading over FakeMD features keyed like
+    # locate) is noted with its kind, and every revisit._load with its kind and whether it gave an item (the loose
+    # files of before too). Still FakeMD and grading, not the real release worker (that needs a block worker set
+    # up over real map data: not cheap). The plans of a cell are made by grading over FakeMD features keyed like
     # mapdata's (so the cell facts are keyed and kept too) in the plan run plan_area would start.)
     FIXTURE_JOB = """
 import json, os, sys
@@ -614,6 +616,12 @@ for name in ("get", "has", "locate"):
         seen.append([_n, kind])
         return _o(self, kind, key)
     setattr(revisitpack.Store, name, wrap)
+loaded = []                     # (revisit._load itself: the pack store and the loose files of before, each answer)
+def _load(cache_dir, kind, k, _o=revisit._load):
+    got = _o(cache_dir, kind, k)
+    loaded.append([kind, got is not None])
+    return got
+revisit._load = _load
 if phase == "release":
     bd.check_env(cache)
 import grading, plancache
@@ -628,7 +636,7 @@ md = FakeMD(f)
 g = grading.Grader(FRAME, md, lambda a, b: 10.0 + 0.0 * np.asarray(a))
 g.shared = plancache.for_grader(cache, g, None, None)
 z = np.asarray(g.apply(la, lo, np.zeros(50)))
-print(json.dumps({"calls": md.calls, "seen": seen, "skip": sorted(revisit.SKIP), "z": z.tolist()}))
+print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sorted(revisit.SKIP), "z": z.tolist()}))
 """
     RAW_KINDS = frozenset()     # (revisit kinds of raw inputs a job may read: none on the planning path)
 
@@ -659,11 +667,15 @@ print(json.dumps({"calls": md.calls, "seen": seen, "skip": sorted(revisit.SKIP),
         player = self._fixture_job("player", cache)
         self.assertEqual(player["calls"], 0, "control: a player's run reads the kept plans")
         self.assertIn(["get", "plans"], player["seen"])
+        self.assertIn(["plans", True], player["loaded"], "control: revisit._load answers the kept plans")
         facts = self._fixture_job("player", cache, skip="plans")
         self.assertIn(["get", "cellfacts"], facts["seen"], "control: with the plans skipped, the facts are read")
+        self.assertIn(["cellfacts", True], facts["loaded"])
         job = self._fixture_job("release", cache)
         self.assertEqual([s for s in job["seen"] if s[1] not in self.RAW_KINDS], [],
                          "the job looked up a derived kind in the revisit cache")
+        self.assertEqual([k for k, hit in job["loaded"] if hit and k not in self.RAW_KINDS], [],
+                         "revisit._load gave the job a derived item (pack store or a loose file)")
         self.assertEqual(job["calls"], seed["calls"], "the job planned the cell again (nothing reused)")
         self.assertEqual(job["z"], seed["z"])
         self.assertEqual(job["skip"], ["cellfacts", "plans"])
@@ -713,6 +725,69 @@ class PoolMapTest(unittest.TestCase):
         except subprocess.TimeoutExpired:
             self.fail("_pool_map waited for a dead worker")
         self.assertIn("JobFailed", r.stdout, r.stderr[-2000:])
+
+    def test_python_310_executor_signature(self):
+        # (Codex tq557 r2: max_tasks_per_child is a Python 3.11 argument; the repo declares 3.10. With a 3.10
+        # ProcessPoolExecutor signature the map still runs: results in jobs' order, a worker's exception raised)
+        import concurrent.futures
+        import concurrent.futures.process as cfp
+
+        class PPE310(cfp.ProcessPoolExecutor):
+            def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
+                super().__init__(max_workers, mp_context, initializer, initargs)
+        with mock.patch.object(concurrent.futures, "ProcessPoolExecutor", PPE310), \
+                mock.patch.object(cfp, "ProcessPoolExecutor", PPE310):
+            self.assertEqual(bd._pool_map(abs, [-3, 1, -2]), [3, 1, 2])
+            with self.assertRaises(ValueError):
+                bd._pool_map(int, ["1", "x"])
+
+
+class LidarzZeroRecordsTest(unittest.TestCase):
+    """Codex tq557 r2 P2-F: a place whose every cell failed packs nothing (pack() would sign the old blocks again
+    under a fresh manifest) and reports no block; a place with a usable record packs it."""
+
+    def place(self, cells):
+        import build_lidarz as bl
+        import lidarz
+
+        class Pool:
+            def __init__(self, n):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def map(self, fn, jobs):
+                return [{"lkey": "LK", "cells": cells}]
+        d = tempfile.mkdtemp(prefix="lzz-")
+        self.addCleanup(shutil.rmtree, d, True)
+        Path(d, "r").write_bytes(b"rec")
+        for c in cells:
+            if c.get("path"):
+                c["path"] = str(Path(d, "r"))
+        pack = mock.Mock(return_value={(1, 2): 10})
+        a = mock.Mock(procs=1, cache=d, out=d)
+        with mock.patch.object(bl, "us_cells", lambda *b: [(14, 4, 8)]), \
+                mock.patch.object(bl.multiprocessing, "get_context", lambda k: mock.Mock(Pool=Pool)), \
+                mock.patch.object(lidarz, "lkey", lambda: ("LK", b"k")), \
+                mock.patch.object(lidarz, "lkey_doc", lambda: {}), mock.patch.object(bl.bd, "pack", pack), \
+                mock.patch.object(decisions, "block_of", lambda c: (1, 2)), mock.patch("sys.stdout"):
+            st = bl.build_place(a, "p", (0, 0, 1, 1), b"s" * 32)
+        return st, pack
+
+    def test_zero_usable_records_packs_nothing(self):
+        st, pack = self.place([{"cell": (14, 4, 8), "error": "measure faulted"},
+                               {"cell": (14, 4, 9), "key": "k", "path": "x", "error": "inputs read short"}])
+        pack.assert_not_called()
+        self.assertEqual((st["records"], st["blocks"]), (0, {}))
+
+    def test_usable_record_is_packed(self):
+        st, pack = self.place([{"cell": (14, 4, 8), "key": "k", "path": "x"}])
+        pack.assert_called_once()
+        self.assertEqual(st["blocks"], {"1/2": 10})
 
 
 class _PinManifest:

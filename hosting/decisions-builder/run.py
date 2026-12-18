@@ -971,7 +971,9 @@ def warm(env):
     return False
 
 
-def lz_build(a):
+def lz_build(a, made=None):
+    """Each place line built in turn. made (a set) gets every version a place's stats show a block of (Codex tq557
+    r2 P2-F: a place whose every cell failed contributes none)."""
     cache, out, stats = lz_paths()
     lines = place_lines(a.places_file)
     env = clean_env()           # (the decision builds' sanitiser: no R2_* / AWS_* name at all, P2-G)
@@ -1014,6 +1016,8 @@ def lz_build(a):
                 row = dict(row, line=place, commit=(commit() or "")[:12], at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                            cache_gb=round(du_gb(cache), 2), product=PRODUCT[1])
                 row.pop("per_cell", None)
+                if made is not None and row.get("blocks") and row.get("lkey"):
+                    made.add(row["lkey"])
                 fh.write(json.dumps(row, sort_keys=True) + "\n")
                 print(f"[{i}/{len(lines)}] {row.get('place')}: {row.get('cells')} cells, {row.get('records')} "
                       f"records, {len(row.get('blocks', {}))} blocks, {row.get('wall_s')} s wall, lkey "
@@ -1144,10 +1148,13 @@ def main_lidarz(a):
         if a.cmd == "build":
             return lz_build(a)
         before = lz_manifests()
-        rc = lz_build(a)
+        made = set()
+        rc = lz_build(a, made)
         after = lz_manifests()
-        built = [vk for vk in after if after[vk] != before.get(vk)]
-        if not built:       # (a failed warm-up, guard stop or build: never an older local manifest, P2-F)
+        # (a version this run wrote AND contributed a block to: a failed warm-up, guard stop or build, or one whose
+        # every cell failed, never publishes an older local manifest, P2-F)
+        built = [vk for vk in after if after[vk] != before.get(vk) and vk in made]
+        if not built:
             print(f"nothing new built (exit {rc}): no upload", flush=True)
             return rc or 1
         return lz_upload(a, built) or rc

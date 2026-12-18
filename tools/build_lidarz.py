@@ -172,8 +172,12 @@ def build_place(a, name, box, seed):
         with open(c["path"], "rb") as f:
             rec = f.read()
         by_block.setdefault(decisions.block_of(c["cell"]), {})[c["key"]] = (rec, False)
-    sizes = bd.pack(by_block, a.out, vk, vkb, lidarz.lkey_doc(), seed,
-                    {"native": int(fast._ef.VERSION), "tool": TOOL}, store=lidarz.Store, npz=lambda k: False)
+    sizes = {}
+    if by_block:
+        sizes = bd.pack(by_block, a.out, vk, vkb, lidarz.lkey_doc(), seed,
+                        {"native": int(fast._ef.VERSION), "tool": TOOL}, store=lidarz.Store, npz=lambda k: False)
+    else:       # (pack() would sign the version's old blocks again under a fresh manifest: Codex tq557 r2 P2-F)
+        print(f"{name}: no usable record: not packed", flush=True)
     c1 = os.times()
     ok = [c for c in rows if not c.get("error")]
     st = {"place": name, "bbox": list(box), "cells": len(cells), "lkey": vk,

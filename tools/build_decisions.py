@@ -629,19 +629,57 @@ def _ways_worker(args):
             "cip": cip_seen(md)}
 
 
-def _pool_map(fn, jobs):
-    """fn over jobs in fresh spawned processes (one task each: a worker's witness file is its own), results in jobs'
-    order. A worker that dies before its result (killed, a native abort) breaks the pool: JobFailed (exit 5), the
-    other workers ended, the attempt's folder left as it is (Codex tq557 r1 P2-E: Pool.map waited for ever)."""
-    from concurrent.futures import ProcessPoolExecutor
-    from concurrent.futures.process import BrokenProcessPool
-    ex = ProcessPoolExecutor(len(jobs), mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1)
+def _pool_child(conn, fn, job):
+    """One _pool_map job in its own spawned process: ("ok", result) or ("err", exception) sent back."""
     try:
-        return list(ex.map(fn, jobs))
-    except BrokenProcessPool as e:
-        raise JobFailed(f"a worker process died before its result ({e})")
+        out = ("ok", fn(job))
+    except BaseException as e:      # (raised in the parent, as Pool.map would)
+        out = ("err", e)
+    try:
+        conn.send(out)
+    except Exception as e:          # (a result or exception that does not pickle)
+        conn.send(("err", JobFailed(f"a worker's result could not be sent back ({type(e).__name__}: {e})")))
+    conn.close()
+
+
+def _pool_map(fn, jobs):
+    """fn over jobs, each in a fresh spawned process of its own (one task each: a worker's witness file is its own),
+    results in jobs' order; a worker's exception is raised once every worker is done. A worker that dies before its
+    result (killed, a native abort) is JobFailed (exit 5), the other workers ended, the attempt's folder left as it is
+    (Codex tq557 r1 P2-E: Pool.map waited for ever). One Process and Pipe per job, not ProcessPoolExecutor's
+    max_tasks_per_child (Python 3.11; the repo declares 3.10: Codex tq557 r2)."""
+    from multiprocessing.connection import wait
+    ctx = multiprocessing.get_context("spawn")
+    procs, conns = [], []
+    try:
+        for job in jobs:
+            r, w = ctx.Pipe(duplex=False)
+            p = ctx.Process(target=_pool_child, args=(w, fn, job))
+            p.start()
+            w.close()                   # (the child's end: its death is EOF on r)
+            procs.append(p)
+            conns.append(r)
+        got, pending = [None] * len(jobs), dict(zip(conns, range(len(jobs))))
+        while pending:
+            for c in wait(list(pending)):
+                i = pending.pop(c)
+                try:
+                    got[i] = c.recv()
+                except (EOFError, OSError):
+                    procs[i].join(5)
+                    raise JobFailed(f"worker {i} died before its result (exit {procs[i].exitcode})")
+        for kind, val in got:
+            if kind == "err":
+                raise val
+        return [val for _kind, val in got]
     finally:
-        ex.shutdown(wait=True, cancel_futures=True)
+        for p in procs:
+            if p.is_alive():
+                p.terminate()
+        for p in procs:
+            p.join()
+        for c in conns:
+            c.close()
 
 
 def plan_area(cache, cells, procs, work, label, attempt=None, pool_map=None):

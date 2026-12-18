@@ -935,8 +935,12 @@ class LidarzTest(RunBase):
         if any(str(x).endswith("build_lidarz.py") for x in cmd):
             if self.build == "fail":
                 return subprocess.CompletedProcess(cmd, 1, "", "")
-            os.makedirs(os.path.join(self.vroot, "new"), exist_ok=True)
-            Path(self.vroot, "new", "manifest.bnlm").write_bytes(b"new")
+            # ("zero": every cell failed, the old version's manifest written again with no block of this run)
+            vk, blocks = ("old", {}) if self.build == "zero" else ("new", {"1/2": 10})
+            os.makedirs(os.path.join(self.vroot, vk), exist_ok=True)
+            Path(self.vroot, vk, "manifest.bnlm").write_bytes(b"rewritten " + vk.encode())
+            st = cmd[cmd.index("--stats") + 1]
+            Path(st).write_text(json.dumps([{"place": "p", "lkey": vk, "records": len(blocks), "blocks": blocks}]))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return subprocess.CompletedProcess(cmd, 1 if self.build == "nowarm" else 0, "", "")
 
@@ -961,6 +965,14 @@ class LidarzTest(RunBase):
         self.build = "ok"
         self.assertEqual(self.all(), 0, self.out)
         self.assertEqual(self.uploads, [["new"]], "only the version this run wrote")
+
+    def test_zero_usable_records_uploads_nothing_old(self):
+        # (Codex tq557 r2 P2-F: a build whose every cell failed exits 0 and may rewrite an old version's manifest;
+        # a version is uploaded only when this run's stats show a block it contributed)
+        self.build = "zero"
+        self.assertNotEqual(self.all(), 0, self.out)
+        self.assertEqual(self.uploads, [], "the old version is not uploaded again")
+        self.assertIn("no upload", self.out)
 
     def test_lidar_children_have_no_credentials(self):
         # (Codex tq557 r1 P2-G: one sanitiser: every R2_* / AWS_* name, the session, witness and key override)
