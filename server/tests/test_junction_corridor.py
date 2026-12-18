@@ -80,70 +80,37 @@ class JunctionCorridorTest(unittest.TestCase):
             np.testing.assert_allclose(side.z, side0.z, atol=1e-9, err_msg=name)
 
 
-class TrimmedBankTest(unittest.TestCase):
-    """A side road trimmed at its mouth (merge_plan_set) has its bank and widen cut with its line: left as long as the
-    untrimmed line, every later plan in the pack read shifted bank values (2026-11-11)."""
+class WholeSideRoadTest(unittest.TestCase):
+    """A side road joining a higher road keeps its whole plan through merge_plan_set: its line, its solved heights, its
+    bank and widen (#775). Trimmed to the higher road's painted edge, it lost its solved line short of the junction
+    and was blended back across the gap: m1's primary at 1.75 g."""
 
-    def plans(self, reverse=False):
-        main = main_road()
-        y = np.array([0.0, 3.0, 5.0, 8.0, 20.0, 40.0])
-        side = side_road(y, 10.0)
-        side.bank = np.array([0.01, 0.02, 0.03, 0.04, 0.05, 0.06])
-        grading.set_widen(side, np.array([0.5, 0.4, 0.3, 0.2, 0.1, 0.0]))
-        if reverse:
-            q = grading.Plan(side.xy[::-1].copy(), side.z[::-1].copy(), 2, road_half=1.75)
-            q.bank = side.bank[::-1].copy()
-            grading.set_widen(q, side.widen[::-1].copy())
-            side = q
-        far = side_road(np.arange(0.0, 30.0, 5.0) + 100.0, 12.0, x=150.0)
-        far.bank = np.full(len(far.xy), 0.5)
-        main.rank, side.rank, far.rank = grading.grade_rank(TRUNK), grading.grade_rank(TRACK), grading.grade_rank(TRACK)
-        main.rid, side.rid, far.rid = 1, 2, 3
-        return [main, side, far]
-
-    def test_bank_and_widen_follow_the_trimmed_line(self):
-        for reverse in (False, True):
-            ps = self.plans(reverse)
-            n0 = len(ps[1].xy)
-            pack = grading.merge_plan_set(ps)
-            side = ps[1]
-            self.assertLess(len(side.xy), n0, "the side road's mouth trimmed")
-            self.assertEqual(len(side.bank), len(side.xy))
-            self.assertEqual(len(side.widen), len(side.xy))
-            ys = side.xy[:, 1]
-            # (the bank / widen at each vertex where the untrimmed line had it there, interpolated at the new end)
-            np.testing.assert_allclose(side.bank, np.interp(ys, [0, 3, 5, 8, 20, 40], [.01, .02, .03, .04, .05, .06]),
-                                       atol=1e-12, err_msg=f"reverse={reverse}")
-            np.testing.assert_allclose(side.widen, np.interp(ys, [0, 3, 5, 8, 20, 40], [.5, .4, .3, .2, .1, 0]),
-                                       atol=1e-12)
-            pad = side.half + float(np.max(side.widen)) + grading.T_MAX
-            self.assertAlmostEqual(side.bbox[1], float(ys.min()) - pad)
-            # the plan after it reads its own bank in the pack
-            far = pack.rid == 3
-            self.assertTrue(far.any())
-            np.testing.assert_allclose(pack.ba[far], 0.5)
-            np.testing.assert_allclose(pack.bb[far], 0.5)
-
-    def test_the_trimmed_line_keeps_its_own_heights(self):
-        """#379, #321: the trim cuts the side road's plan at the main road's edge and keeps its own (solved) heights on
-        the line left: Vienna's secondary_link under Suedtiroler Platz's rail decks, solved at 0.11 g, was eased from the
-        main road's height at its edge over 20 m, 0.25 m under its solved line, 0.47 g at 80 km/h."""
+    def test_the_side_road_keeps_its_line_heights_bank_and_widen(self):
         for reverse in (False, True):
             y = np.array([0.0, 3.0, 5.0, 8.0, 20.0, 40.0])
-            z = 10.0 + 0.05 * y                                     # (its own line: rising away from the main road)
             side = side_road(y)
-            side.z = z.copy()
+            side.z = 10.0 + 0.05 * y
+            side.bank = np.array([0.01, 0.02, 0.03, 0.04, 0.05, 0.06])
+            grading.set_widen(side, np.array([0.5, 0.4, 0.3, 0.2, 0.1, 0.0]))
             if reverse:
-                side = grading.Plan(side.xy[::-1].copy(), side.z[::-1].copy(), 2, abut=(False, False), road_half=1.75)
+                q = grading.Plan(side.xy[::-1].copy(), side.z[::-1].copy(), 2, abut=(False, False), road_half=1.75)
+                q.bank = side.bank[::-1].copy()
+                grading.set_widen(q, side.widen[::-1].copy())
+                side = q
+            far = side_road(np.arange(0.0, 30.0, 5.0) + 100.0, 12.0, x=150.0)
+            far.bank = np.full(len(far.xy), 0.5)
             main = main_road()
-            main.rank, side.rank = grading.grade_rank(TRUNK), grading.grade_rank(TRACK)
-            main.rid, side.rid = 1, 2
-            n0 = len(side.xy)
-            ps = [main, side]
-            grading.merge_plan_set(ps)
-            side = ps[1]
-            self.assertLess(len(side.xy), n0, "the side road's mouth trimmed")
-            np.testing.assert_allclose(side.z, 10.0 + 0.05 * side.xy[:, 1], atol=1e-9, err_msg=f"reverse={reverse}")
+            main.rank, side.rank, far.rank = grading.grade_rank(TRUNK), grading.grade_rank(TRACK), grading.grade_rank(TRACK)
+            main.rid, side.rid, far.rid = 1, 2, 3
+            xy, z, bank, widen = side.xy.copy(), side.z.copy(), side.bank.copy(), side.widen.copy()
+            ps = [main, side, far]
+            pack = grading.merge_plan_set(ps)
+            got = ps[1]
+            np.testing.assert_array_equal(got.xy, xy, err_msg=f"reverse={reverse}")
+            np.testing.assert_array_equal(got.z, z)
+            np.testing.assert_array_equal(got.bank, bank)
+            np.testing.assert_array_equal(got.widen, widen)
+            np.testing.assert_allclose(pack.ba[pack.rid == 3], 0.5)      # (the plan after it reads its own bank)
 
 
 if __name__ == "__main__":

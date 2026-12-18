@@ -587,7 +587,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             1.0 - smooth((dz - p.wall_cut).max(0.0) / p.rank_height_fade)
         };
         // (past the painted edge only a lower road running beside the higher one eases onto its ground: one leaving it,
-        // a side road's mouth, keeps its own plan, which trim_side_mouths already landed on the edge. Eased onto the
+        // a side road's mouth, keeps its own plan, the solve's line on to the junction. Eased onto the
         // shoulder too, a dirt road's mouth sat flat, then climbed at twice its grade to its plan: 0.9 g at 45 mph
         // where dirt meets asphalt, Discord 2026-11-06)
         // (an unpaved road only: paved side roads over Vienna's lids stepped 1-3 m without the ease, drivability)
