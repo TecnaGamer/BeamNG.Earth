@@ -114,13 +114,17 @@ def canonical(v):
 def vkey_doc(versions):
     """What every shared item's key holds besides the cell and its weekly slices, or None (no versions). The weekly
     datasets' builds are left out (each item's key holds the digest of what it read of them: slice_digest), so a
-    server whose weekly manifests are not known yet, or are a week old, has the builder's vkey all the same."""
+    server whose weekly manifests are not known yet, or are a week old, has the builder's vkey all the same.
+    "slice_rule" (tq557): the native digests' rule (2: w/ records may be the join-free marker), required first, so
+    an older module never makes a doc (a rule-1 vkey) for archives it would misread."""
+    fast.require(SLICE_NATIVE, "decision version keys (DEC_SLICE_RULE)")
     if not isinstance(versions, dict):
         return None
     import plancache
     import revisit
     import roads
-    return {"dec": FORMAT, "plans": plancache.plans_format(), "facts": roads.FACTS_FORMAT,
+    return {"dec": FORMAT, "slice_rule": fast._ef.DEC_SLICE_RULE,
+            "plans": plancache.plans_format(), "facts": roads.FACTS_FORMAT,
             "frames": plancache.FRAMES, "switches": revisit.plans_switches_key(),
             "rings": [RING_PLANS, RING_FACTS], "slices": list(SLICES),
             "versions": json.loads(json.dumps({k: v for k, v in versions.items() if k not in WEEKLY},
@@ -241,7 +245,7 @@ def _node_index(sh, cell, nodes):
     return got[1]
 
 
-def slice_digest(sources, cell, ids, fetch=True):
+def slice_digest(sources, cell, ids, fetch=True, joinfree=False):
     """The digest (32 hex) of what cell's roads (their way ids) read of the weekly rail and lane tags and of the OSM
     road tags, from sources ({"rails": railtags.RailTags or None (off), "lanes": LaneTags or None, "osmtags": the map
     data's osm_tags_source() or None}: the OSM road tags' slice is the cell's whole answer, every tagged highway in it,
@@ -270,19 +274,47 @@ def slice_digest(sources, cell, ids, fetch=True):
         if t is None:
             doc.append((name, None))
             continue
+        if joinfree:
+            doc.append((name, True))
+            continue
         key = mapcells.CellKey(*(int(v) for v in cell))
-        if fetch:
-            sh = t.of_cell(key)
-        else:
-            if t.known() is None:
-                return None
-            shift = key.z - 7
-            with t.lock:
-                sh = t.shards.get((key.x >> shift, key.y >> shift))
+        sh = _routed_shard(t, key, fetch)
         if sh is None:
             return None
         doc.append((name, _shard_slice(sh, cell, ids, name == "lanes")))
-    return fast._ef.dec_slice_digest(doc)
+    return fast._ef.dec_slice_digest(doc, joinfree=joinfree)
+
+
+def _routed_shard(t, key, fetch):
+    """What cell key's join read of weekly dataset t (railtags.Shards), through the route that join used (tq557 route
+    pinning): under a CIP pin the cell's CIP slice when it was read (t.cip_read: mapdata._tags_read's question), else
+    the shard when it is in memory and of the pinned build (a weekly join), else (no join seen) of_cell's order;
+    None when not to be had. fetch False: memory only (the pin as far as known without a read: unknown -> None;
+    neither route in memory -> None); nothing fetched, no build asked."""
+    r, pin = t.cip_pin() if fetch else t.cip_pin(network=False)
+    shift = key.z - 7
+    wk = (key.x >> shift, key.y >> shift) if pin or not fetch else None     # (of_cell's z0-z6 cells: no shift)
+    if not fetch:
+        if r is not None and not pin:
+            return None                 # (CIP on, its pin not known without a read)
+        with t.lock:
+            if not pin:
+                return t.shards.get(wk)
+            if ("cipcell", key.z, key.x, key.y) in t.shards:
+                return t.shards.get(("cip", str(key)))
+            weekly = t.shards.get(wk)
+        return weekly if weekly is not None and t.manifest.built == pin else None
+    route = None
+    if pin:
+        if t.cip_read(key):
+            route = "cip"
+        else:
+            with t.lock:
+                seen = wk in t.shards
+            if seen and t.manifest.built == pin:
+                route = "weekly"        # (joined from the shard: the CIP slice is not what it read)
+    sh, via = t.of_cell_route(key, route)
+    return sh if route is None or via == route else None
 
 
 def dep_digest(slices):
@@ -312,11 +344,6 @@ def weekly_of(md):
     """{"rails", "lanes", "osmtags"} of map data md (slice_digest's sources; tools/build_decisions.py's too)."""
     osm = md.osm_tags_source() if hasattr(md, "osm_tags_source") else None
     return {"rails": getattr(md, "rail_tags", None), "lanes": getattr(md, "lane_tags", None), "osmtags": osm}
-
-
-def _weekly_builds(sources):
-    return tuple(None if t is None else t.known()
-                 for t in (sources.get("rails"), sources.get("lanes"), sources.get("osmtags")))
 
 
 def block_of(cell):
@@ -358,7 +385,7 @@ class Store:
         self._man = {}              # vkey hex -> ({(bx, by): name hash} or None (no manifest), read again after)
         self._mem = OrderedDict()   # (vkey, bx, by) -> (name hash, bytes)
         self._keys = {}             # (vkey, bx, by, hash) -> frozenset of item keys
-        self._slices = {}           # (cell, weekly builds, ids digest) -> slice digest
+        self._slices = {}           # (vkey, block hash, marker cell, OSM build, sources on) -> slice digest
         self._failed = {}           # (vkey, bx, by) -> monotonic time a download failed
         self._man_backoff = {}      # vkey hex -> netfetch.Backoff of its manifest's failed refreshes (monotonic s)
         self._inflight = {}         # (vkey, bx, by) -> Event
@@ -632,28 +659,44 @@ class Store:
         sources = self.sources()
         if sources is None:
             return None
-        builds = _weekly_builds(sources)
+        osm = None
+        if sources.get("osmtags") is not None:
+            # (tq557: the OSM road tags of a mutable source, Layercake's file or none, or of a build not known yet,
+            # never match an item: refused before any memo)
+            t = sources["osmtags"]
+            osm = t.build(network=fetch) if hasattr(t, "build") else t.known()
+            if osm in (None, "layercake", "none"):
+                return None
+        on = tuple(sources.get(n) is not None for n in ("rails", "lanes", "osmtags"))
         ks = self.keys(vk, bx, by, got)
         out = []
         for c in ring(cell, r):
             wk = ways_key(c)
             if wk not in ks:
                 return None
-            mk = (vk, got[0], c, builds)
-            with self._lock:
-                d = self._slices.get(mk)
-            if d is None:
-                try:
-                    ids = json.loads(fast._ef.dec_block_item(got[1], wk))
-                except (ValueError, TypeError):
-                    return None
+            try:
+                ids, marker = fast._ef.dec_ways_parse(fast._ef.dec_block_item(got[1], wk))
+            except (ValueError, TypeError):
+                return None
+            if not marker:
+                # (a list cell: its slice read every time, through its join's route; never memoized)
                 d = slice_digest(sources, c, ids, fetch)
                 if d is None:
                     return None
-                with self._lock:
-                    if len(self._slices) > 4096:
-                        self._slices.clear()
-                    self._slices[mk] = d
+                out.append((c, d))
+                continue
+            mk = (vk, got[0], c, osm, on)       # (a join-free cell: of the immutable OSM build only)
+            with self._lock:
+                d = self._slices.get(mk)
+            if d is None:
+                d = slice_digest(sources, c, [], fetch, joinfree=True)
+                if d is None:
+                    return None
+                if fetch:                       # (fetch False seeds nothing)
+                    with self._lock:
+                        if len(self._slices) > 4096:
+                            self._slices.clear()
+                        self._slices[mk] = d
             out.append((c, d))
         return dep_digest(out)
 

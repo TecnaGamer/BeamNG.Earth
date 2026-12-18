@@ -474,6 +474,26 @@ class _NoTags(tuple):
     """MapData._osm_cell's answer when no source answered (no tags: the roads keep their guesses), marked."""
 
 
+def _json_plain(o):
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, np.generic):
+        return o.item()
+    raise TypeError(type(o).__name__)
+
+
+def osm_join_digest(tags, ways, geom):
+    """The digest (32 hex) of a cell's OSM join inputs (tq557 PLAN-v6 1.2; decisions' "osmtags" slice): tags
+    ({way id: tag dict}) in their order (the join keeps the first of two equal same-name candidates, so the order is
+    read), each tag dict's fields canonical; the extra ways in order; the geometry ({way id: coords}, read by key)
+    sorted by way id. Taken from osmtags.from_tile's answer, before osmtags.join changes the dicts."""
+    doc = {"tags": [[int(w), sorted(t.items())] for w, t in tags.items()],
+           "ways": [{k: w[k] for k in sorted(w)} for w in ways],
+           "geom": sorted([int(w), c] for w, c in geom.items())}
+    b = json.dumps(doc, sort_keys=True, separators=(",", ":"), default=_json_plain, allow_nan=True).encode("utf-8")
+    return hashlib.sha256(b).hexdigest()[:32]
+
+
 class _OsmTagsSource:
     """The run's OSM road tags as decisions' weekly slices read them (MapData.osm_tags_source)."""
 
@@ -482,6 +502,10 @@ class _OsmTagsSource:
 
     def known(self):
         return self.md.osm_tags_build(network=False)
+
+    def build(self, network=True):
+        """The run's OSM road tags build (osm_tags_build: "layercake" / "none" / None are not an immutable build)."""
+        return self.md.osm_tags_build(network=network)
 
     def cell_slice(self, key, fetch=True):
         return self.md.osm_tags_slice(key, fetch)
@@ -1638,17 +1662,7 @@ class MapData:
             tags, ways = osmtags.from_tile(t, bounds)
             geom = osmtags.geometry_from_tile(t, bounds, None)
 
-        def plain(o):
-            if isinstance(o, np.ndarray):
-                return o.tolist()
-            if isinstance(o, np.generic):
-                return o.item()
-            raise TypeError(type(o).__name__)
-        doc = {"tags": sorted([int(w), sorted(t.items())] for w, t in tags.items()),
-               "ways": [{k: w[k] for k in sorted(w)} for w in ways],
-               "geom": sorted([int(w), c] for w, c in geom.items())}
-        b = json.dumps(doc, sort_keys=True, separators=(",", ":"), default=plain, allow_nan=True).encode("utf-8")
-        return hashlib.sha256(b).hexdigest()[:32]
+        return osm_join_digest(tags, ways, geom)
 
     def osm_fuel_path(self, key):
         return os.path.join(self.raw_dir, "osmfuel_cells", f"v{OSM_POI_VERSION}", f"{_key(key)}.json")

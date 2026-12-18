@@ -57,6 +57,15 @@ class FakeShards:
     def known(self):
         return self.built
 
+    def cip_pin(self, network=True):
+        return None, None               # (no CIP: tq557's route pinning reads the shard)
+
+    def cip_read(self, key):
+        return False
+
+    def of_cell_route(self, key, route=None):
+        return self.of_cell(key), "weekly"
+
     def of_cell(self, key):
         self.shards[(key.x >> (key.z - 7), key.y >> (key.z - 7))] = self.sh
         return self.sh
@@ -839,9 +848,18 @@ def p2_order(decisions, name):
             calls.append((self.tag, "known"))
             return self.built
 
-        def of_cell(self, key):
+        def cip_pin(self, network=True):
+            if not network:             # (tq557: fetch=False asks the pin offline, not known())
+                calls.append((self.tag, "cip_pin", False))
+                return ("reader", None) if self.built is None else (None, None)
+            return None, None
+
+        def cip_read(self, key):
+            return False
+
+        def of_cell_route(self, key, route=None):
             calls.append((self.tag, "of_cell", key.z, key.x, key.y))
-            return self.sh
+            return self.sh, "weekly"
 
     class Osm:
         def __init__(self, d):
@@ -973,10 +991,11 @@ P2_ORDER_GOLD = {'all_ok': ([('dedecks', True),
                                'TypeError'),
                  'fetch_false': ([('dedecks', False),
                                   ('osmtags', 14, 4706, 6245, False),
-                                  ('rails', 'known'),
-                                  ('lanes', 'known')],
+                                  ('rails', 'cip_pin', False),
+                                  ('lanes', 'cip_pin', False)],
                                  'c33df23df0a2c51e9064a6a801a7f6ec'),
-                 'fetch_false_unknown': ([('dedecks', False), ('osmtags', 14, 4706, 6245, False), ('rails', 'known')],
+                 'fetch_false_unknown': ([('dedecks', False), ('osmtags', 14, 4706, 6245, False),
+                                                          ('rails', 'cip_pin', False)],
                                          None)}
 
 

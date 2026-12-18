@@ -223,16 +223,21 @@ class Shards:
     CIP_SECTION = None          # the cell section of this dataset's slices ("t:rail", "t:lanes"); None: not in CIP
     CIP_DATA = None             # its name in a CIP build's data builds (cip.WEEKLY: "rails", "lanes")
 
-    def cip_pin(self):
+    def cip_pin(self, network=True):
         """(CIP reader, the dataset build the CIP build pinned) when CIP is on and its build slices this dataset, else
-        (None, None). The pinned build is the one in use, for every cell (its cache keys: versions())."""
+        (None, None). The pinned build is the one in use, for every cell (its cache keys: versions()). network False
+        (decisions' nonfetching questions, tq557): only a build index this process has read (cip.Reader
+        .loaded_data_builds); (reader, None) when CIP is on but its pin is not known without a read (unknown)."""
         if self.CIP_SECTION is None:
             return None, None
         import cip
         r = cip.any_reader()
         if r is None:
             return None, None
-        pin = r.data_builds().get(self.CIP_DATA)
+        builds = r.data_builds() if network else r.loaded_data_builds()
+        if builds is None:
+            return r, None
+        pin = builds.get(self.CIP_DATA)
         return (r, pin) if pin else (None, None)
 
     def known(self):
@@ -326,15 +331,24 @@ class Shards:
         """The shard holding map cell key. CIP on: the cell's slice of it (what a join of the cell reads: its ways'
         tags, its rules, the nodes in the joins' pad, in the shard's order), or, the cell not in the CIP build, the
         shard when the manifest's build is the pinned one (else None: unreachable, joined again later)."""
+        return self.of_cell_route(key)[0]
+
+    def of_cell_route(self, key, route=None):
+        """(of_cell's answer, its route: "cip" (the cell's CIP slice) or "weekly" (the shard)). route (decisions'
+        route pinning, tq557): that route only ("weekly": no CIP slice read, so no CIP mark set; "cip": no shard
+        read); None: of_cell's order, CIP first under a pin."""
         r, pin = self.cip_pin()
         if pin:
-            got = self._cip_slice(r, key)
-            if got is not None:
-                return got
+            if route != "weekly":
+                got = self._cip_slice(r, key)
+                if got is not None or route == "cip":
+                    return got, "cip"
             if self.manifest.build() != pin:
-                return None
+                return None, "weekly"
+        elif route == "cip":
+            return None, "cip"
         shift = key.z - SHARD_ZOOM
-        return self.shard(key.x >> shift, key.y >> shift)
+        return self.shard(key.x >> shift, key.y >> shift), "weekly"
 
     def _cip_slice(self, r, key):
         import cip

@@ -74,23 +74,37 @@ def npz(arrays):
 OFF = {"rails": None, "lanes": None}       # (both weekly datasets off: every slice the same)
 
 
-def publish(root, versions, items, seed=SEED, blocks=None, sources=None, ids=None):
+def publish(root, versions, items, seed=SEED, blocks=None, sources=None, ids=None, markers=(), raw_ways=None):
     """items {(z, x, y) cell: {base key: (bytes, npz)}} into signed blocks (each key with its ring's digest from
-    sources' shards and the cells' way ids, the ring's w/ items) and a manifest under root, as the builder lays them
-    out. Returns the vkey."""
+    sources' shards and the cells' way ids, the ring's w/ items as the builder writes them: dec_ways_record, a cell of
+    markers the join-free marker) and a manifest under root, as the builder lays them out. raw_ways {cell: bytes}: a
+    w/ item's bytes as given (a malformed record). Returns the vkey."""
     sources = OFF if sources is None else sources
     ids = ids or {}
+    raw_ways = raw_ways or {}
     vk, vkb = decisions.vkey(versions)
     by = {}
+
+    def sl(c):
+        if c in markers:
+            return decisions.slice_digest(sources, c, [], joinfree=True)
+        return decisions.slice_digest(sources, c, ids.get(c, []))
+
+    def rec(c):
+        if c in raw_ways:
+            return raw_ways[c]
+        if c in markers:
+            return fast._ef.dec_ways_record(True, [], 0, 0)
+        return fast._ef.dec_ways_record(True, list(ids.get(c, [])), 0, 1)
     for cell, its in items.items():
         for key, (data, is_npz) in its.items():
             r = decisions.RING_PLANS if key.startswith("p/") else decisions.RING_FACTS
             rc = decisions.ring(cell, r)
-            d = decisions.dep_digest([(c, decisions.slice_digest(sources, c, ids.get(c, []))) for c in rc])
+            d = decisions.dep_digest([(c, sl(c)) for c in rc])
             b = by.setdefault(decisions.block_of(cell), {})
             b[f"{key}@{d}"] = (data, is_npz)
             for c in rc:
-                b[decisions.ways_key(c)] = (json.dumps(ids.get(c, [])).encode(), False)
+                b[decisions.ways_key(c)] = (rec(c), False)
     names = {}
     for (bx, bby), its in by.items():
         body = fast._ef.dec_pack_block(decisions.BLOCK_Z, bx, bby, vkb, [(k, v[0], v[1]) for k, v in its.items()], seed)
@@ -200,9 +214,29 @@ class FakeShards:
     def known(self):
         return self.built
 
+    def cip_pin(self, network=True):
+        return None, None               # (no CIP)
+
+    def cip_read(self, key):
+        return False
+
+    def of_cell_route(self, key, route=None):
+        return self.of_cell(key), "weekly"
+
     def of_cell(self, key):
         self.shards[(key.x >> (key.z - 7), key.y >> (key.z - 7))] = self.sh
         return self.sh
+
+
+class CellShards(FakeShards):
+    """A builder's shards: each cell's own (its CIP slice read back, railtags.shard_of_slice)."""
+
+    def __init__(self, by_cell):
+        super().__init__(None)
+        self.by = by_cell
+
+    def of_cell(self, key):
+        return self.by.get((key.z, key.x, key.y))
 
 
 CELL = (14, 4706, 6245)             # (Fells Point)
@@ -473,6 +507,264 @@ class SharedPlansTest(unittest.TestCase):
         self.assertIsNone(roads._facts_baked(f, "ranges", None), "not in the block")
         got = revisit.load(cache, "cellfacts", roads._facts_key(f, "specs", extra))
         self.assertEqual(got[0]["facts.json"], data, "kept under the player's own key")
+
+
+HAVE_RULE2 = getattr(fast._ef, "VERSION", 0) >= decisions.SLICE_NATIVE and hasattr(fast._ef, "DEC_SLICE_RULE")
+PIN = "l-pin"                       # (the lane build the CIP build pinned)
+NEXT = (14, 4707, 6245)             # (CELL's east neighbour: the two facts rings overlap)
+MARK = (14, 4706, 6244)             # (a cell without ways in both rings: its w/ item the join-free marker)
+
+
+class FakeReader:
+    """A CIP reader stand-in: the data builds its build pinned; loaded False: its build index not read yet."""
+
+    def __init__(self, builds, loaded=True):
+        self.builds, self.loaded = builds, loaded
+
+    def data_builds(self):
+        if not self.loaded:
+            raise AssertionError("the build index opened (a network read) by a nonfetching question")
+        return dict(self.builds)
+
+    def loaded_data_builds(self):
+        return dict(self.builds) if self.loaded else None
+
+
+class OsmSrc:
+    """decisions' view of the OSM road tags (mapdata._OsmTagsSource): its build (layercake / none / None: mutable or
+    unknown) and the cell's digest."""
+
+    def __init__(self, build, d="0123456789abcdef0123456789abcdef"):
+        self.b, self.d = build, d
+
+    def known(self):
+        return self.b
+
+    def build(self, network=True):
+        return self.b
+
+    def cell_slice(self, key, fetch=True):
+        return self.d
+
+
+def facts_item(cell):
+    return decisions.facts_key("roads", "specs", [True, False], f"{cell[0]}/{cell[1]}/{cell[2]}")
+
+
+@unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")
+class DepRouteTest(unittest.TestCase):
+    """Slice rule 2 on the client (tq557 PLAN-v6 1.3, 4.5): a w/ record is a list or the join-free marker (anything
+    else: a miss); only a marker cell's digest is memoized; a list cell's slice is read every time through the route
+    its join used (CIP or the weekly shard); fetch=False reads memory only and memoizes nothing; a mutable or unknown
+    OSM source never hits."""
+
+    def setUp(self):
+        import cip
+        import mapcells
+        import railtags
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.shutdown)
+        Handler.root, Handler.hits = os.path.join(self.dir, "cdn"), []
+        env = {decisions.ENV: "on", "BNGE_DECISIONS_URL": f"http://127.0.0.1:{self.srv.server_address[1]}",
+               "BNGE_DECISIONS_PUBKEY": fast._ef.dec_public_key(SEED).hex()}
+        for p in (mock.patch.dict(os.environ, env),):
+            p.start()
+            self.addCleanup(p.stop)
+        self.reader = FakeReader({"lanes": PIN})
+        self.cip, self.cip_reads = {}, []
+
+        def side_json(r, name, key):
+            self.cip_reads.append((key.z, key.x, key.y))
+            return self.cip.get(str(key))
+        for p in (mock.patch.object(cip, "any_reader", lambda: self.reader),
+                  mock.patch.object(cip, "side_json", side_json)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.lt = railtags.LaneTags(None, None)
+        self.lt.built = "l-weekly"          # (the weekly build in use moved past the pin)
+        p = mock.patch.object(self.lt.manifest, "build", side_effect=lambda: self.lt.manifest.built)
+        p.start()
+        self.addCleanup(p.stop)
+        self.ids = {CELL: ["101", "102"]}
+        cells = (set(decisions.ring(CELL, decisions.RING_FACTS)) | set(decisions.ring(NEXT, decisions.RING_FACTS)))
+        builder = {}
+        for c in sorted(cells - {MARK}):
+            sl = railtags.cell_slice(lane_shard(), mapcells.CellKey(*c), self.ids.get(c, []))
+            self.cip[str(mapcells.CellKey(*c))] = sl
+            builder[c] = railtags.shard_of_slice(sl)
+        self.data = json.dumps([{"kind": "x"}]).encode()
+        publish(Handler.root, VERSIONS, {c: {facts_item(c): (self.data, False)} for c in (CELL, NEXT)},
+                sources={"rails": None, "lanes": CellShards(builder)}, ids=self.ids, markers={MARK})
+        self.store = decisions.Store(os.path.join(self.dir, "player"), sources={"rails": None, "lanes": self.lt})
+        self.weekly = (CELL[1] >> 7, CELL[2] >> 7)     # (every cell here in this z7 shard)
+
+    def facts_of(self, cell, store=None, versions=VERSIONS):
+        return (store or self.store).item(versions, cell, facts_item(cell), decisions.RING_FACTS)
+
+    def fetch_block(self, store=None, versions=VERSIONS):
+        vv = decisions.vkey(versions)
+        self.assertIsNotNone((store or self.store).block(vv[0], vv[1], *decisions.block_of(CELL)))
+
+    def test_dep_cip_then_weekly_empty_misses(self):
+        self.assertEqual((self.facts_of(CELL), self.facts_of(NEXT)), (self.data, self.data), "CIP slices: hits")
+        self.lt.shards.clear()              # (the memory shed: the shards and the cells' CIP marks gone)
+        self.cip.clear()                    # (CIP unreachable now)
+        self.lt.built = PIN                 # (the weekly build is the pinned one: its shard is a route) ...
+        self.lt.shards[self.weekly] = {}    # (... cached empty)
+        self.assertEqual((self.facts_of(CELL), self.facts_of(NEXT)), (None, None),
+                         "the content changed: no digest kept from the CIP reads")
+
+    def test_dep_weekly_fetch_false_then_cip_demand(self):
+        self.fetch_block()
+        self.lt.shards[self.weekly] = lane_shard(lanes_101="3")     # (the moved-on weekly build's shard in memory)
+        self.assertFalse(self.store.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+        self.assertEqual(self.store._slices, {}, "fetch=False memoizes nothing")
+        self.assertEqual(self.cip_reads, [], "fetch=False reads no CIP slice")
+        self.assertEqual(self.facts_of(CELL), self.data, "a demand read through CIP: the CIP digest, a hit")
+
+    def test_dep_route_follows_join_route(self):
+        self.lt.built = PIN
+        self.lt.shards[self.weekly] = {}    # (the cell joined from the weekly shard, cached empty: no CIP mark)
+        self.assertIsNone(self.facts_of(CELL), "the weekly route its join used, not CIP's slice")
+        self.assertNotIn(CELL, self.cip_reads)
+        self.assertNotIn(("cipcell",) + CELL, self.lt.shards, "no CIP mark set by the dependency read")
+        self.lt.shards.clear()              # (the layer gone; CIP read first now: the join's route is CIP's)
+        self.assertEqual(self.facts_of(CELL), self.data)
+
+    def test_marker_cell_memo_kept(self):
+        self.assertEqual(self.facts_of(CELL), self.data)
+        self.assertEqual({k[2] for k in self.store._slices}, {MARK}, "only the marker cell memoized")
+        seen = []
+        real = decisions.slice_digest
+
+        def spy(sources, cell, ids, fetch=True, joinfree=False):
+            seen.append(tuple(cell))
+            return real(sources, cell, ids, fetch, joinfree=joinfree)
+        with mock.patch.object(decisions, "slice_digest", spy):
+            self.assertEqual(self.facts_of(CELL), self.data)
+        self.assertNotIn(MARK, seen, "the marker's digest from the memo")
+        self.assertIn(CELL, seen, "a list cell's slice read again")
+
+    def test_has_item_cold_opens_no_manifest(self):
+        self.fetch_block()
+        self.reader.loaded = False          # (CIP on, its build index not read yet: the pin unknown offline)
+        self.assertEqual(self.lt.cip_pin(network=False), (self.reader, None))
+        self.assertFalse(self.store.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+        self.assertEqual(self.store._slices, {})
+
+    def test_reader_loaded_data_builds(self):
+        import types
+
+        import cip
+        r = cip.Reader.__new__(cip.Reader)
+        r._lock, r._arch = threading.Lock(), {}
+        self.assertIsNone(r.loaded_data_builds(), "no archive: unknown")
+        r._arch[cip.ARCHIVE] = types.SimpleNamespace(meta=None)
+        self.assertIsNone(r.loaded_data_builds(), "its index not read: unknown")
+        r._arch[cip.ARCHIVE].meta = {"inputs": {"data": {"lanes": "x"}}}
+        self.assertEqual(r.loaded_data_builds(), {"lanes": "x"})
+        r._arch[cip.ARCHIVE].meta = {}
+        self.assertEqual(r.loaded_data_builds(), {}, "read, nothing pinned: CIP does not slice it")
+
+    def test_marker_ring_hits(self):
+        v = dict(VERSIONS, overture="markers")
+        ring = decisions.ring(CELL, decisions.RING_FACTS)
+        publish(Handler.root, v, {CELL: {facts_item(CELL): (self.data, False)}},
+                markers=set(ring) - {CELL}, ids={CELL: ["101"]})
+        st = decisions.Store(os.path.join(self.dir, "markers"), sources=OFF)
+        self.assertEqual(self.facts_of(CELL, st, v), self.data)
+
+    def test_bad_ways_item_misses(self):
+        for name, raw in (("spaced list", b'["101", "102"]'), ("spaced marker", b'{"noways": true}'),
+                          ("not json", b"\xff"), ("a number", b"5"), ("other dict", b'{"noways":false}')):
+            with self.subTest(name):
+                v = dict(VERSIONS, overture=f"bad-{name}")
+                publish(Handler.root, v, {CELL: {facts_item(CELL): (self.data, False)}}, ids=self.ids,
+                        raw_ways={NEXT: raw})
+                st = decisions.Store(os.path.join(self.dir, f"bad{len(name)}"), sources=OFF)
+                self.assertIsNone(self.facts_of(CELL, st, v))
+        v = dict(VERSIONS, overture="good")
+        publish(Handler.root, v, {CELL: {facts_item(CELL): (self.data, False)}}, ids=self.ids)
+        self.assertEqual(self.facts_of(CELL, decisions.Store(os.path.join(self.dir, "good"), sources=OFF), v),
+                         self.data, "control: the builder's own bytes")
+
+    def test_layercake_client_no_archive_hit(self):
+        v = dict(VERSIONS, overture="osm")
+        publish(Handler.root, v, {CELL: {facts_item(CELL): (self.data, False)}}, ids=self.ids,
+                sources={"rails": None, "lanes": None, "osmtags": OsmSrc("o-build")}, markers={MARK})
+        for build, want in (("o-build", self.data), ("layercake", None), ("none", None), (None, None)):
+            with self.subTest(build):
+                st = decisions.Store(os.path.join(self.dir, f"osm{build}"),
+                                     sources={"rails": None, "lanes": None, "osmtags": OsmSrc(build)})
+                self.assertEqual(self.facts_of(CELL, st, v), want)
+                if want is None:
+                    self.assertEqual(st._slices, {}, "refused before any memo")
+
+
+@unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")
+class SliceRuleKeyTest(unittest.TestCase):
+    def test_slice_rule_in_vkey(self):
+        doc = decisions.vkey_doc(VERSIONS)
+        self.assertEqual(doc["slice_rule"], fast._ef.DEC_SLICE_RULE)
+        self.assertEqual(doc["slice_rule"], 2)
+        self.assertEqual(doc["dec"], 2, "decisions.FORMAT stays 2")
+        old = dict(doc)
+        del old["slice_rule"]
+        self.assertNotEqual(hashlib.sha256(decisions.canonical(old)).hexdigest()[:32], decisions.vkey(VERSIONS)[0],
+                            "a rule-2 archive never mixes with a rule-1 one")
+
+    def test_vkey_doc_requires_native_first(self):
+        import types
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(VERSION=decisions.SLICE_NATIVE - 1)):
+            with self.assertRaises(fast.NativeMissing):
+                decisions.vkey_doc(VERSIONS)
+            with self.assertRaises(fast.NativeMissing):
+                decisions.vkey_doc(None)
+
+
+class OsmDigestTest(unittest.TestCase):
+    """mapdata.osm_join_digest (PLAN-v6 1.2): the tags in their order (the join keeps the first of two equal
+    candidates), each tag set's fields canonical, the extra ways in order, the geometry by way id."""
+
+    def test_osm_digest_follows_tag_order(self):
+        import mapdata
+        import osmtags
+        from test_roads import LAT, LON, M_LAT, M_LON
+        bbox = {"bx0": float(LON - 10 / M_LON), "by0": float(LAT - 5 / M_LAT), "bx1": float(LON + 110 / M_LON),
+                "by1": float(LAT + 5 / M_LAT)}
+
+        def a9():
+            return dict(bbox, name="Main", lanes=6)
+
+        def a10():
+            return dict(bbox, name="Main", lanes=2)
+
+        def joined(tags):
+            f = features([[(0, 0), (100, 0)]], ["primary"])
+            f.attrs["src_record"] = np.array(["r7@1"])
+            f.attrs["name"] = np.array(["Main"])
+            osmtags.join(f, tags)
+            return float(f.attrs["osm_lanes"][0])
+        a, b = {9: a9(), 10: a10()}, {10: a10(), 9: a9()}
+        da, db = mapdata.osm_join_digest(a, [], {}), mapdata.osm_join_digest(b, [], {})
+        la, lb = joined(a), joined(b)
+        self.assertNotEqual(la, lb, "sanity: the join's answer follows the order")
+        self.assertEqual({la, lb}, {6.0, 2.0})
+        self.assertNotEqual(da, db, "so does the digest")
+
+    def test_osm_digest_canonical_where_order_is_not_read(self):
+        import mapdata
+        t1 = {9: {"lanes": 2, "name": "A"}, 4: {"oneway": "yes"}}
+        t2 = {9: {"name": "A", "lanes": 2}, 4: {"oneway": "yes"}}
+        geom = {5: [[1.0, 2.0]], 3: [[0.5, 0.5]]}
+        d = mapdata.osm_join_digest(t1, [{"b": 1, "a": 2}], geom)
+        self.assertEqual(d, mapdata.osm_join_digest(t2, [{"a": 2, "b": 1}], dict(sorted(geom.items()))))
+        self.assertEqual(len(d), 32)
+        self.assertNotEqual(d, mapdata.osm_join_digest(t1, [{"a": 2, "b": 1}, {"c": 3}], geom), "ways count")
+        self.assertNotEqual(d, mapdata.osm_join_digest(t1, [{"b": 1, "a": 2}], {}), "geometry")
 
 
 @unittest.skipUnless(HAVE, f"earthfast {decisions.NATIVE} not built")

@@ -291,6 +291,16 @@ class Reader(bnwt.Reader):
         m = self.manifest()
         return dict(((m or {}).get("inputs") or {}).get("data") or {})
 
+    def loaded_data_builds(self):
+        """data_builds() as far as known without a read (tq557: decisions' nonfetching questions): from the build's
+        index when this process has read it, else None (unknown: nothing opened, resolved or fetched here)."""
+        with self._lock:
+            a = self._arch.get(ARCHIVE)
+        m = None if a is None else a.meta
+        if m is None:
+            return None
+        return dict((m.get("inputs") or {}).get("data") or {})
+
     def _cell_bytes(self, key, kind):
         arch = self.archive().open(kind)
         k = (ZOOM, key.x, key.y)
