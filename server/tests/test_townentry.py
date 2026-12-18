@@ -1269,6 +1269,7 @@ class FaceTest(unittest.TestCase):
         self.assertEqual(entry.shape, (64, 256, 3))
         self.assertFalse(np.array_equal(entry, plain))
         np.testing.assert_array_equal(entry[53, 128], (0, 110, 60))
+        self.assertFalse((entry[:, :, 0].astype(int) - entry[:, :, 1] > 90).any(), "no red slash on entry")
         for x in (40, 128, 215):
             y = round(60 - (x - 3) * 57 / 250)
             self.assertGreater(int(out[y, x, 0]) - int(out[y, x, 1]), 90)
@@ -1277,6 +1278,10 @@ class FaceTest(unittest.TestCase):
         village = commune("Chojnice", 0, -1500, 2000, 1500, east_of(200))._replace(country="PL")
         candidates = signs([road("r")], [village])
         self.assertEqual(len(candidates), 2)
+        entry, exit_ = candidates
+        self.assertEqual((entry[0], exit_[0]), (ts.G_ENTRY, ts.G_EXIT))
+        self.assertEqual(entry[1:4], exit_[1:4])
+        self.assertEqual((exit_[4] - entry[4]) % 360, 180.)
         self.assertAlmostEqual(abs(candidates[0][2]) - 3.5 - ts.PLATES["PL"] / 2, 0.6)
         towns = ts.Towns(None, None)
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(towns, "communes", return_value=[village]), \
@@ -1554,6 +1559,29 @@ class BodyGeometryTest(unittest.TestCase):
             spans = self.spans(lod)
             self.assertTrue(spans)
             self.assertEqual([s for s in spans if s[0] < face_y < s[1]], [], lod)
+
+    def test_polish_posts_and_mounts_stay_below_both_names(self):
+        width, post_x = self.gen.PLATES["pl"]
+        shipped = self.kmh.OUT / "sign_town_body_pl.dae"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.kmh, "OUT", Path(folder)):
+            model = self.gen.write_body("pl", width, post_x)
+            self.assertEqual(model.read_text(encoding="utf8"), shipped.read_text(encoding="utf8"))
+        for lod in self.kmh.SIGN_LODS:
+            with self.subTest(lod=lod.size):
+                mesh = self.gen.build_town_body(lod, width, post_x, bottom_mount=True)
+                triangles = np.array(mesh.pos).reshape(-1, 3)[mesh.tri["metal"]].reshape(-1, 3, 3)
+                below = triangles[:, :, 2].max(axis=1) <= ts.PLATE_Z0
+                # Seen from either direction, only the top and side edges may rise above the posts.
+                for tri in triangles[~below]:
+                    x, y, z = tri.T
+                    self.assertTrue((z == ts.PLATE_Z0 + ts.PLATE_H).all() or
+                                    (x == -width / 2).all() or (x == width / 2).all())
+                    self.assertEqual((min(y), max(y)), (ts.FACE_Y, -ts.FACE_Y))
+                supports = triangles[below].reshape(-1, 3)
+                for centre in (-post_x, post_x):
+                    post = supports[np.abs(supports[:, 0] - centre) < 0.1]
+                    self.assertEqual((min(post[:, 2]), max(post[:, 2])), (0., ts.PLATE_Z0))
+                    self.assertAlmostEqual(min(post[:, 1]), -max(post[:, 1]))
 
 
 if __name__ == "__main__":
