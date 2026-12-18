@@ -935,6 +935,8 @@
   "settings.item.skyMode.note": "Eine Zeitänderung im Pausenmenü schaltet auf Manuell.",
   "settings.item.softDrag.desc": "Experimentell. Wenn das Gelände voraus bei hohem Tempo noch lädt, bremst das Auto sanft (höchstens etwa 4 % pro Sekunde) statt abrupt am Rand. Der Stopp bleibt als letztes Mittel.",
   "settings.item.softDrag.name": "Sanft abbremsen bei Ladeverzug",
+  "settings.item.standalonePaths.desc": "Zeigt kartierte Promenaden, Fuß- und Radwege abseits der Gehwege an Straßen. Ergänzt Laternen auf Abschnitten, die in OpenStreetMap als beleuchtet markiert sind, und kurze Zufahrten, wenn sich der Weg von der Straße zum Haus abschätzen lässt.",
+  "settings.item.standalonePaths.name": "Separate Wege und Hauszufahrten",
   "settings.item.stationBuses.desc": "Zeigt bei aktivem Verkehr einen geparkten Stadtbus am nächstgelegenen Busbahnhof. Das Einblenden kann auf langsameren PCs etwa eine Sekunde stocken. Aus erzeugt keine Busse. Die Änderung greift nach wenigen Sekunden.",
   "settings.item.stationBuses.name": "Busse an Busbahnhöfen",
   "settings.item.stats.desc": "Framezeiten, Reglerbudget, Importe und Löschungen pro Sekunde, Warteschlange, Objekte, sichtbare Sprünge, Fehler und Serverrückstand. Nur für diese Sitzung.",
