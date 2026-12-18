@@ -9,6 +9,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Trucks should have more room under unsigned bridges on through roads. Posted height limits still apply. Bridge approaches and short road sections should meet more smoothly, with fewer sudden drops over another road.
+- Teleporting onto a bridge should no longer drop the car through the road when terrain loads before the deck.
 - Roads with higher posted speeds should have gentler slopes on bridge and tunnel approaches. Lane markings and shoulders should change width more gradually.
 - Short underpasses should no longer cut trenches through the motorway above. Tunnel entrances and bends should have fewer walls, gaps and spikes of terrain across the lanes.
 - Rivers and streams should stay below bridges and roads, except at mapped fords.
