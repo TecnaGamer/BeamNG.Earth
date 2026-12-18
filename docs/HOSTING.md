@@ -630,8 +630,8 @@ hold such a product, and this release ignores every entry written before it: the
 `:iso<n>`), stale generations, terrain blocks and place notes, vegetation cells, RoadZ lidar files
 (`<dem>/iso<n>/...`), session gap decisions and partial EPT reads (`eptparts/<cell>/iso<n>/`: a cell measured whole
 removes only that folder, never a release before's partial reads), run-local plans (`plans/<run>/r10/iso<n>/`) and
-the BeamMP sharing code (`mpshare.plans_code`). Nothing is deleted; old entries age out. What a player should notice
-is the one re-plan of each place visited before (a slower first revisit) and BeamMP plan sharing starting over: plans
+the BeamMP sharing code (`mpshare.plans_code`). The new code deletes none of the old entries (it only removes this epoch's own partial EPT reads); they should age out with the cache's own pruning. What a player should notice
+is the one re-plan of each place visited before (a slower first revisit; in the US it also re-reads the 3DEP lidar nodes of that place, up to about 50 MB a cell, and a failed read falls back to the road inference) and BeamMP plan sharing starting over: plans
 a receiver imported before and upload markers left from before match no new request, and a BeamMP server running the
 share helper (`server/sharehelper.py`) must run the same release's helper as its players, or its stored plans match
 no one. Bumping `ISO_EPOCH` is another one-time re-plan for everyone.
