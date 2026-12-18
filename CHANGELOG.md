@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- In Experimental, turn on Standalone paths and residential driveways to see paths away from roads and short driveways inferred near homes. Walking and cycling routes marked as lit in OpenStreetMap get lamps where mapped lamps are missing. Off by default. Restart the world server to apply. Not yet tested in game.
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**
@@ -17,9 +22,6 @@ level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Ear
 Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.5-beta).
 
 Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and tools/compat_check.py passed all 21 of its checks; driving has not been tested there yet. 0.40.6 was last driven and tested with 1.11.4 (0.40.6.0.312033) and was not run again for this release.
-
-### Added
-- In Experimental, turn on Standalone paths and residential driveways to see paths away from roads and short driveways inferred near homes. Walking and cycling routes marked as lit in OpenStreetMap get lamps where mapped lamps are missing. Off by default. Restart the world server to apply. Not yet tested in game.
 
 ### Changed
 - The game should no longer use the shared road decision archive for anything you drive on: road plans and road facts should now be made on your computer. The archive itself stays switched on in the download settings, but this release takes nothing from it (a teleport may still download some archive data that then goes unused), so the only changes you should notice are the one-time re-plan and the BeamMP sharing restart below; not yet checked on a full first visit in a game.

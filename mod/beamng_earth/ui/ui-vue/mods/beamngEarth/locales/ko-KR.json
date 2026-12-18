@@ -932,6 +932,8 @@
   "settings.item.skyMode.note": "일시 정지 메뉴에서 시간을 바꾸면 수동으로 전환됩니다.",
   "settings.item.softDrag.desc": "실험 기능입니다. 고속 주행 중 앞 지면이 아직 로드 중이면 가장자리에서 바로 멈추는 대신 부드럽게 감속합니다(초당 최대 약 4%). 정지는 최후 수단으로 유지됩니다.",
   "settings.item.softDrag.name": "월드 로드 지연 시 부드럽게 감속",
+  "settings.item.standalonePaths.desc": "도로변 인도와 떨어져 있는 지도상의 산책로, 보행로, 자전거 도로를 표시합니다. OpenStreetMap에서 조명이 있다고 표시된 구간에는 가로등을 추가합니다. 도로에서 주택까지의 경로를 추정할 수 있으면 짧은 진입로도 만듭니다.",
+  "settings.item.standalonePaths.name": "독립된 길과 주택 진입로",
   "settings.item.stationBuses.desc": "교통을 켜면 가장 가까운 버스 터미널에 시내버스 한 대가 주차됩니다. 느린 PC에서는 버스가 나타날 때 게임이 약 1초 멈출 수 있습니다. 끄면 생성되지 않으며 변경은 몇 초 내에 적용됩니다.",
   "settings.item.stationBuses.name": "버스 터미널의 버스",
   "settings.item.stats.desc": "프레임 시간, 제어기 예산, 초당 가져오기·삭제, 대기열, 물체, 팝인, 실패, 서버 밀린 작업을 표시합니다. 현재 세션에만 적용됩니다.",

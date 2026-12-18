@@ -938,6 +938,8 @@
   "settings.item.skyMode.note": "Modifier l’heure dans le menu de pause active le mode Manuel.",
   "settings.item.softDrag.desc": "Expérimental. À grande vitesse, si le sol devant charge encore, le véhicule ralentit progressivement (environ 4 % par seconde au plus). L’arrêt au bord reste le dernier recours.",
   "settings.item.softDrag.name": "Ralentissement progressif si le monde charge en retard",
+  "settings.item.standalonePaths.desc": "Affiche les promenades, chemins piétons et pistes cyclables cartographiés à l’écart des trottoirs. Ajoute des lampadaires sur les tronçons indiqués comme éclairés dans OpenStreetMap et de courtes allées quand on peut estimer le trajet de la rue à la maison.",
+  "settings.item.standalonePaths.name": "Chemins séparés et allées privées",
   "settings.item.stationBuses.desc": "Fait apparaître un bus urbain stationné dans la gare routière la plus proche quand le trafic est actif. Cela peut figer le jeu environ une seconde sur les PC lents. Désactivez pour empêcher son apparition. L'effet prend quelques secondes.",
   "settings.item.stationBuses.name": "Bus aux gares routières",
   "settings.item.stats.desc": "Temps d’image, budget du régulateur, imports et suppressions par seconde, file, objets, apparitions brusques, échecs et tâches en attente côté serveur. Pour la session uniquement.",

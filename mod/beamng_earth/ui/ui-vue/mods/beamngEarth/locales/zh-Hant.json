@@ -932,6 +932,8 @@
   "settings.item.skyMode.note": "在暫停選單中更改時間會切換到手動。",
   "settings.item.softDrag.desc": "實驗功能。高速行駛時，若前方地面仍在載入，車輛會逐漸減速（每秒最多約 4%），在邊緣停車僅作為最後手段。",
   "settings.item.softDrag.name": "世界載入落後時平順減速",
+  "settings.item.standalonePaths.desc": "顯示地圖上與路邊人行道分開的散步道、步行小徑和自行車道。在 OpenStreetMap 中標示有照明的路段加設路燈。若能推測出從街道到住宅的路線，還會加上一小段通往住宅的車道。",
+  "settings.item.standalonePaths.name": "獨立步道和住宅車道",
   "settings.item.stationBuses.desc": "開啟車流後，會在最近的公車轉運站停放一輛市區公車。較慢的電腦生成車輛時可能暫停約一秒。關閉後不再生成。數秒內生效。",
   "settings.item.stationBuses.name": "客運站的公車",
   "settings.item.stats.desc": "顯示影格時間、調節器預算、每秒匯入和刪除、佇列、物件、突現、失敗及伺服器積壓。僅限本次工作階段。",

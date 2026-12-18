@@ -935,6 +935,8 @@
   "settings.item.skyMode.note": "Changing the time in the pause menu switches this to Manual.",
   "settings.item.softDrag.desc": "Experimental. When the ground ahead is still loading at high speed, the car loses a little speed (at most about 4 % a second, ramped in smoothly) instead of being stopped at the edge. The stop stays as the last resort.",
   "settings.item.softDrag.name": "Soft slow-down when the world is behind",
+  "settings.item.standalonePaths.desc": "Draw mapped promenades, footpaths and cycle paths away from roadside sidewalks. Add lamps along sections marked as lit in OpenStreetMap. Fill in short driveways where the route from the street to a house can be inferred.",
+  "settings.item.standalonePaths.name": "Standalone paths and residential driveways",
   "settings.item.stationBuses.desc": "One parked city bus at the bus station nearest you while traffic is on. Spawning it can pause the game for about a second on slower PCs; turn it off to never spawn one. Applies within a few seconds.",
   "settings.item.stationBuses.name": "Buses at bus stations",
   "settings.item.stats.desc": "Frame times, governor budget, imports and deletes per second, queue, objects, pops, failures, server backlog. Session only.",
