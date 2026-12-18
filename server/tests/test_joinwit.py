@@ -7,9 +7,9 @@ what they read (osmtags: the ordered OSM digest taken before osmtags.join; rails
 join read, its route, the shard object and the join-time way ids); a geometry read that raised poisons the innermost
 context. Off: nothing is written, no context opened, no witness on any layer.
 
-The observer and agree() halves of test_cold_observer_gets_witness_through_executor and
-test_geometry_failure_poisons_cell (one observer line, agree() gives no record) are commit 3's
-(tools/build_decisions.py); here: what the decode hands them.
+test_cold_observer_gets_witness_through_executor and test_geometry_failure_poisons_cell also run the builder's halves
+(tools/build_decisions.py): the observer reads the layer's witness and agree() gives the cell one record, or none for
+a poisoned cell.
 
 The real MapData.cell (its own pool) on test_osmtagsjoin's fixture (two weekly OSM tag shard builds, no network); the
 rail and lane tags are railtags' real joins over a fixed in-memory shard (of_cell_route counted)."""
@@ -29,6 +29,7 @@ import numpy as np
 HERE = Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parents[1]), str(HERE.parents[2] / "tools"), str(HERE.parent)]
 import joinwit  # noqa: E402
+import build_decisions as bd  # noqa: E402
 import lanesections  # noqa: E402
 import mapcells  # noqa: E402
 import mapdata  # noqa: E402
@@ -268,6 +269,14 @@ class DecodeTest(Witnessing, unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["parts"], w.parts)
         self.assertTrue(got[0]["good"])
+        # (the observer half: it reads the layer's witness, one record agreed)
+        import fast
+        line = bd.observe(md, tuple(CELL_A))
+        self.assertIsNone(line["reason"])
+        self.assertEqual(bytes.fromhex(line["wb"]), fast._ef.dec_ways_record(True, decisions.ids_of(f), 1, len(f) - 1))
+        recs, why = bd.agree(self.lines() + [line])
+        self.assertEqual((sorted(recs), why), ([str(CELL_A)], {}))
+        self.assertEqual(recs[str(CELL_A)]["parts"], w.parts)
 
     def test_memo_hit_carries_same_witness(self):
         self.witness_on()
@@ -365,6 +374,9 @@ class GeometryPoisonTest(Witnessing, unittest.TestCase):
         w = joinwit.end(a, True)
         self.assertEqual(w.poison, "geometry")
         self.assertEqual(self.lines()[0]["poison"], "geometry")
+        recs, why = bd.agree(self.lines() + [{"cell": w.cell, "role": "observer", "wb": "5b5d", "s": "s",
+                                               "reason": None}])
+        self.assertEqual((recs, why), ({}, {w.cell: "geometry"}), "agree(): no record of a poisoned cell")
         # off: the same read, no line, the join as before
         with mock.patch.object(joinwit, "ON", False):
             g = highway([[(20, 0), (80, 0)]])

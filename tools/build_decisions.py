@@ -51,6 +51,186 @@ TEST_PLACES = {"fells": (39.28, -76.60), "manhattan": (40.76, -73.98), "stelvio"
                "i10": (33.45, -112.72)}
 DEFAULT_KM = 6.0
 
+# --- exit codes (tq557 PLAN-v6 6.1) --------------------------------------------------------------------------------
+EXIT_OK, EXIT_USAGE, EXIT_FAILED, EXIT_DRIFT, EXIT_PUBLISH = 0, 2, 5, 6, 7
+RECOVERY = {
+    EXIT_USAGE: "usage, config or preflight: nothing was touched; fix the command or the config",
+    EXIT_FAILED: "the job (or the verdict, or the disk guard) failed and was not committed: build --run RUN runs a new "
+                 "attempt of that job only (after the disk guard: free space first); items_disagree: a new run",
+    EXIT_DRIFT: "environment, pin or version drift: start a new run",
+    EXIT_PUBLISH: "publish not completed: stale -> build --run RUN (re-assemble onto the new parent), then publish; "
+                  "foreign or ambiguous parent -> stop and investigate by hand",
+}
+
+
+class Usage(Exception):
+    """Exit 2: usage, config or preflight (nothing touched)."""
+
+
+class JobFailed(Exception):
+    """Exit 5: the job failed (not committed)."""
+
+
+class WitnessError(JobFailed):
+    """A worker's witness file missing, unparsable or not whole: the attempt fails."""
+
+
+class ItemsDisagree(JobFailed):
+    """One full key made twice with other bytes."""
+
+
+class Drift(Exception):
+    """Exit 6: environment, pin or version drift."""
+
+
+def canonical(v):
+    """Canonical JSON bytes (sorted keys, no spaces)."""
+    return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def check_config(cfg, need_dem=True):
+    """A run's config ({places_file, km, procs, overture, dem_release, cip: {"mode": "on", "release", "build"} |
+    {"mode": "off"}, expect_vkey, accept}), or Usage."""
+    if not isinstance(cfg, dict):
+        raise Usage("config: not a JSON object")
+    for k in ("overture", "expect_vkey") + (("dem_release",) if need_dem else ()):
+        if not isinstance(cfg.get(k), str) or not cfg[k]:
+            raise Usage(f"config: {k} missing (a string)")
+    cip = cfg.get("cip")
+    if not isinstance(cip, dict) or cip.get("mode") not in ("on", "off"):
+        raise Usage('config: cip must be {"mode": "on", "release", "build"} or {"mode": "off"}')
+    if cip["mode"] == "on" and not all(isinstance(cip.get(k), str) and cip[k] for k in ("release", "build")):
+        raise Usage("config: cip on needs its release and build")
+    return cfg
+
+
+FROZEN_FIRST = ("cip", "mtrelease", "dem", "cdn", "decisions", "mapdata")   # (read the release's env at import)
+
+
+def release_env(cfg, modules=None):
+    """The release's frozen environment (PLAN-v4 5.5, v6 4.2), before any server module that reads it is imported:
+    the player's switches (player_env), the CIP mode and build, the explicit DEM release, the Overture release, the
+    decision archives off. Drift when one of FROZEN_FIRST was imported already. Workers inherit it."""
+    check_config(cfg)
+    mods = sys.modules if modules is None else modules
+    early = sorted(m for m in FROZEN_FIRST if m in mods)
+    if early:
+        raise Drift(f"release_env: {', '.join(early)} imported before the release's environment was set")
+    player_env()
+    cip = cfg["cip"]
+    os.environ["BNE_V2_CIP"] = cip["mode"]
+    if cip["mode"] == "on":
+        os.environ["BNE_V2_CIP_BUILD"] = cip["build"]
+    else:
+        os.environ.pop("BNE_V2_CIP_BUILD", None)
+    os.environ["BNGE_DEM_CDN"] = cfg["dem_release"]
+    os.environ["BNGE_OVERTURE_RELEASE"] = cfg["overture"]
+    os.environ["BNGE_DECISIONS"] = "off"        # (decisions.ENV: the builder never reads an archive)
+
+
+def check_env(cache):
+    """The isolation the job rests on (PLAN-v6 1.4, 4.2), in the job and every worker: revisit on with plans and
+    cell facts skipped (nothing derived reused), the cross-section switch off (not hashed), the decision archives off,
+    no bake packs in the cache. Drift otherwise."""
+    import bakepack
+    import decisions
+    import railtags
+    import revisit
+    if not revisit.ON or not {"plans", "cellfacts"} <= set(revisit.SKIP):
+        raise Drift(f"revisit must be on with plans and cellfacts skipped (ON {revisit.ON}, SKIP "
+                    f"{sorted(revisit.SKIP)})")
+    if railtags.XSEC_ON:
+        raise Drift("railtags.XSEC_ON: the cross sections are not in the slice digest; the release runs without them")
+    if decisions.enabled():
+        raise Drift("the decision archives are on in the builder")
+    if bakepack.packs(cache):
+        raise Drift(f"bake packs in {cache}: their plans would be read")
+
+
+# --- pins (PLAN-v4 5.6) ------------------------------------------------------------------------------------------------
+def make_pins(session, bodies, semantic):
+    """pins.json of a seeded session: {session, semantic: {idents: {ident: sha256(body)}, ...semantic}, fingerprint}.
+    Every decided dataset must have a body (Drift)."""
+    idents = {}
+    for ident, body in sorted(bodies.items()):
+        if not isinstance(body, str):
+            raise Drift(f"pin {ident}: no manifest (a weekly dataset missing)")
+        idents[ident] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    sem = dict(semantic, idents=idents)
+    return {"session": session, "semantic": sem, "fingerprint": hashlib.sha256(canonical(sem)).hexdigest()}
+
+
+def verify_pins(pins, cache):
+    """The run's pinned session as pins.json says (read fresh): the process's session, its _pins.json listing exactly
+    the pinned idents, each entry file strict ({"ident": str, "body": str}, at its own name) with the pinned sha256.
+    Drift otherwise."""
+    import pagesdata
+    sess = pins.get("session")
+    if not isinstance(sess, str) or not os.path.isdir(sess):
+        raise Drift(f"the pinned session {sess!r} is gone")
+    if os.path.abspath(pagesdata.session_dir(cache) or "") != os.path.abspath(sess):
+        raise Drift(f"the process's session is not the pinned one ({sess})")
+    want = pins["semantic"]["idents"]
+    try:
+        with open(os.path.join(sess, pagesdata.PINS_NAME), encoding="utf-8") as fh:
+            listed = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise Drift(f"{pagesdata.PINS_NAME}: {e}")
+    if not isinstance(listed, dict) or listed.get("idents") != sorted(want):
+        raise Drift(f"{pagesdata.PINS_NAME} lists other datasets than the pins")
+    for ident, sha in want.items():
+        try:
+            with open(pagesdata._entry(sess, ident), encoding="utf-8") as fh:
+                got = json.load(fh)
+        except (OSError, ValueError) as e:
+            raise Drift(f"pin {ident}: {e}")
+        if not (isinstance(got, dict) and set(got) == {"ident", "body"} and got["ident"] == ident
+                and isinstance(got["body"], str)):
+            raise Drift(f"pin {ident}: not a pinned entry")
+        if hashlib.sha256(got["body"].encode("utf-8")).hexdigest() != sha:
+            raise Drift(f"pin {ident}: its manifest changed")
+
+
+# --- expand (PLAN-v4 5.2.3) --------------------------------------------------------------------------------------------
+def _block_cells(bx, by):
+    sh = 14 - 12
+    return [[14, x, y] for x in range(bx << sh, (bx + 1) << sh) for y in range(by << sh, (by + 1) << sh)]
+
+
+def expand(lines, km):
+    """The run's jobs from its places lines: [{job_id, name, cells}], cells integer [z, x, y] sorted. "block X,Y"
+    and "@asked:FILE" ("x,y" lines) give a z12 block's 16 z14 cells by integers; every other spec goes through
+    resolve once, here (a job never computes a cell from floats). job_id = "<ordinal:04d>-<sha256(cells)[:12]>"; a
+    second job with an equal cell list is dropped (logged)."""
+    named = []
+    for ln in lines:
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        m = re.match(r"^block\s+(-?\d+)\s*,\s*(-?\d+)$", ln)
+        if m:
+            named.append((ln, _block_cells(int(m[1]), int(m[2]))))
+        elif ln.startswith("@asked:"):
+            with open(ln[7:]) as fh:
+                for a in fh:
+                    if a.strip():
+                        x, y = (int(v) for v in a.split(","))
+                        named.append((f"asked {x},{y}", _block_cells(x, y)))
+        else:
+            import mapcells
+            for name, s, w, n, e in resolve(ln, km):
+                named.append((name, [[c.z, c.x, c.y] for c in mapcells.cells_for_bbox(s, w, n, e, max_cells=200000)]))
+    jobs, seen = [], set()
+    for name, cells in named:
+        cells = sorted(cells)
+        h = hashlib.sha256(canonical(cells)).hexdigest()
+        if h in seen:
+            print(f"expand: {name}: the same cells as an earlier job: dropped", file=sys.stderr)
+            continue
+        seen.add(h)
+        jobs.append({"job_id": f"{len(jobs):04d}-{h[:12]}", "name": name, "cells": cells})
+    return jobs
+
 
 def player_env():
     """os.environ as a default player's launcher gives its server (the build switches), the lidar given time."""
@@ -147,6 +327,7 @@ def _worker(args):
     import plancache
     import roads
     import roadz
+    check_env(cache)                # (Drift raised through the pool: the job exits 6)
     earthd.raise_open_files()
     # (a terrain block process's settings: roads, grading, measured widths, surface, airports, sea, gas stations)
     bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
@@ -174,8 +355,9 @@ def _worker(args):
     start = wait_weekly(md)
     if start is None:
         rec.close()
+        _close_wit()
         return {"error": "the weekly datasets' manifests could not be had", "versions": None, "vkey": None,
-                "doc": None, "cpu_s": time.process_time()}
+                "doc": None, "cpu_s": time.process_time(), "pid": os.getpid(), "start": None, "end": None}
     g, _ = bw._s.anchor(1, lat0, lon0)
     t0 = time.time()
     for done, (z, x, y, _la, _lo) in enumerate(cells, 1):
@@ -201,10 +383,18 @@ def _worker(args):
     v = md.versions()
     vv = decisions.vkey(v)
     out = {"versions": json.loads(json.dumps(v, sort_keys=True)), "vkey": vv[0] if vv else None,
-           "doc": decisions.vkey_doc(v), "cpu_s": time.process_time()}
+           "doc": decisions.vkey_doc(v), "cpu_s": time.process_time(), "pid": os.getpid(), "start": start,
+           "end": weekly_of(v)}
     if weekly_of(v) != start:
         out["error"] = f"a weekly dataset's build changed during the run ({start} -> {weekly_of(v)})"
+    _close_wit()
     return out
+
+
+def _close_wit():
+    """The worker's witness file ended ({"end": n}) at its clean exit (joinwit.close_file; off: nothing)."""
+    import joinwit
+    joinwit.close_file()
 
 
 WEEKLY_WAIT_S = 180.0
@@ -241,53 +431,143 @@ def wait_weekly(md, wait_s=None, sleep=time.sleep):
         sleep(10.0)
 
 
+def _rows(f):
+    """(rail rows, road rows) of a roads layer (its subtype column)."""
+    if f is None or not len(f):
+        return 0, 0
+    sub = f.attrs.get("subtype")
+    rail = sum(1 for v in sub if str(v) == "rail") if sub is not None else 0
+    return rail, len(f) - rail
+
+
+def observe(md, cell):
+    """The observer line of cell (PLAN-v6 4.3): its roads layer read as a demand read, the witness the decode left
+    on it (f.__dict__["_bnge_wit"]; None: no line, the cell stays unread), the final way ids, the w/ record
+    (dec_ways_record: None when not trusted) and the slice digest of the parts the joins read, with the final ids
+    ({cell, role: "observer", wb: hex or None, s, reason}). A source on whose join was skipped (no rows to join):
+    True for a marker, else one of_cell_route lookup (None: reason "slice")."""
+    import decisions
+    import fast
+    import mapcells
+    import mapdata
+    import roadz
+    z, x, y = (int(v) for v in cell)
+    key = mapcells.CellKey(z, x, y)
+    f = md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+    w = f.__dict__.get("_bnge_wit") if f is not None else None
+    if w is None:
+        return None
+    line = {"cell": f"{z}/{x}/{y}", "role": "observer", "wb": None, "s": None, "reason": None}
+    ids = decisions.ids_of(f)
+    if w.poison:
+        line["reason"] = str(w.poison)
+        return line
+    if not (w.good and mapdata._lane_context_whole(f)):
+        line["reason"] = "untrusted"
+        return line
+    have = set(ids)
+    if any(not set(q) <= have for q in w.qids.values()):
+        line["reason"] = "ids"              # (a join read ways the final layer does not hold)
+        return line
+    rail, road = _rows(f)
+    wb = fast._ef.dec_ways_record(True, ids, rail, road)
+    marker = fast._ef.dec_ways_parse(wb)[1]
+    sources = decisions.weekly_of(md)
+    parts = []                              # (slice_digest's order: dedecks, osmtags, rails, lanes)
+    if roadz.de_cell((z, x, y)):
+        import dedom
+        ident = dedom.identity()
+        if ident is None:
+            line["reason"] = "slice"
+            return line
+        parts.append(("dedecks", ident))
+    if "osmtags" in sources:
+        t = sources["osmtags"]
+        if t is None:
+            parts.append(("osmtags", None))
+        else:
+            got = w.parts.get("osmtags")
+            v = got[0] if got is not None else t.cell_slice(key, True)
+            if v is None:
+                line["reason"] = "slice"
+                return line
+            parts.append(("osmtags", v))
+    for name in ("rails", "lanes"):
+        t = sources.get(name)
+        if t is None:
+            parts.append((name, None))
+            continue
+        if marker:
+            parts.append((name, True))
+            continue
+        sh = w.refs.get(name)
+        if sh is None:                      # (on, its join skipped: the shard of_cell's order gives)
+            sh, _via = t.of_cell_route(key)
+            if sh is None:
+                line["reason"] = "slice"
+                return line
+        parts.append((name, decisions._shard_slice(sh, (z, x, y), ids, name == "lanes")))
+    line["wb"] = wb.hex()
+    line["s"] = fast._ef.dec_slice_digest(parts, joinfree=marker)
+    return line
+
+
 def _ways_worker(args):
-    """The way ids and weekly slice digest of each cell of cells (decisions.ids_of / slice_digest), as records
-    {"w": [z, x, y], "ids", "s", "weekly"} in out_jsonl."""
-    cache, cells, out_jsonl, wid = args
+    """The observer (PLAN-v6 4.3) over cells in this fresh process: one line per cell into the witness file
+    (joinwit, BNGE_JOIN_WITNESS = the attempt), the file ended at a clean exit. Returns {pid, start, end, versions}."""
+    cache, cells, wid = args
     import logging
     import blockworker as bw
-    import decisions
     import earthd
-    import mapcells
+    import joinwit
+    check_env(cache)
     earthd.raise_open_files()
     bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     md = bw._s.md
     start = wait_weekly(md)
     if start is None:
-        return {"error": "the weekly datasets' manifests could not be had"}
-    sources = decisions.weekly_of(md)       # (rails, lanes and the OSM road tags: the server's own slices)
-    with open(out_jsonl, "w") as rec:
-        for z, x, y in cells:
-            try:
-                f = md.cell(mapcells.CellKey(z, x, y), layers=("roads",), kind="demand").layers.get("roads")
-                ids = decisions.ids_of(f)
-                d = decisions.slice_digest(sources, (z, x, y), ids)
-            except Exception as ex:          # (no slice: the items whose rings hold it are left out)
-                print(f"ways worker {wid}: cell {z}/{x}/{y}: {type(ex).__name__}: {ex}", flush=True)
-                continue
-            rec.write(json.dumps({"w": [z, x, y], "ids": ids, "s": d, "weekly": start}) + "\n")
-    return {"weekly": start if weekly_of(md.versions()) == start else None}
+        _close_wit()
+        return {"error": "the weekly datasets' manifests could not be had", "pid": os.getpid(), "start": None,
+                "end": None, "versions": None}
+    for c in cells:
+        try:
+            line = observe(md, c)
+        except Exception as ex:          # (no line: the cell is observed again, or its items are left out)
+            print(f"ways worker {wid}: cell {c}: {type(ex).__name__}: {ex}", flush=True)
+            continue
+        if line is not None:
+            joinwit._write(line)
+    v = md.versions()
+    _close_wit()
+    return {"pid": os.getpid(), "start": start, "end": weekly_of(v), "versions": json.loads(json.dumps(v))}
 
 
-def plan_area(cache, cells, procs, work, label):
-    """Plan cells in procs processes (PASSES passes: what was short of something is planned again). Returns
-    ([records], [worker results])."""
+def _pool_map(fn, jobs):
+    """fn over jobs in fresh spawned processes (one task each: a worker's witness file is its own)."""
+    with multiprocessing.get_context("spawn").Pool(len(jobs), maxtasksperchild=1) as pool:
+        return pool.map(fn, jobs, chunksize=1)
+
+
+def plan_area(cache, cells, procs, work, label, attempt=None, pool_map=None):
+    """Plan cells in procs processes (PASSES passes: what was short of something is planned again), each pass a plan
+    run of its own (BNGE_PLAN_RUN = <attempt>_p<pass>). Returns ([records], [worker results], final versions)."""
     import plancache
+    pool_map = pool_map or _pool_map
     os.makedirs(work, exist_ok=True)
     todo, results, jobs = cells, [], []
     t0 = time.time()
+    final = None
     import pagesdata                        # (one build of each weekly dataset in every worker of the build)
     pagesdata.ensure_session(cache)
     for pass_ in range(PASSES):
-        plancache.start_run(cache)          # (a new run: the last run's short plans are not read again)
+        # (a new run: the last run's short plans are not read again; never shared between attempts)
+        plancache.start_run(cache, run_id=f"{attempt}_p{pass_}" if attempt else None)
         pj = [(cache, todo[i::procs], os.path.join(work, f"{label}_p{pass_}w{i}.jsonl"), i) for i in range(procs)]
         pj = [j for j in pj if j[1]]
         for j in pj:
             if os.path.exists(j[2]):
                 os.remove(j[2])
-        with multiprocessing.get_context("spawn").Pool(len(pj)) as pool:
-            got = pool.map(_worker, pj)
+        got = pool_map(_worker, pj)
         results += got
         jobs += pj
         final = final_versions(got)
@@ -300,24 +580,114 @@ def plan_area(cache, cells, procs, work, label):
     return list(_records(jobs)), results, final
 
 
-def ways_area(cache, cells, procs, work, label):
-    """{(z, x, y): (way ids, slice digest or None)} of cells, and the weekly builds they were made with (None when
-    they changed meanwhile or could not be had)."""
-    os.makedirs(work, exist_ok=True)
-    cells = sorted(cells)
-    jobs = [(cache, cells[i::procs], os.path.join(work, f"{label}_ways{i}.jsonl"), i) for i in range(procs)]
-    jobs = [j for j in jobs if j[1]]
-    with multiprocessing.get_context("spawn").Pool(len(jobs)) as pool:
-        res = pool.map(_ways_worker, jobs)
-    weekly = {json.dumps(r.get("weekly"), sort_keys=True) for r in res}
-    out = {}
-    for j in jobs:
-        if os.path.exists(j[2]):
-            with open(j[2]) as f:
-                for ln in f:
-                    r = json.loads(ln)
-                    out[tuple(r["w"])] = (r["ids"], r["s"])
-    return out, (json.loads(weekly.pop()) if len(weekly) == 1 else None)
+def ways_area(cache, cells, procs, att, pool_map=None):
+    """The observer over cells (sorted) in procs fresh processes; a cell without an observer line is observed again
+    in a new pool, up to PASSES. The lines are in the attempt's witness files; returns the workers' results."""
+    pool_map = pool_map or _pool_map
+    todo, results = sorted(tuple(c) for c in cells), []
+    for _ in range(PASSES):
+        jobs = [(cache, todo[i::procs], i) for i in range(procs)]
+        jobs = [j for j in jobs if j[1]]
+        results += pool_map(_ways_worker, jobs)
+        seen = {ln["cell"] for ln in read_wit(att, [r["pid"] for r in results]) if ln.get("role") == "observer"}
+        todo = [c for c in todo if "/".join(str(v) for v in c) not in seen]
+        if not todo:
+            break
+    return results
+
+
+# --- the witness files and agreement (PLAN-v6 4.4, 1.5) ------------------------------------------------------------
+def read_wit(att, pids):
+    """Every line of every witness file of the attempt (<att>/wit/<pid>.jsonl), the end lines left out. WitnessError
+    (the attempt fails) when a started worker's file is missing, a line does not parse, or a file (each of its
+    segments: one per task of a process) does not end with {"end": <its lines>}. No worker: an error too."""
+    if not pids:
+        raise WitnessError("no worker's witness: empty evidence is never agreement")
+    d = os.path.join(att, "wit")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".jsonl"))
+    except OSError:
+        names = []
+    missing = sorted({str(p) for p in pids} - {n[:-6] for n in names})
+    if missing:
+        raise WitnessError(f"witness files missing: workers {', '.join(missing)}")
+    out = []
+    for n in names:
+        try:
+            with open(os.path.join(d, n), "rb") as fh:
+                text = fh.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise WitnessError(f"{n}: {e}")
+        if not text.endswith("\n"):
+            raise WitnessError(f"{n}: not whole (its last line cut)")
+        count, closed = 0, False
+        for ln in text.splitlines():
+            try:
+                doc = json.loads(ln)
+            except ValueError:
+                raise WitnessError(f"{n}: a line that does not parse")
+            if not isinstance(doc, dict):
+                raise WitnessError(f"{n}: a line that is not an object")
+            if set(doc) == {"end"}:
+                if doc["end"] != count:
+                    raise WitnessError(f"{n}: {count} lines, its end line says {doc['end']}")
+                count, closed = 0, True
+                continue
+            if not isinstance(doc.get("cell"), str):
+                raise WitnessError(f"{n}: a line without its cell")
+            out.append(doc)
+            count, closed = count + 1, False
+        if not closed:
+            raise WitnessError(f"{n}: no end line (the worker did not exit cleanly)")
+    return out
+
+
+def agree(lines):
+    """({cell: {"wb", "s", "parts"}}, {cell: why not}) of witness lines (PLAN-v6 4.4): a cell has a record iff no
+    line of it is poisoned, exactly one distinct observer (wb, s) with no reason, and every good decode /
+    lane_context line gives each part name one [value, via]. Lines not good are otherwise ignored. Why not: the
+    poison, the observer's reason, "unread" (no observer line) or "disagree"."""
+    by = {}
+    for ln in lines:
+        by.setdefault(ln["cell"], []).append(ln)
+    recs, why = {}, {}
+    for cell in sorted(by):
+        ls = by[cell]
+        poison = sorted({str(ln["poison"]) for ln in ls if ln.get("poison")})
+        if poison:
+            why[cell] = poison[0]
+            continue
+        obs = [ln for ln in ls if ln.get("role") == "observer"]
+        if not obs:
+            why[cell] = "unread"
+            continue
+        reasons = sorted({str(ln["reason"]) for ln in obs if ln.get("reason")})
+        if reasons:
+            why[cell] = reasons[0]
+            continue
+        got = {(ln.get("wb"), ln.get("s")) for ln in obs}
+        if len(got) != 1 or None in next(iter(got)):
+            why[cell] = "disagree"
+            continue
+        parts, ok = {}, True
+        for ln in ls:
+            if ln.get("role") not in ("decode", "lane_context") or ln.get("good") is not True:
+                continue
+            for name, v in (ln.get("parts") or {}).items():
+                if name in parts and parts[name] != v:
+                    ok = False
+                parts.setdefault(name, v)
+        if not ok:
+            why[cell] = "disagree"
+            continue
+        wb, s = next(iter(got))
+        recs[cell] = {"wb": wb, "s": s, "parts": dict(sorted(parts.items()))}
+    return recs, why
+
+
+def ways_of(records):
+    """{(z, x, y): (w/ bytes, slice digest)} of agree()'s records."""
+    return {tuple(int(v) for v in c.split("/")): (bytes.fromhex(r["wb"]), r["s"]) for c, r in records.items()}
 
 
 def final_versions(results):
@@ -353,30 +723,44 @@ def _records(jobs):
 
 
 # --- packing -------------------------------------------------------------------------------------------------------
-def block_items(records, ways, final, place):
-    """{(bx, by): {item key: (bytes, npz)}} of the records made with the final versions for cells of place (a set of
-    (z, x, y)), each key with its ring's digest (decisions.dep_digest of the ways' slice digests), and each block's
-    ring cells' way ids (w/...). An item whose ring has a cell without a slice is left out (players plan it)."""
+def block_items(records, ways, final, place, why=None, meta=None):
+    """({(bx, by): {item key: (bytes, npz)}}, [findings]) of the records made with the final versions for cells of
+    place (a set of (z, x, y)), each key with its ring's digest (decisions.dep_digest of the ways' slice digests,
+    ways {(z, x, y): (w/ bytes, slice digest)}), and each block's ring cells' w/ records. An item whose ring has a
+    cell without a record is left out (players plan it): a ring_missing finding with the cells and why (why: agree's).
+    The same full key made again with other bytes: ItemsDisagree. meta: {full key: (cell, ring)} filled."""
     import decisions
-    by_block = {}
+    by_block, missing = {}, []
+    why = why or {}
 
     def dep(cell, r):
-        sl = []
+        sl, gone = [], []
         for c in decisions.ring(cell, r):
-            w = ways.get(c)
+            w = ways.get(tuple(c))
             if w is None or w[1] is None:
-                return None, None
+                cs = "/".join(str(v) for v in c)
+                gone.append([cs, why.get(cs, "unread")])
+                continue
             sl.append((c, w[1]))
+        if gone:
+            return None, gone
         return decisions.dep_digest(sl), [c for c, _ in sl]
 
     def add(cell, key, data, is_npz, r):
         d, ring_cells = dep(cell, r)
         if d is None:
+            missing.append({"category": "ring_missing", "key": key, "cells": ring_cells})
             return
         items = by_block.setdefault(decisions.block_of(cell), {})
-        items[f"{key}@{d}"] = (data, is_npz)
+        full = f"{key}@{d}"
+        had = items.get(full)
+        if had is not None and had[0] != data:
+            raise ItemsDisagree(f"items_disagree: {full} made twice with other bytes")
+        items[full] = (data, is_npz)
+        if meta is not None:
+            meta[full] = (tuple(cell), r)
         for c in ring_cells:
-            items[decisions.ways_key(c)] = (json.dumps(ways[c][0], separators=(",", ":")).encode("utf-8"), False)
+            items[decisions.ways_key(c)] = (ways[tuple(c)][0], False)
     for r in records:
         if "plans" in r:
             cell = tuple(r["plans"])
@@ -386,6 +770,8 @@ def block_items(records, ways, final, place):
                 with open(r["path"], "rb") as f:
                     data = f.read()
             except OSError:
+                missing.append({"category": "plan_unreadable", "key": decisions.plans_key(r["sig"], cell),
+                                "cells": []})
                 continue
             add(cell, decisions.plans_key(r["sig"], cell), data, True, decisions.RING_PLANS)
         elif "facts" in r:
@@ -394,7 +780,26 @@ def block_items(records, ways, final, place):
                 continue
             add(cell, decisions.facts_key(r["layer"], r["facts"], r["extra"], r["cell"]), r["data"].encode("utf-8"),
                 False, decisions.RING_FACTS)
-    return by_block
+    return by_block, missing
+
+
+def pack_job(by_block, out, vkey_bytes, seed):
+    """A job's blocks (only its own items; the merge is assemble's) as <out>/12/<bx>/<by>.<h>.bngd, signed.
+    Returns {"bx/by": [full keys]}."""
+    import decisions
+    keys = {}
+    for (bx, by), items in sorted(by_block.items()):
+        body = fast_ef().dec_pack_block(decisions.BLOCK_Z, bx, by, vkey_bytes,
+                                        [(k, v[0], v[1]) for k, v in sorted(items.items())], seed)
+        h = hashlib.sha256(body).hexdigest()[:decisions.HASH_HEX]
+        decisions._write(os.path.join(out, str(decisions.BLOCK_Z), str(bx), f"{by}.{h}.{decisions.Store.EXT}"), body)
+        keys[f"{bx}/{by}"] = sorted(items)
+    return keys
+
+
+def fast_ef():
+    import fast
+    return fast._ef
 
 
 def _index(root):
@@ -466,9 +871,239 @@ def read_seed(path):
     return s
 
 
-def main():
+def _load_json(path, what):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as e:
+        raise Usage(f"{what} ({path}): {e}")
+
+
+def write_atomic(path, body):
+    """body (bytes) at path by tmp + fsync + rename + fsync of the folder."""
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "wb") as fh:
+        fh.write(body)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _commit():
+    import subprocess
+    try:
+        return subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=30).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def cmd_expand(a):
+    """inventory.json of the run (PLAN-v6 6.2.3): its jobs from places.txt, by integers."""
+    run = a.run
+    cfg = check_config(_load_json(os.path.join(run, "config.json"), "config"))
+    pins = _load_json(os.path.join(run, "pins.json"), "pins")
+    if os.path.exists(os.path.join(run, "inventory.json")):
+        raise Usage("the run has an inventory already (written once)")
+    try:
+        with open(os.path.join(run, "places.txt"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError as e:
+        raise Usage(f"places.txt: {e}")
+    jobs = expand(lines, float(cfg.get("km", DEFAULT_KM)))
+    if not jobs:
+        raise Usage("no job: places.txt names no cells")
+    import fast
+    inv = {"run_id": os.path.basename(os.path.abspath(run)), "created": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                                                      time.gmtime()),
+           "commit": _commit(), "native": int(getattr(fast._ef, "VERSION", 0)), "expect_vkey": cfg["expect_vkey"],
+           "base_manifest_sha256": a.base, "fingerprint": pins["fingerprint"], "jobs": jobs}
+    write_atomic(os.path.join(run, "inventory.json"), canonical(inv))
+    print(f"{len(jobs)} jobs, {sum(len(j['cells']) for j in jobs)} cells", flush=True)
+    return EXIT_OK
+
+
+def _md(cache):
+    import logging
+    import blockworker as bw
+    import earthd
+    earthd.raise_open_files()
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
+    return bw._s.md
+
+
+def cmd_pins(a):
+    """pins.json of the run (PLAN-v4 5.6): a discovery session decides every weekly dataset, a pinned session holds
+    exactly those builds (its folder in pins.json; run.py passes it to every job), the semantic pins fingerprinted."""
+    import shutil
+    run = a.run
+    cfg = _load_json(os.path.join(run, "config.json"), "config")
+    release_env(cfg)
+    import decisions
+    import pagesdata
+    check_env(a.cache)
+    first = pagesdata.start_session(a.cache)
+    md = _md(a.cache)
+    if wait_weekly(md) is None:
+        raise Drift("the weekly datasets' manifests could not be had")
+    osm = md.osm_tags_build() if hasattr(md, "osm_tags_build") else None
+    if osm in (None, "layercake", "none"):
+        raise Drift(f"the OSM road tags' build is {osm!r}, not a shard build")
+    entries = pagesdata.session_entries(a.cache)
+    vers = md.versions()
+    vk = decisions.vkey(vers)
+    if not vk or vk[0] != cfg["expect_vkey"]:
+        raise Drift(f"the vkey is {vk[0] if vk else None}, the config expects {cfg['expect_vkey']}")
+    dem = {"release": cfg["dem_release"]}
+    try:
+        import dem as demmod
+        dem["source_id"] = demmod.source_cache_id()
+    except (ImportError, AttributeError):
+        dem["source_id"] = None
+    semantic = {"cip": cfg["cip"], "overture": cfg["overture"], "dem": dem, "weekly_expect": weekly_of(vers),
+                "expect_vkey": cfg["expect_vkey"]}
+    pins = make_pins(None, entries, semantic)          # (Drift before any session is seeded: a dataset missing)
+    sess = pagesdata.seed_session(a.cache, entries)
+    if os.path.abspath(first) != os.path.abspath(sess):
+        shutil.rmtree(first, ignore_errors=True)
+    if pagesdata.session_dir(a.cache) != sess or not os.path.exists(os.path.join(sess, pagesdata.PINS_NAME)):
+        raise Drift("the pinned session is not the process's")
+    pins["session"] = sess
+    verify_pins(pins, a.cache)
+    write_atomic(os.path.join(run, "pins.json"), canonical(pins))
+    print(json.dumps({"session": sess, "fingerprint": pins["fingerprint"]}), flush=True)
+    return EXIT_OK
+
+
+def cmd_probe(a):
+    """The DEM bootstrap (PLAN-v4 5.5), one step per process: a config without dem_release: the release cdn picks
+    now is printed (step a); with it: the release env, the map data's versions and the vkey printed (step b)."""
+    cfg = check_config(_load_json(a.config, "config"), need_dem=False)
+    if not cfg.get("dem_release"):
+        import cdn
+        import netfetch
+        print(json.dumps({"dem_release": cdn.dem_release(netfetch.Fetcher(), a.cache) or "off"}), flush=True)
+        return EXIT_OK
+    release_env(cfg)
+    import decisions
+    check_env(a.cache)
+    md = _md(a.cache)
+    if wait_weekly(md) is None:
+        raise Drift("the weekly datasets' manifests could not be had")
+    vk = decisions.vkey(md.versions())
+    print(json.dumps({"vkey": vk[0] if vk else None, "expect_vkey": cfg["expect_vkey"]}), flush=True)
+    return EXIT_OK if vk and vk[0] == cfg["expect_vkey"] else EXIT_DRIFT
+
+
+def _check_workers(results, expect_vkey, weekly_expect):
+    for r in results:
+        for k in ("start", "end"):
+            if not _same(r.get(k), weekly_expect):
+                raise Drift(f"a worker's weekly builds ({k}) {r.get(k)} are not the pinned {weekly_expect}")
+        if r.get("vkey") not in (None, expect_vkey):
+            raise Drift(f"a worker's vkey {r.get('vkey')} is not {expect_vkey}")
+    errs = sorted({r["error"] for r in results if r.get("error")})
+    if errs:
+        raise JobFailed(f"workers failed: {errs}")
+
+
+def cmd_job(a):
+    """One job of a run (PLAN-v6 6.2.4): plan its cells, observe every ring cell, agree, pack its own blocks, check
+    every item's dep against its records, write job.json last. 0 / 5 (failed) / 6 (drift); run.py commits it."""
+    import decisions
+    run, out = a.run, os.path.abspath(a.out)
+    t0 = time.time()
+    cfg = check_config(_load_json(os.path.join(run, "config.json"), "config"))
+    inv = _load_json(os.path.join(run, "inventory.json"), "inventory")
+    pins = _load_json(os.path.join(run, "pins.json"), "pins")
+    job = next((j for j in inv.get("jobs", ()) if j.get("job_id") == a.job_id), None)
+    if job is None:
+        raise Usage(f"job {a.job_id} is not in the run's inventory")
+    if os.path.exists(os.path.join(out, "job.json")):
+        raise Usage(f"{out}: an attempt folder is never reused")
+    env = os.environ.get("BNGE_JOIN_WITNESS")
+    if env and os.path.abspath(env) != out:
+        raise Usage(f"BNGE_JOIN_WITNESS is {env}, not the attempt {out}")
+    os.environ["BNGE_JOIN_WITNESS"] = out
+    release_env(cfg)
+    import fast
+    import mapcells
+    fast.require(decisions.SLICE_NATIVE, "decision archives (slice rule 2)")
+    check_env(a.cache)
+    verify_pins(pins, a.cache)
+    expect = cfg["expect_vkey"]
+    if inv.get("expect_vkey") != expect or inv.get("fingerprint") != pins.get("fingerprint"):
+        raise Drift("the inventory's vkey or fingerprint is not the config's / pins'")
+    weekly_expect = pins["semantic"]["weekly_expect"]
+    seed = read_seed(a.key)
+    cells = [tuple(int(v) for v in c) for c in job["cells"]]
+    procs = max(1, min(int(cfg.get("procs", 4)), len(cells)))
+    attempt = os.path.basename(out)
+    cc = [(z, x, y, *mapcells.CellKey(z, x, y).center()) for z, x, y in cells]
+    recs, results, final = plan_area(a.cache, cc, procs, out, "plan", attempt=attempt)
+    _check_workers(results, expect, weekly_expect)
+    if final is None:
+        raise JobFailed("the last pass's workers did not agree on the map data's versions")
+    vv = decisions.vkey(final)
+    if not vv or vv[0] != expect:
+        raise Drift(f"the job's vkey {vv[0] if vv else None} is not {expect}")
+    if not _same(weekly_of(final), weekly_expect):
+        raise Drift(f"the final weekly builds {weekly_of(final)} are not the pinned {weekly_expect}")
+    place = set(cells)
+    need = set()
+    for c in place:
+        need.update(tuple(r) for r in decisions.ring(c, decisions.RING_PLANS))
+    wres = ways_area(a.cache, sorted(need), max(1, min(procs, len(need))), out)
+    _check_workers(wres, expect, weekly_expect)
+    agreed, why = agree(read_wit(out, [r["pid"] for r in results + wres]))
+    meta = {}
+    by_block, drops = block_items(recs, ways_of(agreed), final, place, why, meta)
+    keys = pack_job(by_block, out, vv[1], seed)
+    records = {c: {"wb": hashlib.sha256(bytes.fromhex(r["wb"])).hexdigest(), "s": r["s"], "parts": r["parts"]}
+               for c, r in sorted(agreed.items())}
+    for full, (cell, r) in sorted(meta.items()):      # (every item's dep again, from the records job.json keeps)
+        sl = [(c, records["/".join(str(v) for v in c)]["s"]) for c in decisions.ring(cell, r)]
+        if f"{decisions.base_key(full)}@{decisions.dep_digest(sl)}" != full:
+            raise JobFailed(f"{full}: its dep is not its records'")
+    doc = {"job_id": job["job_id"], "attempt": attempt, "cells_sha256": hashlib.sha256(canonical(
+        sorted([list(c) for c in cells]))).hexdigest(), "vkey": expect, "fingerprint": pins["fingerprint"],
+        "versions": final, "keys": keys, "records": records, "made": len(meta), "drops": drops,
+        "stats": {"cells": len(cells), "ring_cells": len(need), "records": len(records),
+                  "why": {k: sum(1 for v in why.values() if v == k) for k in sorted(set(why.values()))},
+                  "wall_s": round(time.time() - t0, 1),
+                  "cpu_s": round(sum(r.get("cpu_s", 0.0) for r in results), 1)}}
+    write_atomic(os.path.join(out, "job.json"), canonical(doc))
+    print(json.dumps({"job": job["job_id"], "made": len(meta), "drops": len(drops)}), flush=True)
+    return EXIT_OK
+
+
+COMMANDS = {"expand": cmd_expand, "pins": cmd_pins, "probe": cmd_probe, "job": cmd_job}
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("expand", "pins", "probe", "job"):
+        c = sub.add_parser(name)
+        if name == "probe":
+            c.add_argument("--config", required=True)
+        else:
+            c.add_argument("--run", required=True, help="the run folder (config.json, places.txt, pins.json, ...)")
+        if name != "expand":
+            c.add_argument("--cache", required=True, help="the builder's own cache folder")
+        if name == "expand":
+            c.add_argument("--base", default=None, help="the remote manifest's sha256 when the run was made")
+        if name == "job":
+            c.add_argument("--job-id", required=True)
+            c.add_argument("--out", required=True, help="this attempt's folder (BNGE_JOIN_WITNESS; never reused)")
+            c.add_argument("--key", required=True, help="the signing key's 32-byte seed (hex) file")
     b = sub.add_parser("build")
     b.add_argument("--places", required=True)
     b.add_argument("--km", type=float, default=DEFAULT_KM, help="side of each place's square (km)")
@@ -482,7 +1117,18 @@ def main():
     p.add_argument("--km", type=float, default=DEFAULT_KM)
     k = sub.add_parser("make-test-key")
     k.add_argument("path")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.cmd in COMMANDS:
+        try:
+            return int(COMMANDS[a.cmd](a) or 0)
+        except Usage as e:
+            code, msg = EXIT_USAGE, e
+        except JobFailed as e:
+            code, msg = EXIT_FAILED, e
+        except Drift as e:
+            code, msg = EXIT_DRIFT, e
+        print(f"{a.cmd}: {msg}\n  next: {RECOVERY[code]}", file=sys.stderr, flush=True)
+        return code
     if a.cmd == "make-test-key":
         seed = os.urandom(32)
         fd = os.open(a.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -490,7 +1136,7 @@ def main():
             f.write(seed.hex() + "\n")
         import fast
         print(fast._ef.dec_public_key(seed).hex())
-        return
+        return 0
     import mapcells
     places = resolve(a.places, a.km)
     if a.cmd == "places":
@@ -501,11 +1147,14 @@ def main():
         print(json.dumps({"places": len(places), "km2": km2, "z14_cells": len(cells),
                           "z12_blocks": len({(c.x >> 2, c.y >> 2) for c in cells}),
                           "first": [p[0] for p in places[:10]]}))
-        return
+        return 0
     player_env()
+    # (every run its own witness folder, set before the map data's modules are imported; the workers inherit it)
+    run_tag = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{os.getpid()}"
+    os.environ["BNGE_JOIN_WITNESS"] = os.path.join(os.path.abspath(a.cache), "dec_work", f"wit.{run_tag}")
     import fast
     import decisions
-    fast.require(decisions.NATIVE, "decision archives")
+    fast.require(decisions.SLICE_NATIVE, "decision archives")
     seed = read_seed(a.key)
     os.makedirs(a.cache, exist_ok=True)
     # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
@@ -531,7 +1180,10 @@ def main():
         cells = [(c.z, c.x, c.y, *c.center()) for c in keys]
         label = re.sub(r"[^A-Za-z0-9]+", "_", name)[:40]
         t0, c0 = time.time(), os.times()
-        recs, results, final = plan_area(a.cache, cells, min(a.procs, len(cells)), work, label)
+        att = os.path.join(work, f"{label}.{run_tag}")
+        os.environ["BNGE_JOIN_WITNESS"] = att       # (this place's workers' witness files: spawned after this)
+        recs, results, final = plan_area(a.cache, cells, min(a.procs, len(cells)), att, label,
+                                         attempt=f"{label}.{run_tag}")
         errs = sorted({r["error"] for r in results if r.get("error")})
         if final is None or errs:
             print(f"{name}: the last pass's workers did not agree on the map data's versions or failed ({errs}): "
@@ -544,12 +1196,19 @@ def main():
         need = set()
         for c in place:
             need.update(decisions.ring(c, decisions.RING_PLANS))
-        ways, weekly = ways_area(a.cache, need, min(a.procs, len(need)), work, label)
+        wres = ways_area(a.cache, need, min(a.procs, len(need)), att)
+        weekly = {json.dumps(r.get(k), sort_keys=True) for r in wres for k in ("start", "end")}
+        weekly = json.loads(weekly.pop()) if len(weekly) == 1 else None
         if weekly != weekly_of(final):
             print(f"{name}: the weekly slices were made with other builds ({weekly}) than the plans "
                   f"({weekly_of(final)}): not packed", flush=True)
             continue
-        by_block = block_items(recs, ways, final, place)
+        try:
+            agreed, why = agree(read_wit(att, [r["pid"] for r in results + wres]))
+            by_block, missing = block_items(recs, ways_of(agreed), final, place, why)
+        except JobFailed as e:
+            print(f"{name}: {e}: not packed", flush=True)
+            continue
         sizes = pack(by_block, a.out, vk, vkb, doc, seed, {"native": int(fast._ef.VERSION),
                                                             "tool": "build_decisions 2"})
         c1 = os.times()
@@ -564,7 +1223,8 @@ def main():
     if a.stats:
         with open(a.stats, "w") as f:
             json.dump(stats, f, indent=1)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
