@@ -143,6 +143,20 @@ class CarParkTest(unittest.TestCase):
                                                        (roads.CAR_PARK_HEADROOM_M, 50, 60),
                                                        (roads.CAR_PARK_HEADROOM_M, 70, 90)])
 
+    def test_a_layered_service_road_drawn_beside_the_car_park_is_in_it(self):
+        # (Heidelberg's A5: a service=driveway, layer=1, along a multi-storey car park's side, 1-6 m outside its outline)
+        box = lonlat_box(0, 0, 100, 60)
+        f = features([[(0, -4), (100, -4)]], ["service"], levels=[(0, 1.0, 0.0, 1.0)])
+        f.__dict__["_car_parks"] = [box]
+        self.assertSpans(roads.height_limit_lines(f), [(roads.CAR_PARK_HEADROOM_M, 0, 100)])
+        self.assertTrue(all(isinstance(h, roads.CarPark) for _r, h in roads.height_limit_lines(f)))
+        f = features([[(0, -4), (100, -4)]], ["service"])       # (on the ground: the street beside the car park)
+        f.__dict__["_car_parks"] = [box]
+        self.assertEqual(roads.height_limit_lines(f), [])
+        f = features([[(0, -40), (100, -40)]], ["service"], levels=[(0, 1.0, 0.0, 1.0)])     # (a layered road far from it)
+        f.__dict__["_car_parks"] = [box]
+        self.assertEqual(roads.height_limit_lines(f), [])
+
     def test_no_car_park_no_limit(self):
         f = features([[(0, 0), (100, 0)]], ["service"])
         self.assertEqual(roads.height_limit_lines(f), [])

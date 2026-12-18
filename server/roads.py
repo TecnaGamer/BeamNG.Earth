@@ -1315,7 +1315,7 @@ def height_limit_lines(feats, on_bridges=True):
                 continue
             for ring in (ring for part in feats.parts(i) for ring in part if len(ring) >= 2):
                 taken = list(signed.get(i, ())) + aisles.get(i, [])
-                pieces = _unsigned(_inside_ranges(ring, parks), taken)
+                pieces = _unsigned(_inside_ranges(ring, parks, _car_park_grow_m(feats, i)), taken)
                 if pieces:
                     out.extend((r, CarPark(CAR_PARK_HEADROOM_M)) for r in sub_polylines([ring], pieces, whole=False))
     # (a car park's entrance ramps: the road from the street to an entrance, whatever its class: car_park_ramps)
@@ -1327,6 +1327,26 @@ def height_limit_lines(feats, on_bridges=True):
         out.extend(car_park_ramps(feats, ents or [], areas or [], aisles))
     feats.__dict__[memo] = out
     return out
+
+
+def _car_park_grow_m(feats, i):
+    """m the outline of the car park a service road i lies in is grown by: the road's half width and the map's matching
+    margin (osmtags.GEOMETRY_MARGIN_M: a drawing's lines reach that far from where the way really is), for a road that
+    carries a layer, a bridge or a tunnel (a car park's external ramp or circulation, drawn beside its outline: Heidelberg's
+    A5 driveway, 1-6 m outside the car park it climbs along); 0 for a road on the ground."""
+    import osmtags
+    rows = _level_rows(feats)
+    layered = any(f == i and _num(v) != 0.0 for f, v in zip(rows[0].tolist(), rows[3]))
+    if not layered and not tag_level_ranges(feats, i):
+        return 0.0
+    return STYLE["service"][0] / 2.0 + osmtags.GEOMETRY_MARGIN_M
+
+
+def _num(v):
+    try:
+        return float(str(v).split(";")[0])
+    except ValueError:
+        return 0.0
 
 
 CAR_PARK_STOREYS = ("multi-storey", "multistorey", "multi_storey", "multi-level")   # (OSM parking=: a car park's storeys)
@@ -1505,7 +1525,7 @@ def car_park_ramps(feats, entrances, areas, aisles):
             cls = feats.attrs.get("class")
             pieces_park[i] = bool(aisles.get(i)) or (
                 m is not None and cls is not None and str(cls[i]) in CAR_PARK_CLASSES
-                and bool(_inside_ranges(m[0], areas)))
+                and bool(_inside_ranges(m[0], areas, _car_park_grow_m(feats, i))))
         return pieces_park[i]
 
     def leads_in(i, u, d):  # (the way from u in direction d goes into the car park: inside one, or along an aisle)
@@ -1632,12 +1652,14 @@ def car_park_rings(infra, underground=False):
     return out
 
 
-def _inside_ranges(ring, parks):
+def _inside_ranges(ring, parks, grow_m=0.0):
     """[(a, b)] fractions of a road's ring (k, 2) lon/lat lying inside any of the parks' rings (lon/lat), read every
-    CAR_PARK_STEP_M. Pure."""
+    CAR_PARK_STEP_M. grow_m: the outlines grown by this many metres (a point within it of an outline's edge is inside
+    too). Pure."""
     from polygon import Path
     ring = np.asarray(ring, np.float64)
-    lo, hi = ring.min(axis=0), ring.max(axis=0)
+    pad = grow_m / 110540.0 * 2.0       # (degrees: lat, and lon at any latitude under 60 degrees, with room)
+    lo, hi = ring.min(axis=0) - pad, ring.max(axis=0) + pad
     near = [p for p in parks if (p.min(axis=0) <= hi).all() and (p.max(axis=0) >= lo).all()]
     if not near:
         return []
@@ -1652,6 +1674,14 @@ def _inside_ranges(ring, parks):
     inside = np.zeros(len(t), bool)
     for p in near:
         inside |= np.asarray(Path(p).contains_points(pts), bool)
+        if grow_m > 0.0:
+            # (the outline grown: the points within grow_m of its edges, in metres about the road's own latitude)
+            q = (pts - p[0]) * np.array([c, 1.0]) * 110540.0
+            a, d = (p[:-1] - p[0]) * np.array([c, 1.0]) * 110540.0, np.diff(p, axis=0) * np.array([c, 1.0]) * 110540.0
+            dd = np.maximum((d * d).sum(axis=1), 1e-12)
+            w = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(axis=2) / dd[None], 0.0, 1.0)
+            foot = a[None] + w[:, :, None] * d[None]
+            inside |= np.hypot(q[:, 0, None] - foot[:, :, 0], q[:, 1, None] - foot[:, :, 1]).min(axis=1) <= grow_m
     out, k = [], 0
     while k < len(t):
         if not inside[k]:
