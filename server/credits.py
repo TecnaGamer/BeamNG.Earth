@@ -109,7 +109,8 @@ SHORT = {
 # that ask for credit): the map data's datasets (the cells' provenance), land cover, canopy, sea depth, bridge types,
 # airports, gravity. id -> short name.
 FEATURES = {
-    "map:pl-signs": "Polish sign data from Mapillary (mapillary.com) and (c) OpenStreetMap contributors",
+    "map:pl-signs": "Polish signs (c) OpenStreetMap contributors",
+    "map:pl-signs-mapillary": "Mapillary (mapillary.com)",
     "map:Overture": "Overture Maps", "map:OpenStreetMap": "OpenStreetMap", "map:Microsoft ML Buildings": "Microsoft",
     "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
     "map:USGS Lidar": "USGS Lidar", "map:doi:10.5281/zenodo.8174931": "Shi et al. (East Asia buildings)",
@@ -287,10 +288,13 @@ class Credits:
         last message (they stay near within the hysteresis band)."""
         msg = _native.credit_message(conn, self.near_m, self.hyst_m, near_before)
         import plmapillary
-        if msg is not None and plmapillary.token():
+        if msg is not None:
             published = getattr(getattr(conn, "roads", None), "published_polish_signs", None)
             if published and published():
-                msg["ids"] = ordered([*msg["ids"], "map:pl-signs"])
+                ids = [*msg["ids"], "map:pl-signs"]
+                if plmapillary.token():
+                    ids.append("map:pl-signs-mapillary")
+                msg["ids"] = ordered(ids)
                 msg["near"] = line(msg["ids"])
         return msg
 

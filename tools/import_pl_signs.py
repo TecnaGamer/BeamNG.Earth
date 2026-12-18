@@ -76,25 +76,13 @@ def graph_features(bbox, token):
         yield {"geometry": f.get("geometry"), "properties": f}
 
 
-def feature_rows(features, source):
+def mapillary_rows(features):
     for f in features:
         g, p = f.get("geometry") or {}, f.get("properties") or {}
         if g.get("type") != "Point" or len(g.get("coordinates", [])) < 2:
             continue
-        if source == "mapillary":
-            code = mapillary_code(p.get("value") or p.get("object_value"))
-            ident = p.get("id", f.get("id"))
-        else:
-            base = p.get("ZNAK")
-            unit = {"B-5": "t", "B-16": "m", "B-18": "t"}.get(base)
-            raw = str(p.get("WARTOSC", "")).strip().replace(",", ".")
-            value = re.fullmatch(r"(\d+(?:\.\d+)?)\s*" + (unit or "") + "?", raw) if unit else None
-            if not value or not p.get("DATA_WYN"):
-                continue
-            number = float(value[1])
-            # GIS float32 artefacts may be rounded to millimetres, never to the nearest sign value.
-            code = f"{base}-{round(number, 3):g}{unit}"
-            ident = str(base) + "/" + str(p["OBJECTID"])
+        code = mapillary_code(p.get("value") or p.get("object_value"))
+        ident = p.get("id", f.get("id"))
         if ident is not None:
             yield str(ident), *g["coordinates"][:2], code, None
 
@@ -147,7 +135,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--boundary", type=Path, required=True, help="Geoportal PRG GranicaPanstwa, WGS84 GeoJSON")
     ap.add_argument("--osm", type=Path, help="Poland .osm.pbf or Overpass JSON node export")
-    ap.add_argument("--wroclaw", type=Path, nargs="+", help="SIP B-5, B-16 and/or B-18 point GeoJSON, WGS84")
     mp = ap.add_mutually_exclusive_group()
     mp.add_argument("--mapillary", type=Path, nargs="+", help="Mapillary traffic sign GeoJSON exports")
     mp.add_argument("--bbox", type=float, nargs=4, metavar=("WEST", "SOUTH", "EAST", "NORTH"))
@@ -156,7 +143,7 @@ def main():
     args = ap.parse_args()
     if args.bbox and args.out.resolve().is_relative_to(ROOT):
         ap.error("Graph API samples are for local use. Choose --out outside the source checkout.")
-    if not any((args.osm, args.wroclaw, args.mapillary, args.bbox, args.build_boundary)):
+    if not any((args.osm, args.mapillary, args.bbox, args.build_boundary)):
         ap.error("Choose a source")
     from shapely.geometry import shape
     features = json.loads(args.boundary.read_text(encoding="utf-8-sig"))["features"]
@@ -170,14 +157,12 @@ def main():
     if args.osm:
         rows = ((i, lon, lat, osm_code(t), bearing(t.get("direction"))) for i, lon, lat, t in osm_points(args.osm))
         write_layer("osm", rows, boundary, supported, args.out)
-    for source in ("wroclaw", "mapillary"):
-        files = getattr(args, source)
-        if files:
-            fs = (f for path in files for f in json.loads(path.read_text(encoding="utf-8-sig"))["features"])
-            write_layer(source, feature_rows(fs, source), boundary, confirmed if source == "mapillary" else supported, args.out)
+    if args.mapillary:
+        fs = (f for path in args.mapillary for f in json.loads(path.read_text(encoding="utf-8-sig"))["features"])
+        write_layer("mapillary", mapillary_rows(fs), boundary, confirmed, args.out)
     if args.bbox:
         token = os.environ.get("MAPILLARY_ACCESS_TOKEN") or getpass.getpass("Mapillary client access token: ")
-        write_layer("mapillary", feature_rows(graph_features(args.bbox, token), "mapillary"), boundary, confirmed, args.out)
+        write_layer("mapillary", mapillary_rows(graph_features(args.bbox, token)), boundary, confirmed, args.out)
 
 
 if __name__ == "__main__":

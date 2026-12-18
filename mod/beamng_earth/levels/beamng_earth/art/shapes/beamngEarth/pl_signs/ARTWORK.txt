@@ -14,10 +14,8 @@ https://commons.wikimedia.org/wiki/File:PL_road_sign_C-18.svg
 https://commons.wikimedia.org/wiki/File:PL_road_sign_C-19.svg
 https://creativecommons.org/licenses/by/3.0/
 
-Road sign positions from © OpenStreetMap contributors and Mapillary (https://www.mapillary.com/).
-Both derived layers are distributed under ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/).
-The Wrocław inventory was obtained from Urząd Miejski Wrocławia on 19 November 2026.
-BeamNG.Earth filtered and reformatted it. Urząd Miejski Wrocławia bears no responsibility
-for its processing, further distribution or use.
+Bundled road sign positions © OpenStreetMap contributors.
+Mapillary (https://www.mapillary.com/) supplies the importer example and optional sign observations.
+The bundled data and example are distributed under ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/).
 Spatial filter: Państwowy Rejestr Granic, Główny Urząd Geodezji i Kartografii.
 See server/data/pl_signs/NOTICE.md in the companion server for dataset details.

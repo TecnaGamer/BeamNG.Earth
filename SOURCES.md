@@ -193,7 +193,7 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 
 ## Experimental Polish road signs
 
-The position layers use OpenStreetMap, Mapillary (`graph.mapillary.com`), the Wrocław municipal sign inventory and the Polish national boundary from Geoportal. The optional sign preparer checks licence metadata at `commons.wikimedia.org` and retrieves the individually credited SVG originals from `upload.wikimedia.org`. [Sources and licences](server/data/pl_signs/NOTICE.md) · [Coverage and import](docs/POLISH_ROAD_SIGNS.md).
+OpenStreetMap supplies bundled sign positions without a token. Mapillary downloads are off by default and require both a profile token and explicit consent. Recent observations from `graph.mapillary.com` supported by at least three distinct images can then fill gaps in OpenStreetMap. The four bundled Mapillary records serve only as an importer example. The server checks positions against the Polish national boundary from Geoportal. The optional sign preparer checks licence metadata at `commons.wikimedia.org` and retrieves the individually credited SVG originals from `upload.wikimedia.org`. [Sources and licences](server/data/pl_signs/NOTICE.md) · [Coverage and import](docs/POLISH_ROAD_SIGNS.md).
 
 ## Never contacted
 

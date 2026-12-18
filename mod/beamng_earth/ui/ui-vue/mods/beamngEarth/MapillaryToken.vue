@@ -6,9 +6,11 @@
     <div class="controls">
       <input v-model="entry" type="password" :aria-label="t('settings.item.mapillaryAccess.name')" maxlength="4096"
         autocomplete="off" spellcheck="false" :placeholder="t('settings.item.mapillaryAccess.prompt')"
-        @focus="typing(true)" @blur="typing(false)" @keydown.enter.stop.prevent="save(entry)" />
+        @focus="typing(true)" @blur="typing(false)" @keydown.enter.stop.prevent="entry.trim() && save(entry)" />
       <BngButton :accent="ACCENTS.main" :disabled="busy || !entry.trim()" @click="save(entry)">{{ criticalText("settings.item.mapillaryAccess.save", "Save token") }}</BngButton>
-      <BngButton :accent="ACCENTS.outlined" :disabled="busy || mode === 'rules'" @click="save('')">{{ criticalText("settings.item.mapillaryAccess.disable", "Disable Mapillary") }}</BngButton>
+      <BngButton v-if="mode === 'saved'" :accent="ACCENTS.main" :disabled="busy || !!entry.trim()"
+        @click="apply('uiMapillaryEnable()', 'enabled')">{{ criticalText("settings.item.mapillaryAccess.enable", "Enable downloads") }}</BngButton>
+      <BngButton :accent="ACCENTS.outlined" :disabled="busy || mode === 'rules' || mode === 'default'" @click="save('')">{{ criticalText("settings.item.mapillaryAccess.disable", "Disable Mapillary") }}</BngButton>
     </div>
     <div role="status">
       {{ error ? t(error) : t(hints[mode]) }}
@@ -33,6 +35,7 @@ const error = ref("")
 const hints = {
   default: "settings.item.mapillaryAccess.off",
   saved: "settings.item.mapillaryAccess.saved",
+  enabled: "settings.item.mapillaryAccess.enabled",
   rules: "settings.item.mapillaryAccess.off",
 }
 onMounted(() => engineLua("beamngEarth_settings and beamngEarth_settings.uiMapillaryStatus()", value => {
@@ -46,15 +49,19 @@ function save(raw) {
     error.value = "settings.item.mapillaryAccess.invalid"
     return
   }
+  apply(`uiMapillarySet(${JSON.stringify(token)})`, token ? "saved" : "rules")
+}
+function apply(command, next) {
+  if (busy.value) return
   busy.value = true
-  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapillarySet(${JSON.stringify(token)})`, result => {
+  engineLua(`beamngEarth_settings and beamngEarth_settings.${command}`, result => {
     busy.value = false
     if (!result?.ok) {
       error.value = "settings.item.mapillaryAccess.failed"
       return
     }
     entry.value = ""
-    mode.value = token ? "saved" : "rules"
+    mode.value = next
     changed.value = true
     error.value = ""
   })
