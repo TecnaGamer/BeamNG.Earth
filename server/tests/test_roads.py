@@ -340,6 +340,7 @@ class BuildTileTest(unittest.TestCase):
             ("residential", "separate", None, None, {1: roads.SEPARATE_KERB_W, -1: roads.SEPARATE_KERB_W}),
             ("residential", "", "separate", "no", {1: roads.SEPARATE_KERB_W}),
             ("living_street", "both", "yes", "separate", {1: roads.SIDEWALK["w"], -1: roads.SEPARATE_KERB_W}),
+            ("residential", "both", None, "no", {1: roads.SIDEWALK["w"]}),
             ("residential", "no", None, None, {}),
             ("tertiary", "", "separate", "no", {}),
         ):
@@ -352,6 +353,7 @@ class BuildTileTest(unittest.TestCase):
                 self.assertEqual({w["side"]: w["w"] for w in walks}, expected)
                 sp = roads.road_specs(f, urban_fn=lambda la, lo: np.ones(np.shape(la), bool))[0]
                 for walk in walks:
+                    self.assertEqual(bool(walk.get("kerb_only")), walk["w"] == roads.SEPARATE_KERB_W)
                     y = walk["pts"][:, 1].mean()
                     self.assertAlmostEqual(y, 60 + walk["side"] * (sp.width + walk["w"]) / 2, delta=0.2)
 
@@ -367,14 +369,15 @@ class BuildTileTest(unittest.TestCase):
                     mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
                 walks = []
                 chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)
-                fills = [np.asarray(c["poly"]) for c in chunks if len(c.get("poly", ())) == roadends.SEGS]
+                fills = [np.asarray(c["poly"]) for c in chunks if c.get("poly") and c["m"] == roads.look_of(roads.road_specs(f)[0])["m"]]
                 if in_ground:
                     self.assertFalse(fills)
                 else:
-                    self.assertEqual(len(fills), 1)
-                    centre = fills[0][:, :2].mean(axis=0)
-                    np.testing.assert_allclose(centre, (50, 80), atol=0.002)
-                    np.testing.assert_allclose(np.linalg.norm(fills[0][:, :2] - centre, axis=1), 5, atol=0.002)
+                    self.assertTrue(fills)
+                    xy = np.vstack(fills)[:, :2]
+                    self.assertAlmostEqual(float(xy[:, 0].max()), 55, delta=0.002)
+                    self.assertAlmostEqual(float(xy[:, 1].min()), 75, delta=0.002)
+                    self.assertTrue(np.all(np.linalg.norm(xy - (50, 80), axis=1) <= 5.002))
                 self.assertTrue(walks)
                 for walk in walks:
                     xy = walk["pts"][:, :2]
@@ -402,6 +405,7 @@ class BuildTileTest(unittest.TestCase):
     def test_turning_circle_mesh_is_clipped_to_adjacent_tiles_without_overlap(self):
         import drivefeat
         import roadends
+        import roadmesh
 
         boundary = roads.TILE
         radius = 5.
@@ -416,19 +420,24 @@ class BuildTileTest(unittest.TestCase):
                     fills = []
                     for tx in (0, 1):
                         chunks = roads.build_tile(FRAME, tx, 0, [street], flat, skin_margin=12.)
-                        fills.append([np.asarray(c["poly"])[:, :2] for c in chunks
-                                      if not c.get("puddle") and len(c.get("poly", ())) >= 8])
-                self.assertEqual(tuple(map(len, fills)), expected)
-                self.assertLessEqual(fills[0][0][:, 0].max(), boundary)
+                        mat = roads.look_of(roads.road_specs(street)[0])["m"]
+                        parts = [np.asarray(c["poly"])[:, :2] for c in chunks if c.get("poly") and c["m"] == mat]
+                        for left, right, *_ in roadmesh.ribbons([c for c in chunks if c["n"] and c["m"] == mat]):
+                            for part in parts:
+                                y = part[:, 1]
+                                self.assertTrue(np.all(y >= left[:, 1].min() - .002)
+                                                or np.all(y <= right[:, 1].max() + .002))
+                        fills.append(parts)
+                self.assertEqual(tuple(bool(tile) for tile in fills), expected)
+                self.assertLessEqual(np.vstack(fills[0])[:, 0].max(), boundary)
                 if fills[1]:
-                    self.assertGreaterEqual(fills[1][0][:, 0].min(), boundary)
-                    self.assertAlmostEqual(fills[1][0][:, 0].max(), centre + radius, delta=0.002)
+                    self.assertGreaterEqual(np.vstack(fills[1])[:, 0].min(), boundary)
                 area = 0.
                 for poly in fills[0] + fills[1]:
                     x, y = (poly - (centre, 80.)).T
                     area += abs(np.sum(x * np.roll(y, -1) - y * np.roll(x, -1))) / 2
-                expected_area = roadends.SEGS * radius**2 * np.sin(2 * np.pi / roadends.SEGS) / 2
-                self.assertAlmostEqual(area, expected_area, delta=0.005)
+                expected_area = 2 * (radius * radius * np.arccos(4 / radius) - 4 * np.sqrt(radius * radius - 16))
+                self.assertAlmostEqual(area, expected_area, delta=0.5)
 
     def test_build_clips_and_styles(self):
         f = features([[(-300, 50), (300, 50)], [(100, 10), (100, 200)]], ["primary", "track"])

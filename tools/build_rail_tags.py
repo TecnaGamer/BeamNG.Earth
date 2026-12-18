@@ -163,6 +163,7 @@ def write(out, ways, nodes, nid, nlon, nlat, rules=None, xsec=None):
     value}, node refs)], placed as the ways are) adds "xsec" (_xsec_table) to the shards that have any; None: none
     anywhere."""
     import gzip
+    import hashlib
     import json
     shards = {}
     shift = ZOOM - SHARD_ZOOM
@@ -189,6 +190,7 @@ def write(out, ways, nodes, nid, nlon, nlat, rules=None, xsec=None):
         shards.setdefault((int(x[0]) >> shift, int(y[0]) >> shift), ({}, [], {}))[1].append(
             [oid, round(lon, 7), round(lat, 7), tags])
     total = 0
+    xsec_hashes = {}
     for (sx, sy), (w, n, r) in shards.items():
         d = os.path.join(out, str(sx))
         os.makedirs(d, exist_ok=True)
@@ -199,6 +201,8 @@ def write(out, ways, nodes, nid, nlon, nlat, rules=None, xsec=None):
                             for k, by in sorted(r.items())}
         if xs_by.get((sx, sy)):
             doc["xsec"] = _xsec_table(xs_by[(sx, sy)])
+            packed = json.dumps(doc["xsec"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            xsec_hashes[sx, sy] = hashlib.sha256(packed).hexdigest()
         with gzip.open(path + ".part", "wt", encoding="utf-8", compresslevel=9) as fh:
             json.dump(doc, fh, separators=(",", ":"), ensure_ascii=False)
         os.replace(path + ".part", path)
@@ -208,9 +212,12 @@ def write(out, ways, nodes, nid, nlon, nlat, rules=None, xsec=None):
         counts["rules"] = len(rules)
     if xsec is not None:
         counts["xsec"] = len(xsec)
-    with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as fh:
+        counts["xsec_sha256"] = hashlib.sha256(json.dumps(sorted(xsec_hashes.items())).encode("utf-8")).hexdigest()
+    manifest = os.path.join(out, "manifest.json")
+    with open(manifest + ".part", "w", encoding="utf-8") as fh:
         json.dump({"format": 1, "zoom": SHARD_ZOOM, "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    **counts, "license": "ODbL 1.0, (c) OpenStreetMap contributors"}, fh)
+    os.replace(manifest + ".part", manifest)
     print(f"{len(ways):,} ways ({missing} without nodes), "
           + (f"{len(rules):,} with road rules, " if rules is not None else "")
           + f"{len(nodes):,} nodes, {len(shards):,} shards, {total / 1e6:.1f} MB", flush=True)
