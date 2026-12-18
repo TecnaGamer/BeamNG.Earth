@@ -108,6 +108,22 @@ def test_a_road_s_carriageway_is_its_own_whatever_a_neighbour_s_core_reaches_ove
     assert abs(edge[0] - 32.25) < 0.01 and abs(edge[1] - 33.91) < 0.01
 
 
+def test_a_road_s_carriageway_is_its_own_whatever_another_level_s_cutting_line_reaches_over_it():
+    # (#775, DC's Capitol Crossing: a tertiary 6.7 m over a motorway beside it, 8 m between their lines, its cutting's
+    # line 14 m off on the motorway's side. Held by that line, 4.5 m of the motorway's lanes took the tertiary's level
+    # and the motorway gave way there as a road at another level: a 6.7 m ramp across its lanes)
+    motorway = _plan(0.0, 5.4, 5.4, road_half=7.0)
+    tertiary = grading.Plan(np.c_[np.linspace(0.0, 100.0, 21), np.full(21, 8.0)], np.full(21, 12.17), 6.15,
+                            road_half=2.0)
+    tertiary.rank = 5
+    tertiary.cut = np.tile([np.nan, np.nan, np.nan, 14.15, np.nan, np.nan], (20, 1))    # (its right: the motorway's side)
+    y = np.linspace(-6.9, 5.9, 65)
+    z, share = _at([motorway, tertiary], np.c_[np.full_like(y, 50.0), y])
+    assert np.allclose(z, 5.4, atol=1e-9) and np.allclose(share, 1.0)
+    z, _share = _at([motorway, tertiary], [(50.0, 8.0), (50.0, 9.9)])     # (and the tertiary keeps its own lanes)
+    assert np.allclose(z, 12.17, atol=1e-9)
+
+
 def test_round_past_its_end_under_the_deck_it_goes_on_into_a_road_has_no_carriageway():
     # (#321, the A61: a motorway's plan stops at its deck's abutment and the deck goes on over a road 6 m lower. Its
     # round end counted as its carriageway, the lower road's core gave way to it there: the ground stood at the

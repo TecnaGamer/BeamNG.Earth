@@ -6379,8 +6379,7 @@ class _Planner:
         # in the order of their keys: grade_points' sums run in plan order, so every caller (the block, a road
         # tile, a far tile) gets the same heights at a point whatever other cells its points reached
         plans = [got[k] for k in sorted(got)]
-        # (the pieces of one road a cell edge cut apart meet at one height too, WELD_ON; a side road starts at the
-        # main's painted edge, not in its middle, TRIM_SIDE_MOUTHS_ON)
+        # (the pieces of one road a cell edge cut apart meet at one height too, WELD_ON)
         out = (plans, merge_plan_set(plans))
         with self.lock:
             stages = self.__dict__.get("_road_stages", {})
@@ -8042,10 +8041,13 @@ def rail_yield_pieces(xy, z, roads_, half):
 
 def merge_plan_set(plans):
     """A plan set's merge as _Planner._plan_set makes it, in one Rust call (planset::plan_merge, one reading of the
-    plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
-    (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
+    plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), with the plans' own ranks, on
+    plans (a plain [Plan], in place); returns PlanPack(plans). A side road keeps its whole plan where it joins a higher
+    road: the solve put both there, within their junction's lean of each other. Trimmed to the higher road's painted
+    edge, a side road lost its solved line short of the junction and was blended back across the gap (#775: m1's
+    2bc2ec27 at 1.75 g; 248 to 188 summed over the drivability sites without it)."""
     import fast
-    fast.require(689, "plan_merge")     # (689: a trimmed side road keeps its own heights, #379; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(703, "plan_merge")     # (703: no trim; the fill walls' weights in the cut rows: 582; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -8058,8 +8060,8 @@ def merge_plan_set(plans):
         _plan_flags(plans), np.array([p.bbox for p in plans], f64).reshape(-1, 4),
         *_per_plan([_cut8(getattr(p, "cut", None)) for p in plans], CUT_COLS),
         np.array([float(np.max(w)) if w is not None and len(w) else 0.0 for w in wds], f64), False,
-        bool(TRIM_SIDE_MOUTHS_ON), float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
-        float(JUNCTION_REACH_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
+        float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
+        float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
         float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)), float(ABUT_NEAR_M), float(T_MAX),
         int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M), float(roadsmod.MOUNTAIN_TURN_DEG))
     if got["weld_err"] is not None:
@@ -8067,15 +8069,6 @@ def merge_plan_set(plans):
     wz = got["wz"]
     for i in np.flatnonzero(got["welded"]).tolist():
         plans[i] = _replan(plans[i], plans[i].xy, wz[off[i]:off[i + 1]].copy(), cut=True)
-    txy, tz, toff = got["txy"], got["tz"], got["toff"]
-    for r, (i, e) in enumerate(zip(got["trimmed"], got["ends"])):
-        p = plans[i]
-        abut = list(p.abut)
-        abut[e] = False
-        q = _replan(p, txy[toff[r]:toff[r + 1]].copy(), tz[toff[r]:toff[r + 1]].copy(), abut=tuple(abut))
-        q.bank = got["tbank"][r]            # (its bank and widen cut with its line: planset::trim_vals)
-        set_widen(q, got["twiden"][r])
-        plans[i] = q
     pack = PlanPack.__new__(PlanPack)
     pack.__dict__.update(got["pack"])
     return pack
@@ -8453,10 +8446,12 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # level 2 m further under the deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321. Round past an end
     # where the ways split at a junction its carriageway goes on: beside its line only, two cores' depths stepped there)
     carr = (hs - deep <= rs) & ~decked
-    # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
+    # (the level the point keeps: a road's whose carriageway it is on, then a road's whose line holds it, before the
     # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
-    # line holds them for, #173)
-    rank = deep + LANE_HELD * (2.0 * held + carr)
+    # line holds them for, #173. The carriageway before the line: a tertiary 6.7 m over a motorway beside it, its
+    # cutting's line 14 m off on the motorway's side, held 4.5 m of the motorway's lanes at its own level and the
+    # motorway gave way there as a road at another level, a 6.7 m ramp across its lanes at DC's Capitol Crossing, #775)
+    rank = deep + LANE_HELD * (held + 2.0 * carr)
     # (a trench's floor gives way to the other roads there at another level, whatever its depth: its floor is metres
     # under the streets on its cover beside and over it, which keep their ground (one terrain holds one level; the tube
     # and its walls are built round the floor). At its own level it is one of them, as any road: where a ramp forks
@@ -9970,14 +9965,6 @@ def abutment_walls(plans, specs, ground):
     return n_changed
 
 
-# A side road's end on a higher road's carriageway (trim_side_mouths, earthfast planset trim_core): its plan cut at that
-# carriageway's edge, the main road's carriageway the main road's. The cut line keeps the side road's own heights, as its
-# bank and widen (the 3D solve put it there). Was: the main road's height at its edge, eased back to the side road's own
-# profile over 20 m with no grade at the edge, the junction snap of before the solve: Vienna's Suedtiroler Platz, its
-# primary deck turning at a node of four, solved smooth through it under the drive law (#379), was built 0.18 m over
-# its solved line at the node, 0.90 g; a 23 m secondary_link under its rail decks, solved at 0.11 g, was built 0.25 m
-# under its solved line mid-way, 0.47 g at 80 km/h (#321).
-TRIM_SIDE_MOUTHS_ON = os.environ.get("BNE_TRIM_SIDE_MOUTHS", "on") != "off"
 
 
 def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, fill_z=None):
