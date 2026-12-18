@@ -1578,6 +1578,39 @@ def bridge_levels(feats, i):
     return lv * rings
 
 
+def _layered(feats, i, want, spans):
+    """Whether each (start, end) span of feature i's off-ground range of kind want ("bridge" | "tunnel") is OSM's layer
+    alone: a level rule of its sign (layer above or below 0) overlaps it and no flag of that kind (OSM's bridge / tunnel
+    tag, Overture's is_bridge / is_tunnel) does. Such a range is an order for where the way crosses another, not a
+    structure (grade3d.layers; the coordinator on #803: Porte Maillot's westbound Avenue du General de Gaulle, layer 1
+    with no bridge tag over the tunnels under it, was held 6.35 m over its own eastbound carriageway beside it, the two
+    at one node 20 m away, and its block had no answer). A range of neither (the lidar's elevated stretch) is a
+    structure."""
+    memo = feats.__dict__.get("_layer_rule_rows")
+    if memo is None:
+        memo = feats.__dict__["_layer_rule_rows"] = (_tag_rule_rows(feats.rules.get("flags"), "flags"),
+                                                     _tag_rule_rows(feats.rules.get("level"), "level"))
+    k = 1 if want == "bridge" else 2
+    (ff, fa, fb, fk), (lf, la, lb, lk) = memo
+    fs, ls = (ff == i) & (fk == k), (lf == i) & (lk == k)
+    fa, fb, la, lb = fa[fs], fb[fs], la[ls], lb[ls]
+    return [bool(np.any((la < e) & (lb > s))) and not bool(np.any((fa < e) & (fb > s))) for s, e in spans]
+
+
+def bridge_layered(feats, i):
+    """Whether each bridge_parts(feats, i) is OSM's layer alone (_layered), in bridge_levels' ring/part order."""
+    got = _layered(feats, i, "bridge", [(a, b) for a, b, _ in _bridge_level_spans(feats, i)])
+    return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
+
+
+def tunnel_layered(feats, i):
+    """Whether each tunnel_parts(feats, i) is OSM's layer alone (_layered), in the same ring/part order."""
+    rngs = level_ranges(feats, i)
+    floor = part_floor(feats, i, rngs)
+    got = _layered(feats, i, "tunnel", [(a, b) for a, b, k in rngs if k == "tunnel" and b - a > floor])
+    return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
+
+
 def ground_parts(feats, i):
     """The on-ground pieces of feature i (lon/lat polylines): its rings minus the bridge / tunnel ranges."""
     return _parts_by_level(feats, i, "ground")
