@@ -135,6 +135,12 @@ class FakeTool:
         self.t, self.calls, self.fail, self.checked = t, [], {}, []
         self.cc_rc = None
 
+    @staticmethod
+    def cip_of(run):
+        """The pins' CIP of a run's config, as the pin step records it (its data builds: none in these runs)."""
+        cip = json.loads(Path(run, "config.json").read_text())["cip"]
+        return dict(cip, data_builds={}) if cip["mode"] == "on" else {"mode": "off"}
+
     def __call__(self, c, args, env):
         self.calls.append((list(args), dict(env)))
         o, _ = _opts(args[1:])
@@ -143,7 +149,8 @@ class FakeTool:
             sess = os.path.join(self.t.dir, "session")
             os.makedirs(sess, exist_ok=True)
             bd.write_atomic(os.path.join(o["--run"], "pins.json"),
-                            bd.canonical({"session": sess, "semantic": {}, "fingerprint": "f" * 64}))
+                            bd.canonical({"session": sess, "semantic": {"cip": self.cip_of(o["--run"])},
+                                          "fingerprint": "f" * 64}))
             return 0, ""
         if cmd == "expand":
             run = o["--run"]
@@ -1018,7 +1025,8 @@ def install():
             fh.write(b"npz")
         w = bd.weekly_of(V)
         recs = [{"plans": list(c[:3]), "sig": "w1s1", "path": npz, "versions": V} for c in cc]
-        return recs, [{"pid": 1, "versions": V, "vkey": decisions.vkey(V)[0], "start": w, "end": w}], V
+        return recs, [{"pid": 1, "versions": V, "vkey": decisions.vkey(V)[0], "start": w, "end": w,
+                       "cip": {"mode": "off"}}], V
 
     def ways_area(cache, cells, procs, att, pool_map=None):
         src = decisions.weekly_of(MD(cache))
@@ -1034,7 +1042,7 @@ def install():
                                     sort_keys=True) + "\\n")
             fh.write(json.dumps({"end": len(cells)}) + "\\n")
         w = bd.weekly_of(V)
-        return [{"pid": 2, "versions": V, "start": w, "end": w}]
+        return [{"pid": 2, "versions": V, "start": w, "end": w, "cip": {"mode": "off"}}]
 
     bd._md = MD
     bd.wait_weekly = lambda md, *a, **k: bd.weekly_of(md.versions())

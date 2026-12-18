@@ -4,7 +4,9 @@ weekly manifests came, are planned again instead of dropped for good; the worker
 item's ring digest is the one a player's server makes from its own shards (decisions.Store); a rebuilt block is a new
 file name (its content hash) with the old one retired, its items replaced by base key and the others kept; the plan
 cache's revisit keys follow the map data's versions once they come (plancache.PlanCache.persist)."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -647,6 +649,133 @@ class PoolMapTest(unittest.TestCase):
         self.assertIn("JobFailed", r.stdout, r.stderr[-2000:])
 
 
+class _PinManifest:
+    """A weekly dataset's pagesdata.Manifest stand-in: build() decides it in the session (the entries)."""
+
+    def __init__(self, name, entries, body):
+        self.name, self.entries, self.body, self.asked = name, entries, body, 0
+
+    def ident(self):
+        return f"{self.name}|https://x/{self.name}"
+
+    def build(self):
+        self.asked += 1
+        self.entries[self.ident()] = self.body
+        return None if self.body is None else json.loads(self.body)["built"]
+
+
+class _PinTags:
+    """A tag dataset under a CIP pin: version() answers the pin without deciding its own manifest (railtags)."""
+
+    def __init__(self, manifest):
+        self.manifest = manifest
+
+    def version(self):
+        return "cip-pin"
+
+
+class _PinReader:
+    def __init__(self, build="c1", meta=True, data=None, release="2026-test"):
+        self.build, self.meta, self.release = build, meta, release
+        self.data = {"lanes": "cip-pin"} if data is None else data
+
+    def manifest(self):
+        return {"inputs": {"data": self.data}} if self.meta else None
+
+    def data_builds(self):
+        return dict(self.data) if self.meta else {}
+
+
+class PinStepTest(unittest.TestCase):
+    """Codex impl r1 P2-A: the pin step decides every weekly tag dataset's own manifest (under a CIP pin version()
+    answers without it), requires its body, and checks the CIP reader against the configured mode, recording the
+    data builds it really pinned."""
+
+    def setUp(self):
+        import decisions
+        import pagesdata
+        self.dir = tempfile.mkdtemp(prefix="pinstep-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.run = os.path.join(self.dir, "run")
+        os.makedirs(self.run)
+        self.cfg = {"overture": "2026-test", "dem_release": "off", "expect_vkey": "vk",
+                    "cip": {"mode": "on", "release": "2026-test", "build": "c1"}}
+        self.entries = {"osmtags|https://x/osmtags": '{"built":"o1"}'}
+        self.lanes = _PinManifest("lanes", self.entries, '{"built":"cip-pin"}')
+        self.md = mock.Mock(rail_tags=None, station_tags=None, lane_tags=_PinTags(self.lanes), cip=_PinReader())
+        self.md.osm_tags_build.return_value = "o1"
+        self.md.versions.return_value = {"rails": None, "lanes": "cip-pin", "stations": None, "osmtags": "o1"}
+        sess = os.path.join(self.dir, "sess")
+        os.makedirs(sess)
+        Path(sess, pagesdata.PINS_NAME).write_text("{}")
+        for p in (mock.patch.object(bd, "release_env"), mock.patch.object(bd, "check_env"),
+                  mock.patch.object(bd, "_md", return_value=self.md),
+                  mock.patch.object(bd, "wait_weekly", return_value={"lanes": "cip-pin"}),
+                  mock.patch.object(bd, "verify_pins"),
+                  mock.patch.object(decisions, "vkey", return_value=("vk", b"")),
+                  mock.patch.object(pagesdata, "start_session", return_value=sess),
+                  mock.patch.object(pagesdata, "session_entries", side_effect=lambda cache: dict(self.entries)),
+                  mock.patch.object(pagesdata, "seed_session", return_value=sess),
+                  mock.patch.object(pagesdata, "session_dir", return_value=sess)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def pins(self):
+        Path(self.run, "config.json").write_text(json.dumps(self.cfg))
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = bd.cmd_pins(mock.Mock(run=self.run, cache=self.dir))
+        self.assertEqual(code, bd.EXIT_OK)
+        return json.loads(Path(self.run, "pins.json").read_text())
+
+    def test_weekly_manifest_decided_under_a_cip_pin(self):
+        pins = self.pins()
+        self.assertGreater(self.lanes.asked, 0, "the lanes' own manifest decided, not only the CIP pin read")
+        self.assertIn(self.lanes.ident(), pins["semantic"]["idents"], "the fallback manifest is in the pin set")
+
+    def test_required_manifest_without_body_drifts(self):
+        self.lanes.body = None
+        with self.assertRaises(bd.Drift):
+            self.pins()
+
+    def test_required_manifest_not_in_the_session_drifts(self):
+        self.lanes.build = lambda: "cip-pin"        # (answers, decides nothing in the session)
+        with self.assertRaises(bd.Drift):
+            self.pins()
+
+    def test_cip_on_records_the_readers_data_builds(self):
+        cip = self.pins()["semantic"]["cip"]
+        self.assertEqual(cip, {"mode": "on", "release": "2026-test", "build": "c1",
+                               "data_builds": {"lanes": "cip-pin"}})
+
+    def test_cip_on_without_a_reader_drifts(self):
+        self.md.cip = None
+        with self.assertRaises(bd.Drift):
+            self.pins()
+
+    def test_cip_on_other_build_or_unreadable_index_drifts(self):
+        for r in (_PinReader(build="c2"), _PinReader(meta=False), _PinReader(release="2025-other")):
+            self.md.cip = r
+            with self.assertRaises(bd.Drift):
+                self.pins()
+
+    def test_cip_off_with_a_reader_drifts(self):
+        self.cfg["cip"] = {"mode": "off"}
+        with self.assertRaises(bd.Drift):
+            self.pins()
+        self.md.cip = None
+        self.assertEqual(self.pins()["semantic"]["cip"], {"mode": "off"})
+
+    def test_workers_cip_identity_rechecked(self):
+        want = {"mode": "on", "release": "2026-test", "build": "c1", "data_builds": {"lanes": "cip-pin"}}
+        wk = {"lanes": "cip-pin"}
+        ok = {"start": wk, "end": wk, "vkey": "vk", "cip": bd.cip_seen(self.md)}
+        bd._check_workers([ok], "vk", wk, want)
+        for bad in (dict(ok, cip={"mode": "off"}), dict(ok, cip=dict(ok["cip"], data_builds={"lanes": "other"})),
+                    {k: v for k, v in ok.items() if k != "cip"}):
+            with self.assertRaises(bd.Drift):
+                bd._check_workers([bad], "vk", wk, want)
+
+
 class PinsTest(unittest.TestCase):
     def setUp(self):
         import pagesdata
@@ -733,10 +862,14 @@ class ExitTest(unittest.TestCase):
         cfg = dict(EnvTest.CFG, expect_vkey=self.vk, procs=1)
         self.jobs = bd.expand(["block 1177,1562"], 6.0)
         Path(self.run, "config.json").write_text(json.dumps(cfg))
-        self.pins = {"session": "S", "semantic": {"weekly_expect": bd.weekly_of(VERSIONS)}, "fingerprint": "f" * 64}
+        self.cip = bd.cip_seen(mock.Mock(cip=None)) if cfg["cip"]["mode"] == "off" else dict(
+            cfg["cip"], data_builds={})
+        self.pins = {"session": "S", "semantic": {"weekly_expect": bd.weekly_of(VERSIONS), "cip": self.cip},
+                     "fingerprint": "f" * 64}
         Path(self.run, "pins.json").write_text(json.dumps(self.pins))
         Path(self.run, "inventory.json").write_text(json.dumps(
             {"run_id": "r", "expect_vkey": self.vk, "fingerprint": "f" * 64, "jobs": self.jobs}))
+        self.worker_cip = self.cip
         self.key = os.path.join(self.dir, "k")
         Path(self.key).write_text(SEED.hex())
         self.npz = os.path.join(self.dir, "p.npz")
@@ -746,7 +879,7 @@ class ExitTest(unittest.TestCase):
     def plan(self, cache, cells, procs, work, label, attempt=None, pool_map=None):
         recs = [{"plans": c[:3], "sig": "w1s1", "path": self.npz, "versions": self.versions} for c in cells]
         return recs, [{"pid": 1, "versions": self.versions, "vkey": self.vkey, "start": bd.weekly_of(VERSIONS),
-                       "end": bd.weekly_of(VERSIONS)}], self.versions
+                       "end": bd.weekly_of(VERSIONS), "cip": self.worker_cip}], self.versions
 
     def ways(self, cache, cells, procs, att, pool_map=None):
         if self.wit:
@@ -755,7 +888,7 @@ class ExitTest(unittest.TestCase):
                                      s=hashlib.md5(str(c).encode()).hexdigest()) for c in cells],
                       end=self.end)
         return [{"pid": 2, "versions": self.versions, "start": bd.weekly_of(VERSIONS),
-                 "end": bd.weekly_of(VERSIONS)}]
+                 "end": bd.weekly_of(VERSIONS), "cip": self.cip}]
 
     def job(self, *extra, job_id=None):
         att = os.path.join(self.run, "tmp", "a1")
@@ -810,6 +943,11 @@ class ExitTest(unittest.TestCase):
 
     def test_env_drift_6(self):
         self.plan = mock.Mock(side_effect=bd.Drift("revisit skip"))
+        self.assertEqual(self.job()[0], 6)
+
+    def test_worker_cip_drift_6(self):
+        # (P2-A: a worker that read another CIP identity than the pins' (here: its build's data builds) is drift)
+        self.worker_cip = {"mode": "on", "release": "r", "build": "b", "data_builds": {"lanes": "other"}}
         self.assertEqual(self.job()[0], 6)
 
     def test_real_job_reaches_pins_6(self):
@@ -877,6 +1015,9 @@ class AssembleBase(unittest.TestCase):
         inv = {"run_id": f"run{self.n}", "created": "2026-12-17T00:00:00Z", "commit": "c" * 40, "native": 703,
                "expect_vkey": self.vk, "base_manifest_sha256": base, "fingerprint": "f" * 64, "jobs": inv_jobs}
         Path(run, "inventory.json").write_bytes(bd.canonical(inv))
+        cip = EnvTest.CFG["cip"]
+        Path(run, "pins.json").write_bytes(bd.canonical({"session": "S", "fingerprint": "f" * 64, "semantic": {
+            "cip": dict(cip, data_builds={}) if cip["mode"] == "on" else {"mode": "off"}}}))
         return run
 
     def make_job(self, out, jid, cells_sha, plans, via=None, facts=(), drops=(), wb=None):

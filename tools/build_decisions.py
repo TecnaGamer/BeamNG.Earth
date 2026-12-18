@@ -157,10 +157,51 @@ def check_env(cache):
         raise Drift(f"bake packs in {cache}: their plans would be read")
 
 
+# --- the frozen identities (PLAN-v4 5.5, 5.6; Codex impl r1 P2-A) -----------------------------------------------------------
+TAG_SOURCES = ("rail_tags", "lane_tags", "station_tags")    # (the map data's weekly tag datasets with a Manifest)
+
+
+def decide_weekly(md):
+    """{ident: build or None} of the map data's weekly tag datasets, each one's own manifest decided for the run
+    (Manifest.build(): under a CIP pin version() answers the pin and leaves the manifest undecided, so the pin set
+    lacked it and a worker's weekly fallback read no data)."""
+    out = {}
+    for name in TAG_SOURCES:
+        m = getattr(getattr(md, name, None), "manifest", None)
+        if m is not None:
+            out[m.ident()] = m.build()
+    return out
+
+
+def cip_seen(md):
+    """The CIP identity the map data really reads: {"mode": "off"} without a reader, else {"mode": "on", "release",
+    "build", "data_builds": the weekly builds its build pinned (None: its index cannot be read)}."""
+    r = getattr(md, "cip", None)
+    if r is None:
+        return {"mode": "off"}
+    return {"mode": "on", "release": getattr(r, "release", None), "build": r.build,
+            "data_builds": dict(r.data_builds()) if r.manifest() is not None else None}
+
+
+def check_cip(cfg_cip, md):
+    """cip_seen(md) checked against the configured mode: on: a reader of the config's release and build whose index
+    reads; off: no reader. Drift otherwise (a CIP-on run going on with the weekly data alone, or the other way)."""
+    got = cip_seen(md)
+    want = {k: cfg_cip.get(k) for k in (("mode", "release", "build") if cfg_cip["mode"] == "on" else ("mode",))}
+    if {k: got.get(k) for k in want} != want:
+        raise Drift(f"CIP is {({k: got.get(k) for k in ('mode', 'release', 'build')})}, the config says {want}")
+    if got["mode"] == "on" and not isinstance(got["data_builds"], dict):
+        raise Drift("the CIP build's index cannot be read")
+    return got
+
+
 # --- pins (PLAN-v4 5.6) ------------------------------------------------------------------------------------------------
-def make_pins(session, bodies, semantic):
+def make_pins(session, bodies, semantic, required=()):
     """pins.json of a seeded session: {session, semantic: {idents: {ident: sha256(body)}, ...semantic}, fingerprint}.
-    Every decided dataset must have a body (Drift)."""
+    Every decided dataset must have a body, and every required ident (decide_weekly's) must be decided (Drift)."""
+    for ident in sorted(required):
+        if ident not in bodies:
+            raise Drift(f"pin {ident}: its manifest is not decided in the session (a weekly dataset missing)")
     idents = {}
     for ident, body in sorted(bodies.items()):
         if not isinstance(body, str):
@@ -397,7 +438,7 @@ def _worker(args):
     vv = decisions.vkey(v)
     out = {"versions": json.loads(json.dumps(v, sort_keys=True)), "vkey": vv[0] if vv else None,
            "doc": decisions.vkey_doc(v), "cpu_s": time.process_time(), "pid": os.getpid(), "start": start,
-           "end": weekly_of(v)}
+           "end": weekly_of(v), "cip": cip_seen(md)}
     if weekly_of(v) != start:
         out["error"] = f"a weekly dataset's build changed during the run ({start} -> {weekly_of(v)})"
     _close_wit()
@@ -541,7 +582,7 @@ def _ways_worker(args):
     if start is None:
         _close_wit()
         return {"error": "the weekly datasets' manifests could not be had", "pid": os.getpid(), "start": None,
-                "end": None, "versions": None}
+                "end": None, "versions": None, "cip": cip_seen(md)}
     for c in cells:
         try:
             line = observe(md, c)
@@ -552,7 +593,8 @@ def _ways_worker(args):
             joinwit._write(line)
     v = md.versions()
     _close_wit()
-    return {"pid": os.getpid(), "start": start, "end": weekly_of(v), "versions": json.loads(json.dumps(v))}
+    return {"pid": os.getpid(), "start": start, "end": weekly_of(v), "versions": json.loads(json.dumps(v)),
+            "cip": cip_seen(md)}
 
 
 def _pool_map(fn, jobs):
@@ -982,6 +1024,8 @@ def cmd_pins(a):
     osm = md.osm_tags_build() if hasattr(md, "osm_tags_build") else None
     if osm in (None, "layercake", "none"):
         raise Drift(f"the OSM road tags' build is {osm!r}, not a shard build")
+    cip_now = check_cip(cfg["cip"], md)                 # (the reader by the configured mode; its real data builds)
+    required = decide_weekly(md)                        # (each weekly manifest itself, not the CIP pin's answer)
     entries = pagesdata.session_entries(a.cache)
     vers = md.versions()
     vk = decisions.vkey(vers)
@@ -993,9 +1037,10 @@ def cmd_pins(a):
         dem["source_id"] = demmod.source_cache_id()
     except (ImportError, AttributeError):
         dem["source_id"] = None
-    semantic = {"cip": cfg["cip"], "overture": cfg["overture"], "dem": dem, "weekly_expect": weekly_of(vers),
+    semantic = {"cip": cip_now, "overture": cfg["overture"], "dem": dem, "weekly_expect": weekly_of(vers),
                 "expect_vkey": cfg["expect_vkey"]}
-    pins = make_pins(None, entries, semantic)          # (Drift before any session is seeded: a dataset missing)
+    # (Drift before any session is seeded: a dataset missing)
+    pins = make_pins(None, entries, semantic, required)
     sess = pagesdata.seed_session(a.cache, entries)
     if os.path.abspath(first) != os.path.abspath(sess):
         shutil.rmtree(first, ignore_errors=True)
@@ -1031,8 +1076,10 @@ def cmd_probe(a):
     return EXIT_OK if want in (None, vk[0]) else EXIT_DRIFT       # (equality enforced only when it is given)
 
 
-def _check_workers(results, expect_vkey, weekly_expect):
+def _check_workers(results, expect_vkey, weekly_expect, cip_expect):
     for r in results:
+        if r.get("cip") != cip_expect:
+            raise Drift(f"a worker's CIP identity {r.get('cip')} is not the pinned {cip_expect}")
         for k in ("start", "end"):
             if not _same(r.get(k), weekly_expect):
                 raise Drift(f"a worker's weekly builds ({k}) {r.get(k)} are not the pinned {weekly_expect}")
@@ -1071,13 +1118,17 @@ def cmd_job(a):
     if inv.get("expect_vkey") != expect or inv.get("fingerprint") != pins.get("fingerprint"):
         raise Drift("the inventory's vkey or fingerprint is not the config's / pins'")
     weekly_expect = pins["semantic"]["weekly_expect"]
+    cip_expect = pins["semantic"]["cip"]
+    if {k: cip_expect.get(k) for k in ("mode", "release", "build")} != \
+            {k: cfg["cip"].get(k) for k in ("mode", "release", "build")}:
+        raise Drift(f"the pins' CIP {cip_expect} is not the config's {cfg['cip']}")
     seed = read_seed(a.key)
     cells = [tuple(int(v) for v in c) for c in job["cells"]]
     procs = max(1, min(int(cfg.get("procs", 4)), len(cells)))
     attempt = os.path.basename(out)
     cc = [(z, x, y, *mapcells.CellKey(z, x, y).center()) for z, x, y in cells]
     recs, results, final = plan_area(a.cache, cc, procs, out, "plan", attempt=attempt)
-    _check_workers(results, expect, weekly_expect)
+    _check_workers(results, expect, weekly_expect, cip_expect)
     if final is None:
         raise JobFailed("the last pass's workers did not agree on the map data's versions")
     vv = decisions.vkey(final)
@@ -1090,7 +1141,7 @@ def cmd_job(a):
     for c in place:
         need.update(tuple(r) for r in decisions.ring(c, decisions.RING_PLANS))
     wres = ways_area(a.cache, sorted(need), max(1, min(procs, len(need))), out)
-    _check_workers(wres, expect, weekly_expect)
+    _check_workers(wres, expect, weekly_expect, cip_expect)
     agreed, why = agree(read_wit(out, [r["pid"] for r in results + wres]))
     meta = {}
     by_block, drops = block_items(recs, ways_of(agreed), final, place, why, meta)
@@ -1620,11 +1671,31 @@ def client_check(run, gen, store_dir, sources=None):
     return out
 
 
+def check_frozen(run, cfg):
+    """Before assembly (Codex impl r1 P2-A): the inventory was made under the run's pins, and the CIP they recorded
+    is the config's; every job is then held to the
+    inventory's fingerprint (load_job) and its workers were held to the pins' CIP identity (_check_workers). Drift
+    otherwise."""
+    pins = _load_json(os.path.join(run, "pins.json"), "pins")
+    inv = _load_json(os.path.join(run, "inventory.json"), "inventory")
+    sem = pins.get("semantic") if isinstance(pins, dict) else None
+    if not isinstance(sem, dict) or not pins.get("fingerprint"):
+        raise Drift("pins.json: no semantic pins or no fingerprint")
+    if inv.get("fingerprint") != pins["fingerprint"]:
+        raise Drift("the inventory's fingerprint is not the pins'")
+    cip, want = sem.get("cip") or {}, cfg["cip"]
+    if {k: cip.get(k) for k in ("mode", "release", "build")} != {k: want.get(k) for k in ("mode", "release", "build")}:
+        raise Drift(f"the pins' CIP {cip} is not the config's {want}")
+    if want["mode"] == "on" and not isinstance(cip.get("data_builds"), dict):
+        raise Drift("the pins hold no CIP data builds")
+
+
 def cmd_assemble(a):
     """The run's generation (PLAN-v6 5, 6.4): 0 (its folder printed) / 2 / 5 (a job, items_disagree, the verdict) /
     6. run.py picks the parent and takes the lock."""
     cfg = check_config(_load_json(os.path.join(a.run, "config.json"), "config"))
     release_env(cfg)
+    check_frozen(a.run, cfg)
     parent = None if a.parent == "none" else a.parent
     accept = None if a.accept == "none" else a.accept
     gen = assemble(a.run, parent, a.gens, accept, read_seed(a.key))
