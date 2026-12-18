@@ -74,10 +74,11 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
     path = art / (code + ".svg")
     if hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]:
         raise ValueError(f"Source checksum changed: {path}")
-    # Set just one dimension. resvg preserves the full viewport and its aspect ratio.
-    face = Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_path=str(path), width=PIXELS))).convert("RGBA")
+    # resvg-py defaults to zero DPI, invalidating SVGs sized in mm (e.g. D-51).
+    # Set just one dimension so the full viewport keeps its aspect ratio.
+    face = Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_path=str(path), dpi=96, width=PIXELS))).convert("RGBA")
     if face.height > PIXELS:
-        face = Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_path=str(path), height=PIXELS))).convert("RGBA")
+        face = Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_path=str(path), dpi=96, height=PIXELS))).convert("RGBA")
     canvas = Image.new("RGBA", (PIXELS, PIXELS))
     left, top = (PIXELS - face.width) // 2, (PIXELS - face.height) // 2
     canvas.paste(face, (left, top))
@@ -117,7 +118,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
                 for a, b in zip(corners, corners[1:] + corners[:1]):
                     mesh.face(METAL, [xyz(*b, front), xyz(*a, front), xyz(*a, back), xyz(*b, back)])
                 del spans[x0, x1]
-            for span in current:
+            for span in sorted(current):
                 spans.setdefault(span, y)
         if assembly is not None:
             return group

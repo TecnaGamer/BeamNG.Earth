@@ -1,6 +1,8 @@
 """Import measured Polish signs. Source builds only: shapely >= 2; osmium for a .pbf input."""
 import argparse
 from collections import Counter
+from decimal import Decimal
+from functools import cache
 import getpass
 import json
 import math
@@ -9,7 +11,6 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-ART = ROOT / "tools/sign_art/pl/sources.json"
 STORE = ROOT / "server/data/pl_signs"
 MAPILLARY_SAMPLE_LIMIT = 10
 COMPASS = "N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW".split()
@@ -29,23 +30,49 @@ def bearing(value):
     return n % 360 if math.isfinite(n) and -360 <= n <= 360 else None
 
 
+@cache
+def sign_codes():
+    # Keep every known design in the export. The server checks installed models.
+    return frozenset(json.loads((STORE / "commons.json").read_bytes()))
+
+
+@cache
+def osm_limits():
+    """Resolve bracketed values to exact artwork filenames, including B-15-2.0m."""
+    limits = {}
+    for code in sorted(sign_codes()):
+        match = re.fullmatch(r"([BC]-[0-9]+)-([0-9]+(?:\.[0-9]+)?)([mt]?)", code)
+        if not match:
+            continue
+        sign, value, unit = match.groups()
+        # Other numeric suffixes denote combined designs such as B-3-4.
+        if not unit and sign not in ("B-33", "B-34", "B-43", "B-44", "C-14", "C-15"):
+            continue
+        for suffix in ("", unit or "km/h"):
+            limits[sign, Decimal(value), suffix] = code
+    return limits
+
+
+def osm_design(value):
+    if value in sign_codes():
+        return value
+    # A qualifier or second face needs a different physical assembly. Never strip it.
+    match = re.fullmatch(r"([BC]-[0-9]+)\[([0-9]+(?:[.,][0-9]+)?)\s*(m|t|km/h)?\]", value)
+    if not match:
+        return None
+    sign, number, unit = match.groups()
+    return osm_limits().get((sign, Decimal(number.replace(",", ".")), unit or ""))
+
+
 def osm_code(tags):
     value = str(tags.get("traffic_sign", "")).strip().removeprefix("PL:")
-    # A qualifier/second face needs a different physical assembly. Never strip it.
-    if value == "maxspeed":
-        return "B-33-" + str(tags.get("maxspeed", ""))
-    if value in ("stop", "give_way"):
-        return {"stop": "B-20", "give_way": "A-7"}[value]
-    speed = re.fullmatch(r"B-33\[(\d+)\]", value)
-    if speed:
-        return "B-33-" + speed[1]
-    limit = re.fullmatch(r"(B-16|B-18|B-5)\[(\d+(?:[.,]\d+)?)\s*([mt]?)\]", value)
-    if limit:
-        unit = "m" if limit[1] == "B-16" else "t"
-        if limit[3] and limit[3] != unit:
-            return None
-        return f"{limit[1]}-{limit[2].replace(',', '.')}{unit}"
-    return value
+    value = {"stop": "B-20", "give_way": "A-7", "maxspeed": "B-33"}.get(value, value)
+    if "maxspeed" in tags and value.startswith(("B-33", "B-43")):
+        sign = value[:4]
+        limit = osm_design(f"{sign}[{tags['maxspeed']}]")
+        # If both tags supply a limit, they must describe the same face.
+        return limit if value == sign or osm_design(value) == limit else None
+    return osm_design(value)
 
 
 def osm_points(path):
@@ -152,11 +179,10 @@ def main():
         ap.error("Expected the Polish national border from GranicaPanstwa")
     if args.build_boundary:
         write_boundary(boundary, args.out)
-    supported = set(json.loads(ART.read_text(encoding="utf8")))
-    confirmed = supported | set(json.loads((STORE / "commons.json").read_bytes()))
+    confirmed = sign_codes()
     if args.osm:
         rows = ((i, lon, lat, osm_code(t), bearing(t.get("direction"))) for i, lon, lat, t in osm_points(args.osm))
-        write_layer("osm", rows, boundary, supported, args.out)
+        write_layer("osm", rows, boundary, confirmed, args.out)
     if args.mapillary:
         fs = (f for path in args.mapillary for f in json.loads(path.read_text(encoding="utf-8-sig"))["features"])
         write_layer("mapillary", mapillary_rows(fs), boundary, confirmed, args.out)

@@ -110,6 +110,57 @@ class PolishSigns(unittest.TestCase):
         self.assertEqual(importer.bearing("WNW"), 292.5)
         self.assertIsNone(importer.bearing("backward"))
 
+    def test_osm_limit_variants_require_exact_units_and_values(self):
+        examples = {"B-5[12t]": "B-5-12t", "B-7[5 t]": "B-7-5t", "B-15[2]": "B-15-2.0m",
+                    "B-16[3,10 m]": "B-16-3.1m", "B-17[6m]": "B-17-6m", "B-18[7]": "B-18-7t",
+                    "B-19[10t]": "B-19-10t", "B-33[140 km/h]": "B-33-140", "B-34[40]": "B-34-40",
+                    "B-43[5]": "B-43-5", "B-44[30]": "B-44-30", "C-14[30]": "C-14-30", "C-15[30]": "C-15-30"}
+        for value, code in examples.items():
+            with self.subTest(value=value):
+                self.assertEqual(importer.osm_code({"traffic_sign": "PL:" + value}), code)
+        for value in ("maxspeed", "PL:B-33", "PL:B-43"):
+            code = "B-43-40" if value == "PL:B-43" else "B-33-40"
+            self.assertEqual(importer.osm_code({"traffic_sign": value, "maxspeed": "40"}), code)
+        self.assertEqual(importer.osm_code({"traffic_sign": "PL:B-33[40]", "maxspeed": "40 km/h"}), "B-33-40")
+        for value in ("PL:B-33[30]", "PL:B-43-30"):
+            self.assertIsNone(importer.osm_code({"traffic_sign": value, "maxspeed": "40"}))
+        for value in ("PL:B-16[3.5t]", "PL:B-18[7m]", "PL:B-16[3.5000000000000001]", "PL:B-33[25]",
+                      "PL:B-33[50 mph]", "PL:B-34", "PL:B-3[4]", "PL:C-17[2]", "PL:A-7;B-20",
+                      "PL:B-20,T-6a", "PL:B-20[except]", "DE:B-20", "PL:D-99", "maxspeed"):
+            with self.subTest(value=value):
+                self.assertIsNone(importer.osm_code({"traffic_sign": value}))
+
+    def test_osm_import_exports_every_manifest_design(self):
+        from tempfile import TemporaryDirectory
+        codes = sorted(json.loads((plsigns.DATA / "commons.json").read_bytes()))
+        self.assertEqual(len(codes), 364)
+        signs = ["PL:" + code for code in codes] + ["PL:B-33[25]", "PL:A-7;B-20"]
+        nodes = [{"type": "node", "id": i, "lon": 20., "lat": 52., "tags": {"traffic_sign": sign}}
+                 for i, sign in enumerate(signs)]
+        # Isolate the source-build-only geometry dependency. Exercise the CLI,
+        # node reader, artwork filter and actual sorted export on every install.
+        geometry = mock.Mock()
+        geometry.shape.return_value.geom_type = "Polygon"
+        shapely = mock.Mock()
+        shapely.contains_xy.return_value = True
+        with TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"shapely": shapely, "shapely.geometry": geometry}):
+            root = Path(tmp)
+            border, source = root / "border.json", root / "nodes.json"
+            border.write_text(json.dumps({"features": [{"geometry": {}}]}), encoding="utf8")
+            source.write_text(json.dumps({"elements": nodes}), encoding="utf8")
+            argv = ["import_pl_signs", "--boundary", str(border), "--osm", str(source), "--out", tmp]
+            with mock.patch.object(sys, "argv", argv), mock.patch("builtins.print"):
+                importer.main()
+            rows = json.loads((root / "osm.json").read_bytes())
+            self.assertEqual(rows, sorted([str(i), 20., 52., code, None] for i, code in enumerate(codes)))
+            # A partial model installation must only expose its available designs.
+            with (mock.patch.object(plsigns, "DATA", root),
+                  mock.patch.object(plsigns, "supported_codes", return_value=("A-7", "C-15-30"))):
+                plsigns.index.cache_clear()
+                self.addCleanup(plsigns.index.cache_clear)
+                self.assertCountEqual(plsigns.index()[plsigns.cell(20., 52.)],
+                                      [(20., 52., "A-7", None), (20., 52., "C-15-30", None)])
+
     def test_mapillary_sample_limits_and_packaging_destination(self):
         import plmapillary
         sample = json.loads((plsigns.DATA / "mapillary.json").read_bytes())
@@ -210,17 +261,17 @@ class PolishSigns(unittest.TestCase):
                     self.assertEqual(len(rows), int(x == -4.))
 
     def test_export_is_wgs84_and_has_supported_faces(self):
+        confirmed = set(json.loads((plsigns.DATA / "commons.json").read_bytes()))
+        available = set(plsigns.supported_codes())
         groups = set(plsigns.catalog())
-        confirmed = set(json.loads((plsigns.DATA / "commons.json").read_bytes())) | set(plsigns.supported_codes())
         self.assertEqual(plsigns.SOURCES, ("osm",))
         for source in (*plsigns.SOURCES, "mapillary"):
             records = json.loads((plsigns.DATA / (source + ".json")).read_text())
             self.assertEqual(len(records), len({r[0] for r in records}))
             for _, lon, lat, code, direction in records:
                 self.assertTrue(14. < lon < 25. and 48.9 < lat < 55.1)
-                if source == "mapillary":
-                    self.assertIn(code, confirmed)
-                else:
+                self.assertIn(code, confirmed)
+                if code in available:
                     self.assertIn(plsigns.group(code), groups)
                 self.assertTrue(direction is None or 0 <= direction < 360)
 

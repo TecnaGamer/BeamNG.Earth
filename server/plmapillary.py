@@ -24,6 +24,7 @@ TILE_MAX_ROWS = 8_000
 TILE_MAX_SECONDS = 8.
 CELL_SOURCE = "pl-mapillary-v2"  # v1 rows had no observation date or image count.
 MAX_CELL_BYTES = 8 << 20
+MAX_LABEL_BYTES = 1 << 20
 MIN_IMAGES = 3
 MAX_YEARS = 2
 
@@ -61,8 +62,44 @@ def classes():
 
 
 def mapillary_code(value):
-    speed = re.fullmatch(r"regulatory--maximum-speed-limit-(\d+)--g1", str(value))
-    return "B-33-" + speed[1] if speed else classes().get(value)
+    # Keep the complete class, including the pictogram group and any limit.
+    return classes().get(value) if isinstance(value, str) else None
+
+
+@lru_cache(maxsize=1)
+def _designs():
+    return frozenset(json.loads((DATA / "commons.json").read_bytes()))
+
+
+def _reviewed_labels():
+    """Local labels for individual detections, never positions or new observations."""
+    user = os.environ.get("BNGE_USER_DIR")
+    if not user:
+        return {}
+    path = Path(user) / "settings" / "beamngearth-mapillary-signs.json"
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_LABEL_BYTES + 1)
+        if len(raw) > MAX_LABEL_BYTES:
+            raise ValueError
+        labels = json.loads(raw)
+        if not isinstance(labels, dict):
+            raise ValueError
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        log.warning("Ignoring unreadable or oversized local Mapillary sign labels")
+        return {}
+    result = {}
+    for ident, label in labels.items():
+        if not isinstance(label, dict) or not re.fullmatch(r"[1-9][0-9]{0,19}", ident):
+            continue
+        value = label.get("object_value")
+        sign = label.get("traffic_sign")
+        if (isinstance(value, str) and value and isinstance(sign, str)
+                and sign.startswith("PL:") and sign[3:] in _designs()):
+            result[ident, value] = sign[3:]
+    return result
 
 
 def read_pages(bounds, read, depth=0, *, sample_size=None):
@@ -191,6 +228,18 @@ def snapshot(key, cache_dir, fetcher):
     if pinned is not None:
         pinned.cells[cache_key] = frozen, revisit.thread_faults() != faults
     return frozen
+
+
+def sign_rows(key, cache_dir, fetcher):
+    """Resolve the same filtered rows for the tile key and for road placement."""
+    rows = snapshot(key, cache_dir, fetcher)
+    if not rows:
+        return rows
+    labels = state("sign-labels", _reviewed_labels)
+    if labels is None:
+        labels = _reviewed_labels()
+    return tuple((ident, lon, lat, labels.get((ident, value), mapillary_code(value)))
+                 for ident, lon, lat, value in rows)
 
 
 def _saved_cell(path, now):

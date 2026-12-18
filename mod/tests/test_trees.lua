@@ -46,7 +46,23 @@ jsonDecode = function(s)
   end
   return d
 end
-local trees = require('beamngEarth/trees')
+local trees
+do
+  local fs, readJson = FS, jsonReadFile
+  FS = {fileExists = function(_, path)
+    return not path:match('pl_c_19_face_256.dds$') and not path:match('pl_c_1_plate.dae$')
+  end}
+  jsonReadFile = function(path)
+    if path:match('pl_signs_extra/ready.json$') then
+      return {['C-18'] = {group = 'pl_c_18'}, ['C-19'] = {group = 'pl_c_19'},
+        ['C-1'] = {group = 'pl_c_1'}, ['C-3'] = {group = 'pl_c_7'}, ['C-5'] = false}
+    end
+  end
+  trees = require('beamngEarth/trees')
+  FS, jsonReadFile = fs, readJson
+  T.check(trees.CATALOG.pl_c_18 and not trees.CATALOG.pl_c_19 and not trees.CATALOG.pl_c_1
+    and not trees.CATALOG.pl_c_7, 'extra Polish signs require matching groups, meshes and faces')
+end
 -- The detail keep-up defaults (2026-11-13: PROP_LEAD_S 4, NEAR_URGENT_MS 8, POOL_SPARE_DRIVE 2, NEW_SHAPES_PER_FRAME 2)
 -- checked once here; the tests below exercise the base behaviour with them off and turn each on where they test it.
 T.check(trees.PROP_LEAD_S == 4 and trees.NEAR_URGENT_MS == 8 and trees.POOL_SPARE_DRIVE == 2

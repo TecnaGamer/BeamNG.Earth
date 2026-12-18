@@ -221,6 +221,16 @@ class PolishDefaults(unittest.TestCase):
         with mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "signature", side_effect=AssertionError):
             self.assertEqual(plsigns.cache_parts(self.frame, box, rsigns=False), ())
 
+    def test_variants_of_one_limit_do_not_override_the_osm_value(self):
+        for first, other, separate in (("B-16-3.1m", "B-16-3.5m", "B-18-3.5t"),
+                                       ("B-5-12t", "B-5", "B-7-5t"),
+                                       ("B-34-40", "B-34-50", "B-33-40"),
+                                       ("B-43-30", "B-43-40", "B-44-30")):
+            near = plstock.Nearby([[plsigns.group(first), 3., 5., 0., 0.]])
+            self.assertTrue(near.matched(other, 3., 6., 0.))
+            self.assertFalse(near.matched(other, 3., 6., 180.))
+            self.assertFalse(near.matched(separate, 3., 6., 0.))
+
     def test_no_token_places_local_signs_and_fills_only_missing_approaches(self):
         box = (-20., -20., 20., 20.)
         props = [["giveway", 4., 5., 2., yaw, 1., 3., 0.] for yaw in (0., 180.)]

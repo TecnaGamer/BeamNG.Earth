@@ -595,10 +595,21 @@ M.ONE_SPELLING[roundaboutPost] = true
 PL_SIGNS[#PL_SIGNS + 1] = roundaboutPost
 local plExtraDir = '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs_extra/'
 if jsonReadFile and FS and FS.fileExists and FS:fileExists(plExtraDir .. 'ready.json') then
-  local ready = jsonReadFile(plExtraDir .. 'ready.json') or {}
-  for _, entry in pairs(ready) do
-    local g = entry.group
-    if type(g) == 'string' and g:match('^pl_[a-z0-9_]+$') and not M.CATALOG[g] then
+  local ok, ready = pcall(jsonReadFile, plExtraDir .. 'ready.json')
+  local groups = {}
+  if ok and type(ready) == 'table' then
+    for code, entry in pairs(ready) do
+      local g = type(entry) == 'table' and entry.group
+      if type(code) == 'string' and type(g) == 'string' and g:match('^pl_[a-z0-9_]+$')
+          and g == 'pl_' .. code:lower():gsub('[%.%-]', '_')
+          and FS:fileExists(plExtraDir .. g .. '_plate.dae') and FS:fileExists(plExtraDir .. g .. '_face_256.dds') then
+        groups[#groups + 1] = g
+      end
+    end
+  end
+  table.sort(groups)
+  for _, g in ipairs(groups) do
+    if not M.CATALOG[g] then
       PL_SIGNS[#PL_SIGNS + 1] = g
       M.CATALOG[g] = { { plExtraDir .. g .. '_plate', 2.75 } }
       M.GROUP_MAX_M[g] = 450

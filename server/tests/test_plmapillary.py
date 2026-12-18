@@ -63,6 +63,116 @@ class PolishMapillary(unittest.TestCase):
             self.assertEqual(mapillaryinputs.read_profile_token(tmp), "")
             self.assertIs(json.loads(path.read_bytes())["enabled"], False)
 
+    def test_exact_classes_only_and_every_target_has_artwork(self):
+        designs = json.loads((api.DATA / "commons.json").read_bytes())
+        self.assertFalse(set(api.classes().values()) - designs.keys())
+        self.assertEqual(len(set(api.classes().values())), 163)
+        for value, code in (("information--bicycles-crossing--g1", "D-6a"),
+                            ("information--end-of-built-up-area--g4", "D-43"),
+                            ("warning--curve-left--g3", "A-2"),
+                            ("warning--traffic-queues-likely--g5", "A-33"),
+                            ("regulatory--no-right-turn--g3", "B-22"),
+                            ("information--dead-end-left--g1", "D-4c"),
+                            ("information--dead-end-right--g1", "D-4b"),
+                            ("warning--pedestrians-crossing--g1", "A-16"),
+                            ("warning--slippery-road-surface--g1", "A-15"),
+                            ("regulatory--end-of-maximum-speed-limit-40--g2", "B-34-40"),
+                            ("regulatory--end-of-maximum-speed-limit-50--g1", "B-34-50"),
+                            ("information--minimum-speed-30--g1", "C-14-30"),
+                            ("information--end-of-minimum-speed-30--g1", "C-15-30"),
+                            ("regulatory--end-of-no-overtaking--g1", "B-27"),
+                            ("complementary--except-bicycles--g1", "T-22")):
+            self.assertEqual(api.mapillary_code(value), code, value)
+        for value in (None, {}, "regulatory--maximum-speed-limit-25--g1",
+                      "regulatory--maximum-speed-limit-50--g3", "regulatory--height-limit--g1",
+                      "regulatory--weight-limit--g1", "regulatory--speed-limit-zone--g1",
+                      "regulatory--end-of-maximum-speed-limit--g1", "regulatory--end-of-speed-limits--g1",
+                      "regulatory--end-of-maximum-speed-limit-60--g1", "PL:B-33-30"):
+            self.assertIsNone(api.mapillary_code(value), value)
+
+    def test_all_designs_can_label_checked_mapillary_features(self):
+        # Synthetic IDs and one fixture road exercise the mapping and Forest indices.
+        # Model availability is mocked separately from the real geometry tests.
+        designs = sorted(json.loads((api.DATA / "commons.json").read_bytes()))
+        self.assertEqual(len(designs), 364)
+        groups = guardrails.ALL_GROUPS + tuple(map(plsigns.group, designs)) + (plstock.POST,)
+        self.assertEqual(len(groups), len(set(groups)))
+        key = mapcells.cell_of(53.69, 17.56)
+        lat, lon = key.center()
+        frame = geodesy.EnuFrame(lat, lon)
+        box = (-20., -20., 20., 20.)
+        value = "regulatory--texts--g1"
+        labels = {str(i): {"object_value": value, "traffic_sign": "PL:" + code}
+                  for i, code in enumerate(designs, 1)}
+        features = [feature(k, lon, lat, value) for k in labels]
+        get = mock.Mock(return_value=SimpleNamespace(body=json.dumps({"data": features}).encode()))
+        fetcher = SimpleNamespace(offline_flag=False, get=get)
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp),
+              mock.patch.object(api, "token", return_value="test"), mock.patch.object(api, "_retry_after", 0.),
+              mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value={}),
+              mock.patch.object(plsigns, "live_cells", return_value=[key]),
+              mock.patch.object(plsigns, "supported_codes", return_value=designs),
+              mock.patch.object(guardrails, "polish_groups", return_value=groups)):
+            path = Path(tmp, "settings", "beamngearth-mapillary-signs.json")
+            api.atomic_write(path, json.dumps(labels).encode())
+            rows = plsigns.tile_rows(frame, box, ROADS, None, tmp, fetcher)
+            self.assertCountEqual([guardrails.groups_for(rows)[row[0]] for row in rows], map(plsigns.group, designs))
+            with (mock.patch.object(api, "token", return_value=""),
+                  mock.patch.object(api, "_reviewed_labels", side_effect=AssertionError("labels while offline"))):
+                self.assertEqual(plsigns.tile_rows(frame, box, ROADS, None, tmp, fetcher), [])
+            get.assert_called_once()
+
+    def test_invalid_local_labels_leave_exact_matches_intact(self):
+        value = "warning--curve-left--g3"
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp),
+              mock.patch.object(api, "snapshot", return_value=(("12", 20., 52., value),))):
+            path = Path(tmp, "settings", "beamngearth-mapillary-signs.json")
+            for entry in ("B-20", "PL:B-33-25", "PL:../A-2", None, ["PL:B-20"]):
+                labels = {"12": {"object_value": value, "traffic_sign": entry},
+                          "012": {"object_value": value, "traffic_sign": "PL:B-20"}}
+                api.atomic_write(path, json.dumps(labels).encode())
+                self.assertEqual(api.sign_rows(None, tmp, None), (("12", 20., 52., "A-2"),))
+            for raw in (b"{", b"[]", b"{}" + b" " * api.MAX_LABEL_BYTES):
+                api.atomic_write(path, raw)
+                with self.assertLogs(api.log, "WARNING"):
+                    self.assertEqual(api.sign_rows(None, tmp, None), (("12", 20., 52., "A-2"),))
+
+    def test_reviewed_sign_is_scoped_to_feature_class_and_build(self):
+        key = mapcells.cell_of(53.69, 17.56)
+        lat, lon = key.center()
+        frame = geodesy.EnuFrame(lat, lon)
+        box = (-20., -20., 20., 20.)
+        value = "regulatory--height-limit--g1"
+        observations = [("1", lon, lat, value), ("2", lon, lat, value)]
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp),
+              mock.patch.object(api, "token", return_value="test"), mock.patch.object(plsigns, "ON", True),
+              mock.patch.object(plsigns, "index", return_value={}), mock.patch.object(plsigns, "live_cells", return_value=[key]),
+              mock.patch.object(api, "fetch_cell", return_value=observations), mock.patch.object(revisit, "ON", True),
+              mock.patch.object(revisit, "SKIP", set())):
+            path = Path(tmp, "settings", "beamngearth-mapillary-signs.json")
+            md = SimpleNamespace(cache_dir=tmp, fetcher=object())
+            def cache_key():
+                return revisit.key("roadsg", *plsigns.cache_parts(frame, box, md=md))
+            def render():
+                return plsigns.tile_rows(frame, box, ROADS, None, tmp, md.fetcher)
+
+            labels = {"1": {"traffic_sign": "PL:B-16-3.5m", "object_value": value},
+                      "2": {"traffic_sign": "PL:B-16-3.5m", "object_value": "regulatory--width-limit--g1"}}
+            api.atomic_write(path, json.dumps(labels).encode())
+            with api.build_inputs():
+                before = cache_key()
+                self.assertTrue(revisit.store(tmp, "roadsg", before, {"tile": b"labelled"}))
+                api.atomic_write(path, b"{}")
+                rows = render()
+                self.assertEqual([guardrails.polish_groups()[r[0]] for r in rows], ["pl_b_16_3_5m"])
+            self.assertTrue(revisit.has(tmp, "roadsg", before))
+            self.assertFalse(revisit.has(tmp, "roadsg", cache_key()))
+            self.assertEqual(render(), [])
+            for bad in (b"[]", b"{", b" " * (api.MAX_LABEL_BYTES + 1),
+                        json.dumps({"1": {"traffic_sign": "PL:../missing", "object_value": value}}).encode()):
+                api.atomic_write(path, bad)
+                self.assertEqual(render(), [])
+
     def test_late_spawn_uses_startup_choice_until_server_restart(self):
         from concurrent.futures import ProcessPoolExecutor
         import multiprocessing
