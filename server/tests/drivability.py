@@ -392,33 +392,37 @@ def _inside(xy):
 def _measure_ground(report, cells, frame, ground, roads):
     """Every road on the ground near the place along three wheel tracks."""
     seen = set()
-    for feats in cells:
-        for i, spec in enumerate(roads.road_specs(feats)):
-            if spec is None:
+    # (a road as the cell that owns it has it, the copy its road tile draws, before a neighbour's: a neighbour's copy
+    # may lack its tags, a61's motorway b62acf67 3 lanes wide in 14/8509/5512 with no lane count where its own cell
+    # and seven others have its 2 lanes, its wheel track measured 2 m out on the batter, #778)
+    for feats, i, spec in [(f, i, sp) for owned in (True, False) for f in cells
+                           for i, sp in enumerate(roads.road_specs(f))
+                           if (f.own is None or bool(f.own[i])) == owned]:
+        if spec is None:
+            continue
+        fid = str(feats.ids[i])
+        for j, ring in enumerate(roads.ground_parts(feats, i)):
+            if (fid, j) in seen:
                 continue
-            fid = str(feats.ids[i])
-            for j, ring in enumerate(roads.ground_parts(feats, i)):
-                if (fid, j) in seen:
-                    continue
-                seen.add((fid, j))
-                e, n = mapgeom.enu_xy(feats, frame, ring)
-                centre = _resample(np.c_[e, n])
-                if centre is None or dnp.hypot(centre[:, 0], centre[:, 1]).min() > RADIUS_M + spec.width:
-                    continue
-                inside = _inside(centre)
-                d = np.gradient(centre, axis=0)
-                normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
-                side = max(spec.width / 2 - TRACK_IN_M, 0.0)
-                where = {"part": fid, "class": spec.cls, "surface": "ground"}
-                # (each side's track TRACK_IN_M inside its carriageway's edge as drawn: narrowed where its shoulder
-                # does not fit after the solve, roads.cut_fn: the user, #161, "Paint first, then merge")
-                cut = roads.cut_fn(frame, False)(fid, spec, centre, (-RADIUS_M - side, -RADIUS_M - side,
-                                                                     RADIUS_M + side, RADIUS_M + side)) if side else None
-                right, left = (side, side) if cut is None else (np.maximum(side - cut[1], 0.0),
-                                                                 np.maximum(side - cut[0], 0.0))
-                for off, mid in ((-right, False), (0.0, True), (left, False)) if side else ((0.0, True),):
-                    p = centre + np.reshape(off, (-1, 1)) * normal
-                    report.add(where, p, ground(p), inside, centre=mid)
+            seen.add((fid, j))
+            e, n = mapgeom.enu_xy(feats, frame, ring)
+            centre = _resample(np.c_[e, n])
+            if centre is None or dnp.hypot(centre[:, 0], centre[:, 1]).min() > RADIUS_M + spec.width:
+                continue
+            inside = _inside(centre)
+            d = np.gradient(centre, axis=0)
+            normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+            side = max(spec.width / 2 - TRACK_IN_M, 0.0)
+            where = {"part": fid, "class": spec.cls, "surface": "ground"}
+            # (each side's track TRACK_IN_M inside its carriageway's edge as drawn: narrowed where its shoulder
+            # does not fit after the solve, roads.cut_fn: the user, #161, "Paint first, then merge")
+            cut = roads.cut_fn(frame, False)(fid, spec, centre, (-RADIUS_M - side, -RADIUS_M - side,
+                                                                 RADIUS_M + side, RADIUS_M + side)) if side else None
+            right, left = (side, side) if cut is None else (np.maximum(side - cut[1], 0.0),
+                                                             np.maximum(side - cut[0], 0.0))
+            for off, mid in ((-right, False), (0.0, True), (left, False)) if side else ((0.0, True),):
+                p = centre + np.reshape(off, (-1, 1)) * normal
+                report.add(where, p, ground(p), inside, centre=mid)
 
 
 def _structure(surface, fid, spec, xy, z, ground):
