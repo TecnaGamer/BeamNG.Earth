@@ -6,9 +6,12 @@ import sys
 import tempfile
 import shutil
 from contextlib import ExitStack
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 import unittest
+
+import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import netfetch  # noqa: E402
@@ -17,6 +20,39 @@ import revisitpack  # noqa: E402
 
 
 class RevisitTest(unittest.TestCase):
+    def test_sidewalk_rule_invalidates_warm_specs_with_drive_features_off(self):
+        import drivefeat
+        import roads
+        from test_roads import features
+
+        def cell():
+            f = features([[(10, 60), (110, 60)]], ["residential"])
+            f.attrs.update(osm_sidewalk=np.array(["both"], object),
+                           osm_sidewalk_right=np.array(["separate"], object))
+            f.__dict__["_bnge_cell"] = ("15/1/2", "roads", '{"overture":"pinned"}')
+            return f
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(revisit, "CACHE_DIR", d), \
+                mock.patch.object(revisit, "ON", True), mock.patch.object(drivefeat, "ENDS", False), \
+                mock.patch.object(roads, "_FACTS_MEM", OrderedDict()):
+            self.addCleanup(revisitpack.reset)
+            old = roads.Spec(6., "paved", True, "residential", sides=(1, -1))
+            f = cell()
+            # Seed both the feature memo and the persisted facts under the previous rule version, with identical data.
+            with mock.patch.object(roads, "SIDEWALK_SIDES_VERSION", roads.SIDEWALK_SIDES_VERSION - 1), \
+                    mock.patch.object(roads, "_road_specs", return_value=[old]):
+                self.assertEqual(roads.road_specs(f), [old])
+            warm = roads.road_specs(f)
+            self.assertEqual(warm[0].sides, (1,))
+            roads._FACTS_MEM.clear()  # simulate another process reading the old and new persisted facts
+            with mock.patch.object(roads, "_road_specs", side_effect=AssertionError("should read new facts")):
+                persisted = roads.road_specs(cell())
+            with tempfile.TemporaryDirectory() as cold_dir, mock.patch.object(revisit, "CACHE_DIR", cold_dir):
+                roads._FACTS_MEM.clear()
+                cold = roads.road_specs(cell())
+            self.assertEqual(warm, persisted)
+            self.assertEqual(warm, cold)
+
     def test_an_item_comes_back_and_names_swap(self):
         with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
             cleanup.callback(revisitpack.reset)  # close pack handles before removing the directory on Windows
@@ -66,7 +102,7 @@ class RevisitTest(unittest.TestCase):
                         mock.patch.object(roads, "_level_ranges_many", side_effect=AssertionError("made again")):
                     self.assertEqual(roads.road_specs(b_feats), a)
                     self.assertEqual([roads.level_ranges(b_feats, i) for i in range(2)], ra)
-                self.assertEqual(b_feats.__dict__["_road_specs"][(None, None, False)], a)
+                self.assertEqual(b_feats.__dict__["_road_specs"][roads._street_spec_key(None, None, False)], a)
                 self.assertEqual([roads.level_ranges(b_feats, i) for i in range(2)], ra)
                 self.assertEqual(b_feats.__dict__.get("_ranges_state"), "done")
             finally:
