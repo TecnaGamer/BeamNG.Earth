@@ -207,8 +207,10 @@ def test_past_its_end_a_road_s_ground_stays_under_the_deck_it_goes_on_into():
     assert np.allclose(z2[2:], [9.8, 9.6, 9.7])                 # (past it: the deck's top there, no higher)
     # (and no dip at the joint: the road drives on the terrain up to it, and held DECK_UNDER_M under the deck's top
     # past it, as the ground further in, a square of the lattice across the joint went down 0.14 m before the deck)
+    # (with the lift: a deck's top is the surface the wheels meet, the road's plan that less the lift, #778)
     x = np.linspace(99.0, 101.0, 41)
-    zj, _share = _at([road], np.c_[x, np.zeros_like(x)], lift=0.04, decks=[deck])
+    lifted = _deck(100.0, 123.0, 10.04, 7.74)
+    zj, _share = _at([road], np.c_[x, np.zeros_like(x)], lift=0.04, decks=[lifted])
     assert np.allclose(zj, 0.04 + np.minimum(10.0, 10.0 - 0.1 * (x - 100.0)))
 
 
