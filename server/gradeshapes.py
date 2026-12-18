@@ -100,8 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park",
-                    defaults=(None, False, None, None, None, False))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park ramp",
+                    defaults=(None, False, None, None, None, False, None))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -115,12 +115,19 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # volume's (grade3d.samples.volumes, #155); core: the half width the build makes of it beside its lanes, as far as it
 # fits (grade3d.shoulders, #161): a road on the ground's graded core (grading.plan_halves: its carriageway as a town's,
 # and its flat verge), None: half; park: a car park's road (roads.car_park_road: its aisles and its roads inside a car
-# park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M)
+# park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M); ramp: None, or a car park's entrance
+# ramp's landings (roads.car_park_ramp: ((x, y), ...) where it meets the street), held to a ramp's grades (laws.lay)
 
 # a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
 # roads, and the structure under its storey (its floor slab)
 CAR_PARK_CURVE_M = 15.0
 CAR_PARK_SLAB_M = 0.35
+# and a car park's entrance ramp's grades (roads.CAR_PARK_RAMP_*): at most the open one, the covered one in a tunnel part,
+# the landing's over the first CAR_PARK_LANDING_M from the street
+CAR_PARK_RAMP_OPEN_GRADE = 0.15
+CAR_PARK_RAMP_COVERED_GRADE = 0.18
+CAR_PARK_LANDING_M = 5.0
+CAR_PARK_LANDING_GRADE = 0.05
 
 PATHS = gradelaw.PATHS
 MINOR = {"residential", "service", "unclassified", "living_street", "road"}
@@ -159,7 +166,8 @@ def _by_law(fn, name, laws=(), gradelaws=()):
     every time."""
     def run(m):
         key = (name,) + tuple(_law_value(globals()[n]) for n in laws) + tuple(_law_value(getattr(gradelaw, n)) for n in gradelaws) \
-            + (m.kind, m.cls, m.kmh, getattr(m, "level", None), bool(getattr(m, "park", False)))
+            + (m.kind, m.cls, m.kmh, getattr(m, "level", None), bool(getattr(m, "park", False)),
+                                                   getattr(m, "ramp", None) is not None)
         got = _laws_memo.get(key)
         if got is None:
             got = _laws_memo[key] = fn(m)
@@ -180,6 +188,8 @@ def max_grade(m):
     railways' 2 % for the decks' ramps and the lifts, and the seam's literal 2 %)."""
     if m.kind in ("rail", "rail_deck"):
         return railways.GRADE
+    if getattr(m, "ramp", None) is not None:        # (a car park's entrance ramp: its ordinances', not its class's)
+        return CAR_PARK_RAMP_COVERED_GRADE if m.kind == "tunnel" else CAR_PARK_RAMP_OPEN_GRADE
     return gradelaw.road_grade(m.cls, m.kmh)
 
 
@@ -1223,7 +1233,8 @@ def deck_grade(m):
 # law values each reads are in its key: this module's constants (grading sets them from roads.py at its import) and
 # gradelaw's GAME_GRADE_PLUS, which road_grade adds; a test setting one anew is made anew)
 _GRADELAWS = ("GAME_GRADE_PLUS",)
-max_grade = _by_law(max_grade, "max_grade", laws=tuple(_GRADELAWS), gradelaws=_GRADELAWS)
+max_grade = _by_law(max_grade, "max_grade", laws=("CAR_PARK_RAMP_OPEN_GRADE", "CAR_PARK_RAMP_COVERED_GRADE"),
+                    gradelaws=_GRADELAWS)
 curve_radius = _by_law(curve_radius, "curve_radius",
                        laws=("A_VERT", "A_VERT_RAIL", "R_MIN_ROAD_M", "R_MIN_RAIL_M", "PATHS", "CAR_PARK_CURVE_M"),
                        gradelaws=_GRADELAWS)

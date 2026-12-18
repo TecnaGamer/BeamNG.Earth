@@ -457,6 +457,8 @@ _gsh.DECK_SPAN_RATIO = roadsmod.DECK_SPAN_RATIO
 _gsh.DECK_MAX_GRADE = roadsmod.DECK_MAX_GRADE
 _gsh.RAIL_DECK_DEPTH_M = railwaysmod.RAIL_TOP_M + railwaysmod.DECK_D - railwaysmod.BALLAST_H
 _gsh.CAR_PARK_CURVE_M, _gsh.CAR_PARK_SLAB_M = roadsmod.CAR_PARK_CURVE_M, roadsmod.CAR_PARK_SLAB_M
+_gsh.CAR_PARK_RAMP_OPEN_GRADE, _gsh.CAR_PARK_RAMP_COVERED_GRADE = roadsmod.CAR_PARK_RAMP_OPEN_GRADE, roadsmod.CAR_PARK_RAMP_COVERED_GRADE
+_gsh.CAR_PARK_LANDING_M, _gsh.CAR_PARK_LANDING_GRADE = roadsmod.CAR_PARK_LANDING_M, roadsmod.CAR_PARK_LANDING_GRADE
 SHAPES_NEAR_M = 3.0         # m: a plan vertex this near a shape's or a ramp's line takes its height
 SHAPES_ALONG_M = 2.0 * _gsh.STEP_M    # m of a line either side of a point: of a road's pieces within reach, the one this
                             # stretch of the line runs along gives the point its height (two sample steps: the chords
@@ -3681,7 +3683,7 @@ class _Planner:
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
                                    _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core),
-                                   park=roadsmod.car_park_road(line, lims)))
+                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
                                                     c.get("bridge_ids", [None] * nb),
@@ -3696,7 +3698,7 @@ class _Planner:
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
                                    cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane),
-                                   park=roadsmod.car_park_road(line, lims)))
+                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
         # track was level 1, a viaduct on level 3 under the road bridge on level 2 it crosses over)
@@ -3761,7 +3763,8 @@ class _Planner:
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
                                            float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
-                                           park=roadsmod.car_park_road(line, lims)))
+                                           park=roadsmod.car_park_road(line, lims),
+                                           ramp=roadsmod.car_park_ramp(line, lims)))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()

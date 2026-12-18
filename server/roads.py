@@ -1318,6 +1318,13 @@ def height_limit_lines(feats, on_bridges=True):
                 pieces = _unsigned(_inside_ranges(ring, parks), taken)
                 if pieces:
                     out.extend((r, CarPark(CAR_PARK_HEADROOM_M)) for r in sub_polylines([ring], pieces, whole=False))
+    # (a car park's entrance ramps: the road from the street to an entrance, whatever its class: car_park_ramps)
+    ents = feats.__dict__.get("_car_park_entrances") if feats is not None else None
+    ents = ents() if callable(ents) else ents
+    areas = feats.__dict__.get("_car_park_areas") if feats is not None else None
+    areas = areas() if callable(areas) else areas
+    if ents or areas:
+        out.extend(car_park_ramps(feats, ents or [], areas or [], aisles))
     feats.__dict__[memo] = out
     return out
 
@@ -1355,15 +1362,25 @@ def car_park_road(line, limits):
 
 
 def car_park_ramp(line, limits):
-    """None: a road's line (k, 2) is not on a car park's entrance ramp (car_park_ramps' CarParkRamp lines of limits
-    [(xy (k, 2), m)], the same frame, as car_park_road reads them); else the ramp's landings, where it meets the street
-    ((x, y), ...) of the ramp lines it lies on, none (()) where its street end is on another piece. Pure."""
-    got = [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2]
-    on = [(xy, h) for xy, h in ((xy, h) for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2)
-          if _lies_on(line, [np.asarray(xy, np.float64)[:, :2]])]
-    if not got or not on:
+    """None: a road's line (k, 2) is not on a car park's entrance ramp (the CarParkRamp lines of limits [(xy (k, 2), m)],
+    the same frame, as car_park_road reads them: more than half its length on them); else its landings, ((x, y), ...)
+    where it meets the street: the street ends of the ramp's lines (their first points) that the line passes within
+    CAR_PARK_ON_M of, none (()) where its street end is on another road's line. Pure."""
+    on = [(np.asarray(xy, np.float64)[:, :2], h) for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2]
+    if not on or not _lies_on(line, [xy for xy, _h in on]):
         return None
-    return tuple((float(xy[0][0]), float(xy[0][1])) for xy, h in on if h.landing)
+    line = np.asarray(line, np.float64)[:, :2]
+    a, d = line[:-1], np.diff(line, axis=0)
+    dd = np.maximum((d * d).sum(axis=1), 1e-12)
+    out = []
+    for xy, h in on:
+        if not h.landing:
+            continue
+        p = xy[0]
+        t = np.clip(((p - a) * d).sum(axis=1) / dd, 0.0, 1.0)
+        if float(dnp.hypot(*(a + d * t[:, None] - p).T).min()) <= CAR_PARK_ON_M:
+            out.append((float(p[0]), float(p[1])))
+    return tuple(out)
 
 
 def _lies_on(line, parks):
@@ -1391,11 +1408,205 @@ def _lies_on(line, parks):
     return bool((best <= CAR_PARK_ON_M).mean() > 0.5)
 
 
-def car_park_rings(infra):
+ENTRANCE_SNAP_M = 5.0                       # m: an entrance node lies on the road its ramp is within this of it
+CAR_PARK_AHEAD_M = 3.0                      # m: a ramp's way from its entrance is the one not leading into the car park, read this far on
+CAR_PARK_ENTRANCE_KINDS = ("underground",) + CAR_PARK_STOREYS     # (OSM parking=: the car parks an entrance leads into)
+# A car park's entrance ramp (invariant 10, the user, 2026-12-17, #723: "flag the entrance and give the ramp car-park
+# laws"): the Austrian OIB-RL 2.2 (15 % open, 18 % covered or heated, 5 % over the first 5 m from the street) and the
+# Spanish car park ordinances (16 %, 12 % curved):
+CAR_PARK_RAMP_OPEN_GRADE = 0.15             # the steepest a ramp in the open is built
+CAR_PARK_RAMP_COVERED_GRADE = 0.18          # ... covered (a tunnel part)
+CAR_PARK_LANDING_M = 5.0                    # m from the street the ramp lies at the landing's grade
+CAR_PARK_LANDING_GRADE = 0.05
+
+
+def _maxheight_m(tags):
+    """The height limit (m) of an OSM tags dict's maxheight, None where it has none (or not in metres)."""
+    try:
+        v = float(str(tags.get("maxheight", "")).replace(",", ".").split()[0])
+    except (ValueError, IndexError):
+        return None
+    return v if np.isfinite(v) and v > 0.0 else None
+
+
+def car_park_entrances(infra):
+    """[(lon, lat, maxheight m or None)]: the car park entrances of an infrastructure layer (a point amenity=parking_entrance
+    with parking one of CAR_PARK_ENTRANCE_KINDS, an underground car park's or a car park with storeys'): where a car
+    park's ramp begins (car_park_ramps)."""
+    import json
+    out = []
+    if infra is None or not len(infra.kind):
+        return out
+    cls, tags = infra.attrs.get("class"), infra.attrs.get("tags")
+    if cls is None or tags is None:
+        return out
+    for i in np.flatnonzero((cls.astype(str) == "parking_entrance") & (infra.kind == mapgeom.POINT)).tolist():
+        try:
+            t = json.loads(str(tags[i]))
+        except ValueError:
+            continue
+        if not isinstance(t, dict) or str(t.get("amenity", "")) != "parking_entrance" \
+                or str(t.get("parking", "")).lower() not in CAR_PARK_ENTRANCE_KINDS:
+            continue
+        ll = np.asarray(infra.parts(i)[0][0], np.float64)[0, :2]
+        out.append((float(ll[0]), float(ll[1]), _maxheight_m(t)))
+    return out
+
+
+def car_park_ramps(feats, entrances, areas, aisles):
+    """[(ring (k, 2) lon/lat, CarParkRamp)]: the car park entrance ramps of a roads layer, each piece of road as a limit
+    line of CAR_PARK_HEADROOM_M (the entrance's maxheight where it has one). A ramp is the road from the street to the
+    car park's entrance, whatever its class, and starts at either of:
+      (a) an entrance of entrances ((lon, lat, maxheight): car_park_entrances), the road within ENTRANCE_SNAP_M of it;
+      (b) where a road's tunnel or bridge part crosses the outline of a car park of areas (rings lon/lat): no
+          entrance mapped.
+    From there it goes the way that does not lead into the car park (not inside one, not along an aisle), over the roads
+    that are not car park roads (aisles: {feature: [(a, b)]} of the aisle ranges), to the first node where another road
+    joins: the street (a topological end, no length cap). A road that ends with no street has no ramp: no fallback. The
+    piece at the street has its first point there (CarParkRamp.landing)."""
+    from polygon import Path
+    table = feats.rules.get("connectors") if feats is not None else None
+    if table is None or not len(table.feature) or (not entrances and not areas):
+        return []
+    at_node, nodes_of = {}, {}
+    for r in range(len(table.feature)):
+        i, u, node = int(table.feature[r]), float(table.start[r]), str(table.value[r])
+        at_node.setdefault(node, []).append((i, u))
+        nodes_of.setdefault(i, []).append((u, node))
+    for rows in nodes_of.values():
+        rows.sort()
+    metric = {}
+
+    def ring_of(i):
+        if i not in metric:
+            rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
+            if not rings:
+                metric[i] = None
+            else:
+                r = rings[0]
+                c = dmath.cos(math.radians(float(np.mean(r[:, 1]))))
+                seg = dnp.hypot(np.diff(r[:, 0]) * c, np.diff(r[:, 1])) * 110540.0
+                metric[i] = (r, np.concatenate([[0.0], np.cumsum(seg)]), c)
+        return metric[i]
+
+    def point_at(i, u):
+        r, s, _c = ring_of(i)
+        t = u * s[-1]
+        return np.array([float(np.interp(t, s, r[:, 0])), float(np.interp(t, s, r[:, 1]))])
+
+    def inside(p):
+        return any(bool(Path(a).contains_points(p[None])[0]) for a in areas)
+
+    pieces_park = {}
+
+    def park_road(i):       # (a car park's own road: an aisle, or a service road inside a car park with storeys)
+        if i not in pieces_park:
+            m = ring_of(i)
+            cls = feats.attrs.get("class")
+            pieces_park[i] = bool(aisles.get(i)) or (
+                m is not None and cls is not None and str(cls[i]) in CAR_PARK_CLASSES
+                and bool(_inside_ranges(m[0], areas)))
+        return pieces_park[i]
+
+    def leads_in(i, u, d):  # (the way from u in direction d goes into the car park: inside one, or along an aisle)
+        r, s, _c = ring_of(i)
+        v = float(np.clip(u + d * CAR_PARK_AHEAD_M / max(s[-1], 1e-9), 0.0, 1.0))
+        return inside(point_at(i, v)) or any(a <= v <= b for a, b in aisles.get(i, ()))
+
+    def walk(i, u, d):
+        """([(feature, a, b, d)], (street node's lon, lat)) of the way from fraction u of feature i in direction d, None
+        where it leads into the car park or ends with no street."""
+        if ring_of(i) is None or leads_in(i, u, d):
+            return None
+        out, seen = [], set()
+        while i not in seen:
+            seen.add(i)
+            nxt = [(w, node) for w, node in nodes_of.get(i, ()) if (w > u + 1e-6 if d > 0 else w < u - 1e-6)]
+            if not nxt:
+                return None
+            w, node = min(nxt) if d > 0 else max(nxt)
+            out.append((i, min(u, w), max(u, w), d))
+            others = [(j, v) for j, v in at_node[node] if j != i and not park_road(j)]
+            end = w <= 1e-6 or w >= 1.0 - 1e-6
+            if not others:
+                if end:
+                    return None         # (a dead end, or the car park's own roads only: this way is not the street)
+                u = w
+                continue
+            if end and len({j for j, _v in others}) == 1 and (others[0][1] <= 1e-6 or others[0][1] >= 1.0 - 1e-6):
+                i, u = others[0]        # (the ramp goes on as another way, its end here)
+                d = 1 if u <= 1e-6 else -1
+                continue
+            return out, point_at(out[-1][0], w)
+        return None
+
+    starts = []
+    for lon, lat, h in entrances:       # (a) the road the entrance lies on
+        best = []
+        for i in range(len(feats)):
+            m = ring_of(i)
+            if m is None:
+                continue
+            r, s, c = m
+            if not (r[:, 0].min() - 2e-4 <= lon <= r[:, 0].max() + 2e-4 and r[:, 1].min() - 2e-4 <= lat <= r[:, 1].max() + 2e-4):
+                continue
+            p = np.stack([(r[:, 0] - lon) * c, r[:, 1] - lat], axis=1) * 110540.0
+            a, dv = p[:-1], np.diff(p, axis=0)
+            dd = np.maximum((dv * dv).sum(axis=1), 1e-12)
+            t = np.clip(-(a * dv).sum(axis=1) / dd, 0.0, 1.0)
+            dist = dnp.hypot(*(a + dv * t[:, None]).T)
+            k = int(np.argmin(dist))
+            if dist[k] <= ENTRANCE_SNAP_M:
+                best.append((float(dist[k]), i, float((s[k] + t[k] * (s[k + 1] - s[k])) / max(s[-1], 1e-9)), h))
+        if best:
+            near = min(b[0] for b in best)
+            starts.extend((i, u, h) for dist, i, u, h in best if dist <= near + 0.5)
+    for i in range(len(feats)):         # (b) a tunnel or bridge crossing a car park's outline
+        if not areas or aisles.get(i):
+            continue
+        ranges = [(a, b) for a, b, kind in tag_level_ranges(feats, i) if kind in ("bridge", "tunnel")]
+        m = ring_of(i) if ranges else None
+        if m is None or m[1][-1] <= 0.0:
+            continue
+        r, s, _c = m
+        t = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] / CAR_PARK_STEP_M)) + 1))
+        pts = np.stack([np.interp(t, s, r[:, 0]), np.interp(t, s, r[:, 1])], axis=1)
+        flags = np.zeros(len(t), bool)
+        for a in areas:
+            flags |= np.asarray(Path(a).contains_points(pts), bool)
+        pad = ENTRANCE_SNAP_M / s[-1]
+        for k in np.flatnonzero(flags[1:] != flags[:-1]).tolist():
+            u = float(t[k] / s[-1])
+            if any(a - pad <= u <= b + pad for a, b in ranges):
+                starts.append((i, u, None))
+    out, done = [], set()
+    for i, u, h in starts:
+        for d in (1, -1):
+            got = walk(i, u, d)
+            if got is None:
+                continue
+            pieces, street = got
+            for n, (j, a, b, dj) in enumerate(pieces):
+                if (j, a, b) in done:
+                    continue
+                done.add((j, a, b))
+                line = sub_polylines([ring_of(j)[0]], [(a, b)], whole=False)[0]
+                limit = CarParkRamp(CAR_PARK_HEADROOM_M if h is None else h)
+                if n == len(pieces) - 1:
+                    # (the street end first: the landing)
+                    limit.landing = True
+                    if dj > 0:
+                        line = line[::-1]
+                out.append((line, limit))
+    return out
+
+
+def car_park_rings(infra, underground=False):
     """[ring (k, 2) lon/lat]: the outer rings of the car parks with storeys of an infrastructure layer (class parking,
     an area: OSM parking=multi-storey, or building:levels of 2 or more on it, a car park building mapped as the
     parking area itself, Barcelona's at Diagonal Mar). The roads inside one drive under its storeys
-    (height_limit_lines)."""
+    (height_limit_lines). underground: with the underground car parks (parking=underground) too, the ones an entrance
+    leads into (car_park_ramps)."""
     import json
     out = []
     if infra is None or not len(infra.kind):
@@ -1414,7 +1625,8 @@ def car_park_rings(infra):
             levels = float(str(t.get("building:levels", "0")).split(";")[0])
         except ValueError:
             levels = 0.0
-        if str(t.get("parking", "")).lower() not in CAR_PARK_STOREYS and not levels >= 2.0:
+        kinds = CAR_PARK_ENTRANCE_KINDS if underground else CAR_PARK_STOREYS
+        if str(t.get("parking", "")).lower() not in kinds and not levels >= 2.0:
             continue
         out.extend(np.asarray(part[0], np.float64) for part in infra.parts(i) if part and len(part[0]) >= 3)
     return out

@@ -180,6 +180,53 @@ class CarParkTest(unittest.TestCase):
                          "(the aisle's and the car park's are a car park's storey; the sign is a sign)")
 
 
+class CarParkRampTest(unittest.TestCase):
+    """A car park's entrance ramp is the road from the street to its entrance, whatever its class, ending at its first join
+    with a road that is not a car park's (invariant 10, the user, 2026-12-17, #723)."""
+
+    def scene(self, flags=()):
+        # a street along y = 0; a residential road leaves it at (100, 0), south to (100, -100); a car park's box under y = -60
+        f = features([[(0, 0), (200, 0)], [(100, 0), (100, -100)]], ["residential", "residential"], flags=flags)
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "S", 0.5, 0.5), (0, "B", 1.0, 1.0),
+                                       (1, "S", 0.0, 0.0), (1, "E", 1.0, 1.0)])
+        return f
+
+    def ramp(self, got):
+        (ring, h), = [(r, h) for r, h in got if isinstance(h, roads.CarParkRamp)]
+        e, n, _ = FRAME.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
+        return np.stack([e, n], axis=1), h
+
+    def test_the_road_from_an_entrance_to_the_street_is_a_ramp(self):
+        f = self.scene()
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([100.0]), np.array([-60.0]), 0.0)
+        f.__dict__["_car_park_entrances"] = [(float(lo[0]), float(la[0]), 2.1)]
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
+        xy, h = self.ramp(roads.height_limit_lines(f))
+        self.assertAlmostEqual(float(h), 2.1, places=3)                     # (the entrance's sign)
+        self.assertTrue(h.landing)
+        self.assertLess(float(np.hypot(*(xy[0] - [100.0, 0.0]))), 0.5, "(its street end first)")
+        self.assertAlmostEqual(float(xy[:, 1].min()), -60.0, delta=0.6)    # (to the entrance, not into the car park)
+        self.assertTrue(roads.car_park_road(xy, [(xy, h)]))
+        (landing,) = roads.car_park_ramp(xy, [(xy, h)])
+        self.assertLess(float(np.hypot(landing[0] - 100.0, landing[1])), 0.5)
+        self.assertIsNone(roads.car_park_ramp(np.array([[0.0, 0.0], [60.0, 0.0]]), [(xy, h)]), "(the street is not)")
+
+    def test_a_tunnel_into_a_car_park_with_no_entrance_mapped_is_one_too(self):
+        f = self.scene(flags=[(1, "is_tunnel", 0.6, 1.0)])
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
+        xy, h = self.ramp(roads.height_limit_lines(f))
+        self.assertAlmostEqual(float(h), roads.CAR_PARK_HEADROOM_M, places=3)
+        self.assertLess(float(np.hypot(*(xy[0] - [100.0, 0.0]))), 0.5)
+
+    def test_no_street_no_ramp(self):
+        f = features([[(100, 0), (100, -100)]], ["residential"])      # (a road with nothing joining it)
+        f.rules["connectors"] = rules([(0, "S", 0.0, 0.0), (0, "E", 1.0, 1.0)])
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([100.0]), np.array([-60.0]), 0.0)
+        f.__dict__["_car_park_entrances"] = [(float(lo[0]), float(la[0]), None)]
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
+        self.assertEqual(roads.height_limit_lines(f), [])
+
+
 class CarParkRoadTest(unittest.TestCase):
     """A road lying on a car park's limit lines over most of its length is a car park's road (roads.car_park_road), held
     to a car park's laws (the user, 2026-12-04, #318)."""
