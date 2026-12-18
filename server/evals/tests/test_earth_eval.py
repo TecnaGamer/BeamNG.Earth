@@ -208,7 +208,7 @@ def test_a_watched_build_is_stopped_at_its_first_failing_line(tmp_path):
               "print('ERROR earthd.grading: grading: SHAPES infeasible system in region 14/1/2', flush=True)\n"
               "time.sleep(120)\n")
     t = __import__("time").time()
-    rc, line, timed = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
+    rc, line, timed, _spy = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
                                      str(tmp_path), ee.FAIL_LINES)
     assert "infeasible system" in line
     assert __import__("time").time() - t < 60, "stopped, not waited for"
@@ -218,7 +218,7 @@ def test_a_watched_build_is_stopped_at_its_first_failing_line(tmp_path):
 def test_an_unwatched_or_clean_build_runs_to_its_end(tmp_path):
     script = "print('WARNING region 1: 5 systems (0 infeasible, left as they are)')\n"
     for watch in (None, ee.FAIL_LINES):
-        rc, line, timed = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
+        rc, line, timed, _spy = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
                                          str(tmp_path), watch)
         assert rc == 0 and line is None and not timed
 
@@ -259,7 +259,7 @@ def test_a_build_past_its_limit_is_stopped_with_its_processes(tmp_path):
               "time.sleep(120)\n")
     t = time.time()
     for watch in (None, ee.FAIL_LINES):
-        rc, line, timed = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
+        rc, line, timed, _spy = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"), dict(os.environ),
                                          str(tmp_path), watch, 2.0)
         assert timed and line is None
     assert time.time() - t < 2 * (2.0 + 2 * ee.WATCH_S) + 5, "stopped, not waited for"
