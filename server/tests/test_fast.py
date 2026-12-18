@@ -21,6 +21,7 @@ class RequireTest(unittest.TestCase):
         # (the server's own startup guard: version, far lease and species interfaces; fast.require alone passed a
         # species-less 702, Codex slice B r1 P2)
         fast.require_far_lease("server startup")
+        fast.require_model_bridge("server startup")
         for path in sorted(server.glob("*.py")):
             src = path.read_text(encoding="utf-8")
             if "fast" not in src:
@@ -91,6 +92,12 @@ class RequireTest(unittest.TestCase):
                          ["702"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
+
+    def test_startup_rejects_missing_bridge_solver(self):
+        module = types.SimpleNamespace(VERSION=fast.MIN_VERSION, road_swap_snapshot=lambda: None,
+                                       ROAD_SWAP_SNAPSHOT_VERSION=2)
+        with mock.patch.object(fast, "_ef", module), self.assertRaisesRegex(fast.NativeMissing, "model_bridge_approach"):
+            fast.require_model_bridge("the world server")
 
     def test_require(self):
         saved = fast._ef

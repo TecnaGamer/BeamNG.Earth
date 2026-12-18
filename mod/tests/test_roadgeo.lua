@@ -98,11 +98,13 @@ local skin = [[{ key = "]] .. key .. [[", anchorId = %d, q = 0.03125, pivot = { 
   walk = { shape = "/s/rs_%d_walk.cdae", pos = { %f, %f, 0 } },
   walkcol = { shape = "/s/rs_%d_walkcol.cdae", pos = { %f, %f, 0 } },
   puddle = { shape = "/s/rs_%d_puddle.cdae", pos = { %f, %f, 0 } },
+  modelRamp = { shape = "/s/rs_%d_modelRamp.cdae", pos = { %f, %f, 0 } },
+  modelRampCol = { shape = "/s/rs_%d_modelRampCol.cdae", pos = { %f, %f, 0 } },
   colliders = { walk = { { 0, 0, 0, 1, 1, 1 } }, walkcol = { { 0, 0, 0, 1, 1, 1 } } } }]]
 local function skinOf(aid, a)
   local x, y = a:geodeticToWorld(clat, clon, 0)
   files['/s/rs_' .. aid .. '.json'] = string.format(skin, aid, x, y, aid, x - 118, y - 118, aid, x - 118, y - 118,
-    aid, x - 118, y - 118, aid, x - 118, y - 118)
+    aid, x - 118, y - 118, aid, x - 118, y - 118, aid, x - 118, y - 118, aid, x - 118, y - 118)
   return { type = 'roads_skin', anchorId = aid, key = key, path = '/s/rs_' .. aid .. '.json' }
 end
 local function objsWith(pat)
@@ -183,6 +185,8 @@ end
 T.check(roads.onSkin(skinOf(1, A), 1), 'skin accepted')
 run(1, A)
 T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made')
+T.check(objsWith('rs_1_modelRamp.')[1].fields.collisionType == 'None'
+  and objsWith('rs_1_modelRampCol.')[1].fields.collisionType == 'Collision Mesh', 'imported bridge skin roles')
 do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
   local pz = objsWith('rs_1_puddle')
   T.check(#pz == 1 and pz[1].hidden == true and pz[1].fields.collisionType == 'None', 'the puddles made, hidden, render only')
@@ -248,6 +252,8 @@ roads.onSkin(skinOf(2, B), 2)
 run(2, B)
 T.check(#objsWith('rs_2_road') == 1 and #objsWith('rs_1_road') == 0 and #objsWith('rs_1_walk') == 0,
   'skin swapped: the new made, the old gone')
+T.check(#objsWith('rs_1_modelRamp') == 0 and #objsWith('rs_2_modelRamp') == 2,
+  'imported bridge drawing and collision follow the skin swap')
 roads.collisionRebuilt()
 T.check(roads.settledFor(2, car.x, car.y), 'settled again with the new skin')
 

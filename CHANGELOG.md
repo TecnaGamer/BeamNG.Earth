@@ -7,6 +7,9 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
+### Improved
+- Imported road bridges can follow the mapped carriageway down to the terrain, including bends and lane markings.
+
 ## 1.11.4 beta (2026-12-16)
 
 **TLDR: which file do I need?**
@@ -387,8 +390,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
   While a zip like that is in your mods folder, the ground textures a mod could replace should be left to the game.
 - The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should
   be rejected and deleted like any other bad download.
-- Reduced the chance of a visible step where terrain roads meet an imported 3D bridge. Fitted approaches carry
-  the mapped lane and edge markings onto the deck.
 - Far terrain photos should no longer depend on when gas-station and bus-yard pads were published: a far tile
   painted before a station's roads finished should no longer be kept and shown again on later visits (its winter snow
   plowing included). Some near far tiles may be painted once more on the next visit.

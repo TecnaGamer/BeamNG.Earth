@@ -89,7 +89,7 @@ pub fn model_bridge_approach<'py>(
             let blend: Vec<f64> = (0..=blend_steps)
                 .map(|row| {
                     deck[[row, col]]
-                        + height(-gap, deck_grade - grade, 0.0, 0.0, row, blend_steps, step_m)
+                        + height(-gap, deck_grade - grade, 0.0, 0.0, row, blend_steps, step_m).max(0.0)
                 })
                 .collect();
             within_grade(&blend, limit).then_some(Start {
