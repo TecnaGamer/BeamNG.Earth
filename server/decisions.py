@@ -401,7 +401,8 @@ class Store:
         its answer id held to the one seen first for (dataset, cell) in this Store's walk: another one (the cell's
         answer replaced between two overlapping lookups) raises IdentityChanged. Every on dataset's answer is in the
         pick, so slice_digest digests exactly the answers verified here (no second probe); one that cannot be
-        verified (unavailable, unidentified: no token, its identity dropped past railtags.GENS_MAX; or a memory-only
+        verified (unavailable, unidentified: no token; an identity dropped past railtags.GENS_MAX takes its answer
+        out of memory, so it is read and identified again, Codex r5 P2-2; or a memory-only
         fetch=False question) raises AnswerUnverified (Codex r4 P2-5). None: not verifying."""
         if self._verify is None:
             return None

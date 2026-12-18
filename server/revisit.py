@@ -941,8 +941,10 @@ def code_key():
 # took from) the archive; a cache that has had the archive on (its decisions/ folder) no longer reads the keys of
 # before either (entries made before D3 under them may hold archive answers). Nothing is deleted: entries age out.
 # A cache that never had the archive on keeps every key of before (the namespace is (), parts + () == parts).
-DEC_EPOCH = 1                   # (in no vkey: a new epoch moves every archive-on / archive-seen key)
-NS_ENV = "BNGE_DEC_NS"          # earthd's decision for the run ("off", "dec:1", "decseen:1"): workers inherit it
+# 2 since tq557 iso-C (Codex r5 P1-1): epoch 1's archive-on keys (fc0e80793, scope "island") may hold products made
+# from archive answers; the isolation-only build reads none of them (nor epoch 1's decseen keys). Nothing deleted.
+DEC_EPOCH = 2                   # (in no vkey: a new epoch moves every archive-on / archive-seen key)
+NS_ENV = "BNGE_DEC_NS"          # earthd's decision for the run ("off", "dec:2", "decseen:2"): workers inherit it
 _NS_MEMO = {}
 
 

@@ -1,6 +1,7 @@
 """railtags.py: the weekly rail shards joined to Overture's rail segments by OSM way id."""
 import glob
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -916,6 +917,44 @@ class AnswerIdentityTest(unittest.TestCase):
         aid_x, s = self._gz_then_side(root)
         c = self.lane_tags(root)
         self.assertEqual(c.answer_id(ID_KEY, c.of_cell(ID_KEY), "weekly"), aid_x)
+
+    def test_legacy_token_sidecar_identified_by_its_bytes(self):
+        """Codex r5 P2-3: a sidecar fc0e80793 wrote (its kept token 34 bytes, b"d:" + the gz answer's digest, no
+        payload digest): never given the gz answer's identity on that token alone, never left unidentified either:
+        identified by its own bytes, as a tokenless sidecar; the same in every process, so client-check's verifying
+        Store passes it (two fresh processes reading it), and another legacy file of other bytes is another identity."""
+        import decisions
+        root = os.path.join(self.dir, "legacy")
+        aid_x, s = self._gz_then_side(root)
+        with np.load(s, allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files if k != "tok"}
+            self.assertEqual(len(z["tok"].tobytes()), 66)
+        gzd = hashlib.sha256(_lane_body("2")).digest()
+        with open(s, "wb") as fh:           # (fc0e80793's _save_idx: tok = b"d:" + the gz bytes' sha256)
+            np.savez(fh, tok=np.frombuffer(b"d:" + gzd, np.uint8), **arrays)
+        with open(s, "rb") as fh:
+            want_i = hashlib.sha256(fh.read()).digest()
+        cell = (ID_KEY.z, ID_KEY.x, ID_KEY.y)
+        st = decisions.Store(os.path.join(self.dir, "cc"), sources={}, verify=True)
+        ids = []
+        for _ in range(2):
+            b = self.lane_tags(root)        # (a fresh process: reads the legacy sidecar, no network)
+            sh = b.of_cell(ID_KEY)
+            self.assertEqual(sh["ways"].get("101"), {"lanes": "2"})
+            aid = b.answer_id(ID_KEY, sh, "weekly")
+            self.assertIsNotNone(aid, "identified, not unidentified")
+            self.assertNotEqual(aid, aid_x, "not the legacy token's (the gz answer's) identity")
+            self.assertEqual(aid[2], hashlib.sha256(b"i\0" + want_i).digest()[:16], "its own bytes' identity")
+            ids.append(aid)
+            pick = st._verify_pick({"lanes": b}, cell, True)
+            self.assertIs(pick["lanes"], sh, "client-check verifies it")
+        self.assertEqual(ids[0], ids[1])
+        with open(s, "wb") as fh:           # (another legacy file: other bytes, other identity)
+            np.savez(fh, tok=np.frombuffer(b"d:" + bytes(32), np.uint8), **arrays)
+        c = self.lane_tags(root)
+        self.assertNotEqual(c.answer_id(ID_KEY, c.of_cell(ID_KEY), "weekly"), ids[0])
+        with self.assertRaises(decisions.IdentityChanged):
+            st._verify_pick({"lanes": c}, cell, True)
 
     def test_sidecar_archive_off_bytes_as_before(self):
         """Codex r4 P2-6: archive off (and not client-check): the sidecar has no token, its bytes db446ba51's writer's

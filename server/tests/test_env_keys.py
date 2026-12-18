@@ -675,7 +675,8 @@ class DemLedgerKeyTest(unittest.TestCase):
 class DecNamespaceEnvKeyTest(unittest.TestCase):
     """tq557 D3-5: earthd exports BNGE_DEC_NS in every run since D3-1; "off" (archive off, a cache that never had it
     on: every default player) keys as unset, so their block keys and place notes are db446ba51's byte for byte;
-    "dec:1" (archive on) and "decseen:1" (archive off on a cache that had it on) move them, as the revisit keys move."""
+    "dec:N" (archive on) and "decseen:N" (archive off on a cache that had it on) move them, as the revisit keys move;
+    epoch 2 (tq557 iso-C) keys apart from epoch 1's (fc0e80793's "dec:1" / "decseen:1")."""
 
     # blockcache.env_key() of db446ba51 (D1 fix, before D3), run in a scratch copy for each environment below
     GOLDEN_446 = (
@@ -717,7 +718,9 @@ class DecNamespaceEnvKeyTest(unittest.TestCase):
         import blockcache
         with mock.patch.dict(os.environ, dict(self._clean(), BNGE_DECISIONS="off"), clear=True):
             seen = {blockcache.env_key()}
-            for ns in (("dec", revisit.DEC_EPOCH), ("decseen", revisit.DEC_EPOCH), ("dec", revisit.DEC_EPOCH + 1)):
+            self.assertEqual(revisit.DEC_EPOCH, 2, "tq557 iso-C")
+            for ns in (("dec", 1), ("decseen", 1), ("dec", revisit.DEC_EPOCH), ("decseen", revisit.DEC_EPOCH),
+                       ("dec", revisit.DEC_EPOCH + 1)):
                 v = revisit.namespace_value(ns)
                 with self.subTest(ns=v), mock.patch.dict(os.environ, {revisit.NS_ENV: v}):
                     k = blockcache.env_key()

@@ -192,6 +192,37 @@ class HubTest(unittest.TestCase):
             self.flush(1)
             self.assertEqual(plan_store(self.dirs[1], run="other")._kept(cell).read(), off, "the archive-off plans")
 
+    def test_decseen_session_leaves_markers_and_notes_none(self):
+        """tq557 iso-C (Codex r5 P3): a marker a () session left (a cache without decisions/, exited before its hub
+        sent it); the archive then on once (decisions/ made); the next archive-off session is a decseen one: it cannot
+        find the () plans (its own namespace), so its hub neither sends nor removes the marker (as an archive-on
+        session), and its own plans are not noted (no marker that no session would consume)."""
+        import decisions
+        env = {k: v for k, v in os.environ.items() if k not in (decisions.ENV, revisit.NS_ENV)}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.addCleanup(revisit._NS_MEMO.clear)
+            revisit._NS_MEMO.clear()
+            cell, mine = (14, 4824, 6159), (14, 4824, 6160)
+            self.assertEqual(revisit.namespace(self.dirs[0]), ())
+            self.build(0, cell)
+            out = os.path.join(self.dirs[0], "share", "out")
+            self.assertEqual(os.listdir(out), ["plans_w1s1_14_4824_6159"])
+            os.makedirs(os.path.join(self.dirs[0], decisions.SUBDIR))     # (the archive was on once)
+            os.environ[decisions.ENV] = "off"
+            revisit._NS_MEMO.clear()
+            seen = revisit.namespace(self.dirs[0])
+            self.assertEqual(seen, ("decseen", revisit.DEC_EPOCH))
+            os.environ[revisit.NS_ENV] = revisit.namespace_value(seen)     # (earthd's export to its road processes)
+            revisit._NS_MEMO.clear()
+            self.assertIsNone(plan_store(self.dirs[0])._kept(cell), "the () plans not read in a decseen session")
+            h = self.hubs[0] = mpshare.Hub(self.wire[0].append, self.dirs[0], lambda: plan_store(self.dirs[0]))
+            self.assertTrue(h.hello())
+            self.build(0, mine)
+            self.assertEqual(h.upload_built(), 0, "a decseen session uploads nothing")
+            self.flush(0)
+            self.assertEqual(os.listdir(out), ["plans_w1s1_14_4824_6159"], "the () marker left as it was, none noted")
+            self.assertEqual(self.plugin.store, {}, "nothing sent")
+
     def test_prefetch_asks_only_for_what_is_missing_and_not_again_soon(self):
         b = self.hubs[1]
         b.hello()

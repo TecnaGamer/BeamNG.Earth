@@ -878,6 +878,34 @@ class ArchiveNamespaceTest(unittest.TestCase):
                 self.assertEqual([g[0] for g in got.gaps], [tag], "its own namespace's measurement")
         self.assertEqual(self.built, ["on", "off"], "each measured once, then read from its own file")
 
+    def test_german_deck_path_and_decseen_round_trip(self):
+        """tq557 iso-C (Codex r5 P3): a German cell's measured decks (the "lidar" source as "dedecks-<build>"): its
+        file under the namespace's folder past the DEM's, the source's folder name kept the last but two; namespace
+        (): db446ba51's path. A decseen run's measurement kept and read back by a decseen run, never by a () or an
+        archive-on run, nor the other way."""
+        import dedom
+        m = self.mock
+        tail = "" if roads.LIDAR_GAPS_ON else "-nogaps"
+        src = "dedecks-b7" + tail
+        seen, on = ("decseen", self.revisit.DEC_EPOCH), ("dec", self.revisit.DEC_EPOCH)
+        with m.patch.object(roadz, "DE_ON", True), m.patch.object(dedom, "service_at", lambda la, lo: "nrw"), \
+                m.patch.object(dedom, "identity", lambda network=True: "b7"):
+            with self.ns(()):
+                rz = roadz.RoadZ(self.tmp, None)
+                plain = rz._path("lidar", self.key)
+                self.assertEqual(plain, os.path.join(rz.lidar_root(), src, "14", "1", "2.npz"), "() as db446ba51")
+            with self.ns(seen):
+                p = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
+                self.assertEqual(p, os.path.join(rz.lidar_root(), "ns-decseen-%d" % seen[1], src, "14", "1", "2.npz"))
+            self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p)))), src)
+            for ns, tag in ((seen, "seen"), ((), "off"), (on, "on"), (seen, "seen"), ((), "off"), (on, "on")):
+                with self.subTest(ns=ns), self.ns(ns):
+                    got = self.provider(tag).lines("lidar", self.key)
+                    self.assertEqual([g[0] for g in got.gaps], [tag], "its own namespace's measurement")
+            self.assertEqual(self.built, ["seen", "off", "on"], "each measured once, then read from its own file")
+            self.assertTrue(os.path.exists(p) and os.path.exists(plain), "the decseen and the () files on disk")
+
+
 class PrefetchWantsTest(unittest.TestCase):
     """The server's lidar prefetch (RoadZ.prefetch) and the cells planning asked for: read, and kept used, so a place
     visited again plans on its lidar and is kept (the terrain blocks, the plans, the road tiles: revisit.py)."""

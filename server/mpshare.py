@@ -280,14 +280,16 @@ class Hub:
         return True
 
     def upload_built(self):
-        """The plans the road processes noted (note_built) sent to the plugin. -> how many. None in an archive-on
-        session (its plans are its own namespace's, tq557 D3 S7 / iso-A, Codex r4 P1-3): the markers a session of
-        before left are not read nor removed (the next archive-off session sends its plans)."""
+        """The plans the road processes noted (note_built) sent to the plugin. -> how many. None outside the plain
+        namespace (): an archive-on session (its plans are its own namespace's, tq557 D3 S7 / iso-A, Codex r4 P1-3) or
+        a decseen one (archive off on a cache that had it on: it cannot find a () session's plans, so it would drop
+        their markers unsent, Codex r5 P3; it notes none of its own, plancache): the markers a session of before left
+        are not read nor removed (an archive-off session on a cache without decisions/ sends their plans)."""
         pc = self.store()
         if pc is None or self.code is None:
             return 0
         import revisit
-        if revisit.namespace(self.cache_dir)[:1] == ("dec",):
+        if revisit.namespace(self.cache_dir) != ():
             return 0
         d = os.path.join(self.cache_dir, SUBDIR, "out")
         try:

@@ -970,6 +970,41 @@ class NamespaceScopeNoneTest(unittest.TestCase):
                 self.assertIsNone(roads._facts_load(g, "specs", self.EXTRA), "the on run's facts")
                 self.assertEqual(self.asked, [] if not seen else self.asked, "nothing asked of the archive when off")
 
+    def test_island_epoch1_products_not_read_by_none_epoch2(self):
+        """tq557 iso-C (Codex r5 P1-1): a cache from the ISLAND-capable build (fc0e80793: DEC_EPOCH 1, scope island)
+        whose archive-on run kept a plan and a fact (products that may stand on archive answers), and, archive off on
+        that cache, a decseen run's: the isolation-only build (scope none, DEC_EPOCH 2) restarted on it, archive on
+        and off, reads none of them; nothing deleted (the old build reads them again)."""
+        old = 1                                 # (fc0e80793's DEC_EPOCH)
+        self.assertGreater(revisit.DEC_EPOCH, old, "the isolation-only release advances the epoch")
+        f, g = _Layer(CELL), _Layer(self.OTHER)
+        with mock.patch.object(revisit, "DEC_EPOCH", old):
+            self.run_as(True)
+            self.assertEqual(revisit.namespace(), ("dec", old))
+            self.assertEqual(json.loads(roads._facts_baked(f, "specs", self.EXTRA)), [{"kind": "archive"}],
+                             "the old build's island hit")
+            self.assertTrue(revisit.store(self.dir, "plans", self.pc()._revisit_key(CELL), {"plans.npz": b"ON1"}))
+            self.assertTrue(roads._facts_store(f, "specs", self.EXTRA, [{"kind": "measured-on1"}]))
+            os.makedirs(os.path.join(self.dir, decisions.SUBDIR), exist_ok=True)
+            self.run_as(False)
+            self.assertEqual(revisit.namespace(), ("decseen", old))
+            self.assertTrue(revisit.store(self.dir, "plans", self.pc()._revisit_key(self.OTHER), {"plans.npz": b"S1"}))
+            self.assertTrue(roads._facts_store(g, "specs", self.EXTRA, [{"kind": "seen1"}]))
+        files = sorted(str(p) for p in Path(self.dir).rglob("*") if p.is_file())
+        with mock.patch.object(decisions, "SCOPE", DEFAULT_SCOPE):
+            for on in (True, False):
+                with self.subTest(archive_on=on):
+                    self.run_as(on)
+                    self.assertEqual(revisit.namespace(), ("dec" if on else "decseen", revisit.DEC_EPOCH))
+                    pc = self.pc()
+                    for cell, lay in ((CELL, f), (self.OTHER, g)):
+                        self.assertIsNone(pc._kept(cell), "an epoch-1 plan")
+                        self.assertIsNone(roads._facts_load(lay, "specs", self.EXTRA), "an epoch-1 fact")
+        self.assertEqual(sorted(str(p) for p in Path(self.dir).rglob("*") if p.is_file()), files, "nothing deleted")
+        with mock.patch.object(revisit, "DEC_EPOCH", old):
+            self.run_as(True)
+            self.assertEqual(roads._facts_load(f, "specs", self.EXTRA), [{"kind": "measured-on1"}], "left untouched")
+
     def test_pre_d2_entry_not_read_and_not_deleted(self):
         """T3: an entry under the keys of before on a cache that has had the archive on (its decisions/ folder):
         not read with the archive off; still there (read again once the folder is gone)."""
@@ -1675,18 +1710,27 @@ class VerifyIdentityTest(unittest.TestCase):
             self.facts_of(CELL, st)
         self.assertIn("unidentified", str(cm.exception))
 
-    def test_verify_gens_evicted_fails(self):
-        """Codex r4 P2-5: an answer still in memory whose identity was dropped past GENS_MAX: unidentified, a
-        failure."""
+    def test_verify_gens_evicted_rereads(self):
+        """Codex r5 P2-2: an identity dropped past GENS_MAX takes its decoded answer out of memory with it, so a
+        revisit of the unchanged cell reads it again and is identified again: verification passes. An answer still
+        in memory without an identity (truly unidentified) still fails."""
         import mapcells
         import railtags
         st = self.verifying()
         self.assertEqual(self.facts_of(CELL, st), self.data)
+        k = ("cip", str(mapcells.CellKey(*CELL)))
         far = mapcells.CellKey(*FAR)
         self.cip[str(far)] = railtags_cell_slice(far, [])
         with mock.patch.object(railtags, "GENS_MAX", 1):
             self.assertIsNotNone(self.lt.of_cell_route(far)[0])
-        self.assertIn(("cip", str(mapcells.CellKey(*CELL))), self.lt.shards, "CELL's answer still in memory")
+            self.assertNotIn(k, self.lt._gens, "CELL's identity dropped")
+            self.assertNotIn(k, self.lt.shards, "and its answer with it")
+            self.assertEqual(self.facts_of(NEXT, st), self.data, "the unchanged cell read again: verified")
+        self.assertEqual(self.facts_of(NEXT, st), self.data)
+        self.assertIn(k, self.lt._gens)
+        with self.lt.lock:
+            del self.lt._gens[k]            # (resident, no identity)
+        self.assertIn(k, self.lt.shards)
         with self.assertRaises(decisions.IdentityChanged) as cm:
             self.facts_of(NEXT, st)
         self.assertIn("unidentified", str(cm.exception))

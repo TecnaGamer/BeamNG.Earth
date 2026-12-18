@@ -356,9 +356,11 @@ class Shards:
         gens = self.__dict__.setdefault("_gens", {})
         gens.pop(wk, None)                  # (the newest last: the oldest go first past GENS_MAX)
         gens[wk] = (id(got), tok, built)
-        if len(gens) > GENS_MAX:            # (one per CIP cell read: bounded; a dropped one is unidentified, a miss)
-            for k in list(itertools.islice(gens, len(gens) - GENS_MAX)):
-                del gens[k]
+        if len(gens) > GENS_MAX:            # (one per CIP cell read: bounded. A dropped identity takes its answer out
+            for k in list(itertools.islice(gens, len(gens) - GENS_MAX)):    # of memory with it (Codex r5 P2-2): the
+                g = gens.pop(k)             # next read of the cell decodes it again and identifies it again, so an
+                if id(self.shards.get(k)) == g[0]:  # unchanged answer is never left resident and unidentified
+                    del self.shards[k]
 
     def of_cell(self, key):
         """The shard holding map cell key. CIP on: the cell's slice of it (what a join of the cell reads: its ways'
@@ -771,7 +773,9 @@ def _load_idx(path, toks=None):
     """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the answer's
     token appended: the gz answer's kept in the file when it vouches for the payload decoded (its payload digest
     that of the arrays read; else None: identity unknown, Codex r4 P2-4); a file without one (written with the
-    archive off, or before tq557 D3) ("i", its own bytes' digest); None: none had."""
+    archive off, or before tq557 D3) or with fc0e80793's 34-byte token (b"d:" + the gz digest alone, no payload
+    digest: never trusted, never left unidentified either, Codex r5 P2-3) ("i", its own bytes' digest); None: none
+    had."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
@@ -783,7 +787,7 @@ def _load_idx(path, toks=None):
             got = json.loads(raw["rest"].tobytes().decode("utf-8"))
             kept = z["tok"].tobytes() if "tok" in z.files else None
         if toks is not None:
-            if kept is None:
+            if kept is None or (len(kept) == 34 and kept[:2] == b"d:"):
                 t = _token(data)
                 toks.append(("i", t[1]) if t is not None else None)
             elif len(kept) == 66 and kept[:2] == b"d:" and kept[34:] == _payload_digest(raw):
