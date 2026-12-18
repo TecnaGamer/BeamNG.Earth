@@ -1,0 +1,189 @@
+"""Polish sign import, Forest placement and the shipped sign catalogue."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+from unittest import mock
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "server"))
+sys.path.insert(0, str(ROOT / "tools"))
+import experimental
+import geodesy
+import guardrails
+import import_pl_signs as importer
+import plsigns
+
+
+class PolishSigns(unittest.TestCase):
+    def test_date_line_queries_skip_sign_data_and_road_cells(self):
+        import plstock
+        box = (-256., -256., 256., 256.)
+        with mock.patch.object(plsigns, "ON", True), \
+                mock.patch.object(plsigns.plmapillary, "token", return_value="test"), \
+                mock.patch.object(plsigns, "index", side_effect=AssertionError("foreign sign lookup")), \
+                mock.patch("mapcells.cells_for_bbox", side_effect=AssertionError("foreign road lookup")):
+            for lon in (-180., -179.999, 179.999, 180.):
+                frame = geodesy.EnuFrame(52., lon)
+                self.assertFalse(plsigns.covers(frame, box))
+                self.assertEqual(plsigns.tile_rows(frame, box, [], None), [])
+                self.assertEqual(plstock.post_layout(None, frame, box, None, object(), False, False).rows, [])
+
+    def test_originals_and_models_agree(self):
+        art = ROOT / "tools/sign_art/pl"
+        assets = ROOT / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/pl_signs"
+        sources = json.loads((art / "sources.json").read_text(encoding="utf8"))
+        materials = json.loads((assets / "pl_signs.materials.json").read_text(encoding="utf8"))
+        codes = json.loads((plsigns.DATA / "catalog.json").read_text())
+        self.assertEqual(set(codes), set(sources))
+        lua = (ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/trees.lua").read_text(encoding="utf8")
+        groups = re.search(r"local PL_SIGNS = \{(.*?)\}", lua, re.S)[1]
+        self.assertEqual(set(re.findall(r"'(pl_\w+)'", groups)), set(plsigns.catalog()))
+        for code in codes:
+            with self.subTest(code=code):
+                raw = (art / (code + ".svg")).read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), sources[code]["sha256"])
+                g = plsigns.group(code)
+                self.assertEqual(materials[g]["Stages"][0]["retroreflectivity"], 0.35)
+                face_dir = assets / "cc-by-sa-2.5" if code == "C-9" else assets
+                model = ET.parse(face_dir / (g + "_plate.dae"))
+                triangles = model.findall(".//{*}triangles")
+                self.assertEqual({t.get("material") for t in triangles}, {g+"-mat", "bne_cable_steel-mat"})
+                texture = ROOT / "mod/beamng_earth" / materials[g]["Stages"][0]["baseColorMap"].lstrip("/")
+                with Image.open(texture) as face:
+                    self.assertEqual(face.format, "DDS")
+                    self.assertEqual(int.from_bytes(texture.read_bytes()[28:32], "little"), 9)
+                    self.assertEqual(face.mode, "RGBA")
+                    self.assertEqual(face.size, (256, 256))
+                    self.assertEqual(face.getchannel("A").getextrema(), (0, 255))
+                    mesh = model.find(".//{*}mesh")
+                    outline = mesh.find(f"{{*}}triangles[@material='{g}-mat']")
+                    indices = np.fromstring(outline.find("{*}p").text, sep=" ", dtype=int).reshape(-1, 3)
+                    uv_id = outline.find("{*}input[@semantic='TEXCOORD']").get("source")[1:]
+                    uv = np.fromstring(mesh.find(f"{{*}}source[@id='{uv_id}']/{{*}}float_array").text, sep=" ").reshape(-1, 2)
+                    pixels = uv * [face.width, -face.height] + [0, face.height]
+                    mask = Image.new("L", face.size)
+                    draw = ImageDraw.Draw(mask)
+                    for tri in indices:
+                        draw.polygon([tuple(p) for p in pixels[tri]], fill=255)
+                    filled = np.asarray(mask) > 0
+                    opaque = np.asarray(face.getchannel("A")) > 127
+                    self.assertGreater((filled & opaque).sum() / (filled | opaque).sum(), 0.987)
+
+    def test_dds_format_and_complete_mip_chain(self):
+        from build_pl_signs import write_face_dds
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "face.dds"
+            for alpha, fourcc, block in [(255, b"DXT1", 8), (100, b"DXT5", 16)]:
+                write_face_dds(path, Image.new("RGBA", (256, 256), (20, 60, 180, alpha)))
+                data = path.read_bytes()
+                self.assertEqual(data[84:88], fourcc)
+                self.assertEqual(int.from_bytes(data[28:32], "little"), 9)
+                self.assertEqual(len(data), 128 + block * sum(max(1, (256 >> n) // 4)**2 for n in range(9)))
+
+    def test_importer_stops_at_http_redirect(self):
+        import netfetch
+        from test_netfetch import FakeTransport
+        transport = FakeTransport(script={"map_features": [(302, {"Location": "https://other.invalid/"}, b"", 0.)]})
+        fetcher = netfetch.Fetcher(transport=transport)
+        with mock.patch.object(netfetch, "default_fetcher", return_value=fetcher), self.assertRaises(netfetch.FetchError):
+            list(importer.graph_features((17., 52., 17.01, 52.01), "test-only"))
+        self.assertEqual(len(transport.calls), 1)
+        self.assertTrue(transport.calls[0][1].startswith("https://graph.mapillary.com/"))
+        self.assertEqual(transport.calls[0][2]["Authorization"], "OAuth test-only")
+
+    def test_exact_variants(self):
+        self.assertEqual(importer.osm_code({"traffic_sign": "stop"}), "B-20")
+        self.assertEqual(importer.osm_code({"traffic_sign": "give_way"}), "A-7")
+        self.assertEqual(importer.osm_code({"traffic_sign": "PL:B-33[20]"}), "B-33-20")
+        self.assertEqual(importer.osm_code({"traffic_sign": "PL:B-18[3.5]"}), "B-18-3.5t")
+        self.assertNotIn(importer.osm_code({"traffic_sign": "PL:B-33[25]"}), ("B-33-20", "B-33-30"))
+        self.assertIsNone(importer.mapillary_code("regulatory--maximum-speed-limit-20-mph--g1"))
+        self.assertEqual(importer.mapillary_code("regulatory--maximum-speed-limit-20--g1"), "B-33-20")
+        self.assertEqual(importer.bearing("WNW"), 292.5)
+        self.assertIsNone(importer.bearing("backward"))
+
+    def test_mapillary_sample_limits_and_packaging_destination(self):
+        import plmapillary
+        sample = json.loads((plsigns.DATA / "mapillary.json").read_bytes())
+        self.assertLessEqual(len(sample), importer.MAPILLARY_SAMPLE_LIMIT)
+        read = mock.Mock(return_value={"data": [{"object_type": "trafficsign"}] * 20,
+                                       "paging": {"next": "another page"}})
+        self.assertEqual(len(list(plmapillary.read_pages((17, 53, 17.01, 53.01), read, sample_size=10))), 10)
+        read.assert_called_once()
+        argv = ["import_pl_signs", "--boundary", "unused", "--bbox", "17", "53", "17.01", "53.01"]
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            importer.main()
+
+    def test_oversized_contributor_sample_leaves_bundle_intact(self):
+        from tempfile import TemporaryDirectory
+        try:
+            from shapely import box
+        except ImportError:
+            self.skipTest("The position importer requires Shapely 2")
+        with TemporaryDirectory() as tmp, mock.patch.object(importer, "STORE", Path(tmp)):
+            path = Path(tmp) / "mapillary.json"
+            path.write_bytes(b"[]")
+            rows = [(i, 1., 1., "A-7", None) for i in range(importer.MAPILLARY_SAMPLE_LIMIT + 1)]
+            with self.assertRaisesRegex(ValueError, "bundled Mapillary sample"):
+                importer.write_layer("mapillary", rows, box(0, 0, 2, 2), {"A-7"}, Path(tmp))
+            self.assertEqual(path.read_bytes(), b"[]")
+
+    def test_switch_and_tile_ownership(self):
+        self.assertEqual(experimental.env_for({}).get("BNE_ROADSIGNS"), "on")
+        self.assertNotIn("BNE_ROADSIGNS", experimental.env_for({"version": 5, "roadSigns": False}))
+        self.assertEqual(guardrails.groups_for([[0]]), guardrails.STOCK_GROUPS)
+        self.assertEqual(guardrails.groups_for([[len(guardrails.STOCK_GROUPS)]]), guardrails.ALL_GROUPS)
+        frame = geodesy.EnuFrame(52., 20.)
+        la, lo, _ = frame.enu_to_geodetic(2., 5., 0.)
+        records = {plsigns.cell(lo, la): [(lo, la, "pl_b_20", 180., None)]}
+        road = mock.Mock(width=6., oneway=False)
+        roads = [("way", road, [[0., -50.], [0., 50.]])]
+        ground = lambda lat, lon: np.full_like(lat, 112.)
+        with mock.patch.object(plsigns.plmapillary, "token", return_value="test"), \
+                mock.patch.object(plsigns, "index", return_value=records), mock.patch.object(plsigns, "ON", True):
+            tiles = [plsigns.tile_rows(frame, box, roads, ground)
+                     for box in ((-20., -20., 3., 20.), (3., -20., 20., 20.))]
+            self.assertEqual([len(t) for t in tiles], [0, 1])
+            row = tiles[1][0]
+            self.assertEqual(guardrails.groups_for([row])[row[0]], "pl_b_20")
+            self.assertAlmostEqual(row[1], 3.45, places=2)
+            self.assertAlmostEqual(row[3], 112., places=2)
+            np.testing.assert_allclose(row[8:14], [1., 0., 0., 0., 1., 0.], atol=1e-5)
+        with mock.patch.object(plsigns, "ON", False), mock.patch.object(plsigns, "index", side_effect=AssertionError):
+            self.assertEqual(plsigns.tile_rows(frame, (0., 0., 10., 10.), roads, ground), [])
+
+    def test_export_is_wgs84_and_has_supported_faces(self):
+        groups = set(plsigns.catalog())
+        confirmed = set(json.loads((plsigns.DATA / "commons.json").read_bytes())) | set(plsigns.supported_codes())
+        for source in plsigns.SOURCES:
+            records = json.loads((plsigns.DATA / (source + ".json")).read_text())
+            self.assertEqual(len(records), len({r[0] for r in records}))
+            for _, lon, lat, code, direction in records:
+                self.assertTrue(14. < lon < 25. and 48.9 < lat < 55.1)
+                if source == "mapillary":
+                    self.assertIn(code, confirmed)
+                else:
+                    self.assertIn(plsigns.group(code), groups)
+                self.assertTrue(direction is None or 0 <= direction < 360)
+
+    def test_road_shoulder_across_the_nysa_is_rejected(self):
+        frame = geodesy.EnuFrame(51.1498896540787, 15.00094137)
+        la, lo, _ = frame.enu_to_geodetic(2., 0., 0.)
+        self.assertTrue(plsigns.inside_poland(lo, la))
+        de, dx, _ = frame.enu_to_geodetic(-4., 0., 0.)
+        self.assertFalse(plsigns.inside_poland(dx, de))
+        records = {plsigns.cell(lo, la): [(lo, la, "pl_d_1", 180., None)]}
+        road = mock.Mock(width=18., oneway=False)
+        with mock.patch.object(plsigns.plmapillary, "token", return_value="test"), \
+                mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value=records):
+            rows = plsigns.tile_rows(frame, (-25., -25., 25., 25.), [("way", road, [[5., -20.], [5., 20.]])],
+                                     lambda *_: self.fail("A foreign shoulder must never sample terrain"))
+            self.assertEqual(rows, [])
