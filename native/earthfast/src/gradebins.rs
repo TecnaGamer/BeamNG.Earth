@@ -432,8 +432,14 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     let hs0 = if cwall.is_finite() { q.h.min(cwall) } else { q.h };
     // (and a road's rank holds nothing past its wall: the other side of a wall is another level, not this road's
     // ground to hold, whatever the height difference there)
-    if g.rk >= 0 && !g.abut && !past_wall0 && d - hs0 < p.rank_fade
-        && (g.rk > st.hrank || (g.rk == st.hrank && d - hs0 < st.hdeep)) {
+    // (hrank2, the highest rank of another road there, whatever order the plans come in: a road of the held one's
+    // rank that is not the deeper one counts too, else two equal-ranked roads blended in one order and the first
+    // held its carriageway whole over the other in the other, a seam between cells listing them apart; #776)
+    let ranked = g.rk >= 0 && !g.abut && !past_wall0 && d - hs0 < p.rank_fade;
+    if ranked && st.hid != g.rid && g.rk <= st.hrank && g.rk > st.hrank2 {
+        st.hrank2 = g.rk;
+    }
+    if ranked && (g.rk > st.hrank || (g.rk == st.hrank && d - hs0 < st.hdeep)) {
         st.hdeep = d - hs0;
         if g.rk > st.hrank || (st.hid != g.rid && g.rk == st.hrank) {
             st.hrank2 = st.hrank;
