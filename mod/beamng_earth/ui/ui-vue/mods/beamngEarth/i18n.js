@@ -19,6 +19,11 @@ const shared = globalThis[SHARED] ||= {
 }
 const { registry, catalogs, revision, gameLocale } = shared
 export const preference = shared.preference
+export const monthNames = computed(() => {
+  revision.value
+  const format = new Intl.DateTimeFormat(shared.translator.active(), { month: "long", timeZone: "UTC" })
+  return Array.from({ length: 12 }, (_, i) => format.format(Date.UTC(2000, i, 1)))
+})
 export const languageOptions = computed(() => Object.entries(registry.value).map(([value, meta]) => ({ value, label: meta.name })))
 export const direction = computed(() => {
   revision.value

@@ -4,6 +4,10 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- **Settings > World > Season date** lets you choose a month and day for trees, grass and ground colours or follow
+  the real date. Select **Restart world server** to apply the change. Not yet tested in game.
+
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 

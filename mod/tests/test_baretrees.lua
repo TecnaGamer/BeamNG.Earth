@@ -424,6 +424,23 @@ do
     kinds[what] = true
   end
   T.check(B.status().leafDay == d, 'today\'s trees')
+  -- A restart in place, same calendar, same session in the game. Exercise both ways of drawing the forest.
+  local function restart(date, lat, calendar)
+    seasonlook.setMode('auto', date)
+    seasonlook.setSnow({ mode = 'real' })
+    seasonlook.update(true, lat, 14, calendar)
+    return B.map(shape, 0.5)
+  end
+  restart('01-15', 39.29, BALT)
+  T.check(B.status().leafDay == 15, 'manual January with Leaf cycle')
+  T.check(restart('07-01', 39.29, BALT) == shape and B.status().leafDay == 182, 'manual July: green again')
+  restart('07-01', -39.29, BALT)
+  T.check(B.status().leafDay == 364, 'the same date in the southern hemisphere')
+  restart('01-15', 39.29, nil)
+  T.check(B.status().amount == 1, 'Leaf cycle off: winter')
+  T.check(restart('07-01', 39.29, nil) == shape and B.status().amount == 0, 'Leaf cycle off: summer')
+  restart('real', 39.29, BALT)
+  T.check(B.status().leafDay == d, 'real time again: the calendar follows today')
   local mats = B.tintMaterials(B.leafTints(), { oak = stockMats })
   local nm = 0
   for _ in pairs(mats) do nm = nm + 1 end

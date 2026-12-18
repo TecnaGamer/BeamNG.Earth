@@ -543,6 +543,38 @@ const ref = value => ({ value })
 const computed = getter => ({ get value() { return getter() } })
 const withoutImports = filename => uiSource(filename).replace(/^import .*$/gm, "").replace(/^export \{.*$/gm, "").replace(/^export /gm, "")
 
+test("World saves a complete season date, with localized months and only valid days", async t => {
+  const host = runtime(t)
+  const ui = await host.copy()
+  await ui.setGameLocale("pl_PL")
+  const store = new Function("ref", "computed", "t", "monthNames", "window", withoutImports("earthSettingsStore.js") +
+    "\nreturn { config, defaultSettings, categoryNamed, visibleItems, selectOption, valueOf }")
+    (ref, computed, ui.t, ui.monthNames, window)
+  store.config.value = { ...store.defaultSettings }
+  const world = store.categoryNamed("World")
+  const row = id => store.visibleItems(world).find(item => item.id === id)
+  assert.equal(store.valueOf(row("seasonDate")), "real")
+  assert.equal(row("seasonMonth"), undefined)
+  assert.equal(row("seasonDay"), undefined)
+  store.selectOption(row("seasonDate"), "manual")
+  assert.match(store.config.value.seasonDate, /^\d\d-\d\d$/)
+  assert.equal(store.valueOf(row("seasonDate")), "manual")
+  assert.equal(row("seasonMonth").options[0].label, "styczeń")
+  await ui.setGameLocale("en-US")
+  assert.equal(row("seasonMonth").options[0].label, "January")
+  store.selectOption(row("seasonMonth"), "01")
+  store.selectOption(row("seasonDay"), "31")
+  assert.equal(store.config.value.seasonDate, "01-31")
+  store.selectOption(row("seasonMonth"), "02")
+  assert.equal(row("seasonDay").options.length, 29)
+  assert.equal(store.valueOf(row("seasonDay")), "29")
+  assert.match(host.writes.at(-1), /uiSet\("seasonDate", "02-29"\)/)
+  store.selectOption(row("seasonDate"), "real")
+  assert.equal(row("seasonMonth"), undefined)
+  assert.match(host.writes.at(-1), /uiSet\("seasonDate", "real"\)/)
+  assert.equal(store.config.value.skyMode, "real")
+})
+
 function dialog(copy, visible = true) {
   return {
     isConnected: true,

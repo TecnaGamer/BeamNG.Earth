@@ -1574,6 +1574,7 @@ class Server:
         self.tile_refused = 0          # refused far builds (the first few warned)
         self.retex_stats = {"started": 0, "sent": 0, "dropped": 0}
         self.tone = tone
+        self.season_mode = season_mode     # trees and grass also work with --imagery off
         self.imagery = (imagerymod.Imagery(os.path.join(cache_dir, "imagery"), imagery, tone=tone,
                                            deshadow=self.deshadow, colormatch=self.colormatch, fetcher=self.net,
                                            leaf_on=leaf_on, season_mode=season_mode)
@@ -4218,7 +4219,8 @@ class Server:
         roadwear.fall_of). Called as Server.wear_arg(self). tile: the road geotile (gx, gy) a skin is built for (the
         local road state, roadstate.py: its own winter part; without a tile, none)."""
         im = getattr(self, "imagery", None)
-        out = {"tier": Server.wear_tier(self), "season": getattr(im, "season_mode", None) or "off"}
+        season = getattr(im, "season_mode", getattr(self, "season_mode", "off"))
+        out = {"tier": Server.wear_tier(self), "season": season or "off"}
         # (winter W3: the road skins' winter part, snowroad.skin_key; roadwear.wear_key never reads it)
         rstate = getattr(self, "roadstate", None)
         if rstate is not None and tile is not None:
@@ -11159,9 +11161,10 @@ class Connection:
                 m["deshadow"] = self.s.deshadow.mode
             if self.s.colormatch is not None:   # --colormatch s2: likewise
                 m["colormatch"] = self.s.colormatch.mode
-            season_mode = getattr(self.s.imagery, "season_mode", "off") if self.s.imagery is not None else "off"
+            season_mode = getattr(self.s.imagery, "season_mode", self.s.season_mode)
             if season_mode not in (None, "off"):    # --season: the mod tints the trees' leaves to match (seasonlook.lua)
-                m["season"] = season_mode
+                # The mod reads the date in startSettings. Keep the usual latitude-based mode on the wire.
+                m["season"] = "auto" if srvrestartmod.season_date(season_mode) else season_mode
             if snowcovermod.ON:                 # BNE_WINTER: the snow layer's look, the grass under snow (winterlook.lua)
                 m["snow"] = snowcovermod.hello()
             if self.s.map_port:                 # the world map's tiles (maptiles.py; --map-tiles on)
@@ -14264,7 +14267,8 @@ async def main_async(args, restart=None):
                     args.far_radius, fmt,
                     imagery=args.imagery, near_visual=args.near_visual, tex_near=args.tex_near,
                     tex_far=args.tex_far, tone=args.tone, near_radii=radii,
-                    leaf_on=args.leaf_on == "on", season_mode=args.season,
+                    leaf_on=args.leaf_on == "on",
+                    season_mode=srvrestartmod.season_mode(args.season, getattr(args, "start_settings", None)),
                     status_interval=args.status_interval, cells=args.cells, tex=args.tex, block=args.block,
                     horizon=args.horizon, deshadow=args.deshadow, colormatch=args.colormatch,
                     weather=(weathermod.Service(fetch=lambda lat, lon: weathermod.fetch(lat, lon, net=net))
@@ -15126,6 +15130,8 @@ def run(ap, args):
         log.info("the settings page: the server on %s", ", ".join(args.chosen))
     import cliffsettings
     cliffsettings.capture_startup(settings=args.settings_file)   # (the start's one read: tq259 round 6, Codex r259e #2)
+    if args.season != "auto":
+        hand.append("seasonDate")       # a forced --season wins over the World page
     try:            # (the same moment's start-time values for the settings page's restart button: srvrestart.py)
         args.start_settings, args.start_fixed = (srvrestartmod.start_view(
             args.user_dir, square=heightmap.SQUARE, hand=hand, settings=getattr(args, "settings_file", None))

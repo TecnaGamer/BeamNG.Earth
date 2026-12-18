@@ -3,7 +3,7 @@
 // EarthSettings.vue, a route of its own for the main menu). One state for all of them (this module is loaded once):
 // the setting pointed at in a page shows its help in the side card. Lua side: lua/ge/extensions/beamngEarth/settings.lua.
 import { ref, computed } from "vue"
-import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number, readable } from "./i18n.js"
+import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number, readable, monthNames } from "./i18n.js"
 export { startLocalization, watchLocale, readyLocalization, t as translateUI }
 import { restartView } from "./earthRestart.js"
 import { consentNeeded, pendingActive } from "./airConsentView.js"
@@ -75,6 +75,12 @@ export const settingsSchema = [
       { id: "skyMode", type: "select", default: "real", name: "settings.item.skyMode.name", desc: "settings.item.skyMode.desc",
         note: "settings.item.skyMode.note",
         options: [ { label: "settings.option.realtime", value: "real" }, { label: "settings.option.manual", value: "manual" } ] },
+      { id: "seasonDate", type: "select", default: "real", name: "settings.item.seasonDate.name", desc: "settings.item.seasonDate.desc", note: RESTART_NOTE,
+        options: [ { label: "settings.option.realtime", value: "real" }, { label: "settings.option.manual", value: "manual" } ] },
+      { id: "seasonMonth", type: "select", virtual: true, name: "settings.item.seasonMonth.name", desc: "settings.item.seasonDate.desc", note: RESTART_NOTE,
+        showIf: manualSeason, get options() { return seasonMonths.value } },
+      { id: "seasonDay", type: "select", virtual: true, name: "settings.item.seasonDay.name", desc: "settings.item.seasonDate.desc", note: RESTART_NOTE,
+        showIf: manualSeason, get options() { return seasonDays.value } },
       { id: "clouds", type: "bool", default: true, name: "settings.item.clouds.name", desc: "settings.item.clouds.desc" },
       { id: "realGravity", type: "bool", default: true, name: "settings.item.realGravity.name", desc: "settings.item.realGravity.desc" },
       { id: "lowFuelPrompt", type: "bool", default: true, name: "settings.item.lowFuelPrompt.name", desc: "settings.item.lowFuelPrompt.desc" },
@@ -744,14 +750,38 @@ export function confirmClearCache(root) {
   })
 }
 
+// Save a single complete date. Moving from a long month to a shorter one clamps the day in the same write.
+const twoDigits = n => String(n).padStart(2, "0")
+const daysInMonth = month => new Date(Date.UTC(2000, Number(month), 0)).getUTCDate()
+const seasonMonths = computed(() => monthNames.value.map((label, i) => ({ label, value: twoDigits(i + 1) })))
+const seasonDays = computed(() => Array.from({ length: daysInMonth(config.value.seasonDate?.slice(0, 2)) },
+  (_, i) => ({ label: String(i + 1), value: twoDigits(i + 1) })))
+function manualSeason(c) { return !!c.seasonDate && c.seasonDate !== "real" }
+
 export function selectOption(item, val) {
   if (item.id === "grass") { setGrass(val); return }
+  if (item.id === "seasonDate" && val === "manual") {
+    if (manualSeason(config.value)) return
+    const today = new Date()
+    val = twoDigits(today.getMonth() + 1) + "-" + twoDigits(today.getDate())
+  }
+  if (item.id === "seasonMonth" || item.id === "seasonDay") {
+    if (!manualSeason(config.value)) return
+    const [month, day] = config.value.seasonDate.split("-")
+    config.value.seasonDate = item.id === "seasonMonth"
+      ? val + "-" + twoDigits(Math.min(Number(day), daysInMonth(val))) : month + "-" + val
+    updateSetting("seasonDate")
+    return
+  }
   config.value[item.id] = val
   updateSetting(item.id)
 }
 
 // A select's value: the Grass control is two settings (groundCover on / off and groundCoverDensity)
 export function valueOf(item) {
+  if (item.id === "seasonDate") return manualSeason(config.value) ? "manual" : "real"
+  if (item.id === "seasonMonth") return config.value.seasonDate.slice(0, 2)
+  if (item.id === "seasonDay") return config.value.seasonDate.slice(3)
   if (item.id === "grass") return config.value.groundCover === false ? "off" : (config.value.groundCoverDensity || "normal")
   return config.value[item.id]
 }

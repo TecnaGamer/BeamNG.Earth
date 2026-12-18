@@ -89,6 +89,20 @@ class BasePhotoRevisitTest(unittest.TestCase):
         srv2.base_px = 128
         self.assertNotEqual(srv2.base_revisit_key(a3, 0.0, 384.0), bk)
 
+    def test_changing_the_season_date_does_not_reuse_a_painted_block(self):
+        srv = fake_server(self.tmp.name)
+        anchor = SimpleNamespace(id=1, lat=40.0, lon=-75.0, zooms=[17])
+        srv.imagery.season_mode = "10-27"
+        name = painted(srv, anchor, 0, 0, np.zeros((64, 64, 3), np.uint8))
+        key = srv.base_revisit_key(anchor, 0, 0)
+        srv._base_keep(anchor, 0, 0, key, name, (revisit.Build(),))
+        self.assertIsNotNone(revisit.load(srv.cache_dir, "basephoto", key))
+        for mode in ("10-28", "07-01", "auto"):
+            srv.imagery.season_mode = mode
+            other = srv.base_revisit_key(anchor, 0, 0)
+            self.assertNotEqual(other, key)
+            self.assertIsNone(srv._base_revisited(anchor, 0, 0, other, []))
+
     def test_not_kept_unless_final(self):
         srv = fake_server(self.tmp.name)
         a1 = SimpleNamespace(id=1, lat=40.0, lon=-75.0, zooms=[17])
