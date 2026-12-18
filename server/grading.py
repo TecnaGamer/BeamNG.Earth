@@ -4031,9 +4031,14 @@ class _Planner:
             z = solved_line(xy, zs, "road %s" % fid) - ROAD_LIFT
             if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6:
                 continue
-            # (every attribute carried over, _replan: its widen too. Copied by hand, a plan the solve moved lost its
-            # widened core, and the batter of the road beside it stood 0.4 m over its wheel track: a61's motorway, #778)
-            plans[n] = (fid, _replan(p, p.xy, z, cut=True))
+            np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
+            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+            np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
+            np_.steep = getattr(p, "steep", False)
+            for a_ in ("tunnel_section", "open_tunnel"):
+                if hasattr(p, a_):
+                    setattr(np_, a_, getattr(p, a_))
+            plans[n] = (fid, np_)
             done = True
         return done
 
