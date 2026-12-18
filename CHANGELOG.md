@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- In Poland, **Experimental → Road signs** uses Polish sign designs and checks that roundabout posts clear the road. You can add surveyed signs with a Mapillary token on the same page. Restart the world server after changing the token. **World → Town signs** shows place names on entry and exit boards. Not tested in game yet.
+
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
