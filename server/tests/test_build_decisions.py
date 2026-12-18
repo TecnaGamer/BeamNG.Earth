@@ -1656,6 +1656,39 @@ class ClientCheckTest(AssembleBase):
             with self.assertRaises(bd.JobFailed):
                 bd.client_check(run, gen, os.path.join(self.dir, "cc3"), sources=SRC)
 
+    def test_client_check_verify_identity_and_island_count(self):
+        """tq557 D3 S9 (T21 builder side, T22): client-check's Store keeps the identity map (verify=True), an answer
+        replaced fails the check as verify_identity; the generation's facts items counted by island eligibility
+        (summary["island"] (n, m), island_line)."""
+        a = BLOCK[:8]
+        run = self.make_run([(a, {c: b"A" for c in a}, {"facts": a[:3]})])
+        gen = self.assemble(run)
+        pub = fast._ef.dec_public_key(SEED).hex()
+        seen = []
+        real = decisions.Store
+
+        class S(real):
+            def __init__(self, *args, **kw):
+                seen.append(kw.get("verify"))
+                super().__init__(*args, **kw)
+        with mock.patch.dict(os.environ, {"BNGE_DECISIONS_PUBKEY": pub}):
+            summary = {}
+            with mock.patch.object(decisions, "Store", S):
+                bd.client_check(run, gen, os.path.join(self.dir, "cc1"), sources=SRC, summary=summary)
+            self.assertEqual(seen, [True])
+            n, m = summary["island"]
+            self.assertEqual(m, 3, "the generation's three facts items")
+            self.assertLessEqual(n, m)
+            self.assertEqual(bd.island_line(summary), f"island: {n} of 3 facts items")
+            with mock.patch.object(decisions.Store, "island", lambda *a, **k: True):
+                summary = {}
+                bd.client_check(run, gen, os.path.join(self.dir, "cc2"), sources=SRC, summary=summary)
+                self.assertEqual(summary["island"], (3, 3))
+            with mock.patch.object(decisions.Store, "dep", side_effect=decisions.IdentityChanged("lanes of 14/1/2")):
+                with self.assertRaises(bd.JobFailed) as cm:
+                    bd.client_check(run, gen, os.path.join(self.dir, "cc3"), sources=SRC)
+            self.assertIn("verify_identity", str(cm.exception))
+
     def test_client_check_checks_the_taken_keys_assemble_wrote(self):
         # (Codex tq557 r1 P2-B: the keys each job got into the generation are written by assemble (taken.json, its
         # sha256 in gen.json); client-check checks exactly those: one missing from the generation fails it)

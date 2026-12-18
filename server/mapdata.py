@@ -512,6 +512,35 @@ class _OsmTagsSource:
         return self.md.osm_tags_slice(key, fetch)
 
 
+# tq557 D3 S10: this process's layer decodes (decode_stats): a layer made from its file, one restored (roadlayercache),
+# and the decodes of a (cell, layer) decoded before in this process (the cost a design that re-decodes would add). The
+# (cell, layer) seen are kept only with BNGE_DEC_STATS=1 (decisions.STATS_ON): else repeat_decodes stays 0.
+_DECODES = {"decodes": 0, "restores": 0, "repeat_decodes": 0}
+_DECODED = set()
+_DECODES_LOCK = threading.Lock()
+
+
+def _note_decode(key, layer, restored):
+    import decisions
+    with _DECODES_LOCK:
+        if restored:
+            _DECODES["restores"] += 1
+            return
+        _DECODES["decodes"] += 1
+        if decisions.STATS_ON:
+            k = (str(key), layer)
+            if k in _DECODED:
+                _DECODES["repeat_decodes"] += 1
+            else:
+                _DECODED.add(k)
+
+
+def decode_stats():
+    """{"decodes", "restores", "repeat_decodes"} of this process (S10)."""
+    with _DECODES_LOCK:
+        return dict(_DECODES)
+
+
 def _joins(v):
     """A roads layer's join generation in versions() v: the rail, lane and drive tags' builds (_bnge_joins)."""
     return v.get("rails"), v.get("lanes"), v.get("drive")
@@ -2046,6 +2075,7 @@ class MapData:
                 dec, vers = self._dec_key(key, layer, arrays) if layer == "roads" and not fallback else (None, {})
                 f = self._dec_load(key, layer, dec) if dec is not None else None
                 made = f is None
+                _note_decode(key, layer, not made)
                 osm_ok = True
                 if made:
                     f = mapgeom.Features.from_arrays(layer, arrays, "")
@@ -2122,6 +2152,7 @@ class MapData:
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(v, sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)
+                _note_decode(key, layer, False)
             if layer in STAMPED_LAYERS and not fallback:
                 # (the file it was decoded from, unchanged across the read: layer_stamp_of; or the file this process
                 # built and wrote just now, under the cell's cross-process lock: layer_arrays' last branch, hit False)

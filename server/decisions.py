@@ -87,6 +87,10 @@ WEEKLY = ("rails", "lanes", "stations", "osmyears", "osmcolours", "osmtags",    
 # (osmtags: the OSM road tags joined at the roads' decode since mapdata roads 10, R7 of ~/bnge-tests/manifestaudit)
 SLICES = ("rails", "lanes", "osmtags")
 PINS = "pins.json"
+# tq557 D3 S10: the archive's counters (stats(), roads.facts_made(), mapdata.decode_stats(), railtags.token_stats()) as
+# one JSON line in the log at the process's exit, and at 1, 2, 4, ... counted questions (a worker killed before its
+# exit). A log line only: no key, path or output reads it.
+STATS_ON = os.environ.get("BNGE_DEC_STATS", "").strip() == "1"
 
 
 def _base():
@@ -363,7 +367,7 @@ class Store:
     NATIVE = NATIVE
     WHAT = "decisions"              # (its log lines)
 
-    def __init__(self, cache_dir, fetcher=None, base=None, sources=None):
+    def __init__(self, cache_dir, fetcher=None, base=None, sources=None, verify=False):
         fast.require(self.NATIVE, f"shared {self.WHAT} archives")
         self.cache_dir = cache_dir
         self.root = os.path.join(cache_dir, self.SUBDIR, f"{self.PREFIX}{self.LAYOUT}")
@@ -381,7 +385,44 @@ class Store:
         self._man_backoff = {}      # vkey hex -> netfetch.Backoff of its manifest's failed refreshes (monotonic s)
         self._inflight = {}         # (vkey, bx, by) -> Event
         self.stats = {"hits": 0, "misses": 0, "fetched": 0, "bytes": 0, "bad": 0, "fetch_s": 0.0, "stale": 0}
+        # (client-check's, tq557 D3 S9: {(dataset, cell): answer id} over the whole walk; None: a player's Store)
+        self._verify = {} if verify else None
 
+    def verified(self):
+        """verify=True: {(dataset, cell): answer id (None: not identified)} of every list cell's slice read; else
+        None."""
+        if self._verify is None:
+            return None
+        with self._lock:
+            return dict(self._verify)
+
+    def _verify_pick(self, sources, cell, fetch):
+        """client-check (verify=True, fetch): each weekly dataset's answer for list cell cell, as slice_digest's pick,
+        its answer id held to the one seen first for (dataset, cell) in this Store's walk: another one (the cell's
+        answer replaced between two overlapping lookups) raises IdentityChanged. An answer not identified (None)
+        is kept but compared with nothing. None: not verifying."""
+        if self._verify is None or not fetch:
+            return None
+        import mapcells
+        key = mapcells.CellKey(*(int(v) for v in cell))
+        c = tuple(int(v) for v in cell)
+        pick = {}
+        for name in ("rails", "lanes"):
+            t = sources.get(name)
+            if t is None:
+                continue
+            sh, via = t.of_cell_route(key)
+            if sh is None:
+                continue                # (slice_digest's own question answers None: no digest)
+            aid = t.answer_id(key, sh, via) if hasattr(t, "answer_id") else None
+            with self._lock:
+                prev = self._verify.get((name, c))
+                if prev is None:
+                    self._verify[(name, c)] = aid
+            if aid is not None and prev is not None and aid != prev:
+                raise IdentityChanged(f"{name} of cell {c}: answer {prev!r} then {aid!r}")
+            pick[name] = sh
+        return pick
     @staticmethod
     def default_base():
         return _base()
@@ -673,7 +714,8 @@ class Store:
             if not marker:
                 # (a list cell: its slice read every time, through its join's route; never memoized)
                 own = tuple(int(v) for v in c) == tuple(int(v) for v in cell)
-                d = slice_digest(sources, c, ids, fetch, pick=pick if own else None)
+                vp = self._verify_pick(sources, c, fetch) if self._verify is not None else None
+                d = slice_digest(sources, c, ids, fetch, pick=vp if vp is not None else pick if own else None)
                 if d is None:
                     return None
                 out.append((c, d))
@@ -993,19 +1035,66 @@ def _zero_stats():
 _STATS = _zero_stats()
 
 
+_N = [0]                    # (questions counted: the BNGE_DEC_STATS line at 1, 2, 4, ...)
+
+
+class IdentityChanged(ValueError):
+    """client-check (Store(verify=True)): a cell's weekly answer not the one an earlier lookup of the walk read."""
+
+
 def _count(group, why=None):
     with _STATS_LOCK:
         if why is None:
             _STATS[group] += 1
         else:
             _STATS[group][why] = _STATS[group].get(why, 0) + 1
+        _N[0] += 1
+        n = _N[0]
+    if STATS_ON and not n & (n - 1):
+        log.info("decstats-at %d %s", n, json.dumps(stats_doc(), sort_keys=True))
+
+
+def note_ineligible(why):
+    """A question the archive is not asked (counted, S10): "plans_local" (PlanCache._baked: plans are made here),
+    "hk" (roads._facts_baked: Hong Kong's cells)."""
+    _count("ineligible", why)
 
 
 def stats():
     """This process's archive counters (S10): {"eligible": island lookups, "hits", "miss": {reason: n} (noev, osm,
-    ctx, skipped, changed, route, build, unavailable, stale, absent), "ineligible": {not_island, plans_local, hk}}."""
+    ctx, skipped, changed, route, build, unavailable, stale, absent), "ineligible": {not_island, plans_local, hk},
+    "blocks", "bytes": the blocks fetched (its Stores')}."""
     with _STATS_LOCK:
-        return {g: dict(v) if isinstance(v, dict) else v for g, v in _STATS.items()}
+        out = {g: dict(v) if isinstance(v, dict) else v for g, v in _STATS.items()}
+    with _STORES_LOCK:
+        stores = list(_STORES.values())
+    out["blocks"] = sum(s.stats.get("fetched", 0) for s in stores)
+    out["bytes"] = sum(s.stats.get("bytes", 0) for s in stores)
+    return out
+
+
+def stats_doc():
+    """S10's counters in one JSON document: decisions (stats()), facts_made (roads), decode (mapdata), tokens
+    (railtags: the CIP slices' tokens made, their s), each None where its module is not loaded; the process's CPU-s."""
+    import sys
+    doc = {"pid": os.getpid(), "decisions": stats()}
+    for name, mod, fn in (("facts_made", "roads", "facts_made"), ("decode", "mapdata", "decode_stats"),
+                          ("tokens", "railtags", "token_stats")):
+        f = getattr(sys.modules.get(mod), fn, None)
+        doc[name] = f() if f is not None else None
+    t = os.times()
+    doc["cpu_s"] = round(t.user + t.system, 3)
+    return doc
+
+
+def _stats_log():
+    """BNGE_DEC_STATS=1: the line at the process's exit (as BNGE_FACTS_LOG's ranges counts)."""
+    log.warning("decstats %s", json.dumps(stats_doc(), sort_keys=True))
+
+
+if STATS_ON:
+    import atexit
+    atexit.register(_stats_log)
 
 
 def reset_stats():
@@ -1013,13 +1102,12 @@ def reset_stats():
     global _STATS
     with _STATS_LOCK:
         _STATS = _zero_stats()
+        _N[0] = 0
 
 
 def plans(cache_dir, signature, cell, versions, fetch=True):
-    """None: plans are never taken from an archive (tq557 D3 S1; the builder still keeps them in its blocks). With the
-    archive on, the question is counted (ineligible.plans_local: planned here)."""
-    if enabled() and cache_dir:
-        _count("ineligible", "plans_local")
+    """None: plans are never taken from an archive (tq557 D3 S1; the builder still keeps them in its blocks). The
+    plan cache asks no archive: its questions are counted there (PlanCache._baked: ineligible.plans_local)."""
     return None
 
 

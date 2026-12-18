@@ -976,7 +976,8 @@ class NamespaceScopeNoneTest(unittest.TestCase):
         self.assertIsNone(pc._baked(CELL))
         self.assertIsNone(pc.load(CELL))
         self.assertFalse(pc.has(CELL))
-        self.assertEqual(decisions.stats()["ineligible"]["plans_local"], 1, "the one question asked of decisions")
+        self.assertEqual(decisions.stats()["ineligible"]["plans_local"], 2,
+                         "each plan cache question (PlanCache._baked: _baked, load), not decisions.plans")
         self.assertIsNone(revisit.load(self.dir, "plans", pc._revisit_key(CELL)))
         self.assertFalse([k for k in self.asked if k.startswith("p/")], "no plans item ever looked up")
 
@@ -1462,15 +1463,15 @@ class IslandLookupTest(unittest.TestCase):
         f = self.layer()
         self.publish(f)
         del f.__dict__["_bnge_joinev"]
-        calls = []
-        with mock.patch.object(mapdata.MapData, "cell", lambda *a, **k: calls.append("cell")), \
-                mock.patch.object(mapdata.MapData, "_decoded_layer", lambda *a, **k: calls.append("decode")):
-            on = roads._facts_load(f, "specs", ISLAND_EXTRA)
-            os.environ[decisions.ENV] = "off"
-            _fresh_ns()
-            off = roads._facts_load(f, "specs", ISLAND_EXTRA)
+        d0 = mapdata.decode_stats()
+        on = roads._facts_load(f, "specs", ISLAND_EXTRA)
+        d_on = mapdata.decode_stats()
+        os.environ[decisions.ENV] = "off"
+        _fresh_ns()
+        off = roads._facts_load(f, "specs", ISLAND_EXTRA)
+        d_off = mapdata.decode_stats()
         self.assertEqual((on, off), (None, None))
-        self.assertEqual(calls, [])
+        self.assertEqual((d_on, d_off), (d0, d0), "no decode, no restore, on or off")
         self.assertEqual(self.miss("noev"), 1)
 
 
@@ -1528,3 +1529,175 @@ class IslandClosureTest(unittest.TestCase):
                 self.assertEqual(a, b, "C's facts the same whatever the cells at distance 2 hold")
                 self.assertTrue(asked_a | asked_b, "the counted road read its neighbours")
                 self.assertLessEqual(asked_a | asked_b, near, "no layer asked outside ring(C, 1)")
+
+
+@unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")
+class VerifyIdentityTest(unittest.TestCase):
+    """tq557 D3 commit 4 (S9, T21): client-check's Store (verify=True) keeps {(dataset, cell): answer id} over its
+    whole walk; a cell's answer replaced between two overlapping lookups fails it (IdentityChanged), where a plain
+    Store only misses. The builder runs with the archive off: its CIP slices identified all the same
+    (railtags.TOKENS_ALWAYS, set by client_check)."""
+    setUp = DepRouteTest.setUp
+    facts_of = DepRouteTest.facts_of
+
+    def reread(self, cell, slice_=None):
+        """CELL's CIP slice out of memory (read again at the next lookup), its content slice_ when given."""
+        import mapcells
+        k = mapcells.CellKey(*cell)
+        self.lt.shards.pop(("cip", str(k)), None)
+        self.lt.shards.pop(("cipcell", k.z, k.x, k.y), None)
+        if slice_ is not None:
+            self.cip[str(k)] = slice_
+
+    def test_client_check_identity_map(self):
+        """T21."""
+        import mapcells
+        import railtags
+        self.assertIn(CELL, {tuple(c) for c in decisions.ring(NEXT, decisions.RING_FACTS)})
+        os.environ[decisions.ENV] = "off"
+        p = mock.patch.object(railtags, "TOKENS_ALWAYS", True)
+        p.start()
+        self.addCleanup(p.stop)
+        st = decisions.Store(os.path.join(self.dir, "cc"), sources={"rails": None, "lanes": self.lt}, verify=True)
+        self.assertEqual(self.facts_of(CELL, st), self.data)
+        self.assertIn(("lanes", CELL), st.verified())
+        self.assertIsNotNone(st.verified()[("lanes", CELL)], "identified with the archive off")
+        self.reread(CELL)                   # (the same content read again: the same identity)
+        self.assertEqual(self.facts_of(NEXT, st), self.data)
+        other = railtags.cell_slice(lane_shard(lanes_101="3"), mapcells.CellKey(*CELL), self.ids[CELL])
+        self.reread(CELL, other)            # (replaced between two overlapping lookups)
+        with self.assertRaises(decisions.IdentityChanged) as cm:
+            self.facts_of(NEXT, st)
+        self.assertIn("lanes", str(cm.exception))
+        plain = decisions.Store(os.path.join(self.dir, "plain"), sources={"rails": None, "lanes": self.lt})
+        self.assertIsNone(plain.verified())
+        self.assertIsNone(self.facts_of(NEXT, plain), "a player's Store: a silent miss")
+
+
+@unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")
+class CipTokenLazyTest(unittest.TestCase):
+    """tq557 D3-4: a CIP slice's token (json.dumps + sha256 of the slice, S8) is made only where something reads it: the
+    archive on (a player's lookups) or client-check (railtags.TOKENS_ALWAYS); counted and timed (token_stats) either
+    way. The answer the join reads is the same object either way."""
+    setUp = DepRouteTest.setUp
+
+    def answer(self):
+        import mapcells
+        import railtags
+        k = mapcells.CellKey(*CELL)
+        self.lt.shards.pop(("cip", str(k)), None)
+        self.lt.shards.pop(("cipcell", k.z, k.x, k.y), None)
+        n0 = railtags.token_stats()["cip"]
+        sh, via = self.lt.of_cell_route(k)
+        self.assertEqual(via, "cip")
+        return sh, self.lt.answer_id(k, sh, via), railtags.token_stats()["cip"] - n0
+
+    def test_cip_token_only_when_read(self):
+        import railtags
+        os.environ[decisions.ENV] = "off"
+        sh_off, aid_off, n_off = self.answer()
+        self.assertEqual((aid_off, n_off), (None, 0), "archive off: no token made")
+        os.environ[decisions.ENV] = "on"
+        sh_on, aid_on, n_on = self.answer()
+        self.assertEqual(n_on, 1)
+        self.assertIsNotNone(aid_on)
+        self.assertEqual({k: v for k, v in sh_off.items() if k != "rules"},
+                         {k: v for k, v in sh_on.items() if k != "rules"}, "the same answer either way")
+        os.environ[decisions.ENV] = "off"
+        with mock.patch.object(railtags, "TOKENS_ALWAYS", True):
+            _, aid_cc, n_cc = self.answer()
+        self.assertEqual((aid_cc, n_cc), (aid_on, 1), "client-check: identified, the same identity")
+        st = railtags.token_stats()
+        self.assertGreaterEqual(st["cip_s"], 0.0)
+
+
+class DecStatsTest(unittest.TestCase):
+    """tq557 D3 S10 (T23): the three counter groups (decisions.stats(), roads.facts_made(), mapdata.decode_stats())
+    and the CIP tokens' (railtags.token_stats()), one JSON line (decisions.stats_doc()) logged at exit with
+    BNGE_DEC_STATS=1 and at 1, 2, 4, ... counted questions; nothing logged without it."""
+
+    def setUp(self):
+        decisions.reset_stats()
+        self.addCleanup(decisions.reset_stats)
+
+    def test_groups(self):
+        import mapdata
+        import railtags
+        doc = decisions.stats_doc()
+        self.assertEqual(set(doc["decisions"]), {"eligible", "hits", "miss", "ineligible", "blocks", "bytes"})
+        self.assertEqual(set(doc["decisions"]["ineligible"]), {"not_island", "plans_local", "hk"})
+        self.assertEqual(set(doc["facts_made"]), {"ranges", "specs"})
+        self.assertEqual(set(doc["decode"]), {"decodes", "restores", "repeat_decodes"})
+        self.assertEqual(set(doc["tokens"]), {"cip", "cip_s"})
+        self.assertIn("cpu_s", doc)
+        json.dumps(doc)
+        for on, repeats in ((False, 0), (True, 1)):     # (the cells seen kept only with BNGE_DEC_STATS=1)
+            with mock.patch.object(decisions, "STATS_ON", on):
+                mapdata._DECODED.clear()
+                d0 = mapdata.decode_stats()
+                mapdata._note_decode("14/1/2", "roads", restored=False)
+                mapdata._note_decode("14/1/2", "roads", restored=True)
+                mapdata._note_decode("14/1/2", "roads", restored=False)
+                mapdata._note_decode("14/1/3", "roads", restored=False)
+                d1 = mapdata.decode_stats()
+            self.assertEqual({k: d1[k] - d0[k] for k in d1}, {"decodes": 3, "restores": 1, "repeat_decodes": repeats})
+        mapdata._DECODED.clear()
+        self.assertEqual(set(railtags.token_stats()), {"cip", "cip_s"})
+
+    def test_facts_made_counts_specs(self):
+        n0 = roads.facts_made()
+        roads.road_specs(EvidenceTest.road())
+        n1 = roads.facts_made()
+        self.assertEqual(n1["specs"] - n0["specs"], 1)
+
+    def test_hk_and_plans_local_counted(self):
+        """plans_local: each plan cache question with the archive on (PlanCache._baked: planned here, as no archive
+        gives plans); hk: a Hong Kong cell's facts never asked."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = plancache.PlanCache(os.path.join(d, "plans", "r"), "w1s1")
+        p.persist = (d, (plancache.FRAMES, "w1s1", VERSIONS))
+        with mock.patch.dict(os.environ, {decisions.ENV: "off"}):
+            self.assertIsNone(p._baked(CELL))
+        self.assertEqual(decisions.stats()["ineligible"]["plans_local"], 0, "archive off: not counted")
+        with mock.patch.dict(os.environ, {decisions.ENV: "on"}):
+            self.assertIsNone(p._baked(CELL))
+            self.assertIsNone(decisions.plans(d, "w1s1", CELL, VERSIONS))
+        self.assertEqual(decisions.stats()["ineligible"]["plans_local"], 1, "the plan cache's question only")
+        import roadz
+        old = revisit.CACHE_DIR
+        self.addCleanup(setattr, revisit, "CACHE_DIR", old)
+        revisit.CACHE_DIR = d
+        with mock.patch.dict(os.environ, {decisions.ENV: "on"}), mock.patch.object(roadz, "hk_cell", lambda c: True):
+            self.assertIsNone(roads._facts_baked(_Layer(CELL), "specs", (True, False)))
+        self.assertEqual(decisions.stats()["ineligible"]["hk"], 1)
+
+    def test_log_powers_of_two_and_exit_line(self):
+        with mock.patch.object(decisions, "STATS_ON", False), mock.patch.object(decisions.log, "warning") as w:
+            for _ in range(4):
+                decisions.note_ineligible("hk")
+        self.assertEqual(w.call_count, 0, "off: nothing logged")
+        decisions.reset_stats()
+        with mock.patch.object(decisions, "STATS_ON", True), self.assertLogs(decisions.log, "INFO") as cm:
+            for _ in range(5):
+                decisions.note_ineligible("hk")
+            decisions._stats_log()
+        lines = [r.getMessage() for r in cm.records]
+        self.assertEqual(len(lines), 4, lines)          # (at 1, 2, 4; then the exit line)
+        doc = json.loads(lines[-1].split(" ", 1)[1])
+        self.assertEqual(doc["decisions"]["ineligible"]["hk"], 5)
+
+    def test_exit_line_only_with_env(self):
+        import subprocess
+        here = str(Path(__file__).resolve().parents[1])
+        code = "import decisions; decisions.note_ineligible('hk')"
+        for on in (True, False):
+            env = {k: v for k, v in os.environ.items() if k != "BNGE_DEC_STATS"}
+            if on:
+                env["BNGE_DEC_STATS"] = "1"
+            r = subprocess.run([sys.executable, "-c", code], cwd=here, env=env, capture_output=True, text=True,
+                               timeout=60)
+            got = [ln for ln in r.stderr.splitlines() if ln.startswith("decstats ")]
+            self.assertEqual(len(got), 1 if on else 0, r.stderr)
+            if on:
+                self.assertEqual(json.loads(got[0].split(" ", 1)[1])["decisions"]["ineligible"]["hk"], 1)

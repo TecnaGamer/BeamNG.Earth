@@ -1702,11 +1702,34 @@ class GenFetcher:
         return r
 
 
-def client_check(run, gen, store_dir, sources=None):
+def client_check(run, gen, store_dir, sources=None, summary=None):
     """A player's Store on a new empty cache folder reads the generation (PLAN-v6 6.5): the manifest and every block
     the generation's; exactly the keys the generation's taken.json lists per job (assemble's; its sha256 = gen.json's
-    taken_sha256), each a job key in the generation: Store.dep == its @dep and Store.item returns bytes. Returns
-    {job_id: checked}; JobFailed (a check, a taken key missing, a count short)."""
+    taken_sha256), each a job key in the generation: Store.dep == its @dep and Store.item returns bytes. The Store
+    keeps every list cell's answer identity over the whole walk (tq557 D3 S9: verify=True; the CIP slices identified
+    with the archive off, railtags.TOKENS_ALWAYS): a cell's answer replaced between two lookups fails it,
+    verify_identity. Returns {job_id: checked}; JobFailed (a check, a taken key missing, a count short). summary (a
+    dict): "island" (n, m): n of the generation's m facts items have an island ring (the archive's ceiling, S2),
+    "verified": (dataset, cell) answers held."""
+    import decisions
+    import railtags
+    old = railtags.TOKENS_ALWAYS
+    railtags.TOKENS_ALWAYS = True
+    try:
+        return _client_check(run, gen, store_dir, sources, summary if summary is not None else {})
+    except decisions.IdentityChanged as e:
+        raise JobFailed(f"verify_identity: {e}")
+    finally:
+        railtags.TOKENS_ALWAYS = old
+
+
+def island_line(summary):
+    """client-check's island count as printed: "island: n of m facts items"."""
+    n, m = summary["island"]
+    return f"island: {n} of {m} facts items"
+
+
+def _client_check(run, gen, store_dir, sources, summary):
     import decisions
     if os.path.exists(store_dir) and os.listdir(store_dir):
         raise Usage(f"{store_dir}: client-check needs a new empty cache folder")
@@ -1723,7 +1746,7 @@ def client_check(run, gen, store_dir, sources=None):
         raise JobFailed("the generation's manifest is not gen.json's")
     vk = gj["vkey"]
     base = "http://client-check.invalid/dec"
-    st = decisions.Store(store_dir, fetcher=GenFetcher(gen, base), base=base, sources=sources)
+    st = decisions.Store(store_dir, fetcher=GenFetcher(gen, base), base=base, sources=sources, verify=True)
     try:
         man = json.loads(fast_ef().dec_open_manifest(mb, decisions.pubkeys()))
         blocks = st.manifest(vk)
@@ -1740,6 +1763,13 @@ def client_check(run, gen, store_dir, sources=None):
             raise JobFailed(f"block {bx}/{by}: the Store's is not the generation's")
         got[(bx, by)] = g
         gen_keys |= st.keys(vk, bx, by, g)
+    facts = sorted(k for k in gen_keys if k.startswith("f/"))      # (S9: the archive's ceiling, island rings only)
+    n_island = 0
+    for k in facts:
+        cell, _ = key_cell(k)
+        if st.island(vk, *decisions.block_of(cell), got[decisions.block_of(cell)], cell):
+            n_island += 1
+    summary["island"] = (n_island, len(facts))
     try:
         with open(os.path.join(gen, TAKEN), "rb") as fh:
             tb = fh.read()
@@ -1782,6 +1812,7 @@ def client_check(run, gen, store_dir, sources=None):
         if n != len(taken):
             raise JobFailed(f"job {j['job_id']}: {n} of its {len(taken)} taken keys checked")
         out[j["job_id"]] = n
+    summary["verified"] = len(st.verified() or {})
     return out
 
 
@@ -1847,10 +1878,14 @@ def cmd_client_check(a):
     if not _same(weekly_of(vers), sem.get("weekly_expect")):
         raise Drift(f"the weekly builds {weekly_of(vers)} are not the pinned {sem.get('weekly_expect')}")
     check_effective(cfg, vers)
+    summary = {}
     got = client_check(run, a.gen, os.path.join(run, "tmp", f"client-check.{uuid.uuid4().hex}"),
-                       sources=decisions.weekly_of(md))
+                       sources=decisions.weekly_of(md), summary=summary)
     record_check(a.gen, got)
-    print(json.dumps({"checked": got}), flush=True)
+    if "island" in summary:         # (S9: the ceiling of the archive's hit rate, for the D4 decision)
+        print(island_line(summary), file=sys.stderr, flush=True)
+    print(json.dumps({"checked": got, "island": summary.get("island"), "verified": summary.get("verified")}),
+          flush=True)
     return EXIT_OK
 
 

@@ -174,6 +174,8 @@ _ENV_IGNORED = frozenset({
     # are per start already; which process answers a read, never what is kept, and the secret stays out of keys and
     # note names)
     "BNGE_DEM_LEDGER_KEY",
+    # (tq557 D3 S10: the decision archive's counters as a log line at exit; records only)
+    "BNGE_DEC_STATS",
 })
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",

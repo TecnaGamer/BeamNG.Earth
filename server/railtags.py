@@ -397,7 +397,7 @@ class Shards:
         if sl is None:
             return None
         got = shard_of_slice(sl)
-        tok = _cip_token(r, sl)
+        tok = _cip_token(r, sl) if _tokens_wanted() else None     # (unread: not made, tq557 D3-4)
         with self.lock:
             self._install(k, got, tok, built)
             self.shards[("cipcell", key.z, key.x, key.y)] = True
@@ -679,15 +679,42 @@ def _token(data):
         return None
 
 
+# A CIP slice's token is made only where something reads it (tq557 D3-4): the decision archive on (a player's lookups
+# compare it) or client-check's identity map (TOKENS_ALWAYS, build_decisions.client_check). Else the answer is installed
+# unidentified (its evidence's answer id None): no json.dumps + sha256 per slice for a player with the archive off.
+TOKENS_ALWAYS = False
+_TOKENS = {"cip": 0, "cip_s": 0.0}     # (made, their s: token_stats, decisions' BNGE_DEC_STATS line)
+_TOKENS_LOCK = threading.Lock()
+
+
+def token_stats():
+    """{"cip": CIP slice tokens made in this process, "cip_s": their s}."""
+    with _TOKENS_LOCK:
+        return {"cip": _TOKENS["cip"], "cip_s": round(_TOKENS["cip_s"], 6)}
+
+
+def _tokens_wanted():
+    if TOKENS_ALWAYS:
+        return True
+    import decisions
+    return decisions.enabled()
+
+
 def _cip_token(r, sl):
     """The token of CIP slice sl read through reader r (tq557 D3 S8): ("c", sha256 of the reader's build and the
-    slice's canonical JSON), None when it cannot be had (best effort: unidentified, a miss)."""
+    slice's canonical JSON), None when it cannot be had (best effort: unidentified, a miss). Counted and timed."""
+    t0 = time.perf_counter()
     try:
         doc = json.dumps(sl, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return "c", hashlib.sha256(repr(getattr(r, "build", None)).encode("utf-8") + b"\0" + doc.encode("ascii")).digest()
     except Exception as e:
         log.debug("CIP slice token: %s: %s", type(e).__name__, e)
         return None
+    finally:
+        dt = time.perf_counter() - t0
+        with _TOKENS_LOCK:
+            _TOKENS["cip"] += 1
+            _TOKENS["cip_s"] += dt
 
 
 def _save_idx(path, shard, tok=None):

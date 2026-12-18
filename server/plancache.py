@@ -417,7 +417,17 @@ class PlanCache:
                 "versions": json.loads(json.dumps(self.persist[1][2], sort_keys=True))}
 
     def _baked(self, key):
-        """A baked pack's plans of cell key (bakepack.py: made offline for this map data and signature), or None."""
+        """A baked pack's plans of cell key (bakepack.py: made offline for this map data and signature), or None. With
+        the decision archive on, a None is counted (decisions' ineligible.plans_local, tq557 D3 S10): planned here, as
+        no archive gives plans."""
+        got = self._pack(key)
+        if got is None and self.persist is not None:
+            import decisions
+            if decisions.enabled():
+                decisions.note_ineligible("plans_local")
+        return got
+
+    def _pack(self, key):
         import roadsurf
         import roadz
         if self.persist is None or roadz.hk_cell(key) or roadsurf.cell_tags(key) or roadz.tlm_tags(key):

@@ -785,7 +785,8 @@ class AnswerIdentityTest(unittest.TestCase):
         import cip
         self.reader = None
         self.slices = {}
-        for p in (mock.patch.object(railtags, "ON", True),
+        # (TOKENS_ALWAYS: the CIP slices identified, as with the archive on or in client-check, tq557 D3-4)
+        for p in (mock.patch.object(railtags, "ON", True), mock.patch.object(railtags, "TOKENS_ALWAYS", True),
                   mock.patch.object(cip, "any_reader", lambda: self.reader),
                   mock.patch.object(cip, "side_json", lambda r, name, key: self.slices.get(str(key)))):
             p.start()
