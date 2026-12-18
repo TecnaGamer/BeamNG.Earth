@@ -179,6 +179,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expNlRoadSigns", type: "bool", default: false, name: "settings.item.expNlRoadSigns.name", desc: "settings.item.expNlRoadSigns.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "roadSigns") },
+      { id: "mapillaryAccess", type: "mapillary", name: "settings.item.mapillaryAccess.name", desc: "settings.item.mapillaryAccess.desc" },
       { id: "expRoadRevamp", type: "bool", default: false, name: "settings.item.expRoadRevamp.name", desc: "settings.item.expRoadRevamp.desc",
         note: RESTART_NOTE },
       { id: "expSurfaceOverlay", type: "bool", default: false, name: "settings.item.expSurfaceOverlay.name", desc: "settings.item.expSurfaceOverlay.desc",
