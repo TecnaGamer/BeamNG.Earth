@@ -8454,10 +8454,12 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # level 2 m further under the deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321. Round past an end
     # where the ways split at a junction its carriageway goes on: beside its line only, two cores' depths stepped there)
     carr = (hs - deep <= rs) & ~decked
-    # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
+    # (the level the point keeps: a road's whose carriageway it is on, then a road's whose line holds it, before the
     # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
-    # line holds them for, #173)
-    rank = deep + LANE_HELD * (2.0 * held + carr)
+    # line holds them for, #173. The carriageway before the line: a tertiary 6.7 m over a motorway beside it, its
+    # cutting's line 14 m off on the motorway's side, held 4.5 m of the motorway's lanes at its own level and the
+    # motorway gave way there as a road at another level, a 6.7 m ramp across its lanes at DC's Capitol Crossing, #775)
+    rank = deep + LANE_HELD * (held + 2.0 * carr)
     # (a trench's floor gives way to the other roads there at another level, whatever its depth: its floor is metres
     # under the streets on its cover beside and over it, which keep their ground (one terrain holds one level; the tube
     # and its walls are built round the floor). At its own level it is one of them, as any road: where a ramp forks
