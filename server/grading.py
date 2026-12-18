@@ -4024,7 +4024,11 @@ class _Planner:
                 zs = np.where(inside, zs, np.nan)
             else:
                 zs, modes = self._shape_at(xy, xy, str(fid).split(":")[0], ("fill", "cut", "set"))
-            z = solved_line(xy, zs, "road %s" % fid)    # (the solve's line, whole: its own height nowhere along it)
+            # (the solve's line, whole: its own height nowhere along it. The solve's height is the surface the wheels
+            # meet, as its decks' and tunnels' are; a plan's is the terrain's datum, that surface less ROAD_LIFT, which
+            # apply adds back under the road (_tunnel_sections' too). Taken as the datum, the road on the ground stood
+            # ROAD_LIFT over the deck it runs onto: a 4 cm step at each of Otto's I-80 abutments, #778)
+            z = solved_line(xy, zs, "road %s" % fid) - ROAD_LIFT
             if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6:
                 continue
             np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
@@ -8415,10 +8419,10 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     past = np.flatnonzero(ended) if decks is not None else ()
     decked = np.zeros(len(P), bool)
     if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
-        k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
-        end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
-        tops = joined_tops(px[P[past]], py[P[past]], end, decks)
-        z[past] = np.minimum(z[past], tops)
+        k = S[past]             # goes on into, #235; tilted and lifted as the road. The deck's top is a surface, as
+        end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])     # the lifted road is: the plans' datum is it
+        tops = joined_tops(px[P[past]], py[P[past]], end, decks)   # less the lift, #778)
+        z[past] = np.minimum(z[past], tops - lift)
         decked[past] = np.isfinite(tops)
     z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
