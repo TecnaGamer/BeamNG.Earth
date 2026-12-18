@@ -83,7 +83,10 @@ def at_position(frame, x, y):
 
 def survey_points(extent, points):
     south, west, north, east = extent
-    a, b = np.searchsorted(points[:, 0], [math.floor(south*1e7), math.ceil(north*1e7)+1])
+    # Even +/-90 degrees and the exclusive upper bound fit the survey's int32.
+    # Python integer keys would promote and copy the entire latitude column.
+    limits = np.asarray([math.floor(south*1e7), math.ceil(north*1e7)+1], dtype=points.dtype)
+    a, b = np.searchsorted(points[:, 0], limits)
     band = points[a:b]
     return band[(band[:, 1] >= west*1e7) & (band[:, 1] <= east*1e7), ::-1] / 1e7
 
@@ -141,10 +144,11 @@ class Supports:
                 self.add(lo, la, bool(tower), bool(tower), xy=(px, py))
         # Admit BDOT10k only where OSM has no support. Do not merge distinct survey points.
         bdot, observations = _data()[3:]
-        additions = [(lon, lat) for lon, lat in survey_points(extent, bdot)
-                     if inside(lat, lon) and self.nearest(lon, lat, 8.) is None]
-        for lon, lat in additions:
-            self.add(lon, lat, True, True)
+        projected = self._projected(survey_points(extent, bdot))
+        additions = [(lon, lat, x, y) for lon, lat, x, y in projected
+                     if inside(lat, lon) and (not self.points or self._nearest_xy(x, y, 8.) is None)]
+        for lon, lat, x, y in additions:
+            self.add(lon, lat, True, True, xy=(x, y))
             self.survey.add((lon, lat))
 
         # A Mapillary utility-pole can carry telecom. Neither export nor live detections
@@ -156,26 +160,27 @@ class Supports:
             if mapillarypoles.enabled():
                 sources.append(mapillarypoles.points(extent))
             for locations in sources:
-                for lon, lat in locations:
+                for lon, lat, x, y in self._projected(locations):
                     if inside(lat, lon):
-                        key = self.nearest(lon, lat, mappedpoles.MATCH_M)
+                        key = self._nearest_xy(x, y, mappedpoles.MATCH_M)
                         if key in self.survey:
                             self.corroborated.add(key)
 
-    def add(self, lon, lat, tower, standalone, *, xy=None):
-        if xy is None:
-            x, y, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
-        else:
-            x, y = xy
+    def _projected(self, locations):
+        """One ENU call per nonempty source, in its original order."""
+        if not len(locations):
+            return ()
+        lon, lat = np.asarray(locations, np.float64).T
+        x, y, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
+        return zip(lon, lat, x, y)
+
+    def add(self, lon, lat, tower, standalone, *, xy):
+        x, y = xy
         key = (float(lon), float(lat))
         self.points[key] = (x, y, tower)
         self.buckets.setdefault((math.floor(x/10), math.floor(y/10)), []).append(key)
         if standalone:
             self.standalone.add(key)
-
-    def nearest(self, lon, lat, radius):
-        x, y, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
-        return self._nearest_xy(x, y, radius)
 
     def _nearest_xy(self, x, y, radius, *, line_vertex=False):
         radius2 = radius * radius
@@ -200,17 +205,19 @@ class Supports:
             return corroborated[1]
         return best[1] if best else None
 
-    def align(self, lonlat, east, north):
+    def align(self, lonlat, east, north, mapped_xy):
         """Snap supported Polish vertices. Return a per-vertex mask and the confirmed support identities."""
         keep = np.ones(len(lonlat), dtype=bool)
         confirmed = {}
+        # Match the original vertices, before road and bus station clearance.
+        mapped_e, mapped_n = mapped_xy
         for i, (lon, lat) in enumerate(lonlat):
             if not inside(lat, lon):
                 # A clearance shift across the border must not introduce an unverified pole.
                 if at_position(self.frame, east[i], north[i]):
                     keep[i] = False
                 continue
-            px, py, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
+            px, py = mapped_e[i], mapped_n[i]
             key = self._nearest_xy(px, py, 8., line_vertex=True)
             if key is not None:
                 x, y, tower = self.points[key]

@@ -81,6 +81,40 @@ class PolishPolesTest(unittest.TestCase):
             points = wire[0] if isinstance(wire, tuple) else wire
             self.assertFalse(points[:, 0].min() < x < points[:, 0].max())
 
+    def test_survey_window_keeps_inclusive_edges_and_snapshot_precision(self):
+        # Latitude bounds round outwards to the survey grid. Duplicates at the
+        # upper edge must all be included, with no expansion in longitude.
+        points = np.array([[520000000, 210000000], [520000001, 210000000],
+                           [520000002, 210000010], [520000002, 210000005],
+                           [520000002, 210000011], [520000003, 210000005]], dtype="<i4")
+        for south, north in ((52.0000001, 52.0000002), (52.00000011, 52.00000019)):
+            extent = (south, 21., north, 21.000001)
+            with patch.object(np, "searchsorted", wraps=np.searchsorted) as search:
+                got = polishpoles.survey_points(extent, points)
+            self.assertEqual(np.asarray(search.call_args.args[1]).dtype, points.dtype)
+            self.assertEqual(got.tobytes(), (points[1:4, ::-1] / 1e7).tobytes())
+            self.assertEqual(polishpoles.survey_points(extent, points[:0]).shape, (0, 2))
+
+    def test_project_each_source_once_and_keep_adjacent_survey_points(self):
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        layer = infrastructure(frame, [pole("n1", 0., 0.)])
+        osm = tuple(layer.parts(0)[0][0][0])
+        a, b = (21.011, 52.23), (21.011001, 52.23)
+        # One BDOT point overlaps OSM, two are next to each other. Neither
+        # the offline observation nor the live one should add a support.
+        with patch.object(polishpoles, "survey_points", side_effect=[np.array([osm, a, b]), np.array([a])]), \
+                patch("mapillarypoles.enabled", return_value=True), patch("mapillarypoles.points", return_value=[b]), \
+                patch.object(frame, "geodetic_to_enu", wraps=frame.geodetic_to_enu) as project:
+            supports = polishpoles.Supports(frame, (52., 21., 53., 22.), [layer])
+        self.assertEqual([len(c.args[0]) for c in project.call_args_list], [1, 3, 1, 1])
+        self.assertEqual(list(supports.points), [osm, a, b])
+        self.assertEqual(supports.survey, {a, b})
+        self.assertEqual(supports.corroborated, {a, b})
+        for (lon, lat), (x, y, tower) in supports.points.items():
+            px, py, _ = frame.geodetic_to_enu(lat, lon, 0.)
+            self.assertEqual(np.array([x, y]).tobytes(), np.array([px, py]).tobytes())
+            self.assertEqual(tower, (lon, lat) != osm)
+
     def test_survey_point_without_a_line(self):
         frame = geodesy.EnuFrame(51.4141825, 15.615475)
         md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={}))
@@ -115,6 +149,22 @@ class PolishPolesTest(unittest.TestCase):
                                 powerlines.POLE_ARMS, 1., .012, box, props, wires, None, evidence)
         self.assertEqual([r[1:3] for r in props], points)
         self.assertEqual(len(wires), len(powerlines.POLE_ARMS))
+
+    def test_alignment_uses_original_vertices_even_at_the_match_threshold(self):
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        with patch.object(polishpoles, "survey_points", return_value=[]):
+            supports = polishpoles.Supports(frame, (52., 21., 53., 22.), [])
+        key = (frame.lon0, frame.lat0)
+        supports.add(*key, False, False, xy=(0., 0.))
+        x, y = np.array([1.5, np.nextafter(1.5, 2.)]), np.zeros(2)
+        lat, lon, _ = frame.enu_to_geodetic(x, y, 0.)
+        # Clearance moves the first out of range and the second onto the pole.
+        east, north = np.array([10., 0.]), y.copy()
+        with patch.object(frame, "geodetic_to_enu", side_effect=AssertionError("reprojected line")):
+            keep, confirmed = supports.align(np.column_stack((lon, lat)), east, north, (x, y))
+        np.testing.assert_array_equal(keep, [True, False])
+        self.assertEqual(confirmed, {(0., 0.): key})
+        self.assertEqual(east[0], 0.)
 
     def _line_tiles(self, records, survey=(), exported=(), live=()):
         """Build both owners with the same OSM ways, BDOT10k points and optional observations."""
