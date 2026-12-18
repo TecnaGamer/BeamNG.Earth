@@ -941,6 +941,8 @@
   "settings.item.skyMode.note": "Zmiana czasu w menu pauzy włącza tryb ręczny.",
   "settings.item.softDrag.desc": "Funkcja eksperymentalna. Jeśli przy dużej prędkości teren przed pojazdem nadal się wczytuje, samochód łagodnie zwalnia, maksymalnie ok. 4% na sekundę. Zatrzymanie na krawędzi pozostaje rozwiązaniem awaryjnym.",
   "settings.item.softDrag.name": "Łagodne zwalnianie podczas doczytywania świata",
+  "settings.item.standalonePaths.desc": "Pokazuje zaznaczone na mapie promenady oraz drogi piesze i rowerowe poza chodnikami wzdłuż ulic. Dodaje latarnie na odcinkach oznaczonych w OpenStreetMap jako oświetlone. Wytycza krótkie podjazdy tam, gdzie można oszacować przebieg dojazdu z ulicy do domu.",
+  "settings.item.standalonePaths.name": "Ścieżki poza ulicami i podjazdy do domów",
   "settings.item.stationBuses.desc": "Jeden zaparkowany autobus miejski na najbliższym dworcu autobusowym, gdy ruch jest włączony. Pojawienie się autobusu na wolniejszym komputerze może na około sekundę zatrzymać grę. Wyłącz opcję, aby autobusy się nie pojawiały. Zmiana działa po kilku sekundach.",
   "settings.item.stationBuses.name": "Autobusy na dworcach autobusowych",
   "settings.item.stats.desc": "Czasy klatek, budżet przetwarzania, importy i usunięcia na sekundę, kolejka, obiekty, skoki obrazu, błędy i zaległości serwera. Tylko w bieżącej sesji.",

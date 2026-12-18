@@ -932,6 +932,8 @@
   "settings.item.skyMode.note": "ポーズメニューで時刻を変えると手動になります。",
   "settings.item.softDrag.desc": "実験的機能です。高速走行時に前方地形の読込が間に合わない場合、車を急停止させず徐々に減速します（最大で毎秒約4%）。端での停止は最後の手段として残ります。",
   "settings.item.softDrag.name": "地形読込が遅れたときに緩やかに減速",
+  "settings.item.standalonePaths.desc": "道路沿いの歩道から離れた、地図上の遊歩道や小道、自転車道を描画します。OpenStreetMap で照明ありと記された区間には街灯を設置します。道路から住宅までの経路を推定できる場合は、短い車路も追加します。",
+  "settings.item.standalonePaths.name": "独立した小道と住宅への車路",
   "settings.item.stationBuses.desc": "交通が有効なとき、最寄りのバスターミナルに路線バスを1台停めます。低速の PC では出現時に約1秒止まる場合があります。無効にすれば出現しません。数秒で反映されます。",
   "settings.item.stationBuses.name": "バスターミナルのバス",
   "settings.item.stats.desc": "フレーム時間、制御予算、秒間インポート・削除数、キュー、オブジェクト、飛び出し表示、失敗、サーバーの処理待ちを表示します。このセッションのみ。",

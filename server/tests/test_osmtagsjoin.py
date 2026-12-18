@@ -136,7 +136,7 @@ class JoinAtDecodeTest(unittest.TestCase):
         self.addCleanup(md.close)
         md.rail_tags = md.lane_tags = md.station_tags = None
         md.layer_arrays = lambda key, layer, kind="demand": (copy.copy(self.files_by_cell[mapdata._key(key)]), True)
-        md.osmtags = mock.Mock(cell=mock.Mock(side_effect=OSError("no Layercake here")),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(side_effect=OSError("no Layercake here")),
                                highway_geometry=lambda *a, **k: {})
         return md
 
@@ -209,10 +209,11 @@ class JoinAtDecodeTest(unittest.TestCase):
 
     def test_the_layercake_file_stands_in_for_a_down_tile(self):
         md = self.run_on(self.w2, down=True)
-        md.osmtags = mock.Mock(cell=mock.Mock(return_value=({LONG: {"lanes": 9}}, [])),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(return_value=(({LONG: {"lanes": 9}}, []), "v1", None)),
+                               known_build=lambda: "layercake:v1",
                                highway_geometry=lambda *a, **k: {})
         f = md.cell(CELL_A, ("roads",)).layers["roads"]
-        self.assertEqual(f.__dict__.get("_osm_built"), "layercake")
+        self.assertEqual(f.__dict__.get("_osm_built"), "layercake:v1")
         self.assertIsNotNone(f.__dict__.get("_bnge_fallback"), "another source than the run's build: a stand-in")
 
     def test_a_run_without_a_build_reads_the_layercake_file_keyed_so(self):
@@ -223,12 +224,13 @@ class JoinAtDecodeTest(unittest.TestCase):
         self.addCleanup(md.close)
         md.rail_tags = md.lane_tags = md.station_tags = None
         md.layer_arrays = lambda key, layer, kind="demand": (copy.copy(self.files_by_cell[mapdata._key(key)]), True)
-        md.osmtags = mock.Mock(cell=mock.Mock(return_value=({LONG: {"lanes": 9}}, [])),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(return_value=(({LONG: {"lanes": 9}}, []), "v1", None)),
+                               known_build=lambda: "layercake:v1",
                                highway_geometry=lambda *a, **k: {})
-        self.assertEqual(md.osm_tags_build(), "layercake")
+        self.assertEqual(md.osm_tags_build(), "layercake:v1")
         f = md.cell(CELL_A, ("roads",)).layers["roads"]
         self.assertIsNone(f.__dict__.get("_bnge_fallback"))
-        self.assertEqual(md.versions()["osmtags"], "layercake")
+        self.assertEqual(md.versions()["osmtags"], "layercake:v1")
 
     def test_decisions_slices_hold_the_tags(self):
         """decisions' slice of a cell: its OSM road tags' digest, the same for two builds whose tags of the cell are

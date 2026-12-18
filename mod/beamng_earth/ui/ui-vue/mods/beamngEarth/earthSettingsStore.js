@@ -187,6 +187,8 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expEuScenery", type: "bool", default: false, name: "settings.item.expEuScenery.name", desc: "settings.item.expEuScenery.desc",
         note: RESTART_NOTE },
+      { id: "standalonePaths", type: "bool", default: false, name: "settings.item.standalonePaths.name", desc: "settings.item.standalonePaths.desc",
+        note: RESTART_NOTE },
       { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "settings.item.expDropRails.desc",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "settings.item.expEntranceFlares.name", desc: "settings.item.expEntranceFlares.desc",

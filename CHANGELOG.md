@@ -6,6 +6,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
+- In Experimental, turn on Standalone paths and residential driveways to see paths away from roads and short driveways inferred near homes. Walking and cycling routes marked as lit in OpenStreetMap get lamps where mapped lamps are missing. Off by default. Restart the world server to apply. Not yet tested in game.
 
 ## 1.11.4 beta (2026-12-16)
 
