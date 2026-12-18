@@ -14,6 +14,8 @@ import plmapillary
 
 VFS = "levels/beamng_earth/art/shapes/beamngEarth/pl_signs_extra"
 LICENSES = {"Public domain", "CC0", "CC BY 3.0", "CC BY 4.0", "CC BY-SA 2.5", "CC BY-SA 3.0", "CC BY-SA 4.0"}
+MAX_REGISTRY_BYTES = 2 << 20
+MAX_SOURCE_BYTES = 6 << 20
 
 
 def folder(user_dir):
@@ -21,7 +23,7 @@ def folder(user_dir):
 
 
 def download(url):
-    return netfetch.default_fetcher().get(url, max_bytes=6 << 20).body
+    return netfetch.default_fetcher().get(url, max_bytes=MAX_SOURCE_BYTES).body
 
 
 def provenance(code, entry):
@@ -51,51 +53,101 @@ def prepare(user_dir, originals=None):
         _prepare(root, originals)
 
 
-def _prepare(root, originals):
-    from build_pl_signs import make_model, material, write_face_dds
-    inventory = json.loads((plmapillary.DATA / "commons.json").read_bytes())
-    bundled = set(json.loads((plmapillary.DATA / "catalog.json").read_bytes()))
-    registry = root / "ready.json"
-    try:
-        ready = json.loads(registry.read_bytes())
-    except FileNotFoundError:
-        ready = {}
-    def update_materials():
-        mats = {v["group"]: material(v["group"], VFS) for v in ready.values()}
-        plmapillary.atomic_write(root / "extra.materials.json", json.dumps(mats).encode())
+def _group(code):
+    return "pl_" + code.lower().replace("-", "_").replace(".", "_")
 
-    if ready:
-        from PIL import Image
-        for code, item in ready.items():
-            if code not in inventory:
-                continue
-            name = "pl_" + code.lower().replace("-", "_").replace(".", "_") + "_face_256"
-            dds, png = root / (name + ".dds"), root / (name + ".png")
-            if not dds.exists() and png.is_file():
-                with tempfile.TemporaryDirectory(dir=root) as tmp, Image.open(png) as image:
-                    staged = Path(tmp) / dds.name
-                    write_face_dds(staged, image.convert("RGBA"))
-                    os.replace(staged, dds)
-        update_materials()  # Refresh previously built faces even if Commons is unavailable.
+
+def _migrate_face(root, name):
+    """Upgrade an old prepared face only when the player runs the preparer."""
+    from build_pl_signs import write_face_dds
+    from PIL import Image
+    png = root / (name + "_face_256.png")
+    if not png.is_file():
+        return
+    try:
+        with tempfile.TemporaryDirectory(dir=root) as tmp, Image.open(png) as image:
+            if image.size != (256, 256):
+                return
+            staged = Path(tmp) / (name + "_face_256.dds")
+            write_face_dds(staged, image.convert("RGBA"))
+            os.replace(staged, root / staged.name)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        # A damaged legacy image can be rebuilt from the original below.
+        return
+
+
+def prepared(root, inventory, bundled, *, migrate=False):
+    """Use the same installed model checks at server startup and when resuming."""
+    try:
+        with (root / "ready.json").open("rb") as file:
+            data = file.read(MAX_REGISTRY_BYTES + 1)
+        if len(data) > MAX_REGISTRY_BYTES:
+            return {}
+        records = json.loads(data)
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    if not isinstance(records, dict):
+        return {}
+    ready = {}
+    for code in sorted(records):
+        if code not in inventory or code in bundled:
+            continue
+        item = records[code]
+        name = _group(code)
+        if (not isinstance(item, dict) or item.get("sha1") != inventory[code]["sha1"]
+                or item.get("group") != name or not (root / (name + "_plate.dae")).is_file()):
+            continue
+        face = root / (name + "_face_256.dds")
+        if migrate and not face.is_file():
+            _migrate_face(root, name)
+        if face.is_file():
+            ready[code] = item
+    return ready
+
+
+def _prepare(root, originals):
+    from build_pl_signs import make_model, material
+    inventory = json.loads((plmapillary.DATA / "commons.json").read_bytes())
+    bundled = set(json.loads((plmapillary.DATA / "catalog.json").read_bytes())) & inventory.keys()
+    ready = prepared(root, inventory, bundled, migrate=True)
+
+    def save():
+        mats = {v["group"]: material(v["group"], VFS) for v in ready.values()}
+        plmapillary.atomic_write(root / "extra.materials.json", json.dumps(mats, sort_keys=True).encode())
+        plmapillary.atomic_write(root / "ready.json", json.dumps(ready, sort_keys=True).encode())
+
+    def report():
+        missing = sorted(inventory.keys() - bundled - ready.keys())
+        print(f"Gotowe modele: {len(inventory) - len(missing)}/{len(inventory)} | W paczce: {len(bundled)}"
+              f" | Dodatkowe: {len(ready)} | Brakuje: {len(missing)}")
+        if missing:
+            print("Brakujace warianty:", ", ".join(missing))
+
+    save()  # Drop stale materials and refresh previous builds even during a download pause.
+    if len(ready) + len(bundled) == len(inventory):
+        return report()
     wanted = set(plmapillary.classes().values())
     wanted.update(code for code in inventory if code.startswith("B-33-"))
     sample = {r[3] for r in json.loads((plmapillary.DATA / "mapillary.json").read_bytes())}
     ordered = sorted(inventory, key=lambda code: (code not in sample, code not in wanted, code))
     pause = root / "retry-after.txt"
-    if not originals and pause.is_file():
+    paused = False
+    if pause.is_file():
         try:
-            if float(pause.read_text()) > time.time():
-                print("Wikimedia poprosila o przerwe. Dotychczasowe modele sa gotowe.")
-                return
+            paused = float(pause.read_text()) > time.time()
         except ValueError:
             pass
+    if paused:
+        print("Wikimedia poprosila o przerwe.")
+        if not originals:
+            return report()
     for code in ordered:
-        if code in bundled or not re.fullmatch(r"[A-Z]-[A-Za-z0-9.-]+", code):
+        if code in bundled or code in ready or not re.fullmatch(r"[A-Z]-[A-Za-z0-9.-]+", code):
             continue
-        name = "pl_" + code.lower().replace("-", "_").replace(".", "_")
-        if ready.get(code, {}).get("sha1") == inventory[code]["sha1"] and all(
-                (root / (name + suffix)).is_file() for suffix in ("_plate.dae", "_face_256.dds")):
+        # A local SVG can still require a Commons request to confirm its licence.
+        if paused and inventory[code].get("license") not in LICENSES:
             continue
+        name = _group(code)
         try:
             local = None
             if originals:
@@ -104,14 +156,22 @@ def _prepare(root, originals):
                 if local is None:
                     continue
             entry = provenance(code, inventory[code])
-            data = local.read_bytes() if local else download(entry["url"])
+            if local:
+                with local.open("rb") as file:
+                    data = file.read(MAX_SOURCE_BYTES + 1)
+                if len(data) > MAX_SOURCE_BYTES:
+                    raise ValueError("Original exceeds size limit")
+            else:
+                data = download(entry["url"])
             if hashlib.sha1(data).hexdigest() != entry["sha1"]:
                 raise ValueError("Wikimedia checksum mismatch")
             with tempfile.TemporaryDirectory(dir=root) as tmp:
                 stage = Path(tmp)
                 (stage / (code + ".svg")).write_bytes(data)
                 make_model(code, {"sha256": hashlib.sha256(data).hexdigest()}, art=stage, out=stage)
-                for f in stage.iterdir():
+                if not all((stage / (name + suffix)).is_file() for suffix in ("_plate.dae", "_face_256.dds")):
+                    raise ValueError("Missing sign mesh or texture")
+                for f in sorted(stage.iterdir()):
                     os.replace(f, root / f.name)
             credit = dict(entry, group=name)
             if not credit.get("license_url"):
@@ -122,9 +182,8 @@ def _prepare(root, originals):
                 elif license_name == "CC0":
                     credit["license_url"] = "https://creativecommons.org/publicdomain/zero/1.0/"
             ready[code] = credit
-            update_materials()
-            plmapillary.atomic_write(registry, json.dumps(ready, ensure_ascii=False).encode("utf8"))
-            print("Gotowy model:", code, flush=True)
+            save()
+            print(f"Gotowy model: {code} [{len(bundled) + len(ready)}/{len(inventory)}]", flush=True)
             if not local:
                 time.sleep(1)
         except netfetch.FetchError as exc:
@@ -132,11 +191,14 @@ def _prepare(root, originals):
                 delay = exc.retry_after or 600
                 plmapillary.atomic_write(pause, str(time.time() + delay).encode())
                 print("Wikimedia ograniczyla pobieranie. Uruchom przygotowanie modeli ponownie pozniej.")
-                break
-            if exc.status in (None, 403, 500, 502, 503, 504):
+                paused = True
+            elif exc.status in (None, 403, 500, 502, 503, 504):
                 print("Serwer Wikimedia jest niedostepny (HTTP %s)." % exc.status)
+                paused = True
+            else:
+                print("Pominieto", code, "HTTP", exc.status)
+            if paused and not originals:
                 break
-            print("Pominieto", code, "HTTP", exc.status)
         except (ValueError, KeyError, IndexError) as exc:
             print("Pominieto", code, str(exc))
-    print("Modele w paczce:", len(bundled), "| Dodatkowe przygotowane:", len(ready))
+    report()

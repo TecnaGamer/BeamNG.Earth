@@ -26,6 +26,8 @@ ROLES = {
 }
 FURNITURE = {"giveway": "A-7", "stop": "B-20"}
 MATCH_M = 12.
+# Only variants of the same restriction compete. Starts and ends stay distinct.
+LIMITS = ("B-5", "B-7", "B-15", "B-16", "B-17", "B-18", "B-19", "B-33", "B-34", "B-43", "B-44", "C-14", "C-15")
 POST = "pl_a_7_c_12"
 POST_REACH = 20.  # Allow for a detection upstream of the generated shoulder point.
 BUNDLED = (Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) /
@@ -58,7 +60,7 @@ class Nearby:
             self.items[name].append(row)
 
     def matched(self, code, x, y, yaw):
-        # Yield/stop and posted speed values describe one control on this approach.
+        # Yield/stop and conflicting values of one restriction describe one control on this approach.
         # Roundabout warning, mandatory circulation and yield are separate controls.
         name = plsigns.group(code)
         if code in ("A-7", "C-12", "B-20") and any(
@@ -66,8 +68,10 @@ class Nearby:
                 for r in self.items.get(POST, ())):
             return True
         groups = ("pl_a_7", "pl_b_20") if code in ("A-7", "B-20") else (name,)
-        if code.startswith("B-33-"):
-            groups = [g for g in self.items if g.startswith("pl_b_33_")]
+        family = "-".join(code.split("-", 2)[:2])
+        if family in LIMITS:
+            prefix = plsigns.group(family)
+            groups = [g for g in self.items if g == prefix or g.startswith(prefix + "_")]
         for g in groups:
             for r in self.items.get(g, ()):
                 if dmath.isfinite(approach_distance(r, x, y, yaw, MATCH_M, 2.5, 30.)):

@@ -34,14 +34,11 @@ def supported_codes():
     if not user:
         return base
     root = plsignart.folder(user)
-    try:
-        ready = json.loads((root / "ready.json").read_bytes())
-    except (OSError, ValueError):
-        return base
     inventory = json.loads((DATA / "commons.json").read_bytes())
-    extra = [code for code, item in ready.items() if code in inventory and code not in base and
-             item.get("sha1") == inventory[code]["sha1"] and item.get("group") == group(code) and
-             (root / (group(code) + "_plate.dae")).is_file() and (root / (group(code) + "_face_256.dds")).is_file()]
+    try:
+        extra = plsignart.prepared(root, inventory, base)
+    except OSError:
+        return base
     return base + tuple(sorted(extra))
 
 
@@ -109,10 +106,10 @@ def cache_parts(frame=None, box=None, rsigns=True, md=None, cache_dir=None):
             bounds = _polish_tile_bounds(frame, box, JUNCTION_MARGIN + 2 * plstock.POST_REACH + REACH)
             digest = hashlib.sha256()
             for key in live_cells(bounds):
-                rows = plmapillary.snapshot(key, cache_dir, getattr(md, "fetcher", None))
+                rows = plmapillary.sign_rows(key, cache_dir, getattr(md, "fetcher", None))
                 digest.update(json.dumps([list(key), rows], separators=(",", ":")).encode())
             live = digest.hexdigest()
-    return (("pl_signs", "roundabout-post-v4", signature(), live),)
+    return (("pl_signs", "roundabout-post-v5", signature(), live),)
 
 
 def cell(lon, lat):
@@ -255,9 +252,8 @@ def _surveys(bounds, cache_dir, fetcher):
         return
     by_id = {}
     for key in live_cells(bounds):
-        for ident, lon, lat, value in plmapillary.snapshot(key, cache_dir, fetcher):
+        for ident, lon, lat, code in plmapillary.sign_rows(key, cache_dir, fetcher):
             if west <= lon <= east and south <= lat <= north:
-                code = plmapillary.mapillary_code(value)
                 if code in supported_codes() and inside_poland(lon, lat):
                     by_id[ident] = (lon, lat, code, None)
     if by_id:
