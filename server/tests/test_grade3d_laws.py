@@ -3,6 +3,7 @@ sample off its terrain costs: its length, its width and its speed squared; nothi
 lines are stacked."""
 import numpy as np
 
+import gradeshapes as gsh
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import laws, layers, network, samples
@@ -196,3 +197,18 @@ def test_a_deck_s_approach_down_its_embankment_stands_on_the_fill_up_to_the_top(
     flat = lambda xy: np.full(len(xy), 10.0)              # (on flat ground: nothing to fill)
     net, sm, lw = _lay(ms, flat)
     assert np.allclose(lw.t, 10.0)
+
+
+def test_a_car_park_entrance_ramp_holds_a_ramps_grades_and_a_landing_at_the_street():
+    # (invariant 10, #723: 15 % in the open, 18 % covered, at most 5 % over the first 5 m from the street)
+    street = (0.0, 0.0)
+    ramp = _m("r", _line(0, 0, 200, 0), cls="residential", kmh=30)._replace(ramp=(street,), park=True)
+    assert gsh.max_grade(ramp) == gsh.CAR_PARK_RAMP_OPEN_GRADE == 0.15
+    assert gsh.max_grade(ramp._replace(kind="tunnel")) == gsh.CAR_PARK_RAMP_COVERED_GRADE == 0.18
+    assert gsh.max_grade(ramp._replace(ramp=None)) == gsh.max_grade(_m("o", _line(0, 0, 200, 0), cls="residential", kmh=30))
+    net, sm, lw = _lay([ramp])
+    x = sm.xy[:, 0]
+    near, far = x <= gsh.CAR_PARK_LANDING_M, x > gsh.CAR_PARK_LANDING_M + 2.0
+    assert near.any() and far.any()
+    assert (lw.grade[near] <= gsh.CAR_PARK_LANDING_GRADE).all() and np.allclose(lw.grade[far], 0.15)
+    assert (lw.glim[:-1][near[:-1]] <= gsh.CAR_PARK_LANDING_GRADE).all()
