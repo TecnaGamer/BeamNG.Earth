@@ -330,8 +330,11 @@ function li:setEditorDirty(v) self.dirty = v end
 scenetree.theLevelInfo = li
 local function precip(name)
   local o = S.newObject('Precipitation'); o:registerObject(name)
+  local db = name == W.RAIN_NAME and 'bngEarthRainDrop' or 'bngEarthSnowflake'
+  S.newObject('PrecipitationData'):registerObject(db)
+  o:setField('dataBlock', 0, db)
   function o:setPercentage(p) self.pct = p end
-  function o:postApply() self.applied = (self.applied or 0) + 1 end
+  function o:postApply() self.applied = (self.applied or 0) + 1; self.pct = 1 end
   return o
 end
 local rain, snow = precip(W.RAIN_NAME), precip(W.SNOW_NAME)
@@ -415,8 +418,8 @@ check(env.calls.cover == before.cover and env.calls.fog == before.fog and env.ca
 W.onWeather({ cover = { low = 100, mid = 50, high = 0 }, rainMmH = 8, snowCmH = 0, visM = 5000, slTempC = 12,
   wind = { ms = 5, fromDeg = 180, gustMs = 9 }, baseAglM = 600, lat = 36.58, lon = -118.29 })
 run(W.LERP_S)
-check(rain.hidden == false and rain.fields.numDrops == tostring(W.poolFor(W.RAIN_POOL, W.RAIN_VISIBILITY)) and rain.applied == 1 + (W.NEAR_FADE and 1 or 0),
-  'rain pool set once (times the rain visibility; the near fade\'s own re-make once)')
+check(rain.hidden == false and rain.fields.numDrops == tostring(W.poolFor(W.RAIN_POOL, W.RAIN_VISIBILITY)) and rain.applied == 1,
+  'rain pool, collision and shader applied in one rebuild')
 check(scenetree.findObject(W.NEAR_SHADER) ~= nil and scenetree.findObject(W.NEAR_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipNearV.hlsl',
   'the near-fade drop shader made at the first drops')
 check(rain.pct > 0.9 * W.precipPct(8), 'rain fraction approached its share: ' .. tostring(rain.pct))
@@ -952,12 +955,43 @@ castRayStatic = function(from, dir, max)
   if dir and dir.z == 0 then return walls and 4 or nil end   -- (sideways: the walls of an enclosed roof)
   return from.z - 3990
 end
-package.loaded['beamngEarth/ambience'] = { shelterAt = function() return amb end }
+require('beamngEarth/ambience').shelterAt = function() return amb end
 run(W.GRACE_S + 1)
 W.setMode('preset')
 W.setPresetChoice('heavyrain')
 run(1)
 check(rain.hidden == false and math.abs(rain.pct - W.precipPct(10)) < 0.011, 'preset heavy rain: shown at once (instant)')
+do
+  local db = scenetree.findObject('bngEarthRainDrop')
+  local camera, calls = 'driver', 0
+  core_camera.getActiveCamName = function() calls = calls + 1; return camera end
+  W.setIntensity(0.35)
+  run(1)
+  local pct, applied, flakes = rain.pct, rain.applied, snow.applied
+  check(db.fields.dropShader == W.CABIN_SHADER and pct > 0 and pct < 1 and not rain.hidden, 'seat: visible rain outside')
+  check(scenetree.findObject(W.CABIN_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipCabinV.hlsl',
+    'seat: cabin variant of the precipitation shader')
+  for _, n in ipairs({ 'occupant.driver', 'occupant.passenger', 'onboard.driver' }) do
+    camera = n; run(1)
+    check(rain.applied == applied and db.fields.dropShader == W.CABIN_SHADER, 'no rebuild between seats: ' .. n)
+  end
+  for _, n in ipairs({ 'onboard.hood', 'onboard.bumper', 'orbit', 'free' }) do
+    camera = n; run(1)
+    check(rain.applied == applied + 1 and db.fields.dropShader == W.NEAR_SHADER, 'exterior fade: ' .. n)
+    near(rain.pct, pct, 1e-9, 'exterior switch keeps intensity')
+  end
+  camera = 'occupant.passenger'; run(1)
+  check(db.fields.dropShader == W.CABIN_SHADER and rain.applied == applied + 2 and snow.applied == flakes,
+    'back inside: rebind only rain')
+  near(rain.pct, pct, 1e-9, 'cabin switch keeps intensity')
+  W.setIntensity(0); run(1)
+  local dry = calls
+  camera = 'orbit'; run(1)
+  check(calls == dry and rain.hidden and rain.applied == applied + 2, 'dry: no camera query or rebuild')
+  core_camera.getActiveCamName = nil
+  W.setIntensity(1); run(1)
+  check(db.fields.dropShader == W.NEAR_SHADER, 'rain resumes with a missing camera: exterior fade')
+end
 check(W.statusLine():find('preset: Heavy rain', 1, true) ~= nil, 'status: the preset: ' .. W.statusLine())
 check(W.current().preset == 'heavyrain' and W.realMsg() ~= W.current(), 'current: the message shown; realMsg: the real one')
 near(env.fog, W.fogDensityFor(W.targets(W.presetMsg('heavyrain')).fogSigma, 3990, W.FOG_HEIGHT), 1e-9 + 0.03 * env.fog,
@@ -1012,9 +1046,12 @@ W.onAnyMissionChanged('stopped')
 run(W.MISSION_RESUME_S + 1)
 check(rain.hidden == false, 'mission over: rain again')
 -- flakes by temperature, set once per kind
+core_camera.getActiveCamName = function() return 'occupant.passenger' end
 W.setPresetChoice('snow')
 run(1)
 check(snow.hidden == false and snow.fields.dropSize == tostring(W.FLAKES.snow.dropSize), 'snow: its flakes')
+check(scenetree.findObject('bngEarthSnowflake').fields.dropShader == W.NEAR_SHADER, 'snow keeps its fade inside')
+core_camera.getActiveCamName = nil
 local applied = snow.applied
 run(2)
 check(snow.applied == applied, 'flakes: not set again while the kind stays')
@@ -1292,6 +1329,9 @@ do
   local function ext1() return tonumber(tostring(sun:getField('atmoMieExtinction')):match('^(%S+)')) end
   local st = W.targets(W.presetMsg('storm'))
   local k1, b1 = ext1(), sunB()
+  core_camera.getActiveCamName = function() return 'onboard.driver' end
+  run(1)
+  local rainBefore = rain.pct
   near(k1, 0.0044 * W.FOG_MIE_EXT_K, 1e-6, 'reload: tinted before')
   W.onExtensionUnloaded()
   package.loaded['beamngEarth/weather'] = nil
@@ -1300,6 +1340,10 @@ do
   W.onClientStartMission()
   W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
   run(W.GRACE_S + 2)
+  check(scenetree.findObject('bngEarthRainDrop').fields.dropShader == W.CABIN_SHADER and not rain.hidden,
+    'reload in the driver seat keeps exterior rain visible')
+  near(rain.pct, rainBefore, 1e-9, 'reload in the driver seat keeps intensity')
+  core_camera.getActiveCamName = nil
   near(ext1(), k1, 1e-6, 'reload: the haze from the sky\'s own value, not compounded: ' .. tostring(ext1()))
   near(sunB(), b1, 1e-3, 'reload: the sun dimmed from the level\'s own brightness, not twice: ' .. tostring(sunB()))
   near(b1, 1.2 * W.sunFactorFor(st.sunDim, st.gloom, 1), 0.03, 'reload: the storm\'s sun factor')

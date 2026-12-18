@@ -7,8 +7,13 @@
 
 #include "../common/precip.h.hlsl"
 
+#ifdef BNE_CABIN_RAIN
+#define NEAR_START 2.5
+#define NEAR_END 4.0
+#else
 #define NEAR_START 0.8
 #define NEAR_END 2.5
+#endif
 
 struct Vert
 {

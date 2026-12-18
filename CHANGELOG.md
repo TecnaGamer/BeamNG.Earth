@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Changed
+- In driver and passenger views, nearby raindrops now fade out farther from the camera. This should keep rain out of the cabin while leaving it visible beyond the windshield.
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
 ## 1.11.4 beta (2026-12-16)
