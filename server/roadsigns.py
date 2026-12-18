@@ -404,7 +404,7 @@ def place(md, frame, box, context, left_hand, mph, sys_row):
     return roundabouts.drop_on_islands(got, list(rows.values()))      # (none on a roundabout's island, plan 038)
 
 
-def table(signs, z_ground, z_road, sys_row):
+def table(signs, z_ground, z_road, sys_row, *, plate_heights=None):
     """road_sign_mesh's rows of road_sign_place's, heights given: the signs of one pole stacked from the lowest up, the top one
     first in slot order, `gap_m` between them."""
     roles, systems, by_id = tables()
@@ -419,9 +419,11 @@ def table(signs, z_ground, z_road, sys_row):
         cell, role = by_id[sys_row.get("roles", {}).get(rule, rule)]
         cells.append((variants.get(role["id"], cell), role))
         width[k] = sizes[role["shape"]][int(row[5])]
+    # A localised panel can be taller than the corresponding atlas symbol.
+    heights = width if plate_heights is None else [width[k] if h is None else h for k, h in enumerate(plate_heights)]
     out = np.zeros((len(signs), 10))
     for k, row in enumerate(signs):
-        below = [width[j] + gap for j in range(len(signs)) if signs[j, 9] == row[9] and signs[j, 10] > row[10]]
+        below = [heights[j] + gap for j in range(len(signs)) if signs[j, 9] == row[9] and signs[j, 10] > row[10]]
         cell, role = cells[k]
         urban = row[8] != 0.0
         out[k] = (row[0], row[1], z_ground[k], z_road[k], row[2], row[3], cell, SHAPES[role["shape"]], width[k],
@@ -447,12 +449,16 @@ def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=
     z = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).ravel()
     n = len(signs)
     roles = tables()[0]
-    native = table(signs, z[:n], z[n:], sys_row)
     localized = None
+    heights = None
     if pl is not None:
         import plstock
         rules = tables()[1]["rules"]
         codes = [plstock.ROLES.get(rules[int(row[4])]) for row in signs]
+        heights = [plstock.plate_height(code, int(row[5])) if code and plstock.in_country(frame, row[0], row[1]) else None
+                   for code, row in zip(codes, signs)]
+    native = table(signs, z[:n], z[n:], sys_row, plate_heights=heights)
+    if pl is not None:
         native, localized = plstock.split(frame, signs, native, codes, pl, box, stacked=True)
         if not len(native):
             return localized

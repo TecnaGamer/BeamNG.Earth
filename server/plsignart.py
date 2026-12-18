@@ -106,10 +106,11 @@ def prepared(root, inventory, bundled, *, migrate=False):
 
 
 def _prepare(root, originals):
-    from build_pl_signs import make_model, material
+    from build_pl_signs import PLATE_REVISION, make_model, material
     inventory = json.loads((plmapillary.DATA / "commons.json").read_bytes())
     bundled = set(json.loads((plmapillary.DATA / "catalog.json").read_bytes())) & inventory.keys()
     ready = prepared(root, inventory, bundled, migrate=True)
+    outdated = {code for code, item in ready.items() if item.get("plate_revision") != PLATE_REVISION}
 
     def save():
         mats = {v["group"]: material(v["group"], VFS) for v in ready.values()}
@@ -122,9 +123,11 @@ def _prepare(root, originals):
               f" | Dodatkowe: {len(ready)} | Brakuje: {len(missing)}")
         if missing:
             print("Brakujace warianty:", ", ".join(missing))
+        if outdated:
+            print("Pozostaly starsze wymiary tarcz:", ", ".join(sorted(outdated)))
 
     save()  # Drop stale materials and refresh previous builds even during a download pause.
-    if len(ready) + len(bundled) == len(inventory):
+    if not outdated and len(ready) + len(bundled) == len(inventory):
         return report()
     wanted = set(plmapillary.classes().values())
     wanted.update(code for code in inventory if code.startswith("B-33-"))
@@ -142,17 +145,19 @@ def _prepare(root, originals):
         if not originals:
             return report()
     for code in ordered:
-        if code in bundled or code in ready or not re.fullmatch(r"[A-Z]-[A-Za-z0-9.-]+", code):
+        if code in bundled or (code in ready and code not in outdated) or not re.fullmatch(r"[A-Z]-[A-Za-z0-9.-]+", code):
             continue
         # A local SVG can still require a Commons request to confirm its licence.
         if paused and inventory[code].get("license") not in LICENSES:
             continue
         name = _group(code)
         try:
-            local = None
+            local = root / (code + ".svg") if code in outdated else None
+            if local and not local.is_file():
+                local = None
             if originals:
                 local = next((originals / n for n in (code + ".svg", "PL_road_sign_" + code + ".svg",
-                            "PL road sign " + code + ".svg") if (originals / n).is_file()), None)
+                            "PL road sign " + code + ".svg") if (originals / n).is_file()), local)
                 if local is None:
                     continue
             entry = provenance(code, inventory[code])
@@ -173,7 +178,7 @@ def _prepare(root, originals):
                     raise ValueError("Missing sign mesh or texture")
                 for f in sorted(stage.iterdir()):
                     os.replace(f, root / f.name)
-            credit = dict(entry, group=name)
+            credit = dict(entry, group=name, plate_revision=PLATE_REVISION)
             if not credit.get("license_url"):
                 license_name = credit["license"]
                 if license_name.startswith("CC BY"):
@@ -182,6 +187,7 @@ def _prepare(root, originals):
                 elif license_name == "CC0":
                     credit["license_url"] = "https://creativecommons.org/publicdomain/zero/1.0/"
             ready[code] = credit
+            outdated.discard(code)
             save()
             print(f"Gotowy model: {code} [{len(bundled) + len(ready)}/{len(inventory)}]", flush=True)
             if not local:

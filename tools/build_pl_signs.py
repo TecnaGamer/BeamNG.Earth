@@ -19,6 +19,92 @@ OUT = ROOT / "mod/beamng_earth" / VFS
 METAL = "bne_cable_steel"
 TOP = 2.75
 PIXELS = 512
+PLATE_REVISION = 2
+
+# Reference faces in millimetres. See docs/POLISH_ROAD_SIGNS.md for the drawings,
+# default size groups and the distinction between nominal and visible width.
+# Zero means that the lettering, symbol or lane layout determines that dimension.
+_PANELS = {
+    (900, 1300): "B-39",
+    (900, 900): "B-40 B-43-5 B-43-10 B-43-20 B-43-30 B-43-40 B-44-5 B-44-10 B-44-20 B-44-30 B-44-40 D-54 D-55",
+    (900, 1200): "C-17-2 D-48 D-48a",
+    (400, 400): "C-13 C-13a C-16 C-16a C-13-16 C-13-16a C-13-16b C-13a-16a C-13a-16aa C-13a-16ab",
+    # D-1 and D-2 have a 600 mm side and 30 mm radii, measured on the diagonal.
+    (823.6753, 823.6753): "D-1 D-2",
+    (600, 600): "D-3 D-4a D-4b D-4c D-5 D-6 D-6a D-6b D-18 D-21 D-21a D-35 D-35a D-36 D-36a "
+                "F-7 F-20 W-1 W-2 W-3 W-4 W-5 T-6a T-6b T-6c T-6d T-7",
+    (600, 750): "D-15 D-16 D-17 D-18a D-18b D-22 D-23 D-23a D-23b D-23c D-24 D-25 D-26 D-26a D-26b "
+                "D-26c D-26d D-27 D-28 D-29 D-30 D-31 D-32 D-33 D-34 D-37 D-38 D-50 D-51 D-51aa D-51ab "
+                "D-51b F-12a T-13 T-14 T-14a T-14b T-14c T-14d T-16 T-16a",
+    (900, 1125): "D-7 D-8 D-11 D-12 D-13 D-14 D-44 D-45",
+    (1200, 1500): "D-9 D-10",
+    (900, 750): "D-13a D-13b",
+    (620, 300): "D-19 D-20",
+    (620, 400): "D-19a D-20a",
+    (600, 900): "D-34a T-12 T-15",
+    (600, 0): "D-34b T-22 T-29",
+    (3160, 2870): "D-39a",
+    (900, 600): "D-40 D-41",
+    (1200, 700): "D-42 D-43",
+    (900, 420): "D-46 D-47 D-52 D-53",
+    (1200, 1800): "D-49",
+    (1000, 760): "F-1 F-2 F-2a",
+    (0, 1400): "F-3 F-3a",
+    (0, 960): "F-3b",
+    (0, 520): "F-3c",
+    (0, 500): "F-4 F-9",
+    (1000, 1200): "F-5",
+    (1200, 900): "F-6 F-6a",
+    (1400, 1700): "F-8",
+    (1785, 720): "F-10",
+    (1000, 720): "F-11d",
+    (850, 400): "F-13a",
+    (750, 1500): "F-14a F-14b F-14c F-14d F-14e F-14f",
+    (1260, 720): "F-15a",
+    (1460, 720): "F-16 F-18 F-19",
+    (1430, 720): "F-17",
+    (1550, 1960): "F-21",
+    (1400, 1960): "F-22",
+    (0, 1960): "F-22a",
+    (1450, 720): "F-23",
+    (1450, 1950): "F-24",
+    (300, 1000): "G-1a G-1b G-1c G-1d G-1e G-1f",
+    (440, 600): "G-2",
+    (1332, 0): "G-3 G-4",  # Projection of a 1400 × 150 mm crossbuck arm.
+    (0, 250): "T-1 T-1a T-1b T-2 T-3 T-3a T-4 T-9 T-20 T-21",
+    (900, 500): "T-5 T-17",
+    (600, 1000): "T-8",
+    (600, 456): "T-10 T-31a T-31b T-31c T-31d T-31e",
+    (850, 300): "T-11",
+    (400, 870): "T-18 T-18a",
+    (400, 600): "T-18b T-18c",
+    (1050, 600): "T-19",
+    # T-23/24 use a grid of 0.8 times the parent disc's grid. T-25 and
+    # T-26 use the full grid of an 800 mm reference sign.
+    (640, 0): "T-23a T-23b T-23c T-23d T-23e T-23f T-23g T-23h T-23i T-23j T-24",
+    (320, 800): "T-25b T-25c",
+    (800, 320): "T-26",
+    (450, 450): "T-27",
+    (900, 350): "T-28 T-28a",
+    (600, 300): "T-30a T-30b T-30c T-30d T-30e T-30f T-30g T-30h T-30i",
+    (0, 350): "T-32 T-33",
+    (400, 300): "T-34",
+    (0, 60): "U-1f",
+    (900, 300): "W-6",
+    (300, 900): "W-7",
+}
+PANEL_MM = {code: dims for dims, codes in _PANELS.items() for code in codes.split()}
+
+
+def plate_mm(code, aspect):
+    """Bounds of the physical face, excluding transparent SVG margins."""
+    if code.startswith("A-"):
+        # Nominal 900 mm side, with the three corners rounded off.
+        return 821.1, 725.42
+    if code not in PANEL_MM and code.startswith(("B-", "C-")):
+        return 800, 800
+    width, height = PANEL_MM[code]
+    return width or height * aspect, height or width / aspect
 
 
 def outline_of(mask):
@@ -70,7 +156,7 @@ def write_face_dds(path, image):
     path.write_bytes(header + b"".join(levels))
 
 
-def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
+def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0., mesh_only=False):
     path = art / (code + ".svg")
     if hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]:
         raise ValueError(f"Source checksum changed: {path}")
@@ -84,22 +170,34 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
     canvas.paste(face, (left, top))
     group = "pl_" + code.lower().replace("-", "_").replace(".", "_")
     # Downsample the whole viewport. Keep the original mesh and UV coordinate grid.
-    if assembly is None:
+    if assembly is None and not mesh_only:
         write_face_dds(out / (group + "_face_256.dds"), canvas.resize((256, 256), Image.Resampling.BOX))
 
     mask = np.uint8(np.asarray(face.getchannel("A")) > 127)
     ring, rectangular_strips = outline_of(mask)
-    # A single metres-per-pixel factor governs both axes, including the transparent margins.
-    scale = (0.90 if code.startswith("A-") else 0.75) / face.width
+    # Exact strips end at pixel edges, the convex hull uses pixel centres.
+    dx, dy = np.ptp(ring, axis=0) + int(rectangular_strips)
+    width, height = plate_mm(code, dx / dy)
+    sx, sy = width / (1000 * dx), height / (1000 * dy)
     xmid = (ring[:, 0].min() + ring[:, 0].max()) / 2
-    ztop = ring[:, 1].min()
+    ztop = ring[:, 1].min() - (0.5 if rectangular_strips else 0.)
+    # Keep the same clearance for a single C-12 and the lower panel of the pair.
+    top_m = max(TOP + plate_lift, 2. + height / 1000)
+    if code.startswith("G-1"):
+        top_m = 1.5
+    elif code == "U-1f":
+        top_m = 1.
     def xyz(x, y, depth):
-        return ((x - xmid) * scale, depth, TOP + plate_lift - (y - ztop) * scale)
+        return ((x - xmid) * sx, depth, top_m - (y - ztop) * sy)
 
     front, back = -0.046, -0.032
     mesh = assembly if assembly is not None else Mesh(12)
     if assembly is None:
-        mesh.cylinder(METAL, 0, 0, -0.12, TOP - 0.14, 0.032)
+        col = Mesh(6)
+        supports = (-width / 4000, width / 4000) if width >= 1400 else (0.,)
+        for part in (mesh, col):
+            for x in supports:
+                part.cylinder(METAL, x, 0, -0.12, top_m - min(0.14, height / 2000), 0.032)
     if rectangular_strips:
         # Nonconvex arrows and multipart silhouettes: merge equal horizontal spans.
         # This preserves holes instead of filling the sign's convex hull.
@@ -122,9 +220,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
                 spans.setdefault(span, y)
         if assembly is not None:
             return group
-        col = Mesh(6)
-        col.cylinder(METAL, 0, 0, -0.12, TOP - 0.14, 0.032)
-        write_dae(out / (group + "_plate.dae"), group, [(2, mesh)], col)
+        write_dae(out / (group + "_plate.dae"), group, [(2, mesh)], col, position_digits=7)
         return group
     # Positive signed area in image coordinates gives the rear face's outward normal (+Y).
     centre = ring.mean(axis=0)
@@ -137,9 +233,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
               [((left + x) / PIXELS, 1 - (top + y) / PIXELS) for x, y in outline])
     if assembly is not None:
         return group
-    col = Mesh(6)
-    col.cylinder(METAL, 0, 0, -0.12, TOP - 0.14, 0.032)
-    write_dae(out / (group + "_plate.dae"), group, [(2, mesh)], col)
+    write_dae(out / (group + "_plate.dae"), group, [(2, mesh)], col, position_digits=7)
     return group
 
 
@@ -151,16 +245,17 @@ def material(group, vfs=VFS):
                         "metallicFactor": 0, "retroreflectivity": 0.35}, {}, {}, {}]}
 
 
-def main():
+def main(*, mesh_only=False):
     OUT.mkdir(parents=True, exist_ok=True)
     materials = {}
     sources = json.loads((ART / "sources.json").read_text(encoding="utf8"))
     for code, source in sources.items():
         folder = Path("cc-by-sa-2.5") if code == "C-9" else Path()
         (OUT / folder).mkdir(exist_ok=True)
-        group = make_model(code, source, out=OUT / folder)
+        group = make_model(code, source, out=OUT / folder, mesh_only=mesh_only)
         materials[group] = material(group, (Path(VFS) / folder).as_posix())
-    (OUT / "pl_signs.materials.json").write_text(json.dumps(materials, indent=2) + "\n", encoding="utf8")
+    if not mesh_only:
+        (OUT / "pl_signs.materials.json").write_text(json.dumps(materials, indent=2) + "\n", encoding="utf8")
     build_roundabout_post(sources)
 
 
@@ -171,8 +266,11 @@ def build_roundabout_post(sources):
     for code, lift in (("C-12", 0.), ("A-7", 0.85)):
         make_model(code, sources[code], assembly=mesh, plate_lift=lift)
     name = "pl_a_7_c_12"
-    write_dae(OUT / (name + "_plate.dae"), name, [(2, mesh)], collision)
+    write_dae(OUT / (name + "_plate.dae"), name, [(2, mesh)], collision, position_digits=7)
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mesh-only", action="store_true", help="Update the DAE geometry and reuse existing DDS files")
+    main(mesh_only=parser.parse_args().mesh_only)

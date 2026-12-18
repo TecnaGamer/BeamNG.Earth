@@ -1626,7 +1626,7 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     if replacements or (rsigns and plsigns.covers(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty))):
         import plstock
         templates, hashes = plstock.template_inputs()
-        polish = (("pl_road_replacements", plsigns.signature(), hashes, replacements),)
+        polish = (("pl_road_replacements", "metric-plates-v2", plsigns.signature(), hashes, replacements),)
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
                     ("rules", _ground_rules()), *_radar_key(), *de, *polish)
