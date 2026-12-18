@@ -210,7 +210,15 @@ class CarParkRampTest(unittest.TestCase):
         e, n, _ = FRAME.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
         return np.stack([e, n], axis=1), h
 
-    def test_the_road_from_an_entrance_to_the_street_is_a_ramp(self):
+    def reach(self, head, covered=False):
+        """m of a ramp from its entrance (roads.car_park_ramp_length)."""
+        return roads.car_park_ramp_length(head, covered)
+
+    def test_a_ramp_is_as_long_as_its_storey_needs_from_the_entrance(self):
+        # (the user, 2026-12-18: the landing, the storey's rise at the ramp's grade and its two vertical curves; past it
+        # the road is its own: a 60 m road from the entrance to the street is not a ramp all the way)
+        self.assertAlmostEqual(self.reach(2.1), 5.0 + 2.45 / 0.15 + 2 * 15.0 * 0.15, places=6)
+        self.assertAlmostEqual(self.reach(2.3, True), 5.0 + 2.65 / 0.18 + 2 * 15.0 * 0.18, places=6)
         f = self.scene()
         la, lo, _ = FRAME.enu_to_geodetic(np.array([100.0]), np.array([-60.0]), 0.0)
         f.__dict__["_car_park_entrances"] = [(float(lo[0]), float(la[0]), 2.1)]
@@ -218,49 +226,53 @@ class CarParkRampTest(unittest.TestCase):
         xy, h = self.ramp(roads.height_limit_lines(f))
         self.assertAlmostEqual(float(h), 2.1, places=3)                     # (the entrance's sign)
         self.assertTrue(h.landing)
-        self.assertLess(float(np.hypot(*(xy[0] - [100.0, 0.0]))), 0.5, "(its street end first)")
-        self.assertAlmostEqual(float(xy[:, 1].min()), -60.0, delta=0.6)    # (to the entrance, not into the car park)
+        self.assertAlmostEqual(float(xy[:, 1].min()), -60.0, delta=0.6)    # (from the entrance, not into the car park)
+        self.assertLess(float(np.hypot(*(xy[0] - [100.0, -60.0 + self.reach(2.1)]))), 0.6, "(its outer end first)")
         self.assertTrue(roads.car_park_road(xy, [(xy, h)]))
         (landing,) = roads.car_park_ramp(xy, [(xy, h)])
-        self.assertLess(float(np.hypot(landing[0] - 100.0, landing[1])), 0.5)
-        self.assertIsNone(roads.car_park_ramp(np.array([[0.0, 0.0], [60.0, 0.0]]), [(xy, h)]), "(the street is not)")
+        self.assertLess(float(np.hypot(landing[0] - 100.0, landing[1] - (-60.0 + self.reach(2.1)))), 0.6)
+        self.assertIsNone(roads.car_park_ramp(np.array([[100.0, 0.0], [100.0, -30.0]]), [(xy, h)]), "(the road beyond)")
 
     def test_a_tunnel_into_a_car_park_with_no_entrance_mapped_is_one_too(self):
         f = self.scene(flags=[(1, "is_tunnel", 0.6, 1.0)])
         f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
         xy, h = self.ramp(roads.height_limit_lines(f))
         self.assertAlmostEqual(float(h), roads.CAR_PARK_HEADROOM_M, places=3)
-        self.assertLess(float(np.hypot(*(xy[0] - [100.0, 0.0]))), 0.5)
+        # (from the entrance at the outline out to the street: in the open, its tunnel is inside the car park)
+        self.assertLess(float(np.hypot(*(xy[0] - [100.0, -60.5 + self.reach(2.3)]))), 1.2)
 
-    def test_a_layered_driveway_along_the_car_park_is_one_over_its_whole_layer(self):
-        # (the A5's driveway: 239 m of layer 1, 75 m of it along the car park: its deck is the car park's circulation,
-        # a member is a car park road by most of its length)
-        f = features([[(0, -4), (300, -4)]], ["service"], levels=[(0, 1.0, 0.0, 1.0)])
-        f.__dict__["_car_parks"] = [lonlat_box(0, 0, 100, 60)]
-        (h, a, b), = spans(roads.height_limit_lines(f))
-        self.assertEqual(h, roads.CAR_PARK_HEADROOM_M)
-        self.assertLessEqual(abs(a), 1)
-        self.assertLessEqual(abs(b - 300), 1)
-        f = features([[(0, -4), (300, -4)]], ["service"], levels=[(0, 1.0, 0.0, 0.2)])      # (its layer ends past the car park)
-        f.__dict__["_car_parks"] = [lonlat_box(100, 0, 200, 60)]
-        self.assertEqual(roads.height_limit_lines(f), [])
+    def test_a_road_ending_on_the_car_parks_own_road_at_its_outline_is_its_ramp(self):
+        # (Compiegne's Solferino, (c): its residential ramp (incline=up, 14 m) ends on the car park's service ring 4 m
+        # outside the outline, no entrance mapped; at its other end two streets join): the service road runs inside the
+        # box to (100, -62), the ramp north to (100, -48), where two streets leave east and west
+        f = features([[(100, -100), (100, -62)], [(100, -62), (100, -48)], [(100, -48), (160, -48)], [(100, -48), (40, -48)]],
+                     ["service", "residential", "residential", "residential"])
+        f.rules["connectors"] = rules([(0, "E", 0.0, 0.0), (0, "N3", 1.0, 1.0), (1, "N3", 0.0, 0.0), (1, "N2", 1.0, 1.0),
+                                       (2, "N2", 0.0, 0.0), (2, "X", 1.0, 1.0), (3, "N2", 0.0, 0.0), (3, "W", 1.0, 1.0)])
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -110, 150, -66)]     # (the road's end 4 m outside it)
+        xy, h = self.ramp(roads.height_limit_lines(f))
+        self.assertTrue(h.landing)
+        self.assertLess(float(np.hypot(*(xy[0] - [100.0, -48.0]))), 0.5, "(its street end first: shorter than its reach)")
+        self.assertAlmostEqual(float(xy[:, 1].min()), -62.0, delta=0.6)
+        f.__dict__.pop("_height_limit_lines", None)
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -300, 150, -250)]   # (a car park far from the road's end)
+        self.assertEqual([h for _r, h in roads.height_limit_lines(f) if isinstance(h, roads.CarParkRamp)], [])
 
     def test_an_aisle_tunnelling_in_is_the_ramps_first_stretch(self):
         # (Compiegne's Solferino: a service tunnel aisle into the car park from a node where residential pieces lead to the
         # street, no parking_entrance node near it): the aisle, a tunnel, runs south from (100, -30) into the car park
-        # box; at (100, -30) the road to the street (100, 0) joins it
+        # box from y = -40; at (100, -30) the road to the street (100, 0) joins it
         f = features([[(0, 0), (200, 0)], [(100, 0), (100, -30)], [(100, -30), (100, -100)]],
                      ["residential", "residential", "service"], flags=[(2, "is_tunnel", 0.0, 1.0)],
                      subclasses=[(2, "parking_aisle", 0.0, 1.0)])
         f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "S", 0.5, 0.5), (0, "B", 1.0, 1.0),
                                        (1, "S", 0.0, 0.0), (1, "J", 1.0, 1.0), (2, "J", 0.0, 0.0), (2, "E", 1.0, 1.0)])
-        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60)]
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -40)]
         got = [(r, h) for r, h in roads.height_limit_lines(f) if isinstance(h, roads.CarParkRamp)]
-        self.assertGreaterEqual(len(got), 2, "(the residential road and the aisle's stretch outside the car park)")
-        self.assertEqual(sum(1 for _r, h in got if h.landing), 1)
+        self.assertEqual(len(got), 2, "(the aisle's stretch outside the car park and the road's first metres)")
         (ring, h), = [(r, h) for r, h in got if h.landing]
         e, n, _ = FRAME.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
-        self.assertLess(float(np.hypot(e[0] - 100.0, n[0])), 0.5, "(the street end first)")
+        self.assertLess(float(np.hypot(e[0] - 100.0, n[0] - (-40.0 + self.reach(2.3, True)))), 1.2, "(its outer end first)")
 
     def test_no_street_no_ramp(self):
         f = features([[(100, 0), (100, -100)]], ["residential"])      # (a road with nothing joining it)
