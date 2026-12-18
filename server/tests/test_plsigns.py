@@ -76,6 +76,18 @@ class PolishSigns(unittest.TestCase):
                     opaque = np.asarray(face.getchannel("A")) > 127
                     self.assertGreater((filled & opaque).sum() / (filled | opaque).sum(), 0.987)
 
+    def test_nominal_and_rounded_plate_dimensions_in_the_shipped_meshes(self):
+        import plstock
+        for code, width, height in (("B-20", 800, 800), ("B-33-50", 800, 800), ("C-12", 800, 800),
+                                    ("A-7", 821.1, 725.42), ("D-1", 823.6753, 823.6753),
+                                    ("D-6", 600, 600), ("D-15", 600, 750), ("D-40", 900, 600),
+                                    ("D-42", 1200, 700), ("D-43", 1200, 700)):
+            with self.subTest(code=code):
+                pos, tri, _, mats, ids, _ = plstock.template(code)
+                face = pos[tri[ids == mats.index(plsigns.group(code))].ravel()]
+                np.testing.assert_allclose(np.ptp(face[:, [0, 2]], axis=0) * 1000, [width, height], atol=.02)
+                self.assertGreaterEqual(face[:, 2].min(), 2. - 1e-5)
+
     def test_dds_format_and_complete_mip_chain(self):
         from build_pl_signs import write_face_dds
         import tempfile

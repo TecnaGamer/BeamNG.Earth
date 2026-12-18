@@ -44,7 +44,9 @@ class PreparedSigns(unittest.TestCase):
         return plsigns.supported_codes()
 
     def test_all_artwork_has_pinned_provenance_and_distinct_model_paths(self):
+        from build_pl_signs import PANEL_MM, plate_mm
         self.assertEqual(len(self.inventory), 364)
+        self.assertFalse(PANEL_MM.keys() - self.inventory.keys())
         self.assertEqual(len({plsigns.group(code) for code in self.inventory}), len(self.inventory))
         for code, entry in self.inventory.items():
             with self.subTest(code=code):
@@ -56,6 +58,7 @@ class PreparedSigns(unittest.TestCase):
                     self.assertTrue(entry["credit"].strip())
                 # Preparing from the corresponding local SVG needs no online lookup.
                 self.assertIs(plsignart.provenance(code, entry), entry)
+                self.assertGreater(min(plate_mm(code, 1.)), 0.)
         self.download.assert_not_called()
 
     def prepare(self, online=False):
@@ -169,3 +172,30 @@ class PreparedSigns(unittest.TestCase):
         coords = iter(map(float, tree.find(".//{*}float_array").text.split()))
         x, z = zip(*[(x, z) for x, y, z in zip(coords, coords, coords) if y < -0.04])
         self.assertAlmostEqual((max(z) - min(z)) / (max(x) - min(x)), 1.25, delta=0.01)
+        self.assertAlmostEqual(max(x) - min(x), .6, places=5)
+        self.assertAlmostEqual(max(z) - min(z), .75, places=5)
+
+    def test_preparer_upgrades_previous_plates_from_retained_svg_offline(self):
+        from build_pl_signs import PLATE_REVISION
+        data = self.user / "data"
+        data.mkdir()
+        code = "B-33-50"
+        source = self.inventory[code]
+        (data / "catalog.json").write_text("[]")
+        (data / "commons.json").write_text(json.dumps({code: source}))
+        (data / "mapillary.json").write_text("[]")
+        (self.root / (code + ".svg")).write_bytes((ROOT / "tools/sign_art/pl" / (code + ".svg")).read_bytes())
+        name = plsigns.group(code)
+        plate = self.root / (name + "_plate.dae")
+        face = self.root / (name + "_face_256.dds")
+        plate.write_bytes(b"old mesh")
+        face.write_bytes(b"old texture")
+        self.registry.write_text(json.dumps({code: dict(source, group=name)}))
+        with mock.patch.object(plmapillary, "DATA", data), mock.patch.object(plmapillary, "classes", return_value={}):
+            self.assertIn("1/1", self.prepare(online=True))
+            self.assertNotEqual(plate.read_bytes(), b"old mesh")
+            self.assertEqual(json.loads(self.registry.read_bytes())[code]["plate_revision"], PLATE_REVISION)
+            self.assertEqual(int.from_bytes(face.read_bytes()[28:32], "little"), 9)
+            with mock.patch("build_pl_signs.make_model", side_effect=AssertionError("already current")):
+                self.prepare(online=True)
+        self.download.assert_not_called()

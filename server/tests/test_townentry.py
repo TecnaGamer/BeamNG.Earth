@@ -1294,7 +1294,7 @@ class FaceTest(unittest.TestCase):
                 self.assertEqual(len(rows), count)
             from imagery import read_dds_info
             for g in faces:
-                self.assertEqual(read_dds_info(Path(folder, g + ".dds").read_bytes())[:2], (256, 64))
+                self.assertEqual(read_dds_info(Path(folder, g + ".dds").read_bytes())[:4], (256, 64, 9, b"DXT1"))
 
     def test_the_name_in_capitals_without_accents(self):
         self.assertEqual(ts.sign_text("Saint-Christol-lez-Alès"), "SAINT-CHRISTOL-LEZ-ALES")

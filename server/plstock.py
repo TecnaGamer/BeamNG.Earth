@@ -308,8 +308,28 @@ def template_inputs():
     return sources, hashes
 
 
+# Heights in metres, indexed by earthfast's existing size class. Ordinary signs
+# have town/country/major. Speed signs also have a motorway class. These are
+# visible heights, so a rounded warning triangle uses less than its nominal side.
+_WARNING = (.72542 * 750 / 900, .72542, .72542 * 1050 / 900)
+_DISC = (.6, .8, .9, 1.)
+_HEIGHTS = {
+    "A-7": (.72542, .72542, _WARNING[2]), "B-20": (.8, .8, .9),
+    "C-13": (.4, .4, .4), "D-15": (.75, .75, .75),
+    "D-9": (1.5, 1.5, 1.5), "D-10": (1.5, 1.5, 1.5),
+    "D-37": (.75, .75, 1.125), "D-40": (.6, .6, .6), "D-41": (.6, .6, .6),
+}
+
+
+def plate_height(code, size):
+    heights = _HEIGHTS.get(code)
+    if heights is None:
+        heights = {"A": _WARNING, "D": (.6, .6, .9)}.get(code[0], _DISC)
+    return heights[size]
+
+
 @lru_cache(maxsize=128)
-def _parse_template(code, raw):
+def _parse_template(code, raw, height):
     group = plsigns.group(code)
     mesh = ET.fromstring(raw).find(".//{*}geometry/{*}mesh")
     pos_id = mesh.find("{*}vertices/{*}input").get("source")[1:]
@@ -325,19 +345,31 @@ def _parse_template(code, raw):
         mats.append(b.get("material").removesuffix("-mat"))
         indices.append(np.full(len(t), len(mats)-1, dtype=np.int64))
         tris.append(t)
-    bottom = pos[tris[mats.index(group)].ravel(), 2].min()
-    return pos, np.vstack(tris), uv, mats, np.concatenate(indices), bottom
+    face = pos[tris[mats.index(group)].ravel(), 2]
+    bottom, top = face.min(), face.max()
+    triangles = np.vstack(tris)
+    if height is not None and abs(top - bottom - height) > 0.00001:
+        if top <= bottom:
+            raise ValueError("Empty Polish sign face")
+        # The post touches the back at y=-.032. Only triangles fully in front
+        # of that plane belong to the plate. Keep UVs, thickness and post fixed.
+        plate = np.unique(triangles[(pos[triangles, 1] <= -.032).all(axis=1)])
+        scale = height / (top - bottom)
+        pos[plate, 0] = pos[plate, 0] * scale
+        pos[plate, 2] = top + (pos[plate, 2] - top) * scale
+        bottom = top - height
+    return pos, triangles, uv, mats, np.concatenate(indices), bottom
 
 
-def template(code, sources=None):
+def template(code, sources=None, height=None):
     if sources is None:
-        return _parse_template(code, template_bytes(code))
+        return _parse_template(code, template_bytes(code), height)
     if code not in sources:
         sources[code] = template_bytes(code)
     raw = sources[code]
     if raw is None:
         raise FileNotFoundError(code)
-    return _parse_template(code, raw)
+    return _parse_template(code, raw, height)
 
 
 def replacement(code, row, origin, mount=None, geometry=None):
@@ -367,13 +399,17 @@ def split(frame, signs, table, codes, nearby, origin, stacked=False):
             keep.append(i)
             continue
         try:
-            geometry = template(code, nearby.templates)
+            height = plate_height(code, int(s[5])) if len(s) > 5 else None
+            geometry = template(code, nearby.templates, height)
         except (OSError, KeyError, ET.ParseError, AttributeError, IndexError, TypeError, ValueError):
             import revisit
             revisit.fault(here=True)
             keep.append(i)
             continue
-        parts.append(replacement(code, row, origin, row[9] if stacked else None, geometry))
+        mount = row[9] if stacked else None
+        if not stacked and len(row) > 8:
+            mount = 2.2 if row[8] else 2.
+        parts.append(replacement(code, row, origin, mount, geometry))
     return table[keep], _merge_signs(parts)
 
 

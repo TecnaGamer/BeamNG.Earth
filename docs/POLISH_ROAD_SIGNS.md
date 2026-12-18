@@ -47,7 +47,29 @@ The Road signs switch controls both surveyed and generated signs. In Poland, sup
 
 ## Models
 
-The executable includes 53 three-dimensional models, with a steel pole, metal rim, back and an individual 256 × 256 DDS texture with mipmaps. The original Wikimedia Commons SVG is scaled uniformly. Its visible outline determines the shape of the plate. The fronts of Polish signs, including locality boards, use the material's retroreflectivity at 0.35 for a mild headlight response. Credits, file pages and source hashes are in `tools/sign_art/pl/sources.json`. Rebuild these assets with `python tools/build_pl_signs.py` after installing numpy, Pillow and resvg-py. Rerunning model preparation refreshes the materials of previously prepared extras.
+Each of the 53 bundled models and 311 optional models uses one 256 × 256 DDS face with nine mip levels. The builder fits the visible SVG outline to the physical plate, excluding transparent margins. Changing the size of a sign keeps its texture coordinates, material and 64 mm post diameter. The game uses a retroreflectivity setting of 0.35. Credits, file pages and source hashes for bundled artwork are in `tools/sign_art/pl/sources.json`. With numpy, Pillow and resvg-py installed, run `python tools/build_pl_signs.py --mesh-only` to rebuild only the DAE geometry. Omit the flag to rebuild the DDS files and materials too.
+
+### Plate sizes
+
+The [Polish technical annex](https://eli.gov.pl/api/acts/DU/2019/2311/text/I/D20192311-c1.pdf#page=9) gives dimensions by group in section 1.2 and individual drawings in section 9. See also the [2021 drawings](https://eli.gov.pl/api/acts/DU/2021/2066/text.pdf#page=17), [2022 built-up area signs](https://dziennikustaw.gov.pl/D2022000237701.pdf#page=4) and [2026 supplemental signs](https://eli.gov.pl/api/acts/DU/2026/132/text.pdf#page=15).
+
+| Design | Reference model | Procedural sizes |
+|---|---|---|
+| B-33 speed limit | 800 mm diameter | 600, 800, 900 or 1,000 mm |
+| B-20 STOP | 800 mm across flats | 800 or 900 mm |
+| A-7 give way | 900 mm nominal side | 900 or 1,050 mm |
+| D-6 pedestrian crossing | 600 × 600 mm | 600 or 900 mm square |
+| D-42 and D-43 built-up area | 1,200 × 700 mm | Surveyed only |
+
+Generated signs reuse the road size class supplied by the existing placement kernels. For example, the speed sign generator distinguishes smaller urban roads, ordinary roads, expressways and motorways. This is an estimate based on available road data. A sign measured on the ground may differ. The OSM and optional Mapillary position records do not include physical dimensions. Those signs use the reference model for the design, as does the shared A-7/C-12 post. A rounded 900 mm warning triangle has a visible bounding box of about 821 × 725 mm.
+
+`plate_mm` in `tools/build_pl_signs.py` lists the reference dimensions. For variable layouts the builder uses the aspect ratio of the artwork for the unspecified dimension. Supplementary panels use a representative parent sign. Some artwork depicts older designs. Its proportions can differ from current drawings. Mounts and poles are simplified.
+
+Polish locality boards have separate 256 × 64 DDS faces on a shared 2.4 × 0.6 m body. The supports end underneath both faces. Entry shows the name, exit adds the red diagonal. Rebuild the Polish body with `python -c "from tools import generate_town_signs as t; t.write_body('pl', *t.PLATES['pl'])"` from the repository root.
+
+### Preparing optional signs
+
+Run the preparer again after upgrading from the earlier model pack. It rebuilds outdated plates from verified local originals when available. It keeps existing models if an update fails and lists any plates still using older dimensions.
 
 Run `BeamNG.Earth.exe --prepare-pl-models` before starting the game to expand the library. It verifies each source against its Commons checksum and licence, generates its mesh and texture once, and records completed models in a separate unpacked mod. Restart the game and world server to pick them up. This downloads artwork only and leaves the Mapillary setting unchanged. The final count includes the bundled models. If it is below 364, check the list of missing designs and run the command again after any download limit expires. To reuse downloaded originals, pass `--originals DIRECTORY`. The current manifest includes licence information for all 364 designs so a local rebuild can run entirely offline. Each installed model needs both the DAE mesh and the DDS face.
 

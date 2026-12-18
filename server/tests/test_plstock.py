@@ -121,6 +121,47 @@ class PolishDefaults(unittest.TestCase):
         mesh = speedsigns._speed_mesh(self.frame,(0.,0.,50.,50.),self.ground,s,[],speedsigns.STYLE_VIENNA,observed)
         self.assertEqual(set(mesh[3]), {"pl_b_33_50","bne_cable_steel"})
 
+    def test_one_speed_texture_at_four_sizes_keeps_the_steel_post(self):
+        sizes = (.60, .80, .90, 1.)
+        signs = np.array([[x, 5., 0., 1., 50., size, x - 3., 5., 1., 0., 0., 0.]
+                          for size, x in enumerate((3., 7., 11., 15.))])
+        pos, tri, uv, materials, ids = speedsigns._speed_mesh(
+            self.frame, (0., 0., 20., 20.), self.ground, signs, [], speedsigns.STYLE_VIENNA, self.empty)
+        self.assertCountEqual(materials, ["pl_b_33_50", "bne_cable_steel"])
+        faces = tri[ids == materials.index("pl_b_33_50")].ravel()
+        steel = pos[tri[ids == materials.index("bne_cable_steel")].ravel()]
+        feet = steel[steel[:, 2] < 0.]
+        for size, diameter in enumerate(sizes):
+            with self.subTest(size=size):
+                x = signs[size, 0]
+                face = faces[np.abs(pos[faces, 0] - x) < 1.]
+                np.testing.assert_allclose(np.ptp(pos[face][:, [0, 2]], axis=0), diameter, atol=1e-4)
+                post = feet[np.abs(feet[:, 0] - x) < 1.]
+                np.testing.assert_allclose(np.ptp(post[:, :2], axis=0), .064, atol=1e-6)
+                if size == 0:
+                    first_uv = uv[face]
+                np.testing.assert_array_equal(uv[face], first_uv)
+
+    def test_priority_minimum_sizes_and_gap_above_a_roundabout_plate(self):
+        gap = roadsigns.tables()[1]["pole"]["gap_m"]
+        for size, nominal, stop in ((0, .90, .80), (1, .90, .80), (2, 1.05, .90)):
+            # Slots zero and one are two signs on one post. STOP has its own post.
+            rows = np.array([[x, 5., 0., 1., self.rules.index(role), size, x - 3., 5., 1., pole, slot]
+                             for role, x, pole, slot in (("prio.give_way", 3., 0, 0), ("mand.roundabout", 3., 0, 1),
+                                                         ("prio.stop", 7., 1, 0))])
+            with self.subTest(size=size), mock.patch.object(roadsigns, "place", return_value=rows):
+                pos, tri, _, materials, ids = roadsigns.build_tile(
+                    None, self.frame, 0, 0, self.ground, None, country="PL", pl=self.empty)
+
+                def face(name):
+                    return pos[tri[ids == materials.index(name)].ravel()]
+
+                top, bottom = face("pl_a_7"), face("pl_c_12")
+                # The rounded triangle's printed outline is narrower than its nominal side.
+                self.assertAlmostEqual(np.ptp(top[:, 0]), .8211 * nominal / .90, delta=.001)
+                self.assertAlmostEqual(np.ptp(face("pl_b_20")[:, 0]), stop, delta=.001)
+                self.assertAlmostEqual(top[:, 2].min() - bottom[:, 2].max(), gap, delta=.001)
+
     def test_roundabout_is_one_instance_across_both_tile_layers(self):
         groups = guardrails.polish_groups()
         def survey(code, x, y, yaw=0.):
