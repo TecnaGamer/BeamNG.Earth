@@ -7,6 +7,9 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
+### Added
+- **Experimental detail levels for imported 3D buildings.** With `BNE_3DMR_LOD=on`, inexpensive models can stay visible at a smaller screen size, and costly models can switch to the mapped building's simpler shape at a distance. This setting is off by default.
+
 ## 1.11.4 beta (2026-12-16)
 
 **TLDR: which file do I need?**
