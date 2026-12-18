@@ -634,6 +634,88 @@ class DepRouteTest(unittest.TestCase):
         self.lt.shards.clear()              # (the layer gone; CIP read first now: the join's route is CIP's)
         self.assertEqual(self.facts_of(CELL), self.data)
 
+    # --- R11 (Codex impl r1 P1-D): the route a decoded layer's join took is not what t.shards says later ---------
+    def ring_through_cip(self, but=()):
+        """The other ring cells' joins, through CIP (their marks set)."""
+        import mapcells
+        for c in decisions.ring(CELL, decisions.RING_FACTS):
+            if c != MARK and c not in but:
+                self.assertIsNotNone(self.lt.of_cell(mapcells.CellKey(*c)))
+
+    def joined_weekly_empty(self, lt):
+        """CELL's roads joined by lt while CIP cannot supply the cell: from the weekly shard, cached empty, of the
+        pinned build. The layer (its lanes join stamped, as mapdata._lanes does) and CIP's slice of the cell."""
+        import mapcells
+        import mapdata
+        key = mapcells.CellKey(*CELL)
+        lt.built = PIN
+        lt.shards[self.weekly] = {}
+        sl = self.cip.pop(str(key))
+        f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags = lt
+        md._lanes(key, "roads", f)
+        self.assertEqual(f.__dict__.get("_lanes_built"), PIN, "joined (from the empty weekly shard)")
+        self.assertNotIn(("cipcell",) + CELL, lt.shards)
+        return f, sl
+
+    def test_r11_neighbour_read_after_weekly_join_misses(self):
+        import mapcells
+        key = mapcells.CellKey(*CELL)
+        self.ring_through_cip(but=(CELL,))
+        f, sl = self.joined_weekly_empty(self.lt)
+        self.assertIsNone(self.facts_of(CELL), "the weekly route its join used: the empty slice, a miss")
+        self.cip[str(key)] = sl             # (CIP has the cell again: a neighbour's lane_context joins its own copy)
+        other = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+        self.assertIsNot(self.lt.join(other, key), False)
+        self.assertIn(("cipcell",) + CELL, self.lt.shards, "the neighbour's read set the cell's CIP mark")
+        self.assertIsNone(self.facts_of(CELL), "the layer in memory was joined from the weekly shard: no hit by "
+                          "the CIP digest")
+        self.assertIsNone(self.facts_of(NEXT), "CELL is in NEXT's ring too")
+        self.assertFalse(self.store.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+        self.lt.clear_memory()              # (the shards shed; the layer may still be held)
+        self.assertIsNone(self.facts_of(CELL), "two routes joined this cell in this process: ambiguous for good")
+
+    def test_r11_one_route_joined_still_hits(self):
+        import mapcells
+        key = mapcells.CellKey(*CELL)
+        self.ring_through_cip()
+        for _ in range(2):                  # (its decode and a neighbour's read: both CIP)
+            self.assertIsNot(self.lt.join(features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"]), key), False)
+        self.assertEqual(self.facts_of(CELL), self.data)
+        self.assertTrue(self.store.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+
+    def test_r11_disk_restored_layer_misses(self):
+        """A layer joined from the cached-empty weekly shard, kept by roadlayercache, restored by a later process
+        under the same builds with CIP reachable: its join's route is not known there, so no archive hit."""
+        import mapcells
+        import mapdata
+        import railtags
+        import roadlayercache
+        key = mapcells.CellKey(*CELL)
+        f, sl = self.joined_weekly_empty(self.lt)
+        d = os.path.join(self.dir, "dec", "c.dec")
+        self.assertGreater(roadlayercache.store(d, "k", f, []), 0)
+        self.cip[str(key)] = sl             # (the later process: CIP reachable, nothing joined, nothing in memory)
+        lt2 = railtags.LaneTags(None, None)
+        lt2.built = PIN
+        p = mock.patch.object(lt2.manifest, "build", side_effect=lambda: lt2.manifest.built)
+        p.start()
+        self.addCleanup(p.stop)
+        store2 = decisions.Store(os.path.join(self.dir, "player2"), sources={"rails": None, "lanes": lt2})
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags, md.rail_tags = lt2, None
+        md._dec_dir = lambda k, layer: d
+        md._dec_stamp = lambda layer, cell: None
+        g = md._dec_load(key, "roads", "k")
+        self.assertIsNotNone(g)
+        self.assertEqual(g.__dict__.get("_lanes_built"), PIN)
+        self.assertIsNone(self.facts_of(CELL, store2), "restored from disk: the route of its join unknown, no hit")
+        self.assertIsNone(self.facts_of(NEXT, store2), "CELL is in NEXT's ring too")
+        self.assertFalse(store2.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+        far = (14, CELL[1] + 40, CELL[2])
+        self.assertFalse(lt2.route_unknown(mapcells.CellKey(*far)), "only the restored cell")
+
     def test_marker_cell_memo_kept(self):
         self.assertEqual(self.facts_of(CELL), self.data)
         self.assertEqual({k[2] for k in self.store._slices}, {MARK}, "only the marker cell memoized")

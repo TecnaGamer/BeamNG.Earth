@@ -93,11 +93,14 @@ def note(cell, name, value, via, ref=None, qids=None):
         c.qids[name] = list(qids)
 
 
-def poison(reason):
-    """Poison this thread's innermost context (none open: nothing)."""
+def poison(reason, cell=None):
+    """Poison this thread's innermost context, with cell: the innermost of that cell (none open: nothing)."""
     if not ON:
         return
     s = _stack()
+    if cell is not None:
+        cs = cell_str(cell)
+        s = [c for c in s if c.cell == cs]
     if s and s[-1].poison is None:
         s[-1].poison = str(reason)
 

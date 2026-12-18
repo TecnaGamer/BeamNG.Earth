@@ -296,6 +296,24 @@ class DecodeTest(Witnessing, unittest.TestCase):
         self.assertFalse(w.good)
         self.assertEqual(w.parts["osmtags"][0], None)
         self.assertEqual([g["good"] for g in self.lines() if g.get("role") == "decode"], [False])
+        self.assertIsNone(w.poison, "a stand-in's line is only not good (ignored): nothing made from it is kept")
+
+    def test_witness_only_failure_poisons(self):
+        """Codex impl r1 P2-C: the witness's own digest of the read fails while the ordinary join is made: a usable
+        decode whose inputs are not recorded. Poisoned (the cell is not kept), not an ignorable bad line that
+        another observer's evidence could stand for."""
+        self.witness_on()
+        md = self.run_on(self.w1)
+        with mock.patch.object(mapdata, "osm_join_digest", side_effect=OSError("geometry column unreadable")):
+            f = self.roads(md)
+        self.assertIsNone(f.__dict__.get("_bnge_fallback"), "the ordinary join was made: no stand-in")
+        w = f.__dict__["_bnge_wit"]
+        self.assertFalse(w.good)
+        self.assertEqual(w.poison, "osmtags_witness")
+        self.assertEqual([g["poison"] for g in self.lines() if g.get("role") == "decode"], ["osmtags_witness"])
+        agreed, why = bd.agree(self.lines())
+        self.assertNotIn(w.cell, agreed)
+        self.assertEqual(why.get(w.cell), "osmtags_witness", "no other observer's evidence stands for it")
 
     def test_decode_cache_not_used(self):
         """Witness mode: roadlayercache's key is None (no decode kept or read without a witness)."""

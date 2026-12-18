@@ -794,7 +794,15 @@ class MapData:
 
     def _dec_load(self, key, layer, dec):
         import roadlayercache
-        return roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
+        f = roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
+        if f is not None:
+            # (tq557 R11: the route its joins took, CIP's slice or the weekly shard, is not kept with it: unknown to
+            # the decision archives' digests in this process, which then plan the cells reading it here)
+            for name, mark in (("rail_tags", "_rails_built"), ("lane_tags", "_lanes_built")):
+                t = getattr(self, name, None)
+                if mark in f.__dict__ and getattr(t, "note_restored", None) is not None:
+                    t.note_restored(_key(key))
+        return f
 
     # --- what a product made from decoded roads layers (roadsurf3's lane graphs) keys and checks its reads by ----------
     def roads_product_dir(self, key, name):
@@ -1631,13 +1639,17 @@ class MapData:
     @staticmethod
     def _osm_witness(key, tags, ways, geometry, src, ident, deferred):
         """joinwit's osmtags part of cell key's join: osm_join_digest of the read (as osm_tags_slice takes it), via
-        its source; None (not good) when the read was deferred or not the run's build, or its geometry unreadable."""
+        its source; None (not good) when the read was deferred or not the run's build (a stand-in: nothing made from
+        it is kept, its line ignored). The run's read whose digest cannot be taken (its geometry unreadable here,
+        though the join may never ask for it and be made): the cell's context poisoned, since a plan of that decode
+        could be kept with no record of what it read (Codex impl r1 P2-C)."""
         d = None
         if not deferred and src == ident:
             try:
                 d = osm_join_digest(tags, ways, geometry(None))
             except Exception as e:
                 log.debug("joinwit osmtags %s: %s: %s", key, type(e).__name__, e)
+                joinwit.poison("osmtags_witness", key)
         joinwit.note(key, "osmtags", d, src)
 
     def roads_joined_arrays(self, key, arrays, kind="demand"):

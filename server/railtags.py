@@ -372,6 +372,51 @@ class Shards:
         with self.lock:
             return ("cipcell", key.z, key.x, key.y) in self.shards
 
+    # (tq557 R11: the routes this process's joins of a cell took, kept apart from self.shards: its CIP marks are set
+    # by any later read of the cell (a neighbour's lane_context) and go with clear_memory, while the layers joined
+    # before are still held. Only with CIP on; never shed: a cell's entry is three small ints)
+    ROUTE_CIP, ROUTE_WEEKLY, ROUTE_UNKNOWN = 1, 2, 4
+    ROUTES_MAX = 1 << 18        # past it nothing is known any more: every cell unknown (decisions: no archive hit)
+
+    def cip_on(self):
+        """Is a CIP reader open for a dataset CIP slices (its pin known or not: nothing read)?"""
+        return self.CIP_SECTION is not None and self.cip_pin(network=False)[0] is not None
+
+    def _route_note(self, key, bit):
+        with self.lock:
+            routes = self.__dict__.setdefault("_routes", {})
+            if routes is None:
+                return
+            k = (key.z, key.x, key.y)
+            routes[k] = routes.get(k, 0) | bit
+            if len(routes) > self.ROUTES_MAX:
+                self.__dict__["_routes"] = None
+
+    def note_join(self, key, via):
+        """A join of cell key read its data through route via ("cip" / "weekly"): its own decode's or a neighbour's
+        lane_context read (the joins call it with the shard they got). Kept only with CIP on (two routes)."""
+        if key is None or (via != "cip" and not self.cip_on()):
+            return                      # (a join without a cell: the tests'; CIP off: the shard is the only route)
+        self._route_note(key, self.ROUTE_CIP if via == "cip" else self.ROUTE_WEEKLY)
+
+    def note_restored(self, key):
+        """A layer of cell key with this dataset joined came from the decoded roads kept on disk (roadlayercache: no
+        route of its join there, nor of its neighbours' reads): the route is unknown in this process."""
+        if self.cip_on():
+            self._route_note(key, self.ROUTE_UNKNOWN)
+
+    def join_routes(self, key):
+        """The routes (ROUTE_* bits) the layers of cell key this process holds were joined through; 0: none joined
+        here."""
+        with self.lock:
+            routes = self.__dict__.get("_routes", {})
+            if routes is None:
+                return self.ROUTE_CIP | self.ROUTE_WEEKLY | self.ROUTE_UNKNOWN
+            return routes.get((key.z, key.x, key.y), 0)
+
+    def route_unknown(self, key):
+        return bool(self.join_routes(key) & self.ROUTE_UNKNOWN)
+
 
 PAD = 0.002                 # degrees: the joins' nodes round a cell
 
@@ -463,8 +508,12 @@ class RailTags(Shards):
         if joinwit.ON:          # (the builder's witness, tq557: the slice this join reads, its route, the shard, the ids)
             sh, via = self.of_cell_route(key)
             _witness(key, "rails", sh, via, feats)
+        elif self.cip_on():     # (two routes: of_cell's answer with the one it took)
+            sh, via = self.of_cell_route(key)
         else:
-            sh = self.of_cell(key)
+            sh, via = self.of_cell(key), "weekly"
+        if sh is not None:
+            self.note_join(key, via)            # (R11: the route this layer's join took, for decisions' digests)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
                 return None
@@ -661,8 +710,12 @@ class LaneTags(Shards):
         if joinwit.ON:          # (the builder's witness, tq557: the slice this join reads, its route, the shard, the ids)
             sh, via = self.of_cell_route(key)
             _witness(key, "lanes", sh, via, feats)
+        elif self.cip_on():     # (two routes: of_cell's answer with the one it took)
+            sh, via = self.of_cell_route(key)
         else:
-            sh = self.of_cell(key)
+            sh, via = self.of_cell(key), "weekly"
+        if sh is not None:
+            self.note_join(key, via)            # (R11: the route this layer's join took, for decisions' digests)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
                 return None

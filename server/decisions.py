@@ -289,24 +289,35 @@ def _routed_shard(t, key, fetch):
     """What cell key's join read of weekly dataset t (railtags.Shards), through the route that join used (tq557 route
     pinning): under a CIP pin the cell's CIP slice when it was read (t.cip_read: mapdata._tags_read's question), else
     the shard when it is in memory and of the pinned build (a weekly join), else (no join seen) of_cell's order;
-    None when not to be had. fetch False: memory only (the pin as far as known without a read: unknown -> None;
+    None when not to be had, or when this process's layers of the cell were joined through both routes or restored
+    from disk (R11: t.join_routes). fetch False: memory only (the pin as far as known without a read: unknown -> None;
     neither route in memory -> None); nothing fetched, no build asked."""
     r, pin = t.cip_pin() if fetch else t.cip_pin(network=False)
     shift = key.z - 7
     wk = (key.x >> shift, key.y >> shift) if pin or not fetch else None     # (of_cell's z0-z6 cells: no shift)
+    # (R11: the routes this process's joins of the cell took (t.join_routes), not what t.shards says now: a CIP mark
+    # set later by a neighbour's read, or none after a shed, says nothing of the layers held. Joined through both, or
+    # a layer restored from the decoded roads on disk (its route not kept there): no digest, the cell planned here)
+    import railtags
+    via_cip, via_weekly = railtags.Shards.ROUTE_CIP, railtags.Shards.ROUTE_WEEKLY
+    joined = t.join_routes(key) if pin else 0      # (no pin: one route, or none known without a read)
+    if joined not in (0, via_cip, via_weekly):
+        return None
     if not fetch:
         if r is not None and not pin:
             return None                 # (CIP on, its pin not known without a read)
         with t.lock:
             if not pin:
                 return t.shards.get(wk)
-            if ("cipcell", key.z, key.x, key.y) in t.shards:
+            if joined == via_cip or (not joined and ("cipcell", key.z, key.x, key.y) in t.shards):
                 return t.shards.get(("cip", str(key)))
             weekly = t.shards.get(wk)
         return weekly if weekly is not None and t.manifest.built == pin else None
     route = None
     if pin:
-        if t.cip_read(key):
+        if joined:
+            route = "cip" if joined == via_cip else "weekly"
+        elif t.cip_read(key):
             route = "cip"
         else:
             with t.lock:
