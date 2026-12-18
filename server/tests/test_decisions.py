@@ -867,6 +867,143 @@ class DepRouteTest(unittest.TestCase):
         self.assertIsNone(self.facts_of(CELL))
         self.assertGreater(self.misses("mixed"), n0)
 
+    # --- R11 round 3 (Codex impl r3 P1-D.1, P1-D.3, P2): the route from the ledger; content tokens; best-effort ----
+    def test_r11r3_pin_appears_between_route_decisions_misses(self):
+        """A layer joined from the empty weekly shard (its ledger: weekly only) while the lookup's first pin query
+        finds none and of_cell_route's finds the pin (the index readable meanwhile): the route is the ledger's, never
+        the CIP slice by of_cell's order."""
+        import mapcells
+        import mapdata
+        key = mapcells.CellKey(*CELL)
+        self.lt.built = PIN
+        with self.lt.lock:                  # (the pinned build's shard, read empty: an identified answer)
+            self.lt._install(self.weekly, {}, ("t", "empty"))
+        sl = self.cip.pop(str(key))
+        f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags = self.lt
+        md._lanes(key, "roads", f)
+        self.assertEqual(f.__dict__.get("_lanes_built"), PIN)
+        self.assertEqual(self.lt.join_record(key), (self.lt.ROUTE_WEEKLY, ("t", "empty")), "weekly only, identified")
+        self.cip[str(key)] = sl             # (CIP has the cell's populated slice: the archive's digest)
+        real = self.lt.cip_pin
+        asked = []
+
+        def pin(network=True):
+            if sys._getframe(1).f_code.co_name == "_routed_shard":
+                asked.append("absent")
+                return None, None           # (the lookup's first question: the index not readable)
+            asked.append("present")
+            return real(network)
+        self.lt.cip_pin = pin
+        self.cip_reads.clear()
+        self.assertIsNone(self.facts_of(CELL), "the layer held read the empty weekly shard: no hit by CIP's slice")
+        self.assertIn("absent", asked)
+        self.assertNotIn(CELL, self.cip_reads, "the CIP slice of a weekly-joined cell not read")
+        self.assertIsNone(self.facts_of(NEXT), "CELL is in NEXT's ring too")
+        self.assertEqual(self.lt.join_record(key)[0], self.lt.ROUTE_WEEKLY, "the weekly join still held")
+
+    def test_r11r3_inplace_rewrite_same_metadata_misses(self):
+        """The weekly answer's token is its content's: a sidecar rewritten in place (same inode, same length, its
+        mtime put back) with the archive's content after a shed is not the answer the held layer read."""
+        import gzip
+        import mapcells
+        import mapdata
+        import railtags
+        key = mapcells.CellKey(*CELL)
+        self.cip.pop(str(key))
+        root = os.path.join(self.dir, "c")
+        lt = self.lane_tags(root)
+        lt.get = lambda rel, kind="demand": gzip.compress(json.dumps(lane_shard(lanes_101="3")).encode())
+        store = decisions.Store(os.path.join(self.dir, "p"), sources={"rails": None, "lanes": lt})
+        f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags = lt
+        md._lanes(key, "roads", f)
+        self.assertEqual(f.__dict__.get("_lanes_built"), PIN)
+        self.assertIsNone(self.facts_of(CELL, store), "joined from other tags than the archive's: a miss")
+        side = [str(p) for p in Path(root).rglob("*" + railtags.IDX_SUFFIX)]
+        self.assertEqual(len(side), 1)
+        side = side[0]
+        other = self.lane_tags(os.path.join(self.dir, "o"))
+        other.get = lambda rel, kind="demand": gzip.compress(json.dumps(lane_shard()).encode())
+        other.shard(*self.weekly)
+        good = Path(next(Path(self.dir, "o").rglob("*" + railtags.IDX_SUFFIX))).read_bytes()
+        st = os.stat(side)
+        self.assertEqual(len(good), st.st_size, "equal length (one digit of one tag)")
+        with open(side, "r+b") as fh:       # (in place: the inode kept)
+            fh.write(good)
+            fh.truncate()
+        os.utime(side, ns=(st.st_atime_ns, st.st_mtime_ns))
+        st2 = os.stat(side)
+        self.assertEqual((st2.st_dev, st2.st_ino, st2.st_size, st2.st_mtime_ns),
+                         (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns), "every metadata field the same")
+        lt.clear_memory()
+        n0 = self.misses("changed")
+        self.assertIsNone(self.facts_of(CELL, store), "the file's content is not what the held layer read")
+        self.assertGreater(self.misses("changed"), n0, "counted as a changed-content miss")
+
+    def test_r11r3_token_failure_keeps_shard_and_join(self):
+        """Token bookkeeping is best effort (witness off): a token that cannot be had keeps the shard read from disk
+        or just downloaded, no network read, the same join; the cell's ledger unknown (no archive hit)."""
+        import gzip
+        import mapcells
+        import mapdata
+        import railtags
+        import joinwit
+        self.assertFalse(joinwit.ON)
+        key = mapcells.CellKey(*CELL)
+        self.cip.pop(str(key))
+        body = gzip.compress(json.dumps(lane_shard()).encode())
+        n = [0]
+
+        def joined(root, fail):
+            lt = self.lane_tags(root)
+            calls = []
+            lt.get = lambda rel, kind="demand": (calls.append(rel), body)[1]
+            n[0] += 1
+            store = decisions.Store(os.path.join(self.dir, "p", str(n[0])), sources={"rails": None, "lanes": lt})
+            f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+            f.attrs["src_record"] = np.array(["w101@1"])
+            md = mapdata.MapData.__new__(mapdata.MapData)
+            md.lane_tags = lt
+            p = mock.patch.object(railtags, self.TOKEN_HOOK, side_effect=OSError("token")) if fail else None
+            if p:
+                p.start()
+            try:
+                md._lanes(key, "roads", f)
+            finally:
+                if p:
+                    p.stop()
+            attrs = {k: [None if v is None else str(v) for v in np.asarray(f.attrs[k], object)]
+                     for k in sorted(f.attrs) if k.startswith("osm_")}
+            return (f.__dict__.get("_lanes_built"), attrs, calls, self.facts_of(CELL, store),
+                    lt.join_record(key)[0] & lt.ROUTE_CHANGED)
+        want = joined(os.path.join(self.dir, "ctl"), False)
+        self.assertEqual(want[0], PIN)
+        self.assertTrue(want[1], "the control join set lane columns")
+        self.assertEqual((want[3], want[4]), (self.data, 0), "no failure: a hit")
+        root = os.path.join(self.dir, "t")
+        got = joined(root, True)            # (downloaded: written, kept, joined)
+        self.assertEqual(got[:3], want[:3], "the join as without the error")
+        self.assertEqual((got[3], bool(got[4])), (None, True), "its token unknown: no archive hit")
+        gz = list(Path(root).rglob("*.json.gz"))
+        self.assertEqual(len(gz), 1, "the downloaded shard kept on disk")
+        for p in Path(root).rglob("*" + railtags.IDX_SUFFIX):
+            p.unlink()                      # (the gz file read back)
+        got = joined(root, True)
+        self.assertEqual(got[:2], want[:2])
+        self.assertEqual(got[2], [], "read from disk: no network read")
+        self.assertEqual((got[3], bool(got[4])), (None, True))
+        joined(root, False)                 # (the sidecar written again)
+        self.assertTrue(list(Path(root).rglob("*" + railtags.IDX_SUFFIX)))
+        got = joined(root, True)            # (the sidecar read back)
+        self.assertEqual(got[:2], want[:2])
+        self.assertEqual(got[2], [], "read from disk: no network read")
+        self.assertEqual((got[3], bool(got[4])), (None, True))
+
+    TOKEN_HOOK = "_content_token"     # (the token alone fails: the read of the bytes did not)
+
     def test_marker_cell_memo_kept(self):
         self.assertEqual(self.facts_of(CELL), self.data)
         self.assertEqual({k[2] for k in self.store._slices}, {MARK}, "only the marker cell memoized")

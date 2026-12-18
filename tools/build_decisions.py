@@ -647,10 +647,14 @@ def _pool_map(fn, jobs):
     results in jobs' order; a worker's exception is raised once every worker is done. A worker that dies before its
     result (killed, a native abort) is JobFailed (exit 5), the other workers ended, the attempt's folder left as it is
     (Codex tq557 r1 P2-E: Pool.map waited for ever). One Process and Pipe per job, not ProcessPoolExecutor's
-    max_tasks_per_child (Python 3.11; the repo declares 3.10: Codex tq557 r2)."""
+    max_tasks_per_child (Python 3.11; the repo declares 3.10: Codex tq557 r2). Every result in: each worker is given
+    its normal exit (_EXIT_GRACE_S) and must exit 0 (else JobFailed: a result followed by a failed exit); a worker
+    lost: the others terminated. Either way every wait is bounded: SIGTERM, then kill() (Codex tq557 impl r3 P2: a
+    worker ignoring SIGTERM, or draining logs in its handler, kept the parent waiting for ever)."""
     from multiprocessing.connection import wait
     ctx = multiprocessing.get_context("spawn")
     procs, conns = [], []
+    done = False
     try:
         for job in jobs:
             r, w = ctx.Pipe(duplex=False)
@@ -668,18 +672,48 @@ def _pool_map(fn, jobs):
                 except (EOFError, OSError):
                     procs[i].join(5)
                     raise JobFailed(f"worker {i} died before its result (exit {procs[i].exitcode})")
-        for kind, val in got:
-            if kind == "err":
-                raise val
-        return [val for _kind, val in got]
+        done = True
     finally:
+        bad = _reap(procs, done)
+        for c in conns:
+            c.close()
+    for kind, val in got:
+        if kind == "err":
+            raise val
+    if bad:
+        raise JobFailed("workers sent their results but did not exit cleanly: "
+                        + ", ".join(f"worker {i} exit {code}" for i, code in bad))
+    return [val for _kind, val in got]
+
+
+_EXIT_GRACE_S = 120.0       # (results in: the time the workers have, together, for their normal exit)
+_TERM_GRACE_S = 10.0        # (after SIGTERM, together)
+_KILL_GRACE_S = 10.0        # (after kill(), together)
+
+
+def _reap(procs, graceful):
+    """End procs with bounded waits: graceful (every result in), _EXIT_GRACE_S for their own exit first; then SIGTERM
+    to those alive, _TERM_GRACE_S; then kill(), _KILL_GRACE_S. [(index, exitcode)] of those not ended with 0 (None:
+    still not ended)."""
+    import time
+
+    def join_all(grace):
+        end = time.monotonic() + grace
+        for p in procs:
+            p.join(max(0.0, end - time.monotonic()))
+    if graceful:
+        join_all(_EXIT_GRACE_S)
+    if any(p.is_alive() for p in procs):
         for p in procs:
             if p.is_alive():
                 p.terminate()
+        join_all(_TERM_GRACE_S)
+    if any(p.is_alive() for p in procs):
         for p in procs:
-            p.join()
-        for c in conns:
-            c.close()
+            if p.is_alive():
+                p.kill()
+        join_all(_KILL_GRACE_S)
+    return [(i, p.exitcode) for i, p in enumerate(procs) if p.exitcode != 0]
 
 
 def plan_area(cache, cells, procs, work, label, attempt=None, pool_map=None):

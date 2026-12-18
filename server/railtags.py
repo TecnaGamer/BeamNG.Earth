@@ -8,7 +8,8 @@ build (a new weekly build: fetched again as needed). Unreachable or not built ye
 Overture's classes and flags, as before. Data (c) OpenStreetMap contributors, ODbL 1.0.
 """
 import gzip
-import itertools
+import hashlib
+import io
 import json
 import zipfile
 import logging
@@ -295,15 +296,15 @@ class Shards:
                     got["rules"] = Rules(got["rules"])
                 with self.lock:
                     src = self.__dict__.setdefault("_idx_src", {}).get(side)
-                    tok = src[1] if src is not None and src[0] == toks[0] else toks[0]
+                    tok = src[1] if src is not None and toks[0] is not None and src[0] == toks[0] else toks[0]
                     self._install((x, y), got, tok)
                 return got
         if path and os.path.exists(path):
             try:
                 with open(path, "rb") as raw:
-                    tok = _file_token(raw)
-                    with gzip.open(raw, "rt", encoding="utf-8") as fh:
-                        got = json.load(fh)
+                    data = raw.read()
+                got = json.loads(gzip.decompress(data).decode("utf-8"))
+                tok = _token(data)      # (the bytes decoded: no other read of the file between)
             except (OSError, ValueError):
                 got = None
         if got is None:
@@ -318,14 +319,13 @@ class Shards:
                 log.debug("%s %s/%s: %s: %s", self.name, x, y, type(e).__name__, e)
                 self.shard_down[(x, y)] = time.time()
                 return None
-            tok = ("n", next(_READS))   # (kept nowhere: this read's own answer)
+            data = body if body is not None else gzip.compress(b"{}", mtime=0)
+            tok = _token(data)          # (this read's answer: what a racing read wrote is its own content's)
             if path:
                 os.makedirs(d, exist_ok=True)
                 tmp = _part(path)
                 with open(tmp, "wb") as fh:
-                    fh.write(body if body is not None else gzip.compress(b"{}"))
-                    fh.flush()
-                    tok = _file_token(fh)       # (the file os.replace makes path: this read's, not a racing one's)
+                    fh.write(data)
                 os.replace(tmp, path)
         if isinstance(got, dict) and isinstance(got.get("ways"), dict):
             got["ways"] = Ways.of(got["ways"])
@@ -341,8 +341,9 @@ class Shards:
         return got
 
     def _install(self, wk, got, tok):
-        """(under self.lock) Shard wk's answer got in memory, read from what tok names (R11 round 2: the file it was
-        read from, or one network read). Its token is kept past clear_memory, by the answer's id (shard_token)."""
+        """(under self.lock) Shard wk's answer got in memory, tok the digest of the bytes it was decoded from (R11
+        round 3: _content_token; a sidecar's, that of the gz answer it was written from; None: not identified). Its
+        token is kept past clear_memory, by the answer's id (shard_token)."""
         self.shards[wk] = got
         self.__dict__.setdefault("_gens", {})[wk] = (id(got), tok)
 
@@ -687,47 +688,57 @@ def _part(path):
     return f"{path}.{os.getpid()}.{threading.get_ident()}.part"
 
 
-def _file_token(fh):
-    """What names the file open as fh while it is there (R11 round 2: a shard read back from the same file is the
-    same answer; a racing read's file is another)."""
-    st = os.fstat(fh.fileno())
-    return ("f", st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+def _content_token(data):
+    """The token of a weekly answer read from bytes data (R11 round 3, Codex impl r3 P1-D.3): its content's digest,
+    so the same token is the same answer whatever the file's metadata (an in-place rewrite of the same length with its
+    mtime put back, an inode reused, were one token with fstat's). sha256: ~0.5 ms a median sidecar (0.9 MB), 5 ms
+    the largest seen (11 MB), next to its decode."""
+    return ("d", hashlib.sha256(data).digest())
 
 
-_READS = itertools.count()          # (a shard answer read and kept in no file: its own token)
+def _token(data):
+    """_content_token(data), or None when it cannot be had (best effort, Codex impl r3 P2: the answer read is kept
+    and joined as without the error; None marks the joins' cell changed, no archive hit through it)."""
+    try:
+        return _content_token(data)
+    except Exception as e:
+        log.debug("weekly answer token: %s: %s", type(e).__name__, e)
+        return None
 
 
 def _save_idx(path, shard):
-    """Write shard's _load_idx file at path; its file token, or None (not written)."""
+    """Write shard's _load_idx file at path; its content token, or None (not written, or no token)."""
     w = shard["ways"]
     rest = {k: v for k, v in shard.items() if k != "ways"}
     try:
+        buf = io.BytesIO()
+        np.savez(buf, ids=w.ids, idx=w.idx,
+                 tags=np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
+                 rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8))
+        data = buf.getvalue()
         tmp = _part(path)
         with open(tmp, "wb") as fh:
-            np.savez(fh, ids=w.ids, idx=w.idx,
-                     tags=np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
-                     rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8))
-            fh.flush()
-            tok = _file_token(fh)
+            fh.write(data)
         os.replace(tmp, path)
-        return tok
+        return _token(data)
     except OSError as e:
         log.debug("%s: %s", path, e)
         return None
 
 
 def _load_idx(path, toks=None):
-    """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the file's token
-    appended."""
+    """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the token of the
+    bytes decoded appended (None: none had)."""
     try:
         with open(path, "rb") as fh:
-            if toks is not None:
-                toks.append(_file_token(fh))
-            with np.load(fh, allow_pickle=False) as z:
-                w = Ways.__new__(Ways)
-                w.ids, w.idx = z["ids"].astype(np.int64, copy=False), z["idx"].astype(np.int32, copy=False)
-                w.tags = json.loads(z["tags"].tobytes().decode("utf-8"))
-                got = json.loads(z["rest"].tobytes().decode("utf-8"))
+            data = fh.read()
+        if toks is not None:
+            toks.append(_token(data))
+        with np.load(io.BytesIO(data), allow_pickle=False) as z:
+            w = Ways.__new__(Ways)
+            w.ids, w.idx = z["ids"].astype(np.int64, copy=False), z["idx"].astype(np.int32, copy=False)
+            w.tags = json.loads(z["tags"].tobytes().decode("utf-8"))
+            got = json.loads(z["rest"].tobytes().decode("utf-8"))
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:    # (EOFError: empty, BadZipFile: cut short)
         log.debug("%s: %s", path, e)
         return None

@@ -313,17 +313,20 @@ def _routed_shard(t, key, fetch):
             return None                 # (CIP on, its pin not known without a read)
         with t.lock:
             if pin and (joined == via_cip or (not joined and ("cipcell", key.z, key.x, key.y) in t.shards)):
-                return t.shards.get(("cip", str(key)))
-            sh = t.shards.get(wk)
-        if sh is None or (pin and t.manifest.built != pin):
+                sh, via = t.shards.get(("cip", str(key))), "cip"
+            else:
+                sh, via = t.shards.get(wk), "weekly"
+        if sh is None or (via == "weekly" and pin and t.manifest.built != pin):
             return None
-        via = "weekly"
     else:
         route = None
-        if pin:
-            if joined:
-                route = "cip" if joined == via_cip else "weekly"
-            elif t.cip_read(key):
+        if joined:
+            # (round 3, Codex impl r3 P1-D.1: the route is the ledger's, whatever this first pin question said: a
+            # pin found by of_cell_route's own question (the index readable meanwhile) never turns a weekly-joined
+            # cell to its CIP slice; a CIP-joined cell asks CIP only (no pin by then: nothing))
+            route = "cip" if joined == via_cip else "weekly"
+        elif pin:
+            if t.cip_read(key):
                 route = "cip"
             else:
                 with t.lock:
@@ -332,13 +335,19 @@ def _routed_shard(t, key, fetch):
                     route = "weekly"    # (joined from the shard: the CIP slice is not what it read)
         sh, via = t.of_cell_route(key, route)
         if route is not None and via != route:
-            return None
-    if sh is not None and joined == via_weekly and via == "weekly":
+            return None                 # (another route answered: never what the ledger's joins read)
+    if sh is None:
+        return None
+    if joined == via_weekly and via == "weekly" and t.shard_token(key, sh) != tok:
         # (round 2: the weekly answer its joins read, not another the tile got since (two cold reads at once, the
-        # first's NotFound replaced by the second's shard; a file rewritten after a shed); a join made meanwhile too)
-        if t.shard_token(key, sh) != tok or t.join_record(key) != (joined, tok):
-            _route_miss("changed")
-            return None
+        # first's NotFound replaced by the second's shard; a file rewritten after a shed: its content's digest))
+        _route_miss("changed")
+        return None
+    if t.join_record(key) != (joined, tok):
+        # (round 3: the ledger again once either route answered: a join (or a restore) of the cell meanwhile is not
+        # what this route was chosen by)
+        _route_miss("changed")
+        return None
     return sh
 
 

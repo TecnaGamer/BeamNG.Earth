@@ -726,6 +726,82 @@ class PoolMapTest(unittest.TestCase):
             self.fail("_pool_map waited for a dead worker")
         self.assertIn("JobFailed", r.stdout, r.stderr[-2000:])
 
+    HELPER = '''
+import multiprocessing.util, os, signal, time
+def job(arg):
+    kind, d = arg
+    if kind == "die":                   # (killed before its result, once the stubborn worker ignores SIGTERM)
+        end = time.monotonic() + 10
+        while not os.path.exists(os.path.join(d, "stubborn.pid")) and time.monotonic() < end:
+            time.sleep(0.02)
+        os._exit(3)
+    if kind == "stubborn":              # (SIGTERM ignored, as a worker stuck in native code or a draining handler)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        open(os.path.join(d, "stubborn.pid"), "w").write(str(os.getpid()))
+        time.sleep(25)
+        return kind
+    if kind == "linger":                # (its result sent, then a slow normal exit: its finalizers)
+        def done():
+            time.sleep(1.5)
+            open(os.path.join(d, "linger.done"), "w").write("1")
+        multiprocessing.util.Finalize(None, done, exitpriority=1)
+    if kind == "badexit":               # (its result sent, then a failed exit)
+        multiprocessing.util.Finalize(None, os._exit, args=(7,), exitpriority=1)
+    return kind
+'''
+
+    def run_pool(self, kinds, timeout=20):
+        """_pool_map over helper jobs kinds in a fresh interpreter (bounded: a hang is a TimeoutExpired); its output
+        and the jobs' folder."""
+        import subprocess
+        d = tempfile.mkdtemp(prefix="pool-")
+        self.addCleanup(shutil.rmtree, d, True)
+        Path(d, "poolhelp.py").write_text(self.HELPER)
+        code = ("import os, sys; sys.path[:0] = [%r, %r]; import build_decisions as bd, poolhelp\n"
+                "bd._TERM_GRACE_S = bd._KILL_GRACE_S = 1.0\n"
+                "try:\n    print('OK', bd._pool_map(poolhelp.job, [(k, %r) for k in %r]))\n"
+                "except bd.JobFailed as e:\n    print('JobFailed', e)\n"
+                % (str(Path(__file__).resolve().parents[2] / "tools"), d, d, list(kinds)))
+        try:
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout,
+                               cwd=str(Path(__file__).resolve().parents[1]))
+        finally:
+            pid = Path(d, "stubborn.pid")
+            self.stubborn_alive = False
+            if pid.exists():                # (never left behind, whatever the outcome)
+                try:
+                    os.kill(int(pid.read_text()), 0)
+                    self.stubborn_alive = True
+                    os.kill(int(pid.read_text()), 9)
+                except (OSError, ValueError):
+                    pass
+        return r, d
+
+    def test_dead_worker_with_sigterm_ignoring_worker_bounded(self):
+        # (Codex tq557 impl r3 P2: one worker dead, another ignoring SIGTERM: terminate, bounded joins, kill())
+        import subprocess
+        import time
+        t0 = time.monotonic()
+        try:
+            r, d = self.run_pool(["die", "stubborn"])
+        except subprocess.TimeoutExpired:
+            self.fail("_pool_map waited for a worker ignoring SIGTERM")
+        self.assertIn("JobFailed", r.stdout, r.stderr[-2000:])
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertTrue(Path(d, "stubborn.pid").exists(), "the stubborn worker ran")
+        self.assertFalse(self.stubborn_alive, "the stubborn worker killed by _pool_map, not left running")
+
+    def test_successful_workers_exit_normally(self):
+        # (Codex tq557 impl r3 P2: a worker that sent its result is given its normal exit, not terminated)
+        r, d = self.run_pool(["linger", "ok"])
+        self.assertIn("OK ['linger', 'ok']", r.stdout, r.stderr[-2000:])
+        self.assertTrue(Path(d, "linger.done").exists(), "the lingering worker's exit ran to its end")
+
+    def test_successful_result_failed_exit_fails(self):
+        # (its exit status verified: a result followed by a failed exit is no clean worker)
+        r, _d = self.run_pool(["ok", "badexit"])
+        self.assertIn("JobFailed", r.stdout, r.stderr[-2000:])
+
     def test_python_310_executor_signature(self):
         # (Codex tq557 r2: max_tasks_per_child is a Python 3.11 argument; the repo declares 3.10. With a 3.10
         # ProcessPoolExecutor signature the map still runs: results in jobs' order, a worker's exception raised)
