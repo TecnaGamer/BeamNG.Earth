@@ -166,7 +166,7 @@ def round_dirt_centerline(pts, half):
     return out if len(out) >= 2 else P
 
 
-LAYERS_OF_MAT = {}      # material -> the layers it was drawn in (ribbons): one only ever drawn over another surface
+LAYERS_OF_MAT = {}      # material -> the layers it was drawn in: one only ever drawn over another surface
                         # (markings, gutters, edge blends: layer != "base") is an overlay, left single-faced (write)
 
 
@@ -1080,8 +1080,9 @@ def _reach_past(c, box):
     out_ = lambda p: p[0] < x0 or p[0] > x1 or p[1] < y0 or p[1] > y1     # noqa: E731
     reach = 1.5 * float(c["w"])
     ends = []
-    for at, nb in ((0, 1), (-1, -2)):
-        if not out_(pts[at]):
+    # A rotated geotile's cut can lie inside its axis-aligned bounding box.
+    for e, (at, nb) in enumerate(((0, 1), (-1, -2))):
+        if not c.get(f"tile_cut{e}") and not out_(pts[at]):
             ends.append(None)
             continue
         t = pts[at, :2] - pts[nb, :2]
@@ -1381,6 +1382,13 @@ def _refine_frontage(P, T, UV, M, RI, material, mask, repeat):
     added = np.concatenate(tris)
     return (np.concatenate(xyz), np.concatenate((T[keep], added)), np.concatenate(uvs),
             np.r_[M[keep], np.full(len(added), material)], np.r_[RI[keep], np.full(len(added), -1)])
+
+
+# End allowance for overlay ribbons and their triangles. Millimetre rounding and the
+# different tangents of offset lines on a bend can put the last row just past the asphalt.
+OVERLAY_DECK_END_M = 0.05
+
+
 def _marks_on_decks(P, T, M, mats, fixed, cell=2.0):
     """The markings on decks (triangles on fixed heights in a material only ever drawn in the "mark" layer) put on the
     deck surface drawn under them (fixed base triangles: the deck asphalt, retriangulated over a junction by
@@ -1396,8 +1404,8 @@ def _marks_on_decks(P, T, M, mats, fixed, cell=2.0):
         return P, T, M, None
     B = T[bt]
     A, Bv, C = P[B[:, 0]], P[B[:, 1]], P[B[:, 2]]
-    lo = np.floor(np.minimum(np.minimum(A, Bv), C)[:, :2] / cell).astype(np.int64)
-    hi = np.floor(np.maximum(np.maximum(A, Bv), C)[:, :2] / cell).astype(np.int64)
+    lo = np.floor((np.minimum(np.minimum(A, Bv), C)[:, :2] - OVERLAY_DECK_END_M) / cell).astype(np.int64)
+    hi = np.floor((np.maximum(np.maximum(A, Bv), C)[:, :2] + OVERLAY_DECK_END_M) / cell).astype(np.int64)
     grid = {}
     for t in range(len(B)):
         for gx in range(lo[t, 0], hi[t, 0] + 1):
@@ -1419,16 +1427,30 @@ def _marks_on_decks(P, T, M, mats, fixed, cell=2.0):
         l2 = ((cc[:, 1] - a[:, 1]) * (x - cc[:, 0]) + (a[:, 0] - cc[:, 0]) * (y - cc[:, 1])) / dd
         l3 = 1.0 - l1 - l2
         inside = ok & (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6)
-        if not inside.any():
-            continue
-        z = (l1 * a[:, 2] + l2 * b[:, 2] + l3 * cc[:, 2])[inside]
-        P[v, 2] = z[np.argmin(np.abs(z - P[v, 2]))] + LIFT["mark"]     # (the deck nearest its own height)
+        if inside.any():
+            z = (l1 * a[:, 2] + l2 * b[:, 2] + l3 * cc[:, 2])[inside]
+            P[v, 2] = z[np.argmin(np.abs(z - P[v, 2]))] + LIFT["mark"]
+        else:
+            # Snap to the closest edge in metres. A barycentric allowance depends on the
+            # triangle's size and can extrapolate a thin face's grade past a portal.
+            faces = P[B[c[ok]]]
+            start = faces.reshape(-1, 3)
+            edge = np.roll(faces, -1, axis=1).reshape(-1, 3) - start
+            delta = P[v, :2] - start[:, :2]
+            along = (delta * edge[:, :2]).sum(1) / dnp.sq(edge[:, :2]).sum(1)
+            along = np.clip(along, 0., 1.)
+            closest = start + along[:, None] * edge
+            distance2 = dnp.sq(closest - P[v]).sum(1)
+            if not len(distance2):
+                continue
+            j = distance2.argmin()
+            if distance2[j] > OVERLAY_DECK_END_M * OVERLAY_DECK_END_M:
+                continue
+            P[v] = closest[j]
+            P[v, 2] += LIFT["mark"]
         hit[v] = True
     keep = ~ot | hit[T].all(1)      # (a triangle reaching past the deck's edge or end left out whole)
     return P, T[keep], np.asarray(M)[keep], keep
-
-
-OVERLAY_DECK_END_M = 0.05  # m an overlay on a deck may reach past the end of the deck surface it is painted on
 
 
 def _overlays_on_decks(rbc):
@@ -1797,10 +1819,14 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     asphalt_repeat = FRONTAGE_TERRAIN_REPEAT_M if lift > 0 else FRONTAGE_REPEAT_M
     for c, pq, fan in zip(polys, pv, fans):     # filled polygons (corner asphalt): a fan from vertex 0
         k = len(pq)
+        # A deck tile can consist entirely of triangles. Its paint must follow the
+        # asphalt even if this worker has never drawn a ribbon of the same colour.
+        layer = layer_of(c)
+        LAYERS_OF_MAT.setdefault(c["m"], set()).add(layer)
         if "deck_z" in c:
             z = np.asarray(c["deck_z"]) + DECK_SKIN
         else:
-            z = u[k0:k0 + k] + LIFT[layer_of(c)] + lift
+            z = u[k0:k0 + k] + LIFT[layer] + lift
             k0 += k
         if c["m"] not in mats:
             mats.append(c["m"])
@@ -1819,7 +1845,7 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         fan[flip] = fan[flip][:, ::-1]
         T.append(fan)
         M.append(np.full(len(fan), mats.index(c["m"])))
-        TL.append(np.full(len(fan), np.nan if "deck_z" in c else LIFT[layer_of(c)] + lift))
+        TL.append(np.full(len(fan), np.nan if "deck_z" in c else LIFT[layer] + lift))
         RI.append(np.full(len(fan), -1))
         RW.append(np.zeros(len(fan), bool))
         nverts += k
@@ -1925,6 +1951,16 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
             bounds = np.r_[xy.min(axis=0), xy.max(axis=0)]
         frontage_mask = _frontage_mask((c["poly"] for c in polys if c.get("frontage")), bounds)
         P, T, UV, M, RI = _refine_frontage(P, T, UV, M, RI, mi, frontage_mask, asphalt_repeat)
+    if SURFACE_V2 and (follow or FX.any()):
+        # The wide asphalt can bridge a dip the narrow paint followed. Check the actual
+        # road faces after clipping, not wear overlays (which do not write depth).
+        roles = np.array([2 if LAYERS_OF_MAT.get(m) == {"mark"} else 0 if overlay_material(m) else 1
+                          for m in mats], np.uint8)
+        if 2 in roles and 1 in roles:
+            import fast
+            if not hasattr(fast._ef, "lift_road_paint"):
+                raise fast.NativeMissing(f"Road paint needs lift_road_paint: {fast.REBUILD}")
+            fast._ef.lift_road_paint(P, np.asarray(T, np.int64), roles[M], MARK_MIN_M, FOLLOW_TOL)
     if follow or asphalt:
         P, UV, T = _shared(P, UV, T)
     out =(P - np.asarray(origin, np.float64), T, UV, mats, M)

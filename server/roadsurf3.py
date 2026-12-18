@@ -795,13 +795,23 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
         exit_dash = (prof.ramp[:2] if prof is not None and prof.ramp else
                      roadmarkings.DEFAULT.ramp[:2] if prof is not None or cc == "US" else
                      EXIT_DASH.get(cc, EXIT_DASH_DEFAULT))
-        lane_dash = prof.travel[:2] if prof is not None else st.lane_motorway
+        paint, exit_w = st, EXIT_W
+        if st is markings.STYLES["NO"]:
+            paint = markings.norwegian_style(sp, *roadsmod.lane_layout(sp))
+            # N302 figure 3.1–2, §§7.6.3–7.6.7: 1008 at a ramp, not at an ordinary change in lane count.
+            if pieces[k][0]["kind"] in ("diverge", "merge"):
+                exit_dash = (2.0, 2.0)
+                if (sp.kmh or 0) >= 90:
+                    exit_w = 0.30
+            else:
+                exit_dash, exit_w = paint.lane_motorway, paint.w_motorway
+        lane_dash = prof.travel[:2] if prof is not None else paint.lane_motorway
         el = {"m": "line_white", "tl": roadsmod.EDGE_LINE["tl"], "p": 2}
         memo[k] = {
-            "edge": (el, st.edge_motorway),
-            "edge_left": ({**el, "m": st.left_edge or "line_white"}, st.edge_motorway),
-            "lane": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(lane_dash)}, st.w_motorway),
-            "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, EXIT_W),
+            "edge": (el, paint.edge_motorway),
+            "edge_left": ({**el, "m": paint.left_edge or "line_white"}, paint.edge_motorway),
+            "lane": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(lane_dash)}, paint.w_motorway),
+            "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, exit_w),
             "channel": (el, CHANNEL_W),
             "stripe": (el, STRIPE_W),
         }

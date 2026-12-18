@@ -852,7 +852,8 @@ pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>
 /// the tile's own frame: segs from a complete read (roadsys_reads with field = true; boxes its converged boxes), quad
 /// the tile's corners, ground(e, n) -> heights, lines [(map feature, points (n, 3))] today's deck heights. Returns
 /// (positions (n, 3), triangles (m, 3), kinds (m,), feature index (m,; -1 none), depths (m,), features,
-/// runs [(points (k, 3), outward normals (k, 2), closed, feature index)], marking positions (j, 3), marking triangles,
+/// runs [(points (k, 3), outward normals (k, 2), closed, feature index)],
+/// (marking positions (j, 3), width fraction and station in m (j, 2)), marking triangles,
 /// marking colours (0 white, 1 yellow), fallback features, stats JSON).
 #[pyfunction]
 /// dump: a file to write the build's whole input to (deck::encode_input), for `roadsys decks` on another platform.
@@ -865,7 +866,8 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
                           dump: Option<String>, skews: Option<Vec<[f64; 4]>>, skew_query: Option<Py<PyAny>>)
                           -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
                                        Bound<'py, PyArray1<f64>>, Vec<String>, Vec<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, bool, i64)>,
-                                       Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Vec<String>, String)> {
+                                       (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>), Bound<'py, PyArray2<i64>>,
+                                       Bound<'py, PyArray1<i64>>, Vec<String>, String)> {
     let kept;
     let place = match &boxes {
         None => &segs.place,
@@ -923,10 +925,11 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
         for (i, q) in r.out.iter().enumerate() { n[[i, 0]] = q[0]; n[[i, 1]] = q[1]; }
         runs.push((PyArray2::from_owned_array(py, a3(&r.p)), PyArray2::from_owned_array(py, n), r.closed, r.feat as i64));
     }
+    let muv = numpy::ndarray::Array2::from_shape_vec((o.muv.len(), 2), o.muv.into_flattened()).unwrap();
     Ok((PyArray2::from_owned_array(py, a3(&o.v)), PyArray2::from_owned_array(py, t3(&o.t)),
         PyArray1::from_vec(py, o.kind.iter().map(|&k| k as i64).collect()), PyArray1::from_vec(py, o.feat.iter().map(|&k| k as i64).collect()),
         PyArray1::from_vec(py, o.depth.clone()), o.feats.clone(), runs,
-        PyArray2::from_owned_array(py, a3(&o.mv)), PyArray2::from_owned_array(py, t3(&o.mt)),
+        (PyArray2::from_owned_array(py, a3(&o.mv)), muv.into_pyarray(py)), PyArray2::from_owned_array(py, t3(&o.mt)),
         PyArray1::from_vec(py, o.mc.iter().map(|&k| k as i64).collect()), o.fallback.clone(), o.json.clone()))
 }
 

@@ -7291,6 +7291,19 @@ def _lane_runs(line, room):
     return [(pts[a:b], float(d)) for a, b, d in zip(starts[:-1], starts[1:], before)]
 
 
+def _marking_phase(feats, i, frame, pts):
+    """Metres from the original road start. A support cut is not the start of a new dash cycle."""
+    import lanesections
+    phase = lanesections.phase(feats, i)
+    if not level_ranges(feats, i):
+        return phase
+    parts = feats.parts(i, feats.xy_in(frame))
+    # Disconnected rings have no shared distance. Use their own origin, as for independent roads.
+    if len(parts) != 1 or len(parts[0]) != 1 or len(parts[0][0]) < 2:
+        return phase
+    return phase + _station(parts[0][0], pts[0, :2])
+
+
 def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
     """Keep through-lane spacing while the outside auxiliary lane opens/closes.
 
@@ -7307,7 +7320,7 @@ def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
     g = lanesections.growth(prof, lo, la)
     centre = offset_polyline(pts, prof["shift"] * (1. - g))
     lines = extras(spec, centre, lon, left_hand, country, lane_tags(feats, i) or {"lanes": spec.lanes},
-                   defer_dashes=True, phase=lanesections.phase(feats, i),
+                   defer_dashes=True, phase=_marking_phase(feats, i, frame, pts),
                    lane_growth=(np.sign(prof["shift"]), prof["turning"], prof["extra"] * (1. - g)))
     return [e for e in ex if e[0].get("kind") != "lane"] + [
         e for e in lines if e[0].get("kind") == "lane"]
@@ -7366,7 +7379,6 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if shift is not None:                   # (the markings from here on: shifted at a merge / split)
         pts = offset_polyline(pts, shift)
     motorway = cls == "motorway"
-    lw_ = st.w_motorway if motorway else (st.w_urban or st.w) if urban else st.w           # a line's width
     sweden = st is markings.STYLES["SE"]
     barrier = sweden and kind == "paved" and _motesfri_section(spec, osm)   # (a 2+1 road's: motesfri.py)
 
@@ -7410,6 +7422,13 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     # the driving width (a town street's parking lanes and a rural road's edge strips left out: three lanes on every
     # rural Interstate, GitHub #43) and its lanes (OpenStreetMap's count where known)
     drive, lanes = lane_layout(spec)
+    norway = st is markings.STYLES["NO"]
+    if norway:
+        st = markings.norwegian_style(spec, drive, lanes)
+    # N302 §§5.5, 7.6.9: undivided multi-lane roads and two-way ramps. Width alone cannot prove a passing ban.
+    double = norway and not spec.oneway and ((lanes >= 3 and bool(spec.lanes))
+                                             or (spec.link and cls in ("motorway", "trunk")))
+    lw_ = st.w_motorway if motorway else (st.w_urban or st.w) if urban else st.w           # a line's width
     # (tapered: the lanes' lines spread with the driving width)
     scale = 1.0 if ws is None else np.maximum(drive + (wv - w), 0.5) / max(drive, 0.5)
     if not spec.oneway and spec.lanes and lanes >= 3 and lanes % 2:
@@ -7449,7 +7468,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             elif role == "twltl":           # solid on the through side, broken on the turn lane's (MUTCD 3B.05)
                 mark("centre", st.centre, lw_, at(off + how * d))
                 mark("centre", st.centre, lw_, at(off - how * d), cpat)
-            elif how == "double" or (sweden and lanes >= 4 and how is None):     # (TSFS 2010:171 2 kap. 17 §)
+            elif how == "double" or (how is None and (double or (sweden and lanes >= 4))):  # TSFS 2010:171 2 kap. 17 §
                 if st.warning and w < markings.WARNING_BELOW_M:
                     mark("centre", st.centre, lw_, at(off), st.warning)
                 elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB") \
@@ -7464,13 +7483,13 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 mark("centre", st.centre, lw_, at(off - sd * d), cpat)
             else:
                 mark("centre", st.centre, lw_, at(off), cpat)
-    if plan is None and kind == "paved" and cls in CENTRE_CLASSES \
+    if plan is None and kind == "paved" and (cls in CENTRE_CLASSES or double) \
             and w - parking_width(spec) >= st.min_centre_m \
             and not spec.oneway and not getattr(spec, "mountain", False):     # (a pass road: none, _mountain_roads)   # no paint on cobbles (the width between the parking lanes, edge strips included)
         # the centre line (MUTCD 3B.01-02, TSRGD / RMS / IISR centre lines): too narrow a road has none; four lanes or
         # more get a solid line (the Americas: double solid yellow), and in the US a town's street a double solid one;
         # otherwise one broken line in the country's colour and town / country pattern
-        solid = lanes >= 4 or (st.double_centre_urban and urban)
+        solid = double if norway else lanes >= 4 or (st.double_centre_urban and urban)
         if solid and (st.centre == "line_yellow" or sweden):
             for side in (1, -1):
                 mark("centre", st.centre, lw_, offset_polyline(pts, side * (st.double_gap + lw_) / 2))
@@ -13970,7 +13989,7 @@ def _roof_arrays(roofs):
             np.array([h * roadmesh.TUNNEL_WALL_H / roadmesh.TUNNEL_H for _, _, h in roofs], np.float64))
 
 
-def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
+def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True, *, left_hand=False, country=None, frame=None):
     """The chunks of the tunnels crossing the tile box `exact`: the road surface ("deck", "tunnel": the tube is
     built around it, roadmesh.tunnel) and its lines, every one "fixed" at the floor's heights; a surface chunk
     ending at its part's end carries "portal": [start is one, end is one]. Twin tunnels (twin_tunnels): their surfaces
@@ -13978,6 +13997,13 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     the tube round both, with the first's portals."""
     import rampmerges, roadmarkings
     out = []
+    sources = copies_of(cells)
+
+    def paint_of(fid, spec, pts, lon):
+        source = sources.get(_tunnel_road(fid))
+        phase = _marking_phase(*source[0], frame, pts) if source and frame is not None else 0.
+        return extras(spec, pts, lon, left_hand, country, defer_dashes=True, phase=phase)
+
     opened = tunnels.open_parts(cells, exact) if getattr(tunnels, "open_parts", None) is not None else []
     if opened:
         for fid, spec, xy, z, lon in opened:
@@ -13985,7 +14011,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 continue
             pts = np.c_[xy, z]
             for look, w, line in [(look_of(spec), spec.width, pts)] + [
-                    (lk, w2, ln) for lk, w2, ln in extras(spec, pts, lon, defer_dashes=True)
+                    (lk, w2, ln) for lk, w2, ln in paint_of(fid, spec, pts, lon)
                     if lk["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"])]:
                 for piece in clip_polyline(line, *exact):
                     for c in split(densify(simplify(piece))):
@@ -14050,7 +14076,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                            **({"twin_floor": True, "uw_cover": True} if str(fid).split("#")[0] in subsea
                                               else {})},
                                           spec.width, pts)]
-        for look, w, line in rampmerges.trim(fid, extras(spec, pts, lon, defer_dashes=True), layouts):
+        paint = paint_of(fid, spec, pts, lon)
+        for look, w, line in rampmerges.trim(fid, paint, layouts):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
         jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
@@ -14072,7 +14099,11 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 guard = {"id": f"{fid}:{identity}", "r": w / 2 + roadmesh.TUNNEL_SHOULDER + 1.,
                          "h": height, "nodes": nodes}
             fit_shoulders = look.get("_fit_shoulders")
-            for piece in clip_polyline(line, *exact):
+            # Leave room to cut the full paint ribbon at a slant, not just its centre.
+            # The physical floor and vault still stop at the exact tile boundary.
+            box = exact if look.get("tunnel") else (exact[0] - OVERLAP, exact[1] - OVERLAP,
+                                                    exact[2] + OVERLAP, exact[3] + OVERLAP)
+            for piece in clip_polyline(line, *box):
                 # (UNDERWATER_BOX, t1g: side-by-side floors held at one floor and their row's tube kept to TWIN_FLOOR_ZTOL_M:
                 # each simplified to SIMPLIFY_Z_M on its own came 1-6 cm apart, lips between them and the tube's shoulders)
                 ztol = TWIN_FLOOR_ZTOL_M if fit_shoulders or look.get("twin_floor") or look.get("row") else SIMPLIFY_Z_M
@@ -14106,6 +14137,11 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             # Adjacent tiles simplify separately. Keep the floor's cut
                             # perpendicular to the unsplit axis, not the last chord.
                             _cut_ends(ch, line, exact)
+                            # Preserve actual tile cuts separately from floor joints below.
+                            # Only the render skin extends past these cuts before clipping.
+                            for e in (0, 1):
+                                if f"ct{e}" in ch:
+                                    ch[f"tile_cut{e}"] = True
                         if look.get("tunnel") and look.get("deck") and joints:
                             # (t1j: a floor's end at a joint with the next section's or part's floor ends on the
                             # joint's own line, as a cut on a tile's edge does: roadmesh.skew_ends' ct0 / ct1)
@@ -14208,10 +14244,9 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
         got = copies_of(cells).get(fid)
         if not got and fid in bseen:
             got = [bseen[fid][:2]]
-        import lanesections
         tags = lane_tags(*got[0]) if got else None
         ex = extras(spec, pts, lon, left_hand, country, tags, ws, defer_dashes=True,
-                    phase=lanesections.phase(*got[0]) if got else 0.)
+                    phase=_marking_phase(*got[0], frame, pts) if got else 0.)
         return section_lines(ex, *got[0], spec, pts, frame, lon, left_hand, country, ws) if got else ex
 
     if bridges is not None:
@@ -16277,7 +16312,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 _rs_skew_ground_ends(chunks, skews)
             chunks.extend(face_chunks)
     if tunnels is not None:                     # TunnelProfiles: road surfaces and lines through tunnels
-        tch = _tunnel_chunks(tunnels, cells, (x0, y0, x1, y1), terrain_paint)
+        tch = _tunnel_chunks(tunnels, cells, (x0, y0, x1, y1), terrain_paint,
+                             left_hand=left_hand, country=country, frame=frame)
         chunks.extend(tch)
         import roadmesh
         # (retaining walls: none in a tube either, its vault over them; between twin tunnels' carriageways one stood in
@@ -16603,8 +16639,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if ls:
                 sla, slo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
                 sh = shift_at(ls, slo, sla)
-        import lanesections
-        phase = lanesections.phase(*seen[fid][:2]) if fid in seen else 0.
+        phase = _marking_phase(*seen[fid][:2], frame, pts) if fid in seen else 0.
         ex = extras(spec, pts, lon, left_hand, line_country, lane_tags(*seen[fid][:2]) if fid in seen else None, ws,
                     sh, defer_dashes=True, phase=phase) if fid not in jinternal or fid in whole else []    # inside a junction: none
         if fid in jinternal:                    # (a through road's piece between two close junctions: its lines only)

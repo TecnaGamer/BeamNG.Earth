@@ -7267,6 +7267,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(meshtrim::deck_overlay_clamp, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_coplanar, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::keep_up_mask, m)?)?;
+    m.add_function(wrap_pyfunction!(meshtrim::lift_road_paint, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::shared_points, m)?)?;
     // (and shelters' carriageway tests: shelter_intrusion, shelter_worst_post)
     m.add_function(wrap_pyfunction!(shelterfit::shelter_intrusion, m)?)?;

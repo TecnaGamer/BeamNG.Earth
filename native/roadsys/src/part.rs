@@ -124,6 +124,11 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
         else { let k = (0..n).rev().find(|&k| st.slots[k].kind != K_SHOULDER).unwrap_or(n - 1); -off[k + 1] }
     };
     let mut caps_out: Vec<(usize, usize, Vec<(f64, f64)>)> = Vec::new();
+    let mut shifts = Vec::new();
+    let through = |st: &Stroke, s: f64| {
+        let i = st.parts.partition_point(|p| p.s1 < s).min(st.parts.len() - 1);
+        net.motorway_section(st.parts[i].edge).is_some()
+    };
     let mut nbrs_out: Vec<Vec<usize>> = vec![Vec::new(); net.strokes.len()];
     // (PT3 change 5) the measured gap caps parallel carriageways on any support (a collector on the ground beside a
     // motorway deck); only a pair stacked one above the other (a crossing floor between them) is left alone
@@ -137,6 +142,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
         let mut capl: Vec<(f64, f64)> = Vec::new();
         let mut capr: Vec<(f64, f64)> = Vec::new();
         let mut scl: Vec<(f64, f64)> = Vec::new();
+        let mut slide = Vec::new();
         let (mut any_l, mut any_r, mut any_s) = (false, false, false);
         for k in 0..=n {
             let s = len * k as f64 / n as f64;
@@ -172,6 +178,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
                 }
             }}
             let mut fac: f64 = 1.0;
+            let mut shift = 0.0;
             for side in 0..2 {
                 let left = side == 0;
                 let ka = if left { 0 } else { ns - 1 };
@@ -187,7 +194,15 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
                     let kb = if a_on_b_left { 0 } else { b.slots.len() - 1 };
                     let sh_b = b.slots[kb].prog.at(sb).max(0.0);
                     let ea = lane_ext(a, &offa, left);
-                    let r = dd - ea - eb;
+                    let mut r = dd - ea - eb;
+                    if left && a_on_b_left && r < 2.0 && through(a, s) && through(b, sb) {
+                        // Close twins: use spare outer shoulder before squeezing the lanes
+                        // or dropping the median stripes. Aim for 1 m on each side of the
+                        // divider and retain at least 1 m at the outside on both roads.
+                        let outer = a.slots[ns - 1].prog.at(s).min(b.slots[b.slots.len() - 1].prog.at(sb));
+                        shift = (1.0 - r * 0.5).min((outer - 1.0).max(0.0));
+                        r += 2.0 * shift;
+                    }
                     if r < -0.05 {
                         // lanes wider than the mapped spacing allows: both carriageways' lanes scaled to fit (>= 0.75)
                         let f = (ea + eb + r) / (ea + eb).max(1e-6);
@@ -199,14 +214,28 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
                 }
                 if left { capl.push((s, cap)); } else { capr.push((s, cap)); }
             }
+            if shift > 0.0 && slide.is_empty() {
+                slide.reserve(n + 1);
+                slide.extend(scl.iter().map(|&(s, _)| (s, 0.0)));
+            }
+            if shift > 0.0 || !slide.is_empty() { slide.push((s, shift)); }
             if fac < 1.0 { any_s = true; }
             scl.push((s, fac));
+        }
+        if !slide.is_empty() {
+            // A neighbour can start or end at a single station. Ease into the
+            // measured constraint from both directions at no more than 1:25.
+            let step = len / n as f64 / 25.0;
+            for i in 1..slide.len() { slide[i].1 = slide[i].1.max(slide[i - 1].1 - step); }
+            for i in (0..slide.len() - 1).rev() { slide[i].1 = slide[i].1.max(slide[i + 1].1 - step); }
+            shifts.push((si, slide));
         }
         if any_l { caps_out.push((si, 0, capl)); }
         if any_r { caps_out.push((si, ns - 1, capr)); }
         if any_s { caps_out.push((si, usize::MAX, scl)); }
     }
     for (si, k, c) in caps_out { if k == usize::MAX { net.strokes[si].lane_scale = c; } else { net.strokes[si].slots[k].cap = c; } }
+    for (si, slide) in shifts { net.strokes[si].median_shift = slide; }
     for (si, mut v) in nbrs_out.into_iter().enumerate() { v.sort(); v.dedup(); net.strokes[si].cap_nbrs = v; }
 }
 

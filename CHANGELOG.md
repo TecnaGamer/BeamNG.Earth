@@ -6,9 +6,11 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
+- Norwegian road markings use local line widths, colours and dash lengths based on the road type and posted speed.
 
 ### Fixed
 - Trucks should have more room under unsigned bridges on through roads. Posted height limits still apply. Bridge approaches and short road sections should meet more smoothly, with fewer sudden drops over another road.
+- Lines stay visible across bridges and keep their spacing through tunnel entrances. Motorway lanes and shoulders align with the bridge approaches.
 - Roads with higher posted speeds should have gentler slopes on bridge and tunnel approaches. Lane markings and shoulders should change width more gradually.
 - Short underpasses should no longer cut trenches through the motorway above. Tunnel entrances and bends should have fewer walls, gaps and spikes of terrain across the lanes.
 - Rivers and streams should stay below bridges and roads, except at mapped fords.

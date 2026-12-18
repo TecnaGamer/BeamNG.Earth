@@ -7,6 +7,7 @@ the stock dashed decal (3 m of paint and 9 m of a grey smear, its cycle restarti
 style(country, lon) -> a Style; roads.extras draws the lines with it. Pure.
 """
 from collections import namedtuple
+from functools import cache
 
 import numpy as np
 
@@ -87,9 +88,34 @@ _WHITE = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.15, edge_mot
                centre_rural=(6.0, 12.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 9.0), lane_urban=(3.0, 9.0),
                lane_motorway=(3.0, 9.0), left_edge=None, double_centre_urban=False, double_gap=0.12, min_centre_m=5.5)
 _YELLOW = _WHITE._replace(centre="line_yellow")
-# Norway: the line next to oncoming traffic is yellow on a divided road too (the left edge of each carriageway, both
-# sides of a median barrier: E6 at Vist, Mapillary 871850046696980; the user's report, 2026-11-17)
-_NO = _YELLOW._replace(left_edge="line_yellow")
+# Statens vegvesen N302:2025 §§2.2, 3.1, 5.2–5.5. Yellow between directions and along the left of a one-way
+# carriageway, white between parallel lanes and on the right. The base dimensions also go to roadsys (mark.rs).
+# https://viewers.vegnorm.vegvesen.no/product/860021/nb#id-9c076117-cd54-4111-e163-7ec97846eac6 (figure 3.1–2)
+_NO = _YELLOW._replace(left_edge="line_yellow", w=0.10, edge=0.10, edge_motorway=0.30, double_gap=0.10,
+                       min_centre_m=6.0, centre_rural=(3.0, 9.0), centre_urban=(3.0, 1.0), lane_urban=(1.0, 3.0))
+
+
+@cache
+def _no_lines(wide, motorway, slow, warning, narrow):
+    # Cache only the finite combinations of line types, not road specs or measured widths.
+    w = _NO.w_motorway if wide else _NO.w
+    edge = _NO.edge_motorway if motorway else w
+    lane = _NO.lane_urban if slow else _NO.lane_motorway
+    centre = _NO.centre_urban if slow else (9.0, 3.0) if warning else _NO.centre_rural
+    return _NO._replace(w=w, w_motorway=w, edge=edge, edge_motorway=edge, double_gap=w,
+                        lane_urban=lane, lane_rural=lane, lane_motorway=lane, centre_urban=centre, centre_rural=centre,
+                        edge_pattern=(3.0, 3.0) if narrow else None)
+
+
+def norwegian_style(spec, drive, lanes):
+    """N302 §5.3.2: 1002 warning centre through 60 km/h, otherwise 1000 absent sight or passing restrictions.
+    Unknown limit: ordinary broken line and base width, not a warning inferred from land cover or design speed."""
+    kmh = spec.kmh or 0.0
+    multi = lanes >= 3 or (spec.oneway and lanes >= 2)
+    wide_pair = not spec.oneway and lanes == 2 and spec.width >= 7.5 and drive >= 2 * 3.25
+    wide = kmh >= 90 or (kmh >= 60 and (multi or wide_pair))
+    motorway = kmh >= 90 and spec.cls == "motorway" and spec.oneway and not spec.link
+    return _no_lines(wide, motorway, 0 < kmh <= 50, 50 < kmh <= 60, not spec.oneway and spec.width < _NO.min_centre_m)
 
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
           "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _FR, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _AU,

@@ -27,7 +27,8 @@
 //!   piece's end row (each boundary to its nearest point on that row), or a structure's end (its edges, recorded: a
 //!   deck's gap is S3's). The end row becomes the target exactly (a shared row: identical points), the rows before it
 //!   eased toward it by a quintic over BLEND = clamp(BLEND_K x the largest move, BLEND_MIN, BLEND_MAX) m (at most 45 %
-//!   of the piece), so the width changes no faster than a taper.
+//!   of the piece). On a short ground taper, a sideways move common to the entire row can use the full length:
+//!   equal shifts at the two ends must not force a detour back to the mapped axis in the middle.
 //!
 //! MARKINGS from the boundaries (lines: kind, points, the main station at the start for a dash's phase): an edge line
 //! on each shoulder boundary (the left one its own kind: the Americas' yellow), lane lines between through lanes
@@ -380,6 +381,55 @@ fn targets_from_holds(row: &[P2], tau: &[f64], kinds: &[i64], holds: &[(Hold, f6
     Some(out)
 }
 
+/// The width and skew corrections at the two welds must not overlap. A translation of the whole row can:
+/// the quintic weights sum to at most one when each run stops at or before the far end. Extend just the
+/// lateral component shared by every boundary, keeping the designed lane widths and both welded rows.
+fn ease_ground_shift(pts: &mut [Vec<P2>], raw: &[Vec<P2>], normals: &[P2], s: &[f64], limit: f64, prm: &[f64]) {
+    let last = pts.len() - 1;
+    let mut delta = Vec::new();
+    for end in [0, last] {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (&q, &p) in pts[end].iter().zip(&raw[end]) {
+            let d = dot(sub(q, p), normals[end]);
+            lo = minf(lo, d);
+            hi = maxf(hi, d);
+        }
+        // Opposing moves are a width change, not a shift. Otherwise take only the smallest move.
+        let shift = maxf(lo, 0.0) + minf(hi, 0.0);
+        let run = minf(clampf(absf(shift) * prm[P_BLEND_K], prm[P_BLEND_MIN], prm[P_BLEND_MAX]), s[last] - s[0]);
+        if absf(shift) < COLLAPSE_M || run <= limit { continue; }
+        if delta.is_empty() { delta.resize(pts.len(), [0.0, 0.0]); }
+        for i in 1..last {
+            let d = absf(s[i] - s[end]);
+            if d >= run { continue; }
+            // Replace the short, fixed-direction shift with one that follows the bend.
+            let old = mul(normals[end], quintic(1.0 - d / limit));
+            let new = mul(normals[i], quintic(1.0 - d / run));
+            delta[i] = add(delta[i], mul(sub(new, old), shift));
+        }
+    }
+    if delta.is_empty() { return; }
+    // A wide inside shoulder on a tight bend may have no room to move. Check both diagonals after the
+    // mesh's millimetre snap, before changing any row. A collapsed strip still fans out of one point.
+    let moved = |i: usize, k: usize| snapped(add(pts[i][k], delta[i]));
+    for i in 0..last {
+        if delta[i] == [0.0, 0.0] && delta[i + 1] == [0.0, 0.0] { continue; }
+        let (mut a, mut d) = (moved(i, 0), moved(i + 1, 0));
+        for k in 1..pts[i].len() {
+            let (b, c) = (moved(i, k), moved(i + 1, k));
+            for across in [sub(b, a), sub(c, d)] {
+                if across != [0.0, 0.0] && (cross(across, sub(d, a)) <= 0.0 || cross(across, sub(c, b)) <= 0.0) {
+                    return;
+                }
+            }
+            (a, d) = (b, c);
+        }
+    }
+    for i in 1..last {
+        for p in &mut pts[i] { *p = add(*p, delta[i]); }
+    }
+}
+
 /// The nearest point on polyline `poly` to q (and whether it is within snap of a vertex: then that vertex).
 fn onto_row(poly: &[P2], q: P2, snap: f64) -> P2 {
     for v in poly { if norm(sub(*v, q)) <= snap { return *v; } }
@@ -644,6 +694,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
     let mut crossings: Vec<(usize, f64)> = Vec::new();
     // (road, nose station, outward sign, easing length, shift at the nose).
     let mut ramp_blends: Vec<(usize, f64, f64, f64, P2)> = Vec::new();
+    let ground = roads.iter().all(|r| r.section.is_empty());
     for (pi, pc) in pieces.iter().enumerate() {
         let nr = pc.s.len();
         let nb = pc.nb();
@@ -689,6 +740,8 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         if a > 0 { flags.push(format!("trim_lo:{}", if blocked[a - 1] >= 0 { "piece" } else { "structure" })); }
         if b + 1 < nr { flags.push(format!("trim_hi:{}", if blocked[b + 1] >= 0 { "piece" } else { "structure" })); }
         let mut pts: Vec<Vec<P2>> = raw[a..=b].to_vec();
+        let mut free_to_shift = ground && !pc.kinds.contains(&K_GO) && !pc.kinds.contains(&K_BR)
+            && (a == 0 || blocked[a - 1] != -2) && (b + 1 == nr || blocked[b + 1] != -2);
         // an outer edge lying on an earlier piece (two carriageways side by side whose lanes S1 made wider than the map
         // has room for: bad data, osm2streets' last resort) drawn in until it is off it, the move eased along (a tent
         // over SHRINK_ROWS rows either side) and the lanes it passes collapsed onto it; recorded
@@ -745,7 +798,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
                     }
                 }
             }
-            if any { flags.push("shrunk".to_string()); }
+            if any { free_to_shift = false; flags.push("shrunk".to_string()); }
         }
         let raw_outline = outline(&pts);
         let mut carried: Vec<usize> = Vec::new();
@@ -814,6 +867,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
                                      else { (sub(q, mul(nn, st.hw)), add(q, mul(nn, st.hw))) };
                         let (tl, tr) = (dot(sub(l, c), n), dot(sub(r, c), n));
                         holds.push((Hold { left: l, right: r, centre: lat }, tl, tr));
+                        free_to_shift = false;
                         flags.push(format!("{}:{}", if hi { "deck_hi" } else { "deck_lo" }, (reach * 100.0).round() / 100.0));
                     }
                 }
@@ -829,6 +883,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         }
         // ease the rows toward each end's targets
         let len = pc.s[b] - pc.s[a];
+        let blend_limit = 0.45 * len;
         for (e, hi) in [(0usize, false), (1usize, true)] {
             let mut tg = match &targets[e] { Some(v) => v.clone(), None => continue };
             let i_end = if hi { b - a } else { 0 };
@@ -872,7 +927,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
             let d: Vec<P2> = (0..nb).map(|k| sub(tg[k], pts[i_end][k])).collect();
             let mut dmax = 0.0;
             for v in &d { dmax = maxf(dmax, norm(*v)); }
-            let lb = minf(clampf(dmax * prm[P_BLEND_K], prm[P_BLEND_MIN], prm[P_BLEND_MAX]), 0.45 * len);
+            let lb = minf(clampf(dmax * prm[P_BLEND_K], prm[P_BLEND_MIN], prm[P_BLEND_MAX]), blend_limit);
             let s_end = if hi { pc.s[b] } else { pc.s[a] };
             let gw = |row: &Vec<P2>, g: usize| -> f64 { dot(sub(row[g + 1], row[g]), unit(sub(row[nb - 1], row[0]))) };
             let gores: Vec<usize> = (0..nb - 1).filter(|&g| pc.kinds[g] == K_GO).collect();
@@ -903,6 +958,9 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
             }
             for k in 0..nb { pts[i_end][k] = tg[k]; }       // (the shared row exactly)
             flags.push(format!("blend_{}:{}", if hi { "hi" } else { "lo" }, (lb * 10.0).round() / 10.0));
+        }
+        if free_to_shift && blend_limit < prm[P_BLEND_MAX] {
+            ease_ground_shift(&mut pts, &raw[a..=b], &nrm[a..=b], &pc.s[a..=b], blend_limit, prm);
         }
         // boundaries kept in order across each row (a crossed one onto its left neighbour)
         let mut reordered = false;

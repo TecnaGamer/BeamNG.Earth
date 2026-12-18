@@ -2638,7 +2638,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
                 skews[:] = got or []
                 return got
             kw["skew_query"] = skew_query
-        (V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js) = fast._ef.roadsys_decks(
+        (V, T, K, F, D, feats, runs, (MV, MUV), MT, MC, fallback, js) = fast._ef.roadsys_decks(
             segs, quad, ground, lines, CUT, [list(map(float, b)) for b in boxes], **kw)
     except OSError as ex:
         import revisit
@@ -2756,18 +2756,16 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
                                  line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None))
     out[0]["deck_runs"] = runs_out
     out[0]["rs_skews"] = list(skews)       # (627: the ground roads' ends there cut along them too, roads.py)
-    # the markings on the decks' faces
-    MV, MT, MC = np.asarray(MV, np.float64), np.asarray(MT, np.int64), np.asarray(MC, np.int64)
+    # Clip the paint with the deck. The edges of the stripe texture are transparent:
+    # both the width fraction and the stroke station must survive a cut at a tile edge.
     for colour in sorted(set(MC.tolist())):
         sel = MT[MC == colour]
         mat = "line_yellow" if colour == 1 else "line_white"
-        xyz, uv, clipped, _src = fast._ef.clip_tris_convex(
-            np.ascontiguousarray(MV), np.ascontiguousarray(np.column_stack((MV[:, 0], MV[:, 1]))),
-            np.ascontiguousarray(sel), box_poly, True)
+        xyz, uv, clipped, _src = fast._ef.clip_tris_convex(MV, MUV, sel, box_poly, True)
         xyz, clipped = np.asarray(xyz, np.float64), np.asarray(clipped, np.int64)
         if not len(clipped):
             continue
-        ch = roadsurf3._tri_chunk(xyz[:, :2], np.zeros((len(xyz), 2)), clipped, mat, 10.0, 30, "mark")
+        ch = roadsurf3._tri_chunk(xyz[:, :2], np.asarray(uv), clipped, mat, 10.0, 30, "mark")
         ch.update(fixed=True, deck_z=xyz[np.unique(clipped), 2], rs_mark=True)
         out.append(ch)
     st_ = json.loads(js)

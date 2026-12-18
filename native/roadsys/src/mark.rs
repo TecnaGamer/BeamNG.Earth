@@ -1,16 +1,17 @@
 //! Markings derived from the lanes: runs on the strips' own boundaries (the same row vertices), the country's style
-//! (server/markings.py Style, exported with the place): lane lines dashed (motorway / urban pattern), the centre line
+//! (server/markings.py Style, exported with the place): lane lines dashed (by class or mapped limit), the centre line
 //! (double solid where the style says so, else dashed), edge lines on motorway..secondary, solid lines along both
 //! sides of a gore. Dash phase from the stroke's station (never jumps at a tile edge or a deck joint). z: the
 //! asphalt's along the row (the row edge is a mesh edge) + 5 mm.
 use crate::geom::*;
-use crate::io::Style;
+use crate::io::{Seg, Style};
 use crate::net::*;
 use crate::part::{Mesh, Row};
 
 #[derive(Default)]
 pub struct Marks {
     pub v: Vec<[i64; 3]>,
+    pub uv: Vec<[f64; 2]>,    // across the stripe (0..1), stroke station in metres
     pub t: Vec<[u32; 3]>,
     pub colour: Vec<u8>,      // per triangle: 0 white, 1 yellow
     pub piece: Vec<u32>,
@@ -87,6 +88,7 @@ fn ribbon(out: &mut Marks, mesh: &Mesh, rows: &[Row], k: usize, ra: usize, rb: u
                 let q = [p[0] + n[0] * o, p[1] + n[1] * o];
                 out.v.push([mm(q[0]), mm(q[1]), mm(p[2] + 0.005)]);
             }
+            out.uv.extend([[0.0, s], [1.0, s]]);
             if i > 0 { area += (s - ss[i - 1]) * w; }
         }
         for i in 0..ss.len() as u32 - 1 {
@@ -136,6 +138,46 @@ fn xsec_kind(st: &Stroke, k: usize, s: f64, edge_cls: bool) -> Option<Kind> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Lines {
+    w: f64,
+    edge: f64,
+    lane: (f64, f64),
+    centre: (f64, f64),
+    double: bool,
+    gap: f64,
+    narrow: bool,
+}
+
+fn lines(style: &Style, mw: bool, seg: &Seg) -> Lines {
+    if !seg.code.eq_ignore_ascii_case("NO") {
+        return Lines {
+            w: if mw { style.w_motorway } else { style.w },
+            edge: if mw { style.edge_motorway } else { style.edge },
+            lane: if mw { style.lane_motorway } else { style.lane_urban },
+            centre: style.centre_urban, double: style.double_centre, gap: 0.12, narrow: false,
+        };
+    }
+    // N302:2025 fig. 3.1–2, §§5.3–5.5, 7.6.9 (markings.norwegian_style). Use the segment's posted
+    // limit, not the stroke's fastest limit or its design speed. `inferred` is roads.lane_layout's count.
+    let v = seg.kmh;
+    let one = seg.dir != 0;
+    let n = if seg.inferred > 0 { seg.inferred } else { seg.lanes };
+    let multi = n >= 3 || (one && n >= 2);
+    let wide_pair = !one && n == 2 && seg.pave >= 7.5 && seg.drive >= 2.0 * 3.25;
+    let wide = v >= 90.0 || (v >= 60.0 && (multi || wide_pair));
+    let motorway = v >= 90.0 && seg.cls == 1 && one && !seg.link;
+    let w = if wide { style.w_motorway } else { style.w };
+    let slow = v > 0.0 && v <= 50.0;
+    Lines {
+        w, edge: if motorway { style.edge_motorway } else { w },
+        lane: if slow { style.lane_urban } else { style.lane_motorway },
+        centre: if slow { style.centre_urban } else if v > 50.0 && v <= 60.0 { (9.0, 3.0) } else { style.lane_motorway },
+        double: !one && ((multi && seg.lanes >= 3) || (seg.link && matches!(seg.cls, 1 | 2))), gap: w,
+        narrow: !one && seg.pave > 0.0 && seg.pave < 6.0,
+    }
+}
+
 pub fn marks(net: &Net, mesh: &Mesh, rows: &[Vec<Row>], style: &Style, sel: Option<&[bool]>) -> (Marks, Vec<f64>) {
     let mut out = Marks::default();
     let mut cpu = vec![0.0; net.strokes.len()];
@@ -145,59 +187,197 @@ pub fn marks(net: &Net, mesh: &Mesh, rows: &[Vec<Row>], style: &Style, sel: Opti
         if rs.len() < 2 || st.absorbed { continue; }
         let t0 = crate::cpu_now();
         let mw = st.cls == 1 || st.cls == 2;
-        let w = if mw { style.w_motorway } else { style.w };
-        let edge_cls = st.cls >= 1 && st.cls <= 4;
-        let ns = st.slots.len();
-        for k in 1..ns {
-            let (l, r) = (&st.slots[k - 1], &st.slots[k]);
-            // classify boundary k at each row; emit runs
-            let kind_at = |s: f64| -> Option<Kind> {
-                if net.xsec_on { return xsec_kind(st, k, s, edge_cls); }
-                let (wl, wr) = (l.w(s), r.w(s));
-                if l.kind == K_GORE && wl > 0.3 || r.kind == K_GORE && wr > 0.3 { return Some(Kind::Gore); }
-                if wl <= 0.5 || wr <= 0.5 { return None; }
-                match (l.kind, r.kind) {
-                    (K_LANE, K_LANE) => Some(if l.group != r.group { Kind::Centre } else { Kind::Lane }),
-                    (K_SHOULDER, K_LANE) => if edge_cls { Some(if st.oneway { Kind::EdgeLeft } else { Kind::Edge }) } else { None },
-                    (K_LANE, K_SHOULDER) => if edge_cls { Some(Kind::Edge) } else { None },
-                    _ => None,
-                }
-            };
-            let mut r0 = 0;
-            while r0 + 1 < rs.len() {
-                let kd = kind_at((rs[r0].s + rs[r0 + 1].s) / 2.0);
-                let mut r1 = r0 + 1;
-                while r1 + 1 < rs.len() && kind_at((rs[r1].s + rs[r1 + 1].s) / 2.0) == kd { r1 += 1; }
-                if let Some(kd) = kd {
-                    let col = colour(style, kd);
-                    match kd {
-                        Kind::Lane => ribbon(&mut out, mesh, rs, k, r0, r1, 0.0, w, Some(if mw { style.lane_motorway } else { style.lane_urban }), col, piece_of(st.uid)),
-                        Kind::Centre => {
-                            if style.double_centre {
-                                let g = 0.12;
-                                ribbon(&mut out, mesh, rs, k, r0, r1, (w + g) / 2.0, w, None, col, piece_of(st.uid));
-                                ribbon(&mut out, mesh, rs, k, r0, r1, -(w + g) / 2.0, w, None, col, piece_of(st.uid));
-                            } else {
-                                ribbon(&mut out, mesh, rs, k, r0, r1, 0.0, w, Some(style.centre_urban), col, piece_of(st.uid));
-                            }
-                        }
-                        Kind::Edge | Kind::EdgeLeft => {
-                            let ew = if mw { style.edge_motorway } else { style.edge };
-                            let inward = if l.kind == K_SHOULDER { -ew / 2.0 } else { ew / 2.0 };
-                            ribbon(&mut out, mesh, rs, k, r0, r1, inward, ew, None, col, piece_of(st.uid));
-                        }
-                        Kind::Gore => ribbon(&mut out, mesh, rs, k, r0, r1, 0.0, style.edge.max(0.15), None, col, piece_of(st.uid)),
-                        // (BNE_ROADSYS_XSEC) a cycle lane's or bus lane's broad solid line, an advisory lane's dashes,
-                        // a parking lane's thin solid line
-                        Kind::Cycle | Kind::Bus => ribbon(&mut out, mesh, rs, k, r0, r1, 0.0, (w * 2.0).min(0.3), None, col, piece_of(st.uid)),
-                        Kind::CycleAdv => ribbon(&mut out, mesh, rs, k, r0, r1, 0.0, w, Some((1.0, 1.0)), col, piece_of(st.uid)),
-                        Kind::Park => ribbon(&mut out, mesh, rs, k, r0, r1, 0.0, w, None, col, piece_of(st.uid)),
-                    }
-                }
-                r0 = r1;
-            }
+        let profile = |p: &Part| lines(style, mw, &net.segs[net.edges[p.edge].seg]);
+        // A stroke can continue across a speed sign. Split only at a change of paint, preserving station phase.
+        let mut paint = profile(&st.parts[0]);
+        let mut start = 0;
+        for part in &st.parts[1..] {
+            let next = profile(part);
+            if next == paint { continue; }
+            let mut end = start;
+            while end + 1 < rs.len() && (rs[end].s + rs[end + 1].s) / 2.0 < part.s0 { end += 1; }
+            if end > start { mark_rows(&mut out, mesh, &rs[start..=end], st, net.xsec_on, style, paint); }
+            start = end;
+            paint = next;
         }
+        mark_rows(&mut out, mesh, &rs[start..], st, net.xsec_on, style, paint);
         cpu[si] = crate::cpu_now() - t0;
     }
     (out, cpu)
+}
+
+fn mark_rows(out: &mut Marks, mesh: &Mesh, rs: &[Row], st: &Stroke, xsec: bool, style: &Style, paint: Lines) {
+    let w = paint.w;
+    let edge_cls = st.cls >= 1 && st.cls <= 4;
+    let ns = st.slots.len();
+    for k in 1..ns {
+        let (l, r) = (&st.slots[k - 1], &st.slots[k]);
+        // classify boundary k at each row; emit runs
+        let kind_at = |s: f64| -> Option<Kind> {
+            if xsec { return xsec_kind(st, k, s, edge_cls); }
+            let (wl, wr) = (l.w(s), r.w(s));
+            if l.kind == K_GORE && wl > 0.3 || r.kind == K_GORE && wr > 0.3 { return Some(Kind::Gore); }
+            if wl <= 0.5 || wr <= 0.5 { return None; }
+            match (l.kind, r.kind) {
+                (K_LANE, K_LANE) => Some(if l.group != r.group { Kind::Centre } else { Kind::Lane }),
+                (K_SHOULDER, K_LANE) => if edge_cls { Some(if st.oneway { Kind::EdgeLeft } else { Kind::Edge }) } else { None },
+                (K_LANE, K_SHOULDER) => if edge_cls { Some(Kind::Edge) } else { None },
+                _ => None,
+            }
+        };
+        let mut r0 = 0;
+        while r0 + 1 < rs.len() {
+            let kd = kind_at((rs[r0].s + rs[r0 + 1].s) / 2.0);
+            let mut r1 = r0 + 1;
+            while r1 + 1 < rs.len() && kind_at((rs[r1].s + rs[r1 + 1].s) / 2.0) == kd { r1 += 1; }
+            if let Some(kd) = kd {
+                let col = colour(style, kd);
+                match kd {
+                    Kind::Lane => ribbon(out, mesh, rs, k, r0, r1, 0.0, w, Some(paint.lane), col, piece_of(st.uid)),
+                    Kind::Centre if paint.narrow => {}
+                    Kind::Centre => {
+                        if paint.double {
+                            let g = paint.gap;
+                            ribbon(out, mesh, rs, k, r0, r1, (w + g) / 2.0, w, None, col, piece_of(st.uid));
+                            ribbon(out, mesh, rs, k, r0, r1, -(w + g) / 2.0, w, None, col, piece_of(st.uid));
+                        } else {
+                            ribbon(out, mesh, rs, k, r0, r1, 0.0, w, Some(paint.centre), col, piece_of(st.uid));
+                        }
+                    }
+                    Kind::Edge | Kind::EdgeLeft => {
+                        let ew = paint.edge;
+                        // On a motorway the approach paints the stripe astride the lane/shoulder
+                        // boundary. Insetting just the deck leaves a half-stripe step at both ends.
+                        let inward = if st.oneway && st.cls == 1 { 0.0 }
+                            else if l.kind == K_SHOULDER { -ew / 2.0 } else { ew / 2.0 };
+                        ribbon(out, mesh, rs, k, r0, r1, inward, ew, paint.narrow.then_some((3.0, 3.0)), col, piece_of(st.uid));
+                    }
+                    Kind::Gore => ribbon(out, mesh, rs, k, r0, r1, 0.0, style.edge.max(0.15), None, col, piece_of(st.uid)),
+                    // (BNE_ROADSYS_XSEC) a cycle lane's or bus lane's broad solid line, an advisory lane's dashes,
+                    // a parking lane's thin solid line
+                    Kind::Cycle | Kind::Bus => ribbon(out, mesh, rs, k, r0, r1, 0.0, (w * 2.0).min(0.3), None, col, piece_of(st.uid)),
+                    Kind::CycleAdv => ribbon(out, mesh, rs, k, r0, r1, 0.0, w, Some((1.0, 1.0)), col, piece_of(st.uid)),
+                    Kind::Park => ribbon(out, mesh, rs, k, r0, r1, 0.0, w, None, col, piece_of(st.uid)),
+                }
+            }
+            r0 = r1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::Place;
+    use crate::{net, part, prof};
+
+    fn norway() -> Style {
+        Style {
+            centre: "line_yellow".into(), left_edge: "line_yellow".into(), w: 0.10, w_motorway: 0.15,
+            edge: 0.10, edge_motorway: 0.30, centre_urban: (3.0, 1.0), lane_urban: (1.0, 3.0),
+            lane_motorway: (3.0, 9.0), double_centre: false,
+        }
+    }
+
+    #[test]
+    fn norwegian_bridge_edges_distinguish_motorways_links_and_trunks() {
+        let style = norway();
+        let mut s = Seg { code: "NO".into(), dir: 1, cls: 1, lanes: 2, kmh: 100.0, ..Default::default() };
+        assert_eq!(lines(&style, true, &s).edge, 0.30);
+        s.link = true;
+        assert_eq!(lines(&style, true, &s).edge, 0.15);
+        s.cls = 2;
+        s.link = false;
+        assert_eq!(lines(&style, true, &s).edge, 0.15);
+        s.kmh = 50.0;
+        let slow = lines(&style, true, &s);
+        assert_eq!((slow.edge, slow.w, slow.lane), (0.10, 0.10, (1.0, 3.0)));
+        s.dir = 0;
+        s.kmh = 0.0;
+        assert_eq!(lines(&style, true, &s).centre, (3.0, 9.0));
+    }
+
+    #[test]
+    fn motorway_deck_paint_meets_the_approach_in_both_directions() {
+        for dir in [-1, 1] {
+            let seg = Seg {
+                fid: "m".into(), code: "NO".into(), cls_s: "motorway".into(), cls: 1, dir,
+                lanes: 2, inferred: 2, drive: 8.0, pave: 14.0, kmh: 100.0,
+                pts: vec![[0.0, 0.0], [120.0, 0.0]], bridge: vec![(0.0, 1.0)], ..Default::default()
+            };
+            let place = Place { segs: vec![seg], style: norway(), xsec: true, ..Default::default() };
+            let mut net = net::build(&place, &[0]);
+            let layout = part::layout(&mut net);
+            let pr = prof::solve(&net, &|pts: &[P2]| vec![0.0; pts.len()], None);
+            let built = part::mesh(&net, &layout, &pr, None);
+            let (m, _) = marks(&net, &built.mesh, &built.rows, &place.style, None);
+            // The pavement runs from -7 to +7 m. The 1.5 m median shoulder and 4.5 m
+            // outside shoulder leave two 4 m lanes. Test the stripe edges, not just centres.
+            let mut edges = std::collections::BTreeSet::new();
+            for (tri, &colour) in m.t.iter().zip(&m.colour) {
+                for &v in tri { edges.insert((colour, i64::from(m.v[v as usize][1]) * dir)); }
+            }
+            assert_eq!(edges, [(0, -2650), (0, -2350), (0, 1425), (0, 1575), (1, 5350), (1, 5650)]
+                .into_iter().collect());
+        }
+    }
+
+    #[test]
+    fn close_motorway_twins_keep_both_median_stripes_inside_the_pavement() {
+        let seg = |name: &str, y: f64, dir: i64| Seg {
+            fid: name.into(), code: "NO".into(), cls_s: "motorway".into(), cls: 1, dir,
+            lanes: 2, inferred: 2, drive: 8.0, pave: 14.0, kmh: 100.0,
+            pts: vec![[0.0, y], [120.0, y]], bridge: vec![(0.0, 1.0)], ..Default::default()
+        };
+        let place = Place { segs: vec![seg("east", -4.5, 1), seg("west", 4.5, -1)],
+                            style: norway(), xsec: true, ..Default::default() };
+        let mut net = net::build(&place, &[0, 1]);
+        let layout = part::layout(&mut net);
+        let pr = prof::solve(&net, &|pts: &[P2]| vec![0.0; pts.len()], None);
+        let built = part::mesh(&net, &layout, &pr, None);
+        let (m, _) = marks(&net, &built.mesh, &built.rows, &place.style, None);
+        let mut yellow = std::collections::BTreeSet::new();
+        for (tri, &col) in m.t.iter().zip(&m.colour) {
+            if col == 1 { for &v in tri { yellow.insert(m.v[v as usize][1]); } }
+        }
+        assert_eq!(yellow, [-1150, -850, 850, 1150].into_iter().collect());
+        for rows in &built.rows {
+            for row in rows {
+                let y = |i: usize| built.mesh.v[row.b[i] as usize][1].abs();
+                assert_eq!((y(0), y(row.b.len() - 1)), (0, 11500));
+            }
+        }
+    }
+
+    #[test]
+    fn norwegian_bridge_changes_centre_pattern_at_the_mapped_limit() {
+        let seg = |id: &str, x: f64, kmh: f64, joint: usize| Seg {
+            fid: id.into(), code: "NO".into(), cls_s: "trunk".into(), cls: 2, lanes: 2, inferred: 2,
+            drive: 6.5, pave: 8.5, lane_w: 3.25, lfw: 1, lbw: 1, kmh,
+            pts: vec![[x, 0.0], [x + 120.0, 0.0]], cons: vec![("joint".into(), joint)],
+            bridge: vec![(0.0, 1.0)], ..Default::default()
+        };
+        let place = Place { segs: vec![seg("a", 0.0, 60.0, 1), seg("b", 120.0, 80.0, 0)],
+                            style: norway(), xsec: true, ..Default::default() };
+        let mut net = net::build(&place, &[0, 1]);
+        let layout = part::layout(&mut net);
+        let pr = prof::solve(&net, &|pts: &[P2]| vec![0.0; pts.len()], None);
+        let built = part::mesh(&net, &layout, &pr, None);
+        let (m, _) = marks(&net, &built.mesh, &built.rows, &place.style, None);
+        // Four complete 12 m periods in each half. Measure the actual yellow triangles in the straight deck's XY.
+        let coverage = |start: i64| {
+            let mut area2 = 0;
+            for (tri, &col) in m.t.iter().zip(&m.colour) {
+                if col != 1 { continue; }
+                let xs = tri.map(|i| m.v[i as usize][0]);
+                let ys = tri.map(|i| m.v[i as usize][1]);
+                let a = xs.into_iter().min().unwrap().max(start);
+                let b = xs.into_iter().max().unwrap().min(start + 48_000);
+                area2 += (b - a).max(0) * (ys.into_iter().max().unwrap() - ys.into_iter().min().unwrap());
+            }
+            area2 / 2
+        };
+        assert_eq!(coverage(36_000), 4 * 9_000 * 150);
+        assert_eq!(coverage(156_000), 4 * 3_000 * 150);
+    }
 }

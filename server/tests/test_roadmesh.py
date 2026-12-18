@@ -43,6 +43,31 @@ class RoadMeshTest(unittest.TestCase):
                     np.testing.assert_allclose(surface, control)
 
 
+    def test_rounded_deck_end_keeps_full_stripe_but_not_real_overhang(self):
+        # The deck ends just short of a grid-cell boundary. The last row of the
+        # stripe rounds to the next cell; losing it would erase nine metres of line.
+        from roadsurf3 import _tri_chunk
+
+        def strip(mat, y, end, layer):
+            xy = np.array([[1., -y], [end, -y], [end, y], [1., y]])
+            c = _tri_chunk(xy, np.zeros_like(xy), np.array([[0, 1, 2], [0, 2, 3]]), mat, 10., 20, layer)
+            c.update(fixed=True, deck_z=10. + .05 * xy[:, 0])
+            return c
+
+        deck = strip("road_asphalt_2lane", 4., 9.9997, "base")
+        with patch.object(roadmesh.shells, "ON", True), patch.dict(roadmesh.LAYERS_OF_MAT, clear=True):
+            for end in (10., 10.02, 10.06):
+                paint = strip("line_yellow", .15, end, "mark")
+                p, t, _, mats, mi = roadmesh.build(FRAME, [deck, paint], slope, (0., 0., 0.))
+                stripe = p[t[mi == mats.index("line_yellow")]]
+                if end > 10.05:
+                    self.assertEqual(stripe.size, 0)
+                else:
+                    self.assertEqual(len(stripe), 2)
+                    self.assertAlmostEqual(stripe[:, :, 0].max(), 9.9997)
+                    np.testing.assert_allclose(stripe[:, :, 2].max(),
+                                               10. + .05 * 9.9997 + roadmesh.DECK_SKIN + roadmesh.LIFT["mark"])
+
     def test_own_marking_still_ends_at_trimmed_deck_edge(self):
         road = dict(chunk("road_asphalt_2lane", 12., [(0, 0, 10), (40, 0, 10)]),
                     fixed=True, deck=True, fid="road")
@@ -118,6 +143,36 @@ class RoadMeshTest(unittest.TestCase):
             area += np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2
         expected = 8 * 160 - 16 * (math.tan(angle / 2) - math.sin(angle) / 2)
         self.assertAlmostEqual(area, expected, delta=.01)
+
+    def test_draped_line_clears_the_drawn_asphalt_across_a_shallow_dip(self):
+        road = chunk("road_asphalt_2lane", 8., [(0, 0, 10), (40, 0, 10)])
+        paint = chunk("line_yellow", .3, [(0, 0, 10), (40, 0, 10)])
+
+        def elev(la, lo):
+            # Crossfall changes sign at the painted line. The asphalt spans the dip.
+            n = (np.asarray(la) - LAT) * M_LAT
+            return 10. + .008 * np.minimum(1., (n / 4.) ** 2)
+
+        with patch.object(roadmesh, "SURFACE_V2", True), patch.dict(roadmesh.LIFT, roadmesh.LIFT_V2):
+            p, t, _, mats, mi = roadmesh.build(FRAME, [road, paint], elev, (0., 0., 0.), follow=True, q=1/256)
+        base = p[t[mi == mats.index(road["m"])], 2]
+        stripe = p[t[mi == mats.index(paint["m"])], 2]
+        self.assertAlmostEqual(float(base.mean()), 10. + 2/256, delta=.0003)
+        self.assertGreaterEqual(float(stripe.min() - base.max()), .002)
+        self.assertLess(float(stripe.max() - base.min()), .006)
+
+    def test_paint_clears_an_interior_ridge_without_following_the_overpass(self):
+        import fast
+        # The raised ridge under this stripe touches none of the stripe's vertices.
+        p = np.array([[0., 0., 0.], [4., 0., 0.], [0., 1., 0.],
+                      [1., -1., -.01], [2., -1., .008], [2., 2., .008],
+                      [0., 0., 5.], [4., 0., 5.], [0., 1., 5.],
+                      [0., 1., 0.], [4., 0., 0.], [4., 1., 0.]])
+        t = np.arange(12, dtype=np.int64).reshape(-1, 3)
+        fast._ef.lift_road_paint(p, t, np.array([2, 1, 1, 2], np.uint8), .002, .02)
+        np.testing.assert_allclose(p[:3, 2], .010)
+        np.testing.assert_array_equal(p[3:9, 2], [-.01, .008, .008, 5., 5., 5.])
+        np.testing.assert_array_equal(p[9:11, 2], p[[2, 1], 2])
 
     def test_ribbons_drape_face_up_and_lift(self):
         chunks = [chunk("road_asphalt_2lane", 6.0, [(0, 0, 0), (40, 0, 0), (80, 20, 0)]),

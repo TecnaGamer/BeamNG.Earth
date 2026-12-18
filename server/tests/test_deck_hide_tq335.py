@@ -93,15 +93,17 @@ class DeckHideTest(unittest.TestCase):
             K = np.array([outside_kind, outside_kind, 0, 0], np.int64)
             F = np.array([0, 0, 1, 1], np.int64)                # (feats[0] "outside", feats[1] "inside")
             D = np.zeros(len(T), np.float64)
-            mv, mt, mc = [], [], []
+            mv, muv, mt, mc = [], [], [], []
             for mx0, mx1, my0, my1, colour in marks:
                 v, t = _pair(mx0, mx1, my0, my1, z)
                 mt.extend((t + sum(len(a) for a in mv)).tolist())
                 mv.append(v)
+                muv.append(np.c_[(v[:, 1] - my0) / (my1 - my0), v[:, 0] - mx0])
                 mc.extend([colour, colour])
             MV = np.vstack(mv) if mv else np.zeros((0, 3), np.float64)
             MT = np.asarray(mt, np.int64).reshape(-1, 3)
-            return V, T, K, F, D, ["outside", "inside"], [], MV, MT, np.asarray(mc, np.int64), [], "{}"
+            UV = np.vstack(muv) if muv else np.empty((0, 2))
+            return V, T, K, F, D, ["outside", "inside"], [], (MV, UV), MT, np.asarray(mc, np.int64), [], "{}"
 
         seen = {}
         line = np.array([[x0, mid], [x1, mid]], np.float64)
@@ -154,6 +156,22 @@ class DeckHideTest(unittest.TestCase):
         decks, _f, got = self._build(outside_in_tile=True)
         self.assertEqual(got[1], {"inside", "outside"})
         self.assertTrue(decks["inside|0"].get("rs_hide") and decks["outside|0"].get("rs_hide"))
+
+    def test_cut_stripes_keep_their_width_and_station_at_the_tile_edge(self):
+        x0, _, x1, _ = self.box
+        y = self.mid + 40.
+        marks = [(x0 - 4., x1 + 6., y + i, y + i + .15, i) for i in (0, 1)]
+        _, _, (chunks, _) = self._build(marks=marks)
+        paint = {ch["m"]: ch for ch in chunks if ch.get("rs_mark")}
+        self.assertEqual(set(paint), {"line_white", "line_yellow"})
+        for i, mat in enumerate(("line_white", "line_yellow")):
+            ch = paint[mat]
+            x, across = ch["xy"].T
+            u, v = ch["uv"].T
+            np.testing.assert_allclose(u, (across - y - i) / .15, atol=1e-6)
+            np.testing.assert_allclose(v * ch["tl"], x - x0 + 4., atol=1e-6)
+            for edge in (x0, x1):
+                self.assertAlmostEqual(np.ptp(u[np.isclose(x, edge)]), 1.)
 
     def test_fidless_paint_hidden_only_where_road_system_paints(self):
         """Two ramp-merge paint chunks on "inside"'s deck: under the first the road system draws a white marking, the
@@ -318,7 +336,7 @@ class V3DeckHideTest(unittest.TestCase):
         def roadsys_decks(segs, quad, ground, lines, cut, boxes, **kw):
             v, t = _pair(x0 - 10., x1 + 10., mid - 4., mid + 4., 8.)
             e3, e = np.zeros((0, 3), np.float64), np.zeros((0, 3), np.int64)
-            return (v, t, np.zeros(2, np.int64), np.zeros(2, np.int64), np.zeros(2), ["main"], [], e3, e,
+            return (v, t, np.zeros(2, np.int64), np.zeros(2, np.int64), np.zeros(2), ["main"], [], (e3, e3[:, :2]), e,
                     np.zeros(0, np.int64), [], "{}")
         out = []
         real_chunks = roads._bridge_chunks

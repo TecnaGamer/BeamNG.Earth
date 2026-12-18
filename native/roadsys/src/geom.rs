@@ -72,16 +72,17 @@ pub fn iseg_cross(a: I2, b: I2, c: I2, d: I2) -> bool {
     (o1 == 0 && on(a, c, b)) || (o2 == 0 && on(a, d, b)) || (o3 == 0 && on(c, a, d)) || (o4 == 0 && on(c, b, d))
 }
 
-/// Area of the intersection of two triangles (m^2, f64; for the checks only).
-pub fn tri_overlap(a: [P2; 3], b: [P2; 3]) -> f64 {
-    let mut poly: Vec<P2> = a.to_vec();
+/// Clip a to b, reusing the two polygon buffers across triangle pairs.
+pub fn tri_intersection(a: [P2; 3], b: [P2; 3], poly: &mut Vec<P2>, out: &mut Vec<P2>) {
+    poly.clear();
+    poly.extend_from_slice(&a);
     // b as CCW
     let bb = if cross(sub(b[1], b[0]), sub(b[2], b[0])) < 0.0 { [b[0], b[2], b[1]] } else { b };
     for k in 0..3 {
         let (e0, e1) = (bb[k], bb[(k + 1) % 3]);
         let e = sub(e1, e0);
         let inside = |p: P2| cross(e, sub(p, e0)) >= 0.0;
-        let mut out = Vec::with_capacity(poly.len() + 2);
+        out.clear();
         for i in 0..poly.len() {
             let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
             let (ip, iq) = (inside(p), inside(q));
@@ -93,9 +94,15 @@ pub fn tri_overlap(a: [P2; 3], b: [P2; 3]) -> f64 {
                 out.push(lerp(p, q, t));
             }
         }
-        poly = out;
-        if poly.len() < 3 { return 0.0; }
+        std::mem::swap(poly, out);
+        if poly.len() < 3 { poly.clear(); return; }
     }
+}
+
+/// Area of the intersection of two triangles (m^2, f64; for the checks only).
+pub fn tri_overlap(a: [P2; 3], b: [P2; 3]) -> f64 {
+    let mut poly = Vec::with_capacity(6);
+    tri_intersection(a, b, &mut poly, &mut Vec::with_capacity(6));
     let mut ar = 0.0;
     for i in 0..poly.len() {
         let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);

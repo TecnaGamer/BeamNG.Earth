@@ -1415,7 +1415,7 @@ class SurfaceTest(unittest.TestCase):
         self.assertNotEqual(keys["structures"], keys["surface"])
 
     def test_decks_take_todays_heights_and_parapets_on_free_edges(self):
-        V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js = self.decks(bridge_network(), self.lines())
+        V, T, K, F, D, feats, runs, (MV, uv), MT, MC, fallback, js = self.decks(bridge_network(), self.lines())
         self.assertEqual(list(fallback), [])
         self.assertEqual(list(feats), ["m"])
         V, T, K = np.asarray(V), np.asarray(T), np.asarray(K)
@@ -1425,6 +1425,11 @@ class SurfaceTest(unittest.TestCase):
         self.assertTrue(mid)
         for p in mid:           # (flat across: every vertex of the middle row at today's middle height)
             self.assertAlmostEqual(p[2], ground(-300.0, 0.0) + 6.0, delta=0.02)
+        # On this northbound bridge every triangle must span the stripe, not sample a
+        # transparent border. The same station runs through both edges of each dash.
+        self.assertTrue(len(MT), js)
+        np.testing.assert_array_equal(np.ptp(uv[MT, 0], axis=1), 1.0)
+        np.testing.assert_allclose(np.diff(uv[MT, 1], axis=1), np.diff(MV[MT, 1], axis=1), atol=0.002)
         self.assertEqual(len(runs), 2, js)       # (one along each side; none across the deck's ends)
         for pts, nrm, closed, _f in runs:
             pts = np.asarray(pts)
@@ -1448,7 +1453,7 @@ class SurfaceTest(unittest.TestCase):
         # A matchable approach. A 6 m hump over 36 m has already exhausted the
         # grade allowance; the final blend must not steepen it to reach the ground.
         lines[0][1][1, 2] = ground(-300., 0.) + .1
-        V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js = self.decks(bridge_network(), lines)
+        V, *_ = self.decks(bridge_network(), lines)
         V = np.asarray(V)
         y0 = -900.0 + 0.48 * 1800.0
         end = [p for p in V if abs(p[1] - y0) < 0.05 and abs(p[0] + 300.0) < 4.0]

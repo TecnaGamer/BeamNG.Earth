@@ -77,6 +77,7 @@ pub struct Decks {
     pub feats: Vec<String>,
     pub runs: Vec<Run>,
     pub mv: Vec<[f64; 3]>,
+    pub muv: Vec<[f64; 2]>,
     pub mt: Vec<[u32; 3]>,
     pub mc: Vec<u8>,
     pub fallback: Vec<String>,
@@ -794,6 +795,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             t[k] = *mremap.entry(i).or_insert_with(|| {
                 let q = marks.v[i as usize];
                 out.mv.push([q[0] as f64 / 1000.0, q[1] as f64 / 1000.0, q[2] as f64 / 1000.0]);
+                out.muv.push(marks.uv[i as usize]);
                 (out.mv.len() - 1) as u32
             });
         }
@@ -891,6 +893,7 @@ pub fn output_bytes(o: &Decks) -> Vec<u8> {
     let mut f = |v: f64| b.extend_from_slice(&v.to_bits().to_le_bytes());
     for q in &o.v { for &v in q { f(v); } }
     for q in &o.mv { for &v in q { f(v); } }
+    for q in &o.muv { for &v in q { f(v); } }
     for &dd in &o.depth { f(dd); }
     for r in &o.runs { for q in &r.p { for &v in q { f(v); } } for q in &r.out { f(q[0]); f(q[1]); } f(if r.closed { 1.0 } else { 0.0 }); f(r.feat as f64); }
     for t in o.t.iter().chain(o.mt.iter()) { for &v in t { b.extend_from_slice(&v.to_le_bytes()); } }

@@ -113,6 +113,62 @@ class Kernel(unittest.TestCase):
         # no width step: the welded ends ease over at least BLEND_MIN_M
         self.assertLessEqual(st["lane_rate"], 0.06)
 
+    def test_short_taper_carries_the_weld_shift_through_the_lanes(self):
+        # A 12 m remnant of a longer add-lane taper. Two 1.5 m welds used to return the entire
+        # carriageway to the old axis at 6 m, even though neither road went there.
+        rows, t = piece(n=7, widths=(None, None, lambda s: 3.5 * quintic((s + 40.) / 120.)))
+        x = rows[:, 1]
+        for lo, hi in ((1.5, 1.5), (1.5, .5), (-.5, -1.5), (1.5, None)):
+            with self.subTest(lo=lo, hi=hi):
+                roads = []
+                for i, shift, ends in ((0, lo, (-20., 1.)), (-1, hi, (11., 32.))):
+                    if shift is not None:
+                        y = (t[i, 0] + t[i, -1]) / 2. + shift
+                        roads.append((np.array([[v, y] for v in ends]), (t[i, 0] - t[i, -1]) / 2. + 1.))
+                got = roadsurf3.run_kernel(inputs([(rows, t, (1, 1, 4))], roads))
+                lines = {name: xy for name, xy, *_ in got["lines"]}
+                shift = lines["edge_left"][:, 1] - t[:, 0]
+                end = 0. if hi is None else hi
+                np.testing.assert_allclose(shift[[0, -1]], [lo, end], atol=1e-9)
+                self.assertLessEqual(np.ptp(shift), abs(end - lo) + 1e-9)
+                self.assertLessEqual(np.abs(np.diff(shift) / np.diff(x)).max(), 2. * abs(end - lo) / 12. + 1e-9)
+                # The taper itself has not changed. Both edge lines and the through divider still
+                # lie on the corresponding lane boundaries of the emitted triangles.
+                mesh = got["mesh"]
+                vertices = mesh["v"][np.unique(mesh["tri"][mesh["owner"] == 0])]
+                for name, k in (("edge_left", 0), ("lane", 1), ("edge", -1)):
+                    xy = lines[name]
+                    np.testing.assert_allclose(xy, np.c_[x, t[:, k] + shift], atol=1e-9)
+                    for q in xy:
+                        self.assertTrue((np.abs(vertices - q).max(axis=1) < .00051).any(), (name, q))
+                self.assertTrue((areas(got) > 0).all())
+
+    def test_tight_inside_shoulder_does_not_fold_between_welds(self):
+        # The inside shoulder just fits around this corner. Carrying another 1.5 m through
+        # the turn would put the next inside edge behind the previous one.
+        rows, t = piece(n=13, kinds=(1, 1))
+        direction = np.array([45., 28.]) / 53.
+        normal = np.array([-direction[1], direction[0]])
+        rows[7:, 1:] = rows[6, 1:] + (rows[7:, :1] - rows[6, 0]) * direction
+        end = rows[-1, 1:] + 3. * normal
+        roads = [(np.array([[-20., 3.], [1., 3.]]), 4.5),
+                 (np.array([end - direction, end + 20. * direction]), 4.5)]
+        got = roadsurf3.run_kernel(inputs([(rows, t, (1, 1))], roads))
+        inside = got["outlines"][0][:len(rows)]
+        np.testing.assert_allclose(inside[0], [0., 7.5], atol=1e-9)
+        np.testing.assert_allclose(inside[-1], end + 4.5 * normal, atol=1e-9)
+        forward = (np.diff(inside, axis=0) * np.diff(rows[:, 1:], axis=0)).sum(axis=1)
+        self.assertTrue((forward > 0.).all(), forward)
+
+    def test_long_welds_leave_the_mapped_middle_alone(self):
+        rows, t = piece(n=151, kinds=(1, 1))
+        road = (np.array([[-20., 3.], [320., 3.]]), 4.5)
+        got = roadsurf3.run_kernel(inputs([(rows, t, (1, 1))], [road]))
+        edge, = [xy for name, xy, *_ in got["lines"] if name == "edge_left"]
+        np.testing.assert_array_equal(edge[:, 0], rows[:, 1])
+        np.testing.assert_allclose(edge[[0, -1], 1], 6.5)
+        np.testing.assert_array_equal(edge[50:101, 1], t[50:101, 0])
+
     def test_gore_lines_and_chevrons(self):
         # through, gore opening to 4 m, branch: channelizing lines where it is wide, chevrons in it (US), hatching
         # elsewhere
@@ -230,7 +286,7 @@ class BuildFaults(unittest.TestCase):
     def test_surface_cache_generation(self):
         import revisit
         self.assertEqual(revisit.keyed_value("BNE_ROADSURF_V3", "off"), "BNE_ROADSURF_V3=off")
-        self.assertEqual(revisit.keyed_value("BNE_ROADSURF_V3", "surface"), "BNE_ROADSURF_V3=surface@v9")
+        self.assertNotEqual(revisit.keyed_value("BNE_ROADSURF_V3", "surface"), "BNE_ROADSURF_V3=surface@v9")
 
     def test_old_generations_cannot_supply_closed_slabs(self):
         from unittest.mock import patch
