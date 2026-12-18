@@ -847,7 +847,7 @@
   "settings.item.mapPause.name": "開啟地圖時暫停遊戲",
   "settings.item.mapStyle.desc": "決定 M 鍵和暫停選單中的地圖開啟何種檢視。2D 為平面世界地圖。實驗性 3D 檢視從車輛上方升起，可用 WASD 或左搖桿移動、滑鼠或右搖桿轉動和傾斜、滾輪縮放。再按 M 返回車輛。地圖鍵會開啟上次使用的樣式。",
   "settings.item.mapStyle.name": "地圖樣式",
-  "settings.item.mapillaryAccess.credit": "交通標誌資料由 Mapillary 提供",
+  "settings.item.mapillaryAccess.credit": "資料由 Mapillary 提供",
   "settings.item.mapillaryAccess.desc": "在波蘭可選用此功能。儲存權杖後，伺服器可為此設定檔向 Mapillary 要求周邊地圖資料。",
   "settings.item.mapillaryAccess.disable": "停用 Mapillary",
   "settings.item.mapillaryAccess.failed": "無法儲存 Mapillary 設定。",

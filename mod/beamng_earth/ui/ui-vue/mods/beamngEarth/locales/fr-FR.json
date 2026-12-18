@@ -853,7 +853,7 @@
   "settings.item.mapPause.name": "Mettre le jeu en pause à l’ouverture de la carte",
   "settings.item.mapStyle.desc": "Ce qu’ouvrent la touche M et Carte dans le menu de pause. 2D : carte plane. 3D expérimentale : la caméra s’élève depuis la voiture. Déplacez-la avec WASD ou le stick gauche, orientez-la à la souris ou au stick droit, zoomez à la molette. M vous ramène à la voiture. La touche Carte ouvre le dernier style choisi.",
   "settings.item.mapStyle.name": "Style de carte",
-  "settings.item.mapillaryAccess.credit": "Données sur les panneaux routiers fournies par Mapillary",
+  "settings.item.mapillaryAccess.credit": "Données fournies par Mapillary",
   "settings.item.mapillaryAccess.desc": "Facultatif en Pologne. Enregistrer un jeton permet au serveur de demander à Mapillary les données cartographiques des environs pour ce profil.",
   "settings.item.mapillaryAccess.disable": "Désactiver Mapillary",
   "settings.item.mapillaryAccess.failed": "Impossible d’enregistrer le réglage de Mapillary.",

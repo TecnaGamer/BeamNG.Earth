@@ -847,7 +847,7 @@
   "settings.item.mapPause.name": "打开地图时暂停游戏",
   "settings.item.mapStyle.desc": "决定 M 键和暂停菜单中的地图打开何种视图。2D 为平面世界地图。实验性 3D 视图从车辆上方升起，可用 WASD 或左摇杆移动、鼠标或右摇杆转动和倾斜、滚轮缩放。再按 M 返回车辆。地图键会打开最后使用的样式。",
   "settings.item.mapStyle.name": "地图样式",
-  "settings.item.mapillaryAccess.credit": "交通标志数据由 Mapillary 提供",
+  "settings.item.mapillaryAccess.credit": "数据由 Mapillary 提供",
   "settings.item.mapillaryAccess.desc": "在波兰可选用此功能。保存令牌后，服务器可为此配置文件向 Mapillary 请求周边地图数据。",
   "settings.item.mapillaryAccess.disable": "禁用 Mapillary",
   "settings.item.mapillaryAccess.failed": "无法保存 Mapillary 设置。",

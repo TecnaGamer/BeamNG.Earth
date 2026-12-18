@@ -847,7 +847,7 @@
   "settings.item.mapPause.name": "マップを開いたときに一時停止",
   "settings.item.mapStyle.desc": "Mキーやポーズメニューの「マップ」で開く表示。2D は平面の世界地図。実験的な3Dではカメラが車から上昇し、WASD または左スティックで移動、マウスまたは右スティックで回転・傾斜、ホイールでズームできます。Mキーで車へ戻ります。マップキーは最後に選んだ表示を開きます。",
   "settings.item.mapStyle.name": "マップ表示",
-  "settings.item.mapillaryAccess.credit": "道路標識データ提供元 Mapillary",
+  "settings.item.mapillaryAccess.credit": "データ提供元 Mapillary",
   "settings.item.mapillaryAccess.desc": "ポーランドでの任意設定です。トークンを保存すると、このプロフィールでサーバーが Mapillary から周辺の地図データを取得できるようになります。",
   "settings.item.mapillaryAccess.disable": "Mapillary を無効にする",
   "settings.item.mapillaryAccess.failed": "Mapillary の設定を保存できませんでした。",

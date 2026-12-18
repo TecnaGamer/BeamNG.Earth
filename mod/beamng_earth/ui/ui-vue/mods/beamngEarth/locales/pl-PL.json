@@ -856,7 +856,7 @@
   "settings.item.mapPause.name": "Wstrzymuj grę przy otwartej mapie",
   "settings.item.mapStyle.desc": "Wybiera widok otwierany klawiszem M oraz przez pozycję „Mapa” w menu pauzy.",
   "settings.item.mapStyle.name": "Widok mapy",
-  "settings.item.mapillaryAccess.credit": "Dane o znakach drogowych z Mapillary",
+  "settings.item.mapillaryAccess.credit": "Dane z Mapillary",
   "settings.item.mapillaryAccess.desc": "Opcja dla Polski. Po zapisaniu tokenu serwer może pobierać z Mapillary dane mapy okolicy dla tego profilu.",
   "settings.item.mapillaryAccess.disable": "Wyłącz Mapillary",
   "settings.item.mapillaryAccess.failed": "Nie udało się zapisać ustawienia Mapillary.",

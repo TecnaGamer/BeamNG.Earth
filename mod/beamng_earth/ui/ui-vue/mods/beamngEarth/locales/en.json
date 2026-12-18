@@ -850,7 +850,7 @@
   "settings.item.mapPause.name": "Pause the game while the map is open",
   "settings.item.mapStyle.desc": "What the map key (M) and the pause menu's Map open. 2D: the flat world map. 3D: the camera flies up from your car and you look around the real world like a map app (move with WASD or the left stick, turn and tilt with the mouse or the right stick, zoom with the wheel); the map key again flies back down to the car. The 3D map is experimental. The map key opens the style you switched to last.",
   "settings.item.mapStyle.name": "Map style",
-  "settings.item.mapillaryAccess.credit": "Traffic sign data from Mapillary",
+  "settings.item.mapillaryAccess.credit": "Data from Mapillary",
   "settings.item.mapillaryAccess.desc": "Optional in Poland. Saving a token lets the server request nearby map data from Mapillary for this profile.",
   "settings.item.mapillaryAccess.disable": "Disable Mapillary",
   "settings.item.mapillaryAccess.failed": "Could not save the Mapillary setting.",

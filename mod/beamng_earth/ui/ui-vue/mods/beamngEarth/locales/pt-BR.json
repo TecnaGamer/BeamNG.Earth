@@ -853,7 +853,7 @@
   "settings.item.mapPause.name": "Pausar o jogo ao abrir o mapa",
   "settings.item.mapStyle.desc": "Mapa aberto pela tecla M ou pelo menu de pausa. 2D: mapa-múndi plano. 3D experimental: a câmera sobe do carro. Mova com WASD ou o analógico esquerdo, gire e incline com o mouse ou o analógico direito e ajuste o zoom com a roda. M volta ao carro. Abre o último estilo selecionado.",
   "settings.item.mapStyle.name": "Estilo do mapa",
-  "settings.item.mapillaryAccess.credit": "Dados de placas de trânsito do Mapillary",
+  "settings.item.mapillaryAccess.credit": "Dados do Mapillary",
   "settings.item.mapillaryAccess.desc": "Opcional na Polônia. Salvar um token permite que o servidor solicite ao Mapillary dados do mapa da região para este perfil.",
   "settings.item.mapillaryAccess.disable": "Desativar Mapillary",
   "settings.item.mapillaryAccess.failed": "Não foi possível salvar a configuração do Mapillary.",
