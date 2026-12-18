@@ -24,6 +24,8 @@ def enabled():
 
 
 def _tile(cell):
+    if not enabled():
+        return ()
     import mapbox_vector_tile
     from google.protobuf.message import DecodeError
     url = f"https://tiles.mapillary.com/maps/vtp/mly_map_feature_point/2/{cell.z}/{cell.x}/{cell.y}"
@@ -130,6 +132,8 @@ def _cell_points(cell, fetch_missing):
 
 def observations(extent, *, fetch):
     """Use the latest decoded cells and schedule stale refreshes. fetch also allows cold misses."""
+    if not enabled():
+        return [], True
     south, west, north, east = extent
     positions = set()
     complete = True

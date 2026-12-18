@@ -27,20 +27,33 @@ class MapillaryPolesTest(unittest.TestCase):
             folder = Path(directory) / "settings"
             folder.mkdir()
             path = folder / "beamngearth-mapillary.json"
-            for value, expected in [(None, ""), ("test-client", "test-client"), ("bad token", ""), ("", "")]:
-                if value is not None:
-                    path.write_text(json.dumps({"token": value}))
+            for profile, expected in [(None, ""), ({"token": "test-client"}, ""),
+                                      ({"token": "test-client", "enabled": False}, ""),
+                                      ({"token": "test-client", "enabled": 1}, ""),
+                                      ({"token": "test-client", "enabled": True}, "test-client"),
+                                      ({"token": "bad token", "enabled": True}, ""),
+                                      ({"token": "", "enabled": True}, "")]:
+                if profile is not None:
+                    path.write_text(json.dumps(profile))
                 mapillaryinputs.START_TOKEN = mapillaryinputs.read_profile_token(directory)
                 self.assertEqual(mapillarypoles.token(), expected)
 
-            path.write_text(json.dumps({"token": "test-client"}))
+            path.write_text(json.dumps({"token": "test-client", "enabled": True}))
             mapillaryinputs.START_TOKEN = mapillaryinputs.read_profile_token(directory)
             path.unlink()
             self.assertTrue(mapillarypoles.enabled())  # The running server keeps its choice until restart.
             mapillaryinputs.START_TOKEN = mapillaryinputs.read_profile_token(directory)
             self.assertFalse(mapillarypoles.enabled())
-            path.write_bytes(b'{"token":"test"}' + b" " * (32 * 1024))
+            path.write_bytes(b'{"token":"test","enabled":true}' + b" " * (32 * 1024))
             self.assertEqual(mapillaryinputs.read_profile_token(directory), "")
+
+    def test_disabled_profile_never_schedules_a_download_or_reads_old_points(self):
+        extent = (52.2, 21., 52.2001, 21.0001)
+        with patch.object(mapillaryinputs, "START_TOKEN", ""), mapillarypoles.build_inputs(), \
+                patch.object(mapillarypoles, "_cell_points", side_effect=AssertionError), \
+                patch.object(mapillarypoles.netfetch, "default_fetcher", side_effect=AssertionError):
+            self.assertEqual(mapillarypoles.points(extent), [])
+            self.assertEqual(mapillarypoles._tile(mapcells.cell_of(*extent[:2])), ())
 
     def test_new_workers_use_the_startup_choice(self):
         from concurrent.futures import ProcessPoolExecutor
@@ -50,10 +63,10 @@ class MapillaryPolesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, BNGE_USER_DIR=root):
             path = Path(root, "settings", "beamngearth-mapillary.json")
             path.parent.mkdir()
-            path.write_text(json.dumps({"token": "test-client"}))
+            path.write_text(json.dumps({"token": "test-client", "enabled": True}))
             for initializer, enabled, edited in ((blockworker.init, True, ""), (blockworker.init_late, False, "new")):
                 token = mapillaryinputs.read_profile_token(root)
-                path.write_text(json.dumps({"token": edited}))
+                path.write_text(json.dumps({"token": edited, "enabled": True}))
                 with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"),
                                          initializer=initializer,
                                          initargs=(root, True, False, False, False, False, None, 20, False,
@@ -63,6 +76,7 @@ class MapillaryPolesTest(unittest.TestCase):
     def test_road_content_key_tracks_opt_in_and_the_observations(self):
         import blockworker
         import geotiles
+        import polishpoles
 
         lat, lon = 52.23, 21.01
         tile = geotiles.key(*geotiles.tile_of(lat, lon))
@@ -81,6 +95,17 @@ class MapillaryPolesTest(unittest.TestCase):
             self.assertIsNone(revisit.load(directory, "roadsg", empty))
             self.assertTrue(revisit.store(directory, "roadsg", empty, {"a": b"empty"}))
             observations.return_value = ((lon, lat),)
+            # Even a stale-generation lookup must not replay the old pole policy
+            # with exactly the same observations and survey digest.
+            legacy = "pl-poles-v2-" + polishpoles._signature().rsplit("-", 1)[-1]
+            with patch.object(polishpoles, "_signature", return_value=legacy):
+                with patch.object(revisit, "code_key", return_value="previous-release"):
+                    old = revisit.generation()
+                    self.assertTrue(revisit.store(directory, "roadsg", key(), {"a": b"old policy"}))
+                with revisit.stale([old]):
+                    self.assertTrue(revisit.has(directory, "roadsg", key()))
+            with revisit.stale([old]):
+                self.assertFalse(revisit.has(directory, "roadsg", key()))
             populated = key()
             self.assertIsNone(revisit.load(directory, "roadsg", populated))
             self.assertTrue(revisit.store(directory, "roadsg", populated, {"a": b"populated"}))
@@ -116,6 +141,7 @@ class MapillaryPolesTest(unittest.TestCase):
             path.write_bytes(mapillarypoles.COORD.pack(21.01, 52.23) * 2)
             self.assertIsNone(mapillarypoles._cell_points(cell, False))
 
+    @patch.object(mapillaryinputs, "START_TOKEN", "test-client")
     def test_point_content_is_pinned_for_both_key_and_build(self):
         extent = (52.2, 21.0, 52.2001, 21.0001)
         a, b = (21.00002, 52.20002), (21.00003, 52.20003)
@@ -134,6 +160,7 @@ class MapillaryPolesTest(unittest.TestCase):
             self.assertFalse(read.call_args.args[1])  # A main-process probe does not fill a cold miss.
             self.assertEqual(read.call_count, 3)
 
+    @patch.object(mapillaryinputs, "START_TOKEN", "test-client")
     def test_shared_disk_probe_and_expiry(self):
         extent = (52.2, 21.0, 52.2001, 21.0001)
         cell = mapcells.cells_for_bbox(*extent, z=14)[0]
@@ -173,6 +200,7 @@ class MapillaryPolesTest(unittest.TestCase):
             self.assertEqual(download.call_count, 3)
 
 
+    @patch.object(mapillaryinputs, "START_TOKEN", "test-client")
     def test_offline_tile_is_cacheable_and_live_points_recover(self):
         extent = (52.2, 21., 52.2001, 21.0001)
         release = threading.Event()

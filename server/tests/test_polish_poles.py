@@ -116,6 +116,89 @@ class PolishPolesTest(unittest.TestCase):
         self.assertEqual([r[1:3] for r in props], points)
         self.assertEqual(len(wires), len(powerlines.POLE_ARMS))
 
+    def _line_tiles(self, records, survey=(), exported=(), live=()):
+        """Build both owners with the same OSM ways, BDOT10k points and optional observations."""
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        layer = infrastructure(frame, records)
+        md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": layer}))
+
+        def lonlat(points):
+            return [tuple(frame.enu_to_geodetic(x, y, 0.)[:2][::-1]) for x, y in points]
+
+        def snapshot(points):
+            return np.rint(np.asarray(sorted((lat, lon) for lon, lat in lonlat(points))).reshape(-1, 2)
+                           * 1e7).astype("<i4")
+
+        data = (*polishpoles._data()[:3], snapshot(survey), snapshot(exported))
+        props, wires = [], []
+        with patch.object(polishpoles, "_data", return_value=data), \
+                patch("mapillarypoles.enabled", return_value=bool(live)), \
+                patch("mapillarypoles.points", return_value=lonlat(live)):
+            for tx in range(2):
+                powerlines.tile_lines(frame, tx, 0, md, lambda la, lo: np.zeros_like(la), props, wires)
+        return props, wires
+
+    def test_mapillary_cannot_supply_a_support_or_wire(self):
+        points = [(80., 60.), (320., 60.)]
+        way = line(points, "power_line", voltage="15000")
+        for source in ("live", "exported"):
+            with self.subTest(source=source):
+                observations = {source: points + [(140., 160.)]}
+                self.assertEqual(self._line_tiles([], **observations), ([], []))
+                self.assertEqual(self._line_tiles([way], **observations), ([], []))
+                props, wires = self._line_tiles([pole("n1", *points[0]), way], **observations)
+                self.assertEqual([r[1:3] for r in props], [list(points[0])])
+                self.assertEqual(wires, [])
+
+    def test_mapillary_cannot_promote_telecom_or_generic_utility_poles(self):
+        points = [(80., 60.), (320., 60.)]
+        way = line(points, "power_line", voltage="15000")
+        for tags in ({"utility": "telecom"}, {}, {"utility": "power", "disused": "yes"}):
+            with self.subTest(tags=tags):
+                nodes = [(f"n{i}", "utility_pole", [p], tags) for i, p in enumerate(points)]
+                self.assertEqual(self._line_tiles([*nodes, way], live=points), ([], []))
+
+    def test_survey_tie_uses_coordinates_except_for_a_single_confirmation(self):
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        a, b = (21., 52.), (21.1, 52.)
+        with patch.object(polishpoles, "survey_points", return_value=[]):
+            supports = polishpoles.Supports(frame, (52., 21., 52.1, 21.1), [])
+        supports.add(*b, True, True, xy=(4., 0.))
+        supports.add(*a, True, True, xy=(-4., 0.))
+        supports.survey.update((a, b))
+        self.assertEqual(supports._nearest_xy(0., 0., 8., line_vertex=True), a)
+        supports.corroborated.add(b)
+        self.assertEqual(supports._nearest_xy(0., 0., 8.), a)
+        self.assertEqual(supports._nearest_xy(0., 0., 8., line_vertex=True), b)
+        supports.corroborated.add(a)
+        self.assertEqual(supports._nearest_xy(0., 0., 8., line_vertex=True), a)
+
+    def test_mapillary_breaks_only_a_survey_tie_at_an_existing_line_vertex(self):
+        # The BDOT10k points are on opposite sides of the tile edge. Both are 4.00 m
+        # from the line vertex to the nearest cm. The western one is slightly closer.
+        records = [pole("n1", 80., 60.), line([(80., 60.), (254., 60.)], "power_line", voltage="15000")]
+        survey = [(250., 60.), (258., 60.)]
+
+        def connected(survey, **observations):
+            props, wires = self._line_tiles(records, survey, **observations)
+            self.assertEqual(len(wires), len(powerlines.POLE_ARMS))
+            self.assertEqual(len(props), 3)  # The other survey point remains standalone.
+            return sorted(r[1] for r in props if r[0] == powerlines.G_POLE)
+
+        self.assertEqual(connected(survey), [80., 250.])
+        for source in ("live", "exported"):
+            with self.subTest(source=source):
+                observation = {source: [(258.5, 60.)]}
+                self.assertEqual(connected(survey, **observation), [80., 258.])
+                self.assertEqual(connected(survey, **{source: [(260., 60.)]}), [80., 250.])
+                self.assertEqual(connected([(250., 60.), (258.02, 60.)], **observation), [80., 250.])
+                self.assertEqual(connected(survey, **{source: survey[::-1]}), [80., 250.])
+
+        # An explicit OSM pole wins over both nearby survey points and any observation.
+        props, wires = self._line_tiles([*records, pole("n2", 254., 60.)], survey, live=[(258.5, 60.)])
+        self.assertEqual(sorted(r[1] for r in props), [80., 254.])
+        self.assertEqual(len(wires), len(powerlines.POLE_ARMS))
+
     def test_mapped_pole_in_road_is_skipped_with_its_wires(self):
         frame = geodesy.EnuFrame(52.23, 21.01)
         layer = infrastructure(frame, [pole("n1", 10.), pole("n2", 50.), line([[10., 10.], [50., 10.]])])

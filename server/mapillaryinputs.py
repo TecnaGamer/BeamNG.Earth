@@ -18,7 +18,11 @@ def read_profile_token(user):
                 raw = stream.read(_PROFILE_LIMIT + 1)
             if len(raw) > _PROFILE_LIMIT:
                 return ""
-            value = json.loads(raw)["token"]
+            profile = json.loads(raw)
+            # A token saved by an earlier release carries no download consent.
+            if not isinstance(profile, dict) or profile.get("enabled") is not True:
+                return ""
+            value = profile["token"]
             return value if isinstance(value, str) and re.fullmatch(r"[!-~]{1,4096}", value) else ""
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             pass
