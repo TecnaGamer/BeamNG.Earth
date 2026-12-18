@@ -29,7 +29,6 @@ import json
 import multiprocessing
 import os
 import re
-import shutil
 import sys
 import time
 
@@ -119,7 +118,8 @@ def _worker(args):
                 decisions._write(path, rec)
                 row.update(made=True, requests=rz.stats["requests"] - r0, mb=round((rz.stats["bytes"] - b0) / 1e6, 2))
                 # (the cell's partial node reads: a cell built whole needs them no more, as RoadZ.lines removes them)
-                shutil.rmtree(os.path.join(rz.dir, "eptparts", str(key).replace("/", "_")), ignore_errors=True)
+                # (this epoch's only: a release before's interrupted measurement is kept, tq557 Codex r8 P2-1)
+                roadz.drop_ept_parts(rz.dir, key)
             with open(path, "rb") as f:
                 row.update(lidarz.record_info(f.read()))
         except Exception as ex:             # (left out: players read that cell's lidar themselves)

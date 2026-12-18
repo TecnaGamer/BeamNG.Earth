@@ -26,12 +26,20 @@ PRE_ISO_KEYS = {
         "172f385cc4ac43c9960a49004d3c8c6d18a29612",
     ("format_key", "plans", 7, "sig", (14, 1, 2)): "0e17b453a366199ddf29362dbfa8d0361bd5f0dd",
 }
-# e65e78b81's terrain block keys for BlockKeyTest's Build (code id, plans format, env key pinned; namespace ()).
-PRE_ISO_BLOCK = "c293b9fc6f132df0cbb00a79afc36600744673a2c6aa305f2533aaee05d3d261"
-PRE_ISO_CHUNK0 = "922de98dd290fc9378277528f0d96a22f42ec99279c2b4fec62e277ad8771280"
+# e65e78b81's terrain block keys for BlockKeyTest's Build (code id, plans format, env key pinned; namespace (); no
+# photo verdicts: roadsurf.area_tags / cell_tags () and revisit.CACHE_DIR a new folder), computed by e65e78b81's
+# blockcache.py itself in a worktree of that commit with those pins (tq557 Codex r8 P2-2: the constants before were
+# taken with the default cache's verdicts in the key).
+PRE_ISO_BLOCK = "8765ff66906f61dc5c4e4ac0ade34aa525636f2f8340103628d126273db2d261"
+PRE_ISO_CHUNK0 = "82ccf582acd447cc66ebfe8b673714fe90deebf8548a0f2d04443da4ef2c84e5"
 PRE_ISO_LATEST = "01c88f218103c124d85da0ce315adf1ad54bd73305bff7011b6b5093897e8397.latest.json"
-# e65e78b81's mpshare.plans_code({"plans_format": 1, "versions": {"lanes": "l1"}}).
+# The same Build's keys with the salt (ISO_EPOCH 1): exact, so a block or chunk key without `iso` in its base fails.
+ISO1_BLOCK = "2dfa95947f866312c06df305cd361c1d7558fc77dbe04b4e27d7881eff6af62c"
+ISO1_CHUNK0 = "ae525211507bc140c4b50aa37cb73b2dc9a597b82d86ae68b9137d54bdc08fef"
+ISO1_LATEST = "18022f2fd615b30621436625d24be36cf30e89ed41db881ec983cc8da27911ef.latest.json"
+# e65e78b81's mpshare.plans_code({"plans_format": 1, "versions": {"lanes": "l1"}}), and this epoch's.
 PRE_ISO_SHARE_CODE = "5ae290d9af110f1e"
+ISO1_SHARE_CODE = "f9e757b72d29c2af"
 # The products' bytes for PayloadTest's fixed input, taken at e65e78b81 (sha256): unchanged by the salt.
 PAYLOAD = {"z": "e59a2c127e04995e604be25566a2f454c9b81b0471a5dfe6d4edf2548b8e36d9",
            "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
@@ -102,15 +110,21 @@ class BlockKeyTest(unittest.TestCase):
     def build(self):
         import blockcache
         import geodesy
+        import roadsurf
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
+        # (no photo verdicts, pinned: none read from the default cache's either; Codex r8 P2-2)
         with mock.patch.dict(os.environ, dict(_plain_env(), BNGE_BLOCKCACHE="on"), clear=True), \
+                mock.patch.object(revisit, "CACHE_DIR", d), \
+                mock.patch.object(roadsurf, "area_tags", lambda *a: ()), \
+                mock.patch.object(roadsurf, "cell_tags", lambda k: ()), \
                 mock.patch.object(blockcache, "_code_id", lambda: "c0dec0dec0dec0de"), \
                 mock.patch.object(blockcache, "_plans_format", lambda: "pf1"), \
                 mock.patch.object(blockcache, "env_key", lambda: "envk"), \
                 mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
             b = blockcache.Build(d, geodesy.EnuFrame(39.28, -76.59), 13, 0.0, 0.0, 512, 1 / 512, ("s",), None, None,
                                  None)
+            self.addCleanup(revisit.end, b.scope)
             return b, b._latest_path()
 
     def test_block_chunk_and_note_keys_moved(self):
@@ -123,6 +137,9 @@ class BlockKeyTest(unittest.TestCase):
         self.assertNotEqual(b.block_key.hex(), PRE_ISO_BLOCK)
         self.assertNotEqual(b.chunk_keys[ks[0]].hex(), PRE_ISO_CHUNK0, "the chunks the blocks of before kept")
         self.assertNotEqual(os.path.basename(latest), PRE_ISO_LATEST, "the place's note of before")
+        self.assertEqual(b.block_key.hex(), ISO1_BLOCK)
+        self.assertEqual(b.chunk_keys[ks[0]].hex(), ISO1_CHUNK0)
+        self.assertEqual(os.path.basename(latest), ISO1_LATEST)
 
 
 class RunLocalPlansTest(unittest.TestCase):
@@ -147,7 +164,9 @@ class RunLocalPlansTest(unittest.TestCase):
 class ShareCodeTest(unittest.TestCase):
     def test_code_moved(self):
         import mpshare
-        self.assertNotEqual(mpshare.plans_code({"plans_format": 1, "versions": {"lanes": "l1"}}), PRE_ISO_SHARE_CODE)
+        got = mpshare.plans_code({"plans_format": 1, "versions": {"lanes": "l1"}})
+        self.assertNotEqual(got, PRE_ISO_SHARE_CODE)
+        self.assertEqual(got, ISO1_SHARE_CODE)
 
     def test_helper_worker_and_earthd_agree(self):
         """Spawned processes (the helper's pool, earthd's road processes) key and share as this one does."""

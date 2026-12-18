@@ -281,6 +281,26 @@ class _NoProduct(Exception):
     """No CDN answer for a cell whose lidar would have to be read (RoadZ._lidar's cdn_only)."""
 
 
+def ept_parts_dir(root, key):
+    """The folder of cell key's partial EPT node reads of this epoch (revisit.ISO_TAG) under a RoadZ dir root. A cell
+    measured whole removes this folder only: the cell's other folders (a release before's interrupted measurement,
+    another epoch's claims while that release measures the cell) are never deleted (tq557 Codex r8 P2-1)."""
+    import revisit
+    return os.path.join(root, "eptparts", str(key).replace("/", "_"), revisit.ISO_TAG)
+
+
+def drop_ept_parts(root, key):
+    """Cell key's partial node reads of this epoch removed (its whole file written: they have done their job), and the
+    cell's folder too when nothing else is left in it."""
+    import shutil
+    d = ept_parts_dir(root, key)
+    shutil.rmtree(d, ignore_errors=True)
+    try:
+        os.rmdir(os.path.dirname(d))    # (only when empty: another epoch's files keep it)
+    except OSError:
+        pass
+
+
 # A node's read is claimed across the server's processes (xproc: a lock file beside its part file): the main process
 # builds the place's cells ahead (Server.warm_place -> RoadZ.warm) while the block and road-tile processes ask for the
 # same cells, and each downloaded and decoded every node until the cell's file was down. A node another process reads
@@ -1057,9 +1077,7 @@ class RoadZ:
                             staging.replace_cached(tmp, p + ".gaps.json")
                         got.save(p)
                         if src == "lidar":      # (the cell whole on disk: its partial node reads have done their job)
-                            import shutil
-                            shutil.rmtree(os.path.join(self.dir, "eptparts", str(key).replace("/", "_")),
-                                          ignore_errors=True)
+                            drop_ept_parts(self.dir, key)
                     except Exception as e:
                         log.debug("roadz write %s: %s", p, e)
             if short:
@@ -1723,11 +1741,9 @@ class RoadZ:
         if self.dir and key is not None:
             import hashlib
             h = hashlib.sha1(np.round(np.asarray(boxes, np.float64), 1).tobytes()).hexdigest()[:16]
-            import revisit
             # (tq557 iso-F: the points a release before kept were filtered by its boxes (the archive's bridge ranges
-            # among them): under the salt's folder inside the cell's, which the cell's whole file still removes)
-            part_dir = os.path.join(self.dir, "eptparts", str(key).replace("/", "_"), revisit.ISO_TAG,
-                                    name.replace("/", "_"), h)
+            # among them): under the salt's folder inside the cell's, the one folder the cell's whole file removes)
+            part_dir = os.path.join(ept_parts_dir(self.dir, key), name.replace("/", "_"), h)
 
         final = self._path("lidar", key) if key is not None else None
         if final and os.path.exists(final):

@@ -339,6 +339,45 @@ class HubTest(unittest.TestCase):
                     self.assertEqual(plan_store(d, run="other")._kept(cell).read(), stale)
                     self.assertEqual(b.stats["kept"], 1)
 
+    def test_restart_after_the_epoch_moved(self):
+        """tq557 Codex r8 P3: a receiver that imported a plan in a release before (the epoch before: ISO_EPOCH 0 here,
+        every key and the sharing code read it at call time) and kept an upload marker for it restarts on this release:
+        the plan it imported is neither read locally nor sent from the surviving marker; nothing is deleted."""
+        import decisions
+        cell = (14, 4824, 6159)
+        d = self.dirs[1]
+        env = {k: v for k, v in os.environ.items() if k not in (decisions.ENV, revisit.NS_ENV)}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.addCleanup(revisit._NS_MEMO.clear)
+            revisit._NS_MEMO.clear()
+            stale = self.build(0, cell)
+            with mock.patch.object(revisit, "ISO_EPOCH", 0), mock.patch.object(revisit, "ISO_TAG", "iso0"):
+                b = self.hubs[1] = mpshare.Hub(self.wire[1].append, d, lambda: plan_store(d))
+                self.assertTrue(b.hello())
+                old_code = b.code
+                self._old_store(cell, stale, old_code)
+                b.prefetch(*__import__("mapcells").CellKey(*cell).center())
+                self.flush(1)
+                self.assertEqual(plan_store(d)._kept(cell).read(), stale, "(imported in the release before)")
+                files = {os.path.join(r, f) for r, _, fs in os.walk(d) for f in fs}
+                out = mpshare.out_dir(d, revisit.namespace(d))
+                os.makedirs(out, exist_ok=True)
+                marker = os.path.join(out, "plans_w1s1_%d_%d_%d" % cell)
+                with open(marker, "w"):
+                    pass                    # (its upload marker, left by that session's end)
+                b.close()
+            revisit._NS_MEMO.clear()
+            self.plugin = FakePlugin()
+            again = self.hubs[1] = mpshare.Hub(self.wire[1].append, d, lambda: plan_store(d))
+            self.assertTrue(again.hello())
+            self.assertNotEqual(again.code, old_code, "a new sharing code")
+            self.assertIsNone(plan_store(d)._kept(cell), "the plan imported before: not read")
+            self.assertEqual(again.upload_built(), 0, "the surviving marker sends nothing")
+            self.flush(1)
+            self.assertEqual(self.plugin.store, {}, "nothing uploaded under the new code")
+            self.assertEqual(sorted(f for f in files if not os.path.exists(f) and f != marker), [],
+                             "the plan imported before: not deleted")
+
     def test_prefetch_asks_only_for_what_is_missing_and_not_again_soon(self):
         b = self.hubs[1]
         b.hello()

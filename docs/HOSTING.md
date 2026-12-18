@@ -612,24 +612,29 @@ can compute them once for popular places and publish them (`server/decisions.py`
 `native/earthfast/src/decisions.rs`). The client downloads a block instead of planning it, and plans it itself on any
 miss, version mismatch, bad signature or network error.
 
-**What they serve today (tq557 D3).** Off by default: the public switch (`cdn.decisions_on`) stays off until a broader
-build, and the archive serves little before then. Road plans are never taken from an archive (`decisions.SCOPE`; always
-planned here). A facts item is used only for an "island" cell: every other cell of its ring 1 has the join-free marker
-(no road row, no rail row), which is mostly coasts, lakes and remote valleys, and close to none in towns. A run with
-the archive on keeps its revisit keys (plans, cell facts) in a namespace of its own (`revisit.namespace`, `("dec",
-DEC_EPOCH)`), so its first run rebuilds once; a cache that has had it on (a `decisions/` folder) and is now off uses
-`("decseen", DEC_EPOCH)`, one cold rebuild. A cache that never had it on keeps every key of before: earthd exports the
-namespace to its workers as `BNGE_DEC_NS`, and its value `off` keys the terrain blocks and place notes as unset
-(`blockcache._ENV_UNSET_AT`). `BNGE_DEC_STATS=1` logs the archive's counters (eligible, hits, misses by reason) at each
-process's exit; the builder's client check prints `island: n of m facts items`, the ceiling of the hit rate.
+**What they serve today (tq557 D3, iso-A).** Nothing that reaches a player. The archive is live in shipped builds:
+the public switch file (`cdn.json`) has `decisions.enabled` true (and `request` false), and it is meant to stay on.
+What this release changes is the client: `decisions.SCOPE` is `"none"`, so road plans are never taken from an archive
+and no facts item is used either (none is asked for; each question is counted `ineligible.none`); every plan and fact
+is made here. The "island" scope (a facts item only for a cell whose ring 1 is all join-free marker cells, no road
+row and no rail row: mostly coasts, lakes and remote valleys) stays in the code, reached by tests' override only; the
+builder's client check prints `island: n of m facts items`, the most such a scope could serve. The revisit keys
+(plans, cell facts) still carry a namespace (`revisit.namespace`): `("dec", DEC_EPOCH)` while the switch is on,
+`("decseen", DEC_EPOCH)` on a cache that has had it on (a `decisions/` folder) and is now off, `()` on one that never
+had it; earthd exports it to its workers as `BNGE_DEC_NS` (`off` for `()`, which keys the terrain blocks and place
+notes as unset, `blockcache._ENV_UNSET_AT`). `BNGE_DEC_STATS=1` logs the archive's counters at each process's exit.
 
-**One-time re-plan (tq557 iso-F).** Releases from v1.11.4-beta kept what they made from archive answers under the
-ordinary keys, so one salt, `revisit.ISO_EPOCH` (folder / tag `iso<n>`), moves every store that may hold such a
-product: the revisit keys (format markers end in `:iso<n>`), stale generations, terrain blocks and place notes,
-vegetation cells, RoadZ lidar files (`<dem>/iso<n>/...`), session gap decisions and partial EPT reads, run-local plans
-(`plans/<run>/r10/iso<n>/`) and the BeamMP sharing code (`mpshare.plans_code`). Every player re-plans once; nothing
-is deleted. A BeamMP server running the share helper (`server/sharehelper.py`) must run the same release's helper as
-its players, or its stored plans match no one. Bumping `ISO_EPOCH` is another one-time re-plan for everyone.
+**One-time re-plan (tq557 iso-F).** Releases from v1.11.4-beta took archive answers and kept what they made from
+them under the ordinary keys, so one salt, `revisit.ISO_EPOCH` (folder / tag `iso<n>`), moves every store that may
+hold such a product, and this release ignores every entry written before it: the revisit keys (format markers end in
+`:iso<n>`), stale generations, terrain blocks and place notes, vegetation cells, RoadZ lidar files
+(`<dem>/iso<n>/...`), session gap decisions and partial EPT reads (`eptparts/<cell>/iso<n>/`: a cell measured whole
+removes only that folder, never a release before's partial reads), run-local plans (`plans/<run>/r10/iso<n>/`) and
+the BeamMP sharing code (`mpshare.plans_code`). Nothing is deleted; old entries age out. What a player should notice
+is the one re-plan of each place visited before (a slower first revisit) and BeamMP plan sharing starting over: plans
+a receiver imported before and upload markers left from before match no new request, and a BeamMP server running the
+share helper (`server/sharehelper.py`) must run the same release's helper as its players, or its stored plans match
+no one. Bumping `ISO_EPOCH` is another one-time re-plan for everyone.
 
 **Layout** (under `BNGE_DECISIONS_URL`, by default `https://tiles.tgforever.net/dec`):
 

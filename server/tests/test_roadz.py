@@ -15,6 +15,7 @@ import grading  # noqa: E402
 import mapcells  # noqa: E402
 import roads  # noqa: E402
 import roadz  # noqa: E402
+import revisit  # noqa: E402
 from test_approaches import overpass, flat_elev, FLAT  # noqa: E402
 from test_roads import FRAME  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
@@ -350,6 +351,42 @@ class PartsTest(unittest.TestCase):
                 roadz.LIDAR_FETCH_THREADS = old
             self.assertEqual(len(got), 0)
             self.assertEqual(got.gaps, [])
+
+    def test_a_cell_built_whole_removes_only_this_epochs_parts(self):
+        """tq557 Codex r8 P2-1: a cell measured whole removes its partial node reads of this epoch (eptparts/<cell>/
+        iso1/...) only: a release before's interrupted measurement (eptparts/<cell>/USGS_X/...) and another epoch's
+        claims stay where they are (no deletion of old files; another release may be measuring the cell)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            rz = roadz.RoadZ(d, None)
+            key = mapcells.CellKey(14, 4683, 6266)
+            cell = os.path.join(d, "roadz", f"v{roadz.VERSION}", "eptparts", str(key).replace("/", "_"))
+            old = os.path.join(cell, "USGS_X", "0123456789abcdef", "0-0-0-0.npz")      # (pre-epoch layout)
+            other = os.path.join(cell, "iso0", "USGS_X", "0123456789abcdef", "1-0-0-0.npz.lock")
+            for f in (old, other):
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                with open(f, "wb") as fh:
+                    fh.write(b"old")
+            rz._fetch = lambda url, headers=None, lane=None: las_bytes([(100, 200, 550, 2)])
+            read = []
+
+            def lidar(k):
+                read.append(rz._read("USGS_X", ["0-0-0-0", "1-0-0-0"], [(1000.0, 2000.0, 1060.0, 2010.0)], k))
+                self.assertTrue(self._parts(d, k), "(this epoch's parts written by the read)")
+                return roadz.Lines.build([], corrected=True)
+            rz._lidar = lidar
+            roadz.LIDAR_FETCH_THREADS, keep = 1, roadz.LIDAR_FETCH_THREADS
+            try:
+                rz.lines("lidar", key)
+            finally:
+                roadz.LIDAR_FETCH_THREADS = keep
+            self.assertTrue(read)
+            self.assertTrue(os.path.exists(rz._path("lidar", key)), "(the cell written whole)")
+            self.assertEqual(self._parts(d, key), [], "this epoch's parts removed")
+            self.assertFalse(os.path.exists(os.path.join(cell, revisit.ISO_TAG)))
+            with open(old, "rb") as fh:
+                self.assertEqual(fh.read(), b"old", "a release before's partial measurement kept")
+            self.assertTrue(os.path.exists(other), "another epoch's claim kept")
 
 class FakeDem:
     def __init__(self, z):
