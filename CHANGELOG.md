@@ -5,7 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Changed
-- Shared road plans are more likely to be used near coasts and lakes (the shared plan archive now covers cells that have no mapped ways; this ships only with the next archive update, and has not been checked on a full first visit in a game).
+- The shared road decision archive should now be stricter about what it uses: road plans are always made on your computer, and shared road facts would only be used for cells with no mapped roads or rails next to them (mostly coasts and remote areas). The archive stays off by default and should serve little until a broader build, so no change is expected in the game; not yet checked on a full first visit in a game.
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
 ## 1.11.4 beta (2026-12-16)

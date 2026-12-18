@@ -209,8 +209,9 @@ ENV_INVENTORY = {
     "BNGE_EMERGENCY_TRIM": (ROUTE, "earthd: memory trimmed at an emergency"),
     "BNGE_FACTS_LOG": (ROUTE, "roads: a log line per cell's facts"),
     "BNGE_DEC_STATS": (ROUTE, "decisions (tq557 D3 S10): the archive's counters in the log at exit; records only"),
-    "BNGE_DEC_NS": (KEYED, "revisit (tq557 D3 S7): earthd's archive namespace handed to its workers (\"off\" in an "
-                           "archive-off run): keyed as it is today, the block cache's env_key holds it"),
+    "BNGE_DEC_NS": (KEYED, "revisit (tq557 D3 S7): earthd's archive namespace handed to its workers; keyed but "
+                           "\"off\" keys as unset (blockcache._ENV_UNSET_AT): archive-off keys stay db446ba51's, "
+                           "\"dec:N\" / \"decseen:N\" keep keys of their own (DecNamespaceEnvKeyTest)"),
     "BNGE_FARTRACE": (ROUTE, "blockworker: a trace"),
     "BNGE_FAST_BASE_V": (ROUTE, "earthd: the fast base speed for scheduling (A/B)"),
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),
@@ -669,6 +670,62 @@ class DemLedgerKeyTest(unittest.TestCase):
                 self.assertEqual(blockcache.env_key(), unset, value)
                 self.assertNotIn(demledger.ENV, repr(blockcache.env_key()))
         self.assertIn(demledger.ENV, blockcache._ENV_IGNORED)
+
+
+class DecNamespaceEnvKeyTest(unittest.TestCase):
+    """tq557 D3-5: earthd exports BNGE_DEC_NS in every run since D3-1; "off" (archive off, a cache that never had it
+    on: every default player) keys as unset, so their block keys and place notes are db446ba51's byte for byte;
+    "dec:1" (archive on) and "decseen:1" (archive off on a cache that had it on) move them, as the revisit keys move."""
+
+    # blockcache.env_key() of db446ba51 (D1 fix, before D3), run in a scratch copy for each environment below
+    GOLDEN_446 = (
+        ({}, ()),
+        ({"BNGE_DECISIONS": "off"}, (("BNGE_DECISIONS", "off"),)),
+        ({"BNGE_DECISIONS": "off", "BNGE_ROADS_IN_GROUND": "1", "BNGE_SERVER_ENV": "BNGE_X=1"},
+         (("BNGE_DECISIONS", "off"), ("BNGE_ROADS_IN_GROUND", "1"), ("BNGE_SERVER_ENV", "BNGE_X=1"))),
+    )
+
+    def _clean(self):
+        return {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+
+    def test_archive_off_keys_are_db446ba51s(self):
+        import blockcache
+        for env, want in self.GOLDEN_446:
+            for ns in ("off", " off ", None):
+                extra = {} if ns is None else {revisit.NS_ENV: ns}
+                with self.subTest(env=env, ns=ns), mock.patch.dict(os.environ, dict(self._clean(), **env, **extra),
+                                                                   clear=True):
+                    self.assertEqual(blockcache.env_key(), want)
+                    self.assertEqual(revisit._ns_parse(ns or "off"), (), "\"off\" is the plain namespace")
+
+    def test_earthds_export_keys_as_unset_when_off(self):
+        """earthd's own export (namespace_value of the namespace it decides) on a cache without decisions/."""
+        import blockcache
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, dict(self._clean(), BNGE_DECISIONS="off"), clear=True):
+            unset = blockcache.env_key()
+            revisit._NS_MEMO.clear()
+            try:
+                os.environ[revisit.NS_ENV] = revisit.namespace_value(revisit.namespace(d))
+            finally:
+                revisit._NS_MEMO.clear()
+            self.assertEqual(os.environ[revisit.NS_ENV], "off")
+            self.assertEqual(blockcache.env_key(), unset)
+
+    def test_archive_on_and_seen_keep_keys_of_their_own(self):
+        import blockcache
+        with mock.patch.dict(os.environ, dict(self._clean(), BNGE_DECISIONS="off"), clear=True):
+            seen = {blockcache.env_key()}
+            for ns in (("dec", revisit.DEC_EPOCH), ("decseen", revisit.DEC_EPOCH), ("dec", revisit.DEC_EPOCH + 1)):
+                v = revisit.namespace_value(ns)
+                with self.subTest(ns=v), mock.patch.dict(os.environ, {revisit.NS_ENV: v}):
+                    k = blockcache.env_key()
+                    self.assertIn((revisit.NS_ENV, v), k)
+                    self.assertNotIn(k, seen)
+                    seen.add(k)
+        self.assertNotIn(revisit.NS_ENV, blockcache._ENV_IGNORED, "keyed, but \"off\" as unset")
+        self.assertEqual(blockcache._ENV_UNSET_AT, {revisit.NS_ENV: revisit.namespace_value(())})
 
 
 class ElevationKeyTest(unittest.TestCase):

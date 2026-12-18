@@ -612,6 +612,17 @@ can compute them once for popular places and publish them (`server/decisions.py`
 `native/earthfast/src/decisions.rs`). The client downloads a block instead of planning it, and plans it itself on any
 miss, version mismatch, bad signature or network error.
 
+**What they serve today (tq557 D3).** Off by default: the public switch (`cdn.decisions_on`) stays off until a broader
+build, and the archive serves little before then. Road plans are never taken from an archive (`decisions.SCOPE`; always
+planned here). A facts item is used only for an "island" cell: every other cell of its ring 1 has the join-free marker
+(no road row, no rail row), which is mostly coasts, lakes and remote valleys, and close to none in towns. A run with
+the archive on keeps its revisit keys (plans, cell facts) in a namespace of its own (`revisit.namespace`, `("dec",
+DEC_EPOCH)`), so its first run rebuilds once; a cache that has had it on (a `decisions/` folder) and is now off uses
+`("decseen", DEC_EPOCH)`, one cold rebuild. A cache that never had it on keeps every key of before: earthd exports the
+namespace to its workers as `BNGE_DEC_NS`, and its value `off` keys the terrain blocks and place notes as unset
+(`blockcache._ENV_UNSET_AT`). `BNGE_DEC_STATS=1` logs the archive's counters (eligible, hits, misses by reason) at each
+process's exit; the builder's client check prints `island: n of m facts items`, the ceiling of the hit rate.
+
 **Layout** (under `BNGE_DECISIONS_URL`, by default `https://tiles.tgforever.net/dec`):
 
 ```

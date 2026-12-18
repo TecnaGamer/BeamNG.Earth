@@ -177,6 +177,13 @@ _ENV_IGNORED = frozenset({
     # (tq557 D3 S10: the decision archive's counters as a log line at exit; records only)
     "BNGE_DEC_STATS",
 })
+# Keyed except at the value that keys as unset: (name, that value). BNGE_DEC_NS (tq557 D3 S7, revisit.NS_ENV) is earthd's
+# revisit namespace for its workers, set in every run: "off" (an archive-off run on a cache that never had the archive
+# on) is the keys of before D3, so it keys as unset and every archive-off player's block keys and place notes stay
+# db446ba51's; "dec:N" (archive on; BNGE_DECISIONS=on keys it too, this also follows a DEC_EPOCH) and "decseen:N"
+# (archive off on a cache that had it on, whose blocks of before D3 may stand on archive answers) keep keys of their
+# own, as the revisit keys do
+_ENV_UNSET_AT = {"BNGE_DEC_NS": "off"}
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",
                                 # (xproc: where lock files go, never what is made; earthd sets the last two itself)
@@ -226,6 +233,8 @@ def env_key():
     out = []
     for k, v in os.environ.items():
         if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k in _ENV_UNSET_AT and v.strip() == _ENV_UNSET_AT[k]:    # (revisit._ns_parse's reading of "off")
+                continue
             if k == "BNGE_SERVER_ENV":
                 v = jobtrace.strip_server_env(v)
                 if v is not None:
