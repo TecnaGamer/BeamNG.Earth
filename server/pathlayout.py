@@ -118,18 +118,28 @@ def keep_outside(points, blockers, radii=None):
 
 def parts(frame, box, cells, urban=None, widths=None, quick=False):
     """Ground paths near a square, with accepted runs measured from the original path origin."""
+    x0, y0, x1, y1 = box
+    nearby = []
+    for f in cells:
+        if f is None or not len(f) or "class" not in f.attrs:
+            continue
+        boxes = f.boxes(frame)
+        indices = np.flatnonzero((boxes[:, 0] <= x1 + roads.NEAR_M) & (boxes[:, 2] >= x0 - roads.NEAR_M)
+                                 & (boxes[:, 1] <= y1 + roads.NEAR_M) & (boxes[:, 3] >= y0 - roads.NEAR_M))
+        if len(indices):
+            nearby.append((f, indices))
+    # No class accepted by profile() in reach means no verges to build. Keep all
+    # nearby streets, including those from cells preceding the first path.
+    if all(WIDTH.keys().isdisjoint(f.attrs["class"][indices].tolist()) for f, indices in nearby):
+        return []
+
     parts_of = roads.quick_ground_parts if quick else roads.ground_parts
     candidates, segments, half = [], [], []
     seen = set()
     placement = roads.placement_context(cells, urban, widths)
-    x0, y0, x1, y1 = box
-    for f in cells:
-        if f is None or not len(f) or "class" not in f.attrs:
-            continue
+    for f, indices in nearby:
         specs = roads.road_specs(f, urban, widths)
-        boxes = f.boxes(frame)
-        for i in np.flatnonzero((boxes[:, 0] <= x1 + roads.NEAR_M) & (boxes[:, 2] >= x0 - roads.NEAR_M)
-                                & (boxes[:, 1] <= y1 + roads.NEAR_M) & (boxes[:, 3] >= y0 - roads.NEAR_M)):
+        for i in indices:
             fid = str(f.ids[i])
             if fid in seen or ("subtype" in f.attrs and f.attrs["subtype"][i] != "road"):
                 continue

@@ -50,6 +50,27 @@ class StandalonePathsTest(unittest.TestCase):
     def parts(self, *cells):
         return paths.parts(FRAME, (-10, -10, 110, 110), cells)
 
+    def test_no_nearby_path_skips_road_geometry(self):
+        streets = features([[(0, 0), (50, 0)]], ["residential"])
+        distant = features([[(0, 300), (50, 300)]], ["footway"], ids=["far"])
+        with patch.object(roads, "placement_context") as placement, patch.object(roads, "road_specs") as specs:
+            for quick in (False, True):
+                self.assertEqual(paths.parts(FRAME, (0, 0, 100, 100), [None, streets, distant], quick=quick), [])
+            placement.assert_not_called()
+            specs.assert_not_called()
+
+    def test_path_at_margin_keeps_preceding_cell_verges(self):
+        # Candidates may start exactly at the outer edge of the search area.
+        path = features([[(0, 130), (50, 130)]], ["footway"], ids=["path"])
+        edge = path.boxes(FRAME)[0, 1]
+        street = features([[(0, 126), (50, 126)]], ["residential"])
+        for quick in (False, True):
+            box = (0., 0., 100., edge - roads.NEAR_M)
+            lone = paths.parts(FRAME, box, [None, path, path], quick=quick)
+            self.assertEqual([p[0] for p in lone], ["path"])
+            self.assertEqual(lone[0][1].tobytes(), path.xy_in(FRAME).tobytes())
+            self.assertFalse(paths.parts(FRAME, box, [street, path], quick=quick))
+
     def test_verge_batches_preserve_long_path_gaps(self):
         # Cross both batch limits: 40 street segments and 2,500 one-metre path steps.
         x = 25. + np.arange(40) * 60.
@@ -311,6 +332,19 @@ class StandalonePathsTest(unittest.TestCase):
                 row(furniture.G_LAMP, 10., 0., height=9.)]
         self.assertEqual(paths.clear_props(rows, blockers), rows[5:])
         self.assertEqual(paths.clear_props(rows, []), rows)
+
+    def test_mixed_footprints_share_one_path_scan_and_keep_input_order(self):
+        blockers = [(np.array([[0., 0.], [20., 0.]]), 2.)]
+        # Exact contact, one float either side and positions rounding to the same centimetre.
+        edge = 2. + pathfootprints.radii("postbox_eu", [1.6])[0]
+        rows = [[kind, 10., y, 0., 0., 1., 1.6, .5]
+                for y in (2., 2.00001, np.nextafter(edge, 0.), edge, np.nextafter(edge, np.inf), 4., 25.)
+                for kind in ("postbox_eu", furniture.G_STREET_TREE, "shrub", furniture.G_BIN, furniture.G_LAMP)]
+        expected = [row for row in rows if paths.clear_props([row], blockers)]
+        with patch.object(pathlayout, "keep_outside", wraps=pathlayout.keep_outside) as scan:
+            kept = paths.clear_props(rows, blockers)
+            self.assertEqual([id(row) for row in kept], [id(row) for row in expected])
+            self.assertEqual(scan.call_count, 1)
 
     def test_both_tile_builders_reject_late_props_on_every_path_class(self):
         import blockworker

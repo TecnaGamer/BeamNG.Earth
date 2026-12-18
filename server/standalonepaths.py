@@ -24,17 +24,25 @@ def clear_props(rows, blockers):
     for i, row in enumerate(rows):
         if row[0] in pathfootprints.CATALOG or row[0] in boxed or row[0] == furniture.G_STREET_TREE:
             candidates.setdefault(row[0], []).append(i)
+    if not candidates:
+        return rows
     keep = np.ones(len(rows), bool)
     clearance = None
+    round_indices, radii = [], []
     for group, indices in candidates.items():
         if group in boxed:
             if clearance is None:
                 clearance = furniture.RoadClearance([(half, line) for line, half in blockers])
             keep[indices] = [clearance.clear(rows[i], margin=0.0) for i in indices]
         else:
-            radii = (0.0 if group == furniture.G_STREET_TREE else
-                     pathfootprints.radii(group, [rows[i][6] for i in indices], 0.))
-            keep[indices] = pathlayout.keep_outside([rows[i][1:3] for i in indices], blockers, radii)
+            round_indices.extend(indices)
+            radii.append(np.zeros(len(indices)) if group == furniture.G_STREET_TREE else
+                         pathfootprints.radii(group, [rows[i][6] for i in indices], 0.))
+    if round_indices:
+        # All circular footprints share one path scan. Scatter the mask back into row order.
+        points = [rows[i][1:3] for i in round_indices]
+        sizes = radii[0] if len(radii) == 1 else np.concatenate(radii)
+        keep[round_indices] = pathlayout.keep_outside(points, blockers, sizes)
     return [row for row, ok in zip(rows, keep) if ok]
 
 
