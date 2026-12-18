@@ -535,10 +535,12 @@ class PlanCache:
                 import revisit
                 revisit.store(self.persist[0], "plans", self._revisit_key(key), {"plans.npz": data},
                               where=self._where(key), code=revisit.format_marker("plans", plans_format()))
-                if shared and revisit.namespace() == ():
-                    import mpshare      # (a BeamMP session shares them: the hub sends them to the server; not an
-                    mpshare.note_built(self.persist[0], self.signature, key)    # archive-on run's, tq557 D3 S7,
-                    # nor a decseen run's: its hub sends none (mpshare.upload_built), so no marker left to pile up)
+                ns = revisit.namespace()
+                if shared and ns[:1] != ("dec",):
+                    import mpshare      # (a BeamMP session shares them: the hub sends them to the server; a () run's
+                    # and a decseen run's each in its namespace's queue, tq557 iso-D, Codex r6 P2-2; never an
+                    # archive-on run's, tq557 D3 S7: nor has it a queue, mpshare.out_dir)
+                    mpshare.note_built(self.persist[0], self.signature, key, ns)
         except (OSError, ValueError, TypeError):
             return False
         with self._lock:

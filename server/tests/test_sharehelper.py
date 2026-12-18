@@ -56,6 +56,19 @@ class WantedTest(unittest.TestCase):
                          "another code's miss: not ours")
 
 
+class CodeTest(unittest.TestCase):
+    def test_helper_stores_under_the_players_sharing_code(self):
+        """tq557 iso-D (Codex r6 P1-1): the helper's items are keyed by the code a hub says (mpshare.plans_code, the
+        sharing epoch's), never the bare expect code of the releases before the isolation boundary."""
+        import inspect
+        src = inspect.getsource(sharehelper.run)
+        self.assertIn("mpshare.plans_code(pc._bake_expect())", src)
+        self.assertNotIn("expect_code", src)
+        expect = {"plans_format": 1, "versions": {"lanes": "l1"}}
+        self.assertNotEqual(mpshare.plans_code(expect), mpshare.expect_code(expect))
+        self.assertRegex(mpshare.plans_code(expect), r"^[0-9a-f]{16}$", "16 hex: the plugin's hex(c, 16) check")
+
+
 class StoreTest(unittest.TestCase):
     def test_store_file_as_the_plugin_serves_it(self):
         d = tempfile.mkdtemp()

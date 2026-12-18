@@ -240,7 +240,7 @@ def run(a):
         pc = plancache.PlanCache(os.path.join(a.cache, "plans", os.environ.get(plancache.RUN_ENV) or "helper"), sig,
                                  versions=versions)
         pc.persist = (a.cache, (plancache.FRAMES, sig, versions))
-        code = mpshare.expect_code(pc._bake_expect())
+        code = mpshare.plans_code(pc._bake_expect())   # (the players' sharing code, tq557 iso-D)
 
         def have(cell, code=code, sig=sig):
             key = f"plans/{sig}/{cell[0]}_{cell[1]}_{cell[2]}"

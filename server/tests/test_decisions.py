@@ -1735,6 +1735,37 @@ class VerifyIdentityTest(unittest.TestCase):
             self.facts_of(NEXT, st)
         self.assertIn("unidentified", str(cm.exception))
 
+    def test_verify_gens_evicted_changed_content_fails(self):
+        """tq557 iso-D (Codex r6 test gap): an identity dropped past GENS_MAX takes its decoded answer with it; the
+        cell's content is then replaced. The walk's next lookup reads the NEW content and identifies it (not the old
+        identity carried over): it differs from what the walk saw, so it fails. A new walk (a fresh verifying Store)
+        identifies the new content and does not fail: the archived facts were made from the old content, so its
+        dependency no longer matches them, a plain miss (as a player's)."""
+        import mapcells
+        import railtags
+        st = self.verifying()
+        self.assertEqual(self.facts_of(CELL, st), self.data)
+        before = st.verified()[("lanes", CELL)]
+        self.assertIsNotNone(before)
+        k = ("cip", str(mapcells.CellKey(*CELL)))
+        far = mapcells.CellKey(*FAR)
+        self.cip[str(far)] = railtags_cell_slice(far, [])
+        with mock.patch.object(railtags, "GENS_MAX", 1):
+            self.assertIsNotNone(self.lt.of_cell_route(far)[0])
+            self.assertNotIn(k, self.lt._gens, "CELL's identity dropped")
+            self.assertNotIn(k, self.lt.shards, "and its answer with it")
+            self.cip[str(mapcells.CellKey(*CELL))] = railtags.cell_slice(
+                lane_shard(lanes_101="3"), mapcells.CellKey(*CELL), self.ids[CELL])     # (replaced meanwhile)
+            with self.assertRaises(decisions.IdentityChanged) as cm:
+                self.facts_of(NEXT, st)
+            self.assertIn("lanes", str(cm.exception))
+        self.assertIn(k, self.lt._gens, "the new content identified")
+        fresh = decisions.Store(os.path.join(self.dir, "cc2"), sources={"rails": None, "lanes": self.lt}, verify=True)
+        self.assertIsNone(self.facts_of(CELL, fresh), "a new walk: no failure; the old content's facts not given")
+        after = fresh.verified()[("lanes", CELL)]
+        self.assertIsNotNone(after)
+        self.assertNotEqual(after, before, "the new content's identity, not the old one")
+
     def test_verify_fetch_false_fails(self):
         """A verifying Store never digests a memory-only (fetch=False) answer it did not verify."""
         st = self.verifying()
