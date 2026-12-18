@@ -508,41 +508,39 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
     Ok(PyArray1::from_vec(py, out))
 }
 
-/// (M3) A bridge chain's lifts onto its abutments' ground (native/roadsys endmatch.rs): parts [(points (n, 2), heights
-/// (n,))], ends [(ground just past its first end, past its last end)] (NaN: not read) -> the lift per part vertex.
+/// Deck corrections and approach ramps must come from the same constrained match. limits holds class
+/// defaults (grade, m/s); kmh is the posted limit per deck, zero where the map has none.
 #[pyfunction]
-#[pyo3(signature = (parts, ends, lift_max, drop_max = None, holds = None))]
+#[pyo3(signature = (parts, ends, holds, runs, limits, prm, kmh=None))]
 pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, f64>)>,
-                              ends: Vec<(f64, f64)>, lift_max: f64, drop_max: Option<f64>, holds: Option<Vec<Vec<f64>>>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
-    if ends.len() != parts.len() { return Err(PyValueError::new_err("roadsys_end_lifts: one ends pair per part")); }
-    let mut pp = Vec::with_capacity(parts.len());
-    for (p, z) in &parts {
-        let (p, z) = (p.as_array(), z.as_slice()?);
-        if p.ncols() != 2 || p.nrows() != z.len() { return Err(PyValueError::new_err("roadsys_end_lifts: inconsistent part")); }
-        pp.push(((0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect::<Vec<_>>(), z.to_vec()));
+                             ends: Vec<(f64, f64)>, holds: Vec<Vec<f64>>, runs: Vec<(f64, f64)>,
+                             mut limits: Vec<(f64, f64)>, prm: (f64, f64, f64), kmh: Option<Vec<f64>>)
+                             -> PyResult<(Vec<Bound<'py, PyArray1<f64>>>, Vec<[f64; 4]>, f64)> {
+    if [ends.len(), holds.len(), runs.len(), limits.len()].iter().any(|&n| n != parts.len()) {
+        return Err(PyValueError::new_err("roadsys_end_lifts: one ends pair, holds, runs and limits per part"));
     }
-    let got = roadsys::endmatch::lifts_held(&pp, &ends, lift_max, drop_max.unwrap_or(0.0), &holds.unwrap_or_else(|| vec![Vec::new(); pp.len()]));
-    Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
-}
-
-/// (643, M5 round 8) The ends a short chain keeps at its profile's heights (native/roadsys endmatch.rs kept_ends): parts
-/// [(points (n, 2), heights (n,))], ends [(ground past its first end, past its last end)], runs [(m its approach is free
-/// there, ...)] (NaN: not read), grades, speeds (m/s; per part: its class's), prm (short_m, dz_m, ramp_min_m, clear_m, ride_a) -> per part
-/// (ramp m at its first end, the lift still made there, ramp m at its last end, lift there), NaN where not kept.
-#[pyfunction]
-pub fn roadsys_kept_ends(parts: Vec<(PyReadonlyArray2<'_, f64>, PyReadonlyArray1<'_, f64>)>, ends: Vec<(f64, f64)>,
-                         runs: Vec<(f64, f64)>, grades: Vec<f64>, speeds: Vec<f64>, prm: (f64, f64, f64, f64, f64)) -> PyResult<Vec<(f64, f64, f64, f64)>> {
-    if ends.len() != parts.len() || runs.len() != parts.len() || grades.len() != parts.len() || speeds.len() != parts.len() {
-        return Err(PyValueError::new_err("roadsys_kept_ends: one ends pair, run pair, grade and speed per part"));
+    if let Some(kmh) = kmh {
+        if kmh.len() != limits.len() {
+            return Err(PyValueError::new_err("roadsys_end_lifts: one speed per part"));
+        }
+        for ((grade, speed), posted) in limits.iter_mut().zip(kmh) {
+            if posted.is_finite() && posted > 0.0 {
+                *grade = roadsys::prof::grade_for_speed(*grade, posted);
+                *speed = (posted / 3.6).max(5.0);
+            }
+        }
     }
     let mut pp = Vec::with_capacity(parts.len());
     for (p, z) in &parts {
         let (p, z) = (p.as_array(), z.as_slice()?);
-        if p.ncols() != 2 || p.nrows() != z.len() { return Err(PyValueError::new_err("roadsys_kept_ends: inconsistent part")); }
+        if p.ncols() != 2 || p.nrows() < 2 || p.nrows() != z.len() {
+            return Err(PyValueError::new_err("roadsys_end_lifts: inconsistent part"));
+        }
         pp.push(((0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect::<Vec<_>>(), z.to_vec()));
     }
-    let k = roadsys::endmatch::KeepPrm { short_m: prm.0, dz_m: prm.1, ramp_min_m: prm.2, clear_m: prm.3, ride_a: prm.4 };
-    Ok(roadsys::endmatch::kept_ends(&pp, &ends, &runs, &grades, &speeds, &k).into_iter().map(|v| (v[0], v[1], v[2], v[3])).collect())
+    let cfg = roadsys::endmatch::MatchPrm { ramp_min_m: prm.0, clear_m: prm.1, ride_a: prm.2 };
+    let (lifts, ramps, short) = py.detach(|| roadsys::endmatch::match_ends(&pp, &ends, &holds, &runs, &limits, &cfg));
+    Ok((lifts.into_iter().map(|v| PyArray1::from_vec(py, v)).collect(), ramps, short))
 }
 
 /// (643, M5 round 8) A deck end's approach (native/roadsys endmatch.rs approach_run): lines [(points (n, 2), [(arc m,
@@ -566,6 +564,17 @@ pub fn roadsys_approach_run<'py>(py: Python<'py>, lines: Vec<(PyReadonlyArray2<'
 #[pyfunction]
 pub fn roadsys_ramp_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, dz0: f64, ramp: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
     Ok(PyArray1::from_vec(py, roadsys::endmatch::ramp_dz(s.as_slice()?, dz0, ramp)))
+}
+
+/// Fit a complete short ground run between a deck and its next fixed height.
+#[pyfunction]
+pub fn roadsys_link_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, ground: PyReadonlyArray1<'py, f64>,
+                            start: f64, tangent: f64, limits: (f64, f64), kmh: f64,
+                            ride_a: f64) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
+    let speed = if kmh.is_finite() && kmh > 0.0 { (kmh / 3.6).max(5.0) } else { limits.1 };
+    let grade = roadsys::prof::grade_for_speed(limits.0, kmh);
+    Ok(roadsys::endmatch::link_dz(s.as_slice()?, ground.as_slice()?, start, tangent, grade, ride_a / (speed * speed))
+        .map(|v| PyArray1::from_vec(py, v)))
 }
 
 /// (M3) The floors the squares hold over other roads inside a box: [(x, y, map feature)] (square.rs floor_points),
@@ -843,7 +852,8 @@ pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>
 /// the tile's own frame: segs from a complete read (roadsys_reads with field = true; boxes its converged boxes), quad
 /// the tile's corners, ground(e, n) -> heights, lines [(map feature, points (n, 3))] today's deck heights. Returns
 /// (positions (n, 3), triangles (m, 3), kinds (m,), feature index (m,; -1 none), depths (m,), features,
-/// runs [(points (k, 3), outward normals (k, 2), closed, feature index)], marking positions (j, 3), marking triangles,
+/// runs [(points (k, 3), outward normals (k, 2), closed, feature index)],
+/// (marking positions (j, 3), width fraction and station in m (j, 2)), marking triangles,
 /// marking colours (0 white, 1 yellow), fallback features, stats JSON).
 #[pyfunction]
 /// dump: a file to write the build's whole input to (deck::encode_input), for `roadsys decks` on another platform.
@@ -856,7 +866,8 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
                           dump: Option<String>, skews: Option<Vec<[f64; 4]>>, skew_query: Option<Py<PyAny>>)
                           -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
                                        Bound<'py, PyArray1<f64>>, Vec<String>, Vec<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, bool, i64)>,
-                                       Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Vec<String>, String)> {
+                                       (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>), Bound<'py, PyArray2<i64>>,
+                                       Bound<'py, PyArray1<i64>>, Vec<String>, String)> {
     let kept;
     let place = match &boxes {
         None => &segs.place,
@@ -914,10 +925,11 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
         for (i, q) in r.out.iter().enumerate() { n[[i, 0]] = q[0]; n[[i, 1]] = q[1]; }
         runs.push((PyArray2::from_owned_array(py, a3(&r.p)), PyArray2::from_owned_array(py, n), r.closed, r.feat as i64));
     }
+    let muv = numpy::ndarray::Array2::from_shape_vec((o.muv.len(), 2), o.muv.into_flattened()).unwrap();
     Ok((PyArray2::from_owned_array(py, a3(&o.v)), PyArray2::from_owned_array(py, t3(&o.t)),
         PyArray1::from_vec(py, o.kind.iter().map(|&k| k as i64).collect()), PyArray1::from_vec(py, o.feat.iter().map(|&k| k as i64).collect()),
         PyArray1::from_vec(py, o.depth.clone()), o.feats.clone(), runs,
-        PyArray2::from_owned_array(py, a3(&o.mv)), PyArray2::from_owned_array(py, t3(&o.mt)),
+        (PyArray2::from_owned_array(py, a3(&o.mv)), muv.into_pyarray(py)), PyArray2::from_owned_array(py, t3(&o.mt)),
         PyArray1::from_vec(py, o.mc.iter().map(|&k| k as i64).collect()), o.fallback.clone(), o.json.clone()))
 }
 
@@ -963,9 +975,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
-    m.add_function(wrap_pyfunction!(roadsys_kept_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_link_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;

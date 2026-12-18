@@ -71,6 +71,7 @@ struct Net<'a> {
     g: &'a [f64],
     sl: &'a [f64],
     sr: &'a [f64],
+    kmh: &'a [f64],
 }
 
 impl<'a> Net<'a> {
@@ -110,10 +111,10 @@ impl<'a> Net<'a> {
     }
 
     /// The profile along the path ending at node `end` (prev from paths): s, g, the ground beside it on its left and
-    /// right (as walked), and the arc at each of its nodes.
+    /// right (as walked), the arc at each of its nodes and this path's highest posted speed.
     #[allow(clippy::type_complexity)]
     fn profile(&self, end: usize, prev: &[Option<(usize, usize)>])
-               -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<(usize, f64)>) {
+               -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<(usize, f64)>, f64) {
         let mut steps = Vec::new(); // (edge, from node) from the end back to the start
         let mut u = end;
         while let Some((e, p)) = prev[u] {
@@ -124,7 +125,9 @@ impl<'a> Net<'a> {
         let (mut ss, mut gs, mut nodes) = (Vec::new(), Vec::new(), vec![(u, 0.0)]);
         let (mut ls, mut rs) = (Vec::new(), Vec::new());
         let mut off = 0.0;
+        let mut kmh = 0.0_f64;
         for (e, from) in steps {
+            if let Some(&v) = self.kmh.get(e) { kmh = kmh.max(v); }
             let (a, b) = (self.starts[e] as usize, self.starts[e + 1] as usize);
             let fwd = self.ea[e] as usize == from;
             let l = self.len(e);
@@ -144,7 +147,7 @@ impl<'a> Net<'a> {
             let to = self.adj[from].iter().find(|&&(e2, _)| e2 == e).map(|&(_, v)| v).unwrap_or(from);
             nodes.push((to, off));
         }
-        (ss, gs, ls, rs, nodes)
+        (ss, gs, ls, rs, nodes, kmh)
     }
 }
 
@@ -160,7 +163,7 @@ impl<'a> Net<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn buried_floor(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64, need: f64,
                     grade: f64, flat_m: f64, min_run: f64) -> Vec<f64> {
-    buried_floor_flag(s, g, gc, side_l, side_r, open_cover, need, grade, flat_m, min_run, (true, true)).0
+    buried_floor_flag(s, g, gc, side_l, side_r, open_cover, need, grade, flat_m, min_run, (true, true), 0.0).0
 }
 
 /// buried_floor and whether it buried any of the line (true: its portals stand where the ramps reach the depth).
@@ -168,7 +171,7 @@ pub fn buried_floor(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[
 /// that holds its height but no ramp.
 #[allow(clippy::too_many_arguments)]
 pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64,
-                         need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool))
+                         need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool), kmh: f64)
                          -> (Vec<f64>, bool) {
     let n = s.len();
     let floor = lower_hull(s, g);
@@ -215,7 +218,7 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         return (floor, false);
     }
     // eased in and out at grade (the lower envelope of the targets' cones), never over the hull
-    let mut c = target.clone();
+    let mut c = target;
     for q in 1..n {
         c[q] = c[q].min(c[q - 1] + grade * (s[q] - s[q - 1]));
     }
@@ -236,6 +239,24 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         }
         lows[q] = low.min(floor[q]);
         out[q] = floor[q].min(c[q]).max(low);
+    }
+    let desired = roadsys::prof::grade_for_speed(grade, kmh);
+    if desired < grade {
+        // Extend the descent into the available run, never raise a covered sample. Lowering the portal
+        // cone's grade instead would put the roof through the road above. Stop at the existing holds,
+        // either pinned end's class grade and one extra burial depth (no unlimited cut on a real hill).
+        c[0] = out[0];
+        for i in 1..n {
+            c[i] = out[i].min(c[i - 1] + desired * (s[i] - s[i - 1]));
+        }
+        for i in (0..n - 1).rev() {
+            c[i] = c[i].min(c[i + 1] + desired * (s[i + 1] - s[i]));
+        }
+        for i in 1..n - 1 {
+            let pin = (z0 - grade * s[i]).max(z1 - grade * (total - s[i]));
+            let low = lows[i].max(pin).max(out[i] - need);
+            out[i] = out[i].min(c[i].max(low));
+        }
     }
     // (rounded over BURY_SMOOTH_M: three box passes, the ends held, never over the hull: the target follows every
     // rise of the street over it and the ramps meet it at a kink, crests and dips a car feels at speed)
@@ -270,8 +291,9 @@ const BURY_SMOOTH_M: f64 = 12.0;
 /// ground's lower hull through its two ends gives the nodes along it; then the next, until none is left. Then the free
 /// ends: a dead end with less than `cover` of ground over the node it is reached from is a portal at its ground (a
 /// map's tunnel end with no road mapped on to it, as before), else a closed end at that node's height (a cavern, a
-/// chain cut short by the map cells read). NaN where no portal reaches. Pure.
+/// chain cut short by the map cells read). NaN where no portal reaches. kmh: optional posted speed per edge. Pure.
 #[pyfunction]
+#[pyo3(signature = (n_nodes, ea, eb, starts, s, g, side_l, side_r, fixed, cover, bury, kmh=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_chain_nodes<'py>(
     py: Python<'py>,
@@ -286,23 +308,26 @@ pub fn tunnel_chain_nodes<'py>(
     fixed: PyReadonlyArray1<'py, f64>,
     cover: f64,
     bury: PyReadonlyArray1<'py, f64>,
-) -> Bound<'py, PyArray1<f64>> {
+    kmh: Option<Vec<f64>>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let (ea, eb, starts, s, g, fixed) =
         (ea.as_slice().unwrap(), eb.as_slice().unwrap(), starts.as_slice().unwrap(), s.as_slice().unwrap(),
          g.as_slice().unwrap(), fixed.as_slice().unwrap());
-    chain_nodes(n_nodes, ea, eb, starts, s, g, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), fixed, cover,
-                bury.as_slice().unwrap())
-        .into_pyarray(py)
+    if kmh.as_ref().is_some_and(|v| v.len() != ea.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_chain_nodes: one speed per edge"));
+    }
+    Ok(chain_nodes(n_nodes, ea, eb, starts, s, g, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), fixed, cover,
+                   bury.as_slice().unwrap(), kmh.as_deref().unwrap_or_default()).into_pyarray(py))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], g: &[f64], sl: &[f64], sr: &[f64],
-                   fixed: &[f64], cover: f64, bury: &[f64]) -> Vec<f64> {
+                   fixed: &[f64], cover: f64, bury: &[f64], kmh: &[f64]) -> Vec<f64> {
     // bury: [open_cover, need, grade, flat_m, min_run] for buried_floor (need <= 0 or empty: the hull)
     let portal: Vec<bool> = (0..n).map(|k| fixed.get(k).map_or(false, |v| v.is_finite())).collect();
-    let floor_of = |ss: &[f64], gs: &[f64], gc: &[f64], ls: &[f64], rs: &[f64], ends: (bool, bool)| -> Vec<f64> {
+    let floor_of = |ss: &[f64], gs: &[f64], gc: &[f64], ls: &[f64], rs: &[f64], ends: (bool, bool), speed: f64| -> Vec<f64> {
         if bury.len() >= 5 {
-            buried_floor_flag(ss, gs, gc, ls, rs, bury[0], bury[1], bury[2], bury[3], bury[4], ends).0
+            buried_floor_flag(ss, gs, gc, ls, rs, bury[0], bury[1], bury[2], bury[3], bury[4], ends, speed).0
         } else {
             lower_hull(ss, gs)
         }
@@ -319,7 +344,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             adj[b].push((e, a));
         }
     }
-    let net = Net { adj, ea, starts, s, g, sl, sr };
+    let net = Net { adj, ea, starts, s, g, sl, sr, kmh };
     let mut known: Vec<bool> = z.iter().map(|v| v.is_finite()).collect();
     // the ground at each node (its first sample along an edge)
     let mut node_g = vec![f64::NAN; n];
@@ -366,7 +391,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             }
         }
         if let Some((_d, k, j, prev)) = best {
-            let (ss, mut gs, ls, rs, nodes) = net.profile(j, &prev);
+            let (ss, mut gs, ls, rs, nodes, speed) = net.profile(j, &prev);
             if gs.len() < 2 {
                 break;
             }
@@ -374,7 +399,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             let last = gs.len() - 1;
             gs[0] = z[k];
             gs[last] = z[j];
-            let f = floor_of(&ss, &gs, &gc, &ls, &rs, (portal[k], portal[j]));
+            let f = floor_of(&ss, &gs, &gc, &ls, &rs, (portal[k], portal[j]), speed);
             for &(nd, at) in &nodes {
                 if !known[nd] {
                     let i = ss.partition_point(|&v| v < at - 1e-9).min(last);
@@ -401,7 +426,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             }
         }
         let Some((_d, k, j, prev)) = far else { break };
-        let (ss, mut gs, ls, rs, nodes) = net.profile(j, &prev);
+        let (ss, mut gs, ls, rs, nodes, speed) = net.profile(j, &prev);
         if gs.len() < 2 {
             known[j] = true;
             z[j] = node_g[j];
@@ -413,7 +438,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
         let ge = gs[last];
         // shallow: a portal at its ground; deep inside: closed, level with the node it is reached from
         gs[last] = if ge - z[k] < cover { ge } else { z[k] };
-        let f = floor_of(&ss, &gs, &gc, &ls, &rs, (portal[k], false));
+        let f = floor_of(&ss, &gs, &gc, &ls, &rs, (portal[k], false), speed);
         for &(nd, at) in &nodes {
             if !known[nd] {
                 let i = ss.partition_point(|&v| v < at - 1e-9).min(last);
@@ -1259,6 +1284,193 @@ fn point_at(xy: &[f64], i0: usize, i1: usize, arc: &[f64], at: f64) -> ([f64; 2]
     ([a[0] + t * dx, a[1] + t * dy], [-u[1], u[0]])
 }
 
+
+/// The physical limits of a mapped underpass, the fractions of that tube under each carriageway,
+/// five road-stage probes per crossing (centre and corners), and the free approach run at either end.
+type Underpass = (f64, f64, Vec<(f64, f64)>, Vec<[f64; 2]>, [f64; 2]);
+
+/// Only a through road crossing *inside* the tag is evidence of cover. Follow the lower road's
+/// own alignment far enough to put both portal faces and the mouth cuts outside the upper lanes.
+/// A junction or the next structure ends the available run, including for the approach profile.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_underpass_span(xy: PyReadonlyArray1<'_, f64>, s: PyReadonlyArray1<'_, f64>,
+                             bounds: [f64; 4], roads: Vec<PyReadonlyArray1<'_, f64>>, half: Vec<f64>,
+                             wall: f64, params: [f64; 7]) -> PyResult<Option<Underpass>> {
+    let (xy, s) = (xy.as_slice()?, s.as_slice()?);
+    let [mut left, a, b, mut right] = bounds;
+    let [join, min_sin, side, mouth, fade, grow, run] = params;
+    if xy.len() != 2 * s.len() || s.len() < 2 || half.len() != roads.len() || !(a < b) {
+        return Err(pyo3::exceptions::PyValueError::new_err("inconsistent underpass geometry"));
+    }
+    let (mut lo, mut hi) = (a, b);
+    let (mut need_lo, mut need_hi) = (a, b);
+    let mut spans = Vec::new();
+    let mut probes = Vec::new();
+    for (road, hw) in roads.iter().zip(half) {
+        let p = road.as_slice()?;
+        let n = p.len() / 2;
+        if n < 2 { continue; }
+        let at = |i: usize| [p[2 * i], p[2 * i + 1]];
+        let mut last = f64::NEG_INFINITY;
+        for i in 0..s.len() - 1 {
+            if s[i + 1] < left || s[i] > right { continue; }
+            let o = [xy[2 * i], xy[2 * i + 1]];
+            let (dx, dy) = (xy[2 * i + 2] - o[0], xy[2 * i + 3] - o[1]);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < 1e-6 { continue; }
+            let (ux, uy) = (dx / len, dy / len);
+            // Do not carry a portal across a branch whose end meets the road, even a little off line.
+            for e in [at(0), at(n - 1)] {
+                let t = ((e[0] - o[0]) * ux + (e[1] - o[1]) * uy).clamp(0., len);
+                if (e[0] - o[0] - t * ux).sq() + (e[1] - o[1] - t * uy).sq() <= join * join {
+                    let u = s[i] + t;
+                    if u <= a { left = left.max(u); }
+                    else if u >= b { right = right.min(u); }
+                    else { return Ok(None); }
+                }
+            }
+            for j in 0..n - 1 {
+                let (p0, p1) = (at(j), at(j + 1));
+                let (vx, vy) = (p1[0] - p0[0], p1[1] - p0[1]);
+                let den = ux * vy - uy * vx;
+                if den.abs() < 1e-9 { continue; }
+                let (x, y) = (p0[0] - o[0], p0[1] - o[1]);
+                let t = (x * vy - y * vx) / den;
+                let v = (x * uy - y * ux) / den;
+                if t < 0. || t > len || !(0.0..=1.0).contains(&v) { continue; }
+                let u = s[i] + t;
+                if (u - last).abs() < 1e-6 { continue; }
+                last = u;
+                if u <= a { left = left.max(u); continue; }
+                if u >= b { right = right.min(u); continue; }
+                let vl = (vx * vx + vy * vy).sqrt();
+                let sin = den / vl;
+                if hw <= 0. || sin.abs() < min_sin || u - a < join || b - u < join { return Ok(None); }
+                let c = [o[0] + ux * t, o[1] + uy * t];
+                // A short stub, or a line that turns back before spanning the bore, is not a lid.
+                let offset = |q: [f64; 2]| (q[1] - c[1]) * ux - (q[0] - c[0]) * uy;
+                if !((0..=j).rev().any(|k| offset(at(k)) * sin.signum() <= -wall)
+                    && (j + 1..n).any(|k| offset(at(k)) * sin.signum() >= wall)) {
+                    return Ok(None);
+                }
+                let cos = (ux * vx + uy * vy) / vl;
+                let band = (hw + wall * cos.abs()) / sin.abs();
+                spans.push((u - band, u + band));
+                probes.push(c);
+                for d in [-wall, wall] {
+                    for w in [-hw, hw] {
+                        let along = (cos * d + w) / sin;
+                        probes.push([c[0] + along * ux - d * uy, c[1] + along * uy + d * ux]);
+                    }
+                }
+                let clear = (hw + (wall + side) * cos.abs()) / sin.abs() + mouth;
+                let wanted = clear.max((hw + fade) / sin.abs());
+                need_lo = need_lo.min(u - clear);
+                need_hi = need_hi.max(u + clear);
+                lo = lo.min(u - wanted);
+                hi = hi.max(u + wanted);
+            }
+        }
+    }
+    // Close to a junction keep the approach, not the optional extra run beyond the mouth.
+    lo = lo.max(a - grow).max(left).max((left + run).min(need_lo));
+    hi = hi.min(b + grow).min(right).min((right - run).max(need_hi));
+    if spans.is_empty() || lo > need_lo || hi < need_hi { return Ok(None); }
+    for (p, q) in &mut spans {
+        *p = (*p - lo) / (hi - lo);
+        *q = (*q - lo) / (hi - lo);
+    }
+    Ok(Some((lo, hi, spans, probes, [lo - left, right - hi])))
+}
+
+/// Solve the road through both mouths, not a dip with the mouths pinned on the embankment.
+/// The uniform grid includes both portals. Constrain the samples bracketing the *exported*
+/// floor beneath each full-width crossing too: neither interpolation can lose headroom.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_underpass_floor<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, floor: PyReadonlyArray1<'py, f64>,
+                                   hull: PyReadonlyArray1<'py, f64>, before: PyReadonlyArray1<'py, f64>,
+                                   after: PyReadonlyArray1<'py, f64>, spans: Vec<(f64, f64)>,
+                                   tops: PyReadonlyArray1<'py, f64>, count: usize,
+                                   limits: [f64; 5], rounds: usize)
+                                   -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
+    use crate::carriageway_solver::{solve, Coupling, Parameters, Problem};
+    let (s, floor, before, after, tops) = (s.as_slice()?, floor.as_slice()?, before.as_slice()?,
+                                          after.as_slice()?, tops.as_slice()?);
+    let hull = hull.as_slice()?;
+    let [grade, curve, road_grade, kmh, cut] = limits;
+    if s.len() != floor.len() || s.len() != hull.len() || s.len() < 2 || !(2..=1024).contains(&count) || spans.is_empty()
+        || spans.len() != tops.len() || s[s.len() - 1] <= 0. || s.windows(2).any(|p| p[0] >= p[1]) {
+        return Err(pyo3::exceptions::PyValueError::new_err("inconsistent underpass profile"));
+    }
+    if before.iter().chain(after).chain(floor).chain(tops).any(|v| !v.is_finite()) { return Ok(None); }
+    let (a, b) = (before.len(), before.len() + count);
+    let n = b + 1 + after.len();
+    let length = s[s.len() - 1];
+    let step = length / count as f64;
+    let mut target = Vec::with_capacity(n);
+    target.extend(before.iter().rev().copied());
+    let mut k = 0;
+    for i in 0..=count {
+        let at = step * i as f64;
+        while k + 2 < s.len() && s[k + 1] < at { k += 1; }
+        let t = (at - s[k]) / (s[k + 1] - s[k]);
+        target.push(floor[k] + t * (floor[k + 1] - floor[k]));
+    }
+    target.extend_from_slice(after);
+    let mut lower: Vec<f64> = target.iter().map(|z| z - cut).collect();
+    let mut upper: Vec<f64> = target.iter().map(|z| z + cut).collect();
+    for (i, free) in [(a, !before.is_empty()), (b, !after.is_empty())] {
+        if !free { lower[i] = target[i]; upper[i] = target[i]; }
+    }
+    // An observed floor below the DEM hull is a real constraint, not just a fitting target.
+    for i in 0..s.len() {
+        if floor[i] < hull[i] {
+            let at = s[i] / step;
+            for j in [at.floor() as usize, (at.ceil() as usize).min(count)] {
+                upper[a + j] = upper[a + j].min(floor[i]);
+            }
+        }
+    }
+    for (&(lo, hi), &top) in spans.iter().zip(tops) {
+        let l = s.partition_point(|&v| v < lo * length).saturating_sub(1);
+        let r = s.partition_point(|&v| v <= hi * length).min(s.len() - 1);
+        let i = (s[l] / step).floor() as usize;
+        let j = ((s[r] / step).ceil() as usize).min(count);
+        for z in &mut upper[a + i..=a + j] { *z = z.min(top); }
+    }
+    let mut problem = Problem {
+        target, weight: vec![1.; n], lower, upper, offsets: vec![0, n],
+        parameters: vec![Parameters { grade: road_grade, k: 0.01 / curve, step,
+                                      lam: (BURY_SMOOTH_M / step).sq().sq(), length: 0. }],
+        couplings: Vec::new(),
+    };
+    // The approach has its own class grade; keep the tighter tunnel limit through the bore.
+    // Prefer the posted-speed curve unless it costs the crossing its clearance.
+    for speed in [kmh, 0.] {
+        let bore = roadsys::prof::grade_for_speed(grade, speed);
+        let p = &mut problem.parameters[0];
+        p.grade = roadsys::prof::grade_for_speed(road_grade, speed);
+        p.k = 0.01 / if speed > 0. { curve.min(roadsys::prof::comfort_curvature(speed)) } else { curve };
+        problem.couplings.clear();
+        if bore < p.grade {
+            for i in a..b {
+                for (u, v) in [(i, i + 1), (i + 1, i)] {
+                    problem.couplings.push(Coupling { a: u, b: v, inequality: true, value: -bore * step });
+                }
+            }
+        }
+        let (z, info) = solve(&problem, rounds).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        if let Some(z) = z {
+            if info.converged && info.feasible && info.upper_excess < 1e-5 {
+                return Ok(Some(z.into_pyarray(py)));
+            }
+        }
+        if speed <= 0. { break; }
+    }
+    Ok(None)
+}
 
 /// A row of side-by-side bores: its members (part indices, ascending), the tube's line (x, y, z per point) and the
 /// width of the road surface covering them all.
@@ -2374,7 +2586,7 @@ mod tests {
             starts.push(s.len() as i64);
         }
         let nan = vec![f64::NAN; g.len()];
-        chain_nodes(fixed.len(), &ea, &eb, &starts, &s, &g, &nan, &nan, fixed, 8.0, &[])
+        chain_nodes(fixed.len(), &ea, &eb, &starts, &s, &g, &nan, &nan, fixed, 8.0, &[], &[])
     }
 
     #[test]

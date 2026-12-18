@@ -231,7 +231,9 @@ pub fn dash_pieces<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, dash: 
                     s = 0.0;
                 }
             }
-            if open { out.push(b); }
+            // A dash that starts exactly at b already owns that point. Adding b again
+            // makes a zero-length segment at the join, or a phantom dash at the end.
+            if open && t0 < len { out.push(b); }
         }
         if open {
             if out.len() as i64 - *starts.last().unwrap() >= 2 { starts.push(out.len() as i64); } else { out.truncate(*starts.last().unwrap() as usize); }

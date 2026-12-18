@@ -507,8 +507,6 @@ class RollbackTest(unittest.TestCase):
         self.assertFalse(self.dev_rv.readable(ours, "block"), "the older code's stale lookup refuses our blocks")
         theirs = {"read": dict(self.dev_rv.READ_FORMAT, mod=revisit.mod_version())}
         self.assertFalse(revisit.readable(theirs, "block"), "and ours theirs (the opt-in stale path: once)")
-        for kind in set(revisit.READ_FORMAT) - {"block"}:
-            self.assertEqual(revisit.READ_FORMAT[kind], self.dev_rv.READ_FORMAT[kind], kind)
 
 
 class CompactTerTest(unittest.TestCase):

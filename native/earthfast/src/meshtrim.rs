@@ -5,12 +5,14 @@
 //!   at another height;
 //! - deck_overlay_clamp: fit legacy deck sidewalk rows to their owning slab after those cuts;
 //! - keep_up_mask: roadmesh._keep_up's triangles facing the ribbon's way;
+//! - lift_road_paint: keep the paint above the rendered pavement, not just above the ground;
 //! - shared_points: roadmesh._shared's equal points (position and uv to 0.1 mm) made one.
 use crate::dm::Dm;
 
 use numpy::ndarray::{Array1, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
+use roadsys::geom::{cross, dot, sub, tri_intersection, P2};
 
 fn nmax(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }
@@ -546,6 +548,98 @@ pub fn keep_up_mask<'py>(
     let sign = if m.is_nan() { f64::NAN } else if m > 0.0 { 1.0 } else if m < 0.0 { -1.0 } else { 0.0 };
     let out: Vec<bool> = cz.iter().map(|&c| c * sign > 1e-6).collect();
     Ok(Array1::from_vec(out).into_pyarray(py))
+}
+
+struct RoadFace {
+    xy: [P2; 3],
+    z: [f64; 3],
+    slope: P2,
+    bounds: [f64; 4],
+}
+
+impl RoadFace {
+    fn new(xy: [P2; 3], z: [f64; 3]) -> Option<Self> {
+        let a = sub(xy[1], xy[0]);
+        let b = sub(xy[2], xy[0]);
+        let det = cross(a, b);
+        if det.abs() < 1e-12 { return None; }
+        let (u, v) = (z[1] - z[0], z[2] - z[0]);
+        let slope = [(u * b[1] - v * a[1]) / det, (v * a[0] - u * b[0]) / det];
+        Some(Self { xy, z, slope, bounds: roadsys::areas::bbox_of(&xy) })
+    }
+
+    fn height(&self, q: P2) -> f64 { self.z[0] + dot(self.slope, sub(q, self.xy[0])) }
+
+    fn key(&self, j: usize) -> [i64; 3] {
+        // Match coincident ribbon corners before roadmesh._shared welds them, including UV seams.
+        [self.xy[j][0], self.xy[j][1], self.z[j]].map(|x| (x * 1e4).round_ties_even() as i64)
+    }
+}
+
+/// The asphalt and the stripe follow the same terrain with different triangulations. Their
+/// height difference is affine over each overlap, so the worst dip is at a clipped corner,
+/// often *between* stripe vertices. Only correct small discrepancies on the same road level.
+#[pyfunction]
+pub fn lift_road_paint(py: Python<'_>, mut points: numpy::PyReadwriteArray2<'_, f64>,
+                       tris: PyReadonlyArray2<'_, i64>, role: PyReadonlyArray1<'_, u8>,
+                       clearance: f64, tolerance: f64) -> PyResult<()> {
+    let (mut p, t, roles) = (points.as_array_mut(), tris.as_array(), role.as_array());
+    if p.ncols() != 3 || t.ncols() != 3 || roles.len() != t.nrows() {
+        return Err(pyo3::exceptions::PyValueError::new_err("lift_road_paint: expected xyz, triangles and one role per face"));
+    }
+    crate::release(py, t.nrows() * 100, || {
+        let face = |i: usize| {
+            let v = [0, 1, 2].map(|j| t[[i, j]] as usize);
+            RoadFace::new(v.map(|k| [p[[k, 0]], p[[k, 1]]]), v.map(|k| p[[k, 2]]))
+        };
+        // Sweep across the short paint triangles, not the often much longer pavement faces.
+        let mut marks = Vec::new();
+        let mut width = 0.0f64;
+        for (i, &r) in roles.iter().enumerate() {
+            if r != 2 { continue; }
+            if let Some(m) = face(i) {
+                width = width.max(m.bounds[2] - m.bounds[0]);
+                marks.push((i, m, 0.0f64));
+            }
+        }
+        if marks.is_empty() { return; }
+        marks.sort_unstable_by(|a, b| a.1.bounds[0].total_cmp(&b.1.bounds[0]));
+        let (mut poly, mut scratch) = (Vec::with_capacity(6), Vec::with_capacity(6));
+        for (i, &r) in roles.iter().enumerate() {
+            if r != 1 { continue; }
+            let Some(base) = face(i) else { continue; };
+            let [x0, y0, x1, y1] = base.bounds;
+            let start = marks.partition_point(|a| a.1.bounds[0] < x0 - width);
+            for (_, m, rise) in &mut marks[start..] {
+                let [l, b, r, h] = m.bounds;
+                if l >= x1 { break; }
+                if r <= x0 || h <= y0 || b >= y1 { continue; }
+                tri_intersection(m.xy, base.xy, &mut poly, &mut scratch);
+                let dz = poly.iter().map(|&q| base.height(q) - m.height(q)).fold(f64::NEG_INFINITY, f64::max);
+                if dz <= tolerance { *rise = rise.max(dz + clearance); }
+            }
+        }
+        // Every copy of a shared corner takes the same correction. No new triangles or
+        // changes to the supporting road, the UVs or the collision mesh.
+        let mut raised = std::collections::HashMap::<[i64; 3], f64>::new();
+        for (_, m, rise) in &marks {
+            if *rise <= 0.0 { continue; }
+            for j in 0..3 {
+                let z = m.z[j] + rise;
+                raised.entry(m.key(j)).and_modify(|h| *h = h.max(z)).or_insert(z);
+            }
+        }
+        if raised.is_empty() { return; }
+        for (i, m, _) in marks {
+            for j in 0..3 {
+                if let Some(&z) = raised.get(&m.key(j)) {
+                    let k = t[[i, j]] as usize;
+                    p[[k, 2]] = p[[k, 2]].max(z);
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 type Shared<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>);

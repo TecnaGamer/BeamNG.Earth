@@ -351,6 +351,10 @@ SECTION_DECK_M = 4.0        # m a node may stand off its road family's deck line
                             # line shifted from the road's by up to a lane and its taper)
 
 
+class _FittedUnderpasses(dict):
+    """Closed floors restricted to short road underpasses with both approaches solved by TunnelProfiles."""
+
+
 class _Roads(dict):
     """fid -> [parts] (decks, tunnel floors) that also answers for the other ids of a road's family: a lane section
     ("<road>~lanes<a>-<b>", lanesections.replaced_roads) asked for its road's parts, or a road for its sections'. The
@@ -501,6 +505,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     The graph's "trafficProfile": the adaptive traffic amount's profile of its centre (_traffic_profile)."""
     cx, cy = centre
     # (a lane section's nodes read its road's deck / tunnel floor and the other way round: _Roads)
+    fitted = isinstance(tunnels, _FittedUnderpasses)
     shifts = _section_shifts(feats_list) if (decks or tunnels or open_tunnels) else {}
     decks = _Roads(decks, shifts) if decks else decks
     tunnels = _Roads(tunnels, shifts) if tunnels else tunnels
@@ -635,6 +640,18 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 marks[0.0] = f"s{fid}_0"
             if not any(m > L - 1.0 for m in marks):
                 marks[round(L, 2)] = f"s{fid}_{len(p) - 1}"
+            if fitted and w >= TUNNEL_AI_MIN_W and _has_parts(tunnels, fid):
+                # An entire short bore can fit between two ordinary nodes. Give traffic the actual
+                # portal grades and floor, not the chord between the two approach roads above it.
+                for lo_, hi_ in tunnel_ranges:
+                    mid_ = (lo_ + hi_) / 2
+                    q = [(dnp.interp(mid_ * L, s, p[:, 0]), dnp.interp(mid_ * L, s, p[:, 1]))]
+                    if not _open_floor_of(tunnels, fid, q):
+                        continue
+                    for arc in (lo_ * L + .1, mid_ * L, hi_ * L - .1):
+                        sk = round(arc, 2)
+                        if not any(abs(sk - m) < .05 for m in marks):
+                            marks[sk] = f"s{fid}_t{int(round(sk * 100))}"
             # A speed limit may change inside an Overture segment. Keep its boundaries in the graph.
             if speed is not None:
                 for r in speed.rows(i):
@@ -727,8 +744,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if open_tunnels and _open_floor_of(open_tunnels, fid, checks):
                         for nm_, _q in ends_in:
                             open_node[nm_] = fid
-                    elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
-                            _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
+                    elif (w >= TUNNEL_AI_MIN_W and _has_parts(tunnels, fid)
+                          and (AI_TUNNELS or (fitted and _open_floor_of(tunnels, fid, checks)))
+                          and all(_deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in)):
                         for nm_, _q in ends_in:
                             tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
                         in_tunnel = True
@@ -1363,20 +1381,26 @@ def part_fid(pid):
 
 
 def tunnel_floors(profiles, feats, box):
-    """The same classified floor sections the road renderer uses: closed tubes (opt-in) and dry open roads."""
-    def collect(parts):
-        out = {}
+    """The renderer's dry roads and fitted underpasses. Other closed tubes still require the AI opt-in."""
+    def collect(parts, fitted=False):
+        out = _FittedUnderpasses() if fitted else {}
         for fid, _spec, xy, z, _lon in parts:
             if not np.isfinite(z).all():
                 continue
             out.setdefault(part_fid(fid), []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)))
         return out
-    return collect(profiles.parts(feats, box) if AI_TUNNELS else ()), collect(profiles.open_parts(feats, box))
+    if AI_TUNNELS:
+        return collect(profiles.parts(feats, box)), collect(profiles.open_parts(feats, box))
+    opened = collect(profiles.open_parts(feats, box))   # solves the networks, including their dry approaches
+    ready = profiles.traffic_underpasses
+    closed = collect((p for p in profiles.parts(feats, box) if p[0] in ready and p[1].width >= TUNNEL_AI_MIN_W),
+                     fitted=True) if ready else {}
+    return closed, opened
 
 
 # The AI through built tunnels: off until their portals fit the roads leading in (Fort Pitt Tunnel, 2026-11-05: the
 # approach carriageways, shoulders and all, are wider than the tube openings and lead into the pier between the twin
-# tubes; an AI car hit it at 38-56 mph three times). Off, every tunnel stretch is the minimap's line only, as before.
+# tubes; an AI car hit it at 38-56 mph three times). The exception is a fitted road underpass with both approaches.
 AI_TUNNELS = os.environ.get("BNE_AI_TUNNELS", "off") == "on"     # (off by default; on for the Fort Pitt drive tests)
 TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside the tube's walls (a car's half width + room)
 TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue

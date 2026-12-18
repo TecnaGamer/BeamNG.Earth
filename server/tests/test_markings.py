@@ -32,6 +32,13 @@ class StyleTest(unittest.TestCase):
 
 
 class DashTest(unittest.TestCase):
+    def test_a_cycle_ending_at_a_corner_starts_the_next_dash_only_once(self):
+        pts = np.array([[0., 0., 0.], [12., 0., 1.2], [12., 0., 1.2], [12., 12., 2.4]])
+        runs = markings.dashes(pts, (3., 9.))
+        self.assertEqual(len(runs), 2)
+        np.testing.assert_allclose(runs[0], [[0., 0., 0.], [3., 0., .3]])
+        np.testing.assert_allclose(runs[1], [[12., 0., 1.2], [12., 3., 1.5]])
+
     def test_dashes_follow_the_line_and_its_phase(self):
         pts = np.array([[0.0, 0, 0], [10, 0, 1], [10, 20, 2]])
         d = markings.dashes(pts, (3.0, 9.0))
@@ -228,6 +235,61 @@ class HongKongTest(unittest.TestCase):
         self.assertEqual(self.lines(self.extras(urban=True, country="GB"), "centre"), {(0.10, 2.0): 20})
         self.assertEqual(self.lines(self.extras(14.0, "motorway", oneway=True, country="GB"), "edge"),
                          {(0.20, 118.0): 2})
+
+
+class NorwayTest(unittest.TestCase):
+    LINE = np.array([[0., 0., 0.], [36., 0., 0.]])
+    ROAD = roads.Spec(8.5, "paved", False, "trunk", False, kmh=80., lanes=2)
+
+    def stripes(self, spec, kind, osm=None):
+        return [(look["m"], w, p[0, 0], p[-1, 0], p[0, 1])
+                for look, w, p in roads.extras(spec, self.LINE, 10., country="NO", osm=osm) if look.get("kind") == kind]
+
+    def test_limit_selects_warning_or_ordinary_centre_not_land_cover(self):
+        for kmh, urban, width, dash, period in ((50, False, .10, 3, 4), (60, False, .15, 9, 12),
+                                                (70, True, .15, 3, 12), (None, True, .10, 3, 12)):
+            with self.subTest(kmh=kmh):
+                lines = self.stripes(self.ROAD._replace(kmh=kmh, urban=urban), "centre")
+                self.assertEqual([(m, w, x0, x1) for m, w, x0, x1, _ in lines],
+                                 [("line_yellow", width, x, x + dash) for x in range(0, 36, period)])
+
+    def test_both_paved_width_and_lane_width_must_qualify(self):
+        # The secondary has 0.25 m edge strips and the trunk 1 m: cross each N302 threshold separately.
+        for cls, width, paint in (("secondary", 7.49, .10), ("secondary", 7.50, .15),
+                                  ("trunk", 8.49, .10), ("trunk", 8.50, .15)):
+            with self.subTest(cls=cls, width=width):
+                sp = self.ROAD._replace(cls=cls, width=width)
+                self.assertEqual({w for _, w, *_ in self.stripes(sp, "centre")}, {paint})
+                self.assertEqual([(m, w, end) for m, w, _, end, _ in self.stripes(sp, "edge")],
+                                 [("line_white", paint, 36.)] * 2)
+
+    def test_narrow_two_way_has_only_broken_white_edges(self):
+        narrow = self.ROAD._replace(width=5.99)
+        self.assertEqual(self.stripes(narrow, "centre"), [])
+        self.assertEqual([(m, w, a, b) for m, w, a, b, _ in self.stripes(narrow, "edge")],
+                         [("line_white", .10, x, x + 3) for x in range(0, 36, 6)] * 2)
+        self.assertTrue(self.stripes(narrow._replace(width=6.), "centre"))
+
+    def test_divided_edges_follow_travel_and_only_fast_motorways_get_30_cm(self):
+        for cls, link, kmh, edge, lane, dash, period in (
+                ("motorway", False, 90, .30, .15, 3, 12), ("motorway", False, 80, .15, .15, 3, 12),
+                ("motorway", True, 90, .15, .15, 3, 12), ("trunk", False, 90, .15, .15, 3, 12),
+                ("trunk", False, 50, .10, .10, 1, 4)):
+            with self.subTest(cls=cls, link=link, kmh=kmh):
+                sp = self.ROAD._replace(width=13., cls=cls, oneway=True, dir=-1, link=link, kmh=kmh)
+                self.assertEqual({(m, w, end, y < 0) for m, w, _, end, y in self.stripes(sp, "edge")},
+                                 {("line_yellow", edge, 36., True), ("line_white", edge, 36., False)})
+                self.assertEqual([(m, w, x0, x1) for m, w, x0, x1, _ in self.stripes(sp, "lane")],
+                                 [("line_white", lane, x, x + dash) for x in range(0, 36, period)])
+
+    def test_undivided_three_lanes_and_two_way_ramp_have_double_centre(self):
+        for sp in (self.ROAD._replace(width=12.5, lanes=3), self.ROAD._replace(link=True)):
+            lines = self.stripes(sp, "centre")
+            self.assertEqual([(m, a, b) for m, _, a, b, _ in lines], [("line_yellow", 0., 36.)] * 2)
+            self.assertAlmostEqual(abs(lines[0][-1] - lines[1][-1]), 2 * lines[0][1])
+        untagged = self.ROAD._replace(width=12.5, lanes=None)
+        self.assertEqual([(a, b) for _, _, a, b, _ in self.stripes(untagged, "centre")],
+                         [(0., 3.), (12., 15.), (24., 27.)])
 
 
 class PolandTest(unittest.TestCase):

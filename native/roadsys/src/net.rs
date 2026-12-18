@@ -97,19 +97,23 @@ impl Prog {
 #[derive(Clone, Debug)]
 pub struct Slot { pub kind: u8, pub group: u8, pub prog: Prog, pub alive: (f64, f64), pub cap: Vec<(f64, f64)> }
 
+/// Interpolate a non-empty profile sampled at the neighbouring carriageway's stations.
+fn sample(c: &[(f64, f64)], s: f64) -> f64 {
+    let k = c.partition_point(|x| x.0 <= s);
+    if k == 0 { return c[0].1; }
+    if k == c.len() { return c[k - 1].1; }
+    let (a, b) = (c[k - 1], c[k]);
+    let u = (s - a.0) / (b.0 - a.0);
+    a.1 + (b.1 - a.1) * u
+}
+
 impl Slot {
     pub fn w(&self, s: f64) -> f64 {
         if s < self.alive.0 || s > self.alive.1 { return 0.0; }
         let mut v = self.prog.at(s);
         if !self.cap.is_empty() {
             // a measured cap (the gap to a parallel carriageway), linear between its samples
-            let c = &self.cap;
-            let k = c.partition_point(|x| x.0 <= s);
-            let cv = if k == 0 { c[0].1 } else if k >= c.len() { c[c.len() - 1].1 } else {
-                let (a, b) = (c[k - 1], c[k]);
-                let u = if b.0 > a.0 { (s - a.0) / (b.0 - a.0) } else { 0.0 };
-                a.1 + (b.1 - a.1) * u
-            };
+            let cv = sample(&self.cap, s);
             if cv < v { v = cv; }
         }
         if v > 0.0 { v } else { 0.0 }
@@ -117,7 +121,13 @@ impl Slot {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Part { pub edge: usize, pub fwd: bool, pub s0: f64, pub s1: f64 }
+pub struct Part {
+    pub edge: usize,
+    pub fwd: bool,
+    pub s0: f64,       // lane ownership includes the link from the previous feature
+    source_s0: f64,    // mapped distances start at this feature's own first vertex
+    pub s1: f64,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sup { pub s0: f64, pub s1: f64, pub kind: u8, pub sid: u32, pub level: f64, pub depth: f64 }
@@ -144,7 +154,8 @@ pub struct Stroke {
     pub sup: Vec<Sup>,
     pub cls: i64,
     pub cls_s: String,
-    pub kmh: f64,
+    pub kmh: f64,                 // design speed, including the class fallback
+    pub posted_kmh: f64,          // fastest mapped limit on the stroke; zero if none
     pub region: usize,
     pub snap0: Option<Snap>,
     pub snap1: Option<Snap>,
@@ -152,6 +163,7 @@ pub struct Stroke {
     pub cut1: f64,
     pub absorbed: bool,
     pub lane_scale: Vec<(f64, f64)>,   // (station, factor): lane widths from the measured gap to a parallel carriageway
+    pub median_shift: Vec<(f64, f64)>, // (station, m): space taken from the outer shoulder to leave room for the median
     pub cap_nbrs: Vec<usize>,          // the parallel carriageways whose gap capped it (part.rs caps): its read list
     pub reach: f64,                    // m round it its lane program reads (the lane graph's walks; product.rs halos)
     pub over: Vec<(usize, f64, f64, u8)>, // (BNE_ROADSYS_XSEC) (slot, s0, s1, what): a bus lane / unpaved shoulder face kind
@@ -250,13 +262,7 @@ impl Stroke {
         let n = self.slots.len();
         let mut ws: Vec<f64> = ws0.to_vec();
         if !self.lane_scale.is_empty() {
-            let c = &self.lane_scale;
-            let k = c.partition_point(|x| x.0 <= s);
-            let f = if k == 0 { c[0].1 } else if k >= c.len() { c[c.len() - 1].1 } else {
-                let (a, b) = (c[k - 1], c[k]);
-                let u = if b.0 > a.0 { (s - a.0) / (b.0 - a.0) } else { 0.0 };
-                a.1 + (b.1 - a.1) * u
-            };
+            let f = sample(&self.lane_scale, s);
             for k in 0..n { if self.slots[k].kind == K_LANE { ws[k] *= f; } }
         }
         if !self.oneway {
@@ -284,6 +290,11 @@ impl Stroke {
             out.resize(n + 1, 0.0);
             out[n] = tr;
             for k in (0..n).rev() { out[k] = out[k + 1] + ws[k]; }
+        }
+        if !self.median_shift.is_empty() {
+            // Keep the outside edge of the pavement in place, even beside a capped ramp.
+            let shift = sample(&self.median_shift, s).min((out[n - 1] - out[n]).max(0.0));
+            for t in &mut out[..n] { *t -= shift; }
         }
     }
 }
@@ -444,6 +455,14 @@ fn left_off(place: &str, n: i64, w: f64) -> f64 {
     }
 }
 
+/// As lanegraph's CLASS_KMH, but only where a design speed is needed, never as evidence of a posted limit.
+fn design_kmh(s: &Seg) -> f64 {
+    if s.kmh > 0.0 && s.kmh.is_finite() { return s.kmh; }
+    match s.cls_s.as_str() {
+        "motorway" => 100.0, "trunk" => 90.0, "primary" => 70.0, "secondary" => 60.0, _ => 50.0,
+    }
+}
+
 fn mutcd_m(w: f64, kmh: f64) -> f64 {
     let s = kmh / MPH;
     if s >= 45.0 { w * s } else { w * s * s / 60.0 }
@@ -466,11 +485,24 @@ impl Net {
 
     fn seg_of_edge(&self, e: usize) -> &Seg { &self.segs[self.edges[e].seg] }
 
-    /// Lane width on edge e: the region's for motorway / trunk, else the road's own (v3 Ctx::lane_w), sane bounds;
-    /// (BNE_ROADSYS_XSEC) its cross-section's where a mapped width gives them.
+    /// The approach's (lane width, inner shoulder), in travel order. On a through motorway
+    /// roads.edge_margin divides the spare pavement 1:3. The mapped line bisects the asphalt,
+    /// not the lanes. Keep explicit placements and mapped cross-sections ahead of this rule.
+    pub(super) fn motorway_section(&self, e: usize) -> Option<(f64, f64)> {
+        let g = self.edges[e].seg;
+        let s = &self.segs[g];
+        if s.cls != 1 || s.dir == 0 || s.link || !s.place.is_empty() || self.lays[g].is_some()
+            || s.inferred != lanes_eff(s, true) { return None; }
+        let lane = s.drive / s.inferred as f64;
+        let inner = (s.pave - s.drive) / 4.0;
+        // A narrower shoulder cannot carry an edge line (mark::xsec_kind).
+        if inner > 0.5 && (2.2..=5.0).contains(&lane) { Some((lane, inner)) } else { None }
+    }
+
     fn lane_w(&self, e: usize) -> f64 {
         let g = self.edges[e].seg;
-        if let Some(Some(l)) = self.lays.get(g) { if l.lane_w > 0.0 { return clampf(l.lane_w, 2.2, 5.0); } }
+        if let Some(l) = &self.lays[g] { if l.lane_w > 0.0 { return clampf(l.lane_w, 2.2, 5.0); } }
+        if let Some((w, _)) = self.motorway_section(e) { return w; }
         self.lane_w_today(g)
     }
 
@@ -490,7 +522,15 @@ fn lane_w_of(s: &Seg, region: usize) -> f64 {
 
 impl Net {
     /// Shoulder / margin width on the (right, left) side of edge e's carriageway.
-    fn shoulder_w(&self, e: usize) -> (f64, f64) { shoulder_of(self.seg_of_edge(e)) }
+    fn shoulder_w(&self, e: usize) -> (f64, f64) {
+        if let Some((_, inner)) = self.motorway_section(e) { return (3.0 * inner, inner); }
+        shoulder_of(self.seg_of_edge(e))
+    }
+
+    fn lane_left(&self, e: usize, n: i64, w: f64) -> f64 {
+        // With a 1:3 split, half the difference between the shoulders is the inner shoulder.
+        left_off(&self.seg_of_edge(e).place, n, w) + self.motorway_section(e).map_or(0.0, |(_, inner)| inner)
+    }
 
     /// (BNE_ROADSYS_XSEC) part p's strips in stroke terms (left, right), None without a cross-section.
     fn xs_part(&self, p: &Part) -> Option<(SideW, SideW)> {
@@ -725,11 +765,11 @@ impl Net {
             side = if x < 0.0 { -1.0 } else { 1.0 };
         }
         let right = (side < 0.0) == diverge;
-        let kmh = sm.kmh;
+        let kmh = design_kmh(sm);
         let motorway = |s: &Seg| s.cls == 1 && !s.link;
         let street = !(motorway(st) && motorway(sm));
         if street && [&pt_, &pm_, &pb_].iter().any(|p| self.at_grade_end(p, AT_GRADE_M)) { return Err("at_grade"); }
-        let lo = left_off(&sm.place, lm_e, w);
+        let lo = self.lane_left(arms[mi].0, lm_e, w);
         let near = if right { lm_e as f64 * w - lo } else { lo };
         let thr = near + lb as f64 * w / 2.0;
         let mut sg: Option<f64> = None;
@@ -1057,17 +1097,18 @@ fn strokes(net: &mut Net) {
             let s = &net.segs[ed.seg];
             let vs: Vec<usize> = if f { (ed.va..=ed.vb).collect() } else { (ed.va..=ed.vb).rev().collect() };
             let s0 = acc;
+            let mut source_s0 = acc;
             for (k, &v) in vs.iter().enumerate() {
                 let p = s.pts[v];
                 if let Some(&q) = pts.last() {
                     let l = norm(sub(p, q));
-                    if k == 0 && l < 1e-9 { continue; }
                     if l < 1e-6 { continue; }
                     acc += l;
+                    if k == 0 { source_s0 = acc; }
                 }
                 pts.push(p);
             }
-            ps.push(Part { edge: e, fwd: f, s0, s1: acc });
+            ps.push(Part { edge: e, fwd: f, s0, source_s0, s1: acc });
         }
         if pts.len() < 2 { continue; }
         let first = ps[0];
@@ -1080,8 +1121,13 @@ fn strokes(net: &mut Net) {
         let seg = &net.segs[g];
         let region = net.region[g];
         let mut cls = i64::MAX;
-        let mut kmh: f64 = 0.0;
-        for p in &ps { let s = net.seg_of_edge(p.edge); if s.cls > 0 && s.cls < cls { cls = s.cls; } if s.kmh > kmh { kmh = s.kmh; } }
+        let (mut kmh, mut posted_kmh) = (0.0_f64, 0.0_f64);
+        for p in &ps {
+            let s = net.seg_of_edge(p.edge);
+            if s.cls > 0 && s.cls < cls { cls = s.cls; }
+            kmh = kmh.max(design_kmh(s));
+            if s.kmh.is_finite() { posted_kmh = posted_kmh.max(s.kmh); }
+        }
         if cls == i64::MAX { cls = 0; }
         let line = Line::new(pts);
         // support intervals
@@ -1092,13 +1138,20 @@ fn strokes(net: &mut Net) {
             let (rs, lv) = seg_ranges(s);
             let l = Line::new(s.pts.clone());
             let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-            let to_st = |x: f64| if p.fwd { p.s0 + (x - aa) } else { p.s0 + (ab - x) };
+            let to_st = |x: f64| p.source_s0 + if p.fwd { x - aa } else { ab - x };
+            let prev = sup.len();
             let level_at = |x: f64| lv.iter().find(|r| x >= r.0 && x <= r.1).map(|r| r.2).unwrap_or(0.0);
             for &(a, b, k) in &rs {
                 let (a2, b2) = (a.max(aa), b.min(ab));
                 if b2 - a2 < 0.5 { continue; }
                 let (x0, x1) = (to_st(a2), to_st(b2));
-                let (lo, hi) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                let (mut lo, hi) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                // Two supported features meeting at the connector also support its short link.
+                // A ground approach never moves the start or end of the mapped structure.
+                if p.source_s0 > p.s0 && lo <= p.source_s0 + 1e-6
+                    && sup[..prev].iter().rev().any(|u| u.kind == k && u.s1 >= p.s0 - 1e-6) {
+                    lo = p.s0;
+                }
                 sup.push(Sup { s0: lo, s1: hi, kind: k, sid: 0, level: level_at((a2 + b2) / 2.0), depth: if k == SUP_STRUCT { s.depth } else { 0.0 } });
             }
         }
@@ -1117,8 +1170,9 @@ fn strokes(net: &mut Net) {
         net.strokes.push(Stroke {
             uid, parts: ps, line, n0, n1, oneway: seg.dir != 0, lht, slots: Vec::new(), anchor_l: Prog::default(),
             anchor_r: Prog::default(), right_windows: Vec::new(), stations: Vec::new(), dense: Vec::new(), sup: merged,
-            cls, cls_s: seg.cls_s.clone(), kmh: if kmh > 0.0 { kmh } else { 50.0 }, region, snap0: None, snap1: None,
-            cut0: 0.0, cut1: 0.0, absorbed: false, lane_scale: Vec::new(), cap_nbrs: Vec::new(), reach: 0.0, over: Vec::new(),
+            cls, cls_s: seg.cls_s.clone(), kmh, posted_kmh, region, snap0: None, snap1: None,
+            cut0: 0.0, cut1: 0.0, absorbed: false, lane_scale: Vec::new(), median_shift: Vec::new(),
+            cap_nbrs: Vec::new(), reach: 0.0, over: Vec::new(),
             area: Vec::new(), skews: Vec::new(),
         });
     }
@@ -1221,7 +1275,7 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
     };
     let place_l = |net: &Net, p: &Part| -> f64 {
         let s = net.seg_of_edge(p.edge);
-        let v = left_off(&s.place, lanes_of_part(net, p, true), net.lane_w(p.edge));
+        let v = net.lane_left(p.edge, lanes_of_part(net, p, true), net.lane_w(p.edge));
         // (BNE_ROADSYS_XSEC) a one-way without a mapped placement: its whole carriageway (lanes and strips) centred
         match net.xs_part(p) { Some((l, r)) if oneway && s.place.is_empty() => v + (r.strips() - l.strips()) / 2.0, _ => v }
     };
@@ -1371,7 +1425,7 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
             let (up, dn) = if need_walk { (net.walk(node, arm_in, FEED_M + 10.0), net.walk(node, arm_out, FEED_M + 10.0)) }
                            else { (Path { line: Line::new(vec![[0.0, 0.0]]), pieces: vec![] }, Path { line: Line::new(vec![[0.0, 0.0]]), pieces: vec![] }) };
             let (right_drv, why, feed) = net.add_side(wide, wide_fwd, narrow, &dn, &up, add, region);
-            let kmh = si_.kmh.max(so_.kmh);
+            let kmh = design_kmh(&si_).max(design_kmh(&so_));
             let w = net.lane_w(if add { pout.edge } else { pin.edge });
             let len_t = match (why, feed) {
                 ("bay", _) => mutcd_m(w * dl as f64, kmh),
@@ -1546,26 +1600,18 @@ fn xsec_slots(net: &mut Net, parts: &[Part], oneway: bool, slots: &mut Vec<Slot>
     }
 }
 
-/// m of clearance under a structure over lower road seg at its arc fraction x (M5, the user 2026-11-24: "use real when
-/// can"): its height limit there (a maxheight sign, + SIGN_MARGIN_M; within SIGN_MIN_M..SIGN_MAX_M, roads.road_sign_at's
-/// range), else the unsigned clearance its class keeps (roads.LOWER_CLEAR_M, the 2026-11-17 clearance study): main
-/// roads by country (US 16 ft, UK 16 ft 6 in, Germany 4.50 + 0.20 m, France 4.75 m, Canada 5.0 m, Japan 4.5 m), other
-/// public roads 4.5 m (France 4.3 m, the UK and Canada their main roads'), service roads and tracks 4.0 m, foot, cycle
-/// and bridle ways 2.5 m. (Was today's 6.15 m headroom over every road: decks lifted over farm tracks 1.7 m too high.)
+/// Free space under the soffit, not the height of the deck surface. A local height sign takes precedence
+/// over the unsigned truck envelope. Tracks, service roads and non-motor routes keep their smaller gauges.
 pub fn clearance_of(seg: &Seg, x: f64) -> f64 {
     if let Some(h) = seg.maxh.iter().filter(|m| x >= m.0 - 1e-6 && x <= m.1 + 1e-6 && m.2 >= SIGN_MIN_M && m.2 <= SIGN_MAX_M)
         .map(|m| m.2).fold(None, |a: Option<f64>, h| Some(a.map_or(h, |a| a.min(h)))) {
         return h + SIGN_MARGIN_M;
     }
-    let c = seg.code.to_ascii_uppercase();
-    let main = |c: &str| match c { "CA" => 5.0, "DE" => 4.7, "FR" => 4.75, "GB" => 5.03, "JP" => 4.5, "NL" => 4.5, _ => 4.9 };
     let cls = seg.cls_s.as_str();
-    let base = cls.strip_suffix("_link").unwrap_or(cls);
-    match base {
-        "motorway" | "trunk" | "primary" => main(&c),
+    match cls.strip_suffix("_link").unwrap_or(cls) {
         "service" | "track" => 4.0,
         "footway" | "path" | "cycleway" | "pedestrian" | "bridleway" | "steps" | "corridor" => 2.5,
-        _ => match c.as_str() { "GB" => 5.03, "CA" => 5.0, "DE" => 4.7, "FR" => 4.3, "JP" => 4.5, _ => 4.5 },
+        _ => TODAY_HEADROOM_M,
     }
 }
 
@@ -1577,7 +1623,8 @@ fn seg_at(net: &Net, si: usize, s: f64) -> (&Seg, f64) {
     let seg = &net.segs[ed.seg];
     let l = Line::new(seg.pts.clone());
     let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-    let x = if p.fwd { aa + (s - p.s0) } else { ab - (s - p.s0) };
+    let along = (s - p.source_s0).max(0.0);
+    let x = if p.fwd { aa + along } else { ab - along };
     let len = l.len();
     (seg, if len > 0.0 { clampf(x / len, 0.0, 1.0) } else { 0.0 })
 }
