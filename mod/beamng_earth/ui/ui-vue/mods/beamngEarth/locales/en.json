@@ -836,6 +836,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Queued tiles flash; the next 10 imports are numbered in the order they will load. Session only.",
   "settings.item.loading.name": "Loading heat",
+  "settings.item.loadmap.desc": "What the server builds ahead of you, from above: the zone it predicts from your speed and turn, its map cells ready, loading, queued or missing, and how far ahead they are ready. Session only.",
+  "settings.item.loadmap.name": "Loading map",
   "settings.item.lodPx.desc": "Advanced. Picks the distant ground's detail by what your screen can show: the largest jump in pixels you allow when a piece of distant ground switches to a finer or coarser version (your resolution and field of view count). 0: off, Terrain detail alone decides (the default). 1-2: switches you hardly notice, finer ground where it is rough (mountains, cliffs) and coarser where it is flat, so flat land needs fewer pieces. Higher: fewer pieces, more visible switching. Applies at once.",
   "settings.item.lodPx.name": "Terrain pixel error",
   "settings.item.log.desc": "The last 50 mod events (terrain commits, rebases, pops, failures, status). Session only.",

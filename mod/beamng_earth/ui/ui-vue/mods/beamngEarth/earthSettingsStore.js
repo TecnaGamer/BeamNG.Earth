@@ -353,6 +353,7 @@ export const settingsSchema = [
       { id: "map", type: "dev", name: "settings.item.map.name", desc: "settings.item.map.desc" },
       { id: "controls", type: "dev", name: "settings.item.controls.name", desc: "settings.item.controls.desc" },
       { id: "log", type: "dev", name: "settings.item.log.name", desc: "settings.item.log.desc" },
+      { id: "loadmap", type: "dev", name: "settings.item.loadmap.name", desc: "settings.item.loadmap.desc" },
       { id: "devOutlineKm", type: "float", min: 0.5, max: 20, step: 0.5, default: 3, name: "settings.item.devOutlineKm.name", desc: "settings.item.devOutlineKm.desc" },
       { id: "devMapKm", type: "float", min: 1, max: 80, step: 1, default: 10, name: "settings.item.devMapKm.name", desc: "settings.item.devMapKm.desc" },
     ],

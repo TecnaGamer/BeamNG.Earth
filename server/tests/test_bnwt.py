@@ -440,7 +440,9 @@ class ContentGuard(unittest.TestCase):
     # (2026-11-22: Reader.query's connection made at its first statement, _run's simplification of whole division
     # outlines kept by their WKB (_simplified): the same statements and the same pure function; no base layer
     # simplifies; CIP units of Manhattan, the open sea, the Sahara and the Yukon byte for byte the same; base stays at 1)
-    FINGERPRINT = {("base", 1): "52c719597716ccf1", ("transportation", 1): "3d94e4d2261a7dd0",
+    # (2026-11-30, Map-Ahead merge: the cells' rows read a block at a time (_Block, its geometries decoded once) beside
+    # _simplified; the same rows and geometries per cell)
+    FINGERPRINT = {("base", 1): "e816781bd0bd5efb", ("transportation", 1): "3d94e4d2261a7dd0",
                    ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
 
     @staticmethod
@@ -452,7 +454,9 @@ class ContentGuard(unittest.TestCase):
         spec = bnwt.ARCHIVES[name]
         parts = [repr(sorted((k, overture.LAYERS[k]) for k in spec["layers"])), repr(sorted(spec.items()))]
         if spec["source"] == "parquet":
-            fns = (overture.Reader.query, overture.Reader._run, overture.Reader._plan, overture._number_rows,
+            fns = (overture.Reader.query, overture.Reader._read, overture.Reader._block, overture.Reader._block_read,
+                   overture.Reader._from_block, overture._Block, overture.Reader._run, overture.Reader._features,
+                   overture._geometry, overture._thinned, overture.Reader._plan, overture._number_rows,
                    overture.tolerant, overture.empty, overture.intersects, mg.build, mg.clip_polygon_parts,
                    mg.clip_ring, mg._clip_edge, mg.parse_wkb, mg._geom, mg._coords, mg.text_column, mg.float_column,
                    mg.bool_column, bnwtunit.unit_rows, bnwtunit.cell_layer, bnwtunit.assign)

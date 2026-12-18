@@ -833,6 +833,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "待機中のタイルが点滅し、次の10件に読込順の番号が付きます。このセッションのみ。",
   "settings.item.loading.name": "読込ヒートマップ",
+  "settings.item.loadmap.desc": "サーバーが前方に構築しているものを上から表示：速度と旋回から予測したゾーン、準備済み・読込中・待機中・未取得のセル、どこまで準備済みか。このセッションのみ。",
+  "settings.item.loadmap.name": "読込マップ",
   "settings.item.lodPx.desc": "詳細設定。遠方地形の詳細度切替時に画面上で許容する最大のずれ（ピクセル）を指定します。解像度と視野角も考慮します。0 はオフで地形の詳細度のみ使用（既定）。1～2 は切替が目立ちにくく、山や崖は細かく、平地は粗くして部品数を抑えます。高いほど部品は減り切替は目立ちます。即時適用。",
   "settings.item.lodPx.name": "地形のピクセル誤差",
   "settings.item.log.desc": "MODの直近50件のイベント（地形適用、原点移動、急な表示切替、失敗、状態）。このセッションのみ。",

@@ -833,6 +833,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "佇列中的圖磚會閃爍，接下來的 10 項匯入依載入順序編號。僅限本次工作階段。",
   "settings.item.loading.name": "載入熱圖",
+  "settings.item.loadmap.desc": "從上方檢視伺服器在你前方建構的內容：依速度與轉向預測的區域，其地圖單元已就緒、載入中、排隊或缺少，以及就緒到多遠。僅本次工作階段。",
+  "settings.item.loadmap.name": "載入地圖",
   "settings.item.lodPx.desc": "進階設定。依遠處地形切換細節時允許的最大像素跳變選擇細節等級，考量解析度和視野。0：關閉，僅由地形細節決定（預設）。1–2：切換不明顯，山地和懸崖更精細，平地較粗略、所需部件少。更高：部件更少，切換更明顯。立即生效。",
   "settings.item.lodPx.name": "地形像素誤差",
   "settings.item.log.desc": "最近 50 筆模組事件，包括地形套用、原點重新定位、突現、失敗和狀態。僅限本次工作階段。",

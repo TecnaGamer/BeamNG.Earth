@@ -833,6 +833,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "대기 중인 타일이 깜박이고 다음 10개 가져오기에 로드 순서대로 번호가 붙습니다. 현재 세션에만 적용됩니다.",
   "settings.item.loading.name": "로드 히트맵",
+  "settings.item.loadmap.desc": "서버가 앞쪽에 만드는 것을 위에서 보기: 속도와 회전으로 예측한 구역, 준비됨·로드 중·대기·없음 셀, 얼마나 앞까지 준비됐는지. 이 세션만.",
+  "settings.item.loadmap.name": "로드 지도",
   "settings.item.lodPx.desc": "고급 설정입니다. 원거리 지형의 세부 수준이 바뀔 때 허용할 최대 픽셀 변화를 정합니다. 해상도와 시야각을 고려합니다. 0은 끄기이며 지형 디테일만 적용합니다(기본값). 1~2는 전환이 거의 보이지 않고 산과 절벽은 정밀하게, 평지는 거칠게 그려 조각 수를 줄입니다. 높을수록 조각은 줄지만 전환이 더 눈에 띕니다. 즉시 적용됩니다.",
   "settings.item.lodPx.name": "지형 픽셀 오차",
   "settings.item.log.desc": "최근 모드 이벤트 50개(지형 적용, 원점 이동, 팝인, 실패, 상태)입니다. 현재 세션에만 적용됩니다.",

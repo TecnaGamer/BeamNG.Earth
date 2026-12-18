@@ -836,6 +836,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Kacheln in der Warteschlange blinken. Die nächsten 10 Importe zeigen ihre Ladereihenfolge. Nur für diese Sitzung.",
   "settings.item.loading.name": "Lade-Heatmap",
+  "settings.item.loadmap.desc": "Was der Server vor dir baut, von oben: die Zone, die er aus Tempo und Kurve vorhersagt, seine Kartenzellen fertig, ladend, wartend oder fehlend, und wie weit voraus sie fertig sind. Nur diese Sitzung.",
+  "settings.item.loadmap.name": "Lade-Karte",
   "settings.item.lodPx.desc": "Erweitert. Bestimmt das Ferngeländedetail nach dem maximal sichtbaren Sprung in Pixeln beim Detailwechsel. Auflösung und Sichtfeld zählen. 0: aus, nur Geländedetail zählt (Standard). 1–2: kaum sichtbare Wechsel, fein in Bergen und an Klippen, grob im Flachland. Höhere Werte verringern die Teilezahl und machen Wechsel sichtbarer. Gilt sofort.",
   "settings.item.lodPx.name": "Geländefehler in Pixeln",
   "settings.item.log.desc": "Die letzten 50 Mod-Ereignisse: Geländeübernahmen, Ursprungswechsel, sichtbare Sprünge, Fehler und Status. Nur für diese Sitzung.",

@@ -842,6 +842,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Kafelki w kolejce migają. Kolejne 10 importów otrzymuje numery zgodne z kolejnością wczytania. Tylko w bieżącej sesji.",
   "settings.item.loading.name": "Podświetlenie wczytywanych kafelków",
+  "settings.item.loadmap.desc": "Co serwer buduje przed tobą, z góry: strefa przewidziana z prędkości i skrętu, jej komórki gotowe, wczytywane, w kolejce lub brakujące, i jak daleko naprzód są gotowe. Tylko w tej sesji.",
+  "settings.item.loadmap.name": "Mapa wczytywania",
   "settings.item.lodPx.desc": "Opcja zaawansowana. Maksymalny widoczny skok w pikselach przy zmianie szczegółowości odległego terenu. Uwzględnia rozdzielczość i pole widzenia. 0 wyłącza opcję i pozostawia wybór ustawieniu „Szczegółowość terenu”. Przy 1–2 przejścia są niemal niewidoczne, a płaski teren wymaga mniej fragmentów. Wyższe wartości zmniejszają ich liczbę kosztem bardziej widocznych przejść. Zmiana działa od razu.",
   "settings.item.lodPx.name": "Dopuszczalny błąd terenu w pikselach",
   "settings.item.log.desc": "Ostatnie 50 zdarzeń moda, w tym zatwierdzenia terenu, przesunięcia układu, skoki obrazu, błędy i stan. Tylko w bieżącej sesji.",
