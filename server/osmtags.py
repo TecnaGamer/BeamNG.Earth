@@ -525,6 +525,11 @@ def from_tile(t, bounds):
     return tags_and_ways(rows, extra, inside, lines)
 
 
+def tags_from_tile(t, bounds):
+    """from_tile's tags alone ({way id: tags} of the rows whose box touches bounds), without its raceways."""
+    return _tags_of(cell_rows(t, bounds))
+
+
 def geometry_from_tile(t, bounds, need=None):
     """OsmTags.highway_geometry's answer for bounds from a decoded tag shard tile: {way id: (k, 2) lon/lat}."""
     geom = t["geom"] if t is not None else {}

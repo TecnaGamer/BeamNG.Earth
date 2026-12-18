@@ -1416,33 +1416,71 @@ class MapData:
             for part in got[1].get("_parts", ()):      # (each archive part's head: head() takes a part, not the
                 shards.head(got[0], part, kind)        # manifest, which failed with KeyError: 3 at every start)
 
-    def _osm_geometry(self, key, kind, need):
-        """{way id: lon/lat line} of the cell's tagged motorways and trunks (roadlanes.join's callback): from the tag
-        shards when they answer, else the Layercake file."""
-        import osmtags
+    def _osm_tiles(self, key, kind, extent):
+        """The decoded tag shard tiles (_osm_tile's) covering extent (lon0, lat0, lon1, lat1), cell key's own first,
+        or False when the shards cannot answer for one of them (the Layercake file instead, for the whole join)."""
         t = self._osm_tile(key, kind)
-        if t is not False:
-            return osmtags.geometry_from_tile(t, key.bounds(), need)
+        if t is False:
+            return False
+        tiles = [t]
+        sh = self._osm_shards()
+        got = sh.manifest() if sh is not None else None
+        if got is None:
+            return tiles
+        z = got[1]["zoom"]
+        mine = (key.x >> (key.z - z), key.y >> (key.z - z))
+        seen = {mine}
+        lon0, lat0, lon1, lat1 = extent
+        for c in mapcells.cells_for_bbox(lat0, lon0, lat1, lon1):
+            k = (c.x >> (c.z - z), c.y >> (c.z - z))
+            if k not in seen:
+                seen.add(k)
+                other = self._osm_tile(c, kind)
+                if other is False:
+                    return False
+                tiles.append(other)
+        return tiles
+
+    def _osm_geometry(self, key, kind, need, extent=None):
+        """{way id: lon/lat line} of the tagged motorways and trunks whose box touches extent (the cell's bounds when
+        None; roadlanes.join's callback): from the tag shards when they answer, else the Layercake file."""
+        import osmtags
+        extent = key.bounds() if extent is None else extent
+        tiles = self._osm_tiles(key, kind, extent)
+        if tiles is not False:
+            out = {}
+            for t in tiles:
+                out.update(osmtags.geometry_from_tile(t, extent, need))
+            return out
         with self._lock:
             if getattr(self, "osmtags", None) is None:
                 self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-        return self.osmtags.highway_geometry(key.bounds(), kind, need)
+        return self.osmtags.highway_geometry(extent, kind, need)
 
-    def _osm_cell(self, key, kind):
-        """(tags, extra ways) of the cell's OpenStreetMap highways (osmtags.py): from the weekly tag shards
-        (osmtagshards.py, one small read), else the Layercake file; none when both fail (the roads keep their width
-        guesses). Extra ways are the raceways and busways Overture does not emit."""
+    def _osm_cell(self, key, kind, extent=None):
+        """(tags, extra ways) of the cell's OpenStreetMap highways (osmtags.py): the tags of every highway whose box
+        touches extent (the cell's bounds when None; _osm_join: as far as the cell's roads reach), the raceways and
+        busways Overture does not emit of the cell's own bounds; from the weekly tag shards (osmtagshards.py, one
+        small read a tile), else the Layercake file; none when both fail (the roads keep their width guesses)."""
         import osmtags
         if self.fetcher is None:
             return {}, []
+        bounds = key.bounds()
+        extent = bounds if extent is None else extent
         try:
-            t = self._osm_tile(key, kind)
-            if t is not False:
-                return osmtags.from_tile(t, key.bounds())
+            tiles = self._osm_tiles(key, kind, extent)
+            if tiles is not False:
+                tags = {}
+                for t in tiles:
+                    tags.update(osmtags.tags_from_tile(t, extent))
+                return tags, osmtags.from_tile(tiles[0], bounds)[1]
             with self._lock:
                 if getattr(self, "osmtags", None) is None:
                     self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-            return self.osmtags.cell(key.bounds(), kind)
+            tags, ways = self.osmtags.cell(bounds, kind)
+            if extent != bounds:
+                tags = self.osmtags.cell(extent, kind)[0]
+            return tags, ways
         except DEFERRED as e:
             # a prefetch the host had no room for: the cell is not built now (MapData.prefetch: False) rather than cached
             # for good without its tags (a player's start cell in Baltimore kept the roads' guesses, 2026-10-23); on
@@ -1522,25 +1560,51 @@ class MapData:
             return None
         return got or "layercake"
 
-    def _osm_read(self, key, kind):
-        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways for its join: from the run's
-        tag shards (source: their build), else the Layercake file ("layercake"; _osm_cell), else none ("none": both
-        failed). One tile for the tags and the geometry: never two builds in one join. Raises as _osm_tile (a busy
-        prefetch: DEFERRED; a closed pool)."""
+    def _osm_read(self, key, kind, extent=None):
+        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways for its join: the tags and
+        lane geometry of every highway whose box touches extent (the cell's bounds when None), the raceways and
+        busways of the cell's own bounds; from the run's tag shards (source: their build), else the Layercake file
+        ("layercake"; _osm_cell), else none ("none": both failed). The same tiles for the tags and the geometry: never
+        two builds in one join. Raises as _osm_tile (a busy prefetch: DEFERRED; a closed pool)."""
         import osmtags
         if self.fetcher is None:
             return {}, [], (lambda need: {}), "none"
         key = _key(key)
         bounds = key.bounds()
-        t = self._osm_tile(key, kind)
-        if t is not False:
+        extent = bounds if extent is None else extent
+        tiles = self._osm_tiles(key, kind, extent)
+        if tiles is not False:
             sh = self._osm_shards()
             built = sh.pages.built if sh is not None else None
-            tags, ways = osmtags.from_tile(t, bounds)
-            return tags, ways, (lambda need: osmtags.geometry_from_tile(t, bounds, need)), built
-        got = self._osm_cell(key, kind)
-        return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need)), \
+            tags = {}
+            for t in tiles:
+                tags.update(osmtags.tags_from_tile(t, extent))
+
+            def geometry(need):
+                out = {}
+                for t in tiles:
+                    out.update(osmtags.geometry_from_tile(t, extent, need))
+                return out
+            return tags, osmtags.from_tile(tiles[0], bounds)[1], geometry, built
+        got = self._osm_cell(key, kind, extent)
+        return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need, extent)), \
             "none" if isinstance(got, _NoTags) else "layercake"
+
+    @staticmethod
+    def _osm_extent(key, f):
+        """(lon0, lat0, lon1, lat1): cell key's bounds and the box of its roads layer f, grown by osmtags.NAME_MATCH_M:
+        what a join of f reads, so each road's tags are the same in every cell that carries a copy of it (a merged
+        highway reaching into a cell its source way's box does not touch took no lane count there, the class's
+        guess instead: a61's b62acf67, GitHub #794)."""
+        import osmtags
+        lon0, lat0, lon1, lat1 = key.bounds()
+        ll = f.lonlat
+        if ll is not None and len(ll):
+            lon0, lon1 = min(lon0, float(np.min(ll[:, 0]))), max(lon1, float(np.max(ll[:, 0])))
+            lat0, lat1 = min(lat0, float(np.min(ll[:, 1]))), max(lat1, float(np.max(ll[:, 1])))
+        my = osmtags.NAME_MATCH_M / 111320.0
+        mx = my / max(0.1, float(np.cos(np.radians(max(abs(lat0), abs(lat1))))))
+        return lon0 - mx, lat0 - my, lon1 + mx, lat1 + my
 
     def _osm_join(self, key, f, kind, ident=_ASK):
         """(f with cell key's OpenStreetMap road tags joined as the cell's build joined them before roads 10: the
@@ -1555,7 +1619,7 @@ class MapData:
         if ident is _ASK:
             ident = self.osm_tags_build()
         try:
-            tags, ways, geometry, src = self._osm_read(key, kind)
+            tags, ways, geometry, src = self._osm_read(key, kind, self._osm_extent(_key(key), f))
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
@@ -1608,8 +1672,10 @@ class MapData:
 
     def osm_tags_slice(self, key, fetch=True):
         """The digest (32 hex) of what a join of cell key reads of the run's OSM road tags (decisions' weekly slices:
-        the cell's tags, raceways and busways, and the lane geometry of its motorways, as _osm_read gives them), or
-        None: not to be had from the run's build (fetch false: not in this process's memory)."""
+        the cell's tags, raceways and busways, and the lane geometry of its motorways, as _osm_read gives them for the
+        cell's own bounds; a join reading on past them, as far as the cell's roads reach (_osm_extent), reads the
+        neighbours' slices, which an item's digest holds (decisions' rings)), or None: not to be had from the run's
+        build (fetch false: not in this process's memory)."""
         import osmtags
         ident = self.osm_tags_build(network=fetch)
         if ident is None:
