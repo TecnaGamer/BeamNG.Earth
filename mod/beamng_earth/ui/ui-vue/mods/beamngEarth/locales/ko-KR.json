@@ -847,7 +847,7 @@
   "settings.item.mapPause.name": "지도를 열면 게임 일시 정지",
   "settings.item.mapStyle.desc": "M 키와 일시 정지 메뉴의 지도로 열 화면입니다. 2D는 평면 세계 지도입니다. 실험적 3D는 카메라가 차량 위로 올라가며 WASD 또는 왼쪽 스틱으로 이동, 마우스 또는 오른쪽 스틱으로 회전·기울이기, 휠로 확대합니다. M을 다시 누르면 차량으로 돌아갑니다. 마지막으로 선택한 스타일을 엽니다.",
   "settings.item.mapStyle.name": "지도 형식",
-  "settings.item.mapillaryAccess.credit": "교통 표지판 데이터 제공 Mapillary",
+  "settings.item.mapillaryAccess.credit": "데이터 제공 Mapillary",
   "settings.item.mapillaryAccess.desc": "폴란드에서 선택적으로 사용합니다. 토큰을 저장하면 서버가 이 프로필에 대해 Mapillary에 주변 지도 데이터를 요청할 수 있습니다.",
   "settings.item.mapillaryAccess.disable": "Mapillary 사용 안 함",
   "settings.item.mapillaryAccess.failed": "Mapillary 설정을 저장하지 못했습니다.",

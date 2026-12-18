@@ -850,7 +850,7 @@
   "settings.item.mapPause.name": "Spiel bei geöffneter Karte pausieren",
   "settings.item.mapStyle.desc": "Kartenansicht für M und die Karte im Pausenmenü. 2D: flache Weltkarte. Experimentelles 3D: Die Kamera steigt vom Auto auf. Bewegen mit WASD oder linkem Stick, drehen und neigen mit Maus oder rechtem Stick, zoomen mit Mausrad. M bringt dich zum Auto zurück. Die Kartentaste öffnet die zuletzt gewählte Ansicht.",
   "settings.item.mapStyle.name": "Kartenstil",
-  "settings.item.mapillaryAccess.credit": "Verkehrsschilddaten von Mapillary",
+  "settings.item.mapillaryAccess.credit": "Daten von Mapillary",
   "settings.item.mapillaryAccess.desc": "Optional in Polen. Mit einem gespeicherten Token kann der Server für dieses Profil Kartendaten der Umgebung von Mapillary abrufen.",
   "settings.item.mapillaryAccess.disable": "Mapillary deaktivieren",
   "settings.item.mapillaryAccess.failed": "Die Mapillary-Einstellung konnte nicht gespeichert werden.",

@@ -1,7 +1,7 @@
 <template>
   <div>
     <div><a href="https://www.mapillary.com/" @click.prevent="openLink('https://www.mapillary.com/')">{{
-      criticalText("settings.item.mapillaryAccess.credit", "Traffic sign data from Mapillary")
+      criticalText("settings.item.mapillaryAccess.credit", "Data from Mapillary")
     }}</a></div>
     <div class="controls">
       <input v-model="entry" type="password" :aria-label="t('settings.item.mapillaryAccess.name')" maxlength="4096"

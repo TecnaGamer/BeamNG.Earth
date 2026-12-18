@@ -856,7 +856,7 @@
   "settings.item.mapPause.name": "Приостанавливать игру при открытии карты",
   "settings.item.mapStyle.desc": "Карта для клавиши M и пункта «Карта» в меню паузы. 2D: плоская карта мира. В экспериментальном 3D камера поднимается от машины. Перемещение — WASD или левый стик, поворот и наклон — мышь или правый стик, масштаб — колесо. Повторное M возвращает к машине. Открывается последний выбранный режим.",
   "settings.item.mapStyle.name": "Стиль карты",
-  "settings.item.mapillaryAccess.credit": "Данные о дорожных знаках от Mapillary",
+  "settings.item.mapillaryAccess.credit": "Данные от Mapillary",
   "settings.item.mapillaryAccess.desc": "Необязательная настройка для Польши. Сохранение токена позволяет серверу запрашивать у Mapillary данные карты окрестностей для этого профиля.",
   "settings.item.mapillaryAccess.disable": "Отключить Mapillary",
   "settings.item.mapillaryAccess.failed": "Не удалось сохранить настройку Mapillary.",
