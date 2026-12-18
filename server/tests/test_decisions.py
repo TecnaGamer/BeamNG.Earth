@@ -220,6 +220,9 @@ class FakeShards:
     def cip_read(self, key):
         return False
 
+    def join_record(self, key):
+        return 0, None                  # (no join seen here: R11's ledger empty)
+
     def of_cell_route(self, key, route=None):
         return self.of_cell(key), "weekly"
 
@@ -715,6 +718,154 @@ class DepRouteTest(unittest.TestCase):
         self.assertFalse(store2.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
         far = (14, CELL[1] + 40, CELL[2])
         self.assertFalse(lt2.route_unknown(mapcells.CellKey(*far)), "only the restored cell")
+
+    # --- R11 round 2 (Codex impl r2 P1-D): a restore without a pin; the same route answering twice ---------------
+    def lane_tags(self, root=None):
+        """A LaneTags of the pinned build (its manifest's build too; root: its cache folder) whose shard reads may
+        go to the network (a fetcher set: version() answers with CIP off too)."""
+        import railtags
+        lt = railtags.LaneTags(root, None)
+        lt.fetcher = mock.Mock()
+        lt.built = PIN
+        p = mock.patch.object(lt.manifest, "build", side_effect=lambda: lt.manifest.built)
+        p.start()
+        self.addCleanup(p.stop)
+        return lt
+
+    def misses(self, reason):
+        return decisions.route_misses()[reason]
+
+    def restored_under(self, reader):
+        """CELL joined here from the cached-empty weekly shard (CIP lacked the cell), kept by roadlayercache; a
+        later process with CIP reader reader (None: CIP off) and the pinned build's weekly shard populated, its
+        slice the archive's: (facts before the restore, after it, NEXT's after, has_item after)."""
+        import cip
+        import mapcells
+        import mapdata
+        import railtags
+        import roadlayercache
+        key = mapcells.CellKey(*CELL)
+        f, _sl = self.joined_weekly_empty(self.lt)
+        d = os.path.join(self.dir, "dec", "c.dec")
+        self.assertGreater(roadlayercache.store(d, "k", f, []), 0)
+        lt2 = self.lane_tags()
+        lt2.shards[self.weekly] = lane_shard()
+        store2 = decisions.Store(os.path.join(self.dir, "player2"), sources={"rails": None, "lanes": lt2})
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags, md.rail_tags = lt2, None
+        md._dec_dir = lambda k, layer: d
+        md._dec_stamp = lambda layer, cell: None
+        with mock.patch.object(cip, "any_reader", lambda: reader), mock.patch.object(railtags, "ON", True):
+            before = self.facts_of(CELL, store2)
+            n0 = self.misses("restored")
+            g = md._dec_load(key, "roads", "k")
+            self.assertIsNotNone(g)
+            self.assertEqual(g.__dict__.get("_lanes_built"), PIN)
+            got = (before, self.facts_of(CELL, store2), self.facts_of(NEXT, store2),
+                   store2.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+            self.assertGreater(self.misses("restored"), n0, "counted as a restored miss")
+        return got
+
+    def test_r11r2_restored_with_cip_off_misses(self):
+        self.assertEqual(self.restored_under(None), (self.data, None, None, False),
+                         "CIP off in the later process: the restored layer's join route is still unknown")
+
+    def test_r11r2_restored_with_unreadable_index_misses(self):
+        from types import SimpleNamespace
+        r = SimpleNamespace(data_builds=lambda: None, loaded_data_builds=lambda: None)
+        self.assertEqual(self.restored_under(r), (self.data, None, None, False),
+                         "CIP on, its build index unreadable (no pin): the restore still counts")
+
+    def test_r11r2_restored_with_index_without_pin_misses(self):
+        self.assertEqual(self.restored_under(FakeReader({"rails": "r-pin"})), (self.data, None, None, False),
+                         "a loaded index that pins no lane build: the restore still counts")
+
+    def test_r11r2_same_route_answers_twice_misses(self):
+        """Two cold reads of one weekly shard at once: the first's NotFound installs {}, a layer joins it, the
+        second's populated answer replaces it. Its route is still "weekly", but not the content the layer read."""
+        import gzip
+        import mapcells
+        import mapdata
+        import netfetch
+        key = mapcells.CellKey(*CELL)
+        lt = self.lane_tags(os.path.join(self.dir, "c"))
+        store = decisions.Store(os.path.join(self.dir, "p"), sources={"rails": None, "lanes": lt})
+        self.cip.pop(str(key))              # (CIP lacks the cell: its joins read the weekly shard)
+        body = gzip.compress(json.dumps(lane_shard()).encode())
+        main = threading.current_thread()
+        entered, gate = threading.Event(), threading.Event()
+
+        def get(rel, kind="demand"):
+            if threading.current_thread() is not main:
+                entered.set()
+                gate.wait(10)
+                return body
+            raise netfetch.NotFound(rel)
+        lt.get = get
+        th = threading.Thread(target=lt.shard, args=self.weekly)
+        th.start()
+        self.assertTrue(entered.wait(10), "the second read past the memory lookup, at the network")
+        f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.lane_tags = lt
+        md._lanes(key, "roads", f)          # (the first read: NotFound, {} installed and joined)
+        self.assertEqual(f.__dict__.get("_lanes_built"), PIN)
+        self.assertEqual(lt.shards[self.weekly], {})
+        gate.set()
+        th.join(10)
+        self.assertIn("ways", lt.shards[self.weekly], "the second read's populated answer replaced it")
+        n0 = self.misses("changed")
+        self.assertIsNone(self.facts_of(CELL, store), "the layer held read {}: no hit by the populated digest")
+        self.assertIsNone(self.facts_of(NEXT, store), "CELL is in NEXT's ring too")
+        self.assertGreater(self.misses("changed"), n0, "counted as a changed-content miss")
+        lt.clear_memory()                   # (shed: read back from disk, the second's file; still not the layer's)
+        self.assertIsNone(self.facts_of(CELL, store))
+
+    def test_r11r2_weekly_join_reread_same_file_still_hits(self):
+        """Not over-conservative: a layer joined from a weekly shard keeps its hits when the shard is shed and read
+        back from the same file on disk (the sidecar this process wrote), and in a later process reading that file."""
+        import gzip
+        import mapcells
+        import mapdata
+        key = mapcells.CellKey(*CELL)
+        root = os.path.join(self.dir, "c")
+        body = gzip.compress(json.dumps(lane_shard()).encode())
+        self.cip.pop(str(key))
+        for i in range(2):                  # (this process, then a later one on the same cache folder)
+            lt = self.lane_tags(root)
+            lt.get = lambda rel, kind="demand": body
+            store = decisions.Store(os.path.join(self.dir, f"p{i}"), sources={"rails": None, "lanes": lt})
+            f = features([[(0.0, 0.0), (30.0, 0.0)]], ["residential"])
+            md = mapdata.MapData.__new__(mapdata.MapData)
+            md.lane_tags = lt
+            md._lanes(key, "roads", f)
+            self.assertEqual(f.__dict__.get("_lanes_built"), PIN)
+            self.assertEqual(self.facts_of(CELL, store), self.data, "joined from the weekly shard: its digest")
+            lt.clear_memory()
+            self.assertEqual(self.facts_of(CELL, store), self.data, "read back from the same file: still a hit")
+            self.assertEqual(lt.join_routes(key), lt.ROUTE_WEEKLY)
+
+    def test_r11r2_ledger_overflow_refuses_and_counts(self):
+        import mapcells
+        self.assertEqual(self.facts_of(CELL), self.data, "before: a hit")
+        self.lt.ROUTES_MAX = 4
+        for i in range(5):                  # (far cells joined: past the cap)
+            self.lt.note_join(mapcells.CellKey(14, CELL[1] + 40 + i, CELL[2]), "cip")
+        n0 = self.misses("overflow")
+        self.assertIsNone(self.facts_of(CELL), "the ledger overflowed: no cell's joins known any more, no hit")
+        self.assertFalse(self.store.has_item(VERSIONS, CELL, facts_item(CELL), decisions.RING_FACTS))
+        self.assertGreater(self.misses("overflow"), n0, "counted as an overflow miss")
+        self.lt.note_join(mapcells.CellKey(*CELL), "cip")
+        self.assertIsNone(self.facts_of(CELL), "for the process's life")
+
+    def test_r11r2_mixed_routes_counted(self):
+        import mapcells
+        key = mapcells.CellKey(*CELL)
+        self.lt.note_join(key, "cip")
+        self.lt.note_join(key, "weekly")
+        n0 = self.misses("mixed")
+        self.assertIsNone(self.facts_of(CELL))
+        self.assertGreater(self.misses("mixed"), n0)
 
     def test_marker_cell_memo_kept(self):
         self.assertEqual(self.facts_of(CELL), self.data)

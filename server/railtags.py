@@ -8,6 +8,7 @@ build (a new weekly build: fetched again as needed). Unreachable or not built ye
 Overture's classes and flags, as before. Data (c) OpenStreetMap contributors, ODbL 1.0.
 """
 import gzip
+import itertools
 import json
 import zipfile
 import logging
@@ -284,20 +285,25 @@ class Shards:
             return got
         d = os.path.join(self.dir, re.sub(r"[^0-9A-Za-z]+", "_", built)) if self.dir else None
         path = os.path.join(d, f"{x}_{y}.json.gz") if d else None
-        got = None
+        got = tok = None
         side = path[:-len(".json.gz")] + IDX_SUFFIX if path else None
         if side and os.path.exists(side):
-            got = _load_idx(side)
+            toks = []
+            got = _load_idx(side, toks)
             if got is not None:
                 if isinstance(got.get("rules"), dict):
                     got["rules"] = Rules(got["rules"])
                 with self.lock:
-                    self.shards[(x, y)] = got
+                    src = self.__dict__.setdefault("_idx_src", {}).get(side)
+                    tok = src[1] if src is not None and src[0] == toks[0] else toks[0]
+                    self._install((x, y), got, tok)
                 return got
         if path and os.path.exists(path):
             try:
-                with gzip.open(path, "rt", encoding="utf-8") as fh:
-                    got = json.load(fh)
+                with open(path, "rb") as raw:
+                    tok = _file_token(raw)
+                    with gzip.open(raw, "rt", encoding="utf-8") as fh:
+                        got = json.load(fh)
             except (OSError, ValueError):
                 got = None
         if got is None:
@@ -312,21 +318,42 @@ class Shards:
                 log.debug("%s %s/%s: %s: %s", self.name, x, y, type(e).__name__, e)
                 self.shard_down[(x, y)] = time.time()
                 return None
+            tok = ("n", next(_READS))   # (kept nowhere: this read's own answer)
             if path:
                 os.makedirs(d, exist_ok=True)
                 tmp = _part(path)
                 with open(tmp, "wb") as fh:
                     fh.write(body if body is not None else gzip.compress(b"{}"))
+                    fh.flush()
+                    tok = _file_token(fh)       # (the file os.replace makes path: this read's, not a racing one's)
                 os.replace(tmp, path)
         if isinstance(got, dict) and isinstance(got.get("ways"), dict):
             got["ways"] = Ways.of(got["ways"])
             if side and isinstance(got["ways"], Ways):
-                _save_idx(side, got)        # (its "rules" still the shard's JSON: made Rules below, and on reading it)
+                itok = _save_idx(side, got)     # (its "rules" still the shard's JSON: made Rules below, and on reading it)
+                if itok is not None:
+                    with self.lock:             # (read back after a shed: the same answer, the gz file's token)
+                        self.__dict__.setdefault("_idx_src", {})[side] = (itok, tok)
         if isinstance(got, dict) and isinstance(got.get("rules"), dict):
             got["rules"] = Rules(got["rules"])        # (the lane shards' road rules)
         with self.lock:
-            self.shards[(x, y)] = got
+            self._install((x, y), got, tok)
         return got
+
+    def _install(self, wk, got, tok):
+        """(under self.lock) Shard wk's answer got in memory, read from what tok names (R11 round 2: the file it was
+        read from, or one network read). Its token is kept past clear_memory, by the answer's id (shard_token)."""
+        self.shards[wk] = got
+        self.__dict__.setdefault("_gens", {})[wk] = (id(got), tok)
+
+    def shard_token(self, key, sh):
+        """What shard answer sh (alive: the caller holds it) of cell key's z7 tile was read from (a file's token, or one
+        network read's), or None: sh is not the tile's last answer read here (another replaced it, or it never came
+        through shard())."""
+        shift = key.z - SHARD_ZOOM
+        with self.lock:
+            g = self.__dict__.get("_gens", {}).get((key.x >> shift, key.y >> shift))
+        return g[1] if g is not None and g[0] == id(sh) else None
 
     def of_cell(self, key):
         """The shard holding map cell key. CIP on: the cell's slice of it (what a join of the cell reads: its ways'
@@ -374,45 +401,66 @@ class Shards:
 
     # (tq557 R11: the routes this process's joins of a cell took, kept apart from self.shards: its CIP marks are set
     # by any later read of the cell (a neighbour's lane_context) and go with clear_memory, while the layers joined
-    # before are still held. Only with CIP on; never shed: a cell's entry is three small ints)
+    # before are still held. Kept whether CIP is on or not (a layer restored, or a weekly answer replaced, misleads
+    # either way); never shed: a cell's entry is its bits and the weekly answer's token)
     ROUTE_CIP, ROUTE_WEEKLY, ROUTE_UNKNOWN = 1, 2, 4
-    ROUTES_MAX = 1 << 18        # past it nothing is known any more: every cell unknown (decisions: no archive hit)
+    ROUTE_CHANGED = 8           # (round 2: joined from two weekly answers of its tile, or one not identified)
+    ROUTE_OVERFLOW = 16         # (past ROUTES_MAX cells: no cell's joins known any more)
+    ROUTES_MAX = 1 << 18        # past it nothing is known any more: every cell refused (decisions: no archive hit)
 
     def cip_on(self):
         """Is a CIP reader open for a dataset CIP slices (its pin known or not: nothing read)?"""
         return self.CIP_SECTION is not None and self.cip_pin(network=False)[0] is not None
 
-    def _route_note(self, key, bit):
+    def _route_note(self, key, bit, tok=None):
         with self.lock:
             routes = self.__dict__.setdefault("_routes", {})
             if routes is None:
                 return
             k = (key.z, key.x, key.y)
-            routes[k] = routes.get(k, 0) | bit
+            bits, had = routes.get(k, (0, None))
+            if bit == self.ROUTE_WEEKLY:
+                if tok is None or (had is not None and had != tok):
+                    bits |= self.ROUTE_CHANGED
+                elif had is None:
+                    had = tok
+            routes[k] = (bits | bit, had)
             if len(routes) > self.ROUTES_MAX:
                 self.__dict__["_routes"] = None
+                log.warning("%s: join routes of over %d cells: no decision archive hit for its cells in this process",
+                            self.name, self.ROUTES_MAX)
 
-    def note_join(self, key, via):
-        """A join of cell key read its data through route via ("cip" / "weekly"): its own decode's or a neighbour's
-        lane_context read (the joins call it with the shard they got). Kept only with CIP on (two routes)."""
-        if key is None or (via != "cip" and not self.cip_on()):
-            return                      # (a join without a cell: the tests'; CIP off: the shard is the only route)
-        self._route_note(key, self.ROUTE_CIP if via == "cip" else self.ROUTE_WEEKLY)
+    def note_join(self, key, via, sh=None):
+        """A join of cell key read its data sh through route via ("cip" / "weekly"): its own decode's or a neighbour's
+        lane_context read (the joins call it with the shard they got). A weekly answer is kept by its token
+        (shard_token): another answer of the tile joined later, or one not identified, marks the cell changed."""
+        if key is None:
+            return                      # (a join without a cell: the tests')
+        if via == "cip":
+            self._route_note(key, self.ROUTE_CIP)
+        else:
+            self._route_note(key, self.ROUTE_WEEKLY, self.shard_token(key, sh) if sh is not None else None)
 
     def note_restored(self, key):
         """A layer of cell key with this dataset joined came from the decoded roads kept on disk (roadlayercache: no
-        route of its join there, nor of its neighbours' reads): the route is unknown in this process."""
-        if self.cip_on():
-            self._route_note(key, self.ROUTE_UNKNOWN)
+        route of its join there, nor of its neighbours' reads, nor what CIP was then): its route is unknown in this
+        process, whatever CIP is now."""
+        self._route_note(key, self.ROUTE_UNKNOWN)
+
+    def join_record(self, key):
+        """(ROUTE_* bits of the joins of cell key this process made, the token of the weekly answer they read or
+        None); (0, None): none joined here; overflowed: every bit."""
+        with self.lock:
+            routes = self.__dict__.get("_routes", {})
+            if routes is None:
+                return (self.ROUTE_CIP | self.ROUTE_WEEKLY | self.ROUTE_UNKNOWN | self.ROUTE_CHANGED
+                        | self.ROUTE_OVERFLOW), None
+            return routes.get((key.z, key.x, key.y), (0, None))
 
     def join_routes(self, key):
         """The routes (ROUTE_* bits) the layers of cell key this process holds were joined through; 0: none joined
         here."""
-        with self.lock:
-            routes = self.__dict__.get("_routes", {})
-            if routes is None:
-                return self.ROUTE_CIP | self.ROUTE_WEEKLY | self.ROUTE_UNKNOWN
-            return routes.get((key.z, key.x, key.y), 0)
+        return self.join_record(key)[0]
 
     def route_unknown(self, key):
         return bool(self.join_routes(key) & self.ROUTE_UNKNOWN)
@@ -513,7 +561,7 @@ class RailTags(Shards):
         else:
             sh, via = self.of_cell(key), "weekly"
         if sh is not None:
-            self.note_join(key, via)            # (R11: the route this layer's join took, for decisions' digests)
+            self.note_join(key, via, sh)        # (R11: the route this layer's join took, for decisions' digests)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
                 return None
@@ -639,7 +687,18 @@ def _part(path):
     return f"{path}.{os.getpid()}.{threading.get_ident()}.part"
 
 
+def _file_token(fh):
+    """What names the file open as fh while it is there (R11 round 2: a shard read back from the same file is the
+    same answer; a racing read's file is another)."""
+    st = os.fstat(fh.fileno())
+    return ("f", st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+_READS = itertools.count()          # (a shard answer read and kept in no file: its own token)
+
+
 def _save_idx(path, shard):
+    """Write shard's _load_idx file at path; its file token, or None (not written)."""
     w = shard["ways"]
     rest = {k: v for k, v in shard.items() if k != "ways"}
     try:
@@ -648,19 +707,27 @@ def _save_idx(path, shard):
             np.savez(fh, ids=w.ids, idx=w.idx,
                      tags=np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
                      rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8))
+            fh.flush()
+            tok = _file_token(fh)
         os.replace(tmp, path)
+        return tok
     except OSError as e:
         log.debug("%s: %s", path, e)
+        return None
 
 
-def _load_idx(path):
-    """The shard of a _save_idx file, or None (unreadable: the shard itself is read)."""
+def _load_idx(path, toks=None):
+    """The shard of a _save_idx file, or None (unreadable: the shard itself is read). toks (a list): the file's token
+    appended."""
     try:
-        with np.load(path, allow_pickle=False) as z:
-            w = Ways.__new__(Ways)
-            w.ids, w.idx = z["ids"].astype(np.int64, copy=False), z["idx"].astype(np.int32, copy=False)
-            w.tags = json.loads(z["tags"].tobytes().decode("utf-8"))
-            got = json.loads(z["rest"].tobytes().decode("utf-8"))
+        with open(path, "rb") as fh:
+            if toks is not None:
+                toks.append(_file_token(fh))
+            with np.load(fh, allow_pickle=False) as z:
+                w = Ways.__new__(Ways)
+                w.ids, w.idx = z["ids"].astype(np.int64, copy=False), z["idx"].astype(np.int32, copy=False)
+                w.tags = json.loads(z["tags"].tobytes().decode("utf-8"))
+                got = json.loads(z["rest"].tobytes().decode("utf-8"))
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:    # (EOFError: empty, BadZipFile: cut short)
         log.debug("%s: %s", path, e)
         return None
@@ -715,7 +782,7 @@ class LaneTags(Shards):
         else:
             sh, via = self.of_cell(key), "weekly"
         if sh is not None:
-            self.note_join(key, via)            # (R11: the route this layer's join took, for decisions' digests)
+            self.note_join(key, via, sh)        # (R11: the route this layer's join took, for decisions' digests)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
                 return None

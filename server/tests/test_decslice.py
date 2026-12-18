@@ -63,6 +63,9 @@ class FakeShards:
     def cip_read(self, key):
         return False
 
+    def join_record(self, key):
+        return 0, None                  # (no join seen here: R11's ledger empty)
+
     def of_cell_route(self, key, route=None):
         return self.of_cell(key), "weekly"
 
@@ -856,6 +859,9 @@ def p2_order(decisions, name):
 
         def cip_read(self, key):
             return False
+
+        def join_record(self, key):
+            return 0, None
 
         def of_cell_route(self, key, route=None):
             calls.append((self.tag, "of_cell", key.z, key.x, key.y))

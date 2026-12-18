@@ -289,43 +289,91 @@ def _routed_shard(t, key, fetch):
     """What cell key's join read of weekly dataset t (railtags.Shards), through the route that join used (tq557 route
     pinning): under a CIP pin the cell's CIP slice when it was read (t.cip_read: mapdata._tags_read's question), else
     the shard when it is in memory and of the pinned build (a weekly join), else (no join seen) of_cell's order;
-    None when not to be had, or when this process's layers of the cell were joined through both routes or restored
-    from disk (R11: t.join_routes). fetch False: memory only (the pin as far as known without a read: unknown -> None;
-    neither route in memory -> None); nothing fetched, no build asked."""
+    None when not to be had, or when this process's joins of the cell (t.join_record, R11) cannot vouch for it: joined
+    through both routes, or through CIP with no pin now; a layer restored from disk; read from another weekly answer
+    of its tile than the one now (or one not identified); the ledger overflowed (each counted: route_misses). fetch
+    False: memory only (the pin as far as known without a read: unknown -> None; neither route in memory -> None);
+    nothing fetched, no build asked."""
     r, pin = t.cip_pin() if fetch else t.cip_pin(network=False)
     shift = key.z - 7
     wk = (key.x >> shift, key.y >> shift) if pin or not fetch else None     # (of_cell's z0-z6 cells: no shift)
-    # (R11: the routes this process's joins of the cell took (t.join_routes), not what t.shards says now: a CIP mark
-    # set later by a neighbour's read, or none after a shed, says nothing of the layers held. Joined through both, or
-    # a layer restored from the decoded roads on disk (its route not kept there): no digest, the cell planned here)
+    # (R11: the routes this process's joins of the cell took (t.join_record), not what t.shards says now: a CIP mark
+    # set later by a neighbour's read, or none after a shed, says nothing of the layers held. Asked with or without a
+    # pin: a layer restored from the decoded roads on disk (its route not kept there) misleads whatever CIP is now)
     import railtags
-    via_cip, via_weekly = railtags.Shards.ROUTE_CIP, railtags.Shards.ROUTE_WEEKLY
-    joined = t.join_routes(key) if pin else 0      # (no pin: one route, or none known without a read)
-    if joined not in (0, via_cip, via_weekly):
+    S = railtags.Shards
+    via_cip, via_weekly = S.ROUTE_CIP, S.ROUTE_WEEKLY
+    joined, tok = t.join_record(key)
+    why = _route_refusal(joined, pin)
+    if why is not None:
+        _route_miss(why)
         return None
     if not fetch:
         if r is not None and not pin:
             return None                 # (CIP on, its pin not known without a read)
         with t.lock:
-            if not pin:
-                return t.shards.get(wk)
-            if joined == via_cip or (not joined and ("cipcell", key.z, key.x, key.y) in t.shards):
+            if pin and (joined == via_cip or (not joined and ("cipcell", key.z, key.x, key.y) in t.shards)):
                 return t.shards.get(("cip", str(key)))
-            weekly = t.shards.get(wk)
-        return weekly if weekly is not None and t.manifest.built == pin else None
-    route = None
-    if pin:
-        if joined:
-            route = "cip" if joined == via_cip else "weekly"
-        elif t.cip_read(key):
-            route = "cip"
-        else:
-            with t.lock:
-                seen = wk in t.shards
-            if seen and t.manifest.built == pin:
-                route = "weekly"        # (joined from the shard: the CIP slice is not what it read)
-    sh, via = t.of_cell_route(key, route)
-    return sh if route is None or via == route else None
+            sh = t.shards.get(wk)
+        if sh is None or (pin and t.manifest.built != pin):
+            return None
+        via = "weekly"
+    else:
+        route = None
+        if pin:
+            if joined:
+                route = "cip" if joined == via_cip else "weekly"
+            elif t.cip_read(key):
+                route = "cip"
+            else:
+                with t.lock:
+                    seen = wk in t.shards
+                if seen and t.manifest.built == pin:
+                    route = "weekly"    # (joined from the shard: the CIP slice is not what it read)
+        sh, via = t.of_cell_route(key, route)
+        if route is not None and via != route:
+            return None
+    if sh is not None and joined == via_weekly and via == "weekly":
+        # (round 2: the weekly answer its joins read, not another the tile got since (two cold reads at once, the
+        # first's NotFound replaced by the second's shard; a file rewritten after a shed); a join made meanwhile too)
+        if t.shard_token(key, sh) != tok or t.join_record(key) != (joined, tok):
+            _route_miss("changed")
+            return None
+    return sh
+
+
+def _route_refusal(joined, pin):
+    """Why a cell with join route bits joined is no archive hit now (route_misses' reason), or None."""
+    import railtags
+    S = railtags.Shards
+    if joined & S.ROUTE_OVERFLOW:
+        return "overflow"
+    if joined & S.ROUTE_UNKNOWN:
+        return "restored"
+    if joined & S.ROUTE_CIP and (joined & S.ROUTE_WEEKLY or not pin):
+        return "mixed"                  # (both routes; or CIP's, with the weekly shard the only route now)
+    if joined & S.ROUTE_CHANGED:
+        return "changed"
+    return None
+
+
+_ROUTE_MISSES = {"mixed": 0, "restored": 0, "changed": 0, "overflow": 0}
+_route_lock = threading.Lock()
+
+
+def _route_miss(why):
+    """Count a weekly slice refused by its joins' routes (one ring cell of one lookup); logged at 1, 2, 4, ..."""
+    with _route_lock:
+        n = _ROUTE_MISSES[why] = _ROUTE_MISSES[why] + 1
+    if not n & (n - 1):
+        log.debug("decisions: %d %s-route misses (R11: those cells planned here)", n, why)
+
+
+def route_misses():
+    """{mixed, restored, changed, overflow}: the ring-cell slices this process refused by their joins' routes (R11),
+    each a lookup planned here."""
+    with _route_lock:
+        return dict(_ROUTE_MISSES)
 
 
 def dep_digest(slices):
