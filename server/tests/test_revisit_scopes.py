@@ -141,15 +141,21 @@ class ExpiryTest(unittest.TestCase):
     def test_an_item_kept_until_is_gone_after(self):
         import time
         from unittest import mock
+        from earthd import Server
         with tempfile.TemporaryDirectory() as d:
             k = revisit.key("roadsg", "expiry-test")
+            server = mock.Mock(cache_dir=d)
+            server.geo_content_key.return_value = k
             self.assertFalse(revisit.store(d, "roadsg", k, {"a": b"x"}, {"n": 1}, until=time.time() - 1),
                              "expired already: not kept")
-            self.assertTrue(revisit.store(d, "roadsg", k, {"a": b"x"}, {"n": 1}, until=time.time() + 60))
+            deadline = time.time() + 60
+            self.assertTrue(revisit.store(d, "roadsg", k, {"a": b"x"}, {"n": 1}, until=deadline))
             blobs, extra = revisit.load(d, "roadsg", k)
             self.assertEqual((blobs["a"], extra["n"]), (b"x", 1))
-            later = time.time() + 120
+            self.assertEqual(Server.geo_prebuilt(server, 0, 0), k)
+            later = deadline
             with mock.patch.object(revisit.time, "time", lambda: later):
+                self.assertIsNone(Server.geo_prebuilt(server, 0, 0))
                 self.assertIsNone(revisit.load(d, "roadsg", k), "past its time: built again")
             k2 = revisit.key("roadsg", "no-expiry")
             self.assertTrue(revisit.store(d, "roadsg", k2, {"a": b"y"}, {"n": 2}))

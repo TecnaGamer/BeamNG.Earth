@@ -46,7 +46,9 @@ import heightmap
 import jobtrace
 import l0roads
 import mapdata as mapdatamod
+import mapillaryinputs
 import mappedpoles
+import polishpoles
 import netfetch
 import plancache
 import roadwidth as roadwidthmod
@@ -450,12 +452,13 @@ def _memattr_loop(every_s, extra_roots=None, exclude=()):
 
 
 def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_level=logging.INFO, airports=False,
-         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off"):
+         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off", mapillary_token=""):
     """nice: this worker's niceness on top of the server's (earthd NICE_*): the terrain blocks' workers keep the
     server's own, the road tiles' and the far field's run below them, so the ground under the car wins the server's
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
     block's edge)."""
     global _s
+    mapillaryinputs.START_TOKEN = mapillary_token
     # A helper may serve clients with different choices. Never use its own launcher
     # preference for a client's job, or mix painted and mesh roads within one world.
     if roads_in_ground is not None:
@@ -1674,6 +1677,7 @@ def _radar_key():
     return (() if sig is None else (sig,)) + droprails.key()
 
 
+@mapillaryinputs.build_inputs()
 def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
                        gas_stations, buried, lamp_region, country=None, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
     import revisit
@@ -1688,6 +1692,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
     k = revisit.key("roads", *(() if seat is None else (seat.key,)), *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(sidewalks), float(lift),
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     _md_versions(bool(buildings)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
+                    *polishpoles.cache_parts(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty), buildings),
                     pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
@@ -2475,9 +2480,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         def tower_ground(la, lo):
             return ground(frame, la, lo, _s.dem.sample(la, lo, zoom))
         tower_ground.content_bands = bands
-        powerlines.tile_lines(frame, tx, ty, _s.md, tower_ground, props, wires, clearance=clearance[0] if clearance else None)
+        remote_clear = powerlines.adjacent_clearance(frame, tx, road_cell, elev, bridges, urban, _s.widths,
+                                                     left_hand, country, pole_profile)
+        powerlines.tile_lines(frame, tx, ty, _s.md, tower_ground, props, wires,
+                              clearance=clearance[0] if clearance else None, remote_clear=remote_clear)
         mappedpoles.tile_poles(frame, tx, ty, _s.md, elev, props, wires, pole_profile, urban,
-                               clearance=clearance[0] if clearance else None)
+                               clearance=clearance[0] if clearance else None, remote_clear=remote_clear)
         import fences
         try:
             props.extend(fences.rows(frame, infra_fn, box, elev, decks=[{"n": np.column_stack((xy, z)), "w": spec.width}
@@ -2884,6 +2892,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     return revisit.key("roadsg", str(key), int(zoom), bool(buildings), bool(left_hand), bool(mph), bool(gas_stations),
                        _md_versions(bool(buildings)) if md is None else md, float(buried), lamp_region, country,
                        GEO_SKIN_MARGIN_M, *cliff_settings.cache_parts,
+                       *polishpoles.cache_parts(tile.frame, tile.box, buildings),
                        pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir), *_radar_key(),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
@@ -2892,6 +2901,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        *deck_key, bool(de_junctions), *de)     # (the German junction parts last)
 
 
+@mapillaryinputs.build_inputs()
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
@@ -2903,7 +2913,9 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
     tile_key = geotiles.geobox(gx, gy).key
     k = _geo_content_key(tile_key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(scratch), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
-    if _LATE[0] and not _LATE_JOB[0] and not revisit.has(_s.cache_dir, "roadsg", k):
+    if _LATE[0] and not _LATE_JOB[0]:
+        if revisit.has(_s.cache_dir, "roadsg", k):
+            return k
         # (the late pool's: a job of its own planning state, as late_plan; its geotile builds read the process's
         # planners, whose memory kept a first try's short plans after the cells had been made complete and kept)
         late_job(lambda: revisit.has(_s.cache_dir, "roadsg", k), prebuild_geo, gx, gy, zoom, scratch, buildings,
@@ -2930,6 +2942,8 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                     pass
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
+    else:
+        return k
     return k if revisit.has(_s.cache_dir, "roadsg", k) else None
 
 
@@ -2961,6 +2975,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
 
+@mapillaryinputs.build_inputs()
 def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings, left_hand,
                       mph, q, gas_stations, buried=0.0, lamp_region=None, country=None, pole_profile=None,
                       de_junctions=False, towns_on=False, wear=None):
@@ -3000,6 +3015,7 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
 
 
 @profile_step('Road geometry')
+@mapillaryinputs.build_inputs()
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
                  country, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
@@ -3983,6 +3999,7 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
     return path, dict(info, h=digest, names=files)
 
 
+@mapillaryinputs.build_inputs()
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
               de_junctions=False, towns_on=False, wear=None, deck_follow=None):

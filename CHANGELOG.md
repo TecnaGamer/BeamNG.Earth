@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Changed
+- In Poland, power poles should now follow mapped positions. To add observations from Mapillary, save a token under Experimental → Mapillary access token and restart the world server. Not yet tested in game.
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
 ## 1.11.4 beta (2026-12-16)
