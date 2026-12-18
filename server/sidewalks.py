@@ -327,7 +327,9 @@ class Builder:
         ramps = walk.get("ramps", ()) if h > LOW_EDGE_HEIGHT else ()
         self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=style["europe"],
                      mat=int(walk.get("mat", 0)) or (town_mat if town_mat != 1 else 0), **style)
-        if V2 and len(curb) >= 2:
+        # Independently mapped pavements need the sampled profile in either material palette.
+        profiled = walk.get("mapped") and "hv" in walk
+        if (V2 or profiled) and len(curb) >= 2:
             k = len(curb)
             roll = walk.get("roll", 0.0)
             # (a rolled kerb is mountable: driveways cross it as it is, vanilla's suburbs; a vertical one is lowered)
@@ -492,17 +494,18 @@ class Builder:
         if self._built is None:
             # Keep contiguous batches to preserve the order of the mesh pieces.
             from itertools import groupby
-            batches = [(style, list(ps)) for style, ps in groupby(self.pieces, key=lambda p: p[9:12])]
+            batches = [(style, list(ps)) for style, ps in
+                       groupby(self.pieces, key=lambda p: (*p[9:12], V2 or len(p) > 13))]
             if not batches:
-                batches = [((False, 0, None), [])]
+                batches = [((False, 0, None, V2), [])]
             full, lean = [], []
-            for (european, mat, surface), ps in batches:
+            for (european, mat, surface, profiled), ps in batches:
                 pieces, tips = [], []
                 for p in ps:
                     middle, ends = _soft_parts(p)
                     pieces.append(middle)
                     tips.extend(ends)
-                drawn, collision = self._native2(pieces) if V2 else self._native(pieces)
+                drawn, collision = self._native2(pieces) if profiled else self._native(pieces)
                 if tips:
                     drawn, collision = self._with_tips(drawn, collision, tips)
                 if european and not V2:
