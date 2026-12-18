@@ -24,8 +24,8 @@ import subprocess
 import sys
 
 RATE_HZ = 10            # samples a second: --nonblocking reads the process without pausing it, and at this rate the
-                        # build time with a profile was the build time without (fuji_lot_junction, kawazu_nanadaru_loop:
-                        # see #814)
+                        # build time with a profile was the build time without: after side, without / with, alternated
+                        # (2026-12-18, #814) kawazu_nanadaru_loop 38, 31 / 30, 33 s, fuji_lot_junction 25, 22 / 27, 22 s
 RAW, TXT, ROLLUP = "profile.raw", "profile.txt", "profile.md"
 TOP = 25                # functions a summary lists
 END_S = 120.0           # s py-spy may take to write its profile once its process ended
