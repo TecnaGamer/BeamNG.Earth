@@ -19,8 +19,8 @@
 //! enforced on the upper road against the lower one's Tier A. (A grid bound on components was tried: bounded reads,
 //! but one-sided floors at the squares' borders left 9 % of Newark's floors unmet against 1 %: not kept.)
 //!
-//! Hard limits as an active set (penalties, at most ROUNDS rounds; fixed order): grade (class limit, or the DEM's own
-//! local grade + 10 % where steeper), comfort |z''| <= 0.3 m/s^2 / v^2 at the design speed, the crossing floors
+//! Limits as an active set (penalties, at most ROUNDS rounds; fixed order): class grade, a gentler target on fast
+//! roads, comfort |z''| <= 0.3 m/s^2 / v^2 at the design speed, the crossing floors
 //! (clearance + the structure's drawn depth), deck over ground by 1.5 m away from abutments, tunnels 8 m under ground
 //! away from portals. A violated limit joins the set; one whose penalty's multiplier turns wrong-signed (the solution
 //! held back on its feasible side) leaves it again, at most RELEASES times (M3: penalty rounds alone kept every limit
@@ -43,7 +43,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 11;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 13;          // 13: mapped speeds and source-relative stations; 12: crossing faces
+// 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -51,6 +52,7 @@ const W_PIN: f64 = 1e7;
 const W_COUPLE: f64 = 1e9;          // (M2) couplings over every other term: a nose, joint or deck node never parts
 const W_FLOOR: f64 = 1e6;
 const W_GRADE: f64 = 1e5;
+const W_SPEED_GRADE: f64 = 5e4;     // give way to a crossing, required cut/cover or a held end before the class ceiling
 const W_COMFORT: f64 = 1e5;
 const W_SIDE: f64 = 1e5;
 const W_TWIN: f64 = 1e6;            // (M5) a twin deck's knot to its neighbour's height (per knot)
@@ -76,8 +78,7 @@ const FACE_REACH_MAX_M: f64 = 20.0;     // (m from the crossing point at most)
 /// (QP 8) The face of a crossing: (du, dl, c): m along the upper stroke from its crossing station us to the lower road's
 /// edges (+ FACE_MARGIN_M), m along the lower stroke from ls to the upper's edges, and the signed cosine between the two
 /// strokes' directions there (a step t along one is a step t c along the other). Pure: abs / dot / cross / min.
-/// (tq259 r15, Codex r259m P2-2: square.rs no longer holds us +- du as chain_heights' holds; the crossings' own
-/// stations only. The solve's face floors here are unchanged.)
+/// square.rs carries the same footprint to the final deck/approach match.
 pub(crate) fn face_reach(net: &Net, up: usize, us: f64, lo: usize, ls: f64) -> (f64, f64, f64) {
     let (tu, tl) = (net.strokes[up].line.at(us).1, net.strokes[lo].line.at(ls).1);
     let sin = { let v = absf(cross(tu, tl)); if v < FACE_SIN_MIN { FACE_SIN_MIN } else { v } };
@@ -120,6 +121,22 @@ pub(crate) fn face_pairs(us: f64, ls: f64, du: f64, dl: f64, c: f64, ru: (f64, f
         out[2 + k] = (clampf(us + t * c, ru.0, ru.1), clampf(ls + t, rl.0, rl.1));
     }
     out
+}
+
+/// Span of the paired floor constraints on one of the two decks. Both the chain and the last
+/// ground blend in the mesh builder must leave the entire interval alone.
+pub(crate) fn held_face(net: &Net, cr: &crate::net::Crossing, si: usize) -> Option<(f64, f64)> {
+    let (up, us, lo, ls) = if cr.upper == cr.a { (cr.a, cr.sa, cr.b, cr.sb) } else { (cr.b, cr.sb, cr.a, cr.sa) };
+    if si != up && !(cr.stacked && si == lo) { return None; }
+    let x = if up == si { us } else { ls };
+    if cr.along { return Some((x, x)); }
+    let (du, dl, cos) = face_reach(net, up, us, lo, ls);
+    let mut range = (x, x);
+    for (u, l) in face_pairs(us, ls, du, dl, cos, (0.0, net.strokes[up].len()), (0.0, net.strokes[lo].len())) {
+        let t = if up == si { u } else { l };
+        range = (range.0.min(t), range.1.max(t));
+    }
+    Some(range)
 }
 const MEASURED_APART_M: f64 = 2.0;
 const MEASURED_MIN_CLEAR_M: f64 = 2.0;
@@ -306,10 +323,29 @@ fn add_sq(trip: &mut Vec<(usize, usize, f64)>, rhs: &mut [f64], f: &Lin, r: f64,
     }
 }
 
-fn grade_limit(net: &Net, si: usize) -> f64 {
+/// Longitudinal grade (rise/run). Interpolate from 10% at 50 km/h through the trunk and motorway
+/// ceilings (6% at 90, 5% at 100), then 4% at 120. Stop at 130 as for the lane taper design speed.
+/// A lower posted speed can never steepen a class's grade. Zero means no mapped limit.
+pub fn grade_for_speed(class: f64, kmh: f64) -> f64 {
+    if !kmh.is_finite() || kmh <= 0.0 { return class; }
+    let pct = if kmh <= 100.0 { 5.0 + (100.0 - kmh) / 10.0 } else { 5.0 - (kmh.min(130.0) - 100.0) / 20.0 };
+    class.min(pct / 100.0)
+}
+
+/// Maximum change of grade per metre at the profile's comfort acceleration.
+pub fn comfort_curvature(kmh: f64) -> f64 {
+    let v = (kmh / 3.6).max(5.0);
+    A_MAX / (v * v)
+}
+
+fn class_grade(net: &Net, si: usize) -> f64 {
     let st = &net.strokes[si];
     let link = st.parts.iter().any(|p| net.segs[net.edges[p.edge].seg].link);
     if st.cls == 1 && !link { 0.05 } else if st.cls == 2 && !link { 0.06 } else if link { 0.07 } else { 0.10 }
+}
+
+pub(crate) fn grade_limit(net: &Net, si: usize) -> f64 {
+    grade_for_speed(class_grade(net, si), net.strokes[si].posted_kmh)
 }
 
 /// The cost of moving a stroke, by class (motorway 10, trunk 6, primary and ramps 2, the rest 1).
@@ -319,10 +355,11 @@ fn class_weight(net: &Net, si: usize) -> f64 {
     if link { 2.0 } else { match st.cls { 1 => 10.0, 2 => 6.0, 3 => 2.0, _ => 1.0 } }
 }
 
-/// The approach reach of a stroke: 2 x the vertical curve that takes its class's grade at the comfort limit.
+/// Keep the full class-grade run available. A gentler target must not shorten the solve's approach,
+/// reduce the clearance deemed reachable or change the excavation allowed at a landing.
 pub fn reach_m(net: &Net, si: usize) -> f64 {
     let v = (net.strokes[si].kmh / 3.6).max(5.0);
-    2.0 * clampf(v * v * grade_limit(net, si) / A_MAX, 30.0, 400.0)
+    2.0 * clampf(v * v * class_grade(net, si) / A_MAX, 30.0, 400.0)
 }
 
 // ------------------------------------------------------------------------------------------- the solve store
@@ -441,6 +478,7 @@ impl Qp {
                     let short = if c.orig.is_nan() { short } else { c.orig - v };
                     stats.floor_faces += 1;
                     if short <= 0.05 { stats.floor_faces_met += 1; }
+                    if short > stats.floor_short_max_m { stats.floor_short_max_m = short; }
                 }
                 _ => {}
             }
@@ -451,6 +489,21 @@ impl Qp {
 /// One stroke's knot range [i0, i1] in a problem, its variables from `base`.
 #[derive(Clone, Copy)]
 struct Span { si: usize, i0: usize, i1: usize, base: usize }
+
+/// Furthest height from the section's two ends in direction sign (+1 up, -1 down). A grade cone
+/// alone permits a pointed tent on a short span. With |z''| <= k, the most a profile can depart
+/// from its end chord at distances a, b is k*a*b/2, also for the solver's linear knot interpolant.
+fn reachable(net: &Net, sp: Span, h: f64, z: &[f64], s: f64, sign: f64) -> f64 {
+    let a = (s - sp.i0 as f64 * h).max(0.0);
+    let b = (sp.i1 as f64 * h - s).max(0.0);
+    if a + b == 0.0 { return z[sp.i0]; }
+    let (za, zb) = (sign * z[sp.i0], sign * z[sp.i1]);
+    let gl = class_grade(net, sp.si);
+    let v = (net.strokes[sp.si].kmh / 3.6).max(5.0);
+    let chord = za + (zb - za) * (a / (a + b));
+    let peak = chord + 0.5 * A_MAX * a * b / (v * v);
+    sign * (za + gl * a).min(zb + gl * b).min(peak)
+}
 
 /// The ground's chord under a structure interval at station s: linear between the ground at its two ends.
 fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f64, cont: (bool, bool)) -> Option<f64> {
@@ -538,7 +591,7 @@ fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: 
     let sup = st.support_at(us);
     if sup.kind != SUP_STRUCT || net.strokes[lo].support_at(ls).kind != SUP_GROUND || g[up].is_empty() || g[lo].is_empty() { return (DIG_MAX, f64::INFINITY); }
     let len = st.len();
-    let gl = grade_limit(net, up);
+    let gl = class_grade(net, up);
     let (a, b) = (sup.s0.max(0.0), sup.s1.min(len));
     // (free: not where the structure goes on past the stroke's end, nor into another structure interval of its own)
     let fa = !(cont[up].0 && a <= END_CONT_M) && !(a > LANDING_STEP_M && st.support_at(a - LANDING_STEP_M).kind == SUP_STRUCT);
@@ -555,9 +608,9 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
     for sp in spans {
         let st = &net.strokes[sp.si];
         let (hh, gs) = (h[sp.si], &g[sp.si]);
-        let gl = grade_limit(net, sp.si);
-        let v = (st.kmh / 3.6).max(5.0);
-        let kappa = A_MAX / (v * v);
+        let gl = class_grade(net, sp.si);
+        let target = grade_for_speed(gl, st.posted_kmh);
+        let kappa = comfort_curvature(st.kmh);
         let ls = clampf(0.4 * st.kmh, 15.0, 60.0);
         let lam = ls * ls * ls * ls;
         let m = gs.len();
@@ -613,8 +666,15 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             let sup = st.support_at(i as f64 * hh);
             let lim = if sup.kind == SUP_GROUND && dg * 1.1 > gl { dg * 1.1 } else { gl };
             let f = mklin(&[(var(i + 1), 1.0), (var(i), -1.0)]);
-            qp.cons.push(Ineq { f: f.clone(), bound: lim * hh, ge: false, w: W_GRADE, kind: 1, orig: f64::NAN });
-            qp.cons.push(Ineq { f, bound: -lim * hh, ge: true, w: W_GRADE, kind: 1, orig: f64::NAN });
+            if target < gl {
+                // A real sustained climb may remain, but the speed target does not add another 10% to it.
+                let signed = if sup.kind == SUP_GROUND { target.max(dg) } else { target };
+                qp.cons.push(Ineq { f: f.clone(), bound: signed * hh, ge: false, w: W_SPEED_GRADE, kind: 1, orig: f64::NAN });
+                qp.cons.push(Ineq { f: f.clone(), bound: -signed * hh, ge: true, w: W_SPEED_GRADE, kind: 1, orig: f64::NAN });
+            }
+            let kind = if target < gl { 0 } else { 1 }; // report a steep edge once, against the tighter target
+            qp.cons.push(Ineq { f: f.clone(), bound: lim * hh, ge: false, w: W_GRADE, kind, orig: f64::NAN });
+            qp.cons.push(Ineq { f, bound: -lim * hh, ge: true, w: W_GRADE, kind, orig: f64::NAN });
         }
         for i in (sp.i0 + 1)..sp.i1 {
             if measured(i - 1) && measured(i) && measured(i + 1) { continue; }   // (M2: a measured deck's own curves)
@@ -1362,9 +1422,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     // feasibility (M2): the most the grades can open between the two from their sections' held ends
                     // (the upper climbing from each end at its class limit, the lower falling from each of its own);
                     // a floor past it is relaxed to it and recorded (an unreachable floor fought the pins: ramps)
-                    let ach_hi = { let (i0, i1) = (spu.i0, spu.i1); let gl = grade_limit(net, up);
-                        let (a, b) = (tier_a[up][i0] + gl * (us - i0 as f64 * h[up]).max(0.0), tier_a[up][i1] + gl * (i1 as f64 * h[up] - us).max(0.0));
-                        if a < b { a } else { b } };
+                    let ach_hi = reachable(net, spu, h[up], &tier_a[up], us, 1.0);
                     // (QP 10, R1) at a deck's landing: the dig credited (the top is not a limit on the deck: an overpass's
                     // approach embankment past its mapped end lifts it, the 72 m deck over a motorway below)
                     let (dig, _top) = landing_dig(net, &g, &h, &cont, up, us, lo, ls_, true_floor);
@@ -1374,9 +1432,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                         let sl = sec_at(lo, ls_).unwrap();
                         let spl = spans.iter().find(|sp| sp.si == lo && sp.i0 == secs[sl].i0).copied().unwrap();
                         lin_sec(&spl, h[lo], ls_, -1.0, &mut t);
-                        let gl = grade_limit(net, lo);
-                        let (a, b) = (tier_a[lo][spl.i0] - gl * (ls_ - spl.i0 as f64 * h[lo]).max(0.0), tier_a[lo][spl.i1] - gl * (spl.i1 as f64 * h[lo] - ls_).max(0.0));
-                        let mut lf = if a > b { a } else { b };
+                        let mut lf = reachable(net, spl, h[lo], &tier_a[lo], ls_, -1.0);
                         if net.strokes[lo].support_at(ls_).kind == SUP_GROUND {
                             // (QP 10, R1: at a deck's landing less or no dig is credited: the floor relaxes instead)
                             let gd = at_knots(&g[lo], h[lo], ls_) - dig;
@@ -1414,10 +1470,8 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     // deck keeps its measurement; the along floors are every 10 m already)
                     if !cr.along && !measured {
                         let (du, dl, c) = face_reach(net, up, us, lo, ls_);
-                        let gl_up = grade_limit(net, up);
                         let (u0, u1) = (spu.i0 as f64 * h[up], spu.i1 as f64 * h[up]);
                         let spl = if joint { sec_at(lo, ls_).map(|sl| spans.iter().find(|sp| sp.si == lo && sp.i0 == secs[sl].i0).copied().unwrap()) } else { None };
-                        let gl_lo = grade_limit(net, lo);
                         let lo_len = net.strokes[lo].len();
                         // (QP 9) matching points: the lower road under the upper's point, not at the crossing's centre
                         // (face_pairs); a point moved by its section's end takes its partner with it
@@ -1425,15 +1479,14 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                         for (xu, xl) in face_pairs(us, ls_, du, dl, c, (u0, u1), (l0, l1)) {
                             let mut te = Vec::new();
                             lin_sec(&spu, h[up], xu, 1.0, &mut te);
-                            let ach = { let (a, b) = (tier_a[up][spu.i0] + gl_up * (xu - u0).max(0.0), tier_a[up][spu.i1] + gl_up * (u1 - xu).max(0.0)); if a < b { a } else { b } };
+                            let ach = reachable(net, spu, h[up], &tier_a[up], xu, 1.0);
                             let (dig_e, _) = landing_dig(net, &g, &h, &cont, up, xu, lo, clampf(xl, 0.0, lo_len), true_floor);
                             let (lf, mut be);
                             if let Some(spl) = spl {
                                 let (l0, l1) = (spl.i0 as f64 * h[lo], spl.i1 as f64 * h[lo]);
                                 let xl = clampf(xl, l0, l1);
                                 lin_sec(&spl, h[lo], xl, -1.0, &mut te);
-                                let (a, b) = (tier_a[lo][spl.i0] - gl_lo * (xl - l0).max(0.0), tier_a[lo][spl.i1] - gl_lo * (l1 - xl).max(0.0));
-                                let mut v = if a > b { a } else { b };
+                                let mut v = reachable(net, spl, h[lo], &tier_a[lo], xl, -1.0);
                                 if net.strokes[lo].support_at(xl).kind == SUP_GROUND {
                                     let gd = at_knots(&g[lo], h[lo], xl) - dig_e;
                                     if gd > v { v = gd; }
@@ -1648,6 +1701,71 @@ mod tests {
               bridge: bridge.into_iter().collect(), level: bridge.map(|b| vec![(b.0, b.1, 1.0)]).unwrap_or_default(), ..Default::default() }
     }
 
+    #[test]
+    fn posted_speed_flattens_a_deck_but_not_its_real_hillside() {
+        let run = |kmh: f64| {
+            let mut road = seg("p", &[[0.0, 0.0], [800.0, 0.0]], Some((0.4, 0.6)));
+            road.kmh = kmh;
+            let place = crate::io::Place { segs: vec![road], ..Default::default() };
+            let net = crate::net::build(&place, &[0]);
+            let pr = solve(&net, &|p| p.iter().map(|q| 10.0 + 0.07 * q[0]).collect(), None);
+            let slope = |s: f64| (pr.at(0, s + 20.0) - pr.at(0, s - 20.0)).abs() / 40.0;
+            (slope(400.0), slope(80.0), net.strokes[0].kmh)
+        };
+        let (slow, _, _) = run(50.0);
+        let (fast, hill, _) = run(120.0);
+        let (unsigned, _, design) = run(0.0);
+        assert!(slow > 0.065 && unsigned > 0.065, "{slow} {unsigned}");
+        assert!(fast <= 0.043 && hill > 0.06, "deck {fast}, hill {hill}");
+        assert_eq!(design, 60.0);
+    }
+
+    #[test]
+    fn a_fast_overpass_keeps_the_truck_floor_and_its_approach_run() {
+        let mut road = seg("p", &[[-700.0, 0.0], [700.0, 0.0]], Some((0.45, 0.55)));
+        road.kmh = 120.0;
+        let place = crate::io::Place { segs: vec![road, seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)],
+                                       ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        let pr = solve(&net, &|p| vec![10.0; p.len()], None);
+        let c = &net.crossings[0];
+        let lo = if c.upper == c.a { c.b } else { c.a };
+        let z = pr.at(lo, 600.0);
+        for s in [696.5, 700.0, 703.5] {
+            assert!(pr.at(c.upper, s) - z >= c.floor - 0.06, "s={s}, {:?}", pr.stats);
+        }
+        let max = pr.z[c.upper].windows(2).map(|p| (p[1] - p[0]).abs() / pr.h[c.upper]).fold(0.0, f64::max);
+        assert!(max < 0.043, "{max}");
+    }
+
+    #[test]
+    fn short_flat_crossing_reports_the_missing_height_instead_of_a_peak() {
+        let place = crate::io::Place { segs: vec![
+            seg("p", &[[-40.0, 0.0], [40.0, 0.0]], Some((0.25, 0.75))),
+            seg("q", &[[0.0, -40.0], [0.0, 40.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        let pr = solve(&net, &|p| vec![10.0; p.len()], None);
+        assert!(pr.stats.floors_relaxed > 0 && pr.stats.floor_short_max_m > 6.0, "{:?}", pr.stats);
+        for (i, z) in pr.z.iter().enumerate() {
+            assert!(z.windows(2).all(|p| absf(p[1] - p[0]) <= grade_limit(&net, i) * pr.h[i]));
+            assert!(z.iter().all(|&v| v >= 10.0 - DIG_MAX));
+        }
+    }
+
+    #[test]
+    fn truck_target_does_not_replace_a_surveyed_low_soffit() {
+        let place = crate::io::Place { segs: vec![
+            seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.4, 0.6))),
+            seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        let measured = |runs: &[ObsRun]| runs.iter().map(|r| vec![16.0; r.pts.len()]).collect();
+        let pr = solve_obs(&net, &|p| vec![10.0; p.len()], Some(&measured), None, None);
+        let c = &net.crossings[0];
+        assert_eq!(pr.stats.floors_measured, 1);
+        assert!((pr.at(c.upper, 600.0) - 16.0).abs() < 0.1);
+        assert!((pr.at(if c.upper == c.a { c.b } else { c.a }, 600.0) - 10.0).abs() < 0.1);
+    }
+
     /// (M5) A deck over a railway line stands its clearance + its depth over the line's ground; without the line,
     /// it stays near the ground.
     #[test]
@@ -1722,6 +1840,7 @@ mod tests {
             let (su, _) = net.strokes[up].line.project([x, 0.0], 0.0, net.strokes[up].len());
             let z = pr.at(up, su);
             assert!(z - z_lo >= cr.floor - 0.06, "x {x}: {z} over {z_lo}, floor {}", cr.floor);
+            assert!(z - z_lo - (DECK_DEPTH - crate::net::LEVEL_MARGIN_M) >= 6.0);
         }
     }
 

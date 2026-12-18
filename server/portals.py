@@ -317,7 +317,7 @@ def setback(fitd, low=False):
     return 0.0 if low or fitd is None else float(fitd.get("sb") or 0.0)
 
 
-def structure(fitd, p, ul, out, sec, th, hw, uv_m, walls_near=(False, False), low=False):
+def structure(fitd, p, ul, out, sec, th, hw, uv_m, walls_near=(False, False), low=False, *, brow=None):
     """The mouth's structure for roadmesh.tunnel: (positions (n, 3), triangles (m, 3), uvs (n, 2), codes (m,): 0 the
     structure, 1 soil). p: the mouth's floor centre in the mesh's coordinates; walls_near: (left, right) a cutting's
     retaining wall already stands there (no wing wall on that side)."""
@@ -333,7 +333,9 @@ def structure(fitd, p, ul, out, sec, th, hw, uv_m, walls_near=(False, False), lo
     pr = prm(st, th, hw, float(fitd["sl"]), float(fitd["sr"]), uv_m)
     fg, pr[8], _short = capped(fitd, th, low)       # (a crossing road's cap: BNE_TUNNEL_ROAD_OVER)
     pr[2] += sb
-    pr = np.r_[pr, sb]          # (inner_from: the tube's own walls are the hood's inside up to the mouth)
+    # inner_from: the tube's own walls are the hood's inside up to the mouth. A full, dry
+    # bore also carries its inward grade, length and soil scale for the bank behind the lintel.
+    pr = np.r_[pr, sb] if brow is None else np.r_[pr, sb, brow]
     return fast._ef.portal_mesh([float(v) for v in p], [float(v) for v in ul], [float(v) for v in out], pr,
                                 np.ascontiguousarray(sec, np.float64), np.asarray(fitd["fx"], np.float64),
                                 np.ascontiguousarray(fg, np.float64), ws, wl, wr, np.asarray(fitd["rz"], np.float64))

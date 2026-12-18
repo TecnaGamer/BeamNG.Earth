@@ -7,6 +7,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import bumps  # noqa: E402
 import geodesy
 import grading
@@ -46,6 +47,18 @@ class OnTest(unittest.TestCase):
         self.assertGreater(dz.std(), 0.02)
         self.assertLess(np.abs(dz).max(), 0.6)
         self.assertIsNotNone(p.bank)
+
+    def test_paved_roads_do_not_kick_the_wheel_off_a_flat_grade(self):
+        from drivefeat_ride import ride
+        ll = line()
+        for cls, speed in (("motorway", 110), ("primary", 80), ("tertiary", 70)):
+            with self.subTest(cls=cls):
+                p = grading.plan_road(FRAME, ll, spec(cls), FLAT)
+                s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(p.xy, axis=0), axis=1))]
+                z = np.interp(np.arange(0., s[-1]), s, p.z)
+                peak, least = ride(z, 1., speed / 3.6)
+                self.assertGreater(least, .5)
+                self.assertLess(peak, .35)
 
     def test_same_place_same_offset_in_any_frame(self):
         ll = line(1000.0)
