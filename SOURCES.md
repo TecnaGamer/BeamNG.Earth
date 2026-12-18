@@ -244,18 +244,25 @@ fixed ZIP metadata. With no optional exports its SHA-256 is
 
 Rebuild with `python tools/build_polish_poles.py OT_BUWT_P.parquet border.gml`.
 The builder also accepts optional [Mapillary point-feature GeoJSON exports](https://help.mapillary.com/hc/en-us/articles/4407521157138-Downloading-map-data-via-the-Mapillary-web-app)
-as additional arguments. It imports Polish triangulated utility-pole points. The
-distributed snapshot includes no Mapillary export. At runtime, points from the
-next source within eight metres of a higher-priority source are suppressed
-(OSM via Overture, then BDOT10k, then Mapillary).
+as additional arguments. The distributed snapshot includes no Mapillary export.
+OpenStreetMap power supports supplied by Overture take precedence over BDOT10k
+points within 8 m. Both sources work without a Mapillary token.
 
-With a Mapillary client token saved under **Experimental → Mapillary access token**,
-restart the world server to supplement the bundled points with triangulated utility poles
-from [Mapillary point-feature tiles](https://github.com/mapillary/api-demo).
+A Mapillary `object--support--utility-pole` detection can also be a telecom pole.
+Exported and live detections never supply electrical supports, locations or lines.
+At an existing OSM `power_line` vertex, two BDOT10k supports within 8 m may be
+equally close to the nearest centimetre. A detection within 1.5 m of one can
+break that tie. If both or neither are confirmed, the closest support wins,
+with coordinates breaking exact ties. Minor lines still use their mapped OSM poles.
+
+Downloads are off by default, including for profiles with a previously saved token.
+To use [live Mapillary point-feature tiles](https://github.com/mapillary/api-demo),
+save a client token under **Experimental → Mapillary access token**, choose
+**Enable downloads** and restart the world server.
 The token is stored locally in the game's user folder under
 `settings/beamngearth-mapillary.json`. The Polish road-sign and power-pole features share this setting. At startup, the server reads the token only from this profile and passes that choice to its local workers. Disable Mapillary in the same row and restart the world server to apply.
 
-The road content key includes the bundled survey digest and, when live poles are
+The road content key includes the bundled survey digest and, when live confirmations are
 enabled, a format version, completeness flag and SHA-256 of the sorted unique
 coordinates in the tile's support search area. Skin keys inherit the content key.
 One worker job pins its source cells across key calculation and placement. A

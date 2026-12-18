@@ -1153,26 +1153,39 @@ end
 function M.uiSet(key, v) return M.set(key, v, true) end
 
 
--- Kept apart from the settings exported by uiState and multiplayer. An empty profile token selects road rules.
+-- Private to this profile. Saving a token never opts the player into downloads.
 local mapillaryFile = '/settings/beamngearth-mapillary.json'
 function M.uiMapillaryStatus()
   local ok, data = pcall(jsonReadFile, mapillaryFile)
   if ok and type(data) == 'table' and type(data.token) == 'string' then
-    return #data.token > 0 and #data.token <= 4096 and not data.token:find('[^!-~]') and 'saved' or 'rules'
+    if #data.token == 0 or #data.token > 4096 or data.token:find('[^!-~]') then return 'rules' end
+    return data.enabled == true and 'enabled' or 'saved'
   end
   return 'default'
 end
 
-function M.uiMapillarySet(value)
+local function writeMapillary(value, enabled)
   if type(value) ~= 'string' or #value > 4096 or value:find('[^!-~]') then
     return { ok = false, error = 'Enter a client access token without spaces.' }
   end
-  local ok, wrote = pcall(jsonWriteFile, mapillaryFile, { token = value }, false)
+  local ok, wrote = pcall(jsonWriteFile, mapillaryFile, { token = value, enabled = enabled }, false)
   local read, data = pcall(jsonReadFile, mapillaryFile)
-  if not (ok and wrote ~= false and read and type(data) == 'table' and data.token == value) then
+  if not (ok and wrote ~= false and read and type(data) == 'table' and data.token == value and data.enabled == enabled) then
     return { ok = false, error = 'Could not save the Mapillary setting in the game user folder.' }
   end
   return { ok = true }
+end
+
+function M.uiMapillarySet(value)
+  return writeMapillary(value, false)
+end
+
+function M.uiMapillaryEnable()
+  local ok, data = pcall(jsonReadFile, mapillaryFile)
+  if not ok or type(data) ~= 'table' or type(data.token) ~= 'string' or data.token == '' then
+    return { ok = false }
+  end
+  return writeMapillary(data.token, true)
 end
 
 function M.uiReset()

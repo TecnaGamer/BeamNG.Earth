@@ -552,7 +552,7 @@ ROLES = {
     "apps.geo.fpac.usda.gov": "detailed US aerial photos (NAIP, second source); coarser photos meanwhile",
     "mdgeodata.md.gov": "Maryland's 6-inch aerial photos; coarser photos meanwhile",
     "tiles.maps.eox.at": "worldwide satellite photos; new ground outside the detailed-photo regions may stay plain",
-    "tiles.mapillary.com": "additional mapped utility poles in Poland",
+    "tiles.mapillary.com": "confirmation of mapped power poles in Poland",
     "tiles.mapterhorn.com": "terrain heights; new places use the coarser backup meanwhile",
     "download.mapterhorn.com": "detailed terrain heights (second source) and the list of where they exist; new places "
                                "may load slower",

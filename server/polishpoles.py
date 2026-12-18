@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import dmath
 import mapgeom
 import mapillarypoles
 from polygon import contains_points
@@ -16,7 +17,8 @@ SNAPSHOT = Path(__file__).parent / "data/polish_poles.npz"
 
 @lru_cache(maxsize=1)
 def _signature():
-    return "pl-poles-v2-" + hashlib.sha256(SNAPSHOT.read_bytes()).hexdigest()[:16]
+    # Older road tiles may contain electrical supports sourced solely from Mapillary.
+    return "pl-poles-v3-" + hashlib.sha256(SNAPSHOT.read_bytes()).hexdigest()[:16]
 
 
 SOUTH, WEST, NORTH, EAST = 48.75, 14., 55.75, 24.25
@@ -137,16 +139,28 @@ class Supports:
             x, y, _ = frame.geodetic_to_enu(lat, lon, 0.)
             for lo, la, tower, px, py in zip(lon, lat, towers[selected], x, y):
                 self.add(lo, la, bool(tower), bool(tower), xy=(px, py))
-        sources = [(tower, survey_points(extent, survey)) for tower, survey in zip((True, False), _data()[3:])]
-        if mapillarypoles.enabled():
-            sources.append((False, mapillarypoles.points(extent)))
-        for tower, locations in sources:
-            # Merge across sources only. Two surveyed poles may stand side by side.
-            additions = [(lon, lat) for lon, lat in locations
-                         if inside(lat, lon) and self.nearest(lon, lat, 8.) is None]
-            for lon, lat in additions:
-                self.add(lon, lat, tower, True)
-                self.survey.add((lon, lat))
+        # Admit BDOT10k only where OSM has no support. Do not merge distinct survey points.
+        bdot, observations = _data()[3:]
+        additions = [(lon, lat) for lon, lat in survey_points(extent, bdot)
+                     if inside(lat, lon) and self.nearest(lon, lat, 8.) is None]
+        for lon, lat in additions:
+            self.add(lon, lat, True, True)
+            self.survey.add((lon, lat))
+
+        # A Mapillary utility-pole can carry telecom. Neither export nor live detections
+        # are electrical supports. Only a mapped line vertex can use a corroboration.
+        self.corroborated = set()
+        if len(self.survey) > 1:
+            import mappedpoles
+            sources = [survey_points(extent, observations)]
+            if mapillarypoles.enabled():
+                sources.append(mapillarypoles.points(extent))
+            for locations in sources:
+                for lon, lat in locations:
+                    if inside(lat, lon):
+                        key = self.nearest(lon, lat, mappedpoles.MATCH_M)
+                        if key in self.survey:
+                            self.corroborated.add(key)
 
     def add(self, lon, lat, tower, standalone, *, xy=None):
         if xy is None:
@@ -163,20 +177,28 @@ class Supports:
         x, y, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
         return self._nearest_xy(x, y, radius)
 
-    def _nearest_xy(self, x, y, radius):
+    def _nearest_xy(self, x, y, radius, *, line_vertex=False):
         radius2 = radius * radius
         col, row = math.floor(x/10), math.floor(y/10)
-        best = None
+        best = corroborated = None
         for i in range(col-1, col+2):
             for j in range(row-1, row+2):
                 for key in self.buckets.get((i, j), ()):
                     px, py, _ = self.points[key]
                     dx, dy = px - x, py - y
                     dist = dx * dx + dy * dy
-                    if dist <= radius2 and (best is None or (dist, key) < best):
-                        best = dist, key
+                    if dist <= radius2:
+                        if best is None or (dist, key) < best:
+                            best = dist, key
+                        if line_vertex and key in self.corroborated and (
+                                corroborated is None or (dist, key) < corroborated):
+                            corroborated = dist, key
+        # Keep the exact nearest match unless two BDOT10k candidates tie at the emitted
+        # precision (centimetres, powerlines.tower_row). Never replace an OSM point.
+        if (corroborated and best[0] > 0. and best[1] in self.survey and best != corroborated
+                and round(dmath.sqrt(best[0]), 2) == round(dmath.sqrt(corroborated[0]), 2)):
+            return corroborated[1]
         return best[1] if best else None
-
 
     def align(self, lonlat, east, north):
         """Snap supported Polish vertices. Return a per-vertex mask and the confirmed support identities."""
@@ -189,13 +211,13 @@ class Supports:
                     keep[i] = False
                 continue
             px, py, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
-            key = self._nearest_xy(px, py, 8.)
+            key = self._nearest_xy(px, py, 8., line_vertex=True)
             if key is not None:
                 x, y, tower = self.points[key]
                 dx, dy = px - x, py - y
                 # A low-voltage pole belongs to mappedpoles unless that stage defers
                 # to a high-line vertex (its MATCH_M).
-                if tower or key in self.survey or dx * dx + dy * dy <= 1.5 * 1.5:
+                if tower or dx * dx + dy * dy <= 1.5 * 1.5:
                     east[i], north[i] = x, y
                     confirmed[x, y] = key
                     self.standalone.add(key)
