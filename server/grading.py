@@ -8426,10 +8426,10 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     past = np.flatnonzero(ended) if decks is not None else ()
     decked = np.zeros(len(P), bool)
     if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
-        k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
-        end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
-        tops = joined_tops(px[P[past]], py[P[past]], end, decks)
-        z[past] = np.minimum(z[past], tops)
+        k = S[past]             # goes on into, #235; tilted and lifted as the road. The deck's top is a surface, as
+        end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])     # the lifted road is: the plans' datum is it
+        tops = joined_tops(px[P[past]], py[P[past]], end, decks)   # less the lift, #778)
+        z[past] = np.minimum(z[past], tops - lift)
         decked[past] = np.isfinite(tops)
     z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
