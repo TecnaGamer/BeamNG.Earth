@@ -52,6 +52,7 @@ import errno
 import hashlib
 import itertools
 import jobtrace
+import joinwit
 import json
 import logging
 import os
@@ -748,7 +749,7 @@ class MapData:
         layer with rail segments; _lanes: one with features): a layer without rails must not fetch the rail tags'
         manifest for its key."""
         import roadlayercache
-        if not roadlayercache.ON or MIRROR_MB <= 0:
+        if not roadlayercache.ON or MIRROR_MB <= 0 or joinwit.ON:   # (the builder's witness: no decode without one)
             return None, {}
         stamp = self._dec_stamp(layer, str(key))
         if stamp is None:
@@ -932,6 +933,7 @@ class MapData:
                         kept.move_to_end(ck)
                 if other is None:
                     ok = False
+                    wc = joinwit.begin(owner, full=False) if joinwit.ON else None   # (its own: never the decode's)
                     try:
                         # (tq523: the memo's own scope round the neighbour's reads and joins (revisit.scope(local=True),
                         # as tunnellids and buildings.bridge_align): an answer in them that holds only for a while
@@ -956,6 +958,9 @@ class MapData:
                         # kept it out, so the next decode read it again in that source's cooldown, a stand-in: Codex
                         # r1, as dem's and deckseat's inputs_complete) and the layer not marked a stand-in or short;
                         # ok alone stays what ctx and stand_in say, so no decode's bytes change)
+                        if wc is not None:
+                            joinwit.end(wc, ok and rd.inputs_complete and _lane_context_whole(other))
+                            wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
                             with self._lock:
                                 kept[ck] = other
@@ -964,6 +969,9 @@ class MapData:
                     except Exception as e:
                         ok = False          # (whatever raised, after the OSM join too: a stand-in reason)
                         log.debug("lane mouth context %s: %s", owner, e)
+                    finally:
+                        if wc is not None:
+                            joinwit.end(wc, False)
                     if not ok and stand_in is not None:
                         stand_in.append(str(owner))
                 context[owner] = other
@@ -1581,12 +1589,16 @@ class MapData:
         import osmtags
         if ident is _ASK:
             ident = self.osm_tags_build()
+        deferred = False
         try:
             tags, ways, geometry, src = self._osm_read(key, kind)
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
             tags, ways, geometry, src = {}, [], (lambda need: {}), "none"
+            deferred = True
+        if joinwit.ON:          # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
+            self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
         n0 = len(f)
         # (as _build joined them before roads 10: busways first, "osm-busway-..." sorting before "osm-raceway-...", as
         # mapgeom.concat requires; a way with no highway tag a raceway; then the tags, then the one-way ends)
@@ -1615,6 +1627,18 @@ class MapData:
         f.rules = {k: f.rules[k] for k in sorted(f.rules)}
         f.__dict__["_osm_built"] = src
         return f, src == ident, moved
+
+    @staticmethod
+    def _osm_witness(key, tags, ways, geometry, src, ident, deferred):
+        """joinwit's osmtags part of cell key's join: osm_join_digest of the read (as osm_tags_slice takes it), via
+        its source; None (not good) when the read was deferred or not the run's build, or its geometry unreadable."""
+        d = None
+        if not deferred and src == ident:
+            try:
+                d = osm_join_digest(tags, ways, geometry(None))
+            except Exception as e:
+                log.debug("joinwit osmtags %s: %s: %s", key, type(e).__name__, e)
+        joinwit.note(key, "osmtags", d, src)
 
     def roads_joined_arrays(self, key, arrays, kind="demand"):
         """(cell key's roads layer file arrays with its OSM road tags joined as the decode joins them, as the file
@@ -1977,6 +2001,7 @@ class MapData:
         # one made short: not stored (_dec_store), marked a stand-in. local: it covers no thread, revisit._uncovered)
         rd = revisit.begin()
         rd.local = True
+        wc = None           # (the builder's witness context of a roads decode, joinwit: closed below or on a raise)
         try:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
@@ -2001,6 +2026,8 @@ class MapData:
                     if layer == "roads":
                         # (OpenStreetMap's road tags of the run's build: the file is Overture's alone, roads 10)
                         n0 = len(f)
+                        if joinwit.ON:
+                            wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
                         if not n0 and len(f) and "lane_tags" not in vers:
                             dec = None      # (ways appended to a file without roads: its key asked for no lane tags)
@@ -2051,6 +2078,9 @@ class MapData:
                                          else "osm_tags" if not osm_ok else "decode_fault"
                                          if revisit.thread_faults() != read_faults
                                          or revisit.thread_lidar_faults() != read_lidar else "expires")
+                if wc is not None:      # (the one stand-in mark covers fallback, OSM, lanes, faults and until)
+                    f.__dict__["_bnge_wit"] = joinwit.end(wc, "_bnge_fallback" not in f.__dict__)
+                    wc = None
                 if layer == "roads":
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     # (the join builds it was decoded with, of the same versions as its cid: never joined again once
@@ -2088,6 +2118,8 @@ class MapData:
                 jobtrace.ms_decoded(layer, key)
             return entry, hit, t1 - t0
         finally:
+            if wc is not None:
+                joinwit.end(wc, False)      # (a raise between: a line not good; the error goes on)
             revisit.end(rd)
             # Errors are shared by current waiters; a later request can retry. An evicted result
             # remains alive in its Future until every admitted caller has consumed it.

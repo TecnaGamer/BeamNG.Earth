@@ -16,6 +16,7 @@ import re
 import threading
 import time
 
+import joinwit
 import numpy as np
 
 import fast
@@ -433,6 +434,16 @@ def shard_of_slice(sl):
     return got
 
 
+def _witness(key, name, sh, via, feats):
+    """joinwit's rails / lanes part of cell key's join: the digest of decisions._shard_slice of shard sh for the
+    join-time way ids (None: no shard, a line not good), its route, the shard object and those ids."""
+    import decisions
+    cell = tuple(int(v) for v in key)
+    ids = decisions.ids_of(feats)
+    d = None if sh is None else joinwit.part_digest(name, decisions._shard_slice(sh, cell, ids, name == "lanes"))
+    joinwit.note(key, name, d, via, ref=sh, qids=ids)
+
+
 class RailTags(Shards):
     CIP_SECTION, CIP_DATA = "t:rail", "rails"
 
@@ -449,7 +460,11 @@ class RailTags(Shards):
         rail = np.flatnonzero(np.asarray(sub).astype(str) == "rail")
         if not len(rail):
             return
-        sh = self.of_cell(key)
+        if joinwit.ON:          # (the builder's witness, tq557: the slice this join reads, its route, the shard, the ids)
+            sh, via = self.of_cell_route(key)
+            _witness(key, "rails", sh, via, feats)
+        else:
+            sh = self.of_cell(key)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
                 return None
@@ -643,7 +658,11 @@ class LaneTags(Shards):
         road = np.flatnonzero((sub if sub.dtype.kind == "U" else sub.astype(str)) == "road")
         if not len(road):
             return
-        sh = self.of_cell(key)
+        if joinwit.ON:          # (the builder's witness, tq557: the slice this join reads, its route, the shard, the ids)
+            sh, via = self.of_cell_route(key)
+            _witness(key, "lanes", sh, via, feats)
+        else:
+            sh = self.of_cell(key)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
                 return None

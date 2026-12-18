@@ -176,3 +176,31 @@ class PersistTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanRunTest(unittest.TestCase):
+    """tq557 PLAN-v6 1.4: the plan run id (BNGE_PLAN_RUN) is the attempt's and pass's, never pid_seconds, which two
+    attempts in one process second (pid reused, the clock equal) shared; earthd's default unchanged. (plan_area's
+    f"{attempt}_p{pass_}" is commit 3's; here plancache.start_run's run_id.)"""
+
+    def test_plan_run_unique_per_attempt_and_pass(self):
+        cache = tempfile.mkdtemp(prefix="planrun-")
+        self.addCleanup(shutil.rmtree, cache, True)
+        seen = []
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(os, "getpid", return_value=4242), \
+                mock.patch.object(plancache.time, "time", return_value=1_800_000_000.0):
+            os.environ.pop("BNGE_PLANCACHE", None)
+            plancache.start_run(cache)
+            seen.append(os.environ[plancache.RUN_ENV])
+            for attempt, pass_ in (("a1", 1), ("a2", 1), ("a2", 2)):
+                plancache.start_run(cache, run_id=f"{attempt}_p{pass_}")
+                seen.append(os.environ[plancache.RUN_ENV])
+            plancache.start_run(cache)
+            seen.append(os.environ[plancache.RUN_ENV])
+            for bad in ("", "a/b", "..", "a\\b"):
+                with self.assertRaises(ValueError):
+                    plancache.start_run(cache, run_id=bad)
+        self.assertEqual(seen[0], "4242_1800000000", "the default as before")
+        self.assertEqual(seen[-1], seen[0])
+        self.assertEqual(seen[1:4], ["a1_p1", "a2_p1", "a2_p2"])
+        self.assertEqual(len(set(seen[1:4])), 3)

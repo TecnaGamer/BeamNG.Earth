@@ -116,14 +116,19 @@ def _plans_from(meta, f, pre=""):
     return plans
 
 
-def start_run(cache_dir):
-    """earthd, before its worker processes start: this run's id in the environment they inherit; old runs pruned."""
+def start_run(cache_dir, run_id=None):
+    """earthd, before its worker processes start: this run's id in the environment they inherit; old runs pruned.
+    run_id: the caller's own (the decisions builder's "<attempt>_p<pass>", tq557: two attempts in one process second
+    never share a run), one folder name; None: "<pid>_<seconds>" as before."""
+    if run_id is not None and (not isinstance(run_id, str) or not run_id or run_id in (".", "..")
+                               or "/" in run_id or "\\" in run_id or os.sep in run_id):
+        raise ValueError(f"plan run id {run_id!r} is not one folder name")
     root = os.path.join(cache_dir, "plans")
     prune(root)
     if os.environ.get("BNGE_PLANCACHE") == "off":       # (debugging: each process plans its own, as before)
         os.environ.pop(RUN_ENV, None)
         return
-    os.environ[RUN_ENV] = f"{os.getpid()}_{int(time.time())}"
+    os.environ[RUN_ENV] = run_id if run_id is not None else f"{os.getpid()}_{int(time.time())}"
 
 
 # The plans' output format: their key in the revisit cache (kept across updates) and in baked packs (bakepack.py), in
