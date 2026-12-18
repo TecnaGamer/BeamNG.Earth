@@ -4024,7 +4024,11 @@ class _Planner:
                 zs = np.where(inside, zs, np.nan)
             else:
                 zs, modes = self._shape_at(xy, xy, str(fid).split(":")[0], ("fill", "cut", "set"))
-            z = solved_line(xy, zs, "road %s" % fid)    # (the solve's line, whole: its own height nowhere along it)
+            # (the solve's line, whole: its own height nowhere along it. The solve's height is the surface the wheels
+            # meet, as its decks' and tunnels' are; a plan's is the terrain's datum, that surface less ROAD_LIFT, which
+            # apply adds back under the road (_tunnel_sections' too). Taken as the datum, the road on the ground stood
+            # ROAD_LIFT over the deck it runs onto: a 4 cm step at each of Otto's I-80 abutments, #778)
+            z = solved_line(xy, zs, "road %s" % fid) - ROAD_LIFT
             if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6:
                 continue
             np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
