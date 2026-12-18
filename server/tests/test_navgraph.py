@@ -649,6 +649,41 @@ TODAY = {
 }
 
 
+class UsMappedGiveWayTest(unittest.TestCase):
+    """The United States' mapped give-way nodes: a mapped highway=give_way drives the AI's yielding by
+    edge priority, not only a prop. The stock AI gives way on an incoming edge of lower drivability than another at
+    the node, so navgraph._mapped_give_way steps the giving-way approach below the junction's other arms (as the
+    German 205); a mapped stop is an AI stop controller instead, no edge step. Through navgraph.build, the whole
+    chain (_signals' mapped_yields -> _mapped_give_way)."""
+
+    def us_graph(self, priority):
+        lines, classes, con = junction(dict(w="secondary", e="secondary", n="secondary", s="secondary"))
+        f = features(lines, classes)
+        f.rules["connectors"] = rules(list(con))
+        f.rules["oneway"] = rules([], "float")
+        f.rules["max_speed_kmh"] = rules([], "float")
+        f.rules["subclass"] = rules([])
+        return navgraph.build(FRAME, [f], flat, (0.0, 0.0), signals=NO_SIGNALS, country="US", priority=priority)
+
+    def test_a_mapped_give_way_lowers_the_approach(self):
+        """A mapped give-way (secrossings.nodes' priority: 1 at a stop, 0 at a give-way) on the south arm: its incoming
+        edge a step below the other three (secondary, 1.0), and no stop controller."""
+        g = self.us_graph(np.array([[0.0, -10.0, 0.0]]))
+        self.assertEqual(g["signals"], [], "a give-way is edge priority, not a stop controller")
+        got = into(g)
+        self.assertEqual(sorted(got.values()), [0.98, 1.0, 1.0, 1.0])
+        low = [nm for nm, v in got.items() if v < 1.0]
+        self.assertEqual(len(low), 1)
+        self.assertLess(g["nodes"][low[0]][1], 0.0, "the stepped approach is the south arm, the map's give-way")
+
+    def test_without_a_give_way_nothing_is_stepped(self):
+        """No mapped point: all four approaches as before; a mapped STOP is a controller, not an edge step."""
+        self.assertEqual(sorted(into(self.us_graph(None)).values()), [1.0, 1.0, 1.0, 1.0], "no map: unchanged")
+        g = self.us_graph(np.array([[0.0, -10.0, 1.0]]))     # the map's STOP instead of a give-way
+        self.assertEqual(sorted(into(g).values()), [1.0, 1.0, 1.0, 1.0], "a stop is a controller, not an edge step")
+        self.assertEqual([s["kind"] for s in g["signals"]], ["stop"])
+
+
 class GermanJunctionTest(unittest.TestCase):
     """The traffic AI at Germany's junctions (de_on, the junction point inside Germany): designs.controls' decision,
     the road tiles' own (the same arms, context and arm lines): a stop controller on the 206 and right-before-left arms

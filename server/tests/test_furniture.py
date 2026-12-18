@@ -812,6 +812,68 @@ class ArmJoinTest(unittest.TestCase):
         self.assertTrue(any({a[0] for a in v} == {"r1", "r2", "ap"} for v in j.values()))
 
 
+
+class MappedStopUsTest(unittest.TestCase):
+    """The US honors OpenStreetMap's mapped highway=stop / give_way nodes (furniture.mapped_priority_arms,
+    the priority rows secrossings.nodes reads). The real-data fixtures of the two reported junctions, the props and
+    the AI are in test_mapped_stops_us.py; these are the decision rules in isolation."""
+
+    @staticmethod
+    def arms(side="tertiary"):
+        """A three-arm junction: a primary road through, one arm of cls (a second primary, so the class rule signs
+        nothing there) and a one-way arm leaving it."""
+        from types import SimpleNamespace as NS
+        main = NS(cls="primary", urban=True, width=8.0, oneway=False, dir=0)
+        s = NS(cls=side, urban=True, width=8.0, oneway=False, dir=0)
+        return [("m1", main, np.array([1.0, 0.0]), (0.0, 0.0), True),
+                ("m2", main, np.array([-1.0, 0.0]), (0.0, 0.0), False),
+                ("s1", s, np.array([0.0, 1.0]), (0.0, 0.0), True)]
+
+    STOP_NODE = np.array([[0.0, 10.0, 1.0]])       # a mapped highway=stop 10 m along the s1 arm
+    YIELD_NODE = np.array([[0.0, 10.0, 0.0]])
+    NO_SIGNALS = np.zeros((0, 2))                  # the map's signals, read: none here (None: guessed by class)
+
+    def test_a_mapped_stop_stands_where_the_class_rule_signs_nothing(self):
+        # tertiary meets primary: both major, no minor arm, so today's class rule stands no sign
+        self.assertEqual(furniture.junction_controls(self.arms(), 0, signals=self.NO_SIGNALS, country="US"), [])
+        got = [(a[0], w) for a, w in furniture.junction_controls(self.arms(), 0, signals=self.NO_SIGNALS,
+                                                                 country="US", priority=self.STOP_NODE)]
+        self.assertEqual(got, [("s1", furniture.G_STOP)])
+        got = [(a[0], w) for a, w in furniture.junction_controls(self.arms(), 0, signals=self.NO_SIGNALS,
+                                                                 country="US", priority=self.YIELD_NODE)]
+        self.assertEqual(got, [("s1", furniture.G_YIELD)])
+
+    def test_a_mapped_stop_is_us_only(self):
+        for country in ("GB", "FR", "CA", "MX", "AU", "JP", "DE"):
+            self.assertEqual(furniture.junction_controls(self.arms(), 0, signals=self.NO_SIGNALS, country=country,
+                                                         priority=self.STOP_NODE), [], country)
+
+    def test_a_mapped_stop_does_not_duplicate_a_class_rule_stop(self):
+        arms = self.arms("residential")
+        base = [(a[0], w) for a, w in furniture.junction_controls(arms, 0, signals=self.NO_SIGNALS, country="US")]
+        self.assertEqual(base, [("s1", furniture.G_STOP)], "the class rule stops the minor arm")
+        got = [(a[0], w) for a, w in furniture.junction_controls(arms, 0, signals=self.NO_SIGNALS, country="US",
+                                                                 priority=self.STOP_NODE)]
+        self.assertEqual(got, [("s1", furniture.G_STOP)], "one sign on the approach, not two")
+
+    def test_a_mapped_signal_beats_a_mapped_stop(self):
+        signals = np.array([[0.0, 5.0]])           # a mapped signal at the junction
+        got = furniture.junction_controls(self.arms(), 0, signals=signals, country="US", priority=self.STOP_NODE)
+        self.assertEqual({w for _a, w in got}, {furniture.G_SIGNAL})
+        self.assertNotIn(furniture.G_STOP, [w for _a, w in got])
+
+    def test_a_mapped_node_on_an_arm_leaving_gets_none(self):
+        # a one-way arm whose traffic only leaves: a mapped node on it is not an approach
+        from types import SimpleNamespace as NS
+        main = NS(cls="primary", urban=True, width=8.0, oneway=False, dir=0)
+        out = NS(cls="tertiary", urban=True, width=8.0, oneway=True, dir=1)
+        arms = [("m1", main, np.array([1.0, 0.0]), (0.0, 0.0), True),
+                ("m2", main, np.array([-1.0, 0.0]), (0.0, 0.0), False),
+                ("o1", out, np.array([0.0, 1.0]), (0.0, 0.0), True)]     # dir +1 at its start: outbound
+        self.assertEqual(furniture.junction_controls(arms, 0, signals=self.NO_SIGNALS, country="US",
+                                                     priority=self.STOP_NODE), [])
+
+
 class SplitJunctionStopTest(unittest.TestCase):
     """Avenida Barcelona x Esperanza Road (33.876534, -117.754520, Orange County CA): real OSM ways, fetched
     2026-12-16. Barcelona (way 13330885, residential, two-way) is split by the road tile at its second node N2

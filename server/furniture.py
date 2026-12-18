@@ -262,6 +262,11 @@ _SE_RANK = {"trunk": 4, "primary": 3, "secondary": 2, "tertiary": 1, "unclassifi
 # two back to back on one island); Finland's, Denmark's and Iceland's road traffic acts the same.
 GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO"}
 YELLOW_B1_COUNTRIES = {"SE", "FI", "AX"}       # (their give-way triangle is yellow inside: G_B1; Norway's white)
+# The United States' junctions: OpenStreetMap's own stop and give-way nodes stand on their approaches (mapped_priority_arms,
+# the priority rows secrossings.nodes reads), as the map's signs are the country's rule there (MUTCD). Additive: only a
+# signed approach changes, one sign an approach, and the class rule's other signs stand as before. US only; the Nordics
+# and Germany keep their own rules.
+MAPPED_PRIORITY_COUNTRIES = {"US"}
 JUNCTION_SNAP_M = 1.0       # road ends this close are one junction
 ARM_JOIN_M = 3.0            # m: a road end alone this close to a junction of others belongs to it (_arms)
 
@@ -425,6 +430,7 @@ def _is_signalled(arms, signals=None):
 
 
 MAPPED_ARM_M = 30.0         # m from its junction a mapped give-way or stop node is that junction's, and within half the arm
+MAPPED_JUNCTION_M = 1.0     # m from the junction a lone mapped node there is the junction's own, not one arm's
 
 
 def _mapped_priority(a, priority):
@@ -440,6 +446,139 @@ def _mapped_priority(a, priority):
     return G_STOP if priority[hit, 2].any() else G_YIELD
 
 
+def _mapped_along(a, p):
+    """m the mapped node p is along arm a from its junction and beside it, or None: is p on this arm's approach?
+
+    The same box _mapped_priority reads: along > 0 and within MAPPED_ARM_M (or half a short arm's length), and no
+    farther than half the arm's width + 1 m beside it."""
+    v = np.asarray(p, np.float64)[:2] - np.asarray(a[3][:2], np.float64)
+    along = float(dnp.matmul(v, a[2]))
+    reach = min(MAPPED_ARM_M, a[5] / 2) if len(a) > 5 else MAPPED_ARM_M
+    if along <= 0.0 or along > reach:
+        return None
+    if abs(v[0] * a[2][1] - v[1] * a[2][0]) > a[1].width / 2 + 1.0:
+        return None
+    return along
+
+
+def _mapped_side(a, p):
+    """m the mapped node p lies to the side of arm a's centreline (its perpendicular distance)."""
+    v = np.asarray(p, np.float64)[:2] - np.asarray(a[3][:2], np.float64)
+    return abs(float(v[0] * a[2][1] - v[1] * a[2][0]))
+
+
+def _mapped_opposite(arms, a):
+    """The arm b that is arm a's continuation through the junction (its own direction the reverse), incoming, or None."""
+    best = None
+    for b in arms:
+        if b is a or _outbound(b):
+            continue
+        d = float(dnp.matmul(a[2], b[2]))
+        if d < -0.9 and (best is None or d < best[0]):
+            best = (d, b)
+    return None if best is None else best[1]
+
+
+def _mapped_node_controls(arms, row, stop_link=None):
+    """[(arm, G_STOP | G_YIELD)] the one mapped node (row: a secrossings.nodes priority row, x, y, stop?, direction
+    code, stop code) stands on a junction's arms (arms: _arms' list).
+
+    A node within MAPPED_JUNCTION_M of the junction is the junction's own and its tags decide the arms: a give-way
+    yields on every incoming arm, stop=all (or a stop with no stop tag) stops every one of them, stop=minor the
+    minor-class arms and stop=major the major-class ones, the direction tag keeping only forward / backward there
+    (secrossings.DIRECTION_CODE; both is ignored, so the stop tag alone picks the arms), and no pick is a short link
+    (stop_link: a divided road's median, whose sign belongs at the junction the link runs to, GitHub #1756). A node
+    farther out belongs to the one arm it is closest to sideways and stands there alone, its direction tag read as for
+    a node on one arm: forward / backward keep only that approach, both the arm and its collinear opposite. An arm that
+    only leaves the junction (one-way out) is never an approach, so none there. Empty where the node names no arm."""
+    if len(arms) == 0:
+        return []
+    what = G_STOP if float(row[2]) >= 0.5 else G_YIELD
+    direction = int(row[3]) if len(row) > 3 else 0
+    stop = int(row[4]) if len(row) > 4 else 0
+    p = np.asarray(row, np.float64)[:2]
+    pts = np.asarray([np.asarray(a[3][:2], np.float64) for a in arms], np.float64)
+    near = len(pts) > 0 and float(dnp.hypot(pts[:, 0] - p[0], pts[:, 1] - p[1]).min()) <= MAPPED_JUNCTION_M
+    if near:
+        incoming = [a for a in arms if not _outbound(a)]
+        if what == G_YIELD:
+            picks = incoming                                  # a mapped give-way: every incoming arm yields
+        elif stop == 1 or stop == 0:                          # stop=all, or a stop with no stop tag: every arm
+            picks = incoming
+        elif stop == 3:                                       # stop=major
+            picks = [a for a in incoming if a[1].cls in MAJOR]
+        else:                                                 # stop=minor: the minor-class arms
+            picks = [a for a in incoming if a[1].cls in MINOR]
+        if direction == 1:                                    # forward: the arm whose own way comes in with forward
+            picks = [a for a in picks if not a[4]]
+        elif direction == 2:                                  # backward
+            picks = [a for a in picks if a[4]]
+        # (direction == 3, both: ignored at a junction node - the stop tag alone picks the arms)
+        if stop_link is not None:                             # not the short median link of a divided road
+            picks = [a for a in picks if not stop_link(a)]
+        return [(a, what) for a in picks]
+    held = [(a, _mapped_along(a, row)) for a in arms]
+    held = [(a, along) for a, along in held if along is not None]
+    if not held:
+        return []
+    a = min(held, key=lambda t: _mapped_side(t[0], p))[0]     # the arm it is closest to sideways
+    if direction == 1 and a[4]:
+        return []                                             # forward names the arm's other end
+    if direction == 2 and not a[4]:
+        return []
+    out = [(a, what)]
+    if direction == 3:                                        # both: each approach of that way
+        opp = _mapped_opposite(arms, a)
+        if opp is not None:
+            out.append((opp, what))
+    return out
+
+
+def mapped_priority_arms(arms, priority, country=None, stop_link=None):
+    """[(arm, G_STOP | G_YIELD)] of the incoming approaches the map signs: the stop and give-way nodes
+    (secrossings.nodes' priority rows) that lie on or at a junction, in MAPPED_PRIORITY_COUNTRIES (the US). A node on
+    one arm stands there; a node at the junction is the junction's, and its tags decide the arms (_mapped_node_controls);
+    one entry an arm, a stop winning where the map has both. The same list decides the props (junction_props' gate) and
+    the AI (navgraph._signals), so a mapped junction is not dropped for being rural or small and both outputs agree.
+    Empty where the map's points were not read (priority None) or the country has its own rule."""
+    if priority is None or not len(priority) or str(country or "").upper() not in MAPPED_PRIORITY_COUNTRIES:
+        return []
+    what_by = {}
+    for row in np.asarray(priority, np.float64):
+        for a, what in _mapped_node_controls(arms, row, stop_link):
+            if _outbound(a):
+                continue
+            what_by[id(a)] = G_STOP if what == G_STOP or what_by.get(id(a)) == G_STOP else G_YIELD
+    return [(a, what_by[id(a)]) for a in arms if id(a) in what_by]
+
+
+def _class_controls(arms, stops, major, minor, stop_link=None):
+    """The road-class answer for a non-Nordic junction (junction_controls' ordinary rules, without the map's signs):
+    the priority stops (PRIORITY_STOPS), else a stop on every minor arm where a major one meets, else the stem of a
+    minor T, else half the all-way junctions (hashed by the roads meeting there). stop_link (built by
+    _stop_link_check) keeps a sign off a short link: a side street meeting a divided road again a few metres on keeps
+    its only sign (GitHub #1756)."""
+    def stopped(a):
+        """The arm's stop survives the stop_link guard."""
+        return not (stop_link is not None and stop_link(a))
+    if stops:
+        return [(a, G_STOP) for a in stops if stopped(a)]
+    if major:
+        return [(a, G_STOP) for a in minor if stopped(a)]
+    if len(arms) == 3:
+        # the stem: the arm least in line with another
+        def straightest(a):
+            return max(-float(dnp.matmul(a[2], b[2])) for b in arms if b is not a)
+        incoming = [a for a in arms if not _outbound(a)]
+        stem = min(incoming, key=straightest) if incoming else None
+        return [(stem, G_STOP)] if all(a[1].cls in MINOR for a in arms) and stem is not None and stopped(stem) else []
+    # the all-way coin flip: keyed on the roads that meet there (their map ids, sorted: the arms' order differs between
+    # the road tiles and the road graph), the same from both and from every anchor (an 8 m cell of the junction in
+    # the anchor's frame flipped junctions at a rebase: geotiles, 2026-10-29)
+    key = tuple(sorted(str(a[0]) for a in arms))
+    return [(a, G_STOP) for a in minor if stopped(a)] if _h01("allway", key) < 0.5 else []
+
+
 def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=None, priority=None, stop_link=None):
     """[(arm, G_SIGNAL | G_STOP | G_YIELD)] of a junction's arms (fid, spec, unit vector away, point): signals on
     every arm where two or more major roads meet, stop signs on the minor arms meeting a major road, on the
@@ -452,16 +591,16 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
     right-hand rule is 3 kap. 18 §, give-way entering a main road 21 §, and a stop sign is a local exception "där väjningsplikt
     inte fungerar" (Transportstyrelsen's decision TSV 2011-1541, 2012-01-09); priority: the signs the map has
     (secrossings.nodes), on top of those, as a stop sign is only ever the map's.
-    stop_link: an optional arm -> bool predicate (built by _stop_link_check)."""
-    if ring and sum(1 for a in arms if a[0] in ring) >= 2:
+    stop_link: an optional arm -> bool predicate (built by _stop_link_check).
+    The United States (country US): a mapped stop or give-way node (mapped_priority_arms) decides the arms, the class
+    rule's own signs stand only at a junction it admits by itself (no sign OSM does not have at a mapped-only
+    junction), one sign an approach, a mapped signal still wins, the ring rule still first."""
+    on_ring = bool(ring) and sum(1 for a in arms if a[0] in ring) >= 2
+    if on_ring:
         return [(a, G_YIELD) for a in arms if a[0] not in ring and not _outbound(a)]
     major = [a for a in arms if a[1].cls in MAJOR]
     minor = [a for a in arms if a[1].cls in MINOR and not _outbound(a)]    # (no stop sign on a one-way out of it)
     stops = priority_controls(arms, ring, signals, country)
-
-    def stopped(a):
-        """The arm's stop survives the stop_link guard."""
-        return not (stop_link is not None and stop_link(a))
     if not stops and _is_signalled(arms, signals):
         # one head per way in: none on a one-way arm leaving it, none on a short link to the next signalled
         # junction (a divided road crossing a street is two junctions 20 m apart: the user's report 2026-10-14,
@@ -479,22 +618,19 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
             if what is not None and not _outbound(a):
                 put.append((a, what))
         return put
-    if stops:
-        return [(a, G_STOP) for a in stops if stopped(a)]
-    if major:
-        return [(a, G_STOP) for a in minor if stopped(a)]
-    if len(arms) == 3:
-        # the stem: the arm least in line with another
-        def straightest(a):
-            return max(-float(dnp.matmul(a[2], b[2])) for b in arms if b is not a)
-        incoming = [a for a in arms if not _outbound(a)]
-        stem = min(incoming, key=straightest) if incoming else None
-        return [(stem, G_STOP)] if all(a[1].cls in MINOR for a in arms) and stem is not None and stopped(stem) else []
-    # the all-way coin flip: keyed on the roads that meet there (their map ids, sorted: the arms' order differs between
-    # the road tiles and the road graph), the same from both and from every anchor (an 8 m cell of the junction in
-    # the anchor's frame flipped junctions at a rebase: geotiles, 2026-10-29)
-    key = tuple(sorted(str(a[0]) for a in arms))
-    return [(a, G_STOP) for a in minor if stopped(a)] if _h01("allway", key) < 0.5 else []
+    base = _class_controls(arms, stops, major, minor, stop_link)
+    mapped = mapped_priority_arms(arms, priority, country, stop_link)
+    if not mapped:
+        return base
+    # A mapped sign that is the junction's only reason to be controlled stands alone: the class rule's own signs stand
+    # only where the class rule admits the junction by itself (three or more arms and in town, a mapped signal, a ring,
+    # or the road-class right of way), so no sign OpenStreetMap does not have appears at a mapped-only junction.
+    if not (len(arms) >= 3 and (on_ring or _controlled_here(arms, signals) or stops or priority_stop_arms(arms, ring))):
+        return mapped
+    # the map's sign stands on its arm; the class rule adds no second one there (one sign an approach, cf. GitHub
+    # #1760's duplicate rule) and keeps its own signs on the other arms
+    signed = {id(a) for a, _ in mapped}
+    return mapped + [(a, what) for a, what in base if id(a) not in signed]
 
 
 def _junction_by_road(junctions):
@@ -703,7 +839,12 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
                 continue
         on_ring = sum(1 for a in arms if a[0] in ring) >= 2
         here = _controlled_here(arms, signals)
-        if len(arms) < 3 or not (on_ring or here or sweden or priority_stop_arms(arms, ring)):
+        # (a mapped sign is reason enough: it stands at a rural or small junction the class gate would skip and at a
+        # two-arm junction - a split/divided approach, a mapped vertex with no cross street; mapped_priority_arms is
+        # the same list the AI reads)
+        mapped_here = mapped_priority_arms(arms, priority, country, stop_link)
+        if not mapped_here and (len(arms) < 3 or not (on_ring or here or sweden
+                                                      or priority_stop_arms(arms, ring))):
             continue
         if not (_owns(box, p[0], p[1])):
             continue
