@@ -760,3 +760,337 @@ class ExitTest(unittest.TestCase):
             self.assertTrue(bd.RECOVERY[code])
         self.assertIn("build --run", bd.RECOVERY[5])
         self.assertIn("new run", bd.RECOVERY[6])
+
+
+# --- assemble (PLAN-v6 5, 6.4, 1.5, 1.8) and client-check (6.5) ------------------------------------------------------
+SRC = {"rails": None, "lanes": FakeShards(lane_shard())}
+BX, BY = decisions.block_of(CELL)
+BLOCK = [tuple(c) for c in bd._block_cells(BX, BY)]
+_S = {}
+
+
+def marker_s(c):
+    """A join-free cell's slice digest as a player's Store finds it over SRC (client-check matches it)."""
+    if c not in _S:
+        _S[c] = decisions.slice_digest(SRC, c, [], joinfree=True)
+    return _S[c]
+
+
+def cs(c):
+    return "/".join(str(v) for v in c)
+
+
+class AssembleBase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="asm-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.gens = os.path.join(self.dir, "gen")
+        self.vk, self.vkb = decisions.vkey(VERSIONS)
+        self.n = 0
+
+    def make_run(self, jobs, base=None):
+        """A run folder with committed jobs: jobs [(cells, {cell: plan bytes or None (not made)}, opts)]."""
+        self.n += 1
+        run = os.path.join(self.dir, f"run{self.n}")
+        os.makedirs(run)
+        Path(run, "config.json").write_text(json.dumps(dict(EnvTest.CFG, expect_vkey=self.vk)))
+        inv_jobs = []
+        for i, (cells, plans, opts) in enumerate(jobs):
+            cells = sorted(list(c) for c in cells)
+            h = hashlib.sha256(bd.canonical(cells)).hexdigest()
+            jid = f"{i:04d}-{h[:12]}"
+            inv_jobs.append({"job_id": jid, "name": f"j{i}", "cells": cells})
+            self.make_job(os.path.join(run, "jobs", jid), jid, h, plans, **opts)
+        inv = {"run_id": f"run{self.n}", "created": "2026-12-17T00:00:00Z", "commit": "c" * 40, "native": 703,
+               "expect_vkey": self.vk, "base_manifest_sha256": base, "fingerprint": "f" * 64, "jobs": inv_jobs}
+        Path(run, "inventory.json").write_bytes(bd.canonical(inv))
+        return run
+
+    def make_job(self, out, jid, cells_sha, plans, via=None, facts=(), drops=(), wb=None):
+        """A committed job folder as cmd_job writes it: its blocks (bd.block_items / bd.pack_job) and job.json."""
+        os.makedirs(out)
+        recs, ways, records = [], {}, {}
+        for i, (c, data) in enumerate(sorted(plans.items())):
+            if data is None:
+                continue
+            pf = os.path.join(out, f"p{i}.npz")
+            Path(pf).write_bytes(data)
+            recs.append({"plans": list(c), "sig": "w1s1", "path": pf, "versions": VERSIONS})
+        for c in facts:
+            recs.append({"facts": "specs", "layer": "roads", "extra": [True], "cell": cs(c),
+                         "versions": json.dumps(VERSIONS), "data": "[1]"})
+        for c in plans:
+            for rc in decisions.ring(c, decisions.RING_PLANS):
+                rc = tuple(rc)
+                w = (wb or {}).get(rc, fast._ef.dec_ways_record(True, [], 0, 0))
+                s = marker_s(rc) if rc not in (wb or {}) else hashlib.md5(w).hexdigest()
+                ways[rc] = (w, s)
+                records[cs(rc)] = {"wb": hashlib.sha256(w).hexdigest(), "s": s,
+                                   "parts": {"lanes": ["l1", (via or {}).get(rc, "weekly")]}}
+        meta = {}
+        by_block, dr = bd.block_items(recs, ways, VERSIONS, set(plans), {}, meta)
+        keys = bd.pack_job(by_block, out, self.vkb, SEED)
+        for f in Path(out).glob("p*.npz"):
+            f.unlink()
+        doc = {"job_id": jid, "attempt": "a1", "cells_sha256": cells_sha, "vkey": self.vk, "fingerprint": "f" * 64,
+               "versions": VERSIONS, "keys": keys, "records": records, "made": len(meta),
+               "drops": dr + list(drops), "stats": {}}
+        Path(out, "job.json").write_bytes(bd.canonical(doc))
+
+    def assemble(self, run, parent=None, accept=None):
+        return bd.assemble(run, parent, self.gens, accept, SEED)
+
+    def main(self, run, parent=None, accept=None):
+        with mock.patch.object(bd, "release_env"):
+            key = os.path.join(self.dir, "k")
+            Path(key).write_text(SEED.hex())
+            return bd.main(["assemble", "--run", run, "--parent", parent or "none", "--gens", self.gens,
+                            "--accept", accept or "none", "--key", key])
+
+    def items(self, gen):
+        """{full key: bytes} of a generation's blocks (signatures checked)."""
+        out = {}
+        for p in Path(gen, "12").glob("*/*.bngd"):
+            body = p.read_bytes()
+            bx, by = int(p.parent.name), int(p.name.split(".")[0])
+            fast._ef.dec_verify_block(body, 12, bx, by, self.vkb, [fast._ef.dec_public_key(SEED)])
+            for k in fast._ef.dec_block_info(body)[4]:
+                out[k] = fast._ef.dec_block_item(body, k)
+        return out
+
+    def gen_json(self, gen):
+        return json.loads(Path(gen, "gen.json").read_text())
+
+    def all16(self, data=b"npz"):
+        return {c: data for c in BLOCK}
+
+    def accept_file(self, entries, name="accept.json"):
+        p = os.path.join(self.dir, name)
+        Path(p).write_text(json.dumps(entries))
+        return p
+
+
+def plan_keys(items):
+    return sorted(k for k in items if k.startswith("p/"))
+
+
+@unittest.skipUnless(HAVE_RULE2, "earthfast slice rule 2 not built")
+class AssembleTest(AssembleBase):
+    def test_same_block_disjoint_jobs_both_kept(self):
+        a, b = BLOCK[:8], BLOCK[8:]
+        run = self.make_run([(a, {c: b"A" for c in a}, {}), (b, {c: b"B" for c in b}, {})])
+        gen = self.assemble(run)
+        self.assertEqual(os.path.dirname(gen), os.path.join(self.gens, self.vk))
+        items = self.items(gen)
+        self.assertEqual(len(plan_keys(items)), 16)
+        got = {decisions.base_key(k): v for k, v in items.items() if k.startswith("p/")}
+        for c in a:
+            self.assertEqual(got[decisions.plans_key("w1s1", c)], b"A")
+        for c in b:
+            self.assertEqual(got[decisions.plans_key("w1s1", c)], b"B")
+        g = self.gen_json(gen)
+        self.assertEqual(g["vkey"], self.vk)
+        self.assertEqual(sorted(g["counts"]["jobs"]), sorted(j for j in os.listdir(os.path.join(run, "jobs"))))
+        for c in g["counts"]["jobs"].values():
+            self.assertEqual((c["made"], c["taken"], c["superseded"]), (8, 8, 0))
+        self.assertEqual(g["findings"], [])
+        self.assertEqual(g["manifest_sha256"], hashlib.sha256(Path(gen, "manifest.bngm").read_bytes()).hexdigest())
+        self.assertFalse([n for n in os.listdir(os.path.join(self.gens, self.vk)) if n.startswith(".tmp")])
+
+    def test_items_disagree_fails(self):
+        a, b = BLOCK[:9], BLOCK[8:]              # (cell 8 made by both, other bytes, the same dep)
+        run = self.make_run([(a, {c: b"A" for c in a}, {}), (b, {c: b"B" for c in b}, {})])
+        with self.assertRaises(bd.ItemsDisagree):
+            self.assemble(run)
+        self.assertEqual(self.main(run), 5)
+        self.assertFalse(os.path.isdir(os.path.join(self.gens, self.vk)) and
+                         [n for n in os.listdir(os.path.join(self.gens, self.vk)) if not n.startswith(".tmp")])
+
+    def test_reassemble_onto_newer_parent_keeps_parent_item(self):
+        g0 = self.assemble(self.make_run([(BLOCK, self.all16(b"v0"), {})]))
+        m0 = self.gen_json(g0)["manifest_sha256"]
+        x = BLOCK[5]
+        g1 = self.assemble(self.make_run([([x], {x: b"P1"}, {})], base=m0), parent=g0)   # (P: X refreshed)
+        run = self.make_run([(BLOCK, self.all16(b"J"), {})], base=m0)                   # (made on B = g0)
+        g2 = self.assemble(run, parent=g1)
+        got = {decisions.base_key(k): v for k, v in self.items(g2).items() if k.startswith("p/")}
+        self.assertEqual(got[decisions.plans_key("w1s1", x)], b"P1", "P's newer item stays")
+        self.assertEqual(sum(1 for v in got.values() if v == b"J"), 15)
+        g = self.gen_json(g2)
+        (c,) = g["counts"]["jobs"].values()
+        self.assertEqual((c["made"], c["taken"], c["superseded"]), (16, 15, 1))
+        self.assertEqual(g["parent_manifest_sha256"], self.gen_json(g1)["manifest_sha256"])
+        self.assertEqual(g["base_manifest_sha256"], m0)
+
+    def test_gen_id_differs_by_parent_and_accept(self):
+        g0 = self.assemble(self.make_run([(BLOCK, self.all16(b"v0"), {})]))
+        run = self.make_run([(BLOCK, self.all16(b"v1"), {})])
+        ids = {os.path.basename(self.assemble(run)), os.path.basename(self.assemble(run, parent=g0)),
+               os.path.basename(self.assemble(run, accept=self.accept_file([])))}
+        self.assertEqual(len(ids), 3)
+        g = self.gen_json(os.path.join(self.gens, self.vk, sorted(ids)[0]))
+        want = hashlib.sha256(bd.canonical({k: g[k] for k in ("manifest_sha256", "run_id", "parent_manifest_sha256",
+                                                              "accept_sha256")})).hexdigest()[:16]
+        self.assertEqual(g["gen_id"], want)
+
+    def test_existing_gen_must_be_equal(self):
+        run = self.make_run([(BLOCK, self.all16(), {})])
+        g = self.assemble(run)
+        self.assertEqual(self.assemble(run), g, "equal inputs: the equal folder reused")
+        self.assertEqual(self.main(run), 0)
+        Path(g, "gen.json").write_bytes(Path(g, "gen.json").read_bytes() + b" ")
+        with self.assertRaises(bd.JobFailed):
+            self.assemble(run)
+        self.assertEqual(self.main(run), 5)
+
+    def test_zero_jobs_refused(self):
+        run = self.make_run([])
+        with self.assertRaises(bd.Usage):
+            self.assemble(run)
+        self.assertEqual(self.main(run), 2)
+
+    def test_first_generation_hole_is_plan_missing(self):
+        hole = BLOCK[3]
+        run = self.make_run([(BLOCK, {**self.all16(), hole: None}, {})])
+        with self.assertRaises(bd.Verdict) as e:
+            self.assemble(run)
+        self.assertEqual([(f["category"], f["key"]) for f in e.exception.findings], [("plan_missing", cs(hole))])
+        self.assertEqual(self.main(run), 5)
+        acc = self.accept_file([{"vkey": self.vk, "category": "plan_missing", "key": cs(hole), "deps": [],
+                                 "note": "open water"}])
+        g = self.assemble(run, accept=acc)
+        self.assertEqual(len(plan_keys(self.items(g))), 15)
+        gj = self.gen_json(g)
+        self.assertEqual(gj["accept_sha256"], hashlib.sha256(Path(acc).read_bytes()).hexdigest())
+        self.assertEqual(gj["accept"], Path(acc).read_text())
+        self.assertEqual([f["key"] for f in gj["findings"]], [cs(hole)])
+
+    def test_accept_plan_does_not_excuse_fact(self):
+        fk = decisions.facts_key("roads", "specs", [True], cs(CELL))
+        drop = {"category": "ring_missing", "key": fk, "cells": [[cs(FAR), "unread"]]}
+        run = self.make_run([(BLOCK, self.all16(), {"drops": [drop]})])
+        with self.assertRaises(bd.Verdict) as e:
+            self.assemble(run)
+        (f,) = e.exception.findings
+        self.assertEqual((f["category"], f["key"], f["deps"]), ("ring_missing", fk, [cs(FAR)]))
+        pk = decisions.plans_key("w1s1", CELL)
+        for wrong in ({"category": "ring_missing", "key": pk, "deps": [cs(FAR)]},
+                      {"category": "plan_missing", "key": cs(CELL), "deps": []},
+                      {"category": "ring_missing", "key": fk, "deps": []}):
+            with self.assertRaises(bd.Verdict):
+                self.assemble(run, accept=self.accept_file([dict(wrong, vkey=self.vk, note="")]))
+        ok = {"vkey": self.vk, "category": "ring_missing", "key": fk, "deps": [cs(FAR)], "note": "reviewed"}
+        self.assertTrue(os.path.isdir(self.assemble(run, accept=self.accept_file([ok]))))
+        with self.assertRaises(bd.Verdict):         # (another vkey's entry excuses nothing)
+            self.assemble(run, accept=self.accept_file([dict(ok, vkey="0" * 32)]))
+
+    def test_job_without_plans_is_plan_missing_even_if_parent_has_them(self):
+        g0 = self.assemble(self.make_run([(BLOCK, self.all16(b"v0"), {})]))
+        m0 = self.gen_json(g0)["manifest_sha256"]
+        other = [(14, FAR[1] + 8, FAR[2] + c) for c in range(2)]
+        run = self.make_run([(BLOCK, {c: None for c in BLOCK}, {}), (other, {c: b"o" for c in other}, {})], base=m0)
+        with self.assertRaises(bd.Verdict) as e:
+            self.assemble(run, parent=g0)
+        got = [(f["category"], f["key"]) for f in e.exception.findings]
+        self.assertEqual(got, [("plan_missing", cs(c)) for c in sorted(BLOCK)])
+        self.assertEqual(self.main(run, parent=g0), 5)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.gens, self.vk))), [os.path.basename(g0)])
+
+    def test_lost_plan_cell_is_a_finding(self):
+        g0 = self.assemble(self.make_run([(BLOCK, self.all16(b"v0"), {})]))
+        m0 = self.gen_json(g0)["manifest_sha256"]
+        c0 = BLOCK[0]
+        run = self.make_run([([c0], {c0: b"same"}, {})], base=m0)
+        g = self.assemble(run, parent=g0)       # (equal ways: nothing retired, nothing lost)
+        self.assertEqual(len(plan_keys(self.items(g))), 16)
+        self.assertEqual(self.gen_json(g)["counts"]["blocks"][f"{BX}/{BY}"]["retired"], 0)
+        # (the run changes c0's ways: P's items whose ring holds it are retired, the unreplaced ones' cells lost)
+        run = self.make_run([([c0], {c0: b"n"}, {"wb": {c0: fast._ef.dec_ways_record(True, ["101"], 0, 1)}})],
+                            base=m0)
+        hit = sorted(c for c in BLOCK if c0 in {tuple(r) for r in decisions.ring(c, decisions.RING_PLANS)})
+        with self.assertRaises(bd.Verdict) as e:
+            self.assemble(run, parent=g0)
+        self.assertEqual([(f["category"], f["key"]) for f in e.exception.findings],
+                         [("lost", cs(c)) for c in hit if c != c0])
+        acc = self.accept_file([{"vkey": self.vk, "category": "lost", "key": cs(c), "deps": [], "note": ""}
+                                for c in hit if c != c0])
+        g = self.assemble(run, parent=g0, accept=acc)
+        b = self.gen_json(g)["counts"]["blocks"][f"{BX}/{BY}"]
+        self.assertEqual((b["retired"], b["retired_unreplaced"]), (len(hit), len(hit) - 1))
+        self.assertEqual(len(plan_keys(self.items(g))), 16 - (len(hit) - 1))
+
+    def test_zero_plan_items_refused(self):
+        other = [(14, FAR[1] + 8, FAR[2])]
+        acc = self.accept_file([{"vkey": self.vk, "category": "plan_missing", "key": cs(other[0]), "deps": [],
+                                 "note": ""}])
+        run = self.make_run([(other, {other[0]: None}, {})])
+        with self.assertRaises(bd.JobFailed):
+            self.assemble(run, accept=acc)
+
+    def test_assemble_without_job_folder_fails(self):
+        run = self.make_run([(BLOCK, self.all16(), {})])
+        shutil.rmtree(os.path.join(run, "jobs"))
+        self.assertEqual(self.main(run), 5)
+
+
+@unittest.skipUnless(HAVE_RULE2, "earthfast slice rule 2 not built")
+class CrossJobTest(AssembleBase):
+    def test_cross_job_via_disagreement_no_record(self):
+        """Two jobs with equal w/ bytes and s for a shared ring cell, one reading it via cip, one via weekly: the cell
+        has no record, every item whose ring holds it is ring_missing (PLAN-v6 1.5)."""
+        a, b = BLOCK[:4], BLOCK[12:]
+        shared = (14, BX * 4 + 1, BY * 4 - 1)       # (in a ring of half of both jobs' plans)
+        ra = {tuple(c) for x in a for c in decisions.ring(x, 2)}
+        rb = {tuple(c) for x in b for c in decisions.ring(x, 2)}
+        self.assertIn(shared, ra & rb)
+        run = self.make_run([(a, {c: b"A" for c in a}, {"via": {shared: "cip"}}),
+                             (b, {c: b"B" for c in b}, {"via": {shared: "weekly"}})])
+        with self.assertRaises(bd.Verdict) as e:
+            self.assemble(run)
+        fs = e.exception.findings
+        want = sorted(decisions.plans_key("w1s1", c) for c in a + b if shared in {tuple(r) for r in
+                                                                              decisions.ring(c, 2)})
+        self.assertEqual(len(want), 4)
+        self.assertEqual(sorted(f["key"] for f in fs), want)
+        for f in fs:
+            self.assertEqual((f["category"], f["deps"], f["why"]), ("ring_missing", [cs(shared)], "disagree"))
+        acc = self.accept_file([{"vkey": self.vk, "category": f["category"], "key": f["key"], "deps": f["deps"],
+                                 "note": ""} for f in fs])
+        items = self.items(self.assemble(run, accept=acc))
+        self.assertEqual(len(plan_keys(items)), 8 - len(want))
+        self.assertNotIn(decisions.ways_key(shared), items, "no record: its w/ is not taken")
+
+    def test_equal_parts_one_record(self):
+        a, b = BLOCK[:4], BLOCK[12:]
+        run = self.make_run([(a, {c: b"A" for c in a}, {}), (b, {c: b"B" for c in b}, {})])
+        self.assertEqual(len(plan_keys(self.items(self.assemble(run)))), 8)
+
+    def test_agree_record_role(self):
+        r = {"cell": "14/1/2", "role": "record", "wb": "aa", "s": "s1", "parts": {"lanes": ["l1", "weekly"]}}
+        recs, why = bd.agree([r, dict(r)])
+        self.assertEqual(recs["14/1/2"], {"wb": "aa", "s": "s1", "parts": {"lanes": ["l1", "weekly"]}})
+        recs, why = bd.agree([r, dict(r, parts={"lanes": ["l1", "cip"]})])
+        self.assertEqual((recs, why), ({}, {"14/1/2": "disagree"}))
+        recs, why = bd.agree([r, dict(r, wb="bb")])
+        self.assertEqual(why, {"14/1/2": "disagree"})
+
+
+@unittest.skipUnless(HAVE_RULE2, "earthfast slice rule 2 not built")
+class ClientCheckTest(AssembleBase):
+    def test_client_check_per_job(self):
+        a, b = BLOCK[:8], BLOCK[8:]
+        run = self.make_run([(a, {c: b"A" for c in a}, {}), (b, {c: b"B" for c in b}, {})])
+        gen = self.assemble(run)
+        pub = fast._ef.dec_public_key(SEED).hex()
+        with mock.patch.dict(os.environ, {"BNGE_DECISIONS_PUBKEY": pub}):
+            got = bd.client_check(run, gen, os.path.join(self.dir, "cc1"), sources=SRC)
+            self.assertEqual(sorted(got.values()), [8, 8])
+            with self.assertRaises(bd.Usage):           # (a fresh cache folder only)
+                bd.client_check(run, gen, os.path.join(self.dir, "cc1"), sources=SRC)
+            other = {"rails": None, "lanes": FakeShards(lane_shard(lanes_101="7"), built="b2")}
+            with mock.patch.object(decisions, "slice_digest", return_value="0" * 32):
+                with self.assertRaises(bd.JobFailed):    # (a player's dep differs: the check fails)
+                    bd.client_check(run, gen, os.path.join(self.dir, "cc2"), sources=other)
+            Path(gen, "manifest.bngm").write_bytes(Path(gen, "manifest.bngm").read_bytes() + b"x")
+            with self.assertRaises(bd.JobFailed):
+                bd.client_check(run, gen, os.path.join(self.dir, "cc3"), sources=SRC)

@@ -79,6 +79,15 @@ class ItemsDisagree(JobFailed):
     """One full key made twice with other bytes."""
 
 
+class Verdict(JobFailed):
+    """assemble's findings not excused by --accept: no generation."""
+
+    def __init__(self, findings):
+        self.findings = findings
+        super().__init__(f"{len(findings)} findings not excused (no generation):\n" + "\n".join(
+            "    " + json.dumps(f, sort_keys=True) for f in findings))
+
+
 class Drift(Exception):
     """Exit 6: environment, pin or version drift."""
 
@@ -646,7 +655,9 @@ def agree(lines):
     """({cell: {"wb", "s", "parts"}}, {cell: why not}) of witness lines (PLAN-v6 4.4): a cell has a record iff no
     line of it is poisoned, exactly one distinct observer (wb, s) with no reason, and every good decode /
     lane_context line gives each part name one [value, via]. Lines not good are otherwise ignored. Why not: the
-    poison, the observer's reason, "unread" (no observer line) or "disagree"."""
+    poison, the observer's reason, "unread" (no observer line) or "disagree". A "record" line (assemble: a committed
+    job's record {wb: sha256, s, parts}) counts as one observer line and one good line of its parts, so jobs that
+    read a cell's w/ bytes, slice or a part's via differently give it no record (PLAN-v6 1.5)."""
     by = {}
     for ln in lines:
         by.setdefault(ln["cell"], []).append(ln)
@@ -657,7 +668,7 @@ def agree(lines):
         if poison:
             why[cell] = poison[0]
             continue
-        obs = [ln for ln in ls if ln.get("role") == "observer"]
+        obs = [ln for ln in ls if ln.get("role") in ("observer", "record")]
         if not obs:
             why[cell] = "unread"
             continue
@@ -671,7 +682,8 @@ def agree(lines):
             continue
         parts, ok = {}, True
         for ln in ls:
-            if ln.get("role") not in ("decode", "lane_context") or ln.get("good") is not True:
+            if ln.get("role") != "record" and (ln.get("role") not in ("decode", "lane_context")
+                                               or ln.get("good") is not True):
                 continue
             for name, v in (ln.get("parts") or {}).items():
                 if name in parts and parts[name] != v:
@@ -1084,7 +1096,479 @@ def cmd_job(a):
     return EXIT_OK
 
 
-COMMANDS = {"expand": cmd_expand, "pins": cmd_pins, "probe": cmd_probe, "job": cmd_job}
+# --- assemble (PLAN-v6 5, 6.4) -----------------------------------------------------------------------------------------
+def key_cell(k):
+    """((z, x, y), ring) of an item key (p/<sig>/<z>_<x>_<y>[@dep] or f/<layer>/<kind>/<extra>/<z>/<x>/<y>[@dep])."""
+    import decisions
+    b = decisions.base_key(k)
+    if b.startswith("p/"):
+        return tuple(int(v) for v in b.rsplit("/", 1)[1].split("_")), decisions.RING_PLANS
+    if b.startswith("f/"):
+        return tuple(int(v) for v in b.rsplit("/", 3)[1:]), decisions.RING_FACTS
+    raise ValueError(f"not an item key: {k!r}")
+
+
+def _cs(c):
+    return "/".join(str(int(v)) for v in c)
+
+
+def _fsync_dir(d):
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_synced(path, body):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(body)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def _block_file(root, bx, by, h=None):
+    """The one block file of (bx, by) under root (with name hash h when given), JobFailed otherwise."""
+    import decisions
+    d = os.path.join(root, str(decisions.BLOCK_Z), str(bx))
+    names = [n for n in (os.listdir(d) if os.path.isdir(d) else ()) if n.startswith(f"{by}.")
+             and n.endswith(f".{decisions.Store.EXT}") and (h is None or n == f"{by}.{h}.{decisions.Store.EXT}")]
+    if len(names) != 1:
+        raise JobFailed(f"{root}: block {bx}/{by}: {len(names)} files")
+    with open(os.path.join(d, names[0]), "rb") as fh:
+        body = fh.read()
+    if _sha(body)[:decisions.HASH_HEX] != names[0].split(".")[1]:
+        raise JobFailed(f"{root}: block {bx}/{by}: not the file its name holds")
+    return os.path.join(d, names[0]), body
+
+
+def _items(body):
+    ef = fast_ef()
+    return {k: ef.dec_block_item(body, k) for k in ef.dec_block_info(body)[4]}
+
+
+def read_gen(gen, vk, pubs):
+    """(gen.json, manifest sha256, {(bx, by): (path, {full key: bytes})}) of a generation folder, every block's name
+    hash and signature and the manifest's sha256 (gen.json's) and vkey checked; JobFailed otherwise."""
+    import decisions
+    try:
+        with open(os.path.join(gen, "gen.json"), "rb") as fh:
+            gj = json.loads(fh.read())
+        with open(os.path.join(gen, decisions.Store.MANIFEST), "rb") as fh:
+            mb = fh.read()
+    except (OSError, ValueError) as e:
+        raise JobFailed(f"generation {gen}: {e}")
+    if _sha(mb) != gj.get("manifest_sha256"):
+        raise JobFailed(f"generation {gen}: its manifest is not gen.json's")
+    try:
+        man = json.loads(fast_ef().dec_open_manifest(mb, pubs))
+    except ValueError as e:
+        raise JobFailed(f"generation {gen}: manifest: {e}")
+    if man.get("vkey") != vk or gj.get("vkey") != vk or man.get("format") != decisions.Store.LAYOUT:
+        raise Drift(f"generation {gen} is of vkey {man.get('vkey')}, not {vk}")
+    vkb = hashlib.sha256(decisions.canonical(man["doc"])).digest()
+    blocks = {}
+    for bx, by, h in man["blocks"]:
+        path, body = _block_file(gen, bx, by, h)
+        try:
+            fast_ef().dec_verify_block(body, decisions.BLOCK_Z, bx, by, vkb, pubs)
+        except ValueError as e:
+            raise JobFailed(f"generation {gen}: block {bx}/{by}: {e}")
+        blocks[(bx, by)] = (path, _items(body))
+    return gj, _sha(mb), blocks
+
+
+def _find_gen(gens, vk, sha):
+    """A local generation of vkey vk whose manifest's sha256 is sha (any: the manifest names every block's bytes)."""
+    d = os.path.join(gens, vk)
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        if n.startswith("."):
+            continue
+        try:
+            with open(os.path.join(d, n, "gen.json"), "rb") as fh:
+                if json.loads(fh.read()).get("manifest_sha256") == sha:
+                    return os.path.join(d, n)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def read_accept(path):
+    """(bytes, [entries]) of an --accept file: [{"vkey", "category", "key", "deps": [str], "note"}]; Usage."""
+    try:
+        with open(path, "rb") as fh:
+            body = fh.read()
+        doc = json.loads(body.decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise Usage(f"accept ({path}): {e}")
+    if not isinstance(doc, list) or not all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) for k in ("vkey", "category", "key"))
+            and isinstance(e.get("deps"), list) and all(isinstance(d, str) for d in e["deps"]) for e in doc):
+        raise Usage(f'accept ({path}): not [{{"vkey", "category", "key", "deps": [str], "note"}}]')
+    return body, doc
+
+
+def _excuse(f):
+    return f["category"], f["key"], tuple(f["deps"])
+
+
+def _read_job(run, j, inv, pubs):
+    """(job.json, {(bx, by): {full key: bytes}}) of a committed job, checked against the inventory; JobFailed / Drift."""
+    import decisions
+    jid = j["job_id"]
+    jd = os.path.join(run, "jobs", jid)
+    try:
+        with open(os.path.join(jd, "job.json"), "rb") as fh:
+            d = json.loads(fh.read())
+    except (OSError, ValueError) as e:
+        raise JobFailed(f"job {jid} not committed ({e}): build --run RUN runs it")
+    if d.get("job_id") != jid or d.get("cells_sha256") != _sha(canonical(sorted(list(c) for c in j["cells"]))):
+        raise JobFailed(f"job {jid}: job.json is another job's")
+    vv = decisions.vkey(d.get("versions"))
+    if d.get("vkey") != inv["expect_vkey"] or not vv or vv[0] != inv["expect_vkey"] \
+            or d.get("fingerprint") != inv.get("fingerprint"):
+        raise Drift(f"job {jid}: vkey / fingerprint not the inventory's")
+    blocks = {}
+    for bkey, keys in sorted(d.get("keys", {}).items()):
+        bx, by = (int(v) for v in bkey.split("/"))
+        _, body = _block_file(jd, bx, by)
+        try:
+            fast_ef().dec_verify_block(body, decisions.BLOCK_Z, bx, by, vv[1], pubs)
+        except ValueError as e:
+            raise JobFailed(f"job {jid}: block {bkey}: {e}")
+        items = _items(body)
+        if sorted(items) != sorted(keys):
+            raise JobFailed(f"job {jid}: block {bkey}: its keys are not job.json's")
+        blocks[(bx, by)] = items
+    for (bx, by), items in blocks.items():      # (every w/ record is the one job.json keeps for its cell)
+        for k, v in items.items():
+            if k.startswith("w/"):
+                rec = d.get("records", {}).get(k[2:].replace("_", "/"))
+                if rec is None or rec.get("wb") != _sha(v):
+                    raise JobFailed(f"job {jid}: {k} is not its record's")
+    return d, blocks
+
+
+def assemble(run, parent, gens, accept, seed):
+    """The run's committed jobs merged onto the parent generation (PLAN-v6 5, 6.4): the jobs' records agreed across
+    jobs (agree, "record" lines), equal bytes per full key across jobs (ItemsDisagree), every job item's ring checked
+    against the agreed records (ring_missing), per job plan_missing on its own items, the three-way merge per block
+    (dec_merge: base = the run's base generation, found locally by the inventory's base_manifest_sha256; parent =
+    `parent`, a generation folder or None), lost plan cells, the verdict (--accept), then a generation written under
+    <gens>/<vkey>/.tmp-<uuid> (every file and folder fsynced), checked and renamed to <gens>/<vkey>/<gen_id> (fsynced).
+    An existing folder of that gen_id must hold a byte-equal gen.json (reused). Returns the generation's folder.
+    Usage (zero jobs, inputs) / JobFailed (a job, ItemsDisagree, Verdict, zero plan items) / Drift."""
+    import uuid
+    import decisions
+    ef = fast_ef()
+    inv = _load_json(os.path.join(run, "inventory.json"), "inventory")
+    cfg = check_config(_load_json(os.path.join(run, "config.json"), "config"))
+    jobs = inv.get("jobs") or []
+    if not jobs:
+        raise Usage("zero jobs: nothing to assemble")
+    vk = inv.get("expect_vkey")
+    if cfg["expect_vkey"] != vk:
+        raise Drift(f"the inventory's vkey {vk} is not the config's {cfg['expect_vkey']}")
+    pub = ef.dec_public_key(seed)
+    pubs = [pub]
+    acc_body, acc = read_accept(accept) if accept else (None, [])
+    excused = {_excuse(e) for e in acc if e["vkey"] == vk}
+
+    # --- the jobs, their bytes across jobs, their records agreed
+    jd = [(j, *_read_job(run, j, inv, pubs)) for j in jobs]
+    docs = {canonical(decisions.vkey_doc(d["versions"])) for _, d, _ in jd}
+    if len(docs) != 1:
+        raise Drift("the jobs' version docs differ")
+    doc = json.loads(docs.pop())
+    vkb = hashlib.sha256(decisions.canonical(doc)).digest()
+    seen = {}
+    for j, _, blocks in jd:
+        for items in blocks.values():
+            for k, v in items.items():
+                if k.startswith("w/"):
+                    continue            # (w/ bytes that differ: no record, agree's)
+                had = seen.setdefault(k, (v, j["job_id"]))
+                if had[0] != v:
+                    raise ItemsDisagree(f"items_disagree: {k} made by {had[1]} and {j['job_id']} with other bytes")
+    recs, why = agree([dict(r, cell=c, role="record") for _, d, _ in jd for c, r in sorted(d["records"].items())])
+
+    findings, counts_jobs, jkeys, jbytes, mine = [], {}, {}, {}, {}
+    for j, d, blocks in jd:
+        jid = j["job_id"]
+        for dr in d.get("drops", ()):
+            deps = sorted(c[0] for c in dr.get("cells", ())) if dr.get("category") == "ring_missing" else []
+            findings.append({"category": dr["category"], "key": dr["key"], "deps": deps, "job": jid})
+        made_cells = set()
+        own = []
+        for b, items in sorted(blocks.items()):
+            for k in sorted(items):
+                if k.startswith("w/"):
+                    continue
+                cell, r = key_cell(k)
+                if k.startswith("p/"):
+                    made_cells.add(cell)
+                own.append(k)
+                ring = [tuple(c) for c in decisions.ring(cell, r)]
+                gone = [_cs(c) for c in ring if _cs(c) not in recs]
+                if gone:
+                    findings.append({"category": "ring_missing", "key": decisions.base_key(k), "deps": sorted(gone),
+                                     "why": ",".join(sorted({why.get(c, "unread") for c in gone})), "job": jid})
+                    continue
+                if f"{decisions.base_key(k)}@{decisions.dep_digest([(c, recs[_cs(c)]['s']) for c in ring])}" != k:
+                    raise JobFailed(f"job {jid}: {k}: its dep is not the agreed records'")
+                jk = jkeys.setdefault(b, {})
+                jk[k] = _sha(items[k])
+                jbytes[k] = items[k]
+                for c in ring:
+                    wk = decisions.ways_key(c)
+                    jk[wk] = _sha(items[wk])
+                    jbytes[wk] = items[wk]
+        mine[jid] = set(own)
+        counts_jobs[jid] = {"made": len(own)}
+        for c in sorted(tuple(c) for c in j["cells"]):       # (P2-E: before the merge, on the job's own items)
+            if c not in made_cells:
+                findings.append({"category": "plan_missing", "key": _cs(c), "deps": [], "job": jid})
+
+    # --- base and parent, the merge per block
+    if parent:
+        pgj, psha, pblocks = read_gen(parent, vk, pubs)
+    else:
+        psha, pblocks = None, {}
+    bsha = inv.get("base_manifest_sha256")
+    if bsha is None:
+        bblocks = {}
+    elif bsha == psha:
+        bblocks = pblocks
+    else:
+        bdir = _find_gen(gens, vk, bsha)
+        if bdir is None:
+            raise Usage(f"the run's base manifest {bsha} is no local generation (foreign): investigate by hand")
+        bblocks = read_gen(bdir, vk, pubs)[2]
+    out_blocks, counts_blocks, taken_all = {}, {}, set()
+    for b in sorted(set(pblocks) | set(jkeys)):
+        pitems = pblocks.get(b, (None, {}))[1]
+        if b not in jkeys:
+            out_blocks[b] = (pblocks[b][0], None)
+            counts_blocks[f"{b[0]}/{b[1]}"] = {"kept_parent": sum(1 for k in pitems if not k.startswith("w/")),
+                                               "retired": 0, "retired_unreplaced": 0, "linked": True,
+                                               "plans": sum(1 for k in pitems if k.startswith("p/"))}
+            continue
+        bk = {k: _sha(v) for k, v in bblocks.get(b, (None, {}))[1].items()}
+        pk = {k: _sha(v) for k, v in pitems.items()}
+        take, keep, sup, ret = ef.dec_merge(bk, pk, jkeys[b], decisions.RING_PLANS, decisions.RING_FACTS)
+        taken_all.update(k for k in take if not k.startswith("w/"))
+        tb = {decisions.base_key(k) for k in take if not k.startswith("w/")}
+        new = {k: jbytes[k] for k in take}
+        new.update({k: pitems[k] for k in keep})
+        counts_blocks[f"{b[0]}/{b[1]}"] = {
+            "kept_parent": sum(1 for k in keep if not k.startswith("w/")), "retired": len(ret),
+            "retired_unreplaced": sum(1 for k in ret if decisions.base_key(k) not in tb), "linked": False,
+            "plans": sum(1 for k in new if k.startswith("p/"))}
+        for jid in mine:
+            c = counts_jobs[jid]
+            c["taken"] = c.get("taken", 0) + sum(1 for k in take if k in mine[jid])
+            c["superseded"] = c.get("superseded", 0) + sum(1 for k in sup if k in mine[jid])
+        if any(not k.startswith("w/") for k in new):
+            out_blocks[b] = (None, ef.dec_pack_block(decisions.BLOCK_Z, b[0], b[1], vkb,
+                                                     [(k, new[k], k.startswith("p/")) for k in sorted(new)], seed))
+    for c in counts_jobs.values():
+        c.setdefault("taken", 0)
+        c.setdefault("superseded", 0)
+
+    def plan_cells(blocks):
+        return {key_cell(k)[0] for items in blocks for k in items if k.startswith("p/")}
+    new_cells = plan_cells([pblocks[b][1] for b, (_, body) in out_blocks.items() if body is None]) | \
+        plan_cells([_items(body) for _, body in out_blocks.values() if body is not None])
+    for c in sorted(plan_cells([v[1] for v in pblocks.values()]) - new_cells):
+        findings.append({"category": "lost", "key": _cs(c), "deps": []})
+
+    # --- the verdict
+    findings.sort(key=lambda f: (f["category"], f["key"], f["deps"], f.get("job", "")))
+    left = [f for f in findings if _excuse(f) not in excused]
+    if left:
+        raise Verdict(left)
+    if not new_cells:
+        raise JobFailed("a generation with zero plan items")
+
+    # --- the generation
+    names = {}
+    for b, (path, body) in out_blocks.items():
+        if body is None:
+            with open(path, "rb") as fh:
+                names[b] = _sha(fh.read())[:decisions.HASH_HEX]
+        else:
+            names[b] = _sha(body)[:decisions.HASH_HEX]
+    man = {"format": decisions.Store.LAYOUT, "vkey": vk, "doc": doc,
+           "blocks": sorted([b[0], b[1], h] for b, h in names.items()), "built": inv.get("created"),
+           "builder": {"native": inv.get("native"), "tool": "build_decisions assemble", "run_id": inv.get("run_id")},
+           "key": pub.hex()[:16]}
+    mbody = ef.dec_make_manifest(json.dumps(man, sort_keys=True).encode("utf-8"), seed)
+    acc_sha = _sha(acc_body) if acc_body is not None else None
+    ident = {"manifest_sha256": _sha(mbody), "run_id": inv.get("run_id"), "parent_manifest_sha256": psha,
+             "accept_sha256": acc_sha}
+    gen_id = _sha(canonical(ident))[:16]
+    gj = dict(ident, gen_id=gen_id, vkey=vk, base_manifest_sha256=bsha, fingerprint=inv.get("fingerprint"),
+              commit=inv.get("commit"), native=inv.get("native"), config=cfg,
+              accept=acc_body.decode("utf-8") if acc_body is not None else None, findings=findings,
+              counts={"jobs": counts_jobs, "blocks": counts_blocks, "plans": len(new_cells), "blocks_n": len(names)})
+    gbody = canonical(gj)
+    vdir = os.path.join(gens, vk)
+    final = os.path.join(vdir, gen_id)
+    if os.path.exists(final):
+        try:
+            with open(os.path.join(final, "gen.json"), "rb") as fh:
+                same = fh.read() == gbody
+        except OSError:
+            same = False
+        if not same:
+            raise JobFailed(f"{final} exists with another gen.json")
+        return final
+    os.makedirs(vdir, exist_ok=True)
+    tmp = os.path.join(vdir, f".tmp-{uuid.uuid4().hex}")
+    os.makedirs(tmp)
+    dirs = {tmp}
+    for b, (path, body) in sorted(out_blocks.items()):
+        dst = os.path.join(tmp, str(decisions.BLOCK_Z), str(b[0]), f"{b[1]}.{names[b]}.{decisions.Store.EXT}")
+        if body is None:                # (a block no job touches: the parent's file, linked unchanged)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            try:
+                os.link(path, dst)
+            except OSError:
+                with open(path, "rb") as fh:
+                    _write_synced(dst, fh.read())
+        else:
+            _write_synced(dst, body)
+        dirs.update({os.path.dirname(dst), os.path.dirname(os.path.dirname(dst))})
+    _write_synced(os.path.join(tmp, decisions.Store.MANIFEST), mbody)
+    _write_synced(os.path.join(tmp, "gen.json"), gbody)
+    for d in sorted(dirs, key=len, reverse=True):
+        _fsync_dir(d)
+    got = read_gen(tmp, vk, pubs)[2]            # (check(): the temp generation as a reader finds it)
+    have = {k for _, items in got.values() for k in items}
+    if not taken_all <= have:
+        raise JobFailed(f"taken keys missing from the generation: {sorted(taken_all - have)[:5]}")
+    os.rename(tmp, final)
+    _fsync_dir(vdir)
+    return final
+
+
+class GenFetcher:
+    """netfetch's get() over a generation folder (client-check: the CDN's d<FORMAT>/<vkey>/ is the folder)."""
+
+    def __init__(self, gen, base):
+        self.gen, self.base = gen, base
+
+    def get(self, url, kind=None, lane=None):
+        import netfetch
+        rest = url[len(self.base) + 1:].split("/", 2)[2]          # (d<FORMAT>/<vkey>/<rest>)
+        p = os.path.join(self.gen, rest)
+        if not os.path.isfile(p):
+            raise netfetch.NotFound(url)
+
+        class R:
+            pass
+        r = R()
+        with open(p, "rb") as fh:
+            r.body = fh.read()
+        return r
+
+
+def client_check(run, gen, store_dir, sources=None):
+    """A player's Store on a new empty cache folder reads the generation (PLAN-v6 6.5): the manifest and every block
+    the generation's; each key this run took (a job's own key in the generation): Store.dep == its @dep and Store.item
+    returns bytes. Returns {job_id: checked}; JobFailed (a check, or a job with taken keys and none checked)."""
+    import decisions
+    if os.path.exists(store_dir) and os.listdir(store_dir):
+        raise Usage(f"{store_dir}: client-check needs a new empty cache folder")
+    os.makedirs(store_dir, exist_ok=True)
+    inv = _load_json(os.path.join(run, "inventory.json"), "inventory")
+    try:
+        with open(os.path.join(gen, "gen.json"), "rb") as fh:
+            gj = json.loads(fh.read())
+        with open(os.path.join(gen, decisions.Store.MANIFEST), "rb") as fh:
+            mb = fh.read()
+    except (OSError, ValueError) as e:
+        raise JobFailed(f"generation {gen}: {e}")
+    if _sha(mb) != gj.get("manifest_sha256"):
+        raise JobFailed("the generation's manifest is not gen.json's")
+    vk = gj["vkey"]
+    base = "http://client-check.invalid/dec"
+    st = decisions.Store(store_dir, fetcher=GenFetcher(gen, base), base=base, sources=sources)
+    try:
+        man = json.loads(fast_ef().dec_open_manifest(mb, decisions.pubkeys()))
+        blocks = st.manifest(vk)
+    except ValueError as e:
+        raise JobFailed(f"manifest: {e}")
+    want = {(int(b[0]), int(b[1])): str(b[2]) for b in man["blocks"]}
+    if blocks != want:
+        raise JobFailed("the Store's manifest is not the generation's")
+    vkb = hashlib.sha256(decisions.canonical(man["doc"])).digest()
+    got, gen_keys = {}, set()
+    for (bx, by), h in sorted(want.items()):
+        g = st.block(vk, vkb, bx, by)
+        if g is None or g[0] != h or _sha(g[1])[:decisions.HASH_HEX] != h:
+            raise JobFailed(f"block {bx}/{by}: the Store's is not the generation's")
+        got[(bx, by)] = g
+        gen_keys |= st.keys(vk, bx, by, g)
+    out = {}
+    for j in inv.get("jobs", ()):
+        with open(os.path.join(run, "jobs", j["job_id"], "job.json"), "rb") as fh:
+            d = json.loads(fh.read())
+        taken = sorted(k for ks in d.get("keys", {}).values() for k in ks if not k.startswith("w/") and k in gen_keys)
+        n = 0
+        for k in taken:
+            cell, r = key_cell(k)
+            bx, by = decisions.block_of(cell)
+            dep = st.dep(vk, bx, by, got[(bx, by)], cell, r)
+            if dep is None or f"{decisions.base_key(k)}@{dep}" != k:
+                raise JobFailed(f"job {j['job_id']}: {k}: a player's dep is {dep}")
+            if not isinstance(st.item(d["versions"], cell, decisions.base_key(k), r), (bytes, bytearray)):
+                raise JobFailed(f"job {j['job_id']}: {k}: a player's Store.item gave no bytes")
+            n += 1
+        if taken and n == 0:
+            raise JobFailed(f"job {j['job_id']}: taken keys, none checked")
+        out[j["job_id"]] = n
+    return out
+
+
+def cmd_assemble(a):
+    """The run's generation (PLAN-v6 5, 6.4): 0 (its folder printed) / 2 / 5 (a job, items_disagree, the verdict) /
+    6. run.py picks the parent and takes the lock."""
+    cfg = check_config(_load_json(os.path.join(a.run, "config.json"), "config"))
+    release_env(cfg)
+    parent = None if a.parent == "none" else a.parent
+    accept = None if a.accept == "none" else a.accept
+    gen = assemble(a.run, parent, a.gens, accept, read_seed(a.key))
+    print(json.dumps({"gen": gen}), flush=True)
+    return EXIT_OK
+
+
+def cmd_client_check(a):
+    """client-check (PLAN-v6 6.5): the release env, the run's pinned session, bw.init, then client_check on a new
+    cache folder under the run's tmp/. 0 / 5 / 6."""
+    import uuid
+    run = a.run
+    cfg = check_config(_load_json(os.path.join(run, "config.json"), "config"))
+    pins = _load_json(os.path.join(run, "pins.json"), "pins")
+    release_env(cfg)
+    verify_pins(pins, a.cache)
+    import decisions
+    md = _md(a.cache)                   # (held: decisions keeps only a weak reference to the map data)
+    if wait_weekly(md) is None:
+        raise Drift("the weekly datasets' manifests could not be had")
+    got = client_check(run, a.gen, os.path.join(run, "tmp", f"client-check.{uuid.uuid4().hex}"),
+                       sources=decisions.weekly_of(md))
+    print(json.dumps({"checked": got}), flush=True)
+    return EXIT_OK
+
+
+COMMANDS = {"expand": cmd_expand, "pins": cmd_pins, "probe": cmd_probe, "job": cmd_job,
+            "assemble": cmd_assemble, "client-check": cmd_client_check}
 
 
 def main(argv=None):
@@ -1104,6 +1588,16 @@ def main(argv=None):
             c.add_argument("--job-id", required=True)
             c.add_argument("--out", required=True, help="this attempt's folder (BNGE_JOIN_WITNESS; never reused)")
             c.add_argument("--key", required=True, help="the signing key's 32-byte seed (hex) file")
+    c = sub.add_parser("assemble")
+    c.add_argument("--run", required=True)
+    c.add_argument("--parent", required=True, help="the parent generation's folder, or none")
+    c.add_argument("--gens", required=True, help="the generations' root (<gens>/<vkey>/<gen_id>)")
+    c.add_argument("--accept", required=True, help="the reviewed findings' JSON, or none")
+    c.add_argument("--key", required=True, help="the signing key's 32-byte seed (hex) file")
+    c = sub.add_parser("client-check")
+    c.add_argument("--run", required=True)
+    c.add_argument("--gen", required=True, help="the generation's folder")
+    c.add_argument("--cache", required=True, help="the builder's own cache folder (map data, the pinned session)")
     b = sub.add_parser("build")
     b.add_argument("--places", required=True)
     b.add_argument("--km", type=float, default=DEFAULT_KM, help="side of each place's square (km)")
