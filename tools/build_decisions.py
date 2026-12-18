@@ -169,10 +169,13 @@ def make_pins(session, bodies, semantic):
     return {"session": session, "semantic": sem, "fingerprint": hashlib.sha256(canonical(sem)).hexdigest()}
 
 
+PIN_ENTRY_KEYS = {"ident", "body", "pid", "by", "at"}    # (what pagesdata.session_put writes in a decision file)
+
+
 def verify_pins(pins, cache):
     """The run's pinned session as pins.json says (read fresh): the process's session, its _pins.json listing exactly
-    the pinned idents, each entry file strict ({"ident": str, "body": str}, at its own name) with the pinned sha256.
-    Drift otherwise."""
+    the pinned idents, each entry file strict (ident and body (str) and no key pagesdata.session_put does not write:
+    PIN_ENTRY_KEYS, at its own name) with the pinned sha256. Drift otherwise."""
     import pagesdata
     sess = pins.get("session")
     if not isinstance(sess, str) or not os.path.isdir(sess):
@@ -193,7 +196,7 @@ def verify_pins(pins, cache):
                 got = json.load(fh)
         except (OSError, ValueError) as e:
             raise Drift(f"pin {ident}: {e}")
-        if not (isinstance(got, dict) and set(got) == {"ident", "body"} and got["ident"] == ident
+        if not (isinstance(got, dict) and {"ident", "body"} <= set(got) <= PIN_ENTRY_KEYS and got["ident"] == ident
                 and isinstance(got["body"], str)):
             raise Drift(f"pin {ident}: not a pinned entry")
         if hashlib.sha256(got["body"].encode("utf-8")).hexdigest() != sha:
@@ -1029,7 +1032,6 @@ def _check_workers(results, expect_vkey, weekly_expect):
 def cmd_job(a):
     """One job of a run (PLAN-v6 6.2.4): plan its cells, observe every ring cell, agree, pack its own blocks, check
     every item's dep against its records, write job.json last. 0 / 5 (failed) / 6 (drift); run.py commits it."""
-    import decisions
     run, out = a.run, os.path.abspath(a.out)
     t0 = time.time()
     cfg = check_config(_load_json(os.path.join(run, "config.json"), "config"))
@@ -1045,6 +1047,7 @@ def cmd_job(a):
         raise Usage(f"BNGE_JOIN_WITNESS is {env}, not the attempt {out}")
     os.environ["BNGE_JOIN_WITNESS"] = out
     release_env(cfg)
+    import decisions        # (FROZEN_FIRST: only after the release's environment is set)
     import fast
     import mapcells
     fast.require(decisions.SLICE_NATIVE, "decision archives (slice rule 2)")
@@ -1086,7 +1089,8 @@ def cmd_job(a):
             raise JobFailed(f"{full}: its dep is not its records'")
     doc = {"job_id": job["job_id"], "attempt": attempt, "cells_sha256": hashlib.sha256(canonical(
         sorted([list(c) for c in cells]))).hexdigest(), "vkey": expect, "fingerprint": pins["fingerprint"],
-        "versions": final, "keys": keys, "records": records, "made": len(meta), "drops": drops,
+        "versions": final, "vkey_doc": decisions.vkey_doc(final), "keys": keys, "records": records,
+        "made": len(meta), "drops": drops,
         "stats": {"cells": len(cells), "ring_cells": len(need), "records": len(records),
                   "why": {k: sum(1 for v in why.values() if v == k) for k in sorted(set(why.values()))},
                   "wall_s": round(time.time() - t0, 1),
@@ -1233,6 +1237,8 @@ def _read_job(run, j, inv, pubs):
     if d.get("vkey") != inv["expect_vkey"] or not vv or vv[0] != inv["expect_vkey"] \
             or d.get("fingerprint") != inv.get("fingerprint"):
         raise Drift(f"job {jid}: vkey / fingerprint not the inventory's")
+    if decisions.canonical(d.get("vkey_doc")) != decisions.canonical(decisions.vkey_doc(d["versions"])):
+        raise Drift(f"job {jid}: its vkey_doc is not its versions' (under the release's switches)")
     blocks = {}
     for bkey, keys in sorted(d.get("keys", {}).items()):
         bx, by = (int(v) for v in bkey.split("/"))

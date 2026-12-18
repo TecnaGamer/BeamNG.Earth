@@ -642,6 +642,25 @@ class PinsTest(unittest.TestCase):
         with self.assertRaises(bd.Drift):
             self.check()
 
+    def test_real_session_writer_verifies(self):
+        # (P1-A: the entries pagesdata.session_put really writes ({ident, body, pid, by, at}) verify; a key no writer
+        # writes is still not a pinned entry)
+        with mock.patch.dict(os.environ):
+            os.environ.pop(self.pd.SESSION_ENV, None)
+            sess = self.pd.seed_session(self.cache, self.bodies)
+            pins = bd.make_pins(sess, self.pd.session_entries(self.cache), {"cip": {"mode": "off"}})
+            bd.verify_pins(pins, self.cache)
+            ident = sorted(self.bodies)[0]
+            path = self.pd._entry(sess, ident)
+            rec = json.loads(Path(path).read_text())
+            self.assertEqual(set(rec), {"ident", "body", "pid", "by", "at"})
+            Path(path).write_text(json.dumps(dict(rec, extra=1)))
+            with self.assertRaises(bd.Drift):
+                bd.verify_pins(pins, self.cache)
+            Path(path).write_text(json.dumps({"body": rec["body"]}))
+            with self.assertRaises(bd.Drift):
+                bd.verify_pins(pins, self.cache)
+
     def test_extra_ident_or_bad_schema_drift(self):
         Path(self.sess, self.pd.PINS_NAME).write_text(json.dumps({"idents": sorted(self.bodies) + ["x|y"]}))
         with self.assertRaises(bd.Drift):
@@ -718,6 +737,8 @@ class ExitTest(unittest.TestCase):
         self.assertEqual((j["job_id"], j["vkey"], j["fingerprint"], j["attempt"]),
                          (self.jobs[0]["job_id"], self.vk, "f" * 64, "a1"))
         self.assertEqual(j["made"], 16)
+        self.assertEqual(hashlib.sha256(decisions.canonical(j["vkey_doc"])).hexdigest()[:32], self.vk,
+                         "job.json carries the doc its vkey hashes (run.py hashes it, never its own switches)")
         self.assertEqual(j["records"]["14/4708/6248"]["wb"], hashlib.sha256(b"[]").hexdigest())
         keys = [k for ks in j["keys"].values() for k in ks]
         self.assertEqual(len([k for k in keys if k.startswith("p/")]), 16)
@@ -755,6 +776,21 @@ class ExitTest(unittest.TestCase):
         self.plan = mock.Mock(side_effect=bd.Drift("revisit skip"))
         self.assertEqual(self.job()[0], 6)
 
+    def test_real_job_reaches_pins_6(self):
+        # (P1-B: a real `job` process, nothing patched: the release's environment is set before any FROZEN_FIRST
+        # module is imported, so it gets as far as the pins (a session that is gone: 6), never "imported before")
+        import subprocess
+        self.pins["session"] = os.path.join(self.dir, "no-such-session")
+        Path(self.run, "pins.json").write_text(json.dumps(self.pins))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
+        p = subprocess.run([sys.executable, str(HERE.parents[2] / "tools" / "build_decisions.py"), "job",
+                            "--run", self.run, "--job-id", self.jobs[0]["job_id"],
+                            "--out", os.path.join(self.run, "tmp", "a1"), "--key", self.key, "--cache", self.dir],
+                           env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 6, p.stderr[-2000:])
+        self.assertIn("pinned session", p.stderr)
+        self.assertNotIn("imported before", p.stderr)
+
     def test_recovery_messages(self):
         for code in (2, 5, 6, 7):
             self.assertTrue(bd.RECOVERY[code])
@@ -786,6 +822,7 @@ class AssembleBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.gens = os.path.join(self.dir, "gen")
         self.vk, self.vkb = decisions.vkey(VERSIONS)
+        self.vdoc = decisions.vkey_doc(VERSIONS)    # (now: a test may patch the switches later)
         self.n = 0
 
     def make_run(self, jobs, base=None):
@@ -833,7 +870,7 @@ class AssembleBase(unittest.TestCase):
         for f in Path(out).glob("p*.npz"):
             f.unlink()
         doc = {"job_id": jid, "attempt": "a1", "cells_sha256": cells_sha, "vkey": self.vk, "fingerprint": "f" * 64,
-               "versions": VERSIONS, "keys": keys, "records": records, "made": len(meta),
+               "versions": VERSIONS, "vkey_doc": self.vdoc, "keys": keys, "records": records, "made": len(meta),
                "drops": dr + list(drops), "stats": {}}
         Path(out, "job.json").write_bytes(bd.canonical(doc))
 
@@ -896,6 +933,15 @@ class AssembleTest(AssembleBase):
         self.assertEqual(g["findings"], [])
         self.assertEqual(g["manifest_sha256"], hashlib.sha256(Path(gen, "manifest.bngm").read_bytes()).hexdigest())
         self.assertFalse([n for n in os.listdir(os.path.join(self.gens, self.vk)) if n.startswith(".tmp")])
+
+    def test_job_vkey_doc_not_its_versions_drift(self):
+        # (P1-C: job.json's vkey_doc (what run.py hashed) must be the doc of its versions under the release's env)
+        run = self.make_run([(BLOCK, self.all16(), {})])
+        (jd,) = Path(run, "jobs").iterdir()
+        d = json.loads(Path(jd, "job.json").read_text())
+        Path(jd, "job.json").write_bytes(bd.canonical(dict(d, vkey_doc=dict(d["vkey_doc"], switches="0" * 40))))
+        with self.assertRaises(bd.Drift):
+            self.assemble(run)
 
     def test_items_disagree_fails(self):
         a, b = BLOCK[:9], BLOCK[8:]              # (cell 8 made by both, other bytes, the same dep)

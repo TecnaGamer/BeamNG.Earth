@@ -474,9 +474,15 @@ def commit_job(c, run, inv, job, att):
     bad = sorted(k for k, v in want.items() if not isinstance(d, dict) or d.get(k) != v)
     if bad:
         raise Stop(EXIT_FAILED, f"job {jid}: job.json's {', '.join(bad)} not the inventory's / this attempt's")
-    vv = decisions.vkey(d.get("versions"))
-    if not vv or vv[0] != inv.get("expect_vkey"):
-        raise Stop(EXIT_FAILED, f"job {jid}: its versions' vkey is not the inventory's")
+    # (the vkey of the doc the job made under the release's switches, hashed here: never decisions.vkey() in this
+    # process, whose switches are the operator's shell's, not the player's)
+    doc, vers = d.get("vkey_doc"), d.get("versions")
+    if not isinstance(doc, dict) or not isinstance(vers, dict) or \
+            doc.get("versions") != {k: v for k, v in vers.items() if k not in decisions.WEEKLY}:
+        raise Stop(EXIT_FAILED, f"job {jid}: job.json's vkey_doc is missing or not its versions'")
+    vkb = hashlib.sha256(decisions.canonical(doc)).digest()
+    if vkb.hex()[:32] != inv.get("expect_vkey"):
+        raise Stop(EXIT_FAILED, f"job {jid}: its vkey_doc's vkey is not the inventory's")
     pubs = pubkeys(c)
     files = []
     for bkey in sorted(d.get("keys") or {}):
@@ -491,7 +497,7 @@ def commit_job(c, run, inv, job, att):
         if sha256(body)[:decisions.HASH_HEX] != names[0].split(".")[1]:
             raise Stop(EXIT_FAILED, f"job {jid}: block {bkey}: not the file its name holds")
         try:
-            fast._ef.dec_verify_block(body, decisions.BLOCK_Z, bx, by, vv[1], pubs)
+            fast._ef.dec_verify_block(body, decisions.BLOCK_Z, bx, by, vkb, pubs)
         except ValueError as e:
             raise Stop(EXIT_FAILED, f"job {jid}: block {bkey}: {e}")
         files.append(os.path.join(str(decisions.BLOCK_Z), str(bx), names[0]))

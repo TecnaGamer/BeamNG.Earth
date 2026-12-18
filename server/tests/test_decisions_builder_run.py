@@ -33,6 +33,7 @@ _spec = importlib.util.spec_from_file_location("bnge_dec_run", HERE.parents[2] /
                                                "run.py")
 R = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(R)
+REAL_TOOL = R.tool     # (RunBase puts FakeTool there; the integration test runs the real one)
 
 PUB = fast._ef.dec_public_key(SEED)
 CFG = tbd.EnvTest.CFG
@@ -260,6 +261,39 @@ class RunTest(RunBase):
         (jid,) = os.listdir(os.path.join(run, "jobs"))
         self.assertEqual(sorted(os.listdir(os.path.join(run, "jobs", jid))), ["12", "job.json"],
                          "a committed job holds its job.json and blocks only")
+
+    def test_commit_never_hashes_the_wrappers_switches(self):
+        # (P1-C: run.py runs under the operator's shell, not the release's player switches; commit_job checks the
+        # vkey of the job's own vkey_doc, never decisions.vkey() in the wrapper. Only commit_job sees other switches)
+        import revisit
+        orig = R.commit_job
+
+        def other_switches(*a, **k):
+            with mock.patch.object(revisit, "plans_switches_key", return_value="0" * 40):
+                self.assertNotEqual(decisions.vkey(tbd.VERSIONS)[0], self.vk, "the wrapper's own vkey differs")
+                return orig(*a, **k)
+        with mock.patch.object(R, "commit_job", other_switches):
+            self.assertEqual(self.scratch("build", "--config", self.cfg), 0, self.out)
+        (run,) = self.runs()
+        self.assertEqual(len(os.listdir(os.path.join(run, "jobs"))), 1)
+        self.assertEqual(len(self.gens_of()), 1)
+
+    def test_commit_job_rejects_a_doc_not_its_vkey_or_versions(self):
+        orig = R.commit_job
+        bad = {"doc": lambda d: dict(d, vkey_doc=dict(d["vkey_doc"], switches="0" * 40)),
+               "versions": lambda d: dict(d, vkey_doc=dict(d["vkey_doc"], versions=dict(
+                   d["vkey_doc"]["versions"], pipeline=999))),
+               "missing": lambda d: {k: v for k, v in d.items() if k != "vkey_doc"}}
+        for name, f in bad.items():
+            def tamper(c, run, inv, job, att, f=f):
+                p = Path(att, "job.json")
+                p.write_bytes(bd.canonical(f(json.loads(p.read_text()))))
+                return orig(c, run, inv, job, att)
+            with mock.patch.object(R, "commit_job", tamper):
+                self.assertEqual(self.scratch("build", "--config", self.cfg), 5, name)
+            run = self.runs()[-1]
+            self.assertFalse(os.path.isdir(os.path.join(run, "jobs")) and os.listdir(os.path.join(run, "jobs")),
+                             name)
 
     def test_attempt_folder_never_reused(self):
         self.tool.fail = {bd.expand([f"block {BX},{BY}"], 6)[0]["job_id"]: [5]}
@@ -756,6 +790,130 @@ class BuildRemoteTest(PublishBase):
             self.assertNotIn("BNGE_JOIN_WITNESS", env)
             self.assertNotIn("BNGE_PAGES_SESSION", env)
         self.assertFalse([c for c, _ in calls if any(str(x).endswith("build_decisions.py") for x in c)])
+
+
+SHIM = """import os, sys
+TOOLS, SERVER = %r, %r
+sys.path[:0] = [TOOLS, SERVER]          # (before the shim's own folder: the real build_decisions)
+import build_decisions as bd
+
+LANES = ("lanes|https://x/lanes", '{"built":"l1"}')
+RAILS = ("rails|https://x/rails", '{"built":"r1"}')
+
+
+def install():
+    # (after the release's environment, as the real commands import their modules; only the network / planning parts
+    # are fakes: the map data's manifests, the planners' passes and the witness the ways pass writes)
+    import json
+    import decisions
+    import fast
+    import pagesdata
+    import test_decisions as td
+    V = dict(td.VERSIONS)
+
+    class MD:
+        def __init__(self, cache):
+            self.lane_tags, self.rail_tags = td.FakeShards(td.lane_shard()), None
+            if pagesdata.session_pinned(cache) is None:      # (the discovery session: the weekly manifests decided)
+                for ident, body in (LANES, RAILS):
+                    pagesdata.session_put(cache, ident, body, "fake-md")
+
+        def versions(self):
+            return dict(V)
+
+        def osm_tags_build(self):
+            return "o1"
+
+    def plan_area(cache, cc, procs, out, label, attempt=None, pool_map=None):
+        npz = os.path.join(out, "p.npz")
+        with open(npz, "wb") as fh:
+            fh.write(b"npz")
+        w = bd.weekly_of(V)
+        recs = [{"plans": list(c[:3]), "sig": "w1s1", "path": npz, "versions": V} for c in cc]
+        return recs, [{"pid": 1, "versions": V, "vkey": decisions.vkey(V)[0], "start": w, "end": w}], V
+
+    def ways_area(cache, cells, procs, att, pool_map=None):
+        src = decisions.weekly_of(MD(cache))
+        wb = fast._ef.dec_ways_record(True, [], 0, 0).hex()
+        d = os.path.join(att, "wit")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "1.jsonl"), "w") as fh:
+            fh.write(json.dumps({"end": 0}) + "\\n")
+        with open(os.path.join(d, "2.jsonl"), "w") as fh:
+            for c in cells:
+                fh.write(json.dumps({"cell": "/".join(str(v) for v in c), "role": "observer", "wb": wb, "reason": None,
+                                     "s": decisions.slice_digest(src, tuple(c), [], joinfree=True)},
+                                    sort_keys=True) + "\\n")
+            fh.write(json.dumps({"end": len(cells)}) + "\\n")
+        w = bd.weekly_of(V)
+        return [{"pid": 2, "versions": V, "start": w, "end": w}]
+
+    bd._md = MD
+    bd.wait_weekly = lambda md, *a, **k: bd.weekly_of(md.versions())
+    bd.plan_area, bd.ways_area = plan_area, ways_area
+
+
+_release_env = bd.release_env
+
+
+def release_env(cfg, modules=None):
+    _release_env(cfg, modules)
+    sys.path.insert(0, %r)
+    install()
+
+
+bd.release_env = release_env
+sys.exit(bd.main(sys.argv[1:]))
+"""
+
+
+@unittest.skipUnless(HAVE_RULE2, "earthfast slice rule 2 not built")
+class IntegrationTest(RunBase):
+    """One run across the real process boundary (Codex tq557 r1): run.py's real tool() starts build_decisions.py
+    (a shim under R.SRC: the real module, only the network / planning parts faked after the release env), so the
+    real pin writer (seed_session), verify_pins in every child, the job's release env, commit_job in this process
+    under other switches, assemble and client-check all meet. No network, no R2."""
+
+    def test_probe_build_commit_assemble_check(self):
+        import revisit
+        src = os.path.join(self.dir, "src")
+        os.makedirs(os.path.join(src, "tools"))
+        Path(src, "tools", "build_decisions.py").write_text(
+            SHIM % (str(HERE.parents[2] / "tools"), str(HERE.parents[1]), str(HERE.parent)))
+        cfg = dict(CFG, cip={"mode": "off"}, places_file=self.places, procs=1)
+        with mock.patch.object(R, "tool", REAL_TOOL), mock.patch.object(R, "SRC", src), \
+                mock.patch.object(R, "commit", bd._commit):
+            Path(self.cfg).write_text(json.dumps(dict(cfg, expect_vkey="0" * 32)))
+            self.assertEqual(self.scratch("probe", "--config", self.cfg), 6, self.out)
+            line = [ln for ln in self.out.splitlines() if ln.startswith('{"vkey"')]
+            self.assertTrue(line, self.out[-3000:])
+            got = json.loads(line[-1])
+            vk = got["vkey"]
+            self.vk = vk                # (the release's player switches: not this process's, so not setUp's vkey)
+            Path(self.cfg).write_text(json.dumps(dict(cfg, expect_vkey=vk)))
+            # (this process's switches are not the release's: commit_job must not hash them)
+            with mock.patch.object(revisit, "plans_switches_key", return_value="0" * 40), mock.patch.dict(os.environ):
+                for k in [k for k in os.environ if k.startswith("BNE_")]:
+                    del os.environ[k]
+                self.assertNotEqual(decisions.vkey(tbd.VERSIONS)[0], vk)
+                rc = self.scratch("build", "--config", self.cfg)
+        self.assertEqual(rc, 0, self.out[-3000:])
+        (run,) = self.runs()
+        pins = json.loads(Path(run, "pins.json").read_text())
+        sess = pins["session"]
+        self.assertTrue(os.path.isfile(os.path.join(sess, "_pins.json")), "a real pinned session")
+        for n in os.listdir(sess):
+            if n.endswith(".json") and n != "_pins.json":
+                self.assertEqual(set(json.loads(Path(sess, n).read_text())), {"ident", "body", "pid", "by", "at"},
+                                 "what pagesdata.session_put writes")
+        (jid,) = os.listdir(os.path.join(run, "jobs"))
+        jd = json.loads(Path(run, "jobs", jid, "job.json").read_text())
+        self.assertEqual(hashlib.sha256(decisions.canonical(jd["vkey_doc"])).hexdigest()[:32], vk)
+        self.assertEqual(len(self.gens_of()), 1)
+        self.assertIn('"checked"', self.out)
+        checked = json.loads([ln for ln in self.out.splitlines() if ln.startswith('{"checked"')][-1])["checked"]
+        self.assertEqual(sorted(checked), [jid])
+        self.assertGreater(checked[jid], 0)
 
 
 if __name__ == "__main__":
