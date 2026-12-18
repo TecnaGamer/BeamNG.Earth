@@ -1506,12 +1506,15 @@ def car_park_ramps(feats, entrances, areas, aisles):
     car park's entrance, whatever its class, and starts at either of:
       (a) an entrance of entrances ((lon, lat, maxheight): car_park_entrances), the road within ENTRANCE_SNAP_M of it;
       (b) where a road's tunnel or bridge part crosses the outline of a car park of areas (rings lon/lat): no
-          entrance mapped.
+          entrance mapped;
+      (c) where a road that is not a car park's ends on a car park's own road at its outline (within the service half
+          width and the map's matching margin of it, as #808 grows it): Compiegne's Solferino, its residential ramp
+          (incline=up) ending on the car park's service ring 4 m outside the outline, no entrance mapped.
     From there it goes the way that does not lead into the car park (not inside one), along the road itself (an aisle
     tunnelling in is a ramp's first stretch: aisles: {feature: [(a, b)]} of the aisle ranges) and on over the roads that
-    are not car park roads, to the first node where a road that is not a car park's joins: the street (a topological end,
-    no length cap). A road that ends with no street has no ramp: no fallback. The
-    piece at the street has its first point there (CarParkRamp.landing)."""
+    are not car park roads, to the first node where a road that is not a car park's joins: the street. It is no longer
+    than car_park_ramp_length from the entrance: past it the road is its own (the user, 2026-12-18). A road that ends
+    with no street has no ramp: no fallback. The piece at its outer end has its first point there (CarParkRamp.landing)."""
     from polygon import Path
     table = feats.rules.get("connectors") if feats is not None else None
     if table is None or not len(table.feature) or (not entrances and not areas):
@@ -1627,26 +1630,79 @@ def car_park_ramps(feats, entrances, areas, aisles):
             u = float(t[k] / s[-1])
             if any(a - pad <= u <= b + pad for a, b in ranges):
                 starts.append((i, u, None))
+    starts = [(i, u, h, (1, -1)) for i, u, h in starts]
+    if areas:                           # (c) a road ending on a car park's own road at its outline
+        import osmtags
+        grow = STYLE["service"][0] / 2.0 + osmtags.GEOMETRY_MARGIN_M     # (the outline as #808 grows it)
+        for node, rows in at_node.items():
+            if not any(park_road(j) for j, _v in rows):
+                continue
+            ends = [(j, v) for j, v in rows if not park_road(j) and (v <= 1e-6 or v >= 1.0 - 1e-6)
+                    and ring_of(j) is not None]
+            if ends and _near_outline(point_at(*ends[0]), areas, grow):
+                starts.extend((j, v, None, (1 if v <= 1e-6 else -1,)) for j, v in ends)
     out, done = [], set()
-    for i, u, h in starts:
-        for d in (1, -1):
+    for i, u, h, ways in starts:
+        head = CAR_PARK_HEADROOM_M if h is None else h
+        for d in ways:
             got = walk(i, u, d)
             if got is None:
                 continue
-            pieces, street = got
-            for n, (j, a, b, dj) in enumerate(pieces):
-                if (j, a, b) in done:
+            # (covered: the ramp goes on from its entrance in a tunnel)
+            v = u + d * CAR_PARK_AHEAD_M / max(float(ring_of(i)[1][-1]), 1e-9)
+            reach = car_park_ramp_length(head, any(a <= v <= b for a, b, kind in tag_level_ranges(feats, i)
+                                                   if kind == "tunnel"))
+            pieces, _street = got
+            kept, left = [], reach
+            for j, a, b, dj in pieces:      # (from the entrance outward, as long as the ramp needs: the rest is a road)
+                span = (b - a) * float(ring_of(j)[1][-1])
+                if span >= left:
+                    cut = left / max(float(ring_of(j)[1][-1]), 1e-9)
+                    a, b = (a, a + cut) if dj > 0 else (b - cut, b)
+                    kept.append((j, a, b, dj))
+                    break
+                kept.append((j, a, b, dj))
+                left -= span
+            for n, (j, a, b, dj) in enumerate(kept):
+                if (j, round(a, 9), round(b, 9)) in done or b - a <= 1e-9:
                     continue
-                done.add((j, a, b))
+                done.add((j, round(a, 9), round(b, 9)))
                 line = sub_polylines([ring_of(j)[0]], [(a, b)], whole=False)[0]
-                limit = CarParkRamp(CAR_PARK_HEADROOM_M if h is None else h)
-                if n == len(pieces) - 1:
-                    # (the street end first: the landing)
+                limit = CarParkRamp(head)
+                if n == len(kept) - 1:
+                    # (its outer end first: the landing, where it meets the street or the road it becomes)
                     limit.landing = True
                     if dj > 0:
                         line = line[::-1]
                 out.append((line, limit))
     return out
+
+
+def car_park_ramp_length(head, covered):
+    """m: how long a car park's ramp is, from its entrance outward: its landing (CAR_PARK_LANDING_M), the rise of one
+    storey (the headroom head m and its slab, CAR_PARK_SLAB_M) at the ramp's grade (CAR_PARK_RAMP_COVERED_GRADE in a
+    tunnel, else CAR_PARK_RAMP_OPEN_GRADE), and the two vertical curves at that grade (CAR_PARK_CURVE_M x the grade
+    each). Past it the road is its own class again, on its ground (invariant 3). The user, 2026-12-18: "limit the stretch
+    of road considered entrance length based on how steep the entrance can be how deep or high the entrance to car park
+    is compared to ground level ... so it fits our build rule with some margin but it's not a smooth cut all the way to
+    the car park which would move more earth than necessary"."""
+    g = CAR_PARK_RAMP_COVERED_GRADE if covered else CAR_PARK_RAMP_OPEN_GRADE
+    return CAR_PARK_LANDING_M + (float(head) + CAR_PARK_SLAB_M) / g + 2.0 * CAR_PARK_CURVE_M * g
+
+
+def _near_outline(p, areas, grow_m):
+    """Is the point p (lon, lat) inside one of the outlines areas (rings lon/lat), or within grow_m metres of its edges?"""
+    from polygon import Path
+    c = dmath.cos(math.radians(float(p[1])))
+    for a in areas:
+        if bool(Path(a).contains_points(np.asarray(p, np.float64)[None])[0]):
+            return True
+        q = (np.asarray(a, np.float64) - p) * np.array([c, 1.0]) * 110540.0
+        s, d = q[:-1], np.diff(q, axis=0)
+        w = np.clip(-(s * d).sum(axis=1) / np.maximum((d * d).sum(axis=1), 1e-12), 0.0, 1.0)
+        if float(dnp.hypot(*(s + d * w[:, None]).T).min()) <= grow_m:
+            return True
+    return False
 
 
 def car_park_rings(infra, underground=False):
