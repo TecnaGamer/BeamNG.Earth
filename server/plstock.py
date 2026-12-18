@@ -45,7 +45,16 @@ def approach_distance(row, x, y, yaw, reach, lateral, angle):
 
 def in_country(frame, x, y):
     lat, lon, _ = frame.enu_to_geodetic(x, y, 0.)
+    return _in_poland(lon, lat)
+
+
+def _in_poland(lon, lat):
     return 14. < lon < 25. and 48.9 < lat < 55.1 and plsigns.inside_poland(float(lon), float(lat))
+
+
+def local_codes(codes, lat, lon):
+    """Use the plate positions already projected for terrain sampling, before stacking or matching."""
+    return [code if code and _in_poland(x, y) else None for code, y, x in zip(codes, lat, lon)]
 
 
 class Nearby:
@@ -276,19 +285,46 @@ def post_layout(md, frame, bounds, elev, context, left_hand, mph, local_roads=()
     return roundabout_layout(entries, found, frame, elev, pavement)
 
 
-def template_bytes(code):
-    """Resolve the same bundled or prepared DAE that supplies the display geometry."""
+def _revision(f):
+    st = os.fstat(f.fileno())
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+_plates = {}
+
+
+def _read_plate(path):
+    """Keep the last bytes and digest per resolved model. Inspect the same handle we read."""
+    with path.open("rb", buffering=0) as f:
+        revision = _revision(f)
+        cached = _plates.get(path.name)
+        if cached is not None and cached[:2] == (path, revision):
+            return cached[2]
+        raw = f.read()
+        result = raw, hashlib.sha256(raw).hexdigest()
+        if _revision(f) == revision:
+            _plates[path.name] = path, revision, result
+        return result
+
+
+def _plate_input(code):
+    """Recheck the preferred location on every lookup, including after an optional install."""
     import plsignart
     group = plsigns.group(code)
     directory = BUNDLED / "cc-by-sa-2.5" if code == "C-9" else BUNDLED
     file = directory / (group + "_plate.dae")
     try:
-        return file.read_bytes()
+        return _read_plate(file)
     except FileNotFoundError:
         user = os.environ.get("BNGE_USER_DIR")
         if not user:
             raise
-        return (plsignart.folder(user) / file.name).read_bytes()
+        file = plsignart.folder(user) / file.name
+        return _read_plate(file)
+
+
+def template_bytes(code):
+    return _plate_input(code)[0]
 
 
 def template_inputs():
@@ -300,11 +336,11 @@ def template_inputs():
         if code not in roles and not code.startswith("B-33-"):
             continue
         try:
-            raw = template_bytes(code)
+            raw, digest = _plate_input(code)
         except OSError:
-            raw = None
+            raw = digest = None
         sources[code] = raw
-        hashes.append((code, hashlib.sha256(raw).hexdigest() if raw is not None else None))
+        hashes.append((code, digest))
     return sources, hashes
 
 
@@ -384,12 +420,12 @@ def replacement(code, row, origin, mount=None, geometry=None):
     return world, triangles, uv, mats, indices
 
 
-def split(frame, signs, table, codes, nearby, origin, stacked=False):
-    """Resolve signs after the stock rules ran, retaining the stock artwork for unverified variants."""
+def split(signs, table, codes, nearby, origin, stacked=False):
+    """Resolve local_codes after the stock rules ran, retaining stock artwork for unverified variants."""
     keep, parts = [], []
     ready = set(plsigns.supported_codes())
     for i, (s, row, code) in enumerate(zip(signs, table, codes)):
-        if not code or not in_country(frame, s[0], s[1]):
+        if not code:
             keep.append(i)
             continue
         yaw = dmath.degrees(dmath.atan2(-s[2], s[3]))

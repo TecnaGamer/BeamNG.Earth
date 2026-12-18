@@ -454,12 +454,12 @@ def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=
     if pl is not None:
         import plstock
         rules = tables()[1]["rules"]
-        codes = [plstock.ROLES.get(rules[int(row[4])]) for row in signs]
-        heights = [plstock.plate_height(code, int(row[5])) if code and plstock.in_country(frame, row[0], row[1]) else None
+        codes = plstock.local_codes((plstock.ROLES.get(rules[int(row[4])]) for row in signs), la[:n], lo[:n])
+        heights = [plstock.plate_height(code, int(row[5])) if code else None
                    for code, row in zip(codes, signs)]
     native = table(signs, z[:n], z[n:], sys_row, plate_heights=heights)
     if pl is not None:
-        native, localized = plstock.split(frame, signs, native, codes, pl, box, stacked=True)
+        native, localized = plstock.split(signs, native, codes, pl, box, stacked=True)
         if not len(native):
             return localized
     p, t, uv, mi = fast._ef.road_sign_mesh(native, roles["cols"], roles["rows"],

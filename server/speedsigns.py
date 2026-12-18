@@ -376,8 +376,8 @@ def _speed_mesh(frame, box, elev, signs, decks, face, pl=None):
     localized = None
     if pl is not None:
         import plstock
-        codes = [f"B-33-{r[4]:g}" for r in signs]
-        table, localized = plstock.split(frame, signs, table, codes, pl, box)
+        codes = plstock.local_codes((f"B-33-{r[4]:g}" for r in signs), la[:n], lo[:n])
+        table, localized = plstock.split(signs, table, codes, pl, box)
         if not len(table):
             return localized
     if face == STYLE_SWEDEN:
