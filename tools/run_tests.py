@@ -23,7 +23,8 @@ plain functions, fixtures, parametrize, were reported as 0 tests or import error
 Prints a line for every test that fails, errors, is skipped or takes over 5 s, a status line every 30 s (modules
 done, the ETA, what is running and its current test) and a summary per module. The ETA comes from the earlier runs'
 times (build/test_times.json); the longest modules start first. Exit status 1 when a module did not pass.
-BNGE_SKIP_DRIVE=1 skips the drive test. The whole suite holds the machine's heavy-run lock (server/tests/heavylock.py,
+BNGE_SKIP_DRIVE=1 skips the drive test, as with unittest discover. Each module runs with BNGE_MIRROR_AUTO_PRUNE=0
+(mapdata: no mirror pruner started by a write in the test process; tests start one themselves). The whole suite holds the machine's heavy-run lock (server/tests/heavylock.py,
 #326): it waits for a drivability run or an eval build already running, and they for it. A module with a test marked
 heavy_run (it builds sites in a pool of workers) runs alone, never beside the others (#568).
 
@@ -253,7 +254,7 @@ class Runner:
         # --durations was introduced in Python 3.12; the companion supports 3.10+.
         with open(os.path.join(self.logs, f"{m}.log"), "w", encoding="utf-8") as log:
             p = st["proc"] = subprocess.Popen(
-                [sys.executable, "-B", "-u", os.path.abspath(__file__), "--worker", m, str(self.timeout)], cwd=TESTS, env=dict(os.environ, PYTHONUNBUFFERED="1"),
+                [sys.executable, "-B", "-u", os.path.abspath(__file__), "--worker", m, str(self.timeout)], cwd=TESTS, env=dict(os.environ, PYTHONUNBUFFERED="1", BNGE_MIRROR_AUTO_PRUNE="0"),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 start_new_session=os.name != "nt")      # its own process group: killpg reaches its children
             timer = threading.Timer(self.timeout, self.timed_out, (st,))

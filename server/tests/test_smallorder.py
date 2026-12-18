@@ -27,16 +27,26 @@ N, L, F, S = smallorder.NORMAL, smallorder.LOW, smallorder.FAR, smallorder.SOON
 def simulate(lanes, script, slots=2, until=None, on_done=None):
     """A fake scheduler of `slots` slots over lanes (smallorder.Lanes), on a fake clock: script = [(t submit, name,
     lane, seconds, tag)]. Returns {name: (start, how, n)} (n: the start's rank). Asserts work conservation at every event (no slot idle while a
-    job waits) and the soon lane's bound (one soon job running at once while normal jobs wait). on_done(name, t):
-    script events a finished job adds (a tracker that submits another tile when one comes back)."""
+    job waits, but a soon or low job inside its grace: lanes.grace_s, tq528 D6 R1; the clock then wakes at
+    lanes.due) and the soon lane's bound (one soon job running at once while normal jobs wait). on_done(name, t):
+    script events a finished job adds (a tracker that submits another tile when one comes back). An event of lane
+    "cancel" cancels the queued job name at t (its future cancelled while it waits: lanes.dead true for it from then,
+    pick's alive false when it reaches it)."""
     events = sorted(script, key=lambda e: e[0])
     running = []                # [(finish t, name, how)]
     starts = {}
+    cancelled = set()
+    if any(e[2] == "cancel" for e in events):
+        lanes.dead = lambda it: it[0] in cancelled      # (the roads-first pool's: fut.cancelled(), notifying nothing)
     i, now = 0, 0.0
     while i < len(events) or running or not lanes.empty():
         nxt = [running[0][0]] if running else []
         if i < len(events):
             nxt.append(events[i][0])
+        due = lanes.due(now)
+        if due is not None and len(running) < slots:
+            assert due > now, (due, now)
+            nxt.append(due)     # (a free slot's loop wakes when the first job in grace is due, no submit needed)
         now = min(nxt)
         if until is not None and now > until:
             break
@@ -47,10 +57,13 @@ def simulate(lanes, script, slots=2, until=None, on_done=None):
                 events[i:] = sorted(events[i:] + list(on_done(_n, now)), key=lambda e: e[0])
         while i < len(events) and events[i][0] <= now:
             t, name, lane, dur, tag = events[i]
-            lanes.put((name, dur), lane, t, tag)
+            if lane == "cancel":
+                cancelled.add(name)
+            else:
+                lanes.put((name, dur), lane, t, tag)
             i += 1
         while len(running) < slots:
-            got = lanes.pick(now)
+            got = lanes.pick(now, alive=(lambda it: it[0] not in cancelled) if cancelled else None)
             if got is None:
                 break
             (name, dur), how = got
@@ -61,8 +74,16 @@ def simulate(lanes, script, slots=2, until=None, on_done=None):
             if lanes.queued(N) and how == "soon":
                 assert soon_now <= 1, f"a tree batch jumped normal jobs while another runs at {now}"
         if len(running) < slots:
-            assert lanes.empty(), f"a slot idle while a job waits at {now}"
+            assert lanes.empty() or all_in_grace(lanes, now), f"a slot idle while a job waits at {now}"
     return starts
+
+
+def all_in_grace(lanes, now):
+    """Every waiting job is a soon or low one inside its grace (no normal job waits; each FIFO's head, its oldest,
+    queued less than grace_s ago)."""
+    if lanes.queued(N) or lanes.grace_s <= 0:
+        return False
+    return all(now < q[0][1] + lanes.grace_s for q in (lanes._q[L], lanes._q[S]) if q)
 
 
 class LanesTest(unittest.TestCase):
@@ -280,6 +301,243 @@ class LanesTest(unittest.TestCase):
         self.assertTrue(lanes.empty())
 
 
+def roads_first():
+    return smallorder.roads_first_lanes()
+
+
+def waits(st, script):
+    """{name: (queued, started)} of the script's normal jobs."""
+    return {e[1]: (e[0], st[e[1]][0]) for e in script if e[2] == N and e[1] in st}
+
+
+class RoadsFirstLanesTest(unittest.TestCase):
+    """tq528 D6 (BNGE_ROAD_ORDER=roads-first, the default tier's road pool): road tiles first, a trees batch (soon) or
+    a low job only GRACE_S after it was queued (R1), its first jump over waiting roads after SOON_EVERY normal starts
+    (R2), R3 as the small tier's (one batch over waiting roads, K normal starts between two jumps, work-conserving
+    once the grace is over), low jobs as dev (no aging)."""
+
+    def test_t1_k1_arrival_race(self):
+        """T1 (K1, tq528 design sec 3): road1 queued, 3 trees batches 0.01-0.02 s later, road2-4 0.07-0.17 s later,
+        4 slots: the 4 road tiles take the 4 slots at their queue time, the trees the first slot released."""
+        script = [(0.00, "road1", N, 60.0, None), (0.01, "treeA", S, 35.0, 1), (0.015, "treeB", S, 65.0, 1),
+                  (0.02, "treeC", S, 70.0, 1), (0.07, "road2", N, 60.0, None), (0.12, "road3", N, 60.0, None),
+                  (0.17, "road4", N, 60.0, None)]
+        dev = simulate(smallorder.Lanes(), script, slots=4)
+        self.assertLess(max(dev[t][0] for t in ("treeA", "treeB", "treeC")), 0.03, "the race as K1 lost it")
+        st = simulate(roads_first(), script, slots=4)
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+        self.assertEqual(min(st[t][0] for t in ("treeA", "treeB", "treeC")), 60.0, "trees at the first release")
+        self.assertEqual(st["treeA"][1], "soon")
+
+    def test_t2_lone_trees_batch_starts_after_grace(self):
+        """T2: a trees batch (or a low job) alone with idle slots starts GRACE_S after its queue time; a road tile
+        queued meanwhile starts at once."""
+        G = smallorder.GRACE_S
+        st = simulate(roads_first(), [(0.01, "tree", S, 1.0, 1)], slots=4)
+        self.assertAlmostEqual(st["tree"][0], 0.01 + G, places=9)
+        st = simulate(roads_first(), [(0.01, "pre", L, 1.0, None)], slots=4)
+        self.assertAlmostEqual(st["pre"][0], 0.01 + G, places=9)
+        st = simulate(roads_first(), [(0.0, "tree", S, 1.0, 1), (0.3, "road", N, 1.0, None)], slots=4)
+        self.assertEqual(st["road"][0], 0.3)
+        self.assertAlmostEqual(st["tree"][0], G, places=9)
+
+    def test_t3_fifth_tile_and_jump_spacing(self):
+        """T3: 4 busy road tiles, 20 more and 6 trees batches queued behind them: the 5th tile waits at most one
+        extra slot release against roads only; a trees batch jumps waiting roads only with no other batch running
+        and SOON_EVERY normal starts since the last jump; no batch falls through while a road waits."""
+        K = smallorder.SOON_EVERY
+        busy = [(0.0, f"busy{k}", N, 60.0 + k, None) for k in range(4)]
+        roads = [(0.1 + 0.01 * k, f"road{k:02d}", N, 20.0, None) for k in range(20)]
+        trees = [(0.05 + 0.01 * k, f"tree{k}", S, 35.0, 1) for k in range(6)]
+        base = simulate(roads_first(), busy + roads, slots=4)
+        st = simulate(roads_first(), busy + roads + trees, slots=4)
+        releases = sorted(60.0 + k for k in range(4))
+        self.assertEqual(base["road00"][0], releases[0])
+        self.assertLessEqual(st["road00"][0], releases[1], "the 5th tile waited more than one extra release")
+        w = waits(st, busy + roads)
+        order = sorted(st, key=lambda n: st[n][2])
+        jumps = [n for n in order if n.startswith("tree") and st[n][1] == "soon"
+                 and any(q <= st[n][0] < s for q, s in w.values())]
+        for n in order:
+            if n.startswith("tree") and st[n][1] != "soon":
+                self.assertFalse(any(q <= st[n][0] < s for q, s in w.values()), f"{n} fell through over a road")
+        for a, b in zip(jumps, jumps[1:]):
+            between = [n for n in order[order.index(a) + 1:order.index(b)] if not n.startswith("tree")]
+            self.assertGreaterEqual(len(between), K, (a, b))
+        for n in jumps:
+            t0 = st[n][0]
+            others = [m for m in st if m.startswith("tree") and m != n and st[m][0] <= t0 < st[m][0] + 35.0]
+            self.assertEqual(others, [], f"{n} jumped roads while {others} ran")
+
+    def test_t3_no_jump_before_k_normal_starts(self):
+        """T3 R2: since_soon starts at 0: a trees batch queued with the first road tile jumps the waiting roads only
+        after SOON_EVERY normal starts (dev: at once)."""
+        script = [(0.0, "road0", N, 10.0, None), (0.0, "tree", S, 5.0, 1)]
+        script += [(0.1, f"road{k}", N, 10.0, None) for k in (1, 2, 3)]
+        self.assertEqual(simulate(smallorder.Lanes(), script, slots=1)["tree"][0], 0.0)
+        st = simulate(roads_first(), script, slots=1)
+        self.assertEqual(smallorder.SOON_EVERY, 2)
+        self.assertEqual((st["tree"][0], st["tree"][1]), (20.0, "soon"))
+        self.assertEqual([st[f"road{k}"][0] for k in range(4)], [0.0, 10.0, 25.0, 35.0])
+
+    def test_t4_trees_never_starve_under_a_road_stream(self):
+        """T4: roads queued faster than 4 slots take them (a backlog all the way): each trees batch still starts within
+        one release after the previous one ends (one batch at a time over waiting roads), all during the stream."""
+        G = smallorder.GRACE_S
+        script = [(0.25 * k, f"road{k:04d}", N, 2.0, None) for k in range(800)]
+        script += [(1.0, f"tree{k}", S, 10.0, 1) for k in range(5)]
+        st = simulate(roads_first(), script, slots=4)
+        starts = [st[f"tree{k}"][0] for k in range(5)]
+        self.assertLessEqual(starts[0], 1.0 + G + 2.0)
+        for a, b in zip(starts, starts[1:]):
+            self.assertLessEqual(b, a + 10.0 + 2.0 + 1e-9)
+        self.assertLess(starts[-1], 200.0, "trees after the road stream")
+        self.assertTrue(all(st[f"tree{k}"][1] == "soon" for k in range(5)))
+
+    def test_t5_low_jobs_as_dev(self):
+        """T5: a low job (stale prebuild, the revisit fast lane) never starts while a normal job waits, even after
+        1000 s (no aging: age_s inf), and never as an aged or late start."""
+        script = [(0.0, "pre", L, 1.0, None)]
+        script += [(0.5 * k, f"road{k:04d}", N, 2.0, None) for k in range(2000)]
+        st = simulate(roads_first(), script, slots=2)
+        last_road = max(st[n][0] for n in st if n.startswith("road"))
+        self.assertGreater(st["pre"][0], 1000.0)
+        self.assertGreaterEqual(st["pre"][0], last_road)
+        self.assertEqual(st["pre"][1], L)
+
+    def test_t10_trees_never_starve_an_older_low_job(self):
+        """T10 (Codex D6 r1 P2): 4 slots start normal jobs of 1, 10, 10, 10 s; a stale prebuild (low) queued at 0.01 s,
+        a 10 s trees batch at 0.1 s; every 10 s 3 more normal jobs refill the slots and another trees batch is queued.
+        Dev's SlotPool (trees and prebuilds one FIFO after the normal jobs) starts the prebuild at 1 s; roads-first
+        lets at most one trees batch start over it (no normal job waiting), then the prebuild goes next. The normal
+        jobs still take their slots at their queue time (normal over everything)."""
+        script = [(0.0, "n0_0", N, 1.0, None)] + [(0.0, f"n0_{j}", N, 10.0, None) for j in (1, 2, 3)]
+        script += [(0.01, "pre", L, 1.0, None), (0.1, "tree000", S, 10.0, 1)]
+        for k in range(1, 101):
+            script += [(10.0 * k, f"n{k}_{j}", N, 10.0, None) for j in (1, 2, 3)]
+            script.append((10.0 * k + 0.1, f"tree{k:03d}", S, 10.0, 1))
+        dev = [(t, n, L if lane == S else lane, d, tag) for t, n, lane, d, tag in script]
+        self.assertEqual(simulate(smallorder.Lanes(age_s=float("inf")), dev, slots=4)["pre"][0], 1.0)
+        st = simulate(roads_first(), script, slots=4)
+        self.assertLessEqual(st["pre"][0], 1.0 + 10.0, "the prebuild waited more than one trees batch")
+        self.assertEqual(st["pre"][1], L)
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+        self.assertEqual(st["tree000"][0], 1.0, "the first trees batch still ahead of the prebuild")
+
+    def t10_cancel_script(self, cycles):
+        """T10's script, plus in each of the first `cycles` cycles a normal job queued at 10 k + 0.2 s (every slot
+        busy) and cancelled at 10 k + 0.5 s, before the trees batch running then ends (Codex D6 r2 P2)."""
+        script = [(0.0, "n0_0", N, 1.0, None)] + [(0.0, f"n0_{j}", N, 10.0, None) for j in (1, 2, 3)]
+        script += [(0.01, "pre", L, 1.0, None), (0.1, "tree000", S, 10.0, 1)]
+        for k in range(1, 101):
+            script += [(10.0 * k, f"n{k}_{j}", N, 10.0, None) for j in (1, 2, 3)]
+            script.append((10.0 * k + 0.1, f"tree{k:03d}", S, 10.0, 1))
+            if k <= cycles:
+                script += [(10.0 * k + 0.2, f"c{k:03d}", N, 10.0, None),
+                           (10.0 * k + 0.5, f"c{k:03d}", "cancel", 0.0, None)]
+        return script
+
+    def test_t10_cancelled_normal_does_not_suppress_the_low_turn(self):
+        """T10, cancellation variant (Codex D6 r2 P2): a normal job queued at 10.2 s and cancelled at 10.5 s, before
+        tree000 ends at 11 s. Its dead entry is no normal job waiting: the prebuild still starts at 11 s (one trees
+        batch over it), how LOW; the cancelled job never starts; every live normal job at its queue time. Before: the
+        dead head counted as a waiting road, tree001 went at 11 s and the prebuild at 21 s."""
+        script = self.t10_cancel_script(1)
+        st = simulate(roads_first(), script, slots=4)
+        self.assertEqual(st["pre"][:2], (11.0, L), "a cancelled normal job held off the low turn")
+        self.assertNotIn("c001", st)
+        self.assertEqual(st["tree000"][0], 1.0)
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+
+    def test_t10_cancelled_normal_every_cycle(self):
+        """The same with a cancelled normal job in each of the 100 cycles (before: the prebuild at 1010 s)."""
+        script = self.t10_cancel_script(100)
+        st = simulate(roads_first(), script, slots=4)
+        self.assertEqual(st["pre"][:2], (11.0, L), "cancelled normal jobs starved the prebuild")
+        self.assertFalse([n for n in st if n.startswith("c")], "a cancelled job started")
+        for name, (q, s) in waits(st, script).items():
+            self.assertEqual(s, q, f"{name} waited for a slot")
+
+    def test_dead_soon_and_low_heads(self):
+        """Cancelled heads in the soon and low lanes: popped when their lane is chosen (alive false), as before; a
+        dead soon or low head starts nothing and the live job behind it goes in its place."""
+        G = smallorder.GRACE_S
+        dead = {"treeX", "preX"}      # (each lane's head)
+        lanes = roads_first()
+        lanes.dead = lambda it: it in dead
+        for name, lane in (("treeX", S), ("tree", S), ("preX", L), ("pre", L)):
+            lanes.put(name, lane, 0.0, 1 if lane == S else None)
+        seen = []
+        alive = lambda it: seen.append(it) or it not in dead     # noqa: E731
+        self.assertEqual(lanes.pick(G, alive), ("tree", "soon"))
+        self.assertEqual(seen, ["treeX", "tree"])
+        self.assertEqual(lanes.pick(G, alive), ("pre", L))
+        self.assertEqual(seen, ["treeX", "tree", "preX", "pre"])
+        self.assertTrue(lanes.empty())
+
+    def test_dead_normal_head_notified_once_live_one_kept(self):
+        """A dead normal head is taken out through alive (notified: set_running_or_notify_cancel in the pool) before
+        the rules are read, once; a live normal job behind it still counts as waiting (a soon job does not jump it
+        before SOON_EVERY normal starts)."""
+        G = smallorder.GRACE_S
+        lanes = roads_first()
+        lanes.dead = lambda it: it == "roadX"
+        lanes.put("tree", S, 0.0, 1)
+        lanes.put("roadX", N, 0.1)
+        lanes.put("road", N, 0.2)
+        seen = []
+        alive = lambda it: seen.append(it) or it != "roadX"     # noqa: E731
+        self.assertEqual(lanes.pick(G, alive), ("road", N))
+        self.assertEqual(seen, ["roadX", "road"])
+        self.assertEqual(lanes.pick(G, alive), ("tree", "soon"))
+        self.assertEqual(seen, ["roadX", "road", "tree"])
+
+    def test_t6_cancel_during_grace(self):
+        """T6: a trees batch cancelled inside its grace is never started nor counted (dropped when due); a teleport
+        drops a left anchor's batches queued in grace."""
+        G = smallorder.GRACE_S
+        lanes = roads_first()
+        lanes.put("dead", S, 0.0, 1)
+        seen = []
+        self.assertIsNone(lanes.pick(G / 2, alive=lambda it: seen.append(it) or False))
+        self.assertEqual(seen, [], "looked at inside its grace")
+        self.assertEqual(lanes.due(G / 2), G)
+        self.assertIsNone(lanes.pick(G, alive=lambda it: seen.append(it) or False))
+        self.assertEqual((seen, lanes.empty(), lanes.running["soon"]), (["dead"], True, 0))
+        lanes.put("treeA", S, 1.0, 5)
+        lanes.put("treeB", S, 1.0, 6)
+        self.assertEqual(lanes.drop([5]), ["treeA"])
+        self.assertEqual(lanes.pick(1.0 + G), ("treeB", "soon"))
+
+    def test_due(self):
+        """T7 (lanes): due(now): when the first job inside its grace becomes eligible; None when none is."""
+        G = smallorder.GRACE_S
+        lanes = roads_first()
+        self.assertIsNone(lanes.due(0.0))
+        lanes.put("tree", S, 0.0, 1)
+        lanes.put("pre", L, 0.2)
+        self.assertEqual(lanes.due(0.1), G)
+        lanes.put("road", N, 0.1)
+        self.assertEqual(lanes.pick(0.1), ("road", N))
+        self.assertEqual(lanes.due(G), 0.2 + G)
+        self.assertEqual(lanes.pick(G), ("tree", "soon"))
+        self.assertIsNone(lanes.pick(G))
+        self.assertEqual(lanes.pick(0.2 + G), ("pre", L))
+        self.assertIsNone(lanes.due(1.0))
+        self.assertIsNone(smallorder.Lanes().due(0.0), "the small tier's lanes: no grace")
+
+    def test_small_tier_lanes_unchanged(self):
+        """T8 (lanes): the small tier's Lanes() keep dev's settings (no grace, the first jump at once, aging)."""
+        lanes = smallorder.Lanes()
+        self.assertEqual((lanes.grace_s, lanes.since_soon, lanes.age_s), (0.0, smallorder.SOON_EVERY, smallorder.AGE_S))
+        rf = roads_first()
+        self.assertEqual((rf.grace_s, rf.since_soon, rf.age_s), (smallorder.GRACE_S, 0, float("inf")))
+        self.assertEqual(smallorder.GRACE_S, 0.5)
+
+
 class FakeSlot:
     """pools.RespawningPool's part a SlotPool slot uses: submit runs the job on a thread, its future returned."""
 
@@ -379,6 +637,177 @@ class ClassedPoolTest(unittest.TestCase):
         self.assertTrue(all(f.cancelled() or f.done() for f in q))
         with self.assertRaises(RuntimeError):
             p.submit(abs, 1)
+
+
+class RoadsFirstPoolTest(unittest.TestCase):
+    """T6/T7: smallorder.RoadsFirstSlotPool (fake slot processes, a fake clock): a slot's loop waits for a job in
+    grace with a timeout (due), no submit needed to wake it; a cancel or a teleport inside the grace never runs the
+    job; shutdown drains or runs what waits in grace."""
+
+    def make(self, clock=None, n=1):
+        kw = {} if clock is None else {"clock": clock}
+        with unittest.mock.patch.object(pools, "RespawningPool", FakeSlot):
+            p = smallorder.RoadsFirstSlotPool(None, "test", n, **kw)
+        self.addCleanup(p.shutdown, wait=True, cancel_futures=True)
+        return p
+
+    def test_t7_loop_wakes_at_due_without_a_submit(self):
+        t = [0.0]
+        p = self.make(lambda: t[0])
+        fut = p.submit_soon_lazy(lambda x: x, lambda: ((7,), {}), tag=1)
+        threading.Event().wait(0.3)
+        self.assertFalse(fut.running() or fut.done(), "started inside its grace")
+        t[0] = 1.0                      # (no submit, no notify: the loop's own timed wait sees it)
+        self.assertEqual(fut.result(timeout=10), 7)
+        self.assertEqual(p.inflight, 0)
+
+    def test_t7_real_clock_grace(self):
+        import time
+        p = self.make()
+        t0 = time.monotonic()
+        fut = p.submit_soon_lazy(lambda: time.monotonic(), lambda: ((), {}), tag=1)
+        started = fut.result(timeout=10)
+        self.assertGreaterEqual(started - t0, smallorder.GRACE_S - 0.02)
+        self.assertLess(started - t0, smallorder.GRACE_S + 5.0)
+        self.assertEqual(p.submit(abs, -3).result(timeout=10), 3, "a road tile at once")
+
+    def test_t6_cancel_during_grace_never_runs(self):
+        t = [0.0]
+        p = self.make(lambda: t[0])
+        made = []
+        fut = p.submit_soon_lazy(abs, lambda: made.append(1) or ((-1,), {}), tag=1)
+        self.assertTrue(fut.cancel())
+        self.assertEqual(p.inflight, 0)
+        t[0] = 1.0
+        self.assertEqual(p.submit(abs, -2).result(timeout=10), 2)
+        for _ in range(200):
+            with p._queue_cv:
+                if p.lanes.empty():
+                    break
+            threading.Event().wait(0.02)
+        self.assertTrue(p.lanes.empty())
+        self.assertEqual((made, p.inflight), ([], 0))
+
+    def test_t6_place_left_drops_trees_in_grace(self):
+        t = [0.0]
+        p = self.make(lambda: t[0])
+        made = []
+        old = p.submit_soon_lazy(abs, lambda: made.append(5) or ((-1,), {}), tag=5)
+        other = p.submit_soon_lazy(abs, lambda: made.append(6) or ((-2,), {}), tag=6)
+        pre = p.submit_low(abs, -3)
+        self.assertEqual(p.place_left([5]), 1)
+        self.assertTrue(old.cancelled())
+        self.assertTrue(p.submit_soon_lazy(abs, lambda: ((-4,), {}), tag=5).cancelled(), "a late submit")
+        t[0] = 1.0
+        self.assertEqual((other.result(timeout=10), pre.result(timeout=10)), (2, 3))
+        self.assertEqual((made, p.inflight), ([6], 0))
+
+    def test_t7_shutdown_cancel_futures_drains_grace(self):
+        t = [0.0]
+        p = self.make(lambda: t[0])
+        q = [p.submit_soon_lazy(abs, lambda: ((-1,), {}), tag=1), p.submit_low(abs, -2)]
+        p.shutdown(wait=True, cancel_futures=True)
+        self.assertTrue(all(f.cancelled() for f in q))
+        self.assertEqual(p.inflight, 0)
+
+    def test_t7_shutdown_runs_the_jobs_in_grace(self):
+        """shutdown(cancel_futures=False), as an executor's: the queued jobs run, those in grace too (the clock frozen
+        inside it: no new job can go ahead of them any more)."""
+        t = [0.0]
+        p = self.make(lambda: t[0])
+        q = [p.submit_soon_lazy(abs, lambda: ((-1,), {}), tag=1), p.submit_low(abs, -2)]
+        p.shutdown(wait=True)
+        self.assertEqual([f.result(timeout=0) for f in q], [1, 2])
+
+    def test_t10_pool_trees_never_starve_an_older_low_job(self):
+        """T10 in the real dispatch loops (4 fake slots, a fake clock): T10's pattern for 5 cycles: the prebuild
+        starts after at most one trees batch (before: never while the cycles go on)."""
+        self.t10_pool(cancel=False)
+
+    def test_t10_pool_cancelled_normal_does_not_suppress_the_low_turn(self):
+        """T10's cancellation variant in the real dispatch loops (Codex D6 r2 P2): each cycle a road tile submitted at
+        10 k + 0.2 s (every slot busy) is cancelled (earthd's abandon: fut.cancel() in pools.result_running) before
+        the running trees batch ends. The prebuild still goes right after tree0 (before: never in 5 cycles); the
+        cancelled jobs never run, their futures cancelled; nothing left in flight."""
+        self.t10_pool(cancel=True)
+
+    def t10_pool(self, cancel):
+        t = [0.0]
+        p = self.make(lambda: t[0], n=4)
+        lock, started, gates = threading.Lock(), [], {}
+
+        def job(name):
+            with lock:
+                started.append(name)
+            gates[name].wait(30)
+            return name
+
+        def until(name):
+            for _ in range(1000):
+                with lock:
+                    if name in started:
+                        return
+                threading.Event().wait(0.01)
+            self.fail(f"{name} never started: {started}")
+
+        def add(name, submit, *a, **k):
+            gates[name] = threading.Event()
+            return submit(*a, **k)
+
+        def cleanup():
+            for g in list(gates.values()):
+                g.set()
+        self.addCleanup(cleanup)        # (before the pool's shutdown: cleanups run last in, first out)
+        dead = []
+        for j in range(4):
+            add(f"n0_{j}", p.submit, job, f"n0_{j}")
+        for j in range(4):
+            until(f"n0_{j}")
+        t[0] = 0.01
+        add("pre", p.submit_low, job, "pre")
+        gates["pre"].set()              # (the prebuild returns at once)
+        t[0] = 0.1
+        add("tree0", p.submit_soon_lazy, job, lambda: (("tree0",), {}), tag=1)
+        t[0] = 1.0
+        gates["n0_0"].set()
+        until("tree0")
+        for k in range(1, 6):
+            t[0] = 10.0 * k
+            for j in (1, 2, 3):         # (queued first: the freed slots take them, normal over everything)
+                add(f"n{k}_{j}", p.submit, job, f"n{k}_{j}")
+            for j in (1, 2, 3):
+                gates[f"n{k - 1}_{j}"].set()
+            for j in (1, 2, 3):
+                until(f"n{k}_{j}")
+            t[0] = 10.0 * k + 0.1
+            add(f"tree{k}", p.submit_soon_lazy, job, lambda k=k: ((f"tree{k}",), {}), tag=1)
+            if cancel:
+                t[0] = 10.0 * k + 0.2
+                dead.append(add(f"c{k}", p.submit, job, f"c{k}"))
+                t[0] = 10.0 * k + 0.5
+                self.assertTrue(dead[-1].cancel(), "every slot busy: the road tile still queued")
+            t[0] = 10.0 * k + 1.0
+            gates[f"tree{k - 1}"].set()
+            until(f"tree{k}")
+        with lock:
+            order = list(started)
+        self.assertIn("pre", order, "the prebuild starved behind 5 trees batches")
+        self.assertLess(order.index("tree0"), order.index("pre"), order)
+        self.assertLess(order.index("pre"), order.index("tree1"), order)
+        if cancel:
+            self.assertFalse([n for n in order if n.startswith("c")], order)
+            self.assertTrue(all(f.cancelled() for f in dead))
+            with p._queue_cv:
+                self.assertFalse(p.lanes.queued(N), "a cancelled road tile still queued after the next starts")
+
+    def test_t8_no_far_lane(self):
+        """T8: submit_far is None on the roads-first pool (earthd.build_far_geo falls back to submit, as dev)."""
+        self.assertIsNone(getattr(smallorder.RoadsFirstSlotPool, "submit_far", 0))
+        self.assertIsNone(getattr(self.make(), "submit_far", 0))
+        pool = FarStub(("submit", "submit_low", "submit_low_lazy"))
+        pool.submit_far = None
+        earthd.Server.build_far_geo(far_server(pool), "bldfar", 3, 4, owner=9)
+        self.assertEqual(pool.calls, [("submit", blockworker.far_geo, ("bldfar", 3, 4, 13, "/o", "/v", "lamps"), {})])
 
 
 class FarStub:
@@ -622,6 +1051,65 @@ class CallSitesTest(unittest.TestCase):
             self.assertFalse(w(tier, True, False, True), tier)
             self.assertFalse(w(tier, False, False, True), tier)
 
+    def test_t8_activation_table_with_road_order(self):
+        """T8 (tq528 D6): BNGE_ROAD_ORDER off, unset or anything else: exactly dev's answer (the small tier's compact
+        layout on the local SlotPool route: "small"; else None: a plain SlotPool / RespawningPool / the v2 host's).
+        roads-first: the small tier's compact layout still "small" (unchanged); the other non-compact layouts on the
+        local SlotPool route "roads-first"; BNE_V2_HOST, BNGE_ROAD_SLOTS=off and the lean tiers' compact layout: None."""
+        def dev(tier, compact, v2_on, road_slots):         # (dev aaf350584's wanted)
+            return tier == "small" and bool(compact) and not v2_on and bool(road_slots)
+        for tier in (None, "default", "high", "small", "lean", "emergency"):
+            for compact in (False, True):
+                for v2_on in (False, True):
+                    for slots in (False, True):
+                        case = (tier, compact, v2_on, slots)
+                        for order in ("", "off", "0", "roads_first", "garbage"):
+                            got = smallorder.wanted(*case, order)
+                            self.assertEqual(got, "small" if dev(*case) else None, (case, order))
+                        self.assertEqual(smallorder.wanted(*case), "small" if dev(*case) else None, case)
+                        rf = smallorder.wanted(*case, "roads-first")
+                        want = ("small" if dev(*case) else
+                                "roads-first" if not compact and not v2_on and slots else None)
+                        self.assertEqual(rf, want, case)
+
+    def test_t8_v2_pool_constructs_what_dev_constructs(self):
+        """T8: v2_pool off (classed None / False): pools.SlotPool(None, name, n, **kwargs) as dev; "small" (or True):
+        ClassedSlotPool; "roads-first": RoadsFirstSlotPool; slots off: RespawningPool whatever the order; BNE_V2_HOST:
+        SlotPool(sched) whatever the order."""
+        made = []
+
+        def rec(tag):
+            return lambda *a, **k: made.append((tag, a, k)) or tag
+        with unittest.mock.patch.object(pools, "SlotPool", rec("S")), \
+                unittest.mock.patch.object(pools, "RespawningPool", rec("R")), \
+                unittest.mock.patch.object(smallorder, "ClassedSlotPool", rec("C")), \
+                unittest.mock.patch.object(smallorder, "RoadsFirstSlotPool", rec("F")):
+            with unittest.mock.patch.object(earthd.v2host, "ON", False):
+                for classed in (None, False):
+                    self.assertEqual(earthd.v2_pool("road tile", 4, 1, slots=True, classed=classed, x=1), "S")
+                self.assertEqual(made, [("S", (None, "road tile", 4), {"x": 1})] * 2, "the off path: dev's call")
+                made.clear()
+                self.assertEqual(earthd.v2_pool("road tile", 4, 1, slots=True, classed="small", x=1), "C")
+                self.assertEqual(earthd.v2_pool("road tile", 4, 1, slots=True, classed="roads-first", x=1), "F")
+                self.assertEqual(made, [("C", (None, "road tile", 4), {"x": 1}), ("F", (None, "road tile", 4),
+                                                                                     {"x": 1})])
+                self.assertEqual(earthd.v2_pool("road tile", 4, 1, slots=False, classed="roads-first"), "R")
+            with unittest.mock.patch.object(earthd.v2host, "ON", True), \
+                    unittest.mock.patch.object(earthd.v2host, "sched", lambda: "sched"):
+                self.assertEqual(earthd.v2_pool("road tile", 4, 1, slots=True, classed="roads-first"), "S")
+                self.assertEqual(made[-1][1][0], "sched")
+
+    def test_t8_road_order_read_once_at_import(self):
+        """T8: BNGE_ROAD_ORDER read once at earthd's import (as BNGE_ROAD_SLOTS), handed to wanted() by main_async;
+        default off (unset)."""
+        import inspect
+        whole = inspect.getsource(earthd)
+        self.assertEqual(len(re.findall(r"BNGE_ROAD_ORDER", re.sub(r"#.*", "", whole))), 1)
+        self.assertRegex(whole, r"\nROAD_ORDER = os\.environ\.get\(\"BNGE_ROAD_ORDER\", \"\"\)\.strip\(\)\.lower\(\)\n")
+        if "BNGE_ROAD_ORDER" not in os.environ:
+            self.assertEqual(earthd.ROAD_ORDER, "")
+        self.assertIn('log.info("road processes: road tiles first', inspect.getsource(earthd.main_async))
+
     def test_v2_pool_routes(self):
         made = []
         with unittest.mock.patch.object(pools, "SlotPool", lambda *a, **k: made.append(("slot", a[0])) or "S"), \
@@ -679,7 +1167,7 @@ class CallSitesTest(unittest.TestCase):
         import inspect
         src = inspect.getsource(earthd.main_async)
         self.assertRegex(src, r"small_order = smallordermod\.wanted\(getattr\(args, \"tier\", None\), compact, "
-                              r"v2host\.ON, ROAD_SLOTS\)")
+                              r"v2host\.ON, ROAD_SLOTS, ROAD_ORDER\)")
         self.assertRegex(src, r"compact = lean or \(getattr\(args, \"tier\", None\) == \"small\" and SMALL_COMPACT\)")
         self.assertEqual(len(re.findall(r"\bclassed=", src)), 1)
         self.assertRegex(src, r"road_pool = v2_pool\(.*\n\s*\"road tile\", args\.road_processes, v2host\.P1, "
@@ -848,6 +1336,28 @@ class ClosureTest(unittest.TestCase):
         for name in closure:
             with open(os.path.join(SERVER, name), encoding="utf-8") as f:
                 self.assertNotRegex(f.read(), r"\bsmallorder\b", name)
+
+    def test_t9_road_order_moves_no_revisit_key(self):
+        """T9 (tq528 D6): BNGE_ROAD_ORDER (a BNGE_ name) is no build switch: revisit.code_key and switches_key are the
+        same set or unset (the kept roads, trees, plans and far tiles keep their keys). Unset (the default) the terrain
+        blocks' env_key is dev's too; set, blockcache.env_key keys it (KEYED in tests/test_env_keys.py: ROUTE would
+        need blockcache._ENV_IGNORED, inside the closure)."""
+        import blockcache
+
+        def keys(value):
+            env = {k: v for k, v in os.environ.items() if k != "BNGE_ROAD_ORDER"}
+            if value is not None:
+                env["BNGE_ROAD_ORDER"] = value
+            with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                    unittest.mock.patch.object(revisit, "_code", []), \
+                    unittest.mock.patch.object(revisit, "_switches", [], create=True):
+                return (revisit.keyed_env("BNGE_ROAD_ORDER"), revisit.code_key(), revisit.switches_key(),
+                        blockcache.env_key())
+        off, on = keys(None), keys("roads-first")
+        self.assertFalse(off[0] or on[0])
+        self.assertEqual(off[1:3], on[1:3])
+        self.assertNotIn("BNGE_ROAD_ORDER", dict(off[3]))
+        self.assertEqual(dict(on[3]).get("BNGE_ROAD_ORDER"), "roads-first")
 
     def test_no_environment_read(self):
         with open(os.path.join(SERVER, "smallorder.py"), encoding="utf-8") as f:

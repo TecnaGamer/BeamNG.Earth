@@ -1602,4 +1602,81 @@ do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MAT
     'update: 3.5 m olives collide, the 3.2 m deciduous does not')
   trees.clear()
 end
+do -- the NZ shrub caps cost other places nothing: registered from the header of the first tile naming one (the server
+  -- names New Zealand's groups only in a tile holding an item of them), no row read; clear takes them away again
+  -- (Codex r1 P2 on #1574; r1 P2-2 on its S2 take)
+  trees.clear()
+  trees.onRows(41, 'p1_0', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
+  local legacy = trees.bandCapsNow()
+  local scans, realHas = 0, trees.tileHasGroup
+  trees.tileHasGroup = function(...) scans = scans + 1; return realHas(...) end
+  local hawaii = { 'deciduous', 'conifer', 'shrub', 'rock', 'pine_west', 'palm', 'juniper', 'desert_shrub',
+    'desert_rock', 'oak_west', 'tropical', 'mediterranean', 'conifer_clump', 'deciduous_clump', 'oak_west_clump',
+    'mediterranean_clump', 'vine', 'straw_n', 'straw_s', 'silage_n', 'silage_s', 'eucalyptus', 'eucalyptus_clump',
+    'poplar', 'creosote', 'vine_row' }
+  local rows = {}
+  for i = 1, 1000 do rows[i] = { i % 4, 300 + i % 50, 300 + math.floor(i / 50), 0, 0, 1, 1.0, i / 1000 } end
+  trees.onRows(41, 'p1_1', rows, hawaii)
+  trees.tileHasGroup = realHas
+  T.check(scans == 0, 'a 1000-row tile elsewhere: no row scan for NZ groups (' .. scans .. ')')
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil
+    and #trees.bandCapsNow() == #legacy, 'tiles elsewhere: no NZ cap entries, band caps as before')
+  -- a header naming every group without the marker (a tile from the S2 draft kept by a stale revisit, a JsonRows
+  -- whose groups the server did not know): the name alone registers nothing, the rows decide (Codex r2 P2-2)
+  local full = {}
+  for i, g in ipairs(hawaii) do full[i] = g end
+  for _, g in ipairs({ 'nz_broadleaf', 'nz_evergreen', 'nz_pine', 'nz_palm', 'nz_shrub_north', 'nz_shrub_south',
+    'nz_broadleaf_clump' }) do full[#full + 1] = g end
+  local function veg(key, groups, rowsTxt, nzp)
+    local names = {}
+    for i, g in ipairs(groups) do names[i] = '"' .. g .. '"' end
+    files['/t/' .. key] = '{ groups = { ' .. table.concat(names, ', ') .. ' }, ' .. (nzp and 'nzp = 1, ' or '')
+      .. 'items = { ' .. rowsTxt .. ' } }'
+    trees.onTile({ anchorId = 41, key = key, path = '/t/' .. key, n = 1 }, 41)
+  end
+  veg('h1', full, '{0, 300, 700, 0, 0, 1, 9.0, 0.1}, {0, 310, 700, 0, 0, 1, 9.0, 0.2}')
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'Hawaii, every name and deciduous rows, no marker: no NZ caps')
+  local nz = {}
+  for i, g in ipairs(hawaii) do nz[i] = g end
+  for _ = 1, 4 do nz[#nz + 1] = '' end
+  nz[#nz + 1] = 'nz_shrub_north'
+  scans = 0
+  trees.tileHasGroup = function(...) scans = scans + 1; return realHas(...) end
+  veg('n1', nz, '{30, 300, 600, 0, 0, 1, 1.0, 0.0}', true)
+  trees.tileHasGroup = realHas
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250 and scans == 0,
+    'a marked NZ tile naming nz_shrub_north brings both caps (250 m, as shrub), no row scan (' .. scans .. ')')
+  T.check(#trees.bandCapsNow() == #legacy + 2, 'band caps grow only then')
+  trees.clear()
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'clear: the NZ caps gone, the registry as at load')
+  trees.onRows(41, 'p1_3', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
+  T.check(#trees.bandCapsNow() == #legacy, 'clear: band caps as before')
+  veg('h2', full, '{31, 300, 700, 0, 0, 1, 1.0, 0.1}')
+  T.check(trees.GROUP_MAX_M.nz_shrub_south == 250, 'no marker, an nz_shrub_south row: the rows register them')
+  trees.clear()
+end
+
+do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass through, as every tree group's (Codex r1
+  -- P2-1 on the S2 take of #1574); grown ones collide; the far clump is no tree item (FAR_ONLY)
+  for _, g in ipairs({ 'nz_broadleaf', 'nz_evergreen', 'nz_pine', 'nz_palm' }) do
+    T.check(trees.TREE_GROUPS[g] == true, g .. ': a tree group')
+    T.check(not trees.itemCollidable(g, 3.5), g .. ': a 3.5 m sapling does not collide')
+    T.check(trees.itemCollidable(g, 12.0), g .. ': a 12 m tree collides')
+  end
+  trees.clear()
+  files['/t/nzsap'] = '{ groups = { "nz_pine", "nz_pine" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.5, 0.1}, {1, 14, 10, 0, 0, 1, 13.0, 0.2} } }'
+  trees.onTile({ anchorId = 43, key = 'nzsap', path = '/t/nzsap', n = 2 }, 43)
+  trees.update(43, { x = 12, y = 10 })
+  local sap, tall
+  for it in pairs(items) do
+    if it.m.p.x == 10 then sap = it.d end
+    if it.m.p.x == 14 then tall = it.d end
+  end
+  T.check(count() == 2 and sap and tall and sap.fields.collidable == '0' and tall.fields.collidable == '1',
+    'update: the 3.5 m nz_pine in collision range passes through, the 13 m one collides')
+  trees.clear()
+end
 T.done('test_trees')

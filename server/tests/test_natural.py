@@ -59,8 +59,11 @@ class SwitchesOffTest(unittest.TestCase):
             self.assertEqual(natural.veg_key(), "")
             self.assertEqual(natural.sea_key(), "")
             self.assertEqual(veg.groups_list(), list(veg.BASE_GROUPS))
-        self.assertEqual(len(veg.BASE_GROUPS), 26, "the base groups' numbers never move (vine_row, PR #1501, the 26th)")
-        self.assertEqual(veg.GROUPS[:26], veg.BASE_GROUPS)
+        # (the base groups' numbers never move: new ones are appended; vine_row, PR #1501, the 26th; New Zealand's
+        # seven, PR #1574, 27 to 33. The natural groups follow them: the tiles name their groups, the cells' VERSION moves)
+        self.assertEqual(len(veg.BASE_GROUPS), 33)
+        self.assertEqual(veg.BASE_GROUPS[25], "vine_row")
+        self.assertEqual(veg.GROUPS[:33], veg.BASE_GROUPS)
         with mock.patch.multiple(natural, TREES=True, VEG_ON=True):
             self.assertTrue(natural.veg_key().startswith("-nat"))
             self.assertEqual(veg.groups_list(), list(veg.GROUPS))
@@ -257,6 +260,25 @@ class GroundTest(unittest.TestCase):
         self.assertEqual(out[r(0.00096), c(0.0005)], surface.GRASS, "a coarse rock polygon keeps the meadow it covers")
         self.assertEqual(out[r(0.00096), c(0.00097)], surface.FOREST)
         self.assertEqual(out[r(0.0007), c(0.00097)], surface.FOREST, "the glacier's ice never over the forest")
+
+    def test_glacier_spares_forest_and_bush_in_a_block_over_the_nz_edge(self):
+        """A block over NZ_BOX's line holds both tree-cover floors (classify: each sample by its own position): the
+        glacier's ice goes over neither, whichever side of the line the block's middle lies (Codex r1 on #1574)."""
+        import surface
+        lat, lon = self._grid()
+        idx = np.full(lat.shape, surface.LOOSE, np.uint8)
+        idx[:, 95:] = surface.FOREST         # (forest outside NZ's box)
+        idx[:, 85:90] = surface.BUSH         # (bush inside it)
+        gl = [(0.0006, 0.0006), (0.00099, 0.0006), (0.00099, 0.0009), (0.0006, 0.0009), (0.0006, 0.0006)]
+        f = feats(3, [gl], ["glacier"], [{}], [None])
+        r, c = lambda la: int(round((0.001 - la) / 0.001e-2)), lambda lo: int(round(lo / 0.001e-2))
+        for middle_in_nz in (True, False):
+            with mock.patch.multiple(natural, GROUND=True, CLIFFS=False), \
+                    mock.patch.object(surface, "_in_nz", lambda a, b, v=middle_in_nz: np.full(np.shape(a), v)):
+                out = surface.paint_natural(idx, lat, lon, [f])
+            self.assertEqual(out[r(0.00075), c(0.00075)], surface.SNOW, middle_in_nz)
+            self.assertEqual(out[r(0.00075), c(0.00087)], surface.BUSH, f"the bush keeps its floor ({middle_in_nz})")
+            self.assertEqual(out[r(0.00075), c(0.00097)], surface.FOREST, f"so does the forest ({middle_in_nz})")
 
     def test_pebble_beach_is_loose(self):
         import surface

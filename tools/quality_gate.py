@@ -12,9 +12,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
-    "test_protocol", "test_protocol_agreement", "test_geodesy", "test_cache",
+    "test_localization", "test_protocol", "test_protocol_agreement", "test_geodesy", "test_cache",
     "test_budget", "test_class_grid", "test_install", "test_updates", "test_selfupdate", "test_bmplaunch",
-    "test_launcher_linux", "test_launcher_lifecycle", "test_process_lifecycle", "test_srvrestart",
+    "test_launcher_linux", "test_launcher_lifecycle", "test_launcher_update", "test_process_lifecycle", "test_srvrestart",
     "test_connection_cleanup", "test_initial_loading", "test_tile_ownership", "test_matslots", "test_stream_reconnect",
     "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs",
     "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_fast", "test_snowpack", "test_restart",
@@ -29,6 +29,8 @@ MODULES = (
     "test_bridge_level_spans",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
+    "test_check_locales_tool", "test_i18n_readable",
+    "test_species",
 )
 
 
@@ -51,15 +53,16 @@ def main():
     import lupa.luajit21
     import lupa.lua53
     import scipy.optimize       # test-only independent reference for the native carriageway QP
-    fast.require(fast.MIN_VERSION, "quality gate")
+    fast.require_far_lease("quality gate")     # (the server's startup guard: names the far lease and species interfaces)
     print(f"Python {sys.version.split()[0]}, earthfast {fast._ef.VERSION}, "
           f"DuckDB {duckdb.__version__}, fsspec {fsspec.__version__}", flush=True)
     commands = [
+        [sys.executable, "tools/check_locales.py", "--require-all"],
         [sys.executable, "tools/run_tests.py", *MODULES, "--par", str(args.par),
          "--timeout", str(args.timeout), "--logs", "build/quality-tests"],
         [sys.executable, "tools/run_lua_tests.py"],
         ["node", "--test", "mod/tests/test_mapmath.mjs", "server/tests/test_mapmath.mjs", "mod/tests/test_ui_lifecycle.mjs",
-         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs"],
+         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs"],
         ["cargo", "test", "--locked", "--manifest-path", "native/serverlist/Cargo.toml"],
         [sys.executable, "tools/package.py", "--beammp", "--out", "build/quality-packages"],
     ]

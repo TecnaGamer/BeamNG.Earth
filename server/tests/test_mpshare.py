@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from collections import Counter
+from unittest import mock
 
 import numpy as np
 
@@ -26,6 +27,29 @@ def plan_store(cache, run="r1", versions=VERSIONS):
     pc = plancache.PlanCache(os.path.join(cache, "plans", run), "w1s1")
     pc.persist = (cache, (plancache.FRAMES, "w1s1", versions))
     return pc
+
+
+class _VirtualClock:
+    """plancache's time module in a test (mock.patch.object(plancache, "time", ...)): monotonic() moves only by
+    sleep(), which counts itself and then runs what at (virtual time -> fn) holds for the time reached (each once,
+    in this thread: the server's answer landing during that poll's sleep); the rest of the module is the real one."""
+
+    def __init__(self, at):
+        self.t = 0.0
+        self.sleeps = 0
+        self.at = dict(at)
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.sleeps += 1
+        self.t += s
+        for when in sorted(w for w in self.at if w <= self.t + 1e-9):
+            self.at.pop(when)()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 class FakePlugin:
@@ -210,7 +234,6 @@ class HubTest(unittest.TestCase):
             roadz.TLM_URL, roadz.TLM_DIR = saved
 
     def test_a_road_process_waits_a_little_for_a_cell_coming(self):
-        import threading
         b = self.hubs[1]
         b.hello()
         cell = (14, 4824, 6159)
@@ -221,25 +244,27 @@ class HubTest(unittest.TestCase):
         iid = mpshare.item_id(b.code, "plans/w1s1/14_4824_6159")
         msg = "S|" + json.dumps({"t": "c", "id": "late", "i": 0, "n": 1, "iid": iid, "key": "plans/w1s1/14_4824_6159",
                                  "c": b.code, "d": mpshare.b64e(data)})
-        answer = threading.Timer(0.5, b.on_data, (msg,))          # (the server's answer, half a second later)
-        answer.start()
-        t0 = time.monotonic()
-        got, mine = plan_store(self.dirs[1], run="worker").claim(cell)
+        # (the road process's wait on plancache's clock, made virtual: the server's answer half a second in; the
+        # wait's length is its sleeps counted, not wall time, which a loaded gate stretched past COMING_WAIT_S)
+        clock = _VirtualClock({0.5: lambda: b.on_data(msg)})
+        pc = plan_store(self.dirs[1], run="worker")
+        with mock.patch.object(plancache, "time", clock):
+            got, mine = pc.claim(cell)
         self.assertIsNotNone(got, "the road process took the server's plans")
         self.assertFalse(mine)
-        self.assertLess(time.monotonic() - t0, mpshare.COMING_WAIT_S)
-        # (on_item keeps the plans, then clears the mark: the road process may take them in between, so the mark is
-        # looked at once the answer's handling has returned; gate 299 under load looked while it was still running)
-        answer.join(10)
-        self.assertFalse(answer.is_alive())
+        self.assertEqual(pc.stats.get("shared"), 1, "taken in the wait, not planned or read after it")
+        self.assertFalse(clock.at, "the answer came in the wait")
+        self.assertLess(clock.t, mpshare.COMING_WAIT_S, "waited a little: until the plans came, not the whole wait")
+        self.assertEqual(clock.sleeps, 5, "0.1 s polls until the answer at 0.5 s")
         self.assertFalse(mpshare.coming(self.dirs[1], "w1s1", cell), "arrived: no longer coming")
         other = (14, 4824, 6160)                                  # (missed: planned here at once)
         b.on_data("S|" + json.dumps({"t": "m", "items": [mpshare.item_id(b.code, "plans/w1s1/14_4824_6160")]}))
         self.assertFalse(mpshare.coming(self.dirs[1], "w1s1", other))
-        t0 = time.monotonic()
-        got, mine = plan_store(self.dirs[1], run="worker").claim(other)
+        clock = _VirtualClock({})
+        with mock.patch.object(plancache, "time", clock):
+            got, mine = plan_store(self.dirs[1], run="worker").claim(other)
         self.assertTrue(mine and got is None)
-        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(clock.sleeps, 0, "missed: planned here at once, no wait")
 
     def test_not_noted_outside_a_session(self):
         self.hubs[0].close()

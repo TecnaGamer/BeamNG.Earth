@@ -39,6 +39,8 @@ mod regionaldem;
 mod lidarbc;
 mod polardem;
 mod dmmatmul;
+mod species;
+mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
 mod reach;
 mod devraster;
@@ -240,6 +242,7 @@ mod aerialcov;
 mod decisions;
 mod lidarz;
 mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
+mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
 mod paintlist;
 mod paintpar;
 mod nearcross;
@@ -6738,7 +6741,9 @@ fn exit_guard_counts() -> (isize, isize, isize) {
     pyo3::exit_guard::counts()
 }
 
-#[pymodule]
+// gil_used = true: pyin.rs's SAFETY argument assumes the GIL (no effect on the abi3-py310 build, which has no
+// Py_mod_gil slot; a 3.13+ free-threaded build then re-enables the GIL instead of running the module without it).
+#[pymodule(gil_used = true)]
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
@@ -8150,6 +8155,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     jobtrace::register(m)?;   // (the opt-in job trace, tq384 stage 0; JOBTRACE_ABI 1 names its interface)
     // 701: the fork's 690 (LineNet, its carriageway solve and laws, road_tapers, link widths) merged with dev's 700
     // (far slot leases, roadsys QP/SQ formats, roadtone green_cast, jobtrace): both sets of kernels, one number above both.
-    m.add("VERSION", 704)?;  // (704: gradebins' hrank2 is the highest rank of another road at the point, in any plan order (fork #776); 703: plan_merge without trim_side_mouths, its trim and reach arguments and its trimmed outputs gone, fork #775; 702: the fork 691 + the 701 merge; 701: the fork 690 + dev 700 merge; 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
+    species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
+    m.add("VERSION", 705)?;  // (705: the fork 704 + dev 702 merge (demledger, species), one number above both; 704: gradebins' hrank2 is the highest rank of another road at the point, in any plan order (fork #776); 703: plan_merge without trim_side_mouths, its trim and reach arguments and its trimmed outputs gone, fork #775; 702: the fork 691 + the 701 merge; 701: the fork 690 + dev 700 merge; 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

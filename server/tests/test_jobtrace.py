@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -526,6 +527,12 @@ print(os.environ["BNGE_JOBTRACE_RUN"])
         run, _, salt = _run(code, {"BNGE_JOBTRACE": self.dir}).strip().partition(":")
         self.assertEqual(len(salt), 16, "the run's lock-folder salt, inherited by its workers in the variable")
         files, recs = _lines(self.dir)
+        # The child's own flush waits only 2 s, so on a loaded machine its file can still be missing here: poll
+        # (up to 30 s) instead of failing on a slow start; a file that never comes still fails below.
+        deadline = time.monotonic() + 30.0
+        while len(files) < 2 and time.monotonic() < deadline:
+            time.sleep(0.25)
+            files, recs = _lines(self.dir)
         self.assertEqual(len(files), 2, "one file per process")
         text = "".join(f.read_text(encoding="utf-8") for f in files)
         for bad in ("SECRET", "someone", "private", "token", "user:pw", "/a/b", salt):

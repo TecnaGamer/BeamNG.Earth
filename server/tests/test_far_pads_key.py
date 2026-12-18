@@ -67,15 +67,18 @@ class TexKeyTest(unittest.TestCase):
         im = types.SimpleNamespace(chain=[types.SimpleNamespace(name="eox2016")], leaf_on=True, season_mode="off")
         md = types.SimpleNamespace(versions=lambda buildings=False: {"overture": "x"})
         surf = types.SimpleNamespace(fuel_pads=lambda *a, **k: list(pads))
-        return types.SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=False, mapdata=md,
-                                     road_widths=None, surface=surf, layout=types.SimpleNamespace(cells=64),
-                                     veg=None, road_mask_px=lambda lvl: 0)
+        s = types.SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=False, mapdata=md,
+                                  road_widths=None, surface=surf, layout=types.SimpleNamespace(cells=64),
+                                  veg=None, road_mask_px=lambda lvl: 0, airports=None)
+        s._far_tex_tag = earthd.Server._far_tex_tag.__get__(s)     # (the real one: no airports, no key part)
+        return s
 
     def test_pads_in_the_key(self):
         anchor = types.SimpleNamespace(lat=40.877, lon=-77.566, zooms={k: 16 - k for k in range(9)})
         near = types.SimpleNamespace(key=(1, 0, 0), level=1, size=512.0, bbox=(0.0, 0.0, 512.0, 512.0))
         tk = earthd.Server.tex_key
         s = self.server([])
+        self.assertEqual(earthd.Server._far_tex_tag(s, anchor, near), (), "airports off: dev's key, no airport part")
         self.assertEqual(tk(s, anchor, near, 256), tk(s, anchor, near, 256, pads=None))
         self.assertEqual(tk(s, anchor, near, 256, pads=None), tk(s, anchor, near, 256, pads=[]), "empty: stable")
         self.assertNotEqual(tk(s, anchor, near, 256, pads=[]), tk(s, anchor, near, 256, pads=[RING]))

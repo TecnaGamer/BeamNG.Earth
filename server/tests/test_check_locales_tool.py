@@ -1,0 +1,177 @@
+"""tools/check_locales.py offline, on in-memory copies of the shipped catalogs: an English key the code still uses but
+that is gone from every catalog fails the check whatever form the code uses it in (a direct t() call, a wrapper such
+as i18n.critical or the welcome page's translated(), a settings field name:/desc:, a lookup table's value), an English
+key nothing uses still fails, and a translation's placeholders must match English exactly (a stray %s next to the right
+named placeholder included). The scanner itself: comments, route names, file names and Vue's static attributes are no
+message keys. (Codex r1 finding 7 and P3 on #1484.)
+
+Run: python3 -B server/tests/test_check_locales_tool.py (the quality gate runs it: tools/quality_gate.py MODULES)."""
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import check_locales as cl  # noqa: E402
+
+WITNESSES = (
+    "settings.item.telemetry.name",       # a settings field (name: "...") read through settingText
+    "welcome.beamNGEarthCanSendSmall",    # the welcome page's translated("...") wrapper
+    "report.upload.privacy",              # Lua i18n.critical('...', nil, fallback)
+    "map.cacheMode.imagery",              # a lookup table's value, read through t(table[mode])
+)
+
+
+def shipped():
+    manifest = json.loads((cl.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
+    return {tag: json.loads((cl.CATALOGS / (tag + ".json")).read_text(encoding="utf-8")) for tag in manifest}
+
+
+class MissingEnglishReferences(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.catalogs = shipped()
+
+    def issues(self, catalogs):
+        return cl.report(required="all", catalogs=catalogs)["issues"]
+
+    def test_the_shipped_catalogs_pass(self):
+        self.assertEqual(self.issues(copy.deepcopy(self.catalogs)), [])
+
+    def test_a_used_key_gone_from_every_catalog_fails(self):
+        for key in WITNESSES:
+            with self.subTest(key=key):
+                catalogs = copy.deepcopy(self.catalogs)
+                self.assertIn(key, catalogs["en"])
+                for entries in catalogs.values():
+                    entries.pop(key, None)
+                self.assertIn(f"missing English key: {key}", self.issues(catalogs))
+
+    def test_a_whole_namespace_gone_from_every_catalog_fails(self):
+        # (Codex r2 finding 7 on #1484 slice a: the namespaces came from English itself, so deleting all four enginePatch.*
+        # keys while enginepatches.lua still names them in PURPOSE_KEYS passed; the coverage is computed after deletion)
+        for namespace in sorted({key.split(".")[0] for key in self.catalogs["en"]}):
+            with self.subTest(namespace=namespace):
+                catalogs = copy.deepcopy(self.catalogs)
+                deleted = sorted(key for key in catalogs["en"] if key.split(".")[0] == namespace)
+                for entries in catalogs.values():
+                    for key in deleted:
+                        entries.pop(key, None)
+                issues = set(self.issues(catalogs))
+                self.assertEqual([key for key in deleted if f"missing English key: {key}" not in issues], [])
+
+    def test_an_english_namespace_must_be_listed(self):
+        catalogs = copy.deepcopy(self.catalogs)
+        for entries in catalogs.values():
+            entries["newArea.title"] = "New area"
+        self.assertIn("English namespace not in tools/check_locales.py NAMESPACES: newArea", self.issues(catalogs))
+
+    def test_an_unused_key_still_fails(self):
+        catalogs = copy.deepcopy(self.catalogs)
+        for entries in catalogs.values():
+            entries["map.noCodeUsesThis"] = "Nothing shows this"
+        self.assertIn("unused English key: map.noCodeUsesThis", self.issues(catalogs))
+
+
+class KeyLiterals(unittest.TestCase):
+    NAMESPACES = {"map", "menu", "report", "restart", "settings"}
+
+    def keys(self, text, suffix):
+        return {key for key, _ in cl.key_literals(text, suffix, self.NAMESPACES)}
+
+    def test_lua_forms(self):
+        text = "\n".join([
+            "local KEYS = { asked = 'restart.phase.asked', ['x'] = \"map.cacheMode.x\" }",
+            "wrapped(i18n.critical('report.upload.privacy', nil, M.PRIVACY))",
+            "local key = preset and 'map.a.b' or 'map.c.d'",
+            "-- a comment naming 'map.inComment' is no use",
+            "--[[ nor 'map.inLongComment' ]]",
+            "local path = 'report.json'",
+            "x = \"a -- b\"; y = 'map.afterAString'",
+        ])
+        self.assertEqual(self.keys(text, ".lua"), {"restart.phase.asked", "map.cacheMode.x", "report.upload.privacy",
+                                                    "map.a.b", "map.c.d", "map.afterAString"})
+
+    def test_js_forms(self):
+        text = "\n".join([
+            "const cacheModeKeys = { \"imagery\": \"map.cacheMode.imagery\" }",
+            "{ id: 'telemetry', name: \"settings.item.telemetry.name\", desc: 'settings.item.telemetry.desc' },",
+            "const pairs = [[\"Already on the route\", \"map.stops.duplicate\"]]",
+            "export const MENU_ROUTES = new Set([\"menu\", \"menu.others\", \"menu.discover\"])",
+            "const SERVERS_ROUTE = \"menu.beammp.servers\"",
+            "// t('map.inComment')",
+            "/* 'map.inBlockComment' */",
+            "t(`map.cacheMode.${mode}`)",
+            "stored(\"beamngEarth.map.cacheMode\", \"summary\")",
+            "bngApi.engineLua('local l = { title = i18n.t(\"hud.altitude.title\") }')",
+            # (Codex r2 finding 7: a translation call inside a template literal's ${...} is still a use)
+            "const label = `${t('map.missing')}: ${n > 1 ? t(\"map.many\", { n }) : '}'}`",
+        ])
+        self.assertEqual(self.keys(text, ".js"), {"map.cacheMode.imagery", "settings.item.telemetry.name",
+                                                   "settings.item.telemetry.desc", "map.stops.duplicate",
+                                                   "hud.altitude.title", "map.missing", "map.many"})
+
+    def test_a_wrapped_route_list_is_no_key(self):
+        # (Codex r2 P3 on #1484 slice a) a *_ROUTES value wrapped onto the following lines
+        text = "\n".join([
+            "const BROWSER_ROUTES = new Set([",
+            "  \"menu.beammp.servers\",",
+            "  \"menu.beammp.direct\",",
+            "])",
+            "const label = t('menu.afterTheList')",
+            "const other = \"menu.notARoute\"",
+        ])
+        self.assertEqual(self.keys(text, ".js"), {"menu.afterTheList", "menu.notARoute"})
+
+    def test_a_key_outside_the_known_namespaces_counts_in_a_translation_call(self):
+        text = "t('mapp.typo'); translatedNotice(\"hudd.x\"); other('mapp.notACall')"
+        self.assertEqual(self.keys(text, ".js"), {"mapp.typo", "hudd.x"})
+
+    def test_i18n_label_is_a_translation_call(self):
+        # (Codex r4 P3) the ImGui label form: its first argument is a key whatever its namespace, so a key under an
+        # unknown namespace (a typo) is scanned and then reported missing; other calls named label are no use
+        text = "im.Button(i18n.label('buttonz.go', nil, 'Go') .. '###go'); other('buttonz.notACall')"
+        self.assertEqual(self.keys(text, ".lua"), {"buttonz.go"})
+
+    def test_vue_template_expressions_only(self):
+        text = "\n".join([
+            "<template>",
+            "  <!-- {{ t('map.inHtmlComment') }} -->",
+            "  <div v-if=\"restart.show\" class=\"map.notAKey\" :title=\"t('map.tooltip')\">{{ restart.note }}</div>",
+            "  <template v-if=\"x\"><span>{{ criticalText(\"settings.restartWorldServer\", \"Restart\") }}</span></template>",
+            "  <p>plain map.text here</p>",
+            "</template>",
+            "<script setup>",
+            "const summary = translated(\"welcome.x\") || 'x'",
+            "const label = t('map.fromScript')",
+            "</script>",
+        ])
+        self.assertEqual(self.keys(text, ".vue"), {"map.tooltip", "settings.restartWorldServer", "welcome.x",
+                                                    "map.fromScript"})
+
+
+class Placeholders(unittest.TestCase):
+    def test_a_stray_printf_placeholder_next_to_the_named_one_fails(self):
+        self.assertNotEqual(cl.validate("Jadę do {destination} %s", "pl-PL"), cl.validate("Going to {destination}", "en"))
+        self.assertNotEqual(cl.validate("Jadę do %s", "pl-PL"), cl.validate("Going to {destination}", "en"))
+        self.assertNotEqual(cl.validate("{destination}, {destination}", "pl-PL"),
+                            cl.validate("Going to {destination}", "en"))
+        self.assertEqual(cl.validate("Jadę do {destination}", "pl-PL"), cl.validate("Going to {destination}", "en"))
+        self.assertEqual(cl.validate("Unter 15 % Kraftstoff, 20% weniger", "de-DE"), cl.validate("Below 15 %", "en"))
+        # (Codex r2 P3: positional and length-modified conversions are placeholders too)
+        for stray in ("%ld", "%1$s", "%2$.1f", "%lld", "%zu", "%hhd"):
+            self.assertNotEqual(cl.validate("Jadę do {destination} " + stray, "pl-PL"),
+                                cl.validate("Going to {destination}", "en"), stray)
+
+    def test_the_report_names_it(self):
+        catalogs = shipped()
+        self.assertEqual(catalogs["en"]["map.goingTo"], "Going to {destination}")
+        catalogs["pl-PL"]["map.goingTo"] = catalogs["pl-PL"]["map.goingTo"] + " %s"
+        issues = cl.report(required="all", catalogs=catalogs)["issues"]
+        self.assertIn("pl-PL/map.goingTo: type or placeholders differ from English", issues)
+
+
+if __name__ == "__main__":
+    unittest.main()

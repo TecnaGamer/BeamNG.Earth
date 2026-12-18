@@ -18,7 +18,9 @@ import fast  # noqa: E402
 class RequireTest(unittest.TestCase):
     def test_shipped_kernel_meets_server_calls(self):
         server = Path(fast.__file__).parent
-        fast.require(fast.MIN_VERSION, "server startup")
+        # (the server's own startup guard: version, far lease and species interfaces; fast.require alone passed a
+        # species-less 702, Codex slice B r1 P2)
+        fast.require_far_lease("server startup")
         for path in sorted(server.glob("*.py")):
             src = path.read_text(encoding="utf-8")
             if "fast" not in src:
@@ -50,6 +52,45 @@ class RequireTest(unittest.TestCase):
             with self.subTest(fields=sorted(fields)), mock.patch.object(fast, "_ef", module), \
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
+
+    def test_startup_wants_702_and_the_species_interface(self):
+        """F2 (Codex on PR #1545): species.rs rides the 702 rebuild (shared with tq334's ledger), and 702 alone cannot
+        tell a binary with the species kernels from one without, so the startup guard also names SPECIES_ABI: an
+        older or species-less module refuses at start, not at the first conifer lookup."""
+        def ef(**kw):
+            return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
+                                         FAR_LEASE_ABI=1, **kw)
+        self.assertEqual(fast.MIN_VERSION, 702)
+        self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
+        for module, ok in ((ef(VERSION=702, SPECIES_ABI=1), True), (ef(VERSION=702), False),
+                           (ef(VERSION=702, SPECIES_ABI=2), False), (ef(VERSION=700, SPECIES_ABI=1), False),
+                           (ef(VERSION=700), False)):
+            with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                else:
+                    with self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+                        fast.require_far_lease("the world server")
+
+    def test_shipped_binary_checks_use_the_startup_guard(self):
+        """Codex slice B r1 P2: the checked-in binary's preflight (quality.yml runs test_shipped_kernel_meets_server_calls
+        before rebuilding) and the quality gate checked fast.require only: a species-less 702 passed them, though the
+        server refuses it at start (require_far_lease). Both use the startup guard now."""
+        stale = types.SimpleNamespace(VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=fast.FAR_LEASE_ABI,
+                                      road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2)
+        with mock.patch.object(fast, "_ef", stale), self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+            self.test_shipped_kernel_meets_server_calls()
+        gate = (Path(fast.__file__).parents[1] / "tools" / "quality_gate.py").read_text(encoding="utf-8")
+        self.assertIn('fast.require_far_lease("quality gate")', gate)
+        self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
+
+    def test_lib_rs_names_species_abi_and_702(self):
+        import re
+        src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
+        self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
+                         ["702"])
+        self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
+                         [str(getattr(fast, "SPECIES_ABI", None))])
 
     def test_require(self):
         saved = fast._ef
@@ -99,6 +140,7 @@ class FastTest(unittest.TestCase):
         js = veg.JsonRows(fast._ef.veg_rows_json(*(np.ascontiguousarray(c, np.int64 if i == 0 else np.float64)
                                                    for i, c in enumerate(cols))))
         js.n = n
+        js.nz = veg._nz_used(cols[0])           # (as _tile_rows: the New Zealand groups its rows use name the header)
         with tempfile.TemporaryDirectory() as tmp:
             a = veg.write_tile(tmp, "/v", 1, 0, 0, rows)
             with open(os.path.join(tmp, "veg_1_0_0.json")) as fh:

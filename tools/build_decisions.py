@@ -149,7 +149,7 @@ def _worker(args):
     import roadz
     earthd.raise_open_files()
     # (a terrain block process's settings: roads, grading, measured widths, surface, airports, sea, gas stations)
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     rec = open(out_jsonl, "a")
     orig_store = plancache.PlanCache.store
     orig_facts = roads._facts_store
@@ -250,7 +250,7 @@ def _ways_worker(args):
     import earthd
     import mapcells
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     md = bw._s.md
     start = wait_weekly(md)
     if start is None:
@@ -507,6 +507,11 @@ def main():
     fast.require(decisions.NATIVE, "decision archives")
     seed = read_seed(a.key)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     # (what earthd's main process does before its workers start, where it changes plans: the airports' runways
     # graded from its copy of OurAirports; the DEM packs' release from the switch file)
     import airports

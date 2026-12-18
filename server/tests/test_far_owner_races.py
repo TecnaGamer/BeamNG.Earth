@@ -1370,12 +1370,14 @@ class LeaseInterface(unittest.TestCase):
 
     def test_require_far_lease_wants_the_named_interface(self):
         def ef(**kw):
+            kw.setdefault("SPECIES_ABI", 1)     # (species.rs' interface, checked by the same guard: tq1545 slice B)
             return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
         m = fast.MIN_VERSION    # (698 after the friday merge's renumber: a 696 / 697 module is refused now)
         for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),
                            (ef(VERSION=m), False), (ef(VERSION=900), False),             # (a higher number alone)
                            (ef(VERSION=m, FAR_LEASE_ABI=2), False), (ef(VERSION=m - 1, FAR_LEASE_ABI=1), False),
                            (ef(VERSION=696, FAR_LEASE_ABI=1), m <= 696),
+                           (ef(VERSION=m, FAR_LEASE_ABI=1, SPECIES_ABI=None), False),       # (702 without species)
                            (None, False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
