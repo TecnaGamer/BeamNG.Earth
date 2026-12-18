@@ -384,7 +384,10 @@ class Build:
         parts = {"format": FORMAT, "code": _code_id(), "plans": _plans_format(), "versions": _versions(self.md),
                  "settings": self.setting, "env": env_key(),
                  "frame": (repr(float(f.lat0)), repr(float(f.lon0)), repr(float(getattr(f, "h0", 0.0)))),
-                 "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK))}
+                 "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK)),
+                 # (tq557 iso-F: a block holds plan output (graded ground, holes) a release before may have made from
+                 # the decision archive's answers; its chunks and the place's note too: none of them read again)
+                 "iso": revisit.ISO_EPOCH}
         if hasattr(self, "parts"):      # (the end of a build: what changed, for the log)
             self.why = [n if n != "env" else f"env {sorted(set(self.parts[n]) ^ set(v))}"
                         for n, v in parts.items() if self.parts.get(n) != v]

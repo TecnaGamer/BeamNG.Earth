@@ -698,10 +698,17 @@ class CellKeyTest(unittest.TestCase):
                       '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                       '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
     BASE_446_FOLDER = "1236904cf25d2336956796cf"
+    # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
+    # before may have masked a cell with the decision archive's road answers under the identity above).
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"iso":1,"layers":{"roads":10},'
+                  '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                  '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    ISO1_FOLDER = "b25f73a3a94b4604f5ee5300"
 
-    def test_default_identity_is_db446ba51s(self):
+    def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
-        bytes, folder and path are db446ba51's (the hard-coded baseline above)."""
+        bytes, folder and path are db446ba51's (the hard-coded baseline above) with tq557 iso-F's salt; a cell kept
+        in db446ba51's folder is not read (built again), and stays on disk."""
         import json
         from unittest import mock
         import revisit
@@ -711,10 +718,26 @@ class CellKeyTest(unittest.TestCase):
             revisit._switches.clear()
             v = veg.Vegetation(self.md(), self.tmp.name)
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
-            self.assertEqual(text, self.BASE_446_IDENT)
-            self.assertEqual(v._folder(), self.BASE_446_FOLDER)
+            self.assertEqual(text, self.ISO1_IDENT)
+            self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
+            self.assertEqual(v._folder(), self.ISO1_FOLDER)
             self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
-                                                                 self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
+                                                                 self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
+            old = os.path.join(self.tmp.name, "vegetation", "v35", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            built = []
+
+            def build(x, y):
+                built.append((x, y))
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            v._load(KEY.x, KEY.y)
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            os.replace(v._path(KEY.x, KEY.y), old)          # (a cell where db446ba51 .. e65e78b81 kept it)
+            again = veg.Vegetation(self.md(), self.tmp.name)
+            again._build = build
+            again._load(KEY.x, KEY.y)
+            self.assertEqual(len(built), 2, "the cell of before not read: built again")
+            self.assertTrue(os.path.exists(old), "nothing deleted")
         revisit._switches.clear()
 
     def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):

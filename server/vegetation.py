@@ -631,6 +631,9 @@ class Vegetation:
         ns = revisit.namespace()
         if ns:
             ident["ns"] = list(ns)
+        # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
+        # never read again, whatever the namespace)
+        ident["iso"] = revisit.ISO_EPOCH
         return ident
 
     def _folder(self):

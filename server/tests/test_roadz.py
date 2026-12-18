@@ -265,8 +265,9 @@ class PartsTest(unittest.TestCase):
 
     def _parts(self, d, key, name="USGS_X"):
         import glob
+        # (the salt's folder inside the cell's: tq557 iso-F; the cell's whole file removes them all)
         return sorted(glob.glob(os.path.join(d, "roadz", f"v{roadz.VERSION}", "eptparts", str(key).replace("/", "_"),
-                                             name, "*", "*.npz")))
+                                             "iso1", name, "*", "*.npz")))
 
     def test_a_node_another_process_reads_is_waited_for(self):
         """The main process's warm and a block process read the same cell: a node the other one has claimed (its
@@ -858,7 +859,8 @@ class ArchiveNamespaceTest(unittest.TestCase):
             rz = roadz.RoadZ(self.tmp, None)
             src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
             self.assertEqual(rz._path("lidar", self.key),
-                             os.path.join(rz.lidar_root(), src, "14", "1", "2.npz"), "namespace (): as before")
+                             os.path.join(rz.lidar_root(), "iso1", src, "14", "1", "2.npz"),
+                             "namespace (): as before under the salt's folder (tq557 iso-F)")
             for s in ("hk", "ign", "nvdb"):
                 p = rz._path(s, self.key)
                 with self.ns(("dec", 1)):
@@ -870,6 +872,38 @@ class ArchiveNamespaceTest(unittest.TestCase):
         self.assertEqual(len({on, seen, rz._path("lidar", self.key)}), 3)
         self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(on)))), src,
                          "the source's folder name kept (CIP's roadz_files reads it)")
+
+    def test_files_of_before_the_salt_not_read(self):
+        """tq557 iso-F (Codex r7 P1-2): a cell's lidar answer where e65e78b81 kept it (namespace (): <dem>/<src>/...,
+        no salt folder) is never read: measured again; the file stays."""
+        src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
+        with self.ns(()):
+            rz = self.provider("old")
+            rz.lines("lidar", self.key)
+            old = os.path.join(rz.lidar_root(), src, "14", "1", "2.npz")
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            new = rz._path("lidar", self.key)
+            self.assertNotEqual(new, old)
+            for ext in ("", ".gaps.json"):
+                if os.path.exists(new + ext):
+                    os.replace(new + ext, old + ext)
+            got = self.provider("new").lines("lidar", self.key)
+        self.assertEqual([g[0] for g in got.gaps], ["new"], "measured again")
+        self.assertEqual(self.built, ["old", "new"])
+        self.assertTrue(os.path.exists(old), "nothing deleted")
+
+    def test_session_decisions_of_before_the_salt_not_read(self):
+        """tq557 iso-F (Codex designF P2-1): a session's elevated-stretch answer where e65e78b81 kept it (the same
+        session id, <src>_<z>_<x>_<y>.json) is never taken: this session decides its own."""
+        import xproc
+        rz = roadz.RoadZ(self.tmp, None)
+        new = rz._decision("lidar", self.key)
+        self.assertTrue(new.endswith("lidar_14_1_2.iso1.json"), new)
+        old = os.path.join(os.path.dirname(new), "lidar_14_1_2.json")
+        xproc.decide(old, {"gaps": [["old", [0.0, 0.0], [1.0, 1.0]]]})
+        self.assertIs(rz._committed("lidar", self.key), ..., "nothing decided this epoch")
+        self.assertEqual(rz._decide(self.key, [("new", (0.0, 0.0), (1.0, 1.0))]), [("new", (0.0, 0.0), (1.0, 1.0))])
+        self.assertTrue(os.path.exists(old), "nothing deleted")
 
     def test_archive_on_and_off_never_read_each_other(self):
         for ns, tag in ((("dec", 1), "on"), ((), "off"), (("dec", 1), "on"), ((), "off")):
@@ -893,10 +927,12 @@ class ArchiveNamespaceTest(unittest.TestCase):
             with self.ns(()):
                 rz = roadz.RoadZ(self.tmp, None)
                 plain = rz._path("lidar", self.key)
-                self.assertEqual(plain, os.path.join(rz.lidar_root(), src, "14", "1", "2.npz"), "() as db446ba51")
+                self.assertEqual(plain, os.path.join(rz.lidar_root(), "iso1", src, "14", "1", "2.npz"),
+                                 "() as db446ba51, under the salt's folder (tq557 iso-F)")
             with self.ns(seen):
                 p = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
-                self.assertEqual(p, os.path.join(rz.lidar_root(), "ns-decseen-%d" % seen[1], src, "14", "1", "2.npz"))
+                self.assertEqual(p, os.path.join(rz.lidar_root(), "iso1", "ns-decseen-%d" % seen[1], src, "14", "1",
+                                                 "2.npz"))
             self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p)))), src)
             for ns, tag in ((seen, "seen"), ((), "off"), (on, "on"), (seen, "seen"), ((), "off"), (on, "on")):
                 with self.subTest(ns=ns), self.ns(ns):

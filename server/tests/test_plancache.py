@@ -196,6 +196,22 @@ class PlanCacheTest(unittest.TestCase):
         self.assertEqual(plancache.prune(root), 1)
         self.assertEqual(os.listdir(root), ["new"], "a run still writing (its newest folder) is kept")
 
+    def test_prune_sees_the_salted_signature_folder(self):
+        """tq557 iso-F (Codex designF P2-4): a run's cells under r10/iso1/<sig> (frames_dir): a run writing only there
+        is kept."""
+        root = os.path.join(self.dir, "plans")
+        for run in ("old", "new"):
+            os.makedirs(plancache.PlanCache(os.path.join(root, run), "sig").dir)
+        old = time.time() - plancache.KEEP_S - 60
+        for run in ("old", "new"):
+            subs = ["", plancache.FRAMES, os.path.join(plancache.FRAMES, "iso1")]
+            if run == "old":
+                subs.append(os.path.join(plancache.FRAMES, "iso1", "sig"))
+            for sub in subs:
+                os.utime(os.path.join(root, run, sub), (old, old))
+        self.assertEqual(plancache.prune(root), 1)
+        self.assertEqual(os.listdir(root), ["new"], "its signature folder written lately: kept")
+
 
 class ShortStatusRaceTest(unittest.TestCase):
     """(tq431) A cell's plans made short of something are replaced in the run's folder by complete ones (a late try):

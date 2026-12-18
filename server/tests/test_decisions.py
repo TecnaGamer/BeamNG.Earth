@@ -383,7 +383,7 @@ class SharedPlansTest(unittest.TestCase):
         """The builder's run: (heights, {cell: {key: (npz bytes, True)}}) from its run folder."""
         cache = os.path.join(self.dir, "builder")
         z = self.grader(cache, VersionedMD(self.f)).apply(self.la, self.lo, np.zeros(50))
-        run = os.path.join(cache, "plans", "build", plancache.FRAMES)
+        run = plancache.frames_dir(os.path.join(cache, "plans", "build"))     # (r10/iso1: tq557 iso-F)
         items = {}
         for sig in os.listdir(run):
             for n in os.listdir(os.path.join(run, sig)):

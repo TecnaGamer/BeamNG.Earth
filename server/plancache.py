@@ -176,6 +176,13 @@ def plans_format():
 FRAMES = "r10"          # the plans' frames: their planning regions' (geotiles.PLAN_Z), not an anchor's
 
 
+def frames_dir(root):
+    """A run folder's plans of FRAMES: under the revisit salt's folder (tq557 iso-F), so a fixed run name ("helper",
+    "share") never reads the files a release before kept there (possibly made from the decision archive's facts)."""
+    import revisit
+    return os.path.join(root, FRAMES, revisit.ISO_TAG)
+
+
 def for_grader(cache_dir, grader, widths, wet):
     """The PlanCache of a grading.Grader (any anchor's: the plans are its store's, in the planning regions' frames;
     settings that change plans in the signature), or None outside a server run. Complete plans are kept in the revisit
@@ -208,7 +215,7 @@ class PlanCache:
     def __init__(self, root, signature, versions=None):
         """root: the run's folder; versions: the map data's versions the run's plans are of (None: a folder of the
         signature alone), a digest of them in the folder's name (versions_tag)."""
-        self.dir = os.path.join(root, FRAMES, signature if versions is None else
+        self.dir = os.path.join(frames_dir(root), signature if versions is None else
                                 f"{signature}.v{versions_tag(versions)}")
         self.signature = signature
         self._planned_with = {}     # cell key -> the versions when this process began planning it (claim; store)
@@ -822,9 +829,9 @@ class PlanCache:
         xproc.release(self._region_path(tag, home) + ".lock")
 
 
-def _newest(d, depth=2):
-    """The newest mtime of folder d and the folders up to depth levels below it (a run's anchor and signature
-    folders: new cells change only their own folder's time)."""
+def _newest(d, depth=3):
+    """The newest mtime of folder d and the folders up to depth levels below it (a run's frames, salt (frames_dir)
+    and signature folders: new cells change only their own folder's time)."""
     t = os.path.getmtime(d)
     if depth:
         try:

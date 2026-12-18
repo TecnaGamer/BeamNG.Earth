@@ -3678,7 +3678,8 @@ class Server:
         if not run:
             return []
         out = []
-        for p in glob.glob(os.path.join(self.cache_dir, "plans", run, plancachemod.FRAMES, "*", "*.npz.short")):
+        for p in glob.glob(os.path.join(plancachemod.frames_dir(os.path.join(self.cache_dir, "plans", run)), "*",
+                                       "*.npz.short")):
             try:
                 z, x, y = (int(v) for v in os.path.basename(p)[:-len(".npz.short")].split("_"))
             except ValueError:

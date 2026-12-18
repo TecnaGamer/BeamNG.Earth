@@ -810,7 +810,8 @@ class KeysTest(unittest.TestCase):
         self.assertEqual(revisit.switches_key(), empty)
         self.assertEqual(revisit.plans_switches_key(), empty, "the same hash of the same (no) variables")
         for kind in ("plans", "cellfacts", "otherkind"):
-            self.assertEqual(revisit.format_marker(kind, 7), f"fmt:{kind}:7:{empty}", "the marker as before")
+            self.assertEqual(revisit.format_marker(kind, 7), f"fmt:{kind}:7:{empty}:iso1",
+                             "the marker as before, salted (tq557 iso-F)")
         self.assertEqual(decisions.vkey_doc(dict(self.VERSIONS))["switches"], empty)
         old = hashlib.sha1(f"BNE_BRIDGE_PROFILE={roads.bridge_profile_mode()}".encode()).hexdigest()[:16]
         self.assertEqual(bakepack.switches(), old, "the packs' and BeamMP shares' switches as before")
@@ -820,7 +821,7 @@ class KeysTest(unittest.TestCase):
             h = hashlib.sha1(b"BNE_BUMPS=1BNE_DEM_ZOOM=13").hexdigest()[:16]
             self.assertEqual(revisit.switches_key(), h)
             self.assertEqual(revisit.plans_switches_key(), h)
-            self.assertEqual(revisit.format_marker("plans", 7), f"fmt:plans:7:{h}")
+            self.assertEqual(revisit.format_marker("plans", 7), f"fmt:plans:7:{h}:iso1")
 
     def test_only_neutral_switches_keep_the_plans_keys(self):
         base = self.keys({})

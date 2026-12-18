@@ -269,14 +269,23 @@ def _fresh_ns():
 
 class NamespaceKeyTest(unittest.TestCase):
     """tq557 D3 S7 (T2): with the decision archive off on a cache that never had it on, every key is the one of before
-    (goldens taken on db446ba51 with the code key and switches fixed); with it on, or on a cache that had it on, the
-    keys are other ones."""
-    GOLDEN = {
+    (goldens taken on db446ba51 with the code key and switches fixed) but for tq557 iso-F's salt (PRE_ISO: those
+    goldens, never today's); with it on, or on a cache that had it on, the keys are other ones."""
+    # db446ba51 .. e65e78b81's keys (before tq557 iso-F's salt): never one of today's
+    PRE_ISO = {
         ("key", "cellfacts", "a", (1, 2)): "cec3c5d845c089674f86c3d40737534b254e6098",
         ("key", "roads", 1.5, 2.5, "x"): "b45f1aef8fc9b36a1e14226988b9cb2b580e10ae",
         ("format_key", "cellfacts", 35, "specs", ("14/1/2", "roads", "{}"), (True, False)):
             "172f385cc4ac43c9960a49004d3c8c6d18a29612",
         ("format_key", "plans", 7, "sig", (14, 1, 2)): "0e17b453a366199ddf29362dbfa8d0361bd5f0dd",
+    }
+    # tq557 iso-F (revisit.ISO_EPOCH 1): the archive-off keys of a cache that never had it on, salted
+    GOLDEN = {
+        ("key", "cellfacts", "a", (1, 2)): "e3c4c1a44b963402ca7c5a4d49abd3cf7a3103a0",
+        ("key", "roads", 1.5, 2.5, "x"): "022f4fff58d84ea7527be8259d42e517cfb518c6",
+        ("format_key", "cellfacts", 35, "specs", ("14/1/2", "roads", "{}"), (True, False)):
+            "173b117dab32c3a336abde1fa9ad8453ccbde2f8",
+        ("format_key", "plans", 7, "sig", (14, 1, 2)): "3ea8364dcaf2224723d6643a1f3cde6e102337ab",
     }
 
     def setUp(self):
@@ -299,7 +308,8 @@ class NamespaceKeyTest(unittest.TestCase):
         return {g: getattr(revisit, g[0])(*g[1:]) for g in self.GOLDEN}
 
     def test_namespace_off_keys_golden(self):
-        self.assertEqual(self.keys(), self.GOLDEN, "archive off, never on: the keys of before")
+        self.assertEqual(self.keys(), self.GOLDEN, "archive off, never on: the keys of before, salted (iso-F)")
+        self.assertTrue(all(self.GOLDEN[g] != self.PRE_ISO[g] for g in self.GOLDEN), "no key of before the salt")
         os.environ["BNGE_DECISIONS"] = "on"
         _fresh_ns()
         on = self.keys()

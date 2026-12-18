@@ -87,8 +87,10 @@ def plans_code(expect):
     plugin matches its packs' meta by it): the plugin needs no change. Players of a release before this one have
     another code: their plans and ours are never mixed (as with any expect change)."""
     import revisit
-    return hashlib.sha1(json.dumps({"expect": expect, "share_epoch": revisit.DEC_EPOCH}, sort_keys=True,
-                                   default=str).encode()).hexdigest()[:16]
+    # (tq557 iso-F: and the salt's: a release before uploaded plans made under the ordinary keys from the archive's
+    # answers (v1.11.4-beta on); sharing restarts with this release, a helper of a release before shares with none)
+    return hashlib.sha1(json.dumps({"expect": expect, "share_epoch": revisit.DEC_EPOCH, "iso": revisit.ISO_EPOCH},
+                                   sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def out_dir(cache_dir, ns):

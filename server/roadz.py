@@ -901,21 +901,29 @@ class RoadZ:
         # (fitted on the live endpoint's heights: kept apart, and per start, dem.provenance_id)
         return os.path.join(self.dir, dem.provenance_id())
 
+    def lidar_files(self):
+        """The folder of the lidar sources' answer files (their source folders under it), or None: lidar_root's."""
+        root = self.lidar_root()
+        if not root:
+            return None
+        # (measured along the roads' bridge ranges and widths, the decision archive's answers among them with it on:
+        # kept under the revisit namespace, a folder past the DEM's, so an archive-on run's cell is never read by an
+        # archive-off run nor the other way. The source's folder name stays the last but two (_cip_fill reads it).
+        # tq557 iso-A, Codex r4 P1-2. tq557 iso-F: a release before kept answers measured along the archive's bridge
+        # ranges under () too: every namespace's files under the salt's folder (revisit.ISO_TAG), never read again)
+        import revisit
+        root = os.path.join(root, revisit.ISO_TAG)
+        ns = revisit.namespace()
+        if ns:
+            root = os.path.join(root, "ns-" + "-".join(str(v) for v in ns))
+        return root
+
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
         "lidar" source) are kept under their build's folder (dedom.identity). Lidar measurements also include the
         elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
-        root = self.lidar_root() if src == "lidar" else self.dir
-        if src == "lidar" and root:
-            # (measured along the roads' bridge ranges and widths, the decision archive's answers among them with it
-            # on: kept under the revisit namespace, a folder past the DEM's, so an archive-on run's cell is never read
-            # by an archive-off run nor the other way; namespace (): the path of before. The source's folder name
-            # stays the last but two (_cip_fill reads it). tq557 iso-A, Codex r4 P1-2)
-            import revisit
-            ns = revisit.namespace()
-            if ns:
-                root = os.path.join(root, "ns-" + "-".join(str(v) for v in ns))
+        root = self.lidar_files() if src == "lidar" else self.dir
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:
@@ -1715,7 +1723,11 @@ class RoadZ:
         if self.dir and key is not None:
             import hashlib
             h = hashlib.sha1(np.round(np.asarray(boxes, np.float64), 1).tobytes()).hexdigest()[:16]
-            part_dir = os.path.join(self.dir, "eptparts", str(key).replace("/", "_"), name.replace("/", "_"), h)
+            import revisit
+            # (tq557 iso-F: the points a release before kept were filtered by its boxes (the archive's bridge ranges
+            # among them): under the salt's folder inside the cell's, which the cell's whole file still removes)
+            part_dir = os.path.join(self.dir, "eptparts", str(key).replace("/", "_"), revisit.ISO_TAG,
+                                    name.replace("/", "_"), h)
 
         final = self._path("lidar", key) if key is not None else None
         if final and os.path.exists(final):
@@ -1993,7 +2005,10 @@ class RoadZ:
 
     def _decision(self, src, key):
         d = self._session_dir()
-        return os.path.join(d, f"{src}_{key.z}_{key.x}_{key.y}.json") if d else None
+        # (tq557 iso-F: the salt in the name, so a session id a release before used (an inherited BNGE_ROADZ_SESSION /
+        # run id) never gives its elevated-stretch answers)
+        import revisit
+        return os.path.join(d, f"{src}_{key.z}_{key.x}_{key.y}.{revisit.ISO_TAG}.json") if d else None
 
     def _decide(self, key, gaps, src="lidar"):
         """This session's decision for cell key's source src: gaps (a list, or None: the rule) unless a process decided

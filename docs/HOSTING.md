@@ -623,6 +623,14 @@ namespace to its workers as `BNGE_DEC_NS`, and its value `off` keys the terrain 
 (`blockcache._ENV_UNSET_AT`). `BNGE_DEC_STATS=1` logs the archive's counters (eligible, hits, misses by reason) at each
 process's exit; the builder's client check prints `island: n of m facts items`, the ceiling of the hit rate.
 
+**One-time re-plan (tq557 iso-F).** Releases from v1.11.4-beta kept what they made from archive answers under the
+ordinary keys, so one salt, `revisit.ISO_EPOCH` (folder / tag `iso<n>`), moves every store that may hold such a
+product: the revisit keys (format markers end in `:iso<n>`), stale generations, terrain blocks and place notes,
+vegetation cells, RoadZ lidar files (`<dem>/iso<n>/...`), session gap decisions and partial EPT reads, run-local plans
+(`plans/<run>/r10/iso<n>/`) and the BeamMP sharing code (`mpshare.plans_code`). Every player re-plans once; nothing
+is deleted. A BeamMP server running the share helper (`server/sharehelper.py`) must run the same release's helper as
+its players, or its stored plans match no one. Bumping `ISO_EPOCH` is another one-time re-plan for everyone.
+
 **Layout** (under `BNGE_DECISIONS_URL`, by default `https://tiles.tgforever.net/dec`):
 
 ```
