@@ -291,6 +291,25 @@ def fill_up(network, samples, t):
                     lo, hi = min(j, k), max(j, k)
                     tp[lo:hi + 1] = np.maximum(tp[lo:hi + 1], tp[k])
 
+def landings(network, samples, grade, glim):
+    """grade and glim (N,) held to CAR_PARK_LANDING_GRADE in place over the first CAR_PARK_LANDING_M from the street of a
+    car park's entrance ramp (the street ends of its Member.ramp, roads.car_park_ramp): the Austrian OIB-RL 2.2's "at most
+    5 % over the first 5 m", a segment whose first sample is there held to it whole (invariant 10, #723)."""
+    last = np.zeros(len(samples), bool)
+    for p in range(len(network.paths)):
+        sl = samples.of(p)
+        last[sl.stop - 1:sl.stop] = True
+    for k, m in enumerate(network.members):
+        ends = getattr(m, "ramp", None)
+        if not ends:
+            continue
+        sel = samples.member == k
+        for x, y in ends:
+            near = sel & (np.hypot(samples.xy[:, 0] - x, samples.xy[:, 1] - y) <= _gsh.CAR_PARK_LANDING_M)
+            grade[near] = np.minimum(grade[near], _gsh.CAR_PARK_LANDING_GRADE)
+            glim[near & ~last] = np.minimum(glim[near & ~last], _gsh.CAR_PARK_LANDING_GRADE)
+
+
 def lay(network, samples, ground, shore=None):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
     bool: the samples by the sea (region.shore; None: none)."""
@@ -322,6 +341,7 @@ def lay(network, samples, ground, shore=None):
         # (the class's grade of a segment across a joint of two members, the joint inside it: the steeper of either; its
         # terrain's own, where the road is on land, is read off the fitted curve tau, solve._grade_limit)
         glim[sl.start:sl.stop - 1] = np.maximum(grade[sl][:-1], grade[sl][1:])
+    landings(network, samples, grade, glim)
     # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
     keep, free = yields(network, samples, grade, R)
     keep &= np.isin(kind[samples.member], EARTH_KINDS)

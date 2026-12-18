@@ -696,6 +696,17 @@ class MapData:
         import roads
         return roads.car_park_rings(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"))
 
+    def _car_park_areas(self, key):
+        """roads.car_park_rings of cell key's infrastructure with the underground car parks too: where a road's tunnel or
+        bridge enters a car park (roads.car_park_ramps)."""
+        import roads
+        return roads.car_park_rings(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"), underground=True)
+
+    def _car_park_entrances(self, key):
+        """roads.car_park_entrances of cell key's infrastructure: where a car park's ramp begins."""
+        import roads
+        return roads.car_park_entrances(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"))
+
     def _drive(self, key, layer, feats):
         """The roads layer's road segments with the drive shards' way tags (drivetags.join: tracktype, ford, a way's
         traffic_calming), once per build of them; only with a switch that reads them (drivefeat.SHARDS). Joined after
@@ -2095,6 +2106,9 @@ class MapData:
                     # (the cell's car parks with storeys, read when a height limit is first asked of the roads:
                     # roads.height_limit_lines, the storey's headroom of the roads inside them)
                     f.__dict__["_car_parks"] = functools.partial(self._car_parks, key)
+                    # (and its entrances and the car parks they lead into, the ramps' own: roads.car_park_ramps)
+                    f.__dict__["_car_park_areas"] = functools.partial(self._car_park_areas, key)
+                    f.__dict__["_car_park_entrances"] = functools.partial(self._car_park_entrances, key)
                 v = self.versions()
                 if v0 is not None and _joins(v) != _joins(v0):
                     # (a join build changed since its reader's snapshot: stamped with the generation it was made for,
