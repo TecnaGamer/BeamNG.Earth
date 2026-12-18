@@ -161,16 +161,48 @@ def check_env(cache):
 TAG_SOURCES = ("rail_tags", "lane_tags", "station_tags")    # (the map data's weekly tag datasets with a Manifest)
 
 
+def _dedecks_manifest():
+    """Germany's measured decks' manifest while roadz uses them (roadz.ON and DE_ON), else None. Drift with
+    dedom.LOCAL_ENV set: a local folder is no published build a player reads."""
+    import roadz
+    if not (roadz.ON and roadz.DE_ON):
+        return None
+    import dedom
+    if os.environ.get(dedom.LOCAL_ENV):
+        raise Drift(f"{dedom.LOCAL_ENV} is set: the German decks would be a local folder's, not a published build")
+    return dedom.manifest()
+
+
 def decide_weekly(md):
-    """{ident: build or None} of the map data's weekly tag datasets, each one's own manifest decided for the run
-    (Manifest.build(): under a CIP pin version() answers the pin and leaves the manifest undecided, so the pin set
-    lacked it and a worker's weekly fallback read no data)."""
+    """{ident: build or None} of every weekly manifest the run reads, each one's own manifest decided for the run
+    and required in the pins (Codex impl r1/r2 P2-A): the tag datasets' (Manifest.build(): under a CIP pin version()
+    answers the pin and leaves the manifest undecided), the OSM road tag shards' (required: Drift without them) and
+    the German decks' while on. pagesdata.session_entries skips an entry it cannot read, so a build answered is no
+    proof its body was captured: make_pins drifts on a required ident without one."""
+    mans = [getattr(getattr(md, name, None), "manifest", None) for name in TAG_SOURCES]
+    shards = md._osm_shards()
+    osm = getattr(getattr(shards, "pages", None), "manifest", None)
+    if osm is None:
+        raise Drift("the OSM road tag shards have no manifest (off or no fetcher): the release joins their build")
+    mans += [osm, _dedecks_manifest()]
     out = {}
-    for name in TAG_SOURCES:
-        m = getattr(getattr(md, name, None), "manifest", None)
+    for m in mans:
         if m is not None:
             out[m.ident()] = m.build()
     return out
+
+
+def check_effective(cfg, vers):
+    """The Overture release the map data reads (versions()' "overture") and the DEM release mtrelease took (an
+    invalid one falls back to the app's pin: MT_CDN_RELEASE None) are the config's. Drift otherwise."""
+    import mtrelease
+    got = vers.get("overture") if isinstance(vers, dict) else None
+    if got != cfg["overture"]:
+        raise Drift(f"the map data reads Overture {got!r}, the config says {cfg['overture']!r}")
+    rel = cfg["dem_release"].strip()
+    want = None if rel.lower() in ("", "off", "0", "none") else rel
+    if mtrelease.MT_CDN_RELEASE != want:
+        raise Drift(f"the DEM release in use is {mtrelease.MT_CDN_RELEASE!r}, the config says {cfg['dem_release']!r}")
 
 
 def cip_seen(md):
@@ -1028,6 +1060,7 @@ def cmd_pins(a):
     required = decide_weekly(md)                        # (each weekly manifest itself, not the CIP pin's answer)
     entries = pagesdata.session_entries(a.cache)
     vers = md.versions()
+    check_effective(cfg, vers)
     vk = decisions.vkey(vers)
     if not vk or vk[0] != cfg["expect_vkey"]:
         raise Drift(f"the vkey is {vk[0] if vk else None}, the config expects {cfg['expect_vkey']}")
@@ -1651,6 +1684,14 @@ def client_check(run, gen, store_dir, sources=None):
             d = json.loads(fh.read())
         own = {k for ks in d.get("keys", {}).values() for k in ks if not k.startswith("w/")}
         taken = taken_all[j["job_id"]]
+        # (Codex impl r2 P3: distinct keys, as many as assemble counted for the job in gen.json: a shortened list
+        # (its sha256 rewritten in gen.json too) cannot pass with fewer keys checked)
+        cj = ((gj.get("counts") or {}).get("jobs") or {}).get(j["job_id"])
+        if not isinstance(taken, list) or not all(isinstance(k, str) for k in taken) or len(set(taken)) != len(taken):
+            raise JobFailed(f"job {j['job_id']}: its taken keys are not a list of distinct keys")
+        if not isinstance(cj, dict) or cj.get("taken") != len(taken):
+            raise JobFailed(f"job {j['job_id']}: {len(taken)} taken keys listed, gen.json counts "
+                            f"{cj.get('taken') if isinstance(cj, dict) else None}")
         n = 0
         for k in taken:                 # (exactly the keys assemble says this job got in: each one there, checked)
             if k not in own:
@@ -1675,12 +1716,15 @@ def check_frozen(run, cfg):
     """Before assembly (Codex impl r1 P2-A): the inventory was made under the run's pins, and the CIP they recorded
     is the config's; every job is then held to the
     inventory's fingerprint (load_job) and its workers were held to the pins' CIP identity (_check_workers). Drift
-    otherwise."""
+    otherwise. The fingerprint is recomputed from the semantic pins (Codex impl r2 P2-A), whose Overture and DEM
+    releases are the config's. Returns pins.json."""
     pins = _load_json(os.path.join(run, "pins.json"), "pins")
     inv = _load_json(os.path.join(run, "inventory.json"), "inventory")
     sem = pins.get("semantic") if isinstance(pins, dict) else None
     if not isinstance(sem, dict) or not pins.get("fingerprint"):
         raise Drift("pins.json: no semantic pins or no fingerprint")
+    if hashlib.sha256(canonical(sem)).hexdigest() != pins["fingerprint"]:
+        raise Drift("pins.json: its fingerprint is not its semantic pins' sha256")
     if inv.get("fingerprint") != pins["fingerprint"]:
         raise Drift("the inventory's fingerprint is not the pins'")
     cip, want = sem.get("cip") or {}, cfg["cip"]
@@ -1688,6 +1732,10 @@ def check_frozen(run, cfg):
         raise Drift(f"the pins' CIP {cip} is not the config's {want}")
     if want["mode"] == "on" and not isinstance(cip.get("data_builds"), dict):
         raise Drift("the pins hold no CIP data builds")
+    dem = sem.get("dem")
+    if sem.get("overture") != cfg["overture"] or not isinstance(dem, dict) or dem.get("release") != cfg["dem_release"]:
+        raise Drift(f"the pins' Overture {sem.get('overture')!r} / DEM {dem!r} are not the config's")
+    return pins
 
 
 def cmd_assemble(a):
@@ -1695,7 +1743,7 @@ def cmd_assemble(a):
     6. run.py picks the parent and takes the lock."""
     cfg = check_config(_load_json(os.path.join(a.run, "config.json"), "config"))
     release_env(cfg)
-    check_frozen(a.run, cfg)
+    verify_pins(check_frozen(a.run, cfg), a.cache)     # (the seeded session still there before a generation is made)
     parent = None if a.parent == "none" else a.parent
     accept = None if a.accept == "none" else a.accept
     gen = assemble(a.run, parent, a.gens, accept, read_seed(a.key))
@@ -1709,13 +1757,23 @@ def cmd_client_check(a):
     import uuid
     run = a.run
     cfg = check_config(_load_json(os.path.join(run, "config.json"), "config"))
-    pins = _load_json(os.path.join(run, "pins.json"), "pins")
     release_env(cfg)
+    pins = check_frozen(run, cfg)
     verify_pins(pins, a.cache)
     import decisions
     md = _md(a.cache)                   # (held: decisions keeps only a weak reference to the map data)
     if wait_weekly(md) is None:
         raise Drift("the weekly datasets' manifests could not be had")
+    # (Codex impl r2 P2-A: the reader, weekly builds and releases this check reads are the frozen ones, so a CIP-on
+    # check never goes on through the weekly data alone)
+    sem = pins["semantic"]
+    cip_now = check_cip(cfg["cip"], md)
+    if cip_now != sem["cip"]:
+        raise Drift(f"the CIP identity {cip_now} is not the pinned {sem['cip']}")
+    vers = md.versions()
+    if not _same(weekly_of(vers), sem.get("weekly_expect")):
+        raise Drift(f"the weekly builds {weekly_of(vers)} are not the pinned {sem.get('weekly_expect')}")
+    check_effective(cfg, vers)
     got = client_check(run, a.gen, os.path.join(run, "tmp", f"client-check.{uuid.uuid4().hex}"),
                        sources=decisions.weekly_of(md))
     record_check(a.gen, got)
@@ -1751,6 +1809,7 @@ def main(argv=None):
     c.add_argument("--gens", required=True, help="the generations' root (<gens>/<vkey>/<gen_id>)")
     c.add_argument("--accept", required=True, help="the reviewed findings' JSON, or none")
     c.add_argument("--key", required=True, help="the signing key's 32-byte seed (hex) file")
+    c.add_argument("--cache", required=True, help="the builder's own cache folder (the pinned session checked)")
     c = sub.add_parser("client-check")
     c.add_argument("--run", required=True)
     c.add_argument("--gen", required=True, help="the generation's folder")

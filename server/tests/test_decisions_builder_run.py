@@ -148,16 +148,16 @@ class FakeTool:
         if cmd == "pins":
             sess = os.path.join(self.t.dir, "session")
             os.makedirs(sess, exist_ok=True)
-            bd.write_atomic(os.path.join(o["--run"], "pins.json"),
-                            bd.canonical({"session": sess, "semantic": {"cip": self.cip_of(o["--run"])},
-                                          "fingerprint": "f" * 64}))
+            cfg = json.loads(Path(o["--run"], "config.json").read_text())
+            bd.write_atomic(os.path.join(o["--run"], "pins.json"), bd.canonical(self.t.pins_doc(cfg, sess)))
             return 0, ""
         if cmd == "expand":
             run = o["--run"]
             lines = Path(run, "places.txt").read_text().splitlines()
             inv = {"run_id": os.path.basename(run), "created": "2026-12-17T00:00:00Z", "commit": o.get("--commit"),
                    "native": R.native(), "expect_vkey": self.t.vk, "base_manifest_sha256": o.get("--base"),
-                   "fingerprint": "f" * 64, "jobs": bd.expand(lines, 6.0)}
+                   "fingerprint": json.loads(Path(run, "pins.json").read_text())["fingerprint"],
+                   "jobs": bd.expand(lines, 6.0)}
             bd.write_atomic(os.path.join(run, "inventory.json"), bd.canonical(inv))
             return 0, ""
         if cmd == "job":
@@ -173,7 +173,7 @@ class FakeTool:
             job = next(j for j in inv["jobs"] if j["job_id"] == jid)
             os.rmdir(out)
             self.t.make_job(out, jid, hashlib.sha256(bd.canonical(job["cells"])).hexdigest(),
-                            {tuple(c): b"npz" for c in job["cells"]})
+                            {tuple(c): b"npz" for c in job["cells"]}, fp=inv["fingerprint"])
             d = json.loads(Path(out, "job.json").read_text())
             d["attempt"] = os.path.basename(out)
             Path(out, "job.json").write_bytes(bd.canonical(d))
@@ -181,7 +181,8 @@ class FakeTool:
             return 0, ""
         if cmd == "assemble":
             buf = io.StringIO()
-            with mock.patch.object(bd, "release_env"), contextlib.redirect_stdout(buf), \
+            with mock.patch.object(bd, "release_env"), mock.patch.object(bd, "verify_pins"), \
+                    contextlib.redirect_stdout(buf), \
                     contextlib.redirect_stderr(io.StringIO()):
                 rc = bd.main(list(args))
             return rc, buf.getvalue()
@@ -518,6 +519,16 @@ class RunTest(RunBase):
         gj = json.loads(Path(g, "gen.json").read_text())
         self.assertEqual((rec["gen_id"], rec["manifest_sha256"], rec["taken_sha256"]),
                          (gen, gj["manifest_sha256"], gj["taken_sha256"]))
+        # (Codex impl r2 P3: the record's per-job counts are gen.json's counts.jobs[jid].taken; other counts refused)
+        self.assertEqual(rec["checked"], {j: c["taken"] for j, c in gj["counts"]["jobs"].items()})
+        R.checked(g, gj)
+        rp = Path(self.scr, "gen", self.vk, ".checked", gen + ".json")
+        jid = sorted(rec["checked"])[0]
+        for bad in (dict(rec["checked"], **{jid: rec["checked"][jid] - 1}), {}):
+            rp.write_bytes(bd.canonical(dict(rec, checked=bad)))
+            with mock.patch.object(R, "pubkeys", lambda c: [PUB]):
+                self.assertEqual(self.main("publish", "--gen", g, env=CREDS), 5, f"counts {bad}")
+        rp.write_bytes(bd.canonical(rec))
         Path(g, "taken.json").write_bytes(Path(g, "taken.json").read_bytes() + b" ")
         with mock.patch.object(R, "pubkeys", lambda c: [PUB]):
             self.assertEqual(self.main("publish", "--gen", g, env=CREDS), 5, "the record is of other taken keys")
@@ -653,7 +664,7 @@ class PublishBase(RunBase):
         run2 = self.make_run([(self.block, {c: b"B" for c in self.block}, {})], base=self.psha)
         self.gen = self.assemble(run2, parent=self.parent)
         for g in (self.parent, self.gen):       # (client-checked: publish's precondition, P2-B)
-            bd.record_check(g, {j: 1 for j in json.loads(Path(g, "taken.json").read_text())})
+            bd.record_check(g, {j: len(v) for j, v in json.loads(Path(g, "taken.json").read_text()).items()})
         self.gbody = Path(self.gen, "manifest.bngm").read_bytes()
         self.prefix = f"dec/d2/{self.vk}"
         self.mkey = f"{self.prefix}/manifest.bngm"
@@ -994,6 +1005,7 @@ import build_decisions as bd
 
 LANES = ("lanes|https://x/lanes", '{"built":"l1"}')
 RAILS = ("rails|https://x/rails", '{"built":"r1"}')
+OSM = ("osmtags|https://x/osmtags", '{"built":"o1"}')
 
 
 def install():
@@ -1004,11 +1016,25 @@ def install():
     import fast
     import pagesdata
     import test_decisions as td
-    V = dict(td.VERSIONS)
+    V = dict(td.VERSIONS, overture=os.environ["BNGE_OVERTURE_RELEASE"])     # (the release's, as the map data reads)
+
+    class OsmManifest:
+        # (the OSM road tag shards' pagesdata.Manifest: decided in the discovery session, read from the pinned one)
+        def __init__(self, cache):
+            self.cache = cache
+
+        def ident(self):
+            return OSM[0]
+
+        def build(self):
+            if pagesdata.session_pinned(self.cache) is None:
+                pagesdata.session_put(self.cache, OSM[0], OSM[1], "fake-md")
+            return "o1"
 
     class MD:
         def __init__(self, cache):
             self.lane_tags, self.rail_tags = td.FakeShards(td.lane_shard()), None
+            self.osm = type("Shards", (), {"pages": type("Pages", (), {"manifest": OsmManifest(cache)})()})()
             if pagesdata.session_pinned(cache) is None:      # (the discovery session: the weekly manifests decided)
                 for ident, body in (LANES, RAILS):
                     pagesdata.session_put(cache, ident, body, "fake-md")
@@ -1018,6 +1044,9 @@ def install():
 
         def osm_tags_build(self):
             return "o1"
+
+        def _osm_shards(self):
+            return self.osm
 
     def plan_area(cache, cc, procs, out, label, attempt=None, pool_map=None):
         npz = os.path.join(out, "p.npz")
@@ -1045,6 +1074,7 @@ def install():
         return [{"pid": 2, "versions": V, "start": w, "end": w, "cip": {"mode": "off"}}]
 
     bd._md = MD
+    bd._dedecks_manifest = lambda: None
     bd.wait_weekly = lambda md, *a, **k: bd.weekly_of(md.versions())
     bd.plan_area, bd.ways_area = plan_area, ways_area
 
@@ -1076,7 +1106,8 @@ class IntegrationTest(RunBase):
         os.makedirs(os.path.join(src, "tools"))
         Path(src, "tools", "build_decisions.py").write_text(
             SHIM % (str(HERE.parents[2] / "tools"), str(HERE.parents[1]), str(HERE.parent)))
-        cfg = dict(CFG, cip={"mode": "off"}, places_file=self.places, procs=1)
+        # (a DEM release mtrelease takes: the client-check holds the effective one to the config's)
+        cfg = dict(CFG, cip={"mode": "off"}, places_file=self.places, procs=1, dem_release="0.0.13")
         with mock.patch.object(R, "tool", REAL_TOOL), mock.patch.object(R, "SRC", src), \
                 mock.patch.object(R, "commit", bd._commit):
             # (the probe discovers the vkey: a config without expect_vkey prints it, exit 0; a wrong one: 6)

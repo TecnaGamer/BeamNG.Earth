@@ -766,15 +766,22 @@ class PinStepTest(unittest.TestCase):
         os.makedirs(self.run)
         self.cfg = {"overture": "2026-test", "dem_release": "off", "expect_vkey": "vk",
                     "cip": {"mode": "on", "release": "2026-test", "build": "c1"}}
-        self.entries = {"osmtags|https://x/osmtags": '{"built":"o1"}'}
+        self.entries = {}
         self.lanes = _PinManifest("lanes", self.entries, '{"built":"cip-pin"}')
+        self.osm = _PinManifest("osmtags", self.entries, '{"built":"o1"}')
+        self.dedecks = None                         # (roadz's German decks off; a test turns them on)
         self.md = mock.Mock(rail_tags=None, station_tags=None, lane_tags=_PinTags(self.lanes), cip=_PinReader())
         self.md.osm_tags_build.return_value = "o1"
-        self.md.versions.return_value = {"rails": None, "lanes": "cip-pin", "stations": None, "osmtags": "o1"}
+        self.md._osm_shards.return_value = mock.Mock(pages=mock.Mock(manifest=self.osm))
+        self.md.versions.return_value = {"overture": "2026-test", "rails": None, "lanes": "cip-pin",
+                                         "stations": None, "osmtags": "o1"}
         sess = os.path.join(self.dir, "sess")
         os.makedirs(sess)
         Path(sess, pagesdata.PINS_NAME).write_text("{}")
+        import mtrelease
         for p in (mock.patch.object(bd, "release_env"), mock.patch.object(bd, "check_env"),
+                  mock.patch.object(bd, "_dedecks_manifest", lambda: self.dedecks, create=True),
+                  mock.patch.object(mtrelease, "MT_CDN_RELEASE", None),
                   mock.patch.object(bd, "_md", return_value=self.md),
                   mock.patch.object(bd, "wait_weekly", return_value={"lanes": "cip-pin"}),
                   mock.patch.object(bd, "verify_pins"),
@@ -806,6 +813,46 @@ class PinStepTest(unittest.TestCase):
     def test_required_manifest_not_in_the_session_drifts(self):
         self.lanes.build = lambda: "cip-pin"        # (answers, decides nothing in the session)
         with self.assertRaises(bd.Drift):
+            self.pins()
+
+    def test_osm_and_dedecks_manifests_required(self):
+        # (Codex impl r2 P2-A: the OSM road tag shards' and (while on) the German decks' manifests are required pins
+        # like the tag datasets': pagesdata.session_entries skips an unreadable entry, so a build answered without
+        # its body captured must drift, never a pin set without it)
+        pins = self.pins()
+        self.assertGreater(self.osm.asked, 0)
+        self.assertIn(self.osm.ident(), pins["semantic"]["idents"])
+        self.entries.clear()
+        self.osm.build = lambda: "o1"               # (answers, its body not in the session)
+        with self.assertRaises(bd.Drift):
+            self.pins()
+        del self.osm.build
+        self.dedecks = _PinManifest("dedecks", self.entries, '{"built":"d1"}')
+        self.assertIn(self.dedecks.ident(), self.pins()["semantic"]["idents"])
+        self.entries.clear()
+        self.dedecks.build = lambda: "d1"
+        with self.assertRaises(bd.Drift):
+            self.pins()
+
+    def test_no_osm_shard_manifest_drifts(self):
+        self.md._osm_shards.return_value = None
+        with self.assertRaises(bd.Drift):
+            self.pins()
+
+    def test_effective_overture_and_dem_checked(self):
+        # (Codex impl r2 P2-A: the Overture release the map data reads and the DEM release mtrelease took (an
+        # invalid one falls back to the app pin) are the config's)
+        import mtrelease
+        self.md.versions.return_value = dict(self.md.versions.return_value, overture="2025-other")
+        with self.assertRaises(bd.Drift):
+            self.pins()
+        self.md.versions.return_value = dict(self.md.versions.return_value, overture="2026-test")
+        with mock.patch.object(mtrelease, "MT_CDN_RELEASE", "0.0.13"), self.assertRaises(bd.Drift):
+            self.pins()
+        self.cfg["dem_release"] = "0.0.13"
+        with mock.patch.object(mtrelease, "MT_CDN_RELEASE", None), self.assertRaises(bd.Drift):
+            self.pins()
+        with mock.patch.object(mtrelease, "MT_CDN_RELEASE", "0.0.13"):
             self.pins()
 
     def test_cip_on_records_the_readers_data_builds(self):
@@ -1064,6 +1111,17 @@ class AssembleBase(unittest.TestCase):
         self.vk, self.vkb = decisions.vkey(VERSIONS)
         self.vdoc = decisions.vkey_doc(VERSIONS)    # (now: a test may patch the switches later)
         self.n = 0
+        self.fp = self.pins_doc(dict(EnvTest.CFG, expect_vkey=self.vk))["fingerprint"]
+
+    @staticmethod
+    def pins_doc(cfg, session="S"):
+        """pins.json as cmd_pins writes it for a run of cfg (no weekly manifest pinned): its fingerprint the semantic
+        pins' sha256, as check_frozen recomputes it."""
+        cip = cfg["cip"]
+        sem = {"cip": dict(cip, data_builds={}) if cip["mode"] == "on" else {"mode": "off"},
+               "overture": cfg["overture"], "dem": {"release": cfg["dem_release"], "source_id": None},
+               "weekly_expect": bd.weekly_of(VERSIONS), "expect_vkey": cfg.get("expect_vkey")}
+        return bd.make_pins(session, {}, sem)
 
     def make_run(self, jobs, base=None):
         """A run folder with committed jobs: jobs [(cells, {cell: plan bytes or None (not made)}, opts)]."""
@@ -1079,14 +1137,12 @@ class AssembleBase(unittest.TestCase):
             inv_jobs.append({"job_id": jid, "name": f"j{i}", "cells": cells})
             self.make_job(os.path.join(run, "jobs", jid), jid, h, plans, **opts)
         inv = {"run_id": f"run{self.n}", "created": "2026-12-17T00:00:00Z", "commit": "c" * 40, "native": 703,
-               "expect_vkey": self.vk, "base_manifest_sha256": base, "fingerprint": "f" * 64, "jobs": inv_jobs}
+               "expect_vkey": self.vk, "base_manifest_sha256": base, "fingerprint": self.fp, "jobs": inv_jobs}
         Path(run, "inventory.json").write_bytes(bd.canonical(inv))
-        cip = EnvTest.CFG["cip"]
-        Path(run, "pins.json").write_bytes(bd.canonical({"session": "S", "fingerprint": "f" * 64, "semantic": {
-            "cip": dict(cip, data_builds={}) if cip["mode"] == "on" else {"mode": "off"}}}))
+        Path(run, "pins.json").write_bytes(bd.canonical(self.pins_doc(dict(EnvTest.CFG, expect_vkey=self.vk))))
         return run
 
-    def make_job(self, out, jid, cells_sha, plans, via=None, facts=(), drops=(), wb=None):
+    def make_job(self, out, jid, cells_sha, plans, via=None, facts=(), drops=(), wb=None, fp=None):
         """A committed job folder as cmd_job writes it: its blocks (bd.block_items / bd.pack_job) and job.json."""
         os.makedirs(out)
         recs, ways, records = [], {}, {}
@@ -1112,7 +1168,7 @@ class AssembleBase(unittest.TestCase):
         keys = bd.pack_job(by_block, out, self.vkb, SEED)
         for f in Path(out).glob("p*.npz"):
             f.unlink()
-        doc = {"job_id": jid, "attempt": "a1", "cells_sha256": cells_sha, "vkey": self.vk, "fingerprint": "f" * 64,
+        doc = {"job_id": jid, "attempt": "a1", "cells_sha256": cells_sha, "vkey": self.vk, "fingerprint": fp or self.fp,
                "versions": VERSIONS, "vkey_doc": self.vdoc, "keys": keys, "records": records, "made": len(meta),
                "drops": dr + list(drops), "stats": {}}
         Path(out, "job.json").write_bytes(bd.canonical(doc))
@@ -1121,11 +1177,11 @@ class AssembleBase(unittest.TestCase):
         return bd.assemble(run, parent, self.gens, accept, SEED)
 
     def main(self, run, parent=None, accept=None):
-        with mock.patch.object(bd, "release_env"):
+        with mock.patch.object(bd, "release_env"), mock.patch.object(bd, "verify_pins"):
             key = os.path.join(self.dir, "k")
             Path(key).write_text(SEED.hex())
             return bd.main(["assemble", "--run", run, "--parent", parent or "none", "--gens", self.gens,
-                            "--accept", accept or "none", "--key", key])
+                            "--accept", accept or "none", "--key", key, "--cache", self.dir])
 
     def items(self, gen):
         """{full key: bytes} of a generation's blocks (signatures checked)."""
@@ -1364,6 +1420,71 @@ class CrossJobTest(AssembleBase):
         self.assertEqual(why, {"14/1/2": "disagree"})
 
 
+class FrozenIdentityTest(AssembleBase):
+    """Codex impl r2 P2-A: assemble and client-check hold the run to its frozen identities: the pins' fingerprint
+    recomputed, their Overture and DEM releases the config's, the seeded session verified before assembly, and the
+    CIP reader, weekly builds and effective releases client-check reads the pinned ones."""
+
+    def test_check_frozen_recomputes_the_fingerprint(self):
+        run = self.make_run([])
+        cfg = json.loads(Path(run, "config.json").read_text())
+        self.assertEqual(bd.check_frozen(run, cfg)["fingerprint"], self.fp)
+        pins = json.loads(Path(run, "pins.json").read_text())
+        forged = dict(pins, semantic=dict(pins["semantic"], weekly_expect={"lanes": "other"}))   # (fingerprint kept)
+        Path(run, "pins.json").write_bytes(bd.canonical(forged))
+        with self.assertRaises(bd.Drift):
+            bd.check_frozen(run, cfg)
+        for k, v in (("overture", "2025-other"), ("dem_release", "d8")):
+            other = self.pins_doc(dict(cfg, **{k: v}))      # (self-consistent, the inventory made under it)
+            Path(run, "pins.json").write_bytes(bd.canonical(other))
+            inv = json.loads(Path(run, "inventory.json").read_text())
+            Path(run, "inventory.json").write_bytes(bd.canonical(dict(inv, fingerprint=other["fingerprint"])))
+            with self.assertRaises(bd.Drift, msg=k):
+                bd.check_frozen(run, cfg)
+
+    def test_assemble_verifies_the_session_first(self):
+        run = self.make_run([])
+        seen = []
+
+        def gone(pins, cache):
+            seen.append((pins["fingerprint"], cache))
+            raise bd.Drift("the pinned session is gone")
+        with mock.patch.object(bd, "release_env"), mock.patch.object(bd, "verify_pins", gone), \
+                mock.patch.object(bd, "assemble") as asm:
+            key = os.path.join(self.dir, "k")
+            Path(key).write_text(SEED.hex())
+            rc = bd.main(["assemble", "--run", run, "--parent", "none", "--gens", self.gens, "--accept", "none",
+                          "--key", key, "--cache", self.dir])
+        self.assertEqual((rc, seen), (bd.EXIT_DRIFT, [(self.fp, self.dir)]))
+        asm.assert_not_called()
+
+    def test_client_check_rechecks_cip_weekly_and_releases(self):
+        import mtrelease
+        run = self.make_run([])
+        cfg = EnvTest.CFG
+        good = dict(VERSIONS, overture=cfg["overture"])
+
+        def check(reader=None, vers=None, dem="d7"):
+            md = mock.Mock(cip=reader or _PinReader(build="b9", release=cfg["cip"]["release"], data={}))
+            md.versions.return_value = vers or good
+            with mock.patch.object(bd, "release_env"), mock.patch.object(bd, "verify_pins"), \
+                    mock.patch.object(bd, "_md", return_value=md), mock.patch.object(bd, "wait_weekly"), \
+                    mock.patch.object(mtrelease, "MT_CDN_RELEASE", dem), \
+                    mock.patch.object(bd, "client_check", return_value={}) as cc, \
+                    mock.patch.object(bd, "record_check"):
+                rc = bd.main(["client-check", "--run", run, "--gen", self.gens, "--cache", self.dir])
+            return rc, cc.called
+        self.assertEqual(check(), (bd.EXIT_OK, True))
+        for why, kw in (("index unreadable", {"reader": _PinReader(build="b9", release=cfg["cip"]["release"],
+                                                                    meta=False)}),
+                        ("other data builds", {"reader": _PinReader(build="b9", release=cfg["cip"]["release"],
+                                                                     data={"lanes": "x"})}),
+                        ("other weekly", {"vers": dict(good, lanes="l2")}),
+                        ("other overture", {"vers": dict(good, overture="2025-other")}),
+                        ("other dem", {"dem": None})):
+            self.assertEqual(check(**kw), (bd.EXIT_DRIFT, False), why)
+
+
 @unittest.skipUnless(HAVE_RULE2, "earthfast slice rule 2 not built")
 class ClientCheckTest(AssembleBase):
     def test_client_check_per_job(self):
@@ -1406,8 +1527,14 @@ class ClientCheckTest(AssembleBase):
             jid = sorted(taken)[0]
             k = taken[jid][0]
             bad = dict(taken, **{jid: sorted(taken[jid] + [k.split("@")[0] + "@" + "0" * 16])})
+            # (Codex impl r2 P3: a shortened list, or one key twice, fails even with its sha256 in gen.json: each
+            # list is distinct and as long as gen.json's counts.jobs[jid].taken)
+            short = dict(taken, **{jid: taken[jid][1:]})
+            dup = dict(taken, **{jid: sorted(taken[jid][1:] + [k, k])})
             for n, body, sha in (("cc1", bd.canonical(bad), None), ("cc2", tb + b" ", None),
-                                 ("cc3", bd.canonical(bad), hashlib.sha256(bd.canonical(bad)).hexdigest())):
+                                 ("cc3", bd.canonical(bad), hashlib.sha256(bd.canonical(bad)).hexdigest()),
+                                 ("cc5", bd.canonical(short), hashlib.sha256(bd.canonical(short)).hexdigest()),
+                                 ("cc6", bd.canonical(dup), hashlib.sha256(bd.canonical(dup)).hexdigest())):
                 Path(gen, "taken.json").write_bytes(body)
                 if sha:
                     Path(gen, "gen.json").write_bytes(bd.canonical(dict(gj, taken_sha256=sha)))

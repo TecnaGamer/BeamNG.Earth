@@ -627,7 +627,7 @@ def finish_run(c, a, run, accept=None):
     parent = choose_parent(c.gens, vk, remote_sha(c, vk, a, fallback=inv.get("base_manifest_sha256")))
     env = child_env(c, session=session)
     rc, out = tool(c, ["assemble", "--run", run, "--parent", parent or "none", "--gens", c.gens, "--accept",
-                       accept or "none", "--key", c.key], env)
+                       accept or "none", "--key", c.key, "--cache", c.cache], env)
     tool_ok(rc, "assemble")
     try:
         gen = json.loads(out.strip().splitlines()[-1])["gen"]
@@ -800,6 +800,12 @@ def checked(gen, gj):
     if not isinstance(rec, dict) or gj.get("gen_id") != name or gj.get("taken_sha256") != tsha or \
             any(rec.get(k) != v for k, v in want.items()):
         raise ValueError("its client-check record is not of this generation: build --run RUN runs its client-check")
+    jobs = (gj.get("counts") or {}).get("jobs")
+    # (Codex impl r2 P3: every job checked as many keys as assemble counted it took)
+    if not isinstance(jobs, dict) or not all(isinstance(v, dict) for v in jobs.values()) or \
+            rec.get("checked") != {jid: v.get("taken") for jid, v in jobs.items()}:
+        raise ValueError("its client-check record's per-job counts are not gen.json's: build --run RUN runs its "
+                         "client-check")
 
 
 def publish(c, a, gen):
