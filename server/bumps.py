@@ -13,15 +13,14 @@ Road condition (BNE_BUMPS_SECTIONS, on by default when BNE_BUMPS > 0): long sect
 SECTION_M; along a road mostly 0.3-1.3 km, median ~600 m) are "decent", "average" or "poor" (major roads also "fresh
 overlay": raised by its layer's thickness, a small step at either end), blended over STATE_BLEND_M; short "very bad"
 stretches (BAD_M cells, ~200 m along a road) cut in now and then (~every 3.5 km on a tertiary road). Worse sections
-carry more patches (flat pads 0.5-1.5 cm up or down).
+carry more patches. Asphalt has shallower patches and dips than cobbles and unpaved roads.
 
-Calibration: a quarter-car IRI (International Roughness Index, golden car at 80 km/h) of the graded profile. With
-BNE_BUMPS=1 and sections off, tertiary ~2.5 m/km (average asphalt), primary ~1.9, unclassified ~3.2. With sections on,
-a section's multiplier (STATES) is on that same scale: "average" 2.5 = 2.5 x that roughness.
+The plan samples paved roads every 4 m (grading.VERTEX_STEP). Short synthetic waves can alternate between high and
+low points at consecutive vertices. Reduce those waves before sampling, not by filtering the finished heights:
+neighbouring plans can sample different stations, and mapped humps must keep their shape.
 
-Limits: the plan has a vertex every 4 m (grading.VERTEX_STEP) and the physics block a 2 m lattice, so the shortest
-wavelength that reaches the tyres is ~5 m: no potholes or ruts. Bridges: the offset fades out over END_FADE_M before
-an abutment (a deck is level). Railway and airport plans are not made by plan_roads and are left as they are.
+Roughness fades out over END_FADE_M before a bridge abutment. Railway and airport plans are not made by plan_roads
+and are left as they are.
 
 Settings (environment, read at import; every BNE_* variable is in revisit.code_key, so a change rebuilds the cached
 plans and tiles):
@@ -56,13 +55,16 @@ BAD_SHARE = float(os.environ.get("BNE_BUMPS_BAD", "1.0"))
 PATCHES = float(os.environ.get("BNE_BUMPS_PATCHES", "1.0"))
 OVERLAY = float(os.environ.get("BNE_BUMPS_OVERLAY", "1.0"))
 
-# (wavelength m, amplitude m) of the value-noise layers (see the module doc for the IRI they give)
+# Value-noise spacing and amplitude, in metres. Keep the two long swells on all surfaces.
 WAVES = [
     (60.0, 0.060),      # long, gentle swell
     (25.0, 0.030),
     (11.0, 0.030),
     (5.0, 0.038),       # the shortest the 2 m lattice carries: most of the felt roughness
 ]
+PAVED_WAVES = [*WAVES[:2], (11.0, 0.014), (5.0, 0.006)]
+PAVED_DIP_DEPTH_M = 0.009
+PAVED_PATCH_SCALE = 0.2
 DIP_SCALE_M = 7.0       # size of a dip
 DIP_DEPTH_M = 0.035     # depth of the deepest dip at multiplier 1
 DIP_SHARE = 0.80        # noise threshold: higher = fewer dips
@@ -201,24 +203,24 @@ def patches(X, Y, share):
     return soft(dist, on * sign * h, PATCH_EDGE_M) * PATCHES
 
 
-def offsets(lat, lon, gain=1.0, group="mid"):
+def offsets(lat, lon, gain=1.0, group="mid", *, paved=True):
     """(height offset m, cross slope m/m) at the points (lat, lon). Pure."""
     X, Y = _metres(lat, lon)
     if SECTIONS:
         sgain, sshare, lift = sections(X, Y, group)
-        sdips = sgain
     else:
-        sgain, sdips, sshare, lift = 1.0, 1.0, 0.0, 0.0
+        sgain, sshare, lift = 1.0, 0.0, 0.0
     waves = np.zeros_like(X)
-    for i, (wave, amp) in enumerate(WAVES):
+    for i, (wave, amp) in enumerate(PAVED_WAVES if paved else WAVES):
         waves += noise(X / wave, Y / wave, salt=1 + i) * amp
     dz = waves * SCALE * gain * sgain
     if DIPS > 0:
         n = noise(X / DIP_SCALE_M, Y / DIP_SCALE_M, salt=50)
         hole = np.clip((n - DIP_SHARE) / (1.0 - DIP_SHARE), 0.0, 1.0)
-        dz -= hole * hole * DIP_DEPTH_M * DIPS * SCALE * gain * sdips
+        depth = PAVED_DIP_DEPTH_M if paved else DIP_DEPTH_M
+        dz -= hole * hole * depth * DIPS * SCALE * gain * sgain
     if SECTIONS and PATCHES > 0:
-        dz += patches(X, Y, sshare) * min(SCALE, 2.0)
+        dz += patches(X, Y, sshare) * (min(SCALE, 2.0) * (PAVED_PATCH_SCALE if paved else 1.0))
     dz += lift
     roll = noise(X / ROLL_WAVE_M, Y / ROLL_WAVE_M, salt=80) * ROLL_MAX * ROLL * SCALE * gain * sgain
     return dz, roll
@@ -242,7 +244,7 @@ def apply(frame, plan, spec, abut=(False, False)):
     try:
         xy = np.asarray(plan.xy, np.float64)
         la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-        dz, roll = offsets(la, lo, _gain(spec), _group(spec))
+        dz, roll = offsets(la, lo, _gain(spec), _group(spec), paved=spec.kind == "paved")
         seg = dnp.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
         s = np.r_[0.0, np.cumsum(seg)]
         w = np.ones_like(s)

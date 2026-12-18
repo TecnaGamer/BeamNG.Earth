@@ -95,6 +95,31 @@ class PlanCacheTest(unittest.TestCase):
         self.assertFalse(np.array_equal(previous, cold))
         np.testing.assert_array_equal(now, cold)
 
+    def test_previous_roughness_cannot_supply_a_new_paved_plan(self):
+        import bumps
+        import revisit
+        f = features([[(-300, 0), (300, 0)]], ["primary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-80, 80, 40), np.zeros(40), 0.)
+        def sample(run):
+            os.environ[plancache.RUN_ENV] = run
+            revisit._switches.clear()
+            md = FakeMD(f)
+            return self.grader(md).apply(la, lo, np.zeros(40)), md
+
+        self.addCleanup(revisit._switches.clear)
+        with mock.patch.dict(os.environ, BNE_BUMPS="1"), mock.patch.object(bumps, "SCALE", 1.):
+            with mock.patch.dict(revisit.SWITCH_VERSIONS), mock.patch.object(bumps, "PAVED_WAVES", bumps.WAVES):
+                revisit.SWITCH_VERSIONS.pop("BNE_BUMPS", None)
+                old, _ = sample("old")
+                warm, md = sample("warm")
+                self.assertEqual(md.calls, 0)
+                np.testing.assert_array_equal(warm, old)
+            now, md = sample("updated")
+            self.assertGreater(md.calls, 0)
+            self.assertFalse(np.array_equal(now, old))
+            cold = self.grader(FakeMD(f), shared=False).apply(la, lo, np.zeros(40))
+            np.testing.assert_array_equal(now, cold)
+
     def test_complete_plans_kept_for_the_next_run(self):
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)

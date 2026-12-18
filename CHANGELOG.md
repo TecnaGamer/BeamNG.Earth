@@ -6,6 +6,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
+- With road bumps enabled, paved roads have gentler short ripples and shallower patches. Dirt roads and mapped speed humps keep their shape.
 
 ### Fixed
 - Trucks should have more room under unsigned bridges on through roads. Posted height limits still apply. Bridge approaches and short road sections should meet more smoothly, with fewer sudden drops over another road.
