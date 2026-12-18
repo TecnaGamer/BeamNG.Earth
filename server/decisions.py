@@ -859,7 +859,11 @@ class Store:
     def facts_item(self, versions, cell, key, feats, fetch=True):
         """The raw bytes of facts item key (its base) of cell for layer feats (tq557 D3 S5): cell's ring an island
         (S2), the layer's evidence vouching for what its joins read (S3, S4), the item of the slices made from exactly
-        those answers; else None (each miss counted: stats()). Reads no layer, decodes nothing."""
+        those answers; else None (each miss counted: stats()). Reads no layer, decodes nothing. SCOPE "none" (shipped,
+        tq557 iso-A): None always, counted ineligible.none, no block asked for."""
+        if SCOPE != "island":
+            _count("ineligible", "none")
+            return None
         vv = vkey(versions)
         if vv is None:
             return None
@@ -897,10 +901,10 @@ class Store:
             return miss("stale" if any(base_key(k) == key for k in ks) else "absent")
         try:
             data = fast._ef.dec_block_item(got[1], f"{key}@{d}")
-        except ValueError as e:         # (a damaged file on disk: dropped, planned here)
+        except ValueError as e:         # (a damaged item: forgotten in memory, the file never deleted, planned here)
             log.warning("decisions: block %s/%s of %s: %s", bx, by, vv[0], e)
-            self._drop(vv[0], bx, by, got[0])
-            return None
+            self._forget(vv[0], bx, by, got[0])
+            return miss("damaged")
         if data is None:
             return miss("absent")
         _count("hits")
@@ -919,10 +923,14 @@ class Store:
         d = self.dep(vv[0], bx, by, got, cell, r, fetch=False)
         return d is not None and f"{key}@{d}" in self.keys(vv[0], bx, by, got)
 
-    def _drop(self, vk, bx, by, h):
+    def _forget(self, vk, bx, by, h):
+        """The block out of memory only (its file kept: a lookup never deletes, tq557 iso-A / Codex r4 P2-7)."""
         with self._lock:
             self._mem.pop((vk, bx, by), None)
             self._keys.pop((vk, bx, by, h), None)
+
+    def _drop(self, vk, bx, by, h):
+        self._forget(vk, bx, by, h)
         try:
             os.remove(self.block_path(vk, bx, by, h))
         except OSError:
@@ -1022,14 +1030,16 @@ def store_for(cache_dir):
 
 # --- the hooks (roads._facts_baked) ---------------------------------------------------------------------------------
 # tq557 D3 S1: what the archive may serve. "none": nothing (plans never, facts not); "island" (commit 3): the facts of
-# a cell whose ring is an island, for a layer whose joins are evidenced.
-SCOPE = "island"
+# a cell whose ring is an island, for a layer whose joins are evidenced. Shipped "none" (tq557 iso-A, the user's
+# decision: the archive influences no player product; the island code kept, reached by tests' override only).
+SCOPE = "none"
 
 _STATS_LOCK = threading.Lock()
 
 
 def _zero_stats():
-    return {"eligible": 0, "hits": 0, "miss": {}, "ineligible": {"not_island": 0, "plans_local": 0, "hk": 0}}
+    return {"eligible": 0, "hits": 0, "miss": {},
+            "ineligible": {"none": 0, "not_island": 0, "plans_local": 0, "hk": 0}}
 
 
 _STATS = _zero_stats()
@@ -1062,7 +1072,8 @@ def note_ineligible(why):
 
 def stats():
     """This process's archive counters (S10): {"eligible": island lookups, "hits", "miss": {reason: n} (noev, osm,
-    ctx, skipped, changed, route, build, unavailable, stale, absent), "ineligible": {not_island, plans_local, hk},
+    ctx, skipped, changed, route, build, unavailable, stale, absent, damaged), "ineligible": {none: SCOPE "none",
+    not_island, plans_local, hk},
     "blocks", "bytes": the blocks fetched (its Stores')}."""
     with _STATS_LOCK:
         out = {g: dict(v) if isinstance(v, dict) else v for g, v in _STATS.items()}
@@ -1119,7 +1130,10 @@ def has_plans(cache_dir, signature, cell, versions):
 def facts(cache_dir, feats, cid, kind, extra, fetch=True):
     """A shared archive's facts (JSON bytes) for layer feats of cell id cid (cell, layer, versions JSON), or None:
     always None in SCOPE "none"; in "island", Store.facts_item's (tq557 D3 S2-S5)."""
-    if SCOPE != "island" or not enabled() or not cache_dir or cid is None:
+    if not enabled() or not cache_dir or cid is None:
+        return None
+    if SCOPE != "island":
+        _count("ineligible", "none")
         return None
     try:
         cell = _cell_tuple(cid[0])

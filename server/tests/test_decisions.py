@@ -32,6 +32,15 @@ import roadsurf  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
 
+DEFAULT_SCOPE = decisions.SCOPE     # (the shipped scope: tests of the island lookup set "island" themselves)
+
+
+def island_scope(test):
+    """Test-only override: decisions.SCOPE "island" for test (the shipped default serves nothing, tq557 iso-A)."""
+    p = mock.patch.object(decisions, "SCOPE", "island")
+    p.start()
+    test.addCleanup(p.stop)
+
 HAVE = getattr(fast._ef, "VERSION", 0) >= decisions.NATIVE
 SEED = bytes(range(32))
 OTHER_SEED = bytes(range(1, 33))
@@ -502,6 +511,7 @@ class SharedPlansTest(unittest.TestCase):
         Handler.hits = []
         decisions.reset_stats()
         self.addCleanup(decisions.reset_stats)
+        island_scope(self)       # (the island checks: the shipped scope "none" asks nothing at all)
 
         class F:
             pass
@@ -903,6 +913,7 @@ class NamespaceScopeNoneTest(unittest.TestCase):
         _fresh_ns()
         self.addCleanup(_fresh_ns)
         self.asked = []
+        island_scope(self)       # (the archive-on run's answers below: scope "island", the test override)
 
         def item(st, versions, cell, key, ring, fetch=True):
             self.asked.append(key)
@@ -986,11 +997,12 @@ class NamespaceScopeNoneTest(unittest.TestCase):
         answer (Store.facts_item's) goes to the asking layer alone, nothing kept under any key."""
         self.run_as(True)
         f = _Layer(CELL)
-        self.assertEqual(decisions.SCOPE, "island")
-        with mock.patch.object(decisions, "SCOPE", "none"):
+        self.assertEqual(DEFAULT_SCOPE, "none", "shipped: the archive serves nothing (tq557 iso-A)")
+        with mock.patch.object(decisions, "SCOPE", DEFAULT_SCOPE):
             self.assertIsNone(decisions.facts(self.dir, f, f.__dict__["_bnge_cell"], "specs", list(self.EXTRA)))
             self.assertIsNone(roads._facts_baked(f, "specs", self.EXTRA))
         self.assertEqual(self.asked, [])
+        self.assertEqual(decisions.stats()["ineligible"]["none"], 2)
         self.assertEqual(json.loads(roads._facts_baked(f, "specs", self.EXTRA)), [{"kind": "archive"}])
         self.assertIsNone(revisit.load(self.dir, "cellfacts", roads._facts_key(f, "specs", self.EXTRA)))
         self.assertEqual(len(self.asked), 1)
@@ -1245,6 +1257,7 @@ class IslandLookupTest(unittest.TestCase):
         self.addCleanup(_fresh_ns)
         self.data = json.dumps([{"kind": "x"}]).encode()
         self.key = __import__("mapcells").CellKey(*CELL)
+        island_scope(self)
 
     def layer(self, lt=None, rt=None):
         """CELL's roads layer (a road w101, a rail w11) joined by the player's tags, as the decode stamps it."""
@@ -1442,6 +1455,50 @@ class IslandLookupTest(unittest.TestCase):
             ISLAND_CID[2], CELL, decisions.facts_key("roads", "specs", list(ISLAND_EXTRA), ISLAND_CID[0]), g))
         self.assertEqual(self.miss("noev"), 1)
 
+    def test_default_scope_serves_nothing(self):
+        """tq557 iso-A (a): the shipped SCOPE ("none"): an island cell, an evidenced layer, a matching item: no lookup
+        serves (decisions.facts, Store.facts_item, roads' facts), each question counted ineligible.none, no block
+        asked for; with "island" (the test override) the same lookup hits."""
+        self.assertEqual(DEFAULT_SCOPE, "none")
+        f = self.layer()
+        self.publish(f)
+        key = decisions.facts_key("roads", "specs", list(ISLAND_EXTRA), ISLAND_CID[0])
+        with mock.patch.object(decisions, "SCOPE", DEFAULT_SCOPE):
+            self.assertIsNone(self.facts(f))
+            self.assertIsNone(decisions.store_for(revisit.CACHE_DIR).facts_item(ISLAND_CID[2], CELL, key, f))
+            self.assertIsNone(roads._facts_load(f, "specs", ISLAND_EXTRA))
+        st = decisions.stats()
+        self.assertEqual((st["ineligible"].get("none"), st["eligible"], st["hits"], st["miss"]), (3, 0, 0, {}))
+        self.assertEqual(Handler.hits, [], "no block fetched")
+        self.assertEqual(self.facts(f), self.data, "control: scope island")
+
+    def test_damaged_item_left_on_disk(self):
+        """tq557 iso-A (d, Codex r4 P2-7): a block whose facts item does not decompress: the lookup misses (counted
+        miss.damaged), the block's file stays on disk (the lookup never deletes), the in-memory block forgotten."""
+        f = self.layer()
+        self.publish(f)
+        self.assertEqual(self.facts(f), self.data)
+        st = decisions.store_for(revisit.CACHE_DIR)
+        files = sorted(str(p) for p in Path(revisit.CACHE_DIR).rglob("*") if p.is_file())
+        self.assertTrue([p for p in files if decisions.SUBDIR in p], "the block is on disk")
+        real = fast._ef
+
+        class Damaged:
+            def __getattr__(self, n):
+                return getattr(real, n)
+
+            def dec_block_item(self, blob, k):
+                if k.startswith("f/"):
+                    raise ValueError("damaged item")
+                return real.dec_block_item(blob, k)
+        with mock.patch.object(fast, "_ef", Damaged()):
+            self.assertIsNone(self.facts(f))
+        self.assertEqual(sorted(str(p) for p in Path(revisit.CACHE_DIR).rglob("*") if p.is_file()), files,
+                         "nothing deleted")
+        self.assertEqual(self.miss("damaged"), 1)
+        self.assertEqual(len(st._mem), 0, "the in-memory block forgotten")
+        self.assertEqual(self.facts(f), self.data, "read again from the file kept")
+
     def test_measured_specs_from_archive_specs_stay_in_dec_namespace(self):
         """T19: specs measured from the archive's specs, stored by the on process: in the archive-on namespace only
         (an archive-off process never loads them)."""
@@ -1625,7 +1682,7 @@ class DecStatsTest(unittest.TestCase):
         import railtags
         doc = decisions.stats_doc()
         self.assertEqual(set(doc["decisions"]), {"eligible", "hits", "miss", "ineligible", "blocks", "bytes"})
-        self.assertEqual(set(doc["decisions"]["ineligible"]), {"not_island", "plans_local", "hk"})
+        self.assertEqual(set(doc["decisions"]["ineligible"]), {"none", "not_island", "plans_local", "hk"})
         self.assertEqual(set(doc["facts_made"]), {"ranges", "specs"})
         self.assertEqual(set(doc["decode"]), {"decodes", "restores", "repeat_decodes"})
         self.assertEqual(set(doc["tokens"]), {"cip", "cip_s"})
