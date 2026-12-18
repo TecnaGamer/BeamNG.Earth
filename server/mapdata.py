@@ -817,15 +817,7 @@ class MapData:
 
     def _dec_load(self, key, layer, dec):
         import roadlayercache
-        f = roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
-        if f is not None:
-            # (tq557 R11: the route its joins took, CIP's slice or the weekly shard, is not kept with it: unknown to
-            # the decision archives' digests in this process, which then plan the cells reading it here)
-            for name, mark in (("rail_tags", "_rails_built"), ("lane_tags", "_lanes_built")):
-                t = getattr(self, name, None)
-                if mark in f.__dict__ and getattr(t, "note_restored", None) is not None:
-                    t.note_restored(_key(key))
-        return f
+        return roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
 
     # --- what a product made from decoded roads layers (roadsurf3's lane graphs) keys and checks its reads by ----------
     def roads_product_dir(self, key, name):
@@ -2064,6 +2056,10 @@ class MapData:
                         if joinwit.ON:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
+                        # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
+                        # layer, which loses _osm_built; read by the decision archive's lookup only)
+                        import railtags
+                        railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
                         if not n0 and len(f) and "lane_tags" not in vers:
                             dec = None      # (ways appended to a file without roads: its key asked for no lane tags)
                     if en is not None and len(en) == len(f.lonlat) and not moved:

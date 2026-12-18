@@ -245,11 +245,13 @@ def _node_index(sh, cell, nodes):
     return got[1]
 
 
-def slice_digest(sources, cell, ids, fetch=True, joinfree=False):
+def slice_digest(sources, cell, ids, fetch=True, joinfree=False, pick=None):
     """The digest (32 hex) of what cell's roads (their way ids) read of the weekly rail and lane tags and of the OSM
     road tags, from sources ({"rails": railtags.RailTags or None (off), "lanes": LaneTags or None, "osmtags": the map
     data's osm_tags_source() or None}: the OSM road tags' slice is the cell's whole answer, every tagged highway in it,
-    as the join reads them); None when a shard cannot be had (fetch False: when it is not in memory)."""
+    as the join reads them); None when a shard cannot be had (fetch False: when it is not in memory). pick ({name:
+    shard}, tq557 D3 S5): the answers the asking layer's joins read (its evidence's routes), used for those datasets
+    instead of the default (_default_shard: of_cell's answer; the builder's and client-check's)."""
     import mapcells
     import roadz
     fast.require(SLICE_NATIVE, "decision digests (dec_slice_digest)")
@@ -278,111 +280,32 @@ def slice_digest(sources, cell, ids, fetch=True, joinfree=False):
             doc.append((name, True))
             continue
         key = mapcells.CellKey(*(int(v) for v in cell))
-        sh = _routed_shard(t, key, fetch)
+        sh = pick[name] if pick is not None and name in pick else _default_shard(t, key, fetch)
         if sh is None:
             return None
         doc.append((name, _shard_slice(sh, cell, ids, name == "lanes")))
     return fast._ef.dec_slice_digest(doc, joinfree=joinfree)
 
 
-def _routed_shard(t, key, fetch):
-    """What cell key's join read of weekly dataset t (railtags.Shards), through the route that join used (tq557 route
-    pinning): under a CIP pin the cell's CIP slice when it was read (t.cip_read: mapdata._tags_read's question), else
-    the shard when it is in memory and of the pinned build (a weekly join), else (no join seen) of_cell's order;
-    None when not to be had, or when this process's joins of the cell (t.join_record, R11) cannot vouch for it: joined
-    through both routes, or through CIP with no pin now; a layer restored from disk; read from another weekly answer
-    of its tile than the one now (or one not identified); the ledger overflowed (each counted: route_misses). fetch
-    False: memory only (the pin as far as known without a read: unknown -> None; neither route in memory -> None);
-    nothing fetched, no build asked."""
-    r, pin = t.cip_pin() if fetch else t.cip_pin(network=False)
+def _default_shard(t, key, fetch):
+    """What of weekly dataset t (railtags.Shards) cell key's slice is made from when no layer's evidence picks it:
+    of_cell's answer (CIP's slice under a pin, else the shard); fetch False: memory only (the pin as far as known
+    without a read: unknown -> None; nothing in memory -> None), nothing fetched, no build asked."""
+    if fetch:
+        return t.of_cell_route(key)[0]
+    r, pin = t.cip_pin(network=False)
+    if r is not None and not pin:
+        return None                     # (CIP on, its pin not known without a read)
     shift = key.z - 7
-    wk = (key.x >> shift, key.y >> shift) if pin or not fetch else None     # (of_cell's z0-z6 cells: no shift)
-    # (R11: the routes this process's joins of the cell took (t.join_record), not what t.shards says now: a CIP mark
-    # set later by a neighbour's read, or none after a shed, says nothing of the layers held. Asked with or without a
-    # pin: a layer restored from the decoded roads on disk (its route not kept there) misleads whatever CIP is now)
-    import railtags
-    S = railtags.Shards
-    via_cip, via_weekly = S.ROUTE_CIP, S.ROUTE_WEEKLY
-    joined, tok = t.join_record(key)
-    why = _route_refusal(joined, pin)
-    if why is not None:
-        _route_miss(why)
-        return None
-    if not fetch:
-        if r is not None and not pin:
-            return None                 # (CIP on, its pin not known without a read)
-        with t.lock:
-            if pin and (joined == via_cip or (not joined and ("cipcell", key.z, key.x, key.y) in t.shards)):
-                sh, via = t.shards.get(("cip", str(key))), "cip"
-            else:
-                sh, via = t.shards.get(wk), "weekly"
-        if sh is None or (via == "weekly" and pin and t.manifest.built != pin):
-            return None
-    else:
-        route = None
-        if joined:
-            # (round 3, Codex impl r3 P1-D.1: the route is the ledger's, whatever this first pin question said: a
-            # pin found by of_cell_route's own question (the index readable meanwhile) never turns a weekly-joined
-            # cell to its CIP slice; a CIP-joined cell asks CIP only (no pin by then: nothing))
-            route = "cip" if joined == via_cip else "weekly"
-        elif pin:
-            if t.cip_read(key):
-                route = "cip"
-            else:
-                with t.lock:
-                    seen = wk in t.shards
-                if seen and t.manifest.built == pin:
-                    route = "weekly"    # (joined from the shard: the CIP slice is not what it read)
-        sh, via = t.of_cell_route(key, route)
-        if route is not None and via != route:
-            return None                 # (another route answered: never what the ledger's joins read)
-    if sh is None:
-        return None
-    if joined == via_weekly and via == "weekly" and t.shard_token(key, sh) != tok:
-        # (round 2: the weekly answer its joins read, not another the tile got since (two cold reads at once, the
-        # first's NotFound replaced by the second's shard; a file rewritten after a shed: its content's digest))
-        _route_miss("changed")
-        return None
-    if t.join_record(key) != (joined, tok):
-        # (round 3: the ledger again once either route answered: a join (or a restore) of the cell meanwhile is not
-        # what this route was chosen by)
-        _route_miss("changed")
+    wk = (key.x >> shift, key.y >> shift)
+    with t.lock:
+        if pin and ("cipcell", key.z, key.x, key.y) in t.shards:
+            sh, via = t.shards.get(("cip", str(key))), "cip"
+        else:
+            sh, via = t.shards.get(wk), "weekly"
+    if sh is None or (via == "weekly" and pin and t.manifest.built != pin):
         return None
     return sh
-
-
-def _route_refusal(joined, pin):
-    """Why a cell with join route bits joined is no archive hit now (route_misses' reason), or None."""
-    import railtags
-    S = railtags.Shards
-    if joined & S.ROUTE_OVERFLOW:
-        return "overflow"
-    if joined & S.ROUTE_UNKNOWN:
-        return "restored"
-    if joined & S.ROUTE_CIP and (joined & S.ROUTE_WEEKLY or not pin):
-        return "mixed"                  # (both routes; or CIP's, with the weekly shard the only route now)
-    if joined & S.ROUTE_CHANGED:
-        return "changed"
-    return None
-
-
-_ROUTE_MISSES = {"mixed": 0, "restored": 0, "changed": 0, "overflow": 0}
-_route_lock = threading.Lock()
-
-
-def _route_miss(why):
-    """Count a weekly slice refused by its joins' routes (one ring cell of one lookup); logged at 1, 2, 4, ..."""
-    with _route_lock:
-        n = _ROUTE_MISSES[why] = _ROUTE_MISSES[why] + 1
-    if not n & (n - 1):
-        log.debug("decisions: %d %s-route misses (R11: those cells planned here)", n, why)
-
-
-def route_misses():
-    """{mixed, restored, changed, overflow}: the ring-cell slices this process refused by their joins' routes (R11),
-    each a lookup planned here."""
-    with _route_lock:
-        return dict(_ROUTE_MISSES)
 
 
 def dep_digest(slices):
@@ -721,9 +644,10 @@ class Store:
         return ks
 
     # --- the weekly slices -------------------------------------------------------------------------------------
-    def dep(self, vk, bx, by, got, cell, r, fetch=True):
+    def dep(self, vk, bx, by, got, cell, r, fetch=True, pick=None):
         """The digest of cell's ring r of weekly slices as this server's shards have them (its items' "@" part), or
-        None (a ring cell's way ids not in the block, a shard not to be had: no item matches then)."""
+        None (a ring cell's way ids not in the block, a shard not to be had: no item matches then). pick: the asking
+        layer's answers ({name: shard}, slice_digest's), for cell's own slice only."""
         sources = self.sources()
         if sources is None:
             return None
@@ -748,7 +672,8 @@ class Store:
                 return None
             if not marker:
                 # (a list cell: its slice read every time, through its join's route; never memoized)
-                d = slice_digest(sources, c, ids, fetch)
+                own = tuple(int(v) for v in c) == tuple(int(v) for v in cell)
+                d = slice_digest(sources, c, ids, fetch, pick=pick if own else None)
                 if d is None:
                     return None
                 out.append((c, d))
@@ -793,6 +718,151 @@ class Store:
             self._drop(vv[0], bx, by, got[0])
             return None
         self._count("hits" if data is not None else "misses")
+        return data
+
+    def island(self, vk, bx, by, got, cell):
+        """Is cell's ring (RING_FACTS) an island (tq557 D3 S2): every cell of it but cell has its way ids in the block
+        and they parse to the join-free marker? Missing record, parse error: False. Memoized by (vk, block, cell)."""
+        cell = tuple(int(v) for v in cell)
+        mk = (vk, got[0], cell)
+        memo = self.__dict__.setdefault("_island", {})
+        with self._lock:
+            hit = memo.get(mk)
+        if hit is not None:
+            return hit
+        ks = self.keys(vk, bx, by, got)
+        ok = True
+        for c in ring(cell, RING_FACTS):
+            if tuple(int(v) for v in c) == cell:
+                continue
+            wk = ways_key(c)
+            if wk not in ks:
+                ok = False
+                break
+            try:
+                if not fast._ef.dec_ways_parse(fast._ef.dec_block_item(got[1], wk))[1]:
+                    ok = False
+                    break
+            except (ValueError, TypeError):
+                ok = False
+                break
+        with self._lock:
+            if len(memo) > 4096:
+                memo.clear()
+            memo[mk] = ok
+        return ok
+
+    def _evidence(self, versions, cell, feats, own_list, fetch):
+        """(miss reason, None) or (None, pick): what layer feats' evidence vouches for (tq557 D3 S3-S5), the answers
+        its joins read as slice_digest's pick. Asks each dataset on one route question; reads no layer."""
+        import mapcells
+        fd = getattr(feats, "__dict__", None) if feats is not None else None
+        if fd is None or "_bnge_fallback" in fd:
+            return "noev", None
+        ev = fd.get("_bnge_joinev")
+        if not isinstance(ev, dict):
+            return "noev", None
+        sources = self.sources()
+        if sources is None:
+            return "unavailable", None
+        if sources.get("osmtags") is not None:
+            t = sources["osmtags"]
+            osm = t.build(network=fetch) if hasattr(t, "build") else t.known()
+            if osm in (None, "layercake", "none") or ev.get("osm") != [("joined", osm)]:
+                return "osm", None
+            if "_osm_built" in fd and fd["_osm_built"] != osm:
+                return "osm", None
+        ctx = fd.get("_bnge_ctx")
+        if not isinstance(ctx, tuple):
+            return "ctx", None
+        near = {tuple(int(v) for v in c) for c in ring(cell, 1)}
+        for owner, ok in ctx:
+            if ok is not True or _cell_tuple(owner) not in near:
+                return "ctx", None
+        key = mapcells.CellKey(*(int(v) for v in cell))
+        vers = json.loads(versions) if isinstance(versions, str) else dict(versions)
+        pick = {}
+        for name in ("rails", "lanes"):
+            t = sources.get(name)
+            if t is None:
+                continue
+            entries = ev.get(name)
+            if not entries:
+                return "noev", None
+            if len(entries) > 1 or any(e[0] == "skipped" for e in entries):
+                return "skipped", None
+            e = entries[0]
+            if e[0] == "joined" and len(e) == 3:
+                _, route, aid = e
+                if aid is None:
+                    return "changed", None
+                sh, via = t.of_cell_route(key, route)
+                if sh is None or via != route:
+                    return "route", None
+                if t.answer_id(key, sh, via) != aid:
+                    return "changed", None
+                if aid[1] != vers.get(name):
+                    return "build", None
+                pick[name] = sh
+            elif tuple(e) == ("none",):
+                if own_list:            # (the layer read nothing of it; the answer only feeds C's slice)
+                    sh = t.of_cell_route(key)[0]
+                    if sh is None:
+                        return "unavailable", None
+                    pick[name] = sh
+            else:
+                return "noev", None
+        return None, pick
+
+    def facts_item(self, versions, cell, key, feats, fetch=True):
+        """The raw bytes of facts item key (its base) of cell for layer feats (tq557 D3 S5): cell's ring an island
+        (S2), the layer's evidence vouching for what its joins read (S3, S4), the item of the slices made from exactly
+        those answers; else None (each miss counted: stats()). Reads no layer, decodes nothing."""
+        vv = vkey(versions)
+        if vv is None:
+            return None
+        cell = tuple(int(v) for v in cell)
+        bx, by = block_of(cell)
+        got = self.block(vv[0], vv[1], bx, by, fetch)
+        if got is None:
+            self._count("misses")
+            return None
+        if not self.island(vv[0], bx, by, got, cell):
+            _count("ineligible", "not_island")
+            self._count("misses")
+            return None
+        _count("eligible")
+        ks = self.keys(vv[0], bx, by, got)
+
+        def miss(why):
+            _count("miss", why)
+            self._count("misses")
+            return None
+        wk = ways_key(cell)
+        if wk not in ks:
+            return miss("absent")
+        try:
+            own_list = not fast._ef.dec_ways_parse(fast._ef.dec_block_item(got[1], wk))[1]
+        except (ValueError, TypeError):
+            return miss("absent")
+        why, pick = self._evidence(versions, cell, feats, own_list, fetch)
+        if why is not None:
+            return miss(why)
+        d = self.dep(vv[0], bx, by, got, cell, RING_FACTS, fetch, pick=pick)
+        if d is None:
+            return miss("unavailable")
+        if f"{key}@{d}" not in ks:
+            return miss("stale" if any(base_key(k) == key for k in ks) else "absent")
+        try:
+            data = fast._ef.dec_block_item(got[1], f"{key}@{d}")
+        except ValueError as e:         # (a damaged file on disk: dropped, planned here)
+            log.warning("decisions: block %s/%s of %s: %s", bx, by, vv[0], e)
+            self._drop(vv[0], bx, by, got[0])
+            return None
+        if data is None:
+            return miss("absent")
+        _count("hits")
+        self._count("hits")
         return data
 
     def has_item(self, versions, cell, key, r):
@@ -911,27 +981,31 @@ def store_for(cache_dir):
 # --- the hooks (roads._facts_baked) ---------------------------------------------------------------------------------
 # tq557 D3 S1: what the archive may serve. "none": nothing (plans never, facts not); "island" (commit 3): the facts of
 # a cell whose ring is an island, for a layer whose joins are evidenced.
-SCOPE = "none"
+SCOPE = "island"
 
 _STATS_LOCK = threading.Lock()
 
 
 def _zero_stats():
-    return {"ineligible": {"not_island": 0, "plans_local": 0, "hk": 0}}
+    return {"eligible": 0, "hits": 0, "miss": {}, "ineligible": {"not_island": 0, "plans_local": 0, "hk": 0}}
 
 
 _STATS = _zero_stats()
 
 
-def _count(group, why):
+def _count(group, why=None):
     with _STATS_LOCK:
-        _STATS[group][why] = _STATS[group].get(why, 0) + 1
+        if why is None:
+            _STATS[group] += 1
+        else:
+            _STATS[group][why] = _STATS[group].get(why, 0) + 1
 
 
 def stats():
-    """This process's archive counters (S10): {"ineligible": {not_island, plans_local, hk}}."""
+    """This process's archive counters (S10): {"eligible": island lookups, "hits", "miss": {reason: n} (noev, osm,
+    ctx, skipped, changed, route, build, unavailable, stale, absent), "ineligible": {not_island, plans_local, hk}}."""
     with _STATS_LOCK:
-        return {g: dict(v) for g, v in _STATS.items()}
+        return {g: dict(v) if isinstance(v, dict) else v for g, v in _STATS.items()}
 
 
 def reset_stats():
@@ -954,16 +1028,16 @@ def has_plans(cache_dir, signature, cell, versions):
     return False
 
 
-def facts(cache_dir, cid, kind, extra, fetch=True):
-    """A shared archive's facts (JSON bytes) of a layer's cell id (cell, layer, versions JSON), or None: always None
-    in SCOPE "none" (nothing asked of the archive)."""
+def facts(cache_dir, feats, cid, kind, extra, fetch=True):
+    """A shared archive's facts (JSON bytes) for layer feats of cell id cid (cell, layer, versions JSON), or None:
+    always None in SCOPE "none"; in "island", Store.facts_item's (tq557 D3 S2-S5)."""
     if SCOPE != "island" or not enabled() or not cache_dir or cid is None:
         return None
     try:
         cell = _cell_tuple(cid[0])
         if len(cell) != 3 or cell[0] != CELL_Z:
             return None
-        return store_for(cache_dir).item(cid[2], cell, facts_key(cid[1], kind, extra, cid[0]), RING_FACTS, fetch)
+        return store_for(cache_dir).facts_item(cid[2], cell, facts_key(cid[1], kind, extra, cid[0]), feats, fetch)
     except Exception as e:
         log.info("decisions: facts of %s: %s: %s", cid[0] if cid else None, type(e).__name__, e)
         return None

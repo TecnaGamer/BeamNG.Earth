@@ -350,7 +350,7 @@ class Shards:
         """(under self.lock) Shard wk's answer got in memory (wk ("cip", cell): a CIP slice), tok the digest of the
         bytes it was decoded from (R11 round 3: _content_token; a sidecar's, that of the gz answer it was written from;
         a CIP slice's, _cip_token; None: not identified), built the build read. Its token and build are kept past
-        clear_memory, by the answer's id (shard_token, answer_id)."""
+        clear_memory, by the answer's id (answer_id)."""
         self.shards[wk] = got
         gens = self.__dict__.setdefault("_gens", {})
         gens.pop(wk, None)                  # (the newest last: the oldest go first past GENS_MAX)
@@ -358,15 +358,6 @@ class Shards:
         if len(gens) > GENS_MAX:            # (one per CIP cell read: bounded; a dropped one is unidentified, a miss)
             for k in list(itertools.islice(gens, len(gens) - GENS_MAX)):
                 del gens[k]
-
-    def shard_token(self, key, sh):
-        """What shard answer sh (alive: the caller holds it) of cell key's z7 tile was read from (a file's token, or one
-        network read's), or None: sh is not the tile's last answer read here (another replaced it, or it never came
-        through shard())."""
-        shift = key.z - SHARD_ZOOM
-        with self.lock:
-            g = self.__dict__.get("_gens", {}).get((key.x >> shift, key.y >> shift))
-        return g[1] if g is not None and g[0] == id(sh) else None
 
     def of_cell(self, key):
         """The shard holding map cell key. CIP on: the cell's slice of it (what a join of the cell reads: its ways'
@@ -441,71 +432,9 @@ class Shards:
         with self.lock:
             return ("cipcell", key.z, key.x, key.y) in self.shards
 
-    # (tq557 R11: the routes this process's joins of a cell took, kept apart from self.shards: its CIP marks are set
-    # by any later read of the cell (a neighbour's lane_context) and go with clear_memory, while the layers joined
-    # before are still held. Kept whether CIP is on or not (a layer restored, or a weekly answer replaced, misleads
-    # either way); never shed: a cell's entry is its bits and the weekly answer's token)
-    ROUTE_CIP, ROUTE_WEEKLY, ROUTE_UNKNOWN = 1, 2, 4
-    ROUTE_CHANGED = 8           # (round 2: joined from two weekly answers of its tile, or one not identified)
-    ROUTE_OVERFLOW = 16         # (past ROUTES_MAX cells: no cell's joins known any more)
-    ROUTES_MAX = 1 << 18        # past it nothing is known any more: every cell refused (decisions: no archive hit)
-
     def cip_on(self):
         """Is a CIP reader open for a dataset CIP slices (its pin known or not: nothing read)?"""
         return self.CIP_SECTION is not None and self.cip_pin(network=False)[0] is not None
-
-    def _route_note(self, key, bit, tok=None):
-        with self.lock:
-            routes = self.__dict__.setdefault("_routes", {})
-            if routes is None:
-                return
-            k = (key.z, key.x, key.y)
-            bits, had = routes.get(k, (0, None))
-            if bit == self.ROUTE_WEEKLY:
-                if tok is None or (had is not None and had != tok):
-                    bits |= self.ROUTE_CHANGED
-                elif had is None:
-                    had = tok
-            routes[k] = (bits | bit, had)
-            if len(routes) > self.ROUTES_MAX:
-                self.__dict__["_routes"] = None
-                log.warning("%s: join routes of over %d cells: no decision archive hit for its cells in this process",
-                            self.name, self.ROUTES_MAX)
-
-    def note_join(self, key, via, sh=None):
-        """A join of cell key read its data sh through route via ("cip" / "weekly"): its own decode's or a neighbour's
-        lane_context read (the joins call it with the shard they got). A weekly answer is kept by its token
-        (shard_token): another answer of the tile joined later, or one not identified, marks the cell changed."""
-        if key is None:
-            return                      # (a join without a cell: the tests')
-        if via == "cip":
-            self._route_note(key, self.ROUTE_CIP)
-        else:
-            self._route_note(key, self.ROUTE_WEEKLY, self.shard_token(key, sh) if sh is not None else None)
-
-    def note_restored(self, key):
-        """A layer of cell key with this dataset joined came from the decoded roads kept on disk (roadlayercache: no
-        route of its join there, nor of its neighbours' reads, nor what CIP was then): its route is unknown in this
-        process, whatever CIP is now."""
-        self._route_note(key, self.ROUTE_UNKNOWN)
-
-    def join_record(self, key):
-        """(ROUTE_* bits of the joins of cell key this process made, the token of the weekly answer they read or
-        None); (0, None): none joined here; overflowed: every bit."""
-        with self.lock:
-            routes = self.__dict__.get("_routes", {})
-            if routes is None:
-                return (self.ROUTE_CIP | self.ROUTE_WEEKLY | self.ROUTE_UNKNOWN | self.ROUTE_CHANGED
-                        | self.ROUTE_OVERFLOW), None
-            return routes.get((key.z, key.x, key.y), (0, None))
-
-    def join_routes(self, key):
-        """The routes (ROUTE_* bits) the layers of cell key this process holds were joined through; 0: none joined
-        here."""
-        return self.join_record(key)[0]
-
-    def route_unknown(self, key):
-        return bool(self.join_routes(key) & self.ROUTE_UNKNOWN)
 
 
 PAD = 0.002                 # degrees: the joins' nodes round a cell
@@ -605,7 +534,6 @@ class RailTags(Shards):
         else:
             sh, via = self.of_cell(key), "weekly"
         if sh is not None:
-            self.note_join(key, via, sh)        # (R11: the route this layer's join took, for decisions' digests)
             _joinev(feats, "rails", ("joined", via, self.answer_id(key, sh, via)))     # (D3 S3: the answer read)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
@@ -870,7 +798,6 @@ class LaneTags(Shards):
         else:
             sh, via = self.of_cell(key), "weekly"
         if sh is not None:
-            self.note_join(key, via, sh)        # (R11: the route this layer's join took, for decisions' digests)
             _joinev(feats, "lanes", ("joined", via, self.answer_id(key, sh, via)))     # (D3 S3: the answer read)
         if sh is None:
             if self.version() is None:      # (not published, or no build known yet: nothing to join, no fault)
