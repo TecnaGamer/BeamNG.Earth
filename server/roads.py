@@ -1315,7 +1315,11 @@ def height_limit_lines(feats, on_bridges=True):
                 continue
             for ring in (ring for part in feats.parts(i) for ring in part if len(ring) >= 2):
                 taken = list(signed.get(i, ())) + aisles.get(i, [])
-                pieces = _unsigned(_inside_ranges(ring, parks, _car_park_grow_m(feats, i)), taken)
+                inside = _inside_ranges(ring, parks)
+                grow = _car_park_grow_m(feats, i)
+                if grow > 0.0:
+                    inside = _union(inside + _layers_in(feats, i, _inside_ranges(ring, parks, grow)))
+                pieces = _unsigned(inside, taken)
                 if pieces:
                     out.extend((r, CarPark(CAR_PARK_HEADROOM_M)) for r in sub_polylines([ring], pieces, whole=False))
     # (a car park's entrance ramps: the road from the street to an entrance, whatever its class: car_park_ramps)
@@ -1340,6 +1344,29 @@ def _car_park_grow_m(feats, i):
     if not layered and not tag_level_ranges(feats, i):
         return 0.0
     return STYLE["service"][0] / 2.0 + osmtags.GEOMETRY_MARGIN_M
+
+
+def _layers_in(feats, i, ranges):
+    """The whole layer, bridge or tunnel ranges (a, b) of a service road i that touch the (a, b) fraction ranges: a driveway
+    climbing along a car park's side (the A5's, a layer-1 service road of 239 m, 75 m of it along the car park) is that car
+    park's ramp and circulation over its whole deck, not the part of it inside the outline (a member is a car park's road
+    by most of its length: car_park_road)."""
+    layers = [(a, b) for a, b, _k in tag_level_ranges(feats, i)]
+    f, s, e, v = _level_rows(feats)
+    layers += [(float(a), float(b)) for fi, a, b, x in zip(f.tolist(), s.tolist(), e.tolist(), v)
+               if fi == i and _num(x) != 0.0]
+    return [(a, b) for a, b in layers if any(a < rb and b > ra for ra, rb in ranges)]
+
+
+def _union(ranges):
+    """The (a, b) ranges joined where they overlap or touch, sorted."""
+    merged = []
+    for a, b in sorted(ranges):
+        if merged and a <= merged[-1][1] + 1e-9:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
 
 
 def _num(v):
@@ -1480,9 +1507,10 @@ def car_park_ramps(feats, entrances, areas, aisles):
       (a) an entrance of entrances ((lon, lat, maxheight): car_park_entrances), the road within ENTRANCE_SNAP_M of it;
       (b) where a road's tunnel or bridge part crosses the outline of a car park of areas (rings lon/lat): no
           entrance mapped.
-    From there it goes the way that does not lead into the car park (not inside one, not along an aisle), over the roads
-    that are not car park roads (aisles: {feature: [(a, b)]} of the aisle ranges), to the first node where another road
-    joins: the street (a topological end, no length cap). A road that ends with no street has no ramp: no fallback. The
+    From there it goes the way that does not lead into the car park (not inside one), along the road itself (an aisle
+    tunnelling in is a ramp's first stretch: aisles: {feature: [(a, b)]} of the aisle ranges) and on over the roads that
+    are not car park roads, to the first node where a road that is not a car park's joins: the street (a topological end,
+    no length cap). A road that ends with no street has no ramp: no fallback. The
     piece at the street has its first point there (CarParkRamp.landing)."""
     from polygon import Path
     table = feats.rules.get("connectors") if feats is not None else None
@@ -1528,10 +1556,10 @@ def car_park_ramps(feats, entrances, areas, aisles):
                 and bool(_inside_ranges(m[0], areas, _car_park_grow_m(feats, i))))
         return pieces_park[i]
 
-    def leads_in(i, u, d):  # (the way from u in direction d goes into the car park: inside one, or along an aisle)
+    def leads_in(i, u, d):  # (the way from u in direction d goes into the car park: inside one)
         r, s, _c = ring_of(i)
         v = float(np.clip(u + d * CAR_PARK_AHEAD_M / max(s[-1], 1e-9), 0.0, 1.0))
-        return inside(point_at(i, v)) or any(a <= v <= b for a, b in aisles.get(i, ()))
+        return inside(point_at(i, v))
 
     def walk(i, u, d):
         """([(feature, a, b, d)], (street node's lon, lat)) of the way from fraction u of feature i in direction d, None
@@ -1582,7 +1610,7 @@ def car_park_ramps(feats, entrances, areas, aisles):
             near = min(b[0] for b in best)
             starts.extend((i, u, h) for dist, i, u, h in best if dist <= near + 0.5)
     for i in range(len(feats)):         # (b) a tunnel or bridge crossing a car park's outline
-        if not areas or aisles.get(i):
+        if not areas:
             continue
         ranges = [(a, b) for a, b, kind in tag_level_ranges(feats, i) if kind in ("bridge", "tunnel")]
         m = ring_of(i) if ranges else None
