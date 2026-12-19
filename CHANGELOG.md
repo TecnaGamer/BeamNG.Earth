@@ -140,6 +140,9 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 ### Behind the scenes
 - **Job trace (internal diagnostic tool, off by default).** Setting `BNGE_JOBTRACE` to an absolute folder makes the world server write a trace of its build jobs there, used to measure where world generation time goes. Nothing is traced or written unless it is set, and it does not change what is built.
 
+### Fixed
+- **The `revisit` tile cache should stay closer to its size limit during long driving sessions.** Rotating a revisit pack now triggers a throttled, cross-process locked background prune instead of pruning only at server start, while protecting recently used packs, active writer heads, and pinned saved areas. Covered by server unit tests; not confirmed alone in the game yet.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
