@@ -155,6 +155,7 @@ class FakeReader:
         return FakeCon(), None, []
 
     def _plan(self, con, proto, paths, files, spec, bounds, kind):
+        overture._PLAN.present = None           # (as an unknown file's: tolerant keeps the spec; no earlier test's)
         rows = []
         for name in self.planned:
             path = f"{S3}/{name}"
