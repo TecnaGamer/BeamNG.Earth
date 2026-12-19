@@ -1,4 +1,12 @@
 {
+"beamngEarth_trafficStylesWindow": {
+"cat": "gameplay",
+"order": 92,
+"ctx": "tlua",
+"onDown": "if beamngEarth_trafficstyles then beamngEarth_trafficstyles.toggleWindow() end",
+"title": "beamngEarth.controls.trafficStylesWindow.title",
+"desc": "beamngEarth.controls.trafficStylesWindow.desc"
+},
 "beamngEarth_devToggle": {
 "cat": "debug",
 "order": 90,

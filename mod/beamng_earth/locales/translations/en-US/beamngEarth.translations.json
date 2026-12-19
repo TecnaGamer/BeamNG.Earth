@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "Sets the GPS to the nearest gas station, or the nearest EV charger for an electric car (Ctrl+Shift+Q). The low fuel prompt names this key.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: world map",
   "beamngEarth.controls.mapToggle.desc": "Opens the BeamNG.Earth world map (where you are, saved places, click to teleport), or closes it. In our level the game's map key (M) and the pause menu's Map open it; unbound by default (bind a key here if you like).",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth: traffic driver styles window",
+  "beamngEarth.controls.trafficStylesWindow.desc": "Shares of calm, normal and reckless traffic drivers, lanes, cameras, labels over the cars (Ctrl+Alt+D). While the styles are off it only says where to turn them on.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: 3D map",
   "beamngEarth.controls.map3dToggle.desc": "Flies the camera up from the car into the 3D map (move with WASD or the left stick, turn and tilt with the mouse or the right stick, zoom with the wheel), or back down to the car. Unbound by default; the map key opens it when Settings > Interface > Map style is 3D.",
   "beamngEarth.controls.airTrafficToggle.title": "Live air traffic: on / off",

@@ -651,6 +651,8 @@
   "settings.intro.weather": "使用所在地点的真实天气、任选一种天气，或关闭天气。环形菜单中的“天气”也可调整。多人游戏中，服务器可以统一设定天气。是否显示雨雪以及雨水可见度仍由玩家各自决定。",
   "settings.item.adaptiveTraffic.desc": "实验功能。根据附近路网和最近城镇调整交通量：城区最高为设定值，郊区和乡村车辆较少。驾驶时每隔几秒增减一辆，传送后立即调整。关闭时始终采用设定值。",
   "settings.item.adaptiveTraffic.name": "自适应交通量",
+  "settings.item.trafficStyles.desc": "实验性功能。每位交通司机都有一种风格：平稳（按限速或略低）、普通（超出几 km/h）或鲁莽（车能开多快就多快）。他们保持各自风格的车道，在多车道道路和空闲的对向车道上超车，打转向灯，在你鸣笛或闪灯时让行，重新出现的车辆以合理的速度起步。开启期间取代 BeamNG.Earth 自身的超速和超车。",
+  "settings.item.trafficStyles.name": "交通驾驶风格",
   "settings.item.airTraffic.desc": "在世界中显示周围的真实飞机。为查找飞机，BeamNG.Earth 约每 15 秒向 adsb.lol 发送一次所在区域的大致位置（约 28 公里或 17 英里宽的网格上的一点，不发送精确坐标）；若该服务繁忙，则改用 airplanes.live 或 adsb.fi。关闭时不发送数据。Ctrl+Alt+A 切换开关，Ctrl+Alt+K 切换标签，Ctrl+Alt+C 切换尾迹，Ctrl+Alt+I 识别飞机，Ctrl+Alt+S 切换声音，Ctrl+Alt+F 跟随飞机。",
   "settings.item.airTraffic.name": "实时空中交通",
   "settings.item.airTrafficContrails.desc": "喷气机排气中的水汽在达到一定高度后会冻结，形成凝结尾迹。该高度由实际气温和气压决定。高空湿度大时尾迹持续更久，云层可能遮住尾迹。绘制数量由画质预设决定。",

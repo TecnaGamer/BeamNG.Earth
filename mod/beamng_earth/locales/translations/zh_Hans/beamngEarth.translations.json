@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "将 GPS 目的地设为最近的加油站；驾驶电动车时则设为最近的充电站（Ctrl+Shift+Q）。燃油不足提示会显示此快捷键。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地图",
   "beamngEarth.controls.mapToggle.desc": "打开或关闭 BeamNG.Earth 世界地图，可查看当前位置和收藏地点，或点击传送。在专用关卡内，M 键和暂停菜单的地图选项也可打开地图。此操作默认未绑定按键。",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth：交通驾驶风格窗口",
+  "beamngEarth.controls.trafficStylesWindow.desc": "平稳、普通和鲁莽交通司机的比例、车道、测速摄像头、车辆上方的标签（Ctrl+Alt+D）。风格关闭时，只提示在哪里开启。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3D 地图",
   "beamngEarth.controls.map3dToggle.desc": "将镜头从车辆升至 3D 地图，或返回车辆。用 WASD 或左摇杆移动，鼠标或右摇杆旋转和倾斜，滚轮缩放。此操作默认未绑定按键。如果在“设置 > 界面”中选择了 3D 地图样式，可用地图键打开。",
   "beamngEarth.controls.airTrafficToggle.title": "实时空中交通：开启或关闭",

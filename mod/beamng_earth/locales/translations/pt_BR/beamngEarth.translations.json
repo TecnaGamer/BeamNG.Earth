@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "Configura o GPS para ir ao posto de combustível mais próximo ou ao carregador mais próximo em um carro elétrico (Ctrl+Shift+Q). O aviso de pouco combustível mostra o atalho.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa do mundo",
   "beamngEarth.controls.mapToggle.desc": "Abre ou fecha o mapa do mundo do BeamNG.Earth, com sua posição, locais salvos e teletransporte com um clique. No nível, M e a opção Mapa do menu de pausa também abrem o mapa. Este atalho não tem tecla atribuída por padrão.",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth: janela de estilos de direção do tráfego",
+  "beamngEarth.controls.trafficStylesWindow.desc": "Proporção de motoristas calmos, normais e imprudentes, faixas, radares e rótulos sobre os carros (Ctrl+Alt+D). Com os estilos desligados, só mostra onde ativá-los.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: Mapa 3D",
   "beamngEarth.controls.map3dToggle.desc": "Eleva a câmera do carro até o mapa 3D ou volta ao carro. Use WASD ou o analógico esquerdo para mover, o mouse ou o analógico direito para girar e inclinar e a roda para aproximar. Não há tecla atribuída por padrão. A tecla do mapa abre esta vista quando o estilo 3D está selecionado em Configurações > Interface.",
   "beamngEarth.controls.airTrafficToggle.title": "Tráfego aéreo ao vivo: ligar ou desligar",

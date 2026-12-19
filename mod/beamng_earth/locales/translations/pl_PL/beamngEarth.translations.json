@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "Ustawia GPS na najbliższą stację paliw lub ładowarkę auta elektrycznego (Ctrl+Shift+Q). Komunikat o niskim stanie paliwa podaje ten skrót.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: mapa świata",
   "beamngEarth.controls.mapToggle.desc": "Otwiera lub zamyka mapę świata z bieżącym położeniem, zapisanymi miejscami i teleportacją. Na mapie BeamNG.Earth otwiera ją także M i przycisk w menu pauzy. Ta akcja domyślnie nie ma osobnego skrótu.",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth: okno stylów jazdy w ruchu",
+  "beamngEarth.controls.trafficStylesWindow.desc": "Udział spokojnych, zwykłych i brawurowych kierowców, pasy ruchu, fotoradary, etykiety nad autami (Ctrl+Alt+D). Gdy style są wyłączone, okno pokazuje tylko, gdzie je włączyć.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: mapa 3D",
   "beamngEarth.controls.map3dToggle.desc": "Unosi kamerę nad pojazdem do widoku mapy 3D albo wraca do pojazdu. Użyj WASD lub lewego drążka do ruchu, myszy lub prawego drążka do obrotu, a kółka do zbliżenia. Domyślnie bez skrótu. Klawisz mapy otwiera ten widok po wybraniu 3D w ustawieniach interfejsu.",
   "beamngEarth.controls.airTrafficToggle.title": "Ruch lotniczy na żywo: włącz lub wyłącz",

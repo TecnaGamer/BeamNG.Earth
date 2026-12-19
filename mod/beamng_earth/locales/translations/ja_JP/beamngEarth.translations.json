@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "最寄りの給油所、電気自動車の場合は最寄りの充電施設を GPS の目的地に設定します（Ctrl+Shift+Q）。燃料残量の警告にこのキーが表示されます。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：ワールドマップ",
   "beamngEarth.controls.mapToggle.desc": "現在地、保存した地点、クリックでのテレポートを利用できる BeamNG.Earth のワールドマップを開閉します。専用レベルでは M キーやポーズメニューの「マップ」でも開けます。この操作のキーは初期状態では未割り当てです。",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth: 交通ドライバースタイルのウィンドウ",
+  "beamngEarth.controls.trafficStylesWindow.desc": "穏やか・普通・荒い交通ドライバーの割合、車線、速度取締りカメラ、車の上のラベル（Ctrl+Alt+D）。スタイルがオフの間は、オンにする場所だけを表示します。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3Dマップ",
   "beamngEarth.controls.map3dToggle.desc": "車両から3Dマップへカメラを上昇させるか、車両に戻ります。WASD または左スティックで移動し、マウスまたは右スティックで回転・傾斜、ホイールで拡大・縮小します。初期状態ではキー未割り当てです。「設定 > インターフェース」のマップ表示を3Dにすると、マップキーで開けます。",
   "beamngEarth.controls.airTrafficToggle.title": "ライブ航空交通の切り替え",
