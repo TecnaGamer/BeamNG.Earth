@@ -796,7 +796,8 @@ local function commitTeleport(msg)
   st.anchorSession, st.resync = st.sessionId, false
   mpanchor.announceOwn(msg.lat, msg.lon)
   M._apiRebased(oldAnchor, 'teleport')
-  st.block, st.terrainPending, st.terrainErrorAt = { cx = tr.cx, cy = tr.cy }, nil, nil
+  st.block = { cx = tr.cx, cy = tr.cy, provisional = msg.provisional }
+  st.terrainPending, st.terrainErrorAt, st.deferredRefresh = nil, nil, nil
   edgeguard.newFrame(st.guard)
   M._deckguard.newFrame(st.deck)
   sendCommits(msg.anchorId, tr.cx, tr.cy)
@@ -867,6 +868,7 @@ local function finishRebase()
   mpanchor.announceOwn(st.anchor.lat, st.anchor.lon)
   M._apiRebased(oldAnchor, rb.purpose)
   st.block, st.terrainPending, st.terrainErrorAt = tr and { cx = tr.cx, cy = tr.cy } or nil, nil, nil
+  st.deferredRefresh = nil
   edgeguard.newFrame(st.guard)
   M._deckguard.newFrame(st.deck)
   if tr then sendCommits(msg.anchorId, tr.cx, tr.cy)
@@ -1085,11 +1087,33 @@ local function commitTerrain(msg, quiet)
   st.commitFrames = c
   M._psum.mod.note('swap')
   st.block = { cx = msg.cx, cy = msg.cy }
+  st.deferredRefresh = nil
   net.send({ type = 'commit_terrain', anchorId = st.anchorId, cx = msg.cx, cy = msg.cy })
   st.lastFollowMs = sw()
   st.followCount = st.followCount + 1
   log('I', 'beamngEarth', string.format('terrain block now at (%d, %d), %.1f ms', msg.cx, msg.cy, st.lastFollowMs))
   return true
+end
+
+-- The first graded block can cut away the temporary ground under a bridge before its deck arrives.
+-- If the car falls into the slab, roads.playerIn must refuse the collider. Keep the temporary ground
+-- until the deck under the car is solid. Do not pause driving or wait for scenery.
+function M._refreshTerrain(msg)
+  local b = st.block
+  if windowMinimized() then st.deferredRefresh = msg; return end
+  local veh = b.provisional and getPlayerVehicle(0)
+  if veh then
+    b.deckUntil = b.deckUntil or st.clock + drophold.NEAR_MAX_S
+    local p = veh:getPosition()
+    local x, y = p.x, p.y
+    if st.placeFrames then x, y = st.placeX, st.placeY end
+    if st.clock < b.deckUntil and not roads.readyAround(st.anchorId, x, y, roads.PLAYER_R, true) then
+      st.deferredRefresh = msg
+      return
+    end
+  end
+  st.deferredRefresh = nil
+  commitTerrain(msg)
 end
 
 -- A generation swap's frame step (server stale_swap; swapgen.lua has the rules, in seconds as st.clock): the skins
@@ -1556,7 +1580,7 @@ local function onMessage(msg)
       or nil
     pcall(mpsession.setRelease, M._relpin.pinned(M._relpinState))     -- (the level's: BeamMP poses carry it)
     M._trafficvisuals.session(msg.sessionId, msg.trafficVisuals == M._trafficvisuals.PROTO)
-    st.refreshLater = nil       -- (a restarted server numbers its anchors from 1 again)
+    st.refreshLater, st.deferredRefresh = nil, nil  -- a restarted server numbers its anchors from 1 again
     roads.setSession(msg.sessionId)   -- the road / building tiles' pooled shape files belong to this server
     lastHello = {}           -- the server's version and options, for the reports' hardware.json
     for k, v in pairs(msg) do if k ~= 'attribution' and type(v) ~= 'table' then lastHello[k] = v end end
@@ -1826,7 +1850,7 @@ local function onMessage(msg)
       -- (not the block loaded already, its .ter a revision's own path: a refresh repeated after its answer took it imported
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
       if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
-        if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+        M._refreshTerrain(msg)
       end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
@@ -2487,9 +2511,10 @@ local function updateWorld(dt)
   M.applyBaseLater()
   local dr = st.deferredRefresh
   if dr then
-    st.deferredRefresh = nil
     if dr.anchorId == st.anchorId and st.block and dr.cx == st.block.cx and dr.cy == st.block.cy then
-      commitTerrain(dr)
+      M._refreshTerrain(dr)
+    else
+      st.deferredRefresh = nil
     end
   end
   if mapOpen and action == 'prefetch' then action = nil end
@@ -3616,7 +3641,7 @@ local function onUpdate(dtReal, dtSim)
   local rl = st.refreshLater
   if rl and rl.anchorId == st.anchorId then     -- (its anchor committed: see 'terrain_refresh')
     st.refreshLater = nil
-    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then commitTerrain(rl) end
+    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then M._refreshTerrain(rl) end
   end
   if st.recouple then                   -- a rebase's trailers hitched again over a few seconds (rebase.lua)
     local okR, plan = pcall(rebase.recoupleTick, st.recouple, st.clock)

@@ -873,12 +873,15 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
 # 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
 # a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
-ROADSYS_SURFACE_VERSION = 25
+# 26: seat the actual bridge ends, clear the portals and protect the pavement from water.
+ROADSYS_SURFACE_VERSION = 26
+# BNE_ROADSYS 19: source-relative bridge extents and speed-aware road profiles.
+# BNE_ROADSYS 18: the crossing face holds, unsigned clearance and bounded end match change heights in all live modes.
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 19, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 
@@ -892,7 +895,7 @@ def keyed_value(k, v):
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
     # The surface generation includes the supporting deck and its parapet outline.
-    n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
+    n = 9 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}"     # (heights' meaning and its own: either moves its keys)
     if k == "BNE_ROADSYS" and v.strip().lower() == "surface":
@@ -1144,7 +1147,9 @@ GENS_FILE = "generations.json"
 # (the kinds read so: a geotile's road content, an anchor's skin of it, a geotile's trees, an anchor's sign tile, a
 # block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet). block 2: a block's
 # material map may hold surface.BUSH (index 20, New Zealand's bush floor, PR #1574), which older code cannot write
-READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 2}
+# 3: do not show old colliders, draped skins or terrain holes in place of the corrected road geometry.
+# 4: a water-protected deck, its skin and the terrain under its ends must stream together.
+READ_FORMAT = {"roadsg": 4, "rskin": 4, "vegg": 1, "signs": 1, "basephoto": 1, "block": 4}
 STALE_KINDS = frozenset(READ_FORMAT) - {"block"}
 ALTS_KEPT = 50000
 _alts = {}                  # current key -> [(generation id, that generation's key)] (key() in a stale scope)
