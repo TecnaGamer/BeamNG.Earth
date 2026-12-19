@@ -165,7 +165,10 @@ repo holds the current file):
 
 The snowpack key is currently absent. The six-hourly build workflow never edits `cdn.json`.
 
-BNWT is not in the switch file yet: it is on only when a player sets `BNGE_BNWT_URL`.
+The `bnwt` and `cip` keys (`{"enabled": true, "release": "2026-11-18.0"}`; `cip` may also name a `build`) turn the
+[BNWT archives](#prebaked-world-input-tiles-bnwt-bnwtformatrelease) and the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) on for
+a server reading that Overture release; a server reading another release (the `overture` key, `server/overturepick.py`)
+uses the sources until the key names a release built for it. `BNGE_BNWT_URL` and `BNE_V2_CIP` override them.
 
 Changing `cdn.json` reaches every player within about an hour, without a release. Treat an edit like a release.
 
@@ -378,7 +381,9 @@ decision blocks (see below).
   `bnwt` workflow: thousands of shards spread over many jobs, resumable.
 - **How often:** monthly (the 26th, after Overture's release), plus by hand.
 - **Size:** roughly 200 GB per world release (estimate). Not edge-cached, so every read is an R2 read.
-- **Status:** players use it only with `BNGE_BNWT_URL=https://tiles.tgforever.net`.
+- **Status:** on for players through the switch file's `bnwt` key (`{"enabled": true, "release": ...}`;
+  `server/cdn.py` `bnwt_base`) when `BNGE_BNWT_URL` is unset: read only by a server whose Overture release is the key's
+  `release`, else the sources as before. `BNGE_BNWT_URL` (a base URL, or `off`) overrides the switch.
 
 ### Compact per-cell inputs (CIP): `cip<FORMAT>/<release>/<build>/`
 
@@ -406,7 +411,10 @@ decision blocks (see below).
 - **How often:** monthly (after the BNWT build), plus by hand.
 - **Size:** roughly 250-330 GB per world release (estimate from samples; vector layers only, the rasters stay on
   their sources).
-- **Status:** not published yet; players use it only with `BNE_V2_CIP=on`.
+- **Status:** on for players through the switch file's `cip` key (`{"enabled": true, "release": ...}`, optional
+  `build`; `server/cdn.py` `cip_build`) when `BNE_V2_CIP` is unset: read only by a server whose Overture release is the
+  key's `release` and whose code made the build (`cip.code_inputs`), else the sources as before. `BNE_V2_CIP=on` reads
+  it whatever the switch says, `off` never.
 
 ### Snow pack: `snowpack/v1/<build>/`
 
@@ -803,8 +811,8 @@ launcher or `run_server.sh` / `run_server.bat`. With the launcher you can also p
 | `BNGE_AERIAL_REQUEST_URL` | `https://earth.tgforever.net/aerial/request` | where to ask for on-demand aerial builds; `off` never asks |
 | `BNGE_DEM_CDN` | the switch file | a Mapterhorn release to read from the CDN (e.g. `0.0.13`), or `off` |
 | `BNGE_S2_MAX_ZOOM`, `BNGE_S2_MAX_LAT` | the switch file | the Sentinel-2 packs' finest zoom (12 to 14) and per-zoom latitude limits (`14:50`); normally set from the switch |
-| `BNGE_BNWT_URL` | unset (off) | where the BNWT archives are: `https://...`, `file://...` or a folder. Set it to `https://tiles.tgforever.net` to use the project's. |
-| `BNE_V2_CIP` | `off` | `on`: read the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) first; every cell or section a build lacks comes from its source as before |
+| `BNGE_BNWT_URL` | the switch file | `off`, or where the BNWT archives are: `https://...`, `file://...` or a folder. Set it to `https://tiles.tgforever.net` to use the project's. |
+| `BNE_V2_CIP` | the switch file | `on` / `off` whatever the switch says; `on`: read the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) first; every cell or section a build lacks comes from its source as before |
 | `BNE_V2_CIP_URL`, `BNE_V2_CIP_BUILD` | `<BNGE_CDN_BASE>`; `latest.json`'s | where the CIP builds are (`https://...`, `file://...` or a folder) and which build |
 | `BNGE_DECISIONS` | the switch file | `on` / `off`: use the decision archives whatever the switch says |
 | `BNGE_DECISIONS_URL` | `<BNGE_CDN_BASE>/dec` | where the decision archives are |
