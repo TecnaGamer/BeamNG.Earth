@@ -456,12 +456,39 @@ class RegionalTest(unittest.TestCase):
         """2026-10-15: Douglas firs in Punjab's fields; the Sahara's bushes were the East's."""
         self.assertLess(float(veg._conifer_share(30.9, 75.8)), 0.1, "Punjab: hardly any conifers")
         self.assertLess(float(veg._conifer_share(-1.3, 36.8)), 0.05, "Nairobi")
-        self.assertGreaterEqual(float(veg._conifer_share(43.0, 12.0)), 0.3, "Italy's pines")
+        self.assertGreaterEqual(float(veg._regional_conifer_share(43.0, 12.0)), 0.3, "Italy's regional prior")
         self.assertGreaterEqual(float(veg._conifer_share(61.0, 10.0)), 0.6, "Norway")
-        self.assertEqual(float(veg._conifer_share(39.3, -76.6)), 0.2, "Maryland as before")
+        self.assertEqual(float(veg._regional_conifer_share(39.3, -76.6)), 0.2, "Maryland's regional prior")
+        self.assertLess(float(veg._conifer_share(39.3, -76.6)), 0.06, "local broadleaf woods")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 22.3, -4.6, 60), veg.G_DESERT_SHRUB, "the Sahara")
         self.assertEqual(self.g(veg.G_ROCK, 1, -25.0, 133.0, 20), veg.G_DESERT_ROCK, "inner Australia")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 52.0, 5.0, 20), veg.G_SHRUB, "Dutch shrubland: no desert")
+
+    def test_deciduous_woods_reduce_only_untyped_conifers(self):
+        from unittest import mock
+        import natural
+        lat = np.array([40., -40., 50., -50., 55., 55., 40.])
+        lon = np.full_like(lat, 60.)
+        with mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.array([0, 0, .1, .1, .5, .9, np.nan])):
+            share = veg._conifer_share(lat, lon)
+        np.testing.assert_allclose(share, [.04, .04, .15, .15, .6, .6, .2])
+        code = np.array([natural.LEAF_NEEDLE, natural.LEAF_MIXED, natural.LEAF_BROAD, 0], np.uint8)
+        np.testing.assert_allclose(veg._leaf_share(code, share[:4]), [.9, .5, .1, .15])
+
+    def test_mapped_forest_changes_species_without_moving_trees(self):
+        from unittest import mock
+        key, md, dem = ElsewhereParityTest.place(LAT, LON)
+        regional, mapped = veg.Vegetation(md, None), veg.Vegetation(md, None)
+        regional.dem = mapped.dem = dem
+        with mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.nan):
+            before = regional.cell(key)
+        after = mapped.cell(key)
+        for field in ("lon", "lat", "height", "radius", "rank", "yaw", "scale", "kind"):
+            np.testing.assert_array_equal(getattr(before, field), getattr(after, field), err_msg=field)
+        changed = before.group != after.group
+        self.assertTrue(changed.any())
+        self.assertTrue((before.group[changed] == veg.G_CONIFER).all())
+        self.assertTrue((after.group[changed] == veg.G_DECIDUOUS).all())
 
 
 class DilateTest(unittest.TestCase):
@@ -552,10 +579,12 @@ class FlatHelloTest(unittest.TestCase):
     """The connection builds its vegetation tiles flat only for a mod whose hello says it reads them (vegFlat)."""
 
     def run_hello(self, extra):
+        import staticmaps
         import test_server
         h = test_server.ServerHarness()
         h.setUp()
         try:
+            self.assertEqual(staticmaps.CACHE_DIR, h.server.cache_dir)
             asked = []
             h.server.build_veg_tile = lambda aid, tx, ty, flat=False: asked.append(flat)
             h.c.send(dict({"type": "hello", "protocol": 4, "format": h.MOD_FORMAT, "modVersion": "0.4.0"}, **extra))
@@ -683,6 +712,16 @@ class CellKeyTest(unittest.TestCase):
         self.assertTrue(w.ready(KEY))
         md.osmtags = "2026-12-07"
         self.assertFalse(w.ready(KEY))
+
+    def test_forest_map_changes_invalidate_warm_cells(self):
+        from unittest import mock
+        v = veg.Vegetation(self.md(), self.tmp.name)
+        v.cell(KEY)
+        self.assertTrue(v.ready(KEY))
+        self.assertGreaterEqual(veg.VERSION, 36)
+        with mock.patch.object(veg.leaftype, "forest_id", return_value=("different map",)):
+            self.assertFalse(v.ready(KEY))
+        self.assertTrue(v.ready(KEY))
 
     def short_md(self, layer):
         whole = self.md()
@@ -1446,8 +1485,15 @@ class ElsewhereParityTest(unittest.TestCase):
         cls.dev = _dev_vegetation()
         if cls.dev is None:
             raise unittest.SkipTest(f"no {PARITY_BASE} vegetation.py to compare with")
+        # Isolate NZ's rules against the original baseline where there is no forest-type coverage.
+        # The mapped case now deliberately changes the groups worldwide (RegionalTest).
+        from unittest import mock
+        no_forest = mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.nan)
+        no_forest.start()
+        cls.addClassCleanup(no_forest.stop)
 
-    def place(self, lat, lon):
+    @classmethod
+    def place(cls, lat, lon):
         """A map-data stand-in at (lat, lon): a forest canopy of hashed crowns over mixed land cover, a road, a
         building; a DEM of rolling hills (rocks by slope, the palms' heights)."""
         key = mapcells.cell_of(lat, lon)
@@ -1461,7 +1507,7 @@ class ElsewhereParityTest(unittest.TestCase):
         for r, c, t in zip(rng.integers(0, 512, 160), rng.integers(0, 512, 160), rng.uniform(4, 25, 160)):
             h = np.maximum(h, t - 0.6 * np.hypot(yy - r, xx - c))
         chm = Raster(np.clip(h, 0, 254).astype(np.uint8), x0, y1, dx, nodata=255)
-        classes = self.CLASSES
+        classes = cls.CLASSES
 
         class Cover(Raster):
             def sample(self, lon, lat):
@@ -1672,7 +1718,7 @@ class NzLeafPriorTest(unittest.TestCase):
     def canopy(self, code):
         from unittest import mock
         import natural
-        key, md, dem = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        key, md, dem = ElsewhereParityTest.place(self.LAT, self.LON)
         v = veg.Vegetation(md, None)
         v.dem = dem
         with mock.patch.object(natural, "LEAF", True), mock.patch.object(
@@ -1691,7 +1737,7 @@ class NzLeafPriorTest(unittest.TestCase):
         class Forest(Raster):
             def sample(self, lon, lat):
                 return np.full(np.shape(lon), veg.WC["tree"], np.uint8)
-        key, md, _ = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        key, md, _ = ElsewhereParityTest.place(self.LAT, self.LON)
         chm = md.cd.layers["canopy"]
         n = 2000
         rng = np.random.default_rng(3)

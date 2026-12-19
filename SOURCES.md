@@ -160,14 +160,12 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
-  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access): shipped for the tree species rules to come
-  (which regional trees grow where, how many trees are conifers, Europe's pines, spruces, larches, beeches and oaks).
-  Nothing uses them yet.
+  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The forest type map limits generic conifers
+  in predominantly deciduous woods worldwide. The ecoregion and genus maps are reserved for future species rules.
 
-  **Rebuilding the species maps.** Each file is made by one script from its public source. Nothing reads these
-  maps yet; once the species rules do, their cache key should hash the files, so a rebuilt file does not serve cells
-  made from the old one. The PNG and npz encoders can differ between Pillow / numpy versions: if a rebuilt file's
-  sha256 differs, compare the decoded arrays.
+  **Rebuilding the species maps.** Each file is made by one script from its public source. Vegetation cells include
+  the forest type map's SHA-256 in their cache key. If a rebuilt file's hash differs, compare the decoded arrays.
+  PNG and npz encoders can differ between Pillow and numpy versions.
 
   | File | sha256 | Recipe |
   |---|---|---|

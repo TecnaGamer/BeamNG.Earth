@@ -118,6 +118,15 @@ T.check(settings.validate('rebaseDistance', math.huge) == nil, 'inf refused')
 T.check(settings.validate('clouds', 'false') == false and settings.validate('clouds', 1) == true, 'booleans from strings / 0-1')
 T.check(settings.validate('clouds', 'maybe') == nil, 'non-boolean refused')
 T.check(settings.validate('skyMode', 'manual') == 'manual' and settings.validate('skyMode', 'night') == nil, 'enum values')
+do
+  T.check(d.seasonDate == 'real' and settings.isRestartKey('seasonDate'), 'season date follows today by default')
+  for _, bad in ipairs({ '02-30', '04-31', '00-15', '13-01', '10-00', '1-01', '01-01x', 'manual', 101, false, {} }) do
+    T.check(settings.validate('seasonDate', bad) == nil, 'invalid season date refused: ' .. tostring(bad))
+  end
+  for _, date in ipairs({ '02-29', '10-27', 'real' }) do
+    T.check(settings.uiSet('seasonDate', date).ok and settings.load().seasonDate == date, 'season date saved: ' .. date)
+  end
+end
 local v, e = settings.validate('nope', 1)
 T.check(v == nil and e:match('unknown'), 'unknown key refused')
 
@@ -887,6 +896,7 @@ do
       local was = settings.get(k)
       local other = was
       if s.kind == 'bool' then other = not was
+      elseif k == 'seasonDate' then other = was == 'real' and '10-27' or 'real'
       elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end end
       jsonWriteFile = function() return false end
       local rk = settings.uiSet(k, other)

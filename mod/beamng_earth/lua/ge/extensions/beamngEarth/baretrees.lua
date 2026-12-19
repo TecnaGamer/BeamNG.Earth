@@ -21,7 +21,7 @@
 --   - nothing per frame: one lookup per tree row as it is first placed (trees.lua caches the shape per row).
 local M = {}
 
-M.VERSION = 1           -- the copies' folder: bump with any change of the copy or of the twig textures (the engine's far
+M.VERSION = 2           -- thinner twig cards. Bump with any change of the copy or of the twig textures (the engine's far
                         -- imposters are baked from them once and kept in it); the materials' own signature is in it too
 M.TEX = '/levels/beamng_earth/art/shapes/beamngEarth/bare/'
 M.FACTOR = { 0.85, 0.85, 0.92, 1 }     -- the twig colour, a touch cooler (Windows shots: sunlit far crowns read pink)
@@ -51,7 +51,8 @@ M.RENAME = {
 -- the young beeches (bushes, small trees) keep most of their dead leaves through winter
 M.YOUNG = { pattern = 'tree_beech_[bs][um][sa]', rename = { beech_leaves = { 'bne_twig_bcy', 'beech_young' } } }
 -- the share of a species' trees that keep their whole crown of dead leaves (the stock shape, seasonlook's winter tint)
-M.KEEP = { oak = 0.08, beech = 0.08, beech_young = 0.35, birch = 0, poplar = 0 }
+-- The twig cards themselves already retain scattered dead leaves, especially on young beeches.
+M.KEEP = { oak = 0.015, beech = 0.015, beech_young = 0.06, birch = 0, poplar = 0 }
 -- a snow state at the latch that takes the turning trees' leaves: air this cold (degC) or snow this deep (bin D3+)
 M.FROST = { airC = -8, depthBin = 3, amount = 0.75 }
 
@@ -480,7 +481,7 @@ function M.map(shape, rank)
   if leaf then
     if leafD == nil then
       if not inputs.lat then return shape end
-      leafD = M.leafDay(tonumber(os.date('*t').yday), inputs.lat)
+      leafD = M.leafDay(inputs.day or os.date('*t').yday, inputs.lat)
       local cal = leaf.cal[2] or {}
       log('I', 'beamngEarth.baretrees', string.format('leaf cycle: day %d at lat %.2f, share %s, beech %s',
         leafD, inputs.lat, tostring(leaf.share), table.concat(cal, ' ')))
@@ -500,7 +501,7 @@ function M.map(shape, rank)
   end
   if latched == nil then
     if inputs.mode == 'auto' and not inputs.lat then return shape end      -- (no anchor yet: none placed anyway)
-    local doy, f = tonumber(os.date('*t').yday), M.climateFactor(inputs.koppen)
+    local doy, f = inputs.day or os.date('*t').yday, M.climateFactor(inputs.koppen)
     latched = M.amountFor(inputs.mode, doy, inputs.lat, inputs.snow, inputs.state, f)
     tints = M.tintsFor(inputs.mode, doy, inputs.lat, f)    -- (their copies in the one tint folder: kept, see tintFolder)
     local tl = {}
@@ -629,8 +630,18 @@ local function activate()
   if trees.applySeason then trees.applySeason() end       -- (the mapped leaf-off forests: our bare trees, not snags)
   return true
 end
-function M.set(snow, mode)
-  inputs.snow, inputs.mode = snow, mode
+-- A world server restart can change the date without moving the anchor or unloading this module.
+-- Discard both kinds of tree decisions, keeping the copies keyed by shape, tint and step.
+local function setSeason(mode, day)
+  if inputs.mode ~= mode or inputs.day ~= day then
+    inputs.mode, inputs.day = mode, day
+    leafD, latched, tints, latchedAt, reported = nil, nil, nil, nil, false
+  end
+end
+
+function M.set(snow, mode, day)
+  setSeason(mode, day)
+  inputs.snow = snow
   if snow == nil then return M.restore() end
   return activate()
 end
@@ -680,8 +691,8 @@ function M.cleanStep()
 end
 
 -- seasonlook.lua's check (in our level): the season's mode, and winter back on in a level started again.
-function M.resume(mode)
-  inputs.mode = mode
+function M.resume(mode, day)
+  setSeason(mode, day)
   if inputs.snow ~= nil and not active then activate() end
   if active and latchedAt and not reported and os.clock() - latchedAt > M.REPORT_S then
     reported = true
@@ -701,6 +712,7 @@ function M.setLat(lat)
   if not lat then return end
   if inputs.lat == nil or math.abs(lat - inputs.lat) > M.RELATCH_DEG then
     inputs.lat, latched, latchedAt, reported = lat, nil, nil, false
+    leafD = nil
   end
 end
 -- The anchor's climate class (seasonlook.lua, with the latitude): taken at the next latch.

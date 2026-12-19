@@ -23,8 +23,8 @@
 -- material is missing when it is first drawn stays "no material"), then each GroundCover is recreated
 -- with its plant types' layer pointed at ours and its element count scaled by `share`. Green Hirochi
 -- Raceway grass with a little of West Coast USA's dry grass on grassland, West Coast scrub with sparse
--- green grass between on dusty ground. Generic: one rule for every place; per-biome / per-climate /
--- per-season variants are a later step. Console: beamngEarth_groundcover.setEnabled(bool), .status()
+-- green grass between on dusty ground. As the grass goes dormant the green blades thin and more
+-- dry blades show on grassland. Console: beamngEarth_groundcover.setEnabled(bool), .status()
 
 local M = {}
 
@@ -60,9 +60,9 @@ M.SOURCES = {
 -- +30 ms; the dense near grass costs most, the long grass is kept close, radius 70 m instead of 120).
 local LONG_NEAR = { radius = 70, dissolveRadius = 45 }
 M.DEFS = {
-  { source = 'hirochi', src = 'small_grass_close', layer = 'bngEarthGroundGrass', share = 0.25 },
-  { source = 'hirochi', src = 'long_grass_distant', layer = 'bngEarthGroundGrass', share = 0.17, fields = LONG_NEAR },
-  { source = 'wcusa', src = 'grass_dry_1', layer = 'bngEarthGroundGrass', share = 0.05 },
+  { source = 'hirochi', src = 'small_grass_close', layer = 'bngEarthGroundGrass', share = 0.25, dormant = 0.10 },
+  { source = 'hirochi', src = 'long_grass_distant', layer = 'bngEarthGroundGrass', share = 0.17, dormant = 0.04, fields = LONG_NEAR },
+  { source = 'wcusa', src = 'grass_dry_1', layer = 'bngEarthGroundGrass', share = 0.05, dormant = 0.18 },
   -- mown town yards: a little short grass, nothing long (server/surface.py LAWN)
   { source = 'hirochi', src = 'small_grass_close', name = 'small_grass_close_lawn', layer = 'bngEarthGroundLawn', share = 0.1 },
   { source = 'wcusa', src = 'shrubs_near', layer = 'bngEarthGroundDusty', share = 0.15 },
@@ -100,6 +100,7 @@ M.distance = 1.0
 -- element count factor under snow (winterlook.lua: winter's snow depth; 1 without): the grass thins under a light cover
 -- (deep snow moves the block's samples to the snow layer, where none grows anyway)
 M.snow = 1.0
+local dormancy = 0
 M.RADIUS_FIELDS = { radius = true, dissolveRadius = true }
 
 local created = {}        -- object names we made
@@ -201,7 +202,8 @@ local function make(d)
   if old then old:delete() end
   local gc = createObject('GroundCover')
   local dist = M.distance
-  for _, c in ipairs(M.fieldsFor(def, d.layer, d.share * M.density * M.snow * dist * dist, dist)) do
+  local share = d.dormant and d.share + (d.dormant - d.share) * dormancy or d.share
+  for _, c in ipairs(M.fieldsFor(def, d.layer, share * M.density * M.snow * dist * dist, dist)) do
     gc:setField(c[1], c[2], c[3])
   end
   for k, v in pairs(d.fields or {}) do
@@ -306,6 +308,14 @@ function M.setDistance(v)
   return true
 end
 
+-- Four steps so a small change of latitude on a rebase need not rebuild the grass.
+function M.setDormancy(amount)
+  local step = math.floor(amount * 4 + 0.5) / 4
+  if dormancy == step then return end
+  dormancy = step
+  if #created > 0 then M.rebuild() end
+end
+
 -- Under snow (winterlook.lua): the element counts times f (0..1; 1 = none); existing objects are made again with it.
 function M.setSnow(f)
   f = tonumber(f)
@@ -320,6 +330,7 @@ end
 -- The level ended (its objects are gone with it, the stock materials loaded for it too: a level started again in
 -- the same game session found no m_grass_* / wca_groundcover and drew no grass, 2026-10-19).
 function M.reset()
+  dormancy = 0
   created = {}
   defsCache = {}
   loadedMaterials = {}

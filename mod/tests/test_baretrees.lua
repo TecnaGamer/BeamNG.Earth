@@ -339,6 +339,24 @@ do
   T.check(B.normal(0.1234, 1) == B.normal(0.1234, 1), 'deterministic')
 end
 
+-- The northern and southern winters should both leave the branches visible. Young beeches keep
+-- more dead leaves, but whole leafy crowns are rare even among them.
+do
+  local n = 4000
+  for _, sp in ipairs({ 'oak', 'beech', 'birch', 'poplar' }) do
+    local bare, young = 0, 0
+    for i = 1, n do
+      local r = i / n
+      local north = B.treeLeaf(BALT, sp, false, r, 15)
+      local south = B.treeLeaf(BALT, sp, false, r, B.leafDay(198, -40))
+      if north == 'bare' and south == 'bare' then bare = bare + 1 end
+      if sp == 'beech' and B.treeLeaf(BALT, sp, true, r, 15) == 'bare' then young = young + 1 end
+    end
+    T.check(bare > n * 0.97, sp .. ' in winter: most crowns bare in both hemispheres')
+    if sp == 'beech' then T.check(young > n * 0.9 and young < bare, 'a few more young crowns retain leaves') end
+  end
+end
+
 -- through the autumn the wood colours and thins over weeks, tree by tree, never back
 do
   local n = 1500
@@ -424,6 +442,23 @@ do
     kinds[what] = true
   end
   T.check(B.status().leafDay == d, 'today\'s trees')
+  -- A restart in place, same calendar, same session in the game. Exercise both ways of drawing the forest.
+  local function restart(date, lat, calendar)
+    seasonlook.setMode('auto', date)
+    seasonlook.setSnow({ mode = 'real' })
+    seasonlook.update(true, lat, 14, calendar)
+    return B.map(shape, 0.5)
+  end
+  restart('01-15', 39.29, BALT)
+  T.check(B.status().leafDay == 15, 'manual January with Leaf cycle')
+  T.check(restart('07-01', 39.29, BALT) == shape and B.status().leafDay == 182, 'manual July: green again')
+  restart('07-01', -39.29, BALT)
+  T.check(B.status().leafDay == 364, 'the same date in the southern hemisphere')
+  restart('01-15', 39.29, nil)
+  T.check(B.status().amount == 1, 'Leaf cycle off: winter')
+  T.check(restart('07-01', 39.29, nil) == shape and B.status().amount == 0, 'Leaf cycle off: summer')
+  restart('real', 39.29, BALT)
+  T.check(B.status().leafDay == d, 'real time again: the calendar follows today')
   local mats = B.tintMaterials(B.leafTints(), { oak = stockMats })
   local nm = 0
   for _ in pairs(mats) do nm = nm + 1 end
@@ -565,7 +600,7 @@ do
   local marker, twigs = 'tints.materials.json', 'twigs.materials.json'
   local plain, tint = 'tree_oak_large_a.cdae', 'tree_oak_large_a_f2.cdae'
   local imp, normal = tint .. '.imposter.dds', tint .. '.imposter_normals.dds'
-  local liveBare = 'bare_v1_' .. B.signature() .. '_' .. beamng_versionb .. '/'
+  local liveBare = 'bare_v' .. B.VERSION .. '_' .. B.signature() .. '_' .. beamng_versionb .. '/'
   local liveTint = B.tintDir(B.canonJson(B.tintMaterials(B.leafTints(), stock)), beamng_versionb):sub(#source + 1)
 
   local function fixture()

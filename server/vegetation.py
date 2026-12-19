@@ -34,6 +34,7 @@ import numpy as np
 
 import beaches
 import fast
+import leaftype
 import natural
 import dmath
 import dnp
@@ -45,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +64,7 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: fewer untyped conifers in predominantly deciduous woods)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -380,7 +381,17 @@ def _north_america(lat, lon):
 
 
 def _conifer_share(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in until a species map). Beyond North America
+    """Limit generic conifers in deciduous woods year-round, before height and explicit forest tags.
+    Leave room for scattered or planted conifers (4%) and for local variation (up to 1.5 times the
+    mapped evergreen fraction). Never increase the regional estimate. Where there is no map coverage,
+    fmin takes just the regional estimate."""
+    regional_share = _regional_conifer_share(lat, lon)
+    evergreen = leaftype.evergreen_share(lat, lon)
+    return np.fmin(regional_share, np.maximum(0.04, 1.5 * evergreen))
+
+
+def _regional_conifer_share(lat, lon):
+    """The regional share of conifers before local forest cover. Beyond North America
     (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
     Mediterranean, the boreal north."""
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
@@ -595,7 +606,8 @@ class Vegetation:
         (the same on Linux and Windows, from run to run): the map data's identity (MapData.versions: the Overture
         release, the map source, the weekly OSM tag build the roads' lanes and widths come from, the land cover's and
         canopy's releases, the elevation, the road switches), the build switches (revisit.switches_key: every BNE_*, the
-        natural features' and the raceway digs' too), the natural features' version (natural.veg_key), the roads'
+        natural features' and the raceway digs' too), the forest type maps' digests, the natural features' version
+        (natural.veg_key), the roads'
         facts format (roads.road_specs' widths and sidewalks: the masks), and the server's settings: the measured
         widths (and their walls' version), the land cover's built-up rule, the DEM (slope rocks, cliffs, vineyard
         rows) and its provenance, the canopy's source (LidarBC's indexes). None: no key (no MapData.versions, or the
@@ -620,6 +632,7 @@ class Vegetation:
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
         return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+                "forest": leaftype.forest_id(leaftype.PATHS),
                 "natural": natural.veg_key(), "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
                 "widths": widths,
                 "urban": self.surface is not None, "dem": dem_id,

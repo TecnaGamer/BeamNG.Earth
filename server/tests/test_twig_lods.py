@@ -25,6 +25,7 @@ BARE = "levels/beamng_earth/art/shapes/beamngEarth/bare/"
 
 class TestTwigCoverage(unittest.TestCase):
     def test_every_twig_opacity_keeps_its_share_at_its_alpha_ref(self):
+        import make_twig_textures
         rename, _, near, far = twig_lodcheck.bare_table()
         man = json.load(open(os.path.join(ROOT, "mod", "texture_sources", "textures.json"), encoding="utf-8"))["textures"]
         lua = open(twig_lodcheck.BARETREES, encoding="utf-8").read()
@@ -39,6 +40,8 @@ class TestTwigCoverage(unittest.TestCase):
                 m = re.fullmatch(r"coverage:(\d+)(?::([\d.]+))?", e.get("derive", ""))
                 self.assertIsNotNone(m, "no coverage derive: %r" % e.get("derive"))
                 self.assertEqual(int(m.group(1)), far if tex.endswith("_distant") else near)
+                self.assertEqual(e["derive"], make_twig_textures.coverage_derive(tex))
+                self.assertLess(float(m.group(2) or 1), 0.8, "thin the entire crown including level zero")
 
 
 @unittest.skipUnless(twig_lodcheck.game_dir(), "BeamNG.drive not installed (the stock tree shapes)")

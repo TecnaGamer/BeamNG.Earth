@@ -174,7 +174,7 @@ def build_parser(spec, home=None, parser_class=argparse.ArgumentParser):
                     help="leaf-off imagery (Maryland's six-inch photos: bare trees, dormant grass) takes the summer "
                          "mosaic's colour in its vegetation (season.py; default on)")
     ap.add_argument("--season", choices=("auto", "spring", "fall", "winter", "off"), default="auto",
-                    help="the season in the imagery and the trees' leaves: auto = today's date at the place (fall "
+                    help="the season in the imagery and the trees' leaves: auto = the World page's date or today (fall "
                          "colours from about October at 40 N, bare winter canopy from late November, the spring "
                          "flush in April), spring / fall / winter = that season in full, off = the summer look "
                          "(season.py, the mod's seasonlook.lua)")
