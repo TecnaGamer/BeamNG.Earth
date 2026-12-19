@@ -68,6 +68,16 @@ two-arm junction - a split / divided approach or a mapped vertex with no cross s
 country this applies to (`MAPPED_PRIORITY_COUNTRIES`): the Nordics' and Germany's junctions keep their own rules, and
 elsewhere the class guesses stand as before.
 
+A roundabout is decided by its ring rule, not the class rule: its entries (the incoming arms off the ring) give way,
+and none of the ring's own arms carries a sign. In the US a mapped `highway=stop` node on an incoming arm that is not
+part of the ring stops there instead of giving way (the map's own sign); a mapped sign never stands on a ring's own arm.
+
+The AI and the visible signs read the same list, with one existing difference kept: the AI places no stop controller
+where the approach comes from another graph connector under `SHORT_APPROACH_M` (15 m) away (`navgraph._signals`:
+offset streets split one intersection into connectors metres apart, and a car that had stopped at the first node met
+the next stop line behind it). So the AI does not stop at every visible sign. That is existing behavior and is not
+changed here; elsewhere the two agree, both reading the same short-link guard (`furniture._stop_link_check`).
+
 `tools/mapped_stops_scale.py` is the programmatic check: it samples US map cells
 (urban and rural), decides every junction with `furniture.junction_controls`, and compares the result against an
 expected answer derived from the map's own tags and the arms' geometry (not from the implementation's own mapped-node

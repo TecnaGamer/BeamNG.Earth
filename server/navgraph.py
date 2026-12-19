@@ -1213,7 +1213,10 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     Its roundabouts and signalised junctions as everywhere. priorities: the junctions road-class right of way decides
     (furniture.priority_controls) appended as (junction node, its arms), for _priority_way. mapped_yields: the
     junctions a mapped US give-way node signs, appended as (junction node, its arms, the giving-way arms), for
-    _mapped_give_way (their approach edges come in below the junction's other arms; no stop controller)."""
+    _mapped_give_way (their approach edges come in below the junction's other arms; no stop controller). The road
+    tiles' short-link guard (furniture._stop_link_check, PR #1756) is passed to furniture.junction_controls, so a
+    mapped or class sign the props leave off a short link is left out of the AI's controllers too; a separate
+    SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector under 15 m away."""
     import furniture
     out = []
     # furniture's arm tuples (fid, spec, u, point, at its start, length): the same decision as the road tiles' props
@@ -1249,16 +1252,14 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             prio = furniture.priority_controls(farms[name], ring, signals, country)
             if not prio and not mapped and not furniture._controlled_here(farms[name], signals):
                 continue
-            # (a junction node's own picks must not stand on a short link: the road tiles' #1756 guard, applied to
-            # the mapped arms here too. junction_controls' internal mapped list carries no guard, so the arms a
-            # junction node picked and the guard dropped are removed; the class rule keeps the AI's own, broader rule)
-            dropped = ({id(arm) for arm, _w in furniture.mapped_priority_arms(farms[name], priority, country)}
-                       - {id(arm) for arm, _w in mapped})
+            # (a junction node's own picks and the class rule's signs must not stand on a short link: the road tiles'
+            # #1756 guard, passed to junction_controls so the AI reads the same guard as the props. The separate
+            # SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector)
             # (give-way uses edge priority; a stop controller would force a stop)
             put = [(arm, what) for arm, what in furniture.junction_controls(farms[name], None, link_ok, ring=ring,
                                                                              signals=signals, country=country,
-                                                                             priority=priority)
-                   if what != furniture.G_YIELD and id(arm) not in dropped]
+                                                                             priority=priority, stop_link=stop_link)
+                   if what != furniture.G_YIELD]
             if prio and priorities is not None:
                 priorities.append((name, farms[name]))
             # (a mapped give-way yields by edge priority too, the German 205's method, so no stop controller)

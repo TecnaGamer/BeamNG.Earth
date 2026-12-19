@@ -686,5 +686,90 @@ class MappedStopAllWayJunctionTest(unittest.TestCase):
                          "without the guard the short link is signed too (the behaviour before the guard)")
 
 
+class RoundaboutMappedStopTest(unittest.TestCase):
+    """A roundabout's entries keep their give-way, except that in the US a mapped stop on an incoming arm that is not
+    part of the ring stops there instead (the map's own sign); no sign ever stands on the ring's own arms, and outside
+    the US nothing changes. The props (furniture.junction_controls) and the AI (navgraph._signals) read the same list."""
+
+    @staticmethod
+    def _arms():
+        ring = roads.Spec(7.0, "paved", True, "primary", True, 2.5, 1)
+        app = roads.Spec(9.0, "paved", True, "primary", False, 2.5, 0)
+        u = lambda x, y: np.array([x, y], float)     # noqa: E731
+        return [("r1", ring, u(0, 1), u(0, 0), False, 100.0),      # a ring arm
+                ("r2", ring, u(0, -1), u(0, 0), True, 100.0),      # the other ring arm
+                ("a", app, u(1, 0), u(0, 0), False, 100.0),        # an incoming entry (east)
+                ("b", app, u(-1, 0), u(0, 0), True, 100.0)]        # an incoming entry (west)
+
+    def _controls(self, priority, country="US"):
+        return [(a[0], w) for a, w in furniture.junction_controls(
+            self._arms(), 0, signals=np.zeros((0, 2)), country=country, ring={"r1", "r2"}, priority=priority)]
+
+    def test_a_mapped_stop_on_an_entry_stops_there(self):
+        pri = np.array([[10.0, 0.0, 1.0, 0.0, 0.0]])     # a highway=stop on the east incoming arm, 10 m out
+        self.assertEqual(self._controls(pri), [("a", furniture.G_STOP), ("b", furniture.G_YIELD)],
+                         "the map's stop on its entry; the other entry keeps its give-way and no ring arm is signed")
+
+    def test_a_mapped_stop_on_a_ring_arm_stands_no_sign(self):
+        pri = np.array([[0.0, 10.0, 1.0, 0.0, 0.0]])     # a highway=stop on the ring's own north arm
+        self.assertEqual(self._controls(pri), [("a", furniture.G_YIELD), ("b", furniture.G_YIELD)],
+                         "no sign on the ring's own arm; both entries give way")
+
+    def test_outside_the_us_the_entries_still_give_way(self):
+        pri = np.array([[10.0, 0.0, 1.0, 0.0, 0.0]])
+        self.assertEqual(self._controls(pri, country="DE"), [("a", furniture.G_YIELD), ("b", furniture.G_YIELD)],
+                         "the US mapped-stop rule does not stand outside the US")
+
+    def test_the_ai_stops_on_the_same_entry(self):
+        """navgraph._signals reads the same ring rule (its arms carry navgraph's own end flag, the reverse of
+        furniture._arms'): a stop controller on the mapped entry, none on the ring's own arms."""
+        nav = [(a[0], a[1], a[2], np.asarray(a[3][:2], np.float64), 0 if a[4] else 1, a[5])
+               for a in self._arms()]
+        names = {a[0]: "n%d" % i for i, a in enumerate(nav)}
+        nodes, approaches = {"cJ": [0.0, 0.0, 0.0, 6]}, {}
+        for a in nav:
+            nodes[names[a[0]]] = [float(a[3][0] + a[2][0] * 40.0), float(a[3][1] + a[2][1] * 40.0), 0.0, 2]
+            approaches[("cJ", a[0], a[4])] = (names[a[0]], True)
+        out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=np.zeros((0, 2)), country="US",
+                                ring={"r1", "r2"}, priority=np.array([[10.0, 0.0, 1.0, 0.0, 0.0]]))
+        self.assertEqual([s["kind"] for s in out], ["stop"])
+        self.assertEqual([ap[0] for ap in out[0]["app"]], [names["a"]],
+                         "the AI's stop is on the mapped entry's approach, and not on a ring arm")
+
+
+class MappedPriorityReachTest(unittest.TestCase):
+    """mapped_priority_arms cuts its rows to a box round the junctions (its speed fix) without changing the answer: a
+    node far from the junction leaves the result alone, and a node at the outer edge of an arm's reach still counts.
+    The east arm of CROSS is 100 m, so an approach reaches MAPPED_ARM_M (30 m) along it and half its width + 1 m
+    (7 / 2 + 1 = 4.5 m) beside it."""
+
+    def _result(self, nodes):
+        _rl, arms, pri = _rule_scene(CROSS, nodes)
+        return arms, [(a[0], w) for a, w in furniture.mapped_priority_arms(arms, pri, "US")]
+
+    def test_a_node_at_the_edge_of_the_reach_still_counts(self):
+        for along, want in ((furniture.MAPPED_ARM_M, True), (furniture.MAPPED_ARM_M + 0.5, False)):
+            with self.subTest(along=along):
+                _arms, got = self._result([dict(enu=(along, 0.0), tags={"highway": "stop"})])
+                self.assertEqual(got, [("e", furniture.G_STOP)] if want else [],
+                                 "MAPPED_ARM_M along the arm is the edge of the reach")
+
+    def test_a_node_at_the_side_of_the_reach_still_counts(self):
+        for side, want in ((4.4, True), (4.6, False)):
+            with self.subTest(side=side):
+                _arms, got = self._result([dict(enu=(10.0, side), tags={"highway": "stop"})])
+                self.assertEqual(got, [("e", furniture.G_STOP)] if want else [],
+                                 "half the arm's width + 1 m beside it is the edge of the reach")
+
+    def test_far_nodes_do_not_change_the_result(self):
+        _arms, base = self._result([dict(enu=(0.0, 0.0), tags={"highway": "stop", "stop": "minor"})])
+        self.assertEqual(base, [("n", furniture.G_STOP), ("s", furniture.G_STOP)], "the class-minor arms")
+        _rl, arms, pri = _rule_scene(CROSS, [dict(enu=(0.0, 0.0), tags={"highway": "stop", "stop": "minor"})])
+        far = np.vstack([pri, [[500.0, 0.0, 1.0, 0.0, 0.0], [0.0, -500.0, 1.0, 0.0, 0.0],
+                               [400.0, 400.0, 0.0, 0.0, 0.0], [-300.0, 250.0, 1.0, 0.0, 0.0]]])
+        got = [(a[0], w) for a, w in furniture.mapped_priority_arms(arms, far, "US")]
+        self.assertEqual(got, base, "nodes far from the junction leave the answer unchanged")
+
+
 if __name__ == "__main__":
     unittest.main()

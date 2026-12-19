@@ -540,11 +540,20 @@ def mapped_priority_arms(arms, priority, country=None, stop_link=None):
     one arm stands there; a node at the junction is the junction's, and its tags decide the arms (_mapped_node_controls);
     one entry an arm, a stop winning where the map has both. The same list decides the props (junction_props' gate) and
     the AI (navgraph._signals), so a mapped junction is not dropped for being rural or small and both outputs agree.
-    Empty where the map's points were not read (priority None) or the country has its own rule."""
+    Empty where the map's points were not read (priority None) or the country has its own rule. The rows are first cut
+    to an axis-aligned box round the junctions (MAPPED_ARM_M plus the widest arm's half width and 2 m, the outer reach
+    of any node _mapped_node_controls can pick), so a junction is not compared with every mapped node in the area; the
+    box holds every node that would be picked, so the answer is not changed."""
     if priority is None or not len(priority) or str(country or "").upper() not in MAPPED_PRIORITY_COUNTRIES:
         return []
+    rows = np.asarray(priority, np.float64)
+    pts = np.asarray([np.asarray(a[3][:2], np.float64) for a in arms], np.float64)
+    if not len(pts):
+        return []
+    reach = MAPPED_ARM_M + max(a[1].width for a in arms) / 2 + 2.0
+    rows = rows[((rows[:, :2] >= pts.min(axis=0) - reach) & (rows[:, :2] <= pts.max(axis=0) + reach)).all(axis=1)]
     what_by = {}
-    for row in np.asarray(priority, np.float64):
+    for row in rows:
         for a, what in _mapped_node_controls(arms, row, stop_link):
             if _outbound(a):
                 continue
@@ -594,10 +603,16 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
     stop_link: an optional arm -> bool predicate (built by _stop_link_check).
     The United States (country US): a mapped stop or give-way node (mapped_priority_arms) decides the arms, the class
     rule's own signs stand only at a junction it admits by itself (no sign OSM does not have at a mapped-only
-    junction), one sign an approach, a mapped signal still wins, the ring rule still first."""
+    junction), one sign an approach, a mapped signal still wins. A ring's entries keep their give-way, except that in
+    the US a mapped stop on an incoming arm that is not part of the ring stops there (the map's own sign; no sign ever
+    stands on the ring's own arms)."""
     on_ring = bool(ring) and sum(1 for a in arms if a[0] in ring) >= 2
     if on_ring:
-        return [(a, G_YIELD) for a in arms if a[0] not in ring and not _outbound(a)]
+        # the ring's entries give way; in the US a mapped stop on an incoming arm that is not part of the ring stops
+        # there instead (mapped_priority_arms, the map's own sign), and none is ever on the ring's own arms
+        stopped = {id(a) for a, what in mapped_priority_arms(arms, priority, country, stop_link) if what == G_STOP}
+        return [(a, G_STOP if id(a) in stopped else G_YIELD)
+                for a in arms if a[0] not in ring and not _outbound(a)]
     major = [a for a in arms if a[1].cls in MAJOR]
     minor = [a for a in arms if a[1].cls in MINOR and not _outbound(a)]    # (no stop sign on a one-way out of it)
     stops = priority_controls(arms, ring, signals, country)
