@@ -228,13 +228,13 @@ class Reach:
         """(the ratio of pb's grade to pa's, of pa's to pb's) a join of path pa at sa and pb at sb holds (problem's
         "grade": an end of one, pa's first, going on into the other within MERGE_DEG of straight on, the grade along it
         the cosine of their angle times the other's), or (None, None): the join holds their heights alone, each grade
-        free."""
+        free. Signed, as the solve's: each grade along its own path's arc length, the cosine that of their directions."""
         from .problem import MERGE_DEG
         end = [min(x, self.net.paths[y].length - x) <= CLIMB_TOL_M for y, x in ((pa, sa), (pb, sb))]
         if not any(end):
             return None, None   # (neither ends there: a crossing joined at a node, no road going on into the other)
-        cos = abs(float(np.dot(self._dir(pa, sa), self._dir(pb, sb))))
-        if cos < np.cos(np.radians(MERGE_DEG)):
+        cos = float(np.dot(self._dir(pa, sa), self._dir(pb, sb)))
+        if abs(cos) < np.cos(np.radians(MERGE_DEG)):
             return None, None
         return (1.0 / cos, cos) if end[0] else (cos, 1.0 / cos)
 
@@ -308,43 +308,64 @@ class Reach:
         """Whether place s of path p and place t of path r can be need (m) apart in height: no route between them
         through the network's joins climbs less. Along a route the grade is carried as the solve holds it (ramp): out of
         place s free, along a path on its vertical curve, across a join that ties two grades (_goes_on) times its ratio,
-        across one that does not free again. A label is (climb, grade); one is dropped where another at its node has
-        no more climb than it but CLIMB_TOL_M nor more grade than it but GRADE_TOL. The tolerances keep the labels
-        finite: a loop of joins going on into each other, the product of their ratios under 1, shrinks the grade it
-        carries at no climb, each turn a new label, and Reach on A5's block never returned."""
+        across one that does not free again.
+
+        A label is (climb, the most the route can go on falling per m leaving its node along its path's arc length,
+        the same leaving against it): a bound holds only the way the route goes on. Where it turns back at a node, or
+        goes on into a road that leads back the way it came (a tied join's ratio negative), the grade it carried leads
+        it the other way, and the bound is free: carried on, it read the route as able to fall less than it can, and a
+        pair the laws can part was held joined. (A5's link goes on into the driveway it joins northward, and the route
+        back to the clearance runs south.)
+
+        One label is dropped where another at its node has no more climb than it but CLIMB_TOL_M nor more grade either
+        way than it but GRADE_TOL. The tolerances keep the labels finite: a loop of joins going on into each other, the
+        product of their ratios under 1, shrinks the grade it carries at no climb, each turn a new label, and Reach on
+        A5's block never returned."""
         if p == r and self.climb(p, s, t) < need:
             return False
+        inf = np.inf
         labels, heap = {}, []
 
-        def push(d, q, n):
+        def push(d, qp, qm, n):
             if d >= need:
                 return
-            qq = np.inf if q is None else float(q)
             got = labels.setdefault(n, [])
-            if any(d0 <= d + CLIMB_TOL_M and q0 <= qq + GRADE_TOL for d0, q0 in got):
+            if any(d0 <= d + CLIMB_TOL_M and p0 <= qp + GRADE_TOL and m0 <= qm + GRADE_TOL for d0, p0, m0 in got):
                 return
-            got[:] = [(d0, q0) for d0, q0 in got if not (d <= d0 and qq <= q0)] + [(d, qq)]
-            heapq.heappush(heap, (d, qq, n))
+            got[:] = [x for x in got if not (d <= x[0] and qp <= x[1] and qm <= x[2])] + [(d, qp, qm)]
+            heapq.heappush(heap, (d, qp, qm, n))
+
+        def leave(path, s0, s1, qp, qm):
+            """(climb, label's two bounds) along path from s0 to s1, leaving s0 with bounds qp / qm."""
+            e = np.sign(s1 - s0)
+            q = qp if e > 0 else qm if e < 0 else min(qp, qm)
+            c, q2 = self.ramp(path, s0, s1, None if not np.isfinite(q) else q)
+            q2 = inf if q2 is None else q2
+            return c, ((q2, inf) if e > 0 else (inf, q2) if e < 0 else (q2, q2))
 
         for sj, n in self.at.get(p, ()):
-            c, q = self.ramp(p, s, sj, None)
-            push(c, q, n)
+            c, (qp, qm) = leave(p, s, sj, inf, inf)
+            push(c, qp, qm, n)
         on_r = {n: sj for sj, n in self.at.get(r, ())}
         while heap:
-            d, qq, n = heapq.heappop(heap)
-            if (d, qq) not in labels.get(n, ()):
+            d, qp, qm, n = heapq.heappop(heap)
+            if (d, qp, qm) not in labels.get(n, ()):
                 continue
-            q = None if not np.isfinite(qq) else qq
-            if n in on_r and d + self.ramp(r, on_r[n], t, q)[0] < need:
+            if n in on_r and d + leave(r, on_r[n], t, qp, qm)[0] < need:
                 return False
             for m, kind, v in self.adj.get(n, ()):
                 if kind == "join":
-                    push(d, None if v is None or q is None else q * v, m)
+                    if v is None:
+                        push(d, inf, inf, m)
+                    elif v > 0:
+                        push(d, qp * v, qm * v, m)
+                    else:
+                        push(d, -qm * v, -qp * v, m)
                 elif kind == "tie":
-                    push(d + v, None, m)
+                    push(d + v, inf, inf, m)
                 else:
-                    c, q2 = self.ramp(v[0], v[1], v[2], q)
-                    push(d + c, q2, m)
+                    c, (p2, m2) = leave(v[0], v[1], v[2], qp, qm)
+                    push(d + c, p2, m2, m)
         return True
 
 

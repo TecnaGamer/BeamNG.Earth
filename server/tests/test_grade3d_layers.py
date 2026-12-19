@@ -362,3 +362,30 @@ def test_a_way_of_osm_s_layer_alone_is_no_deck_over_a_road_beside_it():
         whys.append({lay.why for *_x, lay in samples.volumes(net, sm, layers.Reach(net)) if lay.upper is not None})
     assert whys[0] == {"kinds"}
     assert whys[1] == set()
+
+
+def test_a_route_turning_back_where_a_road_goes_on_into_another_carries_no_grade():
+    # (#806, A5: the link goes on into the driveway northward and the route back to the clearance runs south along it:
+    # the grade the link brings leads the driveway the other way, so it may fall at its own grade from the join; read as
+    # carried, the route seemed to fall less than it can and a pair the laws can part was held joined)
+    from grade3d import laws
+    w = np.array([np.cos(np.radians(60.0)), np.sin(np.radians(60.0))])     # (the link, off the deck at 60 deg: free)
+    u = np.array([np.cos(np.radians(70.0)), np.sin(np.radians(70.0))])     # (the road it goes on into, 10 deg on)
+    m = 18.0 * w
+    lo, hi = m - 80.0 * u, m + 80.0 * u
+    deck = _noded("deck", _line(-100, 0, 0, 0, 21), "deck", 1.0, [("w", -100.0, 0.0), ("n", 0.0, 0.0)], cls="motorway")
+    link = _noded("link", _line(0, 0, m[0], m[1], 10), "ground", 0.0, [("n", 0.0, 0.0), ("m", *m)],
+                  cls="motorway_link")
+    road = _noded("road", _line(lo[0], lo[1], hi[0], hi[1], 41), "ground", 0.0,
+                  [("rl", *lo), ("m", *m), ("rh", *hi)], cls="service")
+    on = _noded("on", _line(0, 0, 80, 0, 9), "ground", 0.0, [("n", 0.0, 0.0), ("ox", 80.0, 0.0)])  # (the deck goes on)
+    net = network.build([deck, link, road, on])
+    keys = [str(x.key) for x in net.members]
+    assert len({net.at[keys.index(k)][0] for k in ("deck", "link", "road")}) == 3
+    p, s = net.path_s(keys.index("deck"), 100.0)
+    r, t = net.path_s(keys.index("road"), 50.0)                 # (30 m behind the join, back the way the link came)
+    reach = layers.Reach(net)
+    free = 18.0 * laws.law_of(net.members[keys.index("link")], False)[0] + \
+        30.0 * laws.law_of(net.members[keys.index("road")], False)[0]
+    assert reach.apart(p, s, r, t, free - 0.05)
+    assert not reach.apart(p, s, r, t, free + 0.05)
