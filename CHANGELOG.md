@@ -140,6 +140,9 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 ### Behind the scenes
 - **Job trace (internal diagnostic tool, off by default).** Setting `BNGE_JOBTRACE` to an absolute folder makes the world server write a trace of its build jobs there, used to measure where world generation time goes. Nothing is traced or written unless it is set, and it does not change what is built.
 
+### Fixed
+- **Temporary worker scratch directories left behind in the session folder should be cleaned up automatically.** Ad-hoc geometry staging uses scoped temporary directories, and the server sweeps aged `.roadsg-*`, `.rskin-*`, `.late-*`, `late_scratch`, root `terrain*`, and retired `maptiles` remnants on startup and during long sessions without removing active files. Covered by server unit tests; not confirmed in the game yet.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
