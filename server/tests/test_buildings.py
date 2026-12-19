@@ -2510,6 +2510,22 @@ class MachineLearnedFootprintTest(unittest.TestCase):
         lane.half[0] = None
         self.assertTrue(bld._ml_false(car, None, None, lane), "(a line without a spec: ML_ROAD_M)")
 
+    def test_vehicle_in_a_bridges_outer_lane(self):
+        """GitHub #1709, NH34's flyover at Sikandarabad: a lorry's 9 x 2.5 m outline 2.3 m right of a 3-lane deck's
+        centre line (half-width 5.25 m) stood as a building: the line runs beside it, not 6 m through it (ML_BRIDGE_M),
+        and road_lines holds only the roads' ground parts. With the deck's half-width it is on the lanes; a house past
+        the deck's edge stays, and a line without a width (a plain list, a footbridge) drops nothing beside it."""
+        deck = bld.RoadLines([np.array([[0.0, 0.0], [200.0, 0.0]])])
+        deck.half.append(5.25)
+        lorry = np.array([[50, -3.55], [59, -3.55], [59, -1.05], [50, -1.05]], float)       # centre 2.3 m right
+        self.assertTrue(bld._ml_false(lorry, deck, None, bld.RoadLines()))
+        self.assertFalse(bld._ml_false(lorry, [deck[0]], None, bld.RoadLines()), "(a plain line: the 6 m test alone)")
+        house = np.array([[50, -16], [62, -16], [62, -8], [50, -8]], float)                 # centre 12 m out
+        self.assertFalse(bld._ml_false(house, deck, None, bld.RoadLines()))
+        foot = bld.RoadLines([deck[0]])
+        foot.half.append(None)
+        self.assertFalse(bld._ml_false(lorry, foot, None, bld.RoadLines()), "(no deck width: not a road's lanes)")
+
 
     def test_in_a_median(self):
         """GitHub #90: a 10 x 9 m footprint between the carriageways of Moscow's Bolshaya Tulskaya (7.6 m from each)
@@ -2668,6 +2684,26 @@ class RoadLinesTest(unittest.TestCase):
         lorry = np.array([[20, 131], [50.1, 131], [50.1, 139.1], [20, 139.1], [20, 131]], np.float64)
         self.assertTrue(bld._ml_false(lorry, [], [], lines))
         self.assertFalse(bld._ml_false(lorry, [], [], list(lines)), "(the plain lines: ML_ROAD_M alone missed it)")
+
+    def test_bridge_lines_carry_the_decks_half_width(self):
+        """bridge_lines' half-widths are the decks' (bridge_specs' width / 2) for the public roads' bridges, and the
+        NH34 lorry 2.3 m right of a 3-lane trunk deck's centre line is left out with them (GitHub #1709); road_lines
+        has no line on the deck at all."""
+        from test_roads import FRAME, features
+        f = features([[(-100, 128), (356, 128)], [(-100, 200), (356, 200)]], ["trunk", "residential"],
+                     widths=[(0, 10.5)], levels=[(0, 1.0, 0.0, 1.0), (1, 1.0, 0.0, 1.0)],
+                     flags=[(0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0)])
+        decks = bld.bridge_lines(FRAME, [f], 0.0, 0.0)
+        self.assertEqual(len(decks), 2)
+        self.assertEqual(len(decks.half), 2, "a half-width per line")
+        self.assertAlmostEqual(decks.half[0], 5.25, places=3)
+        self.assertLess(decks.half[1], 5.25, "the street's own (narrower) deck")
+        roads = bld.road_lines(FRAME, [f], 0.0, 0.0, classes=bld.ML_ROAD_CLASSES)
+        self.assertEqual(len(roads), 0, "(no ground part)")
+        y = float(decks[0][:, 1].mean()) - 2.3
+        lorry = np.array([[20, y - 1.25], [29, y - 1.25], [29, y + 1.25], [20, y + 1.25], [20, y - 1.25]], np.float64)
+        self.assertTrue(bld._ml_false(lorry, decks, [], roads))
+        self.assertFalse(bld._ml_false(lorry, list(decks), [], roads), "(the plain lines: the 6 m test missed it)")
 
 
 
