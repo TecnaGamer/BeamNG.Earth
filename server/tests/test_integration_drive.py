@@ -501,6 +501,7 @@ class DriveBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)     # (first added, last run: after run_drive's cleanup that closes its read of the log)
         self.user = self.tmp.name
         self.errlog = open(os.path.join(self.user, "earthd.log"), "w+")
         script = SERVER_DIR / self.launcher if self.launcher == "earthd.py" else Path(__file__).parent / self.launcher
@@ -524,7 +525,6 @@ class DriveBase(unittest.TestCase):
         if keep:
             Path(f"{keep}.{self.near_visual}{'' if self.cells == 32 else self.cells}{'' if self.block == 1024 else f'_b{self.block}'}"
                  ).write_text(Path(self.errlog.name).read_text())
-        self.tmp.cleanup()
 
     def fs(self, vfs):
         return os.path.join(self.user, vfs.lstrip("/"))
