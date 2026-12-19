@@ -678,6 +678,40 @@ def test_an_order_of_solves_holds_the_first_s_least_whatever_the_second_costs():
     assert len(res.row_dual) == 1                      # (the held row is the order's own, not the program's)
 
 
+def test_a_linear_form_is_posed_once_its_range_the_tightest_of_the_laws_on_it():
+    # (#803, Nanpu's block (-1, 1): 7.2k of its 88k rows repeated another's form, a breakpoint's z'' under both its vertical
+    # curve and its drive law, a join posed at both ends of a node, a pavement on a joined pair. On those parallel rows the
+    # dual simplex's bases went singular: Markowitz up to 0.5, its first solve not done after 88 min. Posed once each, it
+    # answers in seconds)
+    import scipy.sparse as sp
+    A = sp.csr_matrix(np.array([[1.0, -1.0, 0.0],      # 0: x0 - x1 in [-2, 2]
+                                [-2.0, 2.0, 0.0],      # 1: the same form scaled, x0 - x1 in [-0.5, 0.5]: the tightest
+                                [1.0, -1.0, 0.0],      # 2: x0 - x1 in [-0.5, 0.5] again: implied by 1
+                                [1.0, -1.0, 1e-3],     # 3: another form
+                                [0.0, 1.0, -1.0],      # 4: x1 - x2 in [0, 3]
+                                [0.0, 1.0, -1.0]]))    # 5: x1 - x2 in [-1, 1]: neither holds the other, both stay
+    lo = np.array([-2.0, -1.0, -0.5, -2.0, 0.0, -1.0])
+    hi = np.array([2.0, 1.0, 0.5, 2.0, 3.0, 1.0])
+    assert solve._implied(A, lo, hi).tolist() == [True, False, True, False, False, False]
+    # (a posed program: the curve and drive laws at one breakpoint are one row, and no two of its rows are one form)
+    _net, _sm, _lw, pr = _pose(_under_then_over())
+    lp = solve.program(pr)
+    assert not solve._implied(lp.A, lp.lo, lp.hi).any()
+    rows = sp.csr_matrix(lp.A)
+    rows.sort_indices()
+    forms = {(tuple(rows.indices[a:b]), tuple(np.round(rows.data[a:b] / rows.data[a:b][np.argmax(np.abs(rows.data[a:b]))],
+                                                       9))) for a, b in zip(rows.indptr[:-1], rows.indptr[1:]) if b > a}
+    assert len(forms) == int((np.diff(rows.indptr) > 0).sum())
+
+
+def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
+    # (#803, Nanpu's block (-1, 1): a join per pair of members at a node, and the same join from both its ends, made 1033 of
+    # its 2634 join rows the sum of others; on that singular equality system its first solve was not done after 88 min)
+    ab = np.array([[0, 1], [1, 2], [2, 0], [1, 0], [3, 4], [4, 5], [3, 5], [6, 6]])
+    assert solve._forest(ab, list(range(len(ab)))) == [0, 1, 4, 5]
+    assert solve._forest(ab, [2, 3, 0]) == [2, 3]
+
+
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
     # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
