@@ -126,6 +126,15 @@ jsonDecode = function() return { kind = 'map', title = 'Trees in the water', lat
 files[folder .. 'screenshot.jpg'] = '\255\216\255'
 local clicks = {}
 local im2 = ui_imgui
+local i18n = require('beamngEarth/i18n')
+local translate = i18n.t
+local shown = {}
+i18n.t = function(key, params, fallback)
+  if key == 'report.upload.position' then return 'Location without coordinates' end
+  if key:find('report.upload.', 1, true) == 1 then return '—' end
+  return translate(key, params, fallback)
+end
+im2.TextUnformatted = function(text) shown[#shown + 1] = text end
 
 im2.Begin = function() return true end
 im2.Button = function(name) return clicks[name] == true end
@@ -137,10 +146,52 @@ im2.CollapsingHeader1 = function() return false end
 report.openSend(folder)
 report.onUpdate()
 T.check(report.status().sendOpen and #netSent == 0 and not files[folder .. 'send.json'], 'nothing is sent before Send')
-clicks['Exact location: 39.28000, -76.59000##bngeSendLoc'] = false
-clicks['Send##bngeSendGo'] = true
+clicks['—###bngeSendGo'] = true
+report.onUpdate()
+T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report')
+T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
+  'the English privacy disclosure remains visible')
+-- (Codex r1 P2-2 on #1484 slice a) an ellipsis, a zero-width space or a Hangul filler is no more readable than the em dash
+-- (Codex r2 finding 1: nor Japanese punctuation, U+30FB x3, or a lone combining mark, U+3099)
+for _, unreadable in ipairs({'…', '\226\128\139', '\227\133\164', '\227\131\187\227\131\187\227\131\187',
+  '\227\130\153'}) do
+  i18n.t = function(key, params, fallback)
+    if key == 'report.upload.position' then return 'Location without coordinates' end
+    if key:find('report.upload.', 1, true) == 1 then return unreadable end
+    return translate(key, params, fallback)
+  end
+  shown = {}
+  clicks = { [unreadable .. '###bngeSendGo'] = true }
+  report.onUpdate()
+  T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report: ' .. unreadable)
+  T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
+    'the English privacy disclosure replaces an unreadable one: ' .. unreadable)
+end
+-- (Codex r3 finding 4 on #1484 slice a) a label translation with ImGui's '##' would hide the disclosure or the action:
+-- the English label is drawn instead; a single '#' is kept
+local labels = {}
+local button, check, before = im2.Button, im2.Checkbox, i18n.t
+im2.Button = function(name) labels[#labels + 1] = name return false end
+im2.Checkbox = function(label, p) labels[#labels + 1] = label return false end
+i18n.t = function(key, params, fallback)
+  if key == 'report.upload.position' then return '##' .. params.location end
+  if key == 'report.upload.action' then return '##Send' end
+  if key == 'report.close' then return 'Zamknij #1' end
+  return translate(key, params, fallback)
+end
+report.onUpdate()
+local drawn = '\n' .. table.concat(labels, '\n') .. '\n'
+for _, want in ipairs({'Exact location: 39.28000, -76.59000###bngeSendLoc', 'Send###bngeSendGo',
+  'Zamknij #1###bngeSendClose'}) do
+  T.check(drawn:find('\n' .. want .. '\n', 1, true) ~= nil, 'label drawn: ' .. want .. ' in ' .. drawn)
+end
+im2.Button, im2.Checkbox, i18n.t = button, check, before
+clicks = {}
+clicks['Exact location: 39.28000, -76.59000###bngeSendLoc'] = false
+clicks['Send###bngeSendGo'] = true
 report.onUpdate()
 clicks = {}
+i18n.t = translate
 local name = folder:match('([^/]+)/$')
 T.check(#netSent == 1 and netSent[1].type == 'report_send' and netSent[1].folder == name, 'Send: report_send')
 local sj = files[folder .. 'send.json'] or ''

@@ -189,12 +189,9 @@ def _disk_store(md, key, want, got, reads):
     """Home cell key's lane graph got kept under key want with its read list, when every read cell's layer may be
     (reads: [(cell, its decoded layer or None)]); nothing raised."""
     import json
-    import shutil
-    import threading
     d = md.roads_product_dir(key, "lanes")
     if d is None:
         return
-    tmp = None
     try:
         read = []
         for k, f in reads:
@@ -203,19 +200,16 @@ def _disk_store(md, key, want, got, reads):
                 return              # (a cell not there, a stand-in, its tags not joined: made again next time)
             read.append([str(k), stamp])
         body = json.dumps({"read": read, "graph": got}, separators=(",", ":"))
-        tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
-        os.makedirs(tmp, exist_ok=True)
-        with open(os.path.join(tmp, "ok"), "w", encoding="utf-8") as fh:
-            fh.write(want + "\n" + body)
-        if os.path.isdir(d):        # (another key's, or another process's of the same)
-            shutil.rmtree(d, ignore_errors=True)
-        os.rename(tmp, d)
-        tmp = None
+        import mapdata              # (another key's, or another process's of the same: moved aside, never deleted here)
+        text = want + "\n" + body
+        with mapdata._MirrorTmp(d) as t:
+            with t.open("ok", text=True) as fh:     # (utf-8, newline "\n": its bytes are text's)
+                fh.write(text)
+            published = t.publish()
+        if published:                   # (the mirror's growth signal, as every writer gives: Codex r4 P2)
+            md._mirror_note(len(text.encode("utf-8")))
     except Exception:
         pass
-    finally:
-        if tmp is not None:
-            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _cells_of(frame, box):

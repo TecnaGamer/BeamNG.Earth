@@ -87,7 +87,7 @@ class BuilderInputsTest(unittest.TestCase):
         result's rows, and the work records it left in cache."""
         import build_lidarz
         md = types.SimpleNamespace()
-        bw = types.SimpleNamespace(init=lambda *a, **k: None, _s=types.SimpleNamespace(md=md))
+        bw = types.SimpleNamespace(init=lambda *a, **k: None, AIRPORTS_POINTER="pointer", _s=types.SimpleNamespace(md=md))
         ed = types.SimpleNamespace(raise_open_files=lambda: None)
         rz.enabled = rz.lidar = True
         roadz.PROVIDER = rz

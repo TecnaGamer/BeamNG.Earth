@@ -28,6 +28,10 @@ def build_tiles(tree, job):
     gate = netfetch.shared_gate         # (build.build wraps it on every call: restored before each)
     out = Path(job["out"])
     out.mkdir(parents=True, exist_ok=True)
+    import mapdata
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(str(job["cache"]))  # (this process prunes the mirror it writes: tq1660 design 2)
     bad = 0
     for t in job["tiles"]:
         d = out / t["key"]

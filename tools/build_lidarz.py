@@ -72,7 +72,7 @@ def _worker(args):
     import mapcells
     import roadz
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     md = bw._s.md
     if bd.wait_weekly(md) is None:          # (the roads' lane tags: a player's server has them)
         return {"error": "the weekly datasets' manifests could not be had", "cells": []}
@@ -259,6 +259,11 @@ def main():
     fast.require(lidarz.NATIVE, "lidar road heights")
     seed = bd.read_seed(a.key)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     import cdn
     import netfetch
     if "BNGE_DEM_CDN" not in os.environ:    # (the DEM packs' release from the switch file, as a player's server)

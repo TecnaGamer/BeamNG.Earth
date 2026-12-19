@@ -43,6 +43,23 @@ static inline int bnge_sig_find(const struct bnge_main *m, const struct bnge_sig
     return n;
 }
 
+// The locate functions' (tf_locate, tk_locate, cc_locate) one contract: NULL when the targets are found, else their
+// `why` buffer, always written (the reason); the constructors print what the function returns. Every refusal goes
+// through these two (r290: a string literal returned instead left `why` unwritten and the constructor printed it).
+static inline const char *bnge_refuse(char *why, size_t n, const char *text) {
+    snprintf(why, n, "%s", text);
+    return why;
+}
+
+// NULL when `s` matches exactly once (*at = where), else a refusal naming the count.
+static inline const char *bnge_found_once(const struct bnge_main *m, const struct bnge_sig *s, uintptr_t *at,
+                                          char *why, size_t n) {
+    int k = bnge_sig_find(m, s, at);
+    if (k == 1) return NULL;
+    snprintf(why, n, "%s: %d matches of its code", s->name, k);
+    return why;
+}
+
 // The target of a rel32 / rip displacement whose 4 bytes are at fn + disp_off and whose instruction ends at fn + end.
 static inline uintptr_t bnge_rel_target(uintptr_t fn, size_t disp_off, size_t end) {
     int32_t d;

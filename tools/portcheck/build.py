@@ -531,6 +531,11 @@ def child(a):
         import mapdata
         install_script(mapdata, revisit, a.script_at, parse_script(a.script), a.script_once, fired)
 
+    import mapdata
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     if a.online:            # (the server's main process downloads the airports table; the workers read the copy)
         import airports as airportsmod
         import netfetch
@@ -538,7 +543,8 @@ def child(a):
             airportsmod.Store(a.cache, netfetch.Fetcher(offline=False)).load()
         except Exception as ex:
             print(f"{name}: airports: {type(ex).__name__}: {ex}", flush=True)
-    initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None,
+                True)
     (bw.init_late if a.retry else bw.init)(*initargs)      # (a retry: a process of the late pool, its own run)
     frame = geodesy.EnuFrame(place["lat"], place["lon"])
     h = float(place["plan_half_m"])

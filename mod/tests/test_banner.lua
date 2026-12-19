@@ -251,4 +251,36 @@ T.check(id == 'building' and level == 'info' and text == banner.BUILDING_TEXT.ho
 id, _, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, download = dl }), 100)
 T.check(id == 'ok' and text == '', 'no hold: no download line (the loading line has it)')
 
+local loadprogress = require('beamngEarth/loadprogress')
+local i18n = require('beamngEarth/i18n')
+local originalDownloadText, originalTranslate = loadprogress.downloadText, i18n.t
+local formats = 0
+loadprogress.downloadText = function(net)
+  formats = formats + 1
+  return originalDownloadText(net)
+end
+banner._reset()
+local input = info({ net = 'connected', session = true, everConnected = true, building = 'hold',
+  downloadNet = {8, 1, 0.1, 'photo tiles', true} })
+local first = banner.update(0, input)
+T.check(first.text:find('8 files', 1, true) and formats == 1, 'the first hold formats the download line')
+input.downloadNet = {8, 999, 0.1, 'photo tiles', true}
+for _ = 1, 20 do T.check(banner.update(0, input) == first, 'equal visible counters reuse the state') end
+T.check(formats == 1, 'no formatting on unchanged frames')
+input.downloadNet[1] = 2
+local second = banner.update(0, input)
+T.check(second ~= first and second.text:find('2 files', 1, true) and formats == 2, 'in-place change invalidates cached text')
+input.downloadNet[3] = 1.5
+T.check(banner.update(0, input).text:find('1.5 MB/s', 1, true), 'the displayed rate invalidates the cache')
+local localizedBefore = formats
+i18n.t = function(key, params, fallback)
+  if key == 'hud.banner.download' then return 'Localized ' .. params.download end
+  return originalTranslate(key, params, fallback)
+end
+i18n.revision = i18n.revision + 1
+T.check(banner.update(0, input).text:find('Localized ', 1, true) and formats == localizedBefore + 1, 'language revision rebuilds')
+input.building = nil
+T.check(banner.update(0, input).text == '' and formats == localizedBefore + 1, 'ending a hold drops the old line without formatting')
+loadprogress.downloadText, i18n.t = originalDownloadText, originalTranslate
+
 T.done('test_banner')

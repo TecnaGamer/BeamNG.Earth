@@ -478,6 +478,12 @@ do
   handlers.bngeAnchors('relB')
   T.check(#toasts == 1 and toasts[1].msg:find('b (' .. B .. ')', 1, true) and toasts[1].msg:find(A, 1, true),
     'another release: told once, naming the player and both releases')
+  -- (Codex r1 P2-1 on #1484) a toast's text goes through BBCode and a Vue template compile: a player's name is shown as
+  -- written, never markup
+  decoded.relC = { ['3'] = { aLat = 36.5, aLon = -118.1, lat = 36.5, lon = -118.1, name = '<b>{{ 7*7 }}</b>[b]&', rel = B } }
+  handlers.bngeAnchors('relC')
+  T.check(#toasts == 2 and not toasts[2].msg:find('[<>%[%]{}]') and toasts[2].msg:find('&lt;b&gt;&#123;&#123; 7*7', 1, true),
+    'a player\'s name in the toast is escaped')
   local n = #sent
   ms.update(5, anchor, { x = 100, y = 0, z = 0 })
   T.check(#sent > n and sent[#sent].data:find('"rel":' .. A, 1, true), 'our poses carry our release')
