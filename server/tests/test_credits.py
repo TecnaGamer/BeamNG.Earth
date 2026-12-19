@@ -397,6 +397,18 @@ class MessageTest(unittest.TestCase):
     def info(self, *ids):
         return types.SimpleNamespace(credits=frozenset(ids))
 
+    def test_mapillary_credit_follows_published_polish_signs(self):
+        c = conn_stub({(1, "a"): (0, 0, 10, 10)}, {(1, "a"): self.info("dem:mapterhorn")})
+        c.roads = mock.Mock()
+        for token in ("", "sample"):
+            with mock.patch("plmapillary.token", return_value=token):
+                for published in ({"tile": (("pl_d_1", 0, 0, 0, 0),)}, {}):
+                    c.roads.published_polish_signs.return_value = published
+                    msg = credits.Credits().message(c)
+                    self.assertEqual("Mapillary (mapillary.com)" in msg["near"], bool(token and published))
+                    self.assertEqual("OpenStreetMap contributors" in msg["near"], bool(published))
+                    self.assertIn("Mapterhorn", msg["near"])
+
     def test_near_far_split(self):
         tiles = {(1, "a"): self.info("img:usgs", "dem:mapterhorn"),
                  (1, "b"): self.info("img:bngs2", "dem:mapterhorn"),

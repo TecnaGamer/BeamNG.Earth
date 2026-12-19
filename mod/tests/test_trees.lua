@@ -46,7 +46,44 @@ jsonDecode = function(s)
   end
   return d
 end
-local trees = require('beamngEarth/trees')
+local trees
+do
+  local fs, readJson, loadMaterials = FS, jsonReadFile, loadJsonMaterialsFile
+  local roads = package.loaded['beamngEarth/roads']
+  package.loaded['beamngEarth/roads'] = {}
+  local probes, materials, checks = 0, 0, 0
+  FS = {fileExists = function(_, path)
+    if path:find('/pl_signs', 1, true) then probes = probes + 1 end
+    if path:match('_plate%.dae$') or path:match('_face_256%.dds$') then checks = checks + 1 end
+    return not path:match('pl_c_19_face_256.dds$') and not path:match('pl_c_1_plate.dae$')
+  end}
+  loadJsonMaterialsFile = function(path)
+    if path:find('/pl_signs', 1, true) then materials = materials + 1 end
+  end
+  jsonReadFile = function(path)
+    if path:match('pl_signs_extra/ready.json$') then
+      return {['C-18'] = {group = 'pl_c_18'}, ['C-19'] = {group = 'pl_c_19'},
+        ['C-1'] = {group = 'pl_c_1'}, ['C-3'] = {group = 'pl_c_7'}, ['C-5'] = false, ['C-6'] = {group = 'pl_c_6'}}
+    end
+  end
+  trees = require('beamngEarth/trees')
+  trees.setPolishSignsEnabled(false)
+  files[trees.SHAPES_FILE] = '{ shapes = { "' .. trees.CATALOG.pl_a_7[1][1] .. '" } }'
+  T.check(trees.prewarmSaved() == 0 and probes == 0 and materials == 0, 'disabled: no PL files, materials or saved shapes')
+  files[trees.SHAPES_FILE] = nil
+  T.check(trees.tileMaxCap({ groups = { 'pl_c_18' } }) == 450, 'a tile received before activation keeps the sign cap')
+  trees.setPolishSignsEnabled(true)
+  T.check(materials == 2 and checks == 0 and not trees.CATALOG.pl_c_18, 'activation: materials ready, no per-model probes')
+  for _, g in ipairs({'pl_c_18', 'pl_c_19', 'pl_c_1', 'pl_c_7'}) do trees.pick(g, 2.75, 0) end
+  T.check(trees.CATALOG.pl_c_18 and not trees.CATALOG.pl_c_19 and not trees.CATALOG.pl_c_1
+    and not trees.CATALOG.pl_c_7, 'extra Polish signs require matching groups, meshes and faces')
+  trees.setPolishSignsEnabled(false)
+  trees.setPolishSignsEnabled(true)
+  T.check(trees.pick('pl_c_18', 2.75, 0) == trees.CATALOG.pl_c_18[1][1] and checks == 5 and materials == 2,
+    'switching back on reuses checked files, materials and skipped invalid entries')
+  FS, jsonReadFile, loadJsonMaterialsFile = fs, readJson, loadMaterials
+  package.loaded['beamngEarth/roads'] = roads
+end
 -- The detail keep-up defaults (2026-11-13: PROP_LEAD_S 4, NEAR_URGENT_MS 8, POOL_SPARE_DRIVE 2, NEW_SHAPES_PER_FRAME 2)
 -- checked once here; the tests below exercise the base behaviour with them off and turn each on where they test it.
 T.check(trees.PROP_LEAD_S == 4 and trees.NEAR_URGENT_MS == 8 and trees.POOL_SPARE_DRIVE == 2
@@ -1678,5 +1715,35 @@ do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass 
   T.check(count() == 2 and sap and tall and sap.fields.collidable == '0' and tall.fields.collidable == '1',
     'update: the 3.5 m nz_pine in collision range passes through, the 13 m one collides')
   trees.clear()
+end
+do -- Optional models first used after the saved catalogue was built. Toggling also respects cached absence.
+  local row = { {0, 10, 10, 0, 0, 1, 2.75, 0} }
+  trees.onRows(44, '0_0', row, {'pl_c_18'})
+  trees.onRows(44, '1_0', row, {'deciduous', 'pl_a_7'})
+  trees.onRows(44, '2_0', row, {'deciduous'})
+  local player, tiles = { x = 128, y = 128 }, trees.debugTiles()
+  for _ = 1, 4 do trees.update(44, player) end
+  local a, b, c = tiles['44:0_0'], tiles['44:1_0'], tiles['44:2_0']
+  T.check(a.made[1] and not trees.tileHasGroup(b, 'pl_a_7'), 'active PL tile and unrelated tiles')
+  local before = trees.bandCapsNow()
+  trees.setPolishSignsEnabled(false)
+  T.check(a.pending and not b.pending and not c.pending and not c.hasGroup, 'toggle skips cached absences and uncached misses')
+  T.check(not trees.GROUP_MAX_M.pl_c_18 and not trees.GROUP_MAX_M.pl_a_7
+    and table.concat(before, ',') == table.concat(trees.bandCapsNow(), ','), 'disabled caps leave the pass but preserve band keys')
+  trees.update(44, player)
+  T.check(not a.made[1], 'sign hidden after disable')
+  trees.setPolishSignsEnabled(true)
+  trees.update(44, player)
+  T.check(a.made[1] and a.madeShape[1] == trees.CATALOG.pl_c_18[1][1] and trees.capsNow.pl_c_18 == 450,
+    'same model and distance restored after enable')
+  trees.clear()
+  trees.reset()
+  local folder = '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs_extra/'
+  files[trees.SHAPES_FILE] = '{ shapes = { "' .. folder .. 'pl_c_6_plate", "/other/pl_c_6_plate" } }'
+  trees.setPolishSignsEnabled(false)
+  T.check(trees.prewarmSaved() == 0 and not trees.CATALOG.pl_c_6, 'saved optional sign ignored while off')
+  trees.setPolishSignsEnabled(true)
+  T.check(trees.prewarmSaved() == 1 and trees.CATALOG.pl_c_6 and trees.prewarmSaved() == 0,
+    'prewarm finds a newly requested plate once and rejects the other path')
 end
 T.done('test_trees')

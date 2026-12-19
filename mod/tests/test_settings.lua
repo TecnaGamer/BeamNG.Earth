@@ -859,6 +859,15 @@ do
   local v = settings.load()
   T.check(v.roadSigns == true, 'a version-2 file: road signs on (the default since version 5)')
   T.check(v.expRoadBumps == true, 'a version-2 file: another experimental switch is the player\'s')
+  files[settings.FILE] = { version = 3, roadSigns = true }
+  T.check(settings.load().roadSigns == true, 'a version-3 file: the player turned road signs on')
+  files[settings.FILE] = { version = 5, roadSigns = false, expPlRoadSigns = true }
+  local merged, warnings = settings.load()
+  T.check(merged.roadSigns and #warnings == 0, 'an existing Polish signs selection enables Road signs')
+  settings.set('roadSigns', false)
+  settings.save()
+  T.check(files[settings.FILE].expPlRoadSigns == nil and settings.load().roadSigns == false,
+    'turning off the merged setting survives saving and loading')
   files[settings.FILE] = { version = 4, roadSigns = false, expDropRails = false, expCliffWalls = false, expRoadBumps = false }
   v = settings.load()
   T.check(v.roadSigns and v.expDropRails and v.expCliffWalls and v.expRoadBumps == false,
@@ -979,6 +988,15 @@ for name, detail in pairs({ low = 'low', medium = 'medium', high = 'normal', ult
     'presets preserve cliff category choices')
   T.check(settings.PRESETS[name].cliffTextures == nil, 'presets never opt into a texture download')
 end
+T.check(settings.uiMapillaryStatus() == 'default', 'no token initially')
+T.check(not settings.uiMapillaryEnable().ok, 'downloads need a saved token')
+T.check(settings.uiMapillarySet('MLY|test|example').ok and settings.uiMapillaryStatus() == 'saved', 'save client token')
+T.check(not settings.uiMapillarySet('bad token').ok and settings.uiMapillaryStatus() == 'saved', 'reject invalid replacement')
+T.check(settings.uiMapillaryEnable().ok and settings.uiMapillaryStatus() == 'enabled', 'explicitly enable downloads')
+T.check(settings.uiMapillarySet('new').ok and settings.uiMapillaryStatus() == 'saved', 'replacing the token disables downloads')
+T.check(settings.uiMapillaryEnable().ok, 'enable the new token')
+T.check(settings.uiMapillarySet('').ok and settings.uiMapillaryStatus() == 'rules', 'remove saved token')
+T.check(not settings.uiMapillaryEnable().ok, 'disabled profile cannot download')
 
 -- The 2D map pauses the game while open (mapPause, on by default; report 5 of 2026-11-28): only a pause we made is let
 -- go, never in a BeamMP session, never when the player had paused already.

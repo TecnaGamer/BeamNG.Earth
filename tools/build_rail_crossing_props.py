@@ -224,11 +224,11 @@ def walk_sign(segs, face, detail=True):
     return m
 
 
-def _f(a):
-    return " ".join(f"{float(v):.5g}" for v in np.asarray(a).ravel())
+def _f(a, digits=5):
+    return " ".join(f"{float(v):.{digits}g}" for v in np.asarray(a).ravel())
 
 
-def _geom(gid, m, mats):
+def _geom(gid, m, mats, position_digits=5):
     n = len(m.p)
     blocks = "".join(
         f'<triangles count="{len(m.tri[k])}" material="{k}-mat">'
@@ -241,7 +241,7 @@ def _geom(gid, m, mats):
                                                                        for x in names)
                                    + "</accessor></technique_common>")
     return (f'<geometry id="{gid}"><mesh>\n'
-            f'<source id="{gid}-p"><float_array id="{gid}-p-a" count="{n * 3}">{_f(m.p)}</float_array>'
+            f'<source id="{gid}-p"><float_array id="{gid}-p-a" count="{n * 3}">{_f(m.p, position_digits)}</float_array>'
             f'{acc(gid + "-p", n, "XYZ")}</source>\n'
             f'<source id="{gid}-n"><float_array id="{gid}-n-a" count="{n * 3}">{_f(m.n)}</float_array>'
             f'{acc(gid + "-n", n, "XYZ")}</source>\n'
@@ -260,20 +260,20 @@ def lod_name(name, size):
     return f"{name}_L{size}" if name[-1:].isdigit() else f"{name}{size}"
 
 
-def write_dae(path, name, lods, col):
+def write_dae(path, name, lods, col, *, position_digits=5):
     """lods: [(size px, Mesh)], nearest first; col: the collision Mesh."""
     mats = sorted({k for _, m in lods for k in m.tri} | set(col.tri))
     geoms, nodes = "", ""
     for size, m in lods:
         gid = f"{name}{size}-g"
-        geoms += _geom(gid, m, mats)
+        geoms += _geom(gid, m, mats, position_digits)
         nodes += (f'<node id="{lod_name(name, size)}" name="{lod_name(name, size)}"><instance_geometry url="#{gid}">'
                   '<bind_material>'
                   '<technique_common>' + "".join(f'<instance_material symbol="{k}-mat" target="#{k}-mat"/>'
                                                  for k in mats if m.tri.get(k))
                   + '</technique_common></bind_material></instance_geometry></node>\n')
     if any(col.tri.values()):       # (no collision mesh: nothing to hit)
-        geoms += _geom(f"{name}-col-g", col, mats)
+        geoms += _geom(f"{name}-col-g", col, mats, position_digits)
         nodes += (f'<node id="Colmesh_{name}-1" name="Colmesh_{name}-1"><instance_geometry url="#{name}-col-g">'
                   '<bind_material><technique_common>' + "".join(f'<instance_material symbol="{k}-mat" '
                                                                 f'target="#{k}-mat"/>'

@@ -1,0 +1,21 @@
+Polish traffic sign faces from Wikimedia Commons
+https://commons.wikimedia.org/wiki/Category:SVG_road_signs_in_Poland
+
+C-9 by odder. The rasterised DDS face and model ship under CC BY-SA 2.5
+in cc-by-sa-2.5/ with their own NOTICE.md.
+https://commons.wikimedia.org/wiki/File:PL_road_sign_C-9.svg
+https://creativecommons.org/licenses/by-sa/2.5/
+
+B-18-3.5t is CC0. The other bundled originals are listed as public domain on their individual file pages.
+The source distribution includes tools/sign_art/pl/sources.json with per-file credits and SHA-256 checksums.
+
+The optional C-18 and C-19 models use rasterised versions of artwork by Harry-C under CC BY 3.0.
+https://commons.wikimedia.org/wiki/File:PL_road_sign_C-18.svg
+https://commons.wikimedia.org/wiki/File:PL_road_sign_C-19.svg
+https://creativecommons.org/licenses/by/3.0/
+
+Bundled road sign positions © OpenStreetMap contributors.
+Mapillary (https://www.mapillary.com/) supplies the importer example and optional sign observations.
+The bundled data and example are distributed under ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/).
+Spatial filter: Państwowy Rejestr Granic, Główny Urząd Geodezji i Kartografii.
+See server/data/pl_signs/NOTICE.md in the companion server for dataset details.

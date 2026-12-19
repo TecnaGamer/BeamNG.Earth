@@ -109,6 +109,8 @@ SHORT = {
 # that ask for credit): the map data's datasets (the cells' provenance), land cover, canopy, sea depth, bridge types,
 # airports, gravity. id -> short name.
 FEATURES = {
+    "map:pl-signs": "Polish signs (c) OpenStreetMap contributors",
+    "map:pl-signs-mapillary": "Mapillary (mapillary.com)",
     "map:Overture": "Overture Maps", "map:OpenStreetMap": "OpenStreetMap", "map:Microsoft ML Buildings": "Microsoft",
     "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
     "map:USGS Lidar": "USGS Lidar", "map:doi:10.5281/zenodo.8174931": "Shi et al. (East Asia buildings)",
@@ -284,7 +286,17 @@ class Credits:
         anything is known (no anchor, no tile built; built tiles without sources, the polar ice, still send
         one). near_before: the ids near in the
         last message (they stay near within the hysteresis band)."""
-        return _native.credit_message(conn, self.near_m, self.hyst_m, near_before)
+        msg = _native.credit_message(conn, self.near_m, self.hyst_m, near_before)
+        import plmapillary
+        if msg is not None:
+            published = getattr(getattr(conn, "roads", None), "published_polish_signs", None)
+            if published and published():
+                ids = [*msg["ids"], "map:pl-signs"]
+                if plmapillary.token():
+                    ids.append("map:pl-signs-mapillary")
+                msg["ids"] = ordered(ids)
+                msg["near"] = line(msg["ids"])
+        return msg
 
 
 class Tracker:
