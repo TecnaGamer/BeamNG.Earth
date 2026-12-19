@@ -873,10 +873,10 @@ class ServerSurfaceTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(setattr, roads, "SOLVED_DECKS_HOOK", roads.SOLVED_DECKS_HOOK)
-        blockworker._State(tmp.name, True, False, False, False, True)
+        blockworker._State(tmp.name, True, False, False, False, True, airports=False)
         self.assertIsNone(roads.SOLVED_DECKS_HOOK)
         self.assertEqual(roads._mode(), "@map")
-        st = blockworker._State(tmp.name, True, True, True, False, False)
+        st = blockworker._State(tmp.name, True, True, True, False, False, airports=False)
         self.assertTrue(st.grading)
         self.assertIs(roads.SOLVED_DECKS_HOOK, grading._solved_decks_hook)
 

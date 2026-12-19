@@ -5486,9 +5486,9 @@ class Server:
                     t.elev = blockworker.airport_free(t.elev)     # (its own _ground; Codex r2 #5)
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
-                    def raw(la, lo):
-                        return self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
-                    t.raw = raw
+                    t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
+                                                       yards=False, airports=False)    # noqa: E731
+                    raw = t.raw
                     if g is not None:
                         # (the cover as the plans read it: Grader.tunnel_ground, blockworker.tunnel_profiles)
                         t.raw = g.tunnel_ground

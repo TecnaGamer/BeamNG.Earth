@@ -4601,9 +4601,9 @@ def tunnel_profiles(aid, frame, elev, g=None):
         t.elev = airport_free(t.elev)   # (its own _ground: a portal's end with no grading, the bore fit; Codex r2 #5)
         t.wet = sea.depth if sea is not None else None
         t.water = sea.water if sea is not None else None
-        raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731
-                                    yards=False, airports=False)
-        t.raw = raw
+        t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731
+                                      yards=False, airports=False)
+        raw = t.raw
         if g is not None:
             # (the cover read with the bridges under mapped decks taken out, as the plans read it: one ground for the
             # plans' tunnel networks and these; the portals graded from the elevation as read, apply takes them out)

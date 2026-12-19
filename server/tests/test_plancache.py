@@ -2464,7 +2464,8 @@ class AirportTagTest(unittest.TestCase):
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
+        # (dev's formats, 114 / 35, are what the pinned keys below are made at: plans_format is held to them; the fork's
+        # own formats are above both, fork #816)
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
@@ -2522,7 +2523,8 @@ class AirportPlanGuardTest(unittest.TestCase):
     chain store's raw) is ground(..., airports=False), and every ground(..., yards=False) call (the tunnels' raw ground)
     leaves the airports out too; (3) blockworker.ground(..., airports=False) never calls the process's grader."""
 
-    PLANNING = ("grading", "roads", "roadsys", "plancache", "mpshare", "decisions", "bakepack", "gradesep", "portals",
+    PLANNING = ("grading", "roads", "roadsys", "plancache", "mpshare", "decisions", "bakepack", 
+                "grade3d/curves", "grade3d/decks", "grade3d/ground", "grade3d/laws", "grade3d/layers", "grade3d/network", "grade3d/outputs", "grade3d/plan", "grade3d/problem", "grade3d/region", "grade3d/samples", "grade3d/shoulders", "grade3d/solve", "portals",
                 "deckseat", "deckspans", "tunnellids", "roadz", "roadshape", "roadsmooth", "roadstate", "railways",
                 "sharehelper")
     AIRPORT_MODULES = {"airportgrade", "airportsmooth", "airports", "runwaygeom", "runwaymarks"}
@@ -2628,12 +2630,16 @@ class AirportPlanGuardTest(unittest.TestCase):
             for fn in ast.walk(self.tree(mod)):
                 if not isinstance(fn, ast.FunctionDef) or fn.name != "setup":     # (ChainStore's setup(profiles))
                     continue
-                sets = {t.attr: node.value for node in ast.walk(fn) if isinstance(node, ast.Assign)
-                        for t in node.targets if isinstance(t, ast.Attribute)}
-                if not isinstance(sets.get("raw"), ast.Lambda):
+                sets = {}       # (every value the setup gives an attribute: the fork's setup sets .raw twice, the lambda,
+                for node in ast.walk(fn):       # then the solved grader's tunnel_ground where there is one)
+                    if isinstance(node, ast.Assign):
+                        for t in node.targets:
+                            if isinstance(t, ast.Attribute):
+                                sets.setdefault(t.attr, []).append(node.value)
+                if not any(isinstance(x, ast.Lambda) for x in sets.get("raw", [])):
                     continue
                 seen += 1
-                v = sets.get("elev")
+                v = (sets.get("elev") or [None])[0]
                 f = v.func if isinstance(v, ast.Call) else None
                 name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
                 self.assertEqual(name, "airport_free", f"{mod}.py:{fn.lineno}: a tunnel store's elev with the airports")
