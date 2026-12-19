@@ -66,7 +66,8 @@ class BundleTest(unittest.TestCase):
         self.assertIn(f"overture_stac_{overture.RELEASE}.json.gz", names)
         here = os.path.dirname(os.path.abspath(overture.__file__))
         newer = [os.path.basename(f) for f in glob.glob(os.path.join(here, "overture_stac_*.json.gz"))
-                 if os.path.basename(f) >= f"overture_stac_{overture.RELEASE}.json.gz"]
+                 if tuple(map(int, re.split(r"[-.]", re.search(r"(\d{4}-\d{2}-\d{2}\.\d+)", f).group(1))))
+                 >= tuple(map(int, re.split(r"[-.]", overture.RELEASE)))]
         self.assertEqual(sorted(names), sorted(newer))
 
 

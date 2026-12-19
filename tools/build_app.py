@@ -54,7 +54,7 @@ def _stac_bundles():
         m = re.fullmatch(r"overture_stac_(\d{4}-\d{2}-\d{2}\.\d+)\.json\.gz", os.path.basename(f))
         if m and tuple(map(int, re.split(r"[-.]", m.group(1)))) >= tuple(map(int, re.split(r"[-.]", pinned))):
             out.append(f)
-    if not any(pinned in os.path.basename(f) for f in out):
+    if f"overture_stac_{pinned}.json.gz" not in [os.path.basename(f) for f in out]:
         sys.exit(f"missing: server/overture_stac_{pinned}.json.gz")
     return out
 
