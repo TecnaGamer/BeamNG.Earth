@@ -529,7 +529,7 @@ class SignalsTest(unittest.TestCase):
                       ("cJ", "e", 0): ("cE", True)}
         import furniture
         orig = furniture.junction_controls
-        furniture.junction_controls = lambda a, k, link_ok=None, ring=None, signals=None, country=None, priority=None: [(x, furniture.G_STOP) for x in a]     # an all-way stop
+        furniture.junction_controls = lambda a, k, link_ok=None, ring=None, signals=None, country=None, priority=None, stop_link=None: [(x, furniture.G_STOP) for x in a]     # an all-way stop
         try:
             out = navgraph._signals(arms, approaches, nodes)
         finally:
@@ -567,6 +567,66 @@ class SignalsTest(unittest.TestCase):
         self.assertGreater(rh["cS"][7], 0.0, "right-hand head on the right kerb")
         self.assertLess(lh["cS"][1], 0.0, "northbound stop point on the west (left) half")
         self.assertGreater(rh["cS"][1], 0.0, "and on the east half for right-hand traffic")
+
+
+class ShortLinkClassStopTest(unittest.TestCase):
+    """A class-rule stop the road tiles leave off a short link (`furniture._stop_link_check`, PR #1756) is left out of
+    the AI too: `navgraph._signals` passes the same guard to `furniture.junction_controls`. A side street crossing a
+    divided (secondary) road meets it at two junctions a few metres apart; the short residential link between them is a
+    minor road meeting the higher-ranked carriageways again, so neither store stops it."""
+
+    LINK_LEN = 11.0
+
+    def _roads(self):
+        def seg(fid, cls, pts):
+            pts = np.asarray(pts, np.float64)
+            return (fid, roads.Spec(7.0, "paved", True, cls, False, 2.5, 0), np.c_[pts, np.zeros(len(pts))], 0.0)
+        L = self.LINK_LEN
+        return [seg("an", "secondary", [(0.0, 0.0), (0.0, 100.0)]),
+                seg("as", "secondary", [(0.0, 0.0), (0.0, -100.0)]),
+                seg("bn", "secondary", [(L, 0.0), (L, 100.0)]),
+                seg("bs", "secondary", [(L, 0.0), (L, -100.0)]),
+                seg("link", "residential", [(0.0, 0.0), (L, 0.0)])]
+
+    def _arms_with(self, fid):
+        import furniture
+        for arms in furniture._arms(self._roads()).values():
+            if any(a[0] == fid for a in arms):
+                return arms
+        self.fail("no junction has arm %r" % fid)
+
+    def test_the_props_leave_the_class_stop_off_the_short_link(self):
+        import furniture
+        roads_list = self._roads()
+        stop_link = furniture._stop_link_check(furniture._arms(roads_list))
+        arms = self._arms_with("link")
+        without = [(a[0], w) for a, w in furniture.junction_controls(arms, 0, signals=np.zeros((0, 2)),
+                                                                    country="US", priority=None)]
+        self.assertEqual(without, [("link", furniture.G_STOP)], "the class rule alone stops the short link")
+        with_guard = furniture.junction_controls(arms, 0, signals=np.zeros((0, 2)), country="US", priority=None,
+                                                 stop_link=stop_link)
+        self.assertEqual(with_guard, [], "the guard keeps the sign off the short link")
+
+    def test_the_ai_leaves_the_short_link_stop_out_too(self):
+        import furniture
+        junctions = furniture._arms(self._roads())
+        nav_arms, nodes, approaches, fid_by = {}, {}, {}, {}
+        for jn, arms in enumerate(junctions.values()):
+            if len(arms) < 3:
+                continue
+            name = "c%d" % jn
+            c = np.mean([[a[3][0], a[3][1]] for a in arms], axis=0)
+            nodes[name] = [float(c[0]), float(c[1]), 0.0, 6]
+            nav = [(a[0], a[1], a[2], a[3], 0 if a[4] else 1, a[5]) for a in arms]
+            nav_arms[name] = nav
+            for a in nav:
+                nb = "%s_%d" % (name, len(fid_by))
+                fid_by[nb] = a[0]
+                nodes[nb] = [float(a[3][0] + a[2][0] * 40.0), float(a[3][1] + a[2][1] * 40.0), 0.0, 2]
+                approaches[(name, a[0], a[4])] = (nb, True)
+        out = navgraph._signals(nav_arms, approaches, nodes, signals=np.zeros((0, 2)), country="US", priority=None)
+        link_stops = [ap for s in out for ap in s["app"] if fid_by[ap[0]] == "link"]
+        self.assertEqual(link_stops, [], "no AI stop controller on the short link the class rule also leaves off")
 
 
 DE_FRAME = geodesy.EnuFrame(48.561, 11.262, 0.0)        # Schrobenhausen (test_designs' JunctionGlueTest.FRAME)
@@ -647,6 +707,41 @@ TODAY = {
     "lit T": ([("cJ", "signal", ["sid000_500d", "sid001_500d", "sid002_500d"])],
               {"sid000_500d": 1.0, "sid001_500d": 1.0, "sid002_500d": 1.0}),
 }
+
+
+class UsMappedGiveWayTest(unittest.TestCase):
+    """The United States' mapped give-way nodes: a mapped highway=give_way drives the AI's yielding by
+    edge priority, not only a prop. The stock AI gives way on an incoming edge of lower drivability than another at
+    the node, so navgraph._mapped_give_way steps the giving-way approach below the junction's other arms (as the
+    German 205); a mapped stop is an AI stop controller instead, no edge step. Through navgraph.build, the whole
+    chain (_signals' mapped_yields -> _mapped_give_way)."""
+
+    def us_graph(self, priority):
+        lines, classes, con = junction(dict(w="secondary", e="secondary", n="secondary", s="secondary"))
+        f = features(lines, classes)
+        f.rules["connectors"] = rules(list(con))
+        f.rules["oneway"] = rules([], "float")
+        f.rules["max_speed_kmh"] = rules([], "float")
+        f.rules["subclass"] = rules([])
+        return navgraph.build(FRAME, [f], flat, (0.0, 0.0), signals=NO_SIGNALS, country="US", priority=priority)
+
+    def test_a_mapped_give_way_lowers_the_approach(self):
+        """A mapped give-way (secrossings.nodes' priority: 1 at a stop, 0 at a give-way) on the south arm: its incoming
+        edge a step below the other three (secondary, 1.0), and no stop controller."""
+        g = self.us_graph(np.array([[0.0, -10.0, 0.0]]))
+        self.assertEqual(g["signals"], [], "a give-way is edge priority, not a stop controller")
+        got = into(g)
+        self.assertEqual(sorted(got.values()), [0.98, 1.0, 1.0, 1.0])
+        low = [nm for nm, v in got.items() if v < 1.0]
+        self.assertEqual(len(low), 1)
+        self.assertLess(g["nodes"][low[0]][1], 0.0, "the stepped approach is the south arm, the map's give-way")
+
+    def test_without_a_give_way_nothing_is_stepped(self):
+        """No mapped point: all four approaches as before; a mapped STOP is a controller, not an edge step."""
+        self.assertEqual(sorted(into(self.us_graph(None)).values()), [1.0, 1.0, 1.0, 1.0], "no map: unchanged")
+        g = self.us_graph(np.array([[0.0, -10.0, 1.0]]))     # the map's STOP instead of a give-way
+        self.assertEqual(sorted(into(g).values()), [1.0, 1.0, 1.0, 1.0], "a stop is a controller, not an edge step")
+        self.assertEqual([s["kind"] for s in g["signals"]], ["stop"])
 
 
 class GermanJunctionTest(unittest.TestCase):

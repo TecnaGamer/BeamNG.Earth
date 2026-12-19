@@ -1853,7 +1853,8 @@ wall, shop by shop (6-11 m); storefronts take the wall facing a street, not a se
   start in the tile, render-only `wire_<a>_<tx>_<ty>.cdae` ("wire" in the road tile).
 - Junctions (road ends meeting, 3+ arms, all urban): boom signals on every arm where 3+ major roads (or
   2 at a four-way) meet; stop signs on minor arms meeting a major road, the stem of a minor T and half
-  the minor four-ways (hashed); on each approach's right, facing its drivers.
+  the minor four-ways (hashed); on each approach's right, facing its drivers. The stop set follows the
+  short-link guard (`furniture._stop_link_check`, GitHub #1756).
 
 
 ## Parked cars and traffic (`server/parking.py`, `navgraph.py`; mod `parking.lua`, `navgraph.lua`; 2026-10-14)
@@ -1915,6 +1916,8 @@ signal booms, stop signs and stop points to the left side (road tiles in both th
   junction a car approaches across map changes and reads its signal unchecked; a graph without it disabled the car.
 - No stop or signal on an approach from another connector under 15 m away (`SHORT_APPROACH_M`): offset streets split
   one intersection into connectors metres apart, and a car met the next stop line behind it and waited forever.
+  The road tiles' visible stop signs and the AI's stop controllers share the same short-link guard
+  (`furniture._stop_link_check`, passed to `furniture.junction_controls` by both).
 - A traffic car still for 45 s, 40 m or more from the player, is respawned (`STUCK_*`; paused time excluded): stock
   traffic respawns only far, unseen cars. A parked car off its spot (another frame's position after a teleport the
   scatter missed) is moved to a spot once the player is 60 m away (`parking.offSpot`).

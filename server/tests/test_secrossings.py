@@ -130,7 +130,8 @@ class NodesTest(unittest.TestCase):
             ("traffic_signals", (9.0, 9.0), {}),
             ("bus_stop", (9.0, 1.0), {})])])
         self.assertEqual(got["crossings"], [(10.0, 20.0, 0)])
-        np.testing.assert_allclose(got["priority"], [[30.0, 40.0, 0.0], [50.0, 60.0, 1.0]])
+        # x, y, stop?, the direction tag's code, the stop tag's code (secrossings.DIRECTION_CODE / STOP_CODE)
+        np.testing.assert_allclose(got["priority"], [[30.0, 40.0, 0.0, 1.0, 0.0], [50.0, 60.0, 1.0, 0.0, 0.0]])
         np.testing.assert_allclose(got["stop_lines"], [[50.0, 60.0], [70.0, 80.0]])
 
     def test_a_node_in_two_cells_comes_once(self):
