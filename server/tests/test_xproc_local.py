@@ -241,7 +241,9 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(xproc.where(os.path.join(self.tmp, "a.lock")), os.path.join(self.tmp, "a.lock"))
 
     def test_on_uses_the_temporary_folder(self):
-        with mock.patch("tempfile.gettempdir", return_value=self.tmp):
+        # (the drive not shared: whether this PC shares its temporary folder's drive is the PC's, test_a_shared_drive_*)
+        with mock.patch("tempfile.gettempdir", return_value=self.tmp), \
+                mock.patch.object(xproc, "_shared", return_value=False):
             d = xproc.local_locks(os.path.join(self.tmp, "cache"), "on")
         self.assertTrue(d.startswith(self.tmp))
         self.assertTrue(os.path.isdir(d))
