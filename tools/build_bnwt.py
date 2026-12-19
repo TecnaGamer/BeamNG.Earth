@@ -171,6 +171,13 @@ def cell_layers(archive, unit, cells, raw_dir, release, check=0):
 
 def build_unit(args):
     """One unit's part files (the tiles of its cells inside the rects). Returns (unit, tiles, bytes, cells, seconds)."""
+    try:
+        return _build_unit(args)
+    except StopIteration as e:      # (out of a pool worker it would end the result loop silently: a real error)
+        raise RuntimeError(f"unit {args[0]}: StopIteration while building it") from e
+
+
+def _build_unit(args):
     unit, rects, archive, release, raw_dir, parts, verify, level, check = args
     t0 = time.perf_counter()
     uz, ux, uy = unit
@@ -448,7 +455,9 @@ def main(argv=None):
         else:
             pool = ctx.Pool(a.jobs)
             results = pool.imap_unordered(build_unit, chunk)
+        got = 0
         for u, nt, nb, nc, _s in results:
+            got += 1
             done += 1
             tiles += nt
             nbytes += nb
@@ -464,6 +473,9 @@ def main(argv=None):
         if a.jobs > 1:
             pool.close()
             pool.join()
+        if got != len(chunk):       # (a StopIteration out of a unit ends the result loop as if the chunk were done)
+            raise RuntimeError(f"{len(chunk) - got} of a chunk's {len(chunk)} units gave no result (first unit of the "
+                               f"chunk {chunk[0][0]})")
     if tty:
         print(file=sys.stderr)
     if a.shard:
