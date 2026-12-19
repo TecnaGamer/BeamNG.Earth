@@ -139,11 +139,11 @@ def spans(net, sm, pr, z, lo=None, hi=None):
         t1, t2 = _problem.tangent(sm, pu, iu), _problem.tangent(sm, pl, il)
         sin = max(_problem.MIN_SIN, abs(float(t1[0] * t2[1] - t1[1] * t2[0])))
         ou, ol = sm.off[pu], sm.off[pl]
-        # (the least cover over the clearance's reach, the pairs the solve held apart there)
-        ru = _problem._reach(sm, pu, iu, pl, il, float(mL.half) + _problem.CLEAR_PAD_M)
-        rl = _problem._reach(sm, pl, il, pu, iu, float(mU.half) + _problem.CLEAR_PAD_M)
-        cover = min(float(z[ou + iu] - z[ol + j]) for j in rl)
-        cover = min(cover, min(float(z[ou + j] - z[ol + il]) for j in ru)) - float(lay.need)
+        # (the least cover over the pairs the solve held apart there, problem.over's: the tube beside the road's
+        # footprint is beside it, behind a wall, and no cover of it)
+        held, _beside = _problem.over(net, sm, pu, iu, mu, pl, il, ml, float(mU.half) + _problem.CLEAR_PAD_M,
+                                      float(mL.half) + _problem.CLEAR_PAD_M)
+        cover = min(float(z[ou + a] - z[ol + b]) for a, b in held) - float(lay.need)
         portals = _to_portals(net, sm, pl, il)
         gap = min(portals) - float(mU.half) / sin
         if gap >= MOUTH_M and cover >= SOIL_M - COVER_TOL_M:
