@@ -46,6 +46,7 @@ import gradeshapes as _gsh
 
 NEAR_END_M = 20.0       # m from a path's end within which an order by the levels alone is a merge
 CLIMB_TOL_M = 0.01      # m: a member this near a stretch's end only touches it (Reach's places are to the mm)
+GRADE_TOL = 0.001       # a Reach route's label this near another's grade at its node, and no less climb, adds nothing
 
 
 @dataclass(frozen=True)
@@ -160,9 +161,12 @@ def _law(m):
 
 
 class Reach:
-    """The network's paths and joins as a graph of how far apart in height two of its places can be: along a path a
-    stretch's length times its steepest member's grade (no vertical curve: at most that), across a join nothing (one
-    height). A track's grade is the one the laws hold it to where it runs (laws.cities): the steeper city grade of
+    """The network's paths and joins as a graph of how far apart in height two of its places can be, under the laws the
+    solve poses: along a path each member's grade, reached from the grade the route carries in on its vertical curve
+    (ramp: |z''| at most 1 / its radius); across a join nothing (one height), the grade carried on where the join ties
+    the two (problem's "grade": a road going on into another) and free where it does not (#806: A5's link going on
+    from a 17 % deck into the driveway under it, 18 m on 60 m curves, was read at its own grade from its first metre and
+    held a clearance the laws could not reach). A track's grade is the one the laws hold it to where it runs (laws.cities): the steeper city grade of
     every track read here once held its clearances where the laws could not part them (#267, Shanghai: a street mapped
     under one track 8 m before crossing three it is joined to at grade, held 5.15 m under it where those joins allowed
     4.7 m at the tracks' 2.5 %; a rail deck branching off another, held 7.83 m under it from 112 m past their switch,
@@ -178,7 +182,8 @@ class Reach:
         self.net = network
         self.laws = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths]
         self.at = {}            # path -> sorted [(s, node)] of its joins
-        self.adj = {}           # node -> [(node, height it can climb on the way)]
+        self.adj = {}           # node -> [(node, kind, value)]: ("join", the ratio of its grade to this one's, None: free),
+                                # ("tie", climb), ("path", (path, s0, s1))
         ids = {}
 
         def node(p, s):
@@ -189,19 +194,44 @@ class Reach:
             return ids[k]
 
         for i, si, j, sj in network.joins:
-            a, b = node(*network.path_s(i, si)), node(*network.path_s(j, sj))
-            self.adj.setdefault(a, []).append((b, 0.0))
-            self.adj.setdefault(b, []).append((a, 0.0))
+            (pa, sa), (pb, sb) = network.path_s(i, si), network.path_s(j, sj)
+            a, b = node(pa, sa), node(pb, sb)
+            ab, ba = self._goes_on(pa, sa, pb, sb)
+            self.adj.setdefault(a, []).append((b, "join", ab))
+            self.adj.setdefault(b, []).append((a, "join", ba))
         for pa, sa, pb, sb, c in ties:
             a, b = node(pa, sa), node(pb, sb)
-            self.adj.setdefault(a, []).append((b, float(c)))
-            self.adj.setdefault(b, []).append((a, float(c)))
+            self.adj.setdefault(a, []).append((b, "tie", float(c)))
+            self.adj.setdefault(b, []).append((a, "tie", float(c)))
         for p, lst in self.at.items():
             lst.sort()
             for (s0, a), (s1, b) in zip(lst, lst[1:]):
-                c = self.climb(p, s0, s1)
-                self.adj.setdefault(a, []).append((b, c))
-                self.adj.setdefault(b, []).append((a, c))
+                self.adj.setdefault(a, []).append((b, "path", (p, s0, s1)))
+                self.adj.setdefault(b, []).append((a, "path", (p, s1, s0)))
+
+    def _dir(self, p, s):
+        """Path p's unit direction at arc length s, read over the samples' step either side (problem.tangent's)."""
+        from .samples import STEP_M, _along
+        path = self.net.paths[p]
+        s0, s1 = max(0.0, s - STEP_M), min(float(path.length), s + STEP_M)
+        xy, _m = _along(self.net.net, path, np.array([s0, s1]))
+        d = xy[1] - xy[0]
+        n = float(np.hypot(*d))
+        return d / n if n > 0 else np.zeros(2)
+
+    def _goes_on(self, pa, sa, pb, sb):
+        """(the ratio of pb's grade to pa's, of pa's to pb's) a join of path pa at sa and pb at sb holds (problem's
+        "grade": an end of one, pa's first, going on into the other within MERGE_DEG of straight on, the grade along it
+        the cosine of their angle times the other's), or (None, None): the join holds their heights alone, each grade
+        free."""
+        from .problem import MERGE_DEG
+        end = [min(x, self.net.paths[y].length - x) <= CLIMB_TOL_M for y, x in ((pa, sa), (pb, sb))]
+        if not any(end):
+            return None, None   # (neither ends there: a crossing joined at a node, no road going on into the other)
+        cos = abs(float(np.dot(self._dir(pa, sa), self._dir(pb, sb))))
+        if cos < np.cos(np.radians(MERGE_DEG)):
+            return None, None
+        return (1.0 / cos, cos) if end[0] else (cos, 1.0 / cos)
 
     def _runs(self, p, lo, hi):
         """[(length, law)] of the members path p runs along between arc lengths lo < hi, in its order, each its length
@@ -233,21 +263,32 @@ class Reach:
 
     def eased(self, p, s0, s1):
         """The most path p can climb or fall from arc length s0, where it leaves level with the road it goes on from, to
-        s1: its grade grows from none by its vertical curve, 1 / the larger of the member's curve radius and its drive
-        radius (laws.law_of: the solve holds both) per metre, up to the member's grade, and climb() past that. A ramp
-        leaving a street at the street's grade does not climb its grade from its first metre: Shanghai's trunk_link onto
-        the Beiheng elevated, a deck 54 m from where it forks off Tianmu West Road along the road's own line, held 6.35 m
-        over that road there, could climb 6.5 m at its 12 % but 3.6 m on its 400 m drive curve, and its block had no
-        answer (#725)."""
+        s1 (ramp's, from a grade of none). A ramp leaving a street at the street's grade does not climb its grade from its
+        first metre: Shanghai's trunk_link onto the Beiheng elevated, a deck 54 m from where it forks off Tianmu West
+        Road along the road's own line, held 6.35 m over that road there, could climb 6.5 m at its 12 % but 3.6 m on its
+        400 m drive curve, and its block had no answer (#725)."""
+        return self.ramp(p, s0, s1, 0.0)[0]
+
+    def ramp(self, p, s0, s1, q):
+        """(the most path p can climb or fall from arc length s0 to s1, its grade there at most): entering at a grade of
+        q at most (None: free, its member's law), its grade grows by its vertical curve, 1 / the larger of the member's
+        curve radius and its drive radius (laws.law_of: the solve holds both, |z''| at most that) per metre, up to the
+        member's grade; a path shorter than problem.MIN_STEP_M has no vertical curve, as the solve poses it."""
+        from .problem import MIN_STEP_M
         lo, hi = min(s0, s1), max(s0, s1)
         if hi - lo <= 2 * CLIMB_TOL_M:
-            return 0.0
+            # (a place: its grade at most the law of the members it is on, of both at a node between two: the grade is
+            # continuous along a path, and each one's law holds there)
+            g = min(law[0] for _length, law in self._runs(p, lo - 2 * CLIMB_TOL_M, hi + 2 * CLIMB_TOL_M))
+            return 0.0, float(g) if q is None else min(float(q), float(g))
         runs = self._runs(p, lo, hi)
         if s1 < s0:
             runs = runs[::-1]
-        z = q = 0.0
+        bent =self.net.paths[p].length >= MIN_STEP_M
+        z = 0.0
+        q = np.inf if q is None else float(q)
         for length, (g, rad, _kmh, drive) in runs:
-            r = max(float(rad), float(drive))
+            r = max(float(rad), float(drive)) if bent else 0.0
             q = min(q, g)
             if r <= 0.0 or q >= g:
                 z += length * g
@@ -256,31 +297,49 @@ class Reach:
             x = min(length, (g - q) * r)            # (m over which the grade grows to g)
             z += q * x + x * x / (2.0 * r) + (length - x) * g
             q = q + x / r
-        return float(z)
+        return float(z), (None if not np.isfinite(q) else float(q))
 
     def apart(self, p, s, r, t, need):
         """Whether place s of path p and place t of path r can be need (m) apart in height: no route between them
-        through the network's joins climbs less."""
+        through the network's joins climbs less. Along a route the grade is carried as the solve holds it (ramp): out of
+        place s free, along a path on its vertical curve, across a join that ties two grades (_goes_on) times its ratio,
+        across one that does not free again. A label is (climb, grade); one is dropped where another at its node has
+        no more climb than it but CLIMB_TOL_M nor more grade than it but GRADE_TOL. The tolerances keep the labels
+        finite: a loop of joins going on into each other, the product of their ratios under 1, shrinks the grade it
+        carries at no climb, each turn a new label, and Reach on A5's block never returned."""
         if p == r and self.climb(p, s, t) < need:
             return False
-        dist, heap = {}, []
+        labels, heap = {}, []
+
+        def push(d, q, n):
+            if d >= need:
+                return
+            qq = np.inf if q is None else float(q)
+            got = labels.setdefault(n, [])
+            if any(d0 <= d + CLIMB_TOL_M and q0 <= qq + GRADE_TOL for d0, q0 in got):
+                return
+            got[:] = [(d0, q0) for d0, q0 in got if not (d <= d0 and qq <= q0)] + [(d, qq)]
+            heapq.heappush(heap, (d, qq, n))
+
         for sj, n in self.at.get(p, ()):
-            c = self.climb(p, s, sj)
-            if c < need and c < dist.get(n, np.inf):
-                dist[n] = c
-                heapq.heappush(heap, (c, n))
+            c, q = self.ramp(p, s, sj, None)
+            push(c, q, n)
         on_r = {n: sj for sj, n in self.at.get(r, ())}
         while heap:
-            d, n = heapq.heappop(heap)
-            if d > dist.get(n, np.inf):
+            d, qq, n = heapq.heappop(heap)
+            if (d, qq) not in labels.get(n, ()):
                 continue
-            if n in on_r and d + self.climb(r, on_r[n], t) < need:
+            q = None if not np.isfinite(qq) else qq
+            if n in on_r and d + self.ramp(r, on_r[n], t, q)[0] < need:
                 return False
-            for m, c in self.adj.get(n, ()):
-                e = d + c
-                if e < need and e < dist.get(m, np.inf):
-                    dist[m] = e
-                    heapq.heappush(heap, (e, m))
+            for m, kind, v in self.adj.get(n, ()):
+                if kind == "join":
+                    push(d, None if v is None or q is None else q * v, m)
+                elif kind == "tie":
+                    push(d + v, None, m)
+                else:
+                    c, q2 = self.ramp(v[0], v[1], v[2], q)
+                    push(d + c, q2, m)
         return True
 
 
