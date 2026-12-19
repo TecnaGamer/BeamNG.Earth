@@ -8226,6 +8226,25 @@ def mark_poly(pts):
             "poly": [[round(float(v), 3) for v in q] for q in pts], "uvq": [[0.5, 0.5]] * len(pts), "n": []}
 
 
+def crosswalk_chunks(cw, crosswalk_look, ladder):
+    """The paint chunks of one of build_tile's crosswalks or stop lines (dict a, b, w; stop; look; style: the mapped
+    crossing's, drivefeat.restyle). A crosswalk's bars (none where the map says "lines"), and a ladder's solid line
+    along each side of them where the country's style draws ladders (markings.style's ladder) and the map says nothing,
+    or where the map says "ladder" or "lines"; a mapped "zebra" has bars alone."""
+    look = junctions.STOP_LINE if cw.get("stop") else cw.get("look", crosswalk_look)
+    ab = np.array([cw["a"], cw["b"]])
+    mapped = None if cw.get("stop") else cw.get("style")
+    out = []
+    if mapped != "lines":
+        out.append(_chunk(look, cw["w"], ab))
+    if (ladder and not cw.get("stop") and mapped is None) or mapped in ("ladder", "lines"):
+        # a ladder crosswalk (MUTCD 3C.07, Baltimore's on the MD iMAP 3-inch aerial): a solid line along each side of
+        # the bars
+        for sd in (1, -1):
+            out.append(_chunk(EDGE_LINE, LADDER_LINE_W, offset_polyline(ab, sd * cw["w"] / 2)))
+    return out
+
+
 def _chunk(look, w, c):
     out = {"m": look["m"], "w": round(float(w), 2), "tl": look["tl"], "p": look["p"],
            "n": [[round(float(v), 3) for v in p] for p in c]}
@@ -16338,14 +16357,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         for cw in crosswalks:                   # crosswalks and stop lines
             mid = 0.5 * (cw["a"] + cw["b"])
             if skin_own(mid[0], mid[1]) and cw.get("paint", True):
-                look = junctions.STOP_LINE if cw.get("stop") else cw.get("look", crosswalk_look)
-                ab = np.array([cw["a"], cw["b"]])
-                chunks.append(_chunk(look, cw["w"], ab))
-                if ladder and not cw.get("stop"):
-                    # a ladder crosswalk (MUTCD 3C.07, Baltimore's on the MD iMAP 3-inch aerial): a solid line along
-                    # each side of the bars
-                    for sd in (1, -1):
-                        chunks.append(_chunk(EDGE_LINE, LADDER_LINE_W, offset_polyline(ab, sd * cw["w"] / 2)))
+                chunks.extend(crosswalk_chunks(cw, crosswalk_look, ladder))
     import markings
     for fid, spec, pts, lon in roads:               # turn arrows (OpenStreetMap turn:lanes; MUTCD 3B.20)
         tags = lane_tags(*seen[fid][:2]) if fid in seen else None

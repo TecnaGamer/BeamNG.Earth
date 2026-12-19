@@ -226,6 +226,61 @@ class MappedMarksTest(unittest.TestCase):
         self.assertEqual(sum(1 for c in cw if c.get("stop")), 1)
 
 
+class RestyleTest(unittest.TestCase):
+    """BNE_NODE_MARKINGS: the junctions' guessed crosswalks as the map's crossings say they are painted."""
+
+    @staticmethod
+    def cw(x, half=4.0, **kw):
+        """A 3 m crosswalk across a road along x, at x, kerb to kerb (y -half .. half)."""
+        return {"a": np.array([x, -half, 0.0]), "b": np.array([x, half, 0.0]), "w": 3.0, **kw}
+
+    def test_unmarked_drops_and_styles_stick(self):
+        cws = [self.cw(-12.0), self.cw(12.0), self.cw(40.0)]
+        got = drivefeat.restyle(cws, [(-11.0, 0.5, "none"), (13.0, -1.0, "lines")])
+        self.assertEqual([float(c["a"][0]) for c in got], [12.0, 40.0], "the unmarked one dropped")
+        self.assertEqual(got[0]["style"], "lines")
+        self.assertNotIn("style", got[1], "no node near: as guessed")
+        self.assertNotIn("style", cws[1], "(the input dicts not changed)")
+
+    def test_too_far_or_not_mutual_is_left_alone(self):
+        cws = [self.cw(0.0)]
+        far = 0.0 + drivefeat.STYLE_NEAR_M + 0.5
+        self.assertNotIn("style", drivefeat.restyle(cws, [(far, 0.0, "zebra")])[0])
+        within = drivefeat.STYLE_NEAR_M - 0.5
+        self.assertEqual(drivefeat.restyle(cws, [(within, 0.0, "zebra")])[0]["style"], "zebra")
+        # beyond the kerb: the distance to the segment, not to its middle line
+        self.assertNotIn("style", drivefeat.restyle(cws, [(0.0, 4.0 + drivefeat.STYLE_NEAR_M + 0.5, "zebra")])[0])
+        # one node between two crosswalks: only its nearest takes it (an unmarked node does not empty a junction)
+        two = drivefeat.restyle([self.cw(-3.0), self.cw(4.0)], [(0.0, 0.0, "none")])
+        self.assertEqual([float(c["a"][0]) for c in two], [4.0])
+        # two nodes for one crosswalk: the nearer decides, the other is nobody's
+        one = drivefeat.restyle([self.cw(0.0)], [(3.0, 0.0, "none"), (1.0, 0.0, "ladder")])
+        self.assertEqual(one[0]["style"], "ladder")
+
+    def test_stop_lines_and_nothing_mapped(self):
+        stop = self.cw(1.0, stop=True)
+        self.assertEqual(drivefeat.restyle([stop], [(1.0, 0.0, "none")]), [stop], "a stop line is no crossing")
+        cws = [self.cw(0.0)]
+        self.assertEqual(drivefeat.restyle(cws, []), cws)
+        self.assertEqual(drivefeat.restyle([], [(0.0, 0.0, "none")]), [])
+
+    def test_ties_go_to_the_first(self):
+        got = drivefeat.restyle([self.cw(0.0)], [(1.0, 0.0, "zebra"), (-1.0, 0.0, "ladder")])
+        self.assertEqual(got[0]["style"], "zebra")
+
+    def test_mapped_marks_restyles(self):
+        rows = MappedMarksTest()._t()
+        guessed = [self.cw(-10.0), self.cw(10.0)]
+        found = {"striped": [], "priority": np.zeros((0, 3)), "stop_lines": np.zeros((0, 2)),
+                 "styles": [(-10.5, 0.0, "none"), (10.5, 0.0, "ladder")]}
+        cw, _t, _jl, added = drivefeat.mapped_marks(rows, found, guessed, {}, None, "US", False)
+        self.assertEqual([c.get("style") for c in cw], ["ladder"])
+        self.assertEqual(added, [])
+        old = {k: v for k, v in found.items() if k != "styles"}       # (a node read without styles: as before)
+        cw, _t, _jl, _a = drivefeat.mapped_marks(rows, old, guessed, {}, None, "US", False)
+        self.assertEqual(len(cw), 2)
+
+
 class LampTagsTest(unittest.TestCase):
     def test_lamp_tags(self):
         self.assertIsNone(drivefeat.lamp_tags({"lamp_mount": "wall"}))
