@@ -188,6 +188,27 @@ def _flat(chains, couplings):
     return off, ab
 
 
+def _forest(ab, ks):
+    """The joins of ks (coupling indices; ab their flat samples) that tie two samples the ones before them have not tied:
+    a spanning forest of the map's joins, one height per joined set of samples. A node where k members meet is k - 1 rows,
+    not a row per pair: the rest are the forest's rows summed, and an equality system with them is singular (Nanpu's block
+    (-1, 1): 1033 of its 2634 joins, its simplex's bases singular, its first solve not done after 88 min, #803)."""
+    parent = {}
+
+    def root(x):
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+    out = []
+    for k in ks:
+        a, b = root(int(ab[k, 0])), root(int(ab[k, 1]))
+        if a != b:
+            parent[a] = b
+            out.append(k)
+    return out
+
+
 def _shift(M, col0, ncol):
     """csr M (k, m) as the columns col0 .. col0 + m of a matrix of ncol columns."""
     M = sp.csr_matrix(M)
@@ -268,8 +289,55 @@ class _Rows:
             A, lo, hi = sp.csr_matrix((0, self.ncol)), np.zeros(0), np.zeros(0)
         else:
             A, lo, hi = sp.vstack(self.m, format="csr"), np.concatenate(self.lo), np.concatenate(self.hi)
+        g = list(self.g)
+        keep = ~_implied(A, lo, hi)
+        if not keep.all():
+            A, lo, hi, g = A[keep], lo[keep], hi[keep], [x for x, k in zip(g, keep) if k]
         return LP(np.asarray(cost, np.float64), A, lo, hi, np.asarray(col_lo, np.float64), np.asarray(col_hi, np.float64),
-                  list(self.g), lay)
+                  g, lay)
+
+
+FORM_REL = 1.0e-9           # two rows whose entries, each divided by its row's largest, agree within this are one form
+
+
+def _implied(A, lo, hi):
+    """bool (rows,): the rows another row implies: the same linear form (equal up to a scale, FORM_REL), its range within
+    theirs; of rows with one range the first is kept. Each form is posed once: a law posed twice on the same heights (a
+    breakpoint's z'' under its vertical curve and its drive law, a join the map makes at both ends of a node, a pavement or
+    a wall's room on a joined pair) is a pair of parallel rows, and the simplex's bases on them are singular or nearly so
+    (Nanpu's block (-1, 1): 7.2k of its 88k rows, its first solve still not done after 88 min, #803)."""
+    A = sp.csr_matrix(A)
+    A.sort_indices()
+    n = A.shape[0]
+    cnt = np.diff(A.indptr)
+    out = np.zeros(n, bool)
+    if not n or not A.nnz:
+        return out
+    row = np.repeat(np.arange(n), cnt)
+    pos = np.arange(A.nnz) - A.indptr[row]
+    o = np.lexsort((-np.abs(A.data), row))
+    full = cnt > 0
+    sc = np.ones(n)
+    sc[full] = A.data[o[A.indptr[:-1][full]]]          # (each row's largest entry, signed)
+    k = int(cnt.max())
+    key = np.zeros((n, 2 * k), np.int64)
+    key[:, :k] = -1
+    key[row, pos] = A.indices
+    key[row, k + pos] = np.rint(A.data / sc[row] / FORM_REL).astype(np.int64)
+    _u, cls, size = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    cls = cls.ravel()
+    L, H = lo / sc, hi / sc
+    neg = sc < 0
+    L[neg], H[neg] = hi[neg] / sc[neg], lo[neg] / sc[neg]
+    many = np.flatnonzero(full & (size[cls] > 1))
+    for idx in np.split(many[np.argsort(cls[many], kind="stable")],
+                        np.flatnonzero(np.diff(np.sort(cls[many], kind="stable"))) + 1):
+        for i in idx:
+            for j in idx:
+                if i != j and not out[j] and L[j] >= L[i] and H[j] <= H[i] and (L[j] > L[i] or H[j] < H[i] or j < i):
+                    out[i] = True
+                    break
+    return out
 
 
 def _free(couplings, off, ab, n, w):
@@ -534,7 +602,7 @@ def program(problem):
 
     def sample_rows(ia, ib):
         return Zc[ia] - Zc[ib]
-    eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
+    eq = _forest(ab, [k for k, c in enumerate(couplings) if c[4] == "eq"])
     if eq:
         e = np.asarray(eq)
         rows.eq(sample_rows(ab[e, 0], ab[e, 1]), 0.0, [why[k] for k in eq])
