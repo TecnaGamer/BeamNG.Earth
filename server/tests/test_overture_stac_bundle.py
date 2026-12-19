@@ -57,6 +57,18 @@ class BundleTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 idx.files("buildings", "building", (-76.7, 39.2, -76.5, 39.4))
 
+    def test_the_app_packs_every_bundle_from_the_pinned_release_on(self):
+        """tools/build_app.py ships the pinned release's file list and every newer one in the tree, so a player the switch
+        file moves to the newer release reads it from the shipped file (overture._bundle), not a walk of STAC's items."""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+        import build_app
+        names = [os.path.basename(f) for f in build_app._stac_bundles()]
+        self.assertIn(f"overture_stac_{overture.RELEASE}.json.gz", names)
+        here = os.path.dirname(os.path.abspath(overture.__file__))
+        newer = [os.path.basename(f) for f in glob.glob(os.path.join(here, "overture_stac_*.json.gz"))
+                 if os.path.basename(f) >= f"overture_stac_{overture.RELEASE}.json.gz"]
+        self.assertEqual(sorted(names), sorted(newer))
+
 
 if __name__ == "__main__":
     unittest.main()
