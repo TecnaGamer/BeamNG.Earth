@@ -112,13 +112,29 @@ def _soil(network, samples, pu, iu, mu, pl, il, ml):
     return _decks.SOIL_M if gap >= _decks.MOUTH_M else 0.0
 
 
+def _in_footprint(d, half):
+    """bool per sample of a window (consecutive samples of a path, d: each one's plan distance from the other road's
+    line): within half of it, or next to one that is (the step between them crosses the footprint's edge, and the curve
+    between two samples is held at both)."""
+    on = np.asarray(d, np.float64) <= half
+    return on | np.r_[on[1:], False] | np.r_[False, on[:-1]]
+
+
 def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
     """The clearance pairs {(upper sample, lower sample)} of a crossing of member mu (path pu, its sample iu) over
     member ml (path pl, sample il). The windows round it (_reach) extend the crossing across the angle as if both were
     straight there.
 
     Two roads (pu != pl): each window sample with the crossing's other sample (the lower's under the upper's crossing
-    sample, the upper's over the lower's): each road continuous along its own window.
+    sample, the upper's over the lower's): each road continuous along its own window. A window sample is paired only
+    where it stands in the other's footprint (within its half of the other path's line, _in_footprint): the window
+    assumes both lines straight, and a road turning there leaves it beside the other, not over it. Beside, the two are
+    side by side with a wall between, not stacked (the coordinator, #803 comment 7851526584): Compiegne's car park ramp
+    turning onto the car park's ring 5 m beside the mouth of its aisle's tunnel, which the ring crosses 4 m in, was asked
+    2.6 m over the tunnel there, and its block had no answer (#723). The window's samples beside the other (beside) are
+    no pavement with it either: a wall stands between (pavement).
+
+    (pairs, beside): sets of (upper sample, lower sample).
 
     A road crossing over itself (pu == pl: a car park's helix): the two windows run toward each other along the one
     road, so a window sample paired with the crossing's other sample was a stretch of that same road just before or
@@ -129,8 +145,14 @@ def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
     on the member it crosses; each of them within the other road (half: its half width and CLEAR_PAD_M of the other
     member's line) with the other pass's sample nearest it in plan; and the crossing's own two samples."""
     if pu != pl:
-        pairs = {(iu, j) for j in _reach(samples, pl, il, pu, iu, half_u)}
-        return pairs | {(j, il) for j in _reach(samples, pu, iu, pl, il, half_l)}
+        lw, uw = _reach(samples, pl, il, pu, iu, half_u), _reach(samples, pu, iu, pl, il, half_l)
+        line_l, line_u = samples.xy[samples.of(pl)], samples.xy[samples.of(pu)]
+        pairs, beside = {(iu, il)}, set()
+        for j, on in zip(lw, _in_footprint(_off_line(line_l[lw], line_u), half_u)):
+            (pairs if on else beside).add((iu, j))
+        for j, on in zip(uw, _in_footprint(_off_line(line_u[uw], line_l), half_l)):
+            (pairs if on else beside).add((j, il))
+        return pairs, beside - pairs
     s = samples.s[samples.of(pu)]
     mem = samples.member[samples.of(pu)]
     su, sl = float(s[iu]), float(s[il])
@@ -138,7 +160,7 @@ def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
     lw = [j for j in _reach(samples, pl, il, pu, iu, half_u) if mem[j] != mu and abs(s[j] - sl) < abs(s[j] - su)]
     pairs = {(iu, il)}
     if not uw or not lw:
-        return pairs
+        return pairs, set()
     xu, xl = samples.xy[samples.of(pu)][uw], samples.xy[samples.of(pl)][lw]
     lines = network.net.lines
     d = np.hypot(*(xu[:, None, :] - xl[None, :, :]).transpose(2, 0, 1))      # (upper, lower) plan distances
@@ -146,7 +168,7 @@ def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
         pairs.add((uw[a], lw[int(np.argmin(d[a]))]))
     for b in np.flatnonzero(_off_line(xl, lines[mu]) <= half_u):
         pairs.add((uw[int(np.argmin(d[:, b]))], lw[b]))
-    return pairs
+    return pairs, set()
 
 
 def name(network, path):
@@ -213,6 +235,7 @@ def pose(network, samples, laws):
                     add((p, i, q, j, "grade", cos), ("join", k))
                     break               # (one row a join: two ends going on into each other say it once)
     clears = {}                 # ((upper path, sample, lower path, sample): (need, why)), in the order first asked
+    beside = set()              # (upper path, sample, lower path, sample): a crossing's window samples beside the other
 
     def clear(pu, iu, pl, il, need, why):
         # (one clearance a pair of samples, the greatest any crossing or volume over them needs: asked by both, Popoli's
@@ -228,8 +251,12 @@ def pose(network, samples, laws):
         half_u = float(network.members[mu].half) + CLEAR_PAD_M
         half_l = float(network.members[ml].half) + CLEAR_PAD_M
         need = float(lay.need) + _soil(network, samples, pu, iu, mu, pl, il, ml)
-        for ju, jl in sorted(over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l)):
+        pairs, by = over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l)
+        for ju, jl in sorted(pairs):
             clear(pu, ju, pl, jl, need, ("clear", k))
+        beside.update((pu, ju, pl, jl) for ju, jl in by)
+    for _pu, _ju, pl, jl in beside:     # (the lower's samples beside the structure keep their ground: solve._under)
+        chains[pl].setdefault("beside", np.zeros(len(chains[pl]["t"]), bool))[jl % len(chains[pl]["t"])] = True
     for pa, ia, pb, ib, lay in samples.volumes:
         if lay.upper is None:
             continue
@@ -237,7 +264,7 @@ def pose(network, samples, laws):
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
         add((pu, iu, pl, il, "ge", need), why)
-    pavement(network, samples, clears, add, chains)
+    pavement(network, samples, set(clears) | beside, add, chains)
     return pr
 
 
@@ -249,8 +276,9 @@ def pavement(network, samples, clears, add, chains):
     apart, the larger of SHARED_EPS_M plus JUNCTION_GRADE times the ground between their lanes (how far a pavement between
     two roads leans) and the terrain's own difference between the two lines at the foot (the coordinator, #690, #707: the
     rule keeps roads that share asphalt from parting, it does not flatten a hillside). The two roads' heights
-    are the pair's own alone: a pair a clearance holds (one passes over the other there: the clearance is its law) is no
-    pavement."""
+    are the pair's own alone: a pair a clearance holds (one passes over the other there: the clearance is its law), or
+    a crossing's beside it (over: a wall between), is no pavement (clears: those pairs, (upper path, sample, lower path,
+    sample))."""
     held = set()
     for pu, iu, pl, il in clears:
         held.add((pu, iu, pl))

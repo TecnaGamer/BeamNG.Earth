@@ -539,6 +539,32 @@ def test_a_road_crossing_over_itself_is_held_over_its_other_pass_not_over_its_ow
             assert abs(float(s[iu]) - float(s[il])) > 30.0, ("held over its other pass only", why, s[iu], s[il])
 
 
+def test_a_crossing_holds_its_clearance_only_where_one_road_stands_over_the_other():
+    # (#723, the coordinator on #803: two levels beside each other are side by side with a wall between, not stacked.
+    # The crossing's windows assume both lines straight; a deck crossing a street at 20 deg and turning north 5 m past
+    # it left its window samples up to 12 m beside the street, each asked over it: Compiegne's car park ramp turning
+    # onto its ring 5 m beside its aisle's tunnel mouth was asked 2.6 m over it there, and its block had no answer)
+    a = np.radians(20.0)
+    bend = np.array([5.0, 5.0 * np.tan(a)])
+    deck = np.vstack([np.stack([np.linspace(-60.0, bend[0], 14), np.linspace(-60.0 * np.tan(a), bend[1], 14)], axis=1),
+                      np.stack([np.full(12, bend[0]), np.linspace(bend[1] + 5.0, 60.0, 12)], axis=1)])
+    ms = [_m("street", _line(-100, 0, 100, 0, 41), cls="residential"), _m("deck", deck, "deck", "service", 1.0)]
+    net, sm, _lw, pr = _pose(ms)
+    assert any(lay.upper for *_x, lay in sm.crossings), "the deck crosses over the street"
+    half = {str(m.key): float(m.half) + problem.CLEAR_PAD_M for m in net.members}
+    lines = {p: sm.xy[sm.of(p)] for p in range(len(net.paths))}
+    names = {net.at[i][0]: str(m.key) for i, m in enumerate(net.members)}
+    pairs = [(c, w) for c, w in zip(pr.couplings, pr.why) if c[4] == "ge" and w[0] == "clear"]
+    assert pairs, "the deck is held over the street"
+    for (pu, iu, pl, il, _k, _need), why in pairs:
+        # (within its half of the other's line, or the next sample out: the step across the footprint's edge)
+        up, lo = lines[pu][iu], lines[pl][il]
+        assert problem._off_line(lo, lines[pu])[0] <= half[names[pu]] + sm.h[pl] + 1e-6, ("the street under the deck",
+                                                                                         why, lo)
+        assert problem._off_line(up, lines[pl])[0] <= half[names[pl]] + sm.h[pu] + 1e-6, ("the deck over the street",
+                                                                                         why, up)
+
+
 def _hillside(xy):
     """Flat at 10 m south of y = 0, rising 10 % to the north."""
     return 10.0 + 0.1 * np.maximum(np.asarray(xy, np.float64)[:, 1], 0.0)

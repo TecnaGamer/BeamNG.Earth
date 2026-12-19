@@ -453,8 +453,13 @@ def _clears(couplings, why, ab, s, pid):
 def _under(chains, couplings):
     """{chain: (k,) its samples}: the lower samples of every clearance's pairs ("ge") that are a road on the ground (the
     chain's "road", problem.pose): each held at its ground's curve (tau) less FIT_TOL_M at least, the clearance made by
-    the upper (AGENTS.md 3 and 5, #716)."""
+    the upper (AGENTS.md 3 and 5, #716); and those of a crossing's window beside its structure (the chain's "beside",
+    problem.over), which keep their ground as those under it do (AGENTS.md 3: not dug under it for another structure)."""
     out = {}
+    for p, c in enumerate(chains):
+        road, by = c.get("road"), c.get("beside")
+        if road is not None and by is not None and (np.asarray(road, bool) & np.asarray(by, bool)).any():
+            out.setdefault(p, set()).update(np.flatnonzero(np.asarray(road, bool) & np.asarray(by, bool)).tolist())
     for c in couplings:
         if c[4] != "ge":
             continue
@@ -686,14 +691,18 @@ def _named(chains, couplings, why, names, core):
             k = next(j for j, w in enumerate(why) if w == g)
             pa, ia, pb, ib = couplings[k][:4]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
+            r = np.asarray(chains[pb]["xy"])[ib % len(chains[pb]["t"])]
             if g[0] == "room":
                 out.append("no room for a wall at (%.1f, %.1f): [%s] within %.2f m of [%s]" % (
                     q[0], q[1], names[pa], couplings[k][5], names[pb]))
             elif g[0] == "ground":
                 out.append("one pavement at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
             elif g[0] == "clear":
-                out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (couplings[k][5], q[0], q[1], names[pa],
-                                                                                 names[pb]))
+                # (the upper's place and the lower's, and whether a crossing of the map's lines or two volumes overlapping
+                # in plan asks it)
+                out.append("clearance %.2f m (%s) at (%.1f, %.1f) over (%.1f, %.1f): [%s] over [%s]" % (
+                    couplings[k][5], "volume" if isinstance(g[1], tuple) else "crossing", q[0], q[1], r[0], r[1],
+                    names[pa], names[pb]))
             else:
                 out.append("join at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
         else:
