@@ -388,7 +388,8 @@ def main():
 
     os.makedirs(a.out, exist_ok=True)
     blockworker._s = blockworker._State(a.cache, False, True, True, True, True,       # (what the cache lacks fetched)
-                                        airports=not a.no_airports, sea=not a.no_sea)
+                                        airports=False if a.no_airports else blockworker.AIRPORTS_POINTER,
+                                        sea=not a.no_sea)
     S = blockworker._s
     lat0, lon0 = a.anchor
     frame = geodesy.EnuFrame(lat0, lon0)

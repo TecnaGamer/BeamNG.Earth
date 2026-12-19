@@ -1615,7 +1615,8 @@ def earth_state(a, log):
     if getattr(blockworker, "_s", None) is None:
         # (online: what the cache lacks is fetched, as the game does. Offline, a terrain tile a change newly read
         # failed the build: Compiegne's DEM 15/16643/11199, 2026-11-28)
-        blockworker._s = blockworker._State(a.cache, False, True, True, True, True, airports=not a.no_airports,
+        blockworker._s = blockworker._State(a.cache, False, True, True, True, True,
+                                            airports=False if a.no_airports else blockworker.AIRPORTS_POINTER,
                                             sea=not a.no_sea)
         blockworker._s.anchor(a.aid, *a.anchor)
     return blockworker
