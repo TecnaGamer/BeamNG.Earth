@@ -14,17 +14,24 @@ import buildings as bld  # noqa: E402
 import geodesy  # noqa: E402
 import lod2roofs as lr  # noqa: E402
 import netfetch  # noqa: E402
+import pagesdata  # noqa: E402
 
 LAT, LON = 50.9, 9.1
+BUILT = "2026-12-01"
+MANIFEST = ('{"built": "%s"}' % BUILT).encode()     # (a revision's manifest on the site: its build)
 
 
-def shard(rows):
-    """npz bytes of [(lat, lon, code, height m, roof m)]."""
+def shard(rows, ridge=True):
+    """npz bytes of [(lat, lon, code, height m, roof m)] or [(..., ridge degrees)] (lr.NO_RIDGE: none, the default);
+    ridge False: without the ridge column (a shard of revision 1, before the ridge was kept)."""
     a = np.array(rows, np.float64)
     buf = io.BytesIO()
-    np.savez_compressed(buf, lat=np.round(a[:, 0] * 1e6).astype(np.int32), lon=np.round(a[:, 1] * 1e6).astype(np.int32),
-                        code=a[:, 2].astype(np.int16), height=np.round(a[:, 3] * 10).astype(np.uint16),
-                        roof=np.round(a[:, 4] * 10).astype(np.uint16))
+    cols = dict(lat=np.round(a[:, 0] * 1e6).astype(np.int32), lon=np.round(a[:, 1] * 1e6).astype(np.int32),
+                code=a[:, 2].astype(np.int16), height=np.round(a[:, 3] * 10).astype(np.uint16),
+                roof=np.round(a[:, 4] * 10).astype(np.uint16))
+    if ridge:
+        cols["ridge"] = (a[:, 5] if a.shape[1] > 5 else np.full(len(a), lr.NO_RIDGE)).astype(np.uint8)
+    np.savez_compressed(buf, **cols)
     return buf.getvalue()
 
 
@@ -34,14 +41,23 @@ class Body:
 
 
 class Fetcher:
-    def __init__(self, body=None, error=None):
-        self.body, self.error, self.urls = body, error, []
+    """The site: every revision's manifest (MANIFEST; None: not published, 404) and every shard (body, or error)."""
+
+    def __init__(self, body=None, error=None, manifest=MANIFEST):
+        self.body, self.error, self.manifest, self.urls = body, error, manifest, []
 
     def get(self, url, kind="demand", **_):
         self.urls.append(url)
+        if url.endswith("/manifest.json"):
+            if self.manifest is None:
+                raise netfetch.NotFound(url)
+            return Body(self.manifest)
         if self.error:
             raise self.error
         return Body(self.body)
+
+    def shards(self):
+        return [u for u in self.urls if u.endswith(".npz")]
 
 
 def ring(cx, cy, r=6.0):
@@ -49,6 +65,9 @@ def ring(cx, cy, r=6.0):
 
 
 class Base(unittest.TestCase):
+    def setUp(self):
+        pagesdata.session_reset()           # (each test a server run of its own: the manifests decided again)
+
     def records(self, rows):
         frame = geodesy.EnuFrame(LAT, LON)
         src = lr.Source(None, Fetcher(shard(rows)))
@@ -94,6 +113,72 @@ class FillTest(Base):
         self.assertEqual(spec.roof, "mansard")
 
 
+def long_ring(cx, cy, along_east, half_long=8.0, half_short=4.0):
+    """A 16 x 8 m footprint, its long side east-west (along_east) or north-south."""
+    hx, hy = (half_long, half_short) if along_east else (half_short, half_long)
+    return np.array([cx - hx, cx + hx, cx + hx, cx - hx]), np.array([cy - hy, cy - hy, cy + hy, cy + hy])
+
+
+class RidgeTest(Base):
+    """The measured ridge says which way a pitched roof runs (2026-11-27: on an LGL LoD2 tile 641 of 2174 pitched roofs
+    run across their footprint's long axis; the ridge was measured by the build tool but left out of the shards)."""
+
+    def spec(self, rows, along_east=True, **mapped):
+        rec, _ = self.records(rows)
+        e, n = long_ring(0, 0, along_east)
+        at = rec.fill(dict({"class": "house", "roof_shape": None, "height": None, "seed_id": "a"}, **mapped), e, n)
+        return at, bld.plan(np.stack([e, n], 1), at)
+
+    def test_a_ridge_across_the_long_side_turns_the_roof(self):
+        at, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0)])          # (the ridge north-south, the house east-west)
+        self.assertEqual(at["roof_ridge"], 0.0)
+        self.assertTrue(spec.across)
+        _, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 90)])           # (along it)
+        self.assertFalse(spec.across)
+        _, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 90)], along_east=False)
+        self.assertTrue(spec.across)
+
+    def test_a_roof_without_a_ridge_follows_its_footprint(self):
+        at, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, lr.NO_RIDGE)])
+        self.assertNotIn("roof_ridge", at)
+        self.assertFalse(spec.across)
+
+    def test_a_shard_without_the_ridge_column_is_not_of_this_revision(self):
+        """A revision 1 shard has no ridge column: read as one of this revision it drew other roofs than the
+        revision's own (the review of PR #1577, 2026-12-01). It reads as none."""
+        self.assertEqual(lr.decode(shard([(LAT, LON, 3100, 9.0, 3.0)], ridge=False)), {})
+
+    def test_the_maps_orientation_and_direction_win(self):
+        _, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0)], roof_orientation="along")
+        self.assertFalse(spec.across)
+        # (a roof:direction 0: the slopes face north, so the ridge runs east-west, along this house)
+        _, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0)], roof_direction=0.0)
+        self.assertFalse(spec.across)
+
+    def test_records_whose_ridges_disagree_give_none(self):
+        d = 2e-5
+        at, _ = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0), (LAT + d, LON, 3100, 7.0, 3.0, 85)])
+        self.assertNotIn("roof_ridge", at)              # (a cross wing: the tallest part's ridge would turn it all)
+        at, _ = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0), (LAT + d, LON, 3100, 7.0, 3.0, 175)])
+        self.assertAlmostEqual(at["roof_ridge"], 0.0)   # (a terrace: 0 and 175 degrees are 5 apart)
+        at, _ = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0), (LAT + d, LON, 1000, 7.0, 0.0, lr.NO_RIDGE)])
+        self.assertAlmostEqual(at["roof_ridge"], 0.0)   # (a flat annex says nothing about the ridge)
+
+    def test_a_flat_tallest_record_gives_no_ridge(self):
+        d = 2e-5
+        at, _ = self.spec([(LAT, LON, 1000, 12.0, 0.0, lr.NO_RIDGE), (LAT + d, LON, 3100, 7.0, 3.0, 0)])
+        self.assertNotIn("roof_ridge", at)
+
+    def test_ridge_frame_alone(self):
+        e, n = long_ring(0, 0, True)
+        ring = np.stack([e, n], 1)
+        self.assertEqual(bld.ridge_frame(ring, "gabled", None, None, 10.0), (True, None))
+        self.assertEqual(bld.ridge_frame(ring, "gabled", None, None, 100.0), (False, None))
+        self.assertEqual(bld.ridge_frame(ring, "gabled", "", float("nan"), None), (False, None))
+        self.assertEqual(bld.ridge_frame(ring, "flat", None, None, 10.0), (False, None))
+        self.assertEqual(bld.ridge_frame(ring, "gabled", "across", None, 100.0), (True, None))
+
+
 class ShardTest(Base):
     def test_every_code_in_the_table_is_a_shape_plan_knows(self):
         known = {"gabled", "hipped", "flat", "pyramidal", "half-hipped", "mansard", "skillion", "round"} | set(bld.DOME_ROOFS)
@@ -115,16 +200,30 @@ class ShardTest(Base):
         self.assertIsNone(src.tile(frame, -200, -200, 200, 200))
         self.assertEqual(len(f.urls), asked)
 
+    def test_a_shard_not_asked_while_offline_faults_the_build_as_the_first_failure_did(self):
+        """After one failed fetch the next RETRY_S answers none without asking; a tile built then must not be kept
+        under "@<built>" with predicted roofs (the review of PR #1577, 2026-12-02): every such answer faults."""
+        import revisit
+        src = lr.Source(None, Fetcher(error=OSError("offline")))
+        x, y = lr.tile_of(LAT, LON)
+        ns = lr.namespace(lr.SOURCES[0])
+        self.assertEqual(src.shard(x, y, ns), {})           # (asked, failed: down_at set)
+        before = revisit.faults()
+        self.assertEqual(src.shard(x + 1, y, ns), {})       # (inside RETRY_S: not asked)
+        self.assertGreater(revisit.faults(), before)
+        self.assertEqual(len(src.fetcher.shards()), 1)
+
     def test_a_missing_shard_kept_on_disk_is_asked_again_after_a_week(self):
-        """A 404 is kept as an empty file (no asking again every session), but not for good: before the shards were
+        """A 404 is kept on disk (no asking again every session), but not for good: before the shards were
         published every German tile answered 404, and those players would never have got the roofs."""
         import os, tempfile, time
         with tempfile.TemporaryDirectory() as d:
             f = Fetcher(error=netfetch.NotFound("none"))
             frame = geodesy.EnuFrame(LAT, LON)
             self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
-            kept = [os.path.join(dp, n) for dp, _, ns in os.walk(d) for n in ns if n.endswith(".npz")]
-            self.assertTrue(kept and all(os.path.getsize(p) == 0 for p in kept))
+            kept = [os.path.join(dp, n) for dp, _, ns in os.walk(d) for n in ns if n.endswith(lr.MISS_SUFFIX)]
+            self.assertTrue(kept)
+            self.assertFalse([n for _, _, ns in os.walk(d) for n in ns if n.endswith(".npz")])
             asked = len(f.urls)
             lr.Source(d, f).tile(frame, -200, -200, 200, 200)
             self.assertEqual(len(f.urls), asked, "a fresh miss on disk: not asked again")
@@ -173,6 +272,148 @@ class ShardTest(Base):
         self.assertEqual(lr.decode(b"not a shard"), {})
 
 
+class RevisionTest(Base):
+    """The shards of each revision are kept, asked for and keyed under it: a warm cache's revision 1 shards (no ridge)
+    and a cold one's revision 2 built different roofs under one key (the maintainer's review of PR #1577,
+    2026-12-01)."""
+
+    def test_a_warm_caches_older_shard_is_neither_read_nor_kept_in_its_place(self):
+        with tempfile.TemporaryDirectory() as d:
+            x, y = lr.tile_of(LAT, LON)
+            old = os.path.join(d, "pagesdata", "lod2", f"{x}_{y}.npz")          # (revision 1: the folder itself)
+            os.makedirs(os.path.dirname(old))
+            with open(old, "wb") as fh:
+                fh.write(shard([(LAT, LON, 1000, 30.0, 0.0)], ridge=False))
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]))
+            rec = lr.Source(d, f).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200)
+            at = rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))
+            self.assertEqual((at["roof_shape"], at["roof_ridge"]), ("gabled", 0.0))
+            ns = lr.namespace(lr.SOURCES[0])
+            self.assertIn(f"{lr.railtags.PAGES}/{ns}/{x}/{y}.npz", f.urls)
+            self.assertTrue(os.path.getsize(os.path.join(d, "pagesdata", *ns.split("/"), f"{x}_{y}.npz")) > 0)
+            with open(old, "rb") as fh:
+                self.assertEqual(lr.decode(fh.read()), {})              # (left as it was, never read)
+
+    def test_a_revision_2_shard_of_a_country_at_revision_3_is_not_read(self):
+        """Germany's and Vienna's shards with the "mixed" / "other" roofs read from their faces are revision 3 (PR
+        #1578); a warm cache's revision 2 shard of PR #1577's classification is left as it was."""
+        self.assertEqual({c.key: c.rev for c in lr.SOURCES}, {"de": 3, "ch": 2, "ee": 2, "wien": 3})
+        with tempfile.TemporaryDirectory() as d:
+            x, y = lr.tile_of(LAT, LON)
+            old = os.path.join(d, "pagesdata", "lod2", "r2", f"{x}_{y}.npz")
+            os.makedirs(os.path.dirname(old))
+            with open(old, "wb") as fh:
+                fh.write(shard([(LAT, LON, 5000, 30.0, 0.0)]))
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]))
+            rec = lr.Source(d, f).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200)
+            self.assertEqual(rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))["roof_shape"], "gabled")
+            self.assertIn(f"{lr.railtags.PAGES}/lod2/r3/{x}/{y}.npz", f.urls)
+
+    def test_the_shards_in_memory_are_keyed_by_revision(self):
+        src = lr.Source(None, Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)])))
+        x, y = lr.tile_of(LAT, LON)
+        src.shards[("lod2", x, y)] = {"stale": True}                    # (an older revision's key)
+        self.assertIn("ridge", src.shard(x, y, lr.namespace(lr.SOURCES[0])))
+        self.assertIn((lr.namespace(lr.SOURCES[0]), x, y), src.shards)
+
+    def test_identity_names_every_countrys_revision(self):
+        from types import SimpleNamespace
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, None))
+        got = lr.identity(md)
+        self.assertEqual(got.split(","), [f"{c.folder}/r{c.rev}@none" for c in lr.SOURCES])
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=None)), "off")
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=lr.Source(None, None, local="d"))),
+                         "local:" + ",".join(f"{c.folder}/r{c.rev}" for c in lr.SOURCES))
+        bumped = tuple(c._replace(rev=c.rev + 1) if c.key == "de" else c for c in lr.SOURCES)
+        from unittest import mock
+        with mock.patch.object(lr, "SOURCES", bumped):
+            self.assertNotEqual(lr.identity(md), got)
+
+    def test_a_revision_not_published_yet_builds_no_roofs_under_the_final_key(self):
+        """A server started before its revision is on the site: its manifest is a 404, so the run reads no shards of
+        it (none asked, none kept) and the building tiles are keyed "@none"; the first run after the publication keys
+        them with the build and reads the shards. Keyed by the revision alone, the 404s were kept for a week and the
+        tiles built meanwhile kept the predicted roofs for good (the review of PR #1577, 2026-12-02)."""
+        from types import SimpleNamespace
+        ns = lr.namespace(lr.SOURCES[0])
+        frame = geodesy.EnuFrame(LAT, LON)
+        with tempfile.TemporaryDirectory() as d:
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]), manifest=None)
+            src = lr.Source(d, f)
+            before = lr.identity(SimpleNamespace(lod2_roofs=src))
+            self.assertIn(f"{ns}@none", before.split(","))
+            self.assertIsNone(src.tile(frame, -200, -200, 200, 200))
+            self.assertEqual(f.shards(), [])
+            self.assertFalse([n for _, _, names in os.walk(d) for n in names
+                              if n.endswith((".npz", lr.MISS_SUFFIX))])
+            pagesdata.session_reset()           # (the next run, after the publication)
+            f.manifest = MANIFEST
+            src = lr.Source(d, f)
+            after = lr.identity(SimpleNamespace(lod2_roofs=src))
+            self.assertIn(f"{ns}@{BUILT}", after.split(","))
+            self.assertNotEqual(after, before)
+            rec = src.tile(frame, -200, -200, 200, 200)
+            self.assertEqual(rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))["roof_shape"], "gabled")
+
+    def test_a_published_revisions_404_is_kept_for_its_build_only(self):
+        """A shard the site does not have under a published manifest is kept as such (not asked again each run); a
+        later build of the revision (a state added) asks again."""
+        x, y = lr.tile_of(LAT, LON)
+        frame = geodesy.EnuFrame(LAT, LON)
+        with tempfile.TemporaryDirectory() as d:
+            f = Fetcher(error=netfetch.NotFound("none"))
+            self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            miss = os.path.join(d, "pagesdata", *lr.namespace(lr.SOURCES[0]).split("/"), f"{x}_{y}{lr.MISS_SUFFIX}")
+            with open(miss, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), BUILT)
+            asked = len(f.shards())
+            pagesdata.session_reset()
+            self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            self.assertEqual(len(f.shards()), asked, "the same build: not asked again")
+            pagesdata.session_reset()
+            for c in lr.SOURCES:                # (the next build published, and pinned for this run)
+                pin = os.path.join(d, "pagesdata", *lr.namespace(c).split("/"), "manifest.json")
+                os.makedirs(os.path.dirname(pin), exist_ok=True)
+                with open(pin, "w", encoding="utf-8") as fh:
+                    fh.write('{"built": "2026-12-08"}')
+            f.error, f.body = None, shard([(LAT, LON, 3100, 9.0, 3.0, 0)])
+            self.assertIsNotNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            self.assertGreater(len(f.shards()), asked, "another build: asked again")
+
+    def test_the_revisions_builds_are_decided_before_the_workers_start(self):
+        """MapData.freeze_manifests decides each revision's manifest with the weekly datasets', so a run's first
+        building tiles are keyed as its later ones."""
+        from types import SimpleNamespace
+        import mapdata
+        f = Fetcher()
+        src = lr.Source(None, f)
+        md = SimpleNamespace(lod2_roofs=src, cache_dir=None, fetcher=None)
+        for k in ("rail_tags", "lane_tags", "station_tags", "drive_tags", "highway_signs"):
+            setattr(md, k, None)
+        md._osm_shards = lambda: None
+        md.weekly_builds = lambda: {}
+        mapdata.MapData.freeze_manifests(md, wait_s=10.0)()
+        for c in lr.SOURCES:
+            self.assertIn(f"{lr.railtags.PAGES}/{lr.namespace(c)}/manifest.json", f.urls)
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=src)).split(","),
+                         [f"{lr.namespace(c)}@{BUILT}" for c in lr.SOURCES])
+
+    def test_building_tile_keys_name_the_revisions(self):
+        """The tiles that draw buildings (blockworker._md_versions(True), MapData.versions(buildings=True)) are keyed
+        on the revisions; the others are not."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import blockworker
+        import mapdata
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, None), fetcher=None, cache_dir=None,
+                             versions=lambda: {"pipeline": 1})
+        with mock.patch.object(blockworker, "_s", SimpleNamespace(md=md)):
+            self.assertNotIn("lod2", blockworker._md_versions())
+            self.assertEqual(blockworker._md_versions(True)["lod2"], lr.identity(md))
+        v = mapdata.MapData.versions(md, buildings=True)
+        self.assertEqual((v["lod2"], v["pipeline"]), (lr.identity(md), 1))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -185,8 +426,8 @@ class CreditTest(unittest.TestCase):
         lat, lon = 52.52, 13.405                    # (Berlin)
         self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
         x, y = lr.tile_of(lat, lon)
-        os.makedirs(os.path.join(d, "pagesdata", "lod2"))
-        path = os.path.join(d, "pagesdata", "lod2", f"{x}_{y}.npz")
+        os.makedirs(os.path.join(d, "pagesdata", "lod2", f"r{lr.SOURCES[0].rev}"))
+        path = os.path.join(d, "pagesdata", "lod2", f"r{lr.SOURCES[0].rev}", f"{x}_{y}.npz")
         open(path, "wb").close()                    # (a 404 kept as an empty file: no records, no credit)
         self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
         with open(path, "wb") as fh:
@@ -217,8 +458,9 @@ class CountriesTest(unittest.TestCase):
 
     def local(self, d, folder, lat, lon, rows):
         x, y = lr.tile_of(lat, lon)
-        os.makedirs(os.path.join(d, folder, str(x)), exist_ok=True)
-        with open(os.path.join(d, folder, str(x), f"{y}.npz"), "wb") as fh:
+        rev = f"r{next(c.rev for c in lr.SOURCES if c.folder == folder)}"
+        os.makedirs(os.path.join(d, folder, rev, str(x)), exist_ok=True)
+        with open(os.path.join(d, folder, rev, str(x), f"{y}.npz"), "wb") as fh:
             fh.write(shard(rows))
 
     def test_a_local_folder_is_read_and_nothing_fetched(self):

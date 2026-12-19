@@ -2,20 +2,25 @@
 """Measured roofs: the shards server/lod2roofs.py reads, from open national and state LoD2 building models.
 
 Each source's tiles are fetched one at a time, reduced to one small row per building and thrown away, so the ~600 GB of
-CityGML never lie on disk at once (rows: ~20 bytes; shards: ~6 bytes a building).
+CityGML never lie on disk at once (rows: ~20 bytes; shards: ~7 bytes a building).
 
-  python tools/build_lod2_roofs.py fetch HE [workers]    resumable: <root>/out/HE.done, HE.csv.gz
-  python tools/build_lod2_roofs.py shards DIR HE BY ...  <DIR>/<x>/<y>.npz and manifest.json
+  python tools/build_lod2_roofs.py fetch HE [workers]    resumable: <root>/out/HE.i2.done, HE.i2.csv.gz (IMPORTER)
+  python tools/build_lod2_roofs.py shards DIR HE BY ...  <DIR>/<x>/<y>.npz and manifest.json; DIR is the
+                                                         revision's folder, published as it: .../lod2/r2; only from
+                                                         complete imports of this IMPORTER (<root>/out/HE.i2.complete)
   python tools/build_lod2_roofs.py validate URL ...      lod2_classify blind on German tiles vs their roofType
 
 Sources: the German states (two-letter codes: AdV CityGML with its roofType); CH (swissBUILDINGS3D 3.0, Switzerland and
 Liechtenstein: swisstopo's File Geodatabase per map sheet); EE (Estonia's LoD2 CityGML per municipality); WIEN
 (Vienna's generalised roof model, CityGML per 1:1000 sheet, roofType by name). Where a model has no roofType,
 tools/lod2_classify.py reads the shape from the roof faces into the same AdV code. Each country's shards go to a
-folder of their own: lod2/ Germany, lod2-ch/, lod2-ee/, lod2-wien/ (server/lod2roofs.SOURCES).
+folder of their own: lod2/ Germany, lod2-ch/, lod2-ee/, lod2-wien/, and in it to the revision the server reads,
+lod2/r3/ (server/lod2roofs.SOURCES, namespace()). Shards of another content are published under a new revision (its
+number raised in SOURCES), never over a published one: the servers' caches and building tiles are keyed by it.
 
 The root is BNE_LOD2_ROOT. Niedersachsen's tile list is its index GeoJSON, saved as <root>/ni.geojson.
-Needs lxml and pyproj; CH also pyogrio (for the GDAL its wheel bundles). Licences and credits: CREDITS.md.
+Needs lxml (reading the models) and pyproj (the shards' coordinates); CH also pyogrio (for the GDAL its wheel bundles).
+Licences and credits: CREDITS.md.
 """
 import csv
 import ctypes
@@ -41,18 +46,44 @@ try:        # (first: numpy's AVX-512 kernels held back before anything imports 
 except ImportError:     # (loaded by its path into another process, a test: that process's entry point guards)
     pass
 import numpy as np
-from lxml import etree
-from pyproj import Transformer
+try:        # (only reading the models needs lxml (parse), only the shards' coordinates pyproj (to_wgs84): the rest, a
+    # state's rows, the ridges' convergence, the import's bookkeeping, runs without them, as the tests do in CI and
+    # the server's venv, which have neither (server/requirements.txt; the review of PR #1577, 2026-12-02)
+    from lxml import etree
+except ImportError:
+    etree = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lod2_classify  # noqa: E402
 
 ROOT = os.environ.get("BNE_LOD2_ROOT", "lod2")
-OUT = os.path.join(ROOT, "out")
 TMP = os.path.join(ROOT, "tmp")
 ZOOM = 10
 CHUNK = 1 << 20
-RECORD = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("code", "<i2"), ("height", "<u2"), ("roof", "<u2")])
+# ridge: the azimuth of the roof's ridge in whole degrees 0..179 from true north (true_ridge()), NO_RIDGE none (a flat
+# roof, a pyramid). It was in the rows from the start but left out of the shards, so every roof's ridge followed its
+# footprint's long axis (server/lod2roofs.py, buildings.ridge_frame). The rows already fetched have it: `shards` again
+# is enough, no new download.
+RECORD = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("code", "<i2"), ("height", "<u2"), ("roof", "<u2"),
+                   ("ridge", "u1")])
+NO_RIDGE = 255
+# The roofType codes whose roof has a ridge (or a high eave) that says which way it runs: lean-to (2100, 2200),
+# gabled, hipped, half-hipped, mansard (3100..3400), sawtooth (3800) and barrel (3900). Every other code is NO_RIDGE in
+# the shards: flat (1000), pyramid, cone, dome, spire (3500..3700, 4000), and mixed (5000), other (9999) or none (0),
+# whose shape is predicted. ridge() gives a flat roof the azimuth of its longest level edge, and a flat annex's
+# finite azimuth vetoed the main roof's ridge in lod2roofs.Records.ridge_of (the maintainer's review of PR #1577,
+# 2026-12-01).
+RIDGED = {2100, 2200, 3100, 3200, 3300, 3400, 3800, 3900}
+# The rows' ridge is a bearing in the source's grid (ridge(): from the grid's north, UTM 32N / 33N for the German
+# states, LV95 for CH, L-EST97 for EE, MGI Gauss-Krueger for Vienna); the server turns it into an east / north vector
+# (buildings.ridge_frame), so the shards keep it from true north. The two differ by the grid convergence: up to ~3
+# degrees at the edges of a UTM zone in Germany (gamma = atan(tan(lon - lon0) * sin(lat)) on the sphere, Snyder, Map
+# Projections - A Working Manual, USGS PP 1395, 1987, ch. 8; 3.0 degrees at 48.6 N 13.0 E in EPSG:25832), enough to
+# turn a roof near the 45 degree decision (the maintainer's review of PR #1577, 2026-12-01). It is measured for any of
+# the grids: the true azimuth of a step of GRID_STEP_M along grid north at the record, its east and north in metres
+# from the WGS84 ellipsoid's radii of curvature (true_ridge).
+GRID_STEP_M = 10.0          # m along grid north (the convergence changes by < 1e-4 degrees over it)
+WGS84_E2 = 0.00669437999014     # WGS84's first eccentricity squared (NIMA TR8350.2, 2000, table 3.3)
 
 
 FIELDS = ("x", "y", "epsg", "area", "roof", "height", "z0", "zr", "zt", "ridge", "part")
@@ -123,6 +154,28 @@ ROOF_NAMES = {"FLACHDACH": 1000, "PULTDACH": 2100, "VERSETZTESPULTDACH": 2200, "
               "KEGELDACH": 3600, "KUPPELDACH": 3700, "SHEDDACH": 3800, "BOGENDACH": 3900, "TONNENDACH": 3900,
               "TURMDACH": 4000, "SPITZDACH": 4000, "MISCHFORM": 5000, "SONSTIGES": 9999}
 SKIP_KINDS = {"30", "40"}   # Estonia's tyyp: a foundation, a ruin (no roof to read)
+# roofType codes that name no shape: 5000 (Mischform, mixed) and 9999 (Sonstiges, other). The roof faces are read for
+# these too (lod2_classify), as for a model without a roofType: on four LGL tiles in Baden-Wuerttemberg (2026-11-27)
+# 994 of 3267 buildings carry one, and the faces of the 826 "mixed" read as 640 gabled and 151 hipped roofs, which
+# the game drew as predicted roofs (flat on a large building). The faces' shape against the model's own on the same
+# tiles' typed roofs: gabled 1120 of 1121, skillion 631 of 652, flat 468 of 469, hipped 18 of 18. A roof the faces
+# say nothing clear about keeps its code (height only, as before).
+# A flat reading is not taken from them: a shapeless code with one level roof face is a block the survey gave no roof
+# (on the same tiles 155 of the 168 "other" read flat, and 95 % of those have a whole-metre height, 3.0 or 9.0 m,
+# against 11 % of all other records; a house there that the game drew with its predicted gable had turned flat, the
+# user's in-game look 2026-11-27). Such a roof stays predicted, as before.
+SHAPELESS = {"5000", "9999"}
+# The revision of the rows `fetch` writes (row(): what a tile's buildings become). The classification runs while a
+# tile is turned into rows, and `fetch` skips the tiles in its .done log and appends to the same CSV: a resumed or
+# repeated import kept the old rows, or mixed old and new ones (the maintainer's review of PR #1578, 2026-12-01). So
+# the log, the rows and the errors are named by it (out_path: HE.i2.csv.gz), and `shards` reads only a state whose
+# import of this revision is complete (its .complete mark: every tile of the state's list done, none failed).
+# Raised whenever what a tile's rows hold changes: row(), swiss_rows() or tools/lod2_classify.py (classify_rise,
+# split_untyped and classify feed both). It is one for every source: a raise fetches each country again, also one whose
+# rows would not change (the review of PR #1578's fixes, 2026-12-02). 1: the files without a revision in their name.
+# 2: a "mixed" (5000) or "other" (9999) roof takes the shape its faces show (SHAPELESS); the ridge's grid bearing is
+# kept to a tenth of a degree (rounded once, in the shards: true_ridge).
+IMPORTER = 2
 
 
 def row(el, epsg, part):
@@ -158,9 +211,14 @@ def row(el, epsg, part):
     if epsg in NORTH_FIRST:
         ground, roofs, walls = ([[(p[1], p[0], p[2]) for p in r] for r in rs] for rs in (ground, roofs, walls))
     rise = None
-    if not roof and roofs:
-        code, rise = lod2_classify.classify_rise(roofs)     # (no roofType: the shape read from the roof faces)
-        roof = str(code) if code else ""
+    if (not roof or (roof in SHAPELESS and not BLIND)) and roofs:
+        kept = roof                 # (validate compares the faces with the model's own shapes: it leaves them be)
+        code, rise = lod2_classify.classify_rise(roofs)     # (no roofType, or one with no shape: read from the faces)
+        if kept and code == lod2_classify.FLAT:
+            code = None                                     # (a shapeless block, not a measured flat roof)
+        roof = str(code) if code else kept
+        if not code and kept:
+            rise = None                                     # (a shapeless code kept: its roof height as before)
     c = centroid(ground or roofs)
     if c is None:
         return None
@@ -171,7 +229,7 @@ def row(el, epsg, part):
     out = {"x": round(c[0], 2), "y": round(c[1], 2), "epsg": epsg, "area": round(c[2], 1), "roof": roof or "",
            "height": "" if height is None else round(height, 2), "z0": round(min(zs), 2) if zs else "",
            "zr": round(zr, 2) if rz else "", "zt": round(max(rz), 2) if rz else "",
-           "ridge": "" if az is None else round(az), "part": int(part)}
+           "ridge": "" if az is None else round(az, 1), "part": int(part)}
     if BLIND and roofs:
         out["blind"] = lod2_classify.classify(roofs)      # (validate: the faces' answer beside the model's own)
     return out
@@ -230,6 +288,8 @@ def clear(el):
 
 def parse(f, default_epsg=None):
     """Rows of the CityGML file object f."""
+    if etree is None:
+        raise SystemExit("reading the LoD2 models needs lxml (pip install lxml)")
     epsg = default_epsg
     for _, el in etree.iterparse(f, events=("end",), huge_tree=True, recover=True):
         n = local(el.tag)
@@ -470,7 +530,7 @@ def swiss_rows(gdb):
             yield {"x": round(c[0], 2), "y": round(c[1], 2), "epsg": 2056, "area": round(area, 1),
                    "roof": str(code) if code else "", "height": round(h, 2) if math.isfinite(h) else "",
                    "z0": round(z0, 2) if math.isfinite(z0) else "", "zr": "" if zr is None else round(zr, 2),
-                   "zt": "" if zt is None else round(zt, 2), "ridge": "" if az is None else round(az),
+                   "zt": "" if zt is None else round(zt, 2), "ridge": "" if az is None else round(az, 1),
                    "part": int(len(fl) > 1)}
 
 
@@ -559,8 +619,19 @@ def low():
         pass
 
 
+def out_path(state, kind):
+    """A state's import file of this IMPORTER revision: kind "csv.gz" (the rows), "done" (the tiles done), "err" (the
+    tiles that failed), "complete" (the mark that every tile is done)."""
+    return os.path.join(ROOT, "out", f"{state}.i{IMPORTER}.{kind}")
+
+
+def complete(state):
+    """The state's import of this IMPORTER revision is complete (fetch wrote its mark), else False."""
+    return os.path.exists(out_path(state, "complete"))
+
+
 def rows(state):
-    with gzip.open(os.path.join(ROOT, "out", state + ".csv.gz"), "rt", newline="") as f:
+    with gzip.open(out_path(state, "csv.gz"), "rt", newline="") as f:
         for r in csv.reader(f):
             yield r
 
@@ -570,7 +641,8 @@ def num(s):
 
 
 def read(state):
-    """(epsg, rows) of a state, a chunk at a time: (x, y, code, height, roof height)."""
+    """(epsg, rows) of a state, a chunk at a time: (x, y, code, height, roof height, ridge degrees from grid north or
+    NaN: none)."""
     out = {}
     for x, y, epsg, area, roof, height, z0, zr, zt, ridge, part in rows(state):
         try:
@@ -585,7 +657,8 @@ def read(state):
         if not 0.5 < h < 400:
             continue
         v = out.setdefault(int(epsg or 0), [])
-        v.append((float(x), float(y), code, h, rh))
+        az = num(ridge)
+        v.append((float(x), float(y), code, h, rh, az if code in RIDGED else float("nan")))
         if len(v) >= CHUNK:
             yield int(epsg or 0), v
             out[int(epsg or 0)] = []
@@ -598,14 +671,40 @@ def tiles(lat, lon):
     return ((lon + 180) / 360 * n).astype(np.int32), ((1 - np.arcsinh(np.tan(r)) / math.pi) / 2 * n).astype(np.int32)
 
 
+def to_wgs84(epsg):
+    """The transformer of grid epsg to EPSG:4326 (.transform(x, y) -> lon, lat)."""
+    from pyproj import Transformer
+    return Transformer.from_crs(epsg, 4326, always_xy=True)
+
+
+def true_ridge(tr, x, y, lon, lat, az):
+    """Whole degrees 0..179 from true north of the ridges az (degrees from the grid's north, NaN: none -> NO_RIDGE) of
+    records at grid x, y (lon, lat: the same in degrees; tr: the grid -> EPSG:4326 transformer, to_wgs84). The grid
+    convergence added: in a conformal grid an angle from grid north is the same angle from the grid north's true
+    azimuth, that of a GRID_STEP_M step along it: east N cos(lat) dlon, north M dlat, whose ratio needs only the
+    ellipsoid's eccentricity (N / M = (1 - e2 sin^2 lat) / (1 - e2)). Rounded once, here: the rows keep a tenth."""
+    out = np.full(len(az), NO_RIDGE, np.uint8)
+    k = np.isfinite(az)
+    if k.any():
+        lon2, lat2 = tr.transform(x[k], y[k] + GRID_STEP_M)
+        phi = np.radians(lat[k])
+        s = np.sin(phi)
+        east = (np.asarray(lon2, np.float64) - lon[k]) * np.cos(phi) * (1.0 - WGS84_E2 * s * s) / (1.0 - WGS84_E2)
+        north = np.degrees(np.arctan2(east, np.asarray(lat2, np.float64) - lat[k]))
+        out[k] = np.round(np.mod(az[k] + north, 180.0)) % 180
+    return out
+
+
 def spool(tmp, epsg, v):
     """Rows onto the end of their tiles' files: a country does not have to fit in memory."""
     a = np.array(v, np.float64)
-    lon, lat = Transformer.from_crs(epsg, 4326, always_xy=True).transform(a[:, 0], a[:, 1])
+    tr = to_wgs84(epsg)
+    lon, lat = tr.transform(a[:, 0], a[:, 1])
     r = np.empty(len(a), RECORD)
     r["lat"], r["lon"] = np.round(lat * 1e6), np.round(lon * 1e6)
     r["code"], r["height"] = a[:, 2], np.round(a[:, 3] * 10)
     r["roof"] = np.round(np.minimum(a[:, 4], 200) * 10)
+    r["ridge"] = true_ridge(tr, a[:, 0], a[:, 1], lon, lat, a[:, 5])
     tx, ty = tiles(lat, lon)
     t = tx.astype(np.int64) * (1 << ZOOM) + ty
     order = np.argsort(t, kind="stable")
@@ -616,7 +715,19 @@ def spool(tmp, epsg, v):
             f.write(r[sl].tobytes())
 
 
+# DIR of `shards` is the revision's folder (".../lod2/r2"), published as it, and the manifest names the revision: a
+# folder of one revision's content cannot be published as another's unnoticed (the review of PR #1577, 2026-12-02).
+REV_DIR = re.compile(r"r(\d+)")
+
+
 def build(dest, states):
+    m = REV_DIR.fullmatch(os.path.basename(os.path.normpath(dest)))
+    if not m:
+        raise SystemExit(f"shards: {dest} is not a revision's folder (.../<folder>/r<rev>, server/lod2roofs.SOURCES)")
+    missing = [s for s in states if not complete(s)]
+    if missing:         # (a partial import, or one of another revision, would publish other roofs than the code's)
+        raise SystemExit(f"no complete import of revision {IMPORTER} for {' '.join(missing)}: "
+                         f"run `fetch` for it until every tile is done ({out_path(missing[0], 'complete')})")
     per = {}
     total = files = records = 0
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
@@ -640,22 +751,29 @@ def build(dest, states):
             total += os.path.getsize(p)
             files += 1
             records += len(r)
-    json.dump({"built": time.strftime("%Y-%m-%d"), "states": per, "records": records, "shards": files},
-              open(os.path.join(dest, "manifest.json"), "w"), indent=1)
+    with open(os.path.join(dest, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": int(m.group(1)), "importer": IMPORTER, "states": per,
+                   "records": records, "shards": files}, fh, indent=1)
     print("records", records, "shards", files, "MB", round(total / 1e6, 1), "bytes/record", round(total / records, 1))
 
 
 def fetch(state, workers=2):
-    os.makedirs(OUT, exist_ok=True)
+    """A state's tiles turned into rows of this IMPORTER revision, resumable: the tiles in its .done log are skipped.
+    Writes the .complete mark when every tile of the state's list is done (none failed)."""
+    os.makedirs(os.path.join(ROOT, "out"), exist_ok=True)
     os.makedirs(TMP, exist_ok=True)
     low()
-    done_p = os.path.join(OUT, state + ".done")
+    mark = out_path(state, "complete")
+    if os.path.exists(mark):
+        os.remove(mark)         # (complete again only once this run has every tile of today's list)
+    done_p = out_path(state, "done")
     done = set(open(done_p, encoding="utf-8").read().split("\n")) if os.path.exists(done_p) else set()
-    todo = [j for j in jobs(state) if j[0] not in done]
+    every = jobs(state)
+    todo = [j for j in every if j[0] not in done]
     print(state, "todo", len(todo), "done", len(done), flush=True)
     t0, got, rows_n, errs = time.time(), 0, 0, 0
-    with mp.Pool(workers, initializer=low) as pool, open(os.path.join(OUT, state + ".csv.gz"), "ab") as out, \
-            open(done_p, "a", encoding="utf-8") as dl, open(os.path.join(OUT, state + ".err"), "a", encoding="utf-8") as el:
+    with mp.Pool(workers, initializer=low) as pool, open(out_path(state, "csv.gz"), "ab") as out, \
+            open(done_p, "a", encoding="utf-8") as dl, open(out_path(state, "err"), "a", encoding="utf-8") as el:
         for i, (name, blob, size, res) in enumerate(pool.imap_unordered(work, todo), 1):
             if blob is not None:
                 out.write(blob)
@@ -665,6 +783,7 @@ def fetch(state, workers=2):
             if blob is not None or res == "empty":
                 dl.write(name + "\n")
                 dl.flush()
+                done.add(name)
             else:
                 errs += 1
                 el.write(f"{name}\t{res}\n")
@@ -673,6 +792,12 @@ def fetch(state, workers=2):
                 print(f"{state} {i}/{len(todo)} rows {rows_n} GB {got / 1e9:.1f} err {errs} "
                       f"min {(time.time() - t0) / 60:.0f}", flush=True)
     print(state, "done: rows", rows_n, "errors", errs, flush=True)
+    left = [j[0] for j in every if j[0] not in done]
+    if not left:
+        with open(mark, "w", encoding="utf-8") as f:
+            json.dump({"importer": IMPORTER, "tiles": len(every), "finished": time.strftime("%Y-%m-%d")}, f)
+    else:
+        print(state, "incomplete:", len(left), "tiles not done; run fetch again", flush=True)
 
 
 if __name__ == "__main__":
