@@ -19,6 +19,22 @@ local C = dofile(dir .. '/rimtest_common.lua')
 local S = dofile(dir .. '/stubs.lua')
 local J = dofile(dir .. '/minijson.lua')
 C.installFS()
+
+-- the FS stub's renameFile behaves like the engine's: it replaces an existing destination (the game's own
+-- jsonWriteFile atomicWrite and rimskirt._replace's .tmp + rename rely on it). os.rename refuses an existing
+-- destination on Windows (EEXIST), which left every rewritten pool path unpublished there (CI windows-latest).
+do
+  local function put(vp, s) local f = assert(io.open(C.realOf(vp), 'wb')); f:write(s); f:close() end
+  local a, b, gone = '/temp/rimtest_contract/x.tmp', '/temp/rimtest_contract/x', '/temp/rimtest_contract/none'
+  local r0 = C.renames
+  put(b, 'old'); put(a, 'new')
+  T.check(FS:renameFile(a, b) == 0, 'FS stub: rename over an existing file succeeds (engine semantics)')
+  T.check(C.readReal(C.realOf(b)) == 'new' and not FS:fileExists(a), 'FS stub: the destination replaced, the source gone')
+  T.check(FS:renameFile(gone, b) == -1 and C.readReal(C.realOf(b)) == 'new', 'FS stub: a missing source fails and keeps the destination')
+  FS:removeFile(b)
+  C.renames = r0
+end
+
 local R = require('beamngEarth/rimskirt')
 local N = 512
 local TER = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
