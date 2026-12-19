@@ -1,6 +1,8 @@
 """The pinned Overture release's STAC index ships with the app (overture.BUNDLED, tools/build_stac_index.py): the files
 of a box come without a request (stac.overturemaps.org was down for an hour on 2026-10-26, GitHub #357)."""
+import glob
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -26,6 +28,28 @@ class BundleTest(unittest.TestCase):
                 self.assertTrue(got, v["type"])
                 for name, urls, size in got:
                     self.assertTrue(name.endswith(".parquet") and urls[0].endswith(name) and size > 0)
+
+    def test_every_shipped_bundle_is_whole(self):
+        """A bundle of a release other than the pinned one (the data build's code_ref carries the next release's: the CI
+        shards cannot fetch the 13 collections and their items, stac.overturemaps.org answers HTTP 429): it reads as its
+        own release and holds every collection the build asks for, each with files that serve a box without a request."""
+        here = os.path.dirname(os.path.abspath(overture.__file__))
+        got = sorted(glob.glob(os.path.join(here, "overture_stac_*.json.gz")))
+        self.assertIn(overture.BUNDLED.format(release=overture.RELEASE), got)
+        pairs = overture._stac_pairs()
+        for path in got:
+            release = re.fullmatch(r"overture_stac_(\d{4}-\d{2}-\d{2}\.\d+)\.json\.gz", os.path.basename(path)).group(1)
+            b = overture.overturepick.read_bundle(path, release)
+            self.assertTrue(b, path)
+            for theme, typ in pairs:
+                self.assertTrue(b.get(f"{theme}/{typ}", {}).get("files"), f"{release} {theme}/{typ}")
+            with tempfile.TemporaryDirectory() as raw:
+                idx = overture.StacIndex(release, raw, NoNetwork())
+                for theme, typ in pairs:
+                    got = idx.files(theme, typ, (-76.7, 39.2, -76.5, 39.4))
+                    self.assertTrue(got, (release, theme, typ))
+                    for name, urls, size in got:
+                        self.assertTrue(name.endswith(".parquet") and urls[0].endswith(name) and size > 0, (release, typ))
 
     def test_another_release_falls_back_to_the_network(self):
         with tempfile.TemporaryDirectory() as raw:
