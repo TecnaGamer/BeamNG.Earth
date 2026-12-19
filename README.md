@@ -409,7 +409,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
     are slow or have no photos, but the ground shows less real detail where the map has none (unmapped ponds, drives
     and yards, crop stripes). Aerial photos uses the real 1 m photos where a free source exists; each square then
     waits for its photo downloads. Either way the roads should be planned the same, so BeamMP players on either
-    choice share road plans. From the next world server restart. `BNE_GEN_GROUND=off` forces the photos.
+    choice should be able to use the same road plans (with the default download settings you receive plans that helpers
+    share, but your game does not upload new ones). From the next world server restart. `BNE_GEN_GROUND=off` forces the photos.
   - **Ground grid** (1 m / 2 m): how fine the ground you drive on is. 2 m (the Low and Medium presets) loads a
     quarter of the data each time the ground moves with you: shorter hitches while driving, at the cost of softer
     small bumps and road edges; from the next world server restart (Restart world server, below).
