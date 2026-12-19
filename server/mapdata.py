@@ -1630,7 +1630,7 @@ class MapData:
             lon0, lon1 = min(lon0, float(np.min(ll[:, 0]))), max(lon1, float(np.max(ll[:, 0])))
             lat0, lat1 = min(lat0, float(np.min(ll[:, 1]))), max(lat1, float(np.max(ll[:, 1])))
         my = osmtags.NAME_MATCH_M / 111320.0
-        mx = my / max(0.1, float(np.cos(np.radians(max(abs(lat0), abs(lat1))))))
+        mx = my / max(0.1, float(dnp.cos(np.radians(max(abs(lat0), abs(lat1))))))
         return lon0 - mx, lat0 - my, lon1 + mx, lat1 + my
 
     def _osm_join(self, key, f, kind, ident=_ASK):
