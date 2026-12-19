@@ -22,12 +22,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import dnp  # noqa: E402
 import fast  # noqa: E402
-
-# The numpy build the kernel's two-NaN rule was fitted to (numpy 2.5.4's x86-64 wheel for CPython 3.14). numpy's
-# wheels for other Pythons are compiled apart and keep the other of two different NaNs in places (the mini PC's 3.12
-# wheel, gate batch212): the old Python's NaN payload was never the same everywhere; the kernel's is.
-FITTED_BUILD = (np.__version__ == "2.5.4" and sys.version_info[:2] == (3, 14)
-                and os.uname().machine in ("x86_64", "AMD64") if hasattr(os, "uname") else False)
+from numpybuild import FITTED_BUILD, same  # noqa: E402  (the build the NaN rule was fitted to; the bytes compared)
 
 
 # ---- the Python versions (before earthfast 472), verbatim ----
@@ -73,16 +68,6 @@ def ref_dot(a, b):
     if b.ndim > 2:
         raise ValueError("dnp.dot: b with more than 2 axes")
     return ref_matmul(a, b)
-
-
-# ---- comparison ----
-
-def same(got, want):
-    """The same type, dtype, shape and bytes (a NaN's bytes too)."""
-    if type(got) is not type(want):
-        return False
-    g, w = np.asarray(got), np.asarray(want)
-    return g.dtype == w.dtype and g.shape == w.shape and g.tobytes() == w.tobytes()
 
 
 def outcome(fn, *args):
