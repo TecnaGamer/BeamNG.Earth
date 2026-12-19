@@ -156,6 +156,54 @@ end
 -- the session
 
 local core = require('beamngEarth/core')
+
+do
+  local translations = require('beamngEarth/i18n')
+  local originalLanguage, originalCritical, originalRevision = translations.language, translations.critical, translations.revision
+  local originalFormat = string.format
+  local translateCalls, formatCalls, language, recovered = 0, 0, 'fallback', false
+  translations.language = function()
+    if recovered then
+      translations.revision = translations.revision + 1
+      language, recovered = 'recovered', false
+    end
+    return language
+  end
+  translations.critical = function(_, _, fallback)
+    translateCalls = translateCalls + 1
+    return language .. ' ' .. fallback
+  end
+  string.format = function(...)
+    formatCalls = formatCalls + 1
+    return originalFormat(...)
+  end
+  local info = { current = '1.0', latest = '2.0', status = { state = 'progress', text = 'Downloading', done = 0, total = 4 * 1048576 } }
+  local copy = core._updateNoticeCopy(info)
+  local initialTranslations, initialFormats = translateCalls, formatCalls
+  for _ = 1, 999 do assert(core._updateNoticeCopy(info) == copy) end
+  assert(translateCalls == initialTranslations and formatCalls == initialFormats)
+  info.status.done = 2 * 1048576 + 1
+  assert(core._updateNoticeCopy(info).statusLine == 'Downloading 2 of 4 MB')
+  assert(formatCalls == initialFormats + 1 and translateCalls == initialTranslations)
+  info.status.done = info.status.done + 1
+  core._updateNoticeCopy(info)
+  assert(formatCalls == initialFormats + 1, 'sub-MB changes do not reformat the displayed count')
+  info.status = nil
+  assert(core._updateNoticeCopy(info).statusLine == nil, 'completed or replaced statuses do not linger')
+  info.latest, info.current, info.dev = '3.0', '1.5', true
+  assert(core._updateNoticeCopy(info).release:find('development build 3.0', 1, true))
+  translations.revision, language = translations.revision + 1, 'changed'
+  info.status = { state = 'progress', checking = true, done = 0, total = 0 }
+  assert(core._updateNoticeCopy(info).statusLine == 'changed Asking GitHub...')
+  recovered = true
+  assert(core._updateNoticeCopy(info).statusLine == 'recovered Asking GitHub...')
+  translations.language, translations.critical, translations.revision = originalLanguage, originalCritical, originalRevision
+  string.format = originalFormat
+  core._updateNoticeCache = nil
+  print(('update notice: %d translations and %d formats over 1,000 unchanged frames'):format(initialTranslations, initialFormats))
+  T.check(initialTranslations == 5 and initialFormats == 2, 'update notice cache populated once')
+end
+
 T.check(not core.autodriveReady(), 'Autodrive waits for a connected session and committed block')
 local gps = require('beamngEarth/gps')
 local gpsUpdate, gpsFrames = gps.update, {}
@@ -231,8 +279,15 @@ local function warned(pat)
   return false
 end
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's1', farFormat = 'cdae',
-  material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test' })
+  material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test',
+  apiCaps = { 'placeDetails', 7, string.rep('x', 40) } })
 T.check(pumpUntil(function() return #received('prepare_anchor') == 1 end), 'auto-teleport requested in our level')
+do -- the hello's apiCaps reach api.has (Codex r1 P1 on #1566: the scalar-only hello snapshot dropped the list)
+  local caps = core.apiCaps()
+  T.check(caps and #caps == 1 and caps[1] == 'placeDetails', 'hello: apiCaps kept (strings only, bounded), not just scalars')
+  caps[1] = 'x'
+  T.check(core.apiCaps()[1] == 'placeDetails', 'hello: apiCaps() hands out a copy')
+end
 do -- the level start's teleport is the first recent place (places.lua; no file API here: memory only)
   local r = require('beamngEarth/places').recentList()[1]
   T.check(r and r.kind == 'start' and r.lat == 36.596718 and r.lon == -118.169991,
@@ -272,6 +327,76 @@ T.check(tb.pos.x == -1024 and tb.pos.y == -1024 and tb.pos.z == 1100, 'block pos
 T.check(tb.lastImport.sq == 2.0 and tb.lastImport.maxH == 3500, 'importMaps squareSize 2.0 + height')
 T.check(pumpUntil(function() return calls.safeTeleport == 2 end, 10), 'teleport placement')
 T.near(veh.pos.z, 1181, 1e-9, 'placed at groundZ + 1')
+
+do  -- the update notice's status line (catalog or server text) never reaches an ImGui format: TextWrapped('%s', s)
+    -- hands s to the native call as its format, so a '%' in it would be read (Codex r1 P2 on #1484)
+  local formats, wrapPushed, origWrapped, origPush = {}, 0, rawget(ui_imgui, 'TextWrapped'),
+    rawget(ui_imgui, 'PushTextWrapPos')
+  rawset(ui_imgui, 'TextWrapped', function(fmt, ...)
+    formats[#formats + 1] = select('#', ...) > 0 and tostring(select(1, ...)) or fmt
+    uiText[#uiText + 1] = formats[#formats]
+  end)
+  rawset(ui_imgui, 'PushTextWrapPos', function() wrapPushed = wrapPushed + 1 end)
+  for _, k in ipairs({ 'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoCollapse', 'WindowFlags_NoSavedSettings',
+    'WindowFlags_NoTitleBar' }) do rawset(ui_imgui, k, 0) end   -- (the stub's flags are functions: no sum)
+  local line = 'Fehler: 100% %s %n %d'
+  serverSend({ type = 'update', latest = '9.9.9', current = '1.0.0', url = '', checkedDownload = true })
+  serverSend({ type = 'update_status', state = 'error', text = line, offerVersion = '9.9.9' })
+  T.check(pumpUntil(function() return uiShows('100%% %%s') end, 200), 'update notice: the status line is drawn')
+  local fmtSink = false
+  for _, f in ipairs(formats) do if f:find(line, 1, true) then fmtSink = true end end
+  T.check(not fmtSink and wrapPushed > 0, 'update notice: the status line is drawn unformatted and still wrapped')
+  rawset(ui_imgui, 'TextWrapped', origWrapped); rawset(ui_imgui, 'PushTextWrapPos', origPush)
+  require('beamngEarth/settings').set('updateDismissed', '9.9.9')   -- (later window checks see no notice)
+  frames(1)
+end
+
+do  -- "Update now" downloads only the version the notice shows (PR #1484 slice c; Codex r1 P2-7)
+  local labels, press = {}, nil
+  local origButton = rawget(ui_imgui, 'Button')
+  rawset(ui_imgui, 'Button', function(label)
+    labels[#labels + 1] = tostring(label)
+    if press and tostring(label):find(press, 1, true) then press = nil; return true end
+    return false
+  end)
+  local function drawn() labels = {}; frames(1) end
+  local function button(id) for _, l in ipairs(labels) do if l:find(id, 1, true) then return true end end return false end
+  local function shows(text) for _, t in ipairs(uiText) do if tostring(t):find(text, 1, true) then return true end end end
+  local before = #received('update_now')
+  -- an older server (no checkedDownload) does not check the version: the releases page only
+  serverSend({ type = 'update', latest = '10.0.0', current = '1.0.0', url = '' })
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'update notice: no Update now when the server does not pin the version')
+  serverSend({ type = 'update', latest = '10.0.0', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'update notice: Update now when the server pins the version')
+  press = '###bngeUpdateNow'
+  frames(3)
+  local asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '10.0.0', 'update_now carries the version the notice shows')
+  -- a status for another version, or one without a version, is not this notice's
+  serverSend({ type = 'update_status', state = 'error', text = 'status-of-another-version', offerVersion = '9.0.0' })
+  serverSend({ type = 'update_status', state = 'error', text = 'status-without-a-version' })
+  frames(3); drawn()
+  T.check(not shows('status-of-another-version') and not shows('status-without-a-version'),
+    'update notice: statuses of other versions are not shown')
+  -- the release changed: the server says so and offers the new one; the notice keeps saying why it changed
+  serverSend({ type = 'update_status', state = 'error', text = 'The available BeamNG.Earth version changed. Review the current update and try again.', offerVersion = '10.0.0',
+    reason = 'offer_changed' })
+  serverSend({ type = 'update', latest = '10.0.1', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(shows('10.0.1') and shows('The available BeamNG.Earth version changed'),
+    'update notice: the new version is shown with the reason it changed')
+  T.check(button('###bngeUpdateNow'), 'update notice: the new version can be chosen')
+  press = '###bngeUpdateNow'
+  frames(3)
+  asked = received('update_now')
+  T.check(asked[#asked].version == '10.0.1', 'update_now carries the newly shown version')
+  rawset(ui_imgui, 'Button', origButton)
+  require('beamngEarth/settings').set('updateDismissed', '10.0.1')
+  frames(1)
+end
 
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
@@ -1208,6 +1333,85 @@ do
     'reconnect includes complete snapshots, including an empty scene')
   T.check(not core._netq.urgent._connected and not core._netq.urgent._disconnected,
     'ownership snapshots remain ordered after incoming tile messages')
+end
+do  -- "Update now" belongs to the connection that checked the offer (Codex r1 P1 on #1484 slice c): a new mod that
+    -- reconnects to an older app (no checkedDownload, no offer) must not keep the earlier app's checked offer, and an
+    -- 'update' decoded on the replaced transport must not bring it back (the old app downloads its own latest)
+  local labels, origButton, origHandle, captured, oldDisconnect, press = {}, rawget(ui_imgui, 'Button'),
+    core._netHandle, nil, nil, nil
+  rawset(ui_imgui, 'Button', function(label)
+    labels[#labels + 1] = tostring(label)
+    if press and tostring(label):find(press, 1, true) then press = nil; return true end
+    return false
+  end)
+  core._netHandle = function(msg)
+    if msg.type == 'update' and msg.checkedDownload then captured = msg end
+    return origHandle(msg)
+  end
+  local function drawn() labels = {}; frames(1) end
+  local function button(id) for _, l in ipairs(labels) do if l:find(id, 1, true) then return true end end return false end
+  serverSend({ type = 'update', latest = '11.0.0', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(captured ~= nil and button('###bngeUpdateNow'), 'reconnect: Update now for the checked offer before')
+  core.reconnect()
+  local n = #received('hello')
+  T.check(pumpUntil(function() return #received('hello') > n end, 10), 'reconnect: a new hello')
+  -- (the server's answer: the handshake complete, so this connection's requests go out; Codex r2 P3 on #1484)
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64,
+    sessionId = 'traffic-reload', streamLease = 1, leaseId = 'game-owner', farFormat = 'cdae', material = 'bngEarthFar_v3',
+    nearVisual = 'mesh' })
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'reconnect: the earlier connection\'s checked offer is gone (an older app sends none)')
+  core._netHandle = origHandle
+  if captured then core._netHandle(captured) end   -- (an 'update' decoded on the replaced transport, handled late)
+  frames(3); drawn()
+  T.check(not button('###bngeUpdateNow'), 'reconnect: a stale update message does not bring Update now back')
+  serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '' })   -- (an older app's offer)
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'reconnect: an older app\'s update (no checkedDownload) offers the releases page only')
+  serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: this connection\'s checked offer brings Update now back')
+  -- with the handshake complete, clicking sends the version this connection checked (Codex r2 P3 on #1484)
+  local before = #received('update_now')
+  press = '###bngeUpdateNow'
+  frames(3)
+  local asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '11.0.1',
+    'reconnect: Update now sends the version this connection checked (11.0.1)')
+  -- the connection drops (a reset: its disconnect is queued with what came before it), the game reconnects and the
+  -- new app offers 11.0.2; the earlier connection's disconnect is handled late (it waited behind tiles while the
+  -- game reconnected in the menu, and the level drained that queue later): it is not this connection's, so this
+  -- connection's checked offer stays (Codex r2 P3 on #1484)
+  core._netHandle = function(msg)
+    if msg.type == '_disconnected' then oldDisconnect = msg end
+    return origHandle(msg)
+  end
+  n = #received('hello')
+  server.failErr = 'connection reset by peer'
+  T.check(pumpUntil(function() return #received('hello') > n end, 100), 'reconnect: a new hello after a reset')
+  core._netHandle = origHandle
+  T.check(oldDisconnect ~= nil, 'reconnect: the earlier connection\'s disconnect was seen')
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64,
+    sessionId = 'traffic-reload', streamLease = 1, leaseId = 'game-owner', farFormat = 'cdae', material = 'bngEarthFar_v3',
+    nearVisual = 'mesh' })
+  serverSend({ type = 'update', latest = '11.0.2', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: the new connection\'s checked offer')
+  if oldDisconnect then core._netHandle(oldDisconnect) end
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: a late disconnect of the earlier connection keeps this one\'s offer')
+  before = #received('update_now')
+  press = '###bngeUpdateNow'
+  frames(3)
+  asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '11.0.2',
+    'reconnect: after the late disconnect Update now still sends this connection\'s version (11.0.2)')
+  rawset(ui_imgui, 'Button', origButton)
+  require('beamngEarth/settings').set('updateDismissed', '11.0.2')
+  frames(1)
 end
 beamngEarth_settings = nil
 

@@ -14,6 +14,7 @@
 -- car is there again the car is held (step's answer): the game paused, in BeamMP only our own car (simhold), let go for
 -- the frames the resync needs to commit in single player (it moves vehicles only with physics running, core.lua). Each
 -- phase has a time limit: nothing waits for ever, the car is never held for good.
+local i18n = require('beamngEarth/i18n')
 local M = {}
 
 M.ASK_S = 10        -- s for the server's answer to the request
@@ -119,13 +120,30 @@ function M.step(r, c)
   return false
 end
 
--- The line for the banner and the settings page (nil when nothing is under way); held: the car is held now.
+local PHASE_KEYS = {
+  asked = 'restart.phase.asked', stopping = 'restart.phase.stopping', starting = 'restart.phase.starting',
+  loading = 'restart.phase.loading', done = 'restart.phase.done',
+}
+
+-- The line for the banner and the settings page (nil when nothing is under way); held: the car is held now. Asked
+-- every frame: a failure's line (a parameter substituted into its catalog text) is kept on r for its reason and the
+-- language (Codex r1 P3 on #1484: 1,000 translations in 1,000 frames).
 function M.text(r, held)
   local ph = r.phase
   if not ph then return nil end
-  if ph == 'failed' then return 'World server restart: ' .. tostring(r.error) end
-  local t = M.TEXT[ph]
-  if held and M.BUSY[ph] then t = t .. M.HELD end
+  if ph == 'failed' then
+    -- (the catalog revision too: a catalog read again under the same language, English text before it)
+    local why, language = tostring(r.error), i18n.language() .. '#' .. tostring(i18n.revision or 0)
+    if r.failedText == nil or r.failedFor ~= why or r.failedLanguage ~= language then
+      r.failedText = i18n.t('restart.failedDetail', { error = why }, 'World server restart: ' .. why)
+      r.failedFor, r.failedLanguage = why, language
+    end
+    return r.failedText
+  end
+  local key = PHASE_KEYS[ph]
+  if not key then return nil end
+  local t = i18n.t(key, nil, M.TEXT[ph])
+  if held and M.BUSY[ph] then t = t .. i18n.t('restart.held', nil, M.HELD) end
   return t
 end
 

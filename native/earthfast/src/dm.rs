@@ -313,6 +313,44 @@ pub fn interp(x: &[f64], xp: &[f64], fp: &[f64], left: Option<f64>, right: Optio
     out
 }
 
+/// np.interp of one float64 x, left and right at fp's ends: interp above for one value, the same branches and bits
+/// (no vector: the species rules call it per tree).
+pub fn interp1(v: f64, xp: &[f64], fp: &[f64]) -> f64 {
+    let n = xp.len();
+    let lval = fp[0];
+    let rval = fp[n - 1];
+    if n == 1 {
+        let (xv, fv) = (xp[0], fp[0]);
+        return if v < xv { lval } else if v > xv { rval } else { fv };
+    }
+    if v.is_nan() {
+        return v;
+    }
+    let j = search_with_guess(v, xp, 0);
+    if j == -1 {
+        lval
+    } else if j == n as isize {
+        rval
+    } else if j == n as isize - 1 {
+        fp[j as usize]
+    } else {
+        let k = j as usize;
+        if xp[k] == v {
+            fp[k]
+        } else {
+            let slope = slope_of(fp, xp, k);
+            let mut r = along(slope, v, xp[k], fp[k]);
+            if r.is_nan() {
+                r = along(slope, v, xp[k + 1], fp[k + 1]);
+                if r.is_nan() && fp[k] == fp[k + 1] {
+                    r = fp[k];
+                }
+            }
+            r
+        }
+    }
+}
+
 /// dnp.interp: np.interp of flat float64 arrays.
 #[pyfunction]
 #[pyo3(signature = (x, xp, fp, left=None, right=None))]

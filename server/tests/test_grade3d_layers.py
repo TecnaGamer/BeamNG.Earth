@@ -316,3 +316,49 @@ def test_a_loop_of_roads_going_on_into_each_other_is_read_to_its_end():
     t0 = time.perf_counter()
     assert layers.Reach(net).apart(p, s, r, t, 1.0e3)
     assert time.perf_counter() - t0 < 5.0
+
+
+def _layered(m):
+    return m._replace(layered=True)
+
+
+def _crossing_at(net, xy):
+    (x,) = [x for x in layers.order(net) if np.hypot(*(np.asarray(x.q)[:2] - xy)) < 1.0]
+    return x
+
+
+def test_a_way_of_osm_s_layer_alone_is_over_what_it_crosses_with_no_shared_node():
+    # (the coordinator on #803: OSM's layer with no bridge tag orders the way over what it crosses)
+    deck = _m("deck", _line(-60, 0, 60, 0), "deck", 1.0)
+    for d in (deck, _layered(deck)):
+        _net, x = _one([d, _m("road", _line(0, -100, 0, 100))])
+        assert x.why == "kinds" and x.need > 5.0
+
+
+def test_a_way_of_osm_s_layer_alone_is_no_deck_over_a_road_it_shares_a_node_with():
+    # (Porte Maillot: the westbound Avenue du General de Gaulle, layer 1 and no bridge tag, held 6.35 m over the
+    # eastbound carriageway that leaves it at a node; a bridge tag keeps the clearance, as before)
+    node = frozenset({7})
+    deck = _m("deck", _line(-100, 0, 100, 0, 21), "deck", 1.0)._replace(nodes=node, node_xy=((7, 100.0, 0.0),))
+    road = _m("road", np.r_[_line(0, -100, 0, 100, 21), _line(0, 100, 100, 100, 11)[1:], _line(100, 100, 100, 0, 11)[1:]])
+    road = road._replace(nodes=node, node_xy=((7, 100.0, 0.0),))
+    x = _crossing_at(network.build([deck, road]), (0.0, 0.0))
+    assert x.why == "kinds" and x.need > 5.0
+    linenet.reset()
+    x = _crossing_at(network.build([_layered(deck), road]), (0.0, 0.0))
+    assert x.upper is None and x.why == "layer"
+
+
+def test_a_way_of_osm_s_layer_alone_is_no_deck_over_a_road_beside_it():
+    # (its volume overlapping a road's it runs along, with no crossing: the two side by side, not stacked)
+    from grade3d import samples
+    deck = _m("deck", _line(-100, 0, 100, 0, 21), "deck", 1.0)
+    road = _m("road", _line(-100, 3, 100, 3, 21))
+    whys = []
+    for d in (deck, _layered(deck)):
+        linenet.reset()
+        net = network.build([d, road])
+        sm = samples.sample(net, layers.order(net))
+        whys.append({lay.why for *_x, lay in samples.volumes(net, sm, layers.Reach(net)) if lay.upper is not None})
+    assert whys[0] == {"kinds"}
+    assert whys[1] == set()

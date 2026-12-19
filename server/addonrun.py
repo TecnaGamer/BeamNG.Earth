@@ -189,6 +189,7 @@ class Runner:
         # the runner's parent guard after the add-on's variables, in any case variant (Windows keeps the last-inserted
         # of a case-folded name): an option cannot empty it (tq259 round 7, Codex r259f #1)
         childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))
+        childenv.drop_worker_only(env)      # (a companion is no worker: never the ledger's key, tq334)
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = 0x08000000 | 0x00000200     # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP

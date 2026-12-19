@@ -9,24 +9,97 @@ planned once (runwaygeom.plan_group) and cached by their runway ids and the data
 profile samples the DEM at PLAN_ZOOM_M pixels (dem.zoom_for at the group's first runway), whichever block,
 tile or process asks first, so every process grades a runway the same way and the physics block and the
 mesh tiles meet. Points away from every plan's box keep the DEM bit for bit (runwaygeom.apply).
+Two groups' plans never overlap, but their smoothing zones can (groups PROTECT_M apart reach 950 m each): a point's
+height is a fixed fold, in the groups' id order, of per-group pure functions (each group's Surface, made from the raw
+DEM, then every plan), so it is the same whichever group, cell or point was asked first (review F8 on #1588 unit G).
 """
+import dataclasses
+import hashlib
 import logging
 import threading
+import time
 
 import numpy as np
 import dnp
 
+import airportsmooth
 import dem as demmod
 import geodesy
 import geotiles
 import mapcells
+import revisit
 import runwaygeom
 import runwaymarks
 
 log = logging.getLogger("earthd.airportgrade")
 
 PLAN_ZOOM_M = 2.0           # m: the DEM pixels a runway's profile is fitted on (z15 almost everywhere)
-MAX_CELLS = 64              # a box spanning more map-data cells (a far tile) asks only its corners' cells
+MAX_CELLS = 64              # a box spanning more map-data cells (a far tile) asks the file (AirportDB.groups_in_box)
+# The far terrain's samplers with airport ground (graded_level, graded_zoom; #1588 Codex r2 #1): anchor levels to L4
+# (4 km tiles) and global tiles of z13 and finer (4.9 km at the equator, less poleward). Coarser ones read the bare DEM
+# and keep the airports-off key: integers, so no platform's cos moves a tile across the cut (review F5). dev graded
+# the runway strips into every box of up to 64 map cells (its L5 8 km tiles and global z12 too); 8 km and more away a
+# strip and the smoothing are below a coarse tile's own error.
+MAX_GRADED_LEVEL = 4
+MIN_GRADED_ZOOM = 13
+# A group with more than CROWD_MAX selected runways' midpoints within CROWD_M of its first runway's gets no airport
+# ground anywhere (a hostile file's bound on planning; at most 25 in the real file, 2026-12). Logged once a group.
+CROWD_M = 20000.0
+CROWD_MAX = 64
+# A connected group of more than MAX_GROUP_RUNWAYS runways gets no airport ground either (plan_group fits every strip
+# against every earlier plan: a hostile chain of strips joined one group past the crowd rule, Codex r3 #13; the real
+# file's largest group has 8).
+MAX_GROUP_RUNWAYS = 32
+_clock = time.monotonic      # (short pairs' age; tests patch it)
+
+
+def lon_arc(lon):
+    """(west, east): the shortest longitude arc holding every lon (east < west when it crosses 180 degrees)."""
+    lo0, lo1 = float(np.min(lon)), float(np.max(lon))
+    if lo1 - lo0 <= 180.0:
+        return lo0, lo1
+    u = np.unique(np.asarray(lon, np.float64))
+    gaps = np.diff(u)
+    k = int(np.argmax(gaps))
+    if float(gaps[k]) <= float(u[0]) + 360.0 - float(u[-1]):      # the widest gap is across 180: no wrap
+        return lo0, lo1
+    return float(u[k + 1]), float(u[k])
+
+
+def graded_level(level):
+    """Does an anchor far level's terrain read airport ground (MAX_GRADED_LEVEL)?"""
+    return int(level) <= MAX_GRADED_LEVEL
+
+
+def graded_zoom(z):
+    """Does a global far tile of Web-Mercator zoom z read airport ground (MIN_GRADED_ZOOM)?"""
+    return int(z) >= MIN_GRADED_ZOOM
+
+
+def _digest(groups, grader):
+    """sha1 (12 hex) of the runway rows (every field, in the groups' and their grading order) and each group's
+    crowded bit (grader._crowded: rows outside the box decide it, Codex r3 #10), or None for none."""
+    if not groups:
+        return None
+    rows = tuple((tuple(dataclasses.astuple(r) for r in g), grader._crowded(g)) for g in groups)
+    return hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
+
+
+def area_tags(grader, lat, lon):
+    """() or ("apa", GROUND_V, digest): the airport ground under the points' lat/lon box, for the keys of the items
+    built on ground() that are kept apart from the blocks (blockworker: anchor road tiles, far buildings, bridges and
+    far geometry; review F5 on #1588 unit G). The digest of every group whose ground can reach the box (AirportDB.
+    groups_in_box: a superset of the groups any batch inside the box grades by), so a snapshot that changes only other airports keeps the item. () with airports off (grader None)
+    and where no group reaches: those keys stay as they were."""
+    if grader is None:
+        return ()
+    lat = np.asarray(lat, np.float64)
+    lon = np.asarray(lon, np.float64)
+    if lat.size == 0:
+        return ()
+    lo0, lo1 = lon_arc(lon)
+    d = _digest(grader.db.groups_in_box(float(np.min(lat)), lo0, float(np.max(lat)), lo1), grader)
+    return () if d is None else ("apa", GROUND_V, d)
 # Markings as road-tile chunks (roads.build_tile's format; the road mesh draws them like the lane lines)
 MARK_PIECE_M = 50.0         # strokes cut into pieces this long, each in the tile of its midpoint
 MARK_NODE_M = 10.0          # ... with a node this often (they follow the graded ground)
@@ -35,57 +108,132 @@ MARK_LOOK = {"white": {"m": "line_runway_white", "tl": 6.4, "p": 2},      # mod:
              "yellow": {"m": "line_runway_yellow", "tl": 6.4, "p": 2}}
 
 
+# GROUND_V: raise it when the same runway rows grade or smooth other ground (runwaygeom, airportsmooth): the far and
+# anchor items' area tag (area_tags). (No road plan reads the airport ground: the tunnels' raw ground leaves it out,
+# blockworker.ground(airports=False); #1588 unit G.)
+GROUND_V = 1
+
+
 class AirportGrader:
     def __init__(self, db, dem):
         self.db, self.dem = db, dem
-        self._plans = {}                # frozenset of runway ids -> [Plan]
+        # frozenset of runway ids -> ([Plan], Surface or None, short since or None). Kept for the process's life
+        # (Codex r5 P3): a complete group is never planned again, so its heights stay one answer per run (no LRU: a
+        # dropped group planned again reads the DEM again, whose tiles can have changed or gone short meanwhile; the
+        # same point would then get another height in one run, a seam between tiles built before and after). Memory:
+        # a Surface's grid is float64, ~0.4 MB for a 3 km runway's diagonal group (~49k cells), so ~400 MB per 1,000
+        # such groups visited in one process (MAX_GRID_CELLS, 3.2 MB, the most one group holds); a session visits a
+        # handful. Bounding it would need a result-neutral rebuild (a DEM snapshot per group), not done here.
+        self._plans = {}
         self._group_locks = {}          # frozenset of runway ids -> the lock its planning holds
         self._mark_cache = {}           # runway id -> its markings in lat/lon (_marks)
         self._pad_cache = {}            # runway id -> its rectangle in lat/lon (runway_pads)
+        self._crowd = {}                # frozenset of runway ids -> crowded (CROWD_MAX), logged once
+        self._capped_logged = False     # (a capped runway logged: once a process)
         self._lock = threading.Lock()
         self.stats = {"plans": 0, "graded_calls": 0}
 
     def _groups(self, lat, lon):
+        """The groups whose ground can reach the points: their map cells' (AirportDB.groups_in_cell), or for a box over
+        MAX_CELLS cells (a far tile) the file's groups that can reach it (groups_in_box) of which one of the points lies
+        in the group's influence box (no cap: a point's answer never depends on the rest of its batch, Codex r2 #1; a
+        group kept where its ground does not reach changes no bit). The box's longitudes are the points' shortest arc (a
+        batch either side of 180 degrees is not the whole latitude band, review F3). A box past the map cells' Mercator
+        limit takes groups_in_box too: a point there has no map cell, so alone it found no group and beside a point
+        inside the limit it found that point's last row's (Codex r2 #2). A crowded group (CROWD_MAX) is left out."""
         la0, la1 = float(np.min(lat)), float(np.max(lat))
-        lo0, lo1 = float(np.min(lon)), float(np.max(lon))
+        lo0, lo1 = lon_arc(lon)
         try:
+            if la1 > mapcells.MAX_LAT or la0 < -mapcells.MAX_LAT:
+                raise ValueError("past the map cells' latitude limit")
             keys = mapcells.cells_for_bbox(la0, lo0, la1, lo1, max_cells=MAX_CELLS)
-        except ValueError:          # a very large box: its corners' and centre's cells (within the map cells' rows)
-            if la0 > mapcells.MAX_LAT or la1 < -mapcells.MAX_LAT:
-                return []
-            m = mapcells.MAX_LAT - 1e-9
-            la0, la1 = max(la0, -m), min(la1, m)
-            keys = list(dict.fromkeys(mapcells.cell_of(a, o) for a, o in
-                                      ((la0, lo0), (la0, lo1), (la1, lo0), (la1, lo1), ((la0 + la1) / 2, (lo0 + lo1) / 2))))
+        except ValueError:
+            import airports
+            # (crowded first: both pure filters, and a capped cluster's thousands of singletons need no box, fix read 3)
+            return [g for g in self.db.groups_in_box(la0, lo0, la1, lo1)
+                    if not self._crowded(g) and airports.in_box(self.db.influence_box(g), lat, lon).any()]
         out = {}
         for k in keys:
             for g in self.db.groups_in_cell(k):
                 out.setdefault(frozenset(r.id for r in g), g)
-        return [out[k] for k in sorted(out, key=min)]
+        return [out[k] for k in sorted(out, key=min) if not self._crowded(out[k])]
+
+    def _crowded(self, group):
+        """Over CROWD_MAX selected runways within CROWD_M of the group's first runway, or over MAX_GROUP_RUNWAYS in the
+        group (a property of the rows), or capped (airports.GROUP_CAP: group() gave the runway alone; Codex r6 P2)."""
+        key = frozenset(r.id for r in group)
+        hit = self._crowd.get(key)
+        if hit is not None:
+            return hit
+        rw0 = min(group, key=lambda r: r.id)
+        if len(group) == 1 and self.db.capped(rw0):
+            with self._lock:
+                self._crowd[key] = True
+                first = not self._capped_logged
+                self._capped_logged = True
+            if first:       # (once a process: a capped cluster has thousands of runways)
+                import airports
+                log.warning("airports: %s and every runway connected to it capped (over %d connected or candidate "
+                            "runways): no airport ground there", rw0.airport_ident, airports.GROUP_CAP)
+            return True
+        n = len(group) if len(group) > MAX_GROUP_RUNWAYS else self.db.count_near(rw0, CROWD_M)
+        crowded = n > CROWD_MAX or len(group) > MAX_GROUP_RUNWAYS
+        with self._lock:
+            first = key not in self._crowd
+            self._crowd[key] = crowded
+        if crowded and first:
+            names = ", ".join(sorted({r.airport_ident for r in group}))
+            if len(group) > MAX_GROUP_RUNWAYS:
+                log.warning("airports: %s too large (%d connected runways, over %d): no airport ground there",
+                            names, n, MAX_GROUP_RUNWAYS)
+            else:
+                log.warning("airports: %s crowded (%d runways within %.0f km): no airport ground there",
+                            names, n, CROWD_M / 1000.0)
+        return crowded
 
     def plans_for(self, group):
+        return self._entry(group)[0]
+
+    def _entry(self, group):
+        """(plans, surface or None) of a group, planned once by one thread (the others wait for it). A pair planned on
+        a DEM read that failed (not inputs_complete) is short: kept dem.SHORT_RETRY_S, every reader's build short too
+        (revisit.fault(here=True), as dem._replay), then planned again (#1588 Codex r1 #8: never memoised as whole)."""
         key = frozenset(r.id for r in group)
         with self._lock:
-            p = self._plans.get(key)
-            if p is not None:
-                return p
-            lock = self._group_locks.setdefault(key, threading.Lock())
-        with lock:                      # one thread plans a group; the others wait for it
-            with self._lock:
-                p = self._plans.get(key)
-            if p is not None:
-                return p
-            return self._plan(key, group)
+            e = self._plans.get(key)
+            lock = self._group_locks.setdefault(key, threading.Lock()) if e is None or e[2] is not None else None
+        if lock is not None:
+            with lock:
+                with self._lock:
+                    e = self._plans.get(key)
+                if e is None or (e[2] is not None and _clock() - e[2] > demmod.SHORT_RETRY_S):
+                    return self._plan(key, group)       # (its faults said in this thread's scopes already)
+        if e[2] is not None:
+            # (not here=True: in a thread no build scope covers, the short read is the process's, as a DEM read's)
+            revisit.fault()
+        return e[0], e[1]
 
     def _plan(self, key, group):
         rw0 = min(group, key=lambda r: r.id)
         zoom = demmod.zoom_for(rw0.center[0], PLAN_ZOOM_M)
-        p = runwaygeom.plan_group(group, lambda la, lo: self.dem.sample(la, lo, zoom))
+        raw = lambda la, lo: self.dem.sample(la, lo, zoom)
+        # a memo's own scope (review F4): its faults still reach the caller's build; in a thread none covers, the
+        # process's (revisit._uncovered). Kept whole only when nothing it read was short.
+        with revisit.scope(local=True) as b:
+            try:
+                surf = airportsmooth.Surface(group, raw)
+            except airportsmooth.GridTooLarge as e:     # (a pure function of the rows: the same in every process)
+                log.warning("airports: no smoothing for %s: %s", ", ".join(sorted({r.airport_ident for r in group})), e)
+                surf = None
+            ground = raw if surf is None else (lambda la, lo: surf.apply(la, lo, raw(la, lo)))
+            p = runwaygeom.plan_group(group, ground)                    # (fitted on the smoothed ground)
+        short = None if b.inputs_complete else _clock()
         with self._lock:
-            self._plans[key] = p
+            self._plans[key] = (p, surf, short)
             self.stats["plans"] += 1
-        log.info("airports: planned %s (%d runway(s))", ", ".join(sorted({r.airport_ident for r in group})), len(group))
-        return p
+        log.info("airports: planned %s (%d runway(s))%s", ", ".join(sorted({r.airport_ident for r in group})),
+                 len(group), "" if short is None else " short of the DEM: planned again later")
+        return p, surf
 
     def apply(self, lat, lon, z):
         """z (the DEM at lat, lon) with the runways near graded in; z itself when there are none."""
@@ -96,8 +244,12 @@ class AirportGrader:
         groups = self._groups(lat, lon)
         if not groups:
             return z
-        plans = [p for g in groups for p in self.plans_for(g)]
+        pairs = [self._entry(g) for g in groups]
+        plans = [p for ps, _ in pairs for p in ps]
         self.stats["graded_calls"] += 1
+        for _, surf in pairs:       # (the ground round each airport smoothed first: airportsmooth)
+            if surf is not None:
+                z = surf.apply(lat, lon, z)
         return runwaygeom.apply(plans, lat, lon, z)[0]
 
     def tile_chunks(self, frame, tx, ty, elev, tile_bbox):

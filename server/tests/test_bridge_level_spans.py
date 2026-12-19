@@ -130,5 +130,24 @@ class ShortBridgeOnLongRoadTest(unittest.TestCase):
         self.assertEqual(roads.bridge_parts(f, 0), [])
 
 
+class LayeredTest(unittest.TestCase):
+    """roads.bridge_layered / tunnel_layered: a piece of OSM's layer alone (a level rule, no bridge or tunnel flag),
+    #803's Porte Maillot avenue, layer 1 with no bridge tag."""
+
+    def test_a_layer_with_no_bridge_tag_is_layered_and_a_tagged_bridge_is_not(self):
+        f = features([[(0., 0.), (1000., 0.)]], ['primary'], levels=[(0, 1., 0., 1.)])
+        self.assertEqual(len(roads.bridge_parts(f, 0)), 1)
+        self.assertEqual(roads.bridge_layered(f, 0), [True])
+        f = features([[(0., 0.), (1000., 0.)]], ['primary'], flags=[(0, 'is_bridge')], levels=[(0, 1., 0., 1.)])
+        self.assertEqual(roads.bridge_layered(f, 0), [False])
+
+    def test_a_layer_below_with_no_tunnel_tag_is_layered(self):
+        f = features([[(0., 0.), (1000., 0.)]], ['service'], levels=[(0, -1., 0., 1.)])
+        self.assertEqual(len(roads.tunnel_parts(f, 0)), 1)
+        self.assertEqual(roads.tunnel_layered(f, 0), [True])
+        f = features([[(0., 0.), (1000., 0.)]], ['service'], flags=[(0, 'is_tunnel')], levels=[(0, -1., 0., 1.)])
+        self.assertEqual(roads.tunnel_layered(f, 0), [False])
+
+
 if __name__ == '__main__':
     unittest.main()

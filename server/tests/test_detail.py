@@ -3,8 +3,10 @@ physics block drawn as the near ground. The server forces L-1 tiles under the bl
 meet the block's 128 m-grid edges), gives them sinks, and writes the block's aerial photo (BASE_PX²,
 the block's footprint) next to its heightmap; terrain messages name it (base, baseSize)."""
 import os
+import re
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -143,17 +145,36 @@ class DetailBaseRefreshTest(ServerHarness):
         c.send({"type": "commit_anchor", "anchorId": aid})
         c.send({"type": "commit_terrain", "anchorId": aid, "cx": 0, "cy": 0})
         key = (aid, 0.0, 0.0)
-        self.assertIn(key, self.server.base_stale, "NAIP not on disk: the photo will be redone")
-        first = self.server.hm[key]["base"]
+        s = self.server
+        # The block's own first photo (rendered without NAIP). Under load it misses the heights' wait (BASE_WAIT_S): the
+        # block goes with a stand-in and _base_later sends this photo as block_base when it is done, which landed in the
+        # drain below (gate docs16b, tq564: hm_1_0_0_base.jpg). Its name: base_name, rev 0, or a new rev when its job
+        # started after the block's commit (_base_photo). Waited for on its entry before anything about the refresh.
+        stem = re.escape(s.hm_stem(key))
+        final = re.compile(stem + r"_base(?:_r(\d+))?" + re.escape(EXT))        # base_name(key, rev)
+        stand_in = re.compile(stem + r"_base_(?:q|g\d+)" + re.escape(EXT))       # quick_base_name, write_ground_base
+        t0 = time.monotonic()
+        while not final.fullmatch((s.hm.get(key) or {}).get("base") or ""):
+            self.assertLess(time.monotonic() - t0, 120.0, "the block's first photo never came")
+            time.sleep(0.02)
+        self.assertIn(key, s.base_stale, "NAIP not on disk: the photo will be redone")
+        first = s.hm[key]["base"]
+
+        def refresh(m):     # (not the first photo's own late delivery or a stand-in's, still in the stream)
+            if m["type"] != "block_base":
+                return False
+            name = os.path.basename(m["base"])
+            return name != first and not stand_in.fullmatch(name)
         self.pose(aid, 0.0, 0.0)
-        quiet = c.drain(1.0)
-        self.assertFalse([m for m in quiet if m["type"] == "block_base"], "not before its NAIP is here")
+        self.assertFalse([m for m in c.drain(1.0) if refresh(m)], "not before its NAIP is here")
         self.server.imagery.lazy_ready = lambda *a: True        # every NAIP tile of the footprint arrived
         self.pose(aid, 0.0, 0.0)
-        m, _ = c.until(lambda m: m["type"] == "block_base", timeout=30)
+        m, _ = c.until(refresh, timeout=30)
         self.assertEqual((m["anchorId"], m["cx"], m["cy"], m["baseSize"]), (aid, 0.0, 0.0, 512 * 2.0))
         path = self.fs(m["base"])
-        self.assertTrue(path.endswith("_base_r1" + EXT) and os.path.exists(path))
+        rev = final.fullmatch(os.path.basename(path))
+        self.assertTrue(rev and rev[1] and os.path.exists(path), path)
+        self.assertEqual(int(rev[1]), int(final.fullmatch(first)[1] or 0) + 1, "the next revision (_base_r1 normally)")
         self.assertEqual(self.server.hm[key]["base"], os.path.basename(path))
         self.assertNotEqual(os.path.basename(path), first)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "temp", "art", "terrainmaterialcache",

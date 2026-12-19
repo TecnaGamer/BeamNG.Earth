@@ -58,9 +58,12 @@ local n0, seen0 = distinct(normalBands)
 -- the data: every class names a group registered at load with a cap under 1000; the ladder sorted, of base caps
 local classes = {}
 for g, class in pairs(trees.PROP_CLASS) do
-  T.check(base[g] ~= nil and base[g] < 1000, 'PROP_CLASS ' .. g .. ': registered at load under 1000 m (' .. tostring(base[g]) .. ')')
+  local b = base[g] or trees.NZ_CAPS[g]     -- (New Zealand's shrub caps: registered with the first tile holding one)
+  T.check(b ~= nil and b < 1000, 'PROP_CLASS ' .. g .. ': registered at load (or NZ_CAPS) under 1000 m (' .. tostring(b) .. ')')
   classes[class] = true
 end
+T.check(trees.PROP_CLASS.nz_shrub_north == 'shrub' and trees.PROP_CLASS.nz_shrub_south == 'shrub'
+  and base.nz_shrub_north == nil and base.nz_shrub_south == nil, "NZ's shrubs: classed as shrubs, not capped at load")
 for class in pairs(classes) do
   T.check(trees.PROP_SCALE.far[class] and trees.PROP_SCALE.farther[class], 'class ' .. class .. ': a factor at each level')
 end
@@ -190,5 +193,21 @@ trees.update(3, { x = 180, y = far.y })
 T.check(trees.debugTiles()['3:0_0'].farScan == true, 'normal again: settled far once more')
 trees.clear()
 trees.setDistance('normal')
+
+-- New Zealand's shrub caps registered while 'far' is in force (their first tile): the scaled cap, as shrub's
+trees.setPropDistance('far')
+files['/t/nz'] = '{ groups = { "shrub", "nz_shrub_north", "nz_shrub_south" }, nzp = 1, items = { {1, 128, 128, 0, 0, 1, 1.0, 0.0} } }'
+trees.onTile({ anchorId = 3, key = '0_0', path = '/t/nz', n = 1 }, 3)
+T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250, 'nz: base caps registered')
+T.check(trees.capsNow.nz_shrub_north == trees.capsNow.shrub and trees.capsNow.nz_shrub_south == trees.capsNow.shrub
+  and trees.capsNow.shrub == 300, 'far: the NZ shrubs scaled as shrub (300)')
+T.check(trees.debugTiles()['3:0_0'].maxCap == 300, 'far: the tile takes the scaled cap')
+trees.setPropDistance('farther')
+T.check(trees.capsNow.nz_shrub_north == 350, 'farther: 350, as shrub')
+trees.setPropDistance('far')
+trees.clear()
+T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.capsNow.nz_shrub_north == nil
+  and trees.capsNow.shrub == 300, 'clear under far: the NZ caps gone from the registry and the scaled table')
+trees.setPropDistance('normal')
 
 T.done('test_propdistance')

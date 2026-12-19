@@ -39,6 +39,7 @@
 -- rebase or a teleport never misplaces anything.
 local M = {}
 
+local i18n = require('beamngEarth/i18n')
 local predict = require('beamngEarth/airtraffic/predict')
 local DIMS = require('beamngEarth/airtraffic/dims')
 -- An aircraft's airframe dimensions: its model's, else its class's, else a narrowbody's (the add-on's dimsOf called
@@ -1486,9 +1487,11 @@ function M.cycleLabels()
   for k, m in ipairs(M.LABEL_MODES) do if m == M.labelMode then i = k end end
   M.labelMode = M.LABEL_MODES[i % #M.LABEL_MODES + 1]
   saveSetting('airTrafficLabels', M.labelMode)
-  local names = { full = 'full (flight, type, altitude, speed, destination)', flight = 'flight numbers only',
-    type = 'aircraft types only', off = 'off' }
-  message('Live air traffic labels: ' .. names[M.labelMode], 3)
+  local names = { full = 'settings.option.full', flight = 'settings.option.flightNumber',
+    type = 'settings.option.aircraftType', off = 'settings.option.off' }
+  local fallback = { full = 'full', flight = 'flight numbers only', type = 'aircraft types only', off = 'off' }
+  local mode = i18n.t(names[M.labelMode], nil, fallback[M.labelMode])
+  message(i18n.t('airtraffic.labelsChanged', { mode = mode }, 'Live air traffic labels: ' .. mode), 3)
 end
 
 -- The per-frame hooks only while the feature is on (none at all while off; extensions.hookUpdate refreshes the
@@ -1533,29 +1536,33 @@ end
 
 -- Ctrl+Alt+A: on / off. The first time (no consent yet) it says where to turn it on: the settings page shows what is
 -- sent and to whom.
+local function airSwitch(on)
+  return on and i18n.t('common.on', nil, 'on') or i18n.t('common.off', nil, 'off')
+end
+
 function M.toggle()
   if not M.enabled and not M.consented() then
-    message('Live air traffic: turn it on in BeamNG.Earth settings, Air traffic (it says what is sent '
-      .. 'and to whom first)', 8)
+    message(i18n.critical('airtraffic.enableHelp', nil, 'Live air traffic: turn it on in BeamNG.Earth settings, Air traffic (it says what is sent '
+      .. 'and to whom first)'), 8)
     return
   end
   saveSetting('airTraffic', not M.enabled)
   M.setEnabled(not M.enabled)
-  message('Live air traffic: ' .. (M.enabled and 'on' or 'off'), 3)
+  message(i18n.t('airtraffic.toggle', { state = airSwitch(M.enabled) }, 'Live air traffic: ' .. (M.enabled and 'on' or 'off')), 3)
 end
 
 function M.toggleContrails()
   saveSetting('airTrafficContrails', not M.contrails)
   M.contrails = not M.contrails
   if not M.contrails then trails = {} end
-  message('Live air traffic contrails: ' .. (M.contrails and 'on' or 'off'), 3)
+  message(i18n.t('airtraffic.toggleContrails', { state = airSwitch(M.contrails) }, 'Live air traffic contrails: ' .. (M.contrails and 'on' or 'off')), 3)
 end
 
 function M.toggleSounds()
   saveSetting('airTrafficSounds', not M.sounds)
   M.sounds = not M.sounds
   if not M.sounds then sound.clear() end
-  message('Live air traffic sounds: ' .. (M.sounds and 'on' or 'off'), 3)
+  message(i18n.t('airtraffic.toggleSounds', { state = airSwitch(M.sounds) }, 'Live air traffic sounds: ' .. (M.sounds and 'on' or 'off')), 3)
 end
 
 -- One line on the sky as the add-on sees it (for "where are my contrails?").
@@ -1574,7 +1581,7 @@ end
 
 -- What is that plane? The aircraft nearest the middle of the screen.
 function M.identify()
-  if not M.enabled then message('Live air traffic is off (Ctrl+Alt+A, or the settings page)', 4) return end
+  if not M.enabled then message(i18n.t('airtraffic.disabledHelp', nil, 'Live air traffic is off (Ctrl+Alt+A, or the settings page)'), 4) return end
   local camPos, camFwd = camera()
   if not camPos or not anchor then return end
   local best, bestA = nil, math.rad(12)
@@ -1662,22 +1669,22 @@ end
 -- C while following: into the aircraft (a window seat by the wing, or the pilot's seat on small aircraft) and out.
 function M.toggleCabin()
   if not follow then
-    message('Live air traffic: press F on an aircraft first, then Ctrl+Alt+F again to sit inside it', 4)
+    message(i18n.t('airtraffic.cabinHelp', nil, 'Live air traffic: press F on an aircraft first, then Ctrl+Alt+F again to sit inside it'), 4)
     return
   end
   if follow.cabin then
     follow.cabin = nil
     follow.offset, follow.lastQ, follow.freeLook = nil, nil, false
-    message('Live air traffic: back outside (Ctrl+Alt+F to stop following)', 3)
+    message(i18n.t('airtraffic.outside', nil, 'Live air traffic: back outside (Ctrl+Alt+F to stop following)'), 3)
     return
   end
   local it = follow.it
   local d = dimsOf(it)
-  if not d.seat then message('Live air traffic: no seat to sit in on this one', 3) return end
+  if not d.seat then message(i18n.t('airtraffic.noSeat', nil, 'Live air traffic: no seat to sit in on this one'), 3) return end
   follow.cabin = { yaw = d.seatYaw or 0, pitch = (d.layout == 'airliner' and (d.seatYaw or 0) > 30) and -12 or -8 }
   local flight, typ = labelBits(it)
-  message(string.format('In a seat on %s (%s). Move the mouse to look around; Ctrl+Alt+F to put the camera back.',
-    flight, typ), 6)
+  message(i18n.t('airtraffic.inCabin', { flight = flight, type = typ }, string.format('In a seat on %s (%s). Move the mouse to look around; Ctrl+Alt+F to put the camera back.',
+    flight, typ)), 6)
 end
 function M._cabinIt() return follow and follow.cabin and follow.it or nil end
 
@@ -1758,15 +1765,15 @@ function M.toggleFollow()
     M.stopFollow('camera back')
     return
   end
-  if not M.enabled then message('Live air traffic is off (Ctrl+Alt+A, or the settings page)', 4) return end
+  if not M.enabled then message(i18n.t('airtraffic.disabledHelp', nil, 'Live air traffic is off (Ctrl+Alt+A, or the settings page)'), 4) return end
   local it = pickTarget()
-  if not it then message('Live air traffic: no aircraft near enough to follow', 4) return end
+  if not it then message(i18n.t('airtraffic.noTarget', nil, 'Live air traffic: no aircraft near enough to follow'), 4) return end
   follow = { it = it, prevCam = camName(), freeLook = false }
   M._followIt = it
   local c = rawget(_G, 'commands')
   if c and c.setFreeCamera then pcall(c.setFreeCamera) end
   local flight, typ = labelBits(it)
-  message(string.format('Following %s (%s). Move the mouse to look around; Ctrl+Alt+F again to sit inside it.', flight, typ), 5)
+  message(i18n.t('airtraffic.following', { flight = flight, type = typ }, string.format('Following %s (%s). Move the mouse to look around; Ctrl+Alt+F again to sit inside it.', flight, typ)), 5)
 end
 
 -- Each frame, after the aircraft are placed.

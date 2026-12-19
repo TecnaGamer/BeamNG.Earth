@@ -13,6 +13,11 @@ A clearance is a constraint of the solve: the upper is over the lower by it at l
 the map does not put one path over the other there:
 - at one level ("grade"): the map has no node of both there, so it says nothing of their heights;
 - two tunnels at one level ("apart"): the one under the other, and the map does not say which;
+- by OSM's layer alone ("layer": a way with a layer and no bridge or tunnel tag, gradeshapes.Member's layered) over or
+  under a road it shares a node with: the layer orders the way over or under what it crosses with no shared node, and
+  is never a deck over a road it meets (the coordinator on #803: Porte Maillot's westbound avenue, layer 1 with no
+  bridge tag, was held 6.35 m over its eastbound carriageway 20 m from their node; A5's layer 1 driveway 6.35 m over
+  another 9 m from its own join); beside one, samples.volumes holds no clearance either;
 - by the levels alone within NEAR_END_M of an end of a path ("merge"): a ramp merging into a deck, mapped crossing it
   one level apart, its end the merge; and by the kinds where each of two paths comes off its structure onto the other's
   level within NEAR_END_M of the crossing (a deck landing on the ground just past where the other, on the ground,
@@ -52,8 +57,8 @@ GRADE_TOL = 0.001       # a Reach route's label this near another's grade at its
 @dataclass(frozen=True)
 class Layer:
     """A crossing of members a and b (at sa, sb; at q): upper "a", "b" or None (no clearance); need (m) the upper's road
-    over the lower's at least (0 without a clearance); why "kinds", "levels" (a clearance), "grade", "apart", "open",
-    "merge", "joined" or "beside" (none; "beside": samples.volumes, one stretch asking each over the other)."""
+    over the lower's at least (0 without a clearance); why "kinds", "levels" (a clearance), "grade", "apart", "layer",
+    "open", "merge", "joined" or "beside" (none; "beside": samples.volumes, one stretch asking each over the other)."""
     a: int
     sa: float
     b: int
@@ -343,6 +348,22 @@ class Reach:
         return True
 
 
+def _share_node(ma, mb, oa, ob):
+    """Whether the roads of two crossing members (ma, mb, each with the member it is ordered as, oa, ob: _ordered_as)
+    share a map node."""
+    na = set(ma.nodes or ()) | set(oa.nodes or ())
+    nb = set(mb.nodes or ()) | set(ob.nodes or ())
+    return bool(na & nb)
+
+
+def on_layer(network, a, sa, b, sb):
+    """Whether the order of members a and b crossing (at sa, sb) rests on a member of OSM's layer alone
+    (gradeshapes.Member's layered): one of them, or the structure it is ordered as (_ordered_as)."""
+    net = network.net
+    return bool(net.m[_ordered_as(network, a, sa, network.at[b][0])].layered
+                or net.m[_ordered_as(network, b, sb, network.at[a][0])].layered)
+
+
 def layer(network, a, sa, b, sb, q, reach=None):
     """The Layer of members a and b of the network crossing at q (reach: Reach(network), made once)."""
     net = network.net
@@ -351,6 +372,8 @@ def layer(network, a, sa, b, sb, q, reach=None):
     up = _gsh._over(oa, ob)
     if up is None:
         return Layer(a, sa, b, sb, q, None, 0.0, "apart" if oa.kind == ob.kind == "tunnel" else "grade")
+    if (oa.layered or ob.layered) and _share_node(ma, mb, oa, ob):
+        return Layer(a, sa, b, sb, q, None, 0.0, "layer")
     by_kind = _gsh.LEVEL_BAND[ma.kind] != _gsh.LEVEL_BAND[mb.kind]
     if (not by_kind and (_near_end(network, a, sa) or _near_end(network, b, sb))) or \
             (by_kind and network.at[a][0] != network.at[b][0] and _leaves_onto(network, a, sa, _key(mb))
