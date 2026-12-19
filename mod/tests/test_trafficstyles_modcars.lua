@@ -37,6 +37,19 @@ check('a broken mod is skipped', #list == 7, #list)
 check('official: by its aggregates or its source', MC.official({ aggregates = official })
   and MC.official({ Source = 'BeamNG - Official' }) and not MC.official({ Source = 'Mod' }) and not MC.official(nil))
 
+-- the player's own configuration left of a removed mod (vehicles/talent/dolboeb.pc, Config Type "Custom", no jbeam)
+local m2 = { audia7 = models.audia7, talent = { Type = 'Car' } }
+local function gm2(k)
+  if k == 'talent' then return { configs = { dolboeb = { ['Config Type'] = 'Custom' } } } end
+  if k == 'audia7' then return { configs = { base = {}, mine = { ['Config Type'] = 'Custom' } } } end
+end
+local l2 = MC.candidates(m2, gm2, function(k) return k ~= 'talent' end)
+local s2 = {}
+for _, e in ipairs(l2) do s2[e.model .. '/' .. e.config] = true end
+check('a model with no files of its own (its mod removed): left out', not s2['talent/dolboeb'] and s2['audia7/base'])
+check('the mod own build of Config Type "Custom" (a tuned one): kept', s2['audia7/mine'] and #l2 == 2, #l2)
+check('a files check that fails: the model left out', #MC.candidates(m2, gm2, function() error('fs') end) == 0)
+
 -- the draw: each model as likely, whatever its number of configs; one not on the road yet first
 local n = 0
 local i = 0
@@ -52,6 +65,7 @@ local wb = MC.withoutBad(list, { audia7 = true })
 local anyA7 = false
 for _, e in ipairs(wb) do if e.model == 'audia7' then anyA7 = true end end
 check('a model left out is not drawn from', not anyA7 and #wb > 0 and MC.withoutBad(list, {}) == list)
+check('stuck broken: 12,925 damage yes, 300 or none no', MC.brokenStuck(12925) and not MC.brokenStuck(300) and not MC.brokenStuck(nil))
 check('spawn crash: standing 0.3 s after its spawn yes; at speed, or 6 s on, no', MC.spawnCrash(0, 0.3)
   and not MC.spawnCrash(20, 0.3) and not MC.spawnCrash(0, 6) and not MC.spawnCrash(0, nil))
 
@@ -96,6 +110,48 @@ check('push cap: a mod car keeps its own 14 under a cap of 20', math.abs(capped(
 check('push cap: unset, the stock push as it was', capped(MC.SOFT_LAUNCH, nil) == 24)
 local _, n0 = capped(MC.SOFT_LAUNCH, 0)
 check('push cap: 0 -> no push', n0 == 0)
+
+-- ... the gear module loaded by the same command, and armed by every push with its time
+local function geared(code)
+  local loaded, armed = {}, {}
+  local env
+  env = setmetatable({ thrusters = { applyVelocity = function() end },
+    extensions = { load = function(n) loaded[#loaded + 1] = n env[n] = { arm = function(dt) armed[#armed + 1] = dt end } end } },
+    { __index = _G })
+  assert(load(code, 'w', 't', env))()
+  assert(load(code, 'w', 't', env))()                 -- (sent again on the next respawn: loaded once)
+  env.thrusters.applyVelocity(setmetatable({ x = 24 }, V2))
+  env.thrusters.applyVelocity(setmetatable({ x = 24 }, V2), 0.8)
+  return loaded, armed
+end
+local ld, ar = geared(MC.SOFT_LAUNCH)
+check('gear, warm engine: loaded once with the launch wrapper', #ld == 2 and ld[1] == 'beamngEarth_trafficstyles_launchGear'
+  and ld[2] == 'beamngEarth_trafficstyles_warmEngine', #ld)
+check('gear: armed by each push with its time (0.5 at least)', #ar == 2 and ar[1] == 0.5 and ar[2] == 0.8)
+local ld2, ar2 = geared(MC.NO_LAUNCH)
+check('gear: a mod car too', #ld2 == 2 and #ar2 == 2)
+local _, n0b = capped(MC.SOFT_LAUNCH, 0)
+check('gear: no push (cap 0), still nothing pushed', n0b == 0)
+
+-- BeamNG.Earth's adaptive traffic: the same share of the most
+check('adaptive: no status, the window\'s most', MC.adaptiveMax(3, nil, 10) == 3)
+check('adaptive: off, the most', MC.adaptiveMax(3, { enabled = false, base = 10, applied = 2 }, 10) == 3)
+check('adaptive: paused (traffic toggled off), the most', MC.adaptiveMax(3, { enabled = true, paused = true, base = 10, applied = 0 }, 10) == 3)
+check('adaptive: 4 of 10 -> 1 of 3', MC.adaptiveMax(3, { enabled = true, base = 10, applied = 4 }, 10) == 1)
+check('adaptive: 5 of 10 -> 2 of 3 (rounded)', MC.adaptiveMax(3, { enabled = true, base = 10, applied = 5 }, 10) == 2)
+check('adaptive: the full amount in a city, the most', MC.adaptiveMax(3, { enabled = true, base = 10, applied = 10 }, 10) == 3)
+check('adaptive: not applied yet, its target', MC.adaptiveMax(4, { enabled = true, base = 8, target = 2 }, 8) == 1)
+check('adaptive: a ceiling of math.huge, the game\'s cars', MC.adaptiveMax(3, { enabled = true, base = math.huge, applied = 3 }, 6) == 2)
+check('adaptive: 0 of 10, none', MC.adaptiveMax(3, { enabled = true, base = 10, applied = 0 }, 10) == 0)
+check('adaptive: never over the most', MC.adaptiveMax(3, { enabled = true, base = 4, applied = 9 }, 4) == 3)
+check('adaptive: no base yet, the most', MC.adaptiveMax(3, { enabled = true, target = 2 }, nil) == 3
+  and MC.adaptiveMax(3, { enabled = true, base = math.huge, applied = 2 }, nil) == 3)
+check('adaptive status: no Earth, nil', MC.adaptiveStatus() == nil)
+package.loaded['beamngEarth/navgraph'] = { trafficStatus = function() return { enabled = true, base = 6, applied = 3 } end }
+check('adaptive status: read from navgraph', MC.adaptiveStatus().applied == 3)
+package.loaded['beamngEarth/navgraph'] = { trafficStatus = function() error('boom') end }
+check('adaptive status: an error, nil', MC.adaptiveStatus() == nil)
+package.loaded['beamngEarth/navgraph'] = nil
 
 -- taken out again (MC.UNPATCH): applyVelocity and beamngEarth_spawnMotion as they were, no push cap left
 do

@@ -35,6 +35,14 @@ MC.PUSH_S = 0.5
 -- (The stock traffic cars get the soft push without the cap: SOFT_LAUNCH, as the game's own respawn speed.)
 MC.PUSH_MAX_MS = 14
 -- (... and either one is capped by _tdsPushCap too, while it is set: the car ahead in its lane, S.pushCap; 0: no push)
+-- ... and after the push the car goes straight into the gear for its speed (lua/vehicle/extensions/beamngEarth/trafficstyles/
+-- launchGear.lua: left in first, an engine far past its revs braked the driven wheels; the arcade shifting goes up one
+-- gear at a time, and only off the brakes). Loaded here, with the wrapper that starts it.
+MC.GEAR_LOAD = '\nif not beamngEarth_trafficstyles_launchGear and extensions and extensions.load then '
+  .. 'pcall(extensions.load, "beamngEarth_trafficstyles_launchGear") end'
+-- ... and the warm engine (warmEngine.lua: no vapour from a cold exhaust in winter), in every car the same way
+MC.WARM_LOAD = '\nif not beamngEarth_trafficstyles_warmEngine and extensions and extensions.load then '
+  .. 'pcall(extensions.load, "beamngEarth_trafficstyles_warmEngine") end'
 local function softPush(cap)
   return MC.NO_SPIN .. '\nif thrusters and type(thrusters.applyVelocity) == "function" and not _tdsSoftPush2 then '
     .. '_tdsSoftPush2 = _tdsSoftPush or thrusters.applyVelocity; thrusters.applyVelocity = function(vel, dt, node) '
@@ -42,20 +50,29 @@ local function softPush(cap)
     .. 'local _m = ' .. (cap or 1e9) .. ' if type(_tdsPushCap) == "number" and _tdsPushCap < _m then _m = _tdsPushCap end '
     .. 'if _m < 1e9 then local _ok, _l = pcall(function() return vel:length() end) '
     .. 'if _ok and _l and _l > _m then if _m <= 0 then return end vel = vel * (_m / _l) end end '
-    .. 'return _tdsSoftPush2(vel, dt, node) end end'
+    .. 'local _r = _tdsSoftPush2(vel, dt, node) '
+    .. 'if beamngEarth_trafficstyles_launchGear then pcall(beamngEarth_trafficstyles_launchGear.arm, dt) end return _r end end'
+    .. MC.GEAR_LOAD .. MC.WARM_LOAD
 end
 MC.NO_LAUNCH = softPush(MC.PUSH_MAX_MS)       -- a mod car
 MC.SOFT_LAUNCH = softPush(nil)                -- a stock traffic car
--- Both taken out again (the car given back to the game, the styles switched off or unloaded): thrusters.applyVelocity
--- and beamngEarth_spawnMotion as they were before, no push cap left.
+-- Both taken out again (the car given back to the game or over to hwTraffic, the styles switched off or unloaded):
+-- thrusters.applyVelocity and beamngEarth_spawnMotion as they were before, no push cap left, the gear helper
+-- (launchGear.lua) and the warm engine (warmEngine.lua) unloaded.
 MC.UNPATCH = 'if _tdsSoftPush2 and thrusters then thrusters.applyVelocity = _tdsSoftPush2 end _tdsSoftPush2 = nil '
   .. 'if _tdsSpawnMotion0 ~= nil then beamngEarth_spawnMotion = _tdsSpawnMotion0 or nil _tdsSpawnMotion0 = nil end '
-  .. '_tdsPushCap = nil'
+  .. '_tdsPushCap = nil '
+  .. 'if beamngEarth_trafficstyles_launchGear and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_launchGear") end '
+  .. 'if beamngEarth_trafficstyles_warmEngine and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_warmEngine") end'
 -- (should one break all the same:) a mod car standing still STUCK_S (active, its own driving, no car within STUCK_AHEAD_M ahead, no junction near) is
 -- broken all the same: taken away like a respawn, seen or not (standing in the lane, it was run into, the player too).
 MC.STUCK_S = 12
+MC.BUMP_STUCK_S = 3        -- (after a bump right after its (re)spawn: trafficDriverStyles M._stuckAfter)
+MC.BUMP_KEEP_S = 30
 MC.STUCK_AHEAD_M = 40
 MC.STUCK_MS = 1
+MC.HW_MOVES = 3          -- landed on one of hwTraffic's highways, unseen: sent elsewhere at most this many times ...
+MC.HW_MOVE_S = 2         -- ... this long apart (then left to it: it parks the car, hwcompat.lua)
 MC.HIDDEN_S = 2          -- faded out this long, still here: sent elsewhere; twice as long: made visible again
 
 local function lower(s) return type(s) == 'string' and s:lower() or '' end
@@ -77,6 +94,13 @@ end
 MC.SPAWN_CRASH_S = 4
 MC.SPAWN_CRASH_MS = 8
 MC.BAD_AFTER = 2
+-- A mod car stuck (the stuck check) with BROKEN_DMG damage or more is one broken at its spawn: an Alfa Giulia build came
+-- out of every spawn and every respawn with ~12,900 damage, drove a second on its launch speed and stood in its lane, the
+-- traffic queued behind it ("why did they all stop", in game 2026-12-13). Its respawns are teleports, no new crash: only
+-- the first spawn was counted. Counted with the crashes at spawn (BAD_AFTER).
+MC.BROKEN_DMG = 1000
+MC.HIT_KEEP_S = 300        -- (not after a real crash of its own this long ago or less: a DC5 that hit a car at 120 km/h)
+function MC.brokenStuck(damage) return (tonumber(damage) or 0) >= MC.BROKEN_DMG end
 -- Pure: list without the entries of the models in bad (model -> true).
 function MC.withoutBad(list, bad)
   if not bad or next(bad) == nil then return list end
@@ -89,16 +113,22 @@ function MC.spawnCrash(speed, sinceSpawn)
   return sinceSpawn ~= nil and sinceSpawn <= MC.SPAWN_CRASH_S and (tonumber(speed) or 0) < MC.SPAWN_CRASH_MS
 end
 
-function MC.candidates(models, getModel)
+-- hasFiles(key) (optional): the model's own files there? The player's saved configurations stay in the user folder
+-- when the mod is gone (vehicles/talent/dolboeb.pc, its mod removed): the game still lists "talent" as a car, and the
+-- spawn came to nothing, the next mod car held up for a minute (2026-12-04).
+function MC.candidates(models, getModel, hasFiles)
   local list = {}
   for key, m in pairs(models or {}) do
     local typ = lower(m.Type)
-    if not MC.official(m) and (typ == 'car' or typ == 'truck') then
+    local okF, has = true, true
+    if hasFiles then okF, has = pcall(hasFiles, key) end
+    if not MC.official(m) and (typ == 'car' or typ == 'truck') and okF and has then
       local ok, md = pcall(getModel, key)
       local configs = ok and type(md) == 'table' and md.configs or nil
       for ck, c in pairs(configs or {}) do
         local ct = type(c) == 'table' and lower(c.Type) or 'none'
-        -- (not the player's own saved configurations, Source "Custom": test builds such as "test handling")
+        -- (not the player's own saved configurations, Source "Custom": test builds such as "test handling". Config Type
+        -- "Custom" is not that: the mods' own tuned builds have it too)
         if type(c) == 'table' and not MC.official(c) and c.Source ~= 'Custom' and lower(c['Config Type']) ~= 'police'
             and (ct == '' or ct == 'car' or ct == 'truck') then
           list[#list + 1] = { model = key, config = ck }
@@ -125,6 +155,30 @@ function MC.pick(list, have, rnd)
   local m = from[math.min(#from, math.floor(rnd() * #from) + 1)]
   local cs = byModel[m]
   return cs[math.min(#cs, math.floor(rnd() * #cs) + 1)]
+end
+
+-- BeamNG.Earth's adaptive traffic amount (its setting "Adaptive traffic amount", off by default): the game's active
+-- cars follow the place, the player's full amount in a city, fewer in the suburbs and the country. The mod cars are
+-- outside that amount (out of the traffic's pool), so in the country 2 game cars came with 3 mod cars. Now the most mod
+-- cars go down by the same share: Earth's amount now (applied, else its target) of the player's own (base; a ceiling of
+-- math.huge: the game's cars, numGame). Pure: (the window's most, navgraph.trafficStatus(), numGame) -> the most now
+function MC.adaptiveMax(most, status, numGame)
+  most = tonumber(most) or 0
+  if type(status) ~= 'table' or not status.enabled or status.paused then return most end
+  local base = tonumber(status.base)
+  if base == math.huge then base = tonumber(numGame) end
+  local amount = tonumber(status.applied) or tonumber(status.target)
+  if not base or base <= 0 or base ~= base or not amount or amount ~= amount then return most end
+  local share = math.max(0, math.min(1, amount / base))
+  return math.floor(most * share + 0.5)
+end
+
+-- Earth's adaptive state now (nil: no BeamNG.Earth, or one without it)
+function MC.adaptiveStatus()
+  local ng = package.loaded['beamngEarth/navgraph']
+  if type(ng) ~= 'table' or type(ng.trafficStatus) ~= 'function' then return nil end
+  local ok, s = pcall(ng.trafficStatus)
+  return ok and type(s) == 'table' and s or nil
 end
 
 return MC

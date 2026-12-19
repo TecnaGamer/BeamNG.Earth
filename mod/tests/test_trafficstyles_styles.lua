@@ -223,5 +223,18 @@ do
   check('model: every driver S.driver makes has one', okAll)
 end
 
+-- robot delivery vans off fast roads (S.offFastRoads / S.swapFor)
+do
+  check('robot van: Careful-Bot matched', S.offFastRoads('robotvan_carefulbot'))
+  check('robot van: any robotvan', S.offFastRoads('Robotvan_Stock'))
+  check('robot van: a car is not', not S.offFastRoads('covet_base'))
+  check('robot van: no config', not S.offFastRoads(nil))
+  local k = S.swapFor({ 'robotvan_stock', 'pessima_sport_parked', 'etk800_xc' }, function() return 0.99 end, 'covet_base')
+  check('robot van: swapped for a moving traffic car', k == 'etk800_xc', k)
+  check('robot van: nothing else in the traffic: the fallback', S.swapFor({ 'robotvan_bamboo' }, math.random, 'covet_base') == 'covet_base')
+  check('robot van: no fallback, no swap', S.swapFor({}, math.random, nil) == nil)
+  check('robot van: on by default', S.DEFAULTS.noRobotVans == true)
+end
+
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

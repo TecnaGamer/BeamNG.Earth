@@ -36,6 +36,10 @@ O.RAY_MIN_M = 15
 -- short to stop before a visible thing standing in its lane, 2026-12-02)
 O.RAY_MAX_M = 150
 O.RAY_S = 4
+-- The rays follow the ground's rise and fall in pieces this long (a straight one met the asphalt where the grade grew
+-- ahead and saw nothing past it: parapets across a bridge's lanes seen 9-27 m short, 2026-12-04)
+O.MARCH_M = 10
+O.MARCH_DZ_M = 1.0         -- the ground at a piece's end this far off the grade so far: not the road (a gap, a wall)
 -- Three rays across the car (its middle and SIDE_M either side, about its corners): a box standing in half of a lane
 -- was missed by the one ray down the middle, and the taxi and pickup hit it with a corner (in game 2026-12-02).
 O.SIDE_M = 0.8
@@ -286,5 +290,126 @@ function O.known(probes, x, y)
   end
   return nil
 end
+
+
+-- A respawn onto a bridge put under its deck. BeamNG.Earth's AI road graph runs 3.5-6 m under the deck it draws on
+-- some viaducts (Moscow's Southeast Chord by Entuziastov Highway, 2026-12-04: 300 m of six lanes, the graph 4 m under the
+-- asphalt everywhere), and the traffic puts a respawned car at the graph's height: it fell 12 m to the ground under the
+-- viaduct, or landed on a lower piece of the deck inside the bridge, unseen, and ran into the bridge's own parts there
+-- (the log's crashes into Earth's slot_N meshes: 6 cars into one in 30 s, from both ways). Put on the deck's top instead.
+-- top: the first surface down from LIFT_UP_M over the spot with 2 m clear over it; floor: what is under the spot within
+-- 3 m (nil: nothing, it falls); terrain: the ground's height there (nil: not known).
+O.LIFT_UP_M = 8
+O.LIFT_MIN_M = 0.25        -- the top this much over the spot or more: under a deck (a bridge arched over its straight
+                           -- graph edge: 1.07 m under it mid-span, 3 crashes there right after a respawn, 2026-12-04)
+O.LIFT_REST_M = 0.8        -- a floor this near under the spot: the car rests on it ...
+O.LIFT_ROOM_M = 4.8        -- ... and with this much room up to the top it is a road of its own under a bridge: kept
+O.LIFT_PAD_M = 0.3
+-- Pure: -> the height to put the car at, or nil (as the game put it)
+function O.deckLift(z, top, floor, terrain)
+  z, top, floor, terrain = tonumber(z), tonumber(top), tonumber(floor), tonumber(terrain)
+  if not (z and top) or top < z + O.LIFT_MIN_M or top > z + O.LIFT_UP_M then return nil end
+  if terrain and terrain > top + 1 then return nil end                 -- (under the ground: a tunnel, not a bridge)
+  if floor and z - floor <= O.LIFT_REST_M and top - floor >= O.LIFT_ROOM_M then return nil end
+  return top + O.LIFT_PAD_M
+end
+
+-- Face-offs (2026-12-04, Moscow, Konenkova Street: a car turning left into a narrow two-lane street met one coming up
+-- it at the junction's mouth; the two stopped nose to nose 6 m apart, 1.8 m to the side, and stood 50 s and more with a
+-- queue to the player behind one of them: the game's AI waits for the other to go). Two traffic cars standing still
+-- (under FACE_MS) FACE_S or more, facing each other (FACE_COS), each ahead of the other within FACE_M and FACE_LAT_M
+-- across: one the player does not see is put elsewhere; both seen: each moved FACE_NUDGE_M to its right over
+-- FACE_NUDGE_DIST_M of its way (ai.laneChange, kept within its lane by the AI: tried in game, the turning one backed out
+-- and went within 6 s, the queue moving after it), again every FACE_RETRY_S; still there FACE_GIVEUP_S on: the one
+-- farther from the camera put elsewhere all the same.
+O.FACE_SCAN_S = 1
+O.FACE_MS = 0.5
+O.FACE_S = 6
+O.FACE_M = 12
+O.FACE_LAT_M = 2.6
+O.FACE_COS = -0.6
+O.FACE_NUDGE_M = 1.0
+O.FACE_NUDGE_DIST_M = 6
+O.FACE_RETRY_S = 8
+O.FACE_GIVEUP_S = 20
+
+-- Pure: are the cars at (ax, ay) heading (adx, ady) and at (bx, by) heading (bdx, bdy) face to face?
+function O.faceOff(ax, ay, adx, ady, bx, by, bdx, bdy)
+  local al, bl = math.sqrt(adx * adx + ady * ady), math.sqrt(bdx * bdx + bdy * bdy)
+  if al < 0.1 or bl < 0.1 then return false end
+  adx, ady, bdx, bdy = adx / al, ady / al, bdx / bl, bdy / bl
+  if adx * bdx + ady * bdy > O.FACE_COS then return false end
+  local dx, dy = bx - ax, by - ay
+  local d = math.sqrt(dx * dx + dy * dy)
+  if d < 0.5 or d > O.FACE_M then return false end
+  if dx * adx + dy * ady <= 0 or -(dx * bdx + dy * bdy) <= 0 then return false end
+  return math.abs(dx * ady - dy * adx) <= O.FACE_LAT_M
+end
+
+-- After a bump between two traffic cars the game's role has the one at fault stop for an insurance exchange
+-- (askInsurance: AI mode "stop", its target let go) and nothing ever lets it go again but a respawn out of sight: two
+-- stood across the road east of that junction, the traffic round them stuck (2026-12-04). One whose other car is not
+-- the player's: back to its driving INSURE_S on (still in askInsurance then).
+O.INSURE_S = 5
+-- On a fast road every such stop is let go FAST_STOP_S on, the player's included: a van bumped on the M-12 stood in
+-- its lane at 100 km/h waiting for an exchange with him, and drove off only once he had passed it and crashed
+-- (2026-12-08). Fast: a speed limit of FAST_STOP_MS or more where the car is (its road tracking).
+O.FAST_STOP_MS = 16.6
+O.FAST_STOP_S = 6
+
+-- Backing up into the car behind (the car's own lua/vehicle/extensions/beamngEarth/trafficstyles/revGuard.lua holds the
+-- brakes on): loaded into each car with its speed (again every REV_RESEND_S). Held REV_FRONT_S: out of sight, put
+-- elsewhere; in sight, sent forward (the stock way out of a turn that cannot move), again every REV_FRONT_S. Held
+-- REV_GIVEUP_S in all (let go less than REV_FORGET_S between): of the two, the unseen one, else the one farther from
+-- the camera, put elsewhere (never the player).
+-- After a crash with another traffic car the stock role pulls over (or follows) and waits to exchange insurance:
+-- only once the other car is seen within 20 m and both stand still, else it waits on (roles/standard.lua, its
+-- "bounce"). With the other car a wreck off to one side, a Pessima stood across its lane for minutes with ten cars
+-- queued behind it (Moscow, 2026-12-04). Such an action (the other car not the player) is let go PULL_MAX_S on.
+O.PULL_MAX_S = 15
+O.PULL_ACTS = { pullOver = true, followPostCrash = true, fleePostCrash = true }
+-- A broken car in the lane with a queue behind it: standing still (under BLOCK_MS) in a crash action or disabled, or
+-- with BLOCK_DMG damage, and BLOCK_QUEUE cars or more standing behind it on its way (within BLOCK_BEHIND_M, BLOCK_LAT_M
+-- to the side, it in front of them). BLOCK_S on: put elsewhere if out of sight, else a crash action let go (whoever the
+-- other car: the player too, 35 m off and not coming); BLOCK_GIVEUP_S on: put elsewhere, in sight too. The player
+-- standing behind it counts in the queue, enough on its own; with no crash action to let go (a wreck that cannot move:
+-- a Moscow car with 2609 damage, throttle on, stood 40 s+ in front of the player, 2026-12-04) it is put elsewhere at
+-- BLOCK_S, in sight too.
+O.BLOCK_MS = 0.5
+O.BLOCK_DMG = 1000
+O.BLOCK_ACTS = { disabled = true, pullOver = true, followPostCrash = true, fleePostCrash = true, askInsurance = true }
+O.BLOCK_QUEUE = 2
+O.BLOCK_BEHIND_M = 30
+O.BLOCK_LAT_M = 4
+O.BLOCK_S = 15
+-- (2026-12-07: 40 -> 25; and a car with WRECK_DMG damage goes at BLOCK_S in sight too, crash action or not: a wreck
+-- with 13891 damage in "pullOver" stood in front of the player on the M-12 with a queue behind it; letting its
+-- action go at 15 s did not move it, so the road stayed shut until 40 s. One with 4550 drove off on its own.)
+O.BLOCK_GIVEUP_S = 25
+O.WRECK_DMG = 5000
+
+-- Pure: how many of the cars in list ({x, y, dx, dy}, their own heading, unit) have the car at bx, by in front of them
+-- on their way: within BLOCK_BEHIND_M ahead of them, BLOCK_LAT_M to the side. The car's own heading does not count:
+-- one stood across its lane (the Pessima above, at 64 degrees to the queue).
+function O.queuedBehind(bx, by, list)
+  local n = 0
+  for _, c in ipairs(list) do
+    local rx, ry = bx - c.x, by - c.y
+    local along = rx * c.dx + ry * c.dy
+    local lat = math.abs(rx * c.dy - ry * c.dx)
+    if along > 0.5 and along <= O.BLOCK_BEHIND_M and lat <= O.BLOCK_LAT_M then n = n + 1 end
+  end
+  return n
+end
+
+-- (with it the turn lanes: lua/vehicle/extensions/beamngEarth/trafficstyles/turnLanes.lua, the lane for the turn ahead)
+O.REV_LOAD = ' extensions.load("beamngEarth_trafficstyles_revGuard") extensions.load("beamngEarth_trafficstyles_turnLanes")'
+O.REV_UNLOAD = 'extensions.unload("beamngEarth_trafficstyles_revGuard") extensions.unload("beamngEarth_trafficstyles_turnLanes")'
+O.REV_FRONT = 'if beamngEarth_trafficstyles_revGuard then beamngEarth_trafficstyles_revGuard.front() end'
+O.REV_RESEND_S = 30
+O.REV_FRONT_S = 4
+O.REV_GIVEUP_S = 20
+O.REV_ROAD_S = 8          -- turning round on a fast road (revGuard why "road"): put elsewhere in sight too this long on
+O.REV_FORGET_S = 3        -- (10 s took a hold 9 s before and 30 m away for the same one: moved away at once)
 
 return O

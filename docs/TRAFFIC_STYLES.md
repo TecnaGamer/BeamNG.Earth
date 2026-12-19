@@ -49,6 +49,29 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   of it, and one known by its size to be over 8 MB is not opened; 200 000 cameras in all); a file over a limit or with
   no camera in it is left out, and a new reading replaces the data in use only once complete. Only the 0.1 degree tiles within 3 km of the player are kept.
 - **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft, capped launch.
+- **At traffic lights** (`sighook`, in each car): the AI stops at the line, not 2 m past it; a reckless driver runs a
+  yellow only when it cannot stop in comfort and the line is under 3 s away. BeamNG.Earth's junctions keep their cycle
+  when the road graph is applied again (`onTrafficSignalsReset`: every `bne_*` sequence put back where its own clock
+  says, instead of starting over at its first step on each apply). Red runs and late stops go to the log (`stopline`).
+- **Stuck cars cleared**: witnesses of a crash do not stop in their lane; insurance stops between two traffic cars, and
+  any stop after a bump on a fast road, are let go; wrecks and face-offs blocking a queue are moved or put elsewhere;
+  backing up into the car behind and U-turns off fast roads are stopped in the car (`revGuard`, `turnLanes`).
+- **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
+  again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
+  graph (`seams`).
+- **Lane changes** for a turn wait while the target lane is taken (`turnLanes`); a pass is driven at its pass speed once
+  on the oncoming lane; a car flashed by the player in the inner lane yields more readily.
+- **After a launch** the car goes straight into the gear for its speed (`launchGear`); traffic engines start warm
+  (`warmEngine`: no cold-exhaust vapour in winter).
+- **Winter** (`winter`, `winterDrive`): with BeamNG.Earth's own slowing on snow (`speeding.lua`) switched off, the grip
+  BeamNG.Earth's `winter.lua` reports caps calm and normal drivers, softens throttle and launches, and stops oncoming
+  passes on slippery roads; in the car the AI plans with its share of the real grip. Note for `winter.lua`: in 0.41
+  `obj:getStaticFrictionCoef()` already follows the slippery ground (0.47 on asphalt at -11 C, 2026-12-17), so the AI's
+  `staticFrictionCoefMult` set to the road's grip counts the grip twice; `winterDrive` works the multiplier out from
+  what the game says for the cars it drives.
+- **hwTraffic beside it** (`hwcompat`): cars hwTraffic takes are handed over with everything of this module taken out,
+  its model cars are seen by ours, and the game's traffic is set up again when hwTraffic emptied it. No robot delivery
+  vans on fast roads.
 - The game's AI still does the driving: the module only sets each car's speed mode, cap, aggression and lane moves.
 
 ## How it is wired
@@ -57,7 +80,10 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   `scripts/beamng_earth/modScript.lua`). `setEnabled(on)` is called by `settings.lua` `M.APPLY.trafficStyles`; on
   load it reads `trafficStyles` itself. The window's own *On* writes the setting back.
 - `beamngEarth/trafficstyles/`: the pure parts (`styles`, `lanes`, `modcars`, `obstacles`, `cameras`, `sighook`,
-  `logger`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
+  `logger`, `stopline`, `seams`, `hwcompat`, `winter`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
+- `lua/vehicle/extensions/beamngEarth/trafficstyles/`: the in-car helpers (`launchGear`, `revGuard`, `turnLanes`,
+  `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
+  is given back, handed to hwTraffic, or the setting goes off.
 - The window: **Ctrl+Alt+D** (`beamngEarth_trafficStylesWindow`, Options → Controls → Gameplay; free in the stock
   keyboard map and BeamNG.Earth's, checked by `test_keybinds`), imgui, as the add-on had it; only while the setting is
   on (off, the key only says where to switch it on).
@@ -73,13 +99,22 @@ Done (first stage, branch `feature/traffic-styles`):
 3. The add-on's 575 checks as `mod/tests/test_trafficstyles*.lua`, passing under LuaJIT 2.1 (`tools/run_lua_tests.py`),
    with `test_scoping`, `test_settings` and `test_keybinds`.
 
+Done (second stage, 2026-12-19): the add-on's work since the first stage, up to its 1.5 (dev merged in
+first, 1501 commits): everything listed under *What it does* from *At traffic lights* on, with the add-on's tests for
+it (`test_trafficstyles_{hwcompat,launchgear,revguard,seams,stopline,turnlanes,warmengine,winter}.lua`, and the new
+checks in the others). Built in the same way as the first stage: the new game hooks (`onTrafficSignalsReset`, the
+witness check in `onTrafficAction`) only while on; the yellow-light wrapper always taken out whole (`SIG.UNHOOK`), for
+hwTraffic's cars and the API's guests too. Not taken over: the add-on's camera download page (offline here, as the
+review asked).
+
 Still to do, each its own step:
 
 1. **Direct changes instead of runtime patches.** The add-on patches BeamNG.Earth from outside: it switches
    `speeding.ON` and `overtake` off, tunes navgraph constants (`earthTune`), wraps `gameplay_traffic.forceTeleport`,
    the active pool, `trafficUtils.finalizeSpawnPoint`, and asks for prompt tree-collision rebuilds. Built in, these
    become plain code in `navgraph.lua`, `speeding.lua`, `overtake.lua` and `trees.lua`.
-2. **The push cap in `navgraph.launch`**, instead of capping the launch inside the vehicle afterwards.
+2. **The push cap in `navgraph.launch`**, instead of capping the launch inside the vehicle afterwards; the lights'
+   cycle kept by `navgraph.applySignals` itself instead of being put back after each reset.
 3. **The settings page** instead of the imgui window (shares, lanes, cameras, mod cars), and the settings in
    `beamngEarth.json` with the rest.
 4. **BeamMP.** Traffic is shared there; the styles are decided by the car's owner. Not checked with two players yet.
@@ -98,8 +133,14 @@ Still to do, each its own step:
 ```text
 python tools/run_lua_tests.py test_trafficstyles test_trafficstyles_styles test_trafficstyles_lanes \
   test_trafficstyles_modcars test_trafficstyles_obstacles test_trafficstyles_cameras test_trafficstyles_logger \
-  test_trafficstyles_sighook test_trafficstyles_onoff test_scoping test_settings test_keybinds
+  test_trafficstyles_sighook test_trafficstyles_onoff test_trafficstyles_hwcompat test_trafficstyles_launchgear \
+  test_trafficstyles_revguard test_trafficstyles_seams test_trafficstyles_stopline test_trafficstyles_turnlanes \
+  test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
 ```
+
+On 2026-12-19 (dev merged, second stage) these all passed under LuaJIT 2.1 (Lupa): 1,166 checks in the 17
+`test_trafficstyles*` files, `test_settings` 1,045, `test_scoping` 3, `test_keybinds` 3 (our map only: no game in the
+checkout); `tools/check_locales.py` passes.
 
 On 2026-12-03 these passed (LuaJIT 2.1). The whole Lua suite: 166 passed, 10 failed; the same 10 fail on the
 unchanged dev branch in the same checkout (their game and server files are not in it).

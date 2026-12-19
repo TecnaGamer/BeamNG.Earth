@@ -34,7 +34,8 @@ S.DEFAULTS = {
   modCarsMax = 3,
   modCarsBad = {},       -- mod car models left out: they "crash" standing right after every spawn (modcars.lua SPAWN_CRASH_*)
   mpLocalTraffic = false, -- BeamMP: the traffic and parked cars this player's game spawns not sent to the server (off: shared)
-  obstacles = true,      -- invisible obstacles on the road ahead of traffic (BeamNG.Earth's stale tree collision): obstacles.lua
+  obstacles = true,
+  noRobotVans = true,    -- simple_traffic's robot delivery vans (Careful-Bot) swapped out on fast roads (S.offFastRoads)      -- invisible obstacles on the road ahead of traffic (BeamNG.Earth's stale tree collision): obstacles.lua
   shares = { calm = 30, normal = 55, reckless = 15 },
   calm = { under = { 0, 6 }, aggression = { 0.25, 0.33 } },              -- % under the limit
   normal = { overRoad = { 4, 19 }, overTown = { 3, 12 }, aggression = { 0.33, 0.50 } },   -- km/h over it
@@ -111,6 +112,29 @@ function S.fleeFrom(dist, v, myV)
   if v > S.FLEE_REAL_MAX_MS then return false end
   local closing = v - (tonumber(myV) or 0)
   return closing >= S.FLEE_MIN_CLOSING_MS and dist < S.FLEE_M + closing * S.FLEE_S
+end
+-- A car the game put back ahead of the player, in his way, that he reaches within TOO_CLOSE_S of his closing (TOO_CLOSE_MIN_
+-- CLOSING_MS or more): put back again farther away, at least TOO_CLOSE_FAR_S of his closing. The game puts a respawn
+-- 120-250 m ahead and nearly standing (2-5 m/s on a 50 road, gameplay/traffic.lua respawnSpeed) as if he drove the limit:
+-- at 155 km/h on a 50 road he ran into one 4 s after it was put 222 m ahead of him, standing at a junction (no launch
+-- there), in game 2026-12-09.
+S.TOO_CLOSE_S = 8
+S.TOO_CLOSE_MIN_CLOSING_MS = 12
+S.TOO_CLOSE_SIDE_M = 6
+S.TOO_CLOSE_FAR_S = 14
+S.TOO_CLOSE_MAX_AGE_S = 1.5
+-- Pure: the player dist m behind doing v along the way, the car doing myV: too close? -> his closing (m/s) | nil
+function S.tooCloseAhead(dist, v, myV)
+  v = tonumber(v) or 0
+  if v > S.FLEE_REAL_MAX_MS or not dist or dist < 0 then return nil end
+  local closing = v - (tonumber(myV) or 0)
+  if closing >= S.TOO_CLOSE_MIN_CLOSING_MS and dist < closing * S.TOO_CLOSE_S then return closing end
+  return nil
+end
+-- Pure: the search distances (min, max) of the second put-back for a closing of `closing` m/s
+function S.tooCloseFar(closing)
+  local lo = math.max(250, (tonumber(closing) or 0) * S.TOO_CLOSE_FAR_S)
+  return lo, math.min(1600, lo * 2)
 end
 -- Pure: a flee launch target: the one behind's speed (FLEE_MAX_MS at most), not under its own start speed; a weak car
 -- (hp, kg known, under FLEE_WEAK_HPT) its own start speed only
@@ -464,23 +488,47 @@ S.LATE_M = { calm = -10, normal = 25 }
 
 -- The cap now, from the cap here and a lower one dist metres ahead: what still lets the driver brake down to it in
 -- time. -> m/s
-function S.brakeCap(style, capHere, capAhead, dist)
+-- accel: the braking (m/s^2) the road's grip gives at most (nil: the style's own).
+function S.brakeCap(style, capHere, capAhead, dist, accel)
   if not capAhead or not capHere or capAhead >= capHere then return capHere end
-  local a = S.BRAKE[style] or 2
+  local a = math.min(S.BRAKE[style] or 2, accel or math.huge)
   local d = math.max(0, dist + (S.LATE_M[style] or 0))
   return math.min(capHere, math.sqrt(capAhead * capAhead + 2 * a * d))
 end
 
 -- How far ahead to look (m) at speed v (m/s): the braking distance down from v plus a margin.
-function S.lookDist(v)
+function S.lookDist(v, accel)
   v = math.max(tonumber(v) or 0, 14)
-  return math.min(600, v * v / (2 * 1.6) + 60)
+  return math.min(600, v * v / (2 * math.min(1.6, accel or 1.6)) + 60)
 end
 
 -- The label over a car: "calm 60 / 60", "normal 72 / 60", "reckless -- / 60" (caps in km/h).
 function S.label(d, cap, limit, speed)
   local function k(x) return x and string.format('%.0f', x * S.KMH) or '--' end
   return string.format('%s%s  %s / %s  (%s km/h)', d.style, d.keepLeft and ' (left)' or '', k(cap), k(limit), k(speed))
+end
+
+-- The game's traffic pool draws simple_traffic's robot delivery vans ("Careful-Bot", "robotvan_*": a 45 km/h city
+-- delivery robot) onto motorways too (owner 2026-12-07: "take these off the highways"). A traffic car whose
+-- configuration matches one of these, on a road limited to NO_FAST_ROAD_KMH or more, is swapped for the configuration
+-- of another car in the traffic once nobody sees it (the pool reuses its cars, so once is enough).
+S.NO_FAST_ROAD = { 'robotvan' }
+S.NO_FAST_ROAD_KMH = 70
+S.SWAP_EVERY_S = 2
+function S.offFastRoads(cfgKey)
+  if type(cfgKey) ~= 'string' then return false end
+  local k = cfgKey:lower()
+  for _, p in ipairs(S.NO_FAST_ROAD) do if k:find(p, 1, true) then return true end end
+  return false
+end
+-- keys: the configurations of the other traffic cars of the same model; rnd() in [0, 1). -> a key | fallback | nil
+function S.swapFor(keys, rnd, fallback)
+  local ok = {}
+  for _, k in ipairs(keys or {}) do
+    if type(k) == 'string' and not S.offFastRoads(k) and not k:find('_parked', 1, true) then ok[#ok + 1] = k end
+  end
+  if #ok == 0 then return fallback end
+  return ok[math.min(#ok, math.floor((rnd and rnd() or 0) * #ok) + 1)]
 end
 
 return S

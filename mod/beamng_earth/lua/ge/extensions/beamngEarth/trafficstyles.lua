@@ -29,6 +29,9 @@ local SIG = require('beamngEarth/trafficstyles/sighook')
 local SIG_HOOK, SIG_UNHOOK = SIG.HOOK, SIG.UNHOOK
 local MC = require('beamngEarth/trafficstyles/modcars')
 local OB = require('beamngEarth/trafficstyles/obstacles')
+local SM = require('beamngEarth/trafficstyles/seams')
+local HW = require('beamngEarth/trafficstyles/hwcompat')
+M.WN = require('beamngEarth/trafficstyles/winter')     -- (a field: the file is at Lua's 200 locals)
 -- Mod cars in the traffic (modcars.lua): ids (id -> {model, config, tries, checkAt}), the one being spawned, when next
 local modCars = { ids = {}, spawning = nil, nextAt = nil, list = nil }
 local modCarsAt = 0
@@ -48,6 +51,13 @@ local sigHooked = {}         -- id -> true: the traffic-light wrapper (sighook.l
 local hooked = nil           -- the per-frame hook and the events in place (refreshHooks)
 local restoreAll, refreshHooks
 local hookFns = {}           -- the hooks refreshHooks puts in place while on
+local unpatchAll
+local hwHanded = 0           -- cars handed over to hwTraffic (handOver)
+-- id -> its respawnCount when it last left this mod's hands (taken by a role, or not 'active'): a car the traffic places
+-- through states that are not 'active' (queued, fadeIn, a newer build's preRoll) is let go meanwhile, and back 'active'
+-- with a new respawnCount it is a respawned car, launched, not a car first seen (a tester's log 2026-12-03: placed via
+-- preRoll, 160 of 182 respawned cars in town crawled off from a standstill, none launched)
+local leftAt = {}
 local timer, clock = 0, 0
 local earthOff = false       -- (BeamNG.Earth's own speeding switched off by this mod)
 local win = nil              -- imgui window state
@@ -70,6 +80,31 @@ local function edgeOf(nodes, a, b)
   local na, nb = nodes[a], nodes[b]
   return (na and na.links and na.links[b]) or (nb and nb.links and nb.links[a]) or nil
 end
+
+-- The nodes joined to n, either way: { id = the edge }. The game's map keeps each link on one of its two nodes only
+-- (1,621 of 1,621 in BeamNG.Earth's Moscow, 2026-12-04), so walking node.links missed every link kept on the other
+-- node: the look ahead along a bridge stopped at a node whose way on was kept on the next one, the parapets across the
+-- next edge were "off the road" to the obstacle check (34 m from the edges it knew) until the car was on that edge,
+-- 9-27 m short of them. The game's own graph (map.getGraphpath().graph) has both ways; else node.links.
+local function linksOf(nodes, n)
+  local m = rawget(_G, 'map')
+  local gp = type(m) == 'table' and m.getGraphpath
+  if gp then
+    local ok, g = pcall(gp)
+    local nb = ok and type(g) == 'table' and type(g.graph) == 'table' and g.graph[n]
+    if type(nb) == 'table' then
+      local out = {}
+      for k in pairs(nb) do
+        local e = edgeOf(nodes, n, k)
+        if e then out[k] = e end
+      end
+      if next(out) then return out end
+    end
+  end
+  local node = nodes[n]
+  return node and node.links or {}
+end
+M._linksOf = linksOf     -- (tests)
 
 -- An edge's limit (m/s): its posted limit (BeamNG.Earth: > 0 the sign, < 0 the road class's default), else the
 -- road graph's speed limit. nil: none known.
@@ -100,7 +135,8 @@ local function lowestAhead(nodes, d, pos, n1, n2, look, wf)
     local node = nodes[cur]
     if not (node and node.links and node.pos) then break end
     local nextId, nextDot, ndx, ndy, nl = nil, 0.6, 0, 0, 0
-    for id, e in pairs(node.links) do
+    local links = linksOf(nodes, cur)
+    for id, e in pairs(links) do
       local o = nodes[id]
       if id ~= prev and o and o.pos and not (e.oneWay and e.inNode == id) then
         local ex, ey = o.pos.x - node.pos.x, o.pos.y - node.pos.y
@@ -112,7 +148,7 @@ local function lowestAhead(nodes, d, pos, n1, n2, look, wf)
       end
     end
     if not nextId then break end
-    local cap = S.cap(d, limitOf(node.links[nextId]), wf)
+    local cap = S.cap(d, limitOf(links[nextId]), wf)
     if cap and (not best or cap < best) then best, bestAt = cap, dist end
     prev, cur, dx, dy, dist = cur, nextId, ndx, ndy, dist + nl
   end
@@ -138,13 +174,16 @@ local function earthCountry()
 end
 M._earthCountry = earthCountry
 
+-- The road's grip now (winter.lua: 1 dry), looked at every tick; 1 with the 'weather' switch off.
+M._grip = 1
 local function weatherFactor()
   if not st.weather then return 1 end
+  local road = M.WN.speedFactor(M._grip)
   local api = earthApi()
-  if not (api and api.weather) then return 1 end
+  if not (api and api.weather) then return road end
   local ok, w = pcall(api.weather)
-  if not ok or type(w) ~= 'table' then return 1 end
-  return S.weatherFactor(w.rain, w.snow)
+  if not ok or type(w) ~= 'table' then return road end
+  return math.min(road, S.weatherFactor(w.rain, w.snow))     -- (the same weather twice: the slower of the two)
 end
 
 -- BeamNG.Earth's own speeding traffic (the same caps, a milder spread) is off while this mod drives, back on after.
@@ -292,6 +331,12 @@ end
 M._invisible = invisible     -- (tests)
 
 function guardedTeleport(id, ...)
+  -- (hwTraffic handing back a game car it parked, off its highways: where the game puts it, hwcompat.lua)
+  if HW.calledByIt(3) then
+    popFirst[id] = nil
+    if origTeleport then return origTeleport(id, ...) end
+    return nil
+  end
   if st.noPopOut and id and not invisible(id) then
     local okS, seen, d = pcall(seenByCamera, id)
     if not (okS and seen) then pcall(noteTeleport, id, 'teleportGo', false) end
@@ -390,15 +435,132 @@ local function laneSpot(pos, dir, n1, n2, options)
   end
   return nil
 end
+-- (and on a bridge whose AI graph runs under its deck, onto the deck's top: OB.deckLift)
+local function liftCast(a, b)
+  local eng = rawget(_G, 'Engine')
+  if not (eng and eng.castRay) then return nil end
+  local ok, r = pcall(eng.castRay, a, b, true, false)
+  if ok and type(r) == 'table' and r.obj and r.pt then return r.pt.z end
+end
+local function deckLiftAt(pos)
+  if not (pos and tonumber(pos.z)) then return nil end
+  local x, y, z = pos.x, pos.y, pos.z
+  local top, zz = nil, z + OB.LIFT_UP_M
+  for _ = 1, 8 do
+    local hz = liftCast(vec3(x, y, zz), vec3(x, y, z - 0.5))
+    if not hz then break end
+    if not liftCast(vec3(x, y, hz + 0.1), vec3(x, y, hz + 2.1)) then top = hz break end
+    zz = hz - 0.05
+  end
+  if not top or top < z + OB.LIFT_MIN_M then return nil end
+  local floor = liftCast(vec3(x, y, z + 0.3), vec3(x, y, z - 3))
+  local terrain
+  local ct = rawget(_G, 'core_terrain')
+  if ct and ct.getTerrainHeight then
+    local okT, th = pcall(ct.getTerrainHeight, vec3(x, y, top))
+    if okT then terrain = tonumber(th) end
+  end
+  return OB.deckLift(z, top, floor, terrain), top, floor
+end
+M._deckLiftAt = deckLiftAt     -- (tests)
 local function laneFinalize(pos, dir, n1, n2, options, ...)
   local ok, xn, a, b = pcall(laneSpot, pos, dir, n1, n2, options)
+  local p2, d2, r3, r4
   if ok and xn then
     options = type(options) == 'table' and options or {}
     options.roadLateralXnorm = xn
-    return origFinalize(pos, dir, a, b, options, ...)
+    p2, d2, r3, r4 = origFinalize(pos, dir, a, b, options, ...)
+  else
+    p2, d2, r3, r4 = origFinalize(pos, dir, n1, n2, options, ...)
   end
-  return origFinalize(pos, dir, n1, n2, options, ...)
+  if st.on and st.deckLift ~= false and p2 then
+    local okL, z, top, floor = pcall(deckLiftAt, p2)
+    if okL and z then
+      if st.log then pcall(LOG.note, 0, 'deckLift', { x = math.floor(p2.x), y = math.floor(p2.y),
+        from = math.floor(p2.z * 10) / 10, to = math.floor(z * 10) / 10, floor = floor and math.floor(floor * 10) / 10 or nil }) end
+      p2 = vec3(p2.x, p2.y, z)
+    end
+  end
+  return p2, d2, r3, r4
 end
+-- ... and the spot itself (trafficUtils.findSafeSpawnPoint, before the lane is picked, any road): never where a car
+-- coming up gets within LN.SPAWN_CLOSE_S, by its live place and speed, or for a car launched in the last
+-- SPAWN_LAUNCH_S by its launch target. 2026-12-11, P-176 (one lane each way, where the lane spot above does not look):
+-- a Renault set down standing 29 m in front of an Alfa respawned and launched to 115 km/h 0.3 s before, still
+-- standing then; the game's own check saw it at 0 km/h, the Alfa ran into it 1.5 s later. A spot taken is looked for
+-- again SPAWN_STEP_M further on, up to SPAWN_TRIES times (the game's search goes along the road from the same start).
+M.SPAWN_LAUNCH_S = 3
+M.SPAWN_LAT_M = 6
+M.SPAWN_TRIES = 4
+M.SPAWN_STEP_M = 80
+M.spawnHeld = { n = 0, moved = 0 }
+-- -> id, along, speed of a car that gets to (px, py) too soon, or nil
+-- (sdx, sdy: the road's axis at the spot (findSafeSpawnPoint's dir: which way the car will face is picked after, its
+-- lane): a car driving along that road may get one put facing it, driven off towards it at once (the launch), the two
+-- closing at both speeds: SPAWN_ONC_MS more counted. A Ford put 90 m in front of a CX-5 doing 90 km/h the other way,
+-- both launched, met head on 2 s later, in game 2026-12-13.)
+M.SPAWN_ONC_MS = 28
+function M._spawnDanger(px, py, list, sdx, sdy)
+  local n = list and #list or (be and be.getObjectCount and be:getObjectCount()) or 0
+  for i = 1, n do
+    local o = list and list[i] or be:getObject(i - 1)
+    if o and (not o.getActive or o:getActive()) then
+      local id = o:getId()
+      local p, v, d = o:getPosition(), o:getVelocity(), o:getDirectionVector()
+      if p and v and d then
+        local speed = math.sqrt(v.x * v.x + v.y * v.y)
+        local c = cars[id]
+        if c and c.launched and c.launchedAt and clock - c.launchedAt < M.SPAWN_LAUNCH_S then
+          speed = math.max(speed, c.launched)
+        end
+        local dl = math.sqrt(d.x * d.x + d.y * d.y)
+        if dl > 0.1 and speed > 2 then
+          local fx, fy = d.x / dl, d.y / dl
+          local rx, ry = px - p.x, py - p.y
+          local along, lat = rx * fx + ry * fy, math.abs(rx * fy - ry * fx)
+          local closing = speed
+          if sdx and sdy and math.abs(sdx * fx + sdy * fy) > 0.5 then closing = speed + M.SPAWN_ONC_MS end
+          if lat < M.SPAWN_LAT_M and along > 0 and along < LN.SPAWN_CLEAR_M + closing * LN.SPAWN_CLOSE_S then
+            return id, along, speed
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+function M._safeSpawn(startPos, startDir, minDist, maxDist, targetDist, options, ...)
+  local orig = M._origSafeSpawn
+  local sd, valid = orig(startPos, startDir, minDist, maxDist, targetDist, options, ...)
+  if not (st.on and type(sd) == 'table' and sd.pos) then return sd, valid end
+  local mn, mx, td = tonumber(minDist) or 100, tonumber(maxDist) or 500, tonumber(targetDist)
+  for k = 1, M.SPAWN_TRIES do
+    local dir = sd.dir
+    local ok, id, along, speed = pcall(M._spawnDanger, sd.pos.x, sd.pos.y, nil, dir and dir.x, dir and dir.y)
+    if not (ok and id) then
+      if k > 1 then M.spawnHeld.moved = M.spawnHeld.moved + 1 end
+      return sd, valid
+    end
+    M.spawnHeld.n = M.spawnHeld.n + 1
+    if st.log then pcall(LOG.note, id, 'spawnAhead', { along = math.floor(along), kmh = math.floor(speed * 3.6), try = k }) end
+    local m2 = mn + M.SPAWN_STEP_M * k
+    local s2, v2 = orig(startPos, startDir, m2, math.max(mx, m2 + 50), math.max(td or 0, m2), options, ...)
+    if type(s2) == 'table' and s2.pos then sd, valid = s2, v2 end
+  end
+  return sd, valid
+end
+function M._wrapSafeSpawn(want)
+  local tu = rawget(_G, 'gameplay_traffic_trafficUtils')
+  if not tu then return end
+  if want then
+    if type(tu.findSafeSpawnPoint) == 'function' and tu.findSafeSpawnPoint ~= M._safeSpawn then
+      M._origSafeSpawn, tu.findSafeSpawnPoint = tu.findSafeSpawnPoint, M._safeSpawn
+    end
+  elseif tu.findSafeSpawnPoint == M._safeSpawn then
+    tu.findSafeSpawnPoint = M._origSafeSpawn
+  end
+end
+
 local function wrapSpawnLane(want)
   local tu = rawget(_G, 'gameplay_traffic_trafficUtils')
   if not tu then return end
@@ -440,6 +602,37 @@ function stockTry(self, ...)
   elseif self.id then pcall(noteTeleport, self.id, 'stockGo', false) end
   return stockOrig(self, ...)
 end
+
+-- BeamNG.Earth's road graph: its seams next to junctions taken out too, right after its own seam pass (seams.lua).
+-- On wrapping, Earth is told the map was reset by someone else: it applies its graph again, with them out.
+local seamOrig, seamWrap = nil, nil
+local seamStats = { applies = 0, removed = 0 }
+local function wrapSeams(want)
+  local ng = package.loaded['beamngEarth/navgraph']
+  if not ng then return end
+  if want then
+    if type(ng.compactShortEdges) == 'function' and ng.compactShortEdges ~= seamWrap then
+      seamOrig = ng.compactShortEdges
+      seamWrap = function(nodes, protected, ...)
+        local r1, r2 = seamOrig(nodes, protected, ...)
+        local ok, n = pcall(SM.compactJunctionSeams, nodes, protected, SM.SEAM_M)
+        if ok and type(n) == 'number' then
+          seamStats.applies, seamStats.removed, seamStats.last = seamStats.applies + 1, seamStats.removed + n, n
+          if st.log then pcall(LOG.note, 0, 'seams', { removed = n, earth = tonumber(r1) }) end
+          return (tonumber(r1) or 0) + n, r2
+        end
+        return r1, r2
+      end
+      ng.compactShortEdges = seamWrap
+      if type(ng.onReloaded) == 'function' then pcall(ng.onReloaded) end
+    end
+  elseif seamWrap and ng.compactShortEdges == seamWrap then
+    ng.compactShortEdges, seamWrap = seamOrig, nil
+    if type(ng.onReloaded) == 'function' then pcall(ng.onReloaded) end
+  end
+end
+M._wrapSeams = wrapSeams
+M._seamStats = function() return seamStats end
 
 local function wrapStock(want)
   local gt = rawget(_G, 'gameplay_traffic')
@@ -538,7 +731,7 @@ local function nearJunction(nodes, tr)
     local n = nodes[nid]
     if n and n.pos and tr.pos then
       local k = 0
-      for _ in pairs(n.links or {}) do k = k + 1 end
+      for _ in pairs(linksOf(nodes, nid)) do k = k + 1 end
       if k >= 3 and math.sqrt((n.pos.x - tr.pos.x) ^ 2 + (n.pos.y - tr.pos.y) ^ 2) < S.LAUNCH_JUNCTION_M then return true end
     end
   end
@@ -562,7 +755,7 @@ local function bendAhead(nodes, pos, n1, n2, dist)
     local node = nodes[cur]
     if not (node and node.links and node.pos) then break end
     local nextId, best, nx, ny, nl = nil, -2, 0, 0, 0
-    for nid in pairs(node.links) do
+    for nid in pairs(linksOf(nodes, cur)) do
       local o = nodes[nid]
       if nid ~= prev and o and o.pos then
         local ex, ey = o.pos.x - node.pos.x, o.pos.y - node.pos.y
@@ -581,7 +774,44 @@ local function bendAhead(nodes, pos, n1, n2, dist)
 end
 M._bendAhead = bendAhead     -- (tests)
 
--- The speed of the slowest traffic car in the same lane ahead of car id within m (nil: none).
+-- The cars a launch must not run into, at their live place and speed: the traffic data's position can lag behind the
+-- car (hwTraffic's hand-over sets it once; the car drove on, a car 20 m ahead counted as behind and the one launched
+-- to 115 km/h ran into it and turned it across the road, in game 2026-12-10), and the player, hwTraffic's soft bodies
+-- and other mods' cars are not in it at all. -> { {pos, speed, data = traffic data entry or nil} }
+-- (a field, not a local: the chunk is at its 200 locals)
+function M._liveCars(data, id)
+  local out = {}
+  local okE = be and type(be.getObjectCount) == 'function' and type(be.getObject) == 'function'
+  if okE then
+    local okN, n = pcall(be.getObjectCount, be)
+    if not okN or type(n) ~= 'number' then okE = false
+    else
+      for i = 0, n - 1 do
+        local ob = be:getObject(i)
+        local okI, oid = pcall(function() return ob:getId() end)
+        if okI and oid and oid ~= id then
+          local okA, act = pcall(function() return ob:getActive() end)
+          local okP, p = pcall(function() return ob:getPosition() end)
+          local okV, vel = pcall(function() return ob:getVelocity() end)
+          if okP and p and (not okA or act ~= false) then
+            local sp = okV and vel and math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z) or tonumber(data[oid] and data[oid].speed) or 0
+            out[#out + 1] = { pos = p, speed = sp, data = data[oid] }
+          end
+        end
+      end
+    end
+  end
+  if not okE then
+    for oid, o in pairs(data) do
+      local p = oid ~= id and (o.pos or (o.tracking and o.tracking.pos)) or nil
+      if p then out[#out + 1] = { pos = p, speed = tonumber(o.speed) or 0, data = o } end
+    end
+  end
+  return out
+end
+
+-- The speed of the slowest car in the same lane ahead of car id within m (nil: none). A traffic car up to 4 m to the
+-- side (its lane or half the next), any other vehicle up to 2.5 m (its lane: not a car parked at the kerb).
 local function carAhead(data, id, tr, m)
   if not (tr and tr.pos and tr.dirVec) then return nil end
   local fx, fy = tr.dirVec.x, tr.dirVec.y
@@ -589,19 +819,17 @@ local function carAhead(data, id, tr, m)
   if fl < 0.01 then return nil end
   fx, fy = fx / fl, fy / fl
   local slowest = nil
-  for oid, o in pairs(data) do
-    local p = oid ~= id and (o.pos or (o.tracking and o.tracking.pos)) or nil
-    if p then
-      local rx, ry = p.x - tr.pos.x, p.y - tr.pos.y
-      local along, side = rx * fx + ry * fy, math.abs(rx * fy - ry * fx)
-      if along > 0 and along <= m and side <= 4 then
-        local sp = tonumber(o.speed) or 0
-        if not slowest or sp < slowest then slowest = sp end
-      end
+  for _, o in ipairs(M._liveCars(data, id)) do
+    local p = o.pos
+    local rx, ry = p.x - tr.pos.x, p.y - tr.pos.y
+    local along, side = rx * fx + ry * fy, math.abs(rx * fy - ry * fx)
+    if along > 0 and along <= m and side <= (o.data and 4 or 2.5) then
+      if not slowest or o.speed < slowest then slowest = o.speed end
     end
   end
   return slowest
 end
+M._carAhead = carAhead       -- (tests)
 
 -- The fastest car coming up behind in its lane that reaches it within S.FLEE_S (closing): its speed | nil. A car put
 -- back on a road right in front of one just launched there: the one behind hit it 0.6 s later, still standing (in game
@@ -626,6 +854,44 @@ local function carBehind(data, id, tr, myV)
     end
   end
   return fastest
+end
+
+-- The player behind a car just put back, in its way (S.TOO_CLOSE_SIDE_M of its line), reaching it too soon (S.tooCloseAhead)?
+-- -> his closing (m/s) | nil
+-- (a field, not a local: the main chunk is at the 200 locals limit)
+function M._playerTooClose(data, id, tr, myV, launchable, anyCar)
+  if not (tr and tr.pos and tr.dirVec) then return nil end
+  local fx, fy = tr.dirVec.x, tr.dirVec.y
+  local fl = math.sqrt(fx * fx + fy * fy)
+  if fl < 0.01 then return nil end
+  fx, fy = fx / fl, fy / fl
+  local okP, pid = pcall(function() return be:getPlayerVehicleID(0) end)
+  if not okP then pid = nil end
+  -- (2026-12-10, M-30: a mod car, never launched, put back 20 m ahead of a reckless one doing 115 km/h: hit 0.5 s on.
+  -- anyCar: one that cannot be launched looks at every car behind it, not only the player)
+  local worst
+  for oid, o in pairs(data) do
+    local isPlayer = oid == pid and type(o) == 'table' and o.isAi == false
+    if oid ~= id and type(o) == 'table' and (isPlayer or (anyCar and o.isAi and o.state == 'active')) then
+      local p, vel = o.pos or (o.tracking and o.tracking.pos), o.vel
+      if p then
+        local rx, ry = p.x - tr.pos.x, p.y - tr.pos.y
+        local along, side = rx * fx + ry * fy, math.abs(rx * fy - ry * fx)
+        if along < 0 and side <= S.TOO_CLOSE_SIDE_M then
+          local va = vel and (vel.x * fx + vel.y * fy) or (tonumber(o.speed) or 0)
+          -- (the speed its flee launch takes it to, as far as that goes: a weak car its own, none at a junction)
+          local reach = myV
+          if launchable ~= false then
+            local c = cars[id]
+            reach = math.max(myV or 0, S.fleeTarget(myV, math.min(va, S.FLEE_REAL_MAX_MS), c and c.hp, c and c.kg) or 0)
+          end
+          local cl = S.tooCloseAhead(-along, va, reach)
+          if cl and (not worst or cl > worst) then worst = cl end
+        end
+      end
+    end
+  end
+  return worst
 end
 
 -- The push cap of a car just respawned (S.pushCap): BeamNG.Earth launches it 0.4 s after it is placed, looking at no
@@ -670,6 +936,8 @@ local function pushCapFor(data, id, v, justRespawned, prevCap)
         -- (its measured speed; one just respawned itself and not launched yet: what it is known to get, else still its
         -- measured speed, standing, until its launch is known: never "nothing to cap")
         local vAhead = tonumber(o.speed) or 0
+        -- (a car moved by its respawn in the same frame can report the jump as its speed: then it is unknown, taken
+        -- as standing if it was just respawned and left out otherwise)
         if vAhead ~= vAhead or vAhead > S.PUSHCAP_SANE_MS then vAhead = justRespawned[oid] and 0 or nil end
         if vAhead and justRespawned[oid] and vAhead < S.PUSHCAP_MIN_MS then
           local k = launchKnown(oid, tonumber(o.respawnCount), prevCap)
@@ -692,7 +960,7 @@ local function pushCapUpdate()
   -- whether another came before it in pairs()
   local ids = {}
   for id, v in pairs(data) do
-    if type(v) == 'table' and v.isAi ~= false then
+    if type(v) == 'table' and v.isAi ~= false and not HW.taken(id) then   -- (hwTraffic's own: none, hwcompat.lua)
       local rc = tonumber(v.respawnCount)
       if rc and capSeen[id] and rc > capSeen[id] then
         if capWatch[id] and capWatch[id].cap then send(id, '_tdsPushCap = nil') end
@@ -759,7 +1027,7 @@ local function junctionAhead(nodes, tr, m)
     local node = nodes[cur]
     if not (node and node.links and node.pos) then return false end
     local k, nextId, best, nx, ny, nl = 0, nil, -2, 0, 0, 0
-    for nid in pairs(node.links) do
+    for nid in pairs(linksOf(nodes, cur)) do
       k = k + 1
       local o = nodes[nid]
       if nid ~= prev and o and o.pos then
@@ -852,6 +1120,19 @@ local function noPass(id, c, why, extra)
   local e = extra or {}
   e.why = why
   pcall(LOG.note, id, 'passNo', e)
+end
+
+-- Why a car stuck behind a much slower one in its lane (c.slowLeadSince: under WAIT_SHARE of what it wants, WAIT_S
+-- and more) has not moved out yet: the first check that held it, in the log (passWait) every 8 s at most. A normal
+-- Mercedes sat behind a Renault crawling to a stop with nothing in the log to say why (in game 2026-12-05 23:47).
+local WAIT_SHARE, WAIT_S = 0.6, 6
+local function passWait(id, c, why, extra)
+  if not (st.log and c.slowLeadSince and clock - c.slowLeadSince >= WAIT_S) then return end
+  if clock - (c.passWaitAt or -1e9) < 8 then return end
+  c.passWaitAt = clock
+  local e = extra or {}
+  e.why, e.sty, e.heldS = why, c.d.style, math.floor(clock - c.slowLeadSince)
+  pcall(LOG.note, id, 'passWait', e)
 end
 
 -- (A wrapper of the AI's own lane choice, getBestLane, put into each car's Lua went: BeamNG's vehicle Lua sandbox
@@ -991,8 +1272,10 @@ local function oncomingPlan(c, f, others, tr, nodes, leftHand, limit, myV, lead,
   local last, lastAhead, cars = LN.platoon(f, others, f.idx, lead)
   local qV = math.max(lead.v, last.v)
   -- (by the car's power per tonne: a weak one's margin smaller, its speeding up counted, LN.passPower)
+  if M._grip < M.WN.PASS_MIN_G then return nil, 'slippery', { grip = math.floor(M._grip * 100) / 100 } end
   local over, accel = LN.passPower(c.hp, c.kg, normal and LN.NORMAL_PASS_OVER_MS or LN.PASS_OVER_MS)
-  local t, need = LN.passPlan(gap + (lastAhead - lead.ahead), qV, 5, limit, over, normal and LN.NORMAL_ROOM_M or nil, accel)
+  if accel then accel = M.WN.accel(c.d.style, accel, M._grip) end
+  local t, need, passV = LN.passPlan(gap + (lastAhead - lead.ahead), qV, 5, limit, over, normal and LN.NORMAL_ROOM_M or nil, accel)
   if not t then return nil, 'too long', { gap = math.floor(gap), leadKmh = math.floor(lead.v * 3.6), cars = cars } end
   local bend = bendAhead(nodes, tr.pos, tr.n1, tr.n2, need)
   if not bend or bend > LN.STRAIGHT_DEG then return nil, 'bend', { deg = bend and math.floor(bend), need = math.floor(need) } end
@@ -1002,7 +1285,7 @@ local function oncomingPlan(c, f, others, tr, nodes, leftHand, limit, myV, lead,
   if not LN.oncomingClear(f, others, lane, need) then return nil, 'oncoming', { need = math.floor(need) } end
   local fb = LN.fastBehind(f, others, f.idx, myV)
   if fb then return nil, 'fast behind', { other = fb.id } end
-  return { lane = lane, last = last, lastAhead = lastAhead, cars = cars, qV = qV, t = t, need = need }
+  return { lane = lane, last = last, lastAhead = lastAhead, cars = cars, qV = qV, t = t, need = need, passV = passV }
 end
 
 -- One look at a car's lanes (every second, every half second during a pass). want: the speed it wants (m/s).
@@ -1013,6 +1296,8 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
     if c.d.style == 'reckless' then
       local e = tr and tr.n1 ~= '' and edgeOf(nodes, tr.n1, tr.n2) or nil
       noPass(id, c, 'no lanes on the road', { lanes = e and tostring(e.lanes) or nil })
+    else
+      passWait(id, c, 'no lanes on the road')
     end
     return
   end
@@ -1072,6 +1357,11 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       end
       return
     end
+    -- (out on the oncoming lane: from then on driven at the pass speed, M.passSpeed)
+    if p.stage == 'out' then
+      p.inLane = math.abs(f.lat - LN.center(f, p.lane)) < f.w * M.PASS_IN_LANE
+      p.clear = M.passClear(f, others, myV)
+    end
     if p.stage == 'setup' then
       -- (signalled at the start: a calm or normal driver waits LN.signalLead before pulling out, a reckless one 0.4 s)
       if clock - p.at >= math.max(0.4, LN.signalLead(c.d.style)) then
@@ -1091,7 +1381,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
           finishPass(id, c)                 -- (the reset turns its signal off)
           return
         end
-        p.lead, p.first, p.qV = plan.last.id, lead0.id, plan.qV
+        p.lead, p.first, p.qV, p.v = plan.last.id, lead0.id, plan.qV, plan.passV
         lead = plan.last
         laneShift(id, v, LN.center(f, p.lane) - f.lat, c)
         p.stage, p.shiftAt, p.outAt = 'out', clock, clock
@@ -1198,28 +1488,32 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   end
   -- the player right behind it in its lane sounded the horn or flashed: over to the outer lane, when it is clear and the
   -- road straight; any style, cooldowns or not (LN.YIELD_*)
-  if st.lanes and clock - cue.at <= LN.YIELD_CUE_S and (c.yieldedFor or -1e9) < cue.at and not (mv and clock < mv.untilT)
+  -- (or one of ours behind it flashed its high beams at it, M._flash)
+  local cueAt, cueBy = cue.at, nil
+  local fc = M.flashCue[id]
+  if fc and fc.at > cueAt and clock - fc.at <= LN.YIELD_CUE_S then cueAt, cueBy = fc.at, fc.by end
+  if st.lanes and clock - cueAt <= LN.YIELD_CUE_S and (c.yieldedFor or -1e9) < cueAt and not (mv and clock < mv.untilT)
       and myV >= LN.MIN_MS then
-    local pl = LN.playerBehind(f, others, f.idx, LN.YIELD_BACK_M)
+    local pl = cueBy and M._carBehind(f, others, f.idx, cueBy, LN.YIELD_BACK_M) or (not cueBy and LN.playerBehindIn(f, others, f.idx, LN.YIELD_BACK_M, leftHand)) or nil
     local out = pl and LN.outerOf(f, f.idx, leftHand)
     local why = (pl and not out) and 'no lane to the right' or nil
     if out then
       local b = bendAhead(nodes, tr.pos, tr.n1, tr.n2, LN.moveLook(myV))
-      if not (b and b <= LN.MOVE_STRAIGHT_DEG) then
+      if not (b and b <= LN.YIELD_STRAIGHT_DEG) then
         why = 'bend'
-      elseif not LN.laneClear(f, others, out, myV, LN.YIELD_CLEAR_BACK_M, LN.KEEP_CLEAR_AHEAD_M) then
+      elseif not LN.laneClear(f, others, out, myV, LN.YIELD_CLEAR_BACK_M, LN.YIELD_CLEAR_AHEAD_M) then
         why = 'lane busy'
       elseif recentMoveNear(tr.pos, out) then
         why = 'a move there just now'
       end
     end
     -- (why it did not move over, in the log once a cue)
-    if why and c.yieldNoFor ~= cue.at and st.log then
-      c.yieldNoFor = cue.at
-      pcall(LOG.note, id, 'yieldNo', { why = why, back = math.floor(-pl.ahead), sty = c.d.style })
+    if why and c.yieldNoFor ~= cueAt and st.log then
+      c.yieldNoFor = cueAt
+      pcall(LOG.note, id, 'yieldNo', { why = why, back = math.floor(-pl.ahead), sty = c.d.style, flashBy = cueBy })
     end
     if out and not why then
-      c.yieldedFor, c.sigPend = cue.at, nil
+      c.yieldedFor, c.sigPend = cueAt, nil
       laneShift(id, v, LN.center(f, out) - f.lat, c)
       noteMove(tr.pos, out)
       c.moving = { from = f.idx, to = out, untilT = clock + LN.MOVE_S, at = clock, plan = LN.center(f, out), planAt = clock }
@@ -1227,13 +1521,33 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       c.keepNext = math.max(c.keepNext or 0, clock + LN.YIELD_STAY_S)
       c.laneCd = math.max(c.laneCd or 0, clock + LN.YIELD_STAY_S)
       c.heldSince, c.slowSince = nil, nil
-      if st.log then pcall(LOG.note, id, 'yield', { from = f.idx, to = out, back = math.floor(-pl.ahead), sty = c.d.style }) end
+      if st.log then pcall(LOG.note, id, 'yield', { from = f.idx, to = out, back = math.floor(-pl.ahead), sty = c.d.style, flashBy = cueBy }) end
       return
     end
   end
-  if myV < LN.MIN_MS or clock < (c.laneCd or 0) then c.heldSince = nil return end
   local want = c.cap or (limit and (c.d.style == 'reckless' and LN.recklessWant(limit) or limit * 1.3)) or (myV + 5)
   local lead, gap = LN.leadIn(f, others, f.idx, LN.HELD_GAP_M)
+  if lead and lead.v < want * WAIT_SHARE and lead.v < myV + 1.5 then
+    c.slowLeadSince = c.slowLeadSince or clock
+  else
+    c.slowLeadSince = nil
+  end
+  if st.lanes and M._flashWant(c, f, f.idx, leftHand, lead, gap, myV, want, clock) then
+    M._flash(id, c, lead.id)
+    if st.log then pcall(LOG.note, id, 'flash', { lead = lead.id, gap = math.floor(gap), kmh = math.floor(myV * 3.6),
+      leadKmh = math.floor(lead.v * 3.6), sty = c.d.style }) end
+  end
+  -- (a stopped car ahead, not a queue: gone round at any speed on a road of two lanes or more its way, LN.stoppedAhead)
+  local wreck = lead ~= nil and #f.mine >= 2 and LN.stoppedAhead(f, others, f.idx, lead)
+  if wreck then c.wreckSince = c.wreckSince or clock else c.wreckSince = nil end
+  local wreckHeld = c.wreckSince ~= nil and clock - c.wreckSince >= LN.WRECK_HELD_S
+  local crawl = myV < LN.MIN_MS
+  if (crawl and not wreck) or clock < (c.laneCd or 0) then
+    passWait(id, c, crawl and 'slow' or 'cooldown', { kmh = math.floor(myV * 3.6), lead = lead and lead.id,
+      leadKmh = lead and math.floor(lead.v * 3.6), lanes = f.o, cdS = c.laneCd and math.max(0, math.floor(c.laneCd - clock)) or nil })
+    c.heldSince = nil
+    return
+  end
   if lead and lead.v < want - LN.HELD_SLOWER_MS and lead.v < myV + 1.5 then
     c.heldSince = c.heldSince or clock
   else
@@ -1258,6 +1572,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   else
     passHeld = c.slowSince ~= nil and clock - c.slowSince >= (c.d.style == 'calm' and LN.CALM_HELD_S or LN.SLOW_HELD_S)
   end
+  passHeld = passHeld or wreckHeld
   -- (lane moves on a straight road only: a bend ahead within 4 s at its speed, no move)
   local bendM = bendAhead(nodes, tr.pos, tr.n1, tr.n2, LN.moveLook(myV))
   local straight = bendM ~= nil and bendM <= LN.MOVE_STRAIGHT_DEG and steady
@@ -1289,7 +1604,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
     elseif ok and f.idx == ok.lane and clock - ok.at >= LN.REVERT_S then
       c.keepOk = nil                                -- (it stayed: fine)
     end
-    if st.lanes and straight and not held and not c.keepCheck and clock >= (c.keepNext or 0) then
+    if st.lanes and straight and not held and not crawl and not c.keepCheck and clock >= (c.keepNext or 0) then
       local target = LN.keepLane(f, c.d.style, leftHand, c.d.keepLeft, c.d.lanePref)
       local step = LN.stepTowards(f, f.idx, target)
       if step and not junctionAhead(nodes, tr, LN.KEEP_JUNCTION_M)
@@ -1316,6 +1631,9 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       end
     end
     if not st.lanes or not straight or not passHeld or junctionAhead(nodes, tr, LN.JUNCTION_M) then
+      passWait(id, c, not st.lanes and 'lanes off' or not passHeld and 'not held long' or bendM == nil and 'road unknown'
+        or bendM > LN.MOVE_STRAIGHT_DEG and 'bend' or not steady and 'not steady' or 'junction',
+        { deg = bendM and math.floor(bendM), lanes = f.o, lead = lead and lead.id, leadKmh = lead and math.floor(lead.v * 3.6) })
       return
     end
     -- (on a straight road only: a pass on the outer side at 112 km/h in a right-hand bend swung the car off the road in
@@ -1329,8 +1647,8 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       local mine = false
       for _, i in ipairs(f.mine) do if i == side then mine = true end end
       -- (and not with one coming up fast behind it in its own lane: that one is about to pull out to pass, LN.fastBehind)
-      if mine and LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M)
-          and (side == inner or LN.outerFree(f, others, side, lead))
+      if mine and LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M, crawl)
+          and (side == inner or wreck or LN.outerFree(f, others, side, lead))
           and not LN.fastBehind(f, others, f.idx, myV) and not LN.playerNear(f, others, f.idx, side, myV, true)
           and not recentMoveNear(tr.pos, side) then
         if not signalFirst(id, c, f.idx, side, LN.center(f, side) - f.lat) then return end
@@ -1340,20 +1658,46 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
         c.keepCheck = { at = clock + LN.checkAfter(myV), from = f.idx, to = side, lat = f.lat, kind = 'pass' }
         c.laneCd = clock + LN.MULTI_PASS_COOLDOWN_S
         c.heldSince, c.slowSince = nil, nil
-        if st.log then pcall(LOG.note, id, 'lane', { to = side, from = f.idx, why = 'pass', sty = c.d.style,
-          outer = side == outer or nil }) end
+        if st.log then pcall(LOG.note, id, 'lane', { to = side, from = f.idx, why = wreck and 'stopped' or 'pass', sty = c.d.style,
+          outer = side == outer or nil, kmh = wreck and math.floor(myV * 3.6) or nil, lead = wreck and lead.id or nil }) end
         return
       end
+    end
+    -- (no side: why not, each)
+    if c.slowLeadSince then
+      local whys = {}
+      for _, side in ipairs({ inner, outer }) do
+        local mine = false
+        for _, i in ipairs(f.mine) do if i == side then mine = true end end
+        whys[#whys + 1] = not mine and 'none'
+          or not LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M, crawl) and 'busy'
+          or (side ~= inner and not wreck and not LN.outerFree(f, others, side, lead)) and 'slower'
+          or LN.fastBehind(f, others, f.idx, myV) and 'fast behind'
+          or LN.playerNear(f, others, f.idx, side, myV, true) and 'player'
+          or recentMoveNear(tr.pos, side) and 'recent move' or 'signal'
+      end
+      passWait(id, c, 'sides', { inner = whys[1], outer = whys[2], lanes = f.o, lead = lead and lead.id,
+        leadKmh = lead and math.floor(lead.v * 3.6) })
     end
     return
   end
   -- one lane each way: a reckless driver passes the one dawdling ahead on the oncoming lane; a normal one, more carefully,
   -- one well under what it wants (NORMAL_ONC_*); a calm one never
   local normal = c.d.style == 'normal'
-  if not st.overtake or c.d.style == 'calm' then return end
+  if crawl then return end      -- (never onto the oncoming lane from a crawl)
+  if not st.overtake or c.d.style == 'calm' then
+    passWait(id, c, not st.overtake and 'overtake off' or 'calm: no oncoming', { lanes = f.o })
+    return
+  end
   if normal then
-    if not (c.oncSince and clock - c.oncSince >= LN.NORMAL_ONC_HELD_S) then return end
-  elseif not held then return end
+    if not (c.oncSince and clock - c.oncSince >= LN.NORMAL_ONC_HELD_S) then
+      passWait(id, c, 'not held long', { lanes = f.o, oncS = c.oncSince and math.floor(clock - c.oncSince) or nil })
+      return
+    end
+  elseif not held then
+    passWait(id, c, 'not held long', { lanes = f.o })
+    return
+  end
   local plan, why, extra = oncomingPlan(c, f, others, tr, nodes, leftHand, limit, myV, lead, gap)
   if not plan then return noPass(id, c, why, extra) end
   local lane, last, cars, qV, t, need = plan.lane, plan.last, plan.cars, plan.qV, plan.t, plan.need
@@ -1361,7 +1705,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   -- (vehicle ai.lua); sent after "off", as it was until 2026-12-01, it undid both, and every pass stayed in its own lane
   -- at the road's limit until given up as stuck)
   send(id, 'ai.reset() ai.driveInLane("off") ai.setSpeedMode("off")')
-  c.pass = { lead = last.id, first = lead.id, lane = lane, at = clock, stage = 'setup', home = f.idx, qV = qV }
+  c.pass = { lead = last.id, first = lead.id, lane = lane, at = clock, stage = 'setup', home = f.idx, qV = qV, v = plan.passV }
   c.sig, c.sigOff = nil, nil           -- (the reset turned any off)
   c.pass.outSide = signalOn(id, c, LN.center(f, lane) - f.lat, math.max(0.4, LN.signalLead(c.d.style)) + LN.signalFor(myV))
   c.sent, c.sentMode = nil, nil
@@ -1369,6 +1713,41 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   c.heldSince, c.oncSince = nil, nil
   if st.log then pcall(LOG.note, id, 'passStart', { sty = c.d.style, lead = lead.id, last = last.id, cars = cars, gap = math.floor(gap),
     leadKmh = math.floor(lead.v * 3.6), need = math.floor(need), t = math.floor(t * 10) / 10 }) end
+end
+
+-- The speed of a car out on the oncoming lane passing (c.pass.v: the pass plan's, the car passed + its power's margin,
+-- LN.passPlan), sent as "set": with the speed mode off or a limit the AI kept to its own pace on the road, the cars
+-- in its way included, and a pass at 117 km/h slowed to 102 against a car doing 78; one from 50 km/h took 8 s to 85,
+-- both given up as stuck and back in ("they pass very slowly and almost always go back in, afraid of the oncoming
+-- traffic", the user, 2026-12-13). Only once it is mostly on that lane (PASS_IN_LANE of a lane width off its centre):
+-- moving out behind the car passed it keeps to the car's pace. A normal driver at most PASS_CAP_SHARE of the limit;
+-- a hazard's cap (edgeV) kept. -> m/s or nil
+-- Not with a car ahead it would run into: "set" drives at that speed whatever is in front (the AI's own braking for
+-- traffic is off then). A DC5 half out on the oncoming lane (1.5 m to the side of the car it was passing, 9 m behind
+-- it) was given 151 km/h and ran into the back of it at 112 (in game 2026-12-13): only once it is clear of every car
+-- ahead of it within PASS_CLEAR_AHEAD_M plus PASS_CLEAR_S of its closing speed by PASS_CLEAR_LAT_M to the side
+-- (M.passClear). Mostly on the lane: PASS_IN_LANE of a lane width off its centre (0.6 before).
+M.PASS_IN_LANE = 0.35
+M.PASS_CLEAR_LAT_M = 2.6
+M.PASS_CLEAR_AHEAD_M = 10
+M.PASS_CLEAR_S = 2
+-- -> true when no car (others: ahead, lat, v) is ahead of it within reach and less than PASS_CLEAR_LAT_M to the side
+function M.passClear(f, others, myV)
+  for _, o in ipairs(others or {}) do
+    local reach = M.PASS_CLEAR_AHEAD_M + math.max(0, (myV or 0) - (o.v or 0)) * M.PASS_CLEAR_S
+    if o.ahead and o.ahead > -3 and o.ahead < reach and math.abs((o.lat or 0) - f.lat) < M.PASS_CLEAR_LAT_M then
+      return false
+    end
+  end
+  return true
+end
+function M.passSpeed(c, limit, edgeV)
+  local p = c.pass
+  if not (p and p.stage == 'out' and p.inLane and p.clear and p.v) then return nil end
+  local v = p.v
+  if c.d.style ~= 'reckless' and limit then v = math.min(v, limit * LN.PASS_CAP_SHARE) end
+  if edgeV then v = math.min(v, edgeV) end
+  return v
 end
 
 -- -> true when done with it (launched or not to be)
@@ -1400,6 +1779,7 @@ local function tryLaunch(id, v, c, nodes, wf, data)
   if not bend then return true end                                  -- (the road not known: as placed)
   local limit = limitOf(edgeOf(nodes, tr.n1, tr.n2)) or tonumber(tr.speedLimit)
   local target = S.launchSpeed(c.d, limit, S.cap(c.d, limit, wf))
+  if target and c.d.style == 'reckless' then target = target * (wf or 1) end    -- (the others' by their cap)
   if w.flee then target = S.fleeTarget(target, w.flee, c.hp, c.kg) end
   -- (before a bend: softly, S.softLaunch, not left standing)
   local soft = S.softLaunch(bend)
@@ -1411,7 +1791,7 @@ local function tryLaunch(id, v, c, nodes, wf, data)
   if target and w2 and w2.cap then target = math.min(target, w2.cap) end
   if not target or target < 5 or (tonumber(v.speed) or 0) >= target - 2 then return true end
   send(id, launchCommand(target))
-  c.launched = target
+  c.launched, c.launchedAt = target, clock
   if st.log then pcall(LOG.note, id, 'launch', { target = math.floor(target * 36) / 10, from = math.floor((v.speed or 0) * 36) / 10,
     flee = w.flee and math.floor(w.flee * 36) / 10 or nil, soft = soft and 'bend' or nil,
     bend = soft and math.floor(bend) or nil }) end
@@ -1423,6 +1803,8 @@ local function release(id, v)
   if cars[id] and cars[id].pass then send(id, 'ai.driveInLane("on") ai.reset()') end
   if cars[id] then signalOff(id, cars[id]) end
   if sigHooked[id] then send(id, SIG_UNHOOK) sigHooked[id] = nil end    -- (the game's own lights again)
+  if cars[id] and cars[id].revAt then send(id, OB.REV_UNLOAD) end
+  if cars[id] and cars[id].mu then send(id, M.WN.OFF) end
   if patched[id] then send(id, MC.UNPATCH) patched[id] = nil end     -- (its own launch again, no push cap left)
   if cars[id] and cars[id].sentMode then
     send(id, 'ai.setSpeedMode("legal")')
@@ -1436,6 +1818,13 @@ local function releaseAll()
   local data = gt and gt.getTrafficData and gt.getTrafficData() or {}
   for id in pairs(cars) do release(id, data[id]) end
   cars = {}
+end
+
+-- Every car's soft launch taken out again and every push cap off (the styles switched off, the mod unloaded)
+function unpatchAll()
+  for id in pairs(patched) do send(id, MC.UNPATCH) end
+  patched = {}
+  pcall(pushCapClear)
 end
 
 -- The game's data of a car's configuration (Power, Weight, 0-100 km/h ...), by its model and config file, cached.
@@ -1511,8 +1900,27 @@ M._carInfo = carInfo     -- (tests)
 local function isFree(id, v, player)
   local role = v.role
   return v.isAi and id ~= player and role and role.name == 'standard' and role.state == 'none'
-    and role.actionName == 'none' and v.state == 'active'
+    and role.actionName == 'none' and v.state == 'active' and not HW.taken(id)   -- (hwTraffic's own: hwcompat.lua)
 end
+
+-- A car gone over to hwTraffic (its pool, or parked by it: hwcompat.lua): everything of this mod taken out of it (the
+-- in-car helpers, the soft launch, the push cap, the yellow-light flag, a signal it put on), and no AI command beyond
+-- its own lane back on after a pass: its speed, mode and route are hwTraffic's (since its 0.12.1 the game's traffic AI
+-- drives its soft bodies, and whatever of this mod stayed in one drove it too, its issue #117).
+local function handOver(id, c)
+  if c and c.pass then send(id, 'ai.driveInLane("on")') end
+  if c then signalOff(id, c) end
+  if sigHooked[id] then send(id, SIG_UNHOOK) sigHooked[id] = nil end
+  send(id, OB.REV_UNLOAD)
+  if c and c.mu then send(id, M.WN.OFF) end
+  send(id, MC.UNPATCH)
+  patched[id] = nil
+  if capWatch[id] then capWatch[id] = nil end
+  hwHanded = hwHanded + 1
+  if st.log then pcall(LOG.note, id, 'hwTook', { parked = HW.parked(id) or nil }) end
+end
+M._handOver = handOver     -- (tests)
+function M.getHwHanded() return hwHanded end
 
 ------------------------------------------------------------------------------------------------------------------------
 -- BeamMP: the traffic local to each player. BeamMP sends every car its game spawns to the server (MPVehicleGE
@@ -1622,13 +2030,65 @@ local function rayObject(o, d, len)
   -- (and a TSStatic's shape file: BeamNG.Earth's are unnamed, "TSStatic:" told nothing of a box on the road, 2026-12-02)
   local okS, shape = pcall(function() return obj.shapeName end)
   shape = okS and type(shape) == 'string' and shape ~= '' and shape:match('[^/]+$') or nil
-  return string.format('%s:%s%s', okC and tostring(cls) or '?', okN and tostring(name) or '?', shape and (' ' .. shape) or '')
+  return string.format('%s:%s%s', okC and tostring(cls) or '?', okN and tostring(name) or '?', shape and (' ' .. shape) or ''), obj
 end
 
 local function earthRoads()
   local r = package.loaded['beamngEarth/roads']
   return type(r) == 'table' and r or nil
 end
+
+-- Which part of BeamNG.Earth's road tiles a TSStatic is (its pooled slot_N.cdae says nothing): 'walkcol' (the curbs'
+-- collider), 'deck', 'barrier', 'railcol' ... of the geotile it belongs to, and its box (size, how high its top stands
+-- over the hit). Traffic ran into such slot_ objects standing 0.4-0.8 m high in its lane, cars from both ways into the
+-- same one on a viaduct, the user's game 2026-12-03: the log has to say what they are.
+local EARTH_PARTS = { 'road', 'walk', 'walkcol', 'bldcol', 'railcol', 'railcol2', 'railcol3', 'buscol', 'barrier', 'deck',
+  'tunnel', 'bld', 'bld2', 'bld3', 'bld4', 'rail', 'rail2', 'rail3', 'wire', 'signs', 'puddle', 'bank' }
+local function earthPart(obj, hz)
+  if not obj then return nil end
+  local okI, oid = pcall(function() return obj:getId() end)
+  local out = {}
+  local okB, box = pcall(function() return obj:getWorldBox() end)
+  if okB and box and box.minExtents and box.maxExtents then
+    local mn, mx = box.minExtents, box.maxExtents
+    out.size = string.format('%.1fx%.1fx%.1f', mx.x - mn.x, mx.y - mn.y, mx.z - mn.z)
+    if hz then out.top = math.floor((mx.z - hz) * 100) / 100 end
+  end
+  local roads = earthRoads()
+  local okP, pos = pcall(function() return obj:getPosition() end)
+  if okI and oid and roads and roads.geoKeysNear and roads.skinObjects and okP and pos then
+    local parts = { (table.unpack or unpack)(EARTH_PARTS) }
+    for _, w in ipairs(type(roads.DECK_PIECES) == 'table' and roads.DECK_PIECES or {}) do parts[#parts + 1] = w end
+    local okK, keys = pcall(roads.geoKeysNear, pos.x, pos.y, 600)
+    for _, k in ipairs(okK and type(keys) == 'table' and keys or {}) do
+      for _, w in ipairs(parts) do
+        local okS, ids = pcall(roads.skinObjects, k, { w })
+        for _, x in ipairs(okS and type(ids) == 'table' and ids or {}) do
+          if x == oid then out.part, out.tile = w, k return out end
+        end
+      end
+    end
+    out.part = 'notInRoads'
+  elseif okI and oid and roads and roads.status and debug and debug.getupvalue then
+    -- (BeamNG.Earth 1.10.1-beta has no skinObjects: its tiles table read, each tile's parts by id, t.slots naming them)
+    local tiles
+    for i = 1, 80 do
+      local n, v = debug.getupvalue(roads.status, i)
+      if not n then break end
+      if n == 'tiles' then tiles = v break end
+    end
+    for k, t in pairs(type(tiles) == 'table' and tiles or {}) do
+      if type(t) == 'table' then
+        for w, v in pairs(t) do
+          if v == oid and type(w) == 'string' and type(t.slots) == 'table' and t.slots[w] then out.part, out.tile = w, k return out end
+        end
+      end
+    end
+    out.part = 'notInRoads'
+  end
+  return out
+end
+M._earthPart = earthPart     -- (tests)
 
 -- BeamNG.Earth's tree items within ITEM_M of (x, y): { x, y, shape, solid, ghost, moved } (their own positions:
 -- where their collision is; a ghost or moved tile's Forest draws them elsewhere)
@@ -1682,7 +2142,7 @@ local function roadSegs(nodes, tr)
     local nextRing = {}
     for _, n in ipairs(ring) do
       local nn = nodes[n]
-      for other in pairs(nn and nn.links or {}) do
+      for other in pairs(nn and linksOf(nodes, n) or {}) do
         if not seen[other] then
           add(n, other)
           seen[other] = true
@@ -1736,7 +2196,8 @@ M._pitAhead = pitAhead       -- (tests)
 
 -- A car the player sees, an obstacle in its lane ahead: into the next lane its way when that one is free of cars and of
 -- the obstacle, and there is room (obstacles.lua MOVE_ROOM, PASS_S). -> the lane moved to | nil (stopped instead)
-local function obstacleDodge(id, v, c, tr, nodes, objs, o, d, hit, spd)
+local castAhead
+local function obstacleDodge(id, v, c, tr, nodes, objs, pos, gz, d, hit, spd)
   if not st.lanes or c.pass or (c.moving and clock < c.moving.untilT) then return nil end
   if hit < LN.moveDist(spd) * OB.MOVE_ROOM then return nil end
   local f = roadFrame(nodes, tr)
@@ -1744,7 +2205,7 @@ local function obstacleDodge(id, v, c, tr, nodes, objs, o, d, hit, spd)
   local others = othersIn(f, id, tr.pos, objs)
   for _, side in ipairs(OB.sideLanes(f.idx, f.mine, f.n)) do
     local shift = LN.center(f, side) - f.lat
-    local free = not rayStatic(vec3(o.x + f.rx * shift, o.y + f.ry * shift, o.z), d, hit + 15)
+    local free = not castAhead(pos, d, gz, hit + 15, shift)
     if free and LN.laneClear(f, others, side, spd, LN.PASS_CLEAR_BACK_M, LN.PASS_CLEAR_AHEAD_M)
         and not LN.playerNear(f, others, f.idx, side, spd, true) and not recentMoveNear(tr.pos, side) then
       laneShift(id, v, shift, c)
@@ -1759,29 +2220,69 @@ local function obstacleDodge(id, v, c, tr, nodes, objs, o, d, hit, spd)
   return nil
 end
 
--- The rays across the car and at two heights (OB.RAYS) from its front along d within len: the nearest hit standing up
--- out of the ground -> o (its ray's origin), hit (m), hz (its height), bz (the ground short of it), hx, hy | nil
-local function castAhead(pos, d, gz, len)
+-- The rays across the car and at two heights (OB.RAYS) from its front along d within len (shift m to its right: a lane
+-- beside it): the nearest hit standing up out of the ground -> o (its ray's origin at the car's front), hit (m along the
+-- way), hz (its height), bz (the ground short of it), hx, hy, and the piece of ray that hit: so (its start), sd, sl (m
+-- along it) | nil
+-- (one straight ray met the road's own rise first where the grade grows ahead: on the Southeast Chord the grade goes
+-- from 1.2 % to 3.7 %, the rays at 0.45 and 0.75 m hit the asphalt 22-103 m ahead, "the road" (not standing), and the
+-- 0.85 m parapets across the lanes 27 m past the grade change were seen only 9-27 m short: 9 cars into them in 12 s,
+-- in game 2026-12-04. So the rays follow the ground: OB.MARCH_M pieces from up over the ground to up over the ground at
+-- the piece's end, the ground there looked for from the grade so far, none (a hole) or more than OB.MARCH_DZ_M off it
+-- (the road under a gap in the deck, 4 m down: the rays dived into the gap under the parapet on its edge): that grade
+-- kept on.)
+function castAhead(pos, d, gz, len, shift)
   local hl = math.sqrt(d.x * d.x + d.y * d.y)
-  local rx, ry = 0, 0
-  if hl > 0.01 then rx, ry = d.y / hl, -d.x / hl end
-  local o, hit, hz, bz, hx, hy
+  if hl < 0.01 then return nil end
+  local ux, uy = d.x / hl, d.y / hl
+  local rx, ry = uy, -ux
+  shift = shift or 0
+  local fx, fy = pos.x + d.x * OB.RAY_FWD_M + rx * shift, pos.y + d.y * OB.RAY_FWD_M + ry * shift
+  local fz = gz + d.z * OB.RAY_FWD_M
+  -- the ground along its heading from its front: { m ahead (flat), z }
+  local grade = d.z / hl
+  local prof = { { 0, fz } }
+  local done, z = 0, fz
+  while done < len - 0.01 do
+    local step = math.min(OB.MARCH_M, len - done)
+    local pz = z + grade * step
+    local g = groundZ(fx + ux * (done + step), fy + uy * (done + step), pz)
+    if g and math.abs(g - pz) > OB.MARCH_DZ_M then g = nil end
+    if g then grade = (g - z) / step end
+    done, z = done + step, g or (z + grade * step)
+    prof[#prof + 1] = { done, z }
+  end
+  local o, hit, hz, bz, hx, hy, so, sd, sl
   for _, ray in ipairs(OB.RAYS) do
     local side, up = ray[1], ray[2]
-    local oo = vec3(pos.x + d.x * OB.RAY_FWD_M + rx * side, pos.y + d.y * OB.RAY_FWD_M + ry * side,
-      gz + up + d.z * OB.RAY_FWD_M)
-    local hh = rayStatic(oo, d, len)
-    if hh and (not hit or hh < hit) then
-      local back = math.max(0, hh - 0.4)
-      local bzz = groundZ(oo.x + d.x * back, oo.y + d.y * back, oo.z + d.z * back)
-      local hzz = oo.z + d.z * hh
-      if OB.standing(hzz, bzz) then
-        o, hit, hz, bz, hx, hy = oo, hh, hzz, bzz, oo.x + d.x * hh, oo.y + d.y * hh
+    local path = 0
+    for i = 2, #prof do
+      if hit and path >= hit then break end
+      local a, b = prof[i - 1], prof[i]
+      local ax, ay = fx + ux * a[1] + rx * side, fy + uy * a[1] + ry * side
+      local sx, sy, sz = ux * (b[1] - a[1]), uy * (b[1] - a[1]), b[2] - a[2]
+      local l = math.sqrt(sx * sx + sy * sy + sz * sz)
+      local dd = vec3(sx / l, sy / l, sz / l)
+      local oo = vec3(ax, ay, a[2] + up)
+      local hh = rayStatic(oo, dd, l)
+      if hh then
+        local back = math.max(0, hh - 0.4)
+        local bzz = groundZ(oo.x + dd.x * back, oo.y + dd.y * back, oo.z + dd.z * back)
+        local hzz = oo.z + dd.z * hh
+        if OB.standing(hzz, bzz) then
+          if not hit or path + hh < hit then
+            o, hit, hz, bz = vec3(fx + rx * side, fy + ry * side, fz + up), path + hh, hzz, bzz
+            hx, hy, so, sd, sl = oo.x + dd.x * hh, oo.y + dd.y * hh, oo, dd, hh
+          end
+          break
+        end
       end
+      path = path + l
     end
   end
-  return o, hit, hz, bz, hx, hy
+  return o, hit, hz, bz, hx, hy, so, sd, sl
 end
+M._castAhead = castAhead     -- (tests)
 
 local function obstacleScan(data, nodes, playerPos, objs)
   if clock - obstAt < OB.SCAN_S or not castRayStatic or not playerPos then return end
@@ -1828,7 +2329,7 @@ local function obstacleScan(data, nodes, playerPos, objs)
           seen = (okS and seen) or nil }) end
       else
         -- (the cap by how far its front is from the thing now: OB.stopCap)
-        local rem = hold.len
+        local rem = hold.dist or hold.len
         local okP, pos = pcall(function() return obj and obj:getPosition() end)
         if okP and pos and hold.x then
           rem = math.sqrt((hold.x - pos.x) ^ 2 + (hold.y - pos.y) ^ 2) - OB.RAY_FWD_M
@@ -1841,12 +2342,12 @@ local function obstacleScan(data, nodes, playerPos, objs)
           if dl > 0.1 then
             local d = vec3(dir.x / dl, dir.y / dl, dir.z / dl)
             local gz = groundZ(pos.x, pos.y, pos.z) or (pos.z - 0.4)
-            local o, hit, _, _, hx, hy = castAhead(pos, d, gz, rem)
+            local _, hit, _, _, hx, hy, so, sd, sl = castAhead(pos, d, gz, rem)
             if hit and hit < rem and OB.inPath(hx, hy, pos.x, pos.y, d.x, d.y, roadSegs(nodes, tr)) then
               rem = hit
-              hold.o, hold.d, hold.len, hold.x, hold.y, hold.pit = o, d, hit, hx, hy, nil
+              hold.o, hold.d, hold.len, hold.dist, hold.x, hold.y, hold.pit = so, sd, sl, hit, hx, hy, nil
               if st.log then pcall(LOG.note, id, 'obstacleNearer', { dist = math.floor(hit * 10) / 10,
-                obj = rayObject(o, d, hit + 0.5) }) end
+                obj = rayObject(so, sd, sl + 0.5) }) end
             end
           end
         end
@@ -1864,7 +2365,7 @@ local function obstacleScan(data, nodes, playerPos, objs)
           local len = OB.rayLen(spd)
           -- rays across the car and at two heights (OB.RAYS): the nearest hit standing up out of the ground
           local acted = false
-          local o, hit, hz, bz, hx, hy = castAhead(pos, d, gz, len)
+          local o, hit, hz, bz, hx, hy, so, sd, sl = castAhead(pos, d, gz, len)
           if hit then
             local segs = roadSegs(nodes, tr)
             local on, lat = OB.onRoad(hx, hy, segs)
@@ -1872,14 +2373,14 @@ local function obstacleScan(data, nodes, playerPos, objs)
             -- (one already watched: what it was taken for, and only the car's own action, no new entry or log: the cars
             -- after the first one went on into a known one)
             local known = (on or inPath) and OB.known(probes, hx, hy) or nil
-            local kind, item, dItem, near, dNear, objName
+            local kind, item, dItem, near, dNear, objName, objRef
             if known then
               kind = known.kind
             elseif on or inPath then
               local items = treeItemsNear(hx, hy, OB.LOG_ITEM_M)
               item, dItem = OB.nearestItem(items, hx, hy)
               near, dNear = OB.nearestItem(items, hx, hy, OB.LOG_ITEM_M)
-              objName = rayObject(o, d, hit + 0.5)
+              objName, objRef = rayObject(so, sd, sl + 0.5)
               kind = OB.kind(item, near, objName)
               if not items and kind ~= 'ground' then kind = 'unknown' end
             end
@@ -1893,12 +2394,12 @@ local function obstacleScan(data, nodes, playerPos, objs)
                 -- (moving round it already: still seen in the old lane until over)
                 local mv = c.moving
                 if mv and mv.dodge and clock < mv.untilT then moved = mv.to
-                else moved = obstacleDodge(id, v, c, tr, nodes, objs, o, d, hit, spd) end
+                else moved = obstacleDodge(id, v, c, tr, nodes, objs, pos, gz, d, hit, spd) end
               end
               if act == 'away' then
                 away(id)
               elseif act == 'slow' and not moved then
-                c.obstHold = { at = clock, untilT = clock + OB.HOLD_S, o = o, d = d, len = hit, x = hx, y = hy }
+                c.obstHold = { at = clock, untilT = clock + OB.HOLD_S, o = so, d = sd, len = sl, dist = hit, x = hx, y = hy }
                 c.abortCap, c.abortUntil = OB.stopCap(hit), clock + 1
               end
               if known and act and st.log and clock - (c.obstNoteAt or -1e9) >= 2 then
@@ -1909,7 +2410,7 @@ local function obstacleScan(data, nodes, playerPos, objs)
             end
             if kind and not known then
               local asked = kind ~= 'tree' and askRebuild(hx, hy) or false
-              probes[#probes + 1] = { x = hx, y = hy, o = o, d = d, len = hit, t = clock, id = id, kind = kind,
+              probes[#probes + 1] = { x = hx, y = hy, o = so, d = sd, len = sl, t = clock, id = id, kind = kind,
                 reloads = type(reloads) == 'number' and reloads or nil }
               -- (the terrain there: over the road just past the hit, it is the ground itself standing up, not a thing)
               local terr = nil
@@ -1918,8 +2419,14 @@ local function obstacleScan(data, nodes, playerPos, objs)
                 local okT, th = pcall(ct.getTerrainHeight, vec3(hx + d.x * 0.3, hy + d.y * 0.3, hz))
                 if okT and tonumber(th) then terr = math.floor((th - bz) * 100) / 100 end
               end
+              local ep = nil
+              if st.log and objName and objName:find('slot_', 1, true) then
+                local okE, r = pcall(earthPart, objRef, hz)
+                ep = okE and r or nil
+              end
               if st.log then
-                pcall(LOG.note, id, 'obstacle', { kind = kind, dist = math.floor(hit * 10) / 10, kmh = math.floor(spd * 3.6),
+                pcall(LOG.note, id, 'obstacle', { part = ep and ep.part, tile = ep and ep.tile, size = ep and ep.size,
+                  top = ep and ep.top, x = math.floor(hx), y = math.floor(hy), kind = kind, dist = math.floor(hit * 10) / 10, kmh = math.floor(spd * 3.6),
                   h = bz and math.floor((hz - bz) * 100) / 100 or nil, lat = lat and math.floor(lat * 10) / 10 or nil,
                   terrain = terr, up = math.floor((o.z - (gz + d.z * OB.RAY_FWD_M)) * 100) / 100,
                   near = near and near.shape or nil, dNear = dNear and math.floor(dNear * 10) / 10 or nil,
@@ -1968,7 +2475,274 @@ local function obstacleScan(data, nodes, playerPos, objs)
   end
 end
 M._obstacleScan = obstacleScan       -- (tests)
+M.obstacleCost = { n = 0, ms = 0, scanMs = 0, max = 0 }   -- (what the obstacle looks cost: the tick adds to it)
 M._probes = function() return probes end
+
+-- Put elsewhere by the game's own teleport (past the pop-out guard: the callers chose to)
+local function teleportAway(id)
+  local gt = rawget(_G, 'gameplay_traffic')
+  local tp = gt and ((gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport)
+  if tp then return pcall(tp, id) end
+  return false
+end
+
+-- Face-offs (obstacles.lua FACE_*): two cars nose to nose, standing still: one unseen put elsewhere, else both moved
+-- to their right, at last the one farther from the camera put elsewhere.
+local faceoffScan
+do  -- (a block: the main chunk is at Lua's 200 locals)
+local faceAt, faceoffs = -1e9, {}
+function faceoffScan(data)
+  if clock - faceAt < OB.FACE_SCAN_S then return end
+  faceAt = clock
+  local still = {}
+  for id, c in pairs(cars) do
+    local v = data[id]
+    local act = v and v.role and v.role.actionName
+    local spd = v and tonumber(v.speed)
+    if v and v.isAi ~= false and spd and spd < OB.FACE_MS and (act == nil or act == 'none') and not c.obstHold
+        and not c.pass then
+      c.stillSince = c.stillSince or clock
+      if clock - c.stillSince >= OB.FACE_S then
+        local obj = getObjectByID(id)
+        local okP, p = pcall(function() return obj:getPosition() end)
+        local okD, d = pcall(function() return obj:getDirectionVector() end)
+        if okP and p and okD and d then still[#still + 1] = { id = id, c = c, p = p, d = d } end
+      end
+    else
+      c.stillSince = nil
+    end
+  end
+  local live = {}
+  for i = 1, #still do
+    for j = i + 1, #still do
+      local a, b = still[i], still[j]
+      if OB.faceOff(a.p.x, a.p.y, a.d.x, a.d.y, b.p.x, b.p.y, b.d.x, b.d.y) then
+        local key = math.min(a.id, b.id) .. '|' .. math.max(a.id, b.id)
+        live[key] = true
+        local fo = faceoffs[key]
+        if not fo then fo = { at = clock, nudges = 0 } faceoffs[key] = fo end
+        local okA, sa = pcall(seenByCamera, a.id)
+        local okB, sb = pcall(seenByCamera, b.id)
+        sa, sb = okA and sa == true, okB and sb == true
+        local cam = rawget(_G, 'core_camera')
+        local cp = cam and cam.getPosition and cam.getPosition()
+        local function far(x) return cp and ((x.p.x - cp.x) ^ 2 + (x.p.y - cp.y) ^ 2) or 0 end
+        local gone
+        if not sa or not sb then
+          gone = (not sa and not sb) and (far(a) >= far(b) and a or b) or (not sa and a or b)
+        elseif clock - fo.at >= OB.FACE_GIVEUP_S then
+          gone = far(a) >= far(b) and a or b
+        elseif not fo.nudgeAt or clock - fo.nudgeAt >= OB.FACE_RETRY_S then
+          fo.nudges, fo.nudgeAt = fo.nudges + 1, clock
+          local shift = OB.FACE_NUDGE_M * (1 + 0.5 * (fo.nudges - 1))
+          for _, x in ipairs({ a, b }) do
+            send(x.id, string.format('ai.laneChange(nil, %.1f, %.2f)', OB.FACE_NUDGE_DIST_M, shift))
+          end
+          if st.log then pcall(LOG.note, a.id, 'faceoff', { other = b.id, act = 'nudge', n = fo.nudges,
+            s = math.floor((clock - fo.at) * 10) / 10, x = math.floor(a.p.x), y = math.floor(a.p.y) }) end
+        end
+        if gone then
+          teleportAway(gone.id)
+          gone.c.stillSince = nil
+          faceoffs[key] = nil
+          live[key] = nil
+          if st.log then pcall(LOG.note, gone.id, 'faceoff', { other = (gone == a and b or a).id, act = 'away',
+            seen = (gone == a and sa or sb) or nil, s = math.floor((clock - fo.at) * 10) / 10,
+            x = math.floor(gone.p.x), y = math.floor(gone.p.y) }) end
+        end
+      end
+    end
+  end
+  for key in pairs(faceoffs) do if not live[key] then faceoffs[key] = nil end end
+end
+end
+M._faceoffScan = faceoffScan       -- (tests)
+
+-- Cars stopped for an insurance exchange with another traffic car (obstacles.lua INSURE_S): let go
+local insure = {}
+-- cars let go there for being on a fast road (OB.FAST_STOP_*), the player their other car or not (a field of M: the main
+-- chunk is at Lua's 200 locals)
+M._fastStop = {}
+local function insuranceTick(data)
+  for id, at in pairs(insure) do
+    if clock >= at then
+      insure[id] = nil
+      local v = data[id]
+      local act = type(v) == 'table' and type(v.role) == 'table' and v.role.actionName
+      if (act == 'askInsurance' or (M._fastStop[id] and act == 'pullOver')) and v.role.resetAction then
+        if type(v.role.flags) == 'table' then v.role.flags.askInsurance = nil end
+        v.role:resetAction()
+        send(id, 'electrics.set_warn_signal(0)')
+        if st.log then pcall(LOG.note, id, 'insuranceGo', { fast = M._fastStop[id] or nil }) end
+      end
+      M._fastStop[id] = nil
+    end
+  end
+end
+
+-- Crash actions waiting forever on another traffic car let go; broken cars blocking a queue put elsewhere
+-- (obstacles.lua PULL_*, BLOCK_*)
+local blockTick
+do  -- (a block: the main chunk is at Lua's 200 locals)
+local pullSince, blockSince, blockAt = {}, {}, -1e9
+function blockTick(data)
+  if clock - blockAt < 1 then return end
+  blockAt = clock
+  local okP, pid = pcall(function() return be:getPlayerVehicleID(0) end)
+  if not okP then pid = -1 end
+  local stopped = {}
+  for id, v in pairs(data) do
+    if type(v) == 'table' and id ~= pid and v.isAi ~= false then
+      local role = type(v.role) == 'table' and v.role or nil
+      local act = role and role.actionName
+      -- 1. a crash action waiting on another traffic car
+      if act and OB.PULL_ACTS[act] and role.targetId ~= pid then
+        pullSince[id] = pullSince[id] or clock
+        if clock - pullSince[id] >= OB.PULL_MAX_S and role.resetAction then
+          pullSince[id] = nil
+          if type(role.flags) == 'table' then role.flags.askInsurance = nil end
+          local target = role.targetId
+          pcall(role.resetAction, role)
+          send(id, 'electrics.set_warn_signal(0)')
+          if st.log then pcall(LOG.note, id, 'pullGo', { act = act, target = tonumber(target) }) end
+        end
+      else
+        pullSince[id] = nil
+      end
+      -- the cars standing still, for the queues
+      local spd = tonumber(v.speed)
+      if spd and spd < OB.BLOCK_MS then
+        local obj = getObjectByID(id)
+        local okA, p = pcall(function() return obj:getPosition() end)
+        local okD, d = pcall(function() return obj:getDirectionVector() end)
+        if okA and p and okD and d then
+          local l = math.sqrt(d.x * d.x + d.y * d.y)
+          if l > 0 then stopped[#stopped + 1] = { id = id, x = p.x, y = p.y, dx = d.x / l, dy = d.y / l, v = v } end
+        end
+      end
+    end
+  end
+  -- 2. a broken car with a queue behind it; the player standing behind counts in the queue (never as the blocker)
+  local queue, pq = stopped, nil
+  local okV, pv = pcall(function() return pid and pid >= 0 and getObjectByID(pid) end)
+  if okV and pv then
+    local okS, ps = pcall(function()
+      local vel, p, d = pv:getVelocity(), pv:getPosition(), pv:getDirectionVector()
+      local l = math.sqrt(d.x * d.x + d.y * d.y)
+      if l > 0 and math.sqrt(vel.x * vel.x + vel.y * vel.y) < OB.BLOCK_MS then
+        return { id = pid, x = p.x, y = p.y, dx = d.x / l, dy = d.y / l }
+      end
+    end)
+    if okS and ps then
+      queue = {}
+      for i, c in ipairs(stopped) do queue[i] = c end
+      queue[#queue + 1] = ps
+      pq = { ps }
+    end
+  end
+  local live = {}
+  for _, b in ipairs(stopped) do
+    local role = type(b.v.role) == 'table' and b.v.role or nil
+    local act = role and role.actionName
+    local broken = (act and OB.BLOCK_ACTS[act]) or (role and role.state == 'disabled') or (tonumber(b.v.damage) or 0) >= OB.BLOCK_DMG
+    if broken then
+      local q = OB.queuedBehind(b.x, b.y, queue)
+      local player = pq and OB.queuedBehind(b.x, b.y, pq) > 0 or false
+      if q >= OB.BLOCK_QUEUE or player then
+        live[b.id] = true
+        blockSince[b.id] = blockSince[b.id] or clock
+        local held = clock - blockSince[b.id]
+        local okS, seen = pcall(seenByCamera, b.id)
+        seen = okS and seen == true
+        if held >= OB.BLOCK_S and seen and act and OB.PULL_ACTS[act] and role.resetAction then
+          if type(role.flags) == 'table' then role.flags.askInsurance = nil end
+          local target = role.targetId
+          pcall(role.resetAction, role)
+          send(b.id, 'electrics.set_warn_signal(0)')
+          pullSince[b.id] = nil
+          if st.log then pcall(LOG.note, b.id, 'pullGo', { act = act, target = tonumber(target), queue = q }) end
+        end
+        -- (the player waiting behind a car with no crash action to let go, a wreck: put elsewhere, in sight too)
+        local letGo = act and OB.PULL_ACTS[act] and role.resetAction
+        local wreck = (tonumber(b.v.damage) or 0) >= OB.WRECK_DMG     -- (letting a wreck's action go does not move it)
+        if held >= OB.BLOCK_GIVEUP_S or (held >= OB.BLOCK_S and (not seen or wreck or (player and not letGo))) then
+          teleportAway(b.id)
+          blockSince[b.id], live[b.id] = nil, nil
+          if st.log then pcall(LOG.note, b.id, 'blockerAway', { act = act, dmg = math.floor(tonumber(b.v.damage) or 0),
+            queue = q, player = player or nil, seen = seen or nil, s = math.floor(held * 10) / 10,
+            x = math.floor(b.x), y = math.floor(b.y) }) end
+        end
+      end
+    end
+  end
+  for id in pairs(blockSince) do if not live[id] then blockSince[id] = nil end end
+  for id in pairs(pullSince) do if not data[id] then pullSince[id] = nil end end
+end
+end
+M._blockTick = blockTick
+
+-- Cars held from backing up into the one behind (obstacles.lua REV_*; the car tells: _revHold)
+local revTick
+do  -- (a block: the main chunk is at Lua's 200 locals)
+local revHolds = {}
+M._revHold = function(id, on, other, gap, why)
+  id = tonumber(id)
+  if not id then return end
+  local h = revHolds[id]
+  if on then
+    if not h or (h.freeAt and clock - h.freeAt >= OB.REV_FORGET_S) then h = { at = clock } revHolds[id] = h end
+    h.freeAt, h.other = nil, tonumber(other) ~= 0 and tonumber(other) or h.other
+    if type(why) == 'string' and why ~= '' then h.why = why end
+    if st.log then pcall(LOG.note, id, 'revHold', { other = h.other, gap = math.floor((tonumber(gap) or 0) * 10) / 10,
+      why = (type(why) == 'string' and why ~= '') and why or nil }) end
+  elseif h and not h.freeAt then
+    h.freeAt = clock
+    if st.log then pcall(LOG.note, id, 'revFree', { s = math.floor((clock - h.at) * 10) / 10 }) end
+  end
+end
+M._revHolds = function() return revHolds end      -- (tests)
+
+function revTick()
+  local cam = rawget(_G, 'core_camera')
+  local cp = cam and cam.getPosition and cam.getPosition()
+  local function far(x)
+    local o = getObjectByID(x)
+    local ok, p = pcall(function() return o:getPosition() end)
+    return (ok and p and cp) and ((p.x - cp.x) ^ 2 + (p.y - cp.y) ^ 2) or 0
+  end
+  local function seen(x) local ok, s = pcall(seenByCamera, x) return ok and s == true end
+  for id, h in pairs(revHolds) do
+    if not cars[id] or (h.freeAt and clock - h.freeAt >= OB.REV_FORGET_S) then
+      revHolds[id] = nil
+    elseif not h.freeAt then
+      local held = clock - h.at
+      local gone
+      -- (turning round on a fast road: never sent forward, it may face against the flow; put elsewhere unseen at
+      -- REV_FRONT_S, in sight too at REV_ROAD_S)
+      local road = h.why == 'road'
+      if road and held >= OB.REV_ROAD_S then
+        gone = id
+      elseif held >= OB.REV_GIVEUP_S then
+        local o = h.other and cars[h.other] and h.other           -- (a traffic car: never the player)
+        if not seen(id) then gone = id
+        elseif o and not seen(o) then gone = o
+        else gone = (o and far(o) > far(id)) and o or id end
+      elseif held >= OB.REV_FRONT_S and not seen(id) then
+        gone = id
+      elseif not road and held >= OB.REV_FRONT_S and (not h.frontAt or clock - h.frontAt >= OB.REV_FRONT_S) then
+        h.frontAt = clock
+        send(id, OB.REV_FRONT)
+        if st.log then pcall(LOG.note, id, 'revFront', { s = math.floor(held * 10) / 10 }) end
+      end
+      if gone then
+        teleportAway(gone)
+        revHolds[id] = nil
+        if st.log then pcall(LOG.note, gone, 'revAway', { from = gone ~= id and id or nil, s = math.floor(held * 10) / 10 }) end
+      end
+    end
+  end
+end
+end
 
 -- BeamNG.Earth's solid trees removed but still colliding: a rebuild sooner (obstacles.lua, STALE_*)
 local stale = { prev = nil, at = -1e9, pending = false }
@@ -2083,12 +2857,17 @@ local function crashLook(id)
       end
     end
   end
-  local e = { hits = hits }
+  local e = { hits = hits, x = math.floor(pos.x), y = math.floor(pos.y) }
   if best then
     local items = treeItemsNear(best.x, best.y, OB.LOG_ITEM_M)
     local item, dItem = OB.nearestItem(items, best.x, best.y)
     local near, dNear = OB.nearestItem(items, best.x, best.y, OB.LOG_ITEM_M)
-    e.obj = rayObject(best.o, best.d, best.hit + 0.5)
+    local hitObj
+    e.obj, hitObj = rayObject(best.o, best.d, best.hit + 0.5)
+    if e.obj and e.obj:find('slot_', 1, true) then
+      local okE, ep = pcall(earthPart, hitObj, best.o.z)
+      if okE and ep then e.part, e.tile, e.size, e.top = ep.part, ep.tile, ep.size, ep.top end
+    end
     e.kind = OB.kind(item, near, e.obj)
     if not items and e.kind ~= 'ground' then e.kind = 'unknown' end
     e.near, e.dNear = near and near.shape, dNear and math.floor(dNear * 10) / 10
@@ -2099,8 +2878,10 @@ end
 
 -- Every frame, not every TICK_S: a car just put back with one closing fast behind it (carBehind) launched at once. The
 -- tick saw a respawn up to 0.5 s late and launched 0.6 s after that, and the hit came 0.6 s after the respawn.
+local fleeScan
+do  -- (a block: the main chunk is at Lua's 200 locals)
 local fleeSeen = {}       -- id -> { n = its respawnCount, at = when that changed, done }
-local function fleeScan()
+function fleeScan()
   local gt = rawget(_G, 'gameplay_traffic')
   local data = gt and gt.getTrafficData and gt.getTrafficData()
   if type(data) ~= 'table' then return end
@@ -2114,6 +2895,25 @@ local function fleeScan()
       if fs.n ~= v.respawnCount then fs.n, fs.at, fs.done = v.respawnCount, clock, nil end
       local age = clock - fs.at
       local c = cars[id]
+      -- (put back right in front of the player coming fast: put back again, farther; once a respawn)
+      if not fs.far and age >= S.FLEE_AFTER_S and age < S.TOO_CLOSE_MAX_AGE_S and v.isAi
+          and (v.state == 'fadeIn' or v.state == 'active') and not HW.taken(id) and not HW.justSetDown(id, 3) then
+        if not nodes then
+          local m = map and map.getMap and map.getMap()
+          nodes = m and m.nodes or {}
+        end
+        local okJ, atJunction = pcall(nearJunction, nodes, v.tracking or {})
+        local mc = modCars.ids[id] and true or false   -- (a mod car is never launched: every car behind counts)
+        local okC, closing = pcall(M._playerTooClose, data, id, v.tracking, tonumber(v.speed) or 0,
+          not (okJ and atJunction) and not mc, mc)
+        if okC and closing then
+          fs.far, fs.done = true, true
+          local tp = gt.forceTeleport == guardedTeleport and origTeleport or gt.forceTeleport
+          local lo, hi = S.tooCloseFar(closing)
+          if tp then pcall(tp, id, nil, nil, lo, hi) end
+          if st.log then pcall(LOG.note, id, 'tooClose', { closing = math.floor(closing * 36) / 10, far = math.floor(lo) }) end
+        end
+      end
       if c and not fs.done and age >= S.FLEE_AFTER_S and age < LAUNCH_GIVE_UP_S and v.isAi and not modCars.ids[id]
           and (v.state == 'fadeIn' or v.state == 'active') then
         local bv = carBehind(data, id, v.tracking, tonumber(v.speed) or 0)
@@ -2133,12 +2933,130 @@ local function fleeScan()
     end
   end
 end
+end
 M._fleeScan = fleeScan
 
--- The API for another traffic mod (the add-on's API.md, version 1): the same drivers in traffic it draws and drives itself
--- (hwTraffic: its model cars at every distance, its physics cars near the player). It never takes such a car over: no
--- speed, no route, no respawn; only the driver, and in the car the stop line and the yellow light (sighook.lua).
--- (In a block: the main chunk is near Lua's 200 locals.)
+-- The game's traffic given back after hwTraffic took its last car. On one of its highways hwTraffic parks every game
+-- car there; once the game's list is empty the game stops its traffic and deletes the cars it held in its pool
+-- (gameplay/traffic.lua onTrafficStopped), so back on other roads only the few it parked came back: in game 06.12,
+-- 2 cars (both mod cars) where 11 were set. So when the traffic stopped that way (hwTraffic on, at most
+-- HW_LOST_MAX cars left in it on the tick before and cars parked by it: not the player switching it off), it is set up
+-- again as BeamNG.Earth sets it up (navgraph: its amount, police, the region's vehicles) once the player has been
+-- off hwTraffic's highways for HW_BACK_OFF_S, if by then the game has no more than HW_LOST_MAX cars of its own.
+M.HW_LOST_MAX = 2
+M.HW_BACK_OFF_S = 3
+M.HW_BACK_COOL_S = 120     -- (lost again this soon after one: left as it is; 06.12 it went set up, parked, set up again)
+local hwLost = { n = 0, at = nil, offFor = 0, check = 0, backAt = nil }
+local hwBacks = 0
+
+local function aiCount(data, player)
+  local n = 0
+  for id, v in pairs(data or {}) do if id ~= player and type(v) == 'table' then n = n + 1 end end
+  return n
+end
+
+-- -> what was done (for the log). BeamNG.Earth's own setup (navgraph.lua setupTraffic, a local there): its choice's
+-- amount (-1: the game's own), its police, the vehicles of the region it set up last.
+local function setupGameTraffic(gt)
+  local ng = package.loaded['beamngEarth/navgraph']
+  local c = ng and type(ng.choice) == 'table' and ng.choice or nil
+  if c and c.traffic == false then return 'off in BeamNG.Earth' end
+  local amount = c and tonumber(c.trafficAmount) or -1
+  if amount == 0 then amount = -1 end
+  local group = nil
+  local list = ng and type(ng.REGIONS) == 'table' and ng.trafficRegionKey and ng.REGIONS[ng.trafficRegionKey]
+  if list and list[1] and type(ng.regionalGroupParams) == 'function' then
+    local stg = rawget(_G, 'settings')
+    local okP, params = pcall(ng.regionalGroupParams, list[1], stg and stg.getValue and function(k) return stg.getValue(k) end)
+    if not core_multiSpawn and extensions and extensions.load then pcall(extensions.load, 'core_multiSpawn') end
+    if okP and params and core_multiSpawn and core_multiSpawn.createGroup then
+      local okG, g = pcall(core_multiSpawn.createGroup, ng.GROUP_SIZE or 40, params)
+      if okG and type(g) == 'table' and g[1] then group = g end
+    end
+  end
+  local ok, err = pcall(gt.setupTraffic, amount, { police = c and c.police or nil, vehGroup = group })
+  if not ok then return 'failed: ' .. tostring(err) end
+  hwBacks = hwBacks + 1
+  hwLost.backAt = clock
+  return 'set up', amount, group ~= nil
+end
+
+local function hwTrafficBack(dt)
+  if not hwLost.at then return end
+  if not HW.on() then hwLost.at = nil return end
+  hwLost.check = hwLost.check - (dt or 0)
+  if hwLost.check > 0 then return end
+  hwLost.check = 0.5
+  local gt = rawget(_G, 'gameplay_traffic')
+  if not (gt and gt.setupTraffic and gt.getState) then return end
+  local state = gt.getState()
+  if state == 'loading' or state == 'spawning' then return end
+  local pv = be and be.getPlayerVehicle and be:getPlayerVehicle(0)
+  if not pv then return end
+  local p, d = pv:getPosition(), pv:getDirectionVector()
+  if p and d and HW.onItsHighway(p.x, p.y, d.x, d.y) then hwLost.offFor = 0 return end
+  -- (its budget for the game's cars still that of its highways: the new cars would be parked at once; 06.12, with its
+  -- 2 near a highway: 18 of them parked)
+  local w = package.loaded['hwTraffic/worldtraffic']
+  local target = type(w) == 'table' and w.state == 'on' and tonumber(w.target) or nil
+  if target and target <= M.HW_LOST_MAX then hwLost.offFor = 0 return end
+  hwLost.offFor = hwLost.offFor + 0.5
+  if hwLost.offFor < M.HW_BACK_OFF_S then return end
+  local player = be.getPlayerVehicleID and be:getPlayerVehicleID(0) or -1
+  local n = state == 'on' and gt.getTrafficData and aiCount(gt.getTrafficData(), player) or 0
+  hwLost.at = nil
+  if n > M.HW_LOST_MAX then return end                -- (it came back by itself)
+  local how, amount, regional = setupGameTraffic(gt)
+  log('I', 'trafficDriverStyles', 'traffic lost to hwTraffic, set up again: ' .. tostring(how))
+  if st.log then pcall(LOG.note, 0, 'trafficBack', { how = how, amount = amount, regional = regional, had = n }) end
+end
+M._hwTrafficBack = hwTrafficBack       -- (tests)
+function M.getHwBacks() return hwBacks end
+
+-- Our cars at traffic lights, in the log (stopline.lua): red runs and stops past the stop line. (In a block: the main
+-- chunk is at Lua's 200 locals.)
+do
+local SL = require('beamngEarth/trafficstyles/stopline')
+local stopLineAt = 0
+local function stopLineUpdate(dt)
+  stopLineAt = stopLineAt - (dt or 0)
+  if stopLineAt > 0 then return end
+  stopLineAt = SL.EVERY_S
+  local ts, gt = rawget(_G, 'core_trafficSignals'), rawget(_G, 'gameplay_traffic')
+  if not (ts and ts.getMapNodeSignals and gt and gt.getTrafficData) then return end
+  local okM, m = pcall(map.getMap)
+  local signals = SL.signalList(ts.getMapNodeSignals(), okM and m and m.nodes)
+  if #signals == 0 then return end
+  local list = {}
+  for id, v in pairs(gt.getTrafficData() or {}) do
+    local c = cars[id]
+    if c and v.pos and v.state == 'active' then
+      list[id] = { pos = v.pos, dir = v.dirVec, speed = v.speed, info = { sty = c.d and c.d.style,
+        lim = c.limit and math.floor(c.limit * 3.6 + 0.5), pass = c.pass and true or nil, mod = modCars.ids[id] and true or nil } }
+    end
+  end
+  local function frontOf(id, g)
+    local o = be:getObjectByID(id)
+    local bb = o and o.getSpawnWorldOOBB and o:getSpawnWorldOOBB()
+    if not bb then return nil end
+    local corners = {}
+    for i = 0, 7 do corners[#corners + 1] = bb:getPoint(i) end
+    return SL.frontAlong(corners, g)
+  end
+  SL.update(clock, signals, list, frontOf, function(id, kind, e) pcall(LOG.note, id, kind, e) end)
+end
+function M._stopLineUpdate(dt)
+  local ok, err = pcall(stopLineUpdate, dt)
+  if not ok then log('E', 'trafficDriverStyles', 'stop line: ' .. tostring(err)) stopLineAt = 30 end
+end
+function M.getStopLine() return SL.stats end
+end
+
+-- The API for another traffic mod (API.md): the same drivers in traffic it draws and drives itself (hwTraffic: its model
+-- cars at every distance, its physics cars near the player). It never takes such a car over: no speed, no route, no
+-- respawn; only the driver, and in the car the helpers that need no one at the wheel (stop line and yellow, no backing
+-- up into the car behind or turning round on a fast road, the lane for a turn). Its cars stay out of this mod's own.
+-- (In a block: the main chunk is at Lua's 200 locals.)
 do
 local guests = {}            -- vid -> driver: cars of another mod with our helpers in them (equip)
 local API = { version = 1 }
@@ -2166,7 +3084,7 @@ function API.equip(vid, d)
   d = type(d) == 'table' and d or { style = 'normal' }
   local runYellow = st.runYellow and d.style == 'reckless'
   local ok = send(vid, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = '
-    .. tostring(tonumber(S.STOP_BACK_M) or 0))
+    .. tostring(tonumber(S.STOP_BACK_M) or 0) .. '\n' .. OB.REV_LOAD)
   if ok then
     guests[vid] = d
     sigHooked[vid] = true
@@ -2182,6 +3100,7 @@ function API.unequip(vid)
   guests[vid] = nil
   send(vid, SIG_UNHOOK)
   sigHooked[vid] = nil
+  send(vid, OB.REV_UNLOAD)
   if st.log then pcall(LOG.note, vid, 'guestOff', {}) end
   return true
 end
@@ -2210,15 +3129,121 @@ end
 M.api = API
 end
 
+-- (S.offFastRoads) the car rebuilt as another configuration of its model, the one of a random other traffic car; it
+-- keeps its id and its place in the game's traffic, and gets a new driver on the next tick (its Lua starts afresh)
+local robotSwapT = nil
+local function swapRobotVan(id, c)
+  local cv = rawget(_G, 'core_vehicles')
+  local obj = getObjectByID(id)
+  if not (cv and cv.replaceVehicle and obj and type(c.model) == 'string') then return false end
+  local keys = {}
+  for oid, oc in pairs(cars) do
+    if oid ~= id and oc.model == c.model then keys[#keys + 1] = oc.config end
+  end
+  local key = S.swapFor(keys, math.random, c.model == 'simple_traffic' and 'covet_base' or nil)
+  if not key then return false end
+  local ok = pcall(cv.replaceVehicle, c.model, { config = 'vehicles/' .. c.model .. '/' .. key .. '.pc' }, obj)
+  if not ok then return false end
+  if st.log then pcall(LOG.note, id, 'robotSwap', { from = c.config, to = key }) end
+  log('I', 'trafficDriverStyles', string.format('car %d: %s swapped for %s (no robot vans on fast roads)', id, tostring(c.config), key))
+  cars[id], patched[id] = nil, nil
+  return true
+end
+
+-- Headlights: a traffic car the game counts as lit (its flag headlights) with no switch-on still waiting goes dark
+-- only by a lost switch: the game queues "lights on" up to 4 s later and its onRefresh (insertTraffic, a respawn
+-- or teleport) clears that queue but not the flag, so the car drove dark all night (a mod car, Audi RS5, at night on
+-- the Vurnary road, 2026-12-12: lights_state 0, headlights true, nothing queued). Every LIGHTS_EVERY_S each such car
+-- is told to switch its lights on if they are off (its own vehicle Lua checks; nothing changes for one already lit).
+M.LIGHTS_EVERY_S = 4
+M.LIGHTS_CMD = 'if (electrics.values.lights_state or 0) == 0 and not _tdsLs0 then electrics.setLightsState(1) end'
+M.lightsAt = -1e9
+function M._lightsWatch(data)
+  if clock - M.lightsAt < M.LIGHTS_EVERY_S then return 0 end
+  M.lightsAt = clock
+  local n = 0
+  for id, tv in pairs(data or {}) do
+    if type(tv) == 'table' and tv.state == 'active' and tv.headlights == true
+      and not (type(tv.queuedFuncs) == 'table' and tv.queuedFuncs.headlights) and not HW.taken(id) then
+      if send(id, M.LIGHTS_CMD) then n = n + 1 end
+    end
+  end
+  return n
+end
+
+-- High beams flashed to be let by (the user, 2026-12-12): a car held behind a slower one in the inner lane of a road
+-- of two lanes or more its way flashes twice, slowly (FLASH_ON_S on, FLASH_OFF_S off), at most every FLASH_EVERY_S;
+-- calm drivers never. The car flashed at (one of ours, FLASH_BACK_M ahead in that lane) takes it as the player's flash:
+-- over to the outer lane when it can (the yield below).
+M.FLASH_ON_S, M.FLASH_OFF_S, M.FLASH_TIMES = 0.5, 0.5, 2
+M.FLASH_EVERY_S = 15
+M.FLASH_HELD_S = 3
+M.FLASH_GAP_M = 45
+M.FLASH_MIN_MS = 8
+M.FLASH_ON = 'if _tdsLs0 == nil then _tdsLs0 = electrics.values.lights_state or 0 end electrics.setLightsState(2)'
+M.FLASH_OFF = 'electrics.setLightsState(_tdsLs0 or 0)'
+M.FLASH_END = 'electrics.setLightsState(_tdsLs0 or 0) _tdsLs0 = nil'
+M.flashQ = {}
+M.flashCue = {}
+M.flashStats = { n = 0 }
+-- Pure: lane i the inner one its way (none further in: lower number in right-hand traffic)?
+function M._innerMost(f, i, leftHand)
+  local j = leftHand and i + 1 or i - 1
+  for _, k in ipairs(f.mine) do if k == j then return false end end
+  return #f.mine >= 2
+end
+-- Flash now? (c.flashHeld: since when it has been held so, kept on c) -> true
+function M._flashWant(c, f, idx, leftHand, lead, gap, myV, want, now)
+  local held = c.d.style ~= 'calm' and not c.pass and lead and gap and M._innerMost(f, idx, leftHand)
+    and gap <= M.FLASH_GAP_M and lead.v >= M.FLASH_MIN_MS and lead.v <= want - 3 and myV <= lead.v + 3
+  if not held then c.flashHeld = nil return false end
+  c.flashHeld = c.flashHeld or now
+  return now - c.flashHeld >= M.FLASH_HELD_S and now >= (c.flashNext or -1e9)
+end
+function M._flash(id, c, leadId)
+  c.flashNext = clock + M.FLASH_EVERY_S
+  local t = clock
+  for i = 1, M.FLASH_TIMES do
+    M.flashQ[#M.flashQ + 1] = { t = t, id = id, cmd = M.FLASH_ON }
+    t = t + M.FLASH_ON_S
+    M.flashQ[#M.flashQ + 1] = { t = t, id = id, cmd = i == M.FLASH_TIMES and M.FLASH_END or M.FLASH_OFF }
+    t = t + M.FLASH_OFF_S
+  end
+  if leadId then M.flashCue[leadId] = { at = clock, by = id } end
+  M.flashStats.n = M.flashStats.n + 1
+end
+function M._flashRun()
+  if #M.flashQ == 0 then return end
+  local keep = {}
+  for _, e in ipairs(M.flashQ) do
+    if e.t <= clock then send(e.id, e.cmd) else keep[#keep + 1] = e end
+  end
+  M.flashQ = keep
+end
+-- Pure: car `byId` behind in lane i within back m -> its entry in others, or nil
+function M._carBehind(f, others, i, byId, back)
+  local c = LN.center(f, i)
+  for _, o in ipairs(others) do
+    if o.id == byId and math.abs(o.lat - c) < f.w * 0.5 + LN.LANE_TOL_M and o.ahead < 0 and -o.ahead <= back then return o end
+  end
+  return nil
+end
+
 local function tick()
   local gt = rawget(_G, 'gameplay_traffic')
   if not (gt and gt.getTrafficData) then return end
   local data = gt.getTrafficData() or {}
+  hwLost.n = aiCount(data, be and be.getPlayerVehicleID and be:getPlayerVehicleID(0) or -1)
+  pcall(M._lightsWatch, data)
   pcall(earthOvertake, st.takeOverEarth and st.lanes)
   if earthSpeeding(st.takeOverEarth) then return end   -- (BeamNG.Earth puts its cars back to "legal" first)
   local okM, m = pcall(map.getMap)
   local nodes = okM and m and m.nodes or {}
   local player = be and be.getPlayerVehicleID and be:getPlayerVehicleID(0) or -1
+  local grip = st.weather and M.WN.grip() or 1
+  if st.log and math.abs(grip - M._grip) >= 0.05 then pcall(LOG.note, 0, 'grip', { g = math.floor(grip * 100 + 0.5) / 100 }) end
+  M._grip = grip
+  local iceSpots = M.WN.slippery(grip) and M.WN.spots() or nil
   local wf = weatherFactor()
   -- BeamNG.Earth's loaded ground (its box) and the player's speed, for the cars near its edge
   local ground = nil
@@ -2244,6 +3269,17 @@ local function tick()
     end
     objs = all
   end
+  -- (and hwTraffic's model cars: drawn only, out of map.objects; a pass ran into its oncoming ones, 2026-12-12)
+  if HW.on() then
+    local all = {}
+    for k, ob in pairs(objs) do all[k] = ob end
+    local pv0 = player >= 0 and getObjectByID(player) or nil
+    local okP0, pp0 = pcall(function() return pv0 and pv0:getPosition() end)
+    if okP0 and pp0 then
+      local okH, nh = pcall(HW.addModelCars, all, pp0.x, pp0.y)
+      if okH and nh and nh > 0 then objs = all end
+    end
+  end
   local okR, rules = pcall(map.getRoadRules)
   local leftHand = okR and type(rules) == 'table' and rules.rightHandDrive == true or false
   trafficLeft = leftHand
@@ -2256,12 +3292,23 @@ local function tick()
     local okP, pp = pcall(pveh.getPosition, pveh)
     if okP and pp then playerPos = pp end
   end
-  for id in pairs(cars) do
-    if not data[id] then cars[id] = nil end                          -- (gone)
+  for id, c in pairs(cars) do
+    if not data[id] then                                             -- (gone)
+      -- (over to hwTraffic, or parked by it: everything of this mod out of the car, hwcompat.lua)
+      if HW.taken(id) then handOver(id, c) end
+      cars[id] = nil
+    end
+  end
+  for id in pairs(leftAt) do
+    if not data[id] then leftAt[id] = nil end
   end
   for id, v in pairs(data) do
     if not isFree(id, v, player) then
-      if cars[id] then                                              -- (its role sets its own speed now)
+      if cars[id] and HW.taken(id) then                             -- (hwTraffic's now, still listed: hwcompat.lua)
+        handOver(id, cars[id])
+        cars[id] = nil
+      elseif cars[id] then                                          -- (its role sets its own speed now)
+        leftAt[id] = cars[id].respawn
         if cars[id].pass then send(id, 'ai.driveInLane("on")') end  -- (not left on the oncoming lane)
         signalOff(id, cars[id])
         if sigHooked[id] then send(id, SIG_UNHOOK) sigHooked[id] = nil end  -- (its role's own way with lights now)
@@ -2270,7 +3317,8 @@ local function tick()
     else
       local c = cars[id]
       if not c or c.respawn ~= v.respawnCount then                   -- (new, or respawned: a new driver)
-        local respawned = c ~= nil
+        local respawned = c ~= nil or (leftAt[id] ~= nil and leftAt[id] ~= v.respawnCount)
+        leftAt[id] = nil
         if c and c.pass then send(id, 'ai.driveInLane("on")') end
         if c then signalOff(id, c) end                              -- (no signal left on for the new driver)
         local okI, info, model, cfgKey = pcall(carInfo, id)
@@ -2306,18 +3354,49 @@ local function tick()
       local e = tr and tr.n1 ~= '' and edgeOf(nodes, tr.n1, tr.n2) or nil
       local limit = limitOf(e) or (tr and tonumber(tr.speedLimit))
       c.limit = limit
+      -- a robot delivery van on a fast road: another traffic car's configuration, out of sight (S.offFastRoads)
+      if st.noRobotVans ~= false and limit and limit * S.KMH >= S.NO_FAST_ROAD_KMH and S.offFastRoads(c.config)
+        and clock - (robotSwapT or -1e9) >= S.SWAP_EVERY_S then
+        local okS, seenNow = pcall(seenByCamera, id)
+        if okS and not seenNow then robotSwapT = clock; pcall(swapRobotVan, id, c) end
+      end
       local cmd
+      -- the grip: what the car's AI plans with (winterDrive.lua), how hard it drives, what it can brake with
+      local style = c.d.style
+      local mu = M.WN.plan(style, grip)
+      if mu and (not c.mu or math.abs(mu - c.mu) > 0.01 or clock - (c.muAt or -1e9) >= OB.REV_RESEND_S) then
+        if send(id, M.WN.command(mu)) then c.mu, c.muAt = mu, clock end
+      elseif not mu and c.mu then
+        send(id, M.WN.OFF)
+        c.mu = nil
+      end
+      local aggrBase = M.WN.aggression(style, c.d.aggression, grip)
+      local brakeA = M.WN.slippery(grip) and M.WN.accel(style, 9.81, grip) or nil
       -- a speed camera ahead (or being passed): the style's cap there, braked down to in time
       local camCap, camDist = nil, nil
       if st.cameras and tr and tr.pos and tr.dirVec then
         local dx, dy = tr.dirVec.x, tr.dirVec.y
         local dl = math.sqrt(dx * dx + dy * dy)
         if dl > 0.01 then
-          local cam, dist = CAM.ahead(CAM.near(), tr.pos.x, tr.pos.y, dx / dl, dy / dl, S.lookDist(v.speed) + 60)
+          local cam, dist = CAM.ahead(CAM.near(), tr.pos.x, tr.pos.y, dx / dl, dy / dl, S.lookDist(v.speed, brakeA) + 60)
           if cam then camCap, camDist = CAM.capAt(c.d.style, cam.ms, limit), dist end
         end
       end
       c.cam = camCap and camDist or nil
+      -- an icy or snowy spot in its way (Winter Road Grip's): down to its speed before it, held over it
+      local spotV = nil
+      if iceSpots and limit and tr and tr.pos and tr.dirVec then
+        local dx, dy = tr.dirVec.x, tr.dirVec.y
+        local dl = math.sqrt(dx * dx + dy * dy)
+        if dl > 0.01 then
+          local f, d = M.WN.spotAhead(iceSpots, tr.pos.x, tr.pos.y, tr.pos.z, dx / dl, dy / dl, S.lookDist(v.speed, brakeA))
+          if f then
+            local at = math.max(M.WN.SPOT_MIN_MS, limit * wf * f)
+            spotV = math.sqrt(at * at + 2 * brakeA * 0.6 * math.max(0, d - 10))      -- (gently: under its full braking)
+          end
+        end
+      end
+      c.spotCap = spotV
       -- a seen car near BeamNG.Earth's ground edge, heading out: slower than the player, so it is not taken away
       local edgeV = nil
       if st.noPopOut and ground and tr and tr.pos and tr.dirVec then
@@ -2332,6 +3411,7 @@ local function tick()
         end
       end
       c.edgeCap = edgeV
+      if spotV then edgeV = math.min(edgeV or math.huge, spotV) end
       -- lanes: keeping to its side, passing (every second; every half second during a pass)
       if (st.lanes or st.overtake or c.pass) and tr and tr.pos and clock >= (c.laneAt or 0) then
         c.laneAt = clock + ((c.pass or c.moving) and 0.45 or 0.95)
@@ -2359,14 +3439,22 @@ local function tick()
       -- role put "legal" back after the reset, and a reckless Phaeton passed at the road's 70 km/h a car doing 83, 6 s
       -- without gaining a metre, in game 2026-12-01 00:05)
       local resend = c.pass ~= nil or (c.resendUntil ~= nil and clock < c.resendUntil)
-      if c.d.style == 'reckless' then
-        local cap = camCap and S.brakeCap('reckless', math.huge, camCap, math.max(0, camDist)) or nil
+      if M.passSpeed(c, limit, edgeV) then
+        -- (out on the oncoming lane: the pass speed itself, "set", and harder; M.passSpeed)
+        c.cap = M.passSpeed(c, limit, edgeV)
+        if resend or c.sentMode ~= 'set' or not c.sent or math.abs(c.cap - c.sent) >= MIN_CHANGE or clock - c.at >= RESEND_S then
+          c.sentAggr = LN.pushAggr(aggrBase)
+          cmd = string.format('ai.setSpeedMode("set") ai.setSpeed(%.2f) ai.setAggression(%.3f)', c.cap, c.sentAggr)
+          c.sentMode, c.sent = 'set', c.cap
+        end
+      elseif c.d.style == 'reckless' then
+        local cap = camCap and S.brakeCap('reckless', math.huge, camCap, math.max(0, camDist), brakeA) or nil
         if cap and cap >= 70 then cap = nil end
         if edgeV then cap = math.min(cap or math.huge, edgeV) end
         c.cap = cap
         -- (pushed from behind, laneControl: harder, LN.pushAggr; its caps kept)
-        local aggr = (c.pushUntil and clock < c.pushUntil) and LN.pushAggr(c.d.aggression) or c.d.aggression
-        local aggrNew = math.abs(aggr - (c.sentAggr or c.d.aggression)) > 0.005
+        local aggr = (c.pushUntil and clock < c.pushUntil) and LN.pushAggr(aggrBase) or aggrBase
+        local aggrNew = math.abs(aggr - (c.sentAggr or aggrBase)) > 0.005
         if cap then
           if resend or aggrNew or c.sentMode ~= 'limit' or not c.sent or math.abs(cap - c.sent) >= MIN_CHANGE or clock - c.at >= RESEND_S then
             cmd = string.format('ai.setSpeedMode("limit") ai.setSpeed(%.2f) ai.setAggression(%.3f)', cap, aggr)
@@ -2379,10 +3467,10 @@ local function tick()
       else
         local cap = S.cap(c.d, limit, wf)
         if cap and st.lookahead and tr and tr.n1 ~= '' and tr.pos then
-          local ahead, at = lowestAhead(nodes, c.d, tr.pos, tr.n1, tr.n2, S.lookDist(v.speed), wf)
-          cap = S.brakeCap(c.d.style, cap, ahead, at or 0)
+          local ahead, at = lowestAhead(nodes, c.d, tr.pos, tr.n1, tr.n2, S.lookDist(v.speed, brakeA), wf)
+          cap = S.brakeCap(c.d.style, cap, ahead, at or 0, brakeA)
         end
-        if cap and camCap then cap = S.brakeCap(c.d.style, cap, camCap, math.max(0, camDist)) end
+        if cap and camCap then cap = S.brakeCap(c.d.style, cap, camCap, math.max(0, camDist), brakeA) end
         if cap and adj then cap = math.max(4, cap + adj) end
         -- (passing: faster than the car passed, LN.passCap; not while going back in)
         if cap and c.pass and (c.pass.stage == 'setup' or c.pass.stage == 'out') and c.pass.qV then cap = LN.passCap(cap, c.pass.qV, limit) end
@@ -2390,19 +3478,39 @@ local function tick()
         c.cap = cap
         if cap and (resend or c.sentMode ~= 'limit' or not c.sent or math.abs(cap - c.sent) >= MIN_CHANGE
             or clock - c.at >= RESEND_S) then
-          cmd = string.format('ai.setSpeedMode("limit") ai.setSpeed(%.2f) ai.setAggression(%.3f)', cap, c.d.aggression)
+          cmd = string.format('ai.setSpeedMode("limit") ai.setSpeed(%.2f) ai.setAggression(%.3f)', cap, aggrBase)
           c.sentMode, c.sent = 'limit', cap
+        elseif not cap and c.sentMode == 'set' then
+          -- (no cap of its own after a pass at "set": the road's limit again, not the pass speed for good)
+          cmd = string.format('ai.setSpeedMode("legal") ai.setAggression(%.3f)', aggrBase)
+          c.sentMode, c.sent = 'legal', nil
         end
       end
       if cmd then cmd = cmd .. S.WAIT_CMD end
+      if cmd and (not c.revAt or clock - c.revAt >= OB.REV_RESEND_S) then cmd = cmd .. OB.REV_LOAD c.revAt = clock end
       if cmd and send(id, cmd) then c.at = clock end
     end
   end
+  local okI, errI = pcall(insuranceTick, data)
+  local okB, errB = pcall(blockTick, data)
+  if not okB then log('E', 'trafficDriverStyles', 'blockers: ' .. tostring(errB)) end
+  local okR, errR = pcall(revTick)
+  if not okR then log('E', 'trafficDriverStyles', 'backing up: ' .. tostring(errR)) end
+  if not okI then log('E', 'trafficDriverStyles', 'insurance: ' .. tostring(errI)) end
   if st.obstacles then
+    local clk = os.clockhp or os.clock     -- (os.clock counts every thread of the game: clockhp is wall time)
+    local t0 = clk()
     local okO, errO = pcall(obstacleScan, data, nodes, playerPos, objs)
     if not okO then log('E', 'trafficDriverStyles', 'obstacles: ' .. tostring(errO)) end
+    local t1 = clk()
     local okS, errS = pcall(staleScan, playerPos)
     if not okS then log('E', 'trafficDriverStyles', 'stale trees: ' .. tostring(errS)) end
+    local okF, errF = pcall(faceoffScan, data)
+    if not okF then log('E', 'trafficDriverStyles', 'face-offs: ' .. tostring(errF)) end
+    -- what it costs (M.obstacleCost: ms per tick, the scan alone and all three; max)
+    local oc, all, scan = M.obstacleCost, (clk() - t0) * 1000, (t1 - t0) * 1000
+    oc.n, oc.ms, oc.scanMs = oc.n + 1, oc.ms + all, oc.scanMs + scan
+    if all > oc.max then oc.max = all end
   elseif stale.wrapper then
     pcall(staleRestore)
   end
@@ -2411,9 +3519,11 @@ end
 ------------------------------------------------------------------------------------------------------------------------
 -- Labels and the window
 
+local drawLabels
+do  -- (a block: the main chunk is at Lua's 200 locals)
 local COLORS = { calm = { 0.45, 0.85, 1 }, normal = { 0.6, 1, 0.5 }, reckless = { 1, 0.4, 0.3 } }
 
-local function drawLabels()
+function drawLabels()
   local gt = rawget(_G, 'gameplay_traffic')
   if not (gt and gt.getTrafficData and debugDrawer) then return end
   local data = gt.getTrafficData() or {}
@@ -2441,6 +3551,7 @@ local function drawLabels()
         ColorI(0, 0, 0, 170))
     end
   end
+end
 end
 
 local ptr = nil
@@ -2491,6 +3602,14 @@ local function drawWindow()
     end
     if st.modCars then
       if im.SliderInt('Mod cars at most##tds_modn', p.modCarsMax, 1, 8) then st.modCarsMax, changed = p.modCarsMax[0], true end
+      if modCars.most and modCars.most < st.modCarsMax then
+        im.TextDisabled(string.format('  BeamNG.Earth adaptive traffic: %d now', modCars.most))
+      end
+      local hw = HW.summary()
+      if hw and hw.on then
+        im.TextDisabled(string.format('  hwTraffic: game cars %s of %s, %d parked by it%s', tostring(hw.active or '?'),
+          tostring(hw.target or '?'), hw.parked or 0, HW.room() and '' or ' (no new mod car until there is room)'))
+      end
       if st.modCarsBad and next(st.modCarsBad) then
         local bad = {}
         for model in pairs(st.modCarsBad) do bad[#bad + 1] = model end
@@ -2508,7 +3627,7 @@ local function drawWindow()
     if im.Button('New drivers for every car##tds_new') then cars = {} end
     im.Separator()
     if im.Checkbox('Slow down before a lower limit ahead##tds_la', p.lookahead) then st.lookahead, changed = p.lookahead[0], true end
-    if im.Checkbox('Slower in rain and snow (BeamNG.Earth)##tds_w', p.weather) then st.weather, changed = p.weather[0], true end
+    if im.Checkbox('Drive by the weather and the road\'s grip (BeamNG.Earth)##tds_w', p.weather) then st.weather, changed = p.weather[0], true end
     if im.Checkbox('Switch BeamNG.Earth\'s own speeding off##tds_e', p.earth) then
       st.takeOverEarth, changed = p.earth[0], true
       if not st.takeOverEarth then earthSpeeding(false) pcall(earthOvertake, false) end
@@ -2634,16 +3753,69 @@ local function warnPlayer()
 end
 
 -- A car's report that the yellow-light wrapper went in (sighook.lua).
+do  -- (a block: the main chunk is at Lua's 200 locals)
 local sigHooks = { ok = 0, failed = 0 }
 function M.onSigHook(id, ok)
   if ok then sigHooks.ok = sigHooks.ok + 1 else sigHooks.failed = sigHooks.failed + 1 end
   if st.log then pcall(LOG.note, id, 'sigHook', { ok = ok == true }) end
 end
 function M.getSigHooks() return sigHooks end
+end
+
+-- A car's route lane change held while the target lane was taken (in the car: turnLanes.lua guardLaneChange)
+M._laneHolds = { n = 0, player = 0 }   -- (a field: the chunk is at its 200 locals)
+function M.onLaneHold(id, by, side, along, closing, what)
+  local laneHolds = M._laneHolds
+  laneHolds.n = laneHolds.n + 1
+  local pv = be and be.getPlayerVehicle and be:getPlayerVehicle(0)
+  local isPlayer = pv and pv:getId() == by or false
+  if isPlayer then laneHolds.player = laneHolds.player + 1 end
+  if st.log then
+    pcall(LOG.note, id, what and 'laneReplan' or 'laneHold', { by = by, player = isPlayer or nil, side = side, along = along,
+      closing = closing, did = what })
+  end
+end
+function M.getLaneHolds() return M._laneHolds end
+
+-- A car's route with a U-turn off a fast road, planned again (in the car: turnLanes.lua avoidUturn)
+M._uturns = { n = 0, replans = 0 }
+-- A mod car sent off one of hwTraffic's highways goes behind the camera, not ahead. The game's forceTeleport puts a
+-- car 100-500 m ahead of the camera by default: on a highway that is the player's own road, and a mod car starts from
+-- standing (no launch, MC.NO_LAUNCH): 2026-12-11, AH7 Uzbekistan, an SLS AMG set down 190 m ahead in his lane crawled
+-- at 20-40 km/h for 10 s, a Mini overtaking him at 112 km/h braked for it and moved over 9 m in front of him.
+function M._sendBehind(gt, id)
+  local tp = (gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport
+  local cam = rawget(_G, 'core_camera')
+  local okP, pos = pcall(function() return cam and cam.getPosition() end)
+  local okF, fwd = pcall(function() return cam and cam.getForward() end)
+  if okP and okF and pos and fwd then return tp(id, pos, vec3(-fwd.x, -fwd.y, -fwd.z)) end
+  return tp(id)
+end
+
+function M.onUturnAhead(id, dist, deg, lim, replanned)
+  M._uturns.n = M._uturns.n + 1
+  if replanned then M._uturns.replans = M._uturns.replans + 1 end
+  if st.log then pcall(LOG.note, id, 'uturnAhead', { dist = dist, deg = deg, limKmh = math.floor((lim or 0) * 3.6), replan = replanned }) end
+end
+
+-- A car's gearbox put back into arcade or its worn synchros mended (in the car: launchGear.lua watch)
+do  -- (a block: the main chunk is at Lua's 200 locals)
+local gearFixes = { arcade = 0, mend = 0 }
+function M.onGearbox(id, what, a, b)
+  if what == 'arcade' then gearFixes.arcade = gearFixes.arcade + 1
+    if st.log then pcall(LOG.note, id, 'toArcade', { was = a }) end
+  elseif what == 'mend' then gearFixes.mend = gearFixes.mend + (tonumber(a) or 1)
+    if st.log then pcall(LOG.note, id, 'synchroMend', { gears = a, gear = b }) end
+  end
+end
+function M.getGearFixes() return gearFixes end
+end
 
 -- Each reading of the camera files completed: in the game's log and ours.
+local noteCameras
+do  -- (a block: the main chunk is at Lua's 200 locals)
 local camReads = 0
-local function noteCameras()
+function noteCameras()
   local cs = CAM.stats
   if cs.reads > camReads then
     camReads = cs.reads
@@ -2651,6 +3823,7 @@ local function noteCameras()
       cs.skipped, cs.lastSkip and (' (last: ' .. cs.lastSkip .. ')') or ''))
     if st.log then pcall(LOG.note, 0, 'cameras', { n = cs.bundled, files = cs.files, skipped = cs.skipped, lastSkip = cs.lastSkip }) end
   end
+end
 end
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -2660,6 +3833,7 @@ end
 
 local hud = { num = nil, cam = nil, at = -1e9, lostAt = nil, mph = false, style = 'vienna', country = nil }
 local camStatAt = nil
+local hwWas = nil             -- (hwTraffic on, last seen: hwcompat.lua)
 local HUD_R = 44
 
 local function hudUpdate()
@@ -2778,7 +3952,12 @@ local function modCarList()
   local cv = rawget(_G, 'core_vehicles')
   if not (cv and cv.getModelList and cv.getModel) then return {} end
   local ok, ml = pcall(cv.getModelList)
-  modCars.list = MC.candidates(ok and type(ml) == 'table' and ml.models or {}, cv.getModel)
+  -- (a model with no jbeam of its own: only the player's saved configurations left of a removed mod)
+  local hasFiles = rawget(_G, 'FS') and function(key)
+    local f = FS:findFiles('/vehicles/' .. key .. '/', '*.jbeam', -1, false, false)
+    return type(f) == 'table' and #f > 0
+  end or nil
+  modCars.list = MC.candidates(ok and type(ml) == 'table' and ml.models or {}, cv.getModel, hasFiles)
   log('I', 'trafficDriverStyles', string.format('mod cars: %d configurations to draw from', #modCars.list))
   return modCars.list
 end
@@ -2820,6 +3999,33 @@ local function modCarsUpdate()
     else
       n = n + 1
       have[m.model or ''] = true
+      -- (parked by hwTraffic, switched off, to be handed back by it: left alone, its slot kept, hwcompat.lua)
+      local taken = HW.taken(id)
+      if taken then
+        if not m.hwParked and st.log then pcall(LOG.note, id, 'modCarParked', { model = m.model, up = m.checkAt ~= nil }) end
+        m.hwParked, m.checkAt, m.stillSince, m.hiddenSince = true, nil, nil, nil
+      else
+        m.hwParked = nil
+      end
+      -- (on one of hwTraffic's highways and nobody sees it: sent elsewhere before it parks it, switched off, there)
+      if not taken and not m.checkAt then
+        local okH, onHw = pcall(function()
+          local p, d = obj:getPosition(), obj:getDirectionVector()
+          return p and d and HW.onItsHighway(p.x, p.y, d.x, d.y)
+        end)
+        if okH and onHw then
+          if (m.hwMoves or 0) < MC.HW_MOVES and clock >= (m.hwMoveAt or 0) then
+            local okS, seen = pcall(seenByCamera, id)
+            if not (okS and seen) then
+              m.hwMoves, m.hwMoveAt = (m.hwMoves or 0) + 1, clock + MC.HW_MOVE_S
+              pcall(M._sendBehind, gt, id)
+              if st.log then pcall(LOG.note, id, 'modCarOffHw', { model = m.model, n = m.hwMoves }) end
+            end
+          end
+        else
+          m.hwMoves = nil
+        end
+      end
       -- faded out (invisible) and not taken away: sent elsewhere, and if that does not happen, made visible again
       local td = gt.getTrafficData and gt.getTrafficData()[id]
       if type(td) == 'table' and td.state == 'queued' then
@@ -2848,15 +4054,21 @@ local function modCarsUpdate()
       end
       if still then
         m.stillSince = m.stillSince or clock
-        if clock - m.stillSince >= MC.STUCK_S then
+        if clock - m.stillSince >= M._stuckAfter(id) then
           m.stillSince = nil
           pcall((gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport, id)
           if st.log then pcall(LOG.note, id, 'modCarStuck', { model = m.model }) end
+          -- (stuck with a broken car's damage: counted as a crash at spawn, M._modCarCrashed)
+          local mo = map and map.objects and map.objects[id]
+          local hitAt = modCars.hit and modCars.hit[id]
+          if MC.brokenStuck(mo and mo.damage) and not (hitAt and clock - hitAt < MC.HIT_KEEP_S) then
+            pcall(M._modCarCrashed, id, m.model, 'stuck broken')
+          end
         end
       else
         m.stillSince = nil
       end
-      if m.checkAt and clock >= m.checkAt then        -- still up in the air: no spot found for it
+      if m.checkAt and clock >= m.checkAt and not taken then        -- still up in the air: no spot found for it
         local p = obj:getPosition()
         if ref and p and p.z > ref.z + MC.UP_M then
           m.tries = m.tries + 1
@@ -2875,8 +4087,30 @@ local function modCarsUpdate()
     if n <= st.modCarsMax then break end
     dropModCar(id, 'fewer') n = n - 1
   end
+  -- (BeamNG.Earth's adaptive traffic: the same share of the most, MC.adaptiveMax; one fewer at a time, an unseen one)
+  local most = st.modCarsMax
+  local status = MC.adaptiveStatus()
+  if status then
+    local numGame = gt.getNumOfTraffic and tonumber(gt.getNumOfTraffic()) or nil
+    if numGame then numGame = math.max(0, numGame - n) end
+    most = MC.adaptiveMax(st.modCarsMax, status, numGame)
+  end
+  modCars.most = most
+  if n > most then
+    for id, m in pairs(modCars.ids) do
+      local okS, seen = pcall(seenByCamera, id)
+      if not m.hwParked and okS and not seen then
+        if st.log then pcall(LOG.note, id, 'modCarAdaptive', { most = most, n = n, applied = status and status.applied,
+          base = status and status.base ~= math.huge and status.base or nil }) end
+        dropModCar(id, 'adaptive') n = n - 1
+        break
+      end
+    end
+  end
   if modCars.spawning and clock - modCars.spawning.at > 60 then modCars.spawning = nil end
-  if n >= st.modCarsMax or modCars.spawning then return end
+  if n >= most or modCars.spawning then return end
+  -- (hwTraffic's budget for the game's cars full: a new one would only be parked by it, hwcompat.lua)
+  if not HW.room() then return end
   modCars.nextAt = modCars.nextAt or clock + MC.FIRST_S
   if clock < modCars.nextAt then return end
   modCars.nextAt = clock + MC.EVERY_S
@@ -2937,10 +4171,83 @@ local function paused(dtSim)
 end
 M._paused = paused     -- (tests)
 
+-- BeamNG.Earth's traffic lights keep their cycle. Earth applies its road graph again every few seconds while the
+-- player drives (each map.reset: 143 times in 27 min, 2026-12-12) and makes its lights anew each time
+-- (core_trafficSignals.setupSignals), and the game starts every sequence over from its first step: an approach of the
+-- first phase stood green nearly always, one of the second red nearly always, and a light that got through its
+-- yellow and red went green again at the next apply (the player, P-176 / Mari El). After each reset
+-- (onTrafficSignalsReset) every Earth junction (sequence 'bne_<node>') is set to where its cycle is on a clock of
+-- its own: the game's simulated time plus an offset by its name, so it carries on across applies, and neighbouring
+-- junctions do not all turn together. -> number of sequences set
+M.sigClock = 0
+M.sigStats = { resets = 0, set = 0 }
+function M._sigOffset(name, dur)
+  local h = 5381
+  for i = 1, #name do h = (h * 33 + name:byte(i)) % 2147483647 end
+  return (h % 100000) / 100000 * dur
+end
+function M._sigStepAt(times, p)
+  local k = nil
+  for i, t in ipairs(times) do if t <= p then k = i else break end end
+  return k
+end
+-- Where junction `name` is in its cycle now (s from its start), timeline `times` of `dur` s. One seen before carries on
+-- from where it was set last (that cycle run on since): the same step, as long into it (cut to the step's length now).
+-- The cycle's length can change between applies (Earth times it by the fastest road at the junction in the clipped
+-- graph): placed by a clock and the new length alone, a red light jumped to green (the player, 2026-12-12).
+M._sigRec = {}
+function M._sigPlace(name, dur, times)
+  local rec = M._sigRec[name]
+  local p
+  if rec and rec.dur > 0 then
+    local q = (rec.p + (M.sigClock - rec.at)) % rec.dur
+    local k = M._sigStepAt(rec.times, q)
+    if k and #rec.times == #times then
+      local into = q - rec.times[k]
+      local len = (times[k + 1] or dur) - times[k]
+      p = times[k] + math.max(0, math.min(into, len - 0.05))
+    else
+      p = q % dur
+    end
+  else
+    p = (M.sigClock + M._sigOffset(name, dur)) % dur
+  end
+  local copy = {}
+  for i, t in ipairs(times) do copy[i] = t end
+  M._sigRec[name] = { at = M.sigClock, p = p, dur = dur, times = copy }
+  return p
+end
+function hookFns.onTrafficSignalsReset()
+  if not st.on then return 0 end
+  local ts = rawget(_G, 'core_trafficSignals')
+  local okL, seqs = pcall(function() return ts and ts.getSequences and ts.getSequences() end)
+  if not (okL and type(seqs) == 'table') then return 0 end
+  M.sigStats.resets = M.sigStats.resets + 1
+  local n = 0
+  for _, seq in ipairs(seqs) do
+    local name, dur, times = seq.name, tonumber(seq.totalDuration), seq.timelineTimes
+    if type(name) == 'string' and name:sub(1, 4) == 'bne_' and seq.active and not seq.ignoreTimer and dur
+      and dur > 1 and dur < 1e5 and type(times) == 'table' and times[1] and type(seq.setStep) == 'function' then
+      local p = M._sigPlace(name, dur, times)
+      local k = M._sigStepAt(times, p)
+      if k then
+        seq._deltaTime = p - times[k]    -- (the step's time already gone: its end comes that much sooner)
+        local ok = pcall(seq.setStep, seq, k)
+        seq._deltaTime = nil
+        if ok then n = n + 1 end
+      end
+    end
+  end
+  M.sigStats.set = M.sigStats.set + n
+  return n
+end
+
 local function update(dtReal, dtSim)
+  M.sigClock = M.sigClock + (dtSim or 0)
   local still = paused(dtSim)
   if not still then
     clock = clock + (dtReal or 0)
+    pcall(M._flashRun)
     pcall(cueUpdate)
     local okP, errP = pcall(pushCapUpdate)
     if not okP then log('E', 'trafficDriverStyles', 'push cap: ' .. tostring(errP)) end
@@ -2982,11 +4289,20 @@ local function update(dtReal, dtSim)
     pcall(LOG.note, 0, 'camStat', { data = CAM.stats.bundled, near = CAM.stats.cameras,
                                     ahead = hud.cam and math.floor(hud.cam) or nil, sign = hud.num })
   end
+  -- hwTraffic beside it (hwcompat.lua): in the log when it turns up, on or off
+  local hwOn = HW.on()
+  if hwOn ~= hwWas and rawget(_G, 'hwTraffic_main') then
+    hwWas = hwOn
+    log('I', 'trafficDriverStyles', 'hwTraffic ' .. (hwOn and 'on' or 'off') .. ': working beside it')
+    if st.log then pcall(LOG.note, 0, 'hwTraffic', HW.summary()) end
+  end
   pcall(earthTune, st.earthTuning)
   pcall(wrapTeleport, st.noPopOut)
   pcall(wrapStock, st.noPopOut)
   pcall(wrapPool, st.noPopOut)
-  pcall(wrapSpawnLane, st.on and st.lanes)
+  pcall(wrapSpawnLane, st.on)
+  pcall(M._wrapSafeSpawn, st.on)
+  pcall(wrapSeams, st.on)
   pcall(wrapMpLocal, st.mpLocalTraffic)
   if st.cameras then
     local okC, errC = pcall(CAM.update, dtReal, earthApi())
@@ -2998,6 +4314,8 @@ local function update(dtReal, dtSim)
       pcall(warnPlayer)
     end
   end
+  if st.on and not still then pcall(hwTrafficBack, dtReal) end
+  if st.on and st.log and not still then M._stopLineUpdate(dtReal) end
   if not st.on or still then
     if st.on and st.labels then pcall(drawLabels) end
     return
@@ -3016,18 +4334,73 @@ local function update(dtReal, dtSim)
 end
 
 function M.onTrafficStopped()
+  -- (hwTraffic holding cars it parked: it took them; the player switching the traffic off leaves a full list)
+  local hs = st.on and HW.on() and hwLost.n <= M.HW_LOST_MAX and HW.summary() or nil
+  local cooled = not hwLost.backAt or clock - hwLost.backAt > M.HW_BACK_COOL_S
+  if hs and (tonumber(hs.parked) or 0) > 0 and cooled then
+    hwLost.at, hwLost.offFor, hwLost.check = clock, 0, 0
+    if st.log then pcall(LOG.note, 0, 'trafficLost', { had = hwLost.n, hw = hs }) end
+  end
+  hwLost.n = 0
   pcall(removeModCars, 'traffic off')
   cars = {}
   pcall(wrapStock, false)     -- (the traffic's vehicles go: wrapped again on the next start)
 end
-function M.onClientEndMission() cars = {} modCars.ids, modCars.spawning, modCars.nextAt = {}, nil, nil end
+function M.onClientEndMission() cars = {} modCars.ids, modCars.spawning, modCars.nextAt = {}, nil, nil M.flashQ, M.flashCue, M._sigRec = {}, {}, {} end
 
 -- the logger's hooks
 function hookFns.onNavgraphReloaded()
   graphReloadAt = clock
   if st.log then pcall(LOG.onReload, trafficData()) end
 end
-function hookFns.onTrafficAction(id, name, data) if st.log then pcall(LOG.onTrafficAction, id, name, data) end end
+-- A witness does not stop in its lane. The stock traffic role pulls over and stops every car that saw another crash or
+-- two others collide ahead within 60 m (standard.lua: otherCrash / otherCollision, for up to 20-30 s), on a highway
+-- every lane at once; and pulling over to the side it ran into the posts and barriers there: a crash, more witnesses
+-- stopping (the user's game 2026-12-03: 32 of 34 pull-overs right after another car's crash, 7 of them ending in a
+-- crash of their own; "why did they all decide to stop", standing on the Southeast Chord). Such a pull-over is undone
+-- at once, its delayed lane change and stop point dropped; it drives on past, slowing for what is in its way as ever.
+-- A car hit itself, or in contact with one (no reason given), still stops.
+do  -- (a block: the main chunk is at Lua's 200 locals)
+local WITNESS_REASONS = { otherCrash = true, otherCollision = true }
+local function witnessGo(id, name, data)
+  if name ~= 'pullOver' or not st.on then return end
+  local args = type(data) == 'table' and data.data
+  local reason = type(args) == 'table' and args.reason
+  if not WITNESS_REASONS[reason] then return end
+  local gt = rawget(_G, 'gameplay_traffic')
+  local v = gt and gt.getTrafficData and gt.getTrafficData()[id]
+  if type(v) ~= 'table' or not v.isAi or type(v.role) ~= 'table' or not v.role.resetAction then return end
+  v.role:resetAction()
+  if type(v.queuedFuncs) == 'table' then v.queuedFuncs.laneChange, v.queuedFuncs.setStopPoint = nil, nil end
+  send(id, 'electrics.set_warn_signal(0)')
+  if st.log then pcall(LOG.note, id, 'witnessGo', { reason = reason, v = math.floor((tonumber(v.speed) or 0) * 36) / 10 }) end
+end
+
+function hookFns.onTrafficAction(id, name, data)
+  if st.log then pcall(LOG.onTrafficAction, id, name, data) end
+  -- an insurance exchange with another traffic car: let go INSURE_S on (obstacles.lua)
+  if name == 'askInsurance' and st.on then
+    local target = type(data) == 'table' and tonumber(data.targetId) or 0
+    local okP, pid = pcall(function() return be:getPlayerVehicleID(0) end)
+    if target ~= 0 and not (okP and pid == target) then insure[id] = clock + OB.INSURE_S end
+  end
+  -- on a fast road the stop after its own bump is let go too, the player's bump included
+  if st.on and (name == 'askInsurance' or name == 'pullOver') then
+    local args = type(data) == 'table' and data.data
+    local reason = type(args) == 'table' and args.reason
+    if name == 'askInsurance' or reason == 'selfCollision' then
+      local gtr = rawget(_G, 'gameplay_traffic')
+      local v = gtr and gtr.getTrafficData and gtr.getTrafficData()[id]
+      local lim = type(v) == 'table' and type(v.tracking) == 'table' and tonumber(v.tracking.speedLimit)
+      if lim and lim >= OB.FAST_STOP_MS and not (insure[id] and insure[id] <= clock + OB.FAST_STOP_S) then
+        insure[id], M._fastStop[id] = clock + OB.FAST_STOP_S, true
+      end
+    end
+  end
+  local ok, err = pcall(witnessGo, id, name, data)
+  if not ok then log('E', 'trafficDriverStyles', 'witness: ' .. tostring(err)) end
+end
+end
 function hookFns.onTrafficVehicleCrashed(id, data)
   if st.log then
     pcall(LOG.onCrash, id, data)
@@ -3035,19 +4408,38 @@ function hookFns.onTrafficVehicleCrashed(id, data)
   end
   -- (a mod car "crashing" standing right after its spawn: twice, its model left out for good, MC.SPAWN_CRASH_*)
   local c = cars[id]
+  if modCars.ids[id] and c and clock - (c.bornAt or -1e9) <= MC.SPAWN_CRASH_S then
+    modCars.bump = modCars.bump or {}
+    modCars.bump[id] = clock                -- (a bump right after its spawn or respawn: M._stuckAfter)
+  end
   if modCars.ids[id] and c and c.model and MC.spawnCrash(data and data.speed, clock - (c.bornAt or -1e9)) then
-    modCars.spawnCrashes = modCars.spawnCrashes or {}
-    local n = (modCars.spawnCrashes[c.model] or 0) + 1
-    modCars.spawnCrashes[c.model] = n
-    if st.log then pcall(LOG.note, id, 'modCarSpawnCrash', { model = c.model, n = n }) end
-    if n >= MC.BAD_AFTER then
-      st.modCarsBad = st.modCarsBad or {}
-      st.modCarsBad[c.model] = true
-      pcall(saveSettings)
-      if st.log then pcall(LOG.note, id, 'modCarBad', { model = c.model }) end
-      log('W', 'trafficDriverStyles', 'mod car left out of the traffic (crashes at every spawn): ' .. tostring(c.model))
-      dropModCar(id, 'crashes at spawn')
-    end
+    M._modCarCrashed(id, c.model, 'spawn')
+  elseif modCars.ids[id] then
+    modCars.hit = modCars.hit or {}
+    modCars.hit[id] = clock                 -- (a real crash: its damage is that, not a broken build)
+  end
+end
+-- How long a mod car stands still before it is taken away: MC.STUCK_S, MC.BUMP_STUCK_S after a bump right after its
+-- (re)spawn. An SLS put back on the road at 54 km/h hit something 0.3 s on (1,536 damage), the stock traffic took it for
+-- a crash and it stood in its lane 15 s, the cars behind it with it, until the stuck check took it (in game 2026-12-13).
+function M._stuckAfter(id)
+  local b = modCars.bump and modCars.bump[id]
+  if b and clock - b < MC.BUMP_KEEP_S then return MC.BUMP_STUCK_S end
+  return MC.STUCK_S
+end
+-- A mod car's model "crashed" at its spawn (or stuck broken, MC.brokenStuck): BAD_AFTER times, left out for good.
+function M._modCarCrashed(id, model, why)
+  modCars.spawnCrashes = modCars.spawnCrashes or {}
+  local n = (modCars.spawnCrashes[model] or 0) + 1
+  modCars.spawnCrashes[model] = n
+  if st.log then pcall(LOG.note, id, 'modCarSpawnCrash', { model = model, n = n, why = why }) end
+  if n >= MC.BAD_AFTER then
+    st.modCarsBad = st.modCarsBad or {}
+    st.modCarsBad[model] = true
+    pcall(saveSettings)
+    if st.log then pcall(LOG.note, id, 'modCarBad', { model = model }) end
+    log('W', 'trafficDriverStyles', 'mod car left out of the traffic (crashes at every spawn): ' .. tostring(model))
+    dropModCar(id, 'crashes at spawn')
   end
 end
 function hookFns.onAiReport(id, tag, s) pcall(LOG.onAi, id, tag, s) end
@@ -3071,6 +4463,8 @@ function restoreAll(why)
   pcall(wrapStock, false)
   pcall(wrapPool, false)
   pcall(wrapSpawnLane, false)
+  pcall(M._wrapSafeSpawn, false)
+  pcall(wrapSeams, false)
   pcall(wrapMpLocal, false)
   LOG.ON = false
   pcall(LOG.stop)
@@ -3080,7 +4474,9 @@ M._restoreAll = function(why) return restoreAll(why) end     -- (tests)
 M._sigHooked = function() return sigHooked end               -- (tests)
 
 -- The per-frame hook and the game events only while on (as airtraffic.lua): off, the extension costs nothing a frame.
-local HOOKS = { 'onUpdate', 'onNavgraphReloaded', 'onTrafficAction', 'onTrafficVehicleCrashed', 'onAiReport' }
+do  -- (a block: the main chunk is at Lua's 200 locals)
+local HOOKS = { 'onUpdate', 'onNavgraphReloaded', 'onTrafficAction', 'onTrafficVehicleCrashed', 'onAiReport',
+  'onTrafficSignalsReset' }
 function refreshHooks()
   local want = st.on == true
   if want == hooked then return end
@@ -3090,6 +4486,7 @@ function refreshHooks()
   if ext and type(ext.hookUpdate) == 'function' then
     for _, name in ipairs(HOOKS) do pcall(ext.hookUpdate, name) end
   end
+end
 end
 M._hooked = function() return hooked end
 

@@ -94,5 +94,37 @@ check('in path: a hit beyond the end of its road (straight on past a bend), not'
 check('in path: 1.5 m off its line (turned a little toward it), yes', O.inPath(80, 3.25, 50, 1.75, 1, 0,
   { { 0, 0, 200, 0, 5.25 } }) == true)
 
+-- a respawn onto a bridge whose AI graph runs under its deck: put on the deck's top
+check('deck lift: the graph 4 m under the deck, nothing under it (it would fall): onto the top',
+  O.deckLift(161.9, 167.26, nil, 149.7) == 167.26 + O.LIFT_PAD_M)
+check('deck lift: on a lower piece inside the bridge, 4.3 m under the top: onto the top',
+  O.deckLift(165.69, 169.33, 165.0, 150) == 169.33 + O.LIFT_PAD_M)
+check('deck lift: a road of its own under a bridge (resting on it, 6 m to the top): kept', O.deckLift(150.2, 156.4, 150.0, 150) == nil)
+check('deck lift: on its road, nothing over it: kept', O.deckLift(150.2, 150.0, 150.0, 150) == nil)
+check('deck lift: a tunnel (the ground over the top): kept', O.deckLift(150, 154, nil, 170) == nil)
+check('deck lift: a bridge arched over its straight graph edge, 0.67 m under the deck: onto it',
+  math.abs((O.deckLift(142.44, 143.11, nil, 130) or 0) - 143.41) < 1e-9)
+check('deck lift: 0.2 m (an ordinary road own unevenness): kept', O.deckLift(150, 150.2, nil, 149) == nil)
+check('deck lift: nothing found: kept', O.deckLift(150, nil, nil, nil) == nil)
+check('deck lift: a top past LIFT_UP_M: kept', O.deckLift(150, 150 + O.LIFT_UP_M + 1, nil, 100) == nil)
+
+-- face-offs
+check('faceOff: nose to nose 6 m apart, 1.8 m across', O.faceOff(0, 0, 0, 1, 1.8, 6, 0, -1))
+check('faceOff: the same, slightly turned (168 deg)', O.faceOff(727, 604.5, 0.07, 1, 725.3, 610.6, 0.2, -0.98))
+check('faceOff: side by side in opposite lanes (3.5 m across): no', not O.faceOff(0, 0, 0, 1, 3.5, 6, 0, -1))
+check('faceOff: back to back: no', not O.faceOff(0, 0, 0, -1, 1, 6, 0, 1))
+check('faceOff: same way (a queue): no', not O.faceOff(0, 0, 0, 1, 0, 6, 0, 1))
+check('faceOff: too far apart: no', not O.faceOff(0, 0, 0, 1, 0, 20, 0, -1))
+
+-- queuedBehind: the cars that have the car in front of them on their way
+do
+  local list = { { x = 392, y = 0, dx = 1, dy = 0 }, { x = 384, y = 1, dx = 0.99, dy = 0.1 }, { x = 400, y = 0, dx = 1, dy = 0 },
+    { x = 410, y = 0, dx = 1, dy = 0 }, { x = 395, y = 6, dx = 1, dy = 0 }, { x = 390, y = 0, dx = -1, dy = 0 },
+    { x = 360, y = 0, dx = 1, dy = 0 } }
+  check('queuedBehind: two with it ahead on their way (not itself, past it, beside, facing away, 40 m back)',
+    O.queuedBehind(400, 0, list) == 2, O.queuedBehind(400, 0, list))
+  check('queuedBehind: a car across the road counts the queue behind it all the same', O.queuedBehind(400, 0.5, list) == 2)
+end
+
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)
