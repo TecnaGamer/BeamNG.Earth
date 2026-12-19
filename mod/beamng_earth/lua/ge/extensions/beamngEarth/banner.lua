@@ -23,6 +23,8 @@
 -- viewport width changed. Hidden in the pause menu and the big map (core passes credits.hiddenByUi()).
 -- An error in the imgui calls turns the banner off (logged once) instead of failing every frame.
 
+local i18n = require('beamngEarth/i18n')
+local loadprogress = require('beamngEarth/loadprogress')
 local M = {}
 
 M.STARTING_S = 6          -- s after the mod loaded before "starting" becomes "not running"
@@ -88,10 +90,12 @@ function M.degradedText(detail)
   end
   local lines = {}
   if #data > 0 then
-    lines[#lines + 1] = 'Server OK, some internet data sources not answering: ' .. table.concat(data, '; ')
+    local detail = table.concat(data, '; ')
+    lines[#lines + 1] = i18n.t('hud.banner.degraded', { detail = detail }, 'Server OK, some internet data sources not answering: ' .. detail)
   end
   if #other > 0 then
-    lines[#lines + 1] = (#data > 0 and '' or 'Server OK, but ') .. table.concat(other, '; ')
+    local detail = table.concat(other, '; ')
+    lines[#lines + 1] = #data > 0 and detail or i18n.t('hud.banner.degradedLocal', { detail = detail }, 'Server OK, but ' .. detail)
   end
   if #lines == 0 then return 'Server OK, some internet data sources not answering' end
   return table.concat(lines, '\n')
@@ -102,12 +106,32 @@ local EDGE_TEXT = {
   hold = 'Paused at the edge of the loaded ground until the BeamNG.Earth server %s (resume to drive back)',
 }
 
+local deckKeys = {
+  slow = 'hud.banner.bridgeSlow',
+  wait = 'hud.banner.bridgeWait',
+  hold = 'hud.banner.bridgeHold',
+}
+local function deckLine(mode, fallback)
+  return i18n.t(deckKeys[mode], nil, fallback)
+end
+
+local function edgeLine(mode, why, fallback)
+  local key
+  if mode == 'warn' then
+    key = why == 'is back' and 'hud.banner.edgeWarn' or 'hud.banner.edgeWarnStuck'
+  else
+    key = why == 'is back' and 'hud.banner.edgeHold' or 'hud.banner.edgeHoldStuck'
+  end
+  return i18n.t(key, nil, string.format(fallback, why))
+end
+
 -- The state for a set of inputs (pure):
 --   info.net         'connected' | 'connecting' | 'disconnected'
 --   info.session     the server's hello arrived (a session id)
 --   info.everConnected, info.attempts (net.lua)
 --   info.note, info.noteDetail  (noteOf of the server's last status)
---   info.download    nil | the downloads in flight ('downloading 14 files · 1.1 MB/s', loadprogress.downloadText)
+--   info.downloadNet nil | the raw download counters from load_progress
+--   info.download    nil | an already formatted download line, if supplied
 --   info.edge        nil | 'warn' | 'hold' (edgeguard) while the server does not answer (core: not serverHealthy(true)),
 --                    info.stuck: connected, it does not answer terrain requests (rather than: no server)
 --   info.building    nil | 'warn' | 'hold' (edgeguard) while the server answers and the next block is late
@@ -122,23 +146,21 @@ function M.compute(info, t)
   elseif info.net ~= 'connected' then
     if not info.everConnected then
       if (t or 0) < M.STARTING_S then
-        id, level, text = 'starting', 'info', 'BeamNG.Earth: looking for the BeamNG.Earth server on this PC (127.0.0.1:' .. tostring(info.port or 47613) .. ') ...'
+        id, level, text = 'starting', 'info', i18n.t('hud.banner.starting', { port = info.port or 47613 }, 'BeamNG.Earth: looking for the BeamNG.Earth server on this PC (127.0.0.1:' .. tostring(info.port or 47613) .. ') ...')
       else
         id, level = 'noserver', 'error'
-        text = 'BeamNG.Earth server not running on this PC - start BeamNG.Earth with its launcher (or:  '
-          .. M.START_CMD .. ')'
+        text = i18n.t('hud.banner.noServer', { command = M.START_CMD }, 'BeamNG.Earth server not running on this PC - start BeamNG.Earth with its launcher (or:  ' .. M.START_CMD .. ')')
       end
     else
       id, level = 'lost', 'warn'
       -- the program on this PC, not the internet (the user, 2026-10-17: "make this more clear if it's the server or
       -- a data provider that's not connected"; data sources are the offline / degraded lines below)
-      text = 'Lost the BeamNG.Earth server on this PC - reconnecting (attempt ' .. tostring(math.max(1, info.attempts or 1))
-        .. '). Is its launcher window still open?'
+      text = i18n.t('hud.banner.lost', { attempt = math.max(1, info.attempts or 1) }, 'Lost the BeamNG.Earth server on this PC - reconnecting (attempt ' .. tostring(math.max(1, info.attempts or 1)) .. '). Is its launcher window still open?')
     end
   elseif not info.session then
-    id, level, text = 'starting', 'info', 'Connected - waiting for the BeamNG.Earth server ...'
+    id, level, text = 'starting', 'info', i18n.t('hud.banner.handshake', nil, 'Connected - waiting for the BeamNG.Earth server ...')
   elseif info.note == 'offline' then
-    id, level, text = 'offline', 'warn', 'Server OK, internet data sources unreachable - using cached data (areas never visited have no terrain)'
+    id, level, text = 'offline', 'warn', i18n.t('hud.banner.offline', nil, 'Server OK, internet data sources unreachable - using cached data (areas never visited have no terrain)')
   elseif info.note == 'degraded' then
     id, level, text = 'degraded', 'warn', M.degradedText(info.noteDetail)
   else
@@ -147,7 +169,7 @@ function M.compute(info, t)
   local e = info.edge and EDGE_TEXT[info.edge]
   if e then
     local why = (info.stuck and info.net == 'connected' and info.session) and 'answers terrain requests again' or 'is back'
-    local line = string.format(e, why)
+    local line = edgeLine(info.edge, why, e)
     text = (text ~= '') and (text .. '\n' .. line) or line
     local want = info.edge == 'hold' and 'error' or 'warn'
     if M.LEVEL_RANK[want] > M.LEVEL_RANK[level] then level = want end
@@ -155,37 +177,45 @@ function M.compute(info, t)
   end
   local bt = info.building and M.BUILDING_TEXT[info.building]
   if bt and not e then          -- (the server answers: no red, no instruction; the game's pause says the rest)
+    bt = info.building == 'hold' and i18n.critical('hud.banner.groundBuildingPaused', nil, bt)
+      or i18n.t('hud.banner.groundBuilding', nil, bt)
     text = (text ~= '') and (text .. '\n' .. bt) or bt
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
     if id == 'ok' then id = 'building' end
   end
   if info.dropHold then         -- drophold.lua: a car dropped far away waits for its ground (the user, 2026-10-18)
-    text = (text ~= '') and (text .. '\n' .. M.DROP_HOLD_TEXT) or M.DROP_HOLD_TEXT
+    local line = i18n.t('hud.banner.dropHold', nil, M.DROP_HOLD_TEXT)
+    text = (text ~= '') and (text .. '\n' .. line) or line
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
     if id == 'ok' then id = 'drophold' end
   end
   local dk = info.deck and M.DECK_TEXT[info.deck]
   if dk then                    -- deckguard.lua: a bridge ahead whose road tile has not come yet
+    dk = deckLine(info.deck, dk)
     text = (text ~= '') and (text .. '\n' .. dk) or dk
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
     if id == 'ok' then id = 'deck' end
   end
-  if info.download and (info.edge or info.building or info.dropHold or info.deck) then   -- (what the held car waits on: loadprogress.downloadText)
-    local line = 'The world is ' .. info.download
-    text = (text ~= '') and (text .. '\n' .. line) or line
+  if info.edge or info.building or info.dropHold or info.deck then
+    local download = info.download or loadprogress.downloadText(info.downloadNet)
+    if download then
+      local line = i18n.t('hud.banner.download', { download = download }, 'The world is ' .. download)
+      text = (text ~= '') and (text .. '\n' .. line) or line
+    end
   end
   return id, level, text
 end
 
 local KEYS = { 'net', 'session', 'everConnected', 'attempts', 'note', 'noteDetail', 'edge', 'stuck', 'building', 'dropHold',
-  'deck', 'restart', 'restartLevel' }
+  'deck', 'restart', 'restartLevel', 'port', 'download' }
 
 -- Did any input change since the text was built? (Compared field by field: nothing allocated.)
-local function changed(info)
-  if not key then return true end
+local function changed(info, active, rate, source, limited)
+  if not key or key.language ~= i18n.revision then return true end
   for _, k in ipairs(KEYS) do
     if key[k] ~= info[k] then return true end
   end
+  if key.active ~= active or key.rate ~= rate or key.source ~= source or key.limited ~= limited then return true end
   return key.starting ~= (clock < M.STARTING_S) or (recoveredUntil ~= nil and clock >= recoveredUntil)
 end
 
@@ -193,7 +223,13 @@ end
 -- The text is rebuilt only when an input changed.
 function M.update(dt, info)
   clock = clock + math.max(0, dt or 0)
-  if not changed(info) then return cur end
+  i18n.language() -- refresh an unavailable catalog before testing the revision
+  local active, rate, source, limited
+  local net = info.downloadNet
+  if (info.edge or info.building or info.dropHold or info.deck) and type(net) == 'table' then
+    active, rate, source, limited = net[1], net[3], net[4], net[5]
+  end
+  if not changed(info, active, rate, source, limited) then return cur end
   local id, level, text = M.compute(info, clock)
   if id == 'ok' then
     if lastProblem == 'lost' or lastProblem == 'noserver' then
@@ -201,7 +237,7 @@ function M.update(dt, info)
     end
     lastProblem = nil
     if recoveredUntil and clock < recoveredUntil then
-      id, level, text = 'recovered', 'ok', 'BeamNG.Earth server connected'
+      id, level, text = 'recovered', 'ok', i18n.t('hud.banner.connected', nil, 'BeamNG.Earth server connected')
     else
       recoveredUntil = nil
     end
@@ -209,7 +245,8 @@ function M.update(dt, info)
     lastProblem = id
     recoveredUntil = nil
   end
-  key = { starting = clock < M.STARTING_S }
+  key = { starting = clock < M.STARTING_S, language = i18n.revision,
+    active = active, rate = rate, source = source, limited = limited }
   for _, k in ipairs(KEYS) do key[k] = info[k] end
   cur = { id = id, level = level, text = text, visible = text ~= '' }
   return cur
@@ -220,7 +257,7 @@ function M.current() return cur end
 -- The settings page's state line: the banner's text, or what all-is-well means.
 function M.line()
   if cur.text ~= '' then return cur.text end
-  return 'BeamNG.Earth server connected'
+  return i18n.t('hud.banner.connected', nil, 'BeamNG.Earth server connected')
 end
 
 local function u32(im, rgba) return im.GetColorU322(im.ImVec4(rgba[1], rgba[2], rgba[3], rgba[4])) end

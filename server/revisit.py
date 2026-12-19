@@ -592,6 +592,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
+                "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)
@@ -684,10 +685,12 @@ def new_endpoint_session_value():
 def mint_endpoint_token():
     """An explicit plain on ENDPOINT_ENV (BNE_MT_ENDPOINT=on) made this start's own token, as an auto-detected session's
     (new_endpoint_session_value): its keys session-local too, never another start's namespace (tq187 review round 2
-    #4). A token value (a worker's, inherited) and off are kept. The server's start, before any key is made. Returns
-    whether it changed."""
+    #4). A token value is replaced too (tq334 D2): a token the server's start finds came from elsewhere (a parent
+    shell, an earlier start), and a new token keeps every item kept under an old one from ever meeting this start's
+    answer ledger (demledger). Off is kept. The server's start only, before any key is made and before any worker
+    starts (workers inherit the new token and never call this). Returns whether it changed."""
     v = os.environ.get(ENDPOINT_ENV, "").strip().lower()
-    if _ENDPOINT_TOKEN.fullmatch(v) or v not in ON_VALUES:
+    if not (_ENDPOINT_TOKEN.fullmatch(v) or v in ON_VALUES):
         return False
     os.environ[ENDPOINT_ENV] = new_endpoint_session_value()
     return True
@@ -1159,8 +1162,9 @@ STALE_GENS = 2              # older generations tried, newest first
 GENS_KEPT = 6               # generations kept in the file
 GENS_FILE = "generations.json"
 # (the kinds read so: a geotile's road content, an anchor's skin of it, a geotile's trees, an anchor's sign tile, a
-# block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet)
-READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 1}
+# block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet). block 2: a block's
+# material map may hold surface.BUSH (index 20, New Zealand's bush floor, PR #1574), which older code cannot write
+READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 2}
 STALE_KINDS = frozenset(READ_FORMAT) - {"block"}
 ALTS_KEPT = 50000
 _alts = {}                  # current key -> [(generation id, that generation's key)] (key() in a stale scope)

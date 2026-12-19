@@ -139,15 +139,17 @@ class SessionLocalTest(unittest.TestCase):
         self.assertEqual(ka, self.keys(a))          # (one start's processes agree)
 
     def test_explicit_on_mints_this_starts_token(self):
-        """Round 2 #4: BNE_MT_ENDPOINT=on given by hand is per start too; a worker's inherited token is kept."""
+        """Round 2 #4: BNE_MT_ENDPOINT=on given by hand is per start too; a token the start finds is replaced too
+        (tq334 D2, W11: an item kept under an old token never meets this start's ledger)."""
         firsts = []
         for _ in range(2):
             with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "on"}):
                 self.assertTrue(revisit.mint_endpoint_token())
                 v = os.environ[revisit.ENDPOINT_ENV]
                 self.assertRegex(v, revisit._ENDPOINT_TOKEN)
-                self.assertFalse(revisit.mint_endpoint_token())     # (the token kept: one start, one namespace)
-                self.assertEqual(os.environ[revisit.ENDPOINT_ENV], v)
+                self.assertTrue(revisit.mint_endpoint_token())      # (a found token replaced: D2)
+                self.assertRegex(os.environ[revisit.ENDPOINT_ENV], revisit._ENDPOINT_TOKEN)
+                self.assertNotEqual(os.environ[revisit.ENDPOINT_ENV], v)
                 firsts.append(v)
         self.assertNotEqual(*firsts)
         with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "off"}):
@@ -476,6 +478,13 @@ def _binding(names, all_names):
             "mirrors": {mtarchive.HOSTS[0]: f'"tag-{n}"'}} for n in names}}).encode()
 
 
+# Windows py3.12: time.time() ticks every 15.6 ms, so a copy read in the tick it was written can be -2.4e-07 s old,
+# which the start's 0 <= age refuses (asked again): the fixtures' copies are back-dated
+def _backdate(p, s):
+    t = time.time() - s
+    os.utime(p, (t, t))
+
+
 class StartPlaceTest(unittest.TestCase):
     """tq205b: the start's place chooses the session's mode: an archive it needs with no readable copy makes the whole
     start an endpoint session (tq187's, unchanged); once per start, never again."""
@@ -501,12 +510,11 @@ class StartPlaceTest(unittest.TestCase):
         lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.write_bytes(_list(listed))
+        _backdate(lp, 1.0)
         bp = Path(self.root, "mtarchive", mtarchive.NAMESPACE, "bindings.json")
         bp.parent.mkdir(parents=True, exist_ok=True)
         bp.write_bytes(_binding(bound, self.NAMES))
-        if age:
-            t = bp.stat().st_mtime - age
-            os.utime(bp, (t, t))
+        _backdate(bp, max(age, 1.0))
         return bp
 
     def decide(self, start=BREZICE, result=AssertionError("asked the network"), offline=False):
@@ -1143,6 +1151,10 @@ class StartPlaceTest(unittest.TestCase):
         caches and makes every worker pool), a bound start and a start with no place have none. Fakes: main_async /
         asyncio.run, the CDN switches, logging; every network read refused."""
         import earthd
+        import xproc
+        # (run's _local_locks holds <cache>/xproc-servers/<host>-<pid>.live open for the process's life: Windows
+        # cannot delete an open file)
+        self.addCleanup(xproc.forget_server)
         cache = Path(self.tmp.name, "cache")
         self.root = str(cache / "dem")
         user = Path(self.tmp.name, "user")

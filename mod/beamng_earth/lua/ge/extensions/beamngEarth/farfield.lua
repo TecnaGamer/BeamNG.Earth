@@ -138,6 +138,26 @@ M.GLOBAL_FAR = 1        -- hello.globalFar: global far tiles placed here (server
 M.GLOBAL_AID = 0        -- the anchor id of a global tile's instance (it belongs to none)
 
 local pending = {}      -- key -> instance received but not shown yet (current anchor)
+local nPendMain = 0     -- the main (not prefetch) instances in `pending`: kept at every write of `pending` (pendSet,
+                        -- switchAnchor's recount, forget) and of a pending instance's `prefetch` (onSwap), so the
+                        -- sweep's gate does not walk `pending` a frame (tq387 C9)
+-- A pending tile's fence: a far_remove received after it waits for it (its seq; a re-sent copy keeps the first copy's,
+-- onTile). pendMin: the least fence of the main tiles in `pending` (huge: none), nil = to walk (minPendingSeq): kept
+-- at every write of `pending` and of a pending `prefetch`, so a far_remove waiting behind a tile walks nothing a frame.
+local pendMin = nil
+-- Every write of `pending[key]` goes through here (the counter, the memo).
+local function pendSet(key, inst)
+  local prev = pending[key]
+  if prev and not prev.prefetch then
+    nPendMain = nPendMain - 1
+    if pendMin and (prev.fenceSeq or prev.seq) == pendMin then pendMin = nil end
+  end
+  pending[key] = inst
+  if inst and not inst.prefetch then
+    nPendMain = nPendMain + 1
+    if pendMin then pendMin = min(pendMin, inst.fenceSeq or inst.seq) end
+  end
+end
 local live = {}         -- key -> shown instance (current anchor), covered or not
 function M.debugLive() return live end      -- (tests: .claude/devtools/floattrees.py, the ground under the trees)
 local old = {}          -- 'anchorId/key' -> shown instance of a previous anchor
@@ -180,6 +200,35 @@ local rebaseFill = false -- replacing the old anchor, through far_done and the l
 local slowWait = 0       -- frames left in this anchor's import cooldown
 local missingAsked = {} -- key -> clock when far_missing asked for it again (current anchor; groupReady)
 local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_missing), nil when none
+-- Obligations (tq387 S13, DESIGN-COVER v2 slice 3; DESIGN-SLICE13 section 2): key -> { x0, y0, x1, y1 } (the current
+-- frame) or { every = true }, for an add of a swap the server emitted that the mod holds no instance of once far_done is
+-- in and nothing is queued (the server counts it shown: user report #1, 2026-11-28, 536 such adds). Old tiles under an
+-- owed box stay through the sweep (and a far_remove, step 3) until the key is shown, a swap removes it, or its
+-- withdrawal ends (`withdrawn`: a far_remove of the key, held to the next far_done, onDone). Never a key in `live`.
+local owed = {}
+-- The owed entries in the order they were owed (e.key; e.idx its place; e.dead once no longer owed): every walk of the
+-- obligations goes in this order (the box tests and the switch's carry are then the same for the same input). Append
+-- only within an epoch (DESIGN-COVER v3.1 section 5, 6c): an entry keeps its index, a dead one is never revived (owe()
+-- of its key appends a new one), so an old tile's memo (the index tested so far, sweep) stays a proof. The list is
+-- rebuilt only with a new epoch: a switch, clear, nothing owed any more (all dead), or owe() finding more than 16 dead
+-- and over half the list dead (slice 4's compaction; Codex 6c round 1 P2: else onDone's walk grew without bound).
+local owedList, nOwedDead = {}, 0
+local epoch = 0         -- bumped whenever owedList is rebuilt or old tiles' boxes move: every old tile's memo resets
+local nWithdrawn = 0    -- owed entries with `withdrawn` (onDone walks owedList only when > 0)
+-- A swap group older than a current-anchor far_remove of one of its adds never owes that key (nor takes its
+-- withdrawal back): the server dropped it after that swap. swapN numbers the swaps (g.n); goneAt[key] = swapN at the
+-- far_remove, kept while groups wait (emptied by the next swap with none waiting, a switch, clear).
+local swapN = 0
+local goneAt = {}
+local oldHeld = false   -- the last sweep pass kept old tiles under owed boxes
+local sweepDirty = false -- set by every owed write, far_done and a switch; cleared by a sweep (the pass's gate)
+-- The sliced sweep pass (DESIGN-COVER v3.1 section 5, 6c): oldList = the old tiles ({ k, o }) by seq, sorted once per
+-- epoch (at its first pass; `old` gains tiles only at a switch); passAt = the cursor (the next undecided entry; nil: no
+-- pass); sweepBudget = the pass's box tests + visits left in frame budgetAt (M.SWEEP_TESTS_FRAME at a frame's first
+-- use). Step 3's owed hold takes no part in it (Codex 6c round 1 P1: a removal it deferred ran after its box was gone).
+local oldList, passAt, passVisited, passKept = nil, nil, nil, 0
+local sweepBudget, budgetAt = 0, nil
+local trackPairs, pairT, pairMax, pairEpoch = false, nil, 0, nil -- (tests: _trackPairs; the max tests of one pair)
 local seqN = 0          -- arrival counter of far_tile messages
 local serial = 0        -- object name counter
 local clock = 0         -- s, transition clock (advanced by update)
@@ -327,6 +376,12 @@ end
 
 -- A global tile placed into anchor a's world (geotile.placement at its pivot, rigid) and its footprint: the AABB of
 -- its quad there.
+-- The AABB (x0, y0, x1, y1) of global tile (z, x, y)'s quad in anchor a's world.
+local function quadBox(a, z, x, y)
+  local q = geotile.quad(a, z, x, y)
+  return min(q[1][1], q[2][1], q[3][1], q[4][1]), min(q[1][2], q[2][2], q[3][2], q[4][2]),
+    max(q[1][1], q[2][1], q[3][1], q[4][1]), max(q[1][2], q[2][2], q[3][2], q[4][2])
+end
 local function placeGlobal(inst, a)
   local g = inst.global
   if not g or not a then return end
@@ -335,9 +390,7 @@ local function placeGlobal(inst, a)
   inst.x, inst.y, inst.z = xf:apply(0, 0, g.pz)
   inst.qx, inst.qy, inst.qz, inst.qw = xf:beamngQuat()
   inst.rotated = true
-  local q = geotile.quad(a, g.z, g.x, g.y)
-  inst.x0, inst.y0 = min(q[1][1], q[2][1], q[3][1], q[4][1]), min(q[1][2], q[2][2], q[3][2], q[4][2])
-  inst.x1, inst.y1 = max(q[1][1], q[2][1], q[3][1], q[4][1]), max(q[1][2], q[2][2], q[3][2], q[4][2])
+  inst.x0, inst.y0, inst.x1, inst.y1 = quadBox(a, g.z, g.x, g.y)
 end
 M._placeGlobal = placeGlobal
 
@@ -358,6 +411,7 @@ local function newInst(msg, seq)
       x0, y0, x1, y1 = min(x0, px), min(y0, py), max(x1, px), max(y1, py)
     end
     inst.x0, inst.y0, inst.x1, inst.y1 = x0, y0, x1, y1
+    inst.polyBox = true -- (an AABB of a turned polygon, not its footprint: dropCoveredOld counts no such tile)
   end
   local z, gx, gy = M.parseGlobal(msg.key)
   if z and type(msg.frame) == 'table' then
@@ -717,12 +771,22 @@ end
 ------------------------------------------------------------------------------------------
 -- swap groups
 
-local function minPendingSeq()
+-- The least fence of the pending main tiles by a walk (the memo's source; tests).
+local function walkPendMin()
   local m = huge
   for _, inst in pairs(pending) do
-    if not inst.prefetch and inst.seq < m then m = inst.seq end
+    if not inst.prefetch then
+      local f = inst.fenceSeq or inst.seq
+      if f < m then m = f end
+    end
   end
   return m
+end
+-- A far_remove received at seq s is due once s < this (every add received before it shown): the memo, walked once
+-- after an invalidation.
+local function minPendingSeq()
+  if pendMin == nil then pendMin = walkPendMin() end
+  return pendMin
 end
 
 -- Every add loaded (or failed). An add never received makes the group wait (no hole). Once the server said far_done
@@ -735,6 +799,9 @@ end
 -- again, or a later selection's tiles there): visible ground never goes without its replacement (Codex's review of
 -- 61fc2e899: the timeout opened the hole again).
 M.MISSING_WAIT_S = 15
+-- The owed-only sweep pass's box tests + visits a frame (6c; 2000 proposed by DESIGN-COVER v3.1, to be set from bench
+-- B1 so a frame's share stays under 0.2 ms): a pass of 2000 old tiles x 536 owed boxes runs over about 520 frames.
+M.SWEEP_TESTS_FRAME = 2000
 M.STANDIN_SINK_K, M.STANDIN_SINK_M = 1.2, 0.3
 M.MISSING_ASK_S = 5     -- s before a key asked for and still missing is asked for again
 -- The 3D map (map3d.lua: setPreview): a waiting group's tiles shown as each one loads, lifted over the coarse tiles
@@ -841,6 +908,65 @@ local function traceBaseline(gov) -- (the governor persists across teleports: co
   for k, n in pairs(gov.stats and gov.stats.no or {}) do traceNoSeen[k] = n end
 end
 
+-- A far key's footprint (x0, y0, x1, y1) in the current frame, nil for a global tile's or a piece's (a plain 'L_i_j').
+local function keyBox(key)
+  local l, i, j = tostring(key):match('^(%-?%d+)_(%-?%d+)_(%-?%d+)$')
+  if not l then return nil end
+  local S = lattice.L0 * 2 ^ tonumber(l)
+  return tonumber(i) * S, tonumber(j) * S, (tonumber(i) + 1) * S, (tonumber(j) + 1) * S
+end
+
+-- An owed key's box in the current frame: a local key's square; a global key's quad AABB in the current anchor
+-- (everywhere without one); any other key (a piece: no box from its key) everywhere.
+local function owedBox(key)
+  local x0, y0, x1, y1 = keyBox(key)
+  if x0 then return { x0, y0, x1, y1 } end
+  local z, gx, gy = M.parseGlobal(key)
+  if z and anchorObj then return { quadBox(anchorObj, z, gx, gy) } end
+  return { every = true }
+end
+-- (idempotent; owing a withdrawn key again takes the withdrawal back: only a swap newer than the far_remove does, goneFor;
+-- a box given for a key owed everywhere narrows that entry in place, keeping its owedList place (a failed piece's
+-- footprint: Codex round 1 P2 on slice 4, test_farfield_failedadd F10); a dead entry is never in `owed`)
+local function owe(key, box)
+  local e = owed[key]
+  if e then
+    if e.withdrawn then e.withdrawn = nil; nWithdrawn = nWithdrawn - 1; sweepDirty = true end
+    if box and not box.every and e.every then -- (box first: groupReady owes each missing key every frame, no box read)
+      e.every, e[1], e[2], e[3], e[4] = nil, box[1], box[2], box[3], box[4]
+      e.gen = (e.gen or 0) + 1 -- (the tiles it held test it again: sweep's memo)
+      sweepDirty = true
+    end
+    return
+  end
+  -- (compaction: a new epoch, every old tile's memo resets; owe() is never called during a walk of owedList)
+  if nOwedDead > 16 and nOwedDead * 2 > #owedList then
+    local live = {}
+    for _, d in ipairs(owedList) do if not d.dead then live[#live + 1] = d; d.idx = #live end end
+    owedList, nOwedDead, epoch = live, 0, epoch + 1
+  end
+  e = box or owedBox(key)
+  e.key = key
+  owed[key] = e
+  owedList[#owedList + 1] = e
+  e.idx = #owedList
+  sweepDirty = true
+end
+local function unowe(key)
+  local e = owed[key]
+  if not e then return end
+  if e.withdrawn then nWithdrawn = nWithdrawn - 1 end
+  owed[key], e.dead, nOwedDead = nil, true, nOwedDead + 1
+  if next(owed) == nil then owedList, nOwedDead, epoch = {}, 0, epoch + 1 end
+  sweepDirty = true
+end
+
+-- (the group g was sent before a far_remove of key: it does not owe it)
+local function goneFor(g, key)
+  local n = goneAt[key]
+  return n ~= nil and n >= (g.n or 0)
+end
+
 local function groupReady(g)
   local missing = false
   for _, key in ipairs(g.add) do
@@ -857,6 +983,8 @@ local function groupReady(g)
   local late = clock - g.missingAt >= M.MISSING_WAIT_S -- (runs, its old tiles over the missing ones kept: startGroup)
   for _, key in ipairs(g.add) do
     if not pending[key] and not live[key] then
+      -- (from the first frame seen missing: old tiles under it are held from now on, not from the timeout)
+      if not goneFor(g, key) then owe(key) end
       local t = missingAsked[key]
       if not t or clock - t >= M.MISSING_ASK_S then
         missingAsked[key] = clock
@@ -869,18 +997,10 @@ local function groupReady(g)
   return late
 end
 
--- A far key's footprint (x0, y0, x1, y1) in the current frame, nil for a global tile's or a piece's (a plain 'L_i_j').
-local function keyBox(key)
-  local l, i, j = tostring(key):match('^(%-?%d+)_(%-?%d+)_(%-?%d+)$')
-  if not l then return nil end
-  local S = lattice.L0 * 2 ^ tonumber(l)
-  return tonumber(i) * S, tonumber(j) * S, (tonumber(i) + 1) * S, (tonumber(j) + 1) * S
-end
-
 -- Stand-ins (groupReady's timeout): shown tiles the server counts as gone, kept over a missing add's footprint.
 local standIns = {}     -- instance -> true
 
--- Drop every stand-in that shown tiles (not stand-ins, settled, not failed) cover whole now. Their footprints do not
+-- Drop every stand-in that shown tiles (not stand-ins, settled, not failed, not doomed) cover whole now. Their footprints do not
 -- overlap each other (a selection tiles the plane once), so the covered area is the sum of the overlaps.
 local function dropCoveredStandIns()
   if next(standIns) == nil then return end
@@ -891,7 +1011,9 @@ local function dropCoveredStandIns()
     else
       local area, need = 0, (r.x1 - r.x0) * (r.y1 - r.y0)
       for _, l in pairs(live) do
-        if l ~= r and not standIns[l] and l.shown and not l.failed and l.grp == nil
+        -- (l.standIn: a stand-in carried across a switch is out of `standIns` but no cover either - Codex round 1 P1 on
+        -- slice 4, test_farfield_failedadd F9)
+        if l ~= r and not standIns[l] and not l.standIn and l.shown and not l.failed and l.grp == nil and not l.doomed
             and l.x0 < r.x1 and r.x0 < l.x1 and l.y0 < r.y1 and r.y0 < l.y1 then
           area = area + (min(l.x1, r.x1) - max(l.x0, r.x0)) * (min(l.y1, r.y1) - max(l.y0, r.y0))
         end
@@ -937,6 +1059,10 @@ end
 -- current-anchor tiles (shown at their true height, not failed, not in a crossover) cover
 -- completely goes at once. Safe: the current anchor's covered area never shrinks (every swap group
 -- replaces its own footprint). Called with the tiles that just settled.
+-- Only plain local squares count (exact and disjoint in the current frame): a global tile's or a piece's box is the
+-- AABB of a turned quad, larger than its footprint, and two adjacent ones overlap: their sum passed 100% of an old tile
+-- whose strip neither covered (Codex P1-1 on DESIGN-COVER v2, 107.4%; test_farfield_cover p1-1). Such an old tile
+-- leaves by its far_remove, the sweep, or local tiles over all of it.
 local function dropCoveredOld(adds)
   if oldCount == 0 or not meshLayout() or #adds == 0 then return end
   local drop = {}
@@ -948,7 +1074,9 @@ local function dropCoveredOld(adds)
     if hit and not o.doomed and o.grp == nil then
       local area = 0
       for _, l in pairs(live) do
-        if l.shown and not l.failed and l.grp == nil then
+        -- (not a stand-in: shown tiles lie inside it, so its area would count twice - tq387 C9 H3)
+        if l.shown and not l.failed and l.grp == nil and not l.doomed and not standIns[l] and not l.global
+            and not l.polyBox then
           local w = min(l.x1, o.x1) - max(l.x0, o.x0)
           local h = min(l.y1, o.y1) - max(l.y0, o.y0)
           if w > 0 and h > 0 then area = area + w * h end
@@ -994,15 +1122,16 @@ local function startGroup(g, cam)
     local r = live[key]
     if r and not seen[r] then rems[#rems + 1], seen[r] = r, true end
   end
-  local adds, unknown, missing = {}, nil, {}
+  local adds, unknown, missing, failedAdds = {}, nil, {}, nil
   for _, key in ipairs(g.add) do
     local a = pending[key]
     if a then
       local cur = live[key]
-      if a.retexture and a.failed and cur then
-        -- A color update must not open a hole when its replacement fails.
-        pending[key] = nil
-        doom(a, true)
+      if a.failed then
+        -- A failed add is no ground (tq387 slice 4): it never enters live, and the same key's live copy (healthy or a
+        -- stand-in) is not replaced: it still draws the key (a failed retexture replacement is this case too).
+        failedAdds = failedAdds or {}
+        failedAdds[#failedAdds + 1] = a
       else
         if cur and not seen[cur] then rems[#rems + 1], seen[cur] = cur, true end
         adds[#adds + 1] = a
@@ -1012,13 +1141,22 @@ local function startGroup(g, cam)
       missing[#missing + 1] = key
     end
   end
-  -- (an add still missing at the timeout: the removed tiles over it stay, stand-ins, until shown tiles cover them)
-  if #missing > 0 then
+  -- (an add still missing at the timeout, or failed: the removed tiles over it stay, stand-ins, until shown tiles cover
+  -- them)
+  if #missing > 0 or failedAdds then
+    for _, key in ipairs(missing) do if not goneFor(g, key) then owe(key) end end
     local boxes, any = {}, false
     for _, key in ipairs(missing) do
       local x0, y0, x1, y1 = keyBox(key)
       if not x0 then any = true; break end
       boxes[#boxes + 1] = { x0, y0, x1, y1 }
+    end
+    -- a failed add's own box (a piece's poly AABB, a global's quad AABB), only when no live copy of its key is kept
+    if failedAdds and not any then
+      for _, a in ipairs(failedAdds) do
+        local cur = live[a.key]
+        if not cur or seen[cur] then boxes[#boxes + 1] = { a.x0, a.y0, a.x1, a.y1 } end
+      end
     end
     local kept = {}
     for _, r in ipairs(rems) do
@@ -1085,7 +1223,7 @@ local function startGroup(g, cam)
   -- 2. apply
   if unknown then log('W', 'beamngEarth', 'far_swap ' .. tostring(g.id) .. ': unknown tile ' .. unknown) end
   for _, a in ipairs(adds) do
-    pending[a.key] = nil
+    pendSet(a.key, nil)
     if a.queued then a.queued = false; nQueued = nQueued - 1 end -- failed before its import
     live[a.key] = a
     a.shown = true
@@ -1094,6 +1232,23 @@ local function startGroup(g, cam)
   end
   for _, r in ipairs(rems) do
     if live[r.key] == r then live[r.key] = nil end
+  end
+  -- (an add shown, and a removed key the mod holds no tile of, are owed no longer: the server replaced the latter by
+  -- this swap's adds, shown or owed in turn)
+  if next(owed) then
+    for _, a in ipairs(adds) do unowe(a.key) end
+    for _, key in ipairs(g.remove) do if not live[key] then unowe(key) end end
+  end
+  -- a failed add leaves pending, its slot reported once (doom -> instGone); with no live copy of its key left it is
+  -- owed with its own box (a global key: owedBox, its quad box in the current anchor): the old tiles under it stay
+  if failedAdds then
+    for _, a in ipairs(failedAdds) do
+      pendSet(a.key, nil)
+      doom(a, true)
+      if not live[a.key] and not goneFor(g, a.key) then
+        owe(a.key, not M.parseGlobal(a.key) and { a.x0, a.y0, a.x1, a.y1 } or nil)
+      end
+    end
   end
   local isVis = {}
   for _, r in ipairs(visRems) do isVis[r] = true end
@@ -1154,7 +1309,9 @@ function M.onTile(msg)
   local inst = newInst(msg, seqN)
   inst.session = session
   if inst.material then counters.textured = counters.textured + 1 end
-  pending[key] = inst
+  -- (a removal queued behind the first copy still waits for this one: the fence stays the first copy's)
+  if prev then inst.fenceSeq = prev.fenceSeq or prev.seq end
+  pendSet(key, inst)
   nQueued = nQueued + 1
   if inst.prefetch then
     pT = pT + 1; preQ[pT] = inst
@@ -1165,13 +1322,18 @@ end
 
 function M.onSwap(msg)
   if msg.anchorId ~= anchorId then return end
-  local g = { id = msg.id, add = {}, remove = {}, state = 'wait', msgIn = tonumber(msg.dIn), msgOut = tonumber(msg.dOut) }
+  if #groups == 0 and next(goneAt) ~= nil then goneAt = {} end -- (no older group left to read it)
+  swapN = swapN + 1
+  local g = { id = msg.id, add = {}, remove = {}, state = 'wait', msgIn = tonumber(msg.dIn), msgOut = tonumber(msg.dOut),
+    n = swapN }
   for _, k in ipairs(type(msg.add) == 'table' and msg.add or {}) do
     k = tostring(k)
     g.add[#g.add + 1] = k
     local p = pending[k]
     if p and p.prefetch then -- a prefetched tile is needed now: import it with the group's tiles
       p.prefetch = false
+      nPendMain = nPendMain + 1
+      if pendMin then pendMin = min(pendMin, p.fenceSeq or p.seq) end
       if p.queued then mT = mT + 1; mainQ[mT] = p end
     end
   end
@@ -1191,9 +1353,17 @@ function M.onRemove(msg)
     end
     return
   end
+  -- (an owed key withdrawn: its box keeps holding the old tiles under it until the next far_done, when the server's
+  -- new batch is pending, drawn or owed in turn - the withdrawal contract, DESIGN-SLICE13 section 3)
+  local e = owed[key]
+  if e and not e.withdrawn then
+    e.withdrawn, nWithdrawn, sweepDirty = true, nWithdrawn + 1, true
+    missingAsked[key] = nil
+  end
+  if #groups > 0 then goneAt[key] = swapN end -- (the groups waiting now do not owe it again: goneFor)
   local p = pending[key]
   if p then -- prefetch eviction (or an add withdrawn before it was shown)
-    pending[key] = nil
+    pendSet(key, nil)
     doom(p, true)
     return
   end
@@ -1205,7 +1375,15 @@ function M.onRemove(msg)
 end
 
 function M.onDone(msg)
-  if msg.anchorId == anchorId then doneReceived = true end
+  if msg.anchorId ~= anchorId then return end
+  doneReceived, sweepDirty = true, true
+  if nWithdrawn > 0 then -- (the withdrawals' hold ends here)
+    for _, e in ipairs(owedList) do
+      if e.withdrawn and not e.dead then owed[e.key], e.dead, nOwedDead = nil, true, nOwedDead + 1 end
+    end
+    nWithdrawn = 0
+    if next(owed) == nil then owedList, nOwedDead, epoch = {}, 0, epoch + 1 end
+  end
 end
 
 -- far_retex: point the tile's material at its re-rendered texture (time-sliced in update). The shown
@@ -1374,12 +1552,12 @@ function M.transform(xf, newAnchor)
       setTransform(inst)
       return
     end
-    local s = inst.x1 - inst.x0
-    -- footprint: AABB of the moved corners (slightly larger than the turned square)
+    local sx, sy = inst.x1 - inst.x0, inst.y1 - inst.y0
+    -- footprint: AABB of the moved corners (slightly larger than the turned box; a piece's box is not square)
     local ax, ay = xf:apply(inst.x0, inst.y0, inst.z)
-    local bx_, by_ = xf:apply(inst.x0 + s, inst.y0, inst.z)
-    local cx, cy = xf:apply(inst.x0, inst.y0 + s, inst.z)
-    local dx, dy = xf:apply(inst.x0 + s, inst.y0 + s, inst.z)
+    local bx_, by_ = xf:apply(inst.x0 + sx, inst.y0, inst.z)
+    local cx, cy = xf:apply(inst.x0, inst.y0 + sy, inst.z)
+    local dx, dy = xf:apply(inst.x0 + sx, inst.y0 + sy, inst.z)
     inst.x0, inst.y0 = min(ax, bx_, cx, dx), min(ay, by_, cy, dy)
     inst.x1, inst.y1 = max(ax, bx_, cx, dx), max(ay, by_, cy, dy)
     inst.x, inst.y, inst.z = xf:apply(inst.x, inst.y, inst.z)
@@ -1389,6 +1567,7 @@ function M.transform(xf, newAnchor)
   end
   for _, inst in pairs(live) do move(inst) end
   for _, inst in pairs(old) do move(inst) end
+  epoch, oldList, passAt = epoch + 1, nil, nil -- (the old boxes moved: no tile's sweep memo holds)
   if newAnchor then anchorObj = newAnchor end
   if watcher then watcher.onReset() end
 end
@@ -1472,6 +1651,9 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     old, oldCount, lossy, oldFrames = {}, 0, {}, {}
   end
   pending, live = loading, globals
+  pendMin = nil
+  nPendMain = 0 -- (recounted: once a switch, over the carried tiles only)
+  for _, inst in pairs(loading) do if not inst.prefetch then nPendMain = nPendMain + 1 end end
   if newAnchor and newAnchor ~= anchorObj then
     anchorObj = newAnchor
     for _, inst in pairs(globals) do
@@ -1497,7 +1679,27 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     session = newSession
   end
   doneReceived = false
+  -- owed: a global key not withdrawn stays owed (the server keeps global tiles sent across anchors), boxed again in
+  -- the new frame (everywhere without a new anchor object); local, piece and withdrawn keys go (the new anchor's
+  -- far_done covers their area); another session owes nothing
+  local carried = {}
+  if sameSession then
+    for _, e in ipairs(owedList) do -- (in owe order)
+      if not e.dead and not e.withdrawn and M.parseGlobal(e.key) then carried[#carried + 1] = e.key end
+    end
+  end
+  owed, owedList, nOwedDead, nWithdrawn, goneAt = {}, {}, 0, 0, {}
+  -- (a new epoch: the carried entries are boxed again in the new frame and the old tiles moved (transform), so no memo
+  -- survives; the pass, if any, starts over at the new far_done: DESIGN-COVER v3.1 section 5 / 6.7, C17e)
+  epoch, oldList, passAt = epoch + 1, nil, nil
+  for _, key in ipairs(carried) do owe(key, not newAnchor and { every = true } or nil) end
+  sweepDirty = true
+  if not keepOld then oldHeld = false end
   missingAsked, missingOut, standIns = {}, nil, {}
+  -- (a carried global stand-in is NOT registered again: in the new frame the global boxes are AABBs of turned quads,
+  -- their sum passes 100% of its box over a child still missing and it went with no ground there (Codex round 1 P1
+  -- on slice 1, test_farfield_cover s1-p1). As on dev it then stays until a swap names its key, a teleport or another
+  -- session (a leak, not a hole); dropCoveredOld counts no global tile, so it is not cover there either.)
   if blk then
     setBlock(blk.cx, blk.cy, blk)
     for _, inst in pairs(old) do applyCover(inst, false) end
@@ -1654,10 +1856,27 @@ function M.hasWork()
   return nQueued > 0 or #doomed > 0 or rH <= rT or hasWaitingGroups() or satmat.hasDeletes() or satmat.hasRetex()
 end
 
-local function pendingMainCount()
+-- The main (not prefetch) tiles in `pending`: the counter (no walk). walkPendingMain: the same by a full walk (the
+-- sweep's confirmation, tests).
+local function pendingMainCount() return nPendMain end
+local function walkPendingMain()
   local n = 0
   for _, inst in pairs(pending) do if not inst.prefetch then n = n + 1 end end
   return n
+end
+local driftLogged = false
+-- The sweep may run (the counter says 0): one walk confirms it, at most once a sweep. A mismatch (a write of `pending`
+-- that missed the counter) logs once, takes the walk's count and holds the sweep (a false 0 would sweep early).
+local function pendingMainConfirmed()
+  local n = walkPendingMain()
+  if n == nPendMain then return true end
+  if not driftLogged then
+    driftLogged = true
+    log('W', 'beamngEarth', string.format('far pending counter drift: %d counted, %d pending (resynced)', nPendMain, n))
+  end
+  counters.pendDrift = (counters.pendDrift or 0) + 1
+  nPendMain = n
+  return n == 0
 end
 
 -- The shown tile containing (x, y) in `set` (live, or old with anchor a: keys 'a/L_i_j'), finest
@@ -1733,6 +1952,130 @@ end
 -- The last slow unit since the previous call (nil: none), for the perf hitch line (core noteHitch).
 function M.takeSlowUnit() local s = slowLast; slowLast = nil; return s end
 
+local function notePair(o, i) -- (tests only: trackPairs)
+  if pairEpoch ~= epoch then pairT, pairMax, pairEpoch = {}, 0, epoch end
+  local t = pairT[o]
+  if not t then t = {}; pairT[o] = t end
+  t[i] = (t[i] or 0) + 1
+  if t[i] > pairMax then pairMax = t[i] end
+end
+-- Old tile o under an owed box (true), under none (false), or the frame's sweepBudget spent first (nil: the scan goes
+-- on from o's memo at the next call; never with free: step 3's scan, outside the budget, always answers). The memo, per
+-- tile and epoch (o.hep): o.hk the entry holding it (o.hg its box generation), o.hi the last owedList index tested or
+-- skipped. An alive holder with the same box answers with no test; a dead holder sends the scan on from its index + 1,
+-- a narrowed one (owe()) tests it again first. owedList is append only, so every entry o has not tested lies above
+-- o.hi: a pair is tested at most once an epoch (a narrowing re-tests its holders), none is skipped. Each index visited
+-- costs 1 of sweepBudget, a dead entry too (Codex v3 P2: the partial-scan transition: hi advances within one tile);
+-- each alive entry visited is a box test (sweepBoxTests).
+local function held(o, free)
+  if budgetAt ~= frameN then budgetAt, sweepBudget = frameN, M.SWEEP_TESTS_FRAME end
+  if o.hep ~= epoch then o.hep, o.hk, o.hg, o.hi = epoch, nil, nil, 0 end
+  local h = o.hk
+  if h then
+    if not h.dead then
+      if o.hg == h.gen then return true end
+      o.hi = h.idx - 1
+    end
+    o.hk = nil
+  end
+  local i, n, tests, res = o.hi, #owedList, 0, false
+  while i < n do
+    if not free then
+      if sweepBudget <= 0 then res = nil; break end
+      sweepBudget = sweepBudget - 1
+    end
+    i = i + 1
+    local e = owedList[i]
+    if not e.dead then
+      tests = tests + 1
+      if trackPairs then notePair(o, i) end
+      if e.every or (o.x0 < e[3] and e[1] < o.x1 and o.y0 < e[4] and e[2] < o.y1) then
+        o.hk, o.hg, res = e, e.gen, true
+        break
+      end
+    end
+  end
+  o.hi = i
+  counters.sweepBoxTests = (counters.sweepBoxTests or 0) + tests
+  return res
+end
+-- Step 3: the far_remove r of an old tile under an owed box is consumed and the tile kept (true), else false. Never
+-- deferred: its scan (at most one walk of owedList from the tile's memo, as slice 4's one walk) is outside the pass's
+-- budget, so every due removal is decided in its frame, while the box that holds it is owed (Codex 6c round 1 P1: a
+-- deferred removal kept its fence and ran after the box was gone: test_farfield_sliced C17g, C17h). Asked only once
+-- the governor allows the reveal (a blocked frame tests no box).
+local function owedHolds(r)
+  if not (r.oldKey and next(owed) ~= nil and old[r.oldKey] == r.inst) then return false end
+  if not held(r.inst, true) then return false end
+  counters.owedHeld = (counters.owedHeld or 0) + 1
+  oldHeld = true
+  return true
+end
+-- The sweep (step 5): nothing owed, every old tile goes (dev's sweep, one frame). Else a pass over oldList in seq
+-- order, sliced: each frame goes on from the cursor until sweepBudget is spent (a tile's visit costs 1, held() its
+-- tests and skips; a scan cut short resumes there next frame). A tile no owed box holds goes, the rest stay. Tiles
+-- before the cursor are decided, those after it untouched (in `old`, drawn); each decision used the owed set of its own
+-- frame, as an unsliced pass in that frame would. An owed write during a pass sets sweepDirty: one more pass after it
+-- (visits, plus the re-scans of tiles whose holder died). A switch restarts the pass (switchAnchor: a new epoch).
+local function sweep()
+  if next(owed) == nil then
+    for _, inst in pairs(old) do doom(inst, false) end
+    old, oldCount, oldFrames = {}, 0, {}
+    oldHeld = false
+    oldList, passAt = nil, nil
+    rebaseFill, sweepDirty = false, false
+    return
+  end
+  if not passAt then
+    if not oldList then
+      oldList = {}
+      for k, o in pairs(old) do oldList[#oldList + 1] = { k = k, o = o } end
+      table.sort(oldList, function(a, b) return a.o.seq < b.o.seq end)
+    end
+    passAt, passVisited, passKept = 1, nil, 0
+    rebaseFill, sweepDirty = false, false
+  end
+  if budgetAt ~= frameN then budgetAt, sweepBudget = frameN, M.SWEEP_TESTS_FRAME end
+  local list = oldList
+  while passAt <= #list do
+    if passVisited ~= passAt then
+      if sweepBudget <= 0 then return end
+      sweepBudget = sweepBudget - 1
+      passVisited = passAt
+    end
+    local d = list[passAt]
+    local o = d.o
+    if old[d.k] == o and not o.doomed then
+      local h = held(o)
+      if h == nil then return end -- (the budget is spent: the cursor waits on this tile)
+      if h then
+        passKept = passKept + 1
+      else
+        old[d.k] = nil
+        oldCount = oldCount - 1
+        doom(o, false)
+      end
+    end
+    passAt = passAt + 1
+  end
+  local kept = {} -- (the pass ends: the next one walks only what is left)
+  for _, d in ipairs(list) do if old[d.k] == d.o and not d.o.doomed then kept[#kept + 1] = d end end
+  oldList, passAt = kept, nil
+  oldHeld = oldCount > 0
+  if not oldHeld then oldFrames, oldList = {}, nil end
+  counters.sweepPartial = (counters.sweepPartial or 0) + 1
+  counters.sweepHeld = (counters.sweepHeld or 0) + passKept
+end
+-- Step 5's gate (a function: M.update is at the upvalue limit). The owed-only pass is sliced (sweep): once begun it
+-- goes on (passAt) while the other terms hold, else its cursor waits; the walk confirming the pending counter runs at
+-- a pass's first frame only.
+local function sweepFrame()
+  if (rebaseFill or passAt or (oldHeld and sweepDirty)) and doneReceived and #groups == 0 and pendingMainCount() == 0
+      and (passAt or pendingMainConfirmed()) then
+    sweep()
+  end
+end
+
 function M.update(gov, dt, cam, player, urgentImports)
   clock = clock + min(max(dt or 0, 0), M.MAX_DT)
   frameN = frameN + 1
@@ -1802,13 +2145,19 @@ function M.update(gov, dt, cam, player, urgentImports)
     groups = kept
   end
 
-  -- 3. far_removes whose earlier adds are all shown
+  -- 3. far_removes whose earlier adds are all shown (an entry whose tile is already doomed pops whatever is pending).
+  --    An old tile under an owed box stays: the entry is consumed, the tile kept in `old` (`removing` stays set, a
+  --    second far_remove is refused) until a sweep pass frees it (its key shown, removed or withdrawn).
   if rH <= rT then
     local due = minPendingSeq()
-    while rH <= rT and removals[rH].seq < due do
+    while rH <= rT and (removals[rH].seq < due or removals[rH].inst.doomed) do
       local r = removals[rH]
-      if not r.inst.doomed then
-        if not gov:try('reveal') then break end
+      local h = false
+      if r.inst.doomed then -- (nothing to do)
+      elseif not gov:try('reveal') then break -- (before the owed boxes: a blocked frame tests none)
+      else h = owedHolds(r) end
+      if h or r.inst.doomed then -- (kept: the reveal granted goes unused)
+      else
         local t1 = now()
         if r.oldKey then
           if old[r.oldKey] == r.inst then old[r.oldKey] = nil; oldCount = oldCount - 1 end
@@ -1900,11 +2249,10 @@ function M.update(gov, dt, cam, player, urgentImports)
 
   -- 5. after a rebase: once far_done came and everything received is shown, the previous anchor's
   --    tiles go (progressively, through the delete queue)
-  if rebaseFill and doneReceived and #groups == 0 and pendingMainCount() == 0 then
-    for _, inst in pairs(old) do doom(inst, false) end
-    old, oldCount, oldFrames = {}, 0, {}
-    rebaseFill = false
-  end
+  --    An owed key's box holds the old tiles under it (sweep); with nothing owed, all go. Again once something
+  --    changed (sweepDirty) while some are held (oldHeld): the gate's booleans are an idle frame's whole cost.
+  --    The owed-only pass is sliced over frames (sweepFrame, sweep).
+  sweepFrame()
 
   -- 6. deletes; then the materials no object uses any more (never before their last object).
   --    Not in a frame that imported a tile (unless under pressure): a textured import (~3 ms) plus
@@ -1970,6 +2318,13 @@ function M.clear()
   M.forget() -- deletes the per-tile materials, now that no tile uses them
 end
 
+-- forget's reset of the owe-order list and the sliced pass (a new epoch); its own function so M.forget stays under
+-- LuaJIT's 60-upvalue limit (6c's epoch, oldList, passAt and budgetAt took it over).
+local function forgetSweepPass()
+  owedList, nOwedDead, epoch = {}, 0, epoch + 1
+  oldList, passAt, budgetAt = nil, nil, nil
+end
+
 -- Forget object ids without touching the scene (the level already deleted them). Per-tile
 -- materials are not level objects: they are deleted here (no tile uses them any more).
 function M.forget()
@@ -1982,6 +2337,7 @@ function M.forget()
   end
   objSlot = {}
   pending, live, old, oldCount, lossy, doomed, moving = {}, {}, {}, 0, {}, {}, {}
+  nPendMain, pendMin = 0, nil
   oldFrames, under.level, under.old, under.miss = {}, nil, false, false
   anchorObj = nil
   mainQ, mH, mT, preQ, pH, pT, nQueued = {}, 1, 0, {}, 1, 0, 0
@@ -1989,6 +2345,8 @@ function M.forget()
   anchorId, doneReceived, block, session = nil, false, nil, nil
   slowWait, rebaseFill = 0, false
   missingAsked, missingOut, standIns = {}, nil, {}
+  owed, nWithdrawn, oldHeld, sweepDirty, goneAt = {}, 0, false, false, {}
+  forgetSweepPass()
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
@@ -2072,6 +2430,7 @@ function M.stats()
   for _, g in ipairs(groups) do if g.state == 'wait' then waiting = waiting + 1 end end
   return { live = n, covered = covered, preloaded = hiddenLoaded, queued = nQueued, groups = waiting,
     transitions = activeGroups, old = oldCount, deleting = #doomed, done = doneReceived, spares = nSpares,
+    sweeping = passAt ~= nil, -- (an owed-only sweep pass in progress: 6c)
     imports = counters.imports, failed = counters.failed, crossovers = counters.crossovers,
     instant = counters.instant, pops = counters.pops, capWaits = counters.capWaits, frameUnits = lastFrame.units,
     moving = lastFrame.moving, materials = satmat.count(), materialsCreated = counters.materials,
@@ -2127,6 +2486,18 @@ end
 -- for tests
 function M._tile(key) return live[key] end
 function M._pending(key) return pending[key] end
+function M._pendingMain() return nPendMain, walkPendingMain() end -- (counter, full walk)
+function M._pendMin() return pendMin, walkPendMin() end -- (memo, nil = to walk; full walk)
+function M._rebaseFill() return rebaseFill end
+function M._owed(key) return owed[key] end
+function M._owedAll() return owed, nWithdrawn end
+function M._owedList() return owedList end
+function M._owedIndex(key) local e = owed[key]; return e and e.idx end
+function M._removals() return rT - rH + 1 end -- (far_remove entries queued)
+function M._sweepState() return oldHeld, sweepDirty end
+function M._passState() return passAt ~= nil, passAt end -- (a pass active; its cursor)
+function M._trackPairs(on) trackPairs = on and true or false end
+function M._pairTests() return pairEpoch == epoch and pairMax or 0 end -- (the max tests of one pair this epoch)
 function M._oldId(a, key, s) local inst = old[oldKey(s or session, a, key)]; return inst and inst.id end
 function M._old(a, key, s) return old[oldKey(s or session, a, key)] end
 function M._clock() return clock end

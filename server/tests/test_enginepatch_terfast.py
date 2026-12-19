@@ -130,5 +130,31 @@ class TerfastBlock(unittest.TestCase):
                     os.environ[k] = v
 
 
+class ApplyReadFailure(unittest.TestCase):
+    """r290: a failed read of the game's image (its PE headers, .text) is a refusal apply() returns (attach then says
+    "not applied: ..."), never an exception that ends the attach thread with no status line."""
+
+    def test_reads_fail_cleanly(self):
+        class Proc:
+            pid = 7
+
+            def __init__(self, base, fail):
+                self.base, self.fail = base, fail
+
+            def module_base(self, name):
+                if self.fail == "base":
+                    raise OSError(299, "partial copy")
+                return self.base
+
+            def read(self, va, n):
+                raise OSError(299, "ReadProcessMemory failed")
+
+        for fail in ("base", "read"):
+            with self.subTest(fail):
+                why = et.TerFastWin(Proc(0x140000000, fail), "/u").apply()
+                self.assertIsInstance(why, str)
+                self.assertIn("could not be read", why)
+
+
 if __name__ == "__main__":
     unittest.main()

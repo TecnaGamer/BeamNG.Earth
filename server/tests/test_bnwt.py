@@ -440,7 +440,12 @@ class ContentGuard(unittest.TestCase):
     # (2026-11-22: Reader.query's connection made at its first statement, _run's simplification of whole division
     # outlines kept by their WKB (_simplified): the same statements and the same pure function; no base layer
     # simplifies; CIP units of Manhattan, the open sea, the Sahara and the Yukon byte for byte the same; base stays at 1)
-    FINGERPRINT = {("base", 1): "52c719597716ccf1", ("transportation", 1): "3d94e4d2261a7dd0",
+    # (2026-12-18, tq557: bnwtunit.unit_rows takes a file's STAC box from StacIndex.files' record when the release has no
+    # bundle and raises RuntimeError, never StopIteration, for a file without one; the bundled path's boxes are the same
+    # rows: 6 base units of 2026-11-18.0 (10_306_390, 10_288_384, 10_295_387, 10_298_397, 10_301_399, 10_305_397) built
+    # with the bundle and with it off are byte for byte the old code's bundled parts (test_bnwt_stac RealBundleOffTest,
+    # run on real data); base stays at 1)
+    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "3d94e4d2261a7dd0",
                    ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
 
     @staticmethod

@@ -31,7 +31,7 @@ def search(text, cache, out):
     if not blocks:
         return 0
     if getattr(blockworker, "_s", None) is None:
-        blockworker._s = blockworker._State(cache, False, True, True, True, False)
+        blockworker._s = blockworker._State(cache, False, True, True, True, False, airports=False)
         blockworker._s.anchor(1, *blocks[0][2])
     for rg, (bx, by), (la, lo) in blocks:
         pl = blockworker._s.plan_store.planner(rg)

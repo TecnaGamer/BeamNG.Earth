@@ -322,12 +322,51 @@ local function trace()
   for _, id in ipairs({ 'd1', 'd2' }) do
     for _, b in ipairs(P._plume(id).bill) do
       local o = scenetree.findObjectById(b.id)
-      out[#out + 1] = ('%.9f %.9f %.9f %s'):format(o.pos.x, o.pos.y, o.pos.z, o.fields.instanceColor)
+      -- (its scale too, as given to setScale: the stub copies it at the call, the engine's way)
+      local sc = o.scale or { x = 0, y = 0, z = 0 }
+      out[#out + 1] = ('%.9f %.9f %.9f %s %.9f %.9f %.9f'):format(o.pos.x, o.pos.y, o.pos.z, o.fields.instanceColor,
+        sc.x, sc.y, sc.z)
     end
   end
   return table.concat(out, '\n')
 end
 local t1 = trace()
 T.check(#t1 > 0 and t1 == trace(), 'deterministic placements')
+-- the billows' scales differ (one scale for all, a constant or one kept vector read back, fails: Codex tq549 r1 P3)
+do
+  local seen, n = {}, 0
+  for line in t1:gmatch('[^\n]+') do
+    local sc = line:match('(%S+ %S+ %S+)$')
+    if sc and not seen[sc] then seen[sc] = true; n = n + 1 end
+  end
+  T.check(n > 1, ('billow scales: %d different'):format(n))
+end
+-- golden: the trace (positions, colours, scales) as the code before tq549 placed them (aaf350584's plumes.lua, a new
+-- vec3 a move), recorded with RECORD=1 on aaf350584's plumes.lua (3,624 bytes), never this code's
+local function fnv(str)
+  local h = 2166136261
+  for i = 1, #str do h = bit.bxor(h, str:byte(i)); h = bit.tobit(h * 16777619) end
+  return h
+end
+local PLUME_GOLDEN = 1846972798
+if os.getenv('RECORD') == '1' then print(('GOLDEN plumes trace: %d bytes, hash %d'):format(#t1, fnv(t1))) end
+T.check(PLUME_GOLDEN ~= nil and fnv(t1) == PLUME_GOLDEN, ('placements and scales as before tq549 (hash %d)')
+  :format(fnv(t1)))
+
+-- the live animation's garbage (tq549): a billow's move takes no new vec3 of plumes.lua's (the engine copies the scale
+-- it is given, as trees.lua's itemVec), so a plume in view makes none a frame (the stub objects' own copies not counted)
+do
+  local realVec3, made = vec3, 0
+  vec3 = function(...)
+    if (debug.getinfo(2, 'S').source or ''):find('plumes.lua', 1, true) then made = made + 1 end
+    return realVec3(...)
+  end
+  local moves0 = S.calls.setPosRot or 0
+  for _ = 1, 120 do P.update(1 / 60, 0, 0, 0) end
+  local moves = (S.calls.setPosRot or 0) - moves0
+  vec3 = realVec3
+  T.check(moves > 100 and made == 0, ('a plume in view: %d billow moves, %d vec3 made by plumes.lua'):format(moves, made))
+  T.check(t1 == trace(), 'deterministic placements, the same as before the check')
+end
 
 T.done('test_plumes')

@@ -262,6 +262,62 @@ def test_a_stretch_climbs_at_the_grade_of_the_members_it_runs_along_not_one_touc
     assert abs(reach.climb(p, node - 12.0, node + 12.0) - (12.0 * first + 12.0 * second)) < 1e-9
 
 
+def test_a_grade_carried_through_joins_going_on_climbs_on_its_vertical_curve():
+    # (#806, A5's car wash at Heidelberg: a layer 1 driveway held 6.35 m over the driveway an 18 m link off it joins,
+    # the link going on from the one into the other: at each stretch's own grade the joins let the two part by it, but
+    # the link leaves the deck at the deck's grade and steepens on its vertical curve, and the block had no answer)
+    from grade3d import laws
+    a = np.radians(20.0)
+    m = (18.0 * np.cos(a), -18.0 * np.sin(a))       # (the link's end: 18 m off the deck at 20 deg)
+
+    def build(deck_line):
+        linenet.reset()
+        deck = _noded("deck", deck_line, "deck", 1.0,
+                      [("w", *deck_line[0]), ("n", 0.0, 0.0), ("e", *deck_line[-1])], cls="motorway")
+        link = _noded("link", _line(0, 0, m[0], m[1], 10), "ground", 0.0, [("n", 0.0, 0.0), ("m", *m)],
+                      cls="motorway_link")
+        road = _noded("road", _line(m[0] - 60, m[1], m[0] + 60, m[1], 31), "ground", 0.0,
+                      [("rw", m[0] - 60, m[1]), ("m", *m), ("re", m[0] + 60, m[1])], cls="motorway_link")
+        net = network.build([deck, link, road])
+        keys = [str(x.key) for x in net.members]
+        assert len({net.at[keys.index(k)][0] for k in ("deck", "link", "road")}) == 3
+        i = keys.index("deck")
+        return (net, net.path_s(i, float(np.hypot(*(np.asarray(deck_line[0]))))),
+                net.path_s(keys.index("road"), 78.0))         # (the deck at the link's node; the road 18 m past m)
+    net, (p, s), (r, t) = build(_line(-100, 0, 100, 0, 41))
+    g = laws.law_of(net.members[[str(x.key) for x in net.members].index("link")], False)[0]
+    need = 36.0 * g - 0.2           # (at each stretch's own grade the 36 m route parts them by 36 g)
+    assert not layers.Reach(net).apart(p, s, r, t, need)
+    assert layers.Reach(net).apart(p, s, r, t, 1.0)
+    # (a deck meeting the link square on: no road going on there, the link's grade is free from it, as the solve's)
+    net, (p, s), (r, t) = build(_line(0, 100, 0, -100, 41))
+    assert layers.Reach(net).apart(p, s, r, t, need)
+
+
+def test_a_loop_of_roads_going_on_into_each_other_is_read_to_its_end():
+    # (#806: round a ring of roads each going on into the next, the grade carried shrinks by the cosines at no climb,
+    # each turn a new route; Reach on A5's block never returned)
+    import time
+    k = 13
+    ang = np.linspace(0.0, 2.0 * np.pi, k + 1)
+    pts = [(100.0 * np.cos(a), 100.0 * np.sin(a)) for a in ang[:-1]]
+    ms = []
+    for i in range(k):
+        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % k]
+        ms.append(_noded("side%d" % i, _line(x0, y0, x1, y1, 9), "ground", 0.0,
+                         [("v%d" % i, x0, y0), ("v%d" % ((i + 1) % k), x1, y1)], cls="motorway_link"))
+        ms.append(_noded("stub%d" % i, _line(x0, y0, 1.6 * x0, 1.6 * y0, 9), "ground", 0.0,
+                         [("v%d" % i, x0, y0), ("w%d" % i, 1.6 * x0, 1.6 * y0)]))
+    ms.append(_noded("far", _line(500, 0, 600, 0, 11), "ground", 0.0, [("f0", 500.0, 0.0), ("f1", 600.0, 0.0)]))
+    net = network.build(ms)
+    keys = [str(m.key) for m in net.members]
+    p, s = net.path_s(keys.index("side0"), 10.0)
+    r, t = net.path_s(keys.index("far"), 50.0)         # (no route reaches it: every label is read)
+    t0 = time.perf_counter()
+    assert layers.Reach(net).apart(p, s, r, t, 1.0e3)
+    assert time.perf_counter() - t0 < 5.0
+
+
 def _layered(m):
     return m._replace(layered=True)
 
@@ -306,3 +362,30 @@ def test_a_way_of_osm_s_layer_alone_is_no_deck_over_a_road_beside_it():
         whys.append({lay.why for *_x, lay in samples.volumes(net, sm, layers.Reach(net)) if lay.upper is not None})
     assert whys[0] == {"kinds"}
     assert whys[1] == set()
+
+
+def test_a_route_turning_back_where_a_road_goes_on_into_another_carries_no_grade():
+    # (#806, A5: the link goes on into the driveway northward and the route back to the clearance runs south along it:
+    # the grade the link brings leads the driveway the other way, so it may fall at its own grade from the join; read as
+    # carried, the route seemed to fall less than it can and a pair the laws can part was held joined)
+    from grade3d import laws
+    w = np.array([np.cos(np.radians(60.0)), np.sin(np.radians(60.0))])     # (the link, off the deck at 60 deg: free)
+    u = np.array([np.cos(np.radians(70.0)), np.sin(np.radians(70.0))])     # (the road it goes on into, 10 deg on)
+    m = 18.0 * w
+    lo, hi = m - 80.0 * u, m + 80.0 * u
+    deck = _noded("deck", _line(-100, 0, 0, 0, 21), "deck", 1.0, [("w", -100.0, 0.0), ("n", 0.0, 0.0)], cls="motorway")
+    link = _noded("link", _line(0, 0, m[0], m[1], 10), "ground", 0.0, [("n", 0.0, 0.0), ("m", *m)],
+                  cls="motorway_link")
+    road = _noded("road", _line(lo[0], lo[1], hi[0], hi[1], 41), "ground", 0.0,
+                  [("rl", *lo), ("m", *m), ("rh", *hi)], cls="service")
+    on = _noded("on", _line(0, 0, 80, 0, 9), "ground", 0.0, [("n", 0.0, 0.0), ("ox", 80.0, 0.0)])  # (the deck goes on)
+    net = network.build([deck, link, road, on])
+    keys = [str(x.key) for x in net.members]
+    assert len({net.at[keys.index(k)][0] for k in ("deck", "link", "road")}) == 3
+    p, s = net.path_s(keys.index("deck"), 100.0)
+    r, t = net.path_s(keys.index("road"), 50.0)                 # (30 m behind the join, back the way the link came)
+    reach = layers.Reach(net)
+    free = 18.0 * laws.law_of(net.members[keys.index("link")], False)[0] + \
+        30.0 * laws.law_of(net.members[keys.index("road")], False)[0]
+    assert reach.apart(p, s, r, t, free - 0.05)
+    assert not reach.apart(p, s, r, t, free + 0.05)

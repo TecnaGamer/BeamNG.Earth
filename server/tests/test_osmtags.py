@@ -45,6 +45,31 @@ class JoinTest(unittest.TestCase):
         self.assertEqual(rows[1][:4], (9, True, False, 101))
         self.assertTrue(all(v is None for v in rows[1][4:]))
 
+    def test_a_shard_build_from_before_osm_bridge_still_reads(self):
+        # (#1605's osm_bridge: the published shards lack it until the next weekly build; their cells keep their tags)
+        import osmtagshards
+        t = {"id": np.array([7], np.int64), "race": np.array([False]), "bus": np.array([False]),
+             "frn": np.array([0], np.int64)}
+        for c in osmtags.COLUMNS:
+            if c in osmtags.OPTIONAL_TEXT:
+                continue
+            if c in osmtags.TEXT_COLUMNS:
+                b = b"both" if c == "sidewalk" else b""
+                t[c + "_ok"], t[c + "_off"], t[c] = (np.array([bool(b)]), np.array([0, len(b)], np.int32),
+                                                     np.frombuffer(b, np.uint8))
+            else:
+                t[c] = np.array([0.5 if c in ("bx0", "by0") else 1.5 if c in ("bx1", "by1") else np.nan])
+        tags = osmtags._tags_of(osmtags.cell_rows(t, (0., 0., 2., 2.)))
+        self.assertEqual(tags, {7: {"sidewalk": "both", "bx0": 0.5, "by0": 0.5, "bx1": 1.5, "by1": 1.5}})
+        num = [[c, 4 if c in osmtags.EXACT32 else 8] for c in osmtags.COLUMNS
+               if c not in osmtags.TEXT_COLUMNS and c not in ("bx0", "by0", "bx1", "by1")]
+        text = [c for c in osmtags.COLUMNS if c in osmtags.TEXT_COLUMNS]
+        lines = list(osmtags.RACEWAY_COLUMNS[1:])
+        self.assertTrue(osmtagshards.schema_ok({"numeric": num, "text": text, "lines": lines}))
+        old = [c for c in text if c not in osmtags.OPTIONAL_TEXT]
+        self.assertTrue(osmtagshards.schema_ok({"numeric": num, "text": old, "lines": lines}), "an older build")
+        self.assertFalse(osmtagshards.schema_ok({"numeric": num, "text": old[:-1], "lines": lines}))
+
     def test_way_id(self):
         self.assertEqual(osmtags.way_id("w1360453999@2"), 1360453999)
         self.assertIsNone(osmtags.way_id("n12@1"))
