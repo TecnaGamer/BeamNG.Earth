@@ -542,7 +542,14 @@ class RunFileTest(unittest.TestCase):
         import tempfile
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.release_runs)       # (runs first: Windows removes no file the server's lock fd holds open)
         self.dem = PlaneDem()
+
+    def release_runs(self):
+        """This test's run files let go as the server does at exit: write_run keeps each one's lock fd open until then."""
+        import airports
+        for path in [p for p in airports._RUN_FDS if p.startswith(self.tmp.name)]:
+            airports.release_run(path)
 
     def test_a_worker_grades_on_mains_rows(self):
         import airports

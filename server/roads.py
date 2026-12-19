@@ -1543,7 +1543,7 @@ def car_park_ramps(feats, entrances, areas, aisles):
     def point_at(i, u):
         r, s, _c = ring_of(i)
         t = u * s[-1]
-        return np.array([float(np.interp(t, s, r[:, 0])), float(np.interp(t, s, r[:, 1]))])
+        return np.array([float(dnp.interp(t, s, r[:, 0])), float(dnp.interp(t, s, r[:, 1]))])
 
     def inside(p):
         return any(bool(Path(a).contains_points(p[None])[0]) for a in areas)
@@ -1621,7 +1621,7 @@ def car_park_ramps(feats, entrances, areas, aisles):
             continue
         r, s, _c = m
         t = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] / CAR_PARK_STEP_M)) + 1))
-        pts = np.stack([np.interp(t, s, r[:, 0]), np.interp(t, s, r[:, 1])], axis=1)
+        pts = np.stack([dnp.interp(t, s, r[:, 0]), dnp.interp(t, s, r[:, 1])], axis=1)
         flags = np.zeros(len(t), bool)
         for a in areas:
             flags |= np.asarray(Path(a).contains_points(pts), bool)
@@ -1765,7 +1765,7 @@ def _inside_ranges(ring, parks, grow_m=0.0):
             dd = np.maximum((d * d).sum(axis=1), 1e-12)
             w = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(axis=2) / dd[None], 0.0, 1.0)
             foot = a[None] + w[:, :, None] * d[None]
-            inside |= np.hypot(q[:, 0, None] - foot[:, :, 0], q[:, 1, None] - foot[:, :, 1]).min(axis=1) <= grow_m
+            inside |= dnp.hypot(q[:, 0, None] - foot[:, :, 0], q[:, 1, None] - foot[:, :, 1]).min(axis=1) <= grow_m
     out, k = [], 0
     while k < len(t):
         if not inside[k]:
@@ -13592,8 +13592,8 @@ def _covers_over_bands(arches, px, py, z):
         d = np.full(len(k), np.inf)
         for s0, s1 in zip(line[:-1], line[1:]):
             u = s1 - s0
-            t = np.clip(((p - s0) @ u) / max(float(u @ u), 1e-12), 0.0, 1.0)
-            d = np.minimum(d, np.hypot(*(p - (s0 + t[:, None] * u)).T))
+            t = np.clip(dnp.matmul(p - s0, u) / max(float(dnp.matmul(u, u)), 1e-12), 0.0, 1.0)
+            d = np.minimum(d, dnp.hypot(*(p - (s0 + t[:, None] * u)).T))
         dk = np.full(n, np.inf)
         dk[k] = d
         dist.append(dk)

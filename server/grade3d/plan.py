@@ -44,6 +44,8 @@ pairs the heights stand apart gives each its room at the least earth moved, unde
 approaches and tolerance: it has no answer only where two such pairs compete for the same moves, and its NotSolved
 names them (the coordinator's ruling on #764). Each sample keeps the height the solve gave it and moves with its road;
 the earth follows the road (grading reads the moved line)."""
+import itertools
+
 import numpy as np
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
@@ -185,11 +187,21 @@ def _close(network, samples, pu, pl, band):
     ll = lane[samples.member[samples.of(pl)]]
     d = np.diff(xl, axis=0)
     L2 = np.maximum((d * d).sum(1), 1e-12)
-    t = np.clip(((xu[:, None, :] - xl[None, :-1]) * d[None]).sum(2) / L2[None], 0.0, 1.0)
-    dist = np.hypot(*(xl[None, :-1] + t[..., None] * d[None] - xu[:, None, :]).transpose(2, 0, 1))
-    k = np.argmin(dist, axis=1)
-    r = np.arange(len(xu))
-    return dist[r, k] - lu - (ll[k] + (ll[k + 1] - ll[k]) * t[r, k]) < band
+    # (each sample's nearest segment of pl, the first of the least distance: asked only of the segments that can be
+    # nearest, those whose middle is within the nearest point's distance and half the longest segment)
+    ub = cKDTree(xl).query(xu)[0]
+    hits = cKDTree((xl[:-1] + xl[1:]) / 2).query_ball_point(xu, ub + np.sqrt(L2.max()) / 2 + 1e-6)
+    n = np.fromiter(map(len, hits), np.int64, len(hits))
+    r = np.repeat(np.arange(len(xu)), n)
+    j = np.fromiter(itertools.chain.from_iterable(hits), np.int64, int(n.sum()))
+    t = np.clip(((xu[r] - xl[j]) * d[j]).sum(1) / L2[j], 0.0, 1.0)
+    dist = np.hypot(*(xl[j] + t[:, None] * d[j] - xu[r]).T)
+    start = np.r_[0, np.cumsum(n)[:-1]]
+    least = np.minimum.reduceat(dist, start)
+    first = np.flatnonzero(dist == least[r])
+    first = first[np.r_[True, r[first][1:] != r[first][:-1]]]     # (r rises, j rises within it: argmin's first)
+    k, t, dist = j[first], t[first], dist[first]
+    return dist - lu - (ll[k] + (ll[k + 1] - ll[k]) * t) < band
 
 
 UPPER_KINDS = ("ground",)       # (decks.UPPER: the upper road a crossing's approach makes a deck of)

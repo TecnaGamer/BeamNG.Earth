@@ -57,6 +57,13 @@ LONG = {
     "test_skiramps.py::GapLandingCells::test_build_order": 180,     # 84 s measured
     "test_bumps.py::OnTest::test_continuous_everywhere": 120,       # 63 s measured
     "test_walls.py::GridBandTest::test_a_break_shows_in_teeth_within_jag_band_of_it_whatever_its_angle_and_place": 120,   # 45 s
+    # #827, 2026-12-19: each measured alone on main (limit lifted to 300 s); the limit is 1.5 x that. They take this long by
+    # themselves: the heavy-run lock is taken before a heavy_run class's first test, so the limit never counted a queue
+    "test_plan_order.py::PlanOrderTest": 210,                                        # 140 s alone
+    "test_drivability.py::DrivabilityTest": 180,                                     # 117 s (96 s in another run)
+    "test_interchanges.py::JunctionGapTest": 180,                                    # 112 s
+    "test_drivability.py::PlansFormatTest": 105,                                     # 69 s
+    "test_retex.py::SchedulerTest::test_region_report_orderings_against_an_oracle": 100,   # 65 s
 }
 # TOO SLOW, TO BE SPLIT OR SPED UP (node id prefixes, as LONG's): they run into the MAX_S cap, so they run only when asked
 # (BNGE_SLOW=1) and have the cap then. Every pull request ran them in the whole suite, the run 25 to 47 min, #396.
