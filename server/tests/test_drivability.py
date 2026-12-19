@@ -2,45 +2,52 @@
 is written to the baseline (python server/tests/drivability.py --update) so that it holds from then on."""
 import sys
 import unittest
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import drivability as dv  # noqa: E402
 
-STEPS_TOL = 2           # metres of wheel track over the limit (a sample beside the limit on another platform)
-REL_TOL = 0.05          # of a value already over its limit, when more than the absolute tolerance: a crest of 22 g
-                        # becoming 22.1 g is a road already broken shifting a little, not a new defect
 UPDATE = "python server/tests/drivability.py --update {}"
 
+# The baseline was 20 merged PRs behind the code at 2026-11-18 (402b4d85d, PR 19, was its last). Re-measured on the head and bisected
+# per site, the sites that were worse were not all new defects (a site's score, 402b4d85d's baseline -> the head's):
+#   a20_921 10.7 -> 18.3: the measurement. The native gradebins' under_deck rule (53edbea74) grades the ground past an abutment's
+#       end under the deck at the abutment's slope; the harness walks that ground as a road under its own deck, 13 m of it.
+#   perth_915 44.9 -> 63.0: PR 19 (find-ground), but not the track's ramp, which is at railways.GRADE with no step
+#       (test_findground RiseRampTest). Measured chain (2026-11-18): two rail bridges and two motorway decks cross one street
+#       (Morley Drive) side by side, the rails 4.8 m from the southbound deck's axis. The street under the decks is dug 6 m by
+#       the road decks' own dip (grading._lower_underpasses, still the older law for a road deck: the road goes down) while the
+#       rail bridges, by find-ground, leave the street where the elevation has it and rise 5.25 m over THAT ground (railways
+#       are the elevation's alone: their beds are pure in it, railprofile.py), so the rail stands 11.7 m over the dug street
+#       and its 5 % approaches are 5 m embankments whose toes lie under both ends of the motorway deck: the ground there
+#       27.5-28.1 over the deck's 26.8-27.2, and the deck, which stays DECK_CLEAR over the ground under it with its
+#       abutments pinned, rises 1.2 m in its first 3.4 m (a 35 % grade) and drops 0.8 m at its end. Without the rise
+#       (plain_underpasses -> []) 45.6, steps 136 -> 40; RISE_PIECE_M 25 -> 60 changes nothing (62.9). BNE_SHAPES=1, where no
+#       road is dug and the decks rise instead (the one rule), 44.8 with the rise and 49.2 without it. Making the legacy dips
+#       follow find-ground for road decks too (findground.leaves in _lower_underpasses, every span) measured 63.0 -> 30.6 here
+#       and 1126.7 -> 1076.0 over the 29 sites (castlegar 21.8 -> 5.7, prague 34.1 -> 29.9, m1_ireland 71.0 -> 68.6;
+#       mooslacken 11.2 -> 16.3 the one worse): that is the I-20 question (a motorway over a local road: dug or raised), not
+#       the rail's. A defect, not fixed (the baseline holds it).
+#   casagranda_portal 35.0 -> 55.3, casagranda_bridge 37.4 -> 51.1: PR 34 (tunnel mouths: a tunnel's portal where a bridge
+#       goes on read the ground line outward from the mouth, the gorge's floor 14 m under the deck: the tunnels and the
+#       bridge between them lowered 15 m, 31 % grade into the portal). Fixed: where a bridge goes on the portal is the
+#       structure's own height (roads.mouth_over_deck), 30.9 and 26.7, under both the old numbers (the bridge between the
+#       tunnels no longer climbs 5 m in its 31 m).
+#   riva_pontera_tunnel 20.6 -> 24.2 (the centre line of d4d83607 rises 1.8 m), boston_storrow_massave 26.1 -> 31.3,
+#       boston_bowker 81.6 -> 84.3, paris_maillot_ax 120.0 -> 124.5, tamar_bridge 20.7 -> 21.4: PR 33 (retaining walls: the wall
+#       line between two roads at other levels, which the harness reads as a step across it). The Riva one is a probable
+#       defect; not fixed (the baseline holds them).
+#   vienna_mooslacken 8.0 -> 11.2 (steps 75 -> 34): PR 39 (rail grade 5 %, the rail beds' ramps), fewer longer steps.
+# Fix the defect, then lock the improvement in with UPDATE.
 
-def compare(result, base):
-    """([worse], [better]) of a measurement against its baseline entry, each a line for whoever reads the failure."""
-    worse, better = [], []
-    steps_tol = _tolerance(base["steps"], 0, STEPS_TOL)
-    if result["steps"] > base["steps"] + steps_tol:
-        worse.append(f"steps {base['steps']} -> {result['steps']}")
-    elif result["steps"] < base["steps"] - steps_tol:
-        better.append(f"steps {base['steps']} -> {result['steps']}")
-    for key in sorted(set(result["parts"]) | set(base["parts"])):
-        now, was = result["parts"].get(key), base["parts"].get(key)
-        for m, (limit, abs_tol, *_rest) in dv.METRICS.items():
-            was_m, now_m = (was or {}).get(m, 0.0), (now or {}).get(m, 0.0)
-            tol = _tolerance(was_m, limit, abs_tol)
-            if now_m > max(was_m, limit) + tol:
-                worse.append(f"{key} ({now['class']}, at {now.get(m + '_at')}): {m} {was_m if was else 'ok'} -> {now_m}")
-            elif was_m > limit and now_m < was_m - tol:
-                better.append(f"{key}: {m} {was_m} -> {now_m if now_m > limit else 'ok'}")
-    return worse, better
+
+compare = dv.compare
 
 
-def _tolerance(was, limit, abs_tol):
-    """How far a value may move before it counts: abs_tol, or REL_TOL of a value already over its limit."""
-    return max(abs_tol, REL_TOL * was) if was > limit else abs_tol
-
-
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class DrivabilityTest(unittest.TestCase):
     """On every platform: Windows built other roads at 2 of the sites until the maths was made deterministic (GitHub
     #1169: dm.rs / dnp.py / dmath.py, tests/test_determinism.py); the 27 sites now measure the same on Linux (glibc 2.35
@@ -58,6 +65,7 @@ class DrivabilityTest(unittest.TestCase):
                                  + "\n  ".join(better))
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class IndependenceTest(unittest.TestCase):
     """The roads must not depend on how many cells are planned at once or on where a session started: in the game the
     planner runs PLAN_THREADS cells at once, and the player arrives from anywhere.
@@ -73,12 +81,67 @@ class IndependenceTest(unittest.TestCase):
     def test_threads_and_approach_change_nothing(self):
         cases = [(name, v) for name in self.SITES for v in self.VARIANTS]
         cases += [(self.RACE_SITE, {"threads": 16})] * (self.RACE_RUNS - 1)
-        with ProcessPoolExecutor() as pool:
+        with dv.site_pool("test_drivability: threads and approach") as pool:
             pinned = {name: pool.submit(dv.measure, name) for name in self.SITES}
             runs = [(name, v, pool.submit(dv.measure, name, **v)) for name, v in cases]
             for name, variant, run in runs:
                 with self.subTest(name, **{k: str(x) for k, x in variant.items()}):
                     self.assertEqual(run.result(), pinned[name].result())
+
+
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
+class PlansFormatTest(unittest.TestCase):
+    """The roads must not depend on the plans' format number, which only says which plans are the code's (it is in every
+    interchange's key, a hash). A61 near Marignane, where three interchanges give the same two roads' pieces, got 326
+    steps at format 95 and 357 at 97 (a motorway's step_m 5.9 m and 21.5 m): the pieces were put together in the keys'
+    order, and where two tie the first wins. test_ix_pipeline holds the order on its own, in a second."""
+    SITE = "a61_928"
+    FORMATS = (95, 96, 97)
+
+    def test_the_numbers_change_nothing(self):
+        import grading
+        self.assertTrue(grading.SHAPES_ON, "the interchange solver (BNE_SHAPES=1) is what the format number reached")
+        with dv.site_pool("test_drivability: plans formats") as pool:
+            runs = [pool.submit(dv.measure, self.SITE, plans_format=n) for n in self.FORMATS]
+            results = [run.result() for run in runs]
+        for n, result in zip(self.FORMATS[1:], results[1:]):
+            with self.subTest(plans_format=n):
+                self.assertEqual(result["tracks"], results[0]["tracks"])
+                self.assertEqual(result, results[0])
+
+
+class BaselineCommitTest(unittest.TestCase):
+    def test_the_baseline_is_not_written_without_the_commit_it_was_measured_on(self):
+        # (#477: git not on PATH, _head() None, and --update wrote "_measured_on": null)
+        before = dv.BASELINE.read_bytes()
+        with self.assertRaises(ValueError):
+            dv.write_baseline([], None)
+        self.assertEqual(dv.BASELINE.read_bytes(), before)
+
+    def test_the_commit_is_read_from_the_files_of_a_worktree_and_of_a_checkout(self):
+        # (#481: no git binary; a worktree's .git file names its gitdir, whose commondir holds the refs, loose or packed)
+        import tempfile
+        a, b = "1" * 40, "2" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            common = tmp / "repo" / ".git"
+            gitdir = common / "worktrees" / "w"
+            gitdir.mkdir(parents=True)
+            (gitdir / "commondir").write_text("../..\n")
+            (gitdir / "HEAD").write_text("ref: refs/heads/topic\n")
+            (common / "packed-refs").write_text("# pack-refs with: peeled\n%s refs/heads/topic\n^%s\n" % (a, b))
+            tree = tmp / "w"
+            tree.mkdir()
+            (tree / ".git").write_text("gitdir: %s\n" % gitdir.as_posix())
+            self.assertEqual(dv._commit(tree), a[:12])              # (packed)
+            (common / "refs" / "heads").mkdir(parents=True)
+            (common / "refs" / "heads" / "topic").write_text(b + "\n")
+            self.assertEqual(dv._commit(tree), b[:12])              # (loose, before packed)
+            (gitdir / "HEAD").write_text(a + "\n")
+            self.assertEqual(dv._commit(tree), a[:12])              # (detached)
+            (common / "HEAD").write_text("ref: refs/heads/topic\n")
+            self.assertEqual(dv._commit(tmp / "repo"), b[:12])      # (a checkout's own .git directory)
+            self.assertIsNone(dv._commit(tmp))                      # (no repository)
 
 
 class ScoreTest(unittest.TestCase):
@@ -134,6 +197,62 @@ class CompareTest(unittest.TestCase):
         worse, better = compare(self.result(steps=0), self.base)
         self.assertEqual(worse, [])
         self.assertEqual(len(better), 2)
+
+
+class LeadTest(unittest.TestCase):
+    """#188: a deck kept as two parts of its road, each carried on past the other, is measured on along the other."""
+
+    @staticmethod
+    def deck(fid, x0, x1):
+        from types import SimpleNamespace
+        x = np.arange(x0, x1 + 0.5, 1.0)
+        return SimpleNamespace(surface="bridge", fid=fid, spec=None, xy=np.c_[x, np.zeros(len(x))],
+                               z=np.full(len(x), 10.0))
+
+    def test_an_overlapping_part_of_the_same_road_goes_on(self):
+        a, b = self.deck("road1", 0.0, 40.0), self.deck("road1", 25.0, 70.0)     # (15 m over each other)
+        xy, z = dv._lead(a, False, [a, b], lambda q: np.full(len(q), 2.0), {})
+        self.assertTrue((z == 10.0).all(), z)
+        self.assertGreater(float(xy[0, 0]), 40.0)
+
+    def test_another_road_joined_in_its_middle_goes_on_along_it(self):
+        # (#468, Casagranda: an 11 m gallery joined by a map node to the middle of the Galleria Casagranda tube: its lead
+        # fell back to the hill 20 m over the floor)
+        from types import SimpleNamespace
+        y = np.arange(-30.0, 30.5, 1.0)
+        tube = SimpleNamespace(surface="tunnel", fid="big.0", spec=None, xy=np.c_[np.zeros(len(y)), y],
+                               z=np.full(len(y), 10.0))
+        u = np.arange(0.0, 11.5, 1.0)        # (off it at an angle, as the gallery leaves the tube: (1, -0.19))
+        gallery = SimpleNamespace(surface="tunnel", fid="gal.0", spec=None, xy=np.c_[u, -0.19 * u],
+                                  z=np.full(len(u), 10.0))
+        nodes = {"big": [(7, 0.0, 0.0)], "gal": [(7, 0.0, 0.0)]}
+        xy, z = dv._lead(gallery, True, [gallery, tube], lambda q: np.full(len(q), 30.0), nodes)
+        self.assertTrue((z == 10.0).all(), z)
+        self.assertEqual(len(z), dv.LEAD_M)
+        self.assertTrue(np.allclose(xy[:, 0], 0.0) and (xy[:, 1] > 0.0).all())     # (on along the tube, ahead)
+
+    def test_another_roads_overlapping_deck_does_not(self):
+        a, b = self.deck("road1", 0.0, 40.0), self.deck("road2", 25.0, 70.0)
+        _xy, z = dv._lead(a, False, [a, b], lambda q: np.full(len(q), 2.0), {})
+        self.assertTrue((z == 2.0).all(), z)
+
+    def test_no_lead_past_an_end_where_no_road_continues(self):
+        # (#481: past the Galleria Adige-Garda's mapped end in the mountain, the lead measured the mountain's surface)
+        a = self.deck("road1", 0.0, 40.0)
+        ground = lambda q: np.full(len(q), 2.0)     # noqa: E731
+        xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 40.0, 0.0)]})
+        self.assertEqual(len(xy), 0)
+        self.assertEqual(len(z), 0)
+        # (another road holding the node there: the road goes on, on the ground)
+        _xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 40.0, 0.0)], "road2": [(2, 40.0, 0.0)]})
+        self.assertEqual(len(z), dv.LEAD_M)
+        # (no node of its own at the end: the road runs on past its structure, on the ground)
+        _xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 90.0, 0.0)]})
+        self.assertEqual(len(z), dv.LEAD_M)
+        # (a short structure: its other end's node, a junction, lies within reach too; the end's own node decides)
+        short = self.deck("road1", 0.0, 9.0)
+        xy, z = dv._lead(short, False, [short], ground, {"road1": [(1, 0.0, 0.0), (2, 9.0, 0.0)], "road2": [(1, 0.0, 0.0)]})
+        self.assertEqual(len(z), 0)
 
 
 if __name__ == "__main__":

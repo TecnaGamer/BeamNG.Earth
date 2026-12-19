@@ -147,5 +147,34 @@ class GradeBinnedTest(unittest.TestCase):
             self.assertSame(got, ref)
 
 
+class RankHoldOrderTest(unittest.TestCase):
+    """The rank hold reads the highest rank of the other roads at a point whatever order the plans come in (#776): two
+    overlapping roads of one rank blend, a higher-ranked one holds its carriageway whole, in either order (cells and
+    pieces list the same roads apart)."""
+
+    def heights(self, rb, ra):
+        s = np.arange(0.0, 201.0, 4.0)
+        b = grading.Plan(np.stack([s, 0 * s], 1), 10.0 + 0 * s, 8.0, road_half=6.0)
+        a = grading.Plan(np.stack([s, 0 * s + 2.0], 1), 10.6 + 0 * s, 4.0, road_half=3.0)
+        b.rank, a.rank, b.rid, a.rid = rb, ra, 1, 2
+        px, py, base = np.array([100.0, 100.0]), np.array([2.0, -1.0]), np.array([10.0, 10.0])
+        out = []
+        for order in ([b, a], [a, b]):
+            got = both(px, py, base, order)
+            np.testing.assert_array_equal(got[0], got[1])
+            out.append(got[0])
+        return out
+
+    def test_equal_ranks_blend_in_either_order(self):
+        ba, ab = self.heights(105, 105)
+        np.testing.assert_allclose(ba, ab, atol=1e-12)
+        self.assertGreater(ba[0], 10.05, "two roads of one rank blend: neither holds its carriageway over the other")
+
+    def test_a_higher_rank_holds_in_either_order(self):
+        ba, ab = self.heights(108, 105)
+        np.testing.assert_array_equal(ba, [10.0, 10.0])
+        np.testing.assert_array_equal(ab, [10.0, 10.0])
+
+
 if __name__ == "__main__":
     unittest.main()

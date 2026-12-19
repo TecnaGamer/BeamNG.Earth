@@ -15,8 +15,10 @@ import os
 
 import numpy as np
 
+import dmath
 import fast
 import dnp
+import heightmap
 
 ON = os.environ.get("BNE_PORTALS", "1") != "0"
 # BNE_TUNNEL_ROAD_OVER (the Revamped roads setting, off by default): a road crossing over a mouth keeps its surface:
@@ -49,10 +51,17 @@ COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater
                             # its top 0.3 m over the crown stood 14-15 cm over the sidewalk's ground beside Holland's
                             # New Jersey mouths (ground 0.13 m over the crown), 30 lips there; the ground over it 5 cm
                             # or more now hides it
-COVER_SIDE = 1.5            # m the cover's sides stand outside the tube's wall (past the terrain hole's edge)
+HOLE_REACH = dmath.sqrt(2.0) * heightmap.SQUARE    # m outside a tube's wall, and in front of a mouth's line, the terrain
+                            # can be cut (roads.tunnel_hole_mask): the farthest corner of a square that touches the
+                            # tube, a diagonal of the block's square. What the tile builds reaches as far: the cover's
+                            # sides, the footings beside the walls and the floor in front of a mouth (roadmesh.tunnel).
+                            # Until 2026-12-02 the terrain was cut 0.5 m further sideways than the 1.5 m of the
+                            # cover's sides, and nothing was built in front of a mouth: open pits beside Galleria
+                            # Casagranda's north portal, 5.9 m2 of them (GitHub fork #244)
+COVER_SIDE = 1.5 * heightmap.SQUARE     # m the cover's sides stand outside the tube's wall (past HOLE_REACH)
 COVER_FOOT = 1.0            # m its sides reach under the floor
 COVER_REACH = 1.0           # the ground over the tube: the lowest of its axis and this far beyond its walls either side
-                            # (the terrain's holes reach TUNNEL_HOLE_MARGIN and a square past the wall)
+                            # (the terrain's holes reach a square past the wall)
 TWIN_GAP = 0.5              # m a headwall keeps from another tube's wall (a twin bore's collar)
 MAJOR = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
 
@@ -230,6 +239,14 @@ def fit(roads, tunnels, cells, chunks, parts):
                 wall = [g[iw + q * nx:iw + (q + 1) * nx] for q in range(len(WALL_IN))]
                 rd = np.where(en["over"], np.asarray(wall + rows), np.inf).min(axis=0) - zf
                 cap = [round(float(v), 2) if np.isfinite(v) else None for v in rd]
+            lid = (c.get("portal_lid") or (None, None))[0 if en["at"] == 0 else 1]
+            if lid is not None:
+                # (the deck or track the 3D solve holds over the mouth, TunnelProfiles.portal_lids: the headwall's top
+                # no higher than its underside across the whole face, the deck the box's lid (#269). Its top at the
+                # look's least over the crown, the A25's a5c3a6d2 headwall at the Bussi exit stood 1.1 m through the
+                # deck of 43017a86 over its mouth, a truck on the deck 0.5 m into it (#363))
+                cap = [round(float(lid), 2) if v is None else min(float(v), round(float(lid), 2))
+                       for v in (cap or [None] * nx)]
             # the hill's face over the axis: how far in the graded approach goes on before it (a hood reaches out of
             # the face to the mouth: Laerdal's stands ~5 m out of its slope)
             setback = 0.0
@@ -249,7 +266,8 @@ def fit(roads, tunnels, cells, chunks, parts):
             # the face is read 5 m in, at the hill's face (Kilbotn, Laerdal: flat lintels, 2026-11-12)
             rise = float(g[i] - zf) - max(sides_h, 0.0)
             args = ()
-            if cap is not None and roads.MAPPED_RANGES() and not c.get("uw_cover") and th >= roadmesh.TUNNEL_H - 0.05:
+            if cap is not None and roads.roadsys.SURFACE and not c.get("uw_cover") and th >= roadmesh.TUNNEL_H - 0.05:
+                # (dev's BNE_ROADSYS=surface only, as dev ships it: the default build's portal frames as they were)
                 fast.require(669, "portal_style crossing clearance")
                 args = ((np.asarray(cap, np.float64), roads.TUNNEL_LOW_H, LINTEL_MIN),)
             st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h, *args))

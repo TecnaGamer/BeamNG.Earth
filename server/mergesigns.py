@@ -35,7 +35,7 @@ def post_offsets(state):
 
 def _rows(frame, feats, urban, widths, left_hand):
     rows=[]
-    for i,sp in enumerate(roads.road_specs(feats,urban,widths,left_hand)):
+    for i,sp in enumerate(roads.road_specs(feats,urban,widths)):
         if sp is None or sp.kind not in roads.BUILT: continue
         for ring in roads.ground_parts(feats,i):
             p=np.column_stack(frame.geodetic_to_enu(ring[:,1],ring[:,0],0.))

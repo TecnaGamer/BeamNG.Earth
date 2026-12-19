@@ -14,15 +14,15 @@ use super::pyobj::{CArr1, CArr2};
 
 /// lanesections._new_layer(f, jobs): the new layer of split's jobs [(fid, feature, a, b, line or None, tags, count,
 /// profile)]. lane_evidence(): roads._lane_evidence(f) (asked where the Python asked it); lane_cols: (tag, attrs column)
-/// of railtags.LANE_COLUMNS; lanes / placement: the lane_attr columns of "lanes" / "placement"; parts: LANE_PARTS;
-/// features / rule_table: mapgeom.Features / RuleTable.
+/// of railtags.LANE_COLUMNS (a section's placement=* among them, its own); lanes: the lane_attr column of "lanes";
+/// parts: LANE_PARTS; features / rule_table: mapgeom.Features / RuleTable.
 #[pyfunction]
-#[pyo3(signature = (f, jobs, lane_evidence, profile, lane_max, lane_cols, lanes, placement, parts, features,
+#[pyo3(signature = (f, jobs, lane_evidence, profile, lane_max, lane_cols, lanes, parts, features,
                     rule_table))]
 #[allow(clippy::too_many_arguments)]
 pub fn lane_split_layer<'py>(py: Python<'py>, f: Bound<'py, PyAny>, jobs: Bound<'py, PyList>,
                              lane_evidence: Bound<'py, PyAny>, profile: String, lane_max: String,
-                             lane_cols: Vec<(String, String)>, lanes: String, placement: String, parts: String,
+                             lane_cols: Vec<(String, String)>, lanes: String, parts: String,
                              features: Bound<'py, PyAny>, rule_table: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let np = py.import("numpy")?;
     let builtins = py.import("builtins")?;
@@ -151,10 +151,7 @@ pub fn lane_split_layer<'py>(py: Python<'py>, f: Bound<'py, PyAny>, jobs: Bound<
         for (key, c) in &lane_cols {
             col(c)?.set_item(z, tags.call_method1("get", (key,))?)?;
         }
-        col(&lanes)?.set_item(z, n)?;
-        if attrs.contains(&placement)? {
-            col(&placement)?.set_item(z, &none)?;     // (in its line: prof["end_off"])
-        }
+        col(&lanes)?.set_item(z, n)?;       // (its placement=* its own: roads.Placement moves its line by it)
         col(&parts)?.set_item(z, &none)?;
     }
 

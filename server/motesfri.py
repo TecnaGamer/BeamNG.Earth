@@ -352,12 +352,14 @@ def modules(ways, box, left_hand=False, mapped_rows=(), bands=None):
 def _ground_stretches(feats, i):
     """(lon/lat polyline, way id, tags) of feature i's ground parts, cut where its OpenStreetMap way changes."""
     import roads
-    ground = roads.ground_ranges(roads.level_ranges(feats, i))
+    rngs = roads.level_ranges(feats, i)
+    floor = roads.part_floor(feats, i, rngs)
+    ground = roads.ground_ranges(rngs, floor)
     out = []
     for start, end, way, tags in roads.lane_tag_parts(feats, i):
         for a, b in ground:
             lo, hi = max(a, start), min(b, end)
-            if hi - lo <= roads.MIN_PART:
+            if hi - lo <= floor:
                 continue
             for part in feats.parts(i):
                 for ring in part:
@@ -368,7 +370,7 @@ def _ground_stretches(feats, i):
     return out
 
 
-def _ways(frame, cells, box, urban, widths, left_hand):
+def _ways(frame, cells, box, urban, widths):
     """Way of every ground stretch of the roads in cells within REACH_M of box. A feature is whole in every cell it
     crosses, so its ends are the same wherever it is read."""
     import roads
@@ -378,7 +380,7 @@ def _ways(frame, cells, box, urban, widths, left_hand):
     for feats in cells:
         if feats is None or not len(feats):
             continue
-        specs = roads.road_specs(feats, urban, widths, left_hand)
+        specs = roads.road_specs(feats, urban, widths)
         boxes = feats.boxes(frame)
         for i in range(len(feats)):
             fid = str(feats.ids[i])
@@ -763,7 +765,7 @@ def tile_rows(frame, cells, box, elev, urban=None, widths=None, left_hand=False,
     decoded road cells within REACH_M of it, elev(lat, lon) the ground, urban and widths as roads.build_tile's,
     mapped_rows the tile's rows so far (none of ours along a mapped barrier); ways: _ways', if read already."""
     if ways is None:
-        ways = _ways(frame, cells, box, urban, widths, left_hand)
+        ways = _ways(frame, cells, box, urban, widths)
     mods = modules(ways, box, left_hand, mapped_rows, getattr(elev, "content_bands", None))
     if not len(mods):
         return []

@@ -419,7 +419,7 @@ def ground(frame, cells, urban=None, widths=None, left_hand=False):
         for feats in cells:
             if feats is None:
                 continue
-            for i, sp in enumerate(roads.road_specs(feats, urban, widths, left_hand)):
+            for i, sp in enumerate(roads.road_specs(feats, urban, widths)):
                 fid = str(feats.ids[i])
                 copies.setdefault(fid, []).append((feats, i))
                 if sp is None or fid in seen or (sp.cls not in ('motorway', 'trunk') and not sp.link):
@@ -434,7 +434,7 @@ def ground(frame, cells, urban=None, widths=None, left_hand=False):
                     e, n = mapgeom.enu_xy(feats, frame, ring)
                     rows.append((fid, sp, np.c_[e, n, np.zeros(len(e))], float(np.mean(ring[:, 0]))))
         memo = {}       # (kind, fid, id(pts)) -> its result: plans asks again and again for the same rows
-        placement = roads.placement_context(cells, urban, widths, left_hand)    # (the mains where build_tile draws them)
+        placement = roads.placement_context(cells, urban, widths)    # (the mains where build_tile draws them)
 
         def placed(fid, spec, pts, lon, lat):
             if not placement.on:
@@ -463,8 +463,8 @@ def ground(frame, cells, urban=None, widths=None, left_hand=False):
             # older lane-transition or pavement generators for 1.8's versions.
             pts = dense(fid, spec, pts)
             lat, lon, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.)
-            tp = roads.joint_desc(copies[fid], lambda f: roads.road_tapers(f, urban, widths, left_hand))
-            ls = roads.joint_desc(copies[fid], lambda f: roads.lane_shifts(f, urban, widths, left_hand))
+            tp = roads.joint_desc(copies[fid], lambda f: roads.road_tapers(f, urban, widths))
+            ls = roads.joint_desc(copies[fid], lambda f: roads.lane_shifts(f, urban, widths))
             w = roads.taper_widths(spec.width, tp, lon, lat) if tp else spec.width
             # A taper elsewhere on this source road may not reach this part.
             # None means constant width, not missing geometry.
@@ -478,7 +478,7 @@ def ground(frame, cells, urban=None, widths=None, left_hand=False):
             # also changes asphalt. A bridge shifts its whole deck instead.
             pts = dense(fid, spec, pts)
             lat, lon, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.)
-            tp = roads.joint_desc(copies[fid], lambda f: roads.road_tapers(f, urban, widths, left_hand))
+            tp = roads.joint_desc(copies[fid], lambda f: roads.road_tapers(f, urban, widths))
             w = roads.taper_widths(spec.width, tp, lon, lat) if tp else spec.width
             return placed(fid, spec, pts, lon, lat), spec.width if w is None else w
         return plans(rows, terminals, remembered("g", geometry), remembered("p", pavement))

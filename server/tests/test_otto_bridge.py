@@ -18,6 +18,7 @@ import grading
 import mapcells
 import mapgeom
 import revisit
+import roadlaws
 import roadmesh
 import roads
 
@@ -26,6 +27,7 @@ NEAR_DEG = 2e-5     # ~2 m
 FAR_M = 600.0       # m from the bridge past which a missing sample takes the nearest (the banking's joined roads reach
                     # further than the 1.7.0 capture, PR #410; nothing there shapes these decks)
 FIDS = ("a4ce4242-6c0c-4f09-af3f-4ef16198fae5", "c055323a-f109-486c-9a9d-ad07f216b366")
+LOWER_FID = "5392e289-872d-44fc-af72-4840d57a5e07"    # Otto Road, under the I-80 decks (lower_xy)
 
 
 class OttoBridgeTest(TestCase):
@@ -37,7 +39,7 @@ class OttoBridgeTest(TestCase):
         with np.load(Path(__file__).parent / "fixtures" / "otto_wyoming.npz", allow_pickle=False) as archive:
             cls.data = {k: archive[k] for k in archive.files}
         cls.frame = geodesy.EnuFrame(LAT, LON)
-        cells = {str(key): mapgeom.Features.from_arrays("roads", cls.data, f"cell{i}.")
+        cls.cells = cells = {str(key): mapgeom.Features.from_arrays("roads", cls.data, f"cell{i}.")
                  for i, key in enumerate(cls.data["cells"])}
         origin = cls.data["sample_origin"]
         samples = {tuple(k.astype(np.int64) + origin): float(z)
@@ -123,16 +125,14 @@ class OttoBridgeTest(TestCase):
             # (1 cm: the banking's joined-road context, PR #410, moves the far approach point by ~5 mm; 2.5 cm since the
             # segments' lines are carried on past their joints, grading.EXTRAP_M: 1.9 cm at this junction)
             np.testing.assert_allclose(approach, self.data[f"approach{i}.z"], atol=0.025, rtol=0)
-            np.testing.assert_allclose(z[[0, -1]], approach[[0, 5]], atol=1e-6, rtol=0)
+            # (the deck's ends land on the ground at its own ends: the re-captured approach points lie 1-8 cm off them,
+            # #770, on a road that climbs there, #778)
+            np.testing.assert_allclose(z[[0, -1]], self.bridges._ground(xy[[0, -1]]), atol=1e-6, rtol=0)
             entering = (approach[0] - approach[1]) / 4.0
             leaving = (approach[6] - approach[5]) / 4.0
             self.assertLess(abs(slopes[0] - entering), 0.015)
             self.assertLess(abs(slopes[-1] - leaving), 0.015)
 
-    # old, minor: planner leaves 5.82 m at the uphill edge of Otto Road under the 31 m I-80 deck (>= 6.15 m at the
-    # crossing point), since ~2026-11-03..11-10; fix = planner change + PLANS_FORMAT bump; the builder who fixes it
-    # removes this mark; see ~/bnge-aiops/handoffs/tq507/OTTO-HEADROOM.md
-    @unittest.expectedFailure
     def test_girders_clear_the_full_width_of_otto_road(self):
         points = self.data["footprint_xy"]
         ground = self.bridges._ground(points)
@@ -154,13 +154,21 @@ class OttoBridgeTest(TestCase):
         z = self.bridges._ground(xy)
         s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
         slopes = np.diff(z) / np.diff(s)
-        self.assertLess(float(np.abs(slopes).max()), grading.UNDER_MAX_GRADE)
+        # (its class's grade law, as the 3D solve poses it: roadlaws.laws. Under the decks it is stacked, where its
+        # class's laws hold; the terrain rule only loosens them where it lies on its ground, AGENTS.md 3, #777)
+        feats = next(f for f in self.cells.values() if f.index(LOWER_FID) >= 0)
+        spec = roads.road_specs(feats, None, None)[feats.index(LOWER_FID)]
+        self.assertLess(float(np.abs(slopes).max()), roadlaws.laws(spec)[0])
         self.assertLess(float(np.abs(np.diff(slopes)).max()), 0.035)
         # Every road incident at either real Otto Road ramp junction agrees.
         plans = self.grader._cell_plans(mapcells.cell_of(LAT, LON))
         for point in (xy[0], xy[-1]):
+            # (the junction is the plans' node nearest the captured end: the roads' lines as placed today end 5-22 cm
+            # from the capture's, #777; every plan ending at that node)
+            node = min((p.xy[at] for _fid, p in plans for at in (0, -1)), key=lambda q: float(np.linalg.norm(q - point)))
+            self.assertLess(float(np.linalg.norm(node - point)), roadlaws.NODE_M)
             ends = [float(p.z[at]) for _fid, p in plans for at in (0, -1)
-                    if np.linalg.norm(p.xy[at] - point) < 0.01]
+                    if np.linalg.norm(p.xy[at] - node) < 0.01]
             self.assertGreaterEqual(len(ends), 3)
             # Original south-junction profiles differ by 2.01 cm. Common
             # lowering must not amplify that existing sampling discrepancy.

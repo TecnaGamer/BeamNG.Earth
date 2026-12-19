@@ -557,6 +557,8 @@ def score(lat, lon, half=300.0, px=2048, source="auto", out=None, cache_dir=None
 
 
 def main():
+    import navgraph
+    navgraph.install_driving_side(lambda: None, lambda: True)   # (the roads' driving side: the border's country, #341)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("lat", type=float, nargs="?")
     ap.add_argument("lon", type=float, nargs="?")

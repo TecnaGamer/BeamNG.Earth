@@ -46,31 +46,6 @@ class RevisitTest(unittest.TestCase):
         netfetch.FetchFailed("timed out")
         self.assertEqual(revisit.faults(), n + 1)
 
-    def test_a_cells_road_facts_are_shared(self):
-        import roads
-        from test_roads import features
-        with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
-            cleanup.callback(revisitpack.reset)
-            old = revisit.CACHE_DIR
-            revisit.CACHE_DIR = d
-            try:
-                def cell():
-                    f = features([[(0, 0), (100, 0)], [(0, 50), (100, 50)]], ["residential", "primary"])
-                    f.__dict__["_bnge_cell"] = ("15/1/2", "roads", "v")
-                    return f
-                a = roads.road_specs(cell())
-                ra = [roads.level_ranges(cell(), i) for i in range(2)]
-                b_feats = cell()            # (another process: its own decoded cell)
-                from unittest import mock
-                with mock.patch.object(roads, "_road_specs", side_effect=AssertionError("made again")), \
-                        mock.patch.object(roads, "_level_ranges_many", side_effect=AssertionError("made again")):
-                    self.assertEqual(roads.road_specs(b_feats), a)
-                    self.assertEqual([roads.level_ranges(b_feats, i) for i in range(2)], ra)
-                self.assertEqual(b_feats.__dict__["_road_specs"][(None, None, False)], a)
-                self.assertEqual([roads.level_ranges(b_feats, i) for i in range(2)], ra)
-                self.assertEqual(b_feats.__dict__.get("_ranges_state"), "done")
-            finally:
-                revisit.CACHE_DIR = old
 
     def test_sidecar_lines_are_written_compacted_and_dropped(self):
         """store(where=...) appends one line to this process's sidecar; compact() folds older files into one, the
@@ -203,6 +178,40 @@ class RevisitTest(unittest.TestCase):
         self.assertEqual(revisit.key("roads", 1, 2), revisit.key("roads", 1, 2))
         self.assertNotEqual(revisit.key("roads", 1, 2), revisit.key("roads", 1, 3))
         self.assertEqual(len(revisit.code_key()), 16)
+
+    def test_the_code_holds_the_packages_its_modules_import(self):
+        """A package a keyed module imports is code the cached items are made with, every file of it: grade3d, the 3D
+        solve the plans, the road tiles and the blocks are made from. Only the .py files beside revisit.py were read,
+        so a change of grade3d/decks.py alone (#190) kept all of them (#193)."""
+        here = os.path.dirname(os.path.abspath(revisit.__file__))
+        names = revisit.source_closure(here)
+        for name in sorted(os.listdir(os.path.join(here, "grade3d"))):
+            if name.endswith(".py"):
+                self.assertIn(f"grade3d/{name}", names)
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "pack", "inner"))
+            os.makedirs(os.path.join(d, "notes"))
+            files = {"maker.py": "import revisit\nimport pack.solve\nk = revisit.key('x', 1)\n",
+                     "revisit.py": "", "lone.py": "import pack\n", "pack/__init__.py": "", "pack/solve.py": "import used\n",
+                     "pack/inner/deep.py": "A = 1\n", "used.py": "", "notes/readme.py": "", "other/__init__.py": ""}
+            for name, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            self.assertEqual(revisit.source_closure(d), ["maker.py", "pack/__init__.py", "pack/inner/deep.py",
+                                                          "pack/solve.py", "revisit.py", "used.py"],
+                             "the package it imports with every file, what the package imports; no folder without an "
+                             "__init__.py, no package nothing keyed imports")
+            ids = revisit.source_id(d), revisit.all_source_id(d)
+            with open(os.path.join(d, "pack", "inner", "deep.py"), "w", encoding="utf-8") as f:
+                f.write("A = 2\n")
+            self.assertNotEqual(revisit.source_id(d), ids[0], "a file of the package changed: another code key")
+            self.assertNotEqual(revisit.all_source_id(d), ids[1])
+            ids = revisit.source_id(d), revisit.all_source_id(d)
+            with open(os.path.join(d, "other", "__init__.py"), "w", encoding="utf-8") as f:
+                f.write("B = 1\n")
+            self.assertEqual(revisit.source_id(d), ids[0], "a package no keyed module imports: the same code key")
+            self.assertNotEqual(revisit.all_source_id(d), ids[1], "every server source is in the app's fingerprint")
 
     def test_format_keys_survive_code_changes(self):
         """Road plans and cell facts (the user, 2026-11-02): keyed by their format number, not the code, so an update

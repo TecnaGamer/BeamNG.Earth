@@ -3,6 +3,15 @@ local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 function vec3(x, y, z) return { x = x, y = y, z = z } end
 local N = require('beamngEarth/navgraph')
 
+do      -- the graph in the game's map: its anchor's, and over the place asked about
+  local a = { anchor = 3, serial = 1, box = { -500, -500, 500, 500 } }
+  T.check(N.covers(a, 3, 0, 0, 200), 'the current anchor graph round the place')
+  T.check(not N.covers(a, 2, 0, 0, 200), 'another anchor graph (the map keeps the old one after a teleport)')
+  T.check(not N.covers(a, 3, 400, 0, 200), 'the place not inside its clip')
+  T.check(not N.covers(nil, 3, 0, 0, 200), 'no graph applied yet')
+  T.check(N.covers({ anchor = 3, box = {} }, 3, 9000, 0, 200), 'an unclipped graph covers all')
+  T.check(not N.appliedCovers(3, 0, 0, 10), 'nothing applied in the tests')
+end
 T.check(N.lanes(2, 1, false) == '-++' and N.lanes(2, 1, true) == '++-' and N.lanes(1, 0, false) == '+',
   'lanes: against first for right-hand traffic')
 -- A sub-metre seam on the same carriageway must not force a separate lane adjustment.
@@ -136,18 +145,94 @@ do
   T.check(bn.m == nil, 'no fast halo: the motorway ends at the box')
   T.check(#fcuts >= 1 and fcuts[1][1] <= 440, 'fast halo: the cut stays at the box')
 end
--- a respawned car launched (PR #728's spawn velocity): at LAUNCH_SHARE of its road's limit, along a one-way road only
--- its way, not at a junction, not facing off the road, not on a slow street
-T.check(math.abs(N.launchSpeed(29, 1.0, true, false) - 29 * N.LAUNCH_SHARE) < 1e-9, 'launch: 90 % of 65 mph')
-T.check(N.launchSpeed(29, -1.0, true, false) == nil, 'launch: not against a one-way road')
-T.check(N.launchSpeed(29, -1.0, false, false) ~= nil, 'launch: either way on a two-way road')
-T.check(N.launchSpeed(29, 0.5, false, false) == nil, 'launch: not when facing off the road (60 degrees)')
-T.check(N.launchSpeed(29, 1.0, true, true) == nil, 'launch: not at a junction')
-T.check(N.launchSpeed(6.7, 1.0, false, false) == nil, 'launch: not on a 15 mph street')
+-- GitHub #256: a placed traffic car stands in a lane of its own direction, by the edge's lanes string (the driving side
+-- orders it, M.lanes), wherever the stock placement put it across the road
+do
+  local function laneAt(lanes, half, lat)       -- (the lane the vehicle AI reads at lat m left of the line)
+    local w = 2 * half / #lanes
+    local i = math.max(1, math.min(#lanes, math.floor((half - lat) / w) + 1))
+    return lanes:sub(i, i)
+  end
+  local bad = {}
+  for _, leftHand in ipairs({ false, true }) do
+    for _, lc in ipairs({ { 1, 1 }, { 2, 1 }, { 1, 2 }, { 2, 2 }, { 3, 2 }, { 2, 0 }, { 1, 0 } }) do
+      local lanes = N.lanes(lc[1], lc[2], leftHand)
+      local half = 1.75 * #lanes
+      for _, along in ipairs({ true, false }) do
+        for k = -20, 20 do
+          local lat = half * k / 20
+          local fixed, flip = N.laneFix(lanes, half, lat, along)
+          local at = fixed or lat
+          flip = fixed and flip
+          local way = (along ~= (flip == true)) and '+' or '-'
+          if laneAt(lanes, half, at) ~= way or (flip and lanes:find(along and '+' or '-', 1, true))
+            or (not fixed and laneAt(lanes, half, lat) ~= (along and '+' or '-')) then
+            bad[#bad + 1] = string.format('%s %s along=%s lat=%.2f -> %s', tostring(leftHand), lanes,
+              tostring(along), lat, tostring(fixed))
+          end
+        end
+      end
+    end
+  end
+  T.check(#bad == 0, 'lane rule: every car ends in a lane of its own direction, both driving sides: '
+    .. table.concat(bad, '; ', 1, math.min(#bad, 4)))
+  -- driving on the left (Japan, the UK): a car going in -> out on a two-lane road keeps left of the line, one coming
+  -- the other way keeps left of its own way (right of the line); on the right it is the mirror
+  local lh, rh = N.lanes(1, 1, true), N.lanes(1, 1, false)
+  T.check(N.laneFix(lh, 3.5, 1.75, true) == nil and N.laneFix(lh, 3.5, -1.75, false) == nil,
+    'left-hand traffic: cars in their own lanes stay')
+  T.check(N.laneFix(lh, 3.5, -1.75, true) == 1.75 and N.laneFix(lh, 3.5, 1.75, false) == -1.75,
+    'left-hand traffic: a car in the oncoming lane goes to the left of its way')
+  T.check(N.laneFix(rh, 3.5, 1.75, true) == -1.75 and N.laneFix(rh, 3.5, -1.75, false) == 1.75,
+    'right-hand traffic: a car in the oncoming lane goes to the right of its way')
+  -- a 2 + 1 road on the left ('++-'): the line's centre is not where the ways meet; a car coming the other way 1 m
+  -- right of the centre line (in the second lane going in -> out, where a centre split put it) goes to the third lane
+  local lat, flip, lane = N.laneFix(N.lanes(2, 1, true), 5.25, -1.0, false)
+  T.check(lat == -3.5 and flip == false and lane == 3, 'left-hand 2 + 1 road: the car against goes to its one lane')
+  -- a car facing against a one-way road is turned to the road's way, in the nearest lane
+  lat, flip, lane = N.laneFix('++', 3.5, 1.0, false)
+  T.check(lat == 1.75 and flip == true and lane == 1, 'one-way road: a car facing against it turned round')
+  T.check(N.laneFix(nil, 3.5, 0, true) == nil and N.laneFix('+-', 0, 0, true) == nil, 'lane rule: no lanes, no fix')
+end
+-- #256: a placed car is set at its road's speed limit times a drawn factor, slowed for each vehicle ahead in its lane
+-- (to its speed LAUNCH_GAP_M short of it) and for a stop line ahead, braking at LAUNCH_DECEL
+do
+  local function near(a, b) return a and math.abs(a - b) < 1e-9 end
+  T.check(N.LAUNCH_SHARE[1] < N.LAUNCH_SHARE[2] and N.LAUNCH_SHARE[2] <= 1 and N.LAUNCH_SHARE[1] >= 0.7,
+    'launch: the factor is drawn near the limit, not over it')
+  T.check(near(N.launchSpeed(29, 0.9), 26.1) and near(N.launchSpeed(29, 0.9, {}), 26.1),
+    'launch: an open road, the limit times the factor (90 % of 65 mph)')
+  T.check(near(N.launchSpeed(13.9, 0.85), 13.9 * 0.85), 'launch: a town street too (no floor: 30 mph roads launched)')
+  T.check(N.launchSpeed(nil, 0.9) == nil and N.launchSpeed(0, 0.9) == nil, 'launch: no limit, no launch')
+  local g = N.LAUNCH_GAP_M
+  T.check(near(N.launchSpeed(29, 1, { { gap = g, u = 0 } }), 0), 'launch: a stopped car just ahead in the lane: a stop')
+  T.check(near(N.launchSpeed(29, 1, { { gap = g, u = 12 } }), 12), 'launch: a car just ahead: its speed')
+  T.check(near(N.launchSpeed(29, 1, { { gap = g + 24, u = 0 } }), math.sqrt(2 * N.LAUNCH_DECEL * 24)),
+    'launch: a stopped car 24 m past the gap: what stops the car short of it')
+  T.check(near(N.launchSpeed(29, 1, { { gap = g, u = -10 } }), 0), 'launch: a car coming at it in its lane: a stop')
+  T.check(near(N.launchSpeed(29, 1, { { gap = N.launchLook(29), u = 0 } }), 29),
+    'launch: an obstacle at the stopping distance does not slow it')
+  T.check(near(N.launchSpeed(29, 1, { { gap = 400, u = 20 }, { gap = g + 6, u = 0 } }),
+    math.sqrt(2 * N.LAUNCH_DECEL * 6)), 'launch: the most constraining obstacle wins')
+  T.check(N.launchSpeed(120, 1) == 80, 'launch: at most 80 m/s')
+  -- obstacles: a vehicle ahead in the lane (any, at its speed along the car's way), not one in the next lane or behind;
+  -- a stop line of the car's way ahead, not the other way's
+  local others = { { x = 40, y = 0.5, vx = 8, vy = 0 }, { x = 30, y = 3.5, vx = 0, vy = 0 },
+                   { x = -20, y = 0, vx = 0, vy = 0 }, { x = 60, y = -0.3, vx = -15, vy = 0 } }
+  local stops = { { x = 80, y = 1, dx = 1, dy = 0 }, { x = 70, y = 3, dx = -1, dy = 0 } }
+  local ob = N.obstaclesAhead(0, 0, 1, 0, 100, others, 1.6, stops, 3.5)
+  table.sort(ob, function(a, b) return a.gap < b.gap end)
+  T.check(#ob == 3 and ob[1].gap == 40 and ob[1].u == 8 and ob[2].gap == 60 and ob[2].u == -15
+    and ob[3].gap == 80 and ob[3].u == 0, 'launch: obstacles are the vehicles in the lane ahead and the stop line ahead')
+  T.check(#N.obstaclesAhead(0, 0, 1, 0, 35, others, 1.6, stops, 3.5) == 0, 'launch: none past the look-ahead')
+end
 local cmd = N.spawnVelocityCommand(26.1)
 T.check(cmd and cmd:find('thrusters.applyVelocity', 1, true) and cmd:find('beamngEarth_spawnMotion', 1, true)
-  and cmd:find('26.100', 1, true), 'launch: the vehicle command pushes the car and spins its wheels')
-T.check(N.spawnVelocityCommand(0) == nil and N.spawnVelocityCommand(120) == nil, 'launch: no command for 0 or 120 m/s')
+  and cmd:find('26.100', 1, true), 'launch: the vehicle command sets the car going and spins its wheels')
+local stopCmd = N.spawnVelocityCommand(0)
+T.check(stopCmd and stopCmd:find('thrusters.applyVelocity', 1, true) and stopCmd:find('0.000>=1', 1, true),
+  'launch: a stop is a command too (the stock respawn boost taken off), no wheel spin')
+T.check(N.spawnVelocityCommand(-1) == nil and N.spawnVelocityCommand(120) == nil, 'launch: no command for -1 or 120 m/s')
 -- oncoming traffic (I-94, 2026-11-05): a respawn spot on the other carriageway, 26 m left of an eastbound player
 do
   local function divided(x, y)          -- eastbound carriageway at y = 0, westbound at y = 26 (one-way roads)
@@ -510,6 +595,113 @@ do
   for _, k in ipairs(names) do _G[k] = sg[k] end
   if not log0 then log = nil end
   os.clock = clock0
+  N.reset()
+end
+
+-- GitHub #256 end to end, driving on the left: a traffic car the stock placed in the oncoming lane is put in the lane of
+-- its way, then set going at its road's speed; a car with a stopped vehicle just ahead in its lane is set only as
+-- fast as lets it stop behind it
+do
+  N.reset()
+  N.takeChoice(nil)
+  N.enabled = true
+  local names = { 'jsonDecode', 'readFile', 'writeFile', 'jsonEncode', 'map', 'be', 'path', 'getObjectByID',
+                  'gameplay_traffic', 'spawn', 'quatFromDir', 'getAllVehicles' }
+  local sg = {}
+  for _, k in ipairs(names) do sg[k] = rawget(_G, k) end
+  local log0 = rawget(_G, 'log')
+  local logged = {}
+  log = function(_, _, m) logged[#logged + 1] = m end
+  local clock0, random0, rules0, sigType0 = os.clock, math.random, N.rules, N.SIGNAL_TYPE
+  local now = 3000
+  os.clock = function() return now end
+  math.random = function() return 0.5 end         -- (the factor drawn: the middle of LAUNCH_SHARE)
+  local function v(x, y, z)
+    return { x = x, y = y, z = z or 0, length = function(s) return math.sqrt(s.x * s.x + s.y * s.y + s.z * s.z) end }
+  end
+  -- a two-way road of one lane each way, west to east, 20 m/s; the country drives on the left
+  jsonDecode = function() return { nodes = { a = { 0, 0, 1, 3.5 }, b = { 200, 0, 1, 3.5 } },
+    edges = { { 'a', 'b', 0, 1, 1, 20, 1, 3.5 } }, rules = { rightHandDrive = true, turnOnRed = false } } end
+  readFile = function() return '{}' end
+  writeFile = function() end
+  jsonEncode = function() return '{}' end
+  path = { getPathLevelInfo = function() return '' end }
+  local world = {}
+  map = { reset = function(n) world.nodes = n end, getMap = function() return world end,
+          findClosestRoad = function() return 'a', 'b' end }
+  be = { getPlayerVehicleID = function() return -1 end, queueAllObjectLua = function() end,
+         sendToMailbox = function() end }
+  local cars, cmds, teleports = {}, {}, {}
+  local function obj(id)
+    local c = cars[id]
+    if not c then return nil end
+    return { getActive = function() return true end, getPosition = function() return c.pos end,
+             getVelocity = function() return c.vel end, getDirectionVector = function() return c.dir end,
+             getId = function() return id end, queueLuaCommand = function(_, s) cmds[id] = s end }
+  end
+  getObjectByID = obj
+  getAllVehicles = function()
+    local l = {}
+    for id in pairs(cars) do l[#l + 1] = obj(id) end
+    return l
+  end
+  quatFromDir = function(d) return { dir = d } end
+  spawn = { safeTeleport = function(o, pos, rot)
+    local id = o:getId()
+    teleports[id] = { pos = pos, dir = rot.dir }
+    cars[id].pos, cars[id].dir = v(pos.x, pos.y, pos.z), v(rot.dir.x, rot.dir.y)
+  end }
+  local traffic = {}
+  gameplay_traffic = { getState = function() return 'on' end, getTrafficData = function() return traffic end,
+                       getTrafficList = function() return {} end, forceTeleport = function() end }
+  local box = { -500, -500, 500, 500 }
+  T.check(N.onMessage({ anchorId = 1, path = 'x', serial = 1 }, 1), 'settle: a left-hand graph')
+  N.update(1, box)
+  T.check(N.rules.rightHandDrive == true, 'settle: the country drives on the left')
+  -- 201: eastbound 1.75 m right of the line (the oncoming lane on the left); 202: eastbound in its lane, a vehicle
+  -- standing 12 m ahead of it in that lane (203, not traffic), 130 m past 201
+  cars[201] = { pos = v(50, -1.75), vel = v(0, 0), dir = v(1, 0) }
+  cars[202] = { pos = v(180, 1.75), vel = v(0, 0), dir = v(1, 0) }
+  cars[203] = { pos = v(192, 1.75), vel = v(0, 0), dir = v(1, 0) }
+  traffic[201] = { isAi = true, respawnCount = 0, state = 'active' }
+  traffic[202] = { isAi = true, respawnCount = 0, state = 'active' }
+  now = 3001
+  N.update(1, box)              -- first seen: a first spawn, waits LAUNCH_DELAY_S
+  T.check(next(cmds) == nil and next(teleports) == nil, 'settle: not before LAUNCH_DELAY_S')
+  now = 3001.5
+  N.update(1, box)
+  T.check(teleports[201] and teleports[201].pos.y == 1.75 and teleports[201].pos.x == 50
+    and teleports[201].dir.x == 1 and cmds[201] == nil, 'settle: the car in the oncoming lane put in its own (left)')
+  local want = 20 * (N.LAUNCH_SHARE[1] + N.LAUNCH_SHARE[2]) / 2
+  local stopV = math.sqrt(2 * N.LAUNCH_DECEL * (12 - N.LAUNCH_GAP_M))
+  T.check(teleports[202] == nil and cmds[202] and cmds[202]:find(string.format('%.3f', stopV), 1, true),
+    'settle: a vehicle stopped 12 m ahead in its lane: set at ' .. string.format('%.2f', stopV) .. ' m/s: '
+    .. tostring(cmds[202]))
+  now = 3002
+  N.update(1, box)
+  T.check(cmds[201] and cmds[201]:find(string.format('%.3f', want), 1, true), 'settle: then set going at '
+    .. want .. ' m/s, its road\'s 20 m/s times the factor drawn: ' .. tostring(cmds[201]))
+  T.check(teleports[201].pos.y == 1.75, 'settle: moved once only')
+  local st = N.status()
+  T.check(st.laneFixes == 1 and st.launches == 2, 'settle: counted (one lane fix, two launches)')
+  -- a respawn (its count up) is settled again; a car seen first with respawns behind it is not a fresh spawn
+  cmds[202] = nil
+  traffic[202].respawnCount = 1
+  traffic[204] = { isAi = true, respawnCount = 3, state = 'active' }
+  cars[204] = { pos = v(190, 1.75), vel = v(5, 0), dir = v(1, 0) }
+  cars[203] = nil
+  now = 3003
+  N.update(1, box)
+  now = 3003.5
+  N.update(1, box)
+  T.check(cmds[202] and cmds[202]:find('5.000', 1, true),
+    'settle: a respawn settled again, LAUNCH_GAP_M behind a car at 5 m/s: its speed: ' .. tostring(cmds[202]))
+  T.check(cmds[204] == nil, 'settle: a car first seen with respawns behind it (driving already): untouched')
+  for _, m in ipairs(logged) do T.check(not tostring(m):find('launch'), 'settle: no error: ' .. tostring(m)) end
+  for _, k in ipairs(names) do _G[k] = sg[k] end
+  log = log0
+  os.clock, math.random = clock0, random0
+  N.rules, N.SIGNAL_TYPE = rules0, sigType0      -- (N.reset keeps the last graph's rules)
   N.reset()
 end
 

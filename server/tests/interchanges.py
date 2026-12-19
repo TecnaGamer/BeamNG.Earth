@@ -12,6 +12,7 @@ measure() reports, for the decks within RADIUS_M of the place:
   max_grade_jump  the largest grade change between two steps (a crest or a kink)
   min_gap         the least height of a deck's road over a ground road it crosses (graded ground there)
   low             the crossings whose gap is under LOW_GAP_M (a deck that blocks, or lies on, the road under it)
+  min_self_gap    the least height between two turns of one road's decks over each other (a helix, a loop: _self_gap)
 These are measurements, not expectations: test_interchanges.py checks what holds today and that the replay runs.
 """
 import ast
@@ -28,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dnp  # noqa: E402
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import mapdata  # noqa: E402
 import mapgeom  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -41,12 +43,37 @@ SITES = {       # name: (GitHub issue, what was reported)
     "italy_967": (967, "Italian freeway near Orte: an overpass at the same level as the road under it"),
     "m1_ireland_960": (960, "M1 Newry to Dublin: bridges too low, clipping into the road below"),
     "perth_915": (915, "Tonkin Highway x Morley Drive, Perth: the underpass and the overpass both at ground level"),
+    "kawazu_nanadaru_148": (148, "Kawazu's Nanadaru loop: a helix's middle turn at its top turn's height"),
 }
+COUNTRY = {     # every replayed site (these and drivability's) -> its country (ISO alpha-2): its road rules (#341)
+    "torbole_adige_tunnel": "IT", "riva_pontera_tunnel": "IT", "riva_gardesana": "IT", "casagranda_bridge": "IT",
+    "casagranda_portal": "IT", "a5_underpass": "DE", "compiegne_roundabout": "FR", "perth_mount_henry_520": "AU",
+    "tamar_bridge_1112": "GB", "vienna_suedtiroler_1083": "AT", "vienna_s1_rautenweg_1083": "AT",
+    "vienna_s1_breitenleer_1083": "AT", "vienna_a23_1083": "AT", "vienna_kennedy_1083": "AT",
+    "vienna_mooslacken_1083": "AT", "paris_maillot_1083": "FR", "paris_maillot_ax_1083": "FR",
+    "dc_capitol_crossing_1083": "US", "boston_bowker": "US", "boston_storrow_massave": "US",
+    "popoli_sr17_aldo_moro": "IT", "fuji_subaru_235": "JP", "marseille_vieux_port": "FR",
+    "a61_928": "DE", "bologna_929": "IT", "prague_924": "CZ", "a20_921": "DE", "castlegar_939": "CA",
+    "silistra_936": "BG", "italy_967": "IT", "m1_ireland_960": "IE", "perth_915": "AU", "kawazu_nanadaru_148": "JP",
+}
+
+
+def site_side(name, countries=None):
+    """roads.DRIVING_SIDE_HOOK set to the site's country's side (countries[name], COUNTRY's by default): the side every
+    replay (measure here, drivability.measure, test_plan_order) reads its roads on, as the server would there (#341)."""
+    import navgraph
+    import roads
+    left = bool(navgraph.road_rules((COUNTRY if countries is None else countries)[name])["rightHandDrive"])
+    return mock.patch.object(roads, "DRIVING_SIDE_HOOK", lambda _lat, _lon: left)
+
+
 RADIUS_M = 400.0
 STEP_M = 4.0
 MAJOR = {"motorway", "trunk"}
 END_M = 2.0             # m: a road met this near a deck's end is the junction it starts from
 LOW_GAP_M = 4.5         # m of road surface over the road under it: less leaves no headroom under any real deck
+SELF_D_M = 3.0          # m in plan: two places of one road's decks this near lie over each other
+SELF_ALONG_M = 100.0    # m along the road between them at least: another turn of it, not the next step
 
 
 def unpack_heights(first, steps):
@@ -122,7 +149,9 @@ def _keep_near(data, prefix, frame, keep_m):
 
 
 def load(name, prefix="interchange", keep_m=None):
-    """SimpleNamespace(frame, cells {key str: Features}, sample(lat, lon) -> raw z, origin (lat, lon)) of
+    """SimpleNamespace(frame, cells {key str: Features}, water {key str: Features}, sample(lat, lon) -> raw z, origin
+    (lat, lon), md: the map data as the server's MapData.cell hands it on, its roads and water layers, built(key): the
+    roads cell as md hands it, where the 3D solve put them once md.plan_store_fn is set) of
     fixtures/PREFIX_NAME.npz; keep_m: only the roads within this of the place (_keep_near)."""
     with np.load(FIXTURES / f"{prefix}_{name}.npz", allow_pickle=False) as a:
         data = {k: _structured(k, a[k]) for k in a.files}
@@ -137,6 +166,12 @@ def load(name, prefix="interchange", keep_m=None):
         k = mapcells.CellKey(*(int(v) for v in str(key).split("/")))
         clat, clon = k.center()
         cells[str(k)] = mapgeom.Features.from_arrays("roads", data, f"cell{i}.").localize(geodesy.EnuFrame(clat, clon))
+    water = {}          # (the cells and those round them, as captured: a cell's sea reads its neighbours')
+    for i, key in enumerate(data.get("water_cells", ())):
+        if f"water{i}.ids" in data:
+            k = mapcells.CellKey(*(int(v) for v in str(key).split("/")))
+            clat, clon = k.center()
+            water[str(k)] = mapgeom.Features.from_arrays("water", data, f"water{i}.").localize(geodesy.EnuFrame(clat, clon))
     fine = (data["fine_axis"], unpack_heights(data["fine_first"], data["fine_steps"]))
     coarse = (data["coarse_axis"], unpack_heights(data["coarse_first"], data["coarse_steps"]))
 
@@ -148,7 +183,21 @@ def load(name, prefix="interchange", keep_m=None):
         zf, inside = _bilinear(*fine, e, n)
         z = np.where(inside, zf, z)
         return z.reshape(a.shape)
-    return SimpleNamespace(frame=frame, cells=cells, sample=sample, origin=(lat, lon))
+    # (each cell's roads as the server's map data hands them on (mapdata.MapData.cell): with the cells round it, where
+    # the 3D solve put them in plan once the caller gives md its plan store (md.plan_store_fn: MapData._planned, #319;
+    # the solve itself reads the map's own))
+    import mapdata
+    import neighbours
+    # (a cell asked for as MapData.cell takes it: a CellKey, a (z, x, y) tuple (seacarve's) or 'z/x/y', mapdata._key)
+    md = SimpleNamespace(dem=SimpleNamespace(sample=sample), plan_store_fn=None)
+
+    def built(key):
+        return mapdata.MapData._planned(md, key, "roads", cells.get(str(mapdata._key(key))))
+    md.cell = lambda key, **kw: SimpleNamespace(layers={"roads": built(key), "water": water.get(str(mapdata._key(key)))})
+    for name_, f in cells.items():
+        k = mapcells.CellKey(*(int(v) for v in name_.split("/")))
+        f.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, k)
+    return SimpleNamespace(frame=frame, cells=cells, water=water, sample=sample, origin=(lat, lon), md=md, built=built)
 
 
 def _crossings(a, b):
@@ -169,23 +218,55 @@ def _crossings(a, b):
     return out
 
 
+def _self_gap(parts):
+    """The least height between two places of one road's decks [(xy (k, 2), z (k,))] that lie over each other: within
+    SELF_D_M in plan, SELF_ALONG_M or more apart along the road (its parts chained end to end, each part's start on the
+    one before's end; a part chained to none far from them all). None where no two do."""
+    order, left = [], list(range(len(parts)))
+    while left:
+        k = next((k for k in left if not any(dnp.hypot(*(parts[k][0][0] - parts[o][0][-1])) < 1.0 for o in left
+                                             if o != k)), left[0])
+        while k is not None:
+            order.append(k)
+            left.remove(k)
+            k = next((o for o in left if dnp.hypot(*(parts[o][0][0] - parts[k][0][-1])) < 1.0), None)
+    pts, at = [], 0.0
+    for n, k in enumerate(order):
+        xy, z = parts[k]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        if n and dnp.hypot(*(xy[0] - parts[order[n - 1]][0][-1])) >= 1.0:
+            at += 1e6
+        ss = np.arange(0.0, s[-1], STEP_M / 2)
+        pts.append(np.c_[at + ss, dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1]), dnp.interp(ss, s, z)])
+        at += float(s[-1])
+    p = np.concatenate(pts)
+    best = None
+    for k in range(len(p)):
+        far = (p[:, 0] - p[k, 0] >= SELF_ALONG_M) & (dnp.hypot(p[:, 1] - p[k, 1], p[:, 2] - p[k, 2]) <= SELF_D_M)
+        if far.any():
+            g = float(np.abs(p[far, 3] - p[k, 3]).min())
+            best = g if best is None else min(best, g)
+    return best
+
+
 def measure(name):
     """The site's deck measurements (the module's docstring) with this process's BNE_INTERCHANGE."""
     import grading
     import revisit
     import roads
-    with mock.patch.object(revisit, "ON", False):
+    with mock.patch.object(revisit, "ON", False), site_side(name):
         site = load(name)
-        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": site.cells.get(str(key))}))
+        md = site.md
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
+        md.plan_store_fn = lambda: store    # (the roads where the 3D solve put them in plan: site.built, #319)
         grader = grading.Grader(site.frame, md, site.sample, store=store)
 
         def elev(la, lo):
             return grader.apply(la, lo, site.sample(la, lo), grading.ROAD_LIFT)
-        bridges = roads.BridgeProfiles(site.frame, lambda k: site.cells.get(str(k)), elev)
+        bridges = roads.BridgeProfiles(site.frame, site.built, elev)
         home = mapcells.cell_of(*site.origin)
-        near = [site.cells[k] for k in sorted(site.cells)
+        near = [site.built(k) for k in sorted(site.cells)
                 if k == str(home) or _cell_near(k, site, RADIUS_M)]
         R = RADIUS_M
         parts = bridges.parts(near, (-R, -R, R, R))
@@ -200,12 +281,13 @@ def measure(name):
                     xy = np.c_[e, n]
                     if len(xy) >= 2 and np.abs(xy).min(axis=1).min() < R + 200:
                         ground.append((str(f.ids[i]), sp.cls, xy))
-        decks, grades, jumps, gaps, low = 0, [], [], [], []
+        decks, grades, jumps, gaps, low, of_road = 0, [], [], [], [], {}
         for fid, spec, xy, z, _lon in parts:
             xy = np.asarray(xy, np.float64)[:, :2]
             if dnp.hypot(xy[:, 0], xy[:, 1]).min() > R:
                 continue
             decks += 1
+            of_road.setdefault(fid, []).append((xy, np.asarray(z, np.float64)))
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
             if s[-1] > STEP_M:
                 ss = np.arange(0.0, s[-1], STEP_M)
@@ -249,7 +331,9 @@ def measure(name):
             if len(g):
                 road_grades.append((float(np.abs(g).max()), gid))
     worst = max(road_grades) if road_grades else None
+    self_gaps = [g for g in (_self_gap(v) for v in of_road.values()) if g is not None]
     return {"site": name, "issue": SITES.get(name, (None,))[0], "interchange": _interchange_on(),
+            "min_self_gap": round(min(self_gaps), 2) if self_gaps else None,
             "road_max_grade": round(worst[0], 4) if worst else None, "road_max_grade_id": worst[1] if worst else None,
             "decks": decks,
             "max_grade": round(max(grades), 4) if grades else None,

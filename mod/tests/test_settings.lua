@@ -821,8 +821,8 @@ files[settings.FILE] = nil
 -- file's false is the player's); road signs a real switch since version 3
 do
   local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
-    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
-    'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
+    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
+    'expTunnelLids', 'expSubseaTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
@@ -851,6 +851,13 @@ do
   end
   for k in pairs(defaultOn) do T.check(settings.SCHEMA[k] ~= nil, 'default on: ' .. k .. ' is a setting') end
   T.check(settings.VERSION == 5, 'settings version 5: the default-on switches')
+  -- (Traffic through tunnels left the page on 2026-12-03: the AI drives through every tunnel built, GitHub fork #242;
+  -- an old file's choice is ignored without a warning)
+  T.check(settings.SCHEMA.expAiTunnels == nil and not inOrder.expAiTunnels and settings.RETIRED.expAiTunnels,
+    'expAiTunnels retired')
+  files[settings.FILE] = { version = 3, expAiTunnels = true }
+  local _, retiredWarnings = settings.load()
+  T.check(#retiredWarnings == 0, 'a file that chose it: no warning')
   files[settings.FILE] = nil
   local v0 = settings.load()
   T.check(v0.roadSigns == true and v0.expDropRails == true and v0.expCliffWalls == true and v0.expRoadBumps == false,

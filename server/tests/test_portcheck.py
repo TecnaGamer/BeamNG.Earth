@@ -26,6 +26,7 @@ import msgs  # noqa: E402
 import pcommon  # noqa: E402
 import plancmp  # noqa: E402
 import session  # noqa: E402
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 
 
 def quiet(fn, *a):
@@ -313,6 +314,7 @@ class SetupTest(unittest.TestCase):
         import test_protocol_agreement as pa
         self.assertLessEqual(set(hello) - {"type"}, set(pa.MOD_TO_SERVER["hello"]))
 
+    @symlinks.needed
     def test_refuses_the_real_cache(self):
         with self.assertRaises(SystemExit):
             pcommon.check_cache(os.path.expanduser("~/.cache/beamng-earth"))

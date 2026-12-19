@@ -249,6 +249,11 @@ impl<'a> Ctx<'a> {
         false
     }
 
+    /// A line's drawn half width at its segment v's point t (per vertex: its tapers, GitHub fork #331).
+    fn half_at(&self, v: usize, t: f64) -> f64 {
+        self.half[v] * (1.0 - t) + self.half[v + 1] * t
+    }
+
     /// Whether line l's point (segment v at t) is at a's level: both on the ground, or decks at one height (za).
     fn level(&self, a_line: usize, za: f64, l: usize, v: usize, t: f64) -> bool {
         let deck = self.flags[a_line] & F_DECK;
@@ -259,14 +264,14 @@ impl<'a> Ctx<'a> {
     }
 
     /// The other carriageway beside line a_line's point p (direction u; za: a deck's height there, NaN on the ground):
-    /// (its line, the median's width m between their edges, its height there).
-    fn partner(&self, a_line: usize, p: [f64; 2], u: [f64; 2], za: f64, stamp: &mut Vec<u32>, tick: &mut u32)
-               -> Option<(usize, f64, f64)> {
+    /// (its line, the median's width m between their edges, its height there). ha: a_line's drawn half width at p.
+    #[allow(clippy::too_many_arguments)]
+    fn partner(&self, a_line: usize, p: [f64; 2], u: [f64; 2], za: f64, ha: f64, stamp: &mut Vec<u32>,
+               tick: &mut u32) -> Option<(usize, f64, f64)> {
         let ta = self.travel(a_line, u);
         let deck = self.flags[a_line] & F_DECK;
         // the median's side: the driver's left (right-hand traffic), else the right
         let n = if self.right_hand { [-ta[1], ta[0]] } else { [ta[1], -ta[0]] };
-        let ha = self.half[a_line];
         let reach = ha + self.max_gap + 16.0;
         let near = self.net.near(p, reach, stamp, tick);
         let mut best: Option<(f64, usize, f64, f64)> = None;     // (centre lines apart, line, gap, its height)
@@ -286,7 +291,7 @@ impl<'a> Ctx<'a> {
             }
             // (apart: to the other's nearest point, a distance that changes smoothly where the nearest point jumps)
             let apart = dq[0].dhypot(dq[1]);
-            let gap = apart - ha - self.half[l];
+            let gap = apart - ha - self.half_at(v, t);
             // (decks further apart than the bridges' median join have their own parapets: none between them)
             if gap > if deck != 0 { self.max_deck_gap } else { self.max_gap } {
                 continue;
@@ -301,15 +306,15 @@ impl<'a> Ctx<'a> {
 
     /// One station's barrier. type_gap: the median width its type is chosen by (the widest near it: no short
     /// stretch of another type where the median narrows for a few metres, A-4 near Almuradiel), NaN: its own.
-    /// Ok: (type, centre, gap, spread, the centre's height: the decks' mean, NaN on the ground).
+    /// Ok: (type, centre, gap, spread, the centre's height: the decks' mean, NaN on the ground). ha: a_line's drawn
+    /// half width at p.
     #[allow(clippy::too_many_arguments)]
-    fn station(&self, a_line: usize, p: [f64; 2], u: [f64; 2], za: f64, type_gap: f64, stamp: &mut Vec<u32>,
-               tick: &mut u32) -> Result<(i32, [f64; 2], f64, f64, f64), bool> {
+    fn station(&self, a_line: usize, p: [f64; 2], u: [f64; 2], za: f64, ha: f64, type_gap: f64,
+               stamp: &mut Vec<u32>, tick: &mut u32) -> Result<(i32, [f64; 2], f64, f64, f64), bool> {
         let ta = self.travel(a_line, u);
         let deck = self.flags[a_line] & F_DECK;
         let n = if self.right_hand { [-ta[1], ta[0]] } else { [ta[1], -ta[0]] };
-        let ha = self.half[a_line];
-        let Some((b_line, gap, zb)) = self.partner(a_line, p, u, za, stamp, tick) else { return Err(false) };
+        let Some((b_line, gap, zb)) = self.partner(a_line, p, u, za, ha, stamp, tick) else { return Err(false) };
         let tg = if type_gap.is_finite() { type_gap.max(gap) } else { gap };
         let ty = self.style_of(tg, self.flags[a_line] | self.flags[b_line]);
         if ty == T_NONE {
@@ -334,7 +339,7 @@ impl<'a> Ctx<'a> {
             } else {
                 hw + self.opening
             };
-            if d - self.half[l] < need {
+            if d - self.half_at(v, t) < need {
                 return Err(false);
             }
         }
@@ -347,7 +352,8 @@ impl<'a> Ctx<'a> {
 }
 
 /// Median barrier modules of the road tile box bx (x0, y0, x1, y1).
-/// Lines: every carriageway near the tile, vertices pts (n, 2) with offsets off (m + 1); per line its half width, flags
+/// Lines: every carriageway near the tile, vertices pts (n, 2) with offsets off (m + 1); half (n,) their drawn half
+/// widths at each vertex (a road's tapers: its edge where it is drawn, GitHub fork #331); per line its flags
 /// (F_*), key (a tile-independent order: the lower key of a pair carries its barrier), allow (m its pavement's edge may
 /// be under the barrier: the shoulder). mapped (k, 4): mapped barrier segments [ax, ay, bx, by] (none of ours along
 /// them). style (s, 6): rows [max median width m, then the type of a rural motorway, an urban motorway, a rural motorway
@@ -484,6 +490,14 @@ pub fn modules(pts: &[[f64; 2]], z: &[f64], off: &[usize], half: &[f64], flags: 
             let f = ((s - cum[k - 1]) / span).clamp(0.0, 1.0);
             z[a + k - 1] * (1.0 - f) + z[a + k] * f
         };
+        // its drawn half width at arc length s
+        let ha_at = |s: f64| -> f64 {
+            let s = s.clamp(0.0, len);
+            let k = cum.partition_point(|&x| x <= s).clamp(1, b - a - 1);
+            let span = (cum[k] - cum[k - 1]).max(1e-9);
+            let f = ((s - cum[k - 1]) / span).clamp(0.0, 1.0);
+            half[a + k - 1] * (1.0 - f) + half[a + k] * f
+        };
         // per module: Ok((type, ca, cb, spread, za, zb)), Err(continues: the barrier goes on, not ours)
         let mut evals: Vec<Result<(i32, [f64; 2], [f64; 2], f64, f64, f64), bool>> = Vec::with_capacity(starts.len());
         let mut near_box: Vec<bool> = Vec::with_capacity(starts.len());
@@ -507,13 +521,13 @@ pub fn modules(pts: &[[f64; 2]], z: &[f64], off: &[usize], half: &[f64], flags: 
             for s in [s0 - TYPE_SPAN, s0 + ml / 2.0, s0 + ml + TYPE_SPAN] {
                 let sc = s.clamp(0.0, len);
                 let (p, u) = at(pts, a, b, &cum, sc);
-                if let Some((_, g, _)) = ctx.partner(a_line, p, u, z_at(sc), &mut stamp, &mut tick) {
+                if let Some((_, g, _)) = ctx.partner(a_line, p, u, z_at(sc), ha_at(sc), &mut stamp, &mut tick) {
                     type_gap = if type_gap.is_finite() { type_gap.max(g) } else { g };
                 }
             }
             for (j, s) in [s0, s0 + ml / 2.0, s0 + ml].into_iter().enumerate() {
                 let (p, u) = at(pts, a, b, &cum, s.clamp(0.0, len));
-                match ctx.station(a_line, p, u, z_at(s), type_gap, &mut stamp, &mut tick) {
+                match ctx.station(a_line, p, u, z_at(s), ha_at(s), type_gap, &mut stamp, &mut tick) {
                     Ok((ty, c, _w, sp, zc)) => {
                         zs[j] = zc;
                         if j > 0 && ty != ty0 {

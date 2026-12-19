@@ -28,6 +28,16 @@ The replay fails on a sample it has not captured instead of interpolating
 invented terrain or fetching data. Source pipeline: Mapterhorn terrain,
 with the project's normal fallback/filtering behavior (server/dem.py).
 
+Re-taken whole on 2026-12-18 (#770): the 3D solve's blocks read the map cells their box reaches, kilometres past the
+13 cells above, and the build's deck-ground probe reads DEM points the 1.7.0 planner never asked for. Overture release
+2026-09-23.1 is no longer published, so the re-take is on release 2026-11-18.0. The I-80 decks' features and their
+end points are the same; their lines carry more vertices, and 3 of the primary cell's 19 roads are gone. The fixture
+now holds the 37 cells and the 366,644 z16 DEM points the build asks for, read through the same Dem.sample pipeline
+from the local cache and the network. The cells were read back through the fixture's own arrays during the capture
+(object columns as text, "" for None), so the replay asks exactly what the capture read. lower_xy, footprint_xy and
+approach*.xy are kept as they were. approach*.z is re-derived by its rule: the build's ground at those points, the
+motorway approaches the correction leaves unchanged.
+
 lower_xy and footprint_xy cover Otto Road at roughly 1 m spacing, including
 both carriageway edges. approach*.xy/z preserve the original I-80 physical
 approach samples, which the correction must leave unchanged. All grading,

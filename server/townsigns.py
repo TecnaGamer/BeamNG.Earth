@@ -160,7 +160,7 @@ def entry_direction(record,road_tangent,towards_centre=None):
 
 def _nearest(point,roads,way=None,way_ids=None):
     best=None
-    for fid,spec,line,_ in roads:
+    for fid,spec,line,_lon,half in roads:
         if spec.cls not in CLASSES or spec.link or len(line)<2:continue
         a,b=np.asarray(line[:-1]),np.asarray(line[1:]);d=b[:,:2]-a[:,:2];l2=np.sum(d*d,axis=1)
         t=np.clip(np.sum((point-a[:,:2])*d,axis=1)/np.maximum(l2,1e-9),0,1)
@@ -168,7 +168,8 @@ def _nearest(point,roads,way=None,way_ids=None):
         if dist[i]>40 or l2[i]<1e-6:continue
         # Prefer a matching source way, then distance and stable road id.
         rank=(0 if way and (way_ids or {}).get(fid)==way else 1,float(dist[i]),str(fid))
-        if best is None or rank<best[0]:best=(rank,spec,proj[i],d[i]/math.sqrt(l2[i]),fid)
+        # (its drawn half width there: roads.near_road's, its tapers)
+        if best is None or rank<best[0]:best=(rank,spec,proj[i],d[i]/math.sqrt(l2[i]),fid,float(half[i]*(1-t[i])+half[i+1]*t[i]))
     return best
 
 
@@ -184,7 +185,9 @@ def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,
     la,lo,_=frame.enu_to_geodetic(np.array([x0-50,x1+50]),np.array([y0-50,y1+50]),np.zeros(2))
     bounds=(float(min(lo)),float(min(la)),float(max(lo)),float(max(la)))
     mapped=data.nearby(bounds)
-    lines=[(r[1].width/2,np.asarray(r[2])[:,:2]) for r in roads if len(r[2])>=2]
+    import roads as roadsmod
+    # (roads.near_road's, each where it is drawn: its tapers, GitHub fork #411)
+    lines=[(hw,ln) for ln,hw in roadsmod.near_blockers([r for r in roads if len(r[2])>=2])]
     def emit(s,p,d,spec,source):
         p=np.array(p,float);right=np.array([d[1],-d[0]])
         country=country_at(*p)
@@ -205,7 +208,7 @@ def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,
         if source=='estimated' or any(f._seg_dist_min(p[:2],ln)<hw+.6+width/2 for hw,ln in lines):
             nearest=_nearest(p[:2],roads)
             if nearest is None:return
-            p[:2]=nearest[2][:2]+shoulder*(spec.width/2+.7+width/2)
+            p[:2]=nearest[2][:2]+shoulder*(nearest[5]+.7+width/2)
         def clear(q):
             return all(f._seg_dist_min(q[:2],ln)>=hw+.55+width/2 for hw,ln in lines)
         if not clear(p):
@@ -217,7 +220,7 @@ def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,
             for offset in (-8.,8.,-16.,16.):
                 shifted=_nearest(hit[2][:2]+d*offset,same)
                 if shifted is None:continue
-                q=shifted[2].copy();q[:2]+=shoulder*(spec.width/2+.7+width/2)
+                q=shifted[2].copy();q[:2]+=shoulder*(shifted[5]+.7+width/2)
                 if clear(q):p=q;break
             else:return
         if not box_owns(box, p[0], p[1]) or country_at(*p)!=country:return
@@ -242,7 +245,7 @@ def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,
         x,y,_=frame.geodetic_to_enu(s['lat'],s['lon'],0)
         hit=_nearest(np.array([float(x),float(y)]),roads,s.get('way'),way_ids)
         if hit is None:continue
-        _,spec,p,tangent,fid=hit;p=p.copy();p[:2]=[x,y]
+        _,spec,p,tangent,fid,_half=hit;p=p.copy();p[:2]=[x,y]
         centre=None
         if 'centre' in s:
             cx,cy,_=frame.geodetic_to_enu(s['centre'][1],s['centre'][0],0);centre=np.array([cx-x,cy-y])
@@ -293,7 +296,7 @@ def _estimated(frame,roads,box,urban,data,emit,country_at=None):
         la,lo,_=frame.enu_to_geodetic(sample[:,0],sample[:,1],np.zeros(len(sample)))
         v=np.asarray(urban(la,lo),bool)
         return v[:len(pts)]|v[len(pts):]
-    for index,(fid,spec,line,_) in enumerate(eligible):
+    for index,(fid,spec,line,*_) in enumerate(eligible):
         # Garden gaps and residential side streets are not village entrances.
         # Surveyed signs on those streets still render through the mapped path.
         if spec.cls not in ESTIMATED_CLASSES:continue

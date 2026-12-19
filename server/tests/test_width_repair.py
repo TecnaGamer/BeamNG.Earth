@@ -107,6 +107,29 @@ class WidthRepair(unittest.TestCase):
                 rule, osm, _ = kept(layer(cls, width=w, osm_width=w, lanes=lanes, oneway=True))
                 self.assertTrue(rule and osm)
 
+    def test_a_one_way_carriageway_without_a_twin_takes_its_lanes_width(self):
+        """The one-way rule's reason is its twin: a carriageway keeps a mapped width wider than its lanes allow only
+        where the pairing caps it. Boston's Bowker ramp (60dcf877: one way, 2 lanes, no twin) carries w93120172's
+        33.5 m, the overpass structure's width over its roadways: judged against its lanes as any road, its lanes'
+        width (the grading held 16.75 m each side as carriageway, over the link 9.5 m beside it: #496, the coordinator's
+        decision). Storrow Drive's two carriageways, mapped 21.3 m each beside each other, keep the pairing's."""
+        lone = layer("motorway", width=33.5, osm_width=33.5, lanes=2, oneway=True)
+        self.assertTrue(roads.width_twin(lone)[0], "its lanes reject it; only a twin keeps it")
+        width = roads.road_specs(lone)[0].width
+        self.assertAlmostEqual(width, roads.road_specs(layer("motorway", lanes=2, oneway=True))[0].width, places=4)
+        self.assertLess(width, 15.0)
+        pair = features([[(0, 0), (300, 0)], [(300, 28), (0, 28)]], ["motorway"] * 2,
+                        widths=[(0, 21.3), (1, 21.3)])
+        pair.attrs["osm_width"] = np.array([21.3, 21.3], np.float64)
+        pair.attrs["osm_lanes"] = np.array([2.0, 2.0], np.float64)
+        pair.attrs["name"] = np.array(["Storrow Drive"] * 2, dtype=object)
+        pair.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        self.assertTrue(roads.width_twin(pair).all())
+        specs = roads.road_specs(pair)
+        for sp in specs:
+            self.assertIsNotNone(sp.median, "paired: its twin caps it")
+            self.assertGreater(sp.width, width, "not its lanes' width: the pairing's")
+
     def test_lanes_forward_and_backward_count(self):
         parts = [(0.0, 1.0, 1.0, {"lanes:forward": "3", "lanes:backward": "3"})]
         rule, _, _ = kept(layer("trunk", width=30.0, parts=parts))

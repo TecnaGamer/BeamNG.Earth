@@ -335,18 +335,15 @@ def _meets(box, b, pad=0.0):
 
 
 def _segments(roads, extra=0.0, rails=()):
-    """(m, 5) [ax, ay, bx, by, half width + extra] of the carriageways (roads.build_tile's roads_out rows: (fid, spec,
-    centreline (k, 3), lon)) and of rails ((k, 2+) lines, half width 2.5)."""
+    """(m, 5) [ax, ay, bx, by, half width + extra] of the carriageways (roads.build_tile's roads_out rows,
+    roads.near_road's: each segment its drawn half width, its tapers) and of rails ((k, 2+) lines, half width 2.5)."""
+    import roads as roadsmod
     rows = []
     for item in roads or ():
-        try:
-            pts = np.asarray(item[2], np.float64)
-            hw = float(getattr(item[1], "width", 0.0) or 0.0) * 0.5
-        except Exception:
-            continue
+        pts = np.asarray(item[2], np.float64)
         if len(pts) < 2:
             continue
-        rows.append(np.column_stack([pts[:-1, :2], pts[1:, :2], np.full(len(pts) - 1, hw + extra)]))
+        rows.append(np.column_stack([pts[:-1, :2], pts[1:, :2], roadsmod.seg_halves(item[4]) + extra]))
     for line in rails or ():
         line = np.asarray(line, np.float64)
         if len(line) >= 2:

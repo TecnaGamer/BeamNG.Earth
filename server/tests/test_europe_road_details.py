@@ -32,7 +32,7 @@ import build_europe_guardrails as assets
 def highway(fid='east',y=0.,reverse=False,link=False):
     points=np.array([[-50.,y,0.],[550.,y,0.]])
     if reverse:points=points[::-1]
-    return fid,roads.Spec(7.,'paved',False,'motorway',True,dir=1,link=link),points,7.7
+    return roads.near_road(fid,roads.Spec(7.,'paved',False,'motorway',True,dir=1,link=link),points,7.7)
 
 
 def flat(lat,lon):return np.zeros(np.broadcast_arrays(lat,lon)[0].shape)
@@ -79,7 +79,7 @@ class RailsTest(unittest.TestCase):
     def test_italian_motorway_only_adds_delineators_on_the_open_verge(self):
         import delineators
         box = (0., -20., 512., 40.)
-        bare = delineators.motorway_verges(self.roads, box, lambda *_: 'IT', [])
+        bare = delineators.motorway_verges([r[:4] for r in self.roads], box, lambda *_: 'IT', [])
         post = next(r for r in bare if r[2] < 0. and 30. < r[1] < 480.)
         left, right = post[1] - 11., post[1] + 11.
         # A short opening on one side is bounded by a mapped rail end and start.
@@ -94,9 +94,9 @@ class RailsTest(unittest.TestCase):
         self.assertEqual({r[2] for r in rails if abs(r[1] - post[1]) < 6.}, {22.5})
         self.assertTrue(any(r[2] == -4.5 and abs(r[1] - post[1]) < 2. for r in unpaired))
         self.assertTrue(any(r[2] == -4.5 for r in rails))
-        posts = delineators.motorway_verges(self.roads, box, lambda *_: 'IT', rails)
+        posts = delineators.motorway_verges([r[:4] for r in self.roads], box, lambda *_: 'IT', rails)
         self.assertEqual(posts, [post])
-        self.assertEqual(delineators.motorway_verges(self.roads, box, lambda *_: 'FR', []), [])
+        self.assertEqual(delineators.motorway_verges([r[:4] for r in self.roads], box, lambda *_: 'FR', []), [])
 
     def test_mapped_shoulder_across_tile_edge_suppresses_fallback(self):
         mapped = [0, 50., -7.5, 0., 0., 0., .9, 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.]
@@ -143,7 +143,7 @@ class RailsTest(unittest.TestCase):
 
     def test_fallback_rails_do_not_span_a_crossing_road(self):
         sp=roads.Spec(6.,'paved',False,'secondary',False)
-        cross=('cross',sp,np.array([[100.,-50,0],[100.,50,0]]),7.7)
+        cross=roads.near_road('cross',sp,np.array([[100.,-50,0],[100.,50,0]]),7.7)
         rows=self.rows(rr=self.roads+[cross])
         self.assertTrue(rows)
         for r in rows:self.assertGreater(abs(r[1]-100),3.+1.5+.54)
@@ -169,8 +169,8 @@ class SignsTest(unittest.TestCase):
     def test_street_names_and_sos_are_serializable_with_extended_materials(self):
         frame=geodesy.EnuFrame(48.6,7.7);m=signmesh.Mesh()
         sp=roads.Spec(6.,'paved',True,'residential',False)
-        rr=[('a',sp,np.array([[100.,100,0],[200.,100,0]]),7.7),
-            ('b',sp,np.array([[100.,100,0],[100.,200,0]]),7.7)]
+        rr=[roads.near_road('a',sp,np.array([[100.,100,0],[200.,100,0]]),7.7),
+            roads.near_road('b',sp,np.array([[100.,100,0],[100.,200,0]]),7.7)]
         with mock.patch.object(roadphones,'nearby',return_value=[]):
             posts,records=frstreets.place(frame,rr,(0,0,256,256),lambda *p:'FR',m,
                                           {'a':'Rue du Houblon','b':'Rue de l’Église'})

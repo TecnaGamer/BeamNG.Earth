@@ -484,6 +484,72 @@ do
   G.CHECK_S, G.REROUTE_S = check, reroute
   beamngEarth_core, getPlayerVehicle = savedCore, savedGet
 end
+-- A downward ray as the game's castRayStatic casts it, in a world of surfaces (at(x): the heights of everything built
+-- over x, a road, a deck, a roof, the terrain): the distance to the highest surface under its start, nil when it starts
+-- under all of them (a surface is hit from above only).
+local function physicalRay(at)
+  return function(from, _, len)
+    local best
+    for _, h in pairs(at(from.x)) do
+      if h <= from.z and (not best or h > best) then best = h end
+    end
+    if best and from.z - best <= len then return from.z - best end
+  end
+end
+-- The route's heights along a line (G.routeHeight): never a tunnel's roof or a deck crossing over, the road's own
+-- surface, level or climbing (GitHub fork #255: the arrows ran along the roof of the Subaru Line's snow shed on Mount
+-- Fuji; a ray from 60 m up took the first hit).
+do
+  local savedVec = rawget(_G, 'vec3')
+  vec3 = savedVec or function(x, y, z) return { x = x, y = y, z = z } end
+  local function heights(ray, z0, x0, x1, step)
+    local line, out = { z = z0, x = x0, y = 0 }, {}
+    for x = x0 + step, x1, step do out[#out + 1] = { x, G.routeHeight(ray, line, x, 0) } end
+    return out
+  end
+  local function worst(hs, road)
+    local w = 0
+    for _, p in ipairs(hs) do w = math.max(w, math.abs(p[2] - road(p[1]))) end
+    return w
+  end
+  -- a snow shed: the road level at 0 m, the shed's roof 6 m up between 100 and 400 m, the hillside rising beside it
+  local shed = physicalRay(function(x)
+    if x >= 100 and x <= 400 then return { 0, 6 } end
+    return { 0 }
+  end)
+  T.check(worst(heights(shed, 0, 0, 500, 15), function() return 0 end) < 1e-9,
+    'a level tunnel: the route on its road all through, not on the roof')
+  T.check(worst(heights(shed, 0, 0, 500, G.TAIL_STEP_M), function() return 0 end) < 1e-9, '... at the tail\'s steps too')
+  -- a tunnel climbing at 9.5 % from 100 to 400 m under a mountain 80 m up, its roof 6 m over its floor; level ground
+  -- before and after it
+  local function floor(x) return 0.095 * math.max(0, math.min(300, x - 100)) end
+  local climb = physicalRay(function(x)
+    if x > 100 and x < 400 then return { floor(x), floor(x) + 6, 80 } end
+    return { floor(x) }
+  end)
+  T.check(worst(heights(climb, 0, 0, 500, 15), floor) < 1e-9, 'a tunnel climbing at 9.5 %: on its floor at every step')
+  T.check(worst(heights(climb, 0, 0, 500, G.TAIL_STEP_M), floor) < 1e-9, '... at the tail\'s steps too')
+  local down = physicalRay(function(x)
+    local f = floor(500 - x)
+    if x > 100 and x < 400 then return { f, f + 6, 80 } end
+    return { f }
+  end)
+  T.check(worst(heights(down, floor(500), 0, 500, G.TAIL_STEP_M), function(x) return floor(500 - x) end) < 1e-9,
+    'and going down it')
+  -- a road under a bridge: the ground at 0 m, a deck 7 m up crossing over between 200 and 220 m
+  local under = physicalRay(function(x)
+    if x >= 200 and x <= 220 then return { 0, 7 } end
+    return { 0 }
+  end)
+  T.check(worst(heights(under, 0, 0, 400, 5), function() return 0 end) < 1e-9, 'under a bridge: on the road, not the deck')
+  -- the old rule's answer there, for the record: one ray from 60 m up takes the roof and the deck
+  local function topOnly(ray, x) return 60 - ray(vec3(x, 0, 60), vec3(0, 0, -1), 200) end
+  T.check(topOnly(shed, 250) == 6 and topOnly(under, 210) == 7, 'the old single ray lands on the roof and the deck')
+  -- no hit (nothing loaded there): the last height
+  local line = { z = 4, x = 0, y = 0 }
+  T.check(G.routeHeight(function() return nil end, line, 15, 0) == 4 and line.rise == 0, 'nothing under it: as it was')
+  vec3 = savedVec
+end
 -- At speed the arrows are the route's line, its heights from rays onto the ground loaded then: a bridge deck that
 -- arrives later lifts them at the next check, not after another LINE_REBUILD_M (codex-speedlod, 130 mph).
 do
@@ -499,11 +565,12 @@ do
   getPlayerVehicle = function() return nil end
   local sets = 0
   core_groundMarkers = { setPath = function() sets = sets + 1 return true end, routePlanner = { path = {} } }
-  -- the ground at 0 m; the deck (once loaded) 12 m up between 300 and 500 m east
-  castRayStatic = function(from, _, len)
-    if deck and from.x >= 300 and from.x <= 500 then return from.z - 12 end
-    return from.z
+  -- the ground at 0 m; the bridge's road (once loaded) up a 12 % ramp from 200 m east, its deck 12 m up between 300
+  -- and 500 m, down again to 600 m
+  local function bridge(x)
+    if x >= 200 and x <= 600 then return math.min(12, 0.12 * (x - 200), 0.12 * (600 - x)) end
   end
+  castRayStatic = physicalRay(function(x) return { 0, deck and bridge(x) or nil } end)
   local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
   local player = { x = 0, y = 0, z = 0, vx = 58, vy = 0, lat = 0, lon = 0 }
   G.setDestination(0, 3, 'East')

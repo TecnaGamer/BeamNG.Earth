@@ -184,7 +184,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
                   math.ceil(bounds[2] / g) * g, math.ceil(bounds[3] / g) * g)
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
-    specs = [roads.road_specs(f, urban, widths, left_hand) for f in cells]
+    specs = [roads.road_specs(f, urban, widths) for f in cells]
     if revisit.thread_faults() != f0 or revisit.thread_lidar_faults() != l0:
         # (specs made short of an input, the land cover still loading: their corners neither kept nor taken from the
         # cache, whose key (the specs memo's identity) stays the same when whole specs fill that memo later; the

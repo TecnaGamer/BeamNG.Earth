@@ -522,7 +522,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(r.timer)
         self.assertFalse(self.sent[-1]["on"])
         self.assertEqual(self.s.liveaudio.lines[-1], {"on": False})
-        from tests.test_protocol_agreement import ServerMessagesTest
+        from test_protocol_agreement import ServerMessagesTest
         check = ServerMessagesTest("test_session_messages").check
         for msg in self.sent:
             check(msg)

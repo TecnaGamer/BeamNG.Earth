@@ -42,6 +42,9 @@ class EuropeanSidewalksTest(unittest.TestCase):
                                      lambda feats, mask: ["GB" if m else None for m in mask])
         roads_in.start()
         self.addCleanup(roads_in.stop)
+        side = test_roads.driving_side(True)       # (Britain's roads keep left, #341)
+        side.start()
+        self.addCleanup(side.stop)
 
     def features(self, lines, classes, **kwargs):
         with mock.patch.multiple(test_roads, LAT=LAT, LON=LON, M_LAT=M_LAT, M_LON=M_LON):
@@ -157,7 +160,7 @@ class EuropeanSidewalksTest(unittest.TestCase):
         feats.attrs["name"] = np.array(["Divided street"] * 2)
         with mock.patch.object(europewalks, "street_surface", return_value="pavers"):
             walks, _, carriageways = self.build(feats)
-        self.assertTrue(all(sp.median is not None and sp.street is None for _, sp, _, _ in carriageways))
+        self.assertTrue(all(sp.median is not None and sp.street is None for _, sp, *_ in carriageways))
         ordinary = [w for w in walks if "pts" in w and not w.get("median")]
         self.assertTrue(ordinary)
         self.assertTrue(all(w["surface"] == "pavers" and w["europe"] for w in ordinary))
@@ -175,7 +178,7 @@ class EuropeanSidewalksTest(unittest.TestCase):
         lots = mapgeom.Features("land_use", np.array(["a", "b"]), np.full(2, mapgeom.POLYGON, np.uint8),
                                np.arange(3), np.arange(3), np.array([0, 5, 10]), np.c_[lon, lat],
                                attrs={"class": np.array(["parking", "flowerbed"])})
-        road = [("r", roads.Spec(6., "paved", True, "residential"), np.array([[0., 0., 0.], [40., 0., 0.]]), 7.8)]
+        road = [roads.near_road("r", roads.Spec(6., "paved", True, "residential"), np.array([[0., 0., 0.], [40., 0., 0.]]), 7.8)]
         drive = {"n": [[4.5, 0., 0.], [4.5, 8., 0.]], "w": 1.}
         chunks = streetfront.chunks(frame, [walk], [house, set_back], [lots], road, [drive], (-10, -10, 50, 20))
         # The shallow frontage joins the parking lot and the deeper frontage on
@@ -187,7 +190,7 @@ class EuropeanSidewalksTest(unittest.TestCase):
         np.testing.assert_array_equal(np.sum([mask for _, mask in hits], axis=0), [1, 1, 1, 1, 0, 0, 0, 0])
         self.assertEqual({m for m, mask in hits if mask.any()}, {"bne_eu_walk_pavers"})
 
-        service = ("a", roads.Spec(2.5, "paved", True, "service"), np.array([[22., 0., 0.], [22., 7., 0.]]), 7.8)
+        service = roads.near_road("a", roads.Spec(2.5, "paved", True, "service"), np.array([[22., 0., 0.], [22., 7., 0.]]), 7.8)
         with mock.patch.object(roads, "ROADS_IN_GROUND", True):
             chunks = streetfront.chunks(frame, [walk], [house, set_back], [lots], road + [service], [],
                                         (-10, -10, 50, 20))

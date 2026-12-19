@@ -89,7 +89,7 @@ def paving(frame, tile, md, walks, rings, carriageways, drives, margin, photo_ca
     for chunk in road_chunks:
         if chunk.get("tri") and chunk.get("layer") == "base":
             excluded.extend(np.asarray(chunk["xy"], np.float64)[chunk["T"]])
-    lanes = [(p, spec.width / 2) for _, spec, p, _ in carriageways]
+    lanes = [(p, half) for _, _spec, p, _lon, half in carriageways]     # (where drawn: roads.near_road's)
     lanes.extend((np.asarray(ch["n"], np.float64), ch["w"] / 2) for ch in drives if len(ch.get("n", ())) > 1)
     if rings is None:
         rings = buildings.near_rings(frame, tx, ty, md, margin=margin + 2.)

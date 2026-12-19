@@ -1996,6 +1996,9 @@ local function onMessage(msg)
   elseif t == 'towns_result' then            -- the modding API's towns (api.lua; server placenames.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onTowns then api._onTowns(msg) end
+  elseif t == 'junctions_result' then        -- the junction tour's set (tour.lua; server earthd junctions)
+    local tour = rawget(_G, 'beamngEarth_tour')
+    if tour then tour._onJunctions(msg) end
   elseif t == 'place_details_result' then    -- the modding API's place details (api.lua; server placedetails.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onPlaceDetails then api._onPlaceDetails(msg) end

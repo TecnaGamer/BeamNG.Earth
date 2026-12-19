@@ -1254,8 +1254,7 @@ def _cell_ground(store, key):
     """[(fid, [ground lines ENU])] of map cell key's drivable ground roads, read for the shadow ALONE: never through
     the store's cell entries (their cache serves the builds; a shadow filling it evicted live entries, Codex review of
     P3a) nor anything kept on the store. The map's cell itself is the process's shared read (the same data whoever
-    reads it). A lane section's line is the map's (lanesections.unplaced, memoised on the features as the store does)."""
-    import lanesections
+    reads it). A lane section's line is the map's, as every road's (lanesections.split)."""
     import roads as roadsmod
     feats = store.cell_fn(key)
     if feats is None and PROFILE_BUILT:
@@ -1264,16 +1263,11 @@ def _cell_ground(store, key):
     if feats is None or not len(feats):
         return []
     rs = roadsmod.road_specs(feats)
-    placed = feats.attrs.get(lanesections.PROFILE)
     out = []
     for i in range(len(feats)):
         if rs[i] is None:
             continue
         rings = roadsmod.ground_parts(feats, i)
-        if placed is not None and placed[i]:
-            # (on the map's line, as the decks are: roads.BridgeProfiles._cell_entries' rule and its memo on the
-            # features: roads.unplaced_ground)
-            rings = roadsmod.unplaced_ground(feats, i)
         if rings:
             out.append((str(feats.ids[i]), mapgeom.enu_rings(feats, store.frame, rings)))
     return out
@@ -1324,26 +1318,6 @@ def _surface_forks(store, keys, decks, dz, specs):
                             if a != b:
                                 out.append((t, a, b, *node, max(0., reach)))
     return sorted(set(out))
-
-
-def _profile_rail_heads(store, lines, crossings, indices, ids):
-    """Rail-head elevations in the chain frame where the rail mesh has a lattice height."""
-    import fast
-    import railprofile
-    import railways
-    elev = getattr(store, "profile_bed_elev", None)
-    if elev is None or not railprofile.ENABLED:
-        return {}
-    fast.require(562, "surface_rail_samples")
-    samples = fast._ef.surface_rail_samples(lines, [(i, c[2]) for i, c in zip(indices, crossings)], railways.STEP_M)
-    rails = [(ids[i], "rail", "ground", np.array([a, b])) for i, (a, b, _) in zip(indices, samples)]
-    frame = store.frame
-    key = ("beds", round(float(frame.lat0), 7), round(float(frame.lon0), 7))
-    # (the nodes' ground at its centimetre centres, as the rail mesh's (railways._beds, _beds_fit) under the same key:
-    # with exact points here, the first of the two to make a node decided both one's heights; tq264, Codex r263b 4)
-    beds = railprofile.beds(frame, key, store.cell_fn, railways.point_ground(frame, elev, ("nodes",) + key[1:]), rails)
-    return {j: float(z[0] + t * (z[1] - z[0]) + railways.RAIL_TOP_M)
-            for j, ((_, _, t), z) in enumerate(zip(samples, beds)) if np.isfinite(z).all()}
 
 
 def profile_chain(store, comp, parts, ground, reqs, short=False):
@@ -1461,8 +1435,6 @@ def profile_chain(store, comp, parts, ground, reqs, short=False):
         if ROBUST_PROFILE and reqs.get("rail_crossings"):
             _, rl, rcr, ri, ids = reqs["rail_crossings"]
             rail_ids = [ids[i] for i in ri]
-            if on_surface:
-                rail_heads = _profile_rail_heads(store, rl, rcr, ri, ids)
         for n, r in enumerate(reqs["req"]):
             if n < len(mask) and not mask[n]:
                 if ROBUST_PROFILE and ground_ids:
