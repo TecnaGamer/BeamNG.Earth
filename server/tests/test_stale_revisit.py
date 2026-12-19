@@ -335,6 +335,14 @@ class StaleLookupTest(unittest.TestCase):
         self.assertNotIn("plans", revisit.STALE_KINDS)
         self.assertNotIn("cellfacts", revisit.STALE_KINDS)
 
+    def test_stale_mode_never_shows_pre_clearance_roads_or_holes(self):
+        previous = dict(self.g1, read=dict(self.g1["read"], roadsg=2, rskin=2, block=2))
+        with _Bump("b"), revisit.stale([previous]):
+            self.assertIsNone(revisit.load(self.d, "roadsg", revisit.key("roadsg", *self.parts)))
+            self.assertIsNone(revisit.load(self.d, "rskin", revisit.key("rskin", self.k1, 39.28, -76.59)))
+            self.assertFalse(revisit.readable(previous, "block"))
+            self.assertTrue(revisit.readable(previous, "basephoto"))
+
     def test_an_unreadable_format_is_skipped(self):
         with _Bump("b"):
             old = revisit.older(self.d, now=1.0)

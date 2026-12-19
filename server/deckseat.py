@@ -9,7 +9,7 @@ import numpy as np
 import revisit
 
 ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"
-FORMAT = 5
+FORMAT = 6
 MAX_GRID_NODES = 400_000  # same limit as the exact deck hand-over
 MAX_SOUP_VERTICES = 1_000_000
 MAX_SOUP_TRIANGLES = 2_000_000

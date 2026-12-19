@@ -697,6 +697,12 @@ class DeckBoundaryTest(unittest.TestCase):
             faces = roadsys._deck_faces(self.frame, exact, bridges, list(cells.values()), None, None)
             self.assertIsNotNone(faces)
             self.assertTrue(faces[0][0]["rs_skews"], "the skewed end reaches the ground roads")
+            # The physical slab reaches the outside of its edge strips, even though
+            # the markings stop short. A narrower seat leaves a step at the rail.
+            slab = np.vstack([c["xy"][np.unique(c["T"])] for c in faces[0] if c.get("rs_face")])
+            seated = skew[1][np.unique(skew[2]), :2]
+            np.testing.assert_allclose(seated.min(axis=0), slab.min(axis=0), atol=1e-8)
+            np.testing.assert_allclose(seated.max(axis=0), slab.max(axis=0), atol=1e-8)
             crossing.clear()
             square = tops(True)
             np.testing.assert_array_equal(square[1][square[2]], result[1][result[2]])

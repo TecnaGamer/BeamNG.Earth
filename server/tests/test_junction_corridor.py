@@ -125,9 +125,6 @@ class TrimmedBankTest(unittest.TestCase):
             np.testing.assert_allclose(pack.bb[far], 0.5)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class WeldContinuationsTest(unittest.TestCase):
     """Pieces of one road meet at one height (grading.weld_continuations): no dip across a junction."""
 
@@ -160,3 +157,70 @@ class WeldContinuationsTest(unittest.TestCase):
         grading.weld_continuations(plans)
         self.assertAlmostEqual(float(plans[0].z[-1]), 100.2, places=6)
         self.assertAlmostEqual(float(plans[1].z[0]), 100.2, places=6)
+
+    @staticmethod
+    def arm(x, z, rid, y=None):
+        xy = np.column_stack((x, np.zeros(len(x)) if y is None else y)).astype(np.float64)
+        p = grading.Plan(xy, np.array(z, np.float64), 4.0, road_half=3.5)
+        p.rank, p.rid = grading.grade_rank(TRUNK), rid
+        return p
+
+    def test_short_piece_meets_both_targets_once_in_either_direction(self):
+        for merge in (grading.weld_continuations, grading.merge_plan_set):
+            for reverse in (False, True):
+                ps = [self.arm([-40, -8, 0], [10.5] * 3, 1),
+                      self.arm([0, 2, 5, 9], [10.] * 4, 2),
+                      self.arm([9, 12, 45], [10.2] * 3, 3)]
+                if reverse:
+                    ps = [self.arm(p.xy[::-1, 0], p.z[::-1], p.rid) for p in reversed(ps)]
+                merge(ps)
+                self.assertEqual(ps[0].z[-1], ps[1].z[0])
+                self.assertEqual(ps[1].z[-1], ps[2].z[0])
+                self.assertEqual(tuple(ps[1].z[[0, -1]]), (10.2, 10.5) if reverse else (10.5, 10.2))
+                for a, b in zip(ps, ps[1:]):
+                    self.assertAlmostEqual((a.z[-1] - a.z[-2]) / abs(a.xy[-1, 0] - a.xy[-2, 0]),
+                                           (b.z[1] - b.z[0]) / abs(b.xy[1, 0] - b.xy[0, 0]), places=10)
+                before = [p.z.copy() for p in ps]
+                merge(ps)
+                for p, z in zip(ps, before):
+                    np.testing.assert_array_equal(p.z, z)
+
+    def test_one_end_of_a_short_road_and_a_fork(self):
+        a = self.arm([-35, -7, 0], [8.8, 9.8, 10.], 1)
+        b = self.arm([0, 3, 9], [10., 9.95, 9.9], 2)
+        branch = self.arm([0, 0, 0], [10.7, 10.6, 10.4], 3, [0, 3, 8])
+        ps = [branch, a, b]
+        grading.weld_continuations(ps)
+        self.assertEqual([ps[0].z[0], ps[1].z[-1], ps[2].z[0]], [10.] * 3)
+        self.assertEqual([ps[0].z[-1], ps[1].z[0], ps[2].z[-1]], [10.4, 8.8, 9.9])
+        self.assertAlmostEqual((10. - ps[1].z[-2]) / 7., (ps[2].z[1] - 10.) / 3., places=10)
+        self.assertGreater(ps[2].z[1], 10., "the through pair shares the uphill grade")
+        self.assertNotAlmostEqual((ps[0].z[1] - 10.) / 3., (ps[2].z[1] - 10.) / 3.)
+
+    def test_no_join_to_a_dip_open_tunnel_abutment_or_nearby_disconnected_arm(self):
+        for mode in ("dipped", "tunnel", "abutment", "nearby", "step"):
+            for batch in (False, True):
+                a = self.arm([-30, -5, 0], [10.] * 3, 1)
+                b = self.arm([0, 5, 30], [10.25] * 3, 2)
+                if mode == "dipped":
+                    b.rank = grading.GRADE_RANK_NONE
+                elif mode == "tunnel":
+                    b.open_tunnel = True
+                elif mode == "abutment":
+                    b.abut = (True, False)
+                elif mode == "nearby":
+                    b.xy[:, 1] = 0.6
+                else:
+                    b.z[:] = 11.01
+                ps = [a, b]
+                if batch:
+                    with mock.patch.object(grading, "TRIM_SIDE_MOUTHS_ON", False):
+                        grading.merge_plan_set(ps)
+                else:
+                    grading.weld_continuations(ps, [TRUNK, TRUNK])
+                np.testing.assert_array_equal(ps[0].z, a.z, err_msg=mode)
+                np.testing.assert_array_equal(ps[1].z, b.z, err_msg=mode)
+
+
+if __name__ == "__main__":
+    unittest.main()
