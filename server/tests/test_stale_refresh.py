@@ -228,10 +228,28 @@ class MirrorsTest(Case):
 
 
 class MissMarkerTest(Case):
-    """germanroads / lod2roofs: a shard the site did not have (an empty file) past MISS_TTL_S stays "none there"
-    while the site cannot be asked."""
+    """germanroads / lod2roofs: a shard the site did not have (germanroads: MISS_MARK on the disk; lod2roofs: an empty
+    file) past MISS_TTL_S stays "none there" while the site cannot be asked."""
 
     def test_germanroads(self):
+        import germanroads
+        path = os.path.join(self.dir, "pagesdata", "deroads", "5_6.npz")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "wb") as fh:
+            fh.write(germanroads.MISS_MARK)
+        aged(path, germanroads.MISS_TTL_S + 60)
+        state = {"cache": self.dir, "fetcher": Site(), "shards": {}, "down_at": 0.0}
+        with mock.patch.object(germanroads, "_state", state):
+            self.assertEqual(self.no_fault(germanroads._fetched, 5, 6), {}, "the stale miss")
+            self.assertEqual(self.no_fault(germanroads._fetched, 5, 6), {}, "within RETRY_S: not asked")
+            self.assertEqual(len(state["fetcher"].calls), 1)
+            os.remove(path)
+            self.assertIsNone(germanroads._fetched(5, 6), "no copy: unreachable, as before")
+
+    def test_germanroads_legacy_empty_file(self):
+        # (an older build's 404 copy was an empty file; so is a write cut short by a crash: never a confirmed "none
+        # there". Offline: not used as one, the build is short (not kept), the copy is left as it is. Online: asked
+        # again once, its 404 kept as MISS_MARK, after which offline it is the stale miss above)
         import germanroads
         path = os.path.join(self.dir, "pagesdata", "deroads", "5_6.npz")
         os.makedirs(os.path.dirname(path))
@@ -239,11 +257,19 @@ class MissMarkerTest(Case):
         aged(path, germanroads.MISS_TTL_S + 60)
         state = {"cache": self.dir, "fetcher": Site(), "shards": {}, "down_at": 0.0}
         with mock.patch.object(germanroads, "_state", state):
-            self.assertEqual(self.no_fault(germanroads._fetched, 5, 6), b"", "the stale miss")
-            self.assertEqual(self.no_fault(germanroads._fetched, 5, 6), b"", "within RETRY_S: not asked")
-            self.assertEqual(len(state["fetcher"].calls), 1)
-            os.remove(path)
-            self.assertIsNone(germanroads._fetched(5, 6), "no copy: unreachable, as before")
+            self.assertIsInstance(self.short(germanroads._fetched, 5, 6), germanroads._Unreadable,
+                                  "offline: not none there, the build is short")
+            with self.assertRaises(germanroads._Unreadable):
+                germanroads._fetched(5, 6)
+            self.assertEqual(len(state["fetcher"].calls), 1, "within RETRY_S: not asked")
+            self.assertEqual(os.path.getsize(path), 0, "the copy is left (another process may write a good one)")
+            state["fetcher"], state["down_at"] = Site(netfetch.NotFound), 0.0
+            self.assertEqual(self.no_fault(germanroads._fetched, 5, 6), {}, "online: the 404")
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), germanroads.MISS_MARK, "kept as the miss mark")
+            aged(path, germanroads.MISS_TTL_S + 60)
+            state["fetcher"], state["down_at"] = Site(), 0.0
+            self.assertEqual(self.no_fault(germanroads._fetched, 5, 6), {}, "then offline: the stale miss")
 
     def test_lod2roofs(self):
         import lod2roofs

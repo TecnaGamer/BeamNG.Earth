@@ -106,7 +106,7 @@ def main():
     fa, fb = geodesy.EnuFrame(lat, lon_a), geodesy.EnuFrame(lat, lon)
     geo_jobs = jobs_of(True, [(1, fa), (2, fb)], lat, lon, args.scale)
     old_jobs = jobs_of(False, [(1, fa), (2, fb)], lat, lon, args.scale)
-    bw._s = bw._State(os.path.expanduser("~/.cache/beamng-earth"), args.offline, True, True, True, True, True, True)
+    bw._s = bw._State(os.path.expanduser("~/.cache/beamng-earth"), args.offline, True, True, True, True, bw.AIRPORTS_POINTER, True)
     out = tempfile.mkdtemp(prefix="rebasefar_")
     zoom = 15
     try:

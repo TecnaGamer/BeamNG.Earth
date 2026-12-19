@@ -23,6 +23,29 @@ p = sr.pending({ groundGrid = '2', expAiTunnels = true, serverCores = 'auto' }, 
 T.check(#p == 1 and p[1] == 'expAiTunnels', 'set by hand in the server\'s environment (startFixed): never pending')
 p = sr.pending({ groundGrid = '2' }, start, false, order, {})
 T.check(#p == 1, 'startFixed as Lua\'s empty table: nothing left out')
+-- a dependent switch (settings.NEEDS; values as in effect, settings.effectiveValues: Codex r279-weather P2)
+local wOrder = { 'expWinter', 'expLeafCycle', 'expLocalSnow' }
+local wNeeds = { expLeafCycle = 'expWinter', expLocalSnow = 'expWinter' }
+local wStart = { expWinter = true, expLeafCycle = true, expLocalSnow = true }
+p = sr.pending({ expWinter = false, expLeafCycle = false, expLocalSnow = false }, wStart, false, wOrder, {}, wNeeds)
+T.check(#p == 1 and p[1] == 'expWinter', 'Winter off: Winter pending, its rows (off in effect) not named too')
+p = sr.pending({ expWinter = true, expLeafCycle = false, expLocalSnow = true }, wStart, false, wOrder, {}, wNeeds)
+T.check(#p == 1 and p[1] == 'expLeafCycle', 'Winter on: a dependent row\'s own change is pending')
+local offStart = { expWinter = false, expLeafCycle = false, expLocalSnow = false }
+p = sr.pending({ expWinter = false, expLeafCycle = false, expLocalSnow = false }, offStart, false, wOrder, {}, wNeeds)
+T.check(#p == 0, 'Winter off at the start and now: a dependent row\'s saved choice is no restart')
+p = sr.pending({ expWinter = true, expLeafCycle = true, expLocalSnow = false }, offStart, false, wOrder, {}, wNeeds)
+T.check(#p == 1 and p[1] == 'expWinter', 'Winter on again: Winter pending, the rows it brings back covered by it')
+-- (Codex r279-round2 P2) Winter fixed on by hand: a saved Winter off hides nothing and makes no row pending
+p = sr.pending({ expWinter = false, expLeafCycle = true, expLocalSnow = true }, wStart, false, wOrder, { 'expWinter' }, wNeeds)
+T.check(#p == 0, 'Winter fixed on: the page\'s Winter off leaves the rows in effect, none pending')
+p = sr.pending({ expWinter = false, expLeafCycle = false, expLocalSnow = true }, wStart, false, wOrder, { 'expWinter' }, wNeeds)
+T.check(#p == 1 and p[1] == 'expLeafCycle', 'Winter fixed on: a row\'s own change is pending')
+p = sr.pending({ expWinter = true, expLeafCycle = true, expLocalSnow = true }, offStart, false, wOrder, { 'expWinter' }, wNeeds)
+T.check(#p == 0, 'Winter fixed off: the rows stay off in effect, no restart offered')
+p = sr.pending({ roadSigns = false, expNlRoadSigns = true }, { roadSigns = true, expNlRoadSigns = true }, false,
+  { 'roadSigns', 'expNlRoadSigns' }, { 'roadSigns' }, { expNlRoadSigns = 'roadSigns' })
+T.check(#p == 0, 'Road signs fixed on: the Dutch signs by their own choice')
 
 local function ctx(t, over)
   local c = { clock = t, inLevel = true, resyncReady = false, worldReady = false, mp = false }
@@ -60,6 +83,31 @@ sr.answer(r, 1, false, 'this world server was not started by the BeamNG.Earth ap
 T.check(r.phase == 'failed' and sr.text(r):find('not started by the BeamNG.Earth app', 1, true) and sr.level(r) == 'warn',
   'refused: the reason')
 T.check(sr.step(r, ctx(2)) == false, 'refused: never held')
+-- (Codex r1 P3 on #1484) the failure line is shown every frame for FAILED_S: translated once per failure and language,
+-- not once a frame
+do
+  local i18n = require('beamngEarth/i18n')
+  local realT, realLanguage = i18n.t, i18n.language
+  local calls, language = 0, 'en'
+  i18n.t = function(...) calls = calls + 1; return realT(...) end
+  i18n.language = function() return language end
+  local first = sr.text(r)
+  for _ = 1, 1000 do sr.text(r) end
+  T.check(calls <= 1 and sr.text(r) == first, 'an unchanged failure: translated once in 1000 frames (' .. calls .. ')')
+  local before = calls
+  sr.fail(r, 3, 'another reason')
+  T.check(sr.text(r):find('another reason', 1, true) ~= nil and calls == before + 1, 'a new failure: its own line')
+  language = 'pl-PL'
+  sr.text(r)
+  T.check(calls == before + 2, 'the language changed: translated again')
+  sr.text(r)
+  T.check(calls == before + 2, 'and kept again')
+  -- (Codex r2 P3 on #1484 slice a) the catalog read again under the same language (English text before): again
+  i18n.revision = (i18n.revision or 0) + 1
+  sr.text(r)
+  T.check(calls == before + 3, 'a new catalog revision: translated again')
+  i18n.t, i18n.language = realT, realLanguage
+end
 for _, case in ipairs({
   { 'asked', function(x) end, sr.ASK_S, 'no answer' },
   { 'stopping', function(x) sr.answer(x, 0, true) end, sr.STOP_S, 'did not stop' },

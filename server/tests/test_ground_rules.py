@@ -98,7 +98,7 @@ class GroundRulesTest(unittest.TestCase):
         keys = []
         with mock.patch.object(revisit, "ON", True):
             for grading in (False, True):
-                state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", grading=grading))
+                state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", grading=grading, dem=None))
                 server.grading = grading
                 base = earthd.Server.base_revisit_key(server, anchor, 0., 0.)
                 self.assertIsNotNone(base)
@@ -113,6 +113,85 @@ class GroundRulesTest(unittest.TestCase):
                 keys.append(stored)
         for kind, a, b in zip(("photo", "vegetation", "signs"), *keys):
             self.assertNotEqual(a, b, kind)
+
+
+    def test_the_trees_geotiles_hold_their_cells_key(self):
+        # (Codex r384-vegkey P1: the vegg key had the map data's versions and the rules, not what else moves the cell's
+        # trees: the build switches, the DEM; none: not kept)
+        import revisit
+        import vegetation
+        md = types.SimpleNamespace(versions=lambda: {})
+        state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", dem=None))
+        args = (1, 0., 0., 15, 0, 0, "", "")
+
+        class CacheRead(Exception):
+            pass
+        keys = []
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(blockworker, "_s", state), \
+                mock.patch.object(revisit, "load", side_effect=CacheRead) as load:
+            for ident in ("f1", "f2"):
+                with mock.patch.object(vegetation.Vegetation, "cell_ident", lambda self, i=ident: i):
+                    with self.assertRaises(CacheRead):
+                        blockworker.veg_geo(*args)
+                keys.append(load.call_args.args[2])
+            self.assertEqual(len(set(keys)), 2)
+            built = []
+            with mock.patch.object(vegetation.Vegetation, "cell_ident", lambda self: None), \
+                    mock.patch.object(blockworker, "_veg_geo", lambda *a: built.append(a)):
+                blockworker.veg_geo(*args)
+            self.assertEqual(len(built), 1, "its cell not kept: built, not looked up")
+            self.assertEqual(load.call_count, 2)
+
+    def _veg_geo_run(self, stored, rs_now, folder_after="f1", items=object()):
+        """(built, stored) of one blockworker.veg_geo: revisit.load answers stored, rs_tag answers rs_now, the folder
+        is folder_after once the build ran, peek answers items."""
+        import tempfile
+        import revisit
+        import vegetation
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        md = types.SimpleNamespace(versions=lambda: {})
+        state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir=tmp.name, dem=None))
+        folder = ["f1"]
+        built, kept = [], []
+
+        def build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat):
+            built.append(gx)
+            folder[0] = folder_after
+            with open(os.path.join(out_dir, "veg_t.json"), "wb") as fh:
+                fh.write(b"[]")
+            return f"{vfs_dir}/veg_t.json", 3, (0, 0, 1, 1), [0.0, 0.0]
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(blockworker, "_s", state), \
+                mock.patch.object(revisit, "load", lambda *a: stored), \
+                mock.patch.object(revisit, "store", lambda *a: kept.append(a)), \
+                mock.patch.object(geotiles, "key", lambda gx, gy: "t"), \
+                mock.patch.object(vegetation.Vegetation, "cell_ident", lambda self: folder[0]), \
+                mock.patch.object(vegetation.Vegetation, "peek", lambda self, k: items), \
+                mock.patch.object(vegetation.Vegetation, "rs_of", staticmethod(lambda it: (["15/1/2"], "rsnow"))), \
+                mock.patch.object(vegetation, "rs_tag", lambda cells: rs_now), \
+                mock.patch.object(blockworker, "_veg_geo", build):
+            blockworker.veg_geo(1, 0., 0., 15, 0, 0, tmp.name, "v")
+        return built, kept
+
+    def test_a_kept_trees_geotile_is_rebuilt_when_its_verdicts_moved(self):
+        # (Codex r384-vegkey r2 P1: the aerial's road surface verdicts of its roads' home cells, any distance away, are
+        # checked on the stored geotile as on the cell's file)
+        stored = ({"veg.json": b"[]"},
+                  {"n": 3, "frame": [0, 0, 1, 1], "pivot": [0.0, 0.0], "rs": [["15/1/2"], "rsold"]})
+        built, _ = self._veg_geo_run(stored, "rsold")
+        self.assertEqual(built, [], "the same verdicts: the kept one")
+        built, kept = self._veg_geo_run(stored, "rsnew")
+        self.assertEqual(len(built), 1, "a verdict learned since: built again")
+        self.assertEqual(kept[0][4]["rs"], [["15/1/2"], "rsnow"], "kept with the verdicts its cell was built with")
+
+    def test_a_trees_geotile_not_kept_when_its_cells_folder_moved_in_the_build(self):
+        # (Codex r384-vegkey r2 P1: the OSM tags' manifest learned during the build moves the cell's folder)
+        built, kept = self._veg_geo_run(None, "", folder_after="f2")
+        self.assertEqual((len(built), kept), (1, []))
+        built, kept = self._veg_geo_run(None, "", items=None)
+        self.assertEqual((len(built), kept), (1, []), "its cell not in memory: not kept")
+        built, kept = self._veg_geo_run(None, "")
+        self.assertEqual((len(built), len(kept)), (1, 1), "whole and unmoved: kept")
 
 
 if __name__ == "__main__":

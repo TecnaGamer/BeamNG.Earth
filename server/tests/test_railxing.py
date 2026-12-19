@@ -221,6 +221,53 @@ class RailXingTest(unittest.TestCase):
         for c in cs:
             self.assertLessEqual(c[-1][0] - c[0][0], railxing.MAX_SPAN_M + 1e-6)
 
+    def test_clusters_a_tie_on_arc_and_track_does_not_raise(self):
+        """A track met twice at one arc (its vertex on the road: both its segments hit there) tied on (arc, rail
+        index) and the sort compared the point arrays: ValueError, the tile's roads lost (XQ16XARW, tq287)."""
+        line = np.array([[0.0, 0.0], [0.0, 400.0]])
+        hits = [(3, (0.0, 100.0)), (1, (0.0, 140.0)), (3, (0.0, 100.0)), (2, (0.0, 100.0))]
+        cs = railxing.clusters(line, hits)
+        got = [(a, ri, tuple(p)) for c in cs for a, ri, p in c]
+        self.assertEqual(got, [(100.0, 2, (0.0, 100.0)), (100.0, 3, (0.0, 100.0)), (100.0, 3, (0.0, 100.0)),
+                               (140.0, 1, (0.0, 140.0))])
+        with self.assertRaises(ValueError):         # (the old sort on this input)
+            _old_clusters(line, hits)
+
+    def test_crossing_rows_rail_vertex_on_the_road(self):
+        """The tie end to end: a track whose vertex lies on the road gives two hits at one arc (crossing_rows)."""
+        rails = [("r1", np.array([[0.0, 100.0], [120.0, 100.0], [250.0, 100.0]]), "rail")]
+        rds = [("w1", roads.Spec(8.0, "road", False, "secondary"), np.array([[120.0, 0.0], [120.0, 250.0]]))]
+        crs = roads._crossings_by([rails[0][1]], [rds[0][2]])[0]
+        self.assertGreaterEqual(len(crs), 2, "the kernel reports the vertex once per segment")
+        rows = railxing.crossing_rows(None, rails, rds, flat)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sorted(r[4] for r in rows), [0.0, 180.0])
+
+    def test_clusters_untied_inputs_sort_as_before(self):
+        """Every input without a tie on (arc, rail index) gives the old clusters exactly (the old sort as oracle):
+        random roads and hits, equal arcs on other tracks and one track at several arcs included."""
+        rng = np.random.default_rng(287)
+        n_cases = 0
+        for case in range(400):
+            k = int(rng.integers(2, 6))
+            line = np.cumsum(rng.uniform(-60.0, 60.0, (k, 2)), 0)
+            n = int(rng.integers(1, 14))
+            t = rng.integers(0, max(1, n // 2) + 1, n) / max(1, n // 2)     # (repeated positions: equal arcs)
+            seg = rng.integers(0, k - 1, n)
+            pts = line[seg] + (line[seg + 1] - line[seg]) * t[:, None]
+            ris = rng.integers(0, 4, n)
+            hits = [(int(r), (float(x), float(y))) for r, (x, y) in zip(ris, pts)]
+            try:
+                want = _old_clusters(line, hits)
+            except ValueError:
+                continue                                    # (a tie: the old code raised)
+            n_cases += 1
+            got = railxing.clusters(line, hits)
+            self.assertEqual([[(a, ri) for a, ri, _p in c] for c in got], [[(a, ri) for a, ri, _p in c] for c in want])
+            self.assertEqual([[p.tobytes() for _a, _r, p in c] for c in got],
+                             [[p.tobytes() for _a, _r, p in c] for c in want])
+        self.assertGreater(n_cases, 200)
+
     def test_style_of(self):
         self.assertEqual(railxing.style_of("UA"), "su")
         self.assertEqual(railxing.style_of("us"), "us")
@@ -228,6 +275,17 @@ class RailXingTest(unittest.TestCase):
         self.assertEqual(railxing.style_of(None, -100.0), "us")
         self.assertEqual(railxing.style_of(None, 20.0), "eu")
 
+
+def _old_clusters(line, hits):
+    """railxing.clusters before tq287 (the oracle): the sort compared the whole (arc, rail index, point) tuples."""
+    arcs = sorted((railxing._arc_of(line, np.asarray(p, np.float64)), ri, np.asarray(p, np.float64)) for ri, p in hits)
+    out = []
+    for h in arcs:
+        if out and h[0] - out[-1][-1][0] <= railxing.CLUSTER_M and h[0] - out[-1][0][0] <= railxing.MAX_SPAN_M:
+            out[-1].append(h)
+        else:
+            out.append([h])
+    return out
 
 def FRAME_LON(e):
     from test_roads import LON, M_LON

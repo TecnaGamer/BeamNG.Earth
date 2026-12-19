@@ -159,6 +159,23 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 - **Country and state borders, big town names** (Natural Earth): the world map.
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
+- **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
+  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access): shipped for the tree species rules to come
+  (which regional trees grow where, how many trees are conifers, Europe's pines, spruces, larches, beeches and oaks).
+  Nothing uses them yet.
+
+  **Rebuilding the species maps.** Each file is made by one script from its public source. Nothing reads these
+  maps yet; once the species rules do, their cache key should hash the files, so a rebuilt file does not serve cells
+  made from the old one. The PNG and npz encoders can differ between Pillow / numpy versions: if a rebuilt file's
+  sha256 differs, compare the decoded arrays.
+
+  | File | sha256 | Recipe |
+  |---|---|---|
+  | `server/ecoregions_2017_0p05.png` | `a6fba5c0fc2cb1149c7777d7083be3beef6180f300ebc4ea3a18b387adf98a31` | `Ecoregions2017.zip` from https://storage.googleapis.com/teow2016/, unzipped; `python tools/build_ecoregions.py Ecoregions2017.shp` (pyshp, Pillow) |
+  | `server/ecoregions_2017.json` | `83513689e262e11e273f557e224e26c544d97aeab14f300155e784a89d084c01` | written by the same run |
+  | `server/leaftype_2019.png` | `ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e` | `PROBAV_LC100_global_v3.0.1_2019-nrt_Forest-Type-layer_EPSG-4326.tif` from Zenodo record 3939050; `python tools/build_leaftype.py <that tif>` (tifffile, imagecodecs) |
+  | `server/treegenus_2020.npz` | `c757e759d2fa32f0eae7386e4b67758e225fb998784d2c2b748872889835b403` | the tiles of Zenodo record 13341104 (`ulx_*.zip`) in one folder; `python tools/build_treegenus.py <folder>` (overview level 2, 40 m; tifffile, imagecodecs) |
+  | `server/leaftype_cci_2015.png` | (none) | not built or shipped yet: `ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7.tif` from CEDA (https://dap.ceda.ac.uk/neodc/esacci/land_cover/data/land_cover_maps/v2.0.7/); `python tools/build_leaftype_cci.py <that tif>` (tifffile; imagecodecs if compressed). Once built it needs a sha256 here, a `tools/build_app.py` line and `leaftype.PATHS` |
 - **Oil wells and refineries** (OpenStreetMap, exported once): pump jacks, refinery sounds.
 - **Power plants** (OpenStreetMap through GMWID, WRI's Global Power Plant Database, Global Energy Monitor,
   GeoNuclearData, powerplantmatching; bundled, no requests while playing): the map's Power plants layer, the plants'

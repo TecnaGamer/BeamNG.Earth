@@ -52,6 +52,7 @@ existing inference remains the fallback. This validation does not smooth or alte
 """
 import contextlib
 import gzip
+import jobtrace
 import json
 import logging
 import math
@@ -262,6 +263,12 @@ APPROACH_REJOIN_M = 0.3
 APPROACH_MIN_DEV_M = 0.5
 SESSION_ENV = xproc.RUN_ENV
 
+class GapAnswers(dict):
+    """RoadZ.gap_answers' {key: gaps or None}; short: the keys a short fit answered None (the rule for that call alone,
+    not the session's: roads._lidar_answers keeps no _lidar_rule for them, tq456 C2a)."""
+    short = frozenset()
+
+
 class LidarDropped(Exception):
     """A cell's lidar read stopped: this run goes without it (RoadZ._read)."""
 
@@ -272,6 +279,26 @@ class _CellBuilt(Exception):
 
 class _NoProduct(Exception):
     """No CDN answer for a cell whose lidar would have to be read (RoadZ._lidar's cdn_only)."""
+
+
+def ept_parts_dir(root, key):
+    """The folder of cell key's partial EPT node reads of this epoch (revisit.ISO_TAG) under a RoadZ dir root. A cell
+    measured whole removes this folder only: the cell's other folders (a release before's interrupted measurement,
+    another epoch's claims while that release measures the cell) are never deleted (tq557 Codex r8 P2-1)."""
+    import revisit
+    return os.path.join(root, "eptparts", str(key).replace("/", "_"), revisit.ISO_TAG)
+
+
+def drop_ept_parts(root, key):
+    """Cell key's partial node reads of this epoch removed (its whole file written: they have done their job), and the
+    cell's folder too when nothing else is left in it."""
+    import shutil
+    d = ept_parts_dir(root, key)
+    shutil.rmtree(d, ignore_errors=True)
+    try:
+        os.rmdir(os.path.dirname(d))    # (only when empty: another epoch's files keep it)
+    except OSError:
+        pass
 
 
 # A node's read is claimed across the server's processes (xproc: a lock file beside its part file): the main process
@@ -301,7 +328,7 @@ def _await_part(lock, pp, wait_s=None):
                 return pp, False
             return None, True
         try:
-            st = os.stat(lock)
+            st = os.stat(xproc.where(lock))     # (in the local folder with xproc.local_locks on)
             now = (st.st_mtime_ns, st.st_size)
         except OSError:
             now = None
@@ -469,6 +496,54 @@ def name_ok(map_name, src_name, src_ref):
 class SurveyDataError(ValueError):
     """A survey's arrays do not fit each other (a damaged or cut file, a source's malformed answer): its lines are
     not used, and read again from the source (a ValueError, as the callers of Lines.load expect)."""
+
+
+def _count(v):
+    """A WFS count member as an int, or None (absent, WFS 2.0's "unknown", not an integer)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def wfs_page(d, start, count):
+    """(features, numberMatched or None) of one Geoplateforme WFS GetFeature page (GeoJSON) asked at STARTINDEX start
+    with COUNT count, or SurveyDataError when it is not a whole feature page: not a FeatureCollection with a features
+    list (RFC 7946 3.3), an exception or error member, numberReturned (when given) not its features' count, or fewer
+    features than numberMatched (when an integer) leaves from start: max(0, min(count, numberMatched - start)) (a page
+    asked past the end is empty and valid: the service's own answer, captured 2026-12-10, tests/fixtures/
+    ign_wfs_pages.json). The caller checks numberMatched stays the same across a cell's pages. Its failure is not a
+    FetchError (no netfetch fault): the reader's handler counts it (roadz lines(), bdtopo load()); tq457."""
+    if not isinstance(d, dict) or d.get("type") != "FeatureCollection":
+        raise SurveyDataError("WFS: not a FeatureCollection")
+    feats = d.get("features")
+    if not isinstance(feats, list):
+        raise SurveyDataError("WFS: no features list")
+    if any(k in d for k in ("exception", "exceptions", "error")):
+        raise SurveyDataError("WFS: an exception answer")
+    if "numberReturned" in d and _count(d["numberReturned"]) != len(feats):
+        raise SurveyDataError(f"WFS: numberReturned {d['numberReturned']!r}, {len(feats)} features")
+    nm = _count(d.get("numberMatched"))
+    if nm is not None and len(feats) != max(0, min(int(count), nm - int(start))):
+        raise SurveyDataError(f"WFS: {len(feats)} features at {start} of {nm} matched (COUNT {count})")
+    return feats, nm
+
+
+def wfs_matched(prev, nm, read):
+    """numberMatched of a cell's pages so far (prev: the earlier pages', None while none gave an integer; nm: this
+    page's; read: the cell's features so far, this page's included), or SurveyDataError: once a total is known every
+    later page must give the same integer (none, or another one: the data changed between them, or a page of another
+    answer; without it an empty page would end the read short of the total), and a total is never below the features
+    already read (Codex tq457 rv1)."""
+    if prev is not None and nm != prev:
+        raise SurveyDataError(f"WFS: numberMatched {nm!r} after {prev}")
+    if nm is not None and nm < read:
+        raise SurveyDataError(f"WFS: numberMatched {nm} below the {read} features read")
+    return nm
+
+
+def wfs_done(nm, read):
+    """A cell's read ends (its last page short): SurveyDataError when a total is known and the features read are not
+    it (nothing saved; tq457)."""
+    if nm is not None and read != nm:
+        raise SurveyDataError(f"WFS: the pages ended at {read} features of {nm} matched")
 
 
 class Lines:
@@ -834,6 +909,8 @@ class RoadZ:
         with open(tmp, "wb") as fh:
             fh.write(npz)
         os.replace(tmp, p)
+        if jobtrace.ON:     # (BNGE_JOBTRACE: this cell's file is CIP's, in its "lidar" record)
+            jobtrace.lz_note(cip=True)
         return True
 
     def lidar_root(self):
@@ -844,12 +921,29 @@ class RoadZ:
         # (fitted on the live endpoint's heights: kept apart, and per start, dem.provenance_id)
         return os.path.join(self.dir, dem.provenance_id())
 
+    def lidar_files(self):
+        """The folder of the lidar sources' answer files (their source folders under it), or None: lidar_root's."""
+        root = self.lidar_root()
+        if not root:
+            return None
+        # (measured along the roads' bridge ranges and widths, the decision archive's answers among them with it on:
+        # kept under the revisit namespace, a folder past the DEM's, so an archive-on run's cell is never read by an
+        # archive-off run nor the other way. The source's folder name stays the last but two (_cip_fill reads it).
+        # tq557 iso-A, Codex r4 P1-2. tq557 iso-F: a release before kept answers measured along the archive's bridge
+        # ranges under () too: every namespace's files under the salt's folder (revisit.ISO_TAG), never read again)
+        import revisit
+        root = os.path.join(root, revisit.ISO_TAG)
+        ns = revisit.namespace()
+        if ns:
+            root = os.path.join(root, "ns-" + "-".join(str(v) for v in ns))
+        return root
+
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
         "lidar" source) are kept under their build's folder (dedom.identity). Lidar measurements also include the
         elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
-        root = self.lidar_root() if src == "lidar" else self.dir
+        root = self.lidar_files() if src == "lidar" else self.dir
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:
@@ -885,6 +979,8 @@ class RoadZ:
                 got = self._mem.get(mk)
             if got is not None:
                 return got
+            if jobtrace.ON and src == "lidar":      # (BNGE_JOBTRACE: this cell's "lidar" record, at each exit below)
+                jobtrace.lz_begin(key)
             p = self._path(src, key)
             if p and (os.path.exists(p) or self._cip_fill(src, key, p)):
                 try:
@@ -918,10 +1014,14 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz read %s: %s", p, e)
                     got = None
+                    if jobtrace.ON:     # (BNGE_JOBTRACE: why the kept file was not taken: gaps_absent, kept_refused)
+                        jobtrace.lz_note(disk=jobtrace.lz_fault(e))
             short = False
             if got is None and src == "lidar":
                 got = self._short_fit(mk)
                 if got is not None:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "short_fit", got, cdn_only)
                     return got
             if got is None:
                 t0 = time.monotonic()
@@ -938,15 +1038,23 @@ class RoadZ:
                         with open(p + ".gaps.json", encoding="utf-8") as fh:
                             got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
                         p = None
+                        if jobtrace.ON:
+                            jobtrace.lz_note(src="came")
                 except _NoProduct:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "no_product", None, cdn_only)
                     return None             # (left to the server's prefetch: gap_answers)
                 except Exception as e:      # (a FetchError is a revisit fault already)
                     log.debug("roadz %s %s: %s: %s", src, key, type(e).__name__, e)
                     _tl.failed = e          # (the prefetch's: a 404 ends a want, _pf_loop)
                     import revisit
                     revisit.fault()
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "error", None, cdn_only, jobtrace.lz_fault(e))
                     return None
                 if got is None:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "none", None, cdn_only)
                     return None
                 with self._lock:
                     self.stats["cells"] += 1
@@ -969,9 +1077,7 @@ class RoadZ:
                             staging.replace_cached(tmp, p + ".gaps.json")
                         got.save(p)
                         if src == "lidar":      # (the cell whole on disk: its partial node reads have done their job)
-                            import shutil
-                            shutil.rmtree(os.path.join(self.dir, "eptparts", str(key).replace("/", "_")),
-                                          ignore_errors=True)
+                            drop_ept_parts(self.dir, key)
                     except Exception as e:
                         log.debug("roadz write %s: %s", p, e)
             if short:
@@ -984,12 +1090,16 @@ class RoadZ:
                     memo.move_to_end(mk)
                     while len(memo) > MEM_CELLS:
                         memo.popitem(last=False)
+                if jobtrace.ON:
+                    jobtrace.lz_end(src, key, None, got, cdn_only)
                 return got
             with self._lock:
                 self.__dict__.get("_shortfits", {}).pop(mk, None)
                 self._mem[mk] = got
                 while len(self._mem) > MEM_CELLS:
                     self._mem.popitem(last=False)
+            if jobtrace.ON:
+                jobtrace.lz_end(src, key, None, got, cdn_only)
             return got
 
     def _short_fit(self, mk):
@@ -1011,8 +1121,10 @@ class RoadZ:
             revisit.fault(lidar=True)
         return hit[0]
 
-    def _fetch(self, url, headers=None, lane=None):
-        res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane)
+    def _fetch(self, url, headers=None, lane=None, retry_fault=None):
+        # (retry_fault: netfetch's, passed only when set: the IGN WFS lane's "final", its pages checked, wfs_page)
+        kw = {"retry_fault": retry_fault} if retry_fault else {}
+        res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane, **kw)
         with self._lock:
             self.stats["requests"] += 1
             self.stats["bytes"] += len(res.body)
@@ -1270,21 +1382,31 @@ class RoadZ:
         except OSError:
             pass
 
-    def _get_json(self, url, headers=None, lane=None):
-        return json.loads(self._fetch(url, headers, lane).decode("utf-8"))
+    def _get_json(self, url, headers=None, lane=None, retry_fault=None):
+        return json.loads(self._fetch(url, headers, lane, retry_fault).decode("utf-8"))
 
     def _ign(self, key):
         lon0, lat0, lon1, lat1 = key.bounds()
         rows = []
+        nm, read = None, 0
         props = "geometrie,position_par_rapport_au_sol,cpx_numero,nom_collaboratif_gauche,fictif"
         for page in range(WFS_PAGES):
             url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:troncon_de_route"
                    f"&PROPERTYNAME={props}&BBOX={lon0:.6f},{lat0:.6f},{lon1:.6f},{lat1:.6f},CRS:84&SRSNAME=CRS:84"
                    f"&OUTPUTFORMAT=application/json&COUNT={WFS_PAGE}&STARTINDEX={page * WFS_PAGE}&SORTBY=cleabs")
-            d = self._get_json(url, lane=WFS_LANE)
-            feats = d.get("features") or []
+            # (a retry that answers counts for nothing; a failed request, or a page that is not a whole one
+            # (wfs_page: SurveyDataError), fails the cell: none of it saved, the build short; tq457)
+            if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: this page's attempts, errors, seconds, outcome: "roadz_wfs")
+                d = jobtrace.wfs_get(lambda u, lane: self._get_json(u, lane=lane, retry_fault="final"), url,
+                                     WFS_LANE, key, page, WFS_PAGES, WFS_PAGE, getattr(_tl, "prefetch", False))
+            else:
+                d = self._get_json(url, lane=WFS_LANE, retry_fault="final")
+            feats, got = wfs_page(d, page * WFS_PAGE, WFS_PAGE)
+            read += len(feats)
+            nm = wfs_matched(nm, got, read)
             rows += parse_ign(feats)
             if len(feats) < WFS_PAGE:
+                wfs_done(nm, read)
                 break
         return Lines.build(rows)
 
@@ -1448,17 +1570,23 @@ class RoadZ:
             names = lidar_datasets(float(mid[1]), float(mid[0]))
         return parts, cands, names[:LIDAR_DATASETS]
 
-    def _lidar(self, key, cdn_only=False):
+    def _lidar(self, key, cdn_only=False, inputs=None):
         """The cell's lidar Lines (.gaps: the elevated stretches' answers). cdn_only: never read the point clouds
         (_NoProduct when the CDN's product has no answer and a read would be needed: gap_answers' planning processes,
-        which leave the reads to the server's prefetch)."""
+        which leave the reads to the server's prefetch). inputs: the (parts, cands, names) of lidar_inputs(key) the
+        caller read (the lidarz builder, lidarz.record_for: it measures along exactly what it keyed); None (a player's
+        server): read here."""
         import geodesy
         lat_c, lon_c = key.center()
         svc = dedom.service_at(lat_c, lon_c) if DE_ON else None
         if svc is not None:     # (Germany: the dedom shards, small files like the CDN's product, read here too)
-            return self._dedom(key, svc)
-        parts, cands, names = self.lidar_inputs(key)
+            if jobtrace.ON:     # (BNGE_JOBTRACE: the source, in this cell's "lidar" record; also below)
+                jobtrace.lz_note(src="dedom")
+            return self._dedom(key, svc, inputs)
+        parts, cands, names = self.lidar_inputs(key) if inputs is None else inputs
         if not names:
+            if jobtrace.ON:
+                jobtrace.lz_note(src="no_lidar")
             return Lines.build([], corrected=True)
         if parts and lidarz.enabled():
             # (a read would follow: the builder's answer for exactly these inputs first, lidarz.py; a miss reads here)
@@ -1467,6 +1595,8 @@ class RoadZ:
                 return got
         if parts and cdn_only:
             raise _NoProduct(str(key))
+        if jobtrace.ON:     # (the raw fallback: the point clouds read here)
+            jobtrace.lz_note(src="raw")
         lat_c, lon_c = key.center()
         frame = geodesy.EnuFrame(lat_c, lon_c)
         nb = len(parts)
@@ -1481,14 +1611,17 @@ class RoadZ:
                 return got
         return Lines.build([], corrected=True)
 
-    def _dedom(self, key, svc):
+    def _dedom(self, key, svc, inputs=None):
         """The cell's decks (and their stretches and approaches, as _lidar_from) measured on a German state's surface
         model: the dedom shards' samples round the cell (made offline along every bridge, tools/build_de_decks.py) are
         the points (class 1), their DGM heights the datum onto our DEM. No samples (outside the state, no bridge, no
-        shard yet): none, the inference stands."""
+        shard yet): none, the inference stands. inputs: _lidar's (its parts and cands measured, not read again)."""
         import geodesy
-        parts = self._bridges(key)
-        cands = self._gap_candidates(key)
+        if inputs is None:
+            parts = self._bridges(key)
+            cands = self._gap_candidates(key)
+        else:
+            parts, cands = inputs[0], inputs[1]
         empty = Lines.build([], corrected=True)
         empty.gaps = []
         if not parts:
@@ -1608,7 +1741,9 @@ class RoadZ:
         if self.dir and key is not None:
             import hashlib
             h = hashlib.sha1(np.round(np.asarray(boxes, np.float64), 1).tobytes()).hexdigest()[:16]
-            part_dir = os.path.join(self.dir, "eptparts", str(key).replace("/", "_"), name.replace("/", "_"), h)
+            # (tq557 iso-F: the points a release before kept were filtered by its boxes (the archive's bridge ranges
+            # among them): under the salt's folder inside the cell's, the one folder the cell's whole file removes)
+            part_dir = os.path.join(ept_parts_dir(self.dir, key), name.replace("/", "_"), h)
 
         final = self._path("lidar", key) if key is not None else None
         if final and os.path.exists(final):
@@ -1886,7 +2021,10 @@ class RoadZ:
 
     def _decision(self, src, key):
         d = self._session_dir()
-        return os.path.join(d, f"{src}_{key.z}_{key.x}_{key.y}.json") if d else None
+        # (tq557 iso-F: the salt in the name, so a session id a release before used (an inherited BNGE_ROADZ_SESSION /
+        # run id) never gives its elevated-stretch answers)
+        import revisit
+        return os.path.join(d, f"{src}_{key.z}_{key.x}_{key.y}.{revisit.ISO_TAG}.json") if d else None
 
     def _decide(self, key, gaps, src="lidar"):
         """This session's decision for cell key's source src: gaps (a list, or None: the rule) unless a process decided
@@ -1901,13 +2039,26 @@ class RoadZ:
         except (KeyError, TypeError, ValueError):
             return gaps
 
+    def _committed(self, src, key):
+        """The decision a process committed for cell key's source src (gaps or None: the rule), read only; ... when
+        there is none (or it cannot be read)."""
+        p = self._decision(src, key)
+        ok, got = xproc.decided(p) if p else (False, None)
+        if not ok:
+            return ...
+        try:
+            got = got["gaps"]
+            return None if got is None else [(str(f), tuple(a), tuple(b)) for f, a, b in got]
+        except (KeyError, TypeError, ValueError):
+            return ...
+
     def gap_answers(self, keys, src="lidar"):
         """{key: [(fid, lon / lat from, lon / lat to)] the cell's elevated ground stretches, or None: the rule} for the
         cells keys (the cells holding the deck ends of a roads layer's candidates), the same in every process of this
         server run: the cell's lidar (built if need be, LIDAR_GAPS_WAIT_S at most, in parallel) or this run's decision.
         A cell left to the rule is a revisit fault (no cached ranges from it). [] outside the lidar's reach. src: the
         DEFERRED source asked ("hk": [] once the cell's lines are built, None: the inference)."""
-        out, todo = {}, []
+        out, todo = GapAnswers(), []
         for key in keys:
             key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
             if src not in self.lidar_sources(key):
@@ -1940,7 +2091,7 @@ class RoadZ:
                 continue
             todo.append(key)
         if todo:
-            done, short = {}, set()
+            done, short, seen = {}, set(), set()
 
             def build(key):
                 try:
@@ -1965,13 +2116,26 @@ class RoadZ:
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
+            # (BNGE_JOBTRACE: the cell threads' records kept in sink, written below once decided: a thread only appends
+            # to a deque, no lock and no write, so nothing of the trace holds it up before its answer; a thread still
+            # running at the close writes its own once its fn has returned, lz_run; Codex r384 P1 #2, round 4)
+            sink = jobtrace.LzSink() if jobtrace.ON else None
+
+            def start(fn, key, name):
+                if sink is None:
+                    t = threading.Thread(target=fn, args=(key,), name=name, daemon=True)
+                else:
+                    t = threading.Thread(target=jobtrace.lz_run, args=(sink, fn, key), name=name, daemon=True)
+                t.start()
+                return t
             threads, cdn = [], []
             t0 = time.monotonic()
             pre = prefetched()      # (the server's prefetch reads them: taken only when on disk, PREFETCHED_WAIT_S)
             for key in todo:
                 p = self._decision(src, key)
                 if p and os.path.exists(p):
-                    continue                # (decided already: _decide reads it)
+                    seen.add(str(key))      # (decided already: read below, never decided again here)
+                    continue
                 if pre:
                     f = self._path(src, key)
                     if f and (os.path.exists(f) or self._cip_fill(src, key, f)):     # (or its CIP cell's: CIP on)
@@ -1979,9 +2143,7 @@ class RoadZ:
                             # (a kept CDN cell is checked first, lidarz.kept_ok: its DEM reads may download tiles and a
                             # dropped one asks the CDN again, so on a thread with the same wait as a CDN read, the rule
                             # past it; Codex review of 1b5ba25e)
-                            t = threading.Thread(target=from_cdn, args=(key,), name="roadz-lidarz", daemon=True)
-                            t.start()
-                            cdn.append(t)
+                            cdn.append(start(from_cdn, key, "roadz-lidarz"))
                         else:
                             # (a read of the files on disk, at once; with the product off a kept CDN cell fails its
                             # check at once and, in this planning process, is no point-cloud read: lines)
@@ -1991,39 +2153,60 @@ class RoadZ:
                     if src == "lidar" and lidarz.enabled():
                         # (the builder's answer from the CDN: a block read, not the point clouds; lidarz.WAIT_S at
                         # most, then the rule as before while the prefetch reads it)
-                        t = threading.Thread(target=from_cdn, args=(key,), name="roadz-lidarz", daemon=True)
-                        t.start()
-                        cdn.append(t)
+                        cdn.append(start(from_cdn, key, "roadz-lidarz"))
                         continue
                     if PREFETCHED_WAIT_S <= 0:
                         continue            # (the rule for the run: planned again once the lidar is in, LateWork)
-                t = threading.Thread(target=build, args=(key,), name="roadz-gaps", daemon=True)
-                t.start()
-                threads.append(t)
+                threads.append(start(build, key, "roadz-gaps"))
             if pre:
                 wait = PREFETCHED_WAIT_S
             else:
                 wait = LIDAR_GAPS_SLOW_WAIT_S if getattr(self, "_gaps_slow", False) else LIDAR_GAPS_WAIT_S
             end = t0 + wait
+            tj = time.monotonic() if jobtrace.ON else 0.0
             for t in threads:
                 t.join(max(0.0, end - time.monotonic()))
             if any(t.is_alive() for t in threads):
                 self._gaps_slow = True          # (LIDAR_GAPS_SLOW_WAIT_S from now on)
             for t in cdn:
                 t.join(max(0.0, t0 + max(wait, lidarz.WAIT_S) - time.monotonic()))
+            # (BNGE_JOBTRACE: the joins' end, one clock read (~50 ns); the record itself is made after the decisions
+            # below, so the trace adds no time between the joins and _decide's reads of done; Codex r384 P1 #2)
+            tje = time.monotonic() if jobtrace.ON else 0.0
             for key in todo:
                 if str(key) in short and done.get(str(key)) is None:
                     # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
                     # brief elevation failure would otherwise leave the cell on the rule in every process for the
                     # whole run; another process's decision, when there is one, is taken; tq187 final review #1)
-                    p = self._decision(src, key)
-                    got = self._decide(key, None, src) if p and os.path.exists(p) else None
+                    # (this process's decision, or another's read as it is (nothing written): the session's; none: the
+                    # short fit's own None, said in .short; Codex C2a r2)
+                    with self._lock:
+                        got = self._off.get(("gapans", src, str(key)), ...)
+                    if got is ...:
+                        got = self._committed(src, key)
+                    import revisit
+                    if got is ...:
+                        revisit.fault(lidar=True)
+                        out.short = out.short | {key}
+                        out[key] = None
+                        continue
                     if got is None:
-                        import revisit
                         revisit.fault(lidar=True)
                     out[key] = got
                     continue
-                got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)
+                if str(key) in seen:
+                    got = self._committed(src, key)
+                    if got is ...:
+                        # (seen decided above, gone or unreadable now (its run folder pruned, the folder itself still
+                        # there): not decided again here, which would commit the rule over another process's decision;
+                        # the rule for this call alone, faulted, said short, nothing kept: the next call looks again)
+                        import revisit
+                        revisit.fault(lidar=True)
+                        out.short = out.short | {key}
+                        out[key] = None
+                        continue
+                else:
+                    got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)
                 if got is None:
                     import revisit
                     revisit.fault(lidar=True)
@@ -2031,6 +2214,13 @@ class RoadZ:
                 with self._lock:
                     self._off[("gapans", src, str(key))] = got
                 out[key] = got
+            if jobtrace.ON:     # (this thread's wait for the cells' reads, in its plan / job frames; late: the read
+                late, cells = jobtrace.late_cells(threads + cdn)    # threads still running once decided, one scan)
+                if sink is not None:
+                    sink.close()
+                jobtrace.wait("lidar_join", tje - tj, src=src, n=len(threads), cdn=len(cdn), late=late,
+                              late_cells=cells, lost=sink.lost if sink is not None else 0,
+                              ago=round(time.monotonic() - tje, 4))    # (ago: its end before t)
         return out
 
     def _lidar_skipped(self, keys, src="lidar"):

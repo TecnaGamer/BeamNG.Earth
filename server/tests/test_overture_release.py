@@ -12,6 +12,7 @@ The scenarios of Codex's review of the earlier design (overture-1118), each impo
 """
 import gzip
 import json
+import argparse
 import os
 import subprocess
 import sys
@@ -92,6 +93,7 @@ class PickTest(unittest.TestCase):
             "404": stac_get(extra={f"{op.STAC_ROOT}/{NEW}/catalog.json": netfetch.NotFound("gone")}, switch=sw),
             "another release": stac_get(cat=dict(NEW_CAT, **{"release:version": OLD}), switch=sw),
             "schema": stac_get(cat=dict(NEW_CAT, **{"schema:version": "9.0.0"}), switch=sw),
+            "schema 9.9.9": stac_get(cat=dict(NEW_CAT, **{"schema:version": "9.9.9"}), switch=sw),
             "malformed": stac_get(switch={"overture": {"release": "../x"}}),
         }
         for why, get in cases.items():
@@ -101,6 +103,20 @@ class PickTest(unittest.TestCase):
             except OSError:
                 pass
             self.assertEqual(pick(self.cache, get).release(), op.RELEASE, why)
+
+    def test_schema_2_1_0_taken(self):
+        """tq555: a release stating schema 2.1.0 is taken (2.0.0 still is); the build's own release keeps the first
+        entry, 2.0.0, as its schema."""
+        self.assertEqual(op.SUPPORTED_SCHEMAS, ("2.0.0", "2.1.0"))
+        for schema in ("2.0.0", "2.1.0"):
+            get = stac_get(cat=dict(NEW_CAT, **{"schema:version": schema}), switch={"overture": {"release": NEW}})
+            self.assertEqual(pick(self.cache, get).release(), NEW, schema)
+        self.assertEqual(op.SUPPORTED_SCHEMAS[0], "2.0.0")
+        import re
+        line = [x for x in open(op.__file__, encoding="utf-8").read().splitlines()
+                if x.startswith("SUPPORTED_SCHEMAS = ")]
+        self.assertEqual(len(line), 1)          # (the data repo reads this one line as text)
+        self.assertEqual(re.findall(r'"(\d+\.\d+\.\d+)"', line[0]), ["2.0.0", "2.1.0"])
 
     def test_unreadable_is_no_answer(self):
         """A page that is no catalogue (a captive portal): no answer, not a no (the fallback; nothing forgotten)."""
@@ -314,6 +330,26 @@ class PickTest(unittest.TestCase):
                              os.path.join(launcher.ROOT, "rel"))
             self.assertEqual(launcher.pick_cache_dir(None, []), "/saved")
             self.assertEqual(launcher.pick_cache_dir("default", []), launcher.apppaths.default_cache_dir())
+
+    def test_cache_and_offline_from_earthds_parse(self):
+        """tq259 round 7 own pass: the pick's cache folder and offline came from a scan of the options' text, so an
+        abbreviation earthd takes ("--cache-d X", "--off") or "~" was missed (the default cache, a network pick)."""
+        import launcher
+        with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-d", "/x"]), "/x")
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), os.path.expanduser("~/c"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), "/saved")
+        self.assertEqual(launcher.options_cache(["--off"], "/d"), ("/d", True))
+        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), ("/d", True),
+                         "a refused command is offline: nothing fetched for it (round 8, Codex r259j #3)")
+        self.assertEqual(launcher.options_cache([], "/d"), ("/d", False))
+        seen = []
+        with mock.patch.object(op, "Pick", side_effect=lambda cache, offline=False: seen.append((cache, offline))):
+            import start
+            launcher.overture_pick(argparse.Namespace(extra=["--", "--off"], cache_dir="/given"))
+            with mock.patch("apppaths.app_settings", return_value={"cacheDir": "/saved"}):
+                start.overture_pick(["--cache-d", "/y", "--off"])
+        self.assertEqual(seen, [("/given", True), ("/y", True)])
 
     def test_constants_agree(self):
         import cdn

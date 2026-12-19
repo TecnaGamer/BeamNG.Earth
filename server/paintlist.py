@@ -442,11 +442,9 @@ def _clean(build):
 
 def cell_set(frame, roads, lots=(), urban=None, widths=None):
     """The _Set of these cells (kept for the next squares of the same cells)."""
-    import busstations
     roads_k, lots_k = tuple(_cell_key(f) for f in roads), tuple(_cell_key(f) for f in lots)
-    passages = tuple(sorted(busstations.PASSAGE_IDS))
-    key = (frame.lat0, frame.lon0, frame.h0, roads_k, lots_k, _callable_key(urban), _callable_key(widths),
-           len(passages))
+    # (no bus station state in either key: the specs keep a station's drive lanes at the map's width, tq410)
+    key = (frame.lat0, frame.lon0, frame.h0, roads_k, lots_k, _callable_key(urban), _callable_key(widths))
     with _LOCK:
         got = _SETS.get(key)
         if got is not None:
@@ -457,7 +455,7 @@ def cell_set(frame, roads, lots=(), urban=None, widths=None):
     disk = None
     if all(k is None or k[0] != "id" for k in roads_k + lots_k):
         disk = (repr(float(frame.lat0)), repr(float(frame.lon0)), repr(float(frame.h0)), roads_k, lots_k,
-                urban is not None, widths is not None, passages)
+                urban is not None, widths is not None)
     with _LOCK:
         got = _SETS.get(key)
         if got is None:

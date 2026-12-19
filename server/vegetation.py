@@ -20,6 +20,8 @@ cell's map data and VERSION; its random choices (species, yaw, size, thinning ra
 - Farmland: shrubs in a line down the gap between the dirt crop rows.
 """
 import functools
+import hashlib
+import json
 import logging
 import math
 import os
@@ -38,11 +40,12 @@ import dnp
 
 import mapcells
 import pacer
+import revisit
 import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 30          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -54,7 +57,13 @@ VERSION = 30          #(the cached cells hold their groups: 14 for the regional 
                       # 29: the far clumps kept off the carriageways, CLUMP_ROAD_MARGIN_M; 30: the vineyards' rows
                       # down the slope, _row_axis, carried on to the field's edge and roads by single rows,
                       # _row_fill, a group's outer rows inside the field and off the roads too, the groups end to
-                      # end on a slope, _row_cos)
+                      # end on a slope, _row_cos; 31: the cells keyed by every input that changes them,
+                      # Vegetation._folder, and not kept when built short of one, Vegetation._short; 32: the aerial's road
+                      # surface verdicts of their roads' home cells held in the file and checked on read, rs_cells;
+                      # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
+                      # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
+                      # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
+                      # _leaf_typed)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -68,7 +77,8 @@ KIND_TREE, KIND_BUSH, KIND_ROCK = 0, 1, 2
 GROUPS = ("deciduous", "conifer", "shrub", "rock", "pine_west", "palm", "juniper", "desert_shrub", "desert_rock",
           "oak_west", "tropical", "mediterranean", "conifer_clump", "deciduous_clump", "oak_west_clump",
           "mediterranean_clump", "vine", "straw_n", "straw_s", "silage_n", "silage_s", "eucalyptus",
-          "eucalyptus_clump", "poplar", "creosote", "vine_row")
+          "eucalyptus_clump", "poplar", "creosote", "vine_row", "nz_broadleaf", "nz_evergreen", "nz_pine", "nz_palm",
+          "nz_shrub_north", "nz_shrub_south", "nz_broadleaf_clump")
 # the mapped natural features' groups (natural.py, BNE_NATURAL_*: in the tiles' group lists only while a switch is on,
 # groups_list): species of mapped trees, the rock faces along mapped cliffs, the bare winter broadleaves
 BASE_GROUPS = GROUPS
@@ -80,7 +90,8 @@ GROUPS = BASE_GROUPS + NATURAL_GROUPS
 (G_DECIDUOUS, G_CONIFER, G_SHRUB, G_ROCK, G_PINE_WEST, G_PALM, G_JUNIPER, G_DESERT_SHRUB, G_DESERT_ROCK,
  G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_CONIFER_CLUMP, G_DECIDUOUS_CLUMP, G_OAK_WEST_CLUMP,
  G_MEDITERRANEAN_CLUMP, G_VINE, G_STRAW_N, G_STRAW_S, G_SILAGE_N, G_SILAGE_S, G_EUCALYPTUS, G_EUCALYPTUS_CLUMP,
- G_POPLAR, G_CREOSOTE, G_VINE_ROW) = range(26)
+ G_POPLAR, G_CREOSOTE, G_VINE_ROW, G_NZ_BROADLEAF, G_NZ_EVERGREEN, G_NZ_PINE, G_NZ_PALM, G_NZ_SHRUB_NORTH,
+ G_NZ_SHRUB_SOUTH, G_NZ_BROADLEAF_CLUMP) = range(33)
 # Far clumps (GitHub #1074, "trees cost too much"; the asset survey 2026-11-10): a forest's canopy trees gathered on a
 # world-fixed grid of about CLUMP_CELL_M squares (a whole number of them a geotile: none straddles two); a square with
 # CLUMP_MIN of them gets one item of a stock clump shape (trees.lua's *_clump groups: East Coast USA's
@@ -89,7 +100,9 @@ GROUPS = BASE_GROUPS + NATURAL_GROUPS
 # beyond its near ring (trees.lua CLUMP_M) and the square's trees, flagged by a negative scale, only within it: a far
 # forest tile of ~900 single trees becomes ~150 clumps. Other groups (palms, junipers, tropical trees) stay single.
 CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_DECIDUOUS: G_DECIDUOUS_CLUMP,
-            G_OAK_WEST: G_OAK_WEST_CLUMP, G_MEDITERRANEAN: G_MEDITERRANEAN_CLUMP, G_EUCALYPTUS: G_EUCALYPTUS_CLUMP}
+            G_OAK_WEST: G_OAK_WEST_CLUMP, G_MEDITERRANEAN: G_MEDITERRANEAN_CLUMP, G_EUCALYPTUS: G_EUCALYPTUS_CLUMP,
+            G_NZ_BROADLEAF: G_NZ_BROADLEAF_CLUMP, G_NZ_EVERGREEN: G_MEDITERRANEAN_CLUMP,   # (holm oaks' own filler)
+            G_NZ_PINE: G_CONIFER_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
@@ -153,6 +166,7 @@ EDGE_M = 7.0
 EDGE_CELL_M = 3.0
 EDGE_P = 0.4
 MEM_CELLS = 16
+SHORT_RETRY_S = 60.0         # a cell built short of an input (Vegetation._short) is built again after this
 BUILD_SOON_MAX = 64          # cells build_soon keeps queued (the generated ground's blocks outside the warm-up)
 WARM_M = 1200.0              # cells within this of the player are built ahead (warm_around)
 WC = {"tree": 10, "shrub": 20, "grass": 30, "crop": 40, "built": 50, "bare": 60, "snow": 70,
@@ -257,6 +271,12 @@ def _leaf_share(code, share):
                                                            np.ascontiguousarray(share, np.float64)))
 
 
+def _leaf_typed(code):
+    """Where the forests' leaf codes give a leaf type (needle-, broad- or mixed-leaved: natural_leaf_share's prior, not
+    the region's share, chose conifer or broadleaf): nz_groups keeps that choice."""
+    return (np.asarray(code, np.uint8) & 3) != 0
+
+
 def _leaf_groups(group, code, lat):
     """The groups after the forests' leaf cycle (natural_leaf_groups): evergreen broadleaves holm oaks; with
     BNE_NATURAL_LEAF=season the deciduous broadleaves bare in their winter (leafoff_n / leafoff_s)."""
@@ -266,6 +286,62 @@ def _leaf_groups(group, code, lat):
         np.ascontiguousarray(np.broadcast_to(np.asarray(lat, np.float64), (n,))), G_DECIDUOUS, G_HOLM_OAK,
         [G_DECIDUOUS, G_POPLAR, G_OAK_WEST], [G_LEAFOFF_N, G_LEAFOFF_S], bool(natural.SEASON),
         natural.TROPICS_LAT), np.uint8)
+
+
+# New Zealand's trees (2026-11-27: the eastern US's oaks, aspens and firs are not native there, and Jungle Rock
+# Island's plants suit its north but not its south): stock shapes, mixed by latitude (trees.lua's nz_* groups): tropical
+# broadleaves (Jungle Rock) in the north giving way to dark evergreens (Italy's holm and cork oaks, standing in for the
+# southern beeches), radiata pine (West Coast USA's) and, low down, a few palms (for the nikau, gone before the middle of
+# the South Island). Towns keep some European trees, more in the south. A first mix, to be tuned by eye.
+NZ_BOX = (-47.6, 166.0, -34.0, 179.0)       # south, west, north, east (buildings.region_style's)
+NZ_TREES = (G_NZ_BROADLEAF, G_NZ_EVERGREEN, G_NZ_PINE, G_NZ_PALM)
+NZ_MIX_LAT = (36.0, 39.5, 42.5, 43.5, 45.5)             # degrees south; between them in proportion
+NZ_MIX = ((0.65, 0.12, 0.15, 0.08), (0.45, 0.35, 0.15, 0.05), (0.20, 0.60, 0.18, 0.02), (0.15, 0.67, 0.18, 0.00),
+          (0.05, 0.75, 0.20, 0.00))                     # the shares of NZ_TREES at each
+NZ_NORTH_SOUTH = (36.0, 45.5)
+NZ_TOWN_DECIDUOUS = (0.10, 0.35)    # built-up land's European trees, north and south
+NZ_PALM_MAX_M = 300.0               # palms stand on ground under this
+
+
+def nz_groups(group, lat, lon, lcls, u, town_u, leaf=None):
+    """The groups of New Zealand's items (inside NZ_BOX; elsewhere unchanged) from regional()'s: its trees by NZ_MIX
+    at their latitude, built-up land's partly left European; its bushes the north's or the south's (a share falling
+    southward). Desert bushes and rocks, which regional() gives dry-looking land north of 42, are New Zealand's scrub
+    and stone. u, town_u: two hashed [0, 1) per item. leaf (None: no item): True where the map says the tree's leaf
+    type, which is then kept (a conifer a pine, a broadleaf one of the broad-leaved trees). Pure."""
+    group = np.asarray(group, np.uint8)
+    n = len(group)
+    lat, lon = (np.broadcast_to(np.asarray(a, np.float64), (n,)) for a in (lat, lon))
+    out = group.copy()
+    nz = _in_box(lat, lon, NZ_BOX)
+    if not nz.any():
+        return out
+    alat = np.abs(lat)
+    mix = np.column_stack([dnp.interp(alat, NZ_MIX_LAT, [m[k] for m in NZ_MIX]) for k in range(len(NZ_TREES))])
+    tree = nz & ((group == G_DECIDUOUS) | (group == G_CONIFER))
+    town = tree & (np.asarray(lcls) == WC["built"]) \
+        & (np.asarray(town_u) < dnp.interp(alat, NZ_NORTH_SOUTH, NZ_TOWN_DECIDUOUS))
+    pick = np.minimum((np.asarray(u)[:, None] >= np.cumsum(mix, axis=1)).sum(1), len(NZ_TREES) - 1)
+    out[tree] = np.asarray(NZ_TREES, np.uint8)[pick[tree]]
+    out[town] = G_DECIDUOUS
+    if leaf is not None:
+        said = tree & np.asarray(leaf, bool)
+        broad = said & (group == G_DECIDUOUS) & ~town
+        share = mix[:, 0] / (mix[:, 0] + mix[:, 1])          # (of the two broad-leaved: NZ_TREES' first two)
+        out[broad] = np.where(np.asarray(u)[broad] < share[broad], G_NZ_BROADLEAF, G_NZ_EVERGREEN)
+        out[said & (group == G_CONIFER)] = G_NZ_PINE
+    shrub = nz & ((group == G_SHRUB) | (group == G_DESERT_SHRUB))
+    north = np.asarray(u) < dnp.interp(alat, NZ_NORTH_SOUTH, (1.0, 0.0))
+    out[shrub & north] = G_NZ_SHRUB_NORTH
+    out[shrub & ~north] = G_NZ_SHRUB_SOUTH
+    out[nz & (group == G_DESERT_ROCK)] = G_ROCK
+    return out
+
+
+def _near_nz(lat, lon):
+    """Whether any point is inside NZ_BOX: elsewhere nz_groups changes nothing, and its hashes are not made."""
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    return lat.size > 0 and bool(_in_box(lat, lon, NZ_BOX).any())
 
 
 def _in_box(lat, lon, box):
@@ -318,39 +394,106 @@ def _conifer_share(lat, lon):
     return np.where(_north_america(lat, lon), share, other)
 
 
+def _plain(o):
+    """json.dumps's default for the cell key (Vegetation._folder): a set as its sorted list; anything else not plain
+    raises (no key rather than one that differs from run to run, such as an object's repr)."""
+    if isinstance(o, (set, frozenset)):
+        return sorted(o)
+    raise TypeError(f"not a plain value in the cell key: {type(o).__name__}")
+
+
+def rs_cells(road_layers):
+    """The home cells (roads._home_cells: a road's first point's cell, any distance away: a segment is kept whole in
+    every cell it touches) of the roads of road_layers the aerial may judge (roadsurf.candidates), sorted: whose
+    verdicts (roadsurf) can change their widths and sidewalks, so the masks (Codex r384-vegkey r2 P1)."""
+    import roadsurf
+    if not roadsurf.ON:
+        return []
+    import roads as roadsmod
+    out = set()
+    for f in road_layers:
+        if f is None or not len(f.kind):
+            continue
+        cand = np.flatnonzero(roadsurf.candidates(f))
+        if len(cand):
+            homes = roadsmod._home_cells(f)
+            out.update(str(homes[i]) for i in cand.tolist())
+    return sorted(out)
+
+
+def rs_tag(cells):
+    """"" or the digest of the verdicts the cells hold now (roadsurf.cells_tags)."""
+    import roadsurf
+    if not cells or not roadsurf.ON:
+        return ""
+    t = roadsurf.cells_tags(cells)
+    return t[0] if t else ""
+
+
 class Vegetation:
+    _AUTO = object()                    # (a folder argument not given: _folder's now)
+
     def __init__(self, md, cache_dir=None):
         self.md = md
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
-        self._mem = OrderedDict()
+        self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
+        self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
         self._lock = threading.Lock()
         self._cell_locks = {}
-        self._tl = threading.local()    # per build thread: .dem_failed (the DEM could not answer: _load keeps no cell)
+        self._tl = threading.local()    # per build thread: .short (a read the build made failed: _load keeps no cell)
+        self._key_warned = False
         self._warm_at, self._warm_thread = None, None   # warm_around's latest (lat, lon, radius_m), for the warm thread
         self._warm_cv = threading.Condition()
-        self._on_disk = set()           # cells whose file ready() found (the warm thread's: each file checked once)
+        self._on_disk = set()           # the cell files ready() found (the warm thread's: each file checked once)
         self._soon = OrderedDict()      # build_soon's cells (x, y), oldest first, at most BUILD_SOON_MAX
 
     def cell(self, key):
-        """The Items of map-data cell key ((z, x, y) or CellKey)."""
+        """The Items of map-data cell key ((z, x, y) or CellKey). A cell built short of an input (_short) serves this
+        session, not kept, and whatever takes it is not kept either (revisit.fault); it is built again after
+        SHORT_RETRY_S."""
         k = (int(key[1]), int(key[2]))
+        folder = self._folder()
+        mk = (folder,) + k
         with self._lock:
-            if k in self._mem:
-                self._mem.move_to_end(k)
-                return self._mem[k]
+            got = self._mem_hit(mk)
+            if got is not None:
+                return got
             lock = self._cell_locks.setdefault(k, threading.Lock())
         with lock:
             with self._lock:
-                if k in self._mem:
-                    return self._mem[k]
-            items = self._load(*k)
+                got = self._mem_hit(mk)
+                if got is not None:
+                    return got
+            self._tl.short = False
+            items = self._load(*k, folder=folder)
+            short = bool(getattr(self._tl, "short", False))
             with self._lock:
-                self._mem[k] = items
+                self._mem[mk] = items
+                self._mem.move_to_end(mk)
+                if short:
+                    self._short_at[mk] = time.monotonic()
+                else:
+                    self._short_at.pop(mk, None)
                 while len(self._mem) > MEM_CELLS:
-                    self._mem.popitem(last=False)
+                    self._short_at.pop(self._mem.popitem(last=False)[0], None)
             return items
+
+    def _mem_hit(self, mk):
+        """(self._lock held) The cell kept in memory under mk, or None. A short one faults the taker's build (it is not
+        kept either); past SHORT_RETRY_S it is dropped, to be built again."""
+        if mk not in self._mem:
+            return None
+        at = self._short_at.get(mk)
+        if at is not None:
+            if time.monotonic() - at > SHORT_RETRY_S:
+                del self._mem[mk]
+                del self._short_at[mk]
+                return None
+            revisit.fault(here=True)
+        self._mem.move_to_end(mk)
+        return self._mem[mk]
 
     def warm_around(self, lat, lon, radius_m=WARM_M):
         """Build the cells within radius_m of (lat, lon) in the background (nearest first): the tiles
@@ -392,7 +535,8 @@ class Vegetation:
         except ValueError:
             return []
         keys = sorted(keys, key=lambda k: dnp.sq(k.center()[0] - lat) + dnp.sq((k.center()[1] - lon) * dmath.cos(math.radians(lat))))
-        return [(int(k.x), int(k.y)) for k in keys if not self.ready(k)]
+        folder = self._folder()         # (the inputs' key once for the place's cells)
+        return [(int(k.x), int(k.y)) for k in keys if not self.ready(k, folder)]
 
     def _warm_loop(self):
         cells = []
@@ -424,41 +568,163 @@ class Vegetation:
                 else:
                     log.exception("vegetation: building cell %s", (x, y))
 
-    def ready(self, key):
+    def ready(self, key, folder=_AUTO):
+        """Is cell key built (in memory, or its file for the inputs now: _folder)?"""
         k = (int(key[1]), int(key[2]))
+        if folder is Vegetation._AUTO:
+            folder = self._folder()
         with self._lock:
-            if k in self._mem:
-                return True
-        if k in self._on_disk:
+            mk = (folder,) + k
+            if mk in self._mem:
+                # (a cell built short is not ready past SHORT_RETRY_S: the warm thread and genground's build_soon then
+                # build it again, which cell() alone did; Codex r384-vegkey P2)
+                at = self._short_at.get(mk)
+                return at is None or time.monotonic() - at <= SHORT_RETRY_S
+        p = self._path(*k, folder=folder)
+        if p is None:
+            return False
+        if p in self._on_disk:
             return True
-        p = self._path(*k)
-        if p and os.path.exists(p):
-            self._on_disk.add(k)        # (the warm thread asks at every new place: each cell's file checked once)
+        if os.path.exists(p):
+            self._on_disk.add(p)        # (the warm thread asks at every new place: each cell's file checked once)
             return True
         return False
 
-    def _path(self, x, y):
-        rel = f'{getattr(self.md, "release", "x")}{natural.veg_key()}'     # (a switch's cells their own folder)
-        return os.path.join(self.dir, str(rel), str(x), f"{y}.npz") if self.dir else None
+    def _ident(self):
+        """Every input a cell's items depend on beyond its map data's bytes and the code (VERSION), as plain values
+        (the same on Linux and Windows, from run to run): the map data's identity (MapData.versions: the Overture
+        release, the map source, the weekly OSM tag build the roads' lanes and widths come from, the land cover's and
+        canopy's releases, the elevation, the road switches), the build switches (revisit.switches_key: every BNE_*, the
+        natural features' and the raceway digs' too), the natural features' version (natural.veg_key), the roads'
+        facts format (roads.road_specs' widths and sidewalks: the masks), and the server's settings: the measured
+        widths (and their walls' version), the land cover's built-up rule, the DEM (slope rocks, cliffs, vineyard
+        rows) and its provenance, the canopy's source (LidarBC's indexes). None: no key (no MapData.versions, or the
+        aerial's verdicts live, BNE_ROADSURF_NOW): built, never kept."""
+        versions = getattr(self.md, "versions", None)
+        if versions is None:
+            return None
+        import roadsurf
+        if roadsurf.ON and roadsurf.NOW:
+            return None                 # (BNE_ROADSURF_NOW, a test switch: verdicts live, not fixed for the run)
+        import germanroads
+        import roads as roadsmod
+        widths = None
+        if self.widths is not None:
+            import roadwidth
+            widths = roadwidth.walls_folder()
+        dem_id = None
+        if self.dem is not None:
+            import dem as demmod
+            dem_id = demmod.provenance_id().split("-ep")[0]     # (the session's token: the folder's suffix, _folder)
+        import mapdata
+        # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
+        # r384-vegkey P1)
+        ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+                 "natural": natural.veg_key(),
+                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
+                 "widths": widths,
+                 "urban": self.surface is not None, "dem": dem_id,
+                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
+        # (the revisit namespace, the decision archive's state: a cell masked with an archive-on run's road answers
+        # never read by an archive-off run, nor the other way; namespace (): the identity of before. tq557 iso-A,
+        # Codex r4 P1-2)
+        ns = revisit.namespace()
+        if ns:
+            ident["ns"] = list(ns)
+        # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
+        # never read again, whatever the namespace)
+        ident["iso"] = revisit.ISO_EPOCH
+        return ident
 
-    def _load(self, x, y):
-        p = self._path(x, y)
+    def _folder(self):
+        """The cells' folder name for the inputs now (_ident: a hash of them; "-ep-<token>" in an elevation endpoint
+        session, each start's own, cache.prune_endpoint_namespaces), or None: no disk cache, or no key."""
+        try:
+            ident = self._ident()
+            if ident is None:
+                return None
+            text = json.dumps(ident, sort_keys=True, separators=(",", ":"), default=_plain)
+        except Exception as e:          # (a cell then serves this session only)
+            if not self._key_warned:
+                self._key_warned = True
+                log.warning("vegetation: no cell key (%s: %s): the cells are not kept", type(e).__name__, e)
+            return None
+        ep = ""
+        if revisit.endpoint_session():
+            tok = revisit.endpoint_token()
+            ep = "-ep" + (f"-{tok}" if tok else "")
+        return hashlib.sha256(text.encode()).hexdigest()[:24] + ep
+
+    def _path(self, x, y, folder=_AUTO):
+        """The cell's file under folder (_folder, now by default), or None (not kept)."""
+        if folder is Vegetation._AUTO:
+            folder = self._folder()
+        if not self.dir or folder is None:
+            return None
+        return os.path.join(self.dir, folder, str(x), f"{y}.npz")
+
+    def cell_ident(self):
+        """The folder the cells are kept under now (the trees geotiles' key, blockworker.veg_geo), or None: not kept."""
+        return self._folder()
+
+    def peek(self, key):
+        """The Items of cell key kept in memory under the inputs now, or None (nothing built, no fault)."""
+        mk = (self._folder(), int(key[1]), int(key[2]))
+        with self._lock:
+            return self._mem.get(mk)
+
+    def is_short(self, key):
+        """Is cell key's in memory one built short of an input (_short: served, not kept, built again after
+        SHORT_RETRY_S)?"""
+        mk = (self._folder(), int(key[1]), int(key[2]))
+        with self._lock:
+            return mk in self._short_at
+
+    @staticmethod
+    def rs_of(items):
+        """(home cells, verdicts' tag) items were built with (rs_cells, rs_tag): the trees geotiles keep them and check
+        them as the cells do (blockworker.veg_geo)."""
+        return getattr(items, "rs", None) or ([], "")
+
+    def _short(self):
+        """The cell being built read something short (a failed read, a layer not at hand, the DEM offline): it serves
+        this session but is not kept (_load), nor is what is built from it (revisit.fault: the scopes this thread is
+        in)."""
+        self._tl.short = True
+        revisit.fault(here=True)
+
+    def _load(self, x, y, folder=_AUTO):
+        if folder is Vegetation._AUTO:
+            folder = self._folder()
+        p = self._path(x, y, folder=folder)
         fields = ("lon", "lat", "height", "radius", "kind", "group", "rank", "yaw", "scale")
         if p and os.path.exists(p):
             # (a damaged file, empty or cut short after a crash: removed and built again, staging.read_npz)
-            got = staging.read_npz(p, lambda f: _with_sources(Items(*(f[n] for n in fields)), f), "trees cell")
-            if got is not None:
+            got = staging.read_npz(p, lambda f: _with_rs(_with_sources(Items(*(f[n] for n in fields)), f), f),
+                                   "trees cell")
+            # (the aerial's verdicts on its roads now, rs_tag of the home cells it was built with: another, a verdict
+            # learned since, and it is built again)
+            if got is not None and rs_tag(got.rs[0]) == got.rs[1]:
                 return got
-        self._tl.dem_failed = False
-        items = self._build(x, y)
-        # (a cell built while the DEM could not answer, offline or no tile, lacks its slope rocks: it serves this
-        # session but is not kept, so the next one builds it whole. From cristivasile's PR #295. No DEM at all,
-        # self.dem None, is a setting, not a failure)
-        if p and not self._tl.dem_failed:
+        self._tl.short = False
+        self._tl.rs = []
+        with revisit.scope() as b:
+            items = self._build(x, y)
+        cells = list(getattr(self._tl, "rs", []))
+        items.rs = (cells, rs_tag(cells))
+        # (a cell built short of an input: offline, a layer or the DEM not at hand, a failed read (_short, or any fault
+        # of its scope) serves this session but is not kept, so the next one builds it whole (cristivasile's PR #295
+        # for the DEM). No DEM at all, self.dem None, is a setting: in the key, _ident. Inputs that changed while it
+        # was built: not kept under the old key)
+        if not b.complete:
+            self._tl.short = True
+        if p and not self._tl.short and self._folder() == folder:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
                 extra = {n: getattr(items, n) for n in SOURCE_FIELDS} if items.source is not None else {}
+                extra["rs_cells"] = np.array(items.rs[0], dtype=str)
+                extra["rs_tag"] = np.array(items.rs[1])
                 np.savez_compressed(fh, **{n: getattr(items, n) for n in fields}, **extra)
             staging.replace_cached(tmp, p)
         return items
@@ -468,9 +734,11 @@ class Vegetation:
         """roads.road_specs of features f as the roads are drawn (the server's land cover and measured widths)."""
         import roads as roadsmod
         try:
+            # (a bus station's drive lanes as the map has them, as every road spec since tq410)
             return roadsmod.road_specs(f, getattr(self.surface, "urban", None), self.widths)
-        except Exception as e:          # (the class widths alone)
+        except Exception as e:          # (the class widths alone; the cell not kept)
             log.debug("vegetation: road specs: %s: %s", type(e).__name__, e)
+            self._short()
             return [None] * len(f.kind)
 
     def _build(self, x, y):
@@ -509,9 +777,14 @@ class Vegetation:
             for dx in (-1, 0, 1):
                 kk = (mapcells.ZOOM, x + dx, y + dy)
                 try:
+                    mapcells.check(kk)
+                except ValueError:              # (off the grid: no neighbour there, every time)
+                    continue
+                try:
                     c2 = cd if (dx, dy) == (0, 0) else self.md.cell(kk, layers=("buildings", "roads", "water"))
-                except Exception as e:          # a neighbour not at hand: its features unmasked
+                except Exception as e:          # a neighbour not at hand: its features unmasked (the cell not kept)
                     log.debug("vegetation: neighbour %s: %s", kk, e)
+                    self._short()
                     continue
                 _mask_polys(c2.layers.get("buildings"), blocked, chm, 1.0)
                 _mask_polys(c2.layers.get("water"), blocked, chm, 0.0, kind=3)
@@ -527,6 +800,11 @@ class Vegetation:
                 road_cells.append(c2.layers.get("roads"))
                 if natural.VEG_ON and (natural.TREES or (dx, dy) == (0, 0)):
                     lands[(dx, dy)] = self._land(kk)
+        try:                                # (the verdicts' home cells: the file's check, _load)
+            self._tl.rs = rs_cells(road_cells)
+        except Exception as e:              # (unknown: the cell not kept)
+            log.debug("vegetation: road surface verdicts' cells: %s: %s", type(e).__name__, e)
+            self._short()
         # the rounded corners of curbless junctions (roadcorners.py): no tree, bush or rock on their asphalt
         _mask_corners(road_cells, (road, curb), chm, cd.bounds, getattr(self.surface, "urban", None), self.widths)
         # smoothed heights (3 x 3 mean), then the local maxima by height band
@@ -617,6 +895,9 @@ class Vegetation:
                          riparian=None if near_water is None else near_water[jj, ii])
         if code is not None:
             group = _leaf_groups(group, code, tlat)
+        if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
+            group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42),
+                             None if code is None else _leaf_typed(code))
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
@@ -641,8 +922,9 @@ class Vegetation:
                 lclass = lu.attrs["class"].astype(str)
                 _mask_polys(lu, orchard, chm, 0.0, select=lclass == "orchard")
                 _mask_polys(lu, vines, chm, 0.0, select=lclass == "vineyard")
-        except Exception as e:                  # not at hand: scattered as before
+        except Exception as e:                  # not at hand: scattered as before (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
+            self._short()
         if orchard.any():
             keep = _keep_off_mask(tree, orchard, chm)
             tree, lcls = tree.take(keep), lcls[keep]
@@ -693,7 +975,7 @@ class Vegetation:
             return self.md.cell(key, layers=("land",)).layers.get("land")
         except Exception as e:          # (the cell serves this session, not kept: built whole next time)
             log.debug("vegetation: land of %s: %s: %s", key, type(e).__name__, e)
-            self._tl.dem_failed = True
+            self._short()
             return None
 
     def _mapped_trees(self, lands, tx, ty, hs, solid, road, curb, push, chm, bounds, lat):
@@ -721,8 +1003,9 @@ class Vegetation:
         feats = [own_land]
         try:
             feats.append(self.md.cell((mapcells.ZOOM, x, y), layers=("land_use",)).layers.get("land_use"))
-        except Exception as e:
+        except Exception as e:          # (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
+            self._short()
         got = natural.forest_codes(feats)
         if not got:
             return None
@@ -769,6 +1052,12 @@ class Vegetation:
             group = np.where(generic, reg, group).astype(np.uint8)
             if code is not None:
                 group = np.where(generic, _leaf_groups(group, code, lat), group).astype(np.uint8)
+            if _near_nz(lat, lon):          # (New Zealand's own trees, as the canopy's; the tree's or its forest's leaf
+                said = known if code is None else known | _leaf_typed(code)        # type kept, as it chose)
+                u_nz = np.asarray(ef.natural_hash(np.ascontiguousarray(x, np.float64),
+                                                  np.ascontiguousarray(y, np.float64), [56, 57]))
+                group = np.where(generic, self._nz(group, lat, lon, lcls, u_nz[:, 0], u_nz[:, 1], said), group) \
+                    .astype(np.uint8)
         gsrc = np.where(known, natural.S_MAPPED, natural.S_PRIOR)
         if code is not None:
             gsrc = np.where(~known & (code != 0), natural.S_MAPPED, gsrc)
@@ -802,7 +1091,7 @@ class Vegetation:
             z = np.asarray(self.dem.sample(lat, lon, natural.CLIFF_DEM_ZOOM), np.float64).reshape(2, len(st))
         except Exception as e:          # (offline, no tile): no cliffs, the cell not kept
             log.debug("vegetation: cliffs' ground: %s", e)
-            self._tl.dem_failed = True
+            self._short()
             return _empty()
         import roads as roadsmod
         shapes = [float(v) for sh in roadsmod.CLIFF_SHAPES for v in sh]
@@ -860,11 +1149,30 @@ class Vegetation:
         GI, GJ, lon, lat, cls = GI[forest], GJ[forest], lon[forest], lat[forest], cls[forest]
         size = 1.2 + 1.8 * _hash01(GI, GJ, 24)
         n = len(lon)
+        group = regional(np.full(n, G_SHRUB, np.uint8), size, lat, lon, cls, _hash01(GI, GJ, 25))
+        if _near_nz(lat, lon):
+            u_nz = _hash01(GI, GJ, 41)
+            group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
         return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.full(n, KIND_BUSH, np.uint8),
-                     regional(np.full(n, G_SHRUB, np.uint8), size, lat, lon, cls, _hash01(GI, GJ, 25)),
+                     np.full(n, KIND_BUSH, np.uint8), group,
                      _hash01(GI, GJ, 26).astype(np.float32), (_hash01(GI, GJ, 27) * 360.0).astype(np.float32),
                      (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32))
+
+    def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
+        """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
+        cannot answer: the cell is not kept (_short)."""
+        out = nz_groups(group, lat, lon, lcls, u, town_u, leaf)
+        palm = np.flatnonzero(out == G_NZ_PALM)
+        if len(palm) and self.dem is not None:
+            try:
+                z = np.asarray(self.dem.sample(np.asarray(lat)[palm], np.asarray(lon)[palm], ROCK_SLOPE_ZOOM),
+                               np.float64)
+            except Exception as e:          # (offline, no tile)
+                log.debug("vegetation: no height for palms: %s", e)
+                self._short()
+                return out
+            out[palm[z > NZ_PALM_MAX_M]] = G_NZ_EVERGREEN
+        return out
 
     def _slope(self, px, py):
         """The ground's slope (rise over run) at Web Mercator points (px, py), from the DEM ROCK_SLOPE_D m either side
@@ -878,7 +1186,7 @@ class Vegetation:
             z = np.asarray(self.dem.sample(lat, lon, ROCK_SLOPE_ZOOM), np.float64).reshape(4, len(px))
         except Exception as e:          # (offline, no tile): rocks as without a DEM
             log.debug("vegetation: no slope: %s", e)
-            self._tl.dem_failed = True
+            self._short()
             return None
         return dnp.hypot(z[0] - z[1], z[2] - z[3]) / (2 * ROCK_SLOPE_D)
 
@@ -889,7 +1197,7 @@ class Vegetation:
             return np.asarray(self.dem.sample(lat, lon, ROCK_SLOPE_ZOOM), np.float64)
         except Exception as e:          # (offline, no tile): the rows along the field's edge
             log.debug("vegetation: no heights: %s", e)
-            self._tl.dem_failed = True
+            self._short()
             return None
 
     def _scatter(self, cd, lc, blocked, chm, hs, nat=None):
@@ -967,10 +1275,13 @@ class Vegetation:
         sel = rock | bush
         n = int(sel.sum())
         size = 0.4 + 1.6 * dnp.sq(_hash01(GI[sel], GJ[sel], 14))
+        group = regional(np.where(rock[sel], G_ROCK, G_SHRUB), size, lat[sel], lon[sel], cls[sel],
+                         _hash01(GI[sel], GJ[sel], 18)) if n else None
+        if n and _near_nz(lat[sel], lon[sel]):
+            u_nz = _hash01(GI[sel], GJ[sel], 41)
+            group = nz_groups(group, lat[sel], lon[sel], cls[sel], u_nz, u_nz)
         return Items(lon[sel], lat[sel], size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.where(rock[sel], KIND_ROCK, KIND_BUSH).astype(np.uint8),
-                     regional(np.where(rock[sel], G_ROCK, G_SHRUB), size, lat[sel], lon[sel], cls[sel],
-                              _hash01(GI[sel], GJ[sel], 18)),
+                     np.where(rock[sel], KIND_ROCK, KIND_BUSH).astype(np.uint8), group,
                      _hash01(GI[sel], GJ[sel], 15).astype(np.float32),
                      (_hash01(GI[sel], GJ[sel], 16) * 360.0).astype(np.float32),
                      (0.8 + 0.4 * _hash01(GI[sel], GJ[sel], 17)).astype(np.float32)) if n else _empty()
@@ -998,6 +1309,13 @@ def _with_sources(items, f):
     """items with the sources a cell file holds (natural.py's switches on), else as it is."""
     if all(n in f for n in SOURCE_FIELDS):
         items.source, items.gsource, items.hsource = (np.asarray(f[n], np.uint8) for n in SOURCE_FIELDS)
+    return items
+
+
+def _with_rs(items, f):
+    """items with the verdicts' home cells and tag its file holds (rs_cells, rs_tag)."""
+    items.rs = ([str(c) for c in f["rs_cells"].tolist()] if "rs_cells" in f else [],
+                str(f["rs_tag"]) if "rs_tag" in f else "")
     return items
 
 
@@ -1733,6 +2051,9 @@ def farm_foliage(feats, chm, blocked, bounds=None):
         lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
     group = np.full(len(lon), G_SHRUB, np.uint8)
     group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
+    if _near_nz(lat, lon):
+        u_nz = (np.asarray(u, np.float64) * 7919.0) % 1.0
+        group = nz_groups(group, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u_nz, u_nz)
     return Items(lon, lat, height, (0.4 * height).astype(np.float32),
                  np.full(len(lon), KIND_BUSH, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
 
@@ -1798,8 +2119,9 @@ def _mask_corners(road_cells, masks, chm, bounds, urban=None, widths=None, grow=
         return
     try:
         pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow)
-    except Exception as e:      # (the roads' masks alone)
+    except Exception as e:      # (the roads' masks alone; the cell not kept: the build's scope, Vegetation._load)
         log.debug("vegetation: road corners: %s: %s", type(e).__name__, e)
+        revisit.fault(here=True)
         return
     if not pads:
         return
@@ -1822,8 +2144,9 @@ def _mask_decks(f, mask, chm, specs):
     import roads as roadsmod
     try:
         bspecs = roadsmod.bridge_specs(f)
-    except Exception as e:              # (no bridge to keep clear: as _specs)
+    except Exception as e:              # (no bridge to keep clear: as _specs, the cell not kept)
         log.debug("vegetation: bridge specs: %s: %s", type(e).__name__, e)
+        revisit.fault(here=True)
         return
     if not any(b is not None for b in bspecs):
         return
@@ -1935,9 +2258,11 @@ TRACK_MAX_S = 2.0           # ... or this long after its last pass, or something
 
 class JsonRows(str):
     """tile_items' rows already as their JSON text (as_json; write_tile writes it as is); n: how many; audio, biome:
-    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows)."""
+    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); nz: the NZ_IDS
+    its items use (tile_groups; None: not known, every name listed)."""
     n = 0
     stride = 8
+    nz = None
     audio = ()
     biome = (0, 0)
 
@@ -1972,6 +2297,7 @@ def _no_items(as_json, lat, lon):
     if not as_json:
         return []
     out = JsonRows("[]")
+    out.nz = ()
     out.audio, out.biome = _ambience([], [], [], [], [], lat, lon)
     return out
 
@@ -2110,6 +2436,7 @@ def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
             text = "[[" + "],[".join(a + b for a, b in zip(parts, extra)) + "]]"
         out = JsonRows(text)
         out.n = len(it)
+        out.nz = _nz_used(it.group)
         out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
         out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
         return out
@@ -2224,6 +2551,33 @@ def groups_list():
     return list(GROUPS if natural.VEG_ON else BASE_GROUPS)
 
 
+NZ_IDS = tuple(range(G_NZ_BROADLEAF, G_NZ_BROADLEAF_CLUMP + 1))     # New Zealand's groups (nz_groups, CLUMP_OF)
+NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it has an item of one (write_tile, trees.lua)
+
+
+def _nz_used(group):
+    """The NZ_IDS among a tile's item groups, ascending."""
+    g = np.asarray(group)
+    if not len(g) or int(g.max()) < NZ_IDS[0]:
+        return ()
+    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+
+
+def tile_groups(used):
+    """A tile file's group names (groups_list) with New Zealand's (NZ_IDS) named only when the tile has an item of
+    one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
+    numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
+    registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
+    names = groups_list()
+    have = {int(g) for g in used}
+    for g in NZ_IDS:
+        if g not in have:
+            names[g] = ""
+    while names and names[-1] == "":
+        names.pop()
+    return names
+
+
 def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     """The tile's file: {"groups", "items": rows}, or with flat (a mod that reads it: hello.vegFlat) {"groups",
     "stride": FLAT_STRIDE, "flat": [...]} (flat_json) under its own name. (vfs path, items). geo: a geotile's
@@ -2236,19 +2590,25 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     with open(tmp, "w") as f:
         # (the tile's sound: the forest cloud's nodes and biome, ambience.lua; tile_items as_json's rows carry them)
         sound = {"audio": rows.audio, "biome": rows.biome} if isinstance(rows, JsonRows) else {}
+        known = not (isinstance(rows, JsonRows) and rows.nz is None)
+        names = (tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows)) if known
+                 else groups_list())
+        # (nzp: this header names New Zealand's groups only where the tile has an item of one, tile_groups: the mod
+        # registers the NZ caps by name only then. Only in a tile naming one: a tile elsewhere is the file as before)
+        mark = {"nzp": NZ_SPARSE} if known and any(names[g] for g in NZ_IDS if g < len(names)) else {}
         if geo is not None:             # (the tile's frame and pivot: the mod places it, geotile.lua)
             sound = dict(sound, frame=list(geo["frame"]), pivot=geo["pivot"])
         if flat:
             # (a tile with vines: TILT_STRIDE, the rows' pitch and roll after FLAT_STRIDE's; an older mod skips them)
             stride = (getattr(rows, "stride", FLAT_STRIDE) if isinstance(rows, JsonRows)
                       else len(rows[0]) if rows else FLAT_STRIDE)
-            head = dict({"groups": groups_list()}, **sound, stride=stride, flat=[])
+            head = dict({"groups": names}, **mark, **sound, stride=stride, flat=[])
             f.write(json.dumps(head, separators=(",", ":"))[:-3] + flat_json(rows) + "}")
         elif isinstance(rows, JsonRows):  # (tile_items as_json: the items' text, as json.dumps writes them)
-            head = dict({"groups": groups_list()}, **sound, items=[])
+            head = dict({"groups": names}, **mark, **sound, items=[])
             f.write(json.dumps(head, separators=(",", ":"))[:-3] + rows + "}")
         else:
-            f.write(json.dumps({"groups": groups_list(), "items": rows}, separators=(",", ":")))  # the C encoder
+            f.write(json.dumps(dict({"groups": names}, **mark, items=rows), separators=(",", ":")))  # the C encoder
     staging.replace(tmp, path)
     return f"{vfs_dir}/{name}", rows.n if isinstance(rows, JsonRows) else len(rows)
 

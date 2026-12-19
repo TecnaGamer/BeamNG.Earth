@@ -14,6 +14,8 @@
 --   onBeamNGEarthTeleported(info)     a teleport finished: info.lat / lon where the player is now
 --   onBeamNGEarthRouteArrived(info)   the GPS destination reached: info.lat / lon / name
 --   onBeamNGEarthWaypointReached(info) a GPS waypoint passed (1.2, has('gpsRoute')): info.lat / lon / name / left
+--                                     (both GPS events fire after the GPS's check finished, routeArrived after the
+--                                     GPS cleared: a handler may call gpsSet / gpsSetRoute / gpsClear, and that stays)
 --   onBeamNGEarthAddonOptions(info)   an add-on's options were saved on its Options tab: info.id, info.values
 --   onBeamNGEarthRebased(info)        the world's origin moved (1.7, has('rebase')): info.lat / lon the new origin,
 --                                     oldLat / oldLon the one before (nil at the first), anchorId, purpose, distance
@@ -40,24 +42,34 @@
 -- onBeamNGEarthContentChanged says when to look again, loadedBuildings(x, y, r) are the buildings made round a point
 -- (game coordinates, at once, no request), towns(lat, lon, opts, callback) the towns and villages round a point (the
 -- app's own copy of Overture's divisions), collisionReady(x, y, r) whether the colliders round a point are in.
--- (1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9, one of them 1.10 then; #1566 1.11)
+-- (1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9, one of them 1.10 then; 1.11 was
+-- #1566's, whose place details came as 1.14 after 1.12 and 1.13: 1.11 stays unused)
 -- The ground and the moving origin (1.13; the 2026-11-27 AWS Tornado study: a storm placed on the ground km away sank
 -- into hills and floated over valleys, and jumped with every teleport and rebase): groundHeight(x, y) is the ground
 -- anywhere the world is drawn (the terrain block's, past it the far field's drawn ground: ground.lua, which also makes
 -- the stock core_terrain.getTerrainHeight answer that past the block on our level), and fromOldFrame /
 -- fromOldFrameDir carry what an add-on kept in game coordinates across the last onBeamNGEarthRebased exactly.
+-- Place details (1.14, has('placeDetails'); evengineer1ng, #1566): api.placeDetails(places, callback) asks for the
+-- address, phones, websites, socials, brand and category path of up to 20 places an api.places answer gave (one
+-- answer, from the place tiles on disk: nothing is downloaded for it). It needs the app to answer it too: has() is
+-- true only once the connected app's hello lists it in apiCaps (an older app ignores the message).
 local M = {}
 
-M.MAJOR, M.MINOR = 1, 13
+M.MAJOR, M.MINOR = 1, 14
 local FEATURES = { pose = true, place = true, teleport = true, gps = true, notify = true, events = true, options = true,
   gpsRoute = true, inTunnel = true, weather = true, places = true, buildings = true, speedLimit = true,
   routeGeometry = true, transform = true, routeSteps = true, rebase = true, cachedPlaces = true,
   contentChanged = true, loadedBuildings = true, towns = true, collisionReady = true,
-  groundHeight = true, frameChange = true }
+  groundHeight = true, frameChange = true, placeDetails = true }
 local EVENTS = { worldReady = 'onBeamNGEarthWorldReady', teleported = 'onBeamNGEarthTeleported',
   routeArrived = 'onBeamNGEarthRouteArrived', addonOptions = 'onBeamNGEarthAddonOptions',
   waypointReached = 'onBeamNGEarthWaypointReached', rebased = 'onBeamNGEarthRebased',
   contentChanged = 'onBeamNGEarthContentChanged' }
+
+-- (features the companion app must answer, from 1.14: has() is true only when the last hello's apiCaps lists them, so
+-- a new mod beside an older app says no instead of sending requests that only ever time out. Earlier features are
+-- not here: every app of their protocol answers them)
+local COMPANION = { placeDetails = true }
 
 local function core() return rawget(_G, 'beamngEarth_core') end
 local function state()
@@ -76,9 +88,22 @@ end
 
 -- The API's version: major (a change that can break callers), minor (additions).
 function M.version() return M.MAJOR, M.MINOR end
+-- (the connected app's hello lists name in apiCaps)
+local function appHas(name)
+  local c = core()
+  local net = mod('net')
+  if not (net and net.isReady and net.isReady()) then return false end     -- (the capabilities are the current hello's)
+  local caps = c and c.apiCaps and c.apiCaps()
+  if type(caps) ~= 'table' then return false end
+  for _, v in ipairs(caps) do if v == name then return true end end
+  return false
+end
 -- Whether this API has a feature: 'pose', 'place', 'teleport', 'gps', 'notify', 'events', ... ('places', 'buildings'
--- since 1.4; docs/ADDONS.md lists them all).
-function M.has(name) return FEATURES[name] == true end
+-- since 1.4; docs/ADDONS.md lists them all). 'placeDetails' (1.14) only once the app says it answers it (apiCaps).
+function M.has(name)
+  if FEATURES[name] ~= true then return false end
+  return not COMPANION[name] or appHas(name)
+end
 -- BeamNG.Earth's app version ("1.8.2-beta"), once its app is connected; nil before.
 function M.earthVersion()
   local c = core()
@@ -97,14 +122,16 @@ function M.inWorld()
 end
 -- The world loaded round the player and nothing on its way (not teleporting, not being set down): the time to read
 -- a position that means something, or to start a job.
-function M.ready()
-  local st, c = state(), core()
+-- (readyOf: M.ready for a core state already read; onUpdate passes its own, read once a frame, tq263)
+local function readyOf(st)
+  local c = core()
   -- (a rebase moves the origin under the player without a stop: still ready; a teleport is not)
   local tp = st and st.pending and st.pending.purpose == 'teleport'
   if not (st and st.inOurLevel and st.anchor and st.player and not tp and M.connected()) then return false end
   local ok, ground = pcall(c.groundReady)
   return ok and ground == true
 end
+function M.ready() return readyOf(state()) end
 
 ------------------------------------------------------------------------------------------
 -- where the player is
@@ -264,15 +291,18 @@ local function copyLegs(legs)
   return out
 end
 
--- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs }, or
--- nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
--- dur s }... } from the start through each waypoint, with waypoints only).
+-- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs, queue },
+-- or nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
+-- dur s }... } from the start through each waypoint, with waypoints only). queue: true when the stops are the maps'
+-- (driven to one after another, tq266): then remaining, eta, off and gpsRoute() are to waypoints[1], the next stop,
+-- not to lat, lon (the last one); with a route through waypoints (gpsSetRoute) it is false.
 function M.gps()
   local gps = mod('gps')
   local s = gps and gps.status and gps.status()
   if type(s) ~= 'table' then return nil end
   return { lat = s.lat, lon = s.lon, name = s.name, remaining = s.remaining, eta = s.eta, planning = s.planning == true,
-           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion }
+           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion,
+           queue = s.queue == true }
 end
 
 local function copyRouteValue(value)
@@ -570,6 +600,68 @@ function M._onTowns(msg)
     error = type(msg.error) == 'string' and msg.error or nil })
 end
 
+------------------------------------------------------------------------------------------
+-- place details (1.14)
+
+M.DETAILS_MAX = 20
+M.DETAILS_TIMEOUT_S = 30     -- (the app answers from disk at once; this is only for an answer that never comes)
+local detailReqs, detailReqId = {}, 0
+
+-- The details of places an api.places answer gave (1.14, has('placeDetails')): places is a list of its rows (or of
+-- { id, lat, lon }), at most DETAILS_MAX. callback(result) once: { details = { { id, name, category, taxonomy,
+-- hierarchy = { 'lifestyle_services', ... }, brand = { name, wikidata }, address = { freeform, locality, postcode,
+-- region, country }, phones, websites, socials, emails, open, confidence, sources = { { dataset, license } } }... }
+-- in the order asked, missing = { id... } (not in a place tile on disk), error }. Returns the request's id, or nil
+-- and why: 'Companion server not connected' (also when the message could not be sent), 'the app is older than this
+-- mod' (its hello does not list placeDetails in apiCaps), or a bad argument.
+function M.placeDetails(places, callback)
+  if type(callback) ~= 'function' then return nil, 'no callback' end
+  if type(places) ~= 'table' or #places == 0 then return nil, 'no places' end
+  if #places > M.DETAILS_MAX then return nil, 'at most ' .. M.DETAILS_MAX .. ' places' end
+  local rows = {}
+  for i, p in ipairs(places) do
+    local lat, lon = type(p) == 'table' and tonumber(p.lat), type(p) == 'table' and tonumber(p.lon)
+    if type(p) ~= 'table' or type(p.id) ~= 'string' or p.id == '' or not lat or not lon then
+      return nil, 'place ' .. i .. ' needs id, lat and lon'
+    end
+    rows[i] = { id = p.id, lat = lat, lon = lon }
+  end
+  local net = mod('net')
+  if not (net and M.connected() and net.isReady and net.isReady()) then return nil, 'Companion server not connected' end
+  if not appHas('placeDetails') then return nil, 'the app is older than this mod' end
+  detailReqId = detailReqId + 1
+  -- (net.send is false while the transport is not ready, after a reconnect before the hello: the message dropped,
+  -- so no request is kept to time out later)
+  if net.send({ type = 'place_details', id = detailReqId, places = rows }) ~= true then
+    return nil, 'Companion server not connected'
+  end
+  detailReqs[detailReqId] = { fn = callback, t = clock }
+  return detailReqId
+end
+
+-- (ours: core.lua hands the app's place_details_result here)
+function M._onPlaceDetails(msg)
+  local r = type(msg) == 'table' and detailReqs[msg.id]
+  if not r then return end
+  detailReqs[msg.id] = nil
+  placesCall(r, { details = type(msg.details) == 'table' and msg.details or {},
+    missing = type(msg.missing) == 'table' and msg.missing or {},
+    error = type(msg.error) == 'string' and msg.error or nil })
+end
+
+local function detailTimeouts()
+  local late = {}
+  for id, r in pairs(detailReqs) do
+    if clock - r.t > M.DETAILS_TIMEOUT_S then late[#late + 1] = id end
+  end
+  table.sort(late)
+  for _, id in ipairs(late) do
+    local r = detailReqs[id]
+    detailReqs[id] = nil
+    placesCall(r, { details = {}, missing = {}, error = 'timed out' })
+  end
+end
+
 local function placesTimeouts()
   local late = {}
   for id, r in pairs(placeReqs) do
@@ -670,14 +762,20 @@ local wasReady, teleporting = false, false
 function M.onUpdate(dtReal)
   clock = clock + (tonumber(dtReal) or 0)
   if next(placeReqs) then placesTimeouts() end
+  if next(detailReqs) then detailTimeouts() end
   local st = state()
   if not st then wasReady, teleporting = false, false return end
+  local fired = false
   if content.kinds then
     if not st.inOurLevel then content.kinds, content.box, content.n = nil, nil, 0
-    elseif clock - content.lastAt >= M.CONTENT_GAP_S then fireContent() end
+    elseif clock - content.lastAt >= M.CONTENT_GAP_S then fireContent(); fired = true end
   end
   if st.pending and st.pending.purpose == 'teleport' then teleporting = true end
-  local ready = M.ready()
+  -- (core's state read once a frame: c._state() returns its st table; read again only after add-on listeners ran,
+  -- one of which could have reloaded the level, which makes a new st)
+  local rst = st
+  if fired then rst = state() end
+  local ready = readyOf(rst)
   if ready and not wasReady then
     local lat, lon = M.position()
     if teleporting then M._event('teleported', { lat = lat, lon = lon }) end
@@ -688,7 +786,7 @@ function M.onUpdate(dtReal)
 end
 
 function M._reset()
-  listeners, wasReady, teleporting, placeReqs, clock, frames = {}, false, false, {}, 0, nil
+  listeners, wasReady, teleporting, placeReqs, detailReqs, clock, frames = {}, false, false, {}, {}, 0, nil
   content = { kinds = nil, box = nil, n = 0, lastAt = -math.huge, lost = false }
 end
 

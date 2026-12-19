@@ -39,6 +39,8 @@ mod regionaldem;
 mod lidarbc;
 mod polardem;
 mod dmmatmul;
+mod species;
+mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
 mod reach;
 mod devraster;
@@ -237,7 +239,11 @@ mod cip;
 mod quality;
 mod aerialcov;
 mod decisions;
+mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
+mod decslice_core;
 mod lidarz;
+mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
+mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
 mod paintlist;
 mod paintpar;
 mod nearcross;
@@ -6735,7 +6741,9 @@ fn exit_guard_counts() -> (isize, isize, isize) {
     pyo3::exit_guard::counts()
 }
 
-#[pymodule]
+// gil_used = true: pyin.rs's SAFETY argument assumes the GIL (no effect on the abi3-py310 build, which has no
+// Py_mod_gil slot; a 3.13+ free-threaded build then re-enables the GIL instead of running the module without it).
+#[pymodule(gil_used = true)]
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
@@ -6833,6 +6841,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(subpoly::sub_polylines, m)?)?;
+    // 695 (tq259, Codex r259-roadfix #1): pool_stations (subpoly::pool_station, where a mapped range fraction lies on a
+    // projected line, the pool's metric: roadsys._run_lines' stops; RoadsysSegments(ll=) remaps its ranges by it)
+    m.add_function(wrap_pyfunction!(subpoly::pool_stations, m)?)?;
     // (504: roads.sub_polyline and its many-ring batch)
     m.add_function(wrap_pyfunction!(reframe_segs, m)?)?;
     m.add_function(wrap_pyfunction!(bc7_encode, m)?)?;
@@ -7359,6 +7370,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 282 (on 281): the shared decision archives (decisions: BNGD blocks of road plans and
     // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
     decisions::register(m)?;
+    decslice::register(m)?;  // (tq567: needs the module number decisions.SLICE_NATIVE names)
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
     texdds::register(m)?;
@@ -8057,6 +8069,26 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
     // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
-    m.add("VERSION", 681)?;
+    // 682 (tq259): the far slot leases (server/farowner.py). restore_batches takes the publish callable,
+    // restore_publish / restore_finished act by lease (never by key), start_renewal admits through _far_admit.
+    // Every caller passes the new signatures. 682 collided with pr1588-fix's airport kernels (and
+    // 683-695 are taken on other branches), so this is 696 = fast.MIN_VERSION; the interface itself
+    // is identified by name, FAR_LEASE_ABI (host/restore.rs), which fast.require_far_lease checks.
+    // 685 (682 and 683 are claimed on other branches, 684 by tq230 speed5): roadsys prof.rs QP_FORMAT 8, a crossing's
+    // floor held over the crossed face (FACE_*), BNE_ROADSYS heights / surface only (HEIGHTS_KERNEL, SURFACE_KERNEL).
+    // 686: QP_FORMAT 9 (685's constant stayed 7): the face floors at matching points of the two roads (prof.rs
+    // face_pairs: the lower road's point under the deck's, not its crossing station; a skewed crossing over a graded road).
+    // (686 also put the crossed faces' edges in square.rs SqStroke.floors, chain_heights' holds: cut in tq259 r15,
+    // Codex r259m P2-2: holds not derived from the face constraints the solve admitted; the crossings' own stations only.)
+    // 697 (tq265 friday merge): winter-dev-races' 696 (far slot leases) + roads-general-rule's 694 (QP_FORMAT 11)
+    // + roads-worse-fix's 695: one number above all three; the roadsys guards stay 697 (KernelFloorTest).
+    // 698 (tq265 friday merge, native rebuild; winter's merge recipe): winter's far slot leases renumbered above
+    // the roads' 697, = fast.MIN_VERSION (the interface itself is still FAR_LEASE_ABI 1).
+    // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
+    // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    jobtrace::register(m)?;   // (the opt-in job trace, tq384 stage 0; JOBTRACE_ABI 1 names its interface)
+    demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
+    species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
+    m.add("VERSION", 703)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

@@ -21,11 +21,18 @@ PASSES = 3                  # planning passes: cells short of something in one a
 SERVER = os.path.join(os.path.dirname(HERE), "server")
 sys.path.insert(0, SERVER)
 import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
-# (what it plans goes to other players: never with Hong Kong's measured heights or terrain, roadz.hk_cell, nor
-# Switzerland's cut cells, roadz.tlm_tags)
-os.environ["BNE_ROADZ_HK"] = "off"
-os.environ["BNE_HKDTM"] = "off"
-os.environ["BNE_ROADZ_TLM"] = "off"
+
+
+def _recording_store(orig_store, rec):
+    """PlanCache.store, each plan it persisted also noted in rec (what it takes past persist is passed through)."""
+    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False, **kwargs):
+        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist, **kwargs)
+        if ok and persist:
+            rec.write(json.dumps({"plans": [int(k) for k in key], "sig": self.signature,
+                                  "path": self._path(key)}) + "\n")
+            rec.flush()
+        return ok
+    return store
 
 
 def _worker(args):
@@ -38,7 +45,7 @@ def _worker(args):
     import plancache
     import roads
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, False)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, False)
     import roadz
     if roadz.ON and roadz.DE_ON:            # (Germany's measured decks' build: in versions(), decided before planning,
         import dedom                        # the same in every worker through the run's session)
@@ -47,14 +54,6 @@ def _worker(args):
     orig_store = plancache.PlanCache.store
     orig_facts = roads._facts_store
 
-    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False):
-        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist)
-        if ok and persist:
-            rec.write(json.dumps({"plans": [int(k) for k in key], "sig": self.signature,
-                                  "path": self._path(key)}) + "\n")
-            rec.flush()
-        return ok
-
     def facts(feats, kind, extra, data):
         orig_facts(feats, kind, extra, data)
         cid = feats.__dict__.get("_bnge_cell")
@@ -62,7 +61,7 @@ def _worker(args):
             rec.write(json.dumps({"facts": kind, "extra": extra, "cell": cid[0], "versions": cid[2],
                                   "data": data}) + "\n")
             rec.flush()
-    plancache.PlanCache.store = store
+    plancache.PlanCache.store = _recording_store(orig_store, rec)
     roads._facts_store = facts
     lat0, lon0 = cells[0][3], cells[0][4]
     g, _ = bw._s.anchor(1, lat0, lon0)
@@ -94,7 +93,24 @@ def _worker(args):
     return json.loads(json.dumps(md.versions(), sort_keys=True))
 
 
+def prepare_env(environ=None):
+    """The run's switches, put into environ (os.environ) at the run's start (Codex r279-flip3 #5: at import they leaked
+    into every test process that imports this module, turning the build switches on for the tests after it): what it
+    plans goes to other players, so never with Hong Kong's measured heights or terrain (roadz.hk_cell) nor
+    Switzerland's cut cells (roadz.tlm_tags); and the Experimental switches on by default as a default player's
+    launcher gives them (experimental.DEFAULT_ON, one set by hand kept). Called before any planning module is imported
+    (they read the switches at import) and before the pool starts (its spawned workers inherit the environment)."""
+    import experimental
+    environ = os.environ if environ is None else environ
+    environ["BNE_ROADZ_HK"] = "off"
+    environ["BNE_HKDTM"] = "off"
+    environ["BNE_ROADZ_TLM"] = "off"
+    experimental.apply_defaults(environ)
+    return environ
+
+
 def main():
+    prepare_env()                   # (first: before any planning import and the pool)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bbox", help="S,W,N,E")
     ap.add_argument("--cache")
@@ -116,6 +132,11 @@ def main():
     cells = [(k.z, k.x, k.y, *k.center()) for k in keys]
     print(f"{len(cells)} cells, {a.procs} processes", flush=True)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     plancache.start_run(a.cache)            # (one run: the workers share plans, lock files)
     import pagesdata                        # (one build of each weekly dataset in every worker: pagesdata's session)
     pagesdata.ensure_session(a.cache)

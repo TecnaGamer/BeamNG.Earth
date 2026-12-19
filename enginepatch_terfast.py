@@ -303,14 +303,19 @@ class TerFastWin:
 
     def apply(self, check=False, tries=5):
         import enginepatch_terfast_code as tc
-        base = self.p.module_base(ep.GAME_EXE)
-        if not base:
-            return f"{ep.GAME_EXE} is not loaded in process {self.p.pid}"
-        text = [s for s in ep.pe_sections(self.p.read, base) if s[0] == ".text"]
-        if not text:
-            return "no .text section in the game"
-        _, rva, vsize, _ = text[0]
-        code = self.p.read(base + rva, vsize)
+        # (the image reads fail cleanly as a refusal, as enginepatch.attach's do: a raise here ended the attach thread
+        # with no status line; r290)
+        try:
+            base = self.p.module_base(ep.GAME_EXE)
+            if not base:
+                return f"{ep.GAME_EXE} is not loaded in process {self.p.pid}"
+            text = [s for s in ep.pe_sections(self.p.read, base) if s[0] == ".text"]
+            if not text:
+                return "no .text section in the game"
+            _, rva, vsize, _ = text[0]
+            code = self.p.read(base + rva, vsize)
+        except (OSError, ValueError, struct.error) as e:
+            return f"the game's code could not be read ({e})"
         hook, why = find_terfast(code, base + rva, lambda va: struct.unpack("<f", self.p.read(va, 4))[0])
         if not hook:
             return why

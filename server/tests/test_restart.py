@@ -55,6 +55,16 @@ SIZE = 1024                     # the 1 km block (1024² at 1 m; it was 512² at
 DT = 1 / 60
 SPEED = 30.0
 PACE = 1.5                      # simulated seconds per wall second while a server streams
+# The phases asserted healthy (stand1, drive1, drive2, settle): a terrain request about to be STUCK_S (core.lua) old
+# waits for its answer in wall time (at most SERVER_WAIT_S), the game clock stopped. The simulated clock is the wall
+# clock times PACE, so a server starved of CPU by the gate's parallel lanes (a follow block answered 3.8 s after its
+# request: 5.7 simulated s, train28) counted as a stuck server and failed "the guard never runs while healthy (drive1)"
+# with the guard 'clear' for 44 frames. What these phases check is the mod's health rule (a session, a committed block,
+# no resync, no terrain_error), not how fast a starved machine builds a block: an error, a lost connection or a request
+# the server never answers still counts (tq541).
+HEALTHY_PHASES = ("stand1", "drive1", "drive2", "settle")
+SERVER_SLACK_S = 1.0            # simulated s before STUCK_S at which the wait starts
+SERVER_WAIT_S = 60.0            # wall s
 COSTS = {"cdae": 2.0, "dae": 8.3, "reveal": 0.05, "delete": 0.3, "motion": 0.0, "material": 0.3, "matDelete": 0.3,
          "cdaeTex": 3.0, "cdaeTex128": 3.0, "cdaeTex256": 3.0, "cdaeTex512": 3.0}
 
@@ -479,7 +489,7 @@ class RestartDriveTest(unittest.TestCase):
         player = {"p": [0.0, 0.0, 0.0], "v": [0.0, 0.0], "want": 0.0}
         guard = modsim.EdgeGuard()
         stats = {"holes": [], "vanished": [], "unhealthy": {}, "guard_modes": {}, "edge_min": math.inf,
-                 "kept_while_held": 0, "held_frames": 0, "commits": 0, "frames": 0, "near_checks": 0}
+                 "kept_while_held": 0, "held_frames": 0, "commits": 0, "frames": 0, "near_checks": 0, "server_waits": []}
 
         self.addCleanup(lambda: st["c"] is not None and st["c"].close())
 
@@ -529,6 +539,20 @@ class RestartDriveTest(unittest.TestCase):
                     st["c"], st["session"], st["tp"], st["pending"] = None, None, None, None
                     return
 
+        def wait_for_answer():
+            """HEALTHY_PHASES: a terrain request SERVER_SLACK_S short of STUCK_S old waits for its answer in wall time
+            (the game clock stopped), at most SERVER_WAIT_S; then the paced clock resumes from now (no catch-up)."""
+            tp = st["tp"]
+            if (st["phase"] not in HEALTHY_PHASES or st["c"] is None or tp is None or tp.get("ready")
+                    or st["clock"] - tp["sent"] < CORE["STUCK_S"] - SERVER_SLACK_S):
+                return
+            t = time.monotonic()
+            end = t + SERVER_WAIT_S
+            while st["c"] is not None and st["tp"] is tp and not tp.get("ready") and time.monotonic() < end:
+                pump(min(time.monotonic() + 0.05, end))
+            stats["server_waits"].append((st["phase"], round(time.monotonic() - t, 2)))
+            st["t0"] = time.monotonic() - st["clock"] / PACE
+
         def connect(port):
             st["c"] = Client(port)
             st["c"].send({"type": "hello", "protocol": int(CORE["PROTOCOL"]), "format": int(CORE["FORMAT"]),
@@ -577,6 +601,7 @@ class RestartDriveTest(unittest.TestCase):
                 pump(st["t0"] + st["clock"] / PACE)
             elif st["c"] is not None:
                 pump(time.monotonic())
+            wait_for_answer()
             x, y, z = player["p"]
             # the driver holds its speed east (the throttle); the guard pauses the game before the edge
             if player["want"] > 0:
@@ -744,7 +769,8 @@ class RestartDriveTest(unittest.TestCase):
         print(f"\n  restart drive: {stats['frames']} frames, {stats['commits']} commits, guard modes "
               f"{stats['guard_modes']}, unhealthy frames {stats['unhealthy']}, closest to an edge "
               f"{stats['edge_min']:.1f} m, {stats['near_checks']} coverage checks, old session held "
-              f"{stats['held_frames']} frames", file=sys.stderr)
+              f"{stats['held_frames']} frames, waits for a late terrain answer (phase, wall s) {stats['server_waits']}",
+              file=sys.stderr)
         self.assertFalse(stats["holes"], stats["holes"][:3])
         self.assertFalse(stats["vanished"], stats["vanished"][:3])
         self.assertEqual(stats["kept_while_held"], stats["held_frames"], "the old folder never went while held")

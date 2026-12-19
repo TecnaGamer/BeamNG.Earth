@@ -27,11 +27,6 @@ import dmath  # noqa: E402
 import multiprocessing  # noqa: E402
 import time  # noqa: E402
 import zlib  # noqa: E402
-# (what it plans goes to other players: never with Hong Kong's measured heights or terrain, roadz.hk_cell, nor
-# Switzerland's cut cells, roadz.tlm_tags)
-os.environ["BNE_ROADZ_HK"] = "off"
-os.environ["BNE_HKDTM"] = "off"
-os.environ["BNE_ROADZ_TLM"] = "off"
 
 log = logging.getLogger("earthd.sharehelper")
 
@@ -49,7 +44,7 @@ def _init_worker(cache):
     import blockworker as bw
     import earthd
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, False)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, False)
     _w["bw"] = bw
     _warm_versions()
 
@@ -189,10 +184,52 @@ def main():
         serverlog.shutdown()
 
 
+def prepare_env(environ=None):
+    """The run's switches, put into environ (os.environ) at the run's start (Codex r279-flip3 #5: at import they leaked
+    into every test process that imports this module, turning the build switches on for the tests after it): what it
+    plans goes to other players, so never with Hong Kong's measured heights or terrain (roadz.hk_cell) nor
+    Switzerland's cut cells (roadz.tlm_tags); and the Experimental switches on by default as a default player's
+    launcher gives them (experimental.DEFAULT_ON, one set by hand kept). Called before any planning module is imported
+    (they read the switches at import) and before the pool starts (its spawned workers inherit the environment)."""
+    import experimental
+    environ = os.environ if environ is None else environ
+    environ["BNE_ROADZ_HK"] = "off"
+    environ["BNE_HKDTM"] = "off"
+    environ["BNE_ROADZ_TLM"] = "off"
+    experimental.apply_defaults(environ)
+    return environ
+
+
+def set_namespace(cache):
+    """The revisit keys' namespace of this helper's run (revisit.namespace: "dec" with the decision archive on, decseen
+    off on a cache whose decisions/ folder exists, else ()), decided ONCE here for its cache as earthd decides a
+    player's, before the pool starts: exported in revisit.NS_ENV (one inherited from elsewhere not taken) for the
+    workers (spawned: they inherit the environment) and this process, revisit.CACHE_DIR set as the workers set it.
+    tq557 iso-E (Codex r7 P1-1): only the workers set CACHE_DIR and nobody exported it, so on a cache with decisions/
+    the workers planned decseen and this process read () keys: a plan kept there before (possibly an archive answer)
+    published under the new sharing code, and the workers' own never found (and this process's plan keys took
+    roadsurf's verdicts from the default cache, not this one). -> the namespace."""
+    import revisit
+    revisit.CACHE_DIR = cache
+    os.environ.pop(revisit.NS_ENV, None)
+    ns = revisit.namespace(cache)
+    os.environ[revisit.NS_ENV] = revisit.namespace_value(ns)
+    return ns
+
+
 def run(a):
+    prepare_env()                   # (first: before the planning imports below and the pool)
+    os.makedirs(a.cache, exist_ok=True)
+    ns = set_namespace(a.cache)     # (before anything keys a plan and before the pool)
     import mpshare
     import plancache
-    os.makedirs(a.cache, exist_ok=True)
+    import revisit
+    if mpshare.out_dir(a.cache, ns) is None:
+        # (an archive-on run: its plans are made from the archive's facts and never shared, tq557 D3 S7; a hub of
+        # such a session has no upload queue either: nothing to plan for the players)
+        log.error("helper: the decision archive is on (%s %s): its plans are never shared; not planning",
+                  revisit.NS_ENV, revisit.namespace_value(ns))
+        return
     # (the map data's Overture release, decided once as a player's app decides it, before the pool starts and before
     # anything reads map data: its plans' expect is of it, and players of another release have another code: never
     # mixed, overturepick.choose_for_process)
@@ -206,6 +243,8 @@ def run(a):
     os.environ.setdefault("BNE_LIDAR_GAPS_WAIT", "120")
     import earthd
     earthd.raise_open_files()
+    import mapdata
+    mapdata.start_pruner(a.cache)   # (the workers write the mirror and only signal; this process prunes it)
     pool = multiprocessing.get_context("spawn").Pool(a.procs, initializer=_init_worker, initargs=(a.cache,))
     chunk = mpshare.CHUNK
     pending = {}                    # cell -> AsyncResult
@@ -226,7 +265,9 @@ def run(a):
         pc = plancache.PlanCache(os.path.join(a.cache, "plans", os.environ.get(plancache.RUN_ENV) or "helper"), sig,
                                  versions=versions)
         pc.persist = (a.cache, (plancache.FRAMES, sig, versions))
-        code = mpshare.expect_code(pc._bake_expect())
+        code = mpshare.plans_code(pc._bake_expect())   # (the players' sharing code, tq557 iso-D)
+        if revisit.namespace() != ns:   # (the run's one namespace, set_namespace: never another's plans published)
+            raise RuntimeError(f"helper: revisit namespace {revisit.namespace()} is not the run's {ns}")
 
         def have(cell, code=code, sig=sig):
             key = f"plans/{sig}/{cell[0]}_{cell[1]}_{cell[2]}"

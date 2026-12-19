@@ -1069,7 +1069,9 @@ impl FarState {
     }
 
     /// Connection.pvs_reveal: far tiles a new far PVS no longer hides re-rendered (far_retex).
+    /// (It reads the lease table, server/farowner.py: the interface is checked first.)
     fn pvs_reveal(&self, conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>) -> PyResult<()> {
+        super::restore::lease_abi(server)?;
         self.pvs_reveal_impl(conn, server)
     }
 
@@ -1203,6 +1205,9 @@ impl FarState {
     /// publishes its results later. A retry of the same queue generation schedules nothing.
     fn reserve_restore<'py>(&self, py: Python<'py>, conn: &Bound<'py, PyAny>, server: &Bound<'py, PyAny>,
                             anchor: &Bound<'py, PyAny>, min_batch: usize) -> PyResult<Option<(Bound<'py,PyList>,Bound<'py,PyList>)>> {
+        // The restore path's first entry: an older server's Python (no lease interface) stops here, before a key is
+        // reserved, so none stays in `restoring` behind entries that refuse it (restore.rs lease_abi, tq259).
+        super::restore::lease_abi(server)?;
         let generation = self.lock(py)?.queue_gen;
         if conn.getattr("_restore_q").is_ok_and(|v| v.extract::<u64>().ok() == Some(generation)) { return Ok(None); }
         conn.setattr("_restore_q", generation)?;
@@ -1746,14 +1751,9 @@ impl FarState {
                 continue;
             }
             let exc = fut.call_method0("exception")?;
-            if !exc.is_none() {
-                let first = !self.lock(py)?.failed.contains(&t.key);
-                let kw = PyDict::new(py);
-                kw.set_item("exc_info", if first { exc.clone() } else { py.None().into_bound(py) })?;
-                log.call_method("error", ("far tile %s of anchor %d failed: %r", t.key.as_ref(), ck.0, &exc), Some(&kw))?;
-                self.lock(py)?.failed.insert(t.key.clone());
-                continue;
-            }
+            // demand first (Codex r259b #4): a superseded tile's result is dropped, and so is its error (a
+            // pruned anchor's AnchorGone, a rebased-away build), which must not mark its KEY failed: the
+            // same key under the active anchor would count as blocked (blocked())
             {
                 let st = self.lock(py)?;
                 if ck != st.ck(ga, aid, &t.key) || !st.desired.contains_key(&t.key) || st.shown.contains_key(&ck)
@@ -1761,15 +1761,41 @@ impl FarState {
                     continue;           // superseded meanwhile; the file stays cached
                 }
             }
+            // a failed writer of a slot whose published record is still cached (a live re-render
+            // joined through Server.tile on a stale record): that record is what the server publishes
+            // for the slot, so it is sent as a success's would be; only a slot with no record fails
+            // (Codex r259b #4: a failed retexture blocked its group with a usable record cached). Logged at the
+            // send itself (Codex r259h S2): a record whose name must be renewed first is not sent here
+            let writer_failed = !exc.is_none() && !tiles.call_method1("get", (ck_tuple(py, &ck)?,))?.is_none();
+            if writer_failed {
+            } else if !exc.is_none() {
+                let first = !self.lock(py)?.failed.contains(&t.key);
+                let kw = PyDict::new(py);
+                kw.set_item("exc_info", if first { exc.clone() } else { py.None().into_bound(py) })?;
+                log.call_method("error", ("far tile %s of anchor %d failed: %r", t.key.as_ref(), ck.0, &exc), Some(&kw))?;
+                self.lock(py)?.failed.insert(t.key.clone());
+                continue;
+            }
             let ckt = ck_tuple(py, &ck)?;
-            // the server's latest record: a live retexture may have finished since this build
-            let info = tiles.call_method1("get", (&ckt, fut.call_method0("result")?))?;
+            // the server's latest record: a live retexture may have finished since this build. Only a
+            // PUBLISHED record is sent (Codex r259 #5): a done future whose record is not cached (not
+            // published, evicted, pruned) is not sent; the tile stays desired and is asked for again
+            // at the next pick (restore_wait: next_tile takes a waiting tile once nothing restores it).
+            let info = tiles.call_method1("get", (&ckt,))?;
+            if info.is_none() {
+                self.lock(py)?.restore_wait.push(t);
+                continue;
+            }
             if !info.getattr("material")?.is_none() && (server.getattr("renewing")?.contains(&ckt)?
                 || !matslots.call_method1("owns", (&ckt, info.getattr("material")?))?.is_truthy()?) {
                 let anchor = server.getattr("anchors")?.get_item(aid_py)?;
                 let renewal = server.call_method1("renew_slot", (&ckt, &info, anchor, t.obj.bind(py)))?;
                 self.lock(py)?.inflight.insert(ck, (renewal.unbind(), t));
                 continue;
+            }
+            if writer_failed {
+                log.call_method1("warning", ("far tile %s of anchor %d: its writer failed (%r), the cached record sent",
+                                             t.key.as_ref(), ck.0, &exc))?;
             }
             self.lock(py)?.sent.insert(t.key.clone(), t.clone());
             let material = info.getattr("material")?;

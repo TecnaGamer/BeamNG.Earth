@@ -855,13 +855,10 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         # "noslab", drawn as one already) against anything)
         # (deck ribbons alone: never a marking's or a sidewalk's ribbon, which a tile draws in its window only;
         # Codex review of P3d)
-        # (T1, BNE_ROADSYS_TUNNELS: a record's tunnel floor ("rec") is a face of the one profile too, and the record
-        # holds twin carriageways at one floor: two parallel bores 7 m apart (the Caldecott Tunnel) were two slabs over
-        # each other at one height, 500 m2 of lanes with two owners; a legacy tunnel floor stays out as before)
-        # (BNE_ROADSYS=surface: and an underwater tunnel's floor whose bores subsea holds at one floor ("twin_floor",
+        # (a legacy tunnel floor stays out; BNE_ROADSYS=surface: but an underwater tunnel's floor whose bores subsea holds at one floor ("twin_floor",
         # roads._tunnel_chunks): Fort McHenry's 14 m bores 11-15 m apart overlap, two slabs at one height)
         ok = np.array([bool(c.get("deck")) and not (c.get("noslab") or c.get("sx") or c.get("surface_ref")
-                                                    or (c.get("tunnel") and not (c.get("rec") or c.get("twin_floor"))))
+                                                    or (c.get("tunnel") and not c.get("twin_floor")))
                        for (r, c) in list(rb) + list(context) if r[5] is not None and r[4] in (None, "base")], bool)
         if ok.any():
             pick = np.flatnonzero(ok)
@@ -3135,7 +3132,7 @@ def _pier(p, origin, P, T, UV, M, mat):
 TUNNEL_SHOULDER = 1.2      # m of concrete floor between the road's edge and the wall
 TUNNEL_WALL_H = 4.6        # m of upright wall before the vault
 TUNNEL_H = 6.8             # m from the floor to the vault's top
-TUBE_KERB_M = 0.2          # (T1) m a record's tube's shoulders stand over its floor (tunnel(): the chunk's "rec")
+TUBE_KERB_M = 0.2          # m the shoulders of the one tube round a row of bores stand over its floor (tunnel(): the chunk's "row")
 PORTAL_FRAME = 6.0         # m of portal face around the opening (hides the terrain hole's 2 m steps)
 TUNNEL_SIDE = DECK_SIDE    # the tube's concrete (portal faces) ...
 TUNNEL_INNER = "bne_tunnel_inner"   # ... and inside a full tube darker (tunnel.materials.json): lit by the sky as the
@@ -3340,10 +3337,8 @@ def tunnel(chunks, origin, walls=()):
         mat = 3 if stone else 5                               # (its portal faces: 2, the stone in daylight; a full
                                                             # tube's inside: 5, TUNNEL_INNER)
         sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)    # (a major road's low tube: a box)
-        if c.get("rec") or c.get("row"):
-            # (T1: a tube of the road system's record has a kerb TUBE_KERB_M high along each wall: its shoulders were one
-            # with the floor's slab, two coplanar colliding faces over each lane cell (z-fighting; the Caldecott Tunnel))
-            # (t1g, BNE_ROADSYS=surface: and the one tube round a row of underwater bores, roads.bore_rows: its shoulders
+        if c.get("row"):
+            # (a kerb TUBE_KERB_M high along each wall. t1g, BNE_ROADSYS=surface: the one tube round a row of underwater bores, roads.bore_rows: its shoulders
             # at the floors' mean stood 1-5 cm off the outer bores' floors where they ease to their portals, a lip all
             # along each wall)
             sec = sec.copy()
@@ -3403,11 +3398,11 @@ def tunnel(chunks, origin, walls=()):
             for e_, f_ in enumerate(fits if c.get("portal") else ()):
                 if f_ is not None and (c.get("portal") or (False, False))[e_]:
                     d_ = sm if e_ == 0 else sm[-1] - sm
-                    sb_ = portals.setback(f_) + portals.inset(f_)
+                    sb_ = portals.setback(f_)
                     gr = np.where(d_ <= sb_ + 0.5 if sb_ > 0 else False, np.inf, gr)
             nv = _add_blocks(P, T, UV, M, nv, portals.cover(mid - np.asarray(origin, np.float64)[:2], u, z - origin[2],
                                                              gr - origin[2], hw, th, (False, False), CONCRETE_UV_M,
-                                                             SOIL_UV_M, sec, rec=bool(c.get("rec")),
+                                                             SOIL_UV_M, sec,
                                                              over=portals.COVER_OVER_BOX if c.get("uw_cover")
                                                              else portals.COVER_OVER), 0)
         pups = c.get("portal_up") or (None, None)

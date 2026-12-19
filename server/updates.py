@@ -134,9 +134,9 @@ def newest_release(net, fresh=False):
 # project's GitHub pages are opened (a message from the mod cannot open anything else).
 OPEN_PREFIX = f"https://github.com/{REPO}/"
 # ... and the settings page's About links (the game's openWebBrowser refuses every site outside its own domain filter:
-# "unable to open webpage due to domain filter", 2026-11-05): the project's Discord and Ko-fi, exactly, and a
+# "unable to open webpage due to domain filter", 2026-11-05): the project's Discord, Ko-fi and Patreon, exactly, and a
 # contributor's GitHub profile (github.com/<login>, nothing after it)
-OPEN_EXACT = ("https://discord.gg/tgf", "https://ko-fi.com/tecnagamer", f"https://github.com/{REPO}")
+OPEN_EXACT = ("https://discord.gg/tgf", "https://ko-fi.com/tecnagamer", "https://www.patreon.com/tecnagamer", f"https://github.com/{REPO}")
 _PROFILE = re.compile(r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
@@ -165,6 +165,8 @@ def open_page(url, popen=None, allow=None):
             return True
         env = {k: v for k, v in os.environ.items()
                if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "APPDIR", "APPIMAGE", "ARGV0")}
+        import childenv
+        childenv.drop_worker_only(env)      # (the browser is no worker: never the ledger's key, tq334)
         cmd = ["open", url] if sys.platform == "darwin" else ["xdg-open", url]
         popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True

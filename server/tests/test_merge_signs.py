@@ -14,6 +14,7 @@ sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolv
 import exitsigns
 import mergesigns
 import signcontext
+import signplacement
 import signstream
 import geodesy
 import mapgeom
@@ -46,6 +47,87 @@ def subset(feats, indices):
                                            table.start[rows].copy(), table.end[rows].copy())
     return out
 
+# --- reference: signcontext.merge before PR #1693 (per-feature Python lists), kept verbatim to check the vectorised
+# merge gives the same ids, columns, rule rows and dtypes
+def _old_merge(cells):
+    rows = {}
+    for feats in cells:
+        if feats is not None:
+            for i, fid in enumerate(feats.ids):
+                rows.setdefault(str(fid), (feats, i))
+    ordered = [rows[fid] for fid in sorted(rows)]
+    out = mapgeom.build('roads', np.array(sorted(rows), dtype=str),
+                        [(int(f.kind[i]), f.parts(i)) for f, i in ordered])
+    for name in sorted({k for f, _ in ordered for k in f.attrs}):
+        dtype = np.result_type(*[f.attrs[name].dtype for f, _ in ordered if name in f.attrs])
+        missing = '' if dtype.kind in 'US' else (np.nan if dtype.kind in 'fc' else 0)
+        out.attrs[name] = np.array([f.attrs[name][i] if name in f.attrs else missing
+                                    for f, i in ordered], dtype=dtype)
+    for name in sorted({k for f, _ in ordered for k in f.rules}):
+        fi, values, starts, ends = [], [], [], []
+        dtype = np.result_type(*[f.rules[name].value.dtype for f, _ in ordered if name in f.rules])
+        for j, (f, i) in enumerate(ordered):
+            table = f.rules.get(name)
+            if table is None:
+                continue
+            r = table.rows(i)
+            fi.extend([j] * len(r))
+            values.extend(table.value[r])
+            starts.extend(table.start[r])
+            ends.extend(table.end[r])
+        out.rules[name] = mapgeom.RuleTable(np.array(fi, np.int32), np.array(values, dtype=dtype),
+                                          np.array(starts, np.float32), np.array(ends, np.float32))
+    return out
+
+
+def _pick(rng, options):
+    return options[int(rng.integers(len(options)))]
+
+
+_RULE_KINDS = {'surface': 'text', 'flags': 'text', 'subclass': 'text', 'width': 'float', 'level': 'float'}
+
+
+def _random_rules(rng, n, kind):
+    m = int(rng.integers(0, 2 * n + 1))
+    f = rng.integers(0, n, m).astype(np.int32)              # (unsorted, several rows per feature, some none)
+    if kind == 'text':
+        v = np.array(rng.choice(['paved', 'gravel', 'asphalt', 'dirt', 'x'], m), '<U%d' % rng.choice([5, 8, 32]))
+    else:
+        v = rng.uniform(0., 10., m).astype(_pick(rng, (np.float32, np.float64)))
+    span = _pick(rng, (np.float32, np.float64))
+    a = rng.uniform(0., 1., m).astype(span)
+    return mapgeom.RuleTable(f, v, a, (a + rng.uniform(0., 1., m)).astype(span))
+
+
+def _merge_corpus(cases=200, seed=1693):
+    """Fixed-seed cells sharing some ids: optional columns of mixed dtypes, rule tables in some cells only."""
+    rng = np.random.default_rng(seed)
+    pool = ['w%d' % i for i in range(10)]
+    for _ in range(cases):
+        cells = []
+        for _c in range(int(rng.integers(1, 5))):
+            if rng.random() < .15:
+                cells.append(None)
+                continue
+            n = int(rng.integers(1, 7))
+            ids = [str(x) for x in rng.choice(pool, n, replace=False)]
+            lines = [[(float(rng.uniform(-50, 50)), float(rng.uniform(-50, 50))), (10., float(k))] for k in range(n)]
+            f = features(lines, list(rng.choice(['primary', 'motorway', 'tertiary'], n)), ids=ids)
+            if rng.random() < .6:
+                f.attrs['lanes'] = rng.integers(0, 6, n).astype(_pick(rng, (np.int16, np.int32)))
+            if rng.random() < .5:
+                f.attrs['speed'] = rng.uniform(10., 130., n).astype(_pick(rng, (np.float32, np.float64)))
+            if rng.random() < .5:
+                f.attrs['ref'] = np.array(rng.choice(['A1', 'B22', 'C333x'], n), '<U%d' % rng.choice([3, 6]))
+            if rng.random() < .3:
+                f.attrs['bridge'] = rng.random(n) < .5
+            f.rules = {name: _random_rules(rng, n, kind) for name, kind in _RULE_KINDS.items() if rng.random() < .7}
+            cells.append(f)
+        if cells and rng.random() < .1:
+            cells.append(cells[0])                          # (the same cell twice)
+        yield cells
+
+
 def fixture(entry=True,reverse=False):
     f=interchange(entry,reverse)
     frame=relocate(f,42.,-85.)
@@ -53,6 +135,67 @@ def fixture(entry=True,reverse=False):
 
 
 class PlacementTest(unittest.TestCase):
+    def test_context_merge_keeps_first_owner_and_rule_order(self):
+        line = [(0, 0), (10, 0)]
+        first = features([line, line], ['primary', 'secondary'], ids=['b', 'c'])
+        second = features([line, line], ['tertiary', 'motorway'], ids=['a', 'c'])
+        first.attrs['lanes'] = np.array([2, 4], np.int16)
+        second.attrs['ref'] = np.array(['A1', 'A2'])
+        first.rules['surface'] = rules([(1, 'gravel', .5, 1), (0, 'paved'), (1, 'asphalt', 0, .5)])
+        second.rules['surface'] = rules([(1, 'chipseal'), (0, 'concrete')])
+
+        merged = signcontext.merge([first, None, second])
+        self.assertEqual(merged.ids.tolist(), ['a', 'b', 'c'])
+        self.assertEqual(merged.attrs['class'].tolist(), ['tertiary', 'primary', 'secondary'])
+        self.assertEqual(merged.attrs['lanes'].tolist(), [0, 2, 4])
+        self.assertEqual(merged.attrs['ref'].tolist(), ['A1', '', ''])
+        surface = merged.rules['surface']
+        self.assertEqual(surface.feature.tolist(), [0, 1, 2, 2])
+        self.assertEqual(surface.value.tolist(), ['concrete', 'paved', 'gravel', 'asphalt'])
+        self.assertEqual(surface.start.tolist(), [0., 0., .5, 0.])
+        self.assertEqual(surface.end.tolist(), [1., 1., 1., .5])
+
+    def _same_array(self, new, old, what):
+        new, old = np.asarray(new), np.asarray(old)
+        self.assertEqual((new.dtype, new.shape), (old.dtype, old.shape), what)
+        if new.dtype.kind in 'US':
+            self.assertEqual(new.tolist(), old.tolist(), what)
+        else:
+            self.assertEqual(new.tobytes(), old.tobytes(), what)
+
+    def test_context_merge_equals_the_old_implementation(self):
+        # PR #1693 vectorised signcontext.merge: the same ids, geometry, columns and rule rows (order and dtype)
+        for case, cells in enumerate(_merge_corpus()):
+            with self.subTest(case=case):
+                new, old = signcontext.merge(cells), _old_merge(cells)
+                for field in ('ids', 'kind', 'part_off', 'ring_off', 'coord_off', 'lonlat'):
+                    self._same_array(getattr(new, field), getattr(old, field), field)
+                self.assertEqual(list(new.attrs), list(old.attrs))
+                for name in old.attrs:
+                    self._same_array(new.attrs[name], old.attrs[name], name)
+                self.assertEqual(list(new.rules), list(old.rules))
+                for name, table in old.rules.items():
+                    for field in ('feature', 'value', 'start', 'end'):
+                        self._same_array(getattr(new.rules[name], field), getattr(table, field), f'{name}.{field}')
+
+    def test_context_near_equals_the_old_box_test(self):
+        # PR #1693 signplacement.Context._near: per-axis comparisons, the same footprints as the old np.all form
+        rng = np.random.default_rng(1693)
+        ctx = signplacement.Context()
+        for case in range(300):
+            n = int(rng.integers(0, 40))
+            lo = rng.uniform(-50., 50., (n, 2))
+            hi = lo + rng.uniform(0., 20., (n, 2))
+            lo[rng.random((n, 2)) < .03] = np.nan
+            p, pad = rng.uniform(-60., 60., 2), float(rng.uniform(0., 5.))
+            a, b = p - pad, p + pad
+            if n:
+                hi[0], lo[-1] = a, b                        # (boxes just touching the query)
+            ctx.lo, ctx.hi = lo, hi
+            old = np.flatnonzero(np.all(lo <= b, axis=1) & np.all(hi >= a, axis=1))
+            with self.subTest(case=case):
+                self.assertEqual(ctx._near(a, b).tolist(), old.tolist())
+
     def test_entrance_is_upstream_between_pavements_facing_freeway(self):
         frame,f=fixture()
         plans=mergesigns.plans(frame,[f])

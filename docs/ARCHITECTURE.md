@@ -61,6 +61,7 @@ Same pattern as MSFS "anchor space", Cesium origin-shifting, and KSP floating or
 | **Collision rebuild scales linearly with ALL collidable tris, and it blocks the frame** | ProceduralMesh: 131k tris 41 ms, 524k 162 ms (**~0.31 ms per 1k tris**). TSStatic 'Visible Mesh' costs about half (~0.15 ms per 1k). `reloadStaticCollision()` and `reloadCollision(false,true)` cost the same. There is **no cheaper path**. Budget: keep collidable geometry around ~100k tris (≈20–30 ms per rebuild). |
 | **What a rebuild costs on a Steam Deck (2026-11-14)** | Two parts, both by geometry, not by object count: the frame's Lua (the engine gathering every collider's mesh) ~3 ms + ~4-5 ms per MB of unique collision mesh, and the physics thread's tree build (`Loaded Static Collision`) ~2 ms + ~0.2 ms per 1k triangles; the terrain is re-added every time. Forest items share their meshes: 866 solid trees and props off cost 3 ms of 27 (their 0.7 MB), the 48 road-tile colliders 16 ms (3 MB). `reloadCollision(a, b)` in all four forms and `reloadStaticCollision` cost the same (9 variants, 10 calls each, parked in Fells Point), and fresh colliders with `prebuildCollisionData` 1 rebuilt no faster than with 0 (26 ms median both, 3 rounds) while each cost ~1.7 ms more to make. So merging props into one mesh a tile would make rebuilds dearer (unique MB); fewer road-tile colliders round the car is what helps (roads.lua BEHIND). |
 | ProceduralMesh render-only? | **No.** `disableCollision()` does NOT remove it from physics (ray still hits, rebuild cost unchanged). It has no collisionType field. **Far/render-only tiles must be TSStatic with `collisionType='None'`.** |
+| **Ghost colliders; TSStatic None (probe 2026-12-17)** | A collidable shape keeps colliding after deletion until the next collision rebuild (a ghost collider). A TSStatic with `collisionType` None never collides: `castRayStatic` misses it before and after `be:reloadCollision()`, after a later frame's rebuild, and after its deletion (`~/bnge-tests/tq41check/probe_teal_none/out/summary.txt`). The terrain rim skirt (rimskirt.lua) relies on it. The rim skirt prototype writes ~3.8 MB per block load at N=2048 (4 sides), ~160 MB per 8-minute drive over the same 8 pool files (`rim_f2_<side>_<a|b>.cdae`); disk footprint <= ~8.6 MB (MAX_POOL_BYTES 50 MB). Template format 2 (tq566-rimcolour) carries per-vertex RGBA colour (material `bngEarthRim2`, `vertColor` on, base colour white): each slot's inner edge the neighbouring square's ground colour (`GROUND_RGB`, mirrored from server/l0roads.py, looked up by the .ter's own material listing), its outer edge the side's integer mean colour, both desaturated `RIM_DESAT_PCT` % (40) toward their integer luma (the photo-driven real terrain is paler than the stand-in's grass), curtains 85 %, paved ground a neutral grey at the mean's brightness; integers only, the colours resolved per material id and the two percentages are part of the equal-content key. Colour cost (offline): <= +0.17 ms per 512-slot plan unit with the JIT off, ~+0.01 ms with it on; the side's mean +0.05 ms in its first plan unit. |
 | TSStatic from runtime-written .dae | Works. A `.dae` written by an external process into `<user>/temp/beamngEarth/` loads immediately via `shapeName='/temp/beamngEarth/x.dae'`, with its PNG texture (relative `init_from`). 8 192 tris: 51 ms spawn; **131k tris: 415 ms** (XML parse, main thread). Large single meshes do NOT hang (unlike ProceduralMesh). **Its collision appears only on a reload in a later frame**, not in the same frame as the spawn. Writer: `server/dae.py`. |
 | Drivability | A car drives on ProceduralMesh tiles normally (follows the surface; ground clearance stays constant). |
 | **Floating-origin rebase** | Moving 64 tiles (`setPosition`) + `be:reloadCollision()` + `veh:setClusterPosRelRot(-1, p+D, 0,0,0,1)` in one GE call: a 3 km jump at 20 m/s keeps **speed (20.0→20.1) and height continuous, zero damage, zero instability**. The cost is the collision rebuild alone (tile moves 0.4 ms). Script: `probes/p6_rebase.lua`. |
@@ -105,6 +106,9 @@ Same pattern as MSFS "anchor space", Cesium origin-shifting, and KSP floating or
 - Builders: terrain mesh (RTIN/simplified grid, skirts, flattened under
   roads/buildings), mipmapped DDS imagery, extruded buildings, road ribbons,
   and navgraph node tables.
+- **Endpoint session answer ledger (tq334).** `server/demledger.py` + earthfast `demledger.rs`: the server process holds a
+  per-start ledger of the first digest of every live Mapterhorn tile answer (a localhost socket, HMAC; internal env
+  `BNGE_DEM_LEDGER_KEY`, not a `BNE_*` switch); `Dem._bound` asks it before a tokened read is kept, and a differing answer is never kept.
 - Output: atomic files in `<user>/temp/beamngEarth/<session>/` (versioned names,
   because the engine caches by path), plus small JSON control messages.
 - The game connection (protocol 4: a u32 LE length + UTF-8 JSON, at most 16 MiB a frame) is served by asyncio, or
@@ -766,7 +770,23 @@ in 2026-10-10-weather-probe-results.md.
   them under cover. Winter's trees: one look per tree at every distance (`baretrees.lua`: bare copies, tinted copies
   at the season's tint in 4 steps, or stock; seasonlook's live tint off meanwhile), the leaf cycle scaled by the
   anchor's Koppen class (`anchor_ready.koppen`, `seasonlook.climateFactor`). Storms: the fog tint's Mie extinction
-  x120 over scattering x20 (an absorbing, darker haze). `ambience.lua`: rain layers (`rainWeights`, `rainMix`) on SFXEmitters with
+  `FOG_MIE_EXT_K` x40 over scattering `FOG_MIE_SCAT_K` x20 (a partly absorbing haze; x120 until tq349 took winter
+  storms near black), the sun factor at least `SUN_FACTOR_FLOOR` by day (`sunFactorFor`); while the storm light is on, the
+  exposure bias also gets `evCompFor` by day (`EV_COMP_K` per stop of light lost: the sun factor times `cloudLightFor`,
+  the engine's deck dimming estimated by `CLOUD_DIM_EST`; at most `EV_COMP_MAX`; `exposureEVFor` = `stormEV` + it).
+  "By day" is the sun's elevation (`dayShareElev`: 0 at -6 degrees and below, 1 from +8 degrees), for the floor, the
+  compensation and the storm's night share alike: the sun the sky draws (ScatterSky `elevation` as core_celestial writes
+  it, while it is on), else `beamngEarth_sky.sunElevationDeg` at the time of day's date and place in its `utcOffset` or,
+  unset (a Manual sky), the zone core_celestial derives (`core_solarTimeOfDay.getCivilOffsetHours`, else
+  `beamngEarth_sky.civilOffsetOf`: the longitude's meridian and the DST rule; Codex r349b, the clock had been taken as
+  UTC); the civil-clock `dayShare` only without a date and place. tq349 broker A/B (measured, road luma as a share of clear): round 1,
+  the cuts alone, did not brighten the road (Vermont noon overcast 0.61, storm 0.40) since the auto exposure does not
+  make up for the deck's light; round 2 found the compensation the lever that counts and `EV_COMP_K` 0.25 an overshoot
+  (overcast 1.04 / 1.12 of clear at Vermont noon / 15:00, storm 0.76 / 0.89; noise ~0.3), so 0.13: net by day cloudy
+  -0.03 EV, overcast -0.08, rain -0.46, a storm -1.04. Round 3 (the 0.13 confirmation) pending. Restores (unload, Off;
+  the 3D map restores the exposure and the haze while weather keeps setting the sun's brightness) put a field back
+  only while it holds exactly what weather wrote (`holdsOurs`, `OWN_EPS`; a NaN or infinite read back never holds
+  it), and drop the captured base. `ambience.lua`: rain layers (`rainWeights`, `rainMix`) on SFXEmitters with
   our own files. `NEAR_FADE` (on, with 0.14 m drops): a ShaderData of our own (`shaders/beamngEarth/precipNearV.hlsl`) named in the
   precipitation datablocks. Assets: `tools/make_weather_assets.py`; sounds: generated by `native/weathersynth` (`art/sound/weather/SOURCES.md`).
 - **Live weather sounds** (setting `weatherSoundSource`: `prerecorded` by default, or `live`):

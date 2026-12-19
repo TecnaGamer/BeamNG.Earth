@@ -39,7 +39,10 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 20                # (20: no river beds carved along underground rivers, riverlines.underground)
+VERSION = 21                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+                            # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
+                            # fault was lost before _waters): every raster built again. Only the folder's name reads
+                            # VERSION: no other key, digest or plan input changes)
 SEA_E = 0.0                 # m: the sea surface (the DEMs' heights are above mean sea level)
 DEPTH_SLOPE = 0.15          # floor depth per metre from the shoreline (1 : 6.7)
 DEPTH_CAP = 6.0             # m: the floor's depth away from the shore without bathymetry (Chesapeake mean
@@ -453,9 +456,24 @@ class SeaCarver:
             return None
         try:
             return self.md.cell(key, layers=("water",)).layers.get("water")
-        except Exception as e:          # offline / fetch refused: no water there for now
+        except Exception as e:          # offline / fetch refused: no water there for now (not kept, rule K)
             log.warning("sea: no water data for %s (%s)", key, e)
+            revisit.fault(here=True)
             return None
+
+    def _waters(self, keys):
+        """[_water(k)] of keys side by side (FETCH_THREADS), each read's faults (in its pool thread) replayed in this
+        thread, the cell build's (rule K: MapData's fallbacks fault the reader's thread only)."""
+        def one(k):
+            f0 = revisit.thread_faults()
+            w = self._water(k)
+            return w, revisit.thread_faults() - f0
+        with ThreadPoolExecutor(FETCH_THREADS, thread_name_prefix="sea-water") as ex:
+            got = list(ex.map(one, keys))
+        for _, n in got:
+            for _ in range(n):
+                revisit.fault(here=True)
+        return [w for w, _ in got]
 
     def raster(self, x, y):
         """(depth, level) of cell (x, y): (CELL_PX + 2)² float32 each, pixel [j, i] centred on z16 pixel
@@ -684,8 +702,7 @@ class SeaCarver:
         lake = np.full((n, n), -1, np.int32)
         lake_ids = []
         around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
-        with ThreadPoolExecutor(FETCH_THREADS, thread_name_prefix="sea-water") as ex:     # (side by side)
-            got = dict(zip(around, ex.map(lambda d: self._water((mapcells.ZOOM, x + d[0], y + d[1])), around)))
+        got = dict(zip(around, self._waters([(mapcells.ZOOM, x + dx, y + dy) for dx, dy in around])))    # (side by side)
         got[(0, 0)] = own
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):

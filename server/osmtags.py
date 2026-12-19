@@ -60,6 +60,8 @@ COLUMNS = {
     "osm_surface": "surface",
     "osm_oneway": "oneway",
     "osm_layer": "TRY_CAST(layer AS INTEGER)",
+    # a bridge's kind (bridge=covered, movable, boardwalk...: footbridges.parts' light span only on a plain "yes")
+    "osm_bridge": "bridge",
     # for the segments Overture took from a relation (no way id: Samara's Novo-Sadovaya, "r3851280@53", drawn 10 m wide
     # instead of its 6 lanes, the user 2026-10-24): the way of the same name around them (join)
     "name": "name",
@@ -71,16 +73,26 @@ COLUMNS = {
     "lane_hw": "CASE WHEN highway IN ('motorway', 'trunk', 'motorway_link', 'trunk_link') THEN highway END",
     "bx0": "bbox.xmin", "by0": "bbox.ymin", "bx1": "bbox.xmax", "by1": "bbox.ymax",
 }
-TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw"}
+TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw",
+                "osm_bridge"}
 INT_COLUMNS = {"lanes", "osm_layer"}
 GROUPS_FILE = overture.GROUPS_FILE     # the version's parsed row groups (OsmTags._groups)
 TABLE_DIR = "rg"        # a row group's decoded ways (OsmTags._table), in the version's folder
 TABLE_MEM = 6           # decoded row groups kept in memory (~6 MB each; a place's cells share 3-5)
 EXACT32 = {"bx0", "by0", "bx1", "by1", "lanes", "osm_layer"}   # float32 (the file's bbox; small integers)
 TABLE_WAIT_S = 60.0     # a row group another process decodes is waited for this long
-USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name"}
+USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name",
+        "bridge"}
+# the tags that make a way a row (the query's filter): USED but its box, id and bridge=*, read only on a way kept for another
+# tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
+# the roads' width and surface where facts and plans are kept by format (the Layercake path's constant "layercake";
+# Codex r2 on #1605): the rows are those from before the bridge column
+ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge"}))
 FLOATS = ("lanes", "width", "maxspeed", "osm_layer")
-TEXTS = ("sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "osm_highway")
+TEXTS = ("sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "osm_highway", "osm_bridge")
+# text columns a published tag shard build may lack (built before them: osmtagshards.schema_ok takes it; cell_rows reads
+# them as NULL there): osm_bridge (#1605), until the next weekly build has it
+OPTIONAL_TEXT = ("osm_bridge",)
 GEOMETRY_MARGIN_M = 6.0    # m round a tagged highway's bbox a replaced way's line may reach (roadlanes.join's 6 m)
 UNBUILT = ("construction", "proposed")      # osm_highway's values: not drawn (roads.unbuilt)
 NAME_MATCH_M = 25.0     # m a segment's middle may lie outside the bbox of the same-named way it takes the tags of
@@ -240,7 +252,7 @@ class OsmTags:
         def load():
             try:
                 with np.load(path, allow_pickle=False) as f:
-                    if "lane_hw_ok" not in f.files or "bus" not in f.files:  # (decoded before busways: decoded again)
+                    if "osm_bridge_ok" not in f.files or "bus" not in f.files:  # (decoded before busways: decoded again)
                         return None
                     return {c: f[c] for c in f.files}
             except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):    # (damaged: decoded again)
@@ -288,7 +300,7 @@ class OsmTags:
         # only the ways with a tag the roads use (and the raceways and busways): join() treats a way without one as
         # one not here, and building a dict per way of every highway in the cell was most of this thread's CPU
         # (osmtags, 14 CPU-s of a Deck's teleport, 2026-10-23)
-        some = " OR ".join([f"{c} IS NOT NULL" for c in sorted(USED - {"id", "bbox"})]
+        some = " OR ".join([f"{c} IS NOT NULL" for c in ROW_TAGS]
                            + [f"highway IN ({', '.join(repr(v) for v in UNBUILT)})"])
         got = con.execute(f"""SELECT id, highway = 'raceway', highway = 'busway', file_row_number, {cols}
             FROM read_parquet({uri}, file_row_number = true)
@@ -458,6 +470,12 @@ def cell_rows(t, bounds):
     ends on the cell's edge)."""
     if t is None or not len(t["id"]):
         return []
+    gone = [c for c in OPTIONAL_TEXT if c + "_ok" not in t]
+    if gone:                            # (a shard build from before the column: NULL in every row)
+        n = len(t["id"])
+        t = dict(t)
+        for c in gone:
+            t[c + "_ok"], t[c + "_off"], t[c] = np.zeros(n, bool), np.zeros(n + 1, np.int32), np.zeros(0, np.uint8)
     lon0, lat0, lon1, lat1 = bounds
     b = np.float32
     m = np.flatnonzero((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))

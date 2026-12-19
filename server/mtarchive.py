@@ -43,6 +43,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import fast
+import jobtrace
 import netfetch
 import xproc
 
@@ -933,8 +934,11 @@ class Archives:
             results = []
             for run in runs[:1]:
                 results.append(self._safe(one, run))
+            # (the trace on, tq449: a plan window's thread blocked on a read is an f_mtarchive wait; the same value
+            # or exception either way)
             for f in futs:
-                results.append(self._safe(f.result))
+                results.append(self._safe(jobtrace.fut_result, "f_mtarchive", f) if jobtrace.ON else
+                               self._safe(f.result))
             deferred = None
             for got in results:
                 if isinstance(got, netfetch.Deferred):

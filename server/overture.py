@@ -28,6 +28,7 @@ outline in every cell); everything else is whole (a building or road segment tha
 cell edge is listed in every cell it touches, `own` marks the one cell that owns it).
 """
 import hashlib
+import jobtrace
 import json
 import logging
 import os
@@ -704,7 +705,10 @@ class StacIndex:
             item = self._json(href, os.path.join(self._dir(theme, typ), "items", name), kind)
             a = item["assets"]
             urls = [a["aws"]["href"]] + ([a["azure"]["href"]] if "azure" in a else [])
-            out.append((urls[0].rsplit("/", 1)[-1], urls, int(a["aws"]["file:size"])))
+            name = urls[0].rsplit("/", 1)[-1]
+            with self._lock:    # (the file's STAC box by its name, as a bundle's rows give it: for bnwtunit; no reader)
+                c.setdefault("boxes", {})[name] = bb
+            out.append((name, urls, int(a["aws"]["file:size"])))
         return out
 
 
@@ -986,7 +990,7 @@ class Reader:
         err = None
         for f in futs:
             try:
-                f.result()
+                jobtrace.fut_result("f_overture", f) if jobtrace.ON else f.result()
             except Exception as e:      # re-raised below, after the others finished
                 err = err or e
         if err is not None:

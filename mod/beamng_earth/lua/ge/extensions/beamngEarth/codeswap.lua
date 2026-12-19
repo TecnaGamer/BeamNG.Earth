@@ -116,6 +116,7 @@ function M.keepGps()
     stops[#stops + 1] = { lat = w.lat, lon = w.lon, name = w.name }
   end
   stops[#stops + 1] = { lat = st.lat, lon = st.lon, name = st.name }
+  stops.queue = st.queue == true or nil     -- (the maps' stops: a queue of plain destinations, gps.setQueue)
   rawset(_G, M.GPS, stops)
 end
 

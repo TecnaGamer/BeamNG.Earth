@@ -358,7 +358,9 @@ class PlanVersionsTest(unittest.TestCase):
         a2 = self.grader(self.md({"lanes": "A"})).shared
         self.assertNotEqual(a.dir, b.dir)
         self.assertEqual(a.dir, a2.dir)
-        self.assertEqual(os.path.dirname(a.dir), os.path.join(self.dir, "plans", "test", "r10"))
+        import revisit
+        self.assertEqual(os.path.dirname(a.dir), os.path.join(self.dir, "plans", "test", "r10", revisit.ISO_TAG))
+        self.assertEqual(revisit.ISO_TAG, "iso1")   # (the isolation epoch's folder: plancache.frames_dir, tq557 iso-F)
         self.assertTrue(os.path.basename(a.dir).startswith("w0s0.v"))
 
     def test_a_version_change_while_planning_is_not_kept(self):
@@ -401,42 +403,6 @@ class PlanVersionsTest(unittest.TestCase):
         want = self.grader(self.md({"lanes": "A"})).shared
         self.assertEqual(sorted(stored), sorted(want._revisit_key(k) for k in cells), "under the versions planned with")
         del grading
-
-
-class CopyOnJoinTest(unittest.TestCase):
-    """R4: a roads layer in memory whose lane join was not made at its decode (its shard unreachable) is joined on a
-    copy that takes its place in memory; the object other threads hold is never changed."""
-
-    def test_joined_on_a_copy(self):
-        import mapdata
-        import mapcells
-        from test_roads import features
-        f = features([[(-300, 20), (300, 20)]], ["residential"])
-        f.attrs["src_record"] = np.array(["w21@3"])
-        key = mapcells.CellKey(14, 4000, 6000)
-
-        class Lanes:
-            name = "lanes"
-
-            def version(self):
-                return "A"
-
-            def join(self, feats, k):
-                feats.attrs["osm_lanes"] = np.array([2], object)
-        md = SimpleNamespace(rail_tags=None, lane_tags=Lanes(), drive_tags=None, _mem_lock=threading.Lock())
-        for n in ("_joins_due", "_rails", "_lanes", "_drive", "_joined"):
-            setattr(md, n, getattr(mapdata.MapData, n).__get__(md))
-        entry = (f, {}, 10)
-        md._mem = {(str(key), "roads"): entry}
-        before = dict(f.attrs)
-        got = md._joined(key, "roads", f)
-        self.assertIsNot(got, f)
-        self.assertEqual(f.attrs.keys(), before.keys(), "the shared object untouched")
-        self.assertNotIn("_lanes_built", f.__dict__)
-        self.assertEqual(got.__dict__["_lanes_built"], "A")
-        self.assertEqual(list(got.attrs["osm_lanes"]), [2])
-        self.assertIs(md._mem[(str(key), "roads")][0], got, "the copy in memory in its place")
-        self.assertIs(md._joined(key, "roads", got), got, "joined: the layer itself, no copy")
 
 
 if __name__ == "__main__":

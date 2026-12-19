@@ -176,10 +176,28 @@ def _walls(rings, lines=()):
     return roadwidth.Walls(np.concatenate(edges) if edges else np.empty((0, 4)))
 
 
+class _RingBounds:
+    """Reuse footprint bounds across the point and quad queries of one frontage tile."""
+
+    def __init__(self, rings):
+        self.rings = tuple(rings)
+        self.lo = np.array([r.min(axis=0) for r in self.rings]).reshape(-1, 2)
+        self.hi = np.array([r.max(axis=0) for r in self.rings]).reshape(-1, 2)
+        self.first = np.array([r[0] for r in self.rings]).reshape(-1, 2)
+
+    def near_points(self, points):
+        lo, hi = np.fmin.reduce(points, axis=0), np.fmax.reduce(points, axis=0)
+        rows = np.flatnonzero(np.all((self.lo <= hi) & (self.hi >= lo), axis=1))
+        return ((self.rings[i], self.lo[i], self.hi[i]) for i in rows)
+
+
 def _inside(points, rings):
     inside = np.zeros(len(points), bool)
-    for ring in rings:
-        lo, hi = ring.min(axis=0), ring.max(axis=0)
+    if not len(points):
+        return inside
+    candidates = (rings.near_points(points) if isinstance(rings, _RingBounds) else
+                  ((ring, ring.min(axis=0), ring.max(axis=0)) for ring in rings))
+    for ring, lo, hi in candidates:
         ii = np.flatnonzero(~inside & np.all((points >= lo) & (points <= hi), axis=1))
         if len(ii):
             inside[ii] = polygon.contains_points(ring, points[ii])
@@ -194,14 +212,22 @@ def _green_overlap(quads, rings, walls, lines=()):
     length = dnp.norm(delta, axis=1)
     directions = delta / np.maximum(length, 1e-9)[:, None]
     hit = walls.rays(start, directions, max(float(length.max()), .01))
-    overlap = ((hit <= length + .001) | _inside(start, rings)).reshape(quads.shape[:2]).any(axis=1)
+    overlap = (hit <= length + .001).reshape(quads.shape[:2]).any(axis=1)
+    if overlap.all():
+        return overlap
+    overlap |= _inside(start, rings).reshape(quads.shape[:2]).any(axis=1)
+    if overlap.all():
+        return overlap
+    first = rings.first if isinstance(rings, _RingBounds) else np.array([r[0] for r in rings]).reshape(-1, 2)
+    if len(lines):
+        first = np.concatenate((first, np.array([line[0] for line in lines])))
     lo, hi = quads.min(axis=1), quads.max(axis=1)
-    for ring in list(rings) + list(lines):
-        # With no crossing edges, only a polygon contained in the quad
-        # can have been missed. One vertex then suffices.
-        p = ring[0]
-        for i in np.flatnonzero(~overlap & np.all((p >= lo) & (p <= hi), axis=1)):
-            overlap[i] = polygon.contains_points(quads[i], p[None])[0]
+    # With no crossing edges, only an obstacle contained in the quad can have been missed.
+    # Its first vertex then suffices. Keep the same even-odd test, batched per quad.
+    for i in np.flatnonzero(~overlap):
+        near = np.all((first >= lo[i]) & (first <= hi[i]), axis=1)
+        if near.any():
+            overlap[i] = polygon.contains_points(quads[i], first[near]).any()
     return overlap
 
 
@@ -489,6 +515,8 @@ def chunks(frame, walks, buildings, lots, carriageways, drives, box, *, shops=()
     candidates.sort(key=lambda w: not w.get("mapped"))
     if extend and residential:
         candidates.extend(_road_edges(carriageways, box))
+    target_bounds = _RingBounds(targets + green)
+    retail_bounds = _RingBounds(retail)
     for walk in candidates:
         back, normal = _back_edge(walk, carriageways)
         if back is None:
@@ -497,17 +525,21 @@ def chunks(frame, walks, buildings, lots, carriageways, drives, box, *, shops=()
         if walk.get("road_edge"):
             limit = min(limit, 15.)
         dist = walls.rays(back, normal, limit)
-        free = ~_inside(back, targets + green)
+        free = ~_inside(back, target_bounds)
         valid = free & np.isfinite(dist) & (dist >= .18)
+        in_retail = None
         if walk.get("mapped"):
             # A mapped sidewalk's position must agree with the street edge.
             hard_dist = hard_walls.rays(back, normal, limit)
             road_edge = _street_edge_distance(back, carriageways)
-            valid &= _inside(back, retail) | np.isclose(hard_dist, dist, rtol=0., atol=.08) | (road_edge <= 3.2)
+            in_retail = _inside(back, retail_bounds)
+            valid &= in_retail | np.isclose(hard_dist, dist, rtol=0., atol=.08) | (road_edge <= 3.2)
         depth = np.where(valid, dist, np.nan)
         if photo is not None and extend and retail:
             photo_depth = photo.depths(back, normal)
-            observed = free & ~valid & (photo_depth >= 1.5) & _inside(back, retail)
+            if in_retail is None:
+                in_retail = _inside(back, retail_bounds)
+            observed = free & ~valid & (photo_depth >= 1.5) & in_retail
             depth[observed] = photo_depth[observed]
         if extend:
             depth = _connected_depths(back, depth)

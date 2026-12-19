@@ -486,4 +486,79 @@ do
   T.check(#drops==1 and drops[1][3]=='g:t'..key, 'geotile drop removes its rock population')
   roads.configureCliffs(nil)
 end
+
+-- Split railway meshes in geotiles (geoRenderOnly / onExact): any combination of railcol..railcol3 keeps rail..rail3
+-- render-only (colWant unset) and cooks as Collision Mesh; without any railcol*, rail..rail3 collide.
+do
+  local function geoRail(tag, cols)
+    roads.reset()
+    roads.setGeo(true)
+    car.x, car.y = A:geodeticToWorld(clat, clon, 0)
+    local d = { key = key, frame = { clat, clon }, h = tag,
+      rail = { shape = '/s/' .. tag .. '_rail.cdae', pos = { 0, 0, 0 }, pivot = 5 },
+      rail2 = { shape = '/s/' .. tag .. '_rail2.cdae', pos = { 0, 0, 0 }, pivot = 5 },
+      rail3 = { shape = '/s/' .. tag .. '_rail3.cdae', pos = { 0, 0, 0 }, pivot = 5 } }
+    for _, c in ipairs(cols) do d[c] = { shape = '/s/' .. tag .. '_' .. c .. '.cdae', pos = { 0, 0, 0 }, pivot = 5 } end
+    T.check(roads.onTile({ anchorId = 1, key = key, data = d, frame = { clat, clon }, h = tag }, 1, A),
+      tag .. ': geotile accepted')
+    local miss = (roads.ahead(car.x, car.y, 1, 0, 0)[1] or {}).miss or {}
+    run(1, A)
+    local k = {}
+    for _, o in ipairs(objsWith('/s/' .. tag .. '_')) do k[o.fields.shapeName] = o.fields.collisionType end
+    return k, miss
+  end
+  local k, miss = geoRail('rc123', { 'railcol', 'railcol2', 'railcol3' })
+  T.check(miss.railcol ~= nil and miss.railcol2 ~= nil and miss.railcol3 ~= nil
+    and not miss.rail and not miss.rail2 and not miss.rail3,
+    'geotile all three railcol chunks: colWant set on railcol..railcol3 only')
+  T.check(k['/s/rc123_railcol.cdae'] == 'Collision Mesh' and k['/s/rc123_railcol2.cdae'] == 'Collision Mesh'
+    and k['/s/rc123_railcol3.cdae'] == 'Collision Mesh' and k['/s/rc123_rail.cdae'] == 'None'
+    and k['/s/rc123_rail2.cdae'] == 'None' and k['/s/rc123_rail3.cdae'] == 'None',
+    'geotile all three railcol chunks: Collision Mesh on railcol..railcol3, drawn rail..rail3 render-only')
+  roads.onExact({ anchorId = 1, key = key, parts = { rail = '/s/rx123_rail.cdae', rail2 = '/s/rx123_rail2.cdae',
+    rail3 = '/s/rx123_rail3.cdae', railcol = '/s/rx123_railcol.cdae', railcol2 = '/s/rx123_railcol2.cdae',
+    railcol3 = '/s/rx123_railcol3.cdae' } }, 1)
+  run(1, A)
+  local kx = {}
+  for _, o in ipairs(objsWith('/s/rx123_')) do kx[o.fields.shapeName] = o.fields.collisionType end
+  T.check(kx['/s/rx123_railcol.cdae'] == 'Collision Mesh' and kx['/s/rx123_railcol2.cdae'] == 'Collision Mesh'
+    and kx['/s/rx123_railcol3.cdae'] == 'Collision Mesh' and kx['/s/rx123_rail.cdae'] == 'None'
+    and kx['/s/rx123_rail2.cdae'] == 'None' and kx['/s/rx123_rail3.cdae'] == 'None',
+    'onExact with all three railcol chunks preserves Collision Mesh and render-only rail..rail3')
+
+  k, miss = geoRail('rc2', { 'railcol2' })
+  T.check(miss.railcol2 ~= nil and not miss.rail and not miss.rail2 and not miss.rail3,
+    'geotile only railcol2: colWant set on railcol2 only')
+  T.check(k['/s/rc2_railcol2.cdae'] == 'Collision Mesh' and k['/s/rc2_rail.cdae'] == 'None'
+    and k['/s/rc2_rail2.cdae'] == 'None' and k['/s/rc2_rail3.cdae'] == 'None',
+    'geotile only railcol2: Collision Mesh on railcol2, drawn rail..rail3 render-only')
+  roads.onExact({ anchorId = 1, key = key, parts = { rail = '/s/rx2_rail.cdae', rail2 = '/s/rx2_rail2.cdae',
+    rail3 = '/s/rx2_rail3.cdae', railcol2 = '/s/rx2_railcol2.cdae' } }, 1)
+  run(1, A)
+  kx = {}
+  for _, o in ipairs(objsWith('/s/rx2_')) do kx[o.fields.shapeName] = o.fields.collisionType end
+  T.check(kx['/s/rx2_railcol2.cdae'] == 'Collision Mesh' and kx['/s/rx2_rail.cdae'] == 'None'
+    and kx['/s/rx2_rail2.cdae'] == 'None' and kx['/s/rx2_rail3.cdae'] == 'None',
+    'onExact with only railcol2 preserves Collision Mesh and render-only rail..rail3')
+
+  k, miss = geoRail('rc3', { 'railcol3' })
+  T.check(miss.railcol3 ~= nil and not miss.rail and not miss.rail2 and not miss.rail3,
+    'geotile only railcol3: colWant set on railcol3 only')
+  T.check(k['/s/rc3_railcol3.cdae'] == 'Collision Mesh' and k['/s/rc3_rail.cdae'] == 'None'
+    and k['/s/rc3_rail2.cdae'] == 'None' and k['/s/rc3_rail3.cdae'] == 'None',
+    'geotile only railcol3: Collision Mesh on railcol3, drawn rail..rail3 render-only')
+  roads.onExact({ anchorId = 1, key = key, parts = { rail3 = '/s/rx3_rail3.cdae', railcol3 = '/s/rx3_railcol3.cdae' } }, 1)
+  run(1, A)
+  kx = {}
+  for _, o in ipairs(objsWith('/s/rx3_')) do kx[o.fields.shapeName] = o.fields.collisionType end
+  T.check(kx['/s/rx3_railcol3.cdae'] == 'Collision Mesh' and kx['/s/rx3_rail3.cdae'] == 'None',
+    'onExact with only railcol3 preserves Collision Mesh and render-only rail3')
+
+  k, miss = geoRail('rc0', {})
+  T.check(miss.rail ~= nil and miss.rail2 ~= nil and miss.rail3 ~= nil,
+    'geotile without railcol*: colWant set on rail, rail2 and rail3')
+  T.check(k['/s/rc0_rail.cdae'] == 'Visible Mesh Final' and k['/s/rc0_rail2.cdae'] == 'Visible Mesh Final'
+    and k['/s/rc0_rail3.cdae'] == 'Visible Mesh Final', 'geotile without railcol*: rail, rail2 and rail3 collide')
+  roads.reset()
+end
 T.done('test_roadgeo')

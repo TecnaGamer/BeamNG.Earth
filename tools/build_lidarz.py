@@ -29,7 +29,6 @@ import json
 import multiprocessing
 import os
 import re
-import shutil
 import sys
 import time
 
@@ -72,7 +71,7 @@ def _worker(args):
     import mapcells
     import roadz
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     md = bw._s.md
     if bd.wait_weekly(md) is None:          # (the roads' lane tags: a player's server has them)
         return {"error": "the weekly datasets' manifests could not be had", "cells": []}
@@ -86,9 +85,12 @@ def _worker(args):
         key = mapcells.CellKey(z, x, y)
         row = {"cell": [z, x, y]}
         try:
-            parts, cands, names = rz.lidar_inputs(key)
+            f0 = lidarz.thread_faults()     # (before the inputs' read: a short read of them refuses the cell too)
+            inputs = parts, cands, names = rz.lidar_inputs(key)
             if not parts or not names:
                 continue                    # (nothing a player's server would read)
+            if lidarz.thread_faults() != f0:    # (keyed on a short read: neither a record made before nor a new one)
+                raise lidarz.Refused(f"cell {key}: its inputs were read short: no record")
             ikey = lidarz.item_key((z, x, y), lidarz.inputs_digest(key, parts, cands, names))
             path = record_path(cache, vk, (z, x, y), ikey)
             row.update(key=ikey, path=path, decks=len(parts), candidates=len(cands))
@@ -96,11 +98,19 @@ def _worker(args):
             if os.path.exists(path):
                 with open(path, "rb") as f:
                     old = f.read()
-            if old is not None and lidarz.record_ok(rz, old):
+            reuse = False
+            if old is not None:
+                fr = lidarz.thread_faults()
+                # (reused only on a clean replay: one that read the DEM short is not trusted, digest same or not)
+                reuse = lidarz.record_ok(rz, old) and lidarz.thread_faults() == fr
+            if reuse:
                 row["made"] = False         # (made before from the same inputs, and the DEM where it read it the same)
             else:
                 r0, b0 = rz.stats["requests"], rz.stats["bytes"]
-                got, rec, ikey2 = lidarz.record_for(rz, key)
+                # (measured along the inputs keyed above, not read again; lidarz.Refused when the measuring read
+                # something short: left out, no work record written. The inputs' read was checked clean above; the
+                # baseline is taken now, so a discarded replay's faults do not refuse a clean measure)
+                got, rec, ikey2 = lidarz.record_for(rz, key, inputs, since=lidarz.thread_faults())
                 if ikey2 != ikey:
                     raise RuntimeError("the cell's inputs changed during its build")
                 if not same_lines(got, lidarz.decode(rec)[0]):
@@ -108,7 +118,8 @@ def _worker(args):
                 decisions._write(path, rec)
                 row.update(made=True, requests=rz.stats["requests"] - r0, mb=round((rz.stats["bytes"] - b0) / 1e6, 2))
                 # (the cell's partial node reads: a cell built whole needs them no more, as RoadZ.lines removes them)
-                shutil.rmtree(os.path.join(rz.dir, "eptparts", str(key).replace("/", "_")), ignore_errors=True)
+                # (this epoch's only: a release before's interrupted measurement is kept, tq557 Codex r8 P2-1)
+                roadz.drop_ept_parts(rz.dir, key)
             with open(path, "rb") as f:
                 row.update(lidarz.record_info(f.read()))
         except Exception as ex:             # (left out: players read that cell's lidar themselves)
@@ -161,8 +172,12 @@ def build_place(a, name, box, seed):
         with open(c["path"], "rb") as f:
             rec = f.read()
         by_block.setdefault(decisions.block_of(c["cell"]), {})[c["key"]] = (rec, False)
-    sizes = bd.pack(by_block, a.out, vk, vkb, lidarz.lkey_doc(), seed,
-                    {"native": int(fast._ef.VERSION), "tool": TOOL}, store=lidarz.Store, npz=lambda k: False)
+    sizes = {}
+    if by_block:
+        sizes = bd.pack(by_block, a.out, vk, vkb, lidarz.lkey_doc(), seed,
+                        {"native": int(fast._ef.VERSION), "tool": TOOL}, store=lidarz.Store, npz=lambda k: False)
+    else:       # (pack() would sign the version's old blocks again under a fresh manifest: Codex tq557 r2 P2-F)
+        print(f"{name}: no usable record: not packed", flush=True)
     c1 = os.times()
     ok = [c for c in rows if not c.get("error")]
     st = {"place": name, "bbox": list(box), "cells": len(cells), "lkey": vk,
@@ -248,10 +263,20 @@ def main():
     fast.require(lidarz.NATIVE, "lidar road heights")
     seed = bd.read_seed(a.key)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     import cdn
     import netfetch
     if "BNGE_DEM_CDN" not in os.environ:    # (the DEM packs' release from the switch file, as a player's server)
-        os.environ["BNGE_DEM_CDN"] = cdn.dem_release(netfetch.Fetcher(), a.cache) or "off"
+        rel = cdn.dem_release(netfetch.Fetcher(), a.cache)
+        os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the spawned workers read it at their import of mtrelease)
+        # (this process imported mtrelease above, with no release yet: the same pin here, as earthd does, or this
+        # lkey (dem.source_cache_id) is not the workers' and no place is packed)
+        import mtrelease
+        mtrelease.MT_CDN_RELEASE = rel
     stats = []
     for name, s, w, n, e in places:
         st = build_place(a, re.sub(r"\s+", " ", name), (s, w, n, e), seed)

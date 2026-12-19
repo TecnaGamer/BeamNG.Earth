@@ -218,6 +218,59 @@ sky.onExtensionLoaded()
 check(sky.getMode() == 'real', 'reload without settings.get: the mode is kept')
 run(0.1)
 
+-- tq263 r263d P3: invariant 'the clouds' lastPos is either nil or a complete pair from one successful position read;
+-- it is written only after both coordinates were read'. A failed first read published an empty table, so every later
+-- frame threw on lastPos.x until the next mission start (and the rebase never shifted the weather map). Injected
+-- failures on getPosition, on x and on y, first read and with a pair already kept; the shift must come from the last
+-- good pair.
+do
+  local oldVeh, oldCL, oldP3, oldLog, oldEnabled = getPlayerVehicle, rawget(_G, 'CloudLayer'), rawget(_G, 'Point3F'),
+    log, sky.CLOUDS_ENABLED
+  sky.CLOUDS_ENABLED = false            -- (no CloudLayer object made: only the rebase shift is under test)
+  local warns, shifts, offKm = 0, {}, { x = 0, y = 0, z = 0 }
+  log = function(level, _, msg) if level == 'W' and tostring(msg):find('clouds:', 1, true) then warns = warns + 1 end end
+  rawset(_G, 'Point3F', function(x, y, z) return { x = x, y = y, z = z } end)
+  rawset(_G, 'CloudLayer', {
+    getWeatherOffsetKm = function() return offKm end,
+    setWeatherOffsetKm = function(v) shifts[#shifts + 1] = v; offKm = v end })
+  local pos, failOn = { x = 0, y = 0, z = 0 }, nil
+  local veh = { getPosition = function()
+    if failOn == 'getPosition' then error('injected getPosition failure') end
+    if failOn then
+      local bad = failOn
+      return setmetatable({}, { __index = function(_, k)
+        if k == bad then error('injected ' .. k .. ' read failure') end
+        return pos[k]
+      end })
+    end
+    return { x = pos.x, y = pos.y, z = pos.z }
+  end }
+  getPlayerVehicle = function() return veh end
+  local far = (sky.JUMP_M or 1000) * 3
+  for _, which in ipairs({ 'getPosition', 'x', 'y' }) do
+    -- 1. the first read fails: lastPos stays nil, so the next good frames work and a jump between them shifts
+    sky.onClientPostStartMission()
+    warns, shifts = 0, {}
+    failOn = which; sky.onUpdate(0.1); failOn = nil
+    check(warns == 1, 'clouds first read (' .. which .. '): the injected failure was hit (test setup)')
+    pos = { x = 0, y = 0, z = 0 }; sky.onUpdate(0.1)
+    pos = { x = far, y = 0, z = 0 }; sky.onUpdate(0.1)
+    check(warns == 1, 'clouds first read (' .. which .. '): no failure on the frames after it')
+    check(#shifts == 1 and shifts[1].x ~= 0, 'clouds first read (' .. which .. '): the rebase after it shifts the map')
+    -- 2. a pair kept, then a failed read: the kept pair stays whole, the next jump is measured from it
+    local want = { sky.shiftedOffsetKm(offKm, far, 0, far, far) }
+    failOn = which; pos = { x = far * 5, y = far * 7, z = 0 }; sky.onUpdate(0.1); failOn = nil
+    pos = { x = far, y = far, z = 0 }; sky.onUpdate(0.1)
+    check(warns == 2, 'clouds kept pair (' .. which .. '): only the injected frame failed')
+    local got = shifts[2]
+    check(#shifts == 2 and got and got.x == want[1] and got.y == want[2],
+      'clouds kept pair (' .. which .. '): the shift is from the last good position')
+  end
+  getPlayerVehicle, log, sky.CLOUDS_ENABLED = oldVeh, oldLog, oldEnabled
+  rawset(_G, 'CloudLayer', oldCL); rawset(_G, 'Point3F', oldP3)
+  sky.onClientPostStartMission()
+end
+
 -- other levels: never switched
 getCurrentLevelIdentifier = function() return 'west_coast_usa' end
 sky.onClientEndMission()

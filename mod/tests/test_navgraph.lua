@@ -724,4 +724,45 @@ do
   N.reset()
 end
 
+-- (tq549) the static signal booms hidden at the switchable heads (trees.suppress): the same answers as the string-keyed
+-- grid it replaced (a head's 4 m cell and the eight round it), signals only, no garbage a row (every signal row of a
+-- pass asks)
+do
+  T.check(type(N.signalSuppress) == 'function', 'signalSuppress: the heads\' hider is a function of the heads')
+  if type(N.signalSuppress) == 'function' then
+    local seed = 11
+    local function rnd() seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 end
+    local heads = {}
+    for i = 1, 80 do heads['h' .. i] = { x = (rnd() - 0.5) * 300, y = (rnd() - 0.5) * 300 } end
+    heads.edge = { x = -8, y = 4 }                  -- (on cell edges, negative)
+    local grid = {}
+    for _, h in pairs(heads) do grid[math.floor(h.x / 4) .. ',' .. math.floor(h.y / 4)] = true end
+    local function old(g, x, y)
+      if g ~= 'signal' and g ~= 'signal_left' then return false end
+      local cx, cy = math.floor(x / 4), math.floor(y / 4)
+      for dx = -1, 1 do for dy = -1, 1 do if grid[(cx + dx) .. ',' .. (cy + dy)] then return true end end end
+      return false
+    end
+    local fn, groups = N.signalSuppress(heads)
+    local same, hid = true, 0
+    for i = 1, 20000 do
+      local g = (i % 3 == 0) and 'signal' or (i % 3 == 1) and 'signal_left' or 'deciduous'
+      local x, y = (rnd() - 0.5) * 320, (rnd() - 0.5) * 320
+      if i % 5 == 0 then x = math.floor(x / 4) * 4 end
+      if fn(g, x, y) ~= old(g, x, y) then same = false end
+      if fn(g, x, y) then hid = hid + 1 end
+    end
+    T.check(same and hid > 100, 'signalSuppress: the same answers as the string grid (' .. hid .. ' hidden of 20,000)')
+    T.check(type(groups) == 'table' and groups.signal and groups.signal_left and next(groups, next(groups, next(groups))) == nil
+      and not groups.deciduous, 'signalSuppress: its groups are signal and signal_left only')
+    collectgarbage('collect')
+    collectgarbage('stop')
+    local kb = collectgarbage('count')
+    for i = 1, 20000 do fn('signal', (i % 300) - 150.5, (i % 170) - 85.25) end
+    kb = collectgarbage('count') - kb
+    collectgarbage('restart')
+    T.check(kb < 16, ('signalSuppress: 20,000 signal rows checked, %.1f KB of garbage'):format(kb))
+  end
+end
+
 T.done('test_navgraph')
