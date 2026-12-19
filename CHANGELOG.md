@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- In the United States, junction signs now honor OpenStreetMap's mapped stop and give-way signs, so each sign stands on the approach the map marks. A stop mapped on a junction signs every arm that comes in (an all-way stop), and a mapped sign no longer lands on the short link between the two carriageways of a divided road. Where the map marks no sign, the usual road-class rule stands as before.
+
+### Fixed
+- Two stop signs no longer stand one behind another where a side street meets a divided main road (GitHub #1756).
+
 ## 1.11.5 beta (2026-12-19)
 
 **TLDR: which file do I need?**
@@ -16,9 +24,6 @@ Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the
 level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
 Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.5-beta).
 
-### Added
-- In the United States, junction signs now honor OpenStreetMap's mapped stop and give-way signs, so each sign stands on the approach the map marks. A stop mapped on a junction signs every arm that comes in (an all-way stop), and a mapped sign no longer lands on the short link between the two carriageways of a divided road. Where the map marks no sign, the usual road-class rule stands as before.
-
 ### Changed
 - The game should no longer use the shared road decision archive for anything you drive on: road plans and road facts should now be made on your computer. The archive itself stays switched on in the download settings, but this release takes nothing from it (a teleport may still download some archive data that then goes unused), so the only changes you should notice are the one-time re-plan and the BeamMP sharing restart below; not yet checked on a full first visit in a game.
 - Places you have visited before should be planned once more after this update (a one-time slower first visit to each place; in the US this may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate), because releases since 1.11.4 beta may have kept road plans, terrain and lidar road heights made with the shared road decision archive's answers. Everything saved before this release is ignored rather than deleted (a partly downloaded lidar measurement from an earlier release is left in place too) and should simply age out. Not yet checked on a full revisit in a game.
@@ -29,9 +34,6 @@ Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the 
 - The first visit to each place after updating should be slower than usual, once (see the re-plan entry above): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
-
-### Fixed
-- Two stop signs no longer stand one behind another where a side street meets a divided main road (GitHub #1756).
 
 ## 1.11.4 beta (2026-12-16)
 

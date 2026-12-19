@@ -1214,7 +1214,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     (furniture.priority_controls) appended as (junction node, its arms), for _priority_way. mapped_yields: the
     junctions a mapped US give-way node signs, appended as (junction node, its arms, the giving-way arms), for
     _mapped_give_way (their approach edges come in below the junction's other arms; no stop controller). The road
-    tiles' short-link guard (furniture._stop_link_check, PR #1756) is passed to furniture.junction_controls, so a
+    tiles' short-link guard (furniture._stop_link_check, GitHub #1756) is passed to furniture.junction_controls, so a
     mapped or class sign the props leave off a short link is left out of the AI's controllers too; a separate
     SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector under 15 m away."""
     import furniture

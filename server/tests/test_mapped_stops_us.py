@@ -740,8 +740,8 @@ class RoundaboutMappedStopTest(unittest.TestCase):
 class MappedPriorityReachTest(unittest.TestCase):
     """mapped_priority_arms cuts its rows to a box round the junctions (its speed fix) without changing the answer: a
     node far from the junction leaves the result alone, and a node at the outer edge of an arm's reach still counts.
-    The east arm of CROSS is 100 m, so an approach reaches MAPPED_ARM_M (30 m) along it and half its width + 1 m
-    (7 / 2 + 1 = 4.5 m) beside it."""
+    The east arm of CROSS is 100 m, so an approach reaches MAPPED_ARM_M (30 m) along it and, beside it, the smaller
+    of half its width + 1 m (7 / 2 + 1 = 4.5 m) and MAPPED_SIDE_M (4 m)."""
 
     def _result(self, nodes):
         _rl, arms, pri = _rule_scene(CROSS, nodes)
@@ -755,11 +755,11 @@ class MappedPriorityReachTest(unittest.TestCase):
                                  "MAPPED_ARM_M along the arm is the edge of the reach")
 
     def test_a_node_at_the_side_of_the_reach_still_counts(self):
-        for side, want in ((4.4, True), (4.6, False)):
+        for side, want in ((3.9, True), (4.1, False)):
             with self.subTest(side=side):
                 _arms, got = self._result([dict(enu=(10.0, side), tags={"highway": "stop"})])
                 self.assertEqual(got, [("e", furniture.G_STOP)] if want else [],
-                                 "half the arm's width + 1 m beside it is the edge of the reach")
+                                 "the smaller of half the arm's width + 1 m and MAPPED_SIDE_M is the edge of the reach")
 
     def test_far_nodes_do_not_change_the_result(self):
         _arms, base = self._result([dict(enu=(0.0, 0.0), tags={"highway": "stop", "stop": "minor"})])
@@ -769,6 +769,34 @@ class MappedPriorityReachTest(unittest.TestCase):
                                [400.0, 400.0, 0.0, 0.0, 0.0], [-300.0, 250.0, 1.0, 0.0, 0.0]]])
         got = [(a[0], w) for a, w in furniture.mapped_priority_arms(arms, far, "US")]
         self.assertEqual(got, base, "nodes far from the junction leave the answer unchanged")
+
+
+class MappedWideArmSideTest(unittest.TestCase):
+    """A mapped stop 6.5 m to the side of a 16 m wide motorway arm is the side street's, not the motorway's: half
+    the freeway's width + 1 m (16 / 2 + 1 = 9 m) is capped at MAPPED_SIDE_M (4 m), so the node stands no sign and no
+    AI stop. The motorway is neither a major nor a minor class here, so the class rule stands nothing and the mapped
+    node is the only possible source of a sign."""
+
+    # a 16 m motorway (east) meeting two residential side streets (north and west) at the frame origin
+    WIDE = (dict(fid="mw", cls="motorway", u=(1.0, 0.0), start=False, width=16.0),
+            dict(fid="n", cls="residential", u=(0.0, 1.0), start=True),
+            dict(fid="w", cls="residential", u=(-1.0, 0.0), start=True))
+
+    def test_a_stop_65_m_off_a_wide_motorway_arm_gives_no_sign_or_ai_stop(self):
+        _rl, arms, pri = _rule_scene(self.WIDE, [dict(enu=(10.0, 6.5), tags={"highway": "stop"})])
+        self.assertEqual([(a[0], w) for a, w in furniture.mapped_priority_arms(arms, pri, "US")], [],
+                         "6.5 m to the side of a 16 m arm is past MAPPED_SIDE_M: no mapped sign")
+        got = [(a[0], w) for a, w in furniture.junction_controls(arms, 0, signals=np.zeros((0, 2)), country="US",
+                                                                 priority=pri)]
+        self.assertEqual(got, [], "the motorway arm gets no sign from the side street's mapped stop")
+        nav = [(a[0], a[1], a[2], a[3], not a[4], a[5]) for a in arms]
+        nodes, approaches = {"cJ": [0.0, 0.0, 0.0, 4]}, {}
+        for i, a in enumerate(nav):
+            nb = "n%d" % i
+            nodes[nb] = [float(a[3][0] + a[2][0] * 40.0), float(a[3][1] + a[2][1] * 40.0), 0.0, 2]
+            approaches[("cJ", a[0], bool(a[4]))] = (nb, True)
+        out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=np.zeros((0, 2)), country="US", priority=pri)
+        self.assertEqual(out, [], "the AI stands no stop for the side street's mapped stop on the motorway arm")
 
 
 if __name__ == "__main__":

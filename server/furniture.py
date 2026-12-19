@@ -430,6 +430,7 @@ def _is_signalled(arms, signals=None):
 
 
 MAPPED_ARM_M = 30.0         # m from its junction a mapped give-way or stop node is that junction's, and within half the arm
+MAPPED_SIDE_M = 4.0         # m beside an arm a mapped node may stand and still be that arm's (a freeway's width does not reach a side street's sign)
 MAPPED_JUNCTION_M = 1.0     # m from the junction a lone mapped node there is the junction's own, not one arm's
 
 
@@ -450,13 +451,14 @@ def _mapped_along(a, p):
     """m the mapped node p is along arm a from its junction and beside it, or None: is p on this arm's approach?
 
     The same box _mapped_priority reads: along > 0 and within MAPPED_ARM_M (or half a short arm's length), and no
-    farther than half the arm's width + 1 m beside it."""
+    farther than half the arm's width + 1 m beside it, capped at MAPPED_SIDE_M: a node 6.5 m off a 16 m freeway's
+    centre is a side street's, not the freeway's."""
     v = np.asarray(p, np.float64)[:2] - np.asarray(a[3][:2], np.float64)
     along = float(dnp.matmul(v, a[2]))
     reach = min(MAPPED_ARM_M, a[5] / 2) if len(a) > 5 else MAPPED_ARM_M
     if along <= 0.0 or along > reach:
         return None
-    if abs(v[0] * a[2][1] - v[1] * a[2][0]) > a[1].width / 2 + 1.0:
+    if abs(v[0] * a[2][1] - v[1] * a[2][0]) > min(a[1].width / 2 + 1.0, MAPPED_SIDE_M):
         return None
     return along
 
@@ -672,8 +674,9 @@ def _stop_link_check(junctions):
     three or more arms carrying a higher-ranked MAJOR road? Then the minor road meets the major one again a few metres
     on (a divided road's two carriageways at a split junction) and this arm's stop belongs at that junction: no second
     sign a car meets behind the first (GitHub #1756). A driveway, a two-arm class change, or a road of the same or a
-    lower rank or of a minor class at the far end is not the main road again, so the arm keeps its only sign. The AI's
-    navgraph._signals rule is its own and broader: props and AI can still differ at a driveway."""
+    lower rank or of a minor class at the far end is not the main road again, so the arm keeps its only sign. The signs
+    and the AI share this check (navgraph._signals passes it to junction_controls); the AI also skips approaches that
+    come from another connector under SHORT_APPROACH_M, so props and AI can still differ at a driveway."""
     where = _junction_by_road(junctions)
     def short_link(a):
         other = where.get((a[0], not a[4]))
