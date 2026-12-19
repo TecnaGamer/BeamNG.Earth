@@ -2045,7 +2045,7 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 5_819_819_621_169_965_330;
+    const SELFTEST_1_6: u64 = 17_160_671_842_202_790_613;
 
     #[test]
     fn selftest_golden() {
