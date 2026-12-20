@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- India: roads follow the Indian Roads Congress codes instead of the European and US fallbacks (`server/indiaroads.py`, on by default; `BNE_IN_ROADS=off` restores the stock rules). Markings by IRC:35-2015: white 3 m + 6 m centre and lane lines, 100 mm in open country and 150 mm in town, 150 mm edge lines (200 mm on expressways), no centre line under 5.5 m, and a yellow double centre line on undivided roads of four lanes or more. Roads the map gives no width get IRC:73's carriageways (7.0 m two-lane highways, 5.5 m district roads, 3.75 m village and residential roads), and town residential, unclassified and living streets IRC:86's narrower local-street widths (5.5 m; 4.0-4.5 m one-way and on living streets) instead of Europe's 8-10 m. Residential, unclassified, living and service streets no longer get a raised footpath unless OpenStreetMap maps one; where a footpath is drawn it is 1.8 m (IRC:103). Speed humps are 10 cm high (IRC:99). Road facts are rebuilt once (format 36).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
