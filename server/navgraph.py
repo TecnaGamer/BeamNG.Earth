@@ -515,6 +515,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     placement = roads.placement_context(feats_list, urban_fn, widths, left_hand)    # (as the road tiles draw them)
     prop_arms = {}          # connector name -> [(fid, spec, unit vector away, point, end, length)] (the props' view)
     road_marks = {}         # fid -> [(node name, x, y)] along the road, start to end
+    service_fids = set()    # service/driveway roads: interior points of the road they touch, not real junctions
     pieces = {}             # fid -> [ground part (k, 2)]: the road tiles' roads (designs._arm_line: an arm's own road)
     ring_cands = []         # the roads the road tiles draw (fid, spec, pts, None): roundabout rings (islands.ring_fids)
     approaches = {}         # (connector, fid, end) -> (graph node next to it, traffic comes in)
@@ -565,6 +566,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             # A distant copy can share the ID of a longer road through this window.
             seen.add(fid)
+            if spec.cls == "service":
+                service_fids.add(fid)
             if rspecs[i] is not None:
                 ring_cands.append((fid, rspecs[i], np.column_stack([p, np.zeros(len(p))]), None))
             seg = dnp.hypot(*np.diff(p, axis=0).T)
@@ -854,7 +857,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     yields, priorities = [], []
     signals = _signals(prop_arms, approaches, nodes, left_hand, set(ring), carriage, signals, country, priority,
                        decks=signal_decks, ground=signal_ground, de_ctx=de_ctx, pieces=pieces, yields=yields,
-                       priorities=priorities, road_marks=road_marks,
+                       priorities=priorities, road_marks=road_marks, road_service=service_fids,
                        road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)])
     if yields:
         _give_way(edges, approaches, yields)
@@ -1171,7 +1174,7 @@ def _priority_way(edges, approaches, priorities):
 
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
              decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, road_marks=None,
-             road_edges=()):
+             road_edges=(), road_service=()):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1197,6 +1200,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     bounds = (*xy.min(0), *xy.max(0)) if len(xy) else (0.0, 0.0, 0.0, 0.0)
     clearance = furniture.RoadClearance(lines, decks, bounds=bounds)
     road_marks = road_marks or {}
+    road_service = set(road_service or ())
     mark_xy = {}
     for ms in road_marks.values():
         for nm, x, y in ms:
@@ -1225,6 +1229,9 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             ex, ey = bx - ax, by - ay
             el = dnp.hypot(ex, ey)
             edge_arrays = (ef, ea, eb, ax, ay, bx, by, ra, rb, ow, ex, ey, el, el > 0.1)
+
+    def real_road_junction(nm, fid):
+        return any(f2 != fid and f2 not in road_service for f2 in edge_at.get(nm, ()))
 
     def nearest_edge(qx, qy, incx, incy):
         if edge_arrays is None:
@@ -1303,13 +1310,13 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                     far_idx = len(names) - 1 if m_step > 0 else 0
                     nb_idx = m_idx + m_step
                     if (nb_idx != far_idx and 0 < nb_idx < len(names) - 1 and names[nb_idx] == nb
-                            and not any(f2 != fid for f2 in edge_at.get(nb, ()))):
+                            and not real_road_junction(nb, fid)):
                         prev = None
                         k = nb_idx
                         while (k <= far_idx) if m_step > 0 else (k >= far_idx):
                             nm = names[k]
                             if str(nm).startswith("c") and (
-                                    k == far_idx or any(f2 != fid for f2 in edge_at.get(nm, ()))):
+                                    k == far_idx or real_road_junction(nm, fid)):
                                 prev = nm
                                 break
                             k += m_step

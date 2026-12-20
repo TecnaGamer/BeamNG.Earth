@@ -677,6 +677,36 @@ class SignalsTest(unittest.TestCase):
                     if dist == 5.0:
                         self.assertGreater(qdist, cdist, "crosswalk 5 m out: stop line stays before it")
 
+    def _interior_with_service(self, join_at, cls="service"):
+        y = -8.0 if join_at == "CROSS" else -11.0
+        roads = [
+            dict(fid="id000", cls="residential", pts=[(-60.0, 0.0), (0.0, 0.0)],
+                 cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id001", cls="residential", pts=[(0.0, 0.0), (60.0, 0.0)],
+                 cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
+                 cons=[("SFAR", "start"), ("PREV", 49.0 / 60.0), ("CROSS", 52.0 / 60.0), ("J", "end")]),
+            dict(fid="id003", cls=cls, pts=[(30.0, y), (0.0, y)],
+                 cons=[("SVFAR", "start"), (join_at, "end")]),
+        ]
+        return _fixture_graph(roads, country="US")
+
+    def test_service_driveway_connector_is_looked_past_as_interior(self):
+        """A service road (driveway/alley) touching the approach road is an interior connector, not a real
+        junction: the stop is emitted both when it touches the near connector and when it touches an earlier
+        connector under 15 m from cJ; a residential road in either place still keeps the skip."""
+        for join_at in ("CROSS", "PREV"):
+            with self.subTest(join_at=join_at, road="service"):
+                g = self._interior_with_service(join_at, "service")
+                got = [s for s in g["signals"] if s["j"] == "cJ"]
+                self.assertEqual(len(got), 1, "service driveway is looked past as an interior point")
+                self.assertEqual(got[0]["kind"], "stop")
+                self.assertEqual(len(got[0]["app"]), 1)
+            with self.subTest(join_at=join_at, road="residential"):
+                g = self._interior_with_service(join_at, "residential")
+                self.assertEqual([s for s in g["signals"] if s["j"] == "cJ"], [],
+                                 "a real road junction keeps the short-approach skip")
+
     def test_short_link_between_two_real_junctions_still_skips(self):
         roads = [
             dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)],
