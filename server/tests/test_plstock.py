@@ -53,7 +53,7 @@ class PolishDefaults(unittest.TestCase):
             path.parent.mkdir(parents=True)
             builds = []
 
-            def build(*args):
+            def build(*args, route_snapshot=None):
                 near = plstock.Nearby([], templates=args[-1])
                 stock, mesh = plstock.split(signs, table, [code], near, (0., 0.))
                 builds.append("stock" if len(stock) else mesh[3][0])
