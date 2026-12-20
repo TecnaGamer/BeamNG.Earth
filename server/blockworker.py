@@ -1713,18 +1713,14 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
 
 
 def _md_versions(buildings=False):
-    """The map data's versions (revisit keys); buildings: with the OSM building years' and colours' identities too (the
-    tiles that draw buildings: osmyears.identity, osmcolours.identity, MapData.versions(buildings=True))."""
+    """The map data's versions (revisit keys); buildings: with the building datasets' identities too (the tiles that
+    draw buildings), exactly MapData.versions(buildings=True). One source for the key: a copy of its entries here had
+    the road processes' geotile key and earthd.Server.geo_content_key part as soon as one side named a dataset the
+    other did not (test_regional_geotiles, the review of PR #1577, 2026-12-19)."""
     md = getattr(_st(), "md", None)     # (the server's own process too: _square_disk)
     if md is None:
         return None
-    if not buildings:
-        return md.versions()
-    import lod2roofs
-    import osmcolours
-    import osmyears
-    return dict(md.versions(), osmyears=osmyears.identity(md), osmcolours=osmcolours.identity(md),
-                lod2=lod2roofs.identity(md))     # (the measured roofs' shard revisions and builds, MapData.versions)
+    return md.versions(buildings=True) if buildings else md.versions()
 
 
 def _nyc_key(frame, box, cache_dir=None):

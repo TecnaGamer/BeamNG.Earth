@@ -35,6 +35,13 @@ BASE = "https://years.test/osmyears"
 LAT0, LON0 = 40.7484, -73.9857
 
 
+def _plain_versions(md):
+    """A stand-in for md.versions: {"pipeline": 1}, and with buildings=True the real MapData.versions over it
+    (blockworker._md_versions asks the map data itself for the building tiles' key)."""
+    import mapdata
+    return lambda buildings=False: mapdata.MapData.versions(md, buildings=True) if buildings else {"pipeline": 1}
+
+
 class FakeFetcher:
     """Range reads of in-memory files by URL (whole files without a Range), one ETag; fail: raised for every get."""
 
@@ -492,13 +499,13 @@ class BuildAndReadTest(unittest.TestCase):
         import blockworker
         with mock.patch.object(osmyears, "BASE", BASE):
             md = self.pinned()
-            md.versions = lambda: {"pipeline": 1}
+            md.versions = _plain_versions(md)
             with mock.patch.object(blockworker, "_s", SimpleNamespace(md=md)):
                 self.assertEqual(blockworker._md_versions(), {"pipeline": 1})
                 self.assertEqual(blockworker._md_versions(True), {"pipeline": 1, "osmyears": self.man["built"],
                                                                   "osmcolours": "none", "lod2": "off"})
             off = self.md(FakeFetcher({}))
-            off.versions = lambda: {"pipeline": 1}
+            off.versions = _plain_versions(off)
             with mock.patch.object(osmyears, "ON", False), mock.patch.object(blockworker, "_s", SimpleNamespace(md=off)):
                 self.assertEqual(blockworker._md_versions(True), {"pipeline": 1, "osmyears": "off",
                                                                   "osmcolours": "none", "lod2": "off"})

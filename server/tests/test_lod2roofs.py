@@ -390,8 +390,9 @@ class RevisionTest(Base):
         from unittest import mock
         import blockworker
         import mapdata
-        md = SimpleNamespace(lod2_roofs=lr.Source(None, None), fetcher=None, cache_dir=None,
-                             versions=lambda: {"pipeline": 1})
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, None), fetcher=None, cache_dir=None)
+        md.versions = lambda buildings=False: (mapdata.MapData.versions(md, buildings=True) if buildings
+                                               else {"pipeline": 1})
         with mock.patch.object(blockworker, "_s", SimpleNamespace(md=md)):
             self.assertNotIn("lod2", blockworker._md_versions())
             self.assertEqual(blockworker._md_versions(True)["lod2"], lr.identity(md))
