@@ -1223,7 +1223,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             rb = np.array([nodes[x][3] for x in eb], np.float64)
             ow = np.array(ew, np.int8)
             ex, ey = bx - ax, by - ay
-            el = np.hypot(ex, ey)
+            el = dnp.hypot(ex, ey)
             edge_arrays = (ef, ea, eb, ax, ay, bx, by, ra, rb, ow, ex, ey, el, el > 0.1)
 
     def nearest_edge(qx, qy, incx, incy):
@@ -1244,7 +1244,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         l2 = dx * dx + dy * dy
         t = np.clip(((qx - sx) * dx + (qy - sy) * dy) / np.maximum(l2, 1e-12), 0.0, 1.0)
         px, py = sx + t * dx, sy + t * dy
-        d = np.hypot(qx - px, qy - py)
+        d = dnp.hypot(qx - px, qy - py)
         ok = ok & (d < np.maximum(8.0, rs + t * (rt - rs)))
         if not ok.any():
             return None
