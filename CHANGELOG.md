@@ -2,15 +2,7 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
-## Unreleased
-
-### Added
-- In the United States, junction signs now honor OpenStreetMap's mapped stop and give-way signs, so each sign stands on the approach the map marks. A stop mapped on a junction signs every arm that comes in (an all-way stop), and a mapped sign no longer lands on the short link between the two carriageways of a divided road. Where the map marks no sign, the usual road-class rule stands as before.
-
-### Fixed
-- Two stop signs no longer stand one behind another where a side street meets a divided main road (GitHub #1756).
-
-## 1.11.5 beta (2026-12-19)
+## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**
 
@@ -23,6 +15,8 @@ What changed in each release of BeamNG.Earth, newest first.
 Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
 level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
 Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.5-beta).
+
+Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and tools/compat_check.py passed all 21 of its checks; driving has not been tested there yet. 0.40.6 was last driven and tested with 1.11.4 (0.40.6.0.312033) and was not run again for this release.
 
 ### Changed
 - The game should no longer use the shared road decision archive for anything you drive on: road plans and road facts should now be made on your computer. The archive itself stays switched on in the download settings, but this release takes nothing from it (a teleport may still download some archive data that then goes unused), so the only changes you should notice are the one-time re-plan and the BeamMP sharing restart below; not yet checked on a full first visit in a game.
