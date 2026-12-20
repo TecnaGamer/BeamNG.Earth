@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- In the United States, traffic should now stop at many stop signs it used to drive past. A crosswalk, sidewalk, path or driveway just before the junction was taken for another junction, so cars got no stop there. Signs on short links in the middle of divided roads are still ignored.
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**
