@@ -76,6 +76,10 @@ class GeoContentPublication(unittest.TestCase):
             assert plmapillary.snapshot(cell, cache_dir, fetcher) == ()
             return key
 
+        def tile_parts(*args, **kwargs):
+            self.assertFalse(revisit.scope_short(), "the geometry build starts with its own clean scope")
+            return SimpleNamespace(fuel_pads=[])
+
         def write(private, vfs_dir, tile, parts):
             Path(private, names["inputs"]).write_bytes(b"inputs")
             Path(private, names["json"]).write_bytes(b"{}")
@@ -84,7 +88,7 @@ class GeoContentPublication(unittest.TestCase):
         with patch.object(bw, "_s", SimpleNamespace(cache_dir=cache_dir)), \
              patch.object(bw, "_geo_content_key", side_effect=content_key), \
              patch.object(bw, "_frame_grader", return_value=None), \
-             patch.object(bw, "_tile_parts", return_value=SimpleNamespace(fuel_pads=[])) as build, \
+             patch.object(bw, "_tile_parts", side_effect=tile_parts) as build, \
              patch.object(bw, "_write_geo_content", side_effect=write), \
              patch.object(revisit, "ON", True), patch.object(plmapillary, "token", return_value="test"), \
              plmapillary.build_inputs():
@@ -99,4 +103,6 @@ class GeoContentPublication(unittest.TestCase):
             # A previous complete generation can have identical rows. Reusing its bytes must still request a retry.
             revisit.store(cache_dir, "roadsg", key, {names["json"]: b"{}", names["inputs"]: b"inputs"}, {"info": {}})
             assert bw._geo_content(*args)[2]["complete"] is False
+            with patch.object(bw, "_geo_content_key", return_value=key):
+                self.assertIsNot(bw._geo_content(*args)[2].get("complete"), False)
             build.assert_called_once()

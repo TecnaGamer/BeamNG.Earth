@@ -3036,8 +3036,8 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     tile = geotiles.geobox(gx, gy)
     names = geo_names(tile.key)
     import tempfile
-    # Resolving the key can read a fall-back Mapillary snapshot, including from an enclosing build_inputs scope.
-    with ExitStack() as cleanup, revisit.scope() as f0:
+    # Publication must count both a Mapillary fallback while resolving the key and any faults in the build.
+    with ExitStack() as cleanup, revisit.scope() as content:
         k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                              pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions,
                              towns_on=towns_on, wear=wear, rsigns=rsigns)
@@ -3059,31 +3059,32 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                     data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
                 _write_bytes(os.path.join(out_dir, name), data)
             _geo_stats["content_hits"] += 1
-            if f0.n or f0.lidar:
+            if content.n or content.lidar:
                 info["complete"] = False
             return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), info,
                     [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
         # A sibling keeps custom model caches and material roots at their ordinary locations.
         private = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=".roadsg-", dir=os.path.dirname(os.path.abspath(out_dir))))
         _stages, mark = _stage_clock()
-        g = _frame_grader(tile.frame)
-        walks_raw = []
-        P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                        country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
-                        pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
-                        vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear, rsigns=rsigns)
-        P.walks_raw = walks_raw
-        # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
-        P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - getattr(P, "picnic_faults", 0))
-                                                                     or f0.lidar)
-        P.surface_until = f0.until
-        path, n, info = _write_geo_content(private, vfs_dir, tile, P)
+        with revisit.scope():    # scope_short() inside the build sees only its own reads.
+            g = _frame_grader(tile.frame)
+            walks_raw = []
+            P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                            country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
+                            pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
+                            vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear, rsigns=rsigns)
+            P.walks_raw = walks_raw
+            # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
+            P.surface_short = getattr(P, "surface_short", False) or bool(
+                (content.n - getattr(P, "picnic_faults", 0)) or content.lidar)
+            P.surface_until = content.until
+            path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
         mark("write")
         _geo_stats["content_built"] += 1
-        keep, until = f0.kept_until()      # (keep: nothing it read failed or was missing; until: an answer it read expires)
+        keep, until = content.kept_until()
         if revisit.ON and not keep and revisit.SITES:
-            log.info("revisit: road geotile %s not kept: %s", tile.key, f0.why_not())
+            log.info("revisit: road geotile %s not kept: %s", tile.key, content.why_not())
         # Every file here belongs to this invocation, including referenced models and town faces.
         # Capture the inputs before publishing any session filename that another build can replace.
         from pathlib import Path
@@ -3119,11 +3120,11 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                 _write_bytes(os.path.join(out_dir, name), data)
         _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
         pf = getattr(P, "picnic_faults", 0)
-        if pf and f0.n == pf and not f0.lidar and not P.surface_short and info.get("complete") is not False:
-            # (short of its picnic cells alone, tq532 B: not kept (the fault is in f0), but whole for the scheduling:
+        if pf and content.n == pf and not content.lidar and not P.surface_short and info.get("complete") is not False:
+            # (short of its picnic cells alone, tq532 B: not kept, but whole for the scheduling:
             # no live rebuild for it, dev's; the late pool builds it again (LATE_TRIES) and keeps only a clean build)
             info["picnic_pending"] = pf
-        elif P.surface_short or f0.n or f0.lidar:
+        elif P.surface_short or content.n or content.lidar:
             info["complete"] = False
     return path, n, info, P.fuel_pads
 
