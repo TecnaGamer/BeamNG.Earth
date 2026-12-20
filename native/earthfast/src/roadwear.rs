@@ -946,8 +946,8 @@ fn road_puddles(ctx: &Ctx, out: &mut Out, r: usize, ln: &Line, a: &[f64], gutter
     let cls = (a[A_CLS] as i64).clamp(0, 7);
     let hw = a[A_HW];
     // The narrowest sag puddle is 0.8 m, which needs hw >= 1.0: under 2.0 m wide the clamp below had min 0.8 > max
-    // 0.8 * hw and panicked. Too narrow for puddles: none.
-    if !(hw >= 1.0) { return; }
+    // 0.8 * hw and panicked. Narrow roads keep their gutter and rut puddles but get no sag puddles.
+    if !(hw > 0.8) { return; }
     let lanes = (a[A_LANES].round() as i64).max(1);
     let drive = a[A_DRIVE].max(1.0).min(2.0 * hw);
     let doff = a[A_DOFF];
@@ -1000,7 +1000,8 @@ fn road_puddles(ctx: &Ctx, out: &mut Out, r: usize, ln: &Line, a: &[f64], gutter
     // sags: along the edges the crown drains to (a one-way road's cross-fall: its right edge; a two-way crown both),
     // bigger with the sag's depth; a deep one on a narrow road across its middle too
     let min_depth = if cls == CLS_MOTORWAY { SAG_MIN_MOTORWAY_M } else { SAG_MIN_M };
-    for (i, (s, depth)) in sags(ln, &win, min_depth).into_iter().enumerate() {
+    let sag_list = if hw < 1.0 { Vec::new() } else { sags(ln, &win, min_depth) };
+    for (i, (s, depth)) in sag_list.into_iter().enumerate() {
         let mut rng = Rng::new(seed, 0x3000 + i as u64 * 7 + (s / SAG_STEP_M) as u64);
         let along = (5.0 + 30.0 * depth).clamp(4.0, 12.0) * rng.range(0.8, 1.2);
         let across = (0.9 + 5.0 * depth).clamp(0.8, (0.8 * hw).min(2.6));
@@ -1365,11 +1366,25 @@ mod tests {
     #[test]
     fn puddles_skip_a_road_under_2_m_wide() {
         // hw = 0.915 (a 1.83 m paved road): the sag puddle's clamp had minimum 0.8 above maximum 0.8 * hw = 0.732,
-        // so f64::clamp panicked (the Philadelphia tiles). Too narrow for the smallest puddle: none.
+        // so f64::clamp panicked (the Philadelphia tiles). No sag puddles; gutter puddles stay.
         let mut a = attrs_row(0.915, 1.0, 4.0, 5110.0);
         a[A_COND] = 0.2;
         let out = puddles(&vee(400.0, 0.01), &a, [-10.0, -50.0, 410.0, 50.0], true);
-        assert!(out.attrs.is_empty() && out.off == vec![0], "no puddles under 2.0 m wide");
+        assert!(out.attrs.iter().all(|q| q[0] as i64 != K_PUDDLE_SAG), "no sag puddles under 2.0 m wide");
+        assert!(out.attrs.iter().any(|q| q[0] as i64 == K_PUDDLE_GUTTER), "gutter puddles stay");
+    }
+
+    #[test]
+    fn puddles_on_a_narrow_road_without_a_dip_match_dev() {
+        // hw = 0.915, a straight 1% slope, kerbed worn street with no sag: bit for bit the 28 gutter pieces the
+        // checked-in kernel's puddle_plan builds on dev for these inputs (FNV-1a digest 0xdf22964d4eb7feef).
+        let mut a = attrs_row(0.915, 1.0, 4.0, 5110.0);
+        a[A_COND] = 0.2;
+        let ln = Line::new(vec![0.0, 400.0], vec![0.0, 0.0], vec![0.0, 4.0]);
+        let out = puddles(&ln, &a, [-10.0, -50.0, 410.0, 50.0], true);
+        assert_eq!(out.attrs.len(), 28);
+        assert!(out.attrs.iter().all(|q| q[0] as i64 == K_PUDDLE_GUTTER));
+        assert_eq!(u64::from_str_radix("df22964d4eb7feef", 16).unwrap(), puddle_digest(&out));
     }
 
     #[test]

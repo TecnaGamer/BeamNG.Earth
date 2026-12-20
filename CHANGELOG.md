@@ -5,7 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Fixed
-- Building a road tile should no longer stop with an error on very narrow paved roads (1.6 to 2.0 m wide): they now get no puddles. Not yet checked in a game.
+- Building a road tile should no longer stop with an error on very narrow paved roads (1.6 to 2.0 m wide): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay. Not yet checked in a game.
 
 ## 1.11.5 beta (2026-12-20)
 
