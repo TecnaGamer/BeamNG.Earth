@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Japan: no parked cars along the curbs of streets any more, where on-street parking is rare and needs a permit. Mapped
+  car parks keep theirs.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
