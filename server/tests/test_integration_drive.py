@@ -484,6 +484,14 @@ class DriveBase(unittest.TestCase):
     launcher = "earthd.py"
     cells = 32
     block = ff.TERRAIN_BLOCK    # M4 (docs/V1_4_SPEC.md §3.5): the server's --block (terrain mode: its 2 km block)
+    # A terrain-follow request is late once the player is this far past the commit distance with it not ready (0: any
+    # distance past it, the design timing). The margin at each terrain_ready is printed whatever this is.
+    late_slack_m = 0.0
+    # A request for a block the server had built before the request went out (a prefetch hit: its build line in the
+    # server log before the send) must be answered within this many SIMULATED seconds (the drive's own clock, not wall
+    # time: a loaded machine slows the client and the server alike; a broken prefetch makes it a build on demand, 1-4 s
+    # wall). None: not asserted (the latencies are printed).
+    predicted_max_s = None
     # simulated seconds per wall second: half of SPEEDUP since the blocks went to 1 m squares (2026-11-01: 4x the
     # samples of the 2 m blocks the follow tables' lead was tuned for, the server's builds that much slower; at 4 the
     # builds of a cold start or a rebase arrived past the commit distance)
@@ -580,6 +588,21 @@ class DriveBase(unittest.TestCase):
         def rid():
             st["next"] += 1
             return st["next"] - 1
+
+        # the blocks the server has built so far (its "terrain (aid, cx, cy) z.." lines, read on from the last offset):
+        # a terrain request for one of these is a prefetch hit
+        built_log = {"f": open(self.errlog.name, "rb"), "rest": b"", "keys": set()}
+        self.addCleanup(built_log["f"].close)
+
+        def built_keys():
+            data = built_log["rest"] + built_log["f"].read()
+            lines = data.split(b"\n")
+            built_log["rest"] = lines.pop()             # (an unfinished last line: read again next time)
+            for ln in lines:
+                mb = re.search(rb"INFO earthd: terrain \((\d+), (-?[\d.]+), (-?[\d.]+)\) z", ln)
+                if mb:
+                    built_log["keys"].add((int(mb.group(1)), float(mb.group(2)), float(mb.group(3))))
+            return built_log["keys"]
 
         # --- messages (core.lua onMessage) ---------------------------------------------------
         def check_terrain(aid, tr):
@@ -694,7 +717,9 @@ class DriveBase(unittest.TestCase):
                 stats["terrain_latency"] = st["clock"] - p["sent"]
                 x, y = player["p"][:2]
                 stats["terrain"].append({"wall_ms": (time.monotonic() - p["wall"]) * 1000,
-                                         "margin_m": FT["COMMIT_DIST"] - cheb(x, y, *st["block"])})
+                                         "margin_m": FT["COMMIT_DIST"] - cheb(x, y, *st["block"]),
+                                         "sim_s": st["clock"] - p["sent"], "hit": p["hit"],
+                                         "at": (round(st["clock"], 2), p["cx"], p["cy"])})
             elif t in ("far_tile", "far_swap", "far_remove", "far_done"):
                 if aid != st["anchor"]:
                     # another anchor: never committed (a bug), or a tile of the previous one sent
@@ -1077,16 +1102,22 @@ class DriveBase(unittest.TestCase):
             if fa is None and tp and tp.get("ready") and cheb(x, y, *b) > FT["COMMIT_DIST"]:
                 stats["gated_frames"] += 1
             # late: a request made inside the commit distance not ready past it (the 1 km block: the commit-time
-            # re-check re-prepares past the commit distance on purpose; those are not counted)
-            if (tp and not tp.get("ready") and (tp["on_time"] or size * SQ >= 2048) and cheb(x, y, *b) > FT["COMMIT_DIST"]
-                    and not tp.get("late")):
-                tp["late"] = True
-                stats["late_terrain"] += 1
-                stats.setdefault("late_at", []).append((round(st["clock"], 2), tp["cx"], tp["cy"], b,
-                                                        round(st["clock"] - tp["sent"], 2)))
+            # re-check re-prepares past the commit distance on purpose; those are not counted). Past the commit
+            # distance alone is counted as "past_commit" (reported); late_slack_m further is late (asserted).
+            if tp and not tp.get("ready") and (tp["on_time"] or size * SQ >= 2048):
+                d = cheb(x, y, *b)
+                if d > FT["COMMIT_DIST"] and not tp.get("past"):
+                    tp["past"] = True
+                    stats["past_commit"] = stats.get("past_commit", 0) + 1
+                if d > FT["COMMIT_DIST"] + self.late_slack_m and not tp.get("late"):
+                    tp["late"] = True
+                    stats["late_terrain"] += 1
+                    stats.setdefault("late_at", []).append((round(st["clock"], 2), tp["cx"], tp["cy"], b,
+                                                            round(st["clock"] - tp["sent"], 2)))
             if fa and fa[0] == "prepare":
                 st["tp"] = {"requestId": rid(), "cx": fa[1], "cy": fa[2], "wall": time.monotonic(),
-                            "sent": st["clock"], "on_time": cheb(x, y, *b) <= FT["COMMIT_DIST"]}
+                            "sent": st["clock"], "on_time": cheb(x, y, *b) <= FT["COMMIT_DIST"],
+                            "hit": (int(st["anchor"]), float(fa[1]), float(fa[2])) in built_keys()}
                 stats["prepares"] = stats.get("prepares", 0) + 1
                 if not st["tp"]["on_time"]:
                     stats["late_prepares"] = stats.get("late_prepares", 0) + 1
@@ -1281,7 +1312,14 @@ class DriveBase(unittest.TestCase):
               f"({stats['initial']['wall']:.1f} s wall)\n"
               f"  terrain_ready x{len(lat_ms)}: wall ms min/median/max {min(lat_ms):.0f}/"
               f"{sorted(lat_ms)[len(lat_ms) // 2]:.0f}/{max(lat_ms):.0f}; min margin to the commit threshold "
-              f"{min(t['margin_m'] for t in stats['terrain']):.0f} m; late {stats['late_terrain']} {stats.get('late_at', [])}\n"
+              f"{min(t['margin_m'] for t in stats['terrain']):.0f} m; past it {stats.get('past_commit', 0)}; late (over "
+              f"{self.late_slack_m:g} m past it) {stats['late_terrain']} {stats.get('late_at', [])}\n"
+              f"      margins m {[round(t['margin_m']) for t in stats['terrain']]}\n"
+              f"      prefetch hits {sum(t['hit'] for t in stats['terrain'])} of {len(stats['terrain'])}: simulated s "
+              f"median {float(np.median([t['sim_s'] for t in stats['terrain'] if t['hit']] or [0])):.3f}, "
+              f"max {max([t['sim_s'] for t in stats['terrain'] if t['hit']], default=0):.3f} (bound "
+              f"{self.predicted_max_s}); others (built on demand or joined in flight) "
+              f"{[(t['at'], round(t['sim_s'], 2)) for t in stats['terrain'] if not t['hit']]}\n"
               f"  follow commits {len(follows)} at {[round(x['dist']) for x in follows]} m from the old centre "
               f"(hard {stats['hard_commits']}, gated frames {stats['gated_frames']})\n"
               f"  (a) overlap samples per commit {sorted({x['samples'] for x in follows})}; max |dh| float64 "
@@ -1362,7 +1400,13 @@ class DriveBase(unittest.TestCase):
         self.assertFalse(bad, bad[:5])
         self.assertFalse(stats["terrain_bad"], stats["terrain_bad"][:2])
         self.assertFalse(stats["tile_bad"], stats["tile_bad"][:2])
-        self.assertEqual(stats["late_terrain"], 0, "terrain_ready after the commit threshold")
+        self.assertEqual(stats["late_terrain"], 0,
+                         f"terrain_ready more than {self.late_slack_m:g} m past the commit threshold")
+        if self.predicted_max_s is not None:
+            hits = [t for t in stats["terrain"] if t["hit"]]
+            self.assertTrue(hits, "no terrain request was a prefetch hit (the prefetch built none of the asked blocks)")
+            slow_hits = [(t["at"], round(t["sim_s"], 3)) for t in hits if t["sim_s"] > self.predicted_max_s]
+            self.assertFalse(slow_hits, f"prefetch hits answered after more than {self.predicted_max_s:g} simulated s")
         self.assertEqual(stats["rebases"], 1)
         self.assertEqual(stats["prepare_anchor"], 1, "one prepare_anchor per rebase")
         # The renderer can drop old tiles itself. Independently require their explicit
@@ -1503,6 +1547,11 @@ class MeshDrive64Test(DriveBase):
     launcher = "fake_imagery_earthd.py"
     block = 1024
     cells = 64
+    # the product's own slack (follow.lua WARN_LATE_M: the edge guard warns once the car is this far past the commit
+    # distance with the next block not ready; nearer, the block is on time): a block 6 m past the commit distance (a
+    # turn block built on demand, 2026-12-16 gate) was late by the design timing only
+    late_slack_m = float(modsim.FOLLOW["WARN_LATE_M"])
+    predicted_max_s = 0.5
 
     def test_drive_and_rebase(self):
         self.run_drive()

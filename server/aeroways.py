@@ -270,10 +270,10 @@ def _fillets(ways, runways):
     centreline (JOIN_TOL_M), and a way's vertex anywhere along it on a runway's (a taxiway mapped across the runway
     in one piece: the wedge between a shallow crossing and the runway edge, Brisbane's dirt triangles). One fillet for
     each direction the way leaves in (_fillet). ways, runways: [(xy (n, 2), half width)].
-    In the native module alone (earthfast 702's aero_fillets, aerofillets.rs; a quarter of an airport's cold cost was here,
+    In the native module alone (earthfast 705's aero_fillets, aerofillets.rs; a quarter of an airport's cold cost was here,
     the user, 2026-11-17). A line of one point is no line (_feats_pads never makes one)."""
     import fast
-    fast.require(702, "taxiway fillets (aero_fillets)")
+    fast.require(705, "taxiway fillets (aero_fillets)")
     native = fast._ef.aero_fillets
     ways = [(xy, h) for xy, h in ways if len(xy) >= 2]
     runways = [(xy, h) for xy, h in runways if len(xy) >= 2]

@@ -1,6 +1,8 @@
 """vegetation: tree tops from a canopy height model (one per crown, the tallest), never on buildings or roads,
 deterministic; tiles of items in the anchor frame."""
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -354,6 +356,102 @@ class RegionalTest(unittest.TestCase):
         self.assertEqual(self.g(veg.G_SHRUB, 1, 35.0, -116.0, 20, u=0.3), veg.G_CREOSOTE, "the Mojave")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 38.6, -109.5, 20, u=0.3), veg.G_DESERT_SHRUB, "Moab: cold desert")
 
+    def nz(self, group, lat, lon=175.0, lcls="tree", n=20000):
+        rng = np.random.default_rng(5)
+        return veg.nz_groups(np.full(n, group, np.uint8), np.full(n, lat), np.full(n, lon),
+                             np.full(n, veg.WC[lcls], np.uint8), rng.random(n), rng.random(n))
+
+    def test_new_zealand_trees(self):
+        """Northern conifers and oaks are not New Zealand's; tropical in the north only."""
+        for lat, want in ((-35.0, (0.65, 0.12, 0.15, 0.08)), (-39.5, (0.45, 0.35, 0.15, 0.05)),
+                          (-45.9, (0.05, 0.75, 0.20, 0.00))):
+            for g in (veg.G_DECIDUOUS, veg.G_CONIFER):
+                got = self.nz(g, lat)
+                for group, share in zip(veg.NZ_TREES, want):
+                    self.assertAlmostEqual(float(np.mean(got == group)), share, delta=0.02, msg=(lat, group))
+        self.assertFalse(np.any(self.nz(veg.G_DECIDUOUS, -43.6) == veg.G_NZ_PALM), "no palms by Christchurch")
+        for m in veg.NZ_MIX:
+            self.assertAlmostEqual(sum(m), 1.0)
+        for lat, share in ((-36.0, 0.10), (-45.5, 0.35)):
+            self.assertAlmostEqual(float(np.mean(self.nz(veg.G_CONIFER, lat, lcls="built") == veg.G_DECIDUOUS)), share,
+                                   delta=0.02, msg="towns keep some European trees")
+
+    def test_new_zealand_bushes_and_rocks(self):
+        north, south = self.nz(veg.G_SHRUB, -35.0), self.nz(veg.G_DESERT_SHRUB, -45.9)
+        self.assertTrue(np.all(north == veg.G_NZ_SHRUB_NORTH))
+        self.assertTrue(np.all(south == veg.G_NZ_SHRUB_SOUTH), "no desert bushes")
+
+    def test_nz_keeps_a_mapped_leaf_type(self):
+        n = 20000
+        u, town_u = np.random.default_rng(1).random(n), np.ones(n)
+        said = np.ones(n, bool)
+        for lcls in ("tree", "built"):
+            got = veg.nz_groups(np.full(n, veg.G_CONIFER, np.uint8), np.full(n, -36.0), np.full(n, 175.0),
+                                np.full(n, veg.WC[lcls]), u, np.zeros(n), said)
+            self.assertTrue(np.all(got == veg.G_NZ_PINE), "needle-leaved: a pine, in town too")
+        got = veg.nz_groups(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, -36.0), np.full(n, 175.0),
+                            np.full(n, veg.WC["tree"]), u, town_u, said)
+        self.assertEqual(set(got.tolist()), {veg.G_NZ_BROADLEAF, veg.G_NZ_EVERGREEN}, "broad-leaved: no pine, no palm")
+        self.assertAlmostEqual(float(np.mean(got == veg.G_NZ_BROADLEAF)), 0.65 / 0.77, delta=0.02)
+
+    def test_nz_palms_without_heights_leave_the_cell_short(self):
+        import revisit
+
+        class Dem:
+            def sample(self, lat, lon, zoom):
+                raise OSError("offline")
+        v = veg.Vegetation(None, None)
+        v.dem, v._tl.short = Dem(), False
+        n = 2000
+        u = np.random.default_rng(1).random(n)
+        with revisit.scope() as b:
+            v._nz(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, -36.0), np.full(n, 175.0),
+                  np.full(n, veg.WC["tree"]), u, np.ones(n))
+        self.assertTrue(v._tl.short)
+        self.assertFalse(b.complete)
+        self.assertTrue(np.all(self.nz(veg.G_DESERT_ROCK, -39.0) == veg.G_ROCK))
+        self.assertTrue(np.all(self.nz(veg.G_ROCK, -39.0) == veg.G_ROCK))
+
+    def test_new_zealand_only(self):
+        for lat, lon in ((-33.9, 151.2), (-42.9, 147.3), (39.3, -76.6)):
+            for g in (veg.G_DECIDUOUS, veg.G_SHRUB, veg.G_DESERT_SHRUB):
+                self.assertTrue(np.all(self.nz(g, lat, lon, n=100) == g), (lat, lon, g))
+
+    def test_new_zealand_box_holds_no_other_land(self):
+        """NZ_BOX (south of 34 S, 166-179 E) takes in no other island group: Hawaii is north of the equator, Chatham
+        and Pitt lie east of the antimeridian (generic, as in the buildings and surface), Norfolk and Lord Howe north
+        of 34 S, the subantarctic islands south of 47.6 S. Every group stays there; New Zealand's ends are inside."""
+        others = ((21.31, -157.86), (22.07, -159.5), (19.72, -155.08), (-43.95, -176.56), (-44.27, -176.2),
+                  (-29.03, 167.95), (-31.55, 159.08), (-18.14, 178.44), (-21.14, -175.2), (-22.27, 166.45),
+                  (-29.25, -177.9), (-54.5, 158.94), (-50.7, 166.1), (-49.68, 178.77), (-42.88, 147.33),
+                  (-33.87, 151.21), (-45.57, -72.07), (-54.8, -68.3), (-33.92, 18.42), (-37.0, -12.3))
+        every = np.arange(len(veg.GROUPS), dtype=np.uint8)
+        n = len(every)
+        for lat, lon in others:
+            for lcls in ("tree", "built", "shrub", "bare"):
+                got = veg.nz_groups(every, np.full(n, lat), np.full(n, lon), np.full(n, veg.WC[lcls], np.uint8),
+                                    np.linspace(0, 0.99, n), np.linspace(0.99, 0, n), np.ones(n, bool))
+                np.testing.assert_array_equal(got, every, err_msg=f"{lat}, {lon}, {lcls}")
+        for lat, lon in ((-34.43, 172.68), (-36.85, 174.76), (-38.66, 178.02), (-41.29, 174.78), (-43.53, 172.64),
+                         (-46.41, 168.35), (-46.9, 168.13)):
+            self.assertTrue(np.all(self.nz(veg.G_SHRUB, lat, lon, n=100) != veg.G_SHRUB), (lat, lon))
+
+    def test_new_zealand_palms_stay_low(self):
+        v = veg.Vegetation.__new__(veg.Vegetation)
+        v._tl = __import__("threading").local()
+
+        class Hills:
+            def sample(self, lat, lon, zoom):
+                return np.where(np.asarray(lon) > 175.0, 600.0, 20.0)
+        v.dem = Hills()
+        n = 4000
+        rng = np.random.default_rng(5)
+        lon = np.where(np.arange(n) % 2, 175.5, 174.5)
+        got = v._nz(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, -36.0), lon, np.full(n, veg.WC["tree"]),
+                    rng.random(n), rng.random(n))
+        self.assertFalse(np.any((got == veg.G_NZ_PALM) & (lon > 175.0)))
+        self.assertTrue(np.any((got == veg.G_NZ_PALM) & (lon < 175.0)))
+
     def test_beyond_north_america(self):
         """2026-10-15: Douglas firs in Punjab's fields; the Sahara's bushes were the East's."""
         self.assertLess(float(veg._conifer_share(30.9, 75.8)), 0.1, "Punjab: hardly any conifers")
@@ -445,8 +543,8 @@ class FlatTileTest(unittest.TestCase):
                 old = json.load(fh)
             with open(os.path.join(tmp, "veg_7_-1_2.flat.json")) as fh:
                 new = json.load(fh)
-        self.assertEqual(old, {"groups": veg.groups_list(), "items": rows})        # an older mod's: unchanged
-        self.assertEqual(new, {"groups": veg.groups_list(), "stride": veg.FLAT_STRIDE, "flat": rows[0] * 3})
+        self.assertEqual(old, {"groups": veg.tile_groups([1]), "items": rows})        # an older mod's: unchanged
+        self.assertEqual(new, {"groups": veg.tile_groups([1]), "stride": veg.FLAT_STRIDE, "flat": rows[0] * 3})
         self.assertEqual(veg.FLAT_STRIDE, len(rows[0]))
 
 
@@ -553,6 +651,94 @@ class CellKeyTest(unittest.TestCase):
         revisit._switches.clear()
         self.assertEqual(self.path(), base)
         self.assertIsNone(veg.Vegetation(None, self.tmp.name)._path(KEY.x, KEY.y), "no map data identity: not kept")
+
+    def test_archive_namespace_keys_the_cells(self):
+        """tq557 iso-A (b, Codex r4 P1-2): the revisit namespace (decision archive on: ("dec", n); off on a cache that
+        had it: ("decseen", n)) in the cells' identity: a cell an archive-on run kept is not read by an archive-off
+        run, nor the other way; namespace () the folder and its key the same as before (no "ns" in the identity)."""
+        from unittest import mock
+        import revisit
+        built = []
+
+        def veg_at(ns):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+
+            def build(x, y):
+                built.append(ns)
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            return v
+        paths = {}
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                v = veg_at(ns)
+                self.assertEqual("ns" in v._ident(), bool(ns))
+                paths[ns] = v._path(KEY.x, KEY.y)
+                v._load(KEY.x, KEY.y)
+                self.assertTrue(os.path.exists(paths[ns]), "kept in its namespace")
+        self.assertEqual(len(set(paths.values())), 3, "one folder per namespace")
+        self.assertEqual(len(built), 3, "each namespace built its own (none read another's)")
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                got = veg_at(ns)._load(KEY.x, KEY.y)
+            self.assertEqual(float(got.lon[0]), float(built.index(ns) + 1), "its own namespace's cell read back")
+        self.assertEqual(len(built), 3, "read, not built again")
+        with mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            import hashlib
+            import json
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(paths[()], os.path.join(v.dir, hashlib.sha256(text.encode()).hexdigest()[:24],
+                                                     str(KEY.x), f"{KEY.y}.npz"), "namespace (): the folder of before")
+
+    # db446ba51's Vegetation._ident() / _folder() / _path() for CellKeyTest.md() with no BNE_* / BNGE_* variable set
+    # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
+    # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only.
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"layers":{"roads":10},'
+                      '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                      '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    BASE_446_FOLDER = "1236904cf25d2336956796cf"
+    # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
+    # before may have masked a cell with the decision archive's road answers under the identity above).
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"iso":1,"layers":{"roads":10},'
+                  '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                  '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    ISO1_FOLDER = "b25f73a3a94b4604f5ee5300"
+
+    def test_default_identity_is_db446ba51s_salted(self):
+        """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
+        bytes, folder and path are db446ba51's (the hard-coded baseline above) with tq557 iso-F's salt; a cell kept
+        in db446ba51's folder is not read (built again), and stays on disk."""
+        import json
+        from unittest import mock
+        import revisit
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            revisit._switches.clear()
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(text, self.ISO1_IDENT)
+            self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
+            self.assertEqual(v._folder(), self.ISO1_FOLDER)
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
+                                                                 self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
+            old = os.path.join(self.tmp.name, "vegetation", "v35", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            built = []
+
+            def build(x, y):
+                built.append((x, y))
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            v._load(KEY.x, KEY.y)
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            os.replace(v._path(KEY.x, KEY.y), old)          # (a cell where db446ba51 .. e65e78b81 kept it)
+            again = veg.Vegetation(self.md(), self.tmp.name)
+            again._build = build
+            again._load(KEY.x, KEY.y)
+            self.assertEqual(len(built), 2, "the cell of before not read: built again")
+            self.assertTrue(os.path.exists(old), "nothing deleted")
+        revisit._switches.clear()
 
     def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):
         # (Codex r384-vegkey r3 P1: BNE_ROADSURF_NOW's live verdicts; LidarBC's indexes, a repaired one, the same key)
@@ -1302,3 +1488,315 @@ class TiedCapTest(unittest.TestCase):
         import os
         import revisit
         self.assertIn("vegetation.py", revisit.source_closure(os.path.dirname(os.path.abspath(veg.__file__))))
+
+
+PARITY_BASE = "5efcc20b0"      # origin/dev before S2 of #1574 (fixed: the checks keep their meaning once S2 is on dev)
+
+
+def _dev_vegetation():
+    """The pre-S2 vegetation.py (PARITY_BASE; BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, or
+    the base commit missing from this clone): S2 of #1574 must leave every place outside New Zealand as it was."""
+    import subprocess
+    import types
+    explicit = os.environ.get("BNGE_PARITY_REF")
+    ref = explicit or PARITY_BASE
+    try:
+        src = subprocess.run(["git", "show", f"{ref}:server/vegetation.py"], cwd=Path(veg.__file__).parent,
+                             capture_output=True, text=True, check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        if explicit:            # (a ref asked for by name: its absence is a failure, not a skip)
+            raise
+        return None
+    mod = types.ModuleType("vegetation_parity_ref")
+    mod.__file__ = veg.__file__
+    sys.modules[mod.__name__] = mod
+    try:
+        exec(compile(src, f"{ref}:server/vegetation.py", "exec"), mod.__dict__)
+    except Exception:           # (a ref whose vegetation.py no longer loads with today's modules)
+        sys.modules.pop(mod.__name__, None)
+        if explicit:
+            raise
+        return None
+    return mod
+
+
+class ElsewhereParityTest(unittest.TestCase):
+    """Outside New Zealand the cells, the tiles' rows and the tile files are the pre-S2 base's (PARITY_BASE; S2 of
+    #1574): Hawaii, Australia, the Pacific's islands round NZ_BOX
+    (Chatham east of the antimeridian, Norfolk, Lord Howe, Fiji), the box's edges, the rest of the world."""
+    PLACES = ((39.29, -76.58), (21.31, -157.86), (22.07, -159.5), (-33.87, 151.21), (-42.88, 147.33),
+              (-43.95, -176.56), (-29.03, 167.95), (-31.55, 159.08), (-18.14, 178.44), (-33.7, 172.7),
+              (-40.0, 179.3), (-48.0, 168.0), (-45.57, -72.07), (-33.92, 18.42))
+    CLASSES = np.array([10, 10, 20, 30, 40, 50, 60, 10, 20, 95], np.uint8)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev = _dev_vegetation()
+        if cls.dev is None:
+            raise unittest.SkipTest(f"no {PARITY_BASE} vegetation.py to compare with")
+
+    def place(self, lat, lon):
+        """A map-data stand-in at (lat, lon): a forest canopy of hashed crowns over mixed land cover, a road, a
+        building; a DEM of rolling hills (rocks by slope, the palms' heights)."""
+        key = mapcells.cell_of(lat, lon)
+        lon0, lat0, lon1, lat1 = key.bounds()
+        x0, y1 = veg._to3857(lon0, lat1)
+        x1, y0 = veg._to3857(lon1, lat0)
+        dx = (x1 - x0) / 512
+        rng = np.random.default_rng(7)
+        yy, xx = np.mgrid[0:512, 0:512]
+        h = np.zeros((512, 512), np.float64)
+        for r, c, t in zip(rng.integers(0, 512, 160), rng.integers(0, 512, 160), rng.uniform(4, 25, 160)):
+            h = np.maximum(h, t - 0.6 * np.hypot(yy - r, xx - c))
+        chm = Raster(np.clip(h, 0, 254).astype(np.uint8), x0, y1, dx, nodata=255)
+        classes = self.CLASSES
+
+        class Cover(Raster):
+            def sample(self, lon, lat):
+                k = (np.floor(np.asarray(lon) * 3000).astype(np.int64) * 7
+                     + np.floor(np.asarray(lat) * 3000).astype(np.int64) * 13) % len(classes)
+                return classes[k]
+
+        def lonlat(r, c):
+            return veg._to4326(x0 + (c + 0.5) * dx, y1 - (r + 0.5) * dx)
+        corners = [lonlat(296, 296), lonlat(296, 304), lonlat(304, 304), lonlat(304, 296), lonlat(296, 296)]
+        a, b = lonlat(100, 380), lonlat(100, 420)
+        layers = {"canopy": chm, "landcover": Cover(None, 0, 0, 1),
+                  "buildings": Feats(3, [[(float(p), float(q)) for p, q in corners]]),
+                  "roads": Feats(2, [[(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))]], ["residential"]),
+                  "water": Feats(3, [])}
+        md = FakeMapData()
+        md.cd = SimpleNamespace(bounds=key.bounds(), layers=layers)
+        here = (key.x, key.y)
+        md.cell = lambda k, layers=None, kind="demand": md.cd if tuple(k)[1:] == here else SimpleNamespace(
+            bounds=None, layers={"buildings": None, "roads": None, "water": None})
+
+        class Hills:
+            def sample(self, lat, lon, zoom):
+                return 150.0 + 250.0 * np.sin(np.asarray(lat, np.float64) * 900.0) \
+                    * np.cos(np.asarray(lon, np.float64) * 700.0)
+        return key, md, Hills()
+
+    def test_cells_tiles_and_files_as_on_dev(self):
+        f64 = ("lon", "lat", "height", "radius", "rank", "yaw", "scale")
+        tiles = 0
+        for lat, lon in self.PLACES:
+            key, md, dem = self.place(lat, lon)
+            got = []
+            for mod in (veg, self.dev):
+                v = mod.Vegetation(md, None)
+                v.dem = dem
+                got.append((v, v.cell(key)))
+            (vn, a), (vd, b) = got
+            self.assertGreater(len(a), 100, (lat, lon))
+            self.assertGreater(int(np.sum(a.kind == veg.KIND_BUSH)), 0, (lat, lon))
+            for fld in f64 + ("kind", "group"):
+                np.testing.assert_array_equal(getattr(a, fld), getattr(b, fld), err_msg=f"{lat}, {lon}: {fld}")
+            frame = geodesy.EnuFrame(lat, lon)
+            e, n, _ = frame.geodetic_to_enu(a.lat, a.lon, np.zeros(len(a)))
+            ground = lambda la, lo: np.full(np.shape(la), 12.0)        # noqa: E731
+            for k in (0, len(a) // 2, len(a) - 1):
+                tx, ty = int(np.floor(e[k] / veg.TILE)), int(np.floor(n[k] / veg.TILE))
+                rn = veg.tile_items(frame, tx, ty, vn, lambda c: True, ground, as_json=True)
+                rd = self.dev.tile_items(frame, tx, ty, vd, lambda c: True, ground, as_json=True)
+                self.assertEqual(str(rn), str(rd), (lat, lon, tx, ty))
+                self.assertEqual((rn.audio, rn.biome), (rd.audio, rd.biome), (lat, lon, tx, ty))
+                self.assertGreater(rn.n, 0)
+                tiles += 1
+                with tempfile.TemporaryDirectory() as dn, tempfile.TemporaryDirectory() as dd:
+                    veg.write_tile(dn, "v", 1, tx, ty, rn, flat=True)
+                    self.dev.write_tile(dd, "v", 1, tx, ty, rd, flat=True)
+                    name = f"veg_1_{tx}_{ty}.flat.json"
+                    with open(os.path.join(dn, name), "rb") as fh, open(os.path.join(dd, name), "rb") as gh:
+                        self.assertEqual(fh.read(), gh.read(), (lat, lon, tx, ty, "the file, header too"))
+        self.assertEqual(tiles, 3 * len(self.PLACES))
+
+    def test_natural_groups_keep_their_names(self):
+        self.assertEqual(veg.NATURAL_GROUPS, self.dev.NATURAL_GROUPS)
+        self.assertEqual(veg.BASE_GROUPS[:len(self.dev.BASE_GROUPS)], self.dev.BASE_GROUPS)
+        for g in range(len(self.dev.GROUPS)):           # (a natural group's number moves by seven; its name does not)
+            name = self.dev.GROUPS[g]
+            self.assertEqual(veg.GROUPS.index(name) - g, 0 if g < len(self.dev.BASE_GROUPS) else 7, name)
+
+    def test_new_zealand_differs(self):
+        """The harness sees New Zealand (Auckland): its bushes New Zealand's, its trees partly so (more far clumps)."""
+        key, md, dem = self.place(-36.85, 174.76)
+        a, b = (mod.Vegetation(md, None) for mod in (veg, self.dev))
+        a.dem = b.dem = dem
+        a, b = a.cell(key), b.cell(key)
+        self.assertTrue(np.isin(a.group, (veg.G_NZ_SHRUB_NORTH, veg.G_NZ_SHRUB_SOUTH)).any())
+        self.assertTrue(np.isin(a.group, veg.NZ_TREES).any())
+        self.assertFalse(np.isin(a.group, (veg.G_SHRUB, veg.G_DESERT_SHRUB, veg.G_CONIFER)).any())
+        self.assertTrue(np.isin(b.group, (veg.G_SHRUB, veg.G_DESERT_SHRUB)).any())
+
+    def test_farm_foliage_as_on_dev(self):
+        import mapgeom
+        for lat, lon in self.PLACES + ((-41.0, 175.5),):
+            frame = geodesy.EnuFrame(lat, lon)
+            e = np.array([-45.0, 45.0, 45.0, -45.0, -45.0])
+            n = np.array([-22.0, -22.0, 22.0, 22.0, -22.0])
+            la, lo, _ = frame.enu_to_geodetic(e, n, np.zeros(5))
+            ring = np.stack([lo, la], 1)
+            feats = mapgeom.build("land_use", np.array(["field-1"]), [(mapgeom.POLYGON, [[ring]])])
+            feats.attrs["class"] = np.array(["farmland"], object)
+            x, y = veg._to3857(ring[:, 0], ring[:, 1])
+            x0, y1, dx = float(x.min()) - 30.0, float(y.max()) + 30.0, 2.0
+            cols, rows = int(np.ceil((x.max() + 30.0 - x0) / dx)), int(np.ceil((y1 - y.min() + 30.0) / dx))
+            chm = Raster(np.zeros((rows, cols), np.uint8), x0, y1, dx)
+            a = veg.farm_foliage(feats, chm, np.zeros((rows, cols), bool), None)
+            b = self.dev.farm_foliage(feats, chm, np.zeros((rows, cols), bool), None)
+            self.assertGreater(len(a), 20)
+            for fld in ("lon", "lat", "height", "radius", "rank", "yaw", "scale", "kind"):
+                np.testing.assert_array_equal(getattr(a, fld), getattr(b, fld), err_msg=f"{lat}, {lon}: {fld}")
+            same = np.array_equal(a.group, b.group)
+            self.assertEqual(same, (lat, lon) != (-41.0, 175.5), (lat, lon))     # (Wellington's hedges: NZ's bushes)
+
+    def files(self, lat, lon, k=None):
+        """Our and the base's flat tile files (parsed) of one tile at (lat, lon): the cell's item k's."""
+        import json
+        key, md, dem = self.place(lat, lon)
+        out = []
+        for mod in (veg, self.dev):
+            v = mod.Vegetation(md, None)
+            v.dem = dem
+            it = v.cell(key)
+            frame = geodesy.EnuFrame(lat, lon)
+            e, n, _ = frame.geodetic_to_enu(it.lat, it.lon, np.zeros(len(it)))
+            j = len(it) // 2 if k is None else k
+            tx, ty = int(np.floor(e[j] / veg.TILE)), int(np.floor(n[j] / veg.TILE))
+            rows = mod.tile_items(frame, tx, ty, v, lambda c: True, lambda la, lo: np.full(np.shape(la), 12.0),
+                                  as_json=True)
+            with tempfile.TemporaryDirectory() as d:
+                mod.write_tile(d, "v", 1, tx, ty, rows, flat=True)
+                with open(os.path.join(d, f"veg_1_{tx}_{ty}.flat.json")) as fh:
+                    out.append(json.load(fh))
+        return out
+
+    @staticmethod
+    def named(js):
+        """A flat tile file's rows with their group decoded by the header's names."""
+        s, f, names = js["stride"], js["flat"], js["groups"]
+        return [[names[int(f[i])]] + f[i + 1:i + s] for i in range(0, len(f), s)]
+
+    def test_new_zealand_header_names_only_its_groups(self):
+        """A tile names New Zealand's groups only where it has an item of one ("" in the others' places, the list
+        cut after its last name): the mod registers the NZ shrub caps from the header, no row read (Codex r1 P2-2)."""
+        nz, _ = self.files(-36.85, 174.76)
+        names = nz["groups"]
+        used = {int(g) for g in nz["flat"][::nz["stride"]]}
+        self.assertTrue(used & set(range(veg.G_NZ_BROADLEAF, veg.G_NZ_BROADLEAF_CLUMP + 1)))
+        for g in range(veg.G_NZ_BROADLEAF, veg.G_NZ_BROADLEAF_CLUMP + 1):
+            if g < len(names):
+                self.assertEqual(names[g], veg.GROUPS[g] if g in used else "", g)
+            else:
+                self.assertNotIn(g, used)
+        self.assertNotEqual(names[-1], "")
+        self.assertEqual(names[:26], list(self.dev.BASE_GROUPS))
+        for row in self.named(nz):
+            self.assertIn(row[0], veg.GROUPS)
+
+    def test_tile_groups(self):
+        from unittest import mock
+        import natural
+        base = list(self.dev.BASE_GROUPS)
+        with mock.patch.object(natural, "VEG_ON", False):
+            self.assertEqual(veg.tile_groups(()), base, "elsewhere: the base's header")
+            self.assertEqual(veg.tile_groups([0, 3, veg.G_VINE_ROW]), base)
+            self.assertEqual(veg.tile_groups([veg.G_NZ_SHRUB_SOUTH]), base + [""] * 5 + ["nz_shrub_south"])
+        with mock.patch.object(natural, "VEG_ON", True):
+            got = veg.tile_groups([1])
+            self.assertEqual(got, base + [""] * 7 + list(veg.NATURAL_GROUPS), "natural: their numbers kept")
+            self.assertEqual([got[g] for g in range(veg.G_OAK, veg.G_LEAFOFF_S + 1)], list(veg.NATURAL_GROUPS))
+
+    def test_header_marks_its_sparse_names(self):
+        """A tile naming a New Zealand group says its header names them only with an item (nzp: 1), so the mod may
+        register the NZ caps by name; a tile elsewhere has no marker (the base's file), nor a header of every name
+        (a JsonRows not made by _tile_rows) (Codex r2 P2-2)."""
+        import json
+        nz, _ = self.files(-36.85, 174.76)
+        self.assertEqual(nz.get("nzp"), 1)
+        self.assertEqual(list(nz)[:2], ["groups", "nzp"])
+        elsewhere, _ = self.files(21.31, -157.86)
+        self.assertNotIn("nzp", elsewhere)
+        rows = veg.JsonRows("[[%d,1.0,2.0,3.0,0.0,1.0,1.0,0.5]]" % veg.G_DECIDUOUS)
+        rows.n = 1
+        with tempfile.TemporaryDirectory() as d:
+            for flat in (False, True):
+                veg.write_tile(d, "v", 1, 0, 0, rows, flat=flat)
+                with open(os.path.join(d, "veg_1_0_0" + (".flat" if flat else "") + ".json")) as fh:
+                    js = json.load(fh)
+                self.assertEqual(js["groups"], veg.groups_list())
+                self.assertNotIn("nzp", js, "a header of every name: no marker")
+            veg.write_tile(d, "v", 1, 0, 0, [[veg.G_NZ_PINE, 1.0, 2.0, 3.0, 0.0, 1.0, 1.0, 0.5]])
+            with open(os.path.join(d, "veg_1_0_0.json")) as fh:
+                self.assertEqual(json.load(fh).get("nzp"), 1, "list rows too")
+
+    def test_natural_on_rows_by_name_as_on_the_base(self):
+        """With the natural switches' groups in the lists the numbers move (seven NZ slots before them): the rows by
+        name, and every other number, are the base's (Codex r1 P3)."""
+        from unittest import mock
+        import natural
+        with mock.patch.object(natural, "VEG_ON", True):
+            for lat, lon in ((39.29, -76.58), (21.31, -157.86), (-43.95, -176.56)):
+                ours, base = self.files(lat, lon)
+                self.assertEqual(len(ours["groups"]), len(veg.GROUPS))
+                self.assertEqual(self.named(ours), self.named(base), (lat, lon))
+                self.assertEqual({k: v for k, v in ours.items() if k not in ("groups", "flat")},
+                                 {k: v for k, v in base.items() if k not in ("groups", "flat")})
+
+
+class NzLeafPriorTest(unittest.TestCase):
+    """BNE_NATURAL_LEAF: a forest's leaf type (natural_leaf_share's prior: needleleaved 90 % conifers) holds in New
+    Zealand too: its conifers NZ pines, its broadleaves NZ's broad-leaved trees; only an untyped forest takes the
+    latitude mix (Codex r1 P2-3 on the S2 take of #1574). Through both call sites: the canopy's and the mapped trees'."""
+    LAT, LON = -36.85, 174.76
+    TREES = (veg.G_NZ_BROADLEAF, veg.G_NZ_EVERGREEN, veg.G_NZ_PINE, veg.G_NZ_PALM, veg.G_DECIDUOUS, veg.G_CONIFER)
+
+    def pine_share(self, it):
+        t = it.take((it.kind == veg.KIND_TREE) & np.isin(it.group, self.TREES))
+        self.assertGreater(len(t), 40)
+        return float(np.mean(t.group == veg.G_NZ_PINE))
+
+    def canopy(self, code):
+        from unittest import mock
+        import natural
+        key, md, dem = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        v = veg.Vegetation(md, None)
+        v.dem = dem
+        with mock.patch.object(natural, "LEAF", True), mock.patch.object(
+                veg.Vegetation, "_leaf_raster", lambda s, x, y, own, chm, shape: np.full(shape, code, np.uint8)):
+            return v.cell(key)
+
+    def test_canopy_keeps_the_leaf_prior(self):
+        import natural
+        self.assertGreater(self.pine_share(self.canopy(natural.LEAF_NEEDLE)), 0.75, "needleleaved: pines")
+        self.assertLess(self.pine_share(self.canopy(natural.LEAF_BROAD)), 0.2, "broadleaved: few")
+        self.assertLess(self.pine_share(self.canopy(0)), 0.3, "untyped: the latitude mix")
+
+    def mapped(self, code):
+        import natural
+
+        class Forest(Raster):
+            def sample(self, lon, lat):
+                return np.full(np.shape(lon), veg.WC["tree"], np.uint8)
+        key, md, _ = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        chm = md.cd.layers["canopy"]
+        n = 2000
+        rng = np.random.default_rng(3)
+        x = chm.x0 + rng.uniform(10, 500, n) * chm.dx
+        y = chm.y0 - rng.uniform(10, 500, n) * chm.dy
+        mapped = (x, y, np.full(n, 12.0), np.full(n, 3.0), np.full(n, len(natural.SPECIES), np.uint8),
+                  np.zeros(n, bool), np.zeros(n, np.uint8))
+        v = veg.Vegetation(md, None)
+        return v._mapped_items(mapped, Forest(None, 0, 0, 1), np.full(chm.data.shape, code, np.uint8), chm, None,
+                               self.LAT)
+
+    def test_mapped_trees_keep_the_forests_leaf_prior(self):
+        import natural
+        self.assertGreater(self.pine_share(self.mapped(natural.LEAF_NEEDLE)), 0.75, "needleleaved forest: pines")
+        self.assertLess(self.pine_share(self.mapped(natural.LEAF_BROAD)), 0.2)
+        self.assertLess(self.pine_share(self.mapped(0)), 0.3, "untyped: the latitude mix")
+
+    def test_cells_from_before_the_fix_not_read(self):
+        """Cells built while New Zealand still dropped the leaf prior (the S2 draft's VERSION 34) are not read."""
+        self.assertGreaterEqual(veg.VERSION, 35)

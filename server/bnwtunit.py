@@ -65,8 +65,13 @@ def unit_rows(rd, layer, bounds, kind="demand"):
         # (a cell's own query keeps only the rows of the files whose STAC box touches it (index.files) and of the row
         # groups whose bbox statistics do (_plan's candidates): both compared in double, not the rows' float32)
         c = rd.index.collection(spec["theme"], spec["type"], kind)
-        fbox = {r[0]: r[1] for r in c["rows"]} if "rows" in c else \
-            {h.rstrip("/").rsplit("/", 1)[-1]: bb for h, bb in zip(c["items"], c["bboxes"])}
+        # (a bundled release (shipped, or kept under the cache): its rows; else the boxes StacIndex.files recorded for the
+        # files it gave, by name: Overture's STAC items are numbered (.../00003/00003.json), never named after the file)
+        if "rows" in c:
+            fbox = {r[0]: r[1] for r in c["rows"]}
+        else:
+            with rd.index._lock:
+                fbox = dict(sorted(c.get("boxes", {}).items()))
         gtest, gi = [], {}
         for (uri, first, _last), lf in zip(rows, local):
             path = uri.split("://", 1)[-1]
@@ -74,7 +79,9 @@ def unit_rows(rd, layer, bounds, kind="demand"):
             name = path.rsplit("/", 1)[-1]
             bb = fbox.get(name) or fbox.get(name.rsplit(".", 1)[0])
             if bb is None:
-                bb = next(v for k, v in fbox.items() if name.startswith(k) or k.startswith(name))
+                bb = next((v for k, v in fbox.items() if name.startswith(k) or k.startswith(name)), None)
+            if bb is None:      # (never StopIteration: out of a pool worker it ends the builder's result loop silently)
+                raise RuntimeError(f"{layer}: no STAC box for {name} (Overture {rd.index.release})")
 
             def stat(leaf, i, default, g=g):
                 try:

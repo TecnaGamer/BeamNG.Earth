@@ -244,8 +244,9 @@ local function warnOnce(key, text)
   log('W', 'beamngEarth', text)
 end
 
-local function setStatus(text)
+local function setStatus(text, key, params)
   st.status = text
+  st.statusMessage = key and {key = key, params = params} or nil
   log('I', 'beamngEarth', text)
 end
 
@@ -291,7 +292,7 @@ local function startTeleport()
   if choice == levelinfo.RANDOM and net.isConnected() then
     st.randomStart = { id = nextId(), t0 = st.clock }
     net.send({ type = 'random_place', id = st.randomStart.id })
-    setStatus('Picking a random place...')
+    setStatus('Picking a random place...', "settings.status.pickPlace")
     return true
   end
   return defaultStart()
@@ -303,11 +304,11 @@ end
 -- player's anchor, mpsession.adoptAnchor).
 local function requestAnchor(lat, lon, purpose, cx, cy, place)
   if not net.isConnected() then
-    setStatus('Companion server not connected (127.0.0.1:' .. net.PORT .. ')')
+    setStatus('Companion server not connected (127.0.0.1:' .. net.PORT .. ')', "settings.status.notConnected", {port = tostring(net.PORT)})
     return false
   end
   if st.releaseHold then      -- (a server of other map data than this level's world: nothing is asked of it)
-    setStatus(M._releaseHoldText())
+    setStatus(M._releaseHoldText(), 'hud.mapDataChanged.hold')
     return false
   end
   local id = nextId()
@@ -418,6 +419,7 @@ local function loadBlock(tr, aid)
     end
   end
   local ter = M.TER_SWAP and type(tr.ter) == 'string'
+  M._rimLastGen = nil
   if ter and terrain.swap(tr.ter, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize)) then
     M._rewetDrop(tr.ter)
     if not layers then groundcover.leaveLayers() end
@@ -426,11 +428,14 @@ local function loadBlock(tr, aid)
     groundcover.afterBlockChange()
     M._blockPhotoInstalled(base)
     st.blockMsg = tr            -- (the block in use, as it was sent: a generation swap's rollback installs it again)
+    M._groundInstalled(tr, aid, true, x, y, sq, maxH)
     return true, nil, true
   end
   local ok, err = terrain.load(tr.heightmap, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize))
+  local holed = false
   if ok and ter and terrain.swap(tr.ter, sq, maxH, x, y, tr.zBase, layers, base, tonumber(tr.baseSize)) then
     roads.terrainSwapped()
+    holed = true
   end
   -- every block import / move drops all the grass on it; rebuild it before this frame is drawn
   groundcover.afterBlockChange()
@@ -439,10 +444,97 @@ local function loadBlock(tr, aid)
     st.blockLoads = (st.blockLoads or 0) + 1
     M._blockPhotoInstalled(base)
     st.blockMsg = tr
+    M._groundInstalled(tr, aid, holed, x, y, sq, maxH)
   else
     groundcover.restoreLayers(bushWas)
+    M._groundFailed()
   end
   return ok, err
+end
+
+-- Terrain rim skirt (tq566, rimskirt.lua; the rimSkirt setting, default off): the block's edge ring of holes (the .ter
+-- writer's material 255 on rows / columns 0 and N-1) filled by four draw-only TSStatics. Off: the module is never
+-- required and nothing here does more than test M._rim. The block's holed state is kept either way (tri-state):
+-- st.groundHoled true = its .ter installed (the ring is holes), false = PNG-only and known current, nil = unknown /
+-- failed; with the install's own records (the blockMsg table, blockLoads, aid, session) for a later rewet's promotion.
+M._rim = nil            -- the module while the setting is on
+M._rimPending = false   -- its cached demand (rimskirt.lua M._rimPending, mirrored by ctx.onPending): beginFrame
+M._rimLastGen = nil     -- the rim generation the last loadBlock installed (nil: none), for the anchor switch after it
+function M._rimCall(fn, ...)    -- (never raises into the caller)
+  local r = M._rim
+  if not r then return nil end
+  local ok, res = pcall(r[fn], ...)
+  if not ok then
+    log('W', 'beamngEarth', 'rimskirt ' .. fn .. ': ' .. tostring(res))
+    return nil
+  end
+  return res
+end
+function M._groundInstalled(tr, aid, holed, x, y, sq, maxH)
+  st.groundHoled = holed and true or false
+  st.groundMsg, st.groundLoads = tr, st.blockLoads
+  st.groundAid, st.groundSession = aid or st.anchorId, st.sessionId     -- (the originating session: never retagged)
+  st.groundX, st.groundY, st.groundSq, st.groundMaxH = x, y, sq, maxH  -- (scalars: no table while the setting is off)
+  if not M._rim then return end
+  M._rimLastGen = nil
+  if holed then M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+  else M._rimCall('onLoadFail') end        -- (no holes to fill: the old block's rim goes)
+end
+function M._groundFailed()
+  st.groundHoled = nil
+  if M._rim then M._rimCall('onLoadFail') end
+end
+-- rimskirt.onInstall's info for the recorded block (nil: it has no .ter)
+function M._rimInfo()
+  local tr = st.groundMsg
+  if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
+  return { terPath = tr.ter, N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
+    zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
+end
+-- The anchor switch (teleport, rebase): gen = the generation this switch's own load installed, nil clears the rim.
+function M._rimAnchor(gen, aid)
+  if M._rim then M._rimCall('onAnchor', gen, aid) end
+end
+-- The block in use is still the one whose holed state was recorded (a rewet's promotion, the setting turned on).
+function M._groundCurrent()
+  local tr = st.blockMsg
+  return type(tr) == 'table' and st.groundMsg == tr and st.groundLoads == st.blockLoads and type(tr.ter) == 'string'
+    and st.groundAid == st.anchorId and st.groundSession == st.anchorSession
+    and st.block ~= nil and st.block.cx == tr.cx and st.block.cy == tr.cy
+end
+-- The rimSkirt setting (settings.lua APPLY): on requires the module (here, never per frame) and gives the block in use
+-- its rim if it is holed; off clears every object, the material and the pool files, and drops the module.
+function M.setRimSkirt(on)
+  if on == true then
+    if M._rim then return true end
+    local ok, r = pcall(require, 'beamngEarth/rimskirt')
+    if not ok or type(r) ~= 'table' then
+      log('W', 'beamngEarth', 'rimskirt: ' .. tostring(r))
+      return false
+    end
+    r.init({ isRenderEnabled = terrain.isRenderEnabled, inViewFrame = M.inViewFrame,
+      onPending = function(v) M._rimPending = v and true or false end })
+    M._rim, M._rimPending = r, r._rimPending and true or false
+    r.active = true         -- (terrain.setRenderEnabled forwards to it only while set)
+    if r.sweepPool then M._rimCall('sweepPool') end     -- (an earlier run's leftover pool files; once per turn-on)
+    if st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
+      M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+    end
+    return true
+  end
+  if M._rim then M._rimCall('clear', true); M._rim.active = false end
+  M._rim, M._rimPending, M._rimLastGen = nil, false, nil
+  gov:forget('rim')         -- (its learned cost no longer weighs on maxUnit)
+  return true
+end
+-- The rimSkirt setting as settings.lua holds it, applied (core's load / reload while settings stays loaded: its APPLY
+-- does not run again).
+function M._rimFromSettings()
+  local stg = rawget(_G, 'beamngEarth_settings')
+  if stg and stg.get then
+    local ok, v = pcall(stg.get, 'rimSkirt')
+    if ok and v == true then M.setRimSkirt(true) end
+  end
 end
 
 -- Wet city streets at once (the 2026-11-26 playtest: "ground dosnt look super wet"): wetlook.lua's step reaches the
@@ -487,6 +579,12 @@ function M._rewetBlock(force)
   roads.terrainSwapped()      -- (its collision follows by itself next frame, the same heights)
   groundcover.afterBlockChange()
   terrain.wetDirty = false
+  -- a PNG-only block (its .ter swap failed at install) now has its .ter, ring holes and all: promoted, a new rim
+  -- generation (only from a known false and the same install; never from nil: unknown / failed)
+  if st.groundHoled == false and M._groundCurrent() then
+    st.groundHoled = true
+    if M._rim then M._rimLastGen = M._rimCall('onInstall', M._rimInfo()) end
+  end
   return 'rewet'
 end
 
@@ -656,6 +754,7 @@ local function commitTeleport(msg)
   end
   farfield.switchAnchor(msg.anchorId, keepOld, { cx = tr.cx, cy = tr.cy, zBase = tr.zBase, cover = tr.cover }, st.sessionId,
     newA)
+  if M._rim then M._rimAnchor(M._rimLastGen, msg.anchorId) end      -- (this load's rim, or none)
   st.loadingUntil = st.clock + LOADING_AFTER_TELEPORT_S
   st.teleportAt = st.clock         -- (the loading cover past loadingUntil: M._loadCover)
   st.placeFrames = PLACE_DELAY_FRAMES
@@ -748,6 +847,8 @@ local function finishRebase()
   -- is the new session's): they go once the new session's tiles cover them
   farfield.switchAnchor(msg.anchorId, true, tr and { cx = tr.cx, cy = tr.cy, zBase = tr.zBase, cover = tr.cover } or false,
     st.sessionId, rb.newAnchor)
+  -- (the rim: this rebase's own load's, else none: a view rebase's tr = false, a failed import)
+  if M._rim then M._rimAnchor(tr and ok and M._rimLastGen or nil, msg.anchorId) end
   -- (the 3D map's own camera is placed by latitude / longitude: nothing of it to shift)
   local cs = viewMove and { points = 0, triples = 0, viaDebug = true }
     or camshift.shift(xf, rb.playerOld[1], rb.playerOld[2], rb.playerOld[3])
@@ -812,6 +913,7 @@ function M._enterViewFrame(xf)
     vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, block = st.block, carAt = { p.x, p.y, p.z } }
     st.viewFrame = vf
     M._setViewHidden(vf, true)
+    if M._rim then M._rimCall('setShown', false) end
     log('I', 'beamngEarth', string.format('view frame: the car kept in %.5f, %.5f (hidden)', vf.carLat, vf.carLon))
   end
   vf.carAt = { xf:apply(vf.carAt[1], vf.carAt[2], vf.carAt[3]) }
@@ -822,6 +924,8 @@ function M._leaveViewFrame()
   if not vf then return end
   st.viewFrame = nil
   M._setViewHidden(vf, false)
+  -- (a rim installed in the view frame waits hidden: the terrain's render flag may not change, so no setShown came)
+  if M._rim then M._rimCall('setShown', terrain.isRenderEnabled()) end
   log('I', 'beamngEarth', 'view frame left: back in the car\'s frame')
 end
 
@@ -923,7 +1027,7 @@ function M.failAnchorLoad(kind, detail)
   st.pending, st.teleportRetry = nil, nil
   st.loadingFault = kind
   loadprogress.start(st.clock)
-  setStatus('Ground load failed: ' .. tostring(detail))
+  setStatus('Ground load failed: ' .. tostring(detail), "settings.status.groundLoadFailed", {detail = tostring(detail)})
   if guihooks and guihooks.trigger then
     pcall(guihooks.trigger, 'Message', { ttl = 20, category = 'bngEarthGround', icon = 'warning',
       msg = M._anchorload.failure(kind) })
@@ -1318,6 +1422,17 @@ function M._setCloudCtl(on)
   if w and w.setCloudCtl then w.setCloudCtl(on) end
 end
 
+-- "Update now" only for a checked offer of the connection in use (Codex r1 P1 on #1484): the app that checked it went
+-- with its connection, and an older app reached next sends none (its handler downloads its own latest, not the version
+-- the notice shows). The notice stays (the releases page); a download in flight went with its app. A field: the
+-- 200-local limit.
+function M._forgetCheckedOffer()
+  if not updateInfo then return end
+  updateInfo.checkedDownload = false
+  local us = updateInfo.status
+  if us and us.state == 'progress' then updateInfo.status = nil end
+end
+
 local function onMessage(msg)
   local t = msg.type
   if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
@@ -1332,6 +1447,7 @@ local function onMessage(msg)
   end
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
+    M._forgetCheckedOffer()
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
     -- slotsHeld: the pooled shape slots our objects hold, if the server is the one that sent them (a reconnect)
     local leaseSession, leaseId = net.lease()
@@ -1371,8 +1487,11 @@ local function onMessage(msg)
       userPath = (FS and FS.getUserPath) and FS:getUserPath() or nil,
       deckGuard = M._deckguard.PROTO,  -- (it slows the car before a bridge whose road tile is late: 'deck_spans')
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
-    setStatus('Connected to companion server')
+    setStatus('Connected to companion server', "settings.status.connected")
   elseif t == '_disconnected' then
+    -- (only this connection's: an earlier one's, queued behind tiles while the game reconnected in the menu and handled
+    -- when the level drained that queue, discarded the new connection's checked offer, Codex r2 P3 on #1484)
+    if net.isCurrent(msg) then M._forgetCheckedOffer() end
     M._setCloudCtl(false)
     st.roadPatch = nil
     if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
@@ -1399,7 +1518,7 @@ local function onMessage(msg)
     ambience.clear()
     require('beamngEarth/liveaudio').reset()    -- (the pre-recorded weather sounds back at once)
     M._trafficvisuals.session(nil, false)
-    setStatus('Disconnected from companion server: ' .. tostring(msg.error))
+    setStatus('Disconnected from companion server: ' .. tostring(msg.error), "settings.status.disconnected", {detail = tostring(msg.error)})
   elseif t == 'runtime_profiler_pong' then
     require('beamngEarth/profiler').pong(msg)
   elseif t == 'runtime_profiler' then
@@ -1441,6 +1560,17 @@ local function onMessage(msg)
     roads.setSession(msg.sessionId)   -- the road / building tiles' pooled shape files belong to this server
     lastHello = {}           -- the server's version and options, for the reports' hardware.json
     for k, v in pairs(msg) do if k ~= 'attribution' and type(v) ~= 'table' then lastHello[k] = v end end
+    if net.isCurrent(msg) then   -- (a queued hello of a replaced transport must not touch the current connection's list)
+      M._apiCaps = nil           -- (the optional APIs the connected app lists in its hello: api.has; each current hello replaces
+                                 -- them, a queued old '_disconnected' does not clear them, and api.lua asks net.isReady() first)
+      if type(msg.apiCaps) == 'table' then
+        M._apiCaps = {}
+        for i, v in ipairs(msg.apiCaps) do
+          if i > 32 then break end
+          if type(v) == 'string' and #v <= 32 then M._apiCaps[#M._apiCaps + 1] = v end
+        end
+      end
+    end
     -- road tiles belong to the session that sent them: a restarted server (anchor ids start again
     -- at 1) never drops the old session's tiles, so they stayed forever (2026-10-11: meshes of four
     -- sessions in the scene, some built by older code)
@@ -1462,7 +1592,8 @@ local function onMessage(msg)
       log('W', 'beamngEarth', 'memory: ' .. msg.memoryNote)
       local gh = rawget(_G, 'guihooks')
       if gh and gh.trigger then
-        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: not enough memory', msg = msg.memoryNote,
+        local i18n = require('beamngEarth/i18n')   -- (literal: a toast is BBCode + a Vue template)
+        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.critical('hud.memoryWarning.title', nil, 'BeamNG.Earth: not enough memory')), msg = i18n.literal(msg.memoryNote),
           config = { timeOut = 30000 } })
       end
     end
@@ -1582,6 +1713,7 @@ local function onMessage(msg)
     end
   elseif t == 'status' then
     st.status = tostring(msg.text)
+    st.statusMessage = nil
     -- the server's network note ("Offline - using cached data" / "Degraded: ..."): the banner shows it
     st.serverNote, st.serverNoteDetail = banner.noteOf(msg.text)
     -- v1.4 M0: the server's far-tile backlog (desired - shown) rides on every status; nil from a
@@ -1864,6 +1996,9 @@ local function onMessage(msg)
   elseif t == 'towns_result' then            -- the modding API's towns (api.lua; server placenames.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onTowns then api._onTowns(msg) end
+  elseif t == 'place_details_result' then    -- the modding API's place details (api.lua; server placedetails.py)
+    local api = rawget(_G, 'beamngEarth_api')
+    if api and api._onPlaceDetails then api._onPlaceDetails(msg) end
   elseif t == 'ground_result' then           -- the land's heights past the block (ground.lua; server earthd ground)
     local gm = package.loaded['beamngEarth/ground']
     if gm and gm.onResult then gm.onResult(msg) end
@@ -1921,15 +2056,22 @@ local function onMessage(msg)
     credits.onMessage(msg)
   elseif t == 'update' then
     -- a newer version on GitHub (server updates.py): said once a session in game, and on the settings page
-    if type(msg.latest) == 'string' then
+    -- (not one decoded on a replaced transport: that app's checked offer is not this connection's; an older app
+    -- downloads its own latest whatever version the notice shows, Codex r1 P1 on #1484)
+    if type(msg.latest) == 'string' and net.isCurrent(msg) then
+      local was = updateInfo
       updateInfo = { current = tostring(msg.current or ''), latest = msg.latest, url = tostring(msg.url or ''),
-        dev = msg.dev == true }     -- (a development build: devbuild.lua)
+        dev = msg.dev == true, checkedDownload = msg.checkedDownload == true }
+      -- (the release changed under "Update now": the server offers the new one; the notice keeps saying why)
+      if was and was.latest ~= msg.latest and was.status and was.status.offerChanged then
+        updateInfo.status = was.status
+      end
     end
   elseif t == 'update_status' then
     -- the "Update now" download (server selfupdate.py): progress, ready, error; shown in the update notice
-    if updateInfo then
+    if updateInfo and net.isCurrent(msg) and msg.offerVersion == updateInfo.latest then
       updateInfo.status = { state = tostring(msg.state or ''), text = tostring(msg.text or ''),
-        done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
+        offerChanged = msg.reason == 'offer_changed', done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
       if msg.state == 'ready' or msg.state == 'error' then updateHidden = false end
     end
   elseif t == 'app_paths' then
@@ -2631,7 +2773,7 @@ local function updateBanner(dt)
   -- connected and said hello, yet the server does not answer terrain requests (not merely late: answering above)
   i.stuck = (i.session and net.isConnected() and not answering) and true or false
   local lp = st.loadProgress
-  i.download = (lp and lp.anchorId == st.anchorId) and loadprogress.downloadText(lp.net) or nil
+  i.downloadNet = (lp and lp.anchorId == st.anchorId) and lp.net or nil
   banner.update(dt, i)
 end
 
@@ -2749,6 +2891,42 @@ function M.openPage(url)
   if openWebBrowser then pcall(openWebBrowser, url) end
   return false
 end
+-- One bounded cache for the ImGui notice. Retry missing catalogs before comparing their revision.
+function M._updateNoticeCopy(info)
+  local i18n = require('beamngEarth/i18n')
+  i18n.language()
+  local copy = M._updateNoticeCache
+  if not copy or copy.revision ~= i18n.revision or copy.latest ~= info.latest or copy.current ~= info.current
+    or copy.dev ~= info.dev then
+    local versions = { latest = tostring(info.latest), current = tostring(info.current) }
+    local fallback = string.format(info.dev and 'BeamNG.Earth development build %s is available (you have %s).'
+      or 'BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current)
+    copy = { revision = i18n.revision, latest = info.latest, current = info.current, dev = info.dev,
+      release = i18n.critical(info.dev and 'update.devAvailable' or 'update.available', versions, fallback),
+      update = i18n.label('update.now', nil, 'Update now') .. '###bngeUpdateNow',
+      releases = i18n.label('update.openReleases', nil, 'Open releases page') .. '###bngeReleasePage',
+      dismiss = i18n.label('update.dismiss', nil, 'Dismiss') .. '###bngeUpdateDismiss',
+      checking = i18n.critical('update.checking', nil, 'Asking GitHub...') }
+    M._updateNoticeCache = copy
+  end
+  local status = info.status
+  local text = status and (status.checking and copy.checking or status.text)
+  if status and status.offerChanged then
+    if not copy.offerChanged then
+      copy.offerChanged = i18n.critical('launcher.update.offerChanged', nil, status.text)
+    end
+    text = copy.offerChanged
+  end
+  local progress = text and text ~= '' and status.state == 'progress' and status.total > 0
+  local done = progress and math.floor(status.done / 1048576) or nil
+  local total = progress and math.floor(status.total / 1048576) or nil
+  if copy.statusText ~= text or copy.done ~= done or copy.total ~= total then
+    copy.statusText, copy.done, copy.total = text, done, total
+    copy.statusLine = progress and string.format('%s %d of %d MB', text, done, total) or text
+  end
+  return copy
+end
+
 local function drawUpdateNotice()
   if updateHidden or not updateInfo or settings.get('updateDismissed') == tostring(updateInfo.latest) then return end
   local im = ui_imgui
@@ -2761,25 +2939,25 @@ local function drawUpdateNotice()
   local flags = im.WindowFlags_AlwaysAutoResize + im.WindowFlags_NoCollapse + im.WindowFlags_NoSavedSettings
     + im.WindowFlags_NoTitleBar
   if im.Begin('BeamNG.Earth update##beamngEarthUpdate', nil, flags) then
-    im.Text(string.format('BeamNG.Earth %s%s is available (you have %s).', updateInfo.dev and 'development build ' or '',
-      tostring(updateInfo.latest), tostring(updateInfo.current)))
+    local copy = M._updateNoticeCopy(updateInfo)
+    im.TextUnformatted(copy.release)
     local us = updateInfo.status
-    if us and us.text ~= '' then
-      if us.state == 'progress' and us.total > 0 then
-        im.Text(string.format('%s %d of %d MB', us.text, math.floor(us.done / 1048576), math.floor(us.total / 1048576)))
-      else
-        im.TextWrapped(us.text)
+    if copy.statusLine and copy.statusLine ~= '' then
+      if copy.total then im.TextUnformatted(copy.statusLine)
+      else    -- (TextUnformatted: TextWrapped's native format would read a catalog's % sequences)
+        im.PushTextWrapPos(0); im.TextUnformatted(copy.statusLine); im.PopTextWrapPos()
       end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
-    if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
-      if im.Button('Update now') then
-        updateInfo.status = { state = 'progress', text = 'Asking GitHub...', done = 0, total = 0 }
-        net.send({ type = 'update_now' })
+    if updateInfo.checkedDownload and not (us and (us.state == 'progress' or us.state == 'ready'))
+      and net.isConnected() then
+      if im.Button(copy.update) then
+        updateInfo.status = { state = 'progress', checking = true, text = copy.checking, done = 0, total = 0 }
+        net.send({ type = 'update_now', version = updateInfo.latest })
       end
       im.SameLine()
     end
-    if im.Button('Open releases page') then
+    if im.Button(copy.releases) then
       local url = (updateInfo.url ~= '' and updateInfo.url) or M.RELEASES_URL
       -- the server opens it (the game's openWebBrowser does nothing in the native Linux build); the game's own
       -- call only without a server
@@ -2787,7 +2965,7 @@ local function drawUpdateNotice()
       updateHidden = true
     end
     im.SameLine()
-    if im.Button('Dismiss') then settings.set('updateDismissed', tostring(updateInfo.latest)) end
+    if im.Button(copy.dismiss) then settings.set('updateDismissed', tostring(updateInfo.latest)) end
   end
   im.End()
 end
@@ -3371,7 +3549,7 @@ local function onUpdate(dtReal, dtSim)
   gov:setFarCap(governor.FAR_CAP_MS)    -- (PR #1128's far cap; FAR_CAP_MS 0: off, the old behaviour as a whole)
   gov:setLoading(cover or st.slowFor > SLOW_S)
   gov:setCover(cover and M._cover.GOV)   -- (governor.lua: the cover's budget, frame cap and heavy slots)
-  gov:beginFrame(farfield.hasWork() or roads.hasWork() or M._trafficvisuals.hasWork())
+  gov:beginFrame(farfield.hasWork() or roads.hasWork() or M._trafficvisuals.hasWork() or M._rimPending)
   gov:chargeEngine(engineTickMs())     -- what the engine spent on last frame's new tiles (governor.lua)
   -- The server's messages, in order, up to a budget a frame (NET_BUDGET_MS; NET_BUSY_MS while NET_BUSY_N or more wait;
   -- none while loading), at least one: a burst was handled in one frame, 40-170 ms "net" hitches on a 120 mph drive,
@@ -3470,6 +3648,8 @@ local function onUpdate(dtReal, dtSim)
     gov.farWait = farfield.importWaiting()
     roads.update(gov, st.anchorId, st.player, M.viewAway(), st.anchor, dtSim or dtReal, dtReal)
     gasstations.update(gov)
+    -- the terrain rim skirt: one side's piece a frame at most, charged as 'rim' (rimskirt.step; a flag test when off)
+    if M._rimPending then M._rimCall('step', gov) end
     do      -- power plants: nothing while none is held / the plumes have no source (plantstream.lua, plumes.lua)
       local ps, pl = package.loaded['beamngEarth/plantstream'], package.loaded['beamngEarth/plumes']
       local c = st.cam
@@ -3522,9 +3702,9 @@ local function onUpdate(dtReal, dtSim)
       t = mark('foci', t)
       ok, err = pcall(terrainpatch.update, dtReal, st.anchorId, collisionfoci.last, st.player, pb, net.send)
       if not ok then fociBroken = true; log('E', 'beamngEarth', 'terrain patches: ' .. tostring(err)) end
-      ok, err = pcall(require('beamngEarth/spaceclouds').update, dtReal, st.anchor, st.anchorId, net.send)
+      ok, err = pcall((M._spaceclouds or M._lazy('spaceclouds')).update, dtReal, st.anchor, st.anchorId, net.send)
       if not ok then log('E', 'beamngEarth', 'space clouds: ' .. tostring(err)) end
-      ok, err = pcall(require('beamngEarth/globe').update, dtReal, st.anchor, st.anchorId, net.send)
+      ok, err = pcall((M._globe or M._lazy('globe')).update, dtReal, st.anchor, st.anchorId, net.send)
       if not ok then log('E', 'beamngEarth', 'globe: ' .. tostring(err)) end
       ok, err = pcall(farcars.update, dtReal)
       if not ok then fociBroken = true; log('E', 'beamngEarth', 'far cars: ' .. tostring(err)) end
@@ -3539,12 +3719,12 @@ local function onUpdate(dtReal, dtSim)
     navgraph.update(st.anchorId, pb, gov)
     t = mark('navgraph', t)
     do
-      local ok, err = pcall(require('beamngEarth/rumble').update, dtReal, navgraph.currentGraph(), not st.paused)
+      local ok, err = pcall((M._rumble or M._lazy('rumble')).update, dtReal, navgraph.currentGraph(), not st.paused)
       if not ok then log('W', 'beamngEarth', 'rumble strips: ' .. tostring(err)) end
     end
     t = mark('rumble', t)
     do                              -- (traffic over the limit as the country drives: speeding.lua)
-      local ok, err = pcall(require('beamngEarth/speeding').update, dtReal, navgraph.currentGraph())
+      local ok, err = pcall((M._speeding or M._lazy('speeding')).update, dtReal, navgraph.currentGraph())
       if not ok then log('E', 'beamngEarth', 'speeding: ' .. tostring(err)) end
     end
     t = mark('speeding', t)
@@ -3555,7 +3735,7 @@ local function onUpdate(dtReal, dtSim)
         if not ok then log('E', 'beamngEarth', 'winter: ' .. tostring(err)) end
       end
     end
-    require('beamngEarth/minimaproads').update(navgraph.currentGraph())
+    (M._minimaproads or M._lazy('minimaproads')).update(navgraph.currentGraph())
     t = mark('minimaproads', t)
     do
       local ok, err = pcall(M._trafficvisuals.update, dtReal, dtSim, st, pb, gov)
@@ -3591,7 +3771,9 @@ M._enginepatches = require('beamngEarth/enginepatches')   -- the engine patches'
 function M._epWarn(title, text)
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger then
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = title, msg = text, config = { timeOut = 30000 } })
+    local i18n = require('beamngEarth/i18n')   -- (literal: a toast is BBCode + a Vue template)
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(title), msg = i18n.literal(text),
+      config = { timeOut = 30000 } })
   end
 end
 M._gcpace = require('beamngEarth/gcpace')       -- Lua garbage collection pacing (onUpdate)
@@ -3765,6 +3947,8 @@ local function onClientEndMission()
   -- runs before the level deletes its objects (server/server.lua:19 vs :34): delete the far tiles
   -- ourselves first, so their per-tile materials (not level objects) can go after them
   farfield.clear()
+  if M._rim then M._rimCall('clear', true) end      -- (the rim's objects, then its material)
+  M._rimLastGen = nil
   horizon.restoreSky() -- M1h: the level's sky planet radius (its LevelInfo goes with the level)
   groundcover.reset() -- its objects go with the level
   groundcover.enginePatch(false)
@@ -3798,6 +3982,8 @@ local function onExtensionLoaded()
   -- the level select's spawn points: the saved places (levelinfo.lua), from the main menu on
   pcall(places.list)
   pcall(places.syncLevel)
+  -- the rimSkirt setting read now: a core-only reload while settings stays loaded gets no APPLY call (v3)
+  M._rimFromSettings()
   -- loaded while a level is already running (e.g. extensions.reload from the console)
   if scenetree.MissionGroup and getCurrentLevelIdentifier() then onLevelStart() end
 end
@@ -3826,6 +4012,8 @@ local function onExtensionUnloaded()
   levelinfo.unhookSpawnPois()
   groundcover.enginePatch(false)
   farfield.clear()
+  if M._rim then M._rimCall('clear', true); M._rim.active = false end
+  M._rim, M._rimPending, M._rimLastGen = nil, false, nil
   M._swapTeardown()     -- (a generation swap under way: its hold released, nothing of it left)
   M._restartTeardown()  -- (a world server restart's hold released)
   roads.clear()
@@ -3850,7 +4038,7 @@ teleportTo = function(lat, lon, name, kind, heading)
   st.startHeading, st.headingFor = nil, nil   -- (only "Where you left off" sets the car's heading: the start's, below)
   lat, lon = tonumber(lat), tonumber(lon)
   if not lat or not lon or lat < -90 or lat > 90 or lon < -180 or lon > 180 then
-    setStatus('Teleport: invalid lat/lon')
+    setStatus('Teleport: invalid lat/lon', "settings.status.invalidTeleportCoordinates")
     return false
   end
   ui.setLatLon(lat, lon)
@@ -3879,7 +4067,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     -- placement before that (the level start's flat ground) or another request never uses it (Codex on 2ffc2fcc)
     local h = places.validHeading(heading)
     st.headingFor = h and st.pending and { requestId = st.pending.requestId, heading = h } or nil
-    setStatus(string.format('Preparing terrain at %.5f, %.5f ...', lat, lon))
+    setStatus(string.format('Preparing terrain at %.5f, %.5f ...', lat, lon), "settings.status.prepareTerrain", {coordinates = string.format('%.5f, %.5f', lat, lon)})
     loadprogress.reset()
     loadprogress.start(st.clock)        -- the bar says "Loading" from now (loadprogress.lua)
     parking.onTeleport()
@@ -4029,6 +4217,14 @@ function M.serverHello()
   if not lastHello then return nil end
   local c = {}
   for k, v in pairs(lastHello) do c[k] = v end
+  return c
+end
+
+-- The optional APIs the connected app answers (its hello's apiCaps; nil before a first hello). Kept across a disconnect: api.lua hides them until the current transport's hello is in (net.isReady).
+function M.apiCaps()
+  if not M._apiCaps then return nil end
+  local c = {}
+  for i, v in ipairs(M._apiCaps) do c[i] = v end
   return c
 end
 
@@ -4314,7 +4510,8 @@ M._restart = M._srvrestart.new()
 M._relpin = require('beamngEarth/releasepin')
 M._relpinState = M._relpin.new()
 function M._releaseHoldText()
-  return 'The world server uses other map data than this level was built with: load the level again'
+  return require('beamngEarth/i18n').critical('hud.mapDataChanged.hold', nil,
+    'The world server uses other map data than this level was built with: load the level again')
 end
 -- A server of another map data release than this level's world (releasepin.lua, st.releaseHold): the world stays as it
 -- is (no anchor, no resync, the block does not follow: old roads never meet new terrain) and the player is told to
@@ -4323,13 +4520,14 @@ function M._releaseMismatch(serverRelease)
   local pin = M._relpin.pinned(M._relpinState)
   log('W', 'beamngEarth', string.format("the world server reads map data %s, this level's world %s: held (load the "
     .. 'level again)', tostring(serverRelease or M._relpin.NONE), tostring(pin)))
-  setStatus(M._releaseHoldText())
+  setStatus(M._releaseHoldText(), 'hud.mapDataChanged.hold')
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger and M._releaseToasted ~= st.sessionId then
     M._releaseToasted = st.sessionId
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: map data changed',
-      msg = 'The world server now uses other map data than this level was built with. Load the level again to '
-        .. 'continue building the world.', config = { timeOut = 30000 } })
+    local i18n = require('beamngEarth/i18n')
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.critical('hud.mapDataChanged.title', nil, 'BeamNG.Earth: map data changed')),
+      msg = i18n.literal(i18n.critical('hud.mapDataChanged.reload', nil, 'The world server now uses other map data than this level was built with. Load the level again to '
+        .. 'continue building the world.')), config = { timeOut = 30000 } })
   end
 end
 M._restartCtx = {}
@@ -4594,6 +4792,13 @@ M.onExtensionLoaded = onExtensionLoaded
 M.onExtensionUnloaded = onExtensionUnloaded
 
 M._trafficvisuals = require('beamngEarth/trafficvisuals')
+-- The modules the frame update calls every frame, required the first time and kept in M._<name> (a require a module a
+-- frame, five a frame, for nothing: tq549). (core has no room for more locals; codeswap reloads core with them)
+function M._lazy(name)
+  local m = require('beamngEarth/' .. name)
+  M['_' .. name] = m
+  return m
+end
 M._addons = require('beamngEarth/addons')       -- the Add-ons page's game side (a field: the 200-local limit)
 
 -- Another copy of the mod mounted under this code (a BeamMP server's copy replacing the player's when they join, theirs

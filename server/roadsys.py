@@ -166,6 +166,9 @@ def _road_layer(cell_fn, key, snapshot):
             import copy
             import mapgeom
             feats = copy.copy(feats) if hasattr(feats, "__dict__") else mapgeom.empty("roads")
+            # (tq557 D3-3: a fallback copy carries no join evidence nor lane-section context: never an archive hit)
+            feats.__dict__.pop("_bnge_joinev", None)
+            feats.__dict__.pop("_bnge_ctx", None)
             feats._bnge_fallback = time.monotonic()
         snapshot[key] = feats
     feats = snapshot[key]

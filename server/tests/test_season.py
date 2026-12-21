@@ -108,7 +108,9 @@ class FarTexKeyTest(unittest.TestCase):
         import season
         im = SimpleNamespace(chain=[SimpleNamespace(name="eox2016")], leaf_on=True, season_mode="auto")
         srv = SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=False, mapdata=None, road_widths=None,
-                              surface=None, layout=SimpleNamespace(cells=64), road_mask_px=lambda lvl: 0)
+                              surface=None, layout=SimpleNamespace(cells=64), road_mask_px=lambda lvl: 0,
+                              airports=None)
+        srv._far_tex_tag = earthd.Server._far_tex_tag.__get__(srv)     # (the real one: no airports, no key part)
         anchor = SimpleNamespace(lat=40.877, lon=-77.566, zooms={k: 16 - k for k in range(9)})
         tile = SimpleNamespace(key=(5, 0, 0), level=5, size=8192.0, bbox=(0.0, 0.0, 8192.0, 8192.0))
         real = season.utc_today

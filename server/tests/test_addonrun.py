@@ -350,5 +350,61 @@ class Round7AddonEnvTest(unittest.TestCase):
                 self.assertEqual(len(ups), len(set(ups)), name)
 
 
+class LedgerKeyEnvTest(unittest.TestCase):
+    """tq334 (Codex r1 P2-3): the session answer ledger's key (BNGE_DEM_LEDGER_KEY: its port and HMAC secret) is for
+    the start's own workers (spawned from os.environ, which keeps it); a child that is no worker (a third-party
+    companion, the browser, the radio synth) never gets it, in any case variant."""
+    KEY = "BNGE_DEM_LEDGER_KEY"
+
+    def test_the_ledger_variable_is_worker_only(self):
+        import childenv
+        import demledger
+        self.assertIn(demledger.ENV, childenv.WORKER_ONLY)
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ[self.KEY] = "4242:" + "ab" * 32
+
+    def _gone(self, env):
+        self.assertFalse([k for k in env if k.upper() == self.KEY], "the child gets the ledger key")
+        self.assertFalse([k for k, v in env.items() if "ab" * 32 in v], "the child gets the ledger secret")
+
+    def test_companion_env_has_no_ledger_key(self):
+        import childenv
+
+        class P:
+            pid = 4242
+
+            def poll(self):
+                return None
+        with tempfile.TemporaryDirectory() as folder:
+            r = addonrun.Runner(folder)
+            d = r.dir("x1")
+            os.makedirs(d)
+            with open(os.path.join(d, "x1.py"), "w") as f:
+                f.write("")
+            for win, extra in ((False, {}), (True, {}), (True, {"bnge_dem_ledger_key": "1:" + "ab" * 32})):
+                with self.subTest(win=win, extra=extra), \
+                        mock.patch.object(r, "installed", return_value={"file": "x1.py"}), \
+                        mock.patch.object(r, "running", return_value=False), \
+                        mock.patch.object(childenv, "WIN", win), \
+                        mock.patch.object(addonrun.subprocess, "Popen", return_value=P()) as popen:
+                    r.start("x1", (), extra_env=extra)
+                    self._gone(popen.call_args.kwargs["env"])
+        self.assertEqual(os.environ[self.KEY], "4242:" + "ab" * 32, "the workers' environment lost the key")
+
+    def test_browser_and_synth_env_have_no_ledger_key(self):
+        import liveaudio
+        import updates
+        self._gone(liveaudio.child_env())
+        popen = mock.Mock()
+        with mock.patch.object(updates.sys, "platform", "linux"):
+            self.assertTrue(updates.open_page(updates.OPEN_PREFIX + "releases", popen=popen))
+        self._gone(popen.call_args.kwargs["env"])
+        self.assertIn(self.KEY, os.environ)
+
+
 if __name__ == "__main__":
     unittest.main()

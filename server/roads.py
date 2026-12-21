@@ -1022,6 +1022,21 @@ def _facts_key(feats, kind, extra):
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
+_MADE = {"ranges": 0, "specs": 0}     # (facts made in this process: facts_made, tq557 D3 S10)
+_MADE_LOCK = threading.Lock()
+
+
+def facts_made():
+    """{"ranges", "specs"}: the cells' facts this process made itself (a level ranges making, a specs one)."""
+    with _MADE_LOCK:
+        return dict(_MADE)
+
+
+def _made(kind):
+    with _MADE_LOCK:
+        _MADE[kind] += 1
+
+
 def _facts_load(feats, kind, extra):
     k = _facts_key(feats, kind, extra)
     if k is None:
@@ -1074,12 +1089,10 @@ def _facts_baked(feats, kind, extra):
         if decisions.enabled():
             import roadz
             if roadz.hk_cell(decisions._cell_tuple(cid[0])):
+                decisions.note_ineligible("hk")
                 return None     # (Hong Kong's measured heights: never shared, roadz.hk_cell)
-            got = decisions.facts(revisit.CACHE_DIR, cid, kind, extra)
-            if got is not None:
-                k = _facts_key(feats, kind, extra)      # (kept under this server's own key: read from disk next time)
-                if k is not None:
-                    revisit.store(revisit.CACHE_DIR, "cellfacts", k, {"facts.json": got})
+            # (the asking layer's alone: never stored under any key, nor shared, tq557 D3 S6)
+            got = decisions.facts(revisit.CACHE_DIR, feats, cid, kind, extra)
     return got
 
 
@@ -1438,6 +1451,7 @@ def _cell_ranges_claimed(feats, st, tried, load_only):
         raise
     reason = mkg.reason
     clean = reason is None
+    _made("ranges")
     if reason in _ROWS_OK:
         with _FACTS_LOCK:
             if st.get("_rows") is snap:
@@ -2968,6 +2982,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             with revisit.scope(local=True) as rd:   # (a TTL answer read in it: until, not a fault; tq427 S5)
                 got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
                        _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
+            if widths is None:
+                _made("specs")          # (a measured one's plain specs counted by its own call above)
             clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0 and rd.until is None
                      and not feats.__dict__.get("_lidar_rule"))
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:

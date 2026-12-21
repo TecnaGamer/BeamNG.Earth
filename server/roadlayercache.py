@@ -20,7 +20,6 @@ does not know: not kept, made again as before). A read gives arrays of its own (
 import json
 import logging
 import os
-import shutil
 import threading
 import time
 
@@ -90,7 +89,10 @@ def key(code, stamp, rails, lanes, switches, osm):
 
 def encode(f):
     """(arrays {name: ndarray}, meta dict) of Features f, or raises Unkept."""
-    extra = set(f.__dict__) - set(FIELDS) - set(STATE) - set(MEMOS) - {"_bnge_gradesep", "_bnge_neighbours", "_bnge_cell"}
+    # (not kept, not refused: _bnge_joinev / _bnge_ctx, the decode's join evidence and lane-section context for the
+    # decision archive, tq557 D3 S3/S4: a restored layer has none, its archive lookups miss)
+    extra = set(f.__dict__) - set(FIELDS) - set(STATE) - set(MEMOS) - {"_bnge_gradesep", "_bnge_neighbours", "_bnge_cell",
+                                                                       "_bnge_joinev", "_bnge_ctx"}
     if extra:
         raise Unkept("state " + ",".join(sorted(extra)))
     arrays, objs = {}, {}
@@ -214,10 +216,14 @@ def load(d, want, stamp_of):
 
 
 def has(d, want):
-    """Is a layer kept in folder d under key want (its marker's first line; nothing else read)?"""
+    """Is a layer kept in folder d under key want (its marker's first line, and its BLOB there: an eviction cut short
+    leaves the marker without it, and a marker alone kept the layer from being written again: Codex r2 P2 on our take
+    of #1660)?"""
     try:
         with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
-            return fh.readline().rstrip("\n") == want
+            if fh.readline().rstrip("\n") != want:
+                return False
+        return os.path.isfile(os.path.join(d, BLOB))
     except OSError:
         return False
 
@@ -248,25 +254,19 @@ def _prepare(d, want, f, ctx):
 
 def _write(d, want, table, raw, meta):
     """store's part that writes (the frame packed, the folder renamed into place): the bytes written, or 0."""
-    tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         z = bytes(_ef().zstd_pack(raw, LEVEL))
-        os.makedirs(tmp, exist_ok=True)
-        with open(os.path.join(tmp, BLOB), "wb") as fh:
-            fh.write(z)
-        with open(os.path.join(tmp, "ok"), "w", encoding="utf-8") as fh:
-            fh.write(want + "\n" + json.dumps({"arrays": table, "size": len(raw), "meta": meta}))
-        try:
-            if os.path.isdir(d):            # (another key's, or another process's of the same)
-                shutil.rmtree(d, ignore_errors=True)
-            os.rename(tmp, d)
-        except OSError:
-            shutil.rmtree(tmp, ignore_errors=True)
-            return 0
-        return len(z)
+        # (another key's, or another process's of the same: moved aside whole by the publish, never deleted here;
+        # only the root process's pruner deletes in the mirror, mapdata._MirrorTmp)
+        import mapdata
+        with mapdata._MirrorTmp(d) as t:
+            with t.open(BLOB) as fh:
+                fh.write(z)
+            with t.open("ok", text=True) as fh:
+                fh.write(want + "\n" + json.dumps({"arrays": table, "size": len(raw), "meta": meta}))
+            return len(z) if t.publish() else 0
     except Exception as e:
         log.debug("road layer %s: not written: %s: %s", d, type(e).__name__, e)
-        shutil.rmtree(tmp, ignore_errors=True)
         return 0
 
 

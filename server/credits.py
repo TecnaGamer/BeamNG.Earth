@@ -90,13 +90,13 @@ SHORT = {
     "img:ohio": "Ohio OGRIP", "img:ncarolina": "NC OneMap", "img:penn": "PEMA / PASDA", "img:virginia": "VGIN",
     "img:newyork": "NYS ITS", "img:newjersey": "NJ OGIS", "img:delaware": "Delaware FirstMap", "img:vermont": "VCGI",
     "img:swiss": "swisstopo", "img:france": "IGN France", "img:spain": "PNOA IGN Spain", "img:netherlands": "PDOK",
-    "img:luxembourg": "geoportail.lu", "img:austria": "basemap.at", "img:it_bolzano": "Prov. Bozen",
+    "img:luxembourg": "geoportail.lu", "img:austria": "basemap.at", "img:it_bolzano": "Consorzio dei Comuni (South Tyrol)",
     "img:it_pcn": "Geoportale Nazionale", "img:czechia": "CUZK", "img:estonia": "Maa-amet",
     "img:flanders": "Digitaal Vlaanderen", "img:de_bayern": "LDBV Bayern", "img:de_nrw": "Geobasis NRW",
     "img:de_bw": "LGL BW", "img:de_nds": "LGLN", "img:de_berlin": "Geoportal Berlin", "img:de_hessen": "HVBG Hessen",
     "img:japan": "GSI Japan", "img:hongkong": "LandsD Hong Kong",
     "img:au_nsw": "Spatial Services NSW", "img:au_tas": "theLIST Tasmania",
-    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos (OGL-BC)",
+    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos",
     "img:bngs2": "ESA WorldCover Sentinel-2 2021 (Copernicus)",
     f"dem:{demmod.MAPTERHORN['name']}": "Mapterhorn", f"dem:{demmod.AWS['name']}": "AWS Terrain Tiles / Mapzen",
     f"dem:{polardem.SOURCE}": "Copernicus DEM (DLR, Airbus)",
@@ -125,11 +125,18 @@ FEATURES = {
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
+    # (PR #1545's species maps: shipped, unused until the species rules land; the consumer names them where used)
+    "eco:resolve": "RESOLVE (Dinerstein et al. 2017)",
+    "genus:forestpaths": "ForestPaths European Tree Genus Map",
+    "leaf:lc100": "Copernicus Land Cover 100 m",
     # (winterpacks.py: the winter looks' packs; the consumer names them where it used them)
     "land:esa-cci-lc": "ESA Land Cover CCI", "land:jrc-gsw": "EC JRC/Google (Global Surface Water)",
 }
 # Full attributions for sources with specific credit wording (hello.attribution / CREDITS.md).
 LONG = {
+    # (a modified product: the forest types counted into two shares; the LC100 manual's wording for that)
+    "leaf:lc100": "Contains modified Copernicus Service information 2020 (Copernicus Global Land Service Land Cover "
+                  "100 m, collection 3, epoch 2019, Forest Type layer; Buchhorn et al., doi:10.5281/zenodo.3939050)",
     IMS_ID: "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis "
             "(G02156, Version 1). NSIDC. DOI 10.7265/N52R3PMC. Subset: daily 1 km snow cover.",
     "roadz:hk": "Road and bridge heights in Hong Kong: Road Network of the Transport Department and 2020 LiDAR of the "

@@ -304,7 +304,7 @@ class RealDataTest(unittest.TestCase):
         copy = work_cache()
         cache = copy.__enter__()
         self.addCleanup(copy.__exit__, None, None, None)
-        bw._s = bw._State(cache, True, True, True, True, True, True, True)
+        bw._s = bw._State(cache, True, True, True, True, True, bw.AIRPORTS_POINTER, True)
         raw = lambda la, lo: bw.ground(None, la, lo, bw._s.dem.sample(la, lo, 15))     # noqa: E731
         sx, sy = geotiles.tile_of(LAT, LON, geotiles.SKY_Z)
         keys = geotiles.children(sx, sy, geotiles.SKY_Z, geotiles.FAR_Z)

@@ -152,8 +152,8 @@ end
 
 | function | returns |
 |---|---|
-| `version()` | `major, minor` (1, 13) |
-| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13) |
+| `version()` | `major, minor` (1, 14) |
+| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13), `'placeDetails'` (1.14: true only once the connected app says it answers it, its hello's `apiCaps`) |
 | `earthVersion()` | the app's version (`"1.8.2-beta"`) once connected, else nil |
 | `connected()` | the BeamNG.Earth app connected |
 | `inWorld()` | the BeamNG.Earth level loaded |
@@ -178,6 +178,7 @@ end
 | `collisionReady(x, y, radius)` | 1.12: the colliders round a point (sidewalks, kerbs, decks, buildings) made and in effect |
 | `groundHeight(x, y)` | 1.13: the ground's height at a point anywhere the world is drawn, and whether it is the terrain block's or the far field's (see "The ground" below) |
 | `fromOldFrame(x, y, z)`, `fromOldFrameDir(dx, dy, dz)` | 1.13: a point (a direction) kept in the game coordinates of the frame before the last `onBeamNGEarthRebased`, in today's (see "Things in the world across a rebase or a teleport") |
+| `placeDetails(places, callback)` | 1.14: the address, phones, websites, socials, brand and category path of up to 20 places a `places` answer gave (see "Place details" below). Returns the request's id, or `nil, why` |
 | `on(event, fn)`, `off(handle)` | listeners for the events below |
 
 ### Route maneuvers (1.7)
@@ -489,9 +490,50 @@ vehicles are, but since 1.13 they are not treated as player cars. A player car f
 and past 2.5 km it is saved and taken out until the player comes back. A prop gets neither: it stays where its mod
 left it, with collision only where the player's own car has it.
 
+### Place details (1.14)
+
+For a card about one place: a drive-by info mode showing the business the player passes, a job board's employer.
+`places` keeps its rows small (the map's own readers need only names and categories); `placeDetails` reads the rest
+back from Overture's place tile on disk, the one the map cell was built from, for the few places an add-on shows.
+(Contributed by evengineer1ng, #1566.)
+
+```lua
+if api.has('placeDetails') then
+  api.places(lat, lon, { radius = 150, limit = 10 }, function(r)
+    if r.pending then return end
+    api.placeDetails(r.places, function(d)
+      for _, p in ipairs(d.details) do print(p.name, p.address.freeform, p.phones[1], p.websites[1]) end
+    end)
+  end)
+end
+```
+
+`places` is a list of rows from a `places` answer (or of `{id, lat, lon}`), at most 20 (`api.DETAILS_MAX`). The
+callback hears once: `{details, missing, error}`. The call returns `nil, 'Companion server not connected'` when the
+request could not be sent (no callback follows), and `nil, 'the app is older than this mod'` beside a BeamNG.Earth app
+that does not answer it: `has('placeDetails')` is true only once the connected app's hello lists it (`apiCaps`, an
+optional hello field; the protocol stays 4), so ask `has()` after the app connected, not only at load.
+
+- `details`: in the order asked, each `{id, name, category, taxonomy, hierarchy, brand, address, phones, websites,
+  socials, emails, open, confidence, sources}`. `taxonomy` is Overture's most specific category (`barber`, where
+  `category` is the broader `personal_or_beauty_service`) and `hierarchy` its path from the top
+  (`{'lifestyle_services', 'personal_or_beauty_service', 'barber'}`); `brand` `{name, wikidata}`; `address`
+  `{freeform, locality, postcode, region, country}` (`''` where not known); `phones`, `websites`, `socials`, `emails`
+  at most 4 each (links only `http(s)`); `sources` `{dataset, license}` each, for your credits.
+- `missing`: the ids not found in a place tile on disk. Nothing is downloaded for this call: a place the player has
+  not been near (one that was read lately may still answer from memory after its file is gone), or a world whose map cells came from the parquet copies (`BNGE_MAP_SOURCE=parquet`), has none; a
+  place of a map cell the app has as a baked or compact copy, without Overture's place tile beside it, is missing too.
+- `sources`' `license` may be `''` (Overture's list does not always name one).
+- One answer, at once (a tile decodes in ~30 ms, and the app keeps the last 24): no `pending`, no paging. An answer
+  that never comes is heard after `api.DETAILS_TIMEOUT_S` (30 s) with `error` `'timed out'`.
+- The text is Overture's as it is: cleaned of control characters and capped at 200 characters, but not checked.
+  Show it as text, never as markup, and let the player open a link rather than opening it for them. Every value is
+  a string (or a list of strings), `confidence` a number or nil.
+
 Version numbers 1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9 (one of them will
-be 1.10), and #1566 claims 1.11. So those additions are 1.12, and the ground and frame calls 1.13. Check `has()` rather
-than the number.
+be 1.10). 1.11 was held for #1566; its place details came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So
+those additions are 1.12, the ground and frame calls 1.13 and place details 1.14. Check `has()` rather than the
+number.
 
 Next for v1.x (proposals): `session` events (BeamMP join / leave), the player's own settings that matter to
 add-ons (units), an add-on panel inside the Add-ons page, and road information at the player (the road's name and
@@ -589,7 +631,9 @@ A `companion` entry with `run` options is installed and run from the page:
 Install copies the release's Python file (checked against GitHub's SHA-256) into `<data>/addons/<id>/`. **Start** runs
 it with BeamNG.Earth's own Python (`BeamNG.Earth --run-addon FILE ARGS`; the dev tree: `python3 launcher.py
 --run-addon ...`), so players need no Python, with the companion feed's address in `BNE_FEED`; it ends with the server,
-and its output goes to `run.log` beside it. **Starts with BeamNG.Earth** starts it when the server starts. A companion
+and its output goes to `run.log` beside it. Its environment is the server's, without the variables meant for the
+server's own workers only (`childenv.WORKER_ONLY`: the DEM answer ledger's key). **Starts with BeamNG.Earth** starts
+it when the server starts. A companion
 entry without `run` is downloads only.
 
 ## The local list (try an add-on first)

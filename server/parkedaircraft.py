@@ -321,8 +321,8 @@ def _radius(kind):
 
 
 # ------------------------------------------------------------------------------------------------- geometry
-PAGATES_V = 702                 # (earthfast: standpaths, aerofillets and pagates, the airports' kernels)
-# the gates' fitting in the native module alone (earthfast 702, pagates.rs: pa_pip, pa_area, pa_seg_dist, pa_bridge; one
+PAGATES_V = 705                 # (earthfast: standpaths, aerofillets and pagates, the airports' kernels)
+# the gates' fitting in the native module alone (earthfast 705, pagates.rs: pa_pip, pa_area, pa_seg_dist, pa_bridge; one
 # implementation per kernel: an older module fails loudly at the first call, fast.native)
 _PA = fast.native(PAGATES_V, "parked aircraft's gate fitting (pagates)")
 _f64 = lambda a: np.ascontiguousarray(a, np.float64).reshape(-1, 2)

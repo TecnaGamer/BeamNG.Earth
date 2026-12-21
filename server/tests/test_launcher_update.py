@@ -1,5 +1,7 @@
 """The launcher's update question before the game starts (launcher.update_at_start)."""
 import argparse
+import json
+from tempfile import TemporaryDirectory
 import os
 from pathlib import Path
 import sys
@@ -9,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))       # (server/: selfupdate)
 import launcher
+import localization
 
 NEWER = {"current": "1.0.0", "latest": "1.1.0", "url": "https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.1.0"}
 
@@ -21,9 +24,10 @@ class UpdateAtStart(unittest.TestCase):
         self.started, self.downloads = [], []
 
     def go(self, answer="", got=NEWER, packaged=True, args=None, fail=None, popup=None):
-        def download(net, current, path, progress):
+        def download(net, current, path, progress, expected_version=None):
             if fail:
                 raise fail
+            self.assertEqual(expected_version, got["latest"])    # (the version the player said yes to, pinned)
             self.downloads.append(current)
             progress(50, 100)
             return got["latest"], "/x/BeamNG.Earth-new.exe"
@@ -46,6 +50,67 @@ class UpdateAtStart(unittest.TestCase):
             self.assertEqual(len(asked), 1)
             self.assertEqual(self.started, [1])
 
+    def test_startup_preserves_the_approved_update_version(self):
+        import selfupdate
+        with mock.patch.object(selfupdate, "download", side_effect=selfupdate.UpdateOfferChanged(selfupdate.OFFER_CHANGED)) as download:
+            handover = mock.Mock()
+            self.assertFalse(launcher.update_at_start(argparse.Namespace(no_update_check=False), packaged=True,
+                                                       check=lambda current, net: NEWER, popup=lambda _: True, start=handover))
+        self.assertEqual(download.call_args.kwargs["expected_version"], NEWER["latest"])
+        handover.assert_not_called()
+
+    def test_an_injected_download_gets_the_approved_version_too(self):
+        """The pinned version reaches whichever download runs, not only the default one."""
+        seen = []
+        self.assertTrue(launcher.update_at_start(
+            argparse.Namespace(no_update_check=False), packaged=True, check=lambda current, net: NEWER,
+            popup=lambda _: True, start=lambda: True,
+            download=lambda net, current, path, progress, **kw: seen.append(kw) or ("1.1.0", "/x/new.exe")))
+        self.assertEqual(seen, [{"expected_version": "1.1.0"}])
+
+    def test_unavailable_or_invalid_question_never_reaches_popup_console_or_download(self):
+        for english in (None, "{", "{}", json.dumps({
+            "launcher.update.question": "Install {latest} now?",
+            "launcher.update.prompt": "Install now? [Y/n] ",
+        }), json.dumps({
+            "launcher.update.question": "—",
+            "launcher.update.prompt": "Install now? [Y/n] ",
+        }), json.dumps({"launcher.update.question": ["Invalid"]})):
+            with self.subTest(english=english), TemporaryDirectory() as work:
+                source = Path(work) / "en.json"
+                if english is not None:
+                    source.write_text(english, encoding="utf-8")
+                with mock.patch.object(localization, "_translator", localization.Translator(root=source.parent)):
+                    popup = mock.Mock(return_value=True)
+                    self.assertEqual(self.go(answer="", popup=popup), (False, []))
+                    popup.assert_not_called()
+                    self.assertEqual((self.downloads, self.started), ([], []))
+
+    def test_missing_console_prompt_does_not_accept_enter(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "en.json").write_text(json.dumps({
+                "launcher.update.question": "Install {latest} now? You have {current}.",
+                "launcher.update.prompt": "—",
+            }), encoding="utf-8")
+            with mock.patch.object(localization, "_translator", localization.Translator(root=root)):
+                self.assertEqual(self.go(answer=""), (False, []))
+        self.assertEqual((self.downloads, self.started), ([], []))
+
+    def test_invalid_versions_cannot_authorize_an_update(self):
+        for value in (None, "", "—", [], False):
+            with self.subTest(value=value):
+                popup = mock.Mock(return_value=True)
+                self.assertEqual(self.go(got={**NEWER, "latest": value}, popup=popup), (False, []))
+                popup.assert_not_called()
+        self.assertEqual((self.downloads, self.started), ([], []))
+
+    def test_console_sees_versions_and_the_download_disclosure(self):
+        result, asked = self.go("yes")
+        self.assertTrue(result)
+        self.assertIn("1.1.0 is out (you have 1.0.0)", asked[0])
+        self.assertIn("Yes downloads it and starts the new version.", asked[0])
+
     def test_no_starts_this_version(self):
         r, _ = self.go("n")
         self.assertFalse(r)
@@ -57,11 +122,12 @@ class UpdateAtStart(unittest.TestCase):
         started = []
         with mock.patch.object(selfupdate, "packaged_path", lambda: "/d/My.AppImage"), \
                 mock.patch.dict(os.environ, {"BNE_APP_PATH": "/d/My.AppImage"}), \
-                mock.patch.object(launcher, "asset_is_appimage", lambda: True):
+                mock.patch.object(launcher, "asset_is_appimage", lambda: True), \
+                mock.patch.object(launcher, "IS_WIN", False):   # (the Linux branch on the Windows CI job too, Codex r1 P2)
             r = launcher.update_at_start(argparse.Namespace(no_update_check=False), ask=lambda q: "y",
                                          popup=lambda text: True, packaged=True,
                                          check=lambda current, net: {"current": "1.0.0", "latest": "1.1.0"},
-                                         download=lambda net, cur, p, prog: ("1.1.0", "/d/My.AppImage"),
+                                         download=lambda net, cur, p, prog, expected_version: (expected_version, "/d/My.AppImage"),
                                          start=lambda path: started.append(path) or True)
         self.assertTrue(r)
         self.assertEqual(started, ["/d/My.AppImage"])
@@ -258,6 +324,26 @@ class Popup(unittest.TestCase):
         self.assertTrue(launcher.update_popup("t", run=run(0), which=lambda n: n == "zenity", windows=False))
         self.assertFalse(launcher.update_popup("t", run=run(1), which=lambda n: n == "kdialog", windows=False))
         self.assertIsNone(launcher.update_popup("t", run=run(0), which=lambda n: None, windows=False))
+
+    def test_the_question_is_shown_literally(self):
+        """Zenity reads Pango markup in --text (a <span font_family="{latest} {current}"> hid both versions, Codex r2
+        P2 2 on #1484): it is told not to; kdialog reads rich text and has no such switch, so text with a tag goes to
+        the console instead (None), and plain text still goes to kdialog."""
+        seen = []
+
+        def run(cmd, timeout, **kw):
+            seen.append(cmd)
+            return mock.Mock(returncode=0, stderr=b"")
+        markup = '<span font_family="1.1.0 1.0.0">Continue?</span>'
+        self.assertTrue(launcher.update_popup(markup, run=run, which=lambda n: n == "zenity", windows=False))
+        self.assertIn("--no-markup", seen[0])
+        self.assertEqual(seen[0][seen[0].index("--text") + 1], markup)
+        seen.clear()
+        self.assertIsNone(launcher.update_popup(markup, run=run, which=lambda n: n == "kdialog", windows=False))
+        self.assertEqual(seen, [])
+        self.assertTrue(launcher.update_popup("Install 1.1.0 now?", run=run, which=lambda n: n == "kdialog",
+                                              windows=False))
+        self.assertEqual(seen[0][0], "kdialog")
 
     def test_a_tool_that_cannot_load_is_not_a_no(self):
         """kdialog under the AppImage's library path: "version `CXXABI_1.3.15' not found", exit 1 (2026-11-07)."""

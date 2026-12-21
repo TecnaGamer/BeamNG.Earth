@@ -56,7 +56,8 @@ def main():
     import plancache
     import revisit
     plancache.start_run(a.cache)
-    blockworker.init(a.cache, a.offline, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    blockworker.init(a.cache, a.offline, True, True, True, True, None, logging.WARNING, blockworker.AIRPORTS_POINTER, True, 0,
+                     None, True)
     grab = _Grab()
     logging.getLogger().addHandler(grab)
     total = {}

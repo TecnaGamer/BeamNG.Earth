@@ -182,10 +182,10 @@ def build(items, kinds, lanes, pads, blocks=(), paved=(), aprons=()):
     pad), blocks: the buildings [(ring (m, 2), (x0, y0, x1, y1))] no spine, connector or lens runs through,
     paved: the rings [(m, 2)] of the aprons and the taxiways' pads they stay on, aprons: the aprons' alone (a mapped lane's end at
     an apron's edge stops there; one inside is joined up).
-    In the native module alone (earthfast 702's sp_build, standpaths.rs; the user, 2026-11-17: "directly port
+    In the native module alone (earthfast 705's sp_build, standpaths.rs; the user, 2026-11-17: "directly port
     standpaths.build whole")."""
     import fast
-    fast.require(702, "stand lead-ins (sp_build)")
+    fast.require(705, "stand lead-ins (sp_build)")
     sp = fast._ef.sp_build
     n = len(items)
     f = lambda a, shape: np.ascontiguousarray(np.asarray(a, np.float64).reshape(shape))

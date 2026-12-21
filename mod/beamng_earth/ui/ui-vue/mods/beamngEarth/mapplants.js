@@ -22,7 +22,21 @@ export function visible(items, z) {
 }
 
 // A plant's hover text: "Name: nuclear, 2,200 MW (closed in 2019)".
-export function title(p) {
+const fuelKeys = { N: "map.powerPlants.fuel.nuclear", C: "map.powerPlants.fuel.coal",
+  G: "map.powerPlants.fuel.gas", O: "map.powerPlants.fuel.oil", B: "map.powerPlants.fuel.biomass",
+  T: "map.powerPlants.fuel.geothermal" }
+
+export function title(p, translate, formatNumber = value => value.toLocaleString("en-US")) {
+  if (translate) {
+    const name = p.name || translate("map.powerPlants.name")
+    const fuel = fuelKeys[p.fuel] ? translate(fuelKeys[p.fuel]) : translate("map.powerPlants.name")
+    const power = typeof p.mw === "number" && p.mw > 0
+      ? ", " + translate("map.powerPlants.capacity", { capacity: formatNumber(Math.round(p.mw)) }) : ""
+    const state = p.closed ? " (" + (p.closedYear > 0
+      ? translate("map.powerPlants.closedYear", { year: String(p.closedYear) })
+      : translate("map.powerPlants.closed")) + ")" : ""
+    return translate("map.powerPlants.tooltip", { name, fuel }) + power + state
+  }
   const size = typeof p.mw === "number" && p.mw > 0 ? ", " + Math.round(p.mw).toLocaleString("en-US") + " MW" : ""
   const closed = p.closed ? (p.closedYear > 0 ? " (closed in " + p.closedYear + ")" : " (closed)") : ""
   return (p.name || "Power plant") + ": " + (FUEL[p.fuel] || "power plant") + size + closed

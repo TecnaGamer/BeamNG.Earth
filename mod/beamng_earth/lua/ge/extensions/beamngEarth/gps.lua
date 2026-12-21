@@ -17,6 +17,7 @@
 -- only, which is arrived at by the same rule as the destination (M.arrived); then, once, the next one is planned
 -- (a message, waypointReached, autodrive stops there with the brakes). routeArrived only at the destination.
 -- Messages and API events fire after the check (a listener may set or clear the GPS, and that stays).
+local i18n = require('beamngEarth/i18n')
 local M = {}
 
 M.MAX_VIA = 10          -- (server routing.MAX_VIA)
@@ -1246,7 +1247,7 @@ local function autoKeep(nodes, now)
   if not veh then return end
   if damage(veh) > M.AUTO_DAMAGE then
     M.setAutodrive(false)
-    if ui_message then pcall(ui_message, 'Autodrive off: the car is damaged', 6, 'beamngEarthGps') end
+    if ui_message then pcall(ui_message, i18n.t('navigation.damage', nil, 'Autodrive off: the car is damaged'), 6, 'beamngEarthGps') end
     return
   end
   local c = core()
@@ -1453,7 +1454,7 @@ local function step(anchor, player)
     if math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) >= M.ARRIVE_M then break end
     local w = table.remove(vias, 1)
     changed()
-    defer('message', 'Waypoint: ' .. (w.name or 'reached'))
+    defer('message', i18n.t('navigation.waypoint', { name = w.name or i18n.t('navigation.waypointReached', nil, 'reached') }, 'Waypoint: ' .. (w.name or 'reached')))
     defer('event', 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
   end
   local stop = chained and vias[1] or nil     -- the maps' queue: its first stop is this leg's end, arrived as a destination
@@ -1468,7 +1469,7 @@ local function step(anchor, player)
     if stop then          -- the queue's stop reached: the one move to the next entry (planned at the next check)
       table.remove(vias, 1)
       chained = #vias > 0
-      defer('message', 'Stop: ' .. (stop.name or 'reached'))
+      defer('message', i18n.t('navigation.stopReached', { name = stop.name or i18n.t('navigation.waypointReached', nil, 'reached') }, 'Stop: ' .. (stop.name or 'reached')))
       defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
       if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
       clearArrows()       -- (its arrows go with it: the next leg may get no plan and no graph node to set new ones)
@@ -1476,7 +1477,7 @@ local function step(anchor, player)
       changed()
       return
     end
-    defer('message', 'Arrived: ' .. (dest.name or 'destination'))
+    defer('message', i18n.t('navigation.arrived', { name = dest.name or i18n.t('navigation.destination', nil, 'destination') }, 'Arrived: ' .. (dest.name or 'destination')))
     defer('event', 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name })   -- (other mods' jobs end here)
     -- Finish with the stock brakes and parking brake rather than releasing the controls and coasting.
     -- Manual cancellation still releases control immediately; a local path ending is not arrival.

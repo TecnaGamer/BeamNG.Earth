@@ -672,8 +672,12 @@ class HeldTransition(Base):
         lt = md.lane_tags = railtags.LaneTags(md.cache_dir, md.fetcher)
         lt.manifest.built, lt.manifest.decided = "A", True
         st = {"ready": False}
-        reader = SimpleNamespace(data_builds=lambda: {"lanes": "B"} if st["ready"] else {})
+        # (a CIP reader's two questions, as cip.Reader answers them: tq557's joins ask loaded_data_builds (cip_on) and
+        # read through of_cell_route when CIP is on; the controlled answer by either way, with its route)
+        builds = lambda: {"lanes": "B"} if st["ready"] else {}      # noqa: E731
+        reader = SimpleNamespace(data_builds=builds, loaded_data_builds=builds)
         lt.of_cell = lambda key: {"ways": {"2": {"lanes": "5" if lt.version() == "B" else "2"}}}
+        lt.of_cell_route = lambda key, route=None: (lt.of_cell(key), "cip" if lt.cip_pin()[1] else "weekly")
         md.layer_arrays = lambda key, *a: _ar(build(key))
 
         def pin(key, f, kind, osm):

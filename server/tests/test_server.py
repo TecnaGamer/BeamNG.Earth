@@ -1364,24 +1364,93 @@ class DeleteQueueTest(unittest.TestCase):
             mesh.queue_delete([kept], (1, "0_0_0"))         # evicted, then built again (below)
             mesh.queue_delete(paths)
             mesh.tiles[(1, "0_0_0")] = object()
-            await asyncio.sleep(2.0)
+            # (until WANT deletes ran, not for a fixed window: how many run per wall second depends on the machine)
+            end = time.monotonic() + 30.0
+            while len(times) < want and time.monotonic() < end:
+                await asyncio.sleep(0.05)
+        cap = earthd.DELETE_MAX_RATE
+        want = 60
         asyncio.run(run())
         self.assertTrue(os.path.exists(kept))
-        # The cap is an UPPER bound that must hold whatever the machine does; how close it gets is only a floor,
-        # because a loaded machine (the gate runs the heavy tests beside this one) wakes the loop late and the limiter
-        # then starts afresh instead of catching up (no burst): 36 and 54 deletes in the 2 s, not ~80 (gates 3 and 4,
-        # 2026-12-05). So: measured over the real elapsed time, never faster than the cap, evenly spaced, and running.
-        cap = earthd.DELETE_MAX_RATE
-        self.assertGreater(len(times), 0.25 * cap * 2.0, "the limiter delivers, at least a quarter of the cap")
+        # What this real-time test proves, and what it does not. A loaded machine (the gate runs the heavy tests beside
+        # this one) wakes the loop late; when the next due time has already passed the limiter restarts from now instead
+        # of catching up, so a fixed 2 s window held 36, 54, then 5 and 1 deletes (gates 3 and 4 2026-12-05, gate B
+        # 2026-12-14). So no per-wall-second floor is asserted. Proved: at least WANT deletes ran within 30 s (a
+        # limiter slower than ~2 deletes/s, or stalled, fails, a stalled one after ~30 s; a limiter slower than the cap
+        # but faster than that PASSES here: the schedule itself is pinned by test_limiter_schedule below, with a fake
+        # clock); over the real elapsed time the rate never exceeds 1.15x the cap (46/s; the cap is 40/s: this is also
+        # a mean gap of at least ~0.87 of the cap's gap); no half second holds more than 1.5x the cap's share (32
+        # deletes); the rebuilt tile keeps its file. Not proved: even spacing (some zero gaps are allowed, only the 5th
+        # percentile is checked), that the rate reaches the cap, nor that the real dispatch path adds no per-delete
+        # latency (beyond ~0.5 s each: the fake-clock test does not see it).
+        self.assertGreaterEqual(len(times), want, "the limiter keeps delivering (30 s deadline, not a rate floor)")
         dt = np.diff(times)
         elapsed = times[-1] - times[0]
         self.assertLessEqual((len(times) - 1) / elapsed, 1.15 * cap, "never faster than the cap, over the real time")
-        self.assertGreater(float(np.median(dt)), 0.5 / cap)           # one per step: no burst
         self.assertGreater(float(np.percentile(dt, 5)), 0.0)
         # (a burst: any 0.5 s window holding far more than the cap allows)
         w = 0.5
         most = max(int(((np.array(times) >= t) & (np.array(times) < t + w)).sum()) for t in times)
         self.assertLessEqual(most, 1.5 * cap * w + 2, "no burst in any half second")
+
+    def test_limiter_schedule(self):
+        """The limiter's schedule on a fake clock (no machine speed involved): after every delete the next one is
+        requested one gap after the previous one was DUE, not after it ran; a stall longer than a gap restarts the
+        schedule from now (one gap ahead, never an immediate catch-up burst); lateness below a gap keeps the original
+        schedule (the average rate holds)."""
+        import heapq
+        from unittest import mock
+
+        class Fut:
+            def add_done_callback(self, cb):
+                cb(self)
+
+        class Loop:
+            def __init__(self):
+                self.now, self.q, self.n = 0.0, [], 0
+
+            def time(self):
+                return self.now
+
+            def call_later(self, delay, fn, *a):
+                self.n += 1
+                heapq.heappush(self.q, (self.now + delay, self.n, delay, fn))
+
+            def is_closed(self):
+                return False
+
+        def drive(late, steps=40):
+            """Run `steps` deletes; late(i) = seconds the i-th step runs after its requested time. Returns the
+            (requested delay, time the step ran) of each."""
+            mesh = self.make("mesh")
+            mesh._remove = lambda p: None
+            loop = Loop()
+            ran, delays = [], []
+            with mock.patch.object(earthd.asyncio, "get_running_loop", return_value=loop), \
+                    mock.patch.object(earthd.farowner, "dispatch", lambda lp, pool, fn: (fn(), Fut())[1]):
+                mesh.queue_delete([f"f{k}" for k in range(3000)])      # gap = the cap's, 1/40 s
+                for i in range(steps):
+                    when, _, delay, fn = heapq.heappop(loop.q)
+                    delays.append(delay)
+                    loop.now = when + late(i)
+                    ran.append(loop.now)
+                    fn()
+            return mesh.delete_gap(), delays, ran
+
+        gap, delays, ran = drive(lambda i: 0.0)
+        self.assertAlmostEqual(gap, 1 / earthd.DELETE_MAX_RATE)
+        for d in delays:
+            self.assertAlmostEqual(d, gap, msg="on time: one gap to the next")
+        # lateness below a gap (alternately 0 and 0.8 gap): every step still lands on its original slot
+        gap, delays, ran = drive(lambda i: 0.8 * gap if i % 2 else 0.0)
+        for i, t in enumerate(ran):
+            self.assertAlmostEqual(t - (0.8 * gap if i % 2 else 0.0), (i + 1) * gap, msg="the schedule is kept")
+        # a stall of 40 gaps at step 10: the next one is one gap after the stall (no catch-up), later ones a gap apart
+        gap, delays, ran = drive(lambda i: 40 * gap if i == 10 else 0.0)
+        self.assertAlmostEqual(delays[11], gap, msg="after the stall: one gap ahead, not 0")
+        self.assertGreater(min(delays), 0.0)
+        for a, b in zip(ran[11:], ran[12:]):
+            self.assertAlmostEqual(b - a, gap, msg="no burst after the stall")
 
     def test_a_slow_delete_does_not_hold_the_event_loop(self):
         """os.remove under a busy disk held the event loop 2.8 and 5.0 s after a teleport (2026-11-09): the file work

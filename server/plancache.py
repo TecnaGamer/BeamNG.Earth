@@ -116,14 +116,19 @@ def _plans_from(meta, f, pre=""):
     return plans
 
 
-def start_run(cache_dir):
-    """earthd, before its worker processes start: this run's id in the environment they inherit; old runs pruned."""
+def start_run(cache_dir, run_id=None):
+    """earthd, before its worker processes start: this run's id in the environment they inherit; old runs pruned.
+    run_id: the caller's own (the decisions builder's "<attempt>_p<pass>", tq557: two attempts in one process second
+    never share a run), one folder name; None: "<pid>_<seconds>" as before."""
+    if run_id is not None and (not isinstance(run_id, str) or not run_id or run_id in (".", "..")
+                               or "/" in run_id or "\\" in run_id or os.sep in run_id):
+        raise ValueError(f"plan run id {run_id!r} is not one folder name")
     root = os.path.join(cache_dir, "plans")
     prune(root)
     if os.environ.get("BNGE_PLANCACHE") == "off":       # (debugging: each process plans its own, as before)
         os.environ.pop(RUN_ENV, None)
         return
-    os.environ[RUN_ENV] = f"{os.getpid()}_{int(time.time())}"
+    os.environ[RUN_ENV] = run_id if run_id is not None else f"{os.getpid()}_{int(time.time())}"
 
 
 # The plans' output format: their key in the revisit cache (kept across updates) and in baked packs (bakepack.py), in
@@ -171,6 +176,13 @@ def plans_format():
 FRAMES = "r10"          # the plans' frames: their planning regions' (geotiles.PLAN_Z), not an anchor's
 
 
+def frames_dir(root):
+    """A run folder's plans of FRAMES: under the revisit salt's folder (tq557 iso-F), so a fixed run name ("helper",
+    "share") never reads the files a release before kept there (possibly made from the decision archive's facts)."""
+    import revisit
+    return os.path.join(root, FRAMES, revisit.ISO_TAG)
+
+
 def for_grader(cache_dir, grader, widths, wet):
     """The PlanCache of a grading.Grader (any anchor's: the plans are its store's, in the planning regions' frames;
     settings that change plans in the signature), or None outside a server run. Complete plans are kept in the revisit
@@ -203,7 +215,7 @@ class PlanCache:
     def __init__(self, root, signature, versions=None):
         """root: the run's folder; versions: the map data's versions the run's plans are of (None: a folder of the
         signature alone), a digest of them in the folder's name (versions_tag)."""
-        self.dir = os.path.join(root, FRAMES, signature if versions is None else
+        self.dir = os.path.join(frames_dir(root), signature if versions is None else
                                 f"{signature}.v{versions_tag(versions)}")
         self.signature = signature
         self._planned_with = {}     # cell key -> the versions when this process began planning it (claim; store)
@@ -400,10 +412,8 @@ class PlanCache:
         if roadz.hk_cell(key) or roadz.tlm_tags(key):     # (Switzerland's heights: no pack or archive has them)
             return False
         k = bakepack.plans_key(self.signature, key)
-        if any(k in p.items and bakepack._matches(p, self._bake_expect()) for p in bakepack.packs(self.persist[0])):
-            return True
-        import decisions        # (a shared archive's block already downloaded: nothing fetched or unpacked here)
-        return decisions.enabled() and decisions.has_plans(self.persist[0], self.signature, key, self.persist[1][2])
+        # (tq557 D3 S1: no decision archive asked: it never gives plans, they are planned here)
+        return any(k in p.items and bakepack._matches(p, self._bake_expect()) for p in bakepack.packs(self.persist[0]))
 
     def _bake_expect(self):
         import bakepack
@@ -414,7 +424,17 @@ class PlanCache:
                 "versions": json.loads(json.dumps(self.persist[1][2], sort_keys=True))}
 
     def _baked(self, key):
-        """A baked pack's plans of cell key (bakepack.py: made offline for this map data and signature), or None."""
+        """A baked pack's plans of cell key (bakepack.py: made offline for this map data and signature), or None. With
+        the decision archive on, a None is counted (decisions' ineligible.plans_local, tq557 D3 S10): planned here, as
+        no archive gives plans."""
+        got = self._pack(key)
+        if got is None and self.persist is not None:
+            import decisions
+            if decisions.enabled():
+                decisions.note_ineligible("plans_local")
+        return got
+
+    def _pack(self, key):
         import roadsurf
         import roadz
         if self.persist is None or roadz.hk_cell(key) or roadsurf.cell_tags(key) or roadz.tlm_tags(key):
@@ -424,27 +444,10 @@ class PlanCache:
         import bakepack
         got = bakepack.find(self.persist[0], bakepack.plans_key(self.signature, key), self._bake_expect())
         if got is None:
-            got = self._decided(key)
-            if got is None:
-                return None
+            return None
         with self._lock:
             self.stats["baked"] = self.stats.get("baked", 0) + 1
         return io.BytesIO(got)
-
-    def _decided(self, key):
-        """The shared decision archives' plans of cell key for this version (decisions.py: built by the project's
-        builder, signed, checked when downloaded), kept in the revisit cache under this server's own key; or None."""
-        import decisions
-        if not decisions.enabled():
-            return None
-        got = decisions.plans(self.persist[0], self.signature, key, self.persist[1][2])
-        if got is not None:
-            import revisit
-            revisit.store(self.persist[0], "plans", self._revisit_key(key), {"plans.npz": got},
-                          where=self._where(key), code=revisit.format_marker("plans", plans_format()))
-            with self._lock:
-                self.stats["decided"] = self.stats.get("decided", 0) + 1
-        return got
 
     def _kept(self, key):
         """The revisit cache's copy of cell key's plans (a file-like npz), or None."""
@@ -539,9 +542,12 @@ class PlanCache:
                 import revisit
                 revisit.store(self.persist[0], "plans", self._revisit_key(key), {"plans.npz": data},
                               where=self._where(key), code=revisit.format_marker("plans", plans_format()))
-                if shared:
-                    import mpshare      # (a BeamMP session shares them: the hub sends them to the server)
-                    mpshare.note_built(self.persist[0], self.signature, key)
+                ns = revisit.namespace()
+                if shared and ns[:1] != ("dec",):
+                    import mpshare      # (a BeamMP session shares them: the hub sends them to the server; a () run's
+                    # and a decseen run's each in its namespace's queue, tq557 iso-D, Codex r6 P2-2; never an
+                    # archive-on run's, tq557 D3 S7: nor has it a queue, mpshare.out_dir)
+                    mpshare.note_built(self.persist[0], self.signature, key, ns)
         except (OSError, ValueError, TypeError):
             return False
         with self._lock:
@@ -613,7 +619,7 @@ class PlanCache:
     def busy(self, key):
         """Is a process planning cell key now (its claim's lock is there)? A stat, nothing opened (a lock open for
         reading cannot be released on Windows: xproc.once)."""
-        return os.path.exists(self._path(key) + ".lock")
+        return os.path.exists(xproc.where(self._path(key) + ".lock"))
 
 
     # ---- road stages (grading._Planner._road_stage): made by one process of the run, read by the others ----
@@ -823,9 +829,9 @@ class PlanCache:
         xproc.release(self._region_path(tag, home) + ".lock")
 
 
-def _newest(d, depth=2):
-    """The newest mtime of folder d and the folders up to depth levels below it (a run's anchor and signature
-    folders: new cells change only their own folder's time)."""
+def _newest(d, depth=3):
+    """The newest mtime of folder d and the folders up to depth levels below it (a run's frames, salt (frames_dir)
+    and signature folders: new cells change only their own folder's time)."""
     t = os.path.getmtime(d)
     if depth:
         try:
