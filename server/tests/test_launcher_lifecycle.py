@@ -38,6 +38,23 @@ class GameLifecycleTest(unittest.TestCase):
             result = launcher.wait_for_game(proc, server)
         return result, clock.now
 
+    def test_failed_process_queries_never_count_as_a_close(self):
+        clock = Clock()
+        observed = iter([True] + [None] * 12 + [False] * 9)
+        with mock.patch.object(launcher, "IS_WIN", True), \
+                mock.patch.object(launcher.time, "monotonic", side_effect=lambda: clock.now), \
+                mock.patch.object(launcher.time, "sleep", side_effect=clock.sleep), \
+                mock.patch.object(launcher, "game_alive", side_effect=observed), \
+                mock.patch.object(launcher, "game_launcher_running") as dialog:
+            self.assertTrue(launcher.wait_for_game(None))
+        dialog.assert_not_called()
+        self.assertEqual(clock.now, 13 + launcher.WINDOWS_GAME_GONE_S)
+
+    def test_long_running_linux_game_uses_short_close_grace(self):
+        result, elapsed = self.follow(windows=False, alive=lambda t: t < launcher.GAME_RESTART_WINDOW_S)
+        self.assertTrue(result)
+        self.assertEqual(elapsed, launcher.GAME_RESTART_WINDOW_S + 6)  # 5 seconds at 3-second polls
+
     def test_windows_closes_promptly_after_game_exit(self):
         result, elapsed = self.follow(alive=lambda t: t < 1)
         self.assertTrue(result)

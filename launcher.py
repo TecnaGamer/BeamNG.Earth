@@ -1372,12 +1372,23 @@ def linux_game_exe():
     return None
 
 
+def _game_lifecycle():
+    """Load only on first use. Help and source imports stay independent of the kernel."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, "game lifecycle")
+    if getattr(fast._ef, "GAME_LIFECYCLE_ABI", None) != 1:
+        raise fast.NativeMissing(f"game lifecycle needs GAME_LIFECYCLE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def windows_game_main_pids(pids):
     """Exclude only confirmed CEF helpers; inaccessible command lines remain game candidates."""
     if not pids:
         return pids
     import json
-    import re
     command = ("Get-CimInstance -ClassName Win32_Process -Filter \"Name='BeamNG.drive.x64.exe'\" "
                "-Property ProcessId,CommandLine -ErrorAction Stop | "
                "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
@@ -1389,10 +1400,7 @@ def windows_game_main_pids(pids):
             return pids
         data = json.loads((result.stdout or b"").decode("utf-8", errors="replace"))
         rows = data if isinstance(data, list) else [data]
-        helpers = {row["ProcessId"] for row in rows if isinstance(row, dict)
-                   and isinstance(row.get("CommandLine"), str)
-                   and re.search(r'(?:^|\s|[\"])--type(?:=|\s)', row["CommandLine"])}
-        return [pid for pid in pids if pid not in helpers]
+        return _game_lifecycle().game_main_pids(pids, rows)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return pids
 
@@ -1413,39 +1421,14 @@ def game_pids():
             return None
         if r.returncode != 0:
             return None
-        text = (r.stdout or b"").decode("utf-8", errors="replace")
-        out = []
-        for line in text.splitlines():
-            if line.startswith(f'"{GAME_EXE_WIN}"'):
-                try:
-                    out.append(int(line.split('","')[1]))
-                except (IndexError, ValueError):
-                    pass
-        return windows_game_main_pids(out)
-    out = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/cmdline", "rb") as f:
-                args = f.read().split(b"\0")
-        except OSError:
-            continue
-        exe = args[0].decode(errors="replace") if args else ""
-        # by the file name: inside Steam's runtime container (pressure-vessel, a Flatpak Steam) the path differs
-        name = exe.replace("\\", "/").rsplit("/", 1)[-1]
-        names = (os.path.basename(GAME_EXE_LINUX), GAME_EXE_WIN)
-        if name not in names:
-            # ... and argv[0] may not name the game at all: the executable itself (the world server's cpupin found a
-            # Flatpak Steam's game this way while the launcher saw none, a player's video 2026-10-17: the server
-            # stopped ~30 s after the game started, and a second start found no game and launched it again)
-            try:
-                name = os.path.basename(os.readlink(f"/proc/{d}/exe"))
-            except OSError:
-                continue
-        if name in names and not any(b"--type=" in a for a in args):     # (its CEF helpers: one rewritten argv string)
-            out.append(int(d))
-    return out
+        return windows_game_main_pids(_game_lifecycle().game_tasklist(r.stdout or b"", GAME_EXE_WIN))
+    names = (os.path.basename(GAME_EXE_LINUX), GAME_EXE_WIN)
+    return _game_lifecycle().game_linux_pids(names, os.listdir("/proc"), _read_game_command, os.readlink)
+
+
+def _read_game_command(path):
+    with open(path, "rb") as stream:
+        return stream.read()
 
 
 def windows_visible_window(pids):
@@ -1481,39 +1464,23 @@ STUCK_GAME_S = 15.0     # a game "already running" without a window this long af
 def windowless_game(pids_fn=None, window_fn=None, wait_s=STUCK_GAME_S, sleep=time.sleep):
     """True when the game seen running has no visible window now and still none wait_s later (a game process left
     hanging in the background); False / None (it could not be told) otherwise."""
-    pids_fn, window_fn = pids_fn or game_pids, window_fn or windows_visible_window
-    pids = pids_fn()
-    if not pids or window_fn(pids) is not False:
-        return False if pids else None
-    sleep(wait_s)
-    pids = pids_fn()
-    return bool(pids) and window_fn(pids) is False
+    return _game_lifecycle().game_windowless(
+        pids_fn or game_pids, window_fn or windows_visible_window, wait_s, sleep)
+
+
+def _read_game_connections(path):
+    with open(path) as stream:
+        return stream.read()
 
 
 def game_connected():
-    """The game's mod is connected to the world server (Linux: an established TCP connection to SERVER_PORT in
-    /proc/net/tcp). The game is running however its process looks inside a sandbox."""
-    if IS_WIN:
-        return False
-    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(path) as f:
-                rows = f.read().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            cols = row.split()
-            if len(cols) > 3 and cols[3] == "01" and int(cols[1].rsplit(":", 1)[1], 16) == SERVER_PORT:
-                return True
-    return False
+    """An established connection to the world server also identifies a sandboxed Linux game."""
+    return _game_lifecycle().game_connected(IS_WIN, SERVER_PORT, _read_game_connections)
 
 
 def game_alive():
-    """True / False, or None when it could not be told (a process query that failed: not "gone")."""
-    pids = game_pids()
-    if pids is None:
-        return True if game_connected() else None
-    return bool(pids) or game_connected()
+    """A failed process query leaves the game state unknown unless the mod is connected."""
+    return _game_lifecycle().game_alive(game_pids(), game_connected)
 
 
 GAME_CLOSING_S = 8.0            # game_still_running: a game seen at the start is watched this long for closing
@@ -1523,16 +1490,7 @@ def game_still_running(alive=None, wait_s=GAME_CLOSING_S, step_s=1.5, sleep=time
     """A game running when the launcher starts, still running a moment later: one that was closing (the app
     started again right after the game was closed) is not "already running" (the launcher then waited for a game
     that never came, telling the player to start it from Steam; seen 2026-11-05)."""
-    alive = alive or game_alive
-    if not alive():
-        return False
-    waited = 0.0
-    while waited < wait_s:
-        sleep(step_s)
-        waited += step_s
-        if not alive():
-            return False
-    return True
+    return _game_lifecycle().game_still_running(alive or game_alive, wait_s, step_s, sleep)
 
 
 def steam_running():
@@ -2667,52 +2625,10 @@ def server_stopped_text(server, code):
 
 def wait_for_game(proc, server=None):
     """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
-    deadline = time.monotonic() + GAME_START_S
-    grace = WINDOWS_GAME_GONE_S if IS_WIN else GAME_GONE_S
-    started, dialog_seen, said = False, False, False
-    gone_since = dialog_closed_since = first_seen = None
-    while True:
-        code = server.poll() if server is not None else None
-        if server is not None and code is not None:
-            say(server_stopped_text(server, code))
-            return False
-        now = time.monotonic()
-        direct_alive = proc is not None and proc.poll() is None
-        alive = game_alive()
-        if alive is None:               # (could not be told: neither seen nor gone, the clocks keep their state)
-            time.sleep(1 if IS_WIN else 3)
-            continue
-        if alive or (not IS_WIN and direct_alive):
-            started = True
-            gone_since = None
-            if first_seen is None:
-                first_seen = now
-        elif started:
-            # (the long grace only while the game starts: Steam's container restarts it then; a game that ran a
-            # while and is gone was closed)
-            wait = grace if IS_WIN or now - first_seen < GAME_RESTART_WINDOW_S else min(grace, GAME_CLOSED_S)
-            if gone_since is None:
-                gone_since = now
-            elif now - gone_since >= wait:
-                return True
-        elif game_launcher_running() or (IS_WIN and direct_alive):
-            # Never time out an open BeamNG launch dialog. Once the game has been seen, its bootstrap
-            # process no longer keeps this launcher alive after the actual game closes.
-            dialog_seen = True
-            dialog_closed_since = None
-        elif dialog_seen:
-            if dialog_closed_since is None:
-                dialog_closed_since = now
-            elif now - dialog_closed_since >= grace:
-                say("The BeamNG launch window closed without starting the game; stopping the world server.")
-                return False
-        elif now >= deadline and not said:
-            # (said once; the server keeps waiting: a Steam start can take minutes, a game update or the first
-            # shader build, and on Linux the launch options window is not seen; the 2026-10-24 rule)
-            say("the game has not started yet (no BeamNG.drive process): start it from Steam; the server keeps "
-                "running for it, Ctrl+C stops it")
-            said = True
-        time.sleep(1 if IS_WIN else 3)
+    timing = GAME_START_S, GAME_GONE_S, WINDOWS_GAME_GONE_S, GAME_RESTART_WINDOW_S, GAME_CLOSED_S
+    return _game_lifecycle().game_wait(
+        proc, server, IS_WIN, timing, time.monotonic, time.sleep, game_alive, game_launcher_running,
+        server_stopped_text, say)
 
 
 # --- the console window ---------------------------------------------------------------------------
