@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+- Generating ground textures may use less CPU time and peak memory, especially while map data is still loading.
+  Measured with synthetic blocks on Linux. In-game loading times have not been measured.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
