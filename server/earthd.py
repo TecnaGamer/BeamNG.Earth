@@ -3948,6 +3948,8 @@ class Server:
                 props[:] = naturalmod.off_mapped(props, anchor.frame, tx, ty, self.mapdata,
                                                  (furnituremod.G_STREET_TREE,))
             props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR"))
+            props[:] = furnituremod.off_buildings(props, buildingsmod.verandah_rings(items, x0, y0),     # (no street
+                                              (furnituremod.G_STREET_TREE,), 0.5)                  # tree under a verandah)
             props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
             drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
             chunks += drives
