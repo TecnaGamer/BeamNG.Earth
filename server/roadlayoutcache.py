@@ -1,28 +1,20 @@
 """Bounded reuse of source layouts across tiles; no elevation or tile results cached."""
 from collections import OrderedDict
-import sys
+from functools import cache
 import threading
-import weakref
 
-import numpy as np
+
+@cache
+def _ef():
+    import fast
+    fast.require(703, "road layout cache")
+    if getattr(fast._ef, 'ROAD_LAYOUT_ABI', None) != 1:
+        raise fast.NativeMissing(f"road layout cache needs ROAD_LAYOUT_ABI 1. {fast.REBUILD}")
+    return fast._ef
 
 
 def _size(value, seen=None):
-    """Count shared objects once, including numpy views' backing allocations."""
-    seen = set() if seen is None else seen
-    if id(value) in seen:
-        return 0
-    seen.add(id(value))
-    total = sys.getsizeof(value)
-    if isinstance(value, np.ndarray):
-        return total + (_size(value.base, seen) if value.base is not None else 0)
-    if isinstance(value, dict):
-        return total + sum(_size(k, seen)+_size(v, seen) for k, v in value.items())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return total + sum(_size(v, seen) for v in value)
-    if hasattr(value, '__dict__'):
-        return total + _size(vars(value), seen)
-    return total
+    return _ef().road_layout_size(value, seen)
 
 
 class LayoutCache:
@@ -41,26 +33,7 @@ class LayoutCache:
         self.lock = threading.Lock()
 
     def get(self, frame, cells, variant, build, size_of=_size):
-        sources = tuple(f for f in cells if f is not None)
-        key = (frame.lat0, frame.lon0, frame.h0, tuple((id(f), getattr(f, "_road_revision", 0)) for f in sources), variant)
-        with self.lock:
-            got = self.entries.get(key)
-            if got is not None and all(ref() is f for ref, f in zip(got[0], sources)):
-                self.entries.move_to_end(key)
-                return got[1]
-        value = build()  # exceptions are not cached; a failed fetch can retry
-        size = size_of(value)
-        with self.lock:
-            old = self.entries.pop(key, None)
-            if old is not None:
-                self.bytes -= old[2]
-            if size <= self.max_bytes and self.max_entries > 0:
-                self.entries[key] = (tuple(weakref.ref(f) for f in sources), value, size)
-                self.bytes += size
-            while self.entries and (len(self.entries) > self.max_entries or self.bytes > self.max_bytes):
-                _, old = self.entries.popitem(last=False)
-                self.bytes -= old[2]
-        return value
+        return _ef().road_layout_get(self, frame, cells, variant, build, size_of)
 
 
 layouts = LayoutCache()
