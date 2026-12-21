@@ -28,6 +28,40 @@ def points(land, xs):
 
 
 class PointTest(unittest.TestCase):
+    def test_shore_probes_keep_source_indices_and_skip_settled_points(self):
+        seen = []
+
+        def sample(indices, dx, dy):
+            seen.append((indices.tolist(), dx, dy))
+            if len(seen) == 2:
+                return np.array([80, 50, 50], np.uint8)
+            if len(seen) <= 4:
+                return np.full(len(indices), 80, np.uint8)
+            return np.array([60 if len(seen) == 5 else 10, 10], np.uint8)
+
+        # 316 must not be narrowed to class 60.
+        sand = beaches.sand_points([316, 60, 30, 10, 30], sample)
+        np.testing.assert_array_equal(sand, [False, True, True, False, False])
+        self.assertEqual(len(seen), 4 + 2 * beaches.DIRECTIONS)
+        self.assertEqual(seen[:4], [([1, 2, 4], 15., 0.), ([1, 2, 4], 55., 0.),
+                                   ([2, 4], 30., 0.), ([2, 4], 70., 0.)])
+        self.assertTrue(all(ids == [2, 4] for ids, _, _ in seen[4:]))
+        self.assertIsInstance(seen[0][1], np.float64)
+
+    def test_no_candidates_and_sampler_errors(self):
+        def fail(*args):
+            raise LookupError("uncached")
+
+        self.assertFalse(beaches.sand_points([10, 50, 80], fail).any())
+        with self.assertRaisesRegex(LookupError, "uncached"):
+            beaches.sand_points([60], fail)
+
+    def test_old_shore_sampler_requires_rebuild(self):
+        from unittest import mock
+        with mock.patch.object(beaches.fast._ef, "SHORE_POINTS_ABI", 0):
+            with self.assertRaisesRegex(RuntimeError, "Rebuild earthfast"):
+                beaches.sand_points([60], None)
+
     def test_a_beach_strip_is_sand_its_berm_too(self):
         xs = np.array([4.0, 15.0, 40.0, 58.0, 90.0, 200.0])
         np.testing.assert_array_equal(points(coast, xs), [True, True, True, True, False, False])
