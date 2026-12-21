@@ -130,18 +130,22 @@ TWIN_LANES_MIN = 2
 def _travel_lines(feats, idx):
     """{i: (metres (n, 2), travel unit vector (2,)) } of the features idx (their first part): east/north metres about
     the layer's mean latitude, the line's end-to-end direction turned by the spec's dir (-1: driven against it)."""
+    import dnp
+    import geodesy
     lonlat = feats.lonlat
-    lat0 = float(np.mean(lonlat[:, 1])) if len(lonlat) else 0.
-    kx, ky = 111320. * np.cos(np.radians(lat0)), 111320.
+    if not len(lonlat) or not idx:
+        return {}
+    frame = geodesy.EnuFrame(float(lonlat[:, 1].mean()), float(lonlat[:, 0].mean()))      # (dmath inside: deterministic)
     out = {}
     for i, sign in idx:
         a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
         b = feats.coord_off[feats.ring_off[feats.part_off[i]] + 1]
         if b - a < 2:
             continue
-        xy = np.c_[lonlat[a:b, 0] * kx, lonlat[a:b, 1] * ky]
+        e, n_, _ = frame.geodetic_to_enu(lonlat[a:b, 1], lonlat[a:b, 0], np.zeros(b - a))
+        xy = np.c_[e, n_]
         d = (xy[-1] - xy[0]) * sign
-        n = float(np.hypot(*d))
+        n = float(dnp.hypot(d[0], d[1]))
         if n < 20.:
             continue
         out[i] = (xy, d / n)
@@ -154,6 +158,7 @@ def twin_lanes(feats, specs, indian):
     national highway tagged lanes=1 on the other, a common OpenStreetMap slip where the twin is right). Nothing for an
     unmapped count (the kernel's two lanes stand) or where no twin has TWIN_LANES_MIN lanes. Deterministic: the first
     twin in feature order."""
+    import dnp
     import roads
     cands = [(i, sp) for i, sp in enumerate(specs)
              if sp is not None and indian[i] and sp.oneway and not sp.link and sp.cls in TWIN_CLASSES
@@ -172,12 +177,13 @@ def twin_lanes(feats, specs, indian):
             if j == i or tw.cls != sp.cls or int(tw.lanes) < TWIN_LANES_MIN or j not in lines:
                 continue
             txy, tu = lines[j]
-            if float(u @ tu) > -0.7:
+            if float(dnp.dot(u, tu)) > -0.7:
                 continue                        # (not driven the other way: a parallel one-way of the same sense)
             seg = txy[1:] - txy[:-1]
-            L2 = np.maximum((seg ** 2).sum(1), 1e-9)
+            L2 = np.maximum(dnp.sq(seg).sum(1), 1e-9)
             t = np.clip(((mid - txy[:-1]) * seg).sum(1) / L2, 0., 1.)
-            gap = float(np.min(np.hypot(*(txy[:-1] + t[:, None] * seg - mid).T)))
+            off = txy[:-1] + t[:, None] * seg - mid
+            gap = float(np.min(dnp.hypot(off[:, 0], off[:, 1])))
             if TWIN_GAP_M[0] <= gap <= TWIN_GAP_M[1]:
                 out[i] = (int(tw.lanes), tw.width)
                 break
