@@ -807,6 +807,7 @@ def india_walls(frame, tx, ty, md, walks, rings, items, carriageways, driveways,
     import logging
     import buildings
     import fences
+    import indiascenery
     import roads
     from francehouses import HOUSE_CLASSES, UNTYPED
 
@@ -830,6 +831,9 @@ def india_walls(frame, tx, ty, md, walks, rings, items, carriageways, driveways,
             minimum = 42. if cls in UNTYPED and spec.roof == "flat" and spec.floors == 1 else 28.
             if minimum <= abs(buildings._area2(ring)) / 2 <= 410.:
                 yards.append((spec, ring))
+    # (the tile is Indian by its centre: a house of it across the border has no Indian wall)
+    inside = indiascenery.indian_points(frame, [ring.mean(0) for _, ring in yards])
+    yards = [yard for yard, ok in zip(yards, inside) if ok]
     if not yards:
         return []
     areas = _areas(frame, features, near)

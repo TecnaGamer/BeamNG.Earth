@@ -333,6 +333,26 @@ class InferredWallTest(unittest.TestCase):
             self.assertEqual(streetfront.india_walls(*args, props=props), [panel])
         self.assertEqual(props, [other, far, ["wire", [1., 2.], [3., 4.]]])
 
+    def test_a_house_across_the_border_has_no_wall(self):
+        """The tile is Indian by its centre; of its two houses only the one inside India gets a wall."""
+        here, there = rectangle(4., 12., 17., 23.)[:-1], rectangle(24., 12., 37., 23.)[:-1]
+        border = FRAME.enu_to_geodetic(20., 0., 0.)[1]
+        index = SimpleNamespace(codes_at=lambda pts: ["IN" if lon < border else "NP" for _, lon in pts],
+                                at=lambda lat, lon: "IN" if lon < border else "NP")
+        houses = [SimpleNamespace(ring=r, door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2, min_h=0., shop=False)
+                  for r in (here, there)]
+        md = SimpleNamespace(cell=lambda *a, **k: SimpleNamespace(layers={}))
+
+        def walls(items):
+            with patch.object(countrybounds, "bundled", lambda: index), \
+                    patch("furniture._h01", return_value=.3), patch("buildings.drawn_ring", side_effect=lambda s: s.ring):
+                self.assertTrue(indiascenery.indian_tile(FRAME, (0., 0., 30., 30.)))
+                return streetfront.india_walls(FRAME, 0, 0, md, [], [here, there], items, STREETS, [], [], flat)
+        both = walls([(h, 0., 0.) for h in houses])
+        self.assertTrue(both)
+        self.assertEqual(both, walls([(houses[0], 0., 0.)]))
+        self.assertEqual(walls([(houses[1], 0., 0.)]), [])
+
     def test_a_house_with_no_front_panel_is_left_alone(self):
         ring = rectangle(4., 12., 17., 23.)[:-1]
         for patched in ({"ORPHAN_GAP_M": 4.}, {"MIN_FRONT_M": 40.}):    # (every front panel filtered / no plot front)

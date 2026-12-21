@@ -11,7 +11,8 @@ house, the street and the sidewalk. India takes the French machinery with its ow
 (panel) and no garden test: the wall stands whatever the ground behind it, so the French greenness gates are off.
 
 Gate: a tile is Indian (indian_tile) when its centre is in BOX and the country borders say "IN" (countrybounds; the
-border roads keep the stock pass, as indiaroads does). Without the border data (Absent) nothing changes. The flag is
+border roads keep the stock pass, as indiaroads does); a compound wall also needs its house inside India (indian_points:
+a border tile holds houses of both countries). Without the border data (Absent) nothing changes. The flag is
 read at process start and is in every cache key (revisit.code_key, the code hash covers this module); the props are
 in the geotiles, keyed by the code, so no format number moves.
 
@@ -32,7 +33,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
-VERSION = "in-scenery-v10"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed; 6: no street wall for a house more than FRONT_DEPTH_MAX_M behind it; 7: no front-line panel in a junction's mouth (MOUTH_REACH_M, MOUTH_SPREAD_DEG), none more than ORPHAN_GAP_M from its house, and no run of fewer than MIN_RUN_PANELS left of a cut piece; 8: nor a side wall's panel in the mouth; 9: a plain continuation (two ways of one road meeting end to end) is no mouth, ORPHAN_GAP_M 10; 10: a house with a yard (in_house, #1841) is told of its wall (fences._tell_house_of_wall: walled, the yard cut back to the wall's inner face); the walls themselves are unchanged
+VERSION = "in-scenery-v11"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed; 6: no street wall for a house more than FRONT_DEPTH_MAX_M behind it; 7: no front-line panel in a junction's mouth (MOUTH_REACH_M, MOUTH_SPREAD_DEG), none more than ORPHAN_GAP_M from its house, and no run of fewer than MIN_RUN_PANELS left of a cut piece; 8: nor a side wall's panel in the mouth; 9: a plain continuation (two ways of one road meeting end to end) is no mouth, ORPHAN_GAP_M 10; 10: a house with a yard (in_house, #1841) is told of its wall (fences._tell_house_of_wall: walled, the yard cut back to the wall's inner face); the walls themselves are unchanged; 11: no compound wall for a house across the border (indian_points)
 BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
 
 # style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
@@ -61,6 +62,16 @@ def indian_point(lat, lon):
         return False
     import countrybounds
     return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
+
+
+def indian_points(frame, points):
+    """Per ENU point (n, 2) of the tile's frame: whether it is in India by the country borders (one lookup for all)."""
+    points = np.asarray(points, np.float64).reshape(-1, 2)
+    if not ON or not len(points):
+        return np.zeros(len(points), bool)
+    import countrybounds
+    lat, lon, _ = frame.enu_to_geodetic(points[:, 0], points[:, 1], np.zeros(len(points)))
+    return np.array([c == "IN" for c in countrybounds.bundled().codes_at(np.column_stack([lat, lon]))], bool)
 
 
 def indian_tile(frame, box):
