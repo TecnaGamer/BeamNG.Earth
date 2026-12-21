@@ -804,6 +804,19 @@ def clear_restart_marks(env):
         env.pop(k, None)
 
 
+def _generation_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "world server restart supervisor")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_GENERATION_ABI", None) != 1:
+        raise RuntimeError("server restarts need LAUNCH_GENERATION_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 class RestartingServer:
     """The world server's process, started again (start(): start_server with the same arguments, the settings read
     anew) when it exits asking for it: srvrestart.EXIT_CODE, the settings page's "Restart world server" (2026-11-15),
@@ -817,6 +830,7 @@ class RestartingServer:
         self.restarts = 0
         self._claim = threading.RLock()     # (one decision per generation's exit, whoever observes it: _again)
         self._ended = None                  # (the generation whose exit was decided as the end)
+        self._observe = _generation_kernel().generation_observe
         self.proc = start()
 
     @property
@@ -831,81 +845,41 @@ class RestartingServer:
         return self.proc.kill()
 
     def poll(self):
-        proc = self.proc
-        code = proc.poll()
-        if code is None or self._again(code, proc, block=False):
-            return None
-        return code
+        return self._observe(self, False, None)
 
     def wait(self, timeout=None):
-        while True:
-            proc = self.proc
-            code = proc.wait(timeout)
-            if not self._again(code, proc):
-                return code
+        return self._observe(self, True, timeout)
 
     def _again(self, code, proc=None, block=True):
-        """The server generation proc (default the published one) exited with code: started again when it asked
-        (True), else False. Decided once per generation, under the claim lock, by the first observer (poll or wait on
-        any thread, tq259 round 9, Codex r259n P3 #4: two observers of one exit both started a server, the second
-        published over the first, which then ran unowned): a later observer of the same generation gets the decision
-        (True: its successor is published; False: the end), never a second start or notice. block=False (poll): while
-        another thread decides it (the port wait PORT_FREE_S, the whole start_server) True at once, a server not
-        ended yet: the game loop's or wait_server_ready's poll never waits for another observer's restart (own pass)."""
-        proc = self.proc if proc is None else proc
-        if not self._claim.acquire(blocking=block):
-            return True
-        try:
-            if self.proc is not proc:       # (another observer restarted this generation: its successor runs)
-                return True
-            if self._ended is proc:         # (another observer decided it is the end)
-                return False
-            again = self._restart(code)
-            if not again:
-                self._ended = self.proc     # (the end of this generation, or of a successor stopped as published)
-            return again
-        finally:
-            self._claim.release()
+        """Claim the observed generation's exit. Poll never blocks on another observer's restart."""
+        return _generation_kernel().generation_again(self, code, proc, block)
 
     def _restart(self, code):
         sr = _srvrestart()
-        if self.stopping or not sr.wants_restart(code):
-            return False
-        if not self.limiter.allow(time.time()):     # (the server refuses requests past it: srvrestart.budget_refusal)
+
+        def refused():
             problem(f"The world server exited asking to restart more than {sr.MAX_RESTARTS} times in "
                     f"{sr.WINDOW_S / 60:g} minutes; it stays stopped.", "Close the game, then start BeamNG.Earth again.")
-            return False
-        self.restarts += 1
-        row(t("launcher.label.worldServer"), "restarting (asked from the game's settings page): the settings are read again")
-        self._clear_leftovers()
-        deadline = time.monotonic() + PORT_FREE_S
-        while server_port_busy(self.port) and time.monotonic() < deadline:
-            time.sleep(0.25)
-        self.proc = self.start()
-        if self.stopping:           # (stop_server ran during the start, on the old proc: this one is stopped too,
-            stop_server(self.proc)  # never left running unowned, tq259 round 8, Codex r259j #1)
-            return False
-        if self.log_path:
-            threading.Thread(target=self._follow, args=(self.proc,), name="server-restart", daemon=True).start()
-        return True
+
+        def notice():
+            row(t("launcher.label.worldServer"), "restarting (asked from the game's settings page): the settings are read again")
+
+        return _generation_kernel().generation_restart(
+            self, code, sr, time, PORT_FREE_S, refused, notice, server_port_busy, stop_server,
+            lambda proc: threading.Thread(target=self._follow, args=(proc,), name="server-restart", daemon=True).start())
 
     def _clear_leftovers(self):
-        """Linux: anything left of the old server's process group (its workers end with it, srvrestart.finish; this is
-        only for one that did not) killed before the new server takes the port. Windows: the old server stopped its
-        workers itself (a process id there may already be another program's)."""
-        # Linux: no sweep (tq259 round 7, design review r259g F4): this runs after the old server was reaped, when its
-        # pid no longer names its group for sure (a group whose members all ended frees the number, and a new session
-        # leader can take it), so a killpg could reach another program's group. The old server's workers end with it
-        # (srvrestart.finish, their PDEATHSIG/parent watch); a worker that did not is the documented residual: the
-        # restart waits PORT_FREE_S for the port, as before.
+        """No sweep after reap. The old process group number may already belong to another session."""
         return
 
     def _follow(self, proc):
-        if wait_server_ready(proc, self.log_path, self.port):
-            row(t("launcher.label.worldServer"), t("launcher.server.runningAgain"))
-        elif proc.poll() is None or not _srvrestart().wants_restart(proc.poll()):
+        def failed():
             problem("the restarted world server did not start listening.",
                     server_start_diagnostic(proc, self.log_path) + f"\nFull startup log: {self.log_path}")
+
+        _generation_kernel().generation_follow(
+            proc, self.log_path, self.port, wait_server_ready, _srvrestart,
+            lambda: row(t("launcher.label.worldServer"), t("launcher.server.runningAgain")), failed)
 
 
 PORT_FREE_S = 20.0      # s a restart waits for the old server's port to be free

@@ -709,6 +709,19 @@ class Round9RestartClaimTest(unittest.TestCase):
         self.assertEqual(self.mocks[2].call_count, 1, "the refusal said once for one exit")
         self.assertEqual(rs.limiter.allow.call_count, 1, "the budget asked once for one exit")
 
+    def test_interrupted_start_releases_claim_for_other_observers(self):
+        rs, made, threading = self.server()
+        with mock.patch.object(rs, "start", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                rs.poll()
+        observers, values = self.observe(rs, threading, [lambda r: r.poll()])
+        observers[0].join(2)
+        self.assertEqual(values, [None])
+        self.assertEqual(len(made), 2)
+        self.assertIs(rs.proc, made[1])
+        self.assertTrue(rs._again(3, made[0]), "a stale observer sees the successor")
+        self.assertEqual(len(made), 2)
+
     def test_poll_during_another_observers_restart_returns_at_once(self):
         # (own pass, round 9: a poll from the game loop or wait_server_ready while another thread restarts this
         # generation waited for the claim: the port wait PORT_FREE_S and the whole start_server; a restart in progress
