@@ -73,16 +73,16 @@ pub fn desktop_capacity(
         .min(if pinned == 0 { 99 } else { pinned })
 }
 
-pub fn far_limit<E>(
+pub fn expanded<E>(
     views: impl IntoIterator<Item = Result<bool, E>>,
     boost: impl FnOnce() -> Result<bool, E>,
-) -> Result<&'static str, E> {
+) -> Result<bool, E> {
     for view in views {
         if view? {
-            return Ok("far_max");
+            return Ok(true);
         }
     }
-    Ok(if boost()? { "far_max" } else { "far_drive" })
+    boost()
 }
 
 pub enum InvalidMemory {
@@ -228,10 +228,7 @@ mod tests {
     #[test]
     fn unnecessary_callbacks_are_skipped() {
         assert_eq!(prefetch::<()>(8, 64., 12, 24., || panic!()), Ok(1));
-        assert_eq!(
-            far_limit::<()>([Ok(true), Err(())], || panic!()),
-            Ok("far_max")
-        );
+        assert_eq!(expanded::<()>([Ok(true), Err(())], || panic!()), Ok(true));
         assert_eq!(photo_override("OFF"), Some(false));
         assert_eq!(lean(" 2 "), None);
         assert_eq!(prefetch_override(-8), 1);

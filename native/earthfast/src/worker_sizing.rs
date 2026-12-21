@@ -51,7 +51,7 @@ fn numeric_override<'py>(value: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
         Err(e) => Err(e),
     }
 }
-fn optional_flag(obj: &Obj<'_>, key: &str) -> PyResult<bool> {
+fn optional_flag(obj: &Obj<'_>, key: &Bound<'_, pyo3::types::PyString>) -> PyResult<bool> {
     Ok(obj
         .getattr_opt(key)?
         .map(|v| v.is_truthy())
@@ -298,13 +298,25 @@ impl WorkerSizing {
     }
     #[staticmethod]
     fn far_limit<'py>(server: &Obj<'py>) -> PyResult<Obj<'py>> {
-        let views = server.getattr("connections")?.try_iter()?.map(|item| {
-            let c = item?;
-            Ok(optional_flag(&c, "map_view")? || optional_flag(&c, "map_open")?)
-        });
-        server.getattr(core::far_limit(views, || {
-            optional_flag(server, "boost_on")
-        })?)
+        // Called for every far-tile gate acquisition. Reuse attribute names
+        // instead of allocating five or more Python strings per lookup.
+        let py = server.py();
+        let views = server
+            .getattr(pyo3::intern!(py, "connections"))?
+            .try_iter()?
+            .map(|item| {
+                let c = item?;
+                Ok(optional_flag(&c, pyo3::intern!(py, "map_view"))?
+                    || optional_flag(&c, pyo3::intern!(py, "map_open"))?)
+            });
+        let expanded = core::expanded(views, || {
+            optional_flag(server, pyo3::intern!(py, "boost_on"))
+        })?;
+        server.getattr(if expanded {
+            pyo3::intern!(py, "far_max")
+        } else {
+            pyo3::intern!(py, "far_drive")
+        })
     }
     #[staticmethod]
     fn lend<'py>(
