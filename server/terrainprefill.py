@@ -461,24 +461,18 @@ def box_mips(img):
     return chain
 
 
+def _after_band():
+    pacer.pace()
+    pacer.hold()    # let the foreground block take priority during a teleport
+
+
 def encode_paced(img):
-    """bc7.encode of an image in bands of whole block rows of < 2,048 blocks each (the kernel's one-thread size:
-    par.rs threads_for), pacing between bands: the same bytes as one call (blocks are row-major and independent)."""
-    h, w = img.shape[:2]
-    rows = 4 * max(1, 2047 // max(1, (w + 3) // 4))
-    if h <= rows:
-        return bc7.encode(img)
-    parts = []
-    for y in range(0, h, rows):
-        parts.append(bc7.encode(img[y:y + rows]))
-        pacer.pace()
-        pacer.hold()            # (between bands: a 4096 px pack is ~1,000 of them, never one block's worth of wait)
-    return b"".join(parts)
+    """Raw BC7 blocks with the same foreground gate as a full prefill pack."""
+    return bc7.encode_chain([np.asarray(img, np.uint8)], after_band=_after_band)
 
 
 def dds_bytes(p, rgba):
-    chain = box_mips(rgba)
-    return bc7.header(p.px, p.px, len(chain), p.dxgi) + b"".join(encode_paced(m) for m in chain)
+    return bc7.encode_chain(box_mips(rgba), (p.px, p.px, p.dxgi), _after_band)
 
 
 def expected_size(px):

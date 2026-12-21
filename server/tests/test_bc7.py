@@ -11,6 +11,65 @@ import bc7  # noqa: E402
 
 
 class Bc7Test(unittest.TestCase):
+    def test_fixed_blocks_and_cropped_decode(self):
+        # Exact mode-6 output of dev a025bbd5, including a non-opaque block.
+        for channels, packed, decoded in (
+                (3, "c04b1c903ec8ffff41b75f74fb35b75f",
+                 "2f010fff5f3948ff836373ffb39bacffe3d3e5ff6a4655ff5f3948ff836373ff"
+                 "b39bacffe3d3e5ff6a4655ff542c3aff836373ffb39bacffe3d3e5ff6a4655ff"),
+                (4, "c0c69b804fd433e651fa61db729c934e",
+                 "1b0913335b555a669fa5a49adff1ebcd2718213d6b676b72abb3b2a4c3d0cdb7"
+                 "372a31497776787bb7c2bfae8f93938e43383f528f93938ed3e3dec34f474c5c")):
+            pixels = (np.arange(16 * channels, dtype=np.uint8) * 17).reshape(4, 4, channels)
+            block = bytes.fromhex(packed)
+            self.assertEqual(bc7.encode(pixels), block)
+            self.assertEqual(bc7.decode(block, 4, 4).tobytes(), bytes.fromhex(decoded))
+            crop = np.frombuffer(bytes.fromhex(decoded), np.uint8).reshape(4, 4, 4)[:2, :3]
+            np.testing.assert_array_equal(bc7.decode(memoryview(block * 2), 3, 2), crop)
+        for n in (0, 15, 16, 32, 63, 65):
+            with self.assertRaises(ValueError):
+                bc7.decode(bytes(n), 5, 5)
+
+    def test_chain_bands_match_individual_levels(self):
+        from unittest import mock
+        import terrainprefill
+        rng = np.random.default_rng(343)
+        kernel = bc7._codec()
+        levels = [rng.integers(0, 256, (h, 2048, 4), np.uint8)[:, ::-1] for h in (12, 13, 25)]
+        expected = b"".join(bc7.encode(a.copy()) for a in levels)
+        ticks = []
+        with mock.patch.object(kernel, "bc7_encode_chain", wraps=kernel.bc7_encode_chain) as encode:
+            actual = bc7.encode_chain(levels, (2048, 12, 98), lambda: ticks.append(1))
+            encode.assert_called_once()
+        self.assertEqual(actual, bc7.header(2048, 12, 3, 98) + expected)
+        self.assertEqual(len(ticks), 5)  # one unsplit level, two bands, three bands
+        events = []
+        with mock.patch.object(terrainprefill.pacer, "pace", lambda: events.append("pace")), \
+                mock.patch.object(terrainprefill.pacer, "hold", lambda: events.append("hold")):
+            self.assertEqual(terrainprefill.encode_paced(levels[-1]), bc7.encode(levels[-1]))
+        self.assertEqual(events, ["pace", "hold"] * 3)
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            bc7.encode_chain(levels, after_band=mock.Mock(side_effect=RuntimeError("interrupted")))
+        with mock.patch.object(kernel, "BC7_CODEC_ABI", 0):
+            with self.assertRaisesRegex(bc7.fast.NativeMissing, "BC7_CODEC_ABI"):
+                bc7.encode_chain(levels)
+
+    def test_cpu_file_calls_native_chain_and_gpu_failure_falls_back(self):
+        from unittest import mock
+        img = np.arange(64 * 64 * 4, dtype=np.uint8).reshape(64, 64, 4)
+        chain = bc7.mips(img)
+        expected = bc7.header(64, 64, len(chain)) + b"".join(map(bc7.encode, chain))
+        kernel = bc7._codec()
+        with mock.patch.object(bc7, "_GPU_FAILED", False), mock.patch.object(bc7.fast, "gpu_now", return_value=True), \
+                mock.patch.object(kernel, "bc7_encode_gpu", side_effect=RuntimeError("test failure")) as gpu, \
+                mock.patch.object(bc7.fast, "gpu_fallback") as fallback, \
+                mock.patch.object(kernel, "bc7_encode_chain", wraps=kernel.bc7_encode_chain) as cpu:
+            self.assertEqual(bc7.dds(img), expected)
+            self.assertEqual(bc7.dds(img), expected)
+            gpu.assert_called_once()
+            fallback.assert_called_once_with("bc7", "failed")
+            self.assertEqual(cpu.call_count, 2)
+
     def test_round_trip(self):
         rng = np.random.default_rng(5)
         # photo-like: a smooth luminance field with a colour cast and a little per-channel noise
