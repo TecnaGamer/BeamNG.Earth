@@ -408,17 +408,21 @@ URGENT_ELSEWHERE = os.environ.get("BNE_URGENT_ELSEWHERE", "on") != "off"
 PHOTO_PROCESS_MIN_CPUS = 12
 
 
+@functools.cache
+def _worker_sizing():
+    fast.require(703, "worker sizing")
+    if getattr(fast._ef, "WORKER_SIZING_ABI", None) != 1:
+        raise fast.NativeMissing("worker sizing needs WORKER_SIZING_ABI 1: " + fast.REBUILD)
+    return fast._ef.WorkerSizing
+
+
 def photo_process(cpus=None, small=None):
     """Whether the requested blocks' photos get their process (PHOTO_PROCESS_MIN_CPUS, not on a small machine: the
     comment above said so, the code only counted CPUs until 2026-11-11, and a 16-thread 16 GB PC ran it at ~0.8-0.9 GB
     beside a ~9.7 GB server; BNGE_PHOTO_PROCESS=on / off overrides)."""
-    force = os.environ.get("BNGE_PHOTO_PROCESS", "").lower()
-    if force in ("on", "off"):
-        return force == "on"
     import budget
-    cpus = (os.cpu_count() or 0) if cpus is None else cpus
-    small = budget.small() if small is None else small
-    return cpus >= PHOTO_PROCESS_MIN_CPUS and not small
+    return _worker_sizing().photo(os.environ.get("BNGE_PHOTO_PROCESS", ""), cpus, small, PHOTO_PROCESS_MIN_CPUS,
+                                  os, budget)
 # A block waits at most this long for its stand-in photo started beside it (cold: the photo process queued behind
 # imagery downloads and a block built in 1.4 s waited 99.5 s for it, nyc_speed.py --cold 2026-11-02)
 STANDIN_WAIT_S = 1.0
@@ -789,10 +793,7 @@ EMERGENCY_OFF = ("trees", "gas_stations", "airports")
 
 def lean_processes(tier):
     """The lean tier's process count (LEAN_PROCS; BNGE_LEAN_PROCS 4, 2 or 1 overrides)."""
-    v = os.environ.get("BNGE_LEAN_PROCS", "")
-    if v in ("1", "2", "4"):
-        return int(v)
-    return LEAN_PROCS.get(tier, 4)
+    return _worker_sizing().lean(os.environ.get("BNGE_LEAN_PROCS", ""), tier, LEAN_PROCS)
 
 
 FAR_ELASTIC = os.environ.get("BNGE_FAR_ELASTIC", "on") != "off"     # ... those past FAR_DRIVE only while used (pools.py)
@@ -887,9 +888,10 @@ def server_threads():
     launcher pinned the server beside the game (cpupin; the loading boost widens it)."""
     n = os.cpu_count() or 4
     try:
-        return min(n, len(os.sched_getaffinity(0)))
+        affinity = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):       # (Windows: no affinity call here; the machine's)
-        return n
+        affinity = None
+    return _worker_sizing().threads(n, affinity)
 
 
 def sharing_machine():
@@ -899,11 +901,8 @@ def sharing_machine():
     on a Steam Deck (8 threads, the small tier) neither showed a gain in four rounds of cold first visits and each
     made some run later (the provisional block +1.1 s with cells handed out, a graded block +10 s once with the
     stages shared, 2026-11-13): there, and on machines between not measured yet, everything is as before."""
-    if "on" in (os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT")):
-        return True
-    # Off by default for now (2026-11-13): reviews found a shared stage can carry another process's fallback deck
-    # corrections into kept plans; on again once that fix (share-fix) is in. BNE_STAGE_SHARE=on turns it on.
-    return False
+    # Off by default until fallback deck corrections can be shared safely.
+    return _worker_sizing().sharing(os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT"))
 
 
 def _first_fanout_closed(anchor, gate, cpus=None, lanes=None):
@@ -959,14 +958,9 @@ def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
 
 def prefetch_procs():
     """Block processes for the prefetch lane on this machine (PREFETCH_PROCS_*; BNE_PREFETCH_PROCS overrides)."""
-    if os.environ.get("BNE_PREFETCH_PROCS"):
-        try:
-            return max(1, min(4, int(os.environ["BNE_PREFETCH_PROCS"])))
-        except ValueError:
-            pass
     import budget
-    gb = budget.total_gb() or 0.0
-    return 2 if (os.cpu_count() or 0) >= PREFETCH_PROCS_CPUS and gb >= PREFETCH_PROCS_GB and not budget.small() else 1
+    return _worker_sizing().prefetch(os.environ.get("BNE_PREFETCH_PROCS"), PREFETCH_PROCS_CPUS,
+                                     PREFETCH_PROCS_GB, os, budget)
 READY_SET_M = 3000.0        # m: the built blocks round the player the mod is told of (terrain_ready_set)
 # The mod's terrain-follow rule (mod follow.lua): it asks once the player is more than
 # FOLLOW_PREPARE (Chebyshev) from the block centre, for snap256(player + v * FOLLOW_LEAD),
@@ -7497,10 +7491,7 @@ class Server:
     def far_limit(self):
         """Far tiles built at once (far_gate): far_drive while driving (the game needs its cores), every worker with
         the 3D map open (the game paused) or while the loading boost is on (the player waits)."""
-        if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections) \
-                or getattr(self, "boost_on", False):
-            return self.far_max
-        return self.far_drive
+        return _worker_sizing().far_limit(self)
 
     def coarse_imagery(self):
         """The coarse cover's photos (FIRST_RAMP_CHAIN alone: one host, the whole world, raw), or None (not in this
@@ -14798,58 +14789,7 @@ def machine_profile(args, small):
     the BNGE_FAST_BASE_V override (an A/B switch put in the middle of it), so small machines ran a desktop's processes
     and analyses: a Steam Deck's server at ~7 GB with 6 GB of swap (2026-11-04)."""
     import budget
-    global FAST_BASE_V
-    if small:
-        # ... and "fast" (FAST_BASE_V: prefetched blocks without their photo until used, the chain ahead) from a lower
-        # speed: at 87 mph a Steam Deck's server drew a full ground photo for every block (several CPU-s each) and the
-        # road collision fell behind the car (2026-10-30)
-        FAST_BASE_V = SMALL_FAST_BASE_V
-        if args.road_processes == ROAD_PROCESSES:
-            args.road_processes = budget.SMALL_ROAD_PROCESSES
-        if args.workers == WORKERS:
-            args.workers = budget.SMALL_FAR_WORKERS
-        if budget.SMALL_ANALYSES_OFF:
-            args.deshadow, args.colormatch = "off", "off"
-        args.tier = budget.tier()
-        if args.tier == "small" and SMALL_COMPACT and args.workers in (WORKERS, budget.SMALL_FAR_WORKERS):
-            args.workers = budget.LEAN_FAR_WORKERS      # (the compact layout's one far-tile process: main_async)
-        if args.tier in ("lean", "emergency"):
-            # (the lean tiers: one road-tile process and, with LEAN_PROCS 4, one far-tile process; main_async)
-            if args.road_processes in (ROAD_PROCESSES, budget.SMALL_ROAD_PROCESSES):
-                args.road_processes = budget.LEAN_ROAD_PROCESSES
-            if args.workers in (WORKERS, budget.SMALL_FAR_WORKERS):
-                args.workers = budget.LEAN_FAR_WORKERS
-        if args.tier == "emergency" and EMERGENCY_TRIM:
-            # (4-6 GB, below what the game itself needs: the world's extras off, its ground and roads kept. In a 0.9 GB
-            # scope with 2 GB of swap the untrimmed server was killed after 14.5 minutes of a cold Baltimore and I-95,
-            # 2.9 GB at its peak; trimmed it lasted the drive at 2.6 GB, its teleports 40 s instead of 90: drive_mem
-            # 2026-11-12)
-            off = [n for n in EMERGENCY_OFF if getattr(args, n, "off") == "on"]
-            for n in off:
-                setattr(args, n, "off")
-            if off:
-                log.info("very low memory: %s off (BNGE_EMERGENCY_TRIM=off keeps them)",
-                         ", ".join(n.replace("_", " ") for n in off))
-        log.info("%s machine (%.1f GB): %d far-tile and %d road-tile processes, smaller caches, imagery analyses "
-                 "off (budget.py; BNGE_BUDGET=desktop for the desktop sizes)",
-                 {"lean": "low-memory", "emergency": "very low memory"}.get(args.tier, "small"),
-                 budget.total_gb() or 0, args.workers, args.road_processes)
-    elif args.road_processes == ROAD_PROCESSES:
-        # (by the threads, and at most what the RAM limit holds: budget.desktop_sizes, ~1.2 GB a road process)
-        sizes = budget.desktop_sizes()
-        args.road_processes = min(budget.road_processes(), sizes[4]) if sizes else budget.road_processes()
-        log.info("road-tile processes: %d (%d threads, %.0f GB of RAM, the server's limit %.1f GB)",
-                 args.road_processes, os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
-    # more far-tile processes on a big machine, used while the 3D map is open (Server.far_limit), at most what the RAM
-    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process) and, where the player chose the server's cores
-    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a server set to a few cores still had the far-tile
-    # processes of all the machine's CPUs (2026-12-02)
-    args.far_max = args.workers
-    if not small and (budget.total_gb() or 0) >= 24:
-        sizes = budget.desktop_sizes()
-        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99,
-                                             FAR_PER_CORE * _chosen_cores() or 99))
-        log.info("far-tile processes: %d (%d at once while driving)", args.far_max, min(args.workers, FAR_DRIVE))
+    _worker_sizing().profile(args, small, globals(), budget)
 
 FAR_PER_CORE = 2            # far-tile processes per server core the player chose (machine_profile's far_max)
 
@@ -14857,10 +14797,7 @@ FAR_PER_CORE = 2            # far-tile processes per server core the player chos
 def _chosen_cores():
     """The server's cores the player chose (BNGE_SERVER_CORES: the settings page, cpupin.apply_player_settings), 0 for
     Auto or unreadable."""
-    try:
-        return max(0, int(os.environ.get("BNGE_SERVER_CORES", "") or 0))
-    except ValueError:
-        return 0
+    return _worker_sizing().chosen_cores(os.environ.get("BNGE_SERVER_CORES", ""))
 
 
 FAST_POOL_KEEP = 2          # the saved areas' fast mode: its road processes, one per CPU thread but these ...
@@ -14878,8 +14815,7 @@ def fast_pool_size(cpus=None, gb=None, free=None):
     cpus = (os.cpu_count() or 2) if cpus is None else cpus
     gb = (budget.total_gb() or 8.0) if gb is None else gb
     free = budget.free_gb() if free is None else free
-    by_free = int(free / FAST_POOL_FREE_GB) if free is not None else FAST_POOL_MAX
-    return max(2, min(FAST_POOL_MAX, cpus - FAST_POOL_KEEP, int(gb / FAST_POOL_GB), by_free))
+    return _worker_sizing().fast_pool(cpus, gb, free, (FAST_POOL_KEEP, FAST_POOL_MAX, FAST_POOL_GB, FAST_POOL_FREE_GB))
 
 
 def lend_sets(load_boost, server_cpus, game_cpus):
@@ -14887,9 +14823,7 @@ def lend_sets(load_boost, server_cpus, game_cpus):
     None with --load-boost off (also the settings page's "Borrow game cores when behind" off: start_cores) or nothing
     to lend. The catch-up lends less (CATCHUP_LEND_SHARE): half the game's cores for the whole of a 150 mph drive
     took its frame rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02."""
-    boost = cpupin.boosted(server_cpus, game_cpus) if load_boost == "on" else None
-    catchup = (cpupin.boosted(server_cpus, game_cpus, CATCHUP_LEND_SHARE) if boost else None) or boost
-    return boost, catchup
+    return _worker_sizing().lend(load_boost, server_cpus, game_cpus, cpupin.boosted, CATCHUP_LEND_SHARE)
 
 
 def START_GUARD():

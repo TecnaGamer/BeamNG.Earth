@@ -1760,6 +1760,42 @@ class MachineProfileTest(unittest.TestCase):
         return argparse.Namespace(road_processes=earthd.ROAD_PROCESSES, workers=earthd.WORKERS, deshadow="full",
                                   colormatch="s2")
 
+    def test_far_limit_tracks_each_connection_and_boost(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s.far_max, s.far_drive = 8, 3
+        c = SimpleNamespace()
+        s.connections = [SimpleNamespace(map_view=False), c]
+        self.assertEqual(s.far_limit(), 3)
+        c.map_open = True
+        self.assertEqual(s.far_limit(), 8)
+        c.map_open = False
+        s.boost_on = True
+        self.assertEqual(s.far_limit(), 8)
+        s.boost_on = False
+        self.assertEqual(s.far_limit(), 3)
+        c.map_view = True
+        self.assertEqual(s.far_limit(), 8)
+
+    def test_prefetch_override_skips_resource_probes(self):
+        import budget
+        with mock.patch.object(budget, "total_gb", side_effect=AssertionError("unexpected RAM probe")):
+            for raw, want in (("-1", 1), ("３", 3), ("1_0", 4), ("9" * 100, 4)):
+                with mock.patch.dict(os.environ, {"BNE_PREFETCH_PROCS": raw}):
+                    self.assertEqual(earthd.prefetch_procs(), want)
+
+    def test_desktop_ram_ceiling_and_explicit_worker_floor(self):
+        import budget
+        with mock.patch.object(budget, "total_gb", return_value=32), \
+                mock.patch.object(budget, "desktop_sizes", return_value=(0, 0, 0, 0, 2, 4)), \
+                mock.patch.object(budget, "road_processes", return_value=4), \
+                mock.patch.object(earthd.os, "cpu_count", return_value=24), \
+                mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "9" * 100}):
+            for workers, want in ((3, 4), (6, 6), (2 ** 90, 2 ** 90)):
+                a = self._args()
+                a.workers = workers
+                earthd.machine_profile(a, False)
+                self.assertEqual((a.road_processes, a.far_max), (2, want))
+
     def test_small(self):
         import budget
         old = earthd.FAST_BASE_V
