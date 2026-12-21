@@ -17,7 +17,7 @@ import dmath
 import dnp
 
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v3"
+VERSION = "in-houses-v4"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
@@ -36,6 +36,9 @@ PLINTH_M = .45              # the ground floor's level over the ground
 AREA_MIN, AREA_MAX = 25., 600.
 UNTYPED_AREA_MAX = 250.     # an untyped footprint is a house only when small
 MAX_FLOORS, MAX_HEIGHT = 5, 18.
+HOUSE_FLOORS = 4            # the most storeys a house gets from a guess (a mapped height or floor count is kept as mapped)
+SLENDER_AREA = 100.         # m2: under this a guessed building is no taller than SLENDER_K times its narrow side
+SLENDER_K = 2.2
 
 # Distemper / emulsion pastels with their share: cream, white, peach, pink, mint, sky, yellow, grey, a few stronger.
 PALETTE = (((.93, .88, .72), 18), ((.93, .93, .90), 14), ((.95, .76, .62), 10), ((.90, .70, .72), 9),
@@ -169,6 +172,24 @@ def touched_edges(ring, others, tol=.6):
     return tuple(hit)
 
 
+def mapped_height(attrs):
+    """The footprint's height only when a person mapped it (OSM's height tag): a machine-learned footprint's height
+    (Microsoft, Google: a footprint average, 25 m on a 6 m wide town house) is not one, and is read as no height."""
+    from buildings import ML_HEIGHT_SOURCES
+    if str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES:
+        return None
+    return _number(attrs.get("height"))
+
+
+def cap_floors(floors, area, min_width):
+    """A guessed storey count kept to what a house of this footprint has: HOUSE_FLOORS at most, and on a small
+    footprint a height of at most SLENDER_K times its narrow side (a 5 m wide house is no 8-storey tower)."""
+    floors = min(floors, HOUSE_FLOORS)
+    if area < SLENDER_AREA:
+        floors = min(floors, int((SLENDER_K * min_width - PLINTH_M) / FLOOR_M))
+    return max(1, floors)
+
+
 def eligible(spec, attrs):
     """A house-shaped footprint the Indian model may replace (cheap tests only; the border test comes after)."""
     import buildings as b
@@ -188,7 +209,7 @@ def eligible(spec, attrs):
     area = abs(b._area2(spec.ring)) / 2
     if not AREA_MIN <= area <= (UNTYPED_AREA_MAX if cls in UNTYPED else AREA_MAX):
         return False
-    floors, height = _number(attrs.get("num_floors")), _number(attrs.get("height"))
+    floors, height = _number(attrs.get("num_floors")), mapped_height(attrs)
     if (floors is not None and not 1 <= floors <= MAX_FLOORS + .5) or \
             (height is not None and not 3.2 <= height <= MAX_HEIGHT):
         return False
@@ -223,7 +244,7 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     prof = REGIONS[region]
     tier = tier_of(lat, lon, prof)
     area = abs(b._area2(spec.ring)) / 2
-    mapped_floors, height = _number(attrs.get("num_floors")), _number(attrs.get("height"))
+    mapped_floors, height = _number(attrs.get("num_floors")), mapped_height(attrs)
     parapet, plinth = PARAPET_M, PLINTH_M
     if height is not None:
         # (the mapped height wins: the roof slab at height - parapet, floors fitted into it, 2.6 to 3.6 m each)
@@ -243,6 +264,8 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
                  (1 if v < .12 else 2 if v < .42 else 3 if v < .78 else 4 if v < .95 else 5)
         if cls == "apartments":
             floors = max(floors, 3)
+        _, _, hl_, hw_ = b.oriented_box(spec.ring)
+        floors = cap_floors(floors, area, 2 * min(hl_, hw_))
     floors = max(1, min(MAX_FLOORS, floors))
     top = height - parapet if height is not None else floors * FLOOR_M + plinth
     floor_h = (top - plinth) / floors

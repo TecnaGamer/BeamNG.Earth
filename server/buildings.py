@@ -1224,6 +1224,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
             and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
+    in_guess = False
+    if h is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES and indiahouses.in_box(lat, lon) \
+            and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
+        h = None            # (India: no machine-learned footprint height is a building's: 25 m on a town house; floors below)
+        in_guess = nf is None
     rh = attrs.get("roof_height")
     rh = float(rh) if rh is not None and np.isfinite(rh) else None
     if ((attrs.get("roof_shape") or "").lower() == "pyramidal" and h is not None and rh is not None
@@ -1335,6 +1340,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter"))
     if barn:
         floor_h = 5.5 if area >= 150 else 3.5          # one tall storey; the gable above it
+    in_guess = in_guess or (h is None and nf is None)
     if h is None and nf is None:
         if shed:
             nf = 1
@@ -1361,6 +1367,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             nf = 2 + int(seed * 2)
         else:
             nf = 2 + int(seed * 3)
+    if in_guess and indiahouses.ON and indiahouses.in_box(lat, lon) \
+            and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
+        nf = indiahouses.cap_floors(nf, area, 2 * min(hl, hw))      # (India: a guessed storey count a house has)
     # (Overture writes half_hipped: OSM's half-hipped never matched, its 133 k roofs came out predicted; its saltbox is
     # mostly OSM's double / quadruple saltbox, a gambrel's or a mansard's look: research 2026-11-10)
     roof_given = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())

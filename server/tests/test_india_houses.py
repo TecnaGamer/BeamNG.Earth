@@ -310,6 +310,34 @@ class ReviewFixesTest(unittest.TestCase):
             self.assertTrue(2.4 <= s.floor_h <= 3.6, (height, floors, s.floor_h))
         self.assertEqual(self.plan(height=10., num_floors=3).floors, 3)
 
+    def test_ml_height_is_not_a_houses_height_but_a_mapped_one_is(self):
+        ml = {"class": "", "height": 25., "height_src": "Google Open Buildings", "num_floors": None}
+        narrow = rect(w=6., d=9.)
+        s = self.plan(narrow, **ml)
+        self.assertTrue(s.in_house)
+        self.assertLessEqual(s.floors, ih.HOUSE_FLOORS)
+        self.assertLessEqual(s.height, ih.SLENDER_K * 6. + .01)
+        for seed in range(30):      # (any footprint and seed: at most four storeys, and none on a sliver over 2.2 widths)
+            t = self.plan(rect(w=4., d=7.), seed_id="s%d" % seed, **ml)
+            self.assertLessEqual(t.floors, 2)
+        # a guessed count on a small untyped footprint is capped too, house or stock
+        for seed in range(30):
+            u = self.plan(rect(w=3., d=7.), seed_id="u%d" % seed, **{"class": "", "num_floors": None})
+            self.assertLessEqual(u.height, ih.SLENDER_K * 3. + 1.)
+        # the same in France: the stock spec, the ML height still its height
+        with patch.object(countrybounds, "bundled", lambda: Fixed("FR")):
+            fr = lambda: b.plan(narrow, {"class": "", "seed_id": "r", **{k: v for k, v in ml.items() if k != "class"}}, 0,
+                                PARIS[0], PARIS[1])
+            new = fr()
+            with patch.object(ih, "ON", False):
+                old = fr()
+        self.assertIsNone(new.in_house)
+        same_spec(self, old, new)
+        # an OSM height is kept as mapped, however slender
+        m = self.plan(narrow, height=15., height_src="OpenStreetMap", num_floors=None)
+        self.assertTrue(m.in_house)
+        self.assertAlmostEqual(m.height + m.in_house["parapet"], 15., 5)
+
     def test_stubs_stay_off_the_parapet_face(self):
         import indiahouse_mesh as im
         ring = rect(w=6, d=6)
