@@ -294,22 +294,18 @@ fn cap(ledger: &Path, pdir: &Path, max_bytes: i64, protect: &BTreeSet<String>) -
     Ok(o)
 }
 
-/// The file size of our pack of a px x px photo: the header and every mip's BC7 blocks (px >= 1).
-pub fn ours_size(px: u64) -> u64 {
-    let (mut total, mut w) = (0u64, px);
-    loop {
-        let n = w.div_ceil(4).max(1); // (BC7 blocks per side)
-        total += n * n * 16;
-        if w <= 1 {
-            break;
-        }
-        w /= 2;
-    }
-    HEADER_LEN as u64 + total
+// Use the same checked mip-chain size for the prefill and the photo ledger.
+fn checked_size(px: u64) -> Option<u64> {
+    crate::terrainfresh::expected_size(u32::try_from(px).ok()?)
+}
+
+#[cfg(test)]
+fn ours_size(px: u64) -> u64 {
+    checked_size(px).expect("valid fixture size")
 }
 
 fn ours_px(size: u64) -> Option<u64> {
-    OURS_PX.iter().copied().find(|&px| ours_size(px) == size)
+    OURS_PX.iter().copied().find(|&px| checked_size(px) == Some(size))
 }
 
 /// bc7.header(px, px, px.bit_length()): our writer's 148 bytes (DX10, BC7 sRGB, the full mip chain).
@@ -543,10 +539,8 @@ fn tpacks_cap(
 
 #[pyfunction]
 fn tpacks_ours_size(px: i64) -> PyResult<u64> {
-    if px < 1 {
-        return Err(PyValueError::new_err(format!("terrainpacks.ours_size: {px} px")));
-    }
-    Ok(ours_size(px as u64))
+    u64::try_from(px).ok().and_then(checked_size)
+        .ok_or_else(|| PyValueError::new_err(format!("terrainpacks.ours_size: {px} px")))
 }
 
 #[pyfunction]

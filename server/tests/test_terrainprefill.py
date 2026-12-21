@@ -68,6 +68,14 @@ class KeysTest(unittest.TestCase):
         self.assertTrue(all(p.dxgi == bc7.DXGI_BC7_UNORM for p in w.values() if " base " not in p.what),
                         "detail / macro colour is linear in the game's cache")
 
+    def test_prefill_and_photo_ledger_use_the_same_checked_size(self):
+        import terrainpacks
+        for px in (1, 3, 4, 7, 1024, 2048, 4096):
+            self.assertEqual(tp.expected_size(px), terrainpacks.ours_size(px))
+        for px in (0, 2**32 - 1):
+            with self.assertRaises(ValueError):
+                terrainpacks.ours_size(px)
+
     def test_fresh_checks_both_dimensions_size_and_exact_timestamp(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "test.dds"

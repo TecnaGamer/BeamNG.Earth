@@ -1,10 +1,11 @@
 mod core;
+pub(crate) use self::core::expected_size;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::path::PathBuf;
 
 #[pyfunction]
 fn terrain_expected_size(side: u32) -> PyResult<u64> {
-    core::expected_size(side).ok_or_else(|| PyValueError::new_err("invalid terrain texture size"))
+    expected_size(side).ok_or_else(|| PyValueError::new_err("invalid terrain texture size"))
 }
 #[pyfunction]
 fn terrain_fresh(py: Python<'_>, path: PathBuf, side: u32, newest: f64) -> bool {
