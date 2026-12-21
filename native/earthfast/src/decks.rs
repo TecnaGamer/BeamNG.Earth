@@ -1,5 +1,6 @@
 //! Bridge decks side by side (roads._deck_beside): which deck parts come within touching distance of each other in
 //! plan, the pair test that was a numpy pass per pair (2.4 s of 14 for 8 of Bratislava's road tiles, 2026-10-28).
+pub mod easing;
 use crate::dm::Dm;
 
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
@@ -650,22 +651,8 @@ pub fn deck_tents<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, z: PyRead
     let (s, z) = (s.as_array(), z.as_array());
     let n = z.len().min(s.len());
     let mut f: Vec<f64> = z.iter().take(n).copied().collect();
-    let mut b = f.clone();
-    for i in 1..n {
-        let c = f[i - 1] - grade * (s[i] - s[i - 1]);
-        if c > f[i] {
-            f[i] = c;
-        }
-    }
-    for i in (0..n.saturating_sub(1)).rev() {
-        let c = b[i + 1] - grade * (s[i + 1] - s[i]);
-        if c > b[i] {
-            b[i] = c;
-        }
-    }
-    // (numpy's maximum: a when a >= b or a is NaN, else b)
-    let out: Vec<f64> = f.iter().zip(&b).map(|(&x, &y)| if x >= y || x.is_nan() { x } else { y }).collect();
-    out.into_pyarray(py)
+    easing::core::tents(|i| s[i], &mut f, &mut Vec::new(), grade);
+    f.into_pyarray(py)
 }
 
 /// roads._deck_gaps' look round feature i of a layer, in lon / lat (2026-11-08: a numpy pass over the whole layer per
