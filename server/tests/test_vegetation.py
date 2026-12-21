@@ -1160,6 +1160,39 @@ class VineyardTest(unittest.TestCase):
         rows = int(np.ceil((y1 - float(y.min()) + pad) / dx))
         return frame, feats, ring, Raster(np.zeros((rows, cols), np.uint8), x0, y1, dx), np.zeros((rows, cols), bool)
 
+    def test_native_rows_query_one_ordered_height_batch(self):
+        from unittest.mock import Mock, patch
+        _, feats, _, chm, clear = self._field([-85, 85, 85, -85, -85], [-35, -35, 35, 35, -35])
+        heights = Mock(side_effect=lambda lat, lon: np.zeros_like(lat))
+        kernel = Mock(wraps=veg._vineyard_kernel())
+        with patch.object(veg, "_vineyard_kernel", return_value=kernel):
+            items = veg.vineyard_items(feats, chm, clear, heights=heights)
+        kernel.plant.assert_called_once()
+        heights.assert_called_once()
+        lat, lon = (a.reshape(4, -1) for a in heights.call_args.args)
+        np.testing.assert_array_equal(lat[0], lat[1])
+        np.testing.assert_array_equal(lon[2], lon[3])
+        self.assertTrue((lon[0] > lon[1]).all() and (lat[2] > lat[3]).all())
+        self.assertGreater(len(items), 50)
+
+    def test_rank_cap_preserves_layout_order_then_assigns_heights(self):
+        from unittest.mock import patch
+        _, feats, _, chm, clear = self._field([-85, 85, 85, -85, -85], [-35, -35, 35, 35, -35])
+        all_rows = veg.vineyard_items(feats, chm, clear)
+        with patch.object(veg, "VINE_CELL_MAX", 7):
+            few = veg.vineyard_items(feats, chm, clear)
+        keep = np.sort(np.argsort(all_rows.rank, kind="stable")[:7])
+        self.assertEqual(len(few), 7)
+        for field in ("lat", "lon", "rank", "group", "yaw"):
+            np.testing.assert_array_equal(getattr(few, field), getattr(all_rows, field)[keep])
+        np.testing.assert_array_equal(few.height, all_rows.height[:7])
+
+    def test_single_row_overlaps_neighbour_group_at_both_ends(self):
+        from polygon import Path
+        xy = np.array([[-10.5, -1.], [10.5, -1.], [10.5, 1.], [-10.5, 1.]])
+        points = veg._row_fill(xy, Path(xy), [], np.array([1., 0.]), 0., np.zeros((1, 2)), None, None, 1.)
+        np.testing.assert_array_equal(points, [[-7.75, 0.], [7.75, 0.]])
+
     def test_rows_along_the_long_sides_inside_the_field(self):
         # a parallelogram 200 m along x with 45-degree ends: its principal axis is skewed, its rows run along x
         frame, feats, ring, chm, clear = self._field([0, 200, 260, 60, 0], [0, 0, 60, 60, 0])
