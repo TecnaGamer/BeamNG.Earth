@@ -1676,7 +1676,6 @@ STEAM_COLD_S = 90.0         # added to both when Steam itself was not running ye
 STEAM_SETTLE_S = 3.0        # Steam asking the player something must still ask after this long to be said
 STEAM_SLOW_S = 6.0          # Steam's steps for the game are shown when the game has not come after this long
 STEAM_WATCH_S = 900.0       # how long Steam's later steps are still echoed (a game update before the start)
-STEAM_GAME_LINE = re.compile(r"GameAction \[AppID %s, ActionID \d+\] : (.*)" % APP_ID)
 
 
 def windows_steam():
@@ -1707,70 +1706,37 @@ def windows_steam_running():
     return '"steam.exe"' in (r.stdout or b"").decode("utf-8", errors="replace").lower()
 
 
+def _steam_watch_kernel():
+    import modtextures
+    ef = modtextures.native()
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "STEAM_WATCH_ABI", None) != 1:
+        raise RuntimeError("Steam startup needs STEAM_WATCH_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
+def _steam_times():
+    return STEAM_RETRY_S, STEAM_DIRECT_S, STEAM_COLD_S, STEAM_SETTLE_S, STEAM_SLOW_S
+
+
 class SteamLog:
-    """Steam's console log (logs/console_log.txt) read from where it ended at the hand-off: what Steam does with the
-    game. read() -> its new complete lines ([] when it cannot be read)."""
+    """Read complete new lines of Steam's console log from the handoff offset."""
 
     def __init__(self, path):
         self.path = path
-        try:
-            self.pos = os.path.getsize(path) if path else None
-        except OSError:
-            self.pos = None
+        self._ef = _steam_watch_kernel()
+        self.pos = self._ef.steam_log_position(path)
 
     def read(self):
-        if self.path is None:
-            return []
-        try:
-            size = os.path.getsize(self.path)
-            if self.pos is None or size < self.pos:     # (written anew: Steam restarted)
-                self.pos = 0
-            with open(self.path, "rb") as f:
-                f.seek(self.pos)
-                data = f.read()
-        except OSError:
-            return []
-        cut = data.rfind(b"\n") + 1
-        self.pos += cut
-        return data[:cut].decode("utf-8", errors="replace").splitlines()
+        self.pos, lines = self._ef.steam_log_read(self.path, self.pos)
+        return lines
 
 
 def steam_news(lines):
-    """Steam's console log lines -> [(kind, text)] about this game: ("asked", url) Steam got our link (or -applaunch),
-    ("step", what) a step of its start ("LaunchApp changed task to SynchronizingCloud with ..."), ("started", "") the
-    game's process created."""
-    out = []
-    for line in lines:
-        if APP_ID not in line:
-            continue
-        if "ExecuteSteamURL" in line or "ExecCommandLine" in line:
-            out.append(("asked", line.split("]", 1)[-1].strip()))
-        elif "Game process added" in line:
-            out.append(("started", ""))
-        else:
-            m = STEAM_GAME_LINE.search(line)
-            if m:
-                out.append(("step", m.group(1).strip()))
-    return out
+    return _steam_watch_kernel().steam_news(APP_ID, lines)
 
 
 def steam_step_text(step):
-    """A step of Steam's start of the game in plain words, or None for the ordinary quick ones."""
-    m = re.match(r"LaunchApp waiting for user response to (\w+)", step)
-    if m:
-        return f"waiting for you in Steam's window ({m.group(1)}): answer it there and the game starts"
-    m = re.match(r"LaunchApp changed task to (\w+)", step)
-    if m:
-        task = m.group(1)
-        if task in ("Completed", "CreatingProcess", "WaitingGameWindow"):
-            return None
-        return {"SynchronizingCloud": "synchronizing your Steam Cloud saves",
-                "UpdatingApp": "updating BeamNG.drive first (Steam's Downloads page shows how far)",
-                "WaitingForUpdate": "updating BeamNG.drive first (Steam's Downloads page shows how far)",
-                }.get(task, task)
-    if re.search(r"fail|error|cancel", step, re.I):
-        return step
-    return None
+    return _steam_watch_kernel().steam_step_text(step)
 
 
 def windows_direct_start(win_args=(), options_line=None):
@@ -1800,53 +1766,8 @@ def steam_handoff(ask, retry, direct, alive, steam_log, steam_up=None, clock=tim
     2026-11-12). Returns (how, proc): "started" (the game or its launcher runs), "steam" (Steam is on it), "direct"
     (proc: the direct start), "none" (nothing worked: the player is told what to do)."""
     report = report or (lambda text: row("Steam", text))
-    up = steam_up() if steam_up else True
-    extra = STEAM_COLD_S if up is False else 0.0
-    if up is False:
-        say("  (Steam is not running: it starts first, then the game)")
-    t0 = clock()
-    ask()
-    if meanwhile:
-        meanwhile()
-    retried, busy, said, pending = False, None, set(), {}
-    while True:
-        now = clock() - t0
-        if alive():
-            return "started", None
-        for kind, text in steam_news(steam_log.read()):
-            if kind == "started":
-                return "started", None
-            if kind == "step":
-                busy = now if busy is None else busy
-                m = re.match(r"LaunchApp (?:waiting for user response to|continues with user response) \"?(\w+)", text)
-                if m and text.startswith("LaunchApp waiting"):
-                    pending[m.group(1)] = now
-                elif m:
-                    pending.pop(m.group(1), None)
-                else:
-                    msg = steam_step_text(text)
-                    if msg and msg not in said and now >= STEAM_SLOW_S:
-                        said.add(msg)
-                        report(msg)
-        for what, since in list(pending.items()):
-            if now - since >= STEAM_SETTLE_S:
-                msg = steam_step_text(f"LaunchApp waiting for user response to {what}")
-                pending.pop(what)
-                if msg not in said:
-                    said.add(msg)
-                    report(msg)
-        if busy is not None and now - busy >= STEAM_SETTLE_S + 1:
-            return "steam", None
-        if busy is None and not retried and now >= STEAM_RETRY_S + extra:
-            retried = True
-            report("no word from Steam about the game yet: asking it again")
-            retry()
-        if busy is None and now >= STEAM_DIRECT_S + extra:
-            report(f"Steam did not start the game within {STEAM_DIRECT_S + extra:.0f} s: starting BeamNG.drive "
-                   "directly (without Steam Input and Steam's overlay)")
-            proc = direct()
-            return ("direct", proc) if proc is not None else ("none", None)
-        sleep(0.5)
+    return _steam_watch_kernel().steam_watch(APP_ID, _steam_times(), steam_log, alive, clock, sleep, report,
+                                              None, (ask, retry, direct), steam_up, meanwhile, say)
 
 
 def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sleep=time.sleep, report=None):
@@ -1855,18 +1776,8 @@ def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sl
     report = report or (lambda text: row("Steam", text))
 
     def run():
-        t0, said = clock(), set()
-        while clock() - t0 < until_s:
-            if alive():
-                return
-            for kind, text in steam_news(steam_log.read()):
-                if kind == "started":
-                    return
-                msg = steam_step_text(text) if kind == "step" else None
-                if msg and msg not in said and not text.startswith("LaunchApp waiting"):
-                    said.add(msg)
-                    report(msg)
-            sleep(2)
+        _steam_watch_kernel().steam_watch(APP_ID, _steam_times(), steam_log, alive, clock, sleep, report,
+                                           until_s, None, None, None, None)
 
     threading.Thread(target=run, name="steam-echo", daemon=True).start()
 

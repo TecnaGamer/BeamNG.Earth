@@ -1589,6 +1589,23 @@ class SteamHandoffTest(unittest.TestCase):
             (how, proc), _, _, _ = self.handoff(direct_proc=None)
         self.assertEqual((how, proc), ("none", None))
 
+    def test_retry_stops_at_the_first_update_step(self):
+        lines = [(launcher.STEAM_DIRECT_S, steam_line("LaunchApp changed task to UpdatingApp"))]
+        (how, proc), calls, said, _ = self.handoff(lines=lines)
+        self.assertEqual((how, proc), ("steam", None))
+        self.assertEqual([name for name, _ in calls], ["ask", "retry"])
+        self.assertTrue(any("updating" in message for message in said))
+
+    def test_repeated_questions_keep_order_and_reset_their_timers(self):
+        question = "LaunchApp waiting for user response to "
+        lines = [(6, steam_line(question + "First")), (6, steam_line(question + "Second")),
+                 (6.5, steam_line(question + "First"))]
+        (how, _), _, said, _ = self.handoff(lines=lines)
+        self.assertEqual(how, "steam")
+        self.assertEqual(len(said), 2)
+        self.assertIn("Second", said[0])
+        self.assertIn("First", said[1])
+
     def test_news_and_words(self):
         news = launcher.steam_news([
             '[2026-11-12 00:22:00] ExecuteSteamURL: "steam://rungameid/284160"',

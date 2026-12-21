@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
+earth-launcher = { path = "../launcher" }
 # Earth Radio's station DB, propagation and tuner (native/radio, feature `db`: serde / serde_json, already in this lock),
 # included in every version 668 module.
 radio = { path = "../radio", default-features = false, features = ["db"] }
