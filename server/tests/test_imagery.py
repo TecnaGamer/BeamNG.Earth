@@ -121,6 +121,70 @@ class ImageryCase(unittest.TestCase):
         self.tmp.cleanup()
 
 
+class ShutdownTest(ImageryCase):
+    def test_wait_drains_deferred_batches_before_rejecting_submissions(self):
+        im = imagery.Imagery(self.tmp.name, chain=("usgs",), fetch_workers=1)
+        im._load_kind = lambda *args: None
+        im._later_pool = futures.ThreadPoolExecutor(1)
+        draining = threading.Event()
+        key = (im.chain[0], 12, 0, 0)
+
+        def batch():
+            if not draining.wait(3):
+                raise AssertionError("deferred queue did not drain")
+            with im._lock:
+                return im._future(key, "background")
+
+        queued = im._later_pool.submit(batch)
+        shutdown = im._later_pool.shutdown
+
+        def drain(**kw):
+            draining.set()
+            shutdown(**kw)
+
+        with mock.patch.object(im._later_pool, "shutdown", side_effect=drain):
+            im.close(wait=True)
+        self.assertIsNone(queued.result().result(timeout=1))
+        self.assertFalse(im._inflight)
+        with im._lock:
+            with self.assertRaises(RuntimeError):
+                im._future(key, "urgent")
+
+    def test_cancellation_cannot_overlap_fetch_submission(self):
+        im = imagery.Imagery(self.tmp.name, chain=("usgs",), fetch_workers=1)
+        im._load_kind = lambda *args: None  # no network even if cancellation regresses
+        key = (im.chain[0], 12, 0, 0)
+        gate = threading.Event()
+        active = threading.Event()
+
+        def occupy():
+            active.set()
+            gate.wait(5)
+
+        pool = im.pool.of(netfetch.host_of(key[0].url))
+        pool.submit(occupy)
+        try:
+            self.assertTrue(active.wait(2))
+            with im._lock:
+                queued = im._future(key)
+            shutdown = im.pool.shutdown
+
+            def cancel(**kw):
+                # Exercise the submission side at the last safe point before
+                # shutdown takes the executor lock. Never deadlock a failed test.
+                with im._lock:
+                    with self.assertRaises(RuntimeError):
+                        im._future((key[0], 12, 0, 1))
+                shutdown(**kw)
+
+            with mock.patch.object(im.pool, "shutdown", side_effect=cancel):
+                im.close()
+            self.assertTrue(queued.cancelled())
+            self.assertFalse(im._inflight)
+        finally:
+            gate.set()
+
+
 class ReprojectionTest(ImageryCase):
     def landmark_server(self, lat, lon):
         """Tiles with a 3 x 3 white mark centred on the pixel that contains (lat, lon)."""
