@@ -26,6 +26,29 @@ The report uses the Git index so sparse checkouts give the same tracked file lis
 
 **Open compatibility decision.** BeamNG loads Lua extensions, UI resources and shaders through its own interfaces. Verify which can be replaced, and whether a separately delivered game integration is acceptable if the engine requires those files. Also resolve bundled third-party native code such as libjpeg-turbo and zstd, and the AppImage runtime. Keep these items open until tested and decided. Do not remove functionality, hide code in resources or move it to a download to pass a scan.
 
+## Published package baseline
+
+The latest public release available during this audit was [1.11.5-beta](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.5-beta). The `dev` baseline above is 1.11.6-beta. Matching names across these versions establishes inclusion only. Repeat this check against packages built from the final reviewed commit.
+
+| Observed in the package | Windows EXE | Linux AppImage |
+| --- | ---: | ---: |
+| Size in bytes | 253,676,920 | 267,667,960 |
+| Python runtime | 3.12 | 3.12 |
+| PyInstaller PYZ table entries, including dependencies | 1,085 | 1,086 |
+| Bytecode files in `base_library.zip` | 155 | 155 |
+| Matching top-level server module names | 372 / 372 | 372 / 372 |
+| Matching root Python names, including launcher | 15 / 16 | 15 / 16 |
+| Lua / JavaScript / Vue / HLSL files in the mod | 153 / 28 / 8 / 1 | 153 / 28 / 8 / 1 |
+
+Only `start.py` was absent among the root Python candidates. Both packages include `earthfast`, the weather synth, Pillow, NumPy, DuckDB, fsspec, truststore and certifi. The AppImage also carries `gcpatch/libbngearth_gcpatch.so`. These are static observations. Runtime traces, transitive native code and platform-specific functionality remain to be verified.
+
+To repeat the inspection without starting either app, check the release asset sizes and SHA-256 values against GitHub metadata first. For these files the verified digests were
+
+- Windows `a75ff68c10315f6c9da5136457d208cea3e3e85912620288b108d20141e63968`
+- Linux `f6b56792b3fc174d1983b38c7abb82203bfc35b6175225127d0ff5a03fb2d96a`
+
+Read the Windows CArchive directly. For Linux, list regular files in SquashFS (PySquashfsImage 0.9.0, offset 944632 for this release only) and read the CArchive in `/usr/lib/BeamNG.Earth/BeamNG.Earth`. Use PyInstaller 6.22.3's `CArchiveReader` and `open_embedded_archive("PYZ.pyz")`. Compare the PYZ keys and CArchive script names with the stems in the inventory's `--files` output. Count the separate base library ZIP's bytecode entries and inspect the copied mod tree on each platform. Keep archive handling confined to trusted releases and an isolated workspace.
+
 ## Delivery order
 
 Each row comprises multiple independently reviewable PRs against current `dev`. Track the remaining adapter and its caller in every PR. An algorithm port alone leaves its containing module open. A completed section has no production Python path through that section.
