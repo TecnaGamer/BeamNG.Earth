@@ -144,39 +144,22 @@ def lawns(lat, lon):
 def classify(classes, u, square, lat=None, lon=None):
     """WorldCover materials, including lawns, dry grass, sandy shores and steep rock."""
     import climate
-    fast.require(564, "terrain surface classification")
+    fast.require(703, "terrain surface classification")
+    if getattr(fast._ef, "SURFACE_CLASS_ABI", None) != 1:
+        raise RuntimeError("Rebuild earthfast for terrain surface classification")
     classes = np.asarray(classes, np.uint8)
     grid = None
     if lat is not None and lon is not None:
         lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-        if (classes == 30).any():
+        if fast._ef.landcover_needs_climate(classes):
             grid = climate._load()
     else:
         lat = lon = None
-    u = np.asarray(u, np.float64)
-
-    def materials(rock_deg):
-        return fast._ef.landcover_classify(classes, u, square, lat, lon, grid, climate.RES, _LUT,
-                                           (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
-                                           dmath.tan(math.radians(rock_deg)),
-                                           (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
-    out = materials(ROCK_SLOPE_DEG)
-    # (New Zealand's forest floor: its bush, without grass. A block whose latitudes all lie north or south of the box
-    # skips the per-sample test: most of the world, at two reductions; NaN takes the per-sample path)
-    if lat is not None and lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
-        nz = _in_nz(lat, lon)
-        steep = nz & (classes == TREE_CLASS) & (out == ROCK)
-        if steep.any():             # (its bush holds on up to NZ_BUSH_ROCK_DEG)
-            out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
-        bush = (out == FOREST) & nz
-        if bush.any():
-            out = np.where(bush, np.uint8(BUSH), out)
-    return out
-
-
-def _in_nz(lat, lon):
-    """Per point: inside NZ_BOX."""
-    return (lat >= NZ_BOX[0]) & (lat <= NZ_BOX[2]) & (lon >= NZ_BOX[1]) & (lon <= NZ_BOX[3])
+    return fast._ef.landcover_classify(
+        classes, np.asarray(u, np.float64), square, lat, lon, grid, climate.RES, _LUT,
+        (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN, dmath.tan(math.radians(ROCK_SLOPE_DEG)),
+        (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances(),
+        (NZ_BOX, TREE_CLASS, FOREST, BUSH, dmath.tan(math.radians(NZ_BUSH_ROCK_DEG))))
 
 
 def warp(lat, lon):

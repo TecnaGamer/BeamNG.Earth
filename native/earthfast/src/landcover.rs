@@ -6,6 +6,9 @@ use numpy::{
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 
+mod classify;
+use classify::{neighbourhood, Bush};
+
 const M_PER_DEG: f64 = 111320.;
 
 #[pyfunction]
@@ -94,45 +97,43 @@ pub fn landcover_lawns<'py>(
         .into_pyarray(py))
 }
 
-/// Whether any (or every) sample in a clipped square passes. Repeating an edge
-/// sample beyond the grid cannot change an all-water test.
-fn neighbourhood(mask: &Array2<bool>, r: usize, all: bool) -> Array2<bool> {
-    let (h, w) = mask.dim();
-    let mut prefix = Array2::<usize>::zeros((h + 1, w + 1));
-    for y in 0..h {
-        let mut sum = 0;
-        for x in 0..w {
-            sum += usize::from(mask[[y, x]]);
-            prefix[[y + 1, x + 1]] = prefix[[y, x + 1]] + sum;
-        }
+fn contains(classes: ArrayView2<u8>, class: u8) -> bool {
+    match classes.as_slice_memory_order() {
+        Some(slice) => slice.contains(&class),
+        None => classes.iter().any(|&c| c == class),
     }
-    Array2::from_shape_fn((h, w), |(y, x)| {
-        let (x0, x1) = (x.saturating_sub(r), x.saturating_add(r).saturating_add(1).min(w));
-        let (y0, y1) = (y.saturating_sub(r), y.saturating_add(r).saturating_add(1).min(h));
-        let count = (prefix[[y1, x1]] - prefix[[y0, x1]]) - (prefix[[y1, x0]] - prefix[[y0, x0]]);
-        if all {
-            count == (x1 - x0) * (y1 - y0)
-        } else {
-            count != 0
-        }
-    })
+}
+
+/// Keep climate loading lazy, without first materializing a block-sized grass mask.
+#[pyfunction]
+pub fn landcover_needs_climate(py: Python<'_>, classes: PyReadonlyArray2<'_, u8>) -> bool {
+    let classes = classes.as_array();
+    py.detach(|| contains(classes, 30))
 }
 
 fn beaches(classes: ArrayView2<u8>, square: f64, distances: (f64, f64, f64)) -> Option<Array2<bool>> {
-    if classes.nrows().min(classes.ncols()) < 2
-        || !classes.iter().any(|&c| c == 30 || c == 60)
-        || !classes.iter().any(|&c| c == 80)
-    {
+    let (h, w) = classes.dim();
+    // Even a grassy berm requires bare ground nearby.
+    if h.min(w) < 2 || !contains(classes, 60) || !contains(classes, 80) {
         return None;
     }
     let (open, shore, bare) = distances;
     let radius = |metres: f64| (metres / square).round_ties_even().max(1.) as usize;
-    let core = neighbourhood(&classes.mapv(|c| c == 80), radius(open / 2.), true);
-    let shore = neighbourhood(&core, radius(shore + open / 2.), false);
-    let bare = neighbourhood(&classes.mapv(|c| c == 60), radius(bare), false);
-    Some(Array2::from_shape_fn(classes.dim(), |i| {
-        shore[i] && (classes[i] == 60 || (classes[i] == 30 && bare[i]))
-    }))
+    let mut scratch = vec![false; classes.len()];
+    neighbourhood::<true>(&mut scratch, w, radius(open / 2.), |y, x| classes[[y, x]] == 80);
+    if !scratch.contains(&true) {
+        return None;
+    }
+    let mut sand = vec![false; classes.len()];
+    neighbourhood::<false>(&mut sand, w, radius(shore + open / 2.), |y, x| scratch[y * w + x]);
+    // The open-water mask is dead once shore proximity is known. Reuse it for bare ground.
+    if contains(classes, 30) {
+        neighbourhood::<false>(&mut scratch, w, radius(bare), |y, x| classes[[y, x]] == 60);
+    }
+    for ((hit, &near_bare), &class) in sand.iter_mut().zip(&scratch).zip(classes.iter()) {
+        *hit &= class == 60 || (class == 30 && near_bare);
+    }
+    Some(Array2::from_shape_vec((h, w), sand).expect("one flag per sample"))
 }
 
 #[pyfunction]
@@ -176,7 +177,7 @@ pub fn koppen_samples<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(classes, u, square, lat, lon, climate, res, lut, materials, dry, slope, lawn_settings, distances))]
+#[pyo3(signature=(classes, u, square, lat, lon, climate, res, lut, materials, dry, slope, lawn_settings, distances, bush=None))]
 pub fn landcover_classify<'py>(
     py: Python<'py>,
     classes: PyReadonlyArray2<'py, u8>,
@@ -192,6 +193,7 @@ pub fn landcover_classify<'py>(
     slope: f64,
     lawn_settings: (f64, f64, f64),
     distances: (f64, f64, f64),
+    bush: Option<([f64; 4], u8, u8, u8, f64)>,
 ) -> PyResult<Bound<'py, PyArray2<u8>>> {
     let (c, u, lut) = (classes.as_array(), u.as_array(), lut.as_array());
     let (lat, lon, grid) = (
@@ -208,34 +210,45 @@ pub fn landcover_classify<'py>(
         return Err(PyValueError::new_err("invalid land-cover grids"));
     }
     let [lawn_id, dry_id, sand_id, rock, snow] = materials;
+    let bush = bush.map(|(bounds, tree, forest, floor, slope)| Bush { bounds, tree, forest, floor, slope });
     let out = py.detach(|| {
         let sand = beaches(c, square, distances);
         // (each sample from its own class, position and neighbours' heights: over par's threads, the same on any number)
-        let v = crate::par::map(h * w, |k| {
-            let (y, x) = (k / w, k % w);
-            let i = [y, x];
-            let mut m = lut[c[i] as usize];
-            if let (Some(lat), Some(lon)) = (lat, lon) {
-                if c[i] == 50 && lawn(lat[i], lon[i], lawn_settings) {
-                    m = lawn_id;
+        let mut v = vec![0; h * w];
+        let threads = crate::par::threads_for(v.len(), crate::par::MAP_ITEMS_PER_THREAD);
+        crate::par::rows(&mut v, w, threads, |y, row| {
+            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+            for (x, dest) in row.iter_mut().enumerate() {
+                let i = [y, x];
+                let class = c[i];
+                let mut m = lut[class as usize];
+                let mut limit = slope;
+                if let (Some(lat), Some(lon)) = (lat, lon) {
+                    if class == 50 && lawn(lat[i], lon[i], lawn_settings) {
+                        m = lawn_id;
+                    }
+                    if class == 30 && grid.is_some_and(|g| dry.contains(&koppen(g, lat[i], lon[i], res))) {
+                        m = dry_id;
+                    }
+                    if let Some(region) = bush {
+                        if class == region.tree || m == region.forest {
+                            (m, limit) = region.apply(lat[i], lon[i], class, m, slope);
+                        }
+                    }
                 }
-                if c[i] == 30 && grid.is_some_and(|g| dry.contains(&koppen(g, lat[i], lon[i], res))) {
-                    m = dry_id;
+                if sand.as_ref().is_some_and(|s| s[i]) {
+                    m = sand_id;
                 }
-            }
-            if sand.as_ref().is_some_and(|s| s[i]) {
-                m = sand_id;
-            }
-            if w > 1 && h > 1 && m != snow {
-                let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
-                let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
-                let gx = (u[[y, x1]] - u[[y, x0]]) / (square * (x1 - x0) as f64);
-                let gy = (u[[y1, x]] - u[[y0, x]]) / (square * (y1 - y0) as f64);
-                if gx * gx + gy * gy > slope * slope {
-                    m = rock;
+                if w > 1 && h > 1 && m != snow {
+                    let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                    let gx = (u[[y, x1]] - u[[y, x0]]) / (square * (x1 - x0) as f64);
+                    let gy = (u[[y1, x]] - u[[y0, x]]) / (square * (y1 - y0) as f64);
+                    if gx * gx + gy * gy > limit * limit {
+                        m = rock;
+                    }
                 }
+                *dest = m;
             }
-            m
         });
         Array2::from_shape_vec((h, w), v).expect("h * w samples")
     });

@@ -57,6 +57,14 @@ class GridTest(unittest.TestCase):
         self.assertFalse(row[x < 0].any(), "the sea is not sand")
         self.assertFalse(beaches.sand_grid(self.grid(creek), self.SQUARE).any())
 
+    def test_clipped_strided_coast_and_grassy_quay(self):
+        grid = np.array([[80, 80, 80, 60, 30, 30, 30]] * 3, np.uint8)
+        want = np.array([[False, False, False, True, True, False, False]] * 3)
+        for g, expected in ((grid, want), (grid[:, ::-1], want[:, ::-1]), (grid.T, want.T)):
+            np.testing.assert_array_equal(beaches.sand_grid(g, 20.), expected)
+        grid[grid == 60] = 30
+        self.assertFalse(beaches.sand_grid(grid, 20.).any())
+
     def test_no_grass_layer_on_the_berm(self):
         g = self.grid(coast)
         idx = surface.classify(g, np.zeros(g.shape), self.SQUARE)

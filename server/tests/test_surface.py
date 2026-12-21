@@ -22,6 +22,32 @@ LAT, LON = 36.5785, -118.2923
 
 
 class ClassifyTest(unittest.TestCase):
+    def test_steep_bush_and_grass_need_one_classification_and_lazy_climate(self):
+        from unittest import mock
+        import climate
+        native = sf.fast._ef
+        classes = np.array([[10, 10, 10, 70], [10, 10, 10, 70]], np.uint8)
+        lat = np.full(classes.shape, -41.3)
+        lon = np.array([[179., 179.01, np.nan, 174.]] * 2)
+        heights = np.array([[0., 1., 2., 3.]] * 2)
+        with mock.patch.object(native, "landcover_classify", wraps=native.landcover_classify) as classify, \
+                mock.patch.object(climate, "_load", return_value=np.array([[4]], np.uint8)) as load:
+            got = sf.classify(classes, heights, 1., lat, lon)
+            self.assertEqual(got.tolist(), [[sf.BUSH, sf.ROCK, sf.ROCK, sf.SNOW]] * 2)
+            self.assertEqual(classify.call_count, 1)
+            classes[:, 0] = 30
+            sf.classify(classes, heights, 1., lat, None)
+            load.assert_not_called()
+            got = sf.classify(classes[:, ::-1], heights * 0., 1., lat, lon[:, ::-1])
+            self.assertEqual(got[:, -1].tolist(), [sf.DRYGRASS] * 2)
+            load.assert_called_once_with()
+
+    def test_stale_classification_extension_requires_rebuild(self):
+        from unittest import mock
+        with mock.patch.object(sf.fast._ef, "SURFACE_CLASS_ABI", 0):
+            with self.assertRaisesRegex(RuntimeError, "Rebuild earthfast"):
+                sf.classify([[10]], [[0.]], 1.)
+
     def test_classes_map_to_materials(self):
         classes = np.array([[0, 10, 20, 30], [40, 50, 60, 70], [80, 90, 95, 100]], np.uint8)
         idx = sf.classify(classes, np.zeros(classes.shape), 2.0)

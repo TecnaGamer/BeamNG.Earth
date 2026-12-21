@@ -273,8 +273,8 @@ class GroundTest(unittest.TestCase):
         f = feats(3, [gl], ["glacier"], [{}], [None])
         r, c = lambda la: int(round((0.001 - la) / 0.001e-2)), lambda lo: int(round(lo / 0.001e-2))
         for middle_in_nz in (True, False):
-            with mock.patch.multiple(natural, GROUND=True, CLIFFS=False), \
-                    mock.patch.object(surface, "_in_nz", lambda a, b, v=middle_in_nz: np.full(np.shape(a), v)):
+            box = (-1., -1., 1., 1.) if middle_in_nz else surface.NZ_BOX
+            with mock.patch.multiple(natural, GROUND=True, CLIFFS=False), mock.patch.object(surface, "NZ_BOX", box):
                 out = surface.paint_natural(idx, lat, lon, [f])
             self.assertEqual(out[r(0.00075), c(0.00075)], surface.SNOW, middle_in_nz)
             self.assertEqual(out[r(0.00075), c(0.00087)], surface.BUSH, f"the bush keeps its floor ({middle_in_nz})")
