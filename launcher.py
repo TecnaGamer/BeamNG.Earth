@@ -1773,20 +1773,25 @@ def steam_step_text(step):
     return None
 
 
+def _handoff_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "Windows launcher handoff")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_HANDOFF_ABI", None) != 1:
+        raise RuntimeError("Windows game startup needs LAUNCH_HANDOFF_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def windows_direct_start(win_args=(), options_line=None):
-    """The game's own launcher (BeamNG.drive.exe) started directly, as BeamMP's launcher does, with the options of
-    Steam's launch options line (a player's -userpath among them: the same user folder as through Steam). A Popen, or
-    None when the game's folder is not known or it could not start."""
-    d = windows_game_dir()
-    if not d:
-        return None
-    line = steam_launch_options() if options_line is None else options_line
-    opts = split_launch_options(line)[2] if line else []
-    try:
-        return subprocess.Popen([os.path.join(d, "BeamNG.drive.exe")] + list(win_args) + opts, cwd=d)
-    except OSError as e:
-        say(f"  could not start {os.path.join(d, 'BeamNG.drive.exe')} ({e})")
-        return None
+    """Start the Windows game launcher with Steam's game arguments, including the player's -userpath."""
+    return _handoff_kernel().launch_windows_direct(
+        win_args, options_line, windows_game_dir, steam_launch_options, split_launch_options,
+        program=lambda folder: os.path.join(folder, "BeamNG.drive.exe"),
+        spawn=lambda argv, folder: subprocess.Popen(argv, cwd=folder), say=say)
 
 
 def steam_handoff(ask, retry, direct, alive, steam_log, steam_up=None, clock=time.monotonic, sleep=time.sleep,
@@ -1872,8 +1877,8 @@ def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sl
 
 
 def windows_steam_start(win_args=(), meanwhile=None):
-    """Windows: the game through Steam (steam://rungameid), watched (steam_handoff). Returns a Popen when it had to be
-    started directly after all, else None."""
+    """Start through Steam and return a process only when the watcher falls back to a direct start."""
+    kernel = _handoff_kernel()
     row(t("launcher.label.game"), t("launcher.game.steam"))
     steam_exe, log_path = windows_steam()
     steam_log = SteamLog(log_path)
@@ -1882,28 +1887,17 @@ def windows_steam_start(win_args=(), meanwhile=None):
         os.startfile(f"steam://rungameid/{APP_ID}")
 
     def retry():
-        try:
-            if steam_exe:
-                subprocess.Popen([steam_exe, "-applaunch", APP_ID], close_fds=True)
-            else:
-                os.startfile(f"steam://rungameid/{APP_ID}")
-        except OSError as e:
-            say(f"  ({e})")
+        kernel.launch_windows_retry(
+            steam_exe, lambda: subprocess.Popen([steam_exe, "-applaunch", APP_ID], close_fds=True),
+            lambda: os.startfile(f"steam://rungameid/{APP_ID}"), say)
 
     def alive():
-        return bool(game_pids()) or game_launcher_running()
+        return kernel.launch_windows_alive(game_pids, game_launcher_running)
 
-    how, proc = steam_handoff(ask, retry, lambda: windows_direct_start(win_args), alive, steam_log,
-                              steam_up=windows_steam_running, meanwhile=meanwhile)
-    if how == "steam":
-        steam_echo(steam_log, alive)
-    elif how == "direct":
-        row(t("launcher.label.game"), t("launcher.game.direct"))
-    elif how == "none":
-        problem("the game did not start: Steam did not start it, and BeamNG.drive's folder was not found to start it "
-                "directly.", "Press Play on BeamNG.drive in Steam: the world server keeps running for it. Next time, "
-                "--game-dir PATH --launch direct starts it without Steam.")
-    return proc
+    return kernel.launch_windows_handoff(
+        ask, retry, lambda: windows_direct_start(win_args), alive, steam_log, windows_steam_running, meanwhile,
+        handoff=steam_handoff, echo=steam_echo,
+        announce_direct=lambda: row(t("launcher.label.game"), t("launcher.game.direct")), problem=problem)
 
 
 def _ini(path):
@@ -2543,7 +2537,7 @@ def game_launcher_running():
                            capture_output=True, timeout=PROCESS_QUERY_S)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return '"BeamNG.drive.exe"' in (r.stdout or b"").decode("utf-8", errors="replace")
+    return _handoff_kernel().launch_windows_dialog(r.stdout)
 
 
 # The world server's stop line names what its log shows of a crash with a label from these tables, never the log's own

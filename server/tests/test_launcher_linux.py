@@ -594,6 +594,24 @@ class WindowsStartTest(unittest.TestCase):
             sf.assert_called_once_with("steam://rungameid/284160")
             po.assert_not_called()
 
+    def test_direct_start_uses_only_steam_game_arguments(self):
+        with mock.patch.object(launcher, "windows_game_dir", return_value="C:/BeamNG"), \
+                mock.patch.object(launcher, "steam_launch_options", side_effect=AssertionError("read twice")), \
+                mock.patch.object(launcher, "split_launch_options",
+                                  return_value=({"GPU": "1"}, ["wrapper"], ["-userpath", "D:/profile"])), \
+                mock.patch.object(launcher.subprocess, "Popen") as spawn:
+            proc = launcher.windows_direct_start(("-gfx", "vk"), options_line="provided")
+        self.assertIs(proc, spawn.return_value)
+        spawn.assert_called_once_with([os.path.join("C:/BeamNG", "BeamNG.drive.exe"), "-gfx", "vk",
+                                       "-userpath", "D:/profile"], cwd="C:/BeamNG")
+
+    def test_launcher_dialog_query_does_not_match_the_game(self):
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher.subprocess, "run") as query:
+            query.return_value.stdout = b'"BeamNG.drive.x64.exe","103"'
+            self.assertFalse(launcher.game_launcher_running())
+            query.return_value.stdout = b'\xff"BeamNG.drive.exe","108"'
+            self.assertTrue(launcher.game_launcher_running())
+
     def test_direct_with_options_or_wine(self):
         for gfx, wine in (("dx12", False), ("", True)):
             with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "under_wine", return_value=wine), \

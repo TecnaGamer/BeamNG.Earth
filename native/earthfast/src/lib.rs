@@ -34,6 +34,7 @@ mod demtiles;
 mod follow;
 mod terrainready;
 mod provisional;
+mod launchhandoff;
 mod dembias;
 mod regionaldem;
 mod lidarbc;
@@ -7324,6 +7325,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
+    launchhandoff::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sample, m)?)?;
