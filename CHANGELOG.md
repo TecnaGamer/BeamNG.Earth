@@ -2,6 +2,29 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## 1.11.6 beta (2026-12-21)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.6-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.6-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.6-beta).
+
+Not re-run for this release: the game itself is unchanged from 1.11.5 beta apart from one internal check tool, so the 1.11.5 beta checks (BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and tools/compat_check.py passed all 21 of its checks; driving not tested there yet; 0.40.6 last driven and tested with 1.11.4) are the latest we have.
+
+### Changed
+- Only an internal check tool changed (the one that plans a set of test places before a data update is switched on): it should now give the same answers on a first run as on a repeat run, so a fresh start should no longer report plans cut short. The game, your cached places and the data archive should be unaffected, so there should be no extra re-plan for this release; not tested in a game.
+
+### Known issues
+- The first visit to each place after updating from an earlier release should be slower than usual, once (see the 1.11.5 beta re-plan entry): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
+- Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**
