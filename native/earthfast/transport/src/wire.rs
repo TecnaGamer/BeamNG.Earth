@@ -73,7 +73,7 @@ pub struct WireCore {
 }
 
 impl WireCore {
-    pub fn new(id: u64, sock: TcpStream, shared: Arc<Shared>) -> std::io::Result<Arc<WireCore>> {
+    pub(super) fn new(id: u64, sock: TcpStream, shared: Arc<Shared>) -> std::io::Result<Arc<WireCore>> {
         let peer = match sock.peer_addr() {
             Ok(a) => (a.ip().to_string(), a.port()),
             Err(_) => (String::new(), 0),
@@ -212,7 +212,7 @@ impl WireCore {
     }
 
     /// The writer thread's body.
-    pub fn write_loop(self: Arc<Self>) {
+    pub(super) fn write_loop(self: Arc<Self>) {
         let mut sock = match self.sock.try_clone() {
             Ok(s) => s,
             Err(e) => {
@@ -311,7 +311,7 @@ impl WireCore {
 
     /// The reader thread's body: frames into the host's inbox in the order read, then the end (None: a clean EOF, or
     /// any end once this side closed or aborted, as asyncio's connection_lost(None) reads as EOF).
-    pub fn read_loop(self: Arc<Self>) {
+    pub(super) fn read_loop(self: Arc<Self>) {
         let sock = match self.sock.try_clone() {
             Ok(s) => s,
             Err(e) => {

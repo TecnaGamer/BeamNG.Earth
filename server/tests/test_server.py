@@ -132,6 +132,9 @@ class ServerHarness(unittest.TestCase):
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(self.srv, protocol.HostServer):
+                # Match earthd.main_async. close() leaves the loop's wake transport open.
+                self.srv.shutdown()
             await asyncio.sleep(0.05)       # let the transports close
         asyncio.run_coroutine_threadsafe(stop(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
