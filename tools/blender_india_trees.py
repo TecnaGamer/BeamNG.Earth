@@ -40,7 +40,7 @@ ARGS = sys.argv[sys.argv.index("--") + 1:]
 OUT = ARGS[0]
 SOURCES = ARGS[1:]
 
-WOOD_TRIS = (3200, 1100, 320)        # the wood's triangles at LOD0 / LOD1 / LOD2
+WOOD_TRIS = (3200, 1000, 160)        # the wood's triangles at LOD0 / LOD1 / LOD2
 MAX_TEX = 2048
 
 # stem of the file -> species, number, height (m), leaf materials (regex), dropped materials (regex)
@@ -55,7 +55,7 @@ MODELS = {
     # a photogrammetry scan of a trunk's lower section only (1.4 m): its bark is the trunk's texture, the tree is made
     # here (euc_parts: a straight lean trunk, limbs, drooping leaf cards) with the leaf atlas the builder draws
     "eucalyptus_tree_scan": dict(species="eucalyptus", n=1, h=22.0, leaf=r"^leaf$", drop=None, procedural="eucalyptus"),
-    "mango_tree": dict(species="mango", n=1, h=12.0, leaf=r"^Material\.001$", drop=None),
+    "mango_tree": dict(species="mango", n=1, h=12.0, leaf=r"^Material\.001$", drop=None, black_key=True),
     "realistic_hd_royal_poinciana_3240": dict(species="gulmohar", n=1, h=9.0, leaf=r"leaf|twig", drop=None),
 }
 
@@ -540,6 +540,11 @@ def process(path):
     for kind, names in (("wood", wood_names), ("leaf", leaf_names)):
         for i, name in enumerate(names):
             img = override.get(name) if name in override else material_image(mats.get(name))
+            if img is not None and kind == "leaf" and cfg.get("black_key"):
+                # (the model's leaf atlas has no alpha at all: leaves on black. The mask is the brightness.)
+                lum = img[:, :, :3].max(axis=2).astype(np.float32)
+                img = img.copy()
+                img[:, :, 3] = (np.clip((lum - 10.0) / 14.0, 0, 1) * 255 + 0.5).astype(np.uint8)
             if img is None:
                 img = np.full((4, 4, 4), 128, np.uint8)
                 img[:, :, 3] = 255

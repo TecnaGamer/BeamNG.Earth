@@ -1,7 +1,7 @@
 {
   "imposters": [
     {
-      "detailLevel": 2,
+      "detailLevel": 0,
       "dimension": 128,
       "equatorSteps": 16,
       "includePoles": false,

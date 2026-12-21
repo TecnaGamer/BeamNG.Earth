@@ -57,9 +57,10 @@ GIG_MODELS = ("bodhi_tree/bodhi_tree.glb", "realistic_hd_chinaberry_tree_330/rea
 NEW_MODELS = Path("D:/Dev/beamngEarth/textures_in/tree_models")
 SIZES = (700, 300, 150)             # the levels' sizes (px), as the stock a700 / a300 / a150
 BUDGET = (8000, 2500, 600)
-IMPOSTER = {"imposters": [{"detailLevel": 2, "dimension": 128, "equatorSteps": 16, "includePoles": False,
+IMPOSTER = {"imposters": [{"detailLevel": 0, "dimension": 128, "equatorSteps": 16, "includePoles": False,
                            "polarAngle": 0, "polarSteps": 0, "size": 25}]}
 BARK_MAX, LEAF_MAX = 1024, 2048
+MAX_GROW = 7.0          # a cluster's card is at most this much larger across than the card it stands for
 GROUP_OF = {"neem": "in_neem", "peepal": "in_peepal", "mango": "in_mango", "gulmohar": "in_gulmohar",
             "banyan": "in_banyan", "eucalyptus": "in_eucalyptus"}
 
@@ -187,28 +188,64 @@ def remap_uv(UV, M, rects, size):
 
 
 def thin_leaves(L, budget, seed):
-    """The leaf triangles cut to about budget by whole islands (a seeded shuffle: LOD1 / LOD2 are inside LOD0's set),
-    the ones kept scaled about their centres to make up the area (at most 2.4 x): the arrays P, N, UV, M."""
+    """The leaf triangles for a detail level of about budget triangles, keeping the crown's whole silhouette and density:
+    the leaf islands (cards, leaves) are grouped into as many clusters as the budget has cards (k-means on their centres,
+    seeded), each cluster is drawn as ONE of its own islands moved to the cluster's centre and enlarged to cover the area
+    of the cluster (at most MAX_GROW x across): the arrays P, N, UV, M."""
     P, N, UV, M, isl = L
     n = len(P)
-    if n == 0:
+    if n == 0 or budget >= n:
         return P, N, UV, M
     ids, counts = np.unique(isl, return_counts=True)
+    order = np.argsort(isl, kind="stable")
+    bounds = np.concatenate([[0], np.cumsum(counts)])
+    cen = np.empty((len(ids), 3))
+    area = np.empty(len(ids))
+    tri_area = np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) * 0.5
+    for k in range(len(ids)):
+        t = order[bounds[k]:bounds[k + 1]]
+        cen[k] = P[t].reshape(-1, 3).mean(axis=0)
+        area[k] = tri_area[t].sum()
+    k_cards = int(max(1, min(len(ids), budget // max(1.0, counts.mean()))))
     rng = np.random.default_rng(seed)
-    order = rng.permutation(len(ids))
-    cum = np.cumsum(counts[order])
-    k = max(1, int(np.searchsorted(cum, budget, side="right")))
-    chosen = ids[order[:k]]
-    kept = int(cum[k - 1])
-    sel = np.isin(isl, chosen)
-    P2, N2, UV2, M2, I2 = P[sel].copy(), N[sel], UV[sel], M[sel], isl[sel]
-    f = min(2.4, math.sqrt(n / max(kept, 1)))
-    if f > 1.001:
-        for i in np.unique(I2):
-            m = I2 == i
-            c = P2[m].reshape(-1, 3).mean(axis=0)
-            P2[m] = c + (P2[m] - c) * f
-    return P2, N2, UV2, M2
+    cent = cen[rng.choice(len(ids), k_cards, replace=False)]
+    for _ in range(12):
+        lab = ((cen[:, None, :] - cent[None, :, :]) ** 2).sum(axis=2).argmin(axis=1)
+        for c in range(k_cards):
+            m = lab == c
+            if m.any():
+                cent[c] = (cen[m] * area[m, None]).sum(axis=0) / max(area[m].sum(), 1e-9)
+    lab = ((cen[:, None, :] - cent[None, :, :]) ** 2).sum(axis=2).argmin(axis=1)
+    out = []
+    used = 0
+    for c in range(k_cards):
+        m = np.flatnonzero(lab == c)
+        if not len(m):
+            continue
+        rep = m[np.argmin(((cen[m] - cent[c]) ** 2).sum(axis=1))]
+        if used + counts[rep] > budget:
+            break
+        used += counts[rep]
+        t = order[bounds[rep]:bounds[rep + 1]]
+        f = float(np.clip(math.sqrt(area[m].sum() / max(area[rep], 1e-9)), 1.0, MAX_GROW))
+        out.append((cent[c] + (P[t] - cen[rep]) * f, N[t], UV[t], M[t]))
+    return tuple(np.concatenate([o[i] for o in out]) for i in range(4))
+
+
+def coverage(tris, box, res=192):
+    """The share of the LOD0 crown's front and top silhouette (box: its bounds) the triangles cover, drawn flat."""
+    from PIL import ImageDraw
+    lo, hi = box
+    out = []
+    for ax in ((0, 2), (0, 1)):
+        im = Image.new("L", (res, res), 0)
+        dr = ImageDraw.Draw(im)
+        span = (hi - lo)[list(ax)].max()
+        for t in tris:
+            pts = [((v[ax[0]] - lo[ax[0]]) / span * (res - 1), (v[ax[1]] - lo[ax[1]]) / span * (res - 1)) for v in t]
+            dr.polygon(pts, fill=255)
+        out.append(int((np.asarray(im) > 0).sum()))
+    return out
 
 
 def weld(P, N, UV, M, mats):
@@ -395,6 +432,12 @@ def build_one(meta, src, folder, review):
         P, N, UV, M = (np.concatenate(a) for a in (mesh_p, mesh_n, mesh_uv, mesh_m))
         lods.append((SIZES[i], weld(P, N, UV, M, [bark_name, leaf_name])))
         tri_counts.append(len(P))
+        if leaf is not None:
+            if i == 0:
+                box = (P.reshape(-1, 3).min(axis=0), P.reshape(-1, 3).max(axis=0))
+                ref = coverage(P, box)
+            cov = coverage(P, box)
+            print("@@COV", name, i, [round(c / r, 2) for c, r in zip(cov, ref)], flush=True)
         parts.append((P, N, UV, M))
         if review is not None:
             np.savez_compressed(review / f"{name}_lod{i}.npz", P=P, N=N, UV=UV, M=M)
