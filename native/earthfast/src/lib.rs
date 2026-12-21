@@ -181,6 +181,7 @@ mod rooftop;
 mod bldmesh;
 mod specs;
 mod gsrows;
+mod place_names;
 mod places;
 mod planends;
 mod planset;
@@ -6876,6 +6877,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bilinear_grid, m)?)?;
     m.add_function(wrap_pyfunction!(bilinear_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(segment_crossings_g, m)?)?;
+    place_names::register(m)?;
     m.add_function(wrap_pyfunction!(triangulate, m)?)?;
     m.add_function(wrap_pyfunction!(clean_ring_core, m)?)?;
     m.add_function(wrap_pyfunction!(py_hypot_test, m)?)?;
