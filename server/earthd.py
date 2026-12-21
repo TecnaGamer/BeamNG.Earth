@@ -169,7 +169,6 @@ import rockface as rockfacemod  # noqa: E402
 import snowcover as snowcovermod  # noqa: E402
 import geotiles as geotilesmod  # noqa: E402
 import riverlines as riverlinesmod  # noqa: E402
-import groundahead as groundaheadmod  # noqa: E402
 import deckspans as deckspansmod  # noqa: E402
 import routeahead as routeaheadmod  # noqa: E402
 import furniture as furnituremod  # noqa: E402
@@ -322,6 +321,11 @@ def parse_foci(raw):
     fast.require(557, "pose_foci")
     return fast._ef.pose_foci(raw, FOCI_MAX, FOCI_RANGE_M, FOCI_R_MAX_M)
 
+
+fast.require(703, "ground ahead")
+if getattr(fast._ef, "GROUND_AHEAD_ABI", None) != 1:
+    raise fast.NativeMissing(f"ground ahead needs GROUND_AHEAD_ABI 1: {fast.REBUILD}")
+groundaheadmod = fast._ef.groundahead
 
 GROUND_RESEND_M, GROUND_RESEND_S = 1.0, 1.5   # ground_ahead: sent on a change, else this often (the mod's
                                                # follow.GROUND_STALE_S is 3 s)
@@ -1617,7 +1621,7 @@ class Server:
         self.prov_info = {}             # (aid, cx, cy) -> a provisional follow block's info (until the graded one)
         self.base_shown = OrderedDict()  # (aid, cx, cy) -> the base photo name last sent for that block (note_base)
         self.ground_bases = {}          # (aid, cx, cy) -> its ground stand-in photos (write_ground_base), until graded
-        self.ground_pool = ThreadPoolExecutor(1, thread_name_prefix="ground-ahead")   # groundahead.py
+        self.ground_pool = ThreadPoolExecutor(1, thread_name_prefix="ground-ahead")   # groundahead/core.rs
         # the bridges round each car for the mod's deck guard (deckspans.py; reads map cells: not behind the ground ahead)
         self.deck_pool = ThreadPoolExecutor(1, thread_name_prefix="deck-spans")
         # the water plans (Connection.sea_tiles) apart: a plan takes seconds and holds while a teleport's block is
@@ -13348,7 +13352,7 @@ class Connection:
         self.spawn(run())
 
     def ground_ahead(self, aid, x, y, vx, vy):
-        """Send the mod the highest ground near its straight path (groundahead.py; its altitude rule), one
+        """Send the mod the highest ground near its straight path (groundahead/core.rs; its altitude rule), one
         job at a time; a pose that arrives meanwhile is skipped (the next one comes in 0.5 s)."""
         if self.ground_busy:
             return

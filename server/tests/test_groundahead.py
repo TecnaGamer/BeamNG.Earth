@@ -1,4 +1,4 @@
-"""groundahead.py: the highest ground near the player's straight path (the mod's altitude rule)."""
+"""groundahead/core.rs: the highest ground near the player's straight path (the mod's altitude rule)."""
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +7,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import geodesy as g  # noqa: E402
-import groundahead as ga  # noqa: E402
+from earthd import groundaheadmod as ga  # noqa: E402
 
 LAT0, LON0 = 39.28, -76.59
 
@@ -44,6 +44,18 @@ class GroundAheadTest(unittest.TestCase):
         self.assertLess(ga.highest(behind, self.frame, 0.0, 0.0, 100.0, 0.0), 100.0)
         far = FakeDem(self.frame, 5000.0, 0.0, 900.0)     # beyond MAX_PATH at 300 m/s
         self.assertLess(ga.highest(far, self.frame, 0.0, 0.0, 300.0, 0.0), 100.0)
+
+    def test_one_batch_at_the_flight_limit(self):
+        sizes = []
+        dem = FakeDem(self.frame, 0, 0, 0)
+
+        def flat(lat, lon, zoom):
+            sizes.append((lat.shape, lon.shape, zoom))
+            return np.zeros(len(lat) * 2, dtype=np.float32)[::2]
+
+        dem.sample = flat
+        ga.highest(dem, self.frame, 0.0, 0.0, 300.0, 400.0)
+        self.assertEqual(sizes, [((153,), (153,), 11)])
 
     def test_curvature(self):
         # flat sea-level ground 3 km away lies below the frame's z = 0 plane (d^2 / 2R ~ 0.7 m)
