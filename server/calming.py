@@ -62,7 +62,8 @@ FORD_WATER_M = 0.22
 FORDS = ("yes", "boat")
 TALL = {"NL": 4.0 / 3.0, "BE": 4.0 / 3.0,
         "IN": 4.0 / 3.0}        # (India's rounded hump 0.10 m high over a 3.7 m chord, IRC:99-2018 "Guidelines for Traffic
-                                # Calming Measures in Urban and Rural Areas": the hump's 0.075 x 4/3)
+                                # Calming Measures in Urban and Rural Areas": the hump's 0.075 x 4/3; tables and plain
+                                # "yes" nodes go with it, as the Dutch and Belgian ones do)
 TALL_KINDS = ("hump", "table", "yes")     # (a bump stays: taller, it would lift a wheel at the 15 mph it is for)
 H_MIN, H_MAX = 0.02, 0.15
 

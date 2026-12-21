@@ -607,6 +607,7 @@ class Vegetation:
         if roadsurf.ON and roadsurf.NOW:
             return None                 # (BNE_ROADSURF_NOW, a test switch: verdicts live, not fixed for the run)
         import germanroads
+        import indiaroads
         import roads as roadsmod
         widths = None
         if self.widths is not None:
@@ -621,7 +622,7 @@ class Vegetation:
         # r384-vegkey P1)
         ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
                  "natural": natural.veg_key(),
-                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
+                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION, indiaroads.VERSION],
                  "widths": widths,
                  "urban": self.surface is not None, "dem": dem_id,
                  "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)

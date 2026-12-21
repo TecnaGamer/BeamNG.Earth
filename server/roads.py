@@ -2947,6 +2947,19 @@ def road_specs(feats, urban_fn=None, widths=None, left_hand=False):
     return list(_road_specs_kept(feats, urban_fn, widths, left_hand))
 
 
+def _specs_facts_extra(feats, widths, left_hand):
+    """The specs' cellfacts key's extra (_facts_key): what the specs depend on besides FACTS_FORMAT and the cell, the
+    country modules' VERSIONs while they are on (a module's rule change misses the stored facts)."""
+    import europewalks
+    import franceroads
+    import germanroads
+    import indiaroads
+    return (widths is not None, bool(left_hand)) + ((MEASURED_SPECS,) if widths is not None else ()) + (
+        (franceroads.VERSION,) if franceroads.ON else ()) + (
+        (indiaroads.VERSION,) if indiaroads.ON else ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
+        (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats)
+
+
 def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
     """road_specs' list itself, the one remembered on feats when it was (callers must not change it)."""
     memo = feats.__dict__.setdefault("_road_specs", {})
@@ -2956,12 +2969,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
     got = memo.get(k)
     if got is None:             # (the measured widths on the specs without them: those are asked for too, _bridge_reach)
         keep = True             # (specs made while a download failed are not remembered: asked again, PR #634)
-        import germanroads
-        import indiaroads
-        extra = (widths is not None, bool(left_hand)) + ((MEASURED_SPECS,) if widths is not None else ()) + (
-            (franceroads.VERSION,) if franceroads.ON else ()) + (
-            (indiaroads.VERSION,) if indiaroads.ON else ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
-            (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats)
+        extra = _specs_facts_extra(feats, widths, left_hand)
         cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
         # specs with its parking widths were ~0.37 s of each of its road tiles after every reload, 2026-11-02)
@@ -4967,11 +4975,7 @@ def _wall_capped(feats, specs, widths):
             continue
         dflt = carriageway(sp.cls, sp.kind, True, None, sp.oneway, sp.lanes, link=sp.link)
         floor = 3.0 if sp.cls not in {"primary", "secondary"} else 0.6 * dflt
-        import indiaroads
-        in_floor = indiaroads.cap_floor(feats, j, sp)      # (India: a footpath-less gali may be one lane)
-        if in_floor is not None:
-            floor = in_floor
-        elif not sp.oneway and (row is None or row - 2.0 * roadwidth.CLEAR_SLACK_M >= CAP_TWO_WAY_M):
+        if not sp.oneway and (row is None or row - 2.0 * roadwidth.CLEAR_SLACK_M >= CAP_TWO_WAY_M):
             # (the walls near its line on one side only, the street itself wider: its line off the houses' street, a
             # two-way road keeps two lanes, the houses over it cut)
             floor = max(floor, CAP_TWO_WAY_M)
