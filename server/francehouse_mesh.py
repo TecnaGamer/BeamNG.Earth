@@ -332,7 +332,9 @@ def prepared_parts(items, lite, with_lod, max_verts):
         return count
     candidates = [(len(high[0]) - len(low[0]), i) for i, ((spec, _, _), (high, low)) in
                   enumerate(zip(items, prepared)) if (spec.fr_house or spec.in_house) and high is not None and low is not None]
-    for _, i in sorted(candidates, reverse=True):
+    # (the houses the doors() pass put a front on, those near a road, keep their detail longest)
+    near_road = lambda i: items[i][0].in_house is not None and items[i][0].in_house.get("front") is not None
+    for _, i in sorted(candidates, key=lambda c: (near_road(c[1]), -c[0], -c[1])):
         if slots() <= roads.BLD_PARTS_MAX:
             break
         prepared[i][0] = prepared[i][1]

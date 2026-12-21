@@ -151,9 +151,10 @@ LANDMARK_LAMP = "bne_lm_lamp"   # ... its lamps (the Eiffel Tower's, the Colosse
 LANDMARK_DIAL = "bne_lm_dial"   # ... a clock's dials (Big Ben's), lit from behind at night
 MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, STUCCO, ROOF_METAL, PANEL, METALWALL,
              STONE, MARBLE, BRICK_WALL, CONCRETE, SKY_WALL, LANDMARK_IRON, LANDMARK_STONE, LANDMARK_LAMP,
-             LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + indiahouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
+             LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
-                                                                  SKY_WALL_DAY, ROOF_CORRUGATED)
+                                                                  SKY_WALL_DAY, ROOF_CORRUGATED) + indiahouses.MATERIALS
+# (indiahouses.MATERIALS last: no other country's material index moves, a cached pack keeps its numbers)
 LOOKS = {
     "bne_bridge_steel": (METALWALL, (0.50, 0.52, 0.54)),
     "bne_marble": (MARBLE, (1.0, 1.0, 1.0)),
@@ -6224,7 +6225,7 @@ DRIVEWAY_W = 3.2            # m
 DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile chunk's look (roads.LOOK)
 
 
-def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
+def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, near=None, ground=None):
     """Prop rows (trees.lua rows, group "door") of a front door per house: on the wall whose middle is
     nearest a road and faces it, a row house's to one side, others' in the middle. lines: [(centreline
     (k, 2) in the anchor frame, half width[, class, urban])]. A building close to an urban main street gets
@@ -6233,7 +6234,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     if not lines:
         return []
     segs, smain, shalf, sminor = [], [], [], []
-    scls, surb, cents = [], [], None
+    scls, surb, obst = [], [], None
     for ln in lines:
         pts, half = ln[0], ln[1]
         main = len(ln) > 3 and ln[3] and ln[2] in MAIN_STREET_CLASSES     # an urban main street
@@ -6255,6 +6256,11 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     fast.require(240, "nearest_segments")
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
+
+    def _road_gap(p):               # (the nearest road edge's distance from p: indiahouses.Obstacles)
+        t = np.clip(((p - A) * D).sum(1) / L2, 0.0, 1.0)
+        q = A + t[:, None] * D
+        return float((dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1]) - SHALF).min())
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     for spec, gmin, gmax in items:
         if (spec.min_h or 0.0) > 0.5:
@@ -6303,7 +6309,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             out = np.array([e[1], -e[0]]) / Le
             if float(dnp.dot(QK[i] - mid, out)) <= 0:
                 continue                                 # the wall faces away from that road
-            rank = (bool(SMINOR[k]) if storefront else False, float(dk))
+            rank = (bool(SMINOR[k]) if storefront or spec.in_house else False, float(dk))
             if best is None or rank < best[0]:
                 best = (rank, a, e / Le, Le, out, i, bool(SMAIN[k]) and dk < SHALF[k] + MAIN_STREET_SETBACK_M,
                         k)
@@ -6326,10 +6332,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             continue
         if spec.in_house and indiahouses.ON:
             # an Indian house on a market street: a shop house (the road's class and built-up flag, the buildings round it)
-            if cents is None:
-                cents = np.array([r.mean(0) for _, r in others]) if others else np.zeros((0, 2))
+            if obst is None:
+                obst = indiahouses.Obstacles([r for _, r in others] + list(near or ()), _road_gap)
             c0 = ring.mean(0)
-            density = int((dnp.hypot(cents[:, 0] - c0[0], cents[:, 1] - c0[1]) < indiahouses.DENSE_RADIUS_M).sum()) - 1
+            density = obst.count_near(c0, indiahouses.DENSE_RADIUS_M)
             if indiahouses.wants_shop(spec, scls[kseg], surb[kseg], float(DK[edge]), density):
                 indiahouses.make_shop(spec, edge)
                 continue
@@ -6347,7 +6353,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             spec.stoop = (edge, Le * f)
         if spec.in_house and indiahouses.ON:
             # the front wall is the street's; a setback house gets its yard's trees, a kothi its centred door
-            rows.extend(indiahouses.front_yard(spec, a, d, Le, out, edge, float(DK[edge] - SHALF[kseg]), gmin, gmax))
+            rows.extend(indiahouses.front_yard(spec, a, d, Le, out, edge, float(DK[edge] - SHALF[kseg]), gmin, gmax,
+                                               obst, ground, ring.mean(0)))
         if drives is not None and spec.wall and Le >= 7.0 and not spec.in_house:
             # the driveway beside the door, straight out to the road's edge
             g = 0.82 if f <= 0.5 else 0.18

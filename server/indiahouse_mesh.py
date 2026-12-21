@@ -130,8 +130,9 @@ def window(m, a, d, out, s, z0, w, h, st, mats, lite, front=2, arch=False):
             t = s - w / 2 + w * k / 3
             panel(m, a, d, out, t - .01, t + .01, z0, z0 + h, grill, .08)
     elif st["grills"]:
+        inner = .035 if front else 0.                           # (the side strips own the corners)
         for zf in (z0, z0 + h - .035):                          # the steel outer frame, flush with the opening
-            panel(m, a, d, out, s - w / 2, s + w / 2, zf, zf + .035, grill, .07)
+            panel(m, a, d, out, s - w / 2 + inner, s + w / 2 - inner, zf, zf + .035, grill, .07)
         if front:
             for sf in (s - w / 2, s + w / 2 - .035):
                 panel(m, a, d, out, sf, sf + .035, z0, z0 + h, grill, .07)
@@ -191,7 +192,7 @@ def balcony(m, a, d, out, length, level, st, mats, lite):
         for k in range(1, side):
             panel(m, c + d * sign * (width / 2 - .03), out, d * sign, depth * k / side - .008, depth * k / side + .008,
                   level + .02, level + .96, grill, 0.)
-    panel(m, c - d * width / 2, d, out, 0, width, level + .40, level + .43, grill, depth - .03)
+    panel(m, c - d * width / 2, d, out, 0, width, level + .40, level + .43, grill, depth - .015)
     if st.get("balcony_box"):                           # a coloured box frame round the balcony
         top = level + 2.55
         for sign in (-1, 1):
@@ -210,7 +211,8 @@ def shutters(m, a, d, out, length, z0, gh, st, mats, lite):
     shutter, trim, concrete = mats[st["shutter"]], mats[st["trim"]], mats[st["concrete"]]
     hg, pick = st.get("shop_glass", (1., 0.))
     glass_bay = int(pick * nb) % nb if nb >= 2 and hg < .25 else None
-    z1, z2 = z0 + 2.5, z0 + gh - .15
+    z2 = z0 + gh - .15
+    z1 = min(z0 + 2.5, z2 - .25)                    # (the fascia stays above the shutters on a low storey)
     for k in range(nb):
         s = .4 + bay * (k + .5)
         half = bay / 2 - .15
@@ -239,7 +241,7 @@ def door(m, a, d, out, s, z0, st, mats, lite):
     if lite:
         _quad_uv(m, a, d, out, s - .46, s + .46, z0, z0 + 2.1, leaf, .05, uv)
         return
-    panel(m, a, d, out, s - .56, s + .56, z0, z0 + 2.2, mats[st["frame"]], .035)
+    panel(m, a, d, out, s - .56, s + .56, z0, z0 + 2.2, mats[st["frame"]], .04)
     _quad_uv(m, a, d, out, s - .46, s + .46, z0, z0 + 2.1, leaf, .055, uv)
     box(m, a + d * s + out * .35, d, .75, .35, z0 - .22, z0 - .02, mats[st["plinth"]])
     box(m, a + d * s + out * .42, d, .75, .42, z0 + 2.27, z0 + 2.33, mats[st["concrete"]])
@@ -310,11 +312,14 @@ def front_decor(m, a, d, out, length, door_s, lv, ground, top, par, floors, n, s
     if fam == "decorated":
         tiles = mats[st["tiles"]]
         if st["tiles_mode"] == "piers" and n >= 2:
-            z_hi = lv(min(floors, 2)) - .17
-            for j in range(1, n):
-                s = length * j / n
-                panel(m, a, d, out, s - .28, s + .28, lv(1) + .10 if shop else ground + .2, z_hi if floors > 1 else ground + 2.4,
-                      tiles, .03, tile=UV_M["tiles"])
+            for f in range(1 if shop else 0, min(floors, 2)):         # (a panel a storey, between the slab beams)
+                z0 = ground + .2 if f == 0 else lv(f) + .13
+                z1 = lv(f + 1) - .20
+                if z1 - z0 < .5:
+                    continue
+                for j in range(1, n):
+                    s = length * j / n
+                    panel(m, a, d, out, s - .28, s + .28, z0, z1, tiles, .03, tile=UV_M["tiles"])
         else:
             for f in range(min(floors, 2)):
                 if f == 0 and shop:
@@ -354,7 +359,7 @@ def front_decor(m, a, d, out, length, door_s, lv, ground, top, par, floors, n, s
             wall = mats[st["wall"]]
             box(m, a + d * sb + out * .3, d, 1.2, .3, ground, top + par, wall)
             for f in range(floors):
-                window(m, a + out * .6, d, out, sb, lv(f) + .95, 1.0, 1.3, st, mats, False, True)
+                window(m, a + out * .6, d, out, sb, lv(f) + .95, 1.0, 1.3, st, mats, False, 2)
     if fam == "modern":
         accent = mats[st["accent"]] if st.get("accent") else trim
         z = lv(1) + .10 if floors > 1 else top

@@ -374,6 +374,16 @@ class FamilyTest(unittest.TestCase):
         self.assertGreater(share(town, "decorated"), .45)
         self.assertGreater(share(metro, "kothi"), .03)
 
+    def test_tier_of_known_places(self):
+        prof = ih.REGIONS["indo_gangetic"]
+        for name, (la, lo), tier in (("Delhi", (28.61, 77.21), "metro"), ("Gurgaon", (28.4595, 77.0266), "metro"),
+                                     ("Lucknow", (26.8467, 80.9462), "metro"), ("Kanpur", (26.4499, 80.3319), "metro"),
+                                     ("Mysuru", (12.2958, 76.6394), "metro"), ("Bareilly", (28.367, 79.4304), "town"),
+                                     ("Shahjahanpur", (27.88, 79.91), "town"), ("Shillong", (25.5788, 91.8933), "town"),
+                                     ("village 13 km from Lucknow", (26.8467 + 13 / 111.2, 80.9462), "town")):
+            with self.subTest(place=name):
+                self.assertEqual(ih.tier_of(la, lo, prof), tier)
+
     def test_region_table_is_complete_and_chosen_in_one_place(self):
         keys = set(ih.REGIONS["indo_gangetic"])
         self.assertTrue(ih.REGIONS)
@@ -388,19 +398,25 @@ class FamilyTest(unittest.TestCase):
         src = (ROOT / "server/indiahouses.py").read_text()
         self.assertEqual(src.count('"indo_gangetic"'), 2)           # (its REGIONS key and region_of's return)
 
-    def street(self, gap_to_road, depth_x=0.):
-        """A house whose front wall is gap_to_road m from the road's edge (road centreline y = -3.5 - gap, half width 3.5)."""
+    def street(self, gap_to_road, others=(), angle=0., ground=None, near=None):
+        """A 14 x 12 m house whose front wall is gap_to_road m from the road's edge (a 7 m wide road, turned by angle
+        degrees about the wall's middle), others: rects of other buildings."""
         spec = b.plan(rect(x=0, y=0, w=14, d=12), {"class": "house", "seed_id": "yard", "num_floors": 2}, 0, DELHI[0], DELHI[1])
         spec.in_house["family"] = "plain"
         spec.shop = False
         spec.in_house["shop"] = False
-        lines = [(np.array([[-30., -3.5 - gap_to_road], [30., -3.5 - gap_to_road]]), 3.5, "residential", True)]
-        rows = b.doors([(spec, 0., 0.)], lines, 0., 0.)
-        return spec, rows
+        c, sn = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+        mid = np.array([7., -3.5 - gap_to_road])
+        pts = np.array([[-40., 0.], [40., 0.]])
+        pts = mid + np.column_stack((pts[:, 0] * c - pts[:, 1] * sn, pts[:, 0] * sn + pts[:, 1] * c))
+        items = [(spec, 0., 0.)] + [(b.plan(r, {"class": "house", "seed_id": f"o{i}"}, 0, DELHI[0], DELHI[1]), 0., 0.)
+                                    for i, r in enumerate(others)]
+        rows = b.doors(items, [(pts, 3.5, "residential", True)], 0., 0., ground=ground, near=near)
+        return spec, rows, pts
 
     def test_setback_house_gets_a_yard_and_a_house_on_the_road_line_does_not(self):
-        back, rows = self.street(9.)
-        near, rows2 = self.street(1.5)
+        back, rows, _ = self.street(9.)
+        near, rows2, _ = self.street(1.5)
         self.assertGreater(back.in_house.get("yard", 0), 4.)
         trees = [r for r in rows if r[0] == "deciduous"]
         self.assertTrue(1 <= len(trees) <= 3)
@@ -411,9 +427,49 @@ class FamilyTest(unittest.TestCase):
             self.assertTrue(-9. - 3.5 < r[2] < 0.)
             self.assertGreater(abs(r[1] - back.door[1]), 1.5)
 
+    def test_yard_keeps_clear_of_other_buildings(self):
+        blocker = rect(x=-1., y=-7., w=9., d=3.)                    # in the yard of the 12 m wide gap
+        spec, rows, _ = self.street(12., others=[blocker])
+        depth = spec.in_house.get("yard")
+        self.assertTrue(depth is None or depth <= 5.5, depth)
+        for r in rows:
+            if r[0] == "deciduous":
+                x, y = r[1], r[2]
+                self.assertFalse(-1. - 1.5 < x < 8. + 1.5 and -7. - 1.5 < y < -4. + 1.5, (x, y))
+        tight, rows2, _ = self.street(12., others=[rect(x=-3., y=-3.5, w=20., d=2.)])   # no 3 m of clear depth
+        self.assertIsNone(tight.in_house.get("yard"))
+        self.assertFalse(any(r[0] == "deciduous" for r in rows2))
+
+    def test_yard_stays_off_a_slanted_road(self):
+        for angle in (-15., 15.):
+            spec, rows, pts = self.street(9., angle=angle)
+            depth = spec.in_house.get("yard")
+            self.assertIsNotNone(depth)
+            e = spec.door[0]
+            ring = b.drawn_ring(spec)
+            a, bb = ring[e], ring[(e + 1) % len(ring)]
+            length = float(np.hypot(*(bb - a)))
+            d = (bb - a) / length
+            out = np.array([d[1], -d[0]])
+            n = (pts[1] - pts[0]) / np.hypot(*(pts[1] - pts[0]))
+            for s_ in (-.8, length + .8):
+                for t in (depth, depth + .3):
+                    p = a + d * s_ + out * t
+                    dist = abs(float(n[0] * (p - pts[0])[1] - n[1] * (p - pts[0])[0]))
+                    self.assertGreater(dist - 3.5, .4, (angle, s_, t, dist))
+
+    def test_yard_on_sloping_ground_has_no_lawn_but_trees_on_their_own_ground(self):
+        flat, rows, _ = self.street(9., ground=lambda xs, ys: np.zeros(len(xs)))
+        self.assertGreater(flat.in_house.get("yard", 0), 4.)
+        hill, rows2, _ = self.street(9., ground=lambda xs, ys: np.asarray(ys, float) * .2)
+        self.assertIsNone(hill.in_house.get("yard"))
+        trees = [r for r in rows2 if r[0] == "deciduous"]
+        self.assertTrue(trees)
+        for r in trees:
+            self.assertAlmostEqual(r[3], r[2] * .2, 2)
 
 class ShopfrontTest(unittest.TestCase):
-    def tile(self, cls, urban, neighbours, n=30, loc=DELHI):
+    def tile(self, cls, urban, neighbours, n=30, loc=DELHI, extra=(), near=None):
         """n houses (one per row, 40 m apart) fronting a road at y = -8, each with `neighbours` houses behind it."""
         items, specs = [], []
         for i in range(n):
@@ -424,8 +480,8 @@ class ShopfrontTest(unittest.TestCase):
                 items.append((s, 0., 0.))
                 if k == 0:
                     specs.append(s)
-        lines = [(np.array([[-20., -8.], [n * 40. + 20, -8.]]), 3.5, cls, urban)]
-        b.doors(items, lines, 0., 0.)
+        lines = [(np.array([[-20., -8.], [n * 40. + 20, -8.]]), 3.5, cls, urban)] + list(extra)
+        b.doors(items, lines, 0., 0., near=near)
         return specs
 
     def test_market_street_in_a_built_up_block_gets_shop_houses(self):
@@ -442,17 +498,100 @@ class ShopfrontTest(unittest.TestCase):
         self.assertEqual([x.in_house["shop"] for x in specs], [x.in_house["shop"] for x in again])
 
     def test_highways_open_country_and_other_countries_get_none(self):
-        for cls, urban, nb in (("trunk", True, 6), ("motorway", True, 6), ("tertiary", False, 0), ("primary", False, 1)):
+        for cls, urban, nb in (("motorway", True, 6), ("trunk", False, 6), ("tertiary", False, 0), ("primary", False, 1)):
             with self.subTest(cls=cls):
                 self.assertFalse(any(s.in_house["shop"] for s in self.tile(cls, urban, nb)))
         with patch.object(countrybounds, "bundled", lambda: Fixed("PK")):
             specs = self.tile("tertiary", True, 6)
         self.assertTrue(all(s.in_house is None and not s.shop for s in specs))
 
+    def test_shares_by_road_and_urban_flag(self):
+        share = lambda *a, **k: sum(bool(s.in_house["shop"]) for s in self.tile(*a, n=80, **k)) / 80
+        self.assertTrue(.6 < share("tertiary", True, 6) < .95)
+        self.assertTrue(.3 < share("trunk", True, 6) < .65 and share("trunk", True, 6) < share("tertiary", True, 6))
+        self.assertTrue(.15 < share("secondary", False, 6) < .6)          # (dense, but the map does not call it urban)
+
+    def test_main_road_wins_over_a_service_lane_behind(self):
+        lane = [(np.array([[-20., 13.], [1500., 13.]]), 2.0, "service", True)]      # 4 m behind the houses' back walls
+        shops = sum(bool(s.in_house["shop"]) for s in self.tile("tertiary", True, 6, n=60, extra=lane)) / 60
+        self.assertTrue(.55 < shops < .95, shops)
+
+    def test_density_counts_the_tiles_margin_rings(self):
+        alone = self.tile("tertiary", True, 0, n=40)
+        self.assertEqual(sum(bool(s.in_house["shop"]) for s in alone), 0)
+        around = [rect(x=i * 40. + k * 13., y=12., w=12, d=9) for i in range(40) for k in range(3)]
+        seen = self.tile("tertiary", True, 0, n=40, near=around)
+        self.assertGreater(sum(bool(s.in_house["shop"]) for s in seen), 20)
+
     def test_dense_colony_lanes_have_a_few_shops(self):
         n = sum(bool(s.in_house["shop"]) for s in self.tile("residential", True, 9, n=60))
         self.assertTrue(3 <= n <= 25, n)
         self.assertEqual(sum(bool(s.in_house["shop"]) for s in self.tile("residential", True, 2, n=20)), 0)
+
+    def test_front_decor_has_no_coplanar_overlaps_or_inverted_quads(self):
+        import francehouse_mesh as fm
+        import indiahouse_mesh as im
+        quads = []
+        real = fm.face
+
+        def record(m, pts, material, outward, uv=None):
+            if len(pts) == 4:
+                quads.append(([tuple(map(float, q)) for q in pts], tuple(map(float, outward))))
+            return real(m, pts, material, outward, uv)
+        found = {}
+        with patch.object(fm, "face", record), patch.object(im, "face", record):
+            for i in range(300):
+                for floors in (1, 2, 3):
+                    for shop in (False, True):
+                        s = b.plan(rect(w=14, d=11), {"class": "retail" if shop else "house", "seed_id": str(i),
+                                                      "num_floors": floors}, 0, DELHI[0], DELHI[1])
+                        st = s.in_house
+                        key = (st["family"], st["tiles_mode"], floors, shop)
+                        if key in found:
+                            continue
+                        found[key] = s
+                        s.door = (0, 4.0)
+                        quads.clear()
+                        b.build([(s, 0., 0.)])
+                        walls = [(p, o) for p, o in quads if abs(o[2]) < 1e-9]
+                        for p, o in walls:
+                            if abs(p[0][2] - p[1][2]) < 1e-9 and abs(p[2][2] - p[3][2]) < 1e-9:
+                                self.assertGreaterEqual(p[2][2], p[0][2] - 1e-9, key)    # (no negative height)
+                        planes = {}
+                        for p, o in walls:
+                            off = round(sum(o[k] * p[0][k] for k in range(2)), 3)
+                            planes.setdefault((round(o[0], 3), round(o[1], 3), off), []).append((p, o))
+                        for group in planes.values():
+                            boxes = []
+                            for p, o in group:
+                                t = (-o[1], o[0])
+                                u = [q[0] * t[0] + q[1] * t[1] for q in p]
+                                boxes.append((min(u), max(u), min(q[2] for q in p), max(q[2] for q in p)))
+                            for x in range(len(boxes)):
+                                for y in range(x + 1, len(boxes)):
+                                    a_, b_ = boxes[x], boxes[y]
+                                    w_ = min(a_[1], b_[1]) - max(a_[0], b_[0])
+                                    h_ = min(a_[3], b_[3]) - max(a_[2], b_[2])
+                                    self.assertFalse(w_ > 1e-3 and h_ > 1e-3, (key, a_, b_))
+        self.assertTrue(any(k[1] == "piers" and k[0] == "decorated" for k in found))
+
+    def test_low_shop_storey_keeps_the_fascia_above_the_shutters(self):
+        import indiahouse_mesh as im
+        s = b.plan(rect(w=12, d=9), {"class": "retail", "seed_id": "low", "height": 6.4, "num_floors": 2}, 0, DELHI[0], DELHI[1])
+        self.assertTrue(s.in_house["shop"] and s.floor_h < 2.7)
+        calls = []
+        real = im.panel
+        with patch.object(im, "panel", lambda *a, **k: (calls.append(a), real(*a, **k))[1]):
+            for lite in (False, True):
+                calls.clear()
+                im.shutters(b.Mesh(), np.zeros(2), np.array([1., 0.]), np.array([0., -1.]), 12., 0., s.floor_h, s.in_house,
+                            b._Looks("s"), lite)
+                self.assertTrue(calls and all(c[7] >= c[6] for c in calls), lite)
+                fascia = [c for c in calls if c[5] - c[4] > 11.]
+                bays = [c for c in calls if 1. < c[5] - c[4] < 5.]
+                self.assertTrue(len(fascia) == 1 and bays)
+                self.assertGreaterEqual(fascia[0][6], max(c[7] for c in bays) - .04)
+                self.assertGreater(fascia[0][7] - fascia[0][6], .2)
 
     def test_windows_keep_clear_of_the_door(self):
         im = __import__("indiahouse_mesh")

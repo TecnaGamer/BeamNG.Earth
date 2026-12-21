@@ -12,8 +12,12 @@ import functools
 import math
 import os
 
+import numpy as np
+import dmath
+import dnp
+
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v1"
+VERSION = "in-houses-v2"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
@@ -57,7 +61,6 @@ TILES = ((1., 1., 1.), (.96, .94, .92), (.92, .90, .88))      # near white: the 
 MAIN_ROADS = {"primary", "secondary", "tertiary"}               # (and their _link): the market streets of a town
 MINOR_ROADS = {"unclassified", "residential", "living_street"}  # (a dense colony's lanes: some shops among the houses)
 SHOP_NEAR_M = 25.           # the front wall's middle this close to the road's centreline
-SHOP_MAIN_SHARE, SHOP_MINOR_SHARE = .80, .20
 YARD_MIN_M = 6.             # the front wall this far from the road's edge: a yard
 DENSE_RADIUS_M, DENSE_MAIN, DENSE_MINOR = 35., 6, 8     # buildings within the radius that make a place built-up
 
@@ -72,9 +75,9 @@ REGIONS = {
         kinds=(("plaster", 72), ("cement", 14), ("brick", 14)),
         palette=PALETTE, palette2=PALETTE2, modern=MODERN, trim=TRIM, cement=CEMENT, brick=BRICK,
         terraces=TERRACES, tiles=TILES, roofs=(("flat", 100),),
-        shop=dict(main=.80, minor=.20),
+        shop=dict(main=.80, main_rural=.35, trunk_urban=.50, minor=.20),
         mumty=(.30, .65, .85, .90, .90), tank=.85, tank_on_mumty=.65, balcony=.55, grills=.85, stubs=.25,
-        metro=dict(max_rank=4, near_m=15000.)),
+        metro=dict(radii=((1, 30000.), (3, 20000.), (5, 10000.)))),
 }
 
 
@@ -86,17 +89,26 @@ def region_of(lat, lon):
 
 
 @functools.lru_cache(maxsize=8192)
-def _tier(la, lo, max_rank, near_m):
+def _tier(la, lo, radii):
     import settlements
-    place = settlements.nearest(la, lo)
-    return "metro" if place and place["rank"] <= max_rank and place["distanceM"] <= near_m else "town"
+    idx = settlements.load_index()
+    if idx is None:
+        return "town"
+    la_r = math.radians(la)
+    h = dnp.sq(dnp.sin((idx.lat - la_r) / 2.0)) + dmath.cos(la_r) * dnp.cos(idx.lat) * dnp.sq(dnp.sin((idx.lon - math.radians(lo)) / 2.0))
+    for max_rank, near_m in radii:
+        near = (h <= dnp.sq(dnp.sin(near_m / settlements.EARTH_R_M / 2.0))) & (idx.rank <= max_rank)
+        if bool(near.any()):
+            return "metro"
+    return "town"
 
 
 def tier_of(lat, lon, profile):
-    """"metro" (tier-1 and tier-2 cities: the bundled Natural Earth gazetteer's nearest populated place of
-    scalerank <= max_rank within near_m, settlements.nearest, cached per 0.01 degree cell) or "town"."""
-    m = profile["metro"]
-    return _tier(round(float(lat), 2), round(float(lon), 2), m["max_rank"], m["near_m"])
+    """"metro" (tier-1 and tier-2 cities) or "town". The bundled Natural Earth gazetteer (settlements) carries a
+    scalerank and no population, so: metro when ANY of its places within the radius of a rank band has that scalerank
+    or lower: rank <= 5 within 10 km, <= 3 within 20 km, <= 1 within 30 km (a metropolis's satellite cities). Cached
+    per 0.01 degree cell."""
+    return _tier(round(float(lat), 2), round(float(lon), 2), tuple(profile["metro"]["radii"]))
 
 
 def _number(value):
@@ -367,26 +379,78 @@ def make_shop(spec, edge=None):
 
 
 def wants_shop(spec, road_cls, urban, dist, density):
-    """A house in India fronting a road: a shop house? Main roads (primary, secondary, tertiary, and their links) of a
-    built-up place mostly, a dense colony's lanes some; trunk and motorway never, an isolated house never."""
+    """A house in India fronting a road: a shop house? primary/secondary/tertiary (and links) in a place the map flags
+    urban: share["main"], dense places the map does not flag: main_rural; a trunk road inside an urban area:
+    trunk_urban, outside it none; a dense colony's lanes: minor; motorway and open country never."""
     import buildings as b
     base = str(road_cls or "").lower().removesuffix("_link")
     if dist > SHOP_NEAR_M:
         return False
     share = REGIONS[spec.in_house["profile"]]["shop"]
     v = b._hash01(spec.seed, "in-house-v1", "shopfront")
-    if base in MAIN_ROADS and density >= 2 and (urban or density >= DENSE_MAIN):
-        return v < share["main"]
+    if base in MAIN_ROADS:
+        if urban and density >= 2:
+            return v < share["main"]
+        return density >= DENSE_MAIN and v < share["main_rural"]
+    if base == "trunk":
+        return bool(urban) and density >= 2 and v < share["trunk_urban"]
     if base in MINOR_ROADS and density >= DENSE_MINOR:
         return v < share["minor"]
     return False
 
 
-def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax):
+class Obstacles:
+    """The buildings and roads round a house (rings and the road gap function in the anchor frame): what a yard must
+    stay clear of, and the count of neighbours for the density test. rings: every building of the tile and its margin
+    (the tile's own and near_rings'), duplicates welcome."""
+
+    def __init__(self, rings, road_gap=None):
+        self.rings = [np.asarray(r, np.float64)[:, :2] for r in rings if len(r) >= 3]
+        self.gap = road_gap
+        if self.rings:
+            self.box = np.array([[r[:, 0].min(), r[:, 1].min(), r[:, 0].max(), r[:, 1].max()] for r in self.rings])
+            cent = np.array([r.mean(0) for r in self.rings])
+            _, first = np.unique(np.round(cent * 2.).astype(np.int64), axis=0, return_index=True)
+            self.cent = cent[np.sort(first)]
+        else:
+            self.box, self.cent = np.zeros((0, 4)), np.zeros((0, 2))
+
+    def count_near(self, c, radius):
+        """Buildings (not the house itself at c) with their centre within radius of c."""
+        d = dnp.hypot(self.cent[:, 0] - c[0], self.cent[:, 1] - c[1])
+        return int(((d < radius) & (d > .5)).sum())
+
+    def free(self, p, clear=.4, own=None):
+        """Is p off the road (and its edge) and at least clear m from every building (except the one centred at own)?"""
+        import buildings as b
+        p = np.asarray(p, np.float64)
+        if self.gap is not None and self.gap(p) < max(clear, .5):
+            return False
+        bx = self.box
+        near = np.nonzero((p[0] >= bx[:, 0] - clear) & (p[0] <= bx[:, 2] + clear)
+                          & (p[1] >= bx[:, 1] - clear) & (p[1] <= bx[:, 3] + clear))[0]
+        for k in near:
+            r = self.rings[k]
+            if own is not None and float(dnp.hypot(*(r.mean(0) - own))) < 1.:
+                continue
+            if b._inside(r, (float(p[0]), float(p[1]))):
+                return False
+            e = np.roll(r, -1, 0) - r
+            t = np.clip(((p - r) * e).sum(1) / np.maximum((e * e).sum(1), 1e-12), 0., 1.)
+            q = r + t[:, None] * e
+            if float(dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1]).min()) < clear:
+                return False
+        return True
+
+
+def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, ground=None, own=None):
     """doors(): the street-facing wall of an Indian house (edge; a, d, out, length: its start, direction, outward
-    normal and length; gap: from the wall to the road's edge). Fixes the model's front wall, centres a kothi's door,
-    and returns the yard's tree rows (none for a wall under YARD_MIN_M from the road: a kothi there is a decorated
-    house, a bungalow needs its garden)."""
+    normal and length; gap: from the wall's middle to the road's edge). Fixes the model's front wall, centres a
+    kothi's door, and returns the yard's tree rows. A wall under YARD_MIN_M from the road has none (a kothi there is
+    a decorated house); the yard's depth is cut back until its lawn, path and gate stand clear of every other
+    building and of the road (obstacles: Obstacles), and skipped under 3 m. ground(xs, ys) gives the terrain height
+    where known: a lawn on ground that falls more than 0.4 m, or leaves the house's base by more than 0.3 m, is not
+    drawn (the trees stay, each on its own ground)."""
     import buildings as b
     st = spec.in_house
     st["front"] = int(edge)
@@ -401,17 +465,36 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax):
         spec.door = (edge, length / 2)
     if length < 5.:
         return []
-    return add_yard(spec, a, d, out, length, spec.door[1], gap, b.base_z(spec, gmin, gmax))
-
-
-def add_yard(spec, a, d, out, length, door_s, gap, ground):
-    """A house whose front wall stands gap m (>= YARD_MIN_M) back from the road's edge: the yard between (a lawn, a
-    path to the gate, gate pillars: drawn by the mesh) and its small trees (prop rows in the anchor frame; a, d, out:
-    the front wall's start, direction and outward normal there). Returns the tree rows."""
-    import buildings as b
-    st = spec.in_house
+    door_s = spec.door[1]
+    at = lambda s, t: a + d * s + out * t
     depth = min(gap - 1., 14.)
-    st["yard"] = depth
+    spots = sorted({-.8, length + .8, door_s - 1.05, door_s, door_s + 1.05,
+                    *(-.8 + (length + 1.6) * k / max(2, int((length + 1.6) / 2.)) for k in range(max(2, int((length + 1.6) / 2.)) + 1))})
+    while depth >= 3.:
+        pts = [at(s, t) for s in spots for t in (*np.arange(.5, depth, 1.), depth, depth + .3)]
+        if obstacles is None or all(obstacles.free(q, .4, own) for q in pts):
+            break
+        depth -= .5
+    else:
+        return []
+    base = b.base_z(spec, gmin, gmax)
+    flat = True
+    if ground is not None:
+        corners = [at(s, t) for s in (-.8, length + .8) for t in (.35, depth, depth + .3)]
+        try:
+            zs = np.asarray(ground(np.array([q[0] for q in corners]), np.array([q[1] for q in corners])), np.float64)
+            flat = bool(np.isfinite(zs).all() and float(zs.max() - zs.min()) <= .4 and float(np.abs(zs - base).max()) <= .3)
+        except Exception:
+            flat = False
+    if flat:
+        st["yard"] = depth
+    return add_yard(spec, a, d, out, length, door_s, depth, base, obstacles, own, ground)
+
+
+def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=None, ground=None):
+    """The yard's small trees (rows in the anchor frame): each at least 1.5 m from every building and off the road,
+    on the terrain's own height."""
+    import buildings as b
     h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
     rows = []
     for k in range(1 + int(h("trees") * 3)):
@@ -420,9 +503,21 @@ def add_yard(spec, a, d, out, length, door_s, gap, ground):
         if not .8 <= s <= length - .8:
             s = door_s - side * (2.4 + 1.9 * k)
         s = min(max(s, .8), length - .8)
-        t = depth * (.3 + .5 * h(("tree t", k)))
-        q = a + d * s + out * t
-        rows.append(["deciduous", round(float(q[0]), 2), round(float(q[1]), 2), round(float(ground), 2),
+        for share in (1., .6, .4):
+            t = depth * (.3 + .5 * h(("tree t", k))) * share
+            q = a + d * s + out * t
+            if obstacles is None or obstacles.free(q, 1.5, own):
+                break
+        else:
+            continue
+        z = base
+        if ground is not None:
+            try:
+                zz = float(np.asarray(ground(np.array([q[0]]), np.array([q[1]])), np.float64)[0])
+                z = zz if np.isfinite(zz) else base
+            except Exception:
+                z = base
+        rows.append(["deciduous", round(float(q[0]), 2), round(float(q[1]), 2), round(z, 2),
                      round(h(("tree r", k)) * 360., 1), 1.0, round(2.2 + 2.0 * h(("tree h", k)), 1),
                      round(h(("tree v", k)), 3)])
     return rows
