@@ -36,8 +36,10 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839 and #1844–1854 | 242,132 | 238,662 | 3,282 | 50.019% |
 | Local combination through #1839 and #1844–1867 | 245,878 | 238,256 | 3,282 | 50.445% |
 | Local combination through #1839 and #1844–1882 | 251,275 | 237,384 | 3,282 | 51.078% |
+| Local combination through #1839, #1844–1882 and #1884–1890 | 254,028 | 236,967 | 3,282 | 51.394% |
+| Local combination through #1839, #1844–1882 and #1884–1898 | 256,964 | 236,589 | 3,282 | 51.720% |
 
-The combination through #1882 removes 4,288 lines of production Python and adds 1,388, a net reduction of 2,900 or 1.207% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1898 removes 5,486 lines of production Python and adds 1,791, a net reduction of 3,695 or 1.538% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -197,6 +199,21 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1880](https://github.com/TecnaGamer/BeamNG.Earth/pull/1880) | Resolve initial destinations and defer unused file reads | Game-file corpus and Windows validation |
 | [#1881](https://github.com/TecnaGamer/BeamNG.Earth/pull/1881) | Admit, prioritize and retry late road work | Threading, notifications and service calls |
 | [#1882](https://github.com/TecnaGamer/BeamNG.Earth/pull/1882) | Find Steam, Game Mode and sandboxed runtime paths on Linux | Launch and Steam runtime validation |
+| [#1884](https://github.com/TecnaGamer/BeamNG.Earth/pull/1884) | Interpolate and project road rings and remap ranges | Layer ownership and remaining road assembly |
+| [#1885](https://github.com/TecnaGamer/BeamNG.Earth/pull/1885) | Prepare stock models and terrain and stream checks on cache hits | Install orchestration and packaging |
+| [#1886](https://github.com/TecnaGamer/BeamNG.Earth/pull/1886) | Choose worker limits and gate far work | Executor ownership and startup |
+| [#1887](https://github.com/TecnaGamer/BeamNG.Earth/pull/1887) | Collect prewarm materials together and create triangle layouts | File decoding and task scheduling |
+| [#1888](https://github.com/TecnaGamer/BeamNG.Earth/pull/1888) | Plan terrain packs and reuse source hashes | Source enumeration and image decoding |
+| [#1889](https://github.com/TecnaGamer/BeamNG.Earth/pull/1889) | Track watchdog windows and saturation | Worker processes and callbacks |
+| [#1890](https://github.com/TecnaGamer/BeamNG.Earth/pull/1890) | Cache launcher settings and avoid repeated parsing | Startup I/O and process orchestration |
+| [#1891](https://github.com/TecnaGamer/BeamNG.Earth/pull/1891) | Fix completed jobs that raised TimeoutError in the Python baseline | Required by #1897, no Rust credit |
+| [#1892](https://github.com/TecnaGamer/BeamNG.Earth/pull/1892) | Plan hybrid CPU splits, thread limits and loading boosts | Hardware discovery and affinity I/O |
+| [#1893](https://github.com/TecnaGamer/BeamNG.Earth/pull/1893) | Select BeamMP settings and launcher paths | Live BeamMP and Windows validation |
+| [#1894](https://github.com/TecnaGamer/BeamNG.Earth/pull/1894) | Route the console, trim logs and forward stream writes | Terminal and GUI adapters |
+| [#1895](https://github.com/TecnaGamer/BeamNG.Earth/pull/1895) | Select bridge, tunnel and ground intervals and compute part keys | Height solving and road construction |
+| [#1896](https://github.com/TecnaGamer/BeamNG.Earth/pull/1896) | Prepare distant terrain and accumulate packed visibility masks | DEM sampling and cache control |
+| [#1897](https://github.com/TecnaGamer/BeamNG.Earth/pull/1897) | Wait for worker slots and process completion events | Process runner and cancellation |
+| [#1898](https://github.com/TecnaGamer/BeamNG.Earth/pull/1898) | Assemble one RGBA pack while releasing decoded inputs | Replace Pillow callback and archive reads |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -242,6 +259,12 @@ Synthetic road cache results varied by operation. Four snapshots of 16 × 4 MiB 
 The combined debug build through #1882 matched 1,733 recorded calls or batches across 55 adapters. In 29 suites it passed 1,034 tests. The 12 skipped dirt-road tests ran separately with the experimental roughness and banking values (BNE_DIRT_BUMP=1 and BNE_DIRT_BANK=0.015). All 113 grading tests passed in that run. The two configurations and the earlier 58-suite run have overlapping coverage.
 
 When applying these branches together, keep each registration in the kernel and host modules exactly once. The dispatch table in #1831 already handles report_context and report_saved beside the #1879 profiler request. Use #1822 for padded vertex selection and #1875 for box coverage and ownership. Keep the #1847 environment classification and the #1855 translation checker changes. Include #1834 before testing grading in debug builds. Each combination needs its own rebuild, source inventory and integration tests.
+
+The optimized Linux combination through #1890 matched 2,017 recorded calls or batches across 62 adapters. All 1,079 tests passed across 34 suites after replacing the two outdated cliff-settings mocks in #1839 with local source files and rerunning that suite.
+
+For #1896, the median process peak fell from 79,996 to 68,496 KiB across seven pairs on synthetic 250 km terrain. Creating three rings took 26.13 → 19.37 ms CPU. In #1898 the median peak for 4096² PNG decoding and assembly fell by 48,648 KiB for packed materials and 64,840 KiB for color maps. Packed-material CPU increased in five fresh process pairs and decreased over eleven warm pairs. The console and queue bindings in #1894 and #1897 also add small per-call overhead. These measurements exclude gameplay.
+
+When combining #1812 and #1898, retain both native checks and use _collect_sources once in prefill. Keep pack_image for its direct callers. Apply #1891 once before the queue changes in #1897. The local verification branches are temporary integrations, with no change to dev or release binaries.
 
 The local Cargo index marked the existing locked serde 1.0.229 release as yanked during a standalone build check. The locked builds pass. Check the upstream reason, review a supported version and revalidate the dependency graph before release.
 
