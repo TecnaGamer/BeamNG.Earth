@@ -27,4 +27,45 @@ G.rebind(same, roads, brain, {apply = function(_, x, y, z) return x - 1000, y + 
 T.check(car.x == -850 and car.y == 500 and car.z == 6 and car.gz == 6.5 and car.next == c, 'rebase the surviving car and cached ground together')
 G.rebind(same, {nodes = {}, index = {}}, brain)
 T.check(#brain.ghosts == 0, 'an empty clip cannot leave cars driving on unloaded roads')
+
+-- A ghost whose rebind throws retires; the others still rebind.
+local function ghost(e) return { e = e, plan = {}, li = 1, s = 50 } end
+local good, bad = ghost(bc), ghost(bc)
+bad.plan = { 5 } -- indexing a number throws inside edgeFor
+brain.ghosts = { good, bad }
+G.rebind(old, roads, brain)
+T.check(#brain.ghosts == 1 and brain.ghosts[1] == good and good.e == b, 'a throwing ghost retires, the rest rebind')
+
+-- A zero-length old edge (coincident nodes) or new edge retires the ghost instead of NaN progress.
+local zero = { a = 2, b = 3, len = 0 }
+local fine = ghost(bc)
+brain.ghosts = { ghost(zero), fine }
+G.rebind(old, roads, brain)
+local finite = true
+for _, g in ipairs(brain.ghosts) do
+  for _, v in pairs(g) do if type(v) == 'number' and (v ~= v or v == math.huge or v == -math.huge) then finite = false end end
+end
+T.check(#brain.ghosts == 1 and brain.ghosts[1] == fine and fine.s == 49 and finite, 'a zero-length edge retires its ghost, no NaN in survivors')
+b.len = 0
+brain.ghosts = { ghost(bc) }
+G.rebind(old, roads, brain)
+T.check(#brain.ghosts == 0, 'a zero-length new edge retires its ghost')
+b.len = 98
+
+-- refresh preflights the ghost schema: an unknown ghost shape leaves GT untouched.
+local builds = 0
+local gtRoads = { index = { a = 1 }, nodes = old }
+function gtRoads.build() builds = builds + 1; gtRoads.nodes, gtRoads.index = roads.nodes, roads.index end
+local kept, odd = ghost(bc), { e = bc, li = 1, s = 50 } -- odd lacks plan
+local gtBrain = { ghosts = { kept, odd } }
+function gtBrain.removeGhost(i) table.remove(gtBrain.ghosts, i) end
+_G.ghostTraffic = { stats = function() return { state = 'run' } end }
+package.loaded['ghosttraffic/roads'], package.loaded['ghosttraffic/brain'] = gtRoads, gtBrain
+G.refresh()
+T.check(builds == 0 and gtRoads.nodes == old and #gtBrain.ghosts == 2 and kept.e == bc and odd.e == bc and kept.s == 50,
+  'a ghost without a plan leaves roads and ghosts untouched')
+odd.plan = {}
+G.refresh()
+T.check(builds == 1 and #gtBrain.ghosts == 2 and kept.e == b and odd.e == b, 'a valid ghost schema rebuilds and rebinds')
+_G.ghostTraffic, package.loaded['ghosttraffic/roads'], package.loaded['ghosttraffic/brain'] = nil, nil, nil
 T.done('test_ghostroads')
