@@ -191,6 +191,7 @@ mod wallsindex;
 mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
+mod vegscatter;
 mod natural;
 mod roadwear;
 mod roadtone;
@@ -7138,6 +7139,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vegclumps::veg_clumps, m)?)?;
     m.add_function(wrap_pyfunction!(vegclumps::field_lattice, m)?)?;
     m.add_function(wrap_pyfunction!(vegclumps::edge_axis, m)?)?;
+    vegscatter::register(m)?;
     // 201: vegclumps (vegetation: the stock clump trees in a forest's far rings, GitHub #1074; field_lattice: the
     // orchards', vineyards' and hay bales' rows; edge_axis: the way a field's rows run); regional_groups' zone / ext
     // (Australia's eucalypts, temperate Europe's riverside poplars, North America's creosote bushes)

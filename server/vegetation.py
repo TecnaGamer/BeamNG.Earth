@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -202,15 +203,29 @@ class Items:
         return out
 
 
+@functools.cache
+def _scatter_kernel():
+    fast.require(703, "vegetation scatter")
+    if getattr(fast._ef, "VEG_SCATTER_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation scatter needs VEG_SCATTER_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _hash01(a, b, salt):
     """Deterministic uniform [0, 1) from two integer arrays and a salt."""
-    a = np.asarray(a, np.uint64)
-    b = np.asarray(b, np.uint64)
-    x = a * np.uint64(0x9E3779B97F4A7C15) ^ (b + np.uint64(salt)) * np.uint64(0xC2B2AE3D27D4EB4F)
-    x ^= x >> np.uint64(31)
-    x *= np.uint64(0xBF58476D1CE4E5B9)
-    x ^= x >> np.uint64(29)
-    return (x >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+    a, b = np.asarray(a, np.uint64), np.asarray(b, np.uint64)
+    if a.shape != b.shape:
+        a, b = np.broadcast_arrays(a, b)
+    return _scatter_kernel().veg_hash_grid(a.ravel(), b.ravel(), salt).reshape(a.shape)[()]
+
+
+def _scatter_sand(lc, cls, px, py, lat):
+    """Probe beaches only for bare or grassy points that would otherwise get a rock or bush."""
+    sec = 1.0 / dnp.cos(np.radians(lat))
+
+    def at(idx, dx, dy):
+        return lc.sample(*_to4326(px[idx] + dx * sec[idx], py[idx] + dy * sec[idx]))
+    return beaches.sand_points(cls, at)
 
 
 def _merc_k(lat):
@@ -228,16 +243,7 @@ def _shift_max(a, r):
 
 def _dilate(m, r):
     """Bool mask grown by r pixels (a square window, separable)."""
-    out = m.copy()
-    for axis in (0, 1):
-        acc = out.copy()
-        for k in range(1, r + 1):
-            acc[tuple(slice(k, None) if a == axis else slice(None) for a in range(2))] |= \
-                out[tuple(slice(None, -k) if a == axis else slice(None) for a in range(2))]
-            acc[tuple(slice(None, -k) if a == axis else slice(None) for a in range(2))] |= \
-                out[tuple(slice(k, None) if a == axis else slice(None) for a in range(2))]
-        out = acc
-    return out
+    return _scatter_kernel().veg_dilate(np.ascontiguousarray(m, bool), r)
 
 
 def _dry_west(lat, lon):
@@ -1124,39 +1130,7 @@ class Vegetation:
         band = _dilate(road, max(1, int(round(EDGE_M / chm.dx)))) & ~blocked
         if not band.any():
             return _empty()
-        ex0, ey0 = _to3857(lon0, lat0)
-        ex1, ey1 = _to3857(lon1, lat1)
-        s = EDGE_CELL_M * _merc_k((lat0 + lat1) / 2)     # (in ground metres as at MERC_REF_LAT)
-        GI, GJ = np.meshgrid(np.arange(math.floor(ex0 / s), math.ceil(ex1 / s)),
-                             np.arange(math.floor(ey0 / s), math.ceil(ey1 / s)))
-        GI, GJ = GI.ravel(), GJ.ravel()
-        px = (GI + _hash01(GI, GJ, 21)) * s
-        py = (GJ + _hash01(GI, GJ, 22)) * s
-        c_ = np.floor((px - chm.x0) / chm.dx).astype(np.int64)
-        r_ = np.floor((chm.y0 - py) / chm.dy).astype(np.int64)
-        ok = (px >= ex0) & (px < ex1) & (py >= ey0) & (py < ey1) & (c_ >= 0) & (c_ < hs.shape[1]) \
-            & (r_ >= 0) & (r_ < hs.shape[0])
-        ok[ok] &= band[r_[ok], c_[ok]] & (hs[r_[ok], c_[ok]] >= TREE_MIN_M)     # under the forest's canopy
-        ok &= _hash01(GI, GJ, 23) < EDGE_P
-        if not ok.any():
-            return _empty()
-        GI, GJ, px, py = GI[ok], GJ[ok], px[ok], py[ok]
-        lon, lat = _to4326(px, py)
-        cls = lc.sample(lon, lat)
-        forest = cls == WC["tree"]          # not under street trees in town
-        if not forest.any():
-            return _empty()
-        GI, GJ, lon, lat, cls = GI[forest], GJ[forest], lon[forest], lat[forest], cls[forest]
-        size = 1.2 + 1.8 * _hash01(GI, GJ, 24)
-        n = len(lon)
-        group = regional(np.full(n, G_SHRUB, np.uint8), size, lat, lon, cls, _hash01(GI, GJ, 25))
-        if _near_nz(lat, lon):
-            u_nz = _hash01(GI, GJ, 41)
-            group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
-        return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.full(n, KIND_BUSH, np.uint8), group,
-                     _hash01(GI, GJ, 26).astype(np.float32), (_hash01(GI, GJ, 27) * 360.0).astype(np.float32),
-                     (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32))
+        return self._place(cd, lc, band, chm, hs, None, True)
 
     def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
         """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
@@ -1206,85 +1180,25 @@ class Vegetation:
         bare rock and scree as bare ground where the land cover is sparse (bare, shrubs, moss)."""
         if lc is None:
             return _empty()
-        lon0, lat0, lon1, lat1 = cd.bounds
-        ex0, ey0 = _to3857(lon0, lat0)
-        ex1, ey1 = _to3857(lon1, lat1)
-        s = SCATTER_CELL_M * _merc_k((lat0 + lat1) / 2)  # (in ground metres as at MERC_REF_LAT)
-        gi = np.arange(math.floor(ex0 / s), math.ceil(ex1 / s))
-        gj = np.arange(math.floor(ey0 / s), math.ceil(ey1 / s))
-        GI, GJ = np.meshgrid(gi, gj)
-        GI, GJ = GI.ravel(), GJ.ravel()
-        px = (GI + _hash01(GI, GJ, 11)) * s
-        py = (GJ + _hash01(GI, GJ, 12)) * s
-        keep = (px >= ex0) & (px < ex1) & (py >= ey0) & (py < ey1)
-        px, py, GI, GJ = px[keep], py[keep], GI[keep], GJ[keep]
-        lon, lat = _to4326(px, py)
-        cls = lc.sample(lon, lat)
-        u = _hash01(GI, GJ, 13)
-        pb = np.zeros(len(px))
-        pr = np.zeros(len(px))
-        for c, (b, r) in SCATTER_P.items():
-            pb = np.where(cls == c, b, pb)
-            pr = np.where(cls == c, r, pr)
-        # on the CHM grid: not blocked, no canopy there already (the trees are the CHM's)
-        c_ = np.floor((px - chm.x0) / chm.dx).astype(np.int64)
-        r_ = np.floor((chm.y0 - py) / chm.dy).astype(np.int64)
-        ok = (c_ >= 0) & (c_ < hs.shape[1]) & (r_ >= 0) & (r_ < hs.shape[0])
-        if nat is not None:
-            code = np.zeros(len(px), np.uint8)
-            code[ok] = nat[r_[ok], c_[ok]]
-            # (mapped bare rock / scree as bare ground where the land cover found it sparse: shrubs, moss; its
-            # meadows and forests keep their own scatter, the mapped polygon refines the raster's)
-            rocky = (code == natural.GROUND_ROCKY) & np.isin(cls, (WC["bare"], WC["shrub"], WC["moss"]))
-            if rocky.any():
-                cls = np.where(rocky, WC["bare"], cls).astype(cls.dtype)
-                pb = np.where(rocky, SCATTER_P[WC["bare"]][0], pb)
-                pr = np.where(rocky, SCATTER_P[WC["bare"]][1], pr)
-            ok &= ~np.isin(code, (natural.GROUND_SANDY, natural.GROUND_ICE))
-        free = np.zeros(len(px), bool)
-        free[ok] = ~blocked[r_[ok], c_[ok]] & ((hs[r_[ok], c_[ok]] < BUSH_MIN_M) | (cls[ok] == UNDERSTORY))
-        # bare land in a town is a square, a lot or a building site, not a rock field (desert rocks stood on
-        # Mexico City's Zocalo, 2026-10-15): none where built-up land is around (2 of 4 points BUILT_NEAR_M away)
-        bare = np.flatnonzero(free & (cls == WC["bare"]))
-        if len(bare):
-            near = np.zeros(len(bare), np.int64)
-            for dx, dy in ((BUILT_NEAR_M, 0.0), (-BUILT_NEAR_M, 0.0), (0.0, BUILT_NEAR_M), (0.0, -BUILT_NEAR_M)):
-                lo2, la2 = _to4326(px[bare] + dx, py[bare] + dy)
-                near += lc.sample(lo2, la2) == WC["built"]
-            free[bare[near >= 2]] = False
-        # a beach's sand (beaches.py, GitHub #578): neither rocks nor bushes
-        # (only the points that would get one: a few % of them, the test samples ~70 points round each)
-        sandy = np.flatnonzero(free & (u < pr + pb) & ((cls == WC["bare"]) | (cls == WC["grass"])))
-        if len(sandy):
-            sec = 1.0 / dnp.cos(np.radians(lat[sandy]))      # (Web Mercator metres per ground metre)
-            pxs, pys = px[sandy], py[sandy]
+        return self._place(cd, lc, blocked, chm, hs, nat, False)
 
-            def at(idx, dx, dy):
-                return lc.sample(*_to4326(pxs[idx] + dx * sec[idx], pys[idx] + dy * sec[idx]))
-            free[sandy[beaches.sand_points(cls[sandy], at)]] = False
-        rock = free & (u < pr)
-        bare_rock = np.flatnonzero(rock & (cls == WC["bare"]))
-        if len(bare_rock) and self.dem is not None:
-            slope = self._slope(px[bare_rock], py[bare_rock])
-            if slope is not None:
-                lo_s, hi_s = ROCK_SLOPE
-                keep = _hash01(GI[bare_rock], GJ[bare_rock], 19) < np.clip((slope - lo_s) / (hi_s - lo_s), 0.0, 1.0)
-                rock[bare_rock[~keep]] = False
-                free[bare_rock[~keep]] = False     # (nor a bush there: bare ground stays bare)
-        bush = free & ~rock & (u < pr + pb)
-        sel = rock | bush
-        n = int(sel.sum())
-        size = 0.4 + 1.6 * dnp.sq(_hash01(GI[sel], GJ[sel], 14))
-        group = regional(np.where(rock[sel], G_ROCK, G_SHRUB), size, lat[sel], lon[sel], cls[sel],
-                         _hash01(GI[sel], GJ[sel], 18)) if n else None
-        if n and _near_nz(lat[sel], lon[sel]):
-            u_nz = _hash01(GI[sel], GJ[sel], 41)
-            group = nz_groups(group, lat[sel], lon[sel], cls[sel], u_nz, u_nz)
-        return Items(lon[sel], lat[sel], size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.where(rock[sel], KIND_ROCK, KIND_BUSH).astype(np.uint8), group,
-                     _hash01(GI[sel], GJ[sel], 15).astype(np.float32),
-                     (_hash01(GI[sel], GJ[sel], 16) * 360.0).astype(np.float32),
-                     (0.8 + 0.4 * _hash01(GI[sel], GJ[sel], 17)).astype(np.float32)) if n else _empty()
+    def _place(self, cd, lc, mask, chm, hs, nat, edge):
+        """Place candidates on the world grid, then apply the regional species rules to survivors."""
+        lon0, lat0, lon1, lat1 = cd.bounds
+        bounds = (*_to3857(lon0, lat0), *_to3857(lon1, lat1))
+        step = (EDGE_CELL_M if edge else SCATTER_CELL_M) * _merc_k((lat0 + lat1) / 2)
+        placed = _scatter_kernel().veg_place(
+            sys.modules[__name__], self, lc, bounds, step, chm, np.ascontiguousarray(mask, bool),
+            np.ascontiguousarray(hs, np.float32), edge, None if nat is None else np.ascontiguousarray(nat, np.uint8))
+        if placed is None:
+            return _empty()
+        lon, lat, size, kind, cls, rank, yaw, scale, u, u_nz = placed
+        base = np.full(len(lon), G_SHRUB, np.uint8) if edge else np.where(kind == KIND_ROCK, G_ROCK, G_SHRUB)
+        group = regional(base, size, lat, lon, cls, u)
+        if _near_nz(lat, lon):
+            group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
+        return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
+                     kind, group, rank, yaw, scale)
 
 
 def _thin(jj, ii, h, px, k=1.0):

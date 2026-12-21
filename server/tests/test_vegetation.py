@@ -464,7 +464,49 @@ class RegionalTest(unittest.TestCase):
         self.assertEqual(self.g(veg.G_SHRUB, 1, 52.0, 5.0, 20), veg.G_SHRUB, "Dutch shrubland: no desert")
 
 
+class ScatterTest(unittest.TestCase):
+    def test_hash_signed_cells_broadcast_and_scalars(self):
+        x = np.array([-1, 0, 17, 1 << 50], np.int64)
+        y = np.array([0, -2, 13, 4], np.int64)
+        hashes = veg._hash01(x[:, None], y, 11)
+        expected = [4595166584173863328, 4600756877182907486, 4600248474785234912, 4601502608674681282]
+        self.assertEqual(np.diag(hashes).view(np.uint64).tolist(), expected)
+        self.assertEqual(veg._hash01(x[0], y[0], 11), hashes[0, 0])
+        self.assertEqual(veg._hash01(x[:0], y[:0], 11).shape, (0,))
+
+    def test_town_bare_points_are_checked_before_beaches(self):
+        import earthfast
+        from unittest import mock
+
+        calls = []
+
+        class Cover:
+            def sample(self, x, y):
+                calls.append((x, y))
+                cls = veg.WC["bare"] if len(calls) == 1 else veg.WC["built"]
+                return np.full(x.shape, cls, np.uint8)
+
+        chm = Raster(None, 0., 200., 2.)
+        cd = SimpleNamespace(bounds=(0., 0., *veg._to4326(200., 200.)))
+        mask = np.zeros((100, 100), bool)
+        h = np.zeros(mask.shape, np.float32)
+        with mock.patch.object(earthfast, "veg_place", wraps=earthfast.veg_place) as native:
+            found = veg.Vegetation(None)._scatter(cd, Cover(), mask, chm, h)
+        native.assert_called_once()
+        self.assertEqual(len(found), 0)
+        self.assertEqual(len(calls), 5)     # candidates then four cardinal probes, no sand queries
+        self.assertGreater(len(calls[0][0]), 100)
+        self.assertTrue(all(len(x) == len(calls[0][0]) for x, y in calls))
+
+
 class DilateTest(unittest.TestCase):
+    def test_grows_beyond_strided_image(self):
+        m = np.zeros((3, 9), bool)
+        m[0, 0] = True
+        self.assertTrue(veg._dilate(m[:, ::2], 8).all())
+        np.testing.assert_array_equal(veg._dilate(m, 0), m)
+        self.assertEqual(veg._dilate(m[:0], 2).shape, (0, 9))
+
     def test_grows_by_r_in_both_axes(self):
         m = np.zeros((9, 9), bool)
         m[4, 4] = True
