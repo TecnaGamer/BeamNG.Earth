@@ -187,6 +187,30 @@
     "translucent": false,
     "version": 1.5
   },
+  "bne_in_house_stone": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/stone.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/stone.normal.dds",
+        "roughnessFactor": 0.85,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_stone",
+    "name": "bne_in_house_stone",
+    "persistentId": "ee1c01bb-c6a8-5cf9-8e31-c7ce5a439801",
+    "translucent": false,
+    "version": 1.5
+  },
   "bne_in_house_tank": {
     "Stages": [
       {
@@ -232,6 +256,54 @@
     "mapTo": "bne_in_house_terrace",
     "name": "bne_in_house_terrace",
     "persistentId": "ad026508-c188-50e0-a2fc-586303e138e8",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_tiles": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/tiles.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/tiles.normal.dds",
+        "roughnessFactor": 0.3,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_tiles",
+    "name": "bne_in_house_tiles",
+    "persistentId": "7c57b458-7a98-5f35-b845-8d53549c543f",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_wood": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/wood.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/wood.normal.dds",
+        "roughnessFactor": 0.6,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_wood",
+    "name": "bne_in_house_wood",
+    "persistentId": "3aa6c0b2-ff21-54ca-94aa-ef04a4421b9d",
     "translucent": false,
     "version": 1.5
   }

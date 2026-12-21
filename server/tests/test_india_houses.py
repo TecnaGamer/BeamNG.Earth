@@ -332,6 +332,86 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertLess(np.mean(lo), 700)
 
 
+class FamilyTest(unittest.TestCase):
+    TOWN = (27.88, 79.91)                   # Shahjahanpur: a small town in the gazetteer
+
+    def sample(self, loc, n=240, w=15, d=13):
+        with patch.object(countrybounds, "bundled", lambda: Fixed("IN")):
+            return [b.plan(rect(w=w, d=d), {"class": "house", "seed_id": str(i), "num_floors": 3}, 0, loc[0], loc[1])
+                    for i in range(n)]
+
+    def test_every_family_builds_with_lods_and_collision(self):
+        seen = {}
+        for s in self.sample(DELHI, 300) + self.sample(self.TOWN, 300):
+            seen.setdefault(s.in_house["family"], []).append(s)
+        self.assertEqual(set(seen), {"plain", "decorated", "kothi", "modern"})
+        for fam, specs in sorted(seen.items()):
+            hi_all = []
+            for s in specs[:12]:
+                s.door = (0, 4.0) if s.in_house["family"] != "kothi" else (0, 7.5)
+                with self.subTest(family=fam):
+                    high, low = b.build([(s, 0., 0.)]), b.build([(s, 0., 0.)], lite=True)
+                    coll = b.collision_mesh([(s, 0., 0.)])
+                    self.assertGreater(len(high[2]), len(low[2]) * 2)
+                    self.assertTrue(np.isfinite(high[0]).all() and len(coll[0]) < 400)
+                    cross = np.cross(high[0][high[2][:, 1]] - high[0][high[2][:, 0]],
+                                     high[0][high[2][:, 2]] - high[0][high[2][:, 0]])
+                    self.assertTrue((np.linalg.norm(cross, axis=1) > 1e-9).all())
+                    names = {high[4][k] for k in set(high[3].tolist())}
+                    self.assertTrue(all(n.startswith("bne_in_house_") for n in names), names)
+                    hi_all.append(len(high[0]))
+                    again = b.build([(s, 0., 0.)])
+                    np.testing.assert_array_equal(high[0], again[0])
+            self.assertLess(np.mean(hi_all), 3800, fam)
+
+    def test_family_weights_shift_with_the_tier(self):
+        metro, town = self.sample(DELHI), self.sample(self.TOWN)
+        self.assertEqual({s.in_house["tier"] for s in metro}, {"metro"})
+        self.assertEqual({s.in_house["tier"] for s in town}, {"town"})
+        share = lambda specs, fam: sum(s.in_house["family"] == fam for s in specs) / len(specs)
+        self.assertGreater(share(metro, "modern"), share(town, "modern") + .1)
+        self.assertGreater(share(town, "decorated"), share(metro, "decorated") + .1)
+        self.assertGreater(share(town, "decorated"), .45)
+        self.assertGreater(share(metro, "kothi"), .03)
+
+    def test_region_table_is_complete_and_chosen_in_one_place(self):
+        keys = set(ih.REGIONS["indo_gangetic"])
+        self.assertTrue(ih.REGIONS)
+        for name, prof in ih.REGIONS.items():
+            with self.subTest(region=name):
+                self.assertEqual(set(prof), keys)
+                for tier in ("town", "metro"):
+                    self.assertEqual({f for f, _ in prof["families"][tier]}, {"plain", "decorated", "kothi", "modern"})
+                self.assertEqual(prof["roofs"][0][0], "flat")
+        self.assertEqual(ih.region_of(*DELHI), "indo_gangetic")
+        self.assertEqual(ih.region_of(8.5, 77.0), "indo_gangetic")
+        src = (ROOT / "server/indiahouses.py").read_text()
+        self.assertEqual(src.count('"indo_gangetic"'), 2)           # (its REGIONS key and region_of's return)
+
+    def street(self, gap_to_road, depth_x=0.):
+        """A house whose front wall is gap_to_road m from the road's edge (road centreline y = -3.5 - gap, half width 3.5)."""
+        spec = b.plan(rect(x=0, y=0, w=14, d=12), {"class": "house", "seed_id": "yard", "num_floors": 2}, 0, DELHI[0], DELHI[1])
+        spec.in_house["family"] = "plain"
+        spec.shop = False
+        spec.in_house["shop"] = False
+        lines = [(np.array([[-30., -3.5 - gap_to_road], [30., -3.5 - gap_to_road]]), 3.5, "residential", True)]
+        rows = b.doors([(spec, 0., 0.)], lines, 0., 0.)
+        return spec, rows
+
+    def test_setback_house_gets_a_yard_and_a_house_on_the_road_line_does_not(self):
+        back, rows = self.street(9.)
+        near, rows2 = self.street(1.5)
+        self.assertGreater(back.in_house.get("yard", 0), 4.)
+        trees = [r for r in rows if r[0] == "deciduous"]
+        self.assertTrue(1 <= len(trees) <= 3)
+        self.assertFalse(any(r[0] == "deciduous" for r in rows2))
+        self.assertIsNone(near.in_house.get("yard"))
+        self.assertGreater(len(b.build([(back, 0., 0.)])[0]), len(b.build([(near, 0., 0.)])[0]))
+        for r in trees:             # (between the wall and the road, clear of the door's path)
+            self.assertTrue(-9. - 3.5 < r[2] < 0.)
+            self.assertGreater(abs(r[1] - back.door[1]), 1.5)
+
+
 class ShopfrontTest(unittest.TestCase):
     def tile(self, cls, urban, neighbours, n=30, loc=DELHI):
         """n houses (one per row, 40 m apart) fronting a road at y = -8, each with `neighbours` houses behind it."""
@@ -387,7 +467,7 @@ class ShopfrontTest(unittest.TestCase):
     def test_every_window_has_a_chhajja(self):
         for i in range(30):
             s = b.plan(rect(), {"class": "house", "seed_id": str(i)}, 0, DELHI[0], DELHI[1])
-            self.assertTrue(s.in_house["chhajja"])
+            self.assertEqual(s.in_house["chhajja"], s.in_house["family"] != "modern")
 
 
 if __name__ == "__main__":

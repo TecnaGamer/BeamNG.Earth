@@ -8,6 +8,7 @@ The shares are visual presets from photos of north-Indian towns, not measured ho
 the presets (height, num_floors, facade_colour, facade_material). All randomness is `b._hash01(spec.seed,
 "in-house-v1", key)`, no set or dict order reaches the output.
 """
+import functools
 import math
 import os
 
@@ -16,7 +17,8 @@ VERSION = "in-houses-v1"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
-                  ("plaster", "cement", "brick", "shutter", "terrace", "grill", "glass", "door", "tank", "concrete"))
+                  ("plaster", "cement", "brick", "shutter", "terrace", "grill", "glass", "door", "tank", "concrete",
+                   "tiles", "stone", "wood"))
 HOUSE_CLASSES = {"house", "detached", "dwelling_house", "semidetached_house", "semi", "bungalow", "terrace",
                  "residential", "apartments"}
 UNTYPED = {"", "yes", "building"}
@@ -46,12 +48,55 @@ GRILLS = ((.09, .09, .10), (.88, .88, .86), (.20, .17, .15))
 TERRACES = ((.88, .86, .81), (.80, .80, .78), (.90, .86, .78))
 TANKS = (.07, .07, .075)
 FASCIA = ((.85, .20, .16), (.15, .35, .65), (.95, .80, .20), (.93, .93, .90), (.20, .50, .30), (.90, .50, .15))
+PALETTE2 = ((.55, .20, .22), (.16, .38, .52), (.22, .45, .30), (.92, .78, .25), (.86, .86, .82), (.42, .27, .20),
+            (.62, .28, .50), (.88, .45, .20))                  # the second tone: trim and bands against the wall
+MODERN = (((.94, .94, .93), 5), ((.82, .83, .84), 3), ((.70, .71, .72), 1))     # white and greys
+MODERN_ACCENT = (.16, .17, .19)
+TILES = ((1., 1., 1.), (.96, .94, .92), (.92, .90, .88))      # near white: the photo carries its colour
 # Shop houses (a shopfront ground floor: rolling-shutter bays, now and then a glass showroom bay, a painted fascia)
 MAIN_ROADS = {"primary", "secondary", "tertiary"}               # (and their _link): the market streets of a town
 MINOR_ROADS = {"unclassified", "residential", "living_street"}  # (a dense colony's lanes: some shops among the houses)
 SHOP_NEAR_M = 25.           # the front wall's middle this close to the road's centreline
 SHOP_MAIN_SHARE, SHOP_MINOR_SHARE = .80, .20
+YARD_MIN_M = 6.             # the front wall this far from the road's edge: a yard
 DENSE_RADIUS_M, DENSE_MAIN, DENSE_MINOR = 35., 6, 8     # buildings within the radius that make a place built-up
+
+
+# Every look decision of a house, per region (name -> profile). Only indo_gangetic (Uttar Pradesh, Delhi, Haryana,
+# Bihar) is tuned so far. `families`: weights by town-size tier. `roofs` exists for the regions that will have pitched
+# roofs (flat only for now). The tier is `tier_of`.
+REGIONS = {
+    "indo_gangetic": dict(
+        families={"town": (("plain", 30), ("decorated", 55), ("kothi", 10), ("modern", 5)),
+                  "metro": (("plain", 20), ("decorated", 30), ("kothi", 15), ("modern", 35))},
+        kinds=(("plaster", 72), ("cement", 14), ("brick", 14)),
+        palette=PALETTE, palette2=PALETTE2, modern=MODERN, trim=TRIM, cement=CEMENT, brick=BRICK,
+        terraces=TERRACES, tiles=TILES, roofs=(("flat", 100),),
+        shop=dict(main=.80, minor=.20),
+        mumty=(.30, .65, .85, .90, .90), tank=.85, tank_on_mumty=.65, balcony=.55, grills=.85, stubs=.25,
+        metro=dict(max_rank=4, near_m=15000.)),
+}
+
+
+def region_of(lat, lon):
+    """The look profile of a place (a key of REGIONS). India is one profile for now; a state band file (the
+    house_regions / countrybounds.BandIndex approach France uses) will map states to profiles later. This is the only
+    place a region is chosen."""
+    return "indo_gangetic"
+
+
+@functools.lru_cache(maxsize=8192)
+def _tier(la, lo, max_rank, near_m):
+    import settlements
+    place = settlements.nearest(la, lo)
+    return "metro" if place and place["rank"] <= max_rank and place["distanceM"] <= near_m else "town"
+
+
+def tier_of(lat, lon, profile):
+    """"metro" (tier-1 and tier-2 cities: the bundled Natural Earth gazetteer's nearest populated place of
+    scalerank <= max_rank within near_m, settlements.nearest, cached per 0.01 degree cell) or "town"."""
+    m = profile["metro"]
+    return _tier(round(float(lat), 2), round(float(lon), 2), m["max_rank"], m["near_m"])
 
 
 def _number(value):
@@ -162,6 +207,9 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     cls = str(attrs.get("class") or "").lower()
     h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
     pick = lambda values, key: values[min(int(h(key) * len(values)), len(values) - 1)]
+    region = region_of(lat, lon)
+    prof = REGIONS[region]
+    tier = tier_of(lat, lon, prof)
     area = abs(b._area2(spec.ring)) / 2
     mapped_floors, height = _number(attrs.get("num_floors")), _number(attrs.get("height"))
     parapet, plinth = PARAPET_M, PLINTH_M
@@ -188,22 +236,33 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     floor_h = (top - plinth) / floors
     # --- walls
     fm = str(attrs.get("facade_material") or "").lower()
-    v = h("kind")
-    kind = "plaster" if v < .72 else "cement" if v < .86 else "brick"
+    kind = _weighted(h("kind"), prof["kinds"])
+    family = _weighted(h("family"), prof["families"][tier])
     if fm in {"brick", "bricks"}:
         kind = "brick"
     elif fm in {"concrete", "cement"}:
         kind = "cement"
     elif fm in {"plaster", "stucco", "render", "painted"}:
         kind = "plaster"
-    color = pick(CEMENT, "cement") if kind == "cement" else pick(BRICK, "brick") if kind == "brick" \
-        else _weighted(h("wall"), PALETTE)
+    shop = bool(spec.shop) or cls in SHOP_CLASSES
+    if family == "kothi" and (area < 150 or shop):
+        family = "decorated"                    # (a bungalow needs the plot; a shop house the street)
+    if family == "modern" and kind != "plaster":
+        family = "plain"
+    color = pick(prof["cement"], "cement") if kind == "cement" else pick(prof["brick"], "brick") if kind == "brick" \
+        else _weighted(h("modern wall"), prof["modern"]) if family == "modern" \
+        else _weighted(h("wall"), prof["palette"])
     color = b.parse_color(attrs.get("facade_color")) or color
+    accent = None
     if kind != "plaster":
         trim, trim_mat = CONCRETE, "bne_in_house_concrete"
+    elif family == "modern":
+        trim, trim_mat, accent = (.88, .88, .87), "bne_in_house_plaster", MODERN_ACCENT
+    elif family == "decorated":                 # two-tone paint: trim and bands in a second colour
+        trim, trim_mat = pick(prof["palette2"], "trim2"), "bne_in_house_plaster"
     else:   # the RCC bands painted: white or grey, or a lighter or darker shade of the wall
         v = h("tonal")
-        trim = pick(TRIM, "trim") if v < .5 else tuple(min(1., c * 1.06) for c in color) if v < .75 \
+        trim = pick(prof["trim"], "trim") if v < .5 else tuple(min(1., c * 1.06) for c in color) if v < .75 \
             else tuple(c * .78 for c in color)
         trim_mat = "bne_in_house_plaster"
     wall = b.custom_look("bne_in_house_" + kind, color)
@@ -229,11 +288,11 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         return su * (hl - .85 - hx), sv * (hw - .85 - hy)
 
     mumty = None
-    if hw >= 2.4 and hl >= 3.0 and h("mumty") < (.30, .65, .85, .90, .90)[floors - 1]:
+    if hw >= 2.4 and hl >= 3.0 and h("mumty") < prof["mumty"][floors - 1]:
         mumty = next(((su, sv) for su, sv in order if fits(su, sv, 1.5, 1.35)), None)
     tank = None
-    if h("tank") < .85:
-        if mumty is not None and h("tank on mumty") < .65:
+    if h("tank") < prof["tank"]:
+        if mumty is not None and h("tank on mumty") < prof["tank_on_mumty"]:
             tank = ("mumty",)
         else:
             def free(su, sv):           # the stand's deck (.72 half) clear of the mumty's box
@@ -244,11 +303,21 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
             spot = next(((su, sv) for su, sv in order if fits(su, sv, .85, .85) and free(su, sv)), None)
             tank = ("stand",) + spot if spot is not None else ("mumty",) if mumty is not None else None
     balcony = ()
-    if floors > 1 and h("balconies") < .55:
+    if floors > 1 and h("balconies") < prof["balcony"]:
         balcony = tuple(f for f in range(1, floors) if h(("balcony", f)) < .65)
-    shop = bool(spec.shop) or cls in SHOP_CLASSES
+    deco = dict(
+        tiles=b.custom_look("bne_in_house_tiles", pick(prof["tiles"], "tile colour")),
+        tiles_mode="band" if h("tile mode") < .4 else "piers",
+        arches=tuple(f for f in range(floors) if h(("arch", f)) < .5) if family == "decorated" and h("arches") < .55 else (),
+        balustrade=family == "kothi" or (family == "decorated" and h("balustrade") < .6),
+        pilasters=family == "kothi" or (family == "decorated" and h("pilasters") < .75),
+        balcony_box=family == "decorated" and h("balcony box") < .45, louvre_side=pick((-1, 1), "louvre side"),
+        accent=b.custom_look("bne_in_house_plaster", accent) if accent else None,
+        stone=b.custom_look("bne_in_house_stone", (1., 1., 1.)),
+        wood=b.custom_look("bne_in_house_wood", (1., 1., 1.) if h("wood tone") < .6 else (.92, .90, .88)),
+        lawn=b.custom_look(b.ROOF_FLAT, (.28, .42, .18)), path=b.custom_look("bne_in_house_cement", (.80, .79, .76)))
     spec.in_house = dict(
-        region="IN", kind=kind, inferred=cls in UNTYPED, wall=wall, trim=b.custom_look(trim_mat, trim),
+        region="IN", profile=region, tier=tier, family=family, roof="flat", **deco, kind=kind, inferred=cls in UNTYPED, wall=wall, trim=b.custom_look(trim_mat, trim),
         plinth=b.custom_look("bne_in_house_cement", (.42, .41, .39) if kind != "brick" else (.50, .46, .43)),
         terrace=b.custom_look("bne_in_house_terrace", pick(TERRACES, "terrace")),
         frame=b.custom_look("bne_in_house_grill", pick(FRAMES, "frame")),
@@ -263,7 +332,8 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         floors=floors, plinth_h=plinth, parapet=parapet,
         shared_edges=attrs.get("_in_edges"), shop=shop, shared=shared,
         mumty=mumty, mumty_door=pick((-1, 1), "mumty door"), tank=tank, balcony=balcony,
-        chhajja=True, mapped_h=height is not None, grills=h("grills") < .85, stubs=(not shop and h("stubs") < .25))
+        chhajja=family != "modern", mapped_h=height is not None, grills=h("grills") < prof["grills"],
+        stubs=(not shop and h("stubs") < prof["stubs"]))
     spec.floors, spec.height, spec.floor_h = floors, top, floor_h
     if shop:
         make_shop(spec)
@@ -283,6 +353,8 @@ def make_shop(spec, edge=None):
     h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
     st["shop"] = True
     st["stubs"] = False
+    if st["family"] == "kothi":
+        st["family"] = "decorated"
     st["fascia"] = b.custom_look("bne_in_house_plaster", FASCIA[min(int(h("fascia") * len(FASCIA)), len(FASCIA) - 1)])
     st["shop_glass"] = (h("showroom"), h("showroom bay"))
     if edge is not None:
@@ -301,9 +373,56 @@ def wants_shop(spec, road_cls, urban, dist, density):
     base = str(road_cls or "").lower().removesuffix("_link")
     if dist > SHOP_NEAR_M:
         return False
+    share = REGIONS[spec.in_house["profile"]]["shop"]
     v = b._hash01(spec.seed, "in-house-v1", "shopfront")
     if base in MAIN_ROADS and density >= 2 and (urban or density >= DENSE_MAIN):
-        return v < SHOP_MAIN_SHARE
+        return v < share["main"]
     if base in MINOR_ROADS and density >= DENSE_MINOR:
-        return v < SHOP_MINOR_SHARE
+        return v < share["minor"]
     return False
+
+
+def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax):
+    """doors(): the street-facing wall of an Indian house (edge; a, d, out, length: its start, direction, outward
+    normal and length; gap: from the wall to the road's edge). Fixes the model's front wall, centres a kothi's door,
+    and returns the yard's tree rows (none for a wall under YARD_MIN_M from the road: a kothi there is a decorated
+    house, a bungalow needs its garden)."""
+    import buildings as b
+    st = spec.in_house
+    st["front"] = int(edge)
+    if st["shop"]:
+        return []
+    if gap < YARD_MIN_M:
+        if st["family"] == "kothi":
+            st["family"] = "decorated"
+            st["balustrade"] = True
+        return []
+    if st["family"] == "kothi":
+        spec.door = (edge, length / 2)
+    if length < 5.:
+        return []
+    return add_yard(spec, a, d, out, length, spec.door[1], gap, b.base_z(spec, gmin, gmax))
+
+
+def add_yard(spec, a, d, out, length, door_s, gap, ground):
+    """A house whose front wall stands gap m (>= YARD_MIN_M) back from the road's edge: the yard between (a lawn, a
+    path to the gate, gate pillars: drawn by the mesh) and its small trees (prop rows in the anchor frame; a, d, out:
+    the front wall's start, direction and outward normal there). Returns the tree rows."""
+    import buildings as b
+    st = spec.in_house
+    depth = min(gap - 1., 14.)
+    st["yard"] = depth
+    h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
+    rows = []
+    for k in range(1 + int(h("trees") * 3)):
+        side = 1 if door_s < length / 2 else -1
+        s = door_s + side * (2.4 + 1.9 * k + 1.2 * h(("tree s", k)))
+        if not .8 <= s <= length - .8:
+            s = door_s - side * (2.4 + 1.9 * k)
+        s = min(max(s, .8), length - .8)
+        t = depth * (.3 + .5 * h(("tree t", k)))
+        q = a + d * s + out * t
+        rows.append(["deciduous", round(float(q[0]), 2), round(float(q[1]), 2), round(float(ground), 2),
+                     round(h(("tree r", k)) * 360., 1), 1.0, round(2.2 + 2.0 * h(("tree h", k)), 1),
+                     round(h(("tree v", k)), 3)])
+    return rows

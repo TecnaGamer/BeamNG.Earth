@@ -6329,7 +6329,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             if cents is None:
                 cents = np.array([r.mean(0) for _, r in others]) if others else np.zeros((0, 2))
             c0 = ring.mean(0)
-            density = int((np.hypot(cents[:, 0] - c0[0], cents[:, 1] - c0[1]) < indiahouses.DENSE_RADIUS_M).sum()) - 1
+            density = int((dnp.hypot(cents[:, 0] - c0[0], cents[:, 1] - c0[1]) < indiahouses.DENSE_RADIUS_M).sum()) - 1
             if indiahouses.wants_shop(spec, scls[kseg], surb[kseg], float(DK[edge]), density):
                 indiahouses.make_shop(spec, edge)
                 continue
@@ -6345,6 +6345,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         # brick row houses (an eastern city's): white marble steps up to the door
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
             spec.stoop = (edge, Le * f)
+        if spec.in_house and indiahouses.ON:
+            # the front wall is the street's; a setback house gets its yard's trees, a kothi its centred door
+            rows.extend(indiahouses.front_yard(spec, a, d, Le, out, edge, float(DK[edge] - SHALF[kseg]), gmin, gmax))
         if drives is not None and spec.wall and Le >= 7.0 and not spec.in_house:
             # the driveway beside the door, straight out to the road's edge
             g = 0.82 if f <= 0.5 else 0.18

@@ -15,9 +15,12 @@ near white). Scale:
     plaster.color   2.5 m per repeat     cement.color    2.5 m          brick.color    1.40 m
     shutter.color   1.17 m tall (horizontal slats, any width)     terrace.color   3.0 m
     (the same constants: indiahouse_mesh.UV_M)
+    tiles.color     0.9 m (2 x 2 checker of beige and maroon glazed tiles)   stone.color   1.5 m (stone cladding)
+    wood.color      1.2 m tall (8 horizontal planks, any width)   (tiles, stone and wood carry their own colour like brick)
+    (tiles, stone and wood are PHOTO names too, procedural placeholders until their photos are committed)
     concrete.color  2.4 m (512 px)       door.color      one door leaf (u, v = 0..1 over 0.92 x 2.1 m)
     tank.color      1.22 m high (v up the ribs), u once round the tank
-Materials: bne_in_house_ plaster cement brick shutter terrace concrete door tank (textured), grill glass (flat).
+Materials: bne_in_house_ plaster cement brick shutter terrace tiles stone wood concrete door tank (textured), grill glass (flat).
 """
 import argparse
 import json
@@ -38,8 +41,9 @@ VFS = "/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 # name: (pixels, normal-map strength, roughness, metallic)
 SURFACES = {"plaster": (1024, 1, .9, 0.), "cement": (1024, 2, .92, 0.), "brick": (1024, 3, .88, 0.),
             "shutter": (1024, 3, .5, .55), "terrace": (1024, 2, .93, 0.), "concrete": (512, 2, .9, 0.),
-            "door": (512, 3, .6, .2), "tank": (512, 2, .42, 0.)}
-PHOTO = ("plaster", "cement", "brick", "shutter", "terrace")
+            "door": (512, 3, .6, .2), "tank": (512, 2, .42, 0.),
+            "tiles": (512, 2, .3, 0.), "stone": (512, 3, .85, 0.), "wood": (512, 2, .6, 0.)}
+PHOTO = ("plaster", "cement", "brick", "shutter", "terrace", "tiles", "stone", "wood")
 SOURCES = ROOT / "mod/texture_sources/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 FLAT = {"grill": (.42, .75), "glass": (.12, .05)}      # name: (roughness, metallic)
 
@@ -122,6 +126,21 @@ def pixels(kind):
             shade = np.where(np.minimum(x - x0, y - y0) < np.minimum(x1 - 1 - x, y1 - 1 - y), 28, -34)
             v = np.where(bevel, v + shade * (1 - d / 12.), v)
         v[(x < 6) | (x > 505) | (y < 6) | (y > 505)] -= 30
+    elif kind == "tiles":       # glazed ceramic: a 2 x 2 checker (light and dark), glossy corners, grout lines
+        dark = ((x // 256) + (y // 256)) % 2
+        v = np.where(dark, 120, 205) - ((x % 256) + (y % 256)) * .05 + grain(size, 31, 3)
+        v[((x % 256) < 4) | ((y % 256) < 4)] = 150
+    elif kind == "stone":       # cut stone blocks in three rows' worth of courses, offset
+        row = np.searchsorted(np.array([96, 256, 384, 512]), y, side="right")
+        bx = (x * 3 + row * 701) % 1536
+        tone = noise(bx // 512, row, 32)
+        v = 170 + tone * 40 + (fbm(size, 8, 8, 4, 33) - .5) * 34 + grain(size, 34, 8)
+        v[(bx % 512 < 14) | np.isin(y, np.arange(0, 6)) | np.isin(y, np.arange(96, 102)) | np.isin(y, np.arange(256, 262))
+          | np.isin(y, np.arange(384, 390))] = 112
+    elif kind == "wood":        # 8 horizontal planks a repeat, long grain
+        plank = y // 64
+        v = 150 + noise(plank, 0, 35) * 30 + (fbm(size, 3, 48, 4, 36) - .5) * 44 + grain(size, 37, 5)
+        v[y % 64 < 2] = 90
     else:       # tank: horizontal ribs, 4 per repeat, round-profile highlight
         t = (y % 128) / 128.
         rib = 1 - (np.abs(t - .5) * 2) ** 2
