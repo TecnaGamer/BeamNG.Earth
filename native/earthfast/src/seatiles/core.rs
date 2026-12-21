@@ -88,9 +88,12 @@ pub fn samples(tiles: &[Square], n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
     let offsets: Vec<_> = (0..n)
         .map(|i| (i as f64 + 0.5) / n as f64 * first.2)
         .collect();
+    let mut row = Vec::with_capacity(n);
     for &Square(x, y, _) in tiles {
+        row.clear();
+        row.extend(offsets.iter().map(|&dx| x + dx));
         for &dy in &offsets {
-            e.extend(offsets.iter().map(|&dx| x + dx));
+            e.extend_from_slice(&row);
             north.extend(std::iter::repeat_n(y + dy, n));
         }
     }

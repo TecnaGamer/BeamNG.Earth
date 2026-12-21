@@ -87,6 +87,35 @@ fn values<'py, T: numpy::Element + Copy + for<'a> FromPyObject<'a, 'py> + 'py>(
     Ok(v.iter().copied().collect())
 }
 
+/// Standard ENU samples are immutable in the frame. Preserve a separate
+/// copy before the provider receives its writable arrays. Compact in
+/// place for the second query instead of projecting every wet tile twice.
+struct Projection(Vec<f64>, Vec<f64>);
+
+impl Projection {
+    fn save(lat: &Bound<'_, PyAny>, lon: &Bound<'_, PyAny>, count: usize) -> PyResult<Self> {
+        Ok(Self(values(lat, count)?, values(lon, count)?))
+    }
+
+    fn select<'py>(
+        self,
+        py: Python<'py>,
+        indices: &[usize],
+        stride: usize,
+    ) -> (Bound<'py, PyAny>, Bound<'py, PyAny>) {
+        let compact = |mut v: Vec<f64>| {
+            for (dest, &src) in indices.iter().enumerate() {
+                if src != dest {
+                    v.copy_within(src * stride..(src + 1) * stride, dest * stride);
+                }
+            }
+            v.truncate(indices.len() * stride);
+            v.into_pyarray(py).into_any()
+        };
+        (compact(self.0), compact(self.1))
+    }
+}
+
 /// One batched projection of retained tile centres. Only the z coordinate
 /// comes from the frame. The sphere's tilt and water slope are local.
 fn finish(
@@ -196,13 +225,19 @@ fn sea_plan<'py>(
             let size = group[0].2;
             let (lat, lon) = coords(py, frame, group, sea.samples)?;
             let stride = sea.samples * sea.samples;
+            let n = sea.split_samples(size);
+            let saved = if output.2 && n == sea.samples && !ground_at.is_none() {
+                Some(Projection::save(&lat, &lon, group.len() * stride)?)
+            } else {
+                None
+            };
             let wet = values::<bool>(&sea_at.call1((lat, lon, size))?, group.len() * stride)?;
-            let tiles: Vec<_> = group
-                .iter()
-                .zip(wet.chunks_exact(stride))
-                .filter(|(_, w)| w.contains(&true))
-                .map(|(&t, _)| t)
+            let indices: Vec<_> = wet
+                .chunks_exact(stride)
+                .enumerate()
+                .filter_map(|(i, w)| w.contains(&true).then_some(i))
                 .collect();
+            let tiles: Vec<_> = indices.iter().map(|&i| group[i]).collect();
             if tiles.is_empty() {
                 continue;
             }
@@ -211,8 +246,10 @@ fn sea_plan<'py>(
                     .extend(tiles.into_iter().map(|t| (t, (0., 0., 0.))));
                 continue;
             }
-            let n = sea.split_samples(size);
-            let (lat, lon) = coords(py, frame, &tiles, n)?;
+            let (lat, lon) = match saved {
+                Some(p) => p.select(py, &indices, stride),
+                None => coords(py, frame, &tiles, n)?,
+            };
             let count = tiles.len() * n * n;
             let wet = values::<bool>(&sea_at.call1((&lat, &lon, size))?, count)?;
             let ground = values::<f64>(&ground_at.call1((lat, lon, size))?, count)?;
@@ -269,19 +306,33 @@ fn lake_plan<'py>(
         let todo = std::mem::take(&mut plan.todo);
         let (lat, lon) = coords(py, frame, &todo, samples)?;
         let stride = samples * samples;
+        let saved = if output.2 {
+            Some(Projection::save(&lat, &lon, todo.len() * stride)?)
+        } else {
+            None
+        };
+        let mut indices = Vec::new();
         let levels = values::<f64>(&lake_at.call1((lat, lon))?, todo.len() * stride)?;
         let mut tiles = Vec::new();
         let mut water = Vec::new();
-        for (t, l) in todo.into_iter().zip(levels.chunks_exact(stride)) {
+        for (i, (t, l)) in todo
+            .into_iter()
+            .zip(levels.chunks_exact(stride))
+            .enumerate()
+        {
             if l.iter().any(|z| z.is_finite()) {
                 tiles.push(t);
                 water.push(l);
+                indices.push(i);
             }
         }
         if tiles.is_empty() {
             break;
         }
-        let (lat, lon) = coords(py, frame, &tiles, samples)?;
+        let (lat, lon) = match saved {
+            Some(p) => p.select(py, &indices, stride),
+            None => coords(py, frame, &tiles, samples)?,
+        };
         let ground = values::<f64>(&ground_at.call1((lat, lon))?, tiles.len() * stride)?;
         py.detach(|| {
             let offsets = lake.offsets(tiles[0].2);

@@ -174,6 +174,18 @@ class LakePlanTest(unittest.TestCase):
         tiles = seatiles.plan_lakes(self.Frame(), 0., 0., dry, lambda n, e: self.fail("dry"), radius=1.)
         self.assertEqual(tiles, [])
 
+    def test_ground_projection_is_independent_of_water_probe(self):
+        def lake(lat, lon):
+            lat.fill(0.)
+            return np.full_like(lon, 2.)
+
+        def ground(lat, lon):
+            self.assertTrue((lat > 0.).all())
+            return np.full_like(lon, 4.)
+
+        tiles = seatiles.plan_lakes(geodesy.EnuFrame(50., 0.), 0., 0., lake, ground, radius=1.)
+        self.assertEqual(len(tiles), 1)
+
     def test_bad_sample_count_is_rejected(self):
         with self.assertRaises(ValueError):
             seatiles.plan_lakes(self.Frame(), 0., 0., lambda n, e: np.ones(3),
