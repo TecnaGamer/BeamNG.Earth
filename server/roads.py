@@ -16715,6 +16715,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         walks[:] = _without_median_returns(walks)
         import sidewalks
         walks[:] = sidewalks.clear_overlaps(walks)
+        import indiascenery         # (India's black-and-yellow kerbs on the medians, junctions and islands)
+        indiascenery.paint_kerbs(walks, frame, own_box)
         drain_runs = [(wk, wk.pop("drain_ends")) for wk in walks if "drain_ends" in wk]
         if walks_raw is not None:               # (the skin's: put on its anchor's ground there)
             import copy

@@ -20,6 +20,7 @@ import dnp
 
 import citylamps
 import designsigns
+import indiascenery
 import poleprofiles
 
 # class: (spacing m along one side, both sides staggered: a lamp every half that along the road). Measured (the user,
@@ -858,6 +859,7 @@ COLLISION_BOXES = {
 COLLISION_BOXES.update(citylamps.COLLISION_BOXES)
 COLLISION_BOXES.update(poleprofiles.COLLISION_BOXES)     # (the regional poles: every group a pole style names)
 COLLISION_BOXES.update(designsigns.BOXES)
+COLLISION_BOXES.update(indiascenery.COLLISION_BOXES)     # (India's kilometre stones)
 ROAD_PROP_GAP_M = 0.15
 
 
@@ -1513,6 +1515,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                     rows.append(lamp)
         if len(run) > 1 and wires is not None:
             wires.extend(_own_spans(run, box, bands, rows))
+    # India's kilometre stones along the rural highways, clear of the props above (indiascenery.stones)
+    rows.extend(indiascenery.stones(roads, box, pole_frame, clearance, rows))
     # Poles were checked before joining their wire runs; signs before selecting their relocated spot.
     rows = [r for r in rows if r[0] in (G_POLE, G_SIGNAL, G_SIGNAL_LEFT, G_STOP, G_YIELD) or clearance.clear(r)]
     if poleprofiles.kit_enabled(pole_profile):
@@ -1535,7 +1539,6 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     # (the tile's own, at their mapped points: not moved off the clearance like a guessed one)
     rows += [list(r) for r in mapped_lamps if _owns(box, r[1], r[2])]
     rows = citylamps.localize(rows, poleprofiles.lamp_country_selector(pole_profile, pole_frame))
-    import indiascenery
     rows = indiascenery.furniture_rows(rows, pole_frame)      # (India's STOP octagon, whatever the regional mode)
     lenses = lamp_lenses(rows)
     rows = [r[:8] if len(r) == 9 else r for r in rows]     # (a mapped lamp's colour: its lens's, not the row's)

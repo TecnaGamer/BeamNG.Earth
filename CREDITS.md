@@ -301,6 +301,11 @@ weather). The pause-menu integration follows the pattern of the TAA Standalone m
 - Compound-wall panels: original procedural meshes (`tools/build_india_walls.py`, `server/indiascenery.py`),
   textured with the French houses' procedural masonry (`tools/build_french_houses.py`). Dimensions follow the common
   PWD / CPWD boundary-wall practice (a 230 mm brick wall on a 300 mm plinth, piers, 1.8 m); nothing redistributed.
+- Kilometre stones, the RCC bus shelter and the black-and-yellow kerb texture: original procedural meshes and an
+  original generated texture (`tools/build_india_props.py`), the stones and shelter textured with the same tinted
+  masonry. The stone follows IRC:8 (a 1 m stone with a semicircular top, yellow for National and green for State
+  Highways), the kerb bands IRC practice for medians and junctions, the shelter the common municipal RCC type;
+  estimates, not surveyed; nothing redistributed.
 
 ## State welcome and recreation boards (wyo-backroads, PRs #1117 / #1118)
 
