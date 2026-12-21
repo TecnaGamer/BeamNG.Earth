@@ -4,8 +4,9 @@ The tree shapes under `mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEar
 are derived from the Sketchfab models below, all licensed
 [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). Each was **reduced for the game**
 (`tools/blender_india_trees.py`, `tools/build_india_trees.py`): trunk and branches decimated to three detail levels,
-leaves kept as alpha-tested cards, the textures repacked into one bark and one leaf atlas (bark 1024 px at most,
-leaves 2048 px at most) and converted to DDS. The models were not otherwise recoloured or redrawn.
+leaves kept as alpha-tested cards, the textures repacked into one bark and one leaf atlas (bark up to 512 px a side,
+leaves up to 1024 px a side; some atlases are smaller or not square, down to 256 x 512) and converted to DDS. The
+models were not otherwise recoloured or redrawn.
 
 | Shape | Species | Model | Author | Source |
 |---|---|---|---|---|
