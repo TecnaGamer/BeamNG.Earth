@@ -85,6 +85,15 @@ class ValhallaTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 routing.decode_polyline(bad)
 
+    def test_outage_after_no_route_clears_avoidance_note(self):
+        net = FakeNet([{"error_code": 442}, netfetch.FetchError("offline"), OSRM])
+        result = routing.plan(42.36, -71.06, 42.365, -71.05, net, -10, avoid_highways=True)
+        self.assertIsNone(result["avoided"])
+        self.assertEqual(len(net.urls), 3)
+        self.assertIn("%22heading%22%3A350", net.urls[0])
+        self.assertNotIn("heading", net.urls[1])
+        self.assertTrue(net.urls[2].endswith("&bearings=350,60;"))
+
     def test_plan_order(self):
         net = FakeNet([TRIP])
         self.assertIs(routing.plan(42.36, -71.06, 42.365, -71.05, net, 90, avoid_highways=True)["avoided"], True)
