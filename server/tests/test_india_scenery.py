@@ -303,6 +303,36 @@ class InferredWallTest(unittest.TestCase):
             self.yard_rows(ring, house)
         self.assertEqual(st, {"front": 0, "walled": True})
 
+    def test_a_yard_tree_the_wall_leaves_on_the_street_is_taken_out(self):
+        ring = rectangle(4., 12., 17., 23.)[:-1]
+        near, far = ["deciduous", 9., 6.5, 0., 0., 1., 3., .5], ["deciduous", 9., 9., 0., 0., 1., 3., .5]
+        walk = {"pts": np.array([[-10., 5., 0.], [35., 5., 0.]]), "side": 1, "caps": (True, True), "ramps": [], "w": 3.}
+        for yard in ({"yard": 8.}, {}):                     # (trees without a lawn: a yard on a slope)
+            for walks, out in (([], ()), ([walk], (near,))):    # (the wall 1.2 m behind the kerb / behind a 3 m footway)
+                house, st = self.yard_house()
+                del st["yard"]
+                st.update(yard, trees=(near, far))
+                self.assertTrue(self.yard_rows(ring, house, walks))
+                self.assertEqual(st.get("trees_out", ()), out)
+                self.assertTrue(st["walled"])
+
+    def test_the_tile_loses_the_trees_the_wall_took(self):
+        import streetfront
+        ring = rectangle(4., 12., 17., 23.)[:-1]
+        near, far = ["deciduous", 9., 6.5, 0., 0., 1., 3., .5], ["deciduous", 9., 9., 0., 0., 1., 3., .5]
+        house, st = self.yard_house(ring=ring, min_h=0., shop=False)
+        panel, other = ["in_wall_plaster", 1., 2., 0., 0., 1., 1.8, 0.], ["deciduous", 90., 9., 0., 0., 1., 3., .5]
+
+        def walls(*args, **kw):
+            st["trees_out"] = (near,)
+            return [panel]
+        md = SimpleNamespace(cell=lambda *a, **k: SimpleNamespace(layers={}))
+        props = [other, near, far, ["wire", [1., 2.], [3., 4.]]]
+        with patch("buildings.drawn_ring", return_value=ring), patch.object(fences, "inferred_rows", walls):
+            args = (FRAME, 0, 0, md, [], [ring], [(house, 0., 0.)], STREETS, [], [], flat)
+            self.assertEqual(streetfront.india_walls(*args, props=props), [panel])
+        self.assertEqual(props, [other, far, ["wire", [1., 2.], [3., 4.]]])
+
     def test_a_house_with_no_front_panel_is_left_alone(self):
         ring = rectangle(4., 12., 17., 23.)[:-1]
         for patched in ({"ORPHAN_GAP_M": 4.}, {"MIN_FRONT_M": 40.}):    # (every front panel filtered / no plot front)

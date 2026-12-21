@@ -49,9 +49,9 @@ FRONT_DEPTH_MAX_M = 9.     # a house further back than this from its street line
 # than MOUTH_SPREAD_DEG (a corner or bell-mouth), none over ORPHAN_GAP_M from its own house, and a
 # piece cut by either left with fewer than MIN_RUN_PANELS panels loses them (no single stub)
 MOUTH_REACH_M, MOUTH_SPREAD_DEG, ORPHAN_GAP_M, MIN_RUN_PANELS = 4., 30., 10., 2    # (10 >= hypot(FRONT_DEPTH_MAX_M, SIDE_MAX_M): a corner front panel stays joined)
-# the wall's real half thickness (tools/build_india_walls.py: the pier's cap, PIER + .03), the gap left before it and
-# the shortest yard kept
-WALL_HALF_M, YARD_GAP_M, YARD_MIN_M = .20, .05, 1.
+# the wall's real half thickness (tools/build_india_walls.py: the pier's cap, PIER + .03), the gap left before it,
+# the shortest yard kept and the room a yard's tree has behind that wall
+WALL_HALF_M, YARD_GAP_M, YARD_MIN_M, YARD_TREE_M = .20, .05, 1., 1.
 MAX_MAPPED_H = 2.6          # m: a mapped wall taller than this is a compound of another kind, left to the stock pass
 
 
