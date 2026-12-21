@@ -9467,13 +9467,7 @@ def route_profile_smooth(z):
     bridge, a dip or bump of one or two samples where the road crosses a valley or an embankment, drew spikes: the
     user, 2026-10-27, "way to spikey even for a short drive"), then a running mean of 3. Pure."""
     z = np.asarray(z, np.float64)
-    n = len(z)
-    if n < 5:
-        return z
-    p = np.r_[z[:1], z[:1], z, z[-1:], z[-1:]]
-    med = np.median(np.stack([p[k:k + n] for k in range(5)]), axis=0)
-    q = np.r_[med[:1], med, med[-1:]]
-    return (q[:-2] + q[1:-1] + q[2:]) / 3.0
+    return z if len(z) < 5 else fast._ef.route_profile_smooth(z)
 
 
 def same_route_dest(dest, msg):

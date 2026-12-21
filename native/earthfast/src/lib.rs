@@ -32,6 +32,7 @@ mod deckreach;
 mod demsample;
 mod demtiles;
 mod follow;
+mod routegeometry;
 mod terrainready;
 mod provisional;
 mod dembias;
@@ -6861,6 +6862,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(smooth_profile, m)?)?;
     m.add_function(wrap_pyfunction!(chain_extensions, m)?)?;
     m.add_function(wrap_pyfunction!(route_samples, m)?)?;
+    routegeometry::register(m)?;
     m.add_function(wrap_pyfunction!(node_parts, m)?)?;
     m.add_function(wrap_pyfunction!(median_profile, m)?)?;
     m.add_function(wrap_pyfunction!(seg_dist_min, m)?)?;

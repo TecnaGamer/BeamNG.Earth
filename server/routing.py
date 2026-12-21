@@ -10,8 +10,7 @@ which draws it on the map and steers the stock route arrows along it on its loca
 import json
 import math
 import urllib.parse
-import dmath
-import dnp
+import fast
 
 import netfetch
 
@@ -50,95 +49,20 @@ def url(lat0, lon0, lat1, lon1, bearing=None, via=()):
     return u
 
 
-def _xy(lat, lon, lat_ref):
-    m = 111320.0
-    return lon * m * dmath.cos(math.radians(lat_ref)), lat * m
-
-
-def _unwrap(points):
-    """A continuous longitude along the route: crossing +/-180 takes the short way, not through Greenwich."""
-    out = []
-    offset = 0.0
-    previous = points[0][1]
-    for lat, lon in points:
-        delta = lon + offset - previous
-        if delta > 180.0:
-            offset -= 360.0
-        elif delta < -180.0:
-            offset += 360.0
-        previous = lon + offset
-        out.append((lat, previous))
-    return out
+fast.require(703, "route geometry")
+_geo = fast._ef
+if getattr(_geo, "ROUTE_GEOMETRY_ABI", None) != 1:
+    raise fast.NativeMissing(f"route geometry needs ROUTE_GEOMETRY_ABI 1: {fast.REBUILD}")
 
 
 def simplify(points, tol_m=SIMPLIFY_M):
-    """points [(lat, lon)] with the vertices closer than tol_m to their neighbours' line dropped (Ramer-Douglas-
-    Peucker, iterative). Pure."""
-    n = len(points)
-    if n < 3:
-        return list(points)
-    lat_ref = points[0][0]
-    xy = [_xy(la, lo, lat_ref) for la, lo in _unwrap(points)]
-    keep = [False] * n
-    keep[0] = keep[-1] = True
-    stack = [(0, n - 1)]
-    while stack:
-        a, b = stack.pop()
-        ax, ay = xy[a]
-        bx, by = xy[b]
-        dx, dy = bx - ax, by - ay
-        L2 = dx * dx + dy * dy
-        best, bi = -1.0, -1
-        for i in range(a + 1, b):
-            px, py = xy[i]
-            if L2 > 0:
-                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
-                qx, qy = ax + t * dx, ay + t * dy
-            else:
-                qx, qy = ax, ay
-            d = dnp.sq(px - qx) + dnp.sq(py - qy)
-            if d > best:
-                best, bi = d, i
-        if bi > 0 and best > tol_m * tol_m:
-            keep[bi] = True
-            stack += [(a, bi), (bi, b)]
-    return [p for p, k in zip(points, keep) if k]
+    """Select original vertices with iterative Ramer-Douglas-Peucker on a continuous longitude."""
+    return _geo.route_simplify(points, tol_m)
 
 
 def resample(points, max_points=120, min_step_m=50.0):
-    """points [(lat, lon)] (the route, however sparse its vertices are) at even distance steps, for an elevation
-    profile: [(lat, lon, dist_m)], the first at 0 and the last at the route's whole length, at most max_points,
-    step >= min_step_m. simplify() only keeps vertices at bends, so a long straight climb would else be two points
-    and no profile at all (dem.sample wants points spread along it instead). Pure."""
-    n = len(points)
-    if n == 0:
-        return []
-    if n == 1:
-        return [(points[0][0], points[0][1], 0.0)]
-    lat_ref = points[0][0]
-    continuous = _unwrap(points)
-    xy = [_xy(la, lo, lat_ref) for la, lo in continuous]
-    seg = [math.hypot(xy[i + 1][0] - xy[i][0], xy[i + 1][1] - xy[i][1]) for i in range(n - 1)]
-    total = sum(seg)
-    if total <= 0:
-        return [(points[0][0], points[0][1], 0.0)]
-    step = max(min_step_m, total / max(1, max_points - 1))
-    out = []
-    i, done, s = 0, 0.0, 0.0
-    while s <= total:
-        while i < n - 2 and done + seg[i] < s:
-            done += seg[i]
-            i += 1
-        f = max(0.0, min(1.0, (s - done) / seg[i])) if seg[i] > 0 else 0.0
-        la = points[i][0] + f * (points[i + 1][0] - points[i][0])
-        lo = continuous[i][1] + f * (continuous[i + 1][1] - continuous[i][1])
-        if not -180.0 <= lo <= 180.0:
-            lo = (lo + 180.0) % 360.0 - 180.0
-        out.append((la, lo, s))
-        s += step
-    if out[-1][2] < total - 1e-6:
-        out.append((points[-1][0], points[-1][1], total))
-    return out
+    """Equally spaced elevation samples (lat, lon, distance in metres), including the last point."""
+    return _geo.route_profile_samples(points, max_points, min_step_m)
 
 
 def _nonnegative(value, default=0.0):
@@ -231,8 +155,8 @@ def valhalla_url(lat0, lon0, lat1, lon1, heading=None):
     return VALHALLA_URL + urllib.parse.quote(json.dumps(q, separators=(",", ":")))
 
 
-SHAPE_MAX_CHARS = 2_000_000     # an encoded shape longer than this is refused (~200k points, a 4,000 km drive's)
-SHAPE_MAX_SHIFT = 30            # 7 groups of 5 bits: more is no coordinate (an endless varint)
+SHAPE_MAX_CHARS = _geo.ROUTE_SHAPE_MAX_CHARS     # an encoded shape longer than this is refused (~200k points, a 4,000 km drive's)
+SHAPE_MAX_SHIFT = _geo.ROUTE_SHAPE_MAX_SHIFT            # 7 groups of 5 bits: more is no coordinate (an endless varint)
 
 
 class ValhallaUnavailable(Exception):
@@ -244,31 +168,7 @@ def decode_polyline(s, precision=6):
     character outside the encoding's range or an overlong number, or leaves the lat / lon ranges."""
     if not isinstance(s, str) or len(s) > SHAPE_MAX_CHARS:
         raise ValueError("bad shape")
-    scale = {5: 1e5, 6: 1e6}.get(precision)     # (exact powers of ten: no C library pow, test_determinism)
-    if scale is None:
-        raise ValueError("bad precision")
-    pts, i, lat, lon = [], 0, 0, 0
-    while i < len(s):
-        for axis in (0, 1):
-            shift = v = 0
-            while True:
-                if i >= len(s) or shift > SHAPE_MAX_SHIFT:
-                    raise ValueError("bad shape")
-                b = ord(s[i]) - 63
-                if not 0 <= b < 64:
-                    raise ValueError("bad shape")
-                i += 1
-                v |= (b & 0x1F) << shift
-                shift += 5
-                if b < 0x20:
-                    break
-            d = ~(v >> 1) if v & 1 else v >> 1
-            lat, lon = (lat + d, lon) if axis == 0 else (lat, lon + d)
-        la, lo = lat / scale, lon / scale
-        if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
-            raise ValueError("bad shape")
-        pts.append((la, lo))
-    return pts
+    return _geo.route_decode(s, {5: 5, 6: 6}.get(precision, 0))
 
 
 def parse_valhalla(data):

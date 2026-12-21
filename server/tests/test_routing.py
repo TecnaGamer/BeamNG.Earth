@@ -154,6 +154,14 @@ class RoutingTest(unittest.TestCase):
         for a, b in zip(r, r[1:]):
             self.assertGreater(b[2], a[2])
 
+    def test_thinning_keeps_point_objects_and_repeated_endpoints(self):
+        points = [[0., 179.], [0., 179.], [0., -180.], [0., -179.]]
+        first, last = routing.simplify(points)
+        self.assertIs(first, points[0])
+        self.assertIs(last, points[-1])
+        samples = routing.resample(points, max_points=5)
+        self.assertEqual([abs(lon) for _, lon, _ in samples], [179., 179.5, 180., 179.5, 179.])
+
     def test_resample_short_line_one_point(self):
         self.assertEqual(routing.resample([(39.0, -76.0)]), [(39.0, -76.0, 0.0)])
         self.assertEqual(routing.resample([]), [])
