@@ -290,32 +290,43 @@ class _Writer:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.written = 0            # bytes since the last prune
-        self.pruning = False
-        self.stats = {"chunksWritten": 0, "blocksWritten": 0, "bytesWritten": 0}
+        self._native = None
 
-    def write(self, cache_dir, chunk_keys, u, block):
-        d = folder(cache_dir)
-        if not os.path.isdir(cache_dir):       # (the cache folder removed under us: nothing made again)
-            return False
-        n = files = 0
-        if chunk_keys:
-            files, n = fast._ef.blockstore_put_heights(d, chunk_keys, u, HEIGHTS_LEVEL)
-        b = 0
-        if block is not None:
-            key, size, idx, holes, meta = block
-            b = fast._ef.blockstore_put_block(d, key, size, idx, holes, meta, BLOCK_LEVEL)
-        lim = max_mb() * 1e6
+    def _state(self):
+        # Create on first use. Importing with the block cache off still works.
         with self.lock:
-            self.stats["chunksWritten"] += files
-            self.stats["blocksWritten"] += int(b > 0)
-            self.stats["bytesWritten"] += n + b
-            self.written += n + b
-            prune_now = self.written > lim / 10 and not self.pruning
-            if prune_now:
-                self.written, self.pruning = 0, True
+            if self._native is None:
+                fast.require(703, "terrain block writer")
+                if getattr(fast._ef, "BLOCK_WRITER_ABI", None) != 1:
+                    raise fast.NativeMissing(f"block writer needs BLOCK_WRITER_ABI 1: {fast.REBUILD}")
+                self._native = fast._ef.BlockWriter()
+            return self._native
+
+    @property
+    def written(self):
+        return self._state().snapshot()[3]
+
+    @property
+    def pruning(self):
+        return self._state().snapshot()[4]
+
+    @property
+    def stats(self):
+        chunks, blocks, n, _, _ = self._state().snapshot()
+        return {"chunksWritten": chunks, "blocksWritten": blocks, "bytesWritten": n}
+
+    def write(self, cache_dir, chunk_keys, u, block, ter_hole=None):
+        d = folder(cache_dir)
+        result = self._state().write(d, chunk_keys, u, block, HEIGHTS_LEVEL, BLOCK_LEVEL, ter_hole, max_mb)
+        if result is None:
+            return False
+        prune_now, lim = result
         if prune_now:
-            threading.Thread(target=self._prune, args=(d, lim), daemon=True, name="block-cache-prune").start()
+            try:
+                threading.Thread(target=self._prune, args=(d, lim), daemon=True, name="block-cache-prune").start()
+            except Exception:
+                self._state().pruned()
+                raise
         return True
 
     def _prune(self, d, lim):
@@ -326,7 +337,7 @@ class _Writer:
         except Exception as e:
             log.warning("block cache: not cut back: %s: %s", type(e).__name__, e)
         finally:
-            self.pruning = False
+            self._state().pruned()
 
 
 _writer = _Writer()
@@ -582,21 +593,16 @@ class Build:
                 self.chunks.mark_dirty([k for k, _ in computed])
             log.debug("block cache: block (%s, %s) not kept: %s", self.cx, self.cy, why)
             return False
-        holes = None
-        if idx_ter is not None:
-            h = idx_ter == heightmap.TER_HOLE
-            if idx_pre is not None:
-                h &= idx_pre != heightmap.TER_HOLE
-            holes = h if h.any() else None
         meta = {"surface": idx_pre is not None, "surfaceComplete": info.get("surfaceComplete"),
                 "roadsComplete": info.get("roadsComplete")}
         block = (self.block_key, int(self.size),
                  None if idx_pre is None else np.ascontiguousarray(idx_pre, np.uint8),
-                 None if holes is None else np.ascontiguousarray(holes), json.dumps(meta, sort_keys=True).encode())
+                 None if idx_ter is None else np.ascontiguousarray(idx_ter, np.uint8),
+                 json.dumps(meta, sort_keys=True).encode())
         keys = [self.chunk_keys[k] for k, _ in computed]
-        u = (np.ascontiguousarray(np.stack([c for _, c in computed]), np.float64) if computed
-             else np.zeros((0, heightmap.CHUNK, heightmap.CHUNK)))
-        kept = _writer.write(self.cache_dir, keys, u, block)
+        # blockgrid already took private snapshots. Borrow them until all writes finish.
+        snapshots = [np.asarray(c, np.float64) for _, c in computed]
+        kept = _writer.write(self.cache_dir, keys, snapshots, block, heightmap.TER_HOLE)
         if kept:
             self.note_latest()
         return kept
@@ -647,5 +653,4 @@ def begin(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chun
 
 
 def stats():
-    with _writer.lock:
-        return dict(_writer.stats)
+    return _writer.stats

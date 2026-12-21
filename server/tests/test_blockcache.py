@@ -392,6 +392,40 @@ class BlockCacheTest(unittest.TestCase):
         s2.bus_pads = False
         self.assertEqual(s.pad_digest(*box, bus_only=True), s2.pad_digest(*box, bus_only=True))
 
+    def test_writer_uses_individual_snapshots_and_matches_stacked_codec(self):
+        keys = [bytes([k]) * 32 for k in (1, 2, 3)]
+        n = 17
+        chunks = np.arange(3 * n * n, dtype=np.float64).reshape(3, n, n)
+        snapshots = [chunks[0], chunks[1].T, chunks[2, ::-1]]
+        pre = np.zeros((n, n), np.uint8)
+        pre[0, 0] = heightmap.TER_HOLE
+        post = pre.copy()
+        post[0, 7] = post[0, 8] = post[-1, -1] = heightmap.TER_HOLE
+        key, meta = b"d" * 32, b'{"surface": true}'
+        reference = self.out("reference")
+        _, hbytes = fast._ef.blockstore_put_heights(reference, keys, np.stack(snapshots), blockcache.HEIGHTS_LEVEL)
+        holes = (post == heightmap.TER_HOLE) & (pre != heightmap.TER_HOLE)
+        bbytes = fast._ef.blockstore_put_block(reference, key, n, pre, holes, meta, blockcache.BLOCK_LEVEL)
+        writer = blockcache._Writer()
+        with mock.patch.object(blockcache, "max_mb", return_value=2000.0):
+            for _ in range(2):
+                self.assertTrue(writer.write(self.cache, keys, snapshots, (key, n, pre, post, meta), heightmap.TER_HOLE))
+        self.assertEqual(writer.stats, {"chunksWritten": 3, "blocksWritten": 1, "bytesWritten": hbytes + bbytes})
+        for k, ext in [(k, ".h") for k in keys] + [(key, ".b")]:
+            path = os.path.join(k.hex()[:2], k.hex() + ext)
+            with open(os.path.join(reference, path), "rb") as wanted, \
+                    open(os.path.join(blockcache.folder(self.cache), path), "rb") as got:
+                self.assertEqual(got.read(), wanted.read())
+
+    def test_prune_start_failure_releases_admission(self):
+        writer = blockcache._Writer()
+        with mock.patch.object(blockcache, "max_mb", return_value=0.0), \
+                mock.patch.object(blockcache.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = RuntimeError("thread unavailable")
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                writer.write(self.cache, [], None, (b"f" * 32, 1, None, None, b"{}"))
+        self.assertFalse(writer.pruning)
+
     def test_removed_cache_folder_not_made_again(self):
         """A build whose cache folder was removed meanwhile (a test's, a cleared cache) writes nothing there."""
         gone = os.path.join(self.tmp, "gone")
