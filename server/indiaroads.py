@@ -17,6 +17,13 @@ codes draw instead of the European and US measurements the general rules fall ba
   roads._measured_widths: a walled street's own carriageway, measured) replace it where a street is walled, and
   roads._wall_capped only narrows it. The European street pass (europewalks, BNE_EU_ROAD_DETAILS) runs only in
   europewalks.country_for's countries, never in India.
+- Walled streets (measured_width, cap_floor): roadwidth.py measures a street lined by buildings on both sides
+  and splits the wall-to-wall width into a carriageway and two WALK_SHARE footpaths; in India a gali or colony road
+  without a footpath (sides == ()) is paved wall to wall but for the drain and threshold strip along each wall, so
+  its carriageway is the wall-to-wall width less WALL_MARGIN_M a side (IRC:86-2018 has no footpath on an access
+  street; the strip is an estimate from the code). roads._wall_capped (the nearer wall's room where only one side is
+  built) may take such a street down to a single lane (CAP_FLOOR_M, IRC:86's 3.0-3.5 m access street) instead of
+  the two-lane floor other countries keep.
 - Footpaths: a raised footpath only along the main streets. Residential, unclassified and living streets and
   service ways the map says nothing about (no OpenStreetMap sidewalk tag) get none: the carriageway meets the
   plots' walls and gates at grade (NO_WALK_CLASSES). Where a footpath is drawn it is WALK_M wide: IRC:103-2022
@@ -33,7 +40,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_ROADS", "on").lower() not in ("off", "0", "false")
-VERSION = "in-roads-v2"
+VERSION = "in-roads-v3"
 # (lat0, lon0, lat1, lon1): India and its waters; the country test (countrybounds) decides inside it
 BOX = (6.0, 68.0, 37.5, 97.5)
 RURAL_WIDTH = {"trunk": 7.0, "primary": 7.0, "secondary": 7.0, "tertiary": 5.5, "unclassified": 3.75,
@@ -42,6 +49,8 @@ RURAL_WIDTH = {"trunk": 7.0, "primary": 7.0, "secondary": 7.0, "tertiary": 5.5, 
 # from the code: a one-way street one lane and room to pass a parked two-wheeler (4.5 m), a living street (a lane, a
 # shared surface) 4.5 m two-way and 4.0 m one-way. Service ways keep the stock 4.0 / 3.5 m (roads.STYLE).
 URBAN_WIDTH = {"residential": (5.5, 4.5), "unclassified": (5.5, 4.5), "living_street": (4.5, 4.0)}
+WALL_MARGIN_M = 0.5         # m of drain / threshold strip along each wall of a footpath-less walled street
+CAP_FLOOR_M = 3.0           # m a footpath-less Indian street keeps at least under roads._wall_capped (one lane)
 NO_WALK_CLASSES = frozenset({"residential", "unclassified", "living_street", "service"})
 WALK_M = 1.8
 DEFAULT_WALK_M = 2.5        # roads.SIDEWALK["w"]: the width a spec has when nothing measured it
@@ -100,3 +109,21 @@ def adjust_specs(feats, specs):
             sp = sp._replace(width=w)
         out[i] = sp
     return out
+
+
+def measured_width(feats, i, sp, m):
+    """(carriageway m, footpath m) feature i's spec sp takes from roadwidth's measurement m = (carriageway, footpath)
+    of the street between its walls: the wall-to-wall width less WALL_MARGIN_M a side where an Indian street has no
+    footpath (sides == ()), else m (module docstring). m when the flag is off."""
+    if not ON or sp.sides != () or not indian_feature(feats, i):
+        return m
+    row = m[0] + 2.0 * m[1]                 # (roadwidth.split: carriageway + both footpaths = wall to wall)
+    return (max(m[0], row - 2.0 * WALL_MARGIN_M), m[1])
+
+
+def cap_floor(feats, i, sp):
+    """The least carriageway (m) roads._wall_capped leaves feature i's spec sp, or None for the stock floors: CAP_FLOOR_M
+    on an Indian street without a footpath (its nearer wall's room is a one-lane gali's), else None."""
+    if not ON or sp.sides != () or sp.lanes or sp.cls not in URBAN_WIDTH or not indian_feature(feats, i):
+        return None
+    return CAP_FLOOR_M
