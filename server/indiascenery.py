@@ -32,7 +32,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
-VERSION = "in-scenery-v5"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed
+VERSION = "in-scenery-v6"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed; 6: no street wall for a house more than FRONT_DEPTH_MAX_M behind it
 BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
 
 # style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
@@ -43,6 +43,8 @@ GATE_HALF_M = 1.5           # m each side of the entry: a 3 m gate, a car's widt
 # far past the house at most when no neighbour bounds it, its depth to the house's rear at most this, a front shorter
 # than this not walled (two panels), and this share of the plots left open
 FRONT_SETBACK_M, SIDE_MAX_M, PLOT_DEPTH_MAX_M, MIN_FRONT_M, PLOT_SKIP = 1.2, 4., 25., 4.4, .03
+FRONT_DEPTH_MAX_M = 9.     # a house further back than this from its street line stands in an open yard or lot: no plot walls
+                           # (at 25 m, U-shaped walls stood in open ground at Shahjahanpur's old town)
 MAX_MAPPED_H = 2.6          # m: a mapped wall taller than this is a compound of another kind, left to the stock pass
 
 
