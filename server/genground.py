@@ -478,6 +478,12 @@ def base_kinds(classes, lat, lon):
         sub = base[urban]
         sub[surfacemod.lawns(lat[urban], lon[urban])] = LAWN
         base[urban] = sub
+        import spainhouses      # (Spain's towns paved: surface.spain_paving's samples, the same lawns)
+        if spainhouses.ON:
+            es = np.zeros(urban.shape, bool)
+            es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+            if es.any():
+                base[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(CONCRETE))
     return base
 
 
@@ -1504,6 +1510,27 @@ def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
     return kind, region, canopy, bool(complete) and not missing, poly, dirs, phases, floor, mode
 
 
+# Spain's paved towns (base_kinds' CONCRETE there): the 10 m photo of a narrow street is its roofs and its shadows, and
+# the pavement drew dark brown between the paving and the walls (Seville's old town, in the game, 2026-12-21). The
+# photo's colour of those texels goes this far toward a pale pavement's before the regions' colours are read from it.
+ES_PAVEMENT_RGB = (176, 172, 164)
+ES_PAVEMENT_MIX = 0.55
+
+
+def spain_pavement(rgb, kind, frame, x0, y0, size):
+    """rgb with Spain's paved texels (CONCRETE, in a square that touches Spain, spainhouses on) toward
+    ES_PAVEMENT_RGB; elsewhere rgb itself."""
+    import spainhouses
+    if not spainhouses.ON or not spainhouses.touches(frame, (x0, y0, x0 + size, y0 + size)):
+        return rgb
+    m = np.asarray(kind) == CONCRETE
+    if not m.any():
+        return rgb
+    out = np.array(rgb, np.float32)
+    out[m] += (np.asarray(ES_PAVEMENT_RGB, np.float32) - out[m]) * ES_PAVEMENT_MIX
+    return np.ascontiguousarray(np.clip(out + .5, 0, 255).astype(np.uint8))
+
+
 def halo_square(x0, y0, size, px):
     """(x0, y0, size, px, h) of the square with HALO_M (whole texels, h of them) round it."""
     t = size / px
@@ -1534,6 +1561,7 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
                             gc, surface)
         _timed("shade", t0)
         complete = complete and not miss
+    rgb = spain_pavement(rgb, kind, frame, x0, y0, size)
     args = (rgb, kind, region, canopy, poly, dirs, phases, float(x0 + t / 2), float(y0 + size - t / 2), float(t), gr,
             gc)
     if canopy_out is not None and (mode == 1 or (mode == 2 and floor is not None)) \

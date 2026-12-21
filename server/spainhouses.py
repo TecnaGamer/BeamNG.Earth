@@ -19,6 +19,8 @@ import math
 import os
 from pathlib import Path
 
+import numpy as np
+
 import countrybounds
 import dmath
 import francehouses
@@ -137,6 +139,46 @@ def style(lat, lon, altitude=None):
         return None
     name = zone(lat, lon, altitude)
     return _style(name) if name else None
+
+
+# Built-up land in Spain (WorldCover 50): its towns are paved from wall to wall, the pavements, the squares, the yards
+# and the block interiors; surface.LAWN_SHARE_* (mown yards, from US street photos) drew Barcelona's Passeig de Gracia
+# and the Eixample's corners as sandy lawn with grass tufts (in the game, 2026-12-21). Gardens and parks are mapped
+# (land use, their own lawns); the share left as lawn here is the unmapped verge and the odd garden.
+URBAN_LAWN_SHARE = 0.12
+URBAN_GRID_DEG = 0.002          # the provinces' outlines are on a ~200 m grid: a point's own lookup on this one
+
+
+def in_spain(lat, lon):
+    """Bool array: the points (arrays of the same shape) in Spain, by its provinces (province()); all False when this
+    is off or no point is in the boxes. Looked up once per URBAN_GRID_DEG square."""
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    out = np.zeros(lat.shape, bool)
+    if not ON or not lat.size:
+        return out
+    box = np.zeros(lat.shape, bool)
+    for lo0, la0, lo1, la1 in BOXES:
+        box |= (lon >= lo0) & (lon <= lo1) & (lat >= la0) & (lat <= la1)
+    if not box.any():
+        return out
+    qa = np.round(lat[box] / URBAN_GRID_DEG).astype(np.int64)
+    qo = np.round(lon[box] / URBAN_GRID_DEG).astype(np.int64)
+    keys, inv = np.unique(qa * 1_000_000 + qo, return_inverse=True)
+    a, o = np.divmod(keys + 500_000, 1_000_000)             # (qo is within +-10 000: the key splits back)
+    o = o - 500_000
+    hit = np.array([province(round(float(x) * URBAN_GRID_DEG, 6), round(float(y) * URBAN_GRID_DEG, 6)) is not None
+                    for x, y in zip(a, o)], bool)
+    out[box] = hit[np.asarray(inv).ravel()]
+    return out
+
+
+def urban_lawns(lat, lon):
+    """Bool array: which of Spain's built-up points are lawn (surface.lawns' patches at URBAN_LAWN_SHARE)."""
+    import fast
+    import surface
+    lat, lon = np.asarray(lat, np.float64).ravel(), np.asarray(lon, np.float64).ravel()
+    fast.require(564, "land-cover lawns")
+    return fast._ef.landcover_lawns(lat, lon, (surface.LAWN_PATCH_M, URBAN_LAWN_SHARE, URBAN_LAWN_SHARE))
 
 
 def touches(frame, box):

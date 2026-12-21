@@ -110,6 +110,7 @@ LAWN_PATCH_M = 30.0
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
 TREE_CLASS = 10             # WorldCover's tree cover
+ROADS_URBAN_CLASS = 50      # WorldCover's built-up land
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
 # pixels give stair-stepped, ruler-straight class borders, which the grass makes visible. Every
@@ -171,6 +172,25 @@ def classify(classes, u, square, lat=None, lon=None):
         bush = (out == FOREST) & nz
         if bush.any():
             out = np.where(bush, np.uint8(BUSH), out)
+    return spain_paving(out, classes, lat, lon)
+
+
+def spain_paving(out, classes, lat, lon):
+    """Spain's built-up land (spainhouses.in_spain, BNE_ES_HOUSES on) paved, a few lawns left
+    (spainhouses.URBAN_LAWN_SHARE): its lawn and dirt samples, not the rock, sand or snow classify gave them. Elsewhere,
+    or off, out as it is."""
+    import spainhouses
+    if not spainhouses.ON or lat is None or lon is None:
+        return out
+    urban = (classes == ROADS_URBAN_CLASS) & np.isin(out, (DIRT, LAWN))
+    if not urban.any():
+        return out
+    es = np.zeros(urban.shape, bool)
+    es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+    if not es.any():
+        return out
+    out = np.array(out, np.uint8, copy=True)
+    out[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(PAVERS))
     return out
 
 

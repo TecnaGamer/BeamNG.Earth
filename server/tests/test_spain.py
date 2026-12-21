@@ -199,6 +199,60 @@ def circle(x, y, r, n=16):
     return [(x + r * np.cos(t), y + r * np.sin(t)) for t in a[:-1]] + [(x + r, y)]
 
 
+class GroundTest(On):
+    """Spain's built-up land paved (surface.spain_paving, genground.base_kinds): there only, and only on."""
+
+    def grid(self, lat, lon, n=64):
+        la, lo = np.meshgrid(np.linspace(lat, lat + .002, n), np.linspace(lon, lon + .0025, n), indexing="ij")
+        return np.full(la.shape, 50, np.uint8), la, lo
+
+    def test_only_in_spain(self):
+        for lat, lon, inside in ((41.3918, 2.1658, True), (40.42, -3.70, True), (28.10, -15.41, True),
+                                 (42.70, 2.90, False), (38.71, -9.14, False), (36.14, -5.35, False),
+                                 (42.51, 1.52, False), (48.85, 2.35, False), (40.71, -74.0, False)):
+            self.assertEqual(bool(es.in_spain(np.array([lat]), np.array([lon]))[0]), inside, (lat, lon))
+
+    def test_built_up_land_is_paved(self):
+        import genground
+        import surface
+        cls, la, lo = self.grid(41.3918, 2.1658)
+        out = surface.classify(cls, np.zeros(cls.shape), 1.0, la, lo)
+        self.assertEqual(set(np.unique(out).tolist()), {surface.LAWN, surface.PAVERS})
+        self.assertGreater((out == surface.PAVERS).mean(), .7)
+        kinds = genground.base_kinds(cls, la, lo)
+        self.assertTrue(np.array_equal(kinds == genground.LAWN, out == surface.LAWN))     # (the same patches)
+        self.assertTrue(((kinds == genground.CONCRETE) | (kinds == genground.LAWN)).all())
+
+    def test_other_classes_and_places_unchanged(self):
+        import genground
+        import surface
+        for lat, lon in ((41.3918, 2.1658), (48.85, 2.35)):
+            cls, la, lo = self.grid(lat, lon)
+            cls[: cls.shape[0] // 2] = 10
+            with patch.object(es, "ON", False):
+                off = surface.classify(cls, np.zeros(cls.shape), 1.0, la, lo)
+                off_k = genground.base_kinds(cls, la, lo)
+            on = surface.classify(cls, np.zeros(cls.shape), 1.0, la, lo)
+            on_k = genground.base_kinds(cls, la, lo)
+            self.assertTrue(np.array_equal(on[cls == 10], off[cls == 10]))
+            self.assertTrue(np.array_equal(on_k[cls == 10], off_k[cls == 10]))
+            if lat > 45:                                    # (Paris: nothing changes)
+                self.assertTrue(np.array_equal(on, off) and np.array_equal(on_k, off_k))
+
+
+    def test_paved_texels_lightened_in_spain_only(self):
+        import genground
+        rgb = np.full((8, 8, 3), 60, np.uint8)
+        kind = np.full((8, 8), genground.CONCRETE, np.uint8)
+        kind[:4] = genground.TREE
+        seville = genground.spain_pavement(rgb, kind, geodesy.EnuFrame(37.39, -5.993), -100., -100., 200.)
+        self.assertTrue((seville[4:] > 110).all() and (seville[:4] == 60).all())
+        for lat, lon in ((48.85, 2.35), (38.71, -9.14)):
+            self.assertIs(genground.spain_pavement(rgb, kind, geodesy.EnuFrame(lat, lon), -100., -100., 200.), rgb)
+        with patch.object(es, "ON", False):
+            self.assertIs(genground.spain_pavement(rgb, kind, geodesy.EnuFrame(37.39, -5.993), -100., -100., 200.), rgb)
+
+
 class TraditionalTest(On):
     LAT, LON = 39.4500, -3.6100
 
