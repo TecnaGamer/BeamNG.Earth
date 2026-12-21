@@ -548,6 +548,8 @@ def child(a):
     initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None,
                 True)
     (bw.init_late if a.retry else bw.init)(*initargs)      # (a retry: a process of the late pool, its own run)
+    if bw._s.md is not None:        # (the weekly builds decided before the first read, as earthd does: a cold cache's first
+        bw._s.md.freeze_manifests()()   # reads otherwise find them undecided at the seams: stand-ins, short plans; tq572)
     frame = geodesy.EnuFrame(place["lat"], place["lon"])
     h = float(place["plan_half_m"])
     la, lo, _ = frame.enu_to_geodetic(np.array([-h, h]), np.array([-h, h]), 0.0)

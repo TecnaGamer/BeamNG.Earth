@@ -1411,5 +1411,16 @@ class DepmapTest(Base):
                 depmap.report(self._srv(**kw))
 
 
+class FreezeAfterInitTest(unittest.TestCase):
+    def test_child_freezes_the_weekly_builds_right_after_init(self):
+        """tq572: a build's weekly datasets are decided before its first read (as earthd), else a cold cache's first
+        reads find them undecided: stand-in ring cells (mapdata rule G), short plans."""
+        src = (ROOT / "tools" / "portcheck" / "build.py").read_text()
+        i = src.index("(bw.init_late if a.retry else bw.init)(*initargs)")
+        j = src.index("freeze_manifests()()", i)
+        self.assertLess(j - i, 600)
+        self.assertNotIn("frame = geodesy.EnuFrame", src[i:j])
+
+
 if __name__ == "__main__":
     unittest.main()
