@@ -153,6 +153,7 @@ mod dejunction;
 mod streetlabels;
 mod host;
 mod perfclean;
+mod privacyregion;
 mod membudget;
 mod mdhtml;
 mod reportpack;
@@ -7048,6 +7049,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(s3_dualstack_url, m)?)?;
     m.add_function(wrap_pyfunction!(carriageways::carriageway_profiles, m)?)?;
     m.add_function(wrap_pyfunction!(mdhtml::md_html, m)?)?;
+    m.add("PRIVACY_REGION_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(privacyregion::privacy_region, m)?)?;
+    m.add_function(wrap_pyfunction!(privacyregion::privacy_decide, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_clean, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_fingerprint, m)?)?;
