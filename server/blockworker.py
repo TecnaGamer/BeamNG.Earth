@@ -687,22 +687,8 @@ def _warm_next(want, read_only):
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
     blocks of a drive it plans ahead as before) or another process is planning it now
     (the next one instead of waiting for that one: plancache.PlanCache.busy)."""
-    for g, k in want:
-        if g.planned(k):
-            continue
-        sh = getattr(g, "shared", None)
-        has = getattr(sh, "has", None)
-        busy = getattr(sh, "busy", None)
-        if has is None or busy is None:     # (no plan cache of a run: planned here, as before)
-            return g, k
-        try:
-            if has(k):
-                return g, k
-            if not read_only and not busy(k):
-                return g, k
-        except Exception:
-            return g, k
-    return None
+    import v2host
+    return v2host._control().warm_next(want, read_only)
 
 
 def _warm_loop():
