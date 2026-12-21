@@ -1,6 +1,7 @@
 """Indian house models: border gate, per-house decisions, real opaque meshes, LODs, slots and assets."""
 import os
 os.environ.setdefault("BNE_REGIONAL_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "regional"))
+import importlib.util
 import json
 from pathlib import Path
 import pickle
@@ -16,6 +17,7 @@ sys.path[:0] = [str(ROOT / "server"), str(ROOT / "tools"), str(Path(__file__).pa
 import buildings as b
 import cdae
 import countrybounds
+import fast
 import geodesy
 import indiahouses as ih
 import roads
@@ -426,10 +428,10 @@ class FamilyTest(unittest.TestCase):
         src = (ROOT / "server/indiahouses.py").read_text()
         self.assertEqual(src.count('"indo_gangetic"'), 2)           # (its REGIONS key and region_of's return)
 
-    def street(self, gap_to_road, others=(), angle=0., ground=None, near=None):
+    def street(self, gap_to_road, others=(), angle=0., ground=None, near=None, seed="yard"):
         """A 14 x 12 m house whose front wall is gap_to_road m from the road's edge (a 7 m wide road, turned by angle
         degrees about the wall's middle), others: rects of other buildings."""
-        spec = b.plan(rect(x=0, y=0, w=14, d=12), {"class": "house", "seed_id": "yard", "num_floors": 2}, 0, DELHI[0], DELHI[1])
+        spec = b.plan(rect(x=0, y=0, w=14, d=12), {"class": "house", "seed_id": seed, "num_floors": 2}, 0, DELHI[0], DELHI[1])
         spec.in_house["family"] = "plain"
         spec.shop = False
         spec.in_house["shop"] = False
@@ -495,6 +497,201 @@ class FamilyTest(unittest.TestCase):
         self.assertTrue(trees)
         for r in trees:
             self.assertAlmostEqual(r[3], r[2] * .2, 2)
+
+    def yard_mesh(self, spec):
+        """(the mesh, the lawn's vertices, the vertices a gate pillar owns) of the house drawn at ground 0: the lawn is
+        the quad at .03 m, the pillars the boxes with the stone cap's top at 1.68 m."""
+        P = b.build([(spec, 0., 0.)])
+        return P, P[0][np.abs(P[0][:, 2] - .03) < 1e-6], P[0][np.abs(P[0][:, 2] - 1.68) < 1e-6]
+
+    def test_walled_yard_has_no_gate_pillars_and_the_lawn_ends_at_the_clipped_depth(self):
+        spec, _, _ = self.street(9.)
+        st = spec.in_house
+        self.assertEqual(st["yard"], 8.)
+        P1, lawn1, caps1 = self.yard_mesh(spec)
+        self.assertAlmostEqual(float(lawn1[:, 1].min()), -8., 3)
+        self.assertTrue(len(caps1) and np.all(np.abs(caps1[:, 1] + 8.) < .3))      # (the pillars stand at the yard's end)
+        st["walled"] = False
+        np.testing.assert_array_equal(P1[0], self.yard_mesh(spec)[0][0])     # (unwalled: as before, bit for bit)
+        st["walled"], st["yard"] = True, 5.5                    # (indiascenery's wall stands 5.5 m out: the clipped yard)
+        P2, lawn2, caps2 = self.yard_mesh(spec)
+        self.assertEqual(len(caps2), 0)
+        self.assertAlmostEqual(float(lawn2[:, 1].min()), -5.5, 3)
+        self.assertGreater(len(lawn2), 3)
+        have = {tuple(np.round(p, 4)) for p in P1[0]}
+        gone = have - {tuple(np.round(p, 4)) for p in P2[0]}
+        self.assertTrue(gone)
+        self.assertLess(len(P2[0]), len(P1[0]))
+        del st["yard"]                                          # (a yard the wall left under 1 m: none, no lawn at all)
+        self.assertEqual(len(self.yard_mesh(spec)[1]), 0)
+
+    def test_yard_trees_keep_3_m_from_the_roads_edge(self):
+        seen = 0
+        for gap in (6., 6.5, 7., 9., 12., 20.):
+            for seed in range(25):
+                spec, rows, _ = self.street(gap, seed=f"t{seed}")
+                for r in rows:
+                    if r[0] == "deciduous":
+                        seen += 1
+                        self.assertGreaterEqual(r[2], -(gap - ih.TREE_ROAD_M) - 1e-6, (gap, seed, r))
+        self.assertGreater(seen, 100)
+        rows = ih.add_yard(self.street(9.)[0], np.array([0., 0.]), np.array([1., 0.]), np.array([0., -1.]), 14., 3., 8., 0.)
+        self.assertTrue(rows)
+        self.assertEqual(ih.add_yard(self.street(9.)[0], np.array([0., 0.]), np.array([1., 0.]), np.array([0., -1.]), 14., 3.,
+                                     8., 0., gap=3.5), [])      # (a wall 3.5 m from the road: no room for a trunk)
+
+    @unittest.skipUnless(importlib.util.find_spec("indiascenery"), "India scenery (PR #1803) is not merged yet")
+    def test_compound_wall_stands_clear_of_the_lawn_and_takes_the_pillars(self):
+        import fences
+        import indiascenery
+        for gap in (6.5, 8., 9.):
+            spec, _, pts = self.street(gap)
+            st = spec.in_house
+            self.assertEqual(st["yard"], gap - 1.)
+            _, _, caps = self.yard_mesh(spec)
+            self.assertTrue(len(caps))                                   # (no wall yet: the yard has its pillars)
+            line = np.column_stack((pts, np.zeros(len(pts))))
+            streets = [("street", roads.Spec(7., "paved", True, "residential"), line, 7.78)]
+            ring = b.drawn_ring(spec)
+            with patch("furniture._h01", return_value=.3):             # (no plot left open: PLOT_SKIP)
+                walls = fences.indian_rows(geodesy.EnuFrame(*DELHI), [(spec, ring)], [ring], [], streets, [], [], [],
+                                           lambda x, y: np.zeros(len(x)))
+            wall_y = -gap + indiascenery.FRONT_SETBACK_M                  # (the front line's centre; the house faces -y)
+            self.assertTrue([r for r in walls if abs(r[2] - wall_y) < 1e-6], gap)
+            inner = wall_y + indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
+            self.assertTrue(st.get("walled"), gap)
+            P, lawn, caps = self.yard_mesh(spec)
+            self.assertEqual(len(caps), 0, gap)                          # (the wall has its own gate)
+            self.assertGreater(len(lawn), 3)
+            self.assertGreaterEqual(float(lawn[:, 1].min()), inner - 1e-6, gap)
+            path = P[0][np.abs(P[0][:, 2] - .05) < 1e-6]
+            self.assertGreaterEqual(float(path[:, 1].min()), inner - 1e-6, gap)
+
+
+class CutRingTest(unittest.TestCase):
+    """road_clearance cuts a house's outline after plan(): the decisions bound to the old ring follow the new one."""
+    CUT = unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 243, "earthfast 243")
+
+    def row(self, road_y=198.5, h=None, w=12.):
+        """Two houses side by side (the first one's east wall is the party wall) in a tile whose origin is (-200, -200),
+        a 7 m road along y = road_y - 200 (tile-relative road_y) over their front (south) walls."""
+        frame = geodesy.EnuFrame(*DELHI)
+        attrs = {"class": "house", "num_floors": 2, **({} if h is None else {"height": h})}
+        f = fr_tests.features(frame, "buildings", [("a", rect(0, 0, w), attrs), ("b", rect(w + .2, 0, w=10), attrs)])
+        cw = (np.array([[-100., road_y, 600., road_y]]), np.array([3.5]))
+        stats = {}
+        items = b.tile_buildings(frame, -200., -200., 200., 200., [f], lambda la, lo: np.full(np.shape(la), 200.),
+                                 structures=({}, []), carriageways=cw, clear_stats=stats)
+        return items, stats, np.array([[-100., road_y], [600., road_y]])
+
+    @staticmethod
+    def window_points(P, spec):
+        mats = list(P[4])
+        mine = [i for i, m in enumerate(mats) if m.startswith("bne_in_house_window")]
+        tri = P[2][np.isin(np.asarray(P[3]), mine)]
+        return P[0][np.unique(tri)]
+
+    @CUT
+    def test_cut_row_house_keeps_its_party_wall_blank_and_its_street_side_windowed(self):
+        items, stats, road = self.row()
+        self.assertEqual(stats, {"osm_trimmed": 2})
+        spec = items[0][0]
+        st = spec.in_house
+        self.assertEqual(len(st["shared_edges"]), 1)
+        i = st["shared_edges"][0]
+        p, q = spec.ring[i], spec.ring[(i + 1) % len(spec.ring)]
+        self.assertTrue(abs(p[0] - 212.) < .01 and abs(q[0] - 212.) < .01, (p, q))      # (still the east wall)
+        b.doors(items, [(road, 3.5, "residential", True)], 0., 0.)
+        front = spec.door[0]
+        self.assertNotIn(front, st["shared_edges"])
+        self.assertAlmostEqual(float(spec.ring[front][1]), 202.25, 2)                   # (the cut edge faces the road)
+        w = self.window_points(b.build([(spec, 0., 0.)])[:6], spec)
+        self.assertTrue(np.any(np.abs(w[:, 1] - 202.25) < .5))                           # (windows on the street side)
+        self.assertFalse(np.any((np.abs(w[:, 0] - 212.) < .1) & (w[:, 1] > 203.)))       # (none in the party wall)
+
+    def test_recut_never_mutates_a_dict_another_spec_shares(self):
+        old = rect(0, 0, 12, 9)
+        spec = b.plan(old, {"class": "house", "num_floors": 2, "seed_id": "cut"}, 2, DELHI[0], DELHI[1])
+        spec.in_house["shared_edges"] = (1,)
+        other = b._spec_copy(spec)
+        before = pickle.dumps(other.in_house)
+        spec.ring = np.array([[12., 2.], [12., 9.], [0., 9.], [0., 2.]])
+        ih.recut(spec, old)
+        self.assertEqual(pickle.dumps(other.in_house), before)
+        self.assertIsNot(spec.in_house, other.in_house)
+        self.assertEqual(spec.in_house["shared_edges"], (0,))
+        self.assertEqual(other.in_house["shared_edges"], (1,))
+
+    def test_shared_edges_follow_the_walls_geometry(self):
+        old = rect(0, 0, 12, 9)         # edges: 0 south, 1 east, 2 north, 3 west
+        shared = (1,)
+        new = np.array([[12., 2.], [12., 9.], [0., 9.], [0., 2.]])       # a road cut the south end off: east is 0 now
+        self.assertEqual(ih.remap_edges(new, old, shared), (0,))
+        self.assertEqual(ih.remap_edges(new, old, (1, 3)), (0, 2))      # (west likewise)
+        self.assertEqual(ih.remap_edges(new, old, ()), ())
+        self.assertIsNone(ih.remap_edges(new, old, None))
+        self.assertEqual(ih.remap_edges(new, old, (0,)), ())            # (the cut's own edge lies along no old wall)
+        self.assertEqual(ih.remap_edges(old, old, (1, 2)), (1, 2))      # (uncut: the same)
+        off = np.array([[13., 2.], [13., 9.], [0., 9.], [0., 2.]])      # a wall 1 m off the party wall is not it
+        self.assertEqual(ih.remap_edges(off, old, shared), ())
+        slant = np.array([[12., 2.], [14., 9.], [0., 9.], [0., 2.]])
+        self.assertEqual(ih.remap_edges(slant, old, shared), ())
+
+    def roofed(self, want_tank):
+        """A 12 x 9 m house with a mumty (and, per want_tank, a tank on a stand or on the mumty)."""
+        for seed in range(300):
+            s = b.plan(rect(0, 0, 12, 9), {"class": "house", "num_floors": 3, "seed_id": f"roof{seed}"}, 0, DELHI[0], DELHI[1])
+            st = s.in_house
+            if st["mumty"] and st["tank"] and st["tank"][0] == want_tank:
+                return s
+        self.fail("no such house")
+
+    def test_mumty_and_tank_are_checked_against_the_cut_ring(self):
+        for want in ("stand", "mumty"):
+            s = self.roofed(want)
+            st = s.in_house
+            old, mumty, tank = s.ring, st["mumty"], st["tank"]
+            ih.recut(s, old)                                            # (uncut: nothing moves)
+            self.assertEqual((s.in_house["mumty"], s.in_house["tank"], s.in_house["shared_edges"]),
+                             (mumty, tank, st["shared_edges"]))
+            s.ring = np.array([[0., 0.], [12., 0.], [12., 8.], [0., 8.]])      # a 1 m cut off the back: all still fits
+            ih.recut(s, old)
+            self.assertEqual((s.in_house["mumty"], s.in_house["tank"]), (mumty, tank), want)
+            s.ring = np.array([[0., 0.], [12., 0.], [12., 4.6], [0., 4.6]])    # 4.6 m deep: no room for the stair headroom
+            ih.recut(s, old)
+            self.assertIsNone(s.in_house["mumty"], want)
+            if want == "mumty":
+                self.assertNotEqual(s.in_house["tank"], ("mumty",))            # (nothing to stand on: a stand now)
+                self.assertEqual(s.in_house["tank"][0], "stand")
+            s.ring = np.array([[0., 0.], [12., 0.], [12., 3.2], [0., 3.2]])    # 3.2 m deep: not even the stand
+            ih.recut(s, old)
+            self.assertEqual((s.in_house["mumty"], s.in_house["tank"]), (None, None), want)
+            self.assertEqual(st["mumty"], mumty)                                # (the original dict was never touched)
+
+    def test_recut_drops_the_front_wall_and_yard_doors_decided(self):
+        old = rect(0, 0, 12, 9)
+        s = b.plan(old, {"class": "house", "num_floors": 2, "seed_id": "front"}, 0, DELHI[0], DELHI[1])
+        s.in_house["front"], s.in_house["yard"] = 2, 3.
+        s.ring = np.array([[12., 2.], [12., 9.], [0., 9.], [0., 2.]])
+        ih.recut(s, old)
+        self.assertNotIn("front", s.in_house)
+        self.assertNotIn("yard", s.in_house)
+
+    @CUT
+    def test_a_raised_passage_house_is_stock_and_stands_over_the_road(self):
+        frame = geodesy.EnuFrame(*DELHI)
+        f = fr_tests.features(frame, "buildings", [("a", rect(0, -4.5, 12, 9), {"class": "house", "height": 13., "num_floors": 4})])
+        cw = (np.array([[-100., 200., 600., 200.]]), np.array([3.5]))
+        stats = {}
+        items = b.tile_buildings(frame, -200., -200., 200., 200., [f], lambda la, lo: np.full(np.shape(la), 200.),
+                                 structures=({}, []), carriageways=cw, clear_stats=stats)
+        self.assertEqual(stats, {"osm_passage": 1})
+        raised = [s for s, _, _ in items if s.min_h > .5]
+        self.assertEqual(len(raised), 1)
+        self.assertEqual([bool(s.in_house) for s, _, _ in items], [False] * 3)      # (pieces and the raised part: stock)
+        P = b.build([(raised[0], 0., 0.)])
+        self.assertGreater(float(P[0][:, 2].min()), raised[0].min_h - .5)           # (the clearance underneath, no skirt to the ground)
+
 
 class ShopfrontTest(unittest.TestCase):
     def tile(self, cls, urban, neighbours, n=30, loc=DELHI, extra=(), near=None):

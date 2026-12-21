@@ -4845,7 +4845,9 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
             if not np.isfinite(gr).all():
                 continue        # (keeps its outline: no ground read under the new one)
             spec, _g0, _g1 = items[k]
-            spec.ring = r
+            old_ring, spec.ring = spec.ring, r
+            if spec.in_house:   # (its party walls and roof fittings were fitted to the outline it had)
+                indiahouses.recut(spec, old_ring)
             if spec.holes:      # (a courtyard the cut reached is no longer one)
                 from polygon import Path
                 pth = Path(r)
@@ -4881,7 +4883,8 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
             if failed[j]:
                 if tall:            # (crossed all over: the whole of it over the roads)
                     items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
-                                           door=None, porch=False, stoop=None, sign=None), g0, g1)
+                                           door=None, porch=False, stoop=None, sign=None,
+                                           in_house=False), g0, g1)   # (the Indian model has no raised body: stock)
                     count(spec, "passage")
                 else:
                     count(spec, "kept")
@@ -4905,7 +4908,7 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
             if tall:
                 items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
                                        ring=ring if was_box else spec.ring, door=None, porch=False,
-                                       stoop=None, sign=None,
+                                       stoop=None, sign=None, in_house=False,
                                        floors=max(1, int(spec.floors or 1) - 1)), g0, g1)
                 count(spec, "passage")
             else:

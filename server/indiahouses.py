@@ -19,7 +19,7 @@ import dmath
 import dnp
 
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v5"
+VERSION = "in-houses-v6"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
@@ -71,6 +71,7 @@ MAIN_ROADS = {"primary", "secondary", "tertiary"}               # (and their _li
 MINOR_ROADS = {"unclassified", "residential", "living_street"}  # (a dense colony's lanes: some shops among the houses)
 SHOP_NEAR_M = 25.           # the front wall's middle this close to the road's centreline
 YARD_MIN_M = 6.             # the front wall this far from the road's edge: a yard
+TREE_ROAD_M = 3.            # a yard tree's trunk this far from the road's edge at least (a compound wall, a footway)
 DENSE_RADIUS_M, DENSE_MAIN, DENSE_MINOR = 35., 6, 8     # buildings within the radius that make a place built-up
 
 
@@ -187,6 +188,50 @@ def touched_edges(ring, others, tol=.6):
     return tuple(hit)
 
 
+def remap_edges(ring, old_ring, edges, tol=.35, parallel=.17):
+    """Indices of ring's edges that lie along one of old_ring's edges listed in edges (both ends within tol of that old
+    segment, the directions within `parallel` (a sine) of each other): a party wall that survives a cut keeps its
+    place under the new indices; an edge the cut made lies along none of them. edges None stays None."""
+    if edges is None:
+        return None
+    ring, old = np.asarray(ring, np.float64)[:, :2], np.asarray(old_ring, np.float64)[:, :2]
+    segs = [(old[i], old[(i + 1) % len(old)]) for i in edges if 0 <= i < len(old)]
+    hit = []
+    for i in range(len(ring)):
+        p, q = ring[i], ring[(i + 1) % len(ring)]
+        e = q - p
+        le = float(dnp.hypot(*e))
+        if le < .05:
+            continue
+        for u0, u1 in segs:
+            w = u1 - u0
+            lw = float(dnp.hypot(*w))
+            if lw < .05 or abs(float(e[0] * w[1] - e[1] * w[0])) / (le * lw) > parallel:
+                continue
+            if all(float(dnp.hypot(*(x - (u0 + w * min(max(float(dnp.dot(x - u0, w)) / (lw * lw), 0.), 1.))))) <= tol
+                   for x in (p, q)):
+                hit.append(i)
+                break
+    return tuple(hit)
+
+
+def recut(spec, old_ring):
+    """road_clearance cut spec's ring (old_ring: the one it had): the house's ring-bound decisions follow the new one.
+    spec.in_house is replaced by a copy (the dict may be shared with another spec): shared_edges (indices of the old
+    ring) become the new ring's edges along an old party wall (remap_edges; an edge the cut made is never one; None
+    stays None), the mumty and the tank are checked against the new ring (roof_spots) and "front" / "yard" (the wall
+    doors() chose, its yard) are dropped, doors() makes them again."""
+    st = spec.in_house
+    if not st:
+        return
+    st = dict(st)
+    st["shared_edges"] = remap_edges(spec.ring, old_ring, st.get("shared_edges"))
+    for key in ("front", "yard"):
+        st.pop(key, None)
+    st["mumty"], st["tank"] = roof_spots(spec.ring, spec.seed, st["floors"], REGIONS[st["profile"]], (st["mumty"], st["tank"]))
+    spec.in_house = st
+
+
 def mapped_height(attrs):
     """The footprint's height only when a person mapped it (OSM's height tag): a machine-learned footprint's height
     (Microsoft, Google: a footprint average, 25 m on a 6 m wide town house) is not one, and is read as no height."""
@@ -259,6 +304,62 @@ def _weighted(value, table):
     return table[-1][0]
 
 
+def roof_spots(ring, seed, floors, prof, old=None):
+    """(mumty, tank) of a house on its ring: the stair headroom's corner (su, sv) or None, and the tank (("mumty",),
+    ("stand", su, sv) or None), picked with the house's own draws. old: the (mumty, tank) of the ring before a cut
+    (recut): kept where it still fits, else picked again by the same rules (a tank that was wanted stays wanted)."""
+    import buildings as b
+    import francehouse_mesh
+    h = lambda key: b._hash01(seed, "in-house-v1", key)
+    c, u, hl, hw = francehouse_mesh.model_box(ring)
+    v_ = (-u[1], u[0])
+
+    def fits(su, sv, hx, hy):
+        off_u, off_v = hl - .85 - hx, hw - .85 - hy
+        if off_u < -.05 or off_v < -.05:
+            return False
+        cx, cy = c[0] + u[0] * su * off_u + v_[0] * sv * off_v, c[1] + u[1] * su * off_u + v_[1] * sv * off_v
+        return all(b._inside(ring, (cx + u[0] * a * hx + v_[0] * d * hy, cy + u[1] * a * hx + v_[1] * d * hy))
+                   for a in (-1, 1) for d in (-1, 1))
+
+    corners = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+    first = int(h("corner") * 4) % 4
+    order = corners[first:] + corners[:first]
+
+    def centre(su, sv, hx, hy):
+        return su * (hl - .85 - hx), sv * (hw - .85 - hy)
+
+    def free(mumty, su, sv):            # the stand's deck (.72 half) clear of the mumty's box
+        if mumty is None:
+            return True
+        (mx, my), (tx, ty) = centre(*mumty, 1.5, 1.35), centre(su, sv, .85, .85)
+        return abs(mx - tx) >= 1.5 + .72 + .05 or abs(my - ty) >= 1.35 + .72 + .05
+
+    room = hw >= 2.4 and hl >= 3.0
+    mumty = None
+    if old is None:
+        wanted = room and h("mumty") < prof["mumty"][floors - 1]
+    else:
+        wanted = room and old[0] is not None
+        if wanted and fits(*old[0], 1.5, 1.35):
+            mumty = tuple(old[0])
+            wanted = False
+    if wanted:
+        mumty = next(((su, sv) for su, sv in order if fits(su, sv, 1.5, 1.35)), None)
+    tank = None
+    if (h("tank") < prof["tank"]) if old is None else old[1] is not None:
+        if old is not None and old[1][0] == "stand" and fits(*old[1][1:], .85, .85) and free(mumty, *old[1][1:]):
+            tank = tuple(old[1])
+        elif old is not None and old[1][0] == "mumty" and mumty is not None:
+            tank = ("mumty",)
+        elif mumty is not None and h("tank on mumty") < prof["tank_on_mumty"]:
+            tank = ("mumty",)
+        else:
+            spot = next(((su, sv) for su, sv in order if fits(su, sv, .85, .85) and free(mumty, su, sv)), None)
+            tank = ("stand",) + spot if spot is not None else ("mumty",) if mumty is not None else None
+    return mumty, tank
+
+
 def adapt(spec, attrs, lat, lon, neighbours=0):
     """spec with `in_house` set (and its floors, walls and flat roof to match), or the stock spec."""
     if not ON:
@@ -269,7 +370,6 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     if not in_india(lat, lon):
         return spec
     import buildings as b
-    import francehouse_mesh
     cls = str(attrs.get("class") or "").lower()
     h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
     pick = lambda values, key: values[min(int(h(key) * len(values)), len(values) - 1)]
@@ -337,39 +437,8 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     # --- shared walls: the sides (seen from the street) a neighbour's wall touches
     n = int(neighbours or 0)
     shared = () if n <= 0 else (("L",) if h("shared") < .5 else ("R",)) if n == 1 else ("L", "R")
-    # --- roof: stair headroom (mumty), tank, unfinished next floor
-    c, u, hl, hw = francehouse_mesh.model_box(spec.ring)
-    v_ = (-u[1], u[0])
-
-    def fits(su, sv, hx, hy):
-        off_u, off_v = hl - .85 - hx, hw - .85 - hy
-        if off_u < -.05 or off_v < -.05:
-            return False
-        cx, cy = c[0] + u[0] * su * off_u + v_[0] * sv * off_v, c[1] + u[1] * su * off_u + v_[1] * sv * off_v
-        return all(b._inside(spec.ring, (cx + u[0] * a * hx + v_[0] * d * hy, cy + u[1] * a * hx + v_[1] * d * hy))
-                   for a in (-1, 1) for d in (-1, 1))
-
-    corners = ((1, 1), (1, -1), (-1, 1), (-1, -1))
-    first = int(h("corner") * 4) % 4
-    order = corners[first:] + corners[:first]
-    def centre(su, sv, hx, hy):
-        return su * (hl - .85 - hx), sv * (hw - .85 - hy)
-
-    mumty = None
-    if hw >= 2.4 and hl >= 3.0 and h("mumty") < prof["mumty"][floors - 1]:
-        mumty = next(((su, sv) for su, sv in order if fits(su, sv, 1.5, 1.35)), None)
-    tank = None
-    if h("tank") < prof["tank"]:
-        if mumty is not None and h("tank on mumty") < prof["tank_on_mumty"]:
-            tank = ("mumty",)
-        else:
-            def free(su, sv):           # the stand's deck (.72 half) clear of the mumty's box
-                if mumty is None:
-                    return True
-                (mx, my), (tx, ty) = centre(*mumty, 1.5, 1.35), centre(su, sv, .85, .85)
-                return abs(mx - tx) >= 1.5 + .72 + .05 or abs(my - ty) >= 1.35 + .72 + .05
-            spot = next(((su, sv) for su, sv in order if fits(su, sv, .85, .85) and free(su, sv)), None)
-            tank = ("stand",) + spot if spot is not None else ("mumty",) if mumty is not None else None
+    # --- roof: stair headroom (mumty), tank
+    mumty, tank = roof_spots(spec.ring, spec.seed, floors, prof)
     balcony = ()
     if floors > 1 and h("balconies") < prof["balcony"]:
         balcony = tuple(f for f in range(1, floors) if h(("balcony", f)) < .65)
@@ -550,12 +619,13 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, g
             flat = False
     if flat:
         st["yard"] = depth
-    return add_yard(spec, a, d, out, length, door_s, depth, base, obstacles, own, ground)
+    return add_yard(spec, a, d, out, length, door_s, depth, base, obstacles, own, ground, gap)
 
 
-def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=None, ground=None):
+def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=None, ground=None, gap=None):
     """The yard's small trees (rows in the anchor frame): each at least 1.5 m from every building and off the road,
-    on the terrain's own height."""
+    on the terrain's own height. gap (the front wall to the road's edge): none stands nearer than TREE_ROAD_M to the
+    road's edge, where a compound wall (indiascenery) and a footway before it may come."""
     import buildings as b
     h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
     rows = []
@@ -568,7 +638,7 @@ def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=N
         for share in (1., .6, .4):
             t = depth * (.3 + .5 * h(("tree t", k))) * share
             q = a + d * s + out * t
-            if obstacles is None or obstacles.free(q, 1.5, own):
+            if (gap is None or t <= gap - TREE_ROAD_M) and (obstacles is None or obstacles.free(q, 1.5, own)):
                 break
         else:
             continue

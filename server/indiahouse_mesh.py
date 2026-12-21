@@ -343,7 +343,9 @@ def front_decor(m, a, d, out, length, door_s, lv, ground, top, par, floors, n, s
 
 def yard(m, a, d, out, length, door_s, depth, base, st, mats):
     """The yard between a setback house and the road: a lawn over the front's width, a paved path to the gate, two
-    gate pillars (the compound wall itself is not drawn)."""
+    gate pillars (the compound wall itself is not drawn). A yard the scenery's compound wall stands in front of
+    (st["walled"], set after doors(): indiascenery draws the wall and its own gate) has no pillars, and ends at its
+    st["yard"]."""
     lawn, path = mats[st["lawn"]], mats[st["path"]]
     z = base + .03
     ax, ay, dx, dy, ox, oy = float(a[0]), float(a[1]), float(d[0]), float(d[1]), float(out[0]), float(out[1])
@@ -353,7 +355,7 @@ def yard(m, a, d, out, length, door_s, depth, base, st, mats):
         face(m, pts, mat, (0., 0., 1.), [(p[0] / tile, p[1] / tile) for p in pts])
     quad(0., length, .35, depth, z, lawn, 3.)     # (the front's own width: a neighbour's lawn never overlaps it)
     quad(door_s - .7, door_s + .7, .35, depth, z + .02, path, 2.4)
-    for sg in (-1, 1):
+    for sg in (() if st.get("walled") else (-1, 1)):
         c = a + d * (door_s + sg * 1.05) + out * depth
         box(m, c, d, .22, .22, base, base + 1.55, mats[st["trim"]])
         box(m, c, d, .27, .27, base + 1.55, base + 1.68, mats[st["stone"]])
