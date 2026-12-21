@@ -6130,6 +6130,14 @@ def _deck_paths(lines, nodes, edges, need, fast_ends):
                                             for k, (a, b, s) in enumerate(edges)], tangents, TURN_BACK_COS)
 
 
+@functools.cache
+def _branch_kernel():
+    fast.require(703, "branched bridge decks")
+    if getattr(fast._ef, "DECK_BRANCHES_ABI", None) != 1:
+        raise fast.NativeMissing(f"branched bridge decks need DECK_BRANCHES_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def deck_curve(lines, ground_fn, crossings=(), spans=(), clear=None, lift=None, max_grade=None, pins=None, crest=None,
                fast=False):
     """Deck heights (one array per part) of a bridge chain by curve_profile. A chain of parts in one line is
@@ -6143,115 +6151,9 @@ def deck_curve(lines, ground_fn, crossings=(), spans=(), clear=None, lift=None, 
     ground_fn."""
     clear = DECK_ROAD_CLEAR if clear is None else clear
     lift = DECK_CLEAR if lift is None else lift
-    if not lines:
-        return None
-    args = (ground_fn, crossings, spans, clear, lift, max_grade, crest)
-    graph = _curve_graph(lines, pins)
-    order = _simple_path(lines, graph)
-    if order is not None:
-        got = _path_curve(lines, order, *args)
-        return None if got is None else [got[0][k] for k in range(len(lines))]
-    nodes, edges, adj = graph
-    # parts not joined at all (a chain also holds the decks crossing it, solved together for the deck-over-deck
-    # rule): each joined group on its own (2026-10-19: one crossing deck sent a whole interchange to the legacy
-    # profile)
-    comp = list(range(len(nodes)))
-
-    def find(a):
-        while comp[a] != a:
-            comp[a] = comp[comp[a]]
-            a = comp[a]
-        return a
-    for a, b, _ in edges:
-        comp[find(a)] = find(b)
-    groups = {}
-    for k, (a, _, _) in enumerate(edges):
-        groups.setdefault(find(a), []).append(k)
-    if len(groups) > 1:
-        out = [None] * len(lines)
-        for ks in groups.values():
-            idx = {k: i for i, k in enumerate(ks)}
-            sc = None if crest is None else [crest[k] for k in ks]
-            sub = deck_curve([lines[k] for k in ks], ground_fn,
-                             [(idx[cr[0]],) + tuple(cr[1:]) for cr in crossings if cr[0] in idx],
-                             [(idx[k], a0, a1, z) for k, a0, a1, z in spans if k in idx], clear, lift, max_grade, pins,
-                             sc, fast)
-            if sub is None:
-                sub = deck_profile_once([lines[k] for k in ks], ground_fn,
-                                        [(idx[cr[0]],) + tuple(cr[1:]) for cr in crossings if cr[0] in idx], clear, None,
-                                        lift, pins=pins, crest=sc, fast=fast)
-                if bridge_profile_mode() == "curve" and sub is not None and any(
-                        s is None for s in sub):
-                    return None
-            for k, z in zip(ks, sub):
-                out[k] = z
-        return out
-    out = [None] * len(lines)
-    solved = {}                                 # node -> (z, [(unit tangent arriving, grade along it)])
-
-    def record(order, s, z, xy):
-        """The solved path's nodes: their heights and the tangents / grades arriving there both ways."""
-        node_s = 0.0
-        seq = []
-        for k, rev in order:
-            a, b, es = edges[k]
-            seq.append((a if not rev else b, node_s))
-            node_s += es[-1]
-        last_k, last_rev = order[-1]
-        seq.append((edges[last_k][1] if not last_rev else edges[last_k][0], node_s))
-        gr = np.gradient(z, s)
-        tg = np.gradient(xy, s, axis=0)
-        for nd, sn in seq:
-            j = int(np.clip(np.searchsorted(s, sn), 0, len(s) - 1))
-            t = tg[j] / max(dnp.hypot(*tg[j]), 1e-9)
-            zz, lst = solved.get(nd, (float(dnp.interp(sn, s, z)), []))
-            lst += [(t, float(gr[j])), (-t, -float(gr[j]))]
-            solved[nd] = (zz, lst)
-
-    def end_of(node, direction):
-        """(z, grade arriving) for a path leaving / reaching a solved node in this unit direction."""
-        z, lst = solved[node]
-        t, gr = max(lst, key=lambda tg: float(dnp.dot(tg[0], direction)))
-        return (z, gr)
-
-    # the trunk: of the abutment-to-abutment paths, the one carrying the highest requirement (the span over the
-    # river: solved first, so a branch never pins it low), then the longest. (2026-10-19: the Crescent City
-    # Connection's river decks were branches of a longer, low line through the approaches and stayed 17 m up)
-    need = {}
-    for cr in crossings:
-        k, zc = cr[0], cr[2]
-        cl = cr[3] if len(cr) > 3 and cr[3] is not None else clear
-        need[k] = max(need.get(k, -np.inf), zc + cl)
-    for k, _, _, zmin in spans:
-        need[k] = max(need.get(k, -np.inf), zmin)
-    paths = _deck_paths(lines, nodes, edges, need, fast)
-    if not paths:
-        return None
-    for i, order in enumerate(paths):
-        k0, r0 = order[0]
-        start = edges[k0][1] if r0 else edges[k0][0]
-        kl, rl = order[-1]
-        end = edges[kl][0] if rl else edges[kl][1]
-        e0 = e1 = None
-        if i:
-            ln0 = np.asarray(lines[k0], np.float64)[:, :2]
-            ln0 = ln0[::-1] if r0 else ln0
-            d0 = (ln0[1] - ln0[0]) / max(dnp.hypot(*(ln0[1] - ln0[0])), 1e-9)
-            e0 = end_of(start, d0)
-            if end in solved:
-                lnl = np.asarray(lines[kl], np.float64)[:, :2]
-                lnl = lnl[::-1] if rl else lnl
-                d1 = (lnl[-1] - lnl[-2]) / max(dnp.hypot(*(lnl[-1] - lnl[-2])), 1e-9)
-                z1, g1 = end_of(end, d1)
-                e1 = (z1, g1)
-        got = _path_curve(lines, order, *args, ends=(e0, e1))
-        if got is None:
-            return None
-        res, xy, s, z = got
-        for k, v in res.items():
-            out[k] = v
-        record(order, s, z, xy)
-    return out
+    return _branch_kernel().deck_branches(
+        lines, ground_fn, crossings, spans, clear, lift, max_grade, pins, crest, fast,
+        (_curve_graph, _simple_path, _path_curve, _deck_paths, deck_profile_once, bridge_profile_mode))
 
 
 DECK_EASE_M = 24.0      # m, the moving average run over each part after the merges (deck_profile, curve mode)

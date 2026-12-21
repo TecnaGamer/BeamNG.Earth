@@ -164,6 +164,7 @@ mod pmtiles;
 mod airtraffic;
 mod radio;
 mod underdeck;
+mod deckbranches;
 mod deckground;
 mod railseam;
 mod stageshare;
@@ -6884,6 +6885,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hash01, m)?)?;
     m.add_function(wrap_pyfunction!(chaingraph::chain_graph, m)?)?;
     m.add_function(wrap_pyfunction!(chaingraph::deck_paths, m)?)?;
+    deckbranches::register(m)?;
     m.add_function(wrap_pyfunction!(chaingraph::deck_constraints, m)?)?;
     m.add_function(wrap_pyfunction!(building_walls, m)?)?;
     m.add_function(wrap_pyfunction!(float_predictor_f32, m)?)?;
