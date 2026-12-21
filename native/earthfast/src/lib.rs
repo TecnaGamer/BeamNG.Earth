@@ -81,6 +81,7 @@ mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow
 mod gradeguard;
 mod power;
 mod underpass;
+mod urgency;
 mod coarseease;
 mod junctionsnap;
 mod landings;
@@ -7731,6 +7732,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // cell's buildings, or overlapping an OSM one, left out; the user, 2026-11-18). 488 is another branch's
     m.add_class::<railindex::RailIndex>()?;
     m.add_function(wrap_pyfunction!(railindex::rail_parts_select, m)?)?;
+    m.add("URGENCY_ABI", 1)?;
+    m.add("urgency", urgency::Urgency::from_env())?;
     m.add_class::<railunder::UnderpassIndex>()?;
     m.add_class::<railunder::UnderpassSeen>()?;
     m.add_function(wrap_pyfunction!(railunder::rail_underpass_select, m)?)?;

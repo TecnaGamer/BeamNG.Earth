@@ -115,7 +115,6 @@ import privacyregion as privacyregionmod
 import perfstats  # noqa: E402
 import rails as railsmod  # noqa: E402
 import randomplace as randomplacemod  # noqa: E402
-import urgency as urgencymod  # noqa: E402
 import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
@@ -197,6 +196,11 @@ import radio as radiomod  # noqa: E402
 import airtraffic as airtrafficmod  # noqa: E402
 import snow as snowmod  # noqa: E402
 import liveaudio as liveaudiomod  # noqa: E402
+
+fast.require(703, "urgent terrain work")
+if getattr(fast._ef, "URGENCY_ABI", None) != 1:
+    raise fast.NativeMissing(f"urgent terrain work needs URGENCY_ABI 1: {fast.REBUILD}")
+urgencymod = fast._ef.urgency
 
 PROTOCOL = 4
 # the modding API calls (api.lua) this server answers since 1.14, in its hello (an optional field, protocol unchanged):
@@ -2663,7 +2667,7 @@ class Server:
         (the plans are the planning regions', whatever the anchor) at the active anchor's DEM zoom."""
         if self.veg is None:
             return None
-        urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
+        urgencymod.wait_turn()          # (a block the game waits for first: urgency/core.rs)
         import geotiles
         if aid is not None and getattr(getattr(self, "road_pool", None), "submit_soon_lazy", None) is not None:
             # (the classed road processes: the captured anchor looked up once; pruned meanwhile, nothing: never under
@@ -6062,7 +6066,7 @@ class Server:
             log.debug("road surfaces of the block %s: %s", (anchor.id, cx, cy), e)
 
     def _finish_heightmap(self, anchor, cx, cy, info, t0, base=None, urgent=False, lane=None, base_wait=None, ground=False):
-        """_finish_heightmap_now; a block the game asked for (urgent) waiting for its photo: urgent work (urgency.py),
+        """_finish_heightmap_now; a block the game asked for (urgent) waiting for its photo: urgent work (urgency/core.rs),
         the background jobs in this process wait to start meanwhile (its stand-in photo, 0.2 s of work, took 5 s and
         more beside the far tiles' and the vegetation's, the edge guard holding the car at 130-175 mph, 2026-10-31)."""
         if urgent and base is not None and not base.done():
@@ -7480,7 +7484,7 @@ class Server:
         return imagerymod.render_far(self.imagery.render, frame, *sq, px, pending=pending, gutter=True)
 
     def make_tile(self, anchor, tile, prev=None):
-        urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
+        urgencymod.wait_turn()          # (a block the game waits for first: urgency/core.rs)
         with self.far_gate:
             return self._make_tile(anchor, tile, prev)
 
