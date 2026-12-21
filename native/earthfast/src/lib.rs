@@ -10,6 +10,7 @@ mod powerplants;
 mod mapcells;
 mod cliffsurface;
 mod cliffappearance;
+mod cliffpack;
 mod cliffphoto;
 mod cliffplacement;
 mod clifffar;
@@ -7488,6 +7489,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_rock_tints, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_color_transfer, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_material_tints, m)?)?;
+    cliffpack::register(m)?;
     m.add_function(wrap_pyfunction!(cliffphoto::cliff_photo_queries, m)?)?;
     m.add_function(wrap_pyfunction!(cliffphoto::cliff_photo_tints, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_base_seeds, m)?)?;

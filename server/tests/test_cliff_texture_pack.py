@@ -61,6 +61,32 @@ class PackTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(Path(result[self.source]).read_bytes(), self.body)
 
+    def test_same_length_corruption_is_refetched_and_cached_reads_are_bounded(self):
+        path = Path(self.resolve()[self.source])
+        path.write_bytes(self.body[:-1] + bytes([self.body[-1] ^ 1]))
+        self.calls.clear()
+        self.assertEqual(self.resolve(), {self.source: str(path)})
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(path.read_bytes(), self.body)
+
+        def offline(*args, **kwargs):
+            raise OSError("offline")
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('whole-file read')):
+            self.assertEqual(self.resolve(offline), {self.source: str(path)})
+
+    def test_manifest_budget_and_strict_size_before_any_file_requests(self):
+        for size in (True, 1.0, 2 ** 100):
+            self.calls.clear()
+            self.manifest['files'] = [dict(self.item, size=size)]
+            self.assertEqual(self.resolve(), {})
+            self.assertEqual(len(self.calls), 1)
+        self.calls.clear()
+        with patch.object(ct, 'MAX_PACK_BYTES', len(self.body) - 1):
+            self.manifest['files'] = [self.item]
+            self.assertEqual(self.resolve(), {})
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
     def test_manifest_rejects_paths_sizes_and_duplicates_before_download(self):
         for changes in ({'path': '../escape.webp'}, {'size': -1}, {'size': ct.MAX_SOURCE_BYTES + 1}, {'sha256': 'bad'}):
             self.calls.clear()

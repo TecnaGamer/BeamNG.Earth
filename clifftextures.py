@@ -3,9 +3,9 @@
 The bundled sources always remain usable. The CDN URL is supplied by the
 maintainer after publication; no guessed production endpoint is contacted.
 """
-import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 from urllib.parse import urljoin, urlsplit
@@ -68,11 +68,18 @@ def _atomic(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def _verified(path, size, digest):
-    try:
-        return path.stat().st_size == size and hashlib.sha256(path.read_bytes()).hexdigest() == digest
-    except OSError:
-        return False
+def _cached_manifest(path, limit):
+    with path.open('rb') as stream:
+        return stream.read(limit + 1)
+
+
+def _decode(path):
+    from PIL import Image
+    with Image.open(path) as image:
+        if (image.format != 'WEBP' or max(image.size) > 4096
+                or any(n & (n - 1) for n in image.size) or getattr(image, 'n_frames', 1) != 1):
+            raise ValueError('unsupported texture image')
+        image.load()
 
 
 def resolve(entries, cache, *, url=None, fetcher=None, diagnostic=print, local=False):
@@ -86,54 +93,26 @@ def resolve(entries, cache, *, url=None, fetcher=None, diagnostic=print, local=F
         return {}
     allowed = {pack_path(e['source']): e['source'] for e in entries.values()}
     cache = Path(cache)
-    manifest_cache = cache / (hashlib.sha256(url.encode()).hexdigest() + '.json')
     try:
         if fetcher is None:
             import netfetch
             fetcher = netfetch.default_fetcher()
-        try:
-            raw = _read(url, fetcher, MAX_MANIFEST_BYTES, local)
-        except Exception:
-            raw = manifest_cache.read_bytes()
-        if len(raw) > MAX_MANIFEST_BYTES:
-            raise ValueError('manifest exceeds size limit')
-        manifest = json.loads(raw)
-        if manifest.get('format') != 1 or not isinstance(manifest.get('files'), list):
-            raise ValueError('unsupported texture manifest')
-        files, total = {}, 0
-        for item in manifest['files']:
-            name, size, digest = item['path'], item['size'], item['sha256']
-            if name not in allowed or name in files or type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES:
-                raise ValueError('invalid texture file entry')
-            if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                raise ValueError('invalid texture digest')
-            total += size
-            if total > MAX_PACK_BYTES:
-                raise ValueError('texture pack exceeds size limit')
-            files[name] = (size, digest)
-        _atomic(manifest_cache, raw)
+        import modtextures
+        ef = modtextures.native()
+        if 'fast' in sys.modules:
+            import fast
+            fast.require(703, 'optional cliff textures')
+        if getattr(ef, 'VERSION', 0) < 703 or getattr(ef, 'CLIFF_PACK_ABI', None) != 1:
+            raise RuntimeError('cliff sources need CLIFF_PACK_ABI 1: rebuild with python3 tools/build_native.py')
     except Exception as exc:
         diagnostic(f'Cliffs: optional texture pack unavailable ({exc}); using bundled textures.')
         return {}
-    result = {}
-    for name, (size, digest) in files.items():
-        path = cache / 'sources' / (digest + '.webp')
-        try:
-            if not _verified(path, size, digest):
-                body = _read(urljoin(url, name), fetcher, size, local)
-                if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
-                    raise ValueError('texture verification failed')
-                _atomic(path, body)
-            from PIL import Image
-            with Image.open(path) as image:
-                if (image.format != 'WEBP' or max(image.size) > 4096
-                        or any(n & (n - 1) for n in image.size) or getattr(image, 'n_frames', 1) != 1):
-                    raise ValueError('unsupported texture image')
-                image.load()
-            result[allowed[name]] = str(path)
-        except Exception as exc:
-            diagnostic(f'Cliffs: using bundled {name} ({exc}).')
-    return result
+
+    def fetch(name, limit):
+        return _read(url if name is None else urljoin(url, name), fetcher, limit, local)
+
+    limits = (MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES, MAX_PACK_BYTES)
+    return ef.cliff_resolve(url, cache, allowed, limits, fetch, _cached_manifest, json.loads, _atomic, _decode, diagnostic)
 
 
 def source_overrides(entries, env):
