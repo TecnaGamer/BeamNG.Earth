@@ -55,11 +55,15 @@ GIG_MODELS = ("bodhi_tree/bodhi_tree.glb", "realistic_hd_chinaberry_tree_330/rea
               "chinese_banyan_ficus_microcarpa/chinese_banyan_ficus_microcarpa.glb",
               "eucalyptus_tree_scan/eucalyptus_tree_scan.glb")
 NEW_MODELS = Path("D:/Dev/beamngEarth/textures_in/tree_models")
-SIZES = (700, 300, 150)             # the levels' sizes (px), as the stock a700 / a300 / a150
-BUDGET = (8000, 2500, 600)
+SIZES = (1000, 500, 250)            # the levels' sizes (px): a level is shown down to this size on screen. Stock trees: a600/a400/a200
+                                    # (the median of the ECA ones), forests a750/a500/a250 and a1000/a500/a250: these switch to
+                                    # the next level at least as soon
+BUDGET = (5000, 1600, 400)          # triangles per level (the wood included)
+SLENDER = {"bne_in_tree_neem_2", "bne_in_tree_gulmohar_1", "bne_in_tree_eucalyptus_1"}
+SLENDER_LOD0 = 3500
 IMPOSTER = {"imposters": [{"detailLevel": 0, "dimension": 128, "equatorSteps": 16, "includePoles": False,
                            "polarAngle": 0, "polarSteps": 0, "size": 25}]}
-BARK_MAX, LEAF_MAX = 1024, 2048
+BARK_MAX, LEAF_MAX = 512, 1024
 MAX_GROW = 7.0          # a cluster's card is at most this much larger across than the card it stands for
 GROUP_OF = {"neem": "in_neem", "peepal": "in_peepal", "mango": "in_mango", "gulmohar": "in_gulmohar",
             "banyan": "in_banyan", "eucalyptus": "in_eucalyptus"}
@@ -269,16 +273,16 @@ def weld(P, N, UV, M, mats):
 
 
 def collision(meta, mat):
-    """The trunk's proxy: a tapering 8-sided prism, from the ground to the crown's base (3 m at least, a third of the
+    """The trunk's proxy: a plain 6-sided cylinder, from the ground to the crown's base (3 m at least, a third of the
     height at most)."""
     r = float(min(max(meta["trunk_r"], 0.15), 1.1))
     top = float(min(max(meta["crown_base"], 3.0), meta["height"] / 3))
     m = Mesh()
-    ang = [2 * math.pi * i / 8 for i in range(8)]
+    ang = [2 * math.pi * i / 6 for i in range(6)]
     ring = lambda rr, z: [np.array([rr * math.cos(a), rr * math.sin(a), z]) for a in ang]  # noqa: E731
-    lo, hi = ring(r, -0.1), ring(r * 0.75, top)
-    for i in range(8):
-        j = (i + 1) % 8
+    lo, hi = ring(r, -0.1), ring(r, top)
+    for i in range(6):
+        j = (i + 1) % 6
         m.face(mat, [lo[i], lo[j], hi[j], hi[i]])
     m.face(mat, list(reversed(lo)))
     m.face(mat, hi)
@@ -418,7 +422,7 @@ def build_one(meta, src, folder, review):
     L = (z["leaf_P"], z["leaf_N"], z["leaf_UV"], z["leaf_M"], z["leaf_island"])
     for i in range(3):
         wood = (z[f"wood{i}_P"], z[f"wood{i}_N"], z[f"wood{i}_UV"], z[f"wood{i}_M"])
-        budget = BUDGET[i] - len(wood[0])
+        budget = (SLENDER_LOD0 if (i == 0 and name in SLENDER) else BUDGET[i]) - len(wood[0])
         parts = []
         wuv = remap_uv(wood[2], wood[3], brects, (bark.shape[1], bark.shape[0]))
         mesh_p, mesh_n, mesh_uv, mesh_m = [wood[0]], [wood[1]], [wuv], [np.zeros(len(wood[0]), np.int32)]

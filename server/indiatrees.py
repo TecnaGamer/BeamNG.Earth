@@ -19,9 +19,14 @@ and run. Outside the box nothing changes (vegetation.py calls it only for a cell
 The groups are trees.lua's CATALOG groups of inTreeAssets.lua (tools/build_india_trees.py); an older mod without them
 draws the generic deciduous tree for the unknown name.
 """
+import os
+
 import numpy as np
 
 VERSION = 1
+# BNE_IN_TREES: on by default; off gives the stock groups (the generic ones), byte for byte. Keyed with the build switches
+# only when off (revisit.KEYED_ONLY_OFF), so a cell built either way is kept apart.
+ON = os.environ.get("BNE_IN_TREES", "on").strip().lower() not in {"off", "false", "0", "no"}
 
 # south, west, north, east (degrees): the Indian subcontinent. Not the border data (countrybounds): that file is
 # fetched at run time and a cell's trees must not depend on whether it has arrived.
@@ -43,6 +48,8 @@ LOW_TOP_M = 2.0
 TREE_MIN_M = 3.0
 LOW_KEEP = 0.20
 STREET_TOP_M = 4.5
+MID_KEEP = 0.65             # of the 2-3 m tops are made trees (the rest dropped by hash): the user's 9-tile area had 65.2k trees
+                            # and 14.0k such tops, so +14 % trees, not +21 % (the plants' draw cost, the user: frame drops)
 STREET_TOP_SPREAD_M = 0.6
 BANYAN_SHARE = 0.03
 BANYAN_MIN_M = 12.0
@@ -89,6 +96,7 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     low = ind & urban_or_tree & (th < LOW_TOP_M)
     keep = ~(low & (np.asarray(u_keep) >= LOW_KEEP))
     mid = ind & urban_or_tree & (th >= LOW_TOP_M) & (th < TREE_MIN_M)
+    keep &= ~(mid & (np.asarray(u_keep) >= MID_KEEP))
     th[mid] = STREET_TOP_M + (np.asarray(u_height, np.float64)[mid] - 0.5) * STREET_TOP_SPREAD_M
     is_tree = th >= TREE_MIN_M
     tree = ind & is_tree & keep

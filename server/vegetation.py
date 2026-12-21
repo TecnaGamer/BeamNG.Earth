@@ -908,7 +908,7 @@ class Vegetation:
         if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
             group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42),
                              None if code is None else _leaf_typed(code))
-        if indiatrees.cell_in_box(lat0, lon0, lat1, lon1) and len(jj):     # (South Asia: indiatrees.py)
+        if indiatrees.ON and indiatrees.cell_in_box(lat0, lon0, lat1, lon1) and len(jj):     # (South Asia: indiatrees.py)
             major = np.zeros(h.shape, bool)
             for rc in road_cells:
                 _mask_major(rc, major, chm)

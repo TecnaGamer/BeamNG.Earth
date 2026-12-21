@@ -40,7 +40,7 @@ ARGS = sys.argv[sys.argv.index("--") + 1:]
 OUT = ARGS[0]
 SOURCES = ARGS[1:]
 
-WOOD_TRIS = (3200, 1000, 160)        # the wood's triangles at LOD0 / LOD1 / LOD2
+WOOD_TRIS = (1500, 450, 100)        # the wood's triangles at LOD0 / LOD1 / LOD2
 MAX_TEX = 2048
 
 # stem of the file -> species, number, height (m), leaf materials (regex), dropped materials (regex)

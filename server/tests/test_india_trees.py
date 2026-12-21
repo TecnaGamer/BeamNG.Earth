@@ -17,6 +17,7 @@ MOD = ROOT / "mod" / "beamng_earth"
 ART = MOD / "levels" / "beamng_earth" / "art" / "shapes" / "beamngEarth" / "in_trees"
 CATALOG = MOD / "lua" / "ge" / "extensions" / "beamngEarth" / "inTreeAssets.lua"
 BASE = veg.G_IN_NEEM
+SLENDER = {"bne_in_tree_neem_2", "bne_in_tree_gulmohar_1", "bne_in_tree_eucalyptus_1"}
 
 
 def run(th, lcls, lat=27.9, lon=79.9, major=False, u_keep=0.0, u_pick=0.0, u_banyan=0.9, u_height=0.5,
@@ -51,6 +52,13 @@ class RulesTest(unittest.TestCase):
         self.assertEqual((th[0], group[0], bool(is_tree[0])), (2.5, veg.G_SHRUB, False))
         _, th, group, is_tree = run([2.5], 10, lat=33.0, group=veg.G_SHRUB)            # (Himalayan forest: not a grove)
         self.assertEqual((th[0], group[0], bool(is_tree[0])), (2.5, veg.G_SHRUB, False))
+
+    def test_converted_small_tops_are_thinned_to_keep_the_tree_count_near_stock(self):
+        u = np.linspace(0, 0.999, 1000)
+        keep, th, group, is_tree = run(np.full(1000, 2.5), 50, u_keep=u, group=veg.G_SHRUB)
+        self.assertAlmostEqual(keep.mean(), it.MID_KEEP, delta=0.01)
+        # the user's 9-tile area (Rampur, UP): 65,229 trees and 13,951 tops of 2-3 m in towns and tree cover
+        self.assertLessEqual((65229 + 13951 * it.MID_KEEP) / 65229, 1.15)
 
     def test_group_by_context(self):
         u = np.linspace(0, 0.999, 2000)
@@ -111,6 +119,25 @@ class RulesTest(unittest.TestCase):
                 self.assertTrue(keep.all(), (lat, lon))
                 self.assertTrue(np.array_equal(th2, th) and np.array_equal(g2, g0), (lat, lon, lcls))
                 self.assertTrue(np.array_equal(tree, th >= it.TREE_MIN_M))
+
+    def test_switch(self):
+        import revisit
+        import os
+        from unittest import mock
+        self.assertTrue(it.ON)
+        keys = {}
+        for v in (None, "on", "1", "off", "0"):
+            env = {k: x for k, x in os.environ.items() if k != "BNE_IN_TREES"}
+            if v is not None:
+                env["BNE_IN_TREES"] = v
+            with mock.patch.dict(os.environ, env, clear=True):
+                revisit._switches.clear()
+                keys[v] = revisit.switches_key()
+        revisit._switches.clear()
+        self.assertEqual(keys[None], keys["on"])
+        self.assertEqual(keys[None], keys["1"])
+        self.assertNotEqual(keys[None], keys["off"])
+        self.assertEqual(keys["off"], keys["0"])
 
     def test_box(self):
         self.assertTrue(it.in_box(27.9, 79.9))
@@ -257,7 +284,7 @@ class CatalogTest(unittest.TestCase):
                 for node in ("bb_autobillboard25", "start01"):
                     self.assertIn(f'name="{node}"', text)
                 self.assertRegex(text, r'name="Colmesh_bne_in_tree_\w+-1"')
-                self.assertEqual(len(re.findall(r'<node id="bne_in_tree_\w+_a(?:700|300|150)"', text)), 3)
+                self.assertEqual(len(re.findall(r'<node id="bne_in_tree_\w+_a(?:1000|500|250)"', text)), 3)
 
     def test_materials_name_files_that_exist(self):
         mats = json.load(open(ART / "main.materials.json", encoding="utf-8"))
@@ -283,7 +310,7 @@ class CatalogTest(unittest.TestCase):
     def test_budgets(self):
         for dae in sorted(ART.glob("*.dae")):
             text = dae.read_text(encoding="utf-8")
-            for lod, cap in (("700", 8000), ("300", 2500), ("150", 600)):
+            for lod, cap in (("1000", 3500 if dae.stem in SLENDER else 5000), ("500", 1600), ("250", 400)):
                 block = re.search(rf'<geometry id="[\w]+_{lod}-g">(.*?)</geometry>', text, re.S).group(1)
                 tris = sum(int(c) for c in re.findall(r'<triangles count="(\d+)"', block))
                 self.assertLessEqual(tris, cap, (dae.name, lod))
