@@ -18,6 +18,7 @@ it can be put on the whole server process at once and is read back as asked (Lin
 Windows: its process affinity mask, no CPU Sets on it); anything else, an unclear detection included, is the split of
 one class as it always was. The plan is made once, from the CPU set the process started on.
 """
+import functools
 import json
 import math
 import os
@@ -347,9 +348,20 @@ def _read_sys(path):
         raise Unreadable(f"{path}: {type(e).__name__}") from e
 
 
-CPU_NUM = r"(?:0|[1-9][0-9]{0,4})"
 MAX_CPUS = 8192             # the kernel's largest NR_CPUS: a higher id is no list it writes
-CPU_LIST = re.compile(rf"{CPU_NUM}(?:-{CPU_NUM})?(?:,{CPU_NUM}(?:-{CPU_NUM})?)*")
+
+
+@functools.cache
+def _detector():
+    # This runs before the core split. Loading fast would import NumPy.
+    message = "CPU detection needs CPU_DETECTION_ABI 1: rebuild with python3 tools/build_native.py"
+    try:
+        import earthfast
+    except ImportError as e:
+        raise RuntimeError(message) from e
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "CPU_DETECTION_ABI", None) != 1:
+        raise RuntimeError(message)
+    return earthfast.CpuDetection
 
 
 def cpu_list(text):
@@ -361,25 +373,7 @@ def cpu_list(text):
     record) and no other blank (tq259 round 6, Codex r259e
     #6: "0-11," or " 3,,5" or "1--2"; round 7, design review r259g F6: "0-5,2-3", "5-3", "007", " 0-3"; their parts
     used to count, and a PMU list read short made a class plan)."""
-    if text is None or not text.endswith("\n"):     # (the kernel's final LF: a record without it is short, round 16,
-        return None                                 # Codex r259t P3-4; the empty list is "\n")
-    body = text[:-1]
-    if not body:
-        return []
-    if not CPU_LIST.fullmatch(body):
-        return None
-    out, prev = [], -2
-    for part in body.split(","):
-        a, dash, b = part.partition("-")
-        lo, hi = int(a), int(b) if dash else int(a)
-        if lo <= prev + 1 or (dash and hi <= lo) or hi >= MAX_CPUS:
-            return None
-        out.extend(range(lo, hi + 1))
-        prev = hi
-    return out
-
-
-CAPACITY = re.compile(r"[1-9][0-9]{0,3}\n")        # a cpu_capacity file: the kernel's "%lu\n", 1 .. 1024 (its LF too)
+    return _detector().cpu_list(text, MAX_CPUS)
 
 
 def _numbers(cpus, read, fmt):
@@ -396,17 +390,7 @@ def _numbers(cpus, read, fmt):
             bad = bad or e                  # (the other files are still read: one view of every CPU)
     if bad is not None:
         raise bad
-    if all(t is None for t in texts.values()):
-        return None
-    out = {}
-    for c, t in texts.items():
-        # (the kernel's decimal form only, 1 .. CAPACITY_SCALE: round 7, design review r259g F6: float() took "6e2",
-        # " 1024", "1024.0", "inf"; anything else malformed, the whole source then)
-        v = int(t) if t is not None and CAPACITY.fullmatch(t) else None
-        if v is None or v > CAPACITY_SCALE:
-            raise Unreadable(f"{fmt.format(c)}: " + ("absent while others are present" if t is None else "malformed"))
-        out[c] = v
-    return out
+    return _detector().numbers(texts, fmt, Unreadable, CAPACITY_SCALE)
 
 
 PMU_CLASSES = (("cpu_core", 1.0), ("cpu_atom", None), ("cpu_lowpower", None))   # (Intel's hybrid PMUs, kernel 5.13+)
@@ -423,34 +407,8 @@ def _pmu_classes(cpus, read, labels=None):
     else SLOW_WORTH (cpu_atom) and LOWPOWER_WORTH (cpu_lowpower). labels (a dict): filled with each CPU's PMU name when
     the lists decide, so caps_for can tell a cpu_atom from a cpu_lowpower sibling of equal worth (round 8, r259j #9)."""
     texts = {name: read(f"/sys/devices/{name}/cpus") for name, _ in PMU_CLASSES}
-    if all(t is None for t in texts.values()):
-        return None, ""
-    lists, seen, every, want = {}, set(), set(), set(cpus)
-    for name, _ in PMU_CLASSES:
-        if texts[name] is None:
-            continue
-        listed = cpu_list(texts[name])
-        if listed is None:
-            return {}, "hybrid PMU lists unclear"           # (a list that does not parse)
-        if every & set(listed):         # (disjoint as read, before the clip to the CPU set: round 7 r259g F6)
-            return {}, "hybrid PMU lists unclear"
-        every |= set(listed)
-        got = set(listed) & want
-        seen |= got
-        if got:
-            lists[name] = got
-    if "cpu_core" not in lists or len(lists) < 2 or seen != want:
-        return {}, "hybrid PMU lists unclear"
-    worth = {c: (1.0 if name == "cpu_core" else SLOW_WORTH if name == "cpu_atom" else LOWPOWER_WORTH)
-             for name, got in lists.items() for c in got}
-    # (absent on every CPU: the default worths; malformed, partial or unreadable on any: Unreadable, dev's split)
-    nums = _numbers(sorted(want), read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
-    if nums and max(nums[c] for c in want if worth[c] < 1.0) < min(nums[c] for c in lists["cpu_core"]):
-        top = max(nums.values())
-        worth = {c: (1.0 if w >= 1.0 else min(nums[c] / top, round(SLOW_RATIO * 0.99, 3))) for c, w in worth.items()}
-    if labels is not None:
-        labels.update({c: name for name, got in lists.items() for c in got})
-    return worth, "/".join(name for name, _ in PMU_CLASSES if name in lists)
+    return _detector().pmu(cpus, texts, read, _numbers, labels,
+                           (MAX_CPUS, SLOW_WORTH, LOWPOWER_WORTH, round(SLOW_RATIO * 0.99, 3)))
 
 
 CAPACITY_SCALE = 1024       # the kernel's SCHED_CAPACITY_SCALE: cpu_capacity of the system's biggest CPU
@@ -464,20 +422,7 @@ def capacity_tiers(vals):
     also need the fast tier to hold the machine's top capacity, CAPACITY_SCALE (the kernel scales the biggest CPU of
     the system to it): a set of E and LP-E cores only (no PMU lists) made its E-cores the fast class (tq259 round 6,
     Codex r259e #6); ({}, "cpu_capacity: no top-tier CPU in the set") then, the positional split. Pure."""
-    from fractions import Fraction      # (exact: the thresholds' comparisons are rational, the same on every platform,
-    spread, gap = Fraction(str(TIER_SPREAD)), Fraction(str(TIER_GAP))     # 1.10 as 11/10: round 7 r259g F6)
-    q = {c: Fraction(v) for c, v in vals.items()}
-    hi, lo = max(q.values()), min(q.values())
-    if hi <= lo * spread:
-        return {}, "one class"
-    if hi != CAPACITY_SCALE:
-        return {}, "cpu_capacity: no top-tier CPU in the set"
-    fast = {c for c, v in q.items() if v * spread >= hi}
-    slow = {c for c, v in q.items() if v <= lo * spread}
-    if fast & slow or fast | slow != set(vals) or min(q[c] for c in fast) < gap * max(q[c] for c in slow):
-        return {}, "cpu_capacity unclear"
-    hi = max(vals.values())
-    return {c: (1.0 if c in fast else v / hi) for c, v in vals.items()}, "cpu_capacity"
+    return _detector().tiers(vals, CAPACITY_SCALE, TIER_SPREAD, TIER_GAP)
 
 
 def linux_cpu_capacities(cpus, read=None, labels=None):
@@ -486,66 +431,19 @@ def linux_cpu_capacities(cpus, read=None, labels=None):
     450 put an 880 E-core among the fast ones by ratio); without them cpu_capacity's two tiers (capacity_tiers). The
     maximum frequencies are no source (tq259: a binning or a firmware cap can look like a class). labels: _pmu_classes'
     out dict of each CPU's PMU name (filled only when the lists decide)."""
-    read = read or _read_sys
-    cpus = sorted(set(cpus))
-    if not cpus:
-        return {}, "one class"
-    worth, name = _pmu_classes(cpus, read, labels)
-    if worth is not None:
-        return worth, name
-    vals = _numbers(cpus, read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
-    if not vals:
-        return {}, "one class"
-    return capacity_tiers(vals)
+    return _detector().linux(cpus, read or _read_sys, labels, _pmu_classes, _numbers, capacity_tiers)
 
 
 def parse_core_classes(buf, ptr=8):
     """[(group, mask, EfficiencyClass)] of the RelationProcessorCore records in a GetLogicalProcessorInformationEx
     buffer (bytes; ptr: the size of a KAFFINITY), [] when a record does not fit. Pure: every read bound-checked."""
-    import struct
-    out, off, gsz = [], 0, ptr + 8
-    while off + 8 <= len(buf):
-        rel, size = struct.unpack_from("<II", buf, off)
-        if size < 8 or off + size > len(buf):
-            return []
-        # (a RelationProcessorCore query's buffer: every record a core record of exactly one group's size, 32 + gsz;
-        # another relation or a padded record is a buffer this reader does not know: round 7, design review r259g F6)
-        if rel != 0 or size != 32 + gsz:
-            return []
-        if rel == 0:                    # RelationProcessorCore: Flags, EfficiencyClass, Reserved[20], GroupCount
-            eff = buf[off + 9]
-            count = struct.unpack_from("<H", buf, off + 30)[0]
-            if count != 1:              # (a core record holds one group: 0 (round 5 Codex r259d P3) or 2 and more
-                return []               # are malformed, round 6 Codex r259e #5)
-            for i in range(count):
-                at = off + 32 + i * gsz
-                if at + gsz > off + size:
-                    return []
-                mask = int.from_bytes(buf[at:at + ptr], "little")
-                group = struct.unpack_from("<H", buf, at + ptr)[0]
-                if not mask:            # (a core of no CPU)
-                    return []
-                out.append((group, mask, eff))
-        off += size
-    return out if off == len(buf) else []       # (bytes left over too short for a record header: a malformed buffer)
+    return _detector().records(bytes(buf), ptr)
 
 
 def win_cpu_capacities(records):
     """({cpu: 1.0 for the highest EfficiencyClass, SLOW_WORTH below it}, source) from parse_core_classes' records of a
     machine of one processor group ({}, "one class" when all are alike, as on every non-hybrid CPU)."""
-    eff = {}
-    if any(group != 0 for group, _mask, _e in records):
-        # (over 64 CPUs: the classes' masks and the affinity masks this module sets can be of different groups, r256a)
-        return {}, "several processor groups"
-    for group, mask, e in records:
-        for c in _bits(mask):
-            if c in eff:                # (a CPU in two cores' records: a malformed source, never relabelled)
-                return {}, "EfficiencyClass unclear"
-            eff[c] = e
-    if len(set(eff.values())) < 2:
-        return {}, "one class"
-    top = max(eff.values())
-    return {c: (1.0 if e == top else SLOW_WORTH) for c, e in eff.items()}, "EfficiencyClass"
+    return _detector().windows(records, SLOW_WORTH)
 
 
 def _masks_whole(ptr, ncpu):
@@ -606,24 +504,7 @@ def caps_for(cores, det):
     """([capacity per core of cores: 1.0 for a fast core, its share of the fastest for a slow one] or None, source)
     from a Detected: None when the cores are of one class, the detection is unclear or unreadable, a core's CPU is
     missing from it or a core's CPUs differ (hyperthread siblings of one worth). Pure."""
-    if not det.ok or not det.per_cpu:
-        return None, det.source
-    if det.cores is not None:       # (Windows: the classes' query must group the CPUs as the cores do, clipped to them;
-        here = {c for _, cpus in cores for c in cpus}       # CPUs 10 and 11 one core there and two here gave the
-        ex = {frozenset(c for c in _bits(m) if c in here) for m in det.cores} - {frozenset()}   # game one of them)
-        if ex != {frozenset(cpus) for _, cpus in cores}:
-            return None, det.source + ": core groupings of the two Windows queries differ"
-    caps = []
-    for _, cpus in cores:
-        if any(c not in det.per_cpu for c in cpus):
-            return None, det.source + " incomplete"
-        if len({det.per_cpu[c] for c in cpus}) != 1 or (det.labels and len({det.labels.get(c) for c in cpus}) != 1):
-            return None, det.source + ": hyperthread siblings differ"     # (unclear: the split of one class; equal
-            # worths of a cpu_atom and a cpu_lowpower sibling differ too: round 8, Codex r259j #9)
-        caps.append(det.per_cpu[cpus[0]])
-    if caps and not any(c >= 1.0 for c in caps):    # (a CPU set of slow cores only, E + LP-E: the E-cores are no
-        return None, det.source + ": no fast core in the CPU set"   # fast class; dev's split, round 5 P3)
-    return (caps if any(c < 1.0 for c in caps) else None), det.source
+    return _detector().caps(cores, det)
 
 
 def core_capacities(cores, read=None, win=None, win_records=None):
@@ -855,14 +736,12 @@ def _snapshot(read=None):
 
 def _partitions(cores, cpus):
     """Do the cores' CPUs cover cpus exactly, each once? Pure."""
-    seen = [c for _, cs in cores for c in cs]
-    return len(seen) == len(set(seen)) and set(seen) == set(cpus)
+    return _detector().partitions(cores, cpus)
 
 
 def _sentinel(key):
-    """Is a Linux topology key the kernel's "unknown" (-1: physical_package_id or core_id where the architecture does
-    not say, Documentation/admin-guide/cputopology)? Such a CPU's core cannot be trusted for a class plan."""
-    return key is not None and min(key) < 0
+    """A kernel topology ID of -1 rules out a class-aware plan."""
+    return _detector().sentinel(key)
 
 
 def decide(snap):
@@ -876,32 +755,7 @@ def decide(snap):
                 one class, written by dev's pin_self as dev did.
     cores: the snapshot's cores ([(key, [cpus])], dev's grouping of the same read), None where the CPU set is unread
     (dev reads its own then)."""
-    if snap.win and snap.cpu_sets is False:
-        return Decision("leave", "CPU Sets on the server", None, None)
-    if not snap.cpus:           # (unreadable, or read empty: never a plan over nothing)
-        return Decision("dev", "CPU set unreadable: one class", None, None)
-    if snap.win:
-        cores = cores_from_masks(snap.masks or [], snap.cpus)
-        why = ("CPU Sets unreadable: one class" if snap.cpu_sets is not True else
-               "core topology query malformed: one class" if not snap.masks_ok else
-               "" if _partitions(cores, snap.cpus) else "core topology does not cover the CPU set: one class")
-    else:
-        cores = _group(snap.topo or {})
-        n = snap.tasks
-        why = (f"{n} threads: one class" if n and n != 1 else "threads unreadable: one class" if n != 1 else
-               "core topology unreadable: one class" if any(v is None for v in (snap.topo or {}).values()) else
-               "core topology unknown (-1): one class" if any(_sentinel(v) for v in (snap.topo or {}).values()) else
-               "" if _partitions(cores, snap.cpus) else "core topology does not cover the CPU set: one class")
-    caps = None
-    if not why:
-        det = snap.classes
-        if det is None or not det.ok:
-            why = (det.source if det is not None else "core classes not read") + ": one class"
-        else:
-            caps = caps_for(cores, det)
-            if caps[0] is None:
-                why = caps[1] or "one class"        # (one class, or unclear: dev's split; the source for describe)
-    return Decision("dev" if why else "classes", why, cores, caps if not why else None)
+    return Decision(*_detector().decide(snap, _group))
 
 
 def _set_whole(cpus):
@@ -1203,14 +1057,7 @@ def _bits(m):
 
 def cores_from_masks(masks, usable):
     """[((0, i), [cpu ids])] per physical core from the cores' processor masks, those CPUs in usable only. Pure."""
-    use = set(usable) if usable is not None else None
-    out = []
-    for m in masks:
-        cpus = [c for c in _bits(m) if use is None or c in use]
-        if cpus:
-            out.append(cpus)
-    out.sort(key=lambda c: c[0])
-    return [((0, i), c) for i, c in enumerate(out)]
+    return _detector().masks(masks, usable)
 
 
 def _win_core_masks(verdict=None):
