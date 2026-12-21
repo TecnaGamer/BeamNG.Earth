@@ -22,7 +22,10 @@ import dnp
 # width in town (else w).
 Style = namedtuple("Style", "centre w w_motorway edge edge_motorway centre_rural centre_urban lane_rural lane_urban "
                             "lane_motorway left_edge double_centre_urban double_gap min_centre_m edge_classes ladder "
-                            "edge_pattern warning w_urban", defaults=(None, False, None, None, None))
+                            "edge_pattern warning w_urban wide_double", defaults=(None, False, None, None, None, None))
+# wide_double: the material of the double solid centre line of an undivided road of four lanes or more where the
+# country paints that one in another colour than its single centre line (India: yellow), None where a solid centre
+# line is one line of the centre colour
 
 _US = Style(centre="line_yellow", w=0.12, w_motorway=0.15, edge=0.12, edge_motorway=0.15,
             centre_rural=(3.05, 9.14), centre_urban=(3.05, 9.14), lane_rural=(3.05, 9.14), lane_urban=(3.05, 9.14),
@@ -87,13 +90,24 @@ _WHITE = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.15, edge_mot
                centre_rural=(6.0, 12.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 9.0), lane_urban=(3.0, 9.0),
                lane_motorway=(3.0, 9.0), left_edge=None, double_centre_urban=False, double_gap=0.12, min_centre_m=5.5)
 _YELLOW = _WHITE._replace(centre="line_yellow")
+# India: IRC:35-2015 (Code of Practice for Road Markings, second revision), section 4. Centre line and traffic lane
+# lines 3 m mark + 6 m gap in normal sections, 100 mm in open country and 150 mm in urban sections (4.6.1, 4.6.2, 4.6.9,
+# 4.7.1, 4.7.2: 150 mm also over 100 km/h and on expressways); no centre line under 5.5 m of carriageway (4.1.1, table
+# 4.3); edge lines a single continuous white line, 150 mm on roads of two or more lanes and on divided roads, 200 mm on
+# expressways (4.5.2, 4.5.3; 100 mm where a two-way road is under 7 m, 4.5.5: not modelled, one width a class); the
+# double centre line of a three- or four-lane undivided road yellow (4.6.7, 4.6.8). Not modelled: the 1.5 m + 3 m lane
+# lines of ramps and one-way streets (4.8.1), warning lines (6 m + 3 m, 4.4), ladder hatching (4.3.3).
+_IN = Style(centre="line_white", w=0.10, w_motorway=0.15, edge=0.15, edge_motorway=0.20,
+            centre_rural=(3.0, 6.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 6.0), lane_urban=(3.0, 6.0),
+            lane_motorway=(3.0, 6.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
+            w_urban=0.15, wide_double="line_yellow")
 # Norway: the line next to oncoming traffic is yellow on a divided road too (the left edge of each carriageway, both
 # sides of a median barrier: E6 at Vist, Mapillary 871850046696980; the user's report, 2026-11-17)
 _NO = _YELLOW._replace(left_edge="line_yellow")
 
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
           "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _FR, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _AU,
-          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL}
+          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "IN": _IN}
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
 # Thailand (research table 4.4)
 YELLOW_CENTRE = {"MX", "GT", "BZ", "HN", "SV", "NI", "CR", "PA", "CU", "DO", "HT", "PR", "JM", "BS", "TT", "CO", "VE",
