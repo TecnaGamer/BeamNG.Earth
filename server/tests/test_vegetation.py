@@ -751,7 +751,7 @@ class CellKeyTest(unittest.TestCase):
     # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
     # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only
     # (FACTS_FORMAT 36 and indiaroads.VERSION, India's road profile: the specs' facts changed, so the cells rebuild).
-    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[36,"measured2","de-roads-v4","in-roads-v3"],"layers":{"roads":10},'
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[36,"measured2","de-roads-v4","in-roads-v4"],"layers":{"roads":10},'
                       '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                       '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
     BASE_446_FOLDER = "1236904cf25d2336956796cf"
@@ -759,11 +759,11 @@ class CellKeyTest(unittest.TestCase):
     # before may have masked a cell with the decision archive's road answers under the identity above).
     # And the bundled leaf type map's own hash (PR #1781, with vegetation.VERSION 36: every cell is made again then).
     FOREST = "ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e"
-    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[36,"measured2","de-roads-v4","in-roads-v3"],"forest":["' + FOREST +
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[36,"measured2","de-roads-v4","in-roads-v4"],"forest":["' + FOREST +
                   '"],"iso":1,"layers":{"roads":10},'
                   '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                   '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    ISO1_FOLDER = "37f5e0b99e2584610666785a"
+    ISO1_FOLDER = "abc9ce68e9e0e11270ede884"
 
     def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity

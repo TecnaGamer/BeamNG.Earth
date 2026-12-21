@@ -202,6 +202,34 @@ class SpecsTest(IndiaTest):
         self.assertEqual(on[0].lanes, 2)
         self.assertEqual(on[0].width, off[0].width, "a national highway: the kernel's two lanes, not IRC:73's 7.0 m")
 
+    def _dual(self, lanes, cls="trunk", gap=12., opposite=True, twin_cls=None):
+        """A dual carriageway: the twin (two lanes, 200 m long) and the tested carriageway with the mapped lanes."""
+        twin = [(200, gap), (0, gap)] if opposite else [(0, gap), (200, gap)]
+        f = indian_features([[(0, 0), (200, 0)], twin], [cls, twin_cls or cls])
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([lanes, 2], object)
+        return roads.road_specs(f)
+
+    def test_dual_carriageway_lanes_1_takes_the_twins_two(self):
+        ss = self._dual(1)
+        self.assertEqual((ss[0].lanes, ss[1].lanes), (2, 2), "the lanes=1 side of a national highway: its twin's")
+        self.assertEqual(ss[0].width, ss[1].width)
+        with patch.object(indiaroads, "ON", False):
+            off = self._dual(1)
+        self.assertEqual(off[0].lanes, 1, "off: the map's count")
+        self.assertLess(off[0].width, ss[0].width)
+
+    def test_twin_rule_needs_a_twin(self):
+        self.assertEqual(self._dual(1, opposite=False)[0].lanes, 1, "the same way: two one-ways, not a dual carriageway")
+        self.assertEqual(self._dual(1, gap=80.)[0].lanes, 1, "80 m off: another road")
+        self.assertEqual(self._dual(1, gap=2.)[0].lanes, 1, "2 m off: a duplicate, not a twin")
+        self.assertEqual(self._dual(1, twin_cls="primary")[0].lanes, 1, "another class")
+        self.assertEqual(self._dual(3)[0].lanes, 3, "a mapped count over one stands")
+        f = indian_features([[(0, 0), (200, 0)], [(200, 12), (0, 12)]], ["trunk", "trunk"])
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([None, 2], object)
+        self.assertEqual(roads.road_specs(f)[0].lanes, 2, "unmapped: the kernel's two lanes, untouched")
+
     def test_version_in_the_spec_key(self):
         with patch.object(indiaroads, "ON", True):
             self.assertIn(indiaroads.VERSION, roads._street_spec_key(None, None, False))
