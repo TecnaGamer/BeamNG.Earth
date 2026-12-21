@@ -31,6 +31,7 @@ pub mod pyjob;
 pub mod pyjson;
 mod record;
 pub mod sched;
+mod worldhello;
 mod trackers;
 mod wire;
 
@@ -686,6 +687,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sched::register(m)?;
     msgs::register(m)?;
     farstate::register(m)?;
+    worldhello::register(m)?;
     trackers::register(m)?;
     renewal::register(m)?;
     matslots::register(m)?;

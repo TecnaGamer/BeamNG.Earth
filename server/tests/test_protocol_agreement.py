@@ -273,6 +273,10 @@ def server_reads():
     text = code_only((Path(earthd.__file__)).read_text(encoding="utf-8"), "#")
     out = set(re.findall(r"msg\.get\(\"(\w+)\"", text)) | set(re.findall(r"msg\[\"(\w+)\"\]", text))
     out |= set(re.findall(r"_num\(msg, \"(\w+)\"", text))
+    # Keep tracking the fields now consumed directly by the Rust session.
+    native = Path(earthd.__file__).resolve().parents[1] / "native/earthfast/src/host"
+    out |= set(re.findall(r'(?:version|f\.(?:flag|exact_one|matches))\("(\w+)"', (native / "worldhello.rs").read_text(encoding="utf-8")))
+    out |= set(re.findall(r'msg\.get_item\("(\w+)"', (native / "blockfiles.rs").read_text(encoding="utf-8")))
     return out
 
 

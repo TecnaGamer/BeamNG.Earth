@@ -332,12 +332,36 @@ class NegotiationTest(test_server.ServerHarness):
         self.assertTrue(c.traffic_on)
         c.distant_traffic.sent.add((1, 2))
         c.distant_traffic_far.sent.add((3, 4))
+        c.dispatch({"type": "traffic_visuals", "enabled": 1, "reset": True})
+        self.assertFalse(c.traffic_on, "a numeric one is not an enable signal")
+        c.dispatch({"type": "traffic_visuals", "enabled": True, "reset": 1})
+        self.assertTrue(c.traffic_on)
+        self.assertTrue(c.distant_traffic.sent and c.distant_traffic_far.sent)
         c.dispatch({"type": "traffic_visuals", "enabled": False})
         self.assertFalse(c.traffic_on)
         c.dispatch({"type": "traffic_visuals", "enabled": True})
         self.assertTrue(c.distant_traffic.sent and c.distant_traffic_far.sent, "an ordinary toggle retains the cache")
         c.dispatch({"type": "traffic_visuals", "enabled": True, "reset": True})
         self.assertFalse(c.distant_traffic.sent or c.distant_traffic_far.sent, "a discarded client cache needs both streams again")
+
+    def test_repeated_hello_turns_traffic_off_and_keeps_existing_trackers(self):
+        self.server.geo_tiles = self.server.traffic = True
+        self.server.mapdata, self.server.far_bld_pool = object(), object()
+        hello = dict(type="hello", protocol=4, format=4, geoTiles=17.0, trafficVisuals=dt.PROTO,
+                     deckPieces=1.0, vegFlat=1, swapGen=True, readySet=1.0)
+        self.c.send(hello)
+        self.c.until(lambda m: m["type"] == "hello", 5)
+        c = self.conn()
+        self.assertTrue(c.veg.geo and c.swap_gen and c.ready_set)
+        self.assertFalse(c.deck_pieces or c.veg_flat)
+        c.dispatch(dict(type="traffic_visuals", enabled=True))
+        self.assertTrue(c.traffic_on)
+        before = (c.veg, c.roads, c.bldfar)
+        self.c.send(hello)
+        self.c.until(lambda m: m["type"] == "hello", 5)
+        self.assertFalse(c.traffic_on)
+        for previous, current in zip(before, (c.veg, c.roads, c.bldfar)):
+            self.assertIs(previous, current)
 
     def test_requires_traffic_mapdata_and_worker(self):
         self.server.geo_tiles, self.server.traffic = True, True
