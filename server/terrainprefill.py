@@ -53,6 +53,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import staging
 import terraincache
@@ -481,29 +482,20 @@ def dds_bytes(p, rgba):
     return bc7.header(p.px, p.px, len(chain), p.dxgi) + b"".join(encode_paced(m) for m in chain)
 
 
+def _fresh_kernel():
+    fast.require(703, "terrain cache freshness")
+    if getattr(fast._ef, "TERRAIN_FRESH_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain cache needs TERRAIN_FRESH_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def expected_size(px):
-    n, total = px, 148
-    while True:
-        blocks = max(1, (n + 3) // 4)
-        total += blocks * blocks * 16
-        if n == 1:
-            return total
-        n //= 2
+    return _fresh_kernel().terrain_expected_size(px)
 
 
 def fresh(path, px, newest):
-    """True when the cache file at path is one the game uses as it is: there, newer than its sources (newest: their
-    latest time), px x px with its whole mip chain."""
-    try:
-        st = os.stat(path)
-        if st.st_mtime < newest or st.st_size != expected_size(px):
-            return False
-        with open(path, "rb") as f:
-            head = f.read(148)
-        return head[:4] == b"DDS " and int.from_bytes(head[12:16], "little") == px \
-            and int.from_bytes(head[16:20], "little") == px
-    except OSError:
-        return False
+    """Check DDS dimensions, complete mip chain size and source timestamps."""
+    return _fresh_kernel().terrain_fresh(path, px, newest)
 
 
 def write(path, data, newest):

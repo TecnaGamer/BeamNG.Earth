@@ -225,6 +225,7 @@ mod layerfold;
 mod terrainblock;
 mod blockgrid;
 mod blockphoto;
+mod terrainfresh;
 mod farstandin;
 mod landcover;
 mod roadsurf;
@@ -7893,6 +7894,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_mask, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_write_ter, m)?)?;
+    terrainfresh::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_carve, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::block_materials, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::block_fold_policy, m)?)?;
