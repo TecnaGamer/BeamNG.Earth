@@ -351,6 +351,28 @@ class PickTest(unittest.TestCase):
                 start.overture_pick(["--cache-d", "/y", "--off"])
         self.assertEqual(seen, [("/given", True), ("/y", True)])
 
+    def test_supervisors_parse_once_without_saving(self):
+        import launcher
+        import start
+        extra = ["--cache-d", "maps", "--off"]
+        args = argparse.Namespace(extra=["--"] + extra, cache_dir="unused")
+        with mock.patch.object(op, "Pick") as pick, mock.patch.object(launcher, "save_app_settings") as save, \
+                mock.patch.object(launcher, "server_profile", wraps=launcher.server_profile) as parse, \
+                mock.patch("apppaths.app_settings", return_value={"cacheDir": "/ignored"}):
+            for run in (lambda: launcher.overture_pick(args), lambda: start.overture_pick(extra)):
+                parse.reset_mock()
+                pick.reset_mock()
+                self.assertIs(run(), pick.return_value)
+                parse.assert_called_once()
+                pick.assert_called_once_with(os.path.join(launcher.ROOT, "maps"), True)
+            save.assert_not_called()
+
+    def test_cache_empty_option_and_invalid_saved_value(self):
+        import launcher
+        self.assertEqual(launcher.options_cache(["--cache-dir="], "/unused"), (launcher.ROOT, False))
+        with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": 12}):
+            self.assertEqual(launcher.pick_cache_dir(None, []), launcher.apppaths.default_cache_dir())
+
     def test_constants_agree(self):
         import cdn
         import overture
