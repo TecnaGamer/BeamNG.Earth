@@ -209,6 +209,42 @@ class CompletedTimeoutTest(unittest.TestCase):
                 pool._give.assert_called_once_with(0)
 
 
+class QueueHandoffTest(unittest.TestCase):
+    def test_cancellation_reaches_callers_after_bookkeeping_and_unlock(self):
+        low_lock = threading.Lock()
+        pool = SimpleNamespace(name="test", _low_cv=threading.Condition(low_lock), _low_active=1,
+                               _cv=threading.Condition(pools._L), _gen_active=1, _unhand=lambda token: None)
+        for gen, error in ((False, concurrent.futures.CancelledError), (True, pools.BrokenProcessPool)):
+            inner, outer = concurrent.futures.Future(), concurrent.futures.Future()
+            inner.cancel()
+            seen = []
+            outer.add_done_callback(lambda f: seen.append((low_lock.locked(), pools._L.held(),
+                                                            pool._gen_active if gen else pool._low_active)))
+            if gen:
+                job = SimpleNamespace(gen=True, outer=outer, token=1)
+                pools.RespawningPool._gave(pool, inner, job)
+            else:
+                pools.RespawningPool._low_done(pool, inner, outer)
+            self.assertEqual(seen, [(False, False, 0)])
+            self.assertIsInstance(outer.exception(), error)
+
+    def test_success_in_the_first_slot_does_not_skip_the_rest(self):
+        pool = pools.SlotPool.__new__(pools.SlotPool)
+        pool.slots = [mock.Mock() for _ in range(3)]
+        for i, slot in enumerate(pool.slots):
+            slot.cpu_sample.return_value = slot.recycle.return_value = slot.rotate.return_value = i == 0
+        self.assertTrue(pool.cpu_sample(10.))
+        self.assertTrue(pool.recycle("hung", True))
+        self.assertTrue(pool.rotate("idle", 12., no_backlog=True))
+        for slot in pool.slots:
+            slot.cpu_sample.assert_called_once_with(10.)
+            slot.recycle.assert_called_once_with("hung", True, None)
+            slot.rotate.assert_called_once_with("idle", 12., no_backlog=True)
+            slot.rotate.reset_mock()
+        self.assertFalse(pool.rotate("large", 14., cell=pool.slots[1]._cell))
+        self.assertEqual([slot.rotate.call_count for slot in pool.slots], [0, 1, 0])
+
+
 @unittest.skipUnless(HAVE, "earthfast with the v2 scheduler")
 class ExecutorTest(unittest.TestCase):
     def test_run_in_executor(self):
