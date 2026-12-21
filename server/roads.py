@@ -2183,6 +2183,29 @@ def regional_unpaved(feats):
     return _layer_memo(feats, "_regional_unpaved", lambda: _regional_unpaved_made(feats))
 
 
+def _regional_owner_rows(layers):
+    """(ids, classes, lengths, unpaved, road keys) of layers' REGIONAL_CLASSES roads with a surface, each road id once:
+    its owner copy's row (the copy in the cell holding its first point, _home_cells) where that copy is among layers,
+    else the first-seen copy as before; the rows keep their first-seen order (only an owner's row replaces another
+    copy's)."""
+    chosen, owners = {}, {}
+    for f in layers:
+        ids, cl, lens, un, keys = _regional_rows(f)
+        cell = f.__dict__.get("_bnge_cell")
+        here = str(cell[0]) if cell is not None else None
+        home_of = {str(x): h for x, h in zip(f.ids.tolist(), _home_cells(f))} if cell is not None else {}
+        for j, fid in enumerate(ids):
+            k = str(fid)
+            row = (k, str(cl[j]), float(lens[j]), bool(un[j]), str(keys[j]))
+            chosen.setdefault(k, row)
+            if here is not None and home_of.get(k) == here:
+                owners[k] = row
+    chosen.update(owners)
+    rows = list(chosen.values())
+    return ([r[0] for r in rows], [r[1] for r in rows], np.array([r[2] for r in rows], np.float64),
+            [r[3] for r in rows], [r[4] for r in rows])
+
+
 def _regional_unpaved_made(feats):
     layers = [feats]
     hook = feats.__dict__.get("_bnge_neighbours")
@@ -2194,7 +2217,7 @@ def _regional_unpaved_made(feats):
             import revisit
             revisit.fault(here=True)
     fast.require(664, "regional_unpaved")
-    return frozenset(fast._ef.regional_unpaved([_regional_rows(f) for f in layers], list(REGIONAL_CLASSES),
+    return frozenset(fast._ef.regional_unpaved([_regional_owner_rows(layers)], list(REGIONAL_CLASSES),
                                                REGIONAL_SHARE, REGIONAL_MIN_M, REGIONAL_POOL_MIN_M, REGIONAL_MIN_ROADS))
 
 
