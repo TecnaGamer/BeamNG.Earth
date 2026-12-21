@@ -42,8 +42,9 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839, #1844–1882 and #1884–1913 | 263,963 | 235,368 | 3,282 | 52.518% |
 | Local combination through #1839, #1844–1882 and #1884–1922 | 267,972 | 234,756 | 3,282 | 52.958% |
 | Local combination through #1839, #1844–1882 and #1884–1928 | 271,404 | 234,238 | 3,282 | 53.329% |
+| Local combination through #1839, #1844–1882 and #1884–1938 | 276,291 | 233,524 | 3,282 | 53.848% |
 
-The combination through #1928 removes 8,662 lines of production Python and adds 2,616, a net reduction of 6,046 or 2.516% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1938 removes 9,615 lines of production Python and adds 2,855, a net reduction of 6,760 or 2.813% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -248,6 +249,16 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1926](https://github.com/TecnaGamer/BeamNG.Earth/pull/1926) | Dispatch prefill work and verify wet layers | Source, encoding, writing and pacing callbacks |
 | [#1927](https://github.com/TecnaGamer/BeamNG.Earth/pull/1927) | Prepare world server commands and settings snapshots | Subprocess operations and cleanup |
 | [#1928](https://github.com/TecnaGamer/BeamNG.Earth/pull/1928) | Filter low roads in cached elevation cells | Road providers and world data |
+| [#1929](https://github.com/TecnaGamer/BeamNG.Earth/pull/1929) | Ease bridge grades and stream smoothing windows | Road callers and terrain queries |
+| [#1930](https://github.com/TecnaGamer/BeamNG.Earth/pull/1930) | Select fuel and charging station candidates | Source columns and Unicode matching |
+| [#1931](https://github.com/TecnaGamer/BeamNG.Earth/pull/1931) | Detect blank tiles and missing imagery with per-column state | Decoding, input contiguity and source selection |
+| [#1932](https://github.com/TecnaGamer/BeamNG.Earth/pull/1932) | Parse map geometry and clip and simplify rings | Source readers, projection and column adapters |
+| [#1933](https://github.com/TecnaGamer/BeamNG.Earth/pull/1933) | Search place names without concatenating neighbouring cells | Disk cache, network and language selection |
+| [#1934](https://github.com/TecnaGamer/BeamNG.Earth/pull/1934) | Publish launch settings and restart state | Platform callbacks, install and process lifecycle |
+| [#1935](https://github.com/TecnaGamer/BeamNG.Earth/pull/1935) | Assemble optional PNG photo rows and chunks | Platform zlib and output file operations |
+| [#1936](https://github.com/TecnaGamer/BeamNG.Earth/pull/1936) | Fit vertical curves for bridge decks | Final lift and diagnostics |
+| [#1937](https://github.com/TecnaGamer/BeamNG.Earth/pull/1937) | Build channel surfaces and index river confluences | Terrain providers and outline callbacks |
+| [#1938](https://github.com/TecnaGamer/BeamNG.Earth/pull/1938) | Filter building footprints and copy retained feature ranges | NumPy geometry adapters |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -317,6 +328,10 @@ For #1914, warm unaligned 16 MiB reads took 233 → 76 ms CPU. For #1916, search
 The optimized Linux combination through #1917 matched 3,521 recorded cases across 89 adapters. Of 33 suites, 32 passed initially. The bridge inventory still expected a Python write that moved to the native adapter in #1819. With the updated inventory the bridge suite passed all 54 tests, bringing the total to 1,088 passed and none skipped.
 
 For #1923 the isolated optimized elevation sampler on 500,000 warm queries took 190 → 25 ms CPU bilinear and 320 → 9 ms nearest, with identical sample and mask hashes. Median process peak RSS fell from 139,448 to 61,800 KiB. For #1925, ten street-label calls on 1,200 features took 89.29 → 26.99 ms. For #1927, 180 mocked starts took 898 → 778 ms CPU with explicit cliff cache and 784 → 796 ms without. For #1928, filtering 162,000 cached road points took 4.38 → 1.22 ms CPU. Raw line resampling showed no consistent improvement.
+
+The optimized Linux combination through #1928 matched 674 recorded cases across 13 adapters and passed all 852 tests in 21 suites. These suites overlap with earlier runs. For #1931, the isolated CPU median for five synthetic 1,024² half-missing imagery tiles fell from 624.24 to 19.55 ms. Incremental peak RSS went from 28,820 to 1,152 KiB. The #1932 map changes matched a nine-cell synthetic archive byte for byte.
+
+For #1933, peak process RSS of a 48,000-row lookup fell from 98,880 to 80,196 KiB. The #1934 mocked settings path took 446 → 467 ms CPU at first launch and 527 → 453 ms at restart per 130 calls. For #1937, finding confluences in 100 synthetic 80-node rivers took 47.17 → 5.53 ms. Filtering 60,000 synthetic building footprints in #1938 took 23.89 → 2.10 ms CPU and peak RSS fell from 90,780 to 52,672 KiB. These measurements exclude game rendering and network delivery.
 
 ## Evidence for each PR
 
