@@ -200,22 +200,19 @@ def chains(ways):
     return out
 
 
+def _native():
+    fast.require(703, "river surfaces")
+    if getattr(fast._ef, "RIVER_LINES_ABI", None) != 1:
+        raise fast.NativeMissing(f"river surfaces need RIVER_LINES_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _resample(xy, step):
-    seg = dnp.hypot(*np.diff(xy, axis=0).T)
-    s = np.r_[0.0, np.cumsum(seg)]
-    if s[-1] <= 0:
-        return xy[:1], s[:1]
-    n = max(2, int(math.ceil(s[-1] / step)) + 1)
-    t = np.linspace(0.0, s[-1], n)
-    return np.stack([dnp.interp(t, s, xy[:, 0]), dnp.interp(t, s, xy[:, 1])], -1), t
+    return _native().river_resample(np.require(xy, np.float64, "CA"), step)
 
 
 def _running_median(v, n):
-    if len(v) < 3:
-        return v.copy()
-    h = n // 2
-    p = np.pad(v, h, mode="edge")
-    return np.median(np.stack([p[i:i + len(v)] for i in range(n)]), axis=0)
+    return _native().river_smooth(np.require(v, np.float64, "CA"), n, 1)
 
 
 def plan(frame, x, y, cell_water, water_at, dem_at, outline_at=None, radius=None, level_at=None, road_clear=None):
@@ -269,56 +266,23 @@ def _confluences(rivers):
     """Where a river runs into a wider one (or a stream into a river), its nodes inside the other's ribbon
     are left out (two
     Rivers over each other: their ripples flow two ways, 2026-10-13); the wider one carries the water."""
-    rank_of = {"river": 0, "canal": 1, "stream": 2}     # a stream inside a river's outline measures the
-    # (by the median width: at its mouth the width probed across a tributary's outline runs on along the river it
-    # joins, the Vitba's 780 m at Vitebsk, so by its widest node it outranked the Daugava, whose nodes there were
-    # left out: no water under Castle Street's bridge, GitHub #323)
-    order = sorted(range(len(rivers)), key=lambda k: (rank_of[rivers[k]["kind"]],   # river's width there
-                                                     -float(np.median(rivers[k]["width"])), rivers[k]["ids"]))
-    for rank, k in enumerate(order):
-        rv = rivers[k]
-        for w in order[:rank]:
-            big = rivers[w]
-            if len(big["centre"]) < 2:
-                continue
-            a, b = big["centre"][:-1], big["centre"][1:]
-            hw = (big["width"][:-1] + big["width"][1:]) / 4.0
-            if len(rv["centre"]):
-                fast.require(1, "points_near_segments")
-                f64 = lambda x: np.ascontiguousarray(x, np.float64)     # noqa: E731
-                rv["into"] |= fast._ef.points_near_segments(f64(rv["centre"]), f64(a), f64(b), f64(hw))
+    channels = [(rv["kind"], rv["ids"], np.require(rv["centre"], np.float64, "CA"),
+                 np.require(rv["width"], np.float64, "CA")) for rv in rivers]
+    for rv, mask in zip(rivers, _native().river_confluences(channels)):
+        rv["into"] |= mask
+
+
+def _banks(kind):
+    return WIDTH_M[kind], WIDTH_MAX_M, WIDTH_STEP_M, MEDIAN_N, SMOOTH_N
 
 
 def _nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at=None, road_clear=None):
     """A chain's nodes: centre, surface z, width, depth, and where it is in tiled water already ("wet")."""
-    la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-    la, lo = np.asarray(la), np.asarray(lo)
-    wet = np.asarray(water_at(la, lo)) > 0          # already water (tiles): left out there
-    # the channel: the lowest of the node and four points around it
-    d = CHANNEL_PROBE_M
-    off = [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)]
-    ex = np.concatenate([pts[:, 0] + a for a, _ in off])
-    ny = np.concatenate([pts[:, 1] + b for _, b in off])
-    pla, plo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
-    dem = np.asarray(dem_at(np.asarray(pla), np.asarray(plo)), np.float64).reshape(len(off), -1).min(axis=0)
-    level = np.minimum.accumulate(_running_median(dem, MEDIAN_N)) + SURFACE_ABOVE_M
-    width, centre = _widths(frame, kind, pts, outline_at)
-    if level_at is not None:            # the carved bed's level: the water's surface, just above
-        cla, clo = _lalo(frame, centre)
-        carved = np.asarray(level_at(cla, clo), np.float64)
-        level = np.where(np.isfinite(carved), carved + CARVED_ABOVE_M, level)
-    # (a node far wider than its river's own median width measured into other water: a tributary's mouth probed
-    # along the river it joins, 780 m for the 30 m Vitba at Vitebsk, GitHub #323)
-    if len(width) >= 3:
-        width = np.minimum(width, max(WIDTH_OUTLIER * float(np.median(width)), WIDTH_M[kind]))
-    depth = np.clip(width / 8.0, *DEPTH_M)
-    # the surface in the anchor frame (the curve included)
-    _, _, z = frame.geodetic_to_enu(la, lo, level)
-    width = width * WIDTH_PAD + WIDTH_PAD_M         # over the carved bed's edges (holes, 2026-10-13)
-    if road_clear is not None:                      # never over the road beside the river
-        clear = np.asarray(road_clear(centre), np.float64)
-        width = np.minimum(width, 2.0 * np.maximum(clear - ROAD_MARGIN_M, RIVER_MIN_HALF_M))
-    return {"ids": ids, "kind": kind, "pts": pts, "centre": centre, "z": np.asarray(z, np.float64),
+    bed = (WIDTH_OUTLIER, DEPTH_M, (WIDTH_PAD, WIDTH_PAD_M), (ROAD_MARGIN_M, RIVER_MIN_HALF_M), CARVED_ABOVE_M)
+    centre, z, width, depth, wet = _native().river_nodes(
+        frame, np.require(pts, np.float64, "CA"), water_at, dem_at, outline_at, level_at, road_clear,
+        (CHANNEL_PROBE_M, SURFACE_ABOVE_M), _banks(kind), bed)
+    return {"ids": ids, "kind": kind, "pts": pts, "centre": pts if centre is None else centre, "z": z,
             "width": width, "depth": depth, "wet": wet, "into": np.zeros(len(pts), bool)}
 
 
@@ -360,45 +324,11 @@ def _pieces(rv, x, y, r):
 def _widths(frame, kind, pts, outline_at):
     """(width, centre) at every node: across the river's outline where the node is in one (its centre
     moved midway between the banks: a centreline need not be in the middle), else WIDTH_M by class."""
-    w = np.full(len(pts), WIDTH_M[kind])
-    if outline_at is None or len(pts) < 2:
-        return w, pts
-    t = np.gradient(pts, axis=0)
-    t /= np.maximum(dnp.hypot(t[:, 0], t[:, 1]), 1e-9)[:, None]
-    nrm = np.stack([-t[:, 1], t[:, 0]], -1)
-    steps = np.arange(WIDTH_STEP_M / 2, WIDTH_MAX_M / 2, WIDTH_STEP_M)
-    here = np.asarray(outline_at(*_lalo(frame, pts)), bool)
-    hi = np.flatnonzero(here)           # (the probes across only from the nodes in an outline: 0 elsewhere)
-    side = []
-    for sgn in (1.0, -1.0):
-        s = np.zeros(len(pts))
-        if len(hi):
-            q = pts[hi, None, :] + sgn * nrm[hi, None, :] * steps[None, :, None]       # [n, s, 2]
-            inside = np.asarray(outline_at(*_lalo(frame, q.reshape(-1, 2))), bool).reshape(len(hi), len(steps))
-            # the distance to the first sample outside the outline
-            first_out = np.where(inside.all(axis=1), len(steps) - 1, np.argmin(inside, axis=1))
-            s[hi] = steps[first_out]
-        side.append(s)
-    left, right = side
-    measured = left + right
-    w = np.where(here & (measured > 0), np.maximum(measured, WIDTH_M[kind] / 2), w)
-    shift = np.where(here, (left - right) / 2, 0.0)
-    shift = _smooth(shift)
-    centre = pts + nrm * shift[:, None]
-    return np.clip(_smooth(w), 1.0, WIDTH_MAX_M), centre
+    w, centre = _native().river_widths(frame, np.require(pts, np.float64, "CA"), outline_at, _banks(kind))
+    return w, pts if centre is None else centre
 
 
 def _smooth(v):
     """A running median, then a running mean over SMOOTH_N nodes: a centre or a width that changes from
     node to node folds a River's surface over itself (stretched, streaky texture, 2026-10-13)."""
-    v = _running_median(v, MEDIAN_N)
-    if len(v) < 3:
-        return v
-    h = SMOOTH_N // 2
-    p = np.pad(v, h, mode="edge")
-    return dnp.convolve(p, np.ones(SMOOTH_N) / SMOOTH_N, mode="valid")
-
-
-def _lalo(frame, xy):
-    la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], np.zeros(len(xy)))
-    return np.asarray(la), np.asarray(lo)
+    return _native().river_smooth(np.require(v, np.float64, "CA"), MEDIAN_N, SMOOTH_N)

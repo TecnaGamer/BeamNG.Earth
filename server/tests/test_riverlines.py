@@ -33,6 +33,55 @@ def east(m):
     return (LON + m * M_LON, LAT)
 
 
+class SurfaceTest(unittest.TestCase):
+    class Frame:
+        def enu_to_geodetic(self, x, y, z):
+            return y, x, z
+
+        def geodetic_to_enu(self, lat, lon, z):
+            return lon, lat, z
+
+    def test_resample_repeated_endpoints_and_reversed_view(self):
+        p = np.array([[10., 0.], [5., 0.], [5., 0.], [0., 0.]])[::-1]
+        xy, at = riverlines._resample(p, 4.)
+        np.testing.assert_array_equal(at, np.linspace(0., 10., 4))
+        np.testing.assert_array_equal(xy[:, 0], at)
+        xy, at = riverlines._resample(p[1:3], 4.)
+        np.testing.assert_array_equal(xy, [[5., 0.]])
+        np.testing.assert_array_equal(at, [0.])
+
+    def test_bank_probe_order_and_carved_clearance(self):
+        p = np.array([[0., 0.], [20., 0.], [40., 0.]])
+        calls = []
+
+        def outline(lat, lon):
+            calls.append(float(lat[0]))
+            return (lat < 6.) & (lat > -2.)
+
+        def level(lat, lon):
+            np.testing.assert_allclose(lat, 2.)
+            return np.array([np.nan, 8., np.nan])
+
+        rv = riverlines._nodes(self.Frame(), ("c",), "river", p, lambda a, b: np.zeros_like(a),
+                               lambda a, b: np.full_like(a, 10.), outline, level, lambda q: np.full(len(q), 3.))
+        self.assertEqual(calls, [0., 2., -2.])
+        np.testing.assert_allclose(rv["centre"][:, 1], 2.)
+        np.testing.assert_array_equal(rv["z"], [10.25, 8.05, 10.25])
+        np.testing.assert_array_equal(rv["width"], [4.] * 3)
+
+    def test_prior_masks_and_equal_rank_tiebreak(self):
+        def channel(key):
+            return dict(kind="river", ids=(key,), centre=np.array([[-500., 0.], [500., 0.]]),
+                        width=np.full(2, 12.), into=np.array([True, False]))
+
+        a, b = channel("a"), channel("b")
+        mask = b["into"]
+        riverlines._confluences([b, a])
+        self.assertIs(mask, b["into"])
+        np.testing.assert_array_equal(a["into"], [True, False])
+        np.testing.assert_array_equal(mask, [True, True])
+
+
 class ChainTest(unittest.TestCase):
     def test_continuing_ways_chained_in_order(self):
         a = ("a", "stream", np.array([east(0), east(100)]))
