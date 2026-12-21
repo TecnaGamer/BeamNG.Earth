@@ -2,6 +2,10 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+- India: more of the houses along the roads and in the far skyline are drawn (not yet checked in game). A house the Google or Microsoft building data puts up to 2.5 m into a road's lanes (and no more than 80 % of it) is cut back to the lane edge instead of being left out, so the roadside houses of Indian towns are no longer missing; the skyline beyond the far buildings keeps houses down to 20 m2 instead of 40 m2 (about a third more buildings and mesh vertices in the far ring of the Shahjahanpur test area). Everywhere outside India both are as before.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
