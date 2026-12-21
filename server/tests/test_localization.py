@@ -22,6 +22,23 @@ spec.loader.exec_module(check_locales)
 
 
 class LocalizationTests(unittest.TestCase):
+    def test_prompt_needs_a_letter_outside_fields_and_substitutes_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "en.json").write_text(json.dumps({
+                "launcher.ask": "Use {name}?",
+                "launcher.mark": "\u0345 {name}?",  # combining character, not a letter
+            }), encoding="utf-8")
+            translator = Translator(root=root)
+            self.assertIsNone(translator.prompt("launcher.mark", ("name",), name="abc"))
+            self.assertEqual(translator.prompt("launcher.ask", ("name",), name="{abc}\t1"), "Use {abc}?1?")
+            self.assertIsNone(translator.prompt("launcher.ask", ("name",), name="abc" + " " * 40))
+
+    def test_old_native_module_fails_before_showing_a_prompt(self):
+        with patch("modtextures.native", return_value=SimpleNamespace(VERSION=703)):
+            with self.assertRaisesRegex(RuntimeError, "LOCALIZATION_ABI"):
+                Translator()
+
     def test_launcher_uses_polish_and_falls_back_to_english(self):
         self.assertEqual(Translator("pl_PL.UTF-8").t("launcher.label.worldServer"), "Serwer świata")
         self.assertEqual(Translator("sv-SE").t("launcher.label.worldServer"), "World server")
