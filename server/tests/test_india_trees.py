@@ -477,10 +477,6 @@ class CatalogTest(unittest.TestCase):
         self.assertIn("beamngEarth/in_trees'", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IdentTest(unittest.TestCase):
     """The cells' identity (Vegetation._ident) carries the border file's own content, not the regional build's stamp:
     republishing another regional file rebuilds no vegetation cell in the world."""
@@ -597,3 +593,7 @@ class CellTest(unittest.TestCase):
             trees = items.take(items.kind == veg.KIND_TREE)
             self.assertGreaterEqual(len(trees), 20, name)
             self.assertFalse(((trees.group >= BASE) & (trees.group < BASE + len(it.NAMES))).any(), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

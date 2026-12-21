@@ -1,11 +1,11 @@
 """Build India's street and roadside trees (server/indiatrees.py's groups) into the mod's COLLADA shapes and materials.
 
-    python3 tools/build_india_trees.py (--models DIR|FILE ... | --gig DIR [--models-dir DIR]) [--blender PATH/blender.exe]
+    python3 tools/build_india_trees.py (--models DIR|FILE ... | --library DIR [--models-dir DIR]) [--blender PATH/blender.exe]
                                        [--review DIR] [--keep DIR]
     python3 tools/mod_textures_dds.py <the PNGs this wrote>     # (this runs it for you unless --no-dds)
 
-Sources: --models takes model files or folders; or --gig (else $BNE_TREE_GIG: the folder holding the GIG_MODELS
-below, its art/external_raw) and --models-dir (else $BNE_TREE_MODELS: a folder of further downloaded models).
+Sources: --models takes model files or folders; or --library (else $INDIA_TREE_LIBRARY: the folder holding the
+LIBRARY_MODELS below) and --models-dir (else $INDIA_TREE_MODELS: a folder of further downloaded models).
 
 The meshes come from Blender (tools/blender_india_trees.py, run here in the background): each model (CC BY glTF / GLB,
 read as data only, CREDITS.md "Indian trees") put at game scale, its wood decimated, its leaves left whole. This script
@@ -22,7 +22,7 @@ in_trees/main.materials.json                         bne_in_tree_<species>_<n>_b
 in_trees/*.png                                       the textures (tools/mod_textures_dds.py makes their sources)
 inTreeAssets.lua                                     the forest groups: (shape, height) per species (trees.lua)
 
-Budgets (triangles): LOD0 8000, LOD1 2500, LOD2 600; bark atlas 512, leaf atlas 1024 a side at most (BARK_MAX, LEAF_MAX).
+Budgets (triangles): LOD0 5000, LOD1 1600, LOD2 400 (BUDGET); bark atlas 512, leaf atlas 1024 a side at most (BARK_MAX, LEAF_MAX).
 """
 import argparse
 import json
@@ -53,7 +53,7 @@ FOLDER = "in_trees"
 CATALOG = ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/inTreeAssets.lua"
 BLENDER_SCRIPT = Path(__file__).resolve().with_name("blender_india_trees.py")
 REVIEW_SCRIPT = Path(__file__).resolve().with_name("blender_india_trees_review.py")
-GIG_MODELS = ("bodhi_tree/bodhi_tree.glb", "realistic_hd_chinaberry_tree_330/realistic_hd_chinaberry_tree_330.glb",
+LIBRARY_MODELS = ("bodhi_tree/bodhi_tree.glb", "realistic_hd_chinaberry_tree_330/realistic_hd_chinaberry_tree_330.glb",
               "realistic_hd_chinaberry_tree_2730/realistic_hd_chinaberry_tree_2730.glb",
               "chinese_banyan_ficus_microcarpa/chinese_banyan_ficus_microcarpa.glb",
               "eucalyptus_tree_scan/eucalyptus_tree_scan.glb")
@@ -80,20 +80,20 @@ def blender_exe(given=None):
     sys.exit("Blender not found: --blender PATH or $BLENDER (5.2+)")
 
 
-def model_sources(gig, models_dir):
-    """The model files and folders to build from: GIG_MODELS under gig, and models_dir whole. Exits naming what is
+def model_sources(library, models_dir):
+    """The model files and folders to build from: LIBRARY_MODELS under library, and models_dir whole. Exits naming what is
     missing when nothing is found (nothing is read from a fixed place)."""
     srcs, missing = [], []
-    if gig:
-        for m in GIG_MODELS:
-            (srcs if (Path(gig) / m).exists() else missing).append(Path(gig) / m)
+    if library:
+        for m in LIBRARY_MODELS:
+            (srcs if (Path(library) / m).exists() else missing).append(Path(library) / m)
     if models_dir and Path(models_dir).is_dir():
         srcs.append(Path(models_dir))
     if not srcs:
-        why = ["no model source given: pass --models FILE|DIR ..., or --gig DIR (or $BNE_TREE_GIG) holding "
-               + ", ".join(GIG_MODELS) + ", and/or --models-dir DIR (or $BNE_TREE_MODELS)"]
-        if gig:
-            why.append("not found under --gig " + str(gig) + ": " + ", ".join(m.name for m in missing))
+        why = ["no model source given: pass --models FILE|DIR ..., or --library DIR (or $INDIA_TREE_LIBRARY) holding "
+               + ", ".join(LIBRARY_MODELS) + ", and/or --models-dir DIR (or $INDIA_TREE_MODELS)"]
+        if library:
+            why.append("not found under --library " + str(library) + ": " + ", ".join(m.name for m in missing))
         if models_dir:
             why.append("--models-dir is not a folder: " + str(models_dir))
         sys.exit("\n".join(why))
@@ -557,17 +557,17 @@ def review_sheets(review, out, blender=None, report=None):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", nargs="*", help="model files or folders (instead of --gig / --models-dir)")
-    ap.add_argument("--gig", help="folder holding the GIG_MODELS (else $BNE_TREE_GIG)")
-    ap.add_argument("--models-dir", help="folder of further downloaded models (else $BNE_TREE_MODELS)")
+    ap.add_argument("--models", nargs="*", help="model files or folders (instead of --library / --models-dir)")
+    ap.add_argument("--library", help="folder holding the LIBRARY_MODELS (else $INDIA_TREE_LIBRARY)")
+    ap.add_argument("--models-dir", help="folder of further downloaded models (else $INDIA_TREE_MODELS)")
     ap.add_argument("--blender", help="Blender 5.2+ (else $BLENDER or the usual install)")
     ap.add_argument("--review", help="folder for the review intermediates (rendered by blender_india_trees_review.py)")
     ap.add_argument("--sheets", help="render a review sheet per tree into this folder")
     ap.add_argument("--keep", help="keep the Blender stage's files in this folder")
     ap.add_argument("--no-dds", action="store_true", help="leave the textures as PNGs (no mod_textures_dds.py)")
     a = ap.parse_args()
-    srcs = a.models or model_sources(a.gig or os.environ.get("BNE_TREE_GIG"),
-                                     a.models_dir or os.environ.get("BNE_TREE_MODELS"))
+    srcs = a.models or model_sources(a.library or os.environ.get("INDIA_TREE_LIBRARY"),
+                                     a.models_dir or os.environ.get("INDIA_TREE_MODELS"))
     rev = a.review or (tempfile.mkdtemp() if a.sheets else None)
     rep = build(srcs, a.blender, rev, a.keep, not a.no_dds)
     if a.sheets:
