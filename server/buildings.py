@@ -1225,7 +1225,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
     in_guess = False
-    if h is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES and indiahouses.in_box(lat, lon) \
+    if h is not None and indiahouses.ON and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
+            and indiahouses.in_box(lat, lon) \
             and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
         h = None            # (India: no machine-learned footprint height is a building's: 25 m on a town house; floors below)
         in_guess = nf is None
