@@ -170,6 +170,11 @@ class ModTexturesTest(unittest.TestCase):
             (Path(d) / modtextures.STAMP).write_text(json.dumps(stamp))
             self.assertEqual(modtextures.reusable(d, todo), set(todo) - {some})
 
+    def test_no_textures_require_no_writer(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(modtextures, "native", side_effect=AssertionError):
+            self.assertEqual(modtextures.build(d, {})[:2], (0, 0))
+            self.assertEqual((Path(d) / modtextures.STAMP).read_bytes(), b"{}")
+
     def test_texture_stamp_matches_legacy_bytes_and_preserves_other_temps(self):
         entries = {name: {"size": 42, "key": "é", "sha256": "a" * 64}
                    for name in ("树/🍃.dds", "quotes\".dds", "alpha.dds")}
