@@ -26,9 +26,13 @@ The report uses the Git index so sparse checkouts give the same tracked file lis
 
 ## What may stay outside Rust
 
+See the [game and UI adapter review](RUST_ADAPTERS.md) for the first set of interfaces and release checks.
+
 - **Required game and UI adapters.** For each retained Lua, Vue, JavaScript or shader component, record its path, the BeamNG interface that requires it, inputs and outputs, and an in-game test. Keep only the calls, event forwarding, rendering and bindings needed by that interface. Move generation, scheduling, data processing, settings decisions and other first-party logic to Rust. Review every file in the bundled mod.
 - **Audited external libraries.** Record the owner, version, verified source or digest, platform, linkage, purpose, licence, notices and review result for each component, including transitive static libraries. Audit libjpeg-turbo, zstd, audio dependencies and the AppImage runtime. Replace unaudited components before release. A library wrapper does not exempt first-party code.
 - **First-party helpers.** Convert the Linux C helper and Windows integration logic to Rust. Account for generated or embedded code as well as sidecar processes. Keep install, update and rollback behaviour intact.
+
+[PR #1815](https://github.com/TecnaGamer/BeamNG.Earth/pull/1815) checks the source notices and locked archive digests for zune-core, zune-jpeg, zstd, zstd-safe, zstd-sys and libm. Verify the actual linked versions and credits in each built package before signing off on them.
 
 ## Published package baseline
 
@@ -67,13 +71,17 @@ Each row comprises multiple independently reviewable PRs against current `dev`. 
 
 ## Terrain work proposed for review
 
-These are independent ports against the starting commit. Count them as landed only after merge and a native rebuild. All three still use versioned PyO3 bindings.
+These are independent ports against the starting commit. Count them as landed only after merge and a native rebuild. All five still use versioned PyO3 bindings.
 
 | PR | Rust work | Remaining work on this path |
 | --- | --- | --- |
 | [#1810](https://github.com/TecnaGamer/BeamNG.Earth/pull/1810) | Colour centring, normal reconstruction, roughness and occlusion | Stock archive reads, Pillow decode, resize, PNG writes and version stamp |
 | [#1811](https://github.com/TecnaGamer/BeamNG.Earth/pull/1811) | Terrain cache key generation and filename stems | Photo encoding, cache I/O, orchestration and base texture writes |
 | [#1812](https://github.com/TecnaGamer/BeamNG.Earth/pull/1812) | RGBA channel packing and box-filtered mip levels | Material selection, source decoding, paced scheduling, DDS assembly and writes |
+| [#1813](https://github.com/TecnaGamer/BeamNG.Earth/pull/1813) | BC7 mode 6 decoding, DDS headers and direct CPU block writes | GPU dispatch, scheduling callbacks, image preparation and file writes |
+| [#1814](https://github.com/TecnaGamer/BeamNG.Earth/pull/1814) | Canopy colour blending and mip preparation | Source selection, image decode, fade settings and output scheduling |
+
+A local Linux build combining these five branches matched all 93 recorded calls with GPU encoding disabled. The four focused suites (terrain textures, prefill, terrain packs and BC7) passed all 69 tests. This comparison covers synthetic inputs and offline fixtures. Full game and hardware GPU checks remain open.
 
 The number of Python files bundled remains unchanged at this stage. Preserve a direct Rust call path to each core as the Python adapters are removed.
 
