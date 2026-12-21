@@ -14,6 +14,8 @@ from francehouse_mesh import face, panel, box, model_box
 TANK_R, TANK_H = .55, 1.22          # the black water tank (a 1 kL Sintex-style one: ~1.1 m across)
 MUMTY = (1.5, 1.35, 2.4)            # the stair headroom's half length (along the box's long axis), half width, height
 _CIRCLES = {}
+# metres per texture repeat (the photo textures' real-world size; tools/build_india_houses.py docstring)
+UV_M = {"plaster": 2.5, "cement": 2.5, "brick": 1.4, "shutter": 1.17, "terrace": 3.0}
 
 
 def _circle(n):
@@ -128,7 +130,7 @@ def shutters(m, a, d, out, length, z0, fh, st, mats, lite):
     shutter, trim = mats[st["shutter"]], mats[st["trim"]]
     for k in range(count):
         s = length * (k + .5) / count
-        panel(m, a, d, out, s - each / 2, s + each / 2, z0 + .04, z0 + 2.45, shutter, .05, tile=1.2)
+        panel(m, a, d, out, s - each / 2, s + each / 2, z0 + .04, z0 + 2.45, shutter, .05, tile=UV_M["shutter"])
         if lite:
             continue
         panel(m, a, d, out, s - each / 2 - .14, s - each / 2, z0, z0 + fh - .2, trim, .045)
@@ -228,7 +230,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     fd = (fb - fa) / lengths[front]
     fout = np.array([fd[1], -fd[0]])
     wall, trim = mats[st["wall"]], mats[st["trim"]]
-    tile = 1.25 if st["kind"] == "brick" else 2.4
+    tile = UV_M[st["kind"]]
     wid = 1.25
     for i in range(count):
         a, bb, length = ring[i], ring[(i + 1) % count], lengths[i]
@@ -268,7 +270,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
                     balcony(m, a, d, out, length, ground + floor * fh, st, mats, True)
             continue
         # --- plinth band, slab beams, columns
-        panel(m, a, d, out, 0, length, max(bottom, base - .4), ground + .18, mats[st["plinth"]], .012, tile=2.4)
+        panel(m, a, d, out, 0, length, max(bottom, base - .4), ground + .18, mats[st["plinth"]], .012, tile=UV_M["cement"])
         for k in range(1, floors + 1):
             z = ground + k * fh
             panel(m, a, d, out, -.035, length + .035, z - .17, z + .10, trim, .03)
@@ -296,7 +298,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
             for floor in st["balcony"]:
                 balcony(m, a, d, out, length, ground + floor * fh, st, mats, False)
     # --- roof slab
-    m.poly([(float(p[0]), float(p[1]), top) for p in ring], [(float(p[0]) / 3., float(p[1]) / 3.) for p in ring],
+    m.poly([(float(p[0]), float(p[1]), top) for p in ring], [(float(p[0]) / UV_M["terrace"], float(p[1]) / UV_M["terrace"]) for p in ring],
            mats[st["terrace"]])
     spot = None
     if st["mumty"] is not None:

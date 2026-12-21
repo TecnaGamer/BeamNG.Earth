@@ -1,0 +1,234 @@
+"""Indian house models: border gate, per-house decisions, real opaque meshes, LODs, slots and assets."""
+import os
+os.environ.setdefault("BNE_REGIONAL_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "regional"))
+import json
+from pathlib import Path
+import pickle
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "server"), str(ROOT / "tools"), str(Path(__file__).parent)]
+import buildings as b
+import cdae
+import countrybounds
+import geodesy
+import indiahouses as ih
+import roads
+import build_india_houses as assets
+import mod_textures_dds
+import test_france_houses as fr_tests
+
+DELHI = (28.6, 77.2)        # inside India in the bundled test border bands
+LAHORE = (31.55, 74.34)
+PARIS = (48.77, 7.85)
+rect = fr_tests.rect
+
+
+def same_spec(test, old, new):
+    for field in b.Spec.__slots__:
+        a, c = getattr(old, field), getattr(new, field)
+        if isinstance(a, np.ndarray):
+            np.testing.assert_array_equal(a, c)
+        else:
+            test.assertEqual(a, c, field)
+    for a, c in zip(b.build([(old, 0, 0)]), b.build([(new, 0, 0)])):
+        np.testing.assert_array_equal(a, c)
+
+
+class Fixed:
+    def __init__(self, code):
+        self.code = code
+
+    def at(self, lat, lon):
+        return self.code
+
+
+class HouseTest(unittest.TestCase):
+    def plan(self, loc=DELHI, **attrs):
+        return b.plan(rect(), {"class": "house", "num_floors": 2, "seed_id": "h-1", **attrs}, lat=loc[0], lon=loc[1])
+
+    def test_indian_house_gets_a_model_with_all_decisions(self):
+        s = self.plan()
+        self.assertTrue(s.in_house)
+        self.assertEqual(s.roof, "flat")
+        self.assertEqual(s.floors, 2)
+        for key in ("kind", "wall", "floors", "parapet", "mumty", "tank", "balcony", "chhajja", "grills", "stubs",
+                    "shop", "shared"):
+            self.assertIn(key, s.in_house)
+        self.assertTrue(s.in_house["wall"].startswith("bne_in_house_"))
+        self.assertAlmostEqual(s.height, ih.PLINTH_M + 2 * s.floor_h)
+
+    def test_other_countries_and_flag_off_keep_the_stock_spec_and_mesh(self):
+        for loc, code in ((LAHORE, "PK"), (PARIS, "FR"), ((27.7, 85.3), "NP"), ((23.8, 90.4), "BD")):
+            with self.subTest(loc=loc), patch.object(countrybounds, "bundled", lambda code=code: Fixed(code)):
+                new = self.plan(loc)
+                self.assertIsNone(new.in_house)
+                with patch.object(ih, "ON", False):
+                    old = self.plan(loc)
+                same_spec(self, old, new)
+        self.assertIsNone(self.plan(LAHORE).in_house)       # (no border data there in the fixture: unknown is no)
+        with patch.object(ih, "ON", False):
+            old = self.plan()
+        self.assertIsNone(old.in_house)
+        new = self.plan()
+        self.assertTrue(new.in_house)
+        self.assertNotEqual(len(b.build([(old, 0, 0)])[0]), len(b.build([(new, 0, 0)])[0]))
+
+    def test_box_rejects_before_any_border_lookup(self):
+        with patch.object(countrybounds, "bundled", side_effect=AssertionError("looked up")):
+            self.assertIsNone(self.plan(PARIS).in_house)
+            self.assertFalse(ih.in_india(float("nan"), 77.))
+
+    def test_non_houses_keep_upstream(self):
+        cases = ({"class": "school"}, {"class": "hospital"}, {"name": "Shiv Mandir"}, {"building_height": 12.},
+                 {"min_height": 3.}, {"roof_shape": "gabled"}, {"facade_material": "glass"}, {"num_floors": 7},
+                 {"height": 30.}, {"height": .5}, {"class": "industrial"})
+        for attrs in cases:
+            with self.subTest(attrs=attrs):
+                self.assertIsNone(self.plan(**attrs).in_house)
+        big = b.plan(rect(w=40, d=30), {"class": "house"}, lat=DELHI[0], lon=DELHI[1])
+        self.assertIsNone(big.in_house)
+        self.assertTrue(self.plan(**{"class": ""}).in_house["inferred"])
+        self.assertTrue(self.plan(**{"class": "retail"}).in_house["shop"])
+
+    def test_mapped_tags_win(self):
+        s = self.plan(height=12., facade_material="brick", facade_color="#c0b0a0", num_floors=None)
+        self.assertEqual(s.in_house["kind"], "brick")
+        np.testing.assert_allclose(b.LOOKS[s.facade][1], np.array([192, 176, 160]) / 255.)
+        self.assertAlmostEqual(s.height + ih.PARAPET_M, 12., delta=.01)
+        self.assertEqual(self.plan(num_floors=4).floors, 4)
+        self.assertEqual(self.plan(facade_material="concrete").in_house["kind"], "cement")
+
+    def test_deterministic_and_varied(self):
+        a = [self.plan(seed_id=str(i)) for i in range(150)]
+        c = [self.plan(seed_id=str(i)) for i in range(150)]
+        self.assertEqual([x.in_house for x in a], [x.in_house for x in c])
+        self.assertEqual(pickle.loads(pickle.dumps(a[3])).in_house, a[3].in_house)
+        self.assertTrue({"plaster", "cement", "brick"} <= {x.in_house["kind"] for x in a})
+        self.assertGreater(len({x.facade for x in a}), 8)
+        self.assertTrue(any(x.in_house["mumty"] for x in a) and any(x.in_house["tank"] for x in a))
+        self.assertTrue(any(x.in_house["balcony"] for x in a) and any(x.in_house["stubs"] for x in a))
+        np.testing.assert_array_equal(b.build([(a[5], 0, 0)])[0], b.build([(c[5], 0, 0)])[0])
+
+    def test_neighbours_make_shared_sides_without_windows(self):
+        free = b.plan(rect(), {"class": "house", "seed_id": "n"}, 0, DELHI[0], DELHI[1])
+        row = b.plan(rect(), {"class": "house", "seed_id": "n"}, 2, DELHI[0], DELHI[1])
+        self.assertEqual(free.in_house["shared"], ())
+        self.assertEqual(row.in_house["shared"], ("L", "R"))
+        self.assertLess(len(b.build([(row, 0, 0)])[0]), len(b.build([(free, 0, 0)])[0]))
+
+    def variants(self):
+        found = {}
+        for i in range(400):
+            for kls in ("house", "retail"):
+                s = b.plan(rect(w=7 + i % 6, d=8 + i % 5), {"class": kls, "seed_id": str(i)}, i % 3, DELHI[0], DELHI[1])
+                st = s.in_house
+                key = (st["kind"], s.floors, st["shop"], bool(st["mumty"]), (st["tank"] or ("none",))[0],
+                       bool(st["balcony"]), bool(st["shared"]), st["stubs"])
+                found.setdefault(key, s)
+        return list(found.values())
+
+    def test_every_variant_exports_opaque_geometry_and_reduced_lods(self):
+        specs = self.variants()
+        self.assertGreater(len(specs), 30)
+        material = json.loads((assets.OUT / "main.materials.json").read_text())
+        for s in specs:
+            s.door = (0, 3.0)
+            with self.subTest(floors=s.floors, kind=s.in_house["kind"]):
+                high, low = b.build([(s, -1., 0.)]), b.build([(s, -1., 0.)], lite=True)
+                self.assertGreater(len(high[2]), len(low[2]) * 2)
+                self.assertLess(len(high[0]), 12000)
+                self.assertTrue(np.isfinite(high[0]).all() and np.isfinite(low[0]).all())
+                for P, T in ((high[0], high[2]), (low[0], low[2])):
+                    cross = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+                    self.assertTrue((np.linalg.norm(cross, axis=1) > 1e-9).all())
+                self.assertLess(high[3].max(), len(high[4]))
+                self.assertGreater(high[0][:, 2].max(), s.height + .8)
+                names = {high[4][k] for k in set(high[3].tolist())}
+                self.assertTrue(names and all(n.startswith("bne_in_house_") for n in names), names)
+                self.assertTrue(all(not material[n]["translucent"] for n in names))
+
+    @patch("shells.close", lambda P, T, TM=None, per_vertex=(), **k: (P, T, TM, list(per_vertex)))
+    def test_collision_mesh_is_solid_and_wound(self):
+        for s in self.variants()[:12]:
+            out = b.collision_mesh([(s, 0., 0.)])
+            p, t = out[0], out[2]
+            normal = np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]])
+            self.assertTrue((np.linalg.norm(normal, axis=1) > 1e-9).all())
+            self.assertTrue((normal[np.abs(normal[:, 2]) > 1e-9, 2] > 0).all())
+            self.assertLess(len(p), 400)
+
+    def test_dense_house_tile_keeps_all_buildings_within_native_mesh_slots(self):
+        items = [(self.plan(seed_id=str(i)), 0., 0.) for i in range(150)]
+        for i, (spec, _, _) in enumerate(items):
+            spec.ring += [i * 20., 0.]
+        parts = b.build_parts(items, with_lod=True)
+        self.assertLessEqual(len(parts), roads.BLD_PARTS_MAX)
+        self.assertTrue(all(len(p[0]) <= b.MAX_MESH_VERTS for p in parts))
+        points = np.concatenate([p[0] for p in parts])
+        for i in range(150):
+            self.assertTrue(np.any((np.abs(points[:, 0] - i * 20.) < .01) & (points[:, 2] > 1.)))
+
+    def test_native_cdae_contains_model_and_coarse_lod(self):
+        parts = b.build_parts([(self.plan(), 0., 0.)], with_lod=True)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "house.cdae"
+            b.write(str(path), parts[0])
+            shape = cdae.read(path)
+            self.assertGreaterEqual(len(shape["meshes"]), 2)
+            self.assertTrue(any(m["name"].startswith("bne_in_house_") for m in shape["materials"]))
+
+    def test_each_building_uses_its_own_position_not_the_tile_centre(self):
+        frame = geodesy.EnuFrame(*DELHI)
+        records = []
+        for name, lon in (("west", 77.12), ("east", 77.28)):
+            x, y, _ = frame.geodetic_to_enu(DELHI[0], lon, 0.)
+            records.append((name, rect(float(x), float(y)), {"class": "house", "num_floors": 2}))
+        f = fr_tests.features(frame, "buildings", records)
+        stub = Fixed(None)
+        stub.at = lambda lat, lon: "IN" if lon >= 77.2 else "PK"
+        with patch.object(countrybounds, "bundled", lambda: stub):
+            items = b.tile_buildings(frame, -20000., -20000., 20000., 20000., [f],
+                                     lambda la, lo: np.full(np.shape(la), 200.), structures=({}, []))
+        self.assertEqual(len(items), 2)
+        self.assertEqual(sorted(bool(s.in_house) for s, _, _ in items), [False, True])
+        east = next(s for s, _, _ in items if s.in_house)
+        self.assertGreater(east.ring[:, 0].mean(), 0.)
+
+    def test_original_textures_and_material_registration_are_reproducible(self):
+        with tempfile.TemporaryDirectory() as td:
+            assets.build(td)
+            names = {p.name for p in Path(td).iterdir()}
+            self.assertEqual(mod_textures_dds.shipped_names(assets.OUT), {mod_textures_dds.shipped(n) for n in names})
+            for name in names:
+                with self.subTest(asset=name):
+                    if name.endswith(".png"):
+                        self.assertGreater(mod_textures_dds.texture_psnr(Path(td) / name,
+                                                                         assets.OUT / mod_textures_dds.shipped(name)), 40.0)
+                    else:
+                        self.assertEqual(json.loads((assets.OUT / name).read_text()),
+                                         mod_textures_dds.shipped(json.loads((Path(td) / name).read_text())))
+        material = json.loads((assets.OUT / "main.materials.json").read_text())
+        self.assertEqual(set(material), set(ih.MATERIALS))
+        lua = ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth"
+        self.assertIn("in_houses/main.materials.json", (lua / "roads.lua").read_text())
+
+    def test_tinted_materials_resolve_without_the_process_dictionary(self):
+        s = self.plan()
+        expected = b.build([(s, 0., 0.)])[5]
+        dynamic = {k: v for k, v in b.LOOKS.items() if k.startswith("bne_in_house_")}
+        for k in dynamic:
+            del b.LOOKS[k]
+        try:
+            np.testing.assert_array_equal(b.build([(s, 0., 0.)])[5], expected)
+        finally:
+            b.LOOKS.update(dynamic)
+
+
+if __name__ == "__main__":
+    unittest.main()

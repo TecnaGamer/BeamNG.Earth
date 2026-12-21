@@ -10,8 +10,9 @@ seamless, grey): they are to be replaced later by photo-based or AI-made tileabl
 (`<name>.color.webp` / `<name>.normal.webp` in mod/texture_sources/.../in_houses/). The houses tint every surface by
 vertex colour (the distemper colour, the brick red), so a replacement must be close to a neutral mid-grey average so
 the tint decides the hue, with the scale below:
-    plaster.color   2.4 m per repeat     cement.color    2.4 m          brick.color    1.25 m (5 bricks x 16 courses)
-    shutter.color   1.2 m (16 slats)     terrace.color   3.0 m
+    plaster.color   2.5 m per repeat     cement.color    2.5 m          brick.color    1.40 m
+    shutter.color   1.17 m tall (horizontal slats, any width)     terrace.color   3.0 m
+    (the same constants: indiahouse_mesh.UV_M)
     concrete.color  2.4 m (512 px)       door.color      one door leaf (u, v = 0..1 over 0.92 x 2.1 m)
     tank.color      1.22 m high (v up the ribs), u once round the tank
 Materials: bne_in_house_ plaster cement brick shutter terrace concrete door tank (textured), grill glass (flat).

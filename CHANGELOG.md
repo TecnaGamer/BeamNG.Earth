@@ -2,6 +2,10 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+- Houses inside India (small house, apartment and untyped footprints, 25 to 600 m2) are now drawn as Indian RCC houses: painted plaster, bare cement or exposed brick walls, a flat roof with parapet, stair headroom, black water tanks, window grills and sunshades, balconies, and rolling shutters on shops. Pakistan, Nepal, Bangladesh and everything else keep the old houses. Switch off with `BNE_IN_HOUSES=off`. The textures are placeholders and this has not yet been checked in game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
