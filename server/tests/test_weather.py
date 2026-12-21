@@ -143,6 +143,28 @@ class DeriveTest(unittest.TestCase):
         self.assertNotIn("utcOffsetS", m)
         self.assertNotIn("hist", m)
 
+    def test_history_skips_invalid_times_and_rounds_inputs_before_summing(self):
+        om = synthetic(time=7200)
+        om["hourly"] = {"time": [True, 3600, 7200, 10800], "rain": [2.0, 0.0005, 600.0],
+                        "showers": [0.0, 0.0005, 1.0], "et0_fao_evapotranspiration": [0.0, -1.0, 0.0015],
+                        "wind_speed_700hPa": [3.0, 2.0, 1.0], "wind_direction_700hPa": [50, 70, 90]}
+        msg = weather.derive(om)
+        self.assertEqual(msg["hist"], {"t0": 0, "rain": [0, 500000], "et0": [0, 2]})
+        self.assertEqual(msg["et0Umh"], 2)
+        self.assertEqual(msg["aloft"], {"ms": 1.0, "fromDeg": 90.0})
+
+    def test_calm_wind_and_nonfinite_observations(self):
+        msg = weather.derive(synthetic(wind_speed_10m=0.0, wind_gusts_10m=-0.0, temperature_2m=False,
+                                       visibility=float("inf"), lightning_potential=float("nan")))
+        self.assertEqual(msg["wind"]["gustMs"].hex(), 0.0.hex())
+        self.assertEqual((msg["tempC"], msg["visM"]), (15.0, 0.0))
+        self.assertNotIn("lpi", msg)
+
+    def test_half_cell_ties_and_date_line(self):
+        self.assertEqual(weather.cell(-0.05, 0.25), (0.0, 0.2))
+        self.assertEqual(weather.cell(-0.05, 0.25)[0].hex(), 0.0.hex())
+        self.assertAlmostEqual(weather.distance_m(0, 179.5, 0, -179.5), 111195, delta=5)
+
     def test_rain_history(self):
         """BNE_PUDDLES=v2 (the puddle plan R1): the past day of hourly liquid rain (rain + showers) and ET0 as integer um,
         the completed hours only (each value is the hour before its time), oldest first; the aloft wind and ET0 now of
