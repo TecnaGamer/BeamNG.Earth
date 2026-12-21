@@ -31,8 +31,13 @@ pub fn retry<E>(
 pub fn launcher_running(output: &[u8]) -> bool {
     // Preserve the exact quoted image name and case used by the existing
     // renderer-dialog check without decoding the full task list.
-    const NAME: &[u8] = b"\"BeamNG.drive.exe\"";
-    output.windows(NAME.len()).any(|window| window == NAME)
+    const NAME: &str = "\"BeamNG.drive.exe\"";
+    match std::str::from_utf8(output) {
+        Ok(text) => text.contains(NAME),
+        // A Windows task list may have an ANSI account name. The quoted
+        // executable name remains ASCII and cannot span an invalid byte.
+        Err(_) => output.windows(NAME.len()).any(|s| s == NAME.as_bytes()),
+    }
 }
 
 pub const FAILED:&str=concat!(
