@@ -612,6 +612,26 @@ class WindowsStartTest(unittest.TestCase):
             query.return_value.stdout = b'\xff"BeamNG.drive.exe","108"'
             self.assertTrue(launcher.game_launcher_running())
 
+    def test_failed_renderer_launch_keeps_arguments_for_steam(self):
+        with mock.patch.object(launcher, "IS_WIN", True), \
+                mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                mock.patch.object(launcher, "windows_game_dir", return_value="C:/BeamNG"), \
+                mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": "-test one"}), \
+                mock.patch.object(launcher, "row"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=OSError("unavailable")), \
+                mock.patch.object(launcher.os, "startfile", create=True) as link:
+            self.assertIsNone(launcher.start_game(False, gfx="dx12"))
+        link.assert_called_once_with("steam://run/284160//-gfx d3d12 -test one/")
+
+    def test_steam_client_preserves_game_argument_boundaries(self):
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher.shutil, "which", return_value="/path to/steam"), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(launcher, "clean_env", return_value={}), \
+                mock.patch.object(launcher.subprocess, "Popen") as spawn:
+            launcher.steam_launch(["-userpath", "/user path"])
+        self.assertEqual(spawn.call_args.args[0], ["/path to/steam", "-applaunch", "284160", "-userpath", "/user path"])
+
     def test_direct_with_options_or_wine(self):
         for gfx, wine in (("dx12", False), ("", True)):
             with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "under_wine", return_value=wine), \

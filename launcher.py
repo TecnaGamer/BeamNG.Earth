@@ -1651,19 +1651,26 @@ def clean_env():
     return env
 
 
+def _route_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "game launch routing")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_ROUTE_ABI", None) != 1:
+        raise RuntimeError("game startup needs LAUNCH_ROUTE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def steam_launch(game_args=()):
-    """Through Steam, with game_args for the game (the Windows build's launcher skips its renderer dialog when
-    given -gfx)."""
+    """Ask Steam to start the game with the requested arguments."""
+    cmd = _route_kernel().launch_steam_command(
+        IS_WIN, APP_ID, game_args, shutil.which, os.environ, STEER_VARS, steam_running, say)
     if IS_WIN:
-        os.startfile(f"steam://run/{APP_ID}//{' '.join(game_args)}/")
+        os.startfile(cmd)
     else:
-        steam = shutil.which("steam")
-        cmd = [steam, "-applaunch", APP_ID, *game_args] if steam else \
-            ["xdg-open", f"steam://run/{APP_ID}//{' '.join(game_args)}/"]
-        if any(os.environ.get(k) for k in STEER_VARS) and steam_running():
-            say("(a Steam client is already running: it starts the game in its own environment, where the GPU "
-                "variables this app set do not reach it — quit Steam and start again for the direct start, or set "
-                "the variables on Steam itself)")
         subprocess.Popen(cmd, env=clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
 
@@ -2237,41 +2244,17 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
     Steam applies them itself): variables for the game's environment, a command that wraps it (gamemoderun,
     mangohud), the game's own options after %command%."""
     steam_env, wrapper, steam_opts = steam_args
-    # (dev: BNGE_GAME_WRAPPER="perf record ... --" profiles the game alone, Linux direct start)
-    wrapper = os.environ.get("BNGE_GAME_WRAPPER", "").split() + list(wrapper or [])
-    win_args = ["-gfx", GFX_ARG.get(gfx, gfx)] if gfx else []
-    extra = os.environ.get("BNGE_GAME_ARGS", "").split()     # (tests: e.g. "-bngetest car,damage")
-    win_args += extra
-    if launch is not None and launch.mode == "direct":
-        return direct_start(launch, use_gcpatch, win_args if IS_WIN else extra, user_dir, steam_args, wrapper,
-                            meanwhile)
-    # a game folder the player chose outside Steam's libraries (another launcher, a copy of its own): started directly
-    if launch is not None:
-        own = launch.install.root if launch.mode == "folder" and launch.install else None
-    else:
-        own = apppaths.saved_game_dir()
-        own = own if own and not apppaths.in_steam_library(own) else None
-    if IS_WIN and not win_args and not under_wine() and not own:
-        # through Steam on Windows itself: Steam Input (a Steam Controller), the overlay and Steam's play time reach
-        # only a game Steam started (GitHub #218, 1.6.1 on Windows: "Steam doesn't pass input from the Steam
-        # Controller into the game"). Not with start options (--gfx, tests): Steam asks the player whether to allow
-        # them; not under Wine / Proton, where Steam's links do not reach Steam. Watched: a link Steam lost is asked
-        # again, then the game started directly (windows_steam_start)
-        return windows_steam_start(meanwhile=meanwhile)
-    if IS_WIN:
-        # as BeamMP's launcher: the game's own launcher (BeamNG.drive.exe) in its folder, waited on. Works under
-        # Wine / Proton too (the .exe started with protontricks), where Steam's links do not reach Steam
-        d = own or (launch.install.root if launch is not None and launch.install else None) or windows_game_dir()
-        if d:
-            row(t("launcher.label.game"), f"starting ({d})")
-            try:
-                return subprocess.Popen([os.path.join(d, "BeamNG.drive.exe")] + win_args, cwd=d)
-            except OSError as e:
-                say(f"could not start it ({e}); asking Steam")
-    elif build == "proton":
-        row(t("launcher.label.game"), "starting through Steam (the Windows build, Proton)")
-        steam_launch(win_args)
-        return None
+    kernel = _route_kernel()
+    wrapper, win_args, extra = kernel.launch_game_arguments(os.environ, wrapper, gfx, GFX_ARG)
+    handled, proc, own = kernel.launch_game_route(
+        launch, IS_WIN, build, win_args, apppaths, under_wine, windows_game_dir,
+        direct=lambda: direct_start(launch, use_gcpatch, win_args if IS_WIN else extra, user_dir, steam_args,
+                                    wrapper, meanwhile),
+        watch=lambda: windows_steam_start(meanwhile=meanwhile),
+        start=lambda d: subprocess.Popen([os.path.join(d, "BeamNG.drive.exe")] + win_args, cwd=d),
+        steam=steam_launch, report=lambda message: row(t("launcher.label.game"), message), say=say)
+    if handled:
+        return proc
     if not IS_WIN:
         exe = os.path.join(launch.install.root, GAME_EXE_LINUX) if launch is not None and launch.install else \
             linux_game_exe()

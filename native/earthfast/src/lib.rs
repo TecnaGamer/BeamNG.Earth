@@ -37,6 +37,7 @@ mod provisional;
 mod launchhandoff;
 mod dembias;
 mod regionaldem;
+mod launchroute;
 mod lidarbc;
 mod polardem;
 mod dmmatmul;
@@ -7328,6 +7329,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     launchhandoff::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
+    launchroute::register(m)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sample, m)?)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sparse, m)?)?;
     polardem::register(m)?;
