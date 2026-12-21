@@ -44,6 +44,7 @@ mod pyin;   // (species.rs' validated-input layer: the only reader of its caller
 mod devctx;
 mod reach;
 mod devraster;
+mod cog;
 mod roofs;
 mod onewayjoin;
 mod osmrows;
@@ -6887,6 +6888,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(chaingraph::deck_constraints, m)?)?;
     m.add_function(wrap_pyfunction!(building_walls, m)?)?;
     m.add_function(wrap_pyfunction!(float_predictor_f32, m)?)?;
+    cog::register(m)?;
     m.add_function(wrap_pyfunction!(segment_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(under_decks, m)?)?;
     m.add_function(wrap_pyfunction!(road_through, m)?)?;
