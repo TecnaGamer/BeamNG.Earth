@@ -107,6 +107,21 @@ class IndiaDensityTest(unittest.TestCase):
         out = sky(INDIA, [ring(INDIA, 100, 100, 3.0, 5.0)], (30.0, bld.SKY_MIN_AREA_M2_IN, bld.SKY_MIN_AREA_M2))
         self.assertEqual(len(out), 0)
 
+    def test_the_cut_rule_follows_the_centroid_at_a_tile_origin(self):
+        # _india_cut_ok adds the tile origin (x0, y0) to the footprint's centroid before asking which country it is in:
+        # the same footprint is India's from a frame in India, Nepal's once the origin carries it ~450 km east, and
+        # India's again from a Nepal frame whose origin carries it back west
+        from types import SimpleNamespace
+        local = np.array([[20, 102.2], [32, 102.2], [32, 112.2], [20, 112.2], [20, 102.2]], np.float64)
+        spec = SimpleNamespace(ring=local)
+        cut = local[:-1]
+        east, west = 450000.0, -450000.0
+        self.assertTrue(bld._india_cut_ok(spec, cut, .2, 1.8, INDIA, 0.0, 0.0))
+        self.assertFalse(bld._india_cut_ok(spec, cut, .2, 1.8, INDIA, east, 0.0), "centroid in Nepal: the old rule")
+        self.assertFalse(bld._india_cut_ok(spec, cut, .2, 1.8, NEPAL, 0.0, 0.0))
+        self.assertTrue(bld._india_cut_ok(spec, cut, .2, 1.8, NEPAL, west, 0.0), "centroid in India: the India rule")
+        self.assertTrue(bld._india_cut_ok(spec, cut, .2, 1.8, INDIA, 0.0, 1000.0), "a y0 shift stays inside India")
+
     def test_deterministic(self):
         rs = [ring(INDIA, 20, 102.2, 12, 10), ring(INDIA, 60, 101.5, 11, 9)]
         a, sa = clear(INDIA, rs)
