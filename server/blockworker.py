@@ -2113,6 +2113,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     frontage_country = streetfront.country_at_tile(frame, box) if buildings else None
     if frontage_country == "FR" and signs is None:
         signs = []
+    import indiascenery
+    india = bool(buildings) and indiascenery.indian_tile(frame, box)     # (India's compound walls, indiascenery)
     side = roadsmod.tile_side(tx, ty)
     if buildings:
         import buildings as buildingsmod
@@ -2272,7 +2274,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props[:] = furniture.off_buildings(props, rings)     # (no street tree in a house)
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
             props[:] = natural.off_mapped(props, frame, tx, ty, _s.md, (furniture.G_STREET_TREE,))
-        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR", bands=bands))
+        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR" and not india,
+                                        bands=bands))
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -2288,6 +2291,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                                frame, drawn, np.c_[x, y], q), frontage_country, left_hand,
                                            redrape=walks_raw is None, props=props, grass=front_grass, bands=bands)
         chunks += paving
+        if india:           # (India's compound walls in front of the houses, indiascenery)
+            props.extend(streetfront.india_walls(frame, tx, ty, _s.md, frontage_walks, rings, items, near_roads,
+                                                 mapped_drives or [], drives, lambda x, y: roadmeshmod.drawn_ground(
+                                                     frame, drawn, np.c_[x, y], q), bands=bands))
         if city:        # (the sidewalks widened to the city's buildings: their slabs, raised, with collision)
             try:
                 streetfront.city_frontage(frame, tx, ty, _s.md, frontage_walks, rings, items, near_roads,
@@ -2482,7 +2489,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         try:
             props.extend(fences.rows(frame, infra_fn, box, elev, decks=[{"n": np.column_stack((xy, z)), "w": spec.width}
                                                                         for _f, spec, xy, z, _l in deck_parts] + rail_decks,
-                                     roads=near_roads, french=frontage_country == "FR"))
+                                     roads=near_roads, french=frontage_country == "FR", indian=india))
         except Exception as ex:
             log.warning("fences: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         import picnic

@@ -1,0 +1,74 @@
+"""India's roadside scenery (BNE_IN_SCENERY, on by default): compound walls where the stock pass drew a US yard fence
+or nothing.
+
+An Indian plot is walled on its street front: a 1.7-1.9 m plastered or exposed-brick masonry wall on a plinth, piers
+every few metres, a concrete coping, often a steel grill over a dwarf wall, and a gate wide enough for a car. The stock
+pass gives a pitched-roof house a 30 % chance of the East Coast USA low wooden fence (buildings._front_fence) and
+drops every mapped barrier=wall; the French pass (fences.inferred_rows, PR #505) infers a front boundary from the
+house, the street and the sidewalk. India takes the French machinery with its own panels (WALLS), its own palette
+(panel) and no garden test: the wall stands whatever the ground behind it, so the French greenness gates are off.
+
+Gate: a tile is Indian (indian_tile) when its centre is in BOX and the country borders say "IN" (countrybounds; the
+border roads keep the stock pass, as indiaroads does). Without the border data (Absent) nothing changes. The flag is
+read at process start and is in every cache key (revisit.code_key, the code hash covers this module); the props are
+in the geotiles, keyed by the code, so no format number moves.
+
+Assets: tools/build_india_walls.py writes in_walls/bne_in_wall_<style>.dae (PANEL_M long) and inWallAssets.lua;
+trees.lua registers them like the French panels. Sources: the dimensions are the common practice of PWD / CPWD
+boundary walls (230 mm brick wall on a 300 mm plinth, 350 mm piers at 3 m, 1.8 m high); estimates, not surveyed.
+"""
+import os
+
+import numpy as np
+
+ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
+VERSION = "in-scenery-v1"
+BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
+
+# style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
+WALLS = {"plaster": 1.8, "ochre": 1.8, "brick": 1.7, "grill": 1.9}
+PALETTE = ("plaster", "plaster", "plaster", "ochre", "grill", "grill", "brick", "plaster")   # (an unmapped wall's mix)
+GATE_HALF_M = 1.5           # m each side of the entry: a 3 m gate, a car's width with room
+MAX_MAPPED_H = 2.6          # m: a mapped wall taller than this is a compound of another kind, left to the stock pass
+
+
+def indian_point(lat, lon):
+    """Whether (lat, lon) is in India by the country borders (None where the data is absent or the point is not)."""
+    if not ON or not (BOX[0] <= lat <= BOX[2] and BOX[1] <= lon <= BOX[3]):
+        return False
+    import countrybounds
+    return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
+
+
+def indian_tile(frame, box):
+    """Whether the tile's centre lies in India (the tile takes the Indian scenery)."""
+    if not ON:
+        return False
+    lat, lon, _ = frame.enu_to_geodetic((box[0] + box[2]) / 2., (box[1] + box[3]) / 2., 0.)
+    return indian_point(float(lat), float(lon))
+
+
+def panel(cls, tags, fid):
+    """The wall style for a boundary: a mapped one by its tags (cls: its class; None where it is not a compound wall:
+    a retaining wall, a hedge, a noise barrier), an unmapped one (cls "wall", no tags) from PALETTE by fid's hash."""
+    import furniture
+    kind = tags.get("barrier") or cls
+    if kind == "hedge":
+        return None
+    mat = tags.get("material", "")
+    style = tags.get("fence_type") or tags.get("fence:type") or ""
+    wall = tags.get("wall", "")
+    if kind == "wall":
+        if wall in {"retaining", "retaining_wall", "seawall", "flood_wall", "dyke", "castle_wall", "noise_barrier"}:
+            return None
+        if mat == "brick" or wall == "brick":
+            return "brick"
+        if mat in {"concrete", "plaster", "stone", "block", "cement_block", "concrete_block"}:
+            return "plaster"
+    elif kind in {"fence", "chain_link", "railing", "wall_fence"} or style:
+        if style in {"railing", "railings", "wrought_iron", "metal", "bars"} or mat in {"iron", "steel", "metal"}:
+            return "grill"
+        return "grill"         # (a mapped fence of any other kind: the grill over a dwarf wall, the common city one)
+    elif kind != "wall":
+        return None
+    return PALETTE[int(furniture._h01("in-wall", fid) * len(PALETTE))]

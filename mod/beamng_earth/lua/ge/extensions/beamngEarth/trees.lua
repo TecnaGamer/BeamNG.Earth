@@ -624,6 +624,12 @@ for group, asset in pairs(require('beamngEarth/frFenceAssets')) do
   M.GROUP_MAX_M[group] = 320
   M.ONE_SPELLING[group] = true
 end
+-- India's compound walls (server indiascenery.py): PANEL_M panels like the French ones, tools/build_india_walls.py
+for group, asset in pairs(require('beamngEarth/inWallAssets')) do
+  M.CATALOG[group] = { asset }
+  M.GROUP_MAX_M[group] = 320
+  M.ONE_SPELLING[group] = true
+end
 M.CATALOG.fr_hedge = { M.CATALOG.shrub[1] } -- Stock East Coast USA broadleaf shrub.
 M.CATALOG.fr_fence_hedge = M.CATALOG.fr_hedge -- Older server rows still use the same stock bush.
 M.GROUP_MAX_M.fr_hedge = 350
@@ -800,6 +806,7 @@ M.PROP_CLASS = {
 for g in pairs(SE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
 for g in pairs(DE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
 for g in pairs(require('beamngEarth/frFenceAssets')) do M.PROP_CLASS[g] = 'furniture' end
+for g in pairs(require('beamngEarth/inWallAssets')) do M.PROP_CLASS[g] = 'furniture' end
 -- (the regional stop signs the server swaps in for 'stop': the same class, so they scale with it)
 for g in pairs(require('beamngEarth/europeStopAssets')) do M.PROP_CLASS[g] = 'sign' end
 M.PROP_CLASS.stop_arret = 'sign'
@@ -836,6 +843,7 @@ end
 local MATERIALS = {
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_radars',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_fences',
+  '/levels/beamng_earth/art/shapes/beamngEarth/in_walls',
   '/levels/beamng_earth/art/shapes/beamngEarth/europe_stops',
   '/levels/beamng_earth/art/shapes/beamngEarth/europe_road_details',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_traffic',

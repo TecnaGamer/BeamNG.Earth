@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+
+- India: compound walls in front of houses (`server/indiascenery.py`, on by default; `BNE_IN_SCENERY=off` restores the stock scenery). A plot in India is walled on its street front: a 1.7-1.9 m plastered, ochre or exposed-brick masonry wall on a plinth with piers and a coping, or a steel grill over a dwarf wall, with a 3 m gate opening at the house's door or drive, where the stock pass drew a low US wooden yard fence or nothing. Mapped walls and fences (OpenStreetMap `barrier=wall` / `fence`), which were dropped in India, are drawn with the same panels; hedges, retaining and noise walls and walls over 2.6 m keep the stock rules. Border roads and tiles without the country-border data keep the stock scenery. Not yet checked in game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

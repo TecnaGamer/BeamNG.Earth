@@ -274,6 +274,9 @@ def _french_panel_row(style, centre, direction, length):
         # The stock East Coast shrub has a broad crown. Use its height for a planted row and
         # overlap the foliage, so a mapped hedge reads continuously along bends and slopes.
         return G_HEDGE, *centre, _yaw(*direction), 1.8 + .18 * dmath.sin(float(centre.sum()) * .7), 0.
+    if style.startswith("in_wall_"):          # (India's compound walls, indiascenery)
+        import indiascenery
+        return style, *centre, _yaw(*direction), indiascenery.WALLS[style[8:]] * length / PANEL_M, 0.
     return ("fr_fence_" + style, *centre, _yaw(*direction),
             FR_HEIGHTS[style] * length / PANEL_M, 0.)
 
@@ -406,13 +409,19 @@ def _street_front(ring, streets, door):
 
 
 def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, green, drives, z_at, photo, *,
-                  residential=(), public=(), driveways=(), bands=None):
-    """Supplement mapped French boundaries at suitable residential setbacks."""
+                  residential=(), public=(), driveways=(), bands=None, country="FR"):
+    """Supplement mapped French boundaries at suitable residential setbacks; country "IN": India's compound walls
+    instead (indiascenery: its panels and palette, a 3 m gate, and no garden test: the wall stands whatever the
+    ground behind it)."""
     import furniture
     import roads
     import streetfront
     from francehouses import HOUSE_CLASSES
     from house_regions import profile
+
+    india = country == "IN"
+    if india:
+        import indiascenery
 
     streets = _street_segments(carriageways)
     if not houses or not len(streets[0]):
@@ -441,7 +450,7 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
     for spec, ring in houses:
         seed = spec.seed
         chance = furniture._h01("fr-yard-fence", seed)
-        if chance >= .9:
+        if chance >= (.97 if india else .9):
             continue
         door = getattr(spec, "door", None)
         front = _street_front(ring, streets, door)
@@ -471,12 +480,12 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
                 or streetfront._road_overlap(yard, access_blocks)[0]):
             continue
         yard_centre = np.array([(centre + mid) * .5])
-        garden = streetfront._inside(yard_centre, green)[0]
-        if photo is not None:
+        garden = False if india else streetfront._inside(yard_centre, green)[0]
+        if photo is not None and not india:
             garden |= photo.strip_share(yard, photo.green)[0] >= .23
             if not garden and photo.strip_share(yard, photo.mask)[0] >= .71:
                 continue
-        if not garden:
+        if not garden and not india:
             known_residential = streetfront._inside(yard_centre, residential)[0]
             likely_home = getattr(spec, "cls", None) in HOUSE_CLASSES or getattr(spec, "roof", None) != "flat"
             if known_residential or local:
@@ -493,12 +502,15 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
                 or streetfront._green_overlap(strip, blocked_ground, exclusion, barriers)[0]
                 or corners and streetfront._green_overlap(strip, corners, corner_walls)[0]):
             continue
-        lat, lon, _ = frame.enu_to_geodetic(*centre, 0.)
-        region = profile(float(lat), float(lon))
-        if region is None:
-            continue
-        style = ("hedge" if garden and depth > 3. and furniture._h01("fr-yard-hedge", seed) < .20
-                 else french_panel("fence", {}, region, seed))
+        if india:
+            style = "in_wall_" + indiascenery.panel("wall", {}, seed)
+        else:
+            lat, lon, _ = frame.enu_to_geodetic(*centre, 0.)
+            region = profile(float(lat), float(lon))
+            if region is None:
+                continue
+            style = ("hedge" if garden and depth > 3. and furniture._h01("fr-yard-hedge", seed) < .20
+                     else french_panel("fence", {}, region, seed))
         if door is not None and door[0] == edge:
             entry = float(dnp.matmul(a + door[1] * along - centre, tangent))
         else:
@@ -506,7 +518,7 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
         # An open gate stays wide enough for a car, with clearance for the shrub's crown.
         if bands and bands.intersects([centre - length / 2 * tangent, centre + length / 2 * tangent], 1.0):
             continue
-        gap_half = 2.2 if style == "hedge" else 1.6
+        gap_half = 2.2 if style == "hedge" else indiascenery.GATE_HALF_M if india else 1.6
         for start, finish in ((-length / 2, entry - gap_half), (entry + gap_half, length / 2)):
             start, finish = max(start, -length / 2), min(finish, length / 2)
             if finish - start >= (.9 if style == "hedge" else .72):
@@ -521,15 +533,20 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
 
 
 
-def french_rows(frame, infra_fn, box, elev, carriageways=()):
+def french_rows(frame, infra_fn, box, elev, carriageways=(), country="FR"):
     """(rows, fids) of PR #505's French mapped boundaries in box: fences (chain-link ones too), garden walls and hedges
     as regional panels / the stock shrub (french_panel), clear of the carriageways and of mapped gates; fids: the
     features drawn so (rows() leaves them out). Noise walls, the stone walls stone_walls draws and anything on a bridge
-    (its tags or Overture's level) are left to the other passes."""
+    (its tags or Overture's level) are left to the other passes. country "IN": the same for India's mapped compound
+    walls and fences (indiascenery.panel; hedges stay with the stock pass)."""
     if infra_fn is None:
         return [], set()
     import geotiles
     from house_regions import profile
+
+    india = country == "IN"
+    if india:
+        import indiascenery
     x0, y0, x1, y1 = map(float, box)
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
     try:
@@ -573,15 +590,19 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
                 lv = 0.0
             if lv > 0:
                 continue
-            la_, lo_, _ = frame.enu_to_geodetic(*boxes[i].reshape(2, 2).mean(axis=0), 0.)
-            region = profile(float(la_), float(lo_))
-            if region is None:
-                continue
-            style = french_panel(cls, tags, region, fid)
+            if india:
+                style = indiascenery.panel(cls, tags, fid)
+                style = None if style is None else "in_wall_" + style
+            else:
+                la_, lo_, _ = frame.enu_to_geodetic(*boxes[i].reshape(2, 2).mean(axis=0), 0.)
+                region = profile(float(la_), float(lo_))
+                if region is None:
+                    continue
+                style = french_panel(cls, tags, region, fid)
             heights = feats.attrs.get("height")
             if style is not None and style != "hedge" and heights is not None and heights[i] is not None:
                 try:
-                    if float(heights[i]) > 2.3:
+                    if float(heights[i]) > (indiascenery.MAX_MAPPED_H if india else 2.3):
                         style = None
                 except (TypeError, ValueError):
                     pass
@@ -629,7 +650,7 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
     return _forest_rows(pending, z), taken
 
 
-def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriageways=None):
+def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriageways=None, indian=False):
     """Forest rows [group, x, y, z, yaw, scale, height, rank] of the chain-link fences and noise walls whose
     centre is inside box (x0, y0, x1, y1). decks ([{"n": (k, 3) XYZ, "w": road width}], as guardrails.forest_rows
     takes them): a wall or fence on a bridge stands on its deck, not on the ground under it (GitHub #775: a noise
@@ -650,7 +671,8 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         return []
     if carriageways is not None and not roads:      # (PR #505's name for the same roads_out rows)
         roads = carriageways
-    fr_rows, fr_taken = french_rows(frame, infra_fn, box, elev, roads) if french else ([], set())
+    fr_rows, fr_taken = (french_rows(frame, infra_fn, box, elev, roads, country="IN" if indian else "FR")
+                         if french or indian else ([], set()))      # (indian: India's compound walls, indiascenery)
     x0, y0, x1, y1 = map(float, box)
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
     try:

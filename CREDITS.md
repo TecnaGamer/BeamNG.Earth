@@ -296,6 +296,12 @@ weather). The pause-menu integration follows the pattern of the TAA Standalone m
 - Expanded DejaVu Sans Bold atlas (Latin/Greek/Cyrillic/Armenian/Georgian): retains
   `tools/fonts/DejaVu-LICENSE.txt`; white glyph atlas also used for ARRÊT and DUR.
 
+## India's roadside scenery (bundled)
+
+- Compound-wall panels: original procedural meshes (`tools/build_india_walls.py`, `server/indiascenery.py`),
+  textured with the French houses' procedural masonry (`tools/build_french_houses.py`). Dimensions follow the common
+  PWD / CPWD boundary-wall practice (a 230 mm brick wall on a 300 mm plinth, piers, 1.8 m); nothing redistributed.
+
 ## State welcome and recreation boards (wyo-backroads, PRs #1117 / #1118)
 
 - State welcome faces: photographs from Wikimedia Commons (CC0, CC BY and CC BY-SA, one author per state), cropped,

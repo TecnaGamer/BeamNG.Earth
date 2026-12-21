@@ -3861,6 +3861,8 @@ class Server:
         frontage_country = streetfront.country_at_tile(anchor.frame, box) if items is not None else None
         if frontage_country == "FR" and signs is None:
             signs = []
+        import indiascenery
+        india = items is not None and indiascenery.indian_tile(anchor.frame, box)   # (India's compound walls)
         cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")  # noqa: E731
 
         def drawn(la, lo):      # the block's ground: raised over the low arches as the terrain is (_make_heightmap_here)
@@ -3947,7 +3949,8 @@ class Server:
             if naturalmod.TREES:        # (nor a made-up one by a mapped tree, natural.py)
                 props[:] = naturalmod.off_mapped(props, anchor.frame, tx, ty, self.mapdata,
                                                  (furnituremod.G_STREET_TREE,))
-            props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR"))
+            props.extend(buildingsmod.doors(items, lines, x0, y0, drives,
+                                            infer_fences=frontage_country != "FR" and not india))
             props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
             drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
             chunks += drives
@@ -3961,6 +3964,10 @@ class Server:
                                                frontage_country, self.left_hand(anchor), redrape=True, props=props,
                                                grass=front_grass)
             chunks += paving
+            if india:       # (India's compound walls in front of the houses, indiascenery)
+                props.extend(streetfront.india_walls(anchor.frame, tx, ty, self.mapdata, walks, rings, items, near_roads,
+                                                     mapped_drives or [], drives, lambda x, y: roadmeshmod.drawn_ground(
+                                                         anchor.frame, drawn, np.c_[x, y], self.anchor_q(anchor))))
             if frontage_country and front_grass is not None:
                 key = f"{anchor.frame.lat0:.8f}:{anchor.frame.lon0:.8f}:{tx}:{ty}"
                 self.keep_fuel_pads(streetfront.pad_items(anchor.frame, box, key, paving, front_grass))
@@ -4098,7 +4105,7 @@ class Server:
             try:
                 props.extend(fences.rows(anchor.frame, infra_fn, box, elev, decks=[
                     {"n": np.column_stack((xy, z)), "w": spec.width} for _f, spec, xy, z, _l in deck_parts] + rail_decks,
-                    roads=near_roads, french=frontage_country == "FR"))
+                    roads=near_roads, french=frontage_country == "FR", indian=india))
             except Exception as ex:
                 log.warning("fences: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
             import picnic
