@@ -145,7 +145,7 @@ def _pick(ctx, h, u):
 
 
 def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_height, base_ids, replace, rank=None,
-          keep_groups=(), india=None):
+          keep_groups=(), india=None, evergreen=()):
     """The Indian rules for a cell's tops (arrays, one per top): returns (keep, th, group, is_tree).
 
     group: the generic group ids regional() chose; th: the canopy heights (m); lcls: the WorldCover classes;
@@ -153,7 +153,8 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     (the pixel's: u_keep for the thinning, u_pick for the species, u_banyan, u_height the street trees' spread);
     base_ids: the group id of NAMES[0] (the others follow); replace: the generic broadleaf group ids a species takes
     the place of; keep_groups: stock groups never replaced or raised, in any context (the conifers: Himalayan deodar and
-    pine forest beside a road stays); india: bool per top, the Indian rules apply (None: in_country(lat, lon)).
+    pine forest beside a road stays); evergreen: stock groups the plains' rule (tall groves, open land) leaves, green all
+    year already (the tropical trees south of the tropic: the Western Ghats' forest is no peepal and eucalyptus); india: bool per top, the Indian rules apply (None: in_country(lat, lon)).
     Tops outside India's border come out as they went in."""
     group = np.asarray(group).copy()
     th0 = np.asarray(th, np.float64)
@@ -175,7 +176,7 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     grove = (tree & ~built & ~major & ~crop & (lcls == TREE) & (np.asarray(lat) <= GROVE_MAX_LAT)
              & (th <= GROVE_MAX_M))
     plains = (tree & ~built & ~major & ~crop & on_plains(lat, lon) & (th <= GROVE_TALL_MAX_M)
-              & ((lcls == TREE) | np.isin(lcls, OPEN)))
+              & ((lcls == TREE) | np.isin(lcls, OPEN)) & ~np.isin(group, list(evergreen)))
     tall = plains & (th > GROVE_MAX_M)
     grove = (grove | plains) & ~tall
     # (a mid top: whatever group regional() gave the bush it was, a street tree now)

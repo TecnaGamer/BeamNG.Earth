@@ -282,7 +282,8 @@ class RulesTest(unittest.TestCase):
         def ours(top, lcls, lat=27.9, lon=79.9, group=veg.G_DECIDUOUS):
             _, th, g, _ = it.apply(np.full(n, group, np.uint8), np.full(n, top), np.full(n, lat), np.full(n, lon),
                                    np.full(n, lcls), np.zeros(n, bool), np.zeros(n), u, np.ones(n), np.full(n, 0.5), BASE,
-                                   veg.INDIA_REPLACE, u[::-1], keep_groups=veg.INDIA_KEEP, india=np.ones(n, bool))
+                                   veg.INDIA_REPLACE, u[::-1], keep_groups=veg.INDIA_KEEP, india=np.ones(n, bool),
+                                   evergreen=veg.INDIA_EVERGREEN)
             return th, g
         for lcls, tops in ((10, (9.0, 16.5, 19.0, 25.0, 29.4)), (20, (5.0, 19.0)), (30, (5.0, 12.0, 19.0)), (60, (9.0,))):
             for top in tops:
@@ -299,6 +300,9 @@ class RulesTest(unittest.TestCase):
             self.assertTrue((ours(top, lcls, lat, lon)[1] == veg.G_DECIDUOUS).all(), (top, lcls, lat, lon))
         for lcls in (10, 30):
             self.assertTrue((ours(19.0, lcls, group=veg.G_CONIFER)[1] == veg.G_CONIFER).all())
+            # (the south's tropical forest is green already)
+            self.assertTrue((ours(19.0, lcls, 10.0, 77.0, veg.G_TROPICAL)[1] == veg.G_TROPICAL).all())
+        self.assertTrue((ours(9.0, 10, 10.0, 77.0, veg.G_TROPICAL)[1] >= BASE).all())     # (a low grove as before)
 
     def test_box(self):
         self.assertTrue(it.in_box(27.9, 79.9))

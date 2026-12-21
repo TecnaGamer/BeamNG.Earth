@@ -119,6 +119,7 @@ INDIA_REPLACE = (G_DECIDUOUS, G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_EUCALYP
 # the stock conifers stay as they are in India, in every context: Himalayan deodar and pine forest beside a road or
 # above a village is not a neem, mango or eucalyptus
 INDIA_KEEP = (G_CONIFER, G_PINE_WEST)
+INDIA_EVERGREEN = (G_TROPICAL,)         # (left alone in tall forest and open land)
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -929,7 +930,7 @@ class Vegetation:
                 group, th, tlat, tlon, lcls, major[jj, ii], _hash01(gx, gy, indiatrees.SALT_KEEP),
                 _hash01(gx, gy, indiatrees.SALT_PICK), _hash01(gx, gy, indiatrees.SALT_BANYAN),
                 _hash01(gx, gy, indiatrees.SALT_HEIGHT), G_IN_NEEM, INDIA_REPLACE,
-                _hash01(gx, gy, 5), keep_groups=INDIA_KEEP)
+                _hash01(gx, gy, 5), keep_groups=INDIA_KEEP, evergreen=INDIA_EVERGREEN)
             if not keep.all():
                 jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4 = (
                     a[keep] for a in (jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4))
