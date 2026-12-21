@@ -127,7 +127,8 @@ def lua_pick(natives, h, rank):
     r2 = (n >= h * 0.6) & (n <= h * 1.6)
     cand = np.where(r1.any(axis=1)[:, None], r1, r2)
     cnt = cand.sum(axis=1)
-    nearest = np.abs(np.log(n / np.maximum(h, 0.1))).argmin(axis=1)
+    ratio = n / np.maximum(h, 0.1)
+    nearest = np.maximum(ratio, 1.0 / ratio).argmin(axis=1)         # (|log ratio| smallest, no log)
     want = pick % np.maximum(cnt, 1)
     order = np.cumsum(cand, axis=1) - 1
     hit = (cand & (order == want[:, None])).argmax(axis=1)
