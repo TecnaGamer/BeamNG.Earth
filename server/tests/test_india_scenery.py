@@ -149,6 +149,26 @@ class InferredWallTest(unittest.TestCase):
         reach = 3. + indiascenery.MOUTH_REACH_M
         self.assertEqual([r for r in self.sides(every) if r[1] < reach and r[2] < reach], [], "nor a side wall's")
 
+    def test_a_road_split_at_a_bend_keeps_its_wall_near_the_bend(self):
+        # two map ways of one road meeting end to end at a 50 degree bend (a degree-2 node) are no junction: the wall
+        # panels beside the bend stay, the same as when the road is one way; a third road there (a T) takes them
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        bend = np.radians(-50.)
+        tip = np.array([10. + 40. * np.cos(bend), 40. * np.sin(bend), 0.])
+        first = np.array([[-10., 0., 0.], [10., 0., 0.]])
+        second = np.array([[10., 0., 0.], tip])
+        split = [("a", STREET, first, 7.78), ("b", STREET, second, 7.78)]
+        whole = [("a", STREET, np.vstack([first, second[1:]]), 7.78)]
+        tee = [*split, ("c", STREET, np.array([[10., 0., 0.], [10., 30., 0.]]), 7.78)]
+        with patch("furniture._h01", return_value=.3):
+            one = self.rows(house, streets=whole)
+            two = self.rows(house, streets=split)
+            junction = self.rows(house, streets=tee)
+        near = lambda rows: [r for r in self.front(rows) if 10. <= r[1] <= 13.]
+        self.assertTrue(near(one), "the wall beside the bend stands for one way")
+        self.assertEqual(two, one, "and for two ways meeting end to end")
+        self.assertFalse(near(junction), "a T junction there still drops its mouth panels")
+
     def test_a_stub_run_is_dropped(self):
         # a drive near the plot's left end leaves one panel between it and the end: no single stub stays
         house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)

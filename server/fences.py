@@ -537,12 +537,71 @@ def _gap_to_ring(pts, ring):
     return dnp.hypot(rel[..., 0] - t * d[None, :, 0], rel[..., 1] - t * d[None, :, 1]).min(axis=1)
 
 
-def _in_mouth(pts, road_bands, reach, spread_deg):
+def _continuations(road_bands, tol=.5):
+    """The index pairs {i, j} of road_bands whose centre lines meet end to end (an end of each within tol of the other's)
+    with no third road at that point: a plain continuation (a degree-2 node, the same road in two ways), not a junction."""
+    lines = [np.asarray(line, np.float64)[:, :2] for line, _ in road_bands]
+    lo = np.array([line.min(axis=0) if len(line) else (np.inf, np.inf) for line in lines]).reshape(-1, 2) - tol
+    hi = np.array([line.max(axis=0) if len(line) else (-np.inf, -np.inf) for line in lines]).reshape(-1, 2) + tol
+    pairs = set()
+
+    def touching(p, skip):
+        """The roads (apart from skip) whose centre line passes within tol of p."""
+        out = []
+        for k in np.nonzero((lo <= p).all(axis=1) & (hi >= p).all(axis=1))[0]:
+            k = int(k)
+            line = lines[k]
+            if k in skip or len(line) < 2:
+                continue
+            a, d = line[:-1], line[1:] - line[:-1]
+            l2 = np.maximum(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1]), 1e-12)
+            rel = p - a
+            t = np.clip((rel[:, 0] * d[:, 0] + rel[:, 1] * d[:, 1]) / l2, 0., 1.)
+            if float(dnp.hypot(rel[:, 0] - t * d[:, 0], rel[:, 1] - t * d[:, 1]).min()) <= tol:
+                out.append(k)
+        return out
+
+    for i, line in enumerate(lines):
+        if len(line) < 2:
+            continue
+        for end in (line[0], line[-1]):
+            at = touching(end, {i})
+            if len(at) != 1:
+                continue                                # (no road here, or a third: a junction)
+            other = lines[at[0]]
+            if min(float(dnp.hypot(*(other[0] - end))), float(dnp.hypot(*(other[-1] - end)))) <= tol:
+                pairs.add((min(i, at[0]), max(i, at[0])))
+    return pairs
+
+
+class _MouthIndex:
+    """_in_mouth over road_bands, built once: each road's box (grown by its half width and reach) so a call looks only
+    at the roads near its points, and the plain continuations it does not count as junctions."""
+
+    def __init__(self, road_bands, reach, spread_deg):
+        self.bands, self.reach, self.spread = list(road_bands), reach, spread_deg
+        lines = [np.asarray(line, np.float64)[:, :2] for line, _ in self.bands]
+        grow = np.array([half + reach for _, half in self.bands]).reshape(-1, 1)
+        self.lo = np.array([ln.min(axis=0) if len(ln) else (np.inf, np.inf) for ln in lines]).reshape(-1, 2) - grow
+        self.hi = np.array([ln.max(axis=0) if len(ln) else (-np.inf, -np.inf) for ln in lines]).reshape(-1, 2) + grow
+        self.skip = _continuations(self.bands)
+
+    def __call__(self, pts):
+        pts = np.asarray(pts, np.float64)
+        near = np.nonzero((self.lo <= pts.max(axis=0)).all(axis=1) & (self.hi >= pts.min(axis=0)).all(axis=1))[0]
+        if len(near) < 2:
+            return np.zeros(len(pts), bool)
+        ids = [int(k) for k in near]
+        return _in_mouth(pts, [self.bands[k] for k in ids], self.reach, self.spread, ids, self.skip)
+
+
+def _in_mouth(pts, road_bands, reach, spread_deg, ids=None, skip=()):
     """Bool per point of pts (n, 2): within reach of the carriageway edges of two or more roads whose directions there
-    differ by more than spread_deg (a corner or a bell-mouth; road_bands [(centre line (k, 2), half width)])."""
+    differ by more than spread_deg (a corner or a bell-mouth; road_bands [(centre line (k, 2), half width)]). Roads
+    ids[i], ids[j] that are a plain continuation of each other (skip holds the index pairs) are one road, not a mouth."""
     n = len(pts)
-    near, heads = [], []
-    for line, half in road_bands:
+    near, heads, kept = [], [], []
+    for r, (line, half) in enumerate(road_bands):
         line = np.asarray(line, np.float64)[:, :2]
         if len(line) < 2:
             continue
@@ -552,11 +611,14 @@ def _in_mouth(pts, road_bands, reach, spread_deg):
         t = np.clip((rel[..., 0] * d[None, :, 0] + rel[..., 1] * d[None, :, 1]) / l2, 0., 1.)
         gap = dnp.hypot(rel[..., 0] - t * d[None, :, 0], rel[..., 1] - t * d[None, :, 1])
         best = np.argmin(gap, axis=1)
+        kept.append(ids[r] if ids is not None else r)
         near.append(gap[np.arange(n), best] - half <= reach)
         heads.append(np.degrees(dnp.arctan2(d[best, 1], d[best, 0])) % 180.)
     out = np.zeros(n, bool)
     for i in range(len(near)):
         for j in range(i):
+            if (min(kept[i], kept[j]), max(kept[i], kept[j])) in skip:
+                continue
             diff = np.abs(heads[i] - heads[j])
             out |= near[i] & near[j] & (np.minimum(diff, 180. - diff) > spread_deg)
     return out
@@ -582,6 +644,7 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
     if not houses or not len(streets[0]):
         return []
     road_bands = [(road[:, :2], spec.width / 2) for _, spec, road, _ in carriageways]
+    mouth = _MouthIndex(road_bands, indiascenery.MOUTH_REACH_M, indiascenery.MOUTH_SPREAD_DEG) if road_bands else None
     road_blocks = roads._blocker_segments([(line, half + .30) for line, half in road_bands])
     access = [(road[:, :2], spec.width / 2 + .3) for _, spec, road, _ in carriageways if spec.cls == "service"]
     access.extend((np.asarray(d["n"])[:, :2], d["w"] / 2 + .3) for d in drives)
@@ -693,8 +756,8 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
                 mids = np.array([c[0] for c in allp])
                 if k_ < n_front:
                     ok &= _gap_to_ring(mids, ring) <= indiascenery.ORPHAN_GAP_M
-                if road_bands:                  # (a side wall in a corner plot reaches the mouth too)
-                    ok &= ~_in_mouth(mids, road_bands, indiascenery.MOUTH_REACH_M, indiascenery.MOUTH_SPREAD_DEG)
+                if mouth is not None:           # (a side wall in a corner plot reaches the mouth too)
+                    ok &= ~mouth(mids)
             at = 0
             while at < len(allp):
                 if not ok[at]:
