@@ -8,8 +8,9 @@ same on every machine.
 Texture file names are stable on purpose. plaster, cement, brick, shutter and terrace (PHOTO) are AI-made photographic
 textures (OpenAI image generation, made seamless by period-cropping and edge blending, see CREDITS.md). Their colour
 maps live only as the committed sources mod/texture_sources/.../in_houses/<name>.color.webp: this tool reads them back,
-re-emits the PNG unchanged and derives the normal map from their luminance; where a source is missing it draws the
-grey procedural placeholder below instead. The houses tint every surface by vertex colour (the distemper colour), so
+re-emits the PNG unchanged and derives the normal map from their luminance, at NORMAL_PHOTO_PX (the luminance
+averaged down to it: a 1024 px normal map was as big as its colour map and added no detail the surface needs, the folder
+was 25 MB); where a source is missing it draws the grey procedural placeholder below instead. The houses tint every surface by vertex colour (the distemper colour), so
 those colour maps are hue-neutral, averaging the placeholder's grey; brick keeps the photo's own red (its tints are
 near white). Scale:
     plaster.color   2.5 m per repeat     cement.color    2.5 m          brick.color    1.40 m
@@ -49,6 +50,7 @@ SURFACES = {"plaster": (1024, 1, .9, 0.), "cement": (1024, 2, .92, 0.), "brick":
             "tiles": (512, 2, .3, 0.), "stone": (512, 3, .85, 0.), "wood": (512, 2, .6, 0.),
             "window": (1024, 4, .35, .25)}
 PHOTO = ("plaster", "cement", "brick", "shutter", "terrace", "tiles", "stone", "wood")
+NORMAL_PHOTO_PX = 512       # the normal maps of the photographic textures (their colour maps stay as photographed)
 SOURCES = ROOT / "mod/texture_sources/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 FLAT = {"grill": (.42, .75), "glass": (.12, .05)}      # name: (roughness, metallic)
 
@@ -237,6 +239,8 @@ def build(out=OUT):
         if kind in PHOTO and src.exists():
             rgb = np.asarray(Image.open(src).convert("RGB"))
             gray = np.asarray(Image.fromarray(rgb).convert("L"))
+            if len(gray) > NORMAL_PHOTO_PX:
+                gray = np.asarray(Image.fromarray(gray).resize((NORMAL_PHOTO_PX, NORMAL_PHOTO_PX), Image.BOX))   # (box average)
         elif kind == "window":
             rgb, gray = window_atlas(size)
         else:

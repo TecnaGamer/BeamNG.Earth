@@ -14,7 +14,7 @@ recorded**. Each prompt asked for a flat, evenly lit, object-free square texture
    opposite one over the overlap and the result resampled to 1024 x 1024 (Lanczos).
 2. Hue: plaster, cement, shutter and terrace were scaled per channel to a neutral grey average (the procedural
    placeholder's), because the houses tint them by vertex colour. Brick, tiles, stone and wood keep the photo's colour.
-3. Normal maps: derived from the colour map's luminance by `tools/build_india_houses.py`.
+3. Normal maps: derived from the colour map's luminance by `tools/build_india_houses.py`, at 512 x 512 (the luminance box-averaged down from 1024 x 1024 first; the colour maps stay 1024 x 1024).
 
 ## Licence and contributor confirmation
 
