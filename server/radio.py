@@ -5,7 +5,7 @@ remain inside the native catalogue and travel only to the synth. See native/radi
 for the weekly FCC pack and the switches used by the optional third-party directories.
 """
 import asyncio
-import datetime
+import functools
 import hashlib
 import json
 import logging
@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import cache
 import cdn
@@ -57,24 +57,25 @@ def digest(body):
     return hashlib.sha256(body).hexdigest()
 
 
+@functools.cache
+def _directory():
+    # Preserve the existing lazy import for startup diagnostics without a native module.
+    fast.require(703, "Earth Radio directory")
+    if getattr(ef, "RADIO_DIRECTORY_ABI", None) != 1:
+        raise fast.NativeMissing("Earth Radio needs RADIO_DIRECTORY_ABI 1: " + fast.REBUILD)
+    return ef.RadioDirectory(FCC_BASE, WD_QUERY)
+
+
 def snap(lat, lon, step):
-    return round(lat / step) * step, (round(lon / step) * step + 180) % 360 - 180
+    return _directory().snap(lat, lon, step)
 
 
 def point(lat, lon):
-    return (type(lat) in (int, float) and type(lon) in (int, float)
-            and -90 <= lat <= 90 and -180 <= lon <= 180)
+    return _directory().point(lat, lon)
 
 
 def number(value, default, lo, hi):
-    if type(value) not in (float, int) or not lo <= value <= hi:
-        if type(value) in (float, int):
-            if value > hi:
-                return hi
-            if value < lo:
-                return lo
-        return default
-    return value
+    return _directory().number(value, default, lo, hi)
 
 
 def radio_hosts():
@@ -158,74 +159,19 @@ class Request:
 
 
 def plan(lat, lon, sources, country, rb_host):
-    rb = snap(lat, lon, 1)
-    wd = snap(lat, lon, 0.5)
-    us = country == "US" or (24 <= lat <= 50 and -126 <= lon <= -66)
-    if rb_host:
-        params = dict(geo_lat=rb[0], geo_long=rb[1], geo_distance=310, limit=5000,
-                      has_geo_info="true", hidebroken="true", order="votes", reverse="true")
-        yield Request("rb", f"https://{rb_host}/json/stations/search?" + urlencode(params))
-    if "fcc" in sources and us:
-        yield Request("fcc", FCC_BASE + "/manifest.json", 128 << 10)
-    if "wikidata" in sources:
-        yield Request("wd", "https://query.wikidata.org/sparql?" + urlencode(
-            {"format": "json", "query": WD_QUERY % (wd[1], wd[0])}))
-    if "wb" in sources and us:
-        yield Request("nwr", "https://www.weather.gov/source/nwr/JS/CCL.js")
-    if "icecast" in sources:
-        yield Request("yp", "https://dir.xiph.org/yp.xml")
-    if "iheart" in sources and us:
-        yield Request("iheart", "https://us.api.iheart.com/api/v2/content/liveStations?limit=5000&countryCode=US")
-    if "radiogarden" in sources:
-        yield Request("radiogarden", "https://radio.garden/api/ara/content/places")
+    for kind, url, cap in _directory().plan(lat, lon, tuple(sources), country or "", rb_host or ""):
+        yield Request(kind, url, cap)
 
 
 def fcc_tiles(raw, lat, lon, night, far_centre=None):
-    manifest = json.loads(raw)
-    if not isinstance(manifest, dict) or manifest.get("format") != 2:
-        raise ValueError("unknown FCC pack format")
-    built = manifest.get("built")
-    tiles = manifest.get("tiles")
-    if not isinstance(built, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", built):
-        raise ValueError("invalid FCC build")
-    if not isinstance(tiles, list) or len(tiles) > 1296:
-        raise ValueError("oversize FCC tile index")
-    # Each tile covers 10 degrees. Its centre is within 790 km of any point in it.
-    nearby = []
-    seen = set()
-    for entry in tiles:
-        if not isinstance(entry, dict):
-            raise ValueError("invalid FCC tile entry")
-        tile, size, sha = entry.get("tile"), entry.get("bytes"), entry.get("sha256")
-        if not isinstance(tile, str) or not re.fullmatch(r"(fm|am)_[0-9]{2}_[0-9]{2}", tile):
-            raise ValueError("invalid FCC tile name")
-        band, y, x = tile.split("_")
-        if (tile in seen or int(y) >= 18 or int(x) >= 36 or type(size) is not int
-                or not 0 < size <= (8 if band == "am" else 4)*MIB
-                or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{64}", sha)):
-            raise ValueError("invalid FCC shard metadata")
-        seen.add(tile)
-        far = band == "am" and night
-        centre = far_centre if far and far_centre is not None else (lat, lon)
-        d = ef.radio_distance(centre, (-85 + 10 * int(y), -175 + 10 * int(x)))
-        if d <= 790 + (1400 + 300 if far else 230):
-            nearby.append((d, tile, size, sha))
-    for _, tile, size, sha in sorted(nearby)[:32]:
-        yield Request("fcc", f"{FCC_BASE}/{built}/{tile}.txt", size, sha)
-
-
-_GENERATION = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{16})_([0-9a-f]{64})\.raw")
+    # Decode once with the same JSON library. Validate the entire index in Rust
+    # before the first shard can be handed to the downloader.
+    for url, size, sha in _directory().fcc_tiles(json.loads(raw), lat, lon, night, far_centre):
+        yield Request("fcc", url, size, sha)
 
 
 def newest_generation(folder, before=None, built=""):
-    # The cache manages the same 60-day retention as for shards. Walk one
-    # candidate at a time so neither file enumeration nor parsing fills memory.
-    try:
-        with os.scandir(folder) as files:
-            return max((f.name for f in files if f.name.startswith(built) and (before is None or f.name < before)
-                        and _GENERATION.fullmatch(f.name)), default=None)
-    except OSError:
-        return None
+    return _directory().newest_generation(folder, before, built)
 
 
 def fixture_rows(lat, lon):
@@ -470,18 +416,11 @@ class Directory:
             sha = digest(body)
             built = json.loads(body)["built"]
             latest = newest_generation(history, built=built)
-            seq = 0
-            if latest:
-                _, revision, latest_sha = _GENERATION.fullmatch(latest).groups()
-                if sha == latest_sha:
-                    self.save(history / latest, body)
-                    return
-                seq = int(revision) + 1
-            self.save(history / f"{built}_{seq:016d}_{sha}.raw", body)
+            self.save(history / _directory().revision(built, sha, latest), body)
 
         def generation_body(name, days):
             body = self.read(history / name, req.cap, days)
-            if body is not None and digest(body) == _GENERATION.fullmatch(name)[3]:
+            if body is not None and _directory().matches_generation(name, digest(body)):
                 return body
             return None
 
@@ -531,8 +470,7 @@ class Directory:
         lat, lon = centre
         guard()
         country = "" if self.fixture else (self.server.country_at(lat, lon) or "")
-        area = ("japan" if country == "JP" else "americas" if -170 <= lon <= -30
-                and -57 <= lat <= 83 else "world")
+        area = _directory().area(lat, lon, country)
         if self.fixture:
             rows = ef.radio_parse_rb(fixture_rows(lat, lon))
             return ef.radio_build_db([rows], lat, lon, area, [], False), cdn.SWITCH_TTL_S
@@ -608,21 +546,20 @@ class Directory:
                         parsed = load(alternate, ef.radio_parse_rb)
                     if parsed is not None:
                         rows.append(parsed)
-                    if (parsed is None or not parsed.has_local_rb(lat, lon)) and re.fullmatch("[A-Z]{2}", country):
+                    if parsed is None or not parsed.has_local_rb(lat, lon):
                         # Older mirrors may ignore the geographic search parameters. Use their country API,
                         # then let the native builder retain local rows and match unlocated streams.
-                        alternate = Request("rb", f"https://{host}/json/stations/bycountrycodeexact/{country}"
-                                            "?limit=5000&hidebroken=true&order=votes&reverse=true")
-                        parsed = load(alternate, ef.radio_parse_rb)
-                        if parsed is not None:
-                            rows.append(parsed)
+                        alternate = _directory().rb_country(host, country)
+                        if alternate:
+                            parsed = load(Request("rb", alternate), ef.radio_parse_rb)
+                            if parsed is not None:
+                                rows.append(parsed)
                 elif req.kind == "radiogarden":
                     places = load(req, ef.radio_parse_places)
                     if places is not None:
                         rows.append(places)
                         for ident, _ in places.nearby(lat, lon)[:4]:
-                            channels = load(Request("radiogarden", "https://radio.garden/api/ara/content/page/"
-                                                    + quote(ident, safe="") + "/channels", 4*MIB),
+                            channels = load(Request("radiogarden", _directory().channels(ident), 4*MIB),
                                             ef.radio_parse_channels, ident)
                             if channels is not None:
                                 rows.append(channels)
@@ -631,20 +568,13 @@ class Directory:
                     if parsed is not None:
                         rows.append(parsed)
             if "tunein" in sources:
-                names = [r[0] for r in towns[:2]] or [c[2] for c in calls[:2]] or [country]
-                for n in dict.fromkeys(filter(None, names)):
-                    parsed = load(Request("tunein", "https://opml.radiotime.com/Search.ashx?" +
-                                          urlencode({"query": n, "types": "station"})), ef.radio_parse_tunein)
+                for url in _directory().tunein(towns, calls, country):
+                    parsed = load(Request("tunein", url), ef.radio_parse_tunein)
                     if parsed is not None:
                         rows.append(parsed)
             if "streamtheworld" in sources:
-                for call, am, _ in list(dict.fromkeys(calls))[:4]:
-                    base = call.upper().split("-")[0]
-                    if not re.fullmatch(r"[A-Z0-9]{2,8}", base):
-                        continue
-                    mount = base + ("AM" if am else "FM")
-                    parsed = load(Request("streamtheworld", "https://playerservices.streamtheworld.com/"
-                                          "api/livestream-redirect/" + mount), ef.radio_parse_mount, mount, base, am)
+                for url, mount, base, am in _directory().mounts(calls):
+                    parsed = load(Request("streamtheworld", url), ef.radio_parse_mount, mount, base, am)
                     if parsed is not None:
                         rows.append(parsed)
             if stale_only and (missing or not rows):
@@ -675,16 +605,7 @@ class Directory:
 
 
 def game_utc(tod, wall):
-    if isinstance(tod, dict):
-        try:
-            date = datetime.date(tod["y"], tod["mo"], tod["d"])
-            t, offset = tod["t"], tod["u"]
-            if 0 <= t <= 1 and -14 <= offset <= 14:
-                days = (date - datetime.date(1970, 1, 1)).days
-                return (days + (t + 0.5) % 1) * DAY - offset * 3600
-        except (TypeError, KeyError, ValueError, OverflowError):
-            pass
-    return wall
+    return _directory().game_utc(tod, wall)
 
 
 def horizon(dem, centre, zoom):
