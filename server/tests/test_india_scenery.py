@@ -83,39 +83,83 @@ class PaletteTest(unittest.TestCase):
 
 
 class InferredWallTest(unittest.TestCase):
-    def rows(self, house, drives=(), photo=None, country="IN"):
+    """fences.indian_rows: the walls on the estimated plot. The street runs along y=0 (6 m wide, kerb at y=3), the
+    house is the rectangle x 4-17, y 12-23 with its door at x 10.5; the front line stands FRONT_SETBACK_M behind the
+    kerb."""
+    FRONT_Y = 3. + indiascenery.FRONT_SETBACK_M
+
+    def rows(self, house, drives=(), photo=None, country="IN", others=()):
         ring = rectangle(4., 12., 17., 23.)[:-1]
-        args = (FRAME, [(house, ring)], [ring], [], STREETS, [], [], [])
+        rings = [ring, *others]
+        args = (FRAME, [(house, ring)], rings, [], STREETS, [], [], [])
         return fences.inferred_rows(*args, list(drives), flat, photo, country=country)
 
-    def test_a_house_gets_a_compound_wall_with_a_gate(self):
+    def front(self, rows):
+        return [r for r in rows if abs(r[2] - self.FRONT_Y) < 1e-6]
+
+    def sides(self, rows):
+        return [r for r in rows if abs(r[2] - self.FRONT_Y) >= 1e-6]
+
+    def test_a_house_gets_a_compound_wall_with_a_gate_and_side_walls(self):
         house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
         with patch("furniture._h01", return_value=.3):
             rows = self.rows(house)
-        self.assertGreaterEqual(len(rows), 4)
         self.assertTrue(all(r[0].startswith("in_wall_") for r in rows), rows[0])
-        self.assertTrue(all(r[2] == 4. for r in rows), "a line parallel to the street, behind the kerb")
-        # the gate: no panel within GATE_HALF_M of the door's line (x 10.5)
-        self.assertTrue(all(abs(r[1] - 10.5) > indiascenery.GATE_HALF_M for r in rows))
-        self.assertGreater(max(r[6] for r in rows), 1.0, "a compound wall (scaled with its piece, as the French panels)")
+        self.assertEqual(len({r[0] for r in rows}), 1, "one style for the whole plot")
+        front, sides = self.front(rows), self.sides(rows)
+        self.assertGreaterEqual(len(front), 4)
+        # the plot: SIDE_MAX_M past the house on each side (no neighbour), the gate at the door's line
+        xs = [r[1] for r in front]
+        self.assertLess(min(xs), 4. - indiascenery.SIDE_MAX_M + fences.PANEL_M)
+        self.assertGreater(max(xs), 17. + indiascenery.SIDE_MAX_M - fences.PANEL_M)
+        self.assertTrue(all(abs(x - 10.5) > indiascenery.GATE_HALF_M for x in xs), "the gate")
+        # the side walls: at the plot's edges, from the front line back to the house's rear
+        self.assertTrue(sides, "side walls")
+        self.assertEqual({round(r[1], 1) for r in sides}, {4. - indiascenery.SIDE_MAX_M, 17. + indiascenery.SIDE_MAX_M})
+        self.assertGreater(max(r[2] for r in sides), 20.)
+        self.assertTrue(all(abs(r[4] - 90.) < 1e-6 for r in sides), "turned along the side")
+        self.assertGreater(max(r[6] for r in rows), 1.0)
         self.assertTrue(all(r[6] <= max(indiascenery.WALLS.values()) + 1e-9 for r in rows))
 
-    def test_no_garden_needed_and_nearly_every_plot_walled(self):
-        """The French pass skips a tenth of the houses and wants a green yard or a residential area for an unknown
-        plot; India walls nearly every plot (97 %) whatever the ground."""
+    def test_neighbours_bound_the_plot_and_share_one_side_wall(self):
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        right = rectangle(21., 12., 30., 23.)[:-1]          # 4 m gap: the plot ends halfway, at x 19
+        left = rectangle(-6., 12., 2., 23.)[:-1]            # 2 m gap: at x 3
+        with patch("furniture._h01", return_value=.3):
+            rows = self.rows(house, others=[right, left])
+        xs = [r[1] for r in self.front(rows)]
+        self.assertLessEqual(max(xs), 19.)
+        self.assertGreaterEqual(min(xs), 3.)
+        sides = {round(r[1], 1) for r in self.sides(rows)}
+        self.assertEqual(sides, {3.}, "the left side only: the right one is the neighbour's left wall")
+
+    def test_a_short_front_or_a_touching_row_house_gets_no_wall_of_its_own(self):
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        terrace = [rectangle(17., 12., 26., 23.)[:-1], rectangle(-5., 12., 4., 23.)[:-1]]
+        with patch("furniture._h01", return_value=.3):
+            rows = self.rows(house, others=terrace)
+        self.assertTrue(rows, "a terrace house: a front wall still")
+        self.assertFalse(self.sides(rows), "no room for a side wall between touching houses")
+        with patch.object(indiascenery, "MIN_FRONT_M", 40.):
+            with patch("furniture._h01", return_value=.3):
+                self.assertFalse(self.rows(house))
+
+    def test_nearly_every_plot_walled_whatever_the_ground(self):
         house = SimpleNamespace(door=None, seed=7, cls=None, roof="flat", floors=1)
         with patch("furniture._h01", return_value=.95):
-            self.assertTrue(self.rows(house), "India: a wall, no garden test, 95th percentile still walled")
+            self.assertTrue(self.rows(house), "India: 95th percentile still walled, no garden test")
             with patch("house_regions.profile", return_value="alsace"):
                 self.assertFalse(self.rows(house, country="FR"), "France: the 90 % density gate")
         with patch("furniture._h01", return_value=.98):
             self.assertFalse(self.rows(house), "the few unwalled plots")
 
-    def test_a_drive_keeps_the_entry_open(self):
+    def test_a_drive_keeps_its_crossing_open(self):
         house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
-        drive = {"n": [[6., 0., 0.], [6., 13., 0.]], "w": 2.8}
+        drive = {"n": [[2., 0., 0.], [2., 13., 0.]], "w": 2.8}
         with patch("furniture._h01", return_value=.3):
-            self.assertFalse(self.rows(house, drives=[drive]))
+            rows = self.rows(house, drives=[drive])
+        self.assertTrue(rows)
+        self.assertTrue(all(abs(r[1] - 2.) > 1.4 for r in rows), "no panel across the drive")
 
     def test_off_draws_nothing_through_the_tile_gate(self):
         with patch.object(indiascenery, "ON", False):
