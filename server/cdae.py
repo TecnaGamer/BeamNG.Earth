@@ -162,60 +162,20 @@ def packb(*values):
     return bytes(out)
 
 
-_FIXED = {0xCC: ">B", 0xCD: ">H", 0xCE: ">I", 0xCF: ">Q", 0xD0: ">b", 0xD1: ">h", 0xD2: ">i", 0xD3: ">q",
-          0xCA: ">f", 0xCB: ">d"}
+def _reader():
+    fast.require(703, "shape reader")
+    if getattr(fast._ef, "CDAE_READER_ABI", None) != 1:
+        raise fast.NativeMissing(f"shape reader needs CDAE_READER_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def unpack_one(b, i):
-    """Decode one msgpack value at b[i]; returns (value, next index)."""
-    t = b[i]
-    if t <= 0x7F:
-        return t, i + 1
-    if t >= 0xE0:
-        return t - 256, i + 1
-    if t in _FIXED:
-        fmt = _FIXED[t]
-        n = struct.calcsize(fmt)
-        return struct.unpack_from(fmt, b, i + 1)[0], i + 1 + n
-    if 0xA0 <= t <= 0xBF or t in (0xD9, 0xDA, 0xDB):
-        if t <= 0xBF:
-            n, s = t & 31, i + 1
-        else:
-            L = {0xD9: 1, 0xDA: 2, 0xDB: 4}[t]
-            n, s = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        return bytes(b[s:s + n]).decode("utf-8", "replace"), s + n
-    if t in (0xC4, 0xC5, 0xC6):
-        L = {0xC4: 1, 0xC5: 2, 0xC6: 4}[t]
-        n, s = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        return bytes(b[s:s + n]), s + n
-    if 0x90 <= t <= 0x9F or t in (0xDC, 0xDD):
-        if t <= 0x9F:
-            n, i = t & 15, i + 1
-        else:
-            L = 2 if t == 0xDC else 4
-            n, i = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        a = []
-        for _ in range(n):
-            v, i = unpack_one(b, i)
-            a.append(v)
-        return a, i
-    if 0x80 <= t <= 0x8F or t in (0xDE, 0xDF):
-        if t <= 0x8F:
-            n, i = t & 15, i + 1
-        else:
-            L = 2 if t == 0xDE else 4
-            n, i = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        d = {}
-        for _ in range(n):
-            k, i = unpack_one(b, i)
-            v, i = unpack_one(b, i)
-            d[k] = v
-        return d, i
-    if t == 0xC0:
-        return None, i + 1
-    if t in (0xC2, 0xC3):
-        return t == 0xC3, i + 1
-    raise CdaeError(f"unsupported msgpack type 0x{t:02x} at {i}")
+    """Decode one MessagePack value and return it with the next byte offset."""
+    reader = _reader()
+    try:
+        return reader.cdae_read_one(bytes(b), i)
+    except reader.CdaeReadError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 # --- reader ---------------------------------------------------------------------------
@@ -273,103 +233,23 @@ def read(path):
 
 
 def decode(b):
-    if len(b) < 8:
-        raise CdaeError("file too short")
-    version, hsize = struct.unpack_from("<II", b)
-    if version & 0xFF != SHAPE_VERSION:
-        raise CdaeError(f"unsupported shape version word 0x{version:08x}")
-    header, end = unpack_one(b, 8)
-    if end != 8 + hsize or not isinstance(header, dict):
-        raise CdaeError("bad header")
-    if header.get("compression"):
-        fast.require(PACK_NATIVE, "compressed shapes (cdae_unpack)")
-        try:
-            b = fast._ef.cdae_unpack(bytes(b))
-        except ValueError as e:
-            raise CdaeError(f"compressed body: {e}")
-        header, end = unpack_one(b, 8)
-    if header.get("bodysize") != len(b) - end:
-        raise CdaeError(f"body size {len(b) - end} != header bodysize {header.get('bodysize')}")
-    s = _Stream(b, end)
-    out = {"version": version, "header": header}
-    out["smallestVisibleSize"] = s.float()
-    out["smallestVisibleDL"] = s.int()
-    out["radius"] = s.float()
-    out["tubeRadius"] = s.float()
-    out["center"] = s.floats(3)
-    out["bounds"] = s.floats(6)
-    for name in SHAPE_VECTORS:
-        out[name] = s.vector()
-    out["names"] = [s.next() for _ in range(s.int())]
-    meshes = []
-    for _ in range(s.int()):
-        m = {"type": s.int()}
-        if m["type"] == 4:                  # null mesh
-            meshes.append(m)
-            continue
-        if m["type"] != 0:
-            raise CdaeError(f"mesh type {m['type']} not supported")
-        m["numFrames"], m["numMatFrames"], m["parentMesh"] = s.int(), s.int(), s.int()
-        m["bounds"], m["center"], m["radius"] = s.floats(6), s.floats(3), s.float()
-        for name in MESH_VECTORS:
-            m[name] = s.vector()
-        m["vertsPerFrame"], m["flags"] = s.int(), s.int()
-        meshes.append(m)
-    out["meshes"] = meshes
-    out["numSequences"] = s.int()
-    if out["numSequences"]:
-        raise CdaeError("sequences are not supported")
-    mats = []
-    for _ in range(s.int()):
-        mats.append({"name": s.next(), "flags": s.int(), "reflectanceMap": s.int(), "bumpMap": s.int(),
-                     "detailMap": s.int(), "detailScale": s.float(), "reflectionAmount": s.float()})
-    out["materials"] = mats
-    if s.i != len(b):
-        raise CdaeError(f"{len(b) - s.i} trailing bytes")
-    return out
+    reader = _reader()
+    try:
+        return reader.cdae_decode(bytes(b), SHAPE_VECTORS, MESH_VECTORS)
+    except reader.CdaeReadError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 def patch_verts(b, fn):
     """A shape file's bytes with every standard mesh's vertices replaced by fn(k, verts (n, 3) float32 copy) -> (n, 3)
     (the k-th mesh; None: as it was), in place: every other byte as it was (its bounds too), compressed again when it
     was (blockworker._skin_follow). b's own bytes when fn changes nothing."""
-    packed = is_packed(b)
-    raw = bytearray(plain(b))
-    header, end = unpack_one(bytes(raw), 8)
-    s = _Stream(bytes(raw), end)
-    s.float(), s.int(), s.float(), s.float(), s.floats(3), s.floats(6)
-    for _name in SHAPE_VECTORS:
-        s.vector()
-    for _ in range(s.int()):
-        s.next()
-    changed = False
-    for k in range(s.int()):
-        t = s.int()
-        if t == 4:
-            continue
-        if t != 0:
-            raise CdaeError(f"mesh type {t} not supported")
-        s.int(), s.int(), s.int(), s.floats(6), s.floats(3), s.float()
-        for name in MESH_VECTORS:
-            n, size, data = s.vector()
-            if name != "verts" or not n:
-                continue
-            at = s.i - len(data)
-            v = np.frombuffer(data, "<f4").reshape(n, 3).copy()
-            got = fn(k, v)
-            if got is None:
-                continue
-            got = np.ascontiguousarray(np.asarray(got, "<f4").reshape(n, 3))
-            if got.tobytes() != data:
-                raw[at:at + len(data)] = got.tobytes()
-                changed = True
-        s.int(), s.int()
-    if not changed:
-        return b
-    if packed:
-        fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
-        return fast._ef.cdae_pack(bytes(raw))
-    return bytes(raw)
+    reader = _reader()
+    try:
+        updated = reader.cdae_patch(bytes(b), fn, len(SHAPE_VECTORS), len(MESH_VECTORS))
+    except reader.CdaeReadError as exc:
+        raise CdaeError(str(exc)) from None
+    return b if updated is None else updated
 
 
 def mesh_arrays(m):
