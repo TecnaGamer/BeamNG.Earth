@@ -5890,37 +5890,23 @@ CHORD_SHELF_M = 1.0     # m
 CHORD_TOL = 0.35        # m a requirement may go short: 0.21 m of it margins, 6 m headroom to 5.86 m at worst
 
 
+@functools.cache
+def _curve_kernel():
+    fast.require(703, "vertical bridge curves")
+    if getattr(fast._ef, "DECK_CURVE_ABI", None) != 1:
+        raise fast.NativeMissing(f"vertical bridge curves need DECK_CURVE_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
+def _curve_settings():
+    return (CHORD_SHELF_M, CHORD_TOL, CHORD_KINK, DECK_DESIGN_GRADE, DECK_CURVE_MIN, DECK_CURVE_KMIN,
+            DECK_CURVE_K, DECK_K_OVER_M, DECK_K_GRADE, DECK_K_RUNGS)
+
+
 def _chord(s, g, need, z0, zL, g0, gL, max_grade, cap=None):
     """curve_profile's straight line or single parabola between the abutments (see there), or None. Pure."""
-    L = float(s[-1])
-    if L <= 0:
-        return None
-    t = s / L
-    line = z0 + (zL - z0) * t
-    gl = (zL - z0) / L
-    if abs(gl) > max_grade:
-        return None
-    p = 4.0 * t * (1.0 - t)
-    # (where the ground stands within CHORD_SHELF_M of it, an abutment's shelf, nothing under it is to be cleared: the
-    # crossing's +-DECK_CLEAR_REACH_M corridor reached over the abutments of a 24 m overpass)
-    on = g >= line - CHORD_SHELF_M
-    shelf = (np.cumsum(~on) == 0) | (np.cumsum((~on)[::-1])[::-1] == 0)     # (from each end, while on it)
-    if shelf.all():
-        shelf[:] = False
-    short = np.maximum(np.where(shelf, -np.inf, need - CHORD_TOL - line), g - line)
-    h = 0.0
-    inner = p > 1e-6
-    if (short[~inner] > 1e-6).any():
-        return None
-    if (short[inner] > 0).any():
-        h = float(np.max(short[inner] / p[inner]))
-    # its grade out of each abutment, against the approach's there
-    if abs(gl + 4.0 * h / L - g0) > CHORD_KINK or abs(gl - 4.0 * h / L - gL) > CHORD_KINK             or 4.0 * h / L > CHORD_KINK or abs(gl) + 4.0 * h / L > max_grade:
-        return None
-    z = line + h * p
-    if cap is not None and not bool(np.all(z <= np.asarray(cap) + 1e-6)):
-        return None
-    return z
+    return _curve_kernel().deck_chord(np.require(s, np.float64, "CA"), g, need, (z0, zL, g0, gL), max_grade, cap,
+                                      _curve_settings())
 
 
 def curve_profile(s, g, req, z0, zL, g0=0.0, gL=0.0, max_grade=None, lift=None, iters=20, cap=None, crest_r=None):
@@ -5933,50 +5919,12 @@ def curve_profile(s, g, req, z0, zL, g0=0.0, gL=0.0, max_grade=None, lift=None, 
     max_grade = DECK_MAX_GRADE if max_grade is None else max_grade
     lift = DECK_CLEAR if lift is None else lift
     s = np.asarray(s, np.float64)
-    L = s[-1]
-    floor = np.asarray(g, np.float64) + lift
-    req = np.maximum(np.asarray(req, np.float64), floor)
-    cap = np.minimum(np.minimum(z0 + max_grade * s, zL + max_grade * (L - s)),
-                     np.inf if cap is None else cap)        # (and under a junction at grade's own cap)
-    line = z0 + (zL - z0) * s / max(L, 1e-9)    # never under the straight line between the abutments
-    # the straight line between the abutments, or one parabola over it rising at most CHORD_KINK more steeply out of
-    # each abutment, when that clears everything (the requirements within CHORD_TOL: they carry 0.21 m of margin;
-    # the ground itself, which it may rest on) and meets both approaches within CHORD_KINK. The curve's floor stood
-    # DECK_CLEAR over the approach ground beside each abutment and its smoothing crowned a 24 m overpass by 0.2-0.3 m
-    # (I-275 by the Sunshine Skyway, 2026-10-27: "it just has a HUMP in the middle that's not necessary")
-    chord = _chord(s, np.asarray(g, np.float64), np.asarray(req, np.float64) - lift, z0, zL, g0, gL, max_grade, cap)
-    if chord is not None:
-        return chord
-    want = np.minimum(np.maximum(req, line), cap)
-    want[0], want[-1] = z0, zL
-    step = L / max(len(s) - 1, 1)
-    # every curve length from long to the shortest allowed: of those holding the clearance (within 5 cm)
-    # the one that rises least above what is needed (a long curve over a short clearance stretch had to
-    # be lifted 14 m over the Fremont Bridge's 58 m), else the one falling least short
-    best = None
-    for kf in (1.0, 0.5, 0.25, 0.12, 0.067):
-        z = _curve_try(s, want, cap, z0, zL, g0, gL, step, L, DECK_CURVE_K * kf, iters)
-        short = float(np.max(want - z))
-        over = float(np.max(z) - np.max(want))
-        key = (0, over) if short <= 0.05 else (1, short)
-        if best is None or key < best[0]:
-            best = (key, z)
-    if DECK_K_SPEED and crest_r is not None and np.isfinite(crest_r):
-        # (the design speed's longer curves first: the first holding what today's best holds, no more than
-        # DECK_K_OVER_M higher nor DECK_K_GRADE steeper; today's best when none does)
-        top = float(np.max(best[1]))
-        ds = np.maximum(np.diff(s), 1e-9)
-        steep = float(np.max(np.abs(np.diff(best[1]) / ds))) if len(s) > 1 else 0.0
-        for r in [crest_r * f for f in DECK_K_RUNGS if crest_r * f > DECK_CURVE_K]:
-            z = _curve_try(s, want, cap, z0, zL, g0, gL, step, L, r, iters)
-            short = float(np.max(want - z))
-            if (short <= 0.05 or (best[0][0] == 1 and short <= best[0][1])) and float(np.max(z)) <= top + DECK_K_OVER_M \
-                    and float(np.max(np.abs(np.diff(z) / ds))) <= steep + DECK_K_GRADE:
-                log.debug("deck curve: R %.0f m (design speed's crest %.0f m)", r, crest_r)
-                best = (None, z)
-                break
-    z = best[1].copy()
-    return _lift_smooth(s, z, floor)                # the abutments stay on the approach road
+    z, floor, chosen = _curve_kernel().deck_curve_profile(
+        np.require(s, np.float64, "CA"), g, req, (z0, zL, g0, gL), max_grade, lift, iters, cap,
+        _curve_settings(), crest_r if DECK_K_SPEED else None)
+    if chosen is not None:
+        log.debug("deck curve: R %.0f m (design speed's crest %.0f m)", chosen, crest_r)
+    return z if floor is None else _lift_smooth(s, z, floor)
 
 
 def _tents(s, z, grade):
@@ -5988,31 +5936,8 @@ def _tents(s, z, grade):
 
 
 def _curve_try(s, want, cap, z0, zL, g0, gL, step, L, K, iters):
-    raise_ = np.zeros(len(s))
-    z = want
-    for _ in range(iters):
-        pts = want + raise_
-        pts[0], pts[-1] = z0, zL
-        hull = np.minimum(_tents(s, pts, DECK_DESIGN_GRADE), cap)
-        gr = np.diff(hull) / np.maximum(np.diff(s), 1e-9)
-        # the whole crest's change (close hull corners act as one curve), or an end's
-        A = max(float(np.max(gr) - np.min(gr)), abs(gr[0] - g0), abs(gr[-1] - gL))
-        W = float(np.clip(K * A, max(DECK_CURVE_MIN, DECK_CURVE_KMIN * A), max(DECK_CURVE_MIN, 0.8 * L)))
-        n = max(int(round(W / step)) | 1, 1)
-        r = n // 2
-        ext = np.r_[z0 - g0 * step * np.arange(r, 0, -1), hull, zL + gL * step * np.arange(1, r + 1)]
-        sm = dnp.convolve(ext, np.ones(n) / n, mode="valid") if r else hull.copy()
-        sm = sm + (z0 - sm[0]) + ((zL - sm[-1]) - (z0 - sm[0])) * (s / max(L, 1e-9))
-        z = sm
-        short = want - z
-        short[0] = short[-1] = 0.0
-        if short.max() <= 0.02:
-            break
-        # (not where the grade cap holds want down: no raise reaches it there, and raising it again and again
-        # tented a 5 m hump past the cap onto the Vincent Thomas Bridge's span, 2026-10-28)
-        raise_ += np.maximum(short, 0.0)
-    return z
-
+    return _curve_kernel().deck_curve_trial(np.require(s, np.float64, "CA"), want, cap, (z0, zL, g0, gL),
+                                            step, L, K, iters, _curve_settings())
 
 
 def _path_curve(lines, order, ground_fn, crossings, spans, clear, lift, max_grade, crest=None, ends=(None, None)):
