@@ -103,6 +103,26 @@ class GoldenTest(unittest.TestCase):
         self.assertAlmostEqual(float(a["tverts"][0, 1]), 1.0 - uvd[0, 1])
 
 
+class MeshBodyTest(unittest.TestCase):
+    def test_sparse_material_runs_reversed_views_and_signed_zero(self):
+        v = np.array([[-129, 0, 0], [128, 1, 0], [65536, 2, -0.0]], np.float32)
+        indices = np.array([[0, 1, 2], [2, 1, 0], [0, 2, 1]])[:, ::-1]
+        uv = np.zeros((3, 2), np.float32)
+        tangents = np.zeros((3, 4), np.float32)
+        body, lo, hi, count = cdae._mesh_body(v, v, uv, None, tangents, None, indices, np.array([0, 0, 7]), 8)
+        self.assertEqual(count, 3)
+        self.assertTrue(np.signbit(lo[2]) and np.signbit(hi[2]))
+        stream = cdae._Stream(body, 0)
+        self.assertEqual([stream.int() for _ in range(4)], [0, 1, 1, -1])
+        self.assertEqual(stream.floats(6), [-129, 0, 0, 65536, 2, 0])
+        stream.floats(3)
+        stream.float()
+        vectors = {key: stream.vector() for key in cdae.MESH_VECTORS}
+        self.assertEqual(vectors["indices"][2], indices.astype("<u4").tobytes())
+        self.assertEqual(vectors["primitives"], (2, 12, struct.pack("<6i", 0, 6, 0x20000000, 6, 3, 0x20000007)))
+        self.assertEqual((stream.int(), stream.int(), stream.i), (3, 0, len(body)))
+
+
 class FormatTest(unittest.TestCase):
     def test_msgpack_roundtrip_and_int_floats(self):
         vals = [0, 1, 127, 128, 255, 256, 65535, 65536, 2 ** 32 - 1, -1, -32, -33, -129, -40000,
