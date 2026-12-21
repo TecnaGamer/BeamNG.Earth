@@ -43,8 +43,9 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839, #1844–1882 and #1884–1922 | 267,972 | 234,756 | 3,282 | 52.958% |
 | Local combination through #1839, #1844–1882 and #1884–1928 | 271,404 | 234,238 | 3,282 | 53.329% |
 | Local combination through #1839, #1844–1882 and #1884–1938 | 276,291 | 233,524 | 3,282 | 53.848% |
+| Local combination through #1839, #1844–1882 and #1884–1947 | 279,246 | 232,982 | 3,282 | 54.169% |
 
-The combination through #1938 removes 9,615 lines of production Python and adds 2,855, a net reduction of 6,760 or 2.813% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1947 removes 10,341 lines of production Python and adds 3,039, a net reduction of 7,302 or 3.039% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -259,6 +260,15 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1936](https://github.com/TecnaGamer/BeamNG.Earth/pull/1936) | Fit vertical curves for bridge decks | Final lift and diagnostics |
 | [#1937](https://github.com/TecnaGamer/BeamNG.Earth/pull/1937) | Build channel surfaces and index river confluences | Terrain providers and outline callbacks |
 | [#1938](https://github.com/TecnaGamer/BeamNG.Earth/pull/1938) | Filter building footprints and copy retained feature ranges | NumPy geometry adapters |
+| [#1939](https://github.com/TecnaGamer/BeamNG.Earth/pull/1939) | Fuse vegetation scatter and edge placement | Projection and sampling adapters |
+| [#1940](https://github.com/TecnaGamer/BeamNG.Earth/pull/1940) | Benchmark first terrain and far tiles with synthetic elevation | Developer tool only |
+| [#1941](https://github.com/TecnaGamer/BeamNG.Earth/pull/1941) | Rank geocode results, merge duplicates and find nearest roads | Unicode tables and provider requests |
+| [#1942](https://github.com/TecnaGamer/BeamNG.Earth/pull/1942) | Select launcher folders, graphics and server options | Platform adapters, install and process lifecycle |
+| [#1943](https://github.com/TecnaGamer/BeamNG.Earth/pull/1943) | Apply road settings and refresh affected trackers | Message dispatch and tracker callbacks |
+| [#1944](https://github.com/TecnaGamer/BeamNG.Earth/pull/1944) | Index river roads and connect directional river ways | Cell and frame adapters |
+| [#1945](https://github.com/TecnaGamer/BeamNG.Earth/pull/1945) | Assemble directed bridge paths and clearance intervals | Terrain and profile callbacks |
+| [#1946](https://github.com/TecnaGamer/BeamNG.Earth/pull/1946) | Smooth vegetation canopy and place tree peaks | Raster reads and projection |
+| [#1947](https://github.com/TecnaGamer/BeamNG.Earth/pull/1947) | Compute feature bounds and outer-ring centres | Geometry and frame caches |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -332,6 +342,10 @@ For #1923 the isolated optimized elevation sampler on 500,000 warm queries took 
 The optimized Linux combination through #1928 matched 674 recorded cases across 13 adapters and passed all 852 tests in 21 suites. These suites overlap with earlier runs. For #1931, the isolated CPU median for five synthetic 1,024² half-missing imagery tiles fell from 624.24 to 19.55 ms. Incremental peak RSS went from 28,820 to 1,152 KiB. The #1932 map changes matched a nine-cell synthetic archive byte for byte.
 
 For #1933, peak process RSS of a 48,000-row lookup fell from 98,880 to 80,196 KiB. The #1934 mocked settings path took 446 → 467 ms CPU at first launch and 527 → 453 ms at restart per 130 calls. For #1937, finding confluences in 100 synthetic 80-node rivers took 47.17 → 5.53 ms. Filtering 60,000 synthetic building footprints in #1938 took 23.89 → 2.10 ms CPU and peak RSS fell from 90,780 to 52,672 KiB. These measurements exclude game rendering and network delivery.
+
+The optimized Linux combination through #1938 matched 1,500 calls across 23 adapters and passed 1,086 tests in 29 suites with five skips after correcting the archive source guard. #1917 and #1932 both affect the same base archive fingerprint. Keep mapgeom sources before stacindex sources and both sets of functions. The combined base fingerprint was `c129c616f00224f5`. Both STAC alone and the combination matched 106 geometry and archive calls plus 37 STAC calls and passed all 23 archive and bundle tests.
+
+In five alternating runs of #1940 with synthetic terrain and 700 far tiles, dev and the combination through #1928 returned identical content. Median CPU was 6.030 vs 6.034 s, elapsed 7.827 vs 7.911 s, first block 3.515 vs 3.869 s and peak process RSS 334,108 vs 321,420 KiB. The runs shared the machine with other jobs and used the tracked dev kernel and a local optimized build. They do not establish an end-to-end speedup. The isolated #1946 canopy benchmark on four 1024² grids reduced median peak process RSS from 101,192 to 69,840 KiB.
 
 ## Evidence for each PR
 
