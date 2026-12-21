@@ -587,7 +587,7 @@ class FamilyTest(unittest.TestCase):
             self.assertGreater(line, -9. + indiascenery.FRONT_SETBACK_M + 1., "behind the footway")
             out = spec.in_house.get("trees_out", ())
             for r in rows:
-                if r[0] == "deciduous":
+                if r[0] == "deciduous" and abs(r[2] - line - 1.25) > .02:     # (the rows are rounded to a cm)
                     self.assertEqual(r in out, r[2] < line + 1.25, (seed, r))
             taken += len(out)
         self.assertGreater(taken, 0)
