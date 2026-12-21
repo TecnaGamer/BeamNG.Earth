@@ -192,10 +192,10 @@ def build(mod_dir, todo, keep=(), threads=0, cache_dir=None):
                 with open(path, "rb") as f, open(hit + ".tmp", "wb") as g:
                     g.write(f.read())
                 os.replace(hit + ".tmp", hit)
-    tmp = os.path.join(mod_dir, STAMP + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(stamp, f, indent=0, sort_keys=True)
-    os.replace(tmp, os.path.join(mod_dir, STAMP))
+    writer = native()
+    if getattr(writer, "VERSION", 0) < 703 or getattr(writer, "TEXTURE_STAMP_ABI", None) != 1:
+        raise TexturesError("texture stamps need TEXTURE_STAMP_ABI 1: rebuild with python3 tools/build_native.py")
+    writer.texture_stamp(os.path.join(mod_dir, STAMP), stamp)
     return len(jobs), len(keep) + cached, time.time() - t0
 
 

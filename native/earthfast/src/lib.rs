@@ -71,6 +71,7 @@ mod gpu;
 mod traffic;
 mod dsm;
 mod vegmask;
+mod texturestamp;
 mod roadgeom;
 mod roadsmooth;
 mod roadshape;
@@ -7321,6 +7322,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
+    texturestamp::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
