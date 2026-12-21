@@ -328,8 +328,66 @@ class ReviewFixesTest(unittest.TestCase):
             s.door = (0, 3.6)
             hi.append(len(b.build([(s, 0., 0.)])[0]))
             lo.append(len(b.build([(s, 0., 0.)], lite=True)[0]))
-        self.assertLessEqual(np.mean(hi), 2500)
+        self.assertLessEqual(np.mean(hi), 3000)
         self.assertLess(np.mean(lo), 700)
+
+
+class ShopfrontTest(unittest.TestCase):
+    def tile(self, cls, urban, neighbours, n=30, loc=DELHI):
+        """n houses (one per row, 40 m apart) fronting a road at y = -8, each with `neighbours` houses behind it."""
+        items, specs = [], []
+        for i in range(n):
+            ox = i * 40.
+            for k in range(neighbours + 1):
+                r = rect(x=ox + (k % 3) * 13., y=(k // 3) * 12., w=12, d=9)
+                s = b.plan(r, {"class": "house", "seed_id": f"{i}-{k}", "num_floors": 2}, 0, loc[0], loc[1])
+                items.append((s, 0., 0.))
+                if k == 0:
+                    specs.append(s)
+        lines = [(np.array([[-20., -8.], [n * 40. + 20, -8.]]), 3.5, cls, urban)]
+        b.doors(items, lines, 0., 0.)
+        return specs
+
+    def test_market_street_in_a_built_up_block_gets_shop_houses(self):
+        specs = self.tile("tertiary", True, 6)
+        shops = [s for s in specs if s.in_house and s.in_house["shop"]]
+        self.assertGreater(len(shops), 18)
+        st = shops[0].in_house
+        self.assertTrue(shops[0].shop and st["fascia"] and 3.3 <= st["ground_extra"] + shops[0].floor_h <= 3.61)
+        self.assertEqual(st["front"], 0)
+        for s in shops[:3]:
+            high, low = b.build([(s, 0., 0.)]), b.build([(s, 0., 0.)], lite=True)
+            self.assertGreater(len(high[0]), len(low[0]))
+        again = self.tile("tertiary", True, 6)
+        self.assertEqual([x.in_house["shop"] for x in specs], [x.in_house["shop"] for x in again])
+
+    def test_highways_open_country_and_other_countries_get_none(self):
+        for cls, urban, nb in (("trunk", True, 6), ("motorway", True, 6), ("tertiary", False, 0), ("primary", False, 1)):
+            with self.subTest(cls=cls):
+                self.assertFalse(any(s.in_house["shop"] for s in self.tile(cls, urban, nb)))
+        with patch.object(countrybounds, "bundled", lambda: Fixed("PK")):
+            specs = self.tile("tertiary", True, 6)
+        self.assertTrue(all(s.in_house is None and not s.shop for s in specs))
+
+    def test_dense_colony_lanes_have_a_few_shops(self):
+        n = sum(bool(s.in_house["shop"]) for s in self.tile("residential", True, 9, n=60))
+        self.assertTrue(3 <= n <= 25, n)
+        self.assertEqual(sum(bool(s.in_house["shop"]) for s in self.tile("residential", True, 2, n=20)), 0)
+
+    def test_windows_keep_clear_of_the_door(self):
+        im = __import__("indiahouse_mesh")
+        self.assertFalse(im.clear_of_door(3.0, 3.0, 1.0))
+        self.assertFalse(im.clear_of_door(4.9, 3.0, 1.0))
+        self.assertTrue(im.clear_of_door(5.0, 3.0, 1.0))
+        s = b.plan(rect(w=9, d=9), {"class": "house", "seed_id": "d", "num_floors": 2}, 0, DELHI[0], DELHI[1])
+        s.door = (0, 4.5)
+        for lite in (False, True):
+            self.assertGreater(len(b.build([(s, 0., 0.)], lite=lite)[0]), 100)
+
+    def test_every_window_has_a_chhajja(self):
+        for i in range(30):
+            s = b.plan(rect(), {"class": "house", "seed_id": str(i)}, 0, DELHI[0], DELHI[1])
+            self.assertTrue(s.in_house["chhajja"])
 
 
 if __name__ == "__main__":

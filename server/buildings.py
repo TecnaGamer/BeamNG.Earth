@@ -6233,6 +6233,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     if not lines:
         return []
     segs, smain, shalf, sminor = [], [], [], []
+    scls, surb, cents = [], [], None
     for ln in lines:
         pts, half = ln[0], ln[1]
         main = len(ln) > 3 and ln[3] and ln[2] in MAIN_STREET_CLASSES     # an urban main street
@@ -6242,6 +6243,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             smain.append(np.full(len(p) - 1, bool(main)))
             shalf.append(np.full(len(p) - 1, float(half)))
             sminor.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in BACK_ROAD_CLASSES))
+            scls.extend([str(ln[2]) if len(ln) > 2 else ""] * (len(p) - 1))
+            surb.extend([bool(len(ln) > 3 and ln[3])] * (len(p) - 1))
     if not segs:
         return []
     S = np.concatenate(segs)                             # (n, 4) x0 y0 x1 y1
@@ -6321,6 +6324,15 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             continue
         if no_door:
             continue
+        if spec.in_house and indiahouses.ON:
+            # an Indian house on a market street: a shop house (the road's class and built-up flag, the buildings round it)
+            if cents is None:
+                cents = np.array([r.mean(0) for _, r in others]) if others else np.zeros((0, 2))
+            c0 = ring.mean(0)
+            density = int((np.hypot(cents[:, 0] - c0[0], cents[:, 1] - c0[1]) < indiahouses.DENSE_RADIUS_M).sum()) - 1
+            if indiahouses.wants_shop(spec, scls[kseg], surb[kseg], float(DK[edge]), density):
+                indiahouses.make_shop(spec, edge)
+                continue
         if on_main and not spec.wall and spec.roof == "flat" and spec.cls not in CHURCH_CLASSES \
                 and _hash01(spec.seed, "shop") < MAIN_STREET_SHOPS:
             spec.shop = True                    # a main street's ground floor: a shopfront, no house door

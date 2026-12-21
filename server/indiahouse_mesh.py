@@ -83,26 +83,36 @@ def ledge(m, a, d, out, s0, s1, z0, z1, depth, mat):
 
 
 def window(m, a, d, out, s, z0, w, h, st, mats, lite, front=True):
-    """A window: frame, glass, steel grill (bars and rails as flat strips), sill and chhajja sunshade over it."""
+    """A window: dark glass in a frame, an Indian MS grill standing proud of it (thin outer flats, thin vertical bars
+    about 12 cm apart, one or two horizontal flats; each one a front-facing strip), a chhajja slab over it."""
     glass = mats[st["glass"]]
     if lite:
         panel(m, a, d, out, s - w / 2, s + w / 2, z0, z0 + h, glass, .04)
         return
     frame, grill = mats[st["frame"]], mats[st["grill"]]
     if front:
-        panel(m, a, d, out, s - w / 2 - .05, s + w / 2 + .05, z0 - .05, z0 + h + .05, frame, .03)
+        panel(m, a, d, out, s - w / 2 - .04, s + w / 2 + .04, z0 - .04, z0 + h + .04, frame, .03)
     panel(m, a, d, out, s - w / 2, s + w / 2, z0, z0 + h, glass, .045)
-    if st["grills"]:                    # (a few thick bars: each one face, seen from the front)
-        bars = max(3, int(w / .26))
-        for k in range(bars):
-            t = s - w / 2 + w * (k + .5) / bars
-            panel(m, a, d, out, t - .016, t + .016, z0, z0 + h, grill, .08)
-        for zr in (z0 + h / 2 - .02, z0 + h - .05):
-            panel(m, a, d, out, s - w / 2, s + w / 2, zr, zr + .04, grill, .085)
+    if st["grills"]:
+        for zf in (z0, z0 + h - .035):                          # the steel outer frame, flush with the opening
+            panel(m, a, d, out, s - w / 2, s + w / 2, zf, zf + .035, grill, .07)
+        if front:
+            for sf in (s - w / 2, s + w / 2 - .035):
+                panel(m, a, d, out, sf, sf + .035, z0, z0 + h, grill, .07)
+        bars = max(3, int(round(w / (.12 if front else .27))))
+        for k in range(1, bars):
+            t = s - w / 2 + w * k / bars
+            panel(m, a, d, out, t - .007, t + .007, z0, z0 + h, grill, .08)
+        for zr in ((z0 + h / 3, z0 + 2 * h / 3) if front else (z0 + h * .55,)):
+            panel(m, a, d, out, s - w / 2, s + w / 2, zr - .013, zr + .013, grill, .085)
     if front:
         panel(m, a, d, out, s - w / 2 - .07, s + w / 2 + .07, z0 - .09, z0 - .03, mats[st["concrete"]], .10)
-    if st["chhajja"]:
-        ledge(m, a, d, out, s - w / 2 - .22, s + w / 2 + .22, z0 + h + .07, z0 + h + .13, .48, mats[st["concrete"]])
+    ledge(m, a, d, out, s - w / 2 - .22, s + w / 2 + .22, z0 + h + .07, z0 + h + .13, .48, mats[st["concrete"]])
+
+
+def clear_of_door(s, door_s, w):
+    """The window at s keeps 0.9 m of wall between its opening and the door's (door 1.12 m wide with its frame)."""
+    return abs(s - door_s) >= .56 + .9 + w / 2
 
 
 def balcony(m, a, d, out, length, level, st, mats, lite):
@@ -131,23 +141,37 @@ def balcony(m, a, d, out, length, level, st, mats, lite):
     panel(m, c - d * width / 2, d, out, 0, width, level + .40, level + .43, grill, depth - .03)
 
 
-def shutters(m, a, d, out, length, z0, fh, st, mats, lite):
-    """A shop's ground floor: one or two rolling shutters between RCC piers, a fascia and a chhajja over them."""
-    count = 2 if length >= 7.5 else 1
-    each = min(3.6, (length - 1.0) / count - .3)
-    if each < 1.2:
+def shutters(m, a, d, out, length, z0, gh, st, mats, lite):
+    """A shop's ground floor (gh high): two or three bays between RCC piers, each a rolling shutter, now and then a
+    glass showroom bay, a painted fascia band over them and a slab over that."""
+    usable = length - .8
+    nb = max(1, min(3, int(round(usable / 3.0))))
+    bay = usable / nb
+    if bay < 1.4:
         return
-    shutter, trim = mats[st["shutter"]], mats[st["trim"]]
-    for k in range(count):
-        s = length * (k + .5) / count
-        panel(m, a, d, out, s - each / 2, s + each / 2, z0 + .04, z0 + 2.45, shutter, .05, tile=UV_M["shutter"])
-        if lite:
-            continue
-        panel(m, a, d, out, s - each / 2 - .14, s - each / 2, z0, z0 + fh - .2, trim, .045)
-        panel(m, a, d, out, s + each / 2, s + each / 2 + .14, z0, z0 + fh - .2, trim, .045)
-        panel(m, a, d, out, s - each / 2, s + each / 2, z0 + 2.45, z0 + fh - .2, trim, .04)
-        box(m, a + d * s + out * .30, d, each / 2 + .2, .30, z0 + fh - .2, z0 + fh - .12, mats[st["concrete"]])
-        box(m, a + d * s + out * .06, d, each / 2, .06, z0 - .02, z0 + .03, mats[st["concrete"]])
+    shutter, trim, concrete = mats[st["shutter"]], mats[st["trim"]], mats[st["concrete"]]
+    hg, pick = st.get("shop_glass", (1., 0.))
+    glass_bay = int(pick * nb) % nb if nb >= 2 and hg < .25 else None
+    z1, z2 = z0 + 2.5, z0 + gh - .15
+    for k in range(nb):
+        s = .4 + bay * (k + .5)
+        half = bay / 2 - .15
+        if k == glass_bay:
+            panel(m, a, d, out, s - half, s + half, z0 + .1, z1, mats[st["glass"]], .05)
+            if not lite:
+                panel(m, a, d, out, s - half - .04, s + half + .04, z1 - .05, z1 + .03, mats[st["frame"]], .055)
+                panel(m, a, d, out, s - half - .04, s + half + .04, z0 + .06, z0 + .14, mats[st["frame"]], .055)
+                panel(m, a, d, out, s - .02, s + .02, z0 + .1, z1, mats[st["frame"]], .06)
+        else:
+            panel(m, a, d, out, s - half, s + half, z0 + .04, z1, shutter, .05, tile=UV_M["shutter"])
+    panel(m, a, d, out, .25, length - .25, z1, z2, mats[st.get("fascia", st["trim"])], .05)
+    if lite:
+        return
+    for k in range(nb + 1):
+        s = .4 + bay * k
+        panel(m, a, d, out, s - .15, s + .15, z0, z2, trim, .06)
+    box(m, a + d * length / 2 + out * .3, d, length / 2 - .2, .3, z2, z2 + .08, concrete)
+    box(m, a + d * length / 2 + out * .06, d, length / 2 - .3, .06, z0 - .02, z0 + .03, concrete)
 
 
 def door(m, a, d, out, s, z0, st, mats, lite):
@@ -236,6 +260,8 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     free = [i for i in range(count) if not edges or i not in edges] or list(range(count))
     if spec.door and spec.door[0] < count:
         front = spec.door[0]
+    elif st.get("front") is not None and st["front"] < count:
+        front = st["front"]
     elif st["shop"] and spec.street and any(i < count for i in spec.street):
         front = max((i for i in spec.street if i < count), key=lambda i: lengths[i])
     else:
@@ -246,6 +272,10 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     wall, trim = mats[st["wall"]], mats[st["trim"]]
     tile = UV_M[st["kind"]]
     wid = 1.25
+    gx = st.get("ground_extra", 0.)                 # a shop house's taller ground floor
+
+    def lv(f):                                      # the level of floor f
+        return ground + f * fh + (gx if f >= 1 else 0.)
     for i in range(count):
         a, bb, length = ring[i], ring[(i + 1) % count], lengths[i]
         if length < .05:
@@ -275,21 +305,22 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
                 n = max(1, min(8, int(round(length / 2.9))))
                 for j in range(n):
                     s = length * (j + .5) / n
-                    if i == front and floor == 0 and abs(s - door_s) < 1.15:
+                    ww = min(wid, length / n * .5)
+                    if i == front and floor == 0 and not clear_of_door(s, door_s, ww):
                         continue
-                    window(m, a, d, out, s, ground + floor * fh + .95, min(wid, length / n * .5), 1.3, st, mats, True)
+                    window(m, a, d, out, s, lv(floor) + .95, ww, 1.3, st, mats, True)
             if i == front:
                 if st["shop"]:
-                    shutters(m, a, d, out, length, ground, fh, st, mats, True)
+                    shutters(m, a, d, out, length, ground, fh + gx, st, mats, True)
                 else:
                     door(m, a, d, out, door_s, ground, st, mats, True)
                 for floor in st["balcony"]:
-                    balcony(m, a, d, out, length, ground + floor * fh, st, mats, True)
+                    balcony(m, a, d, out, length, lv(floor), st, mats, True)
             continue
         # --- plinth band, slab beams, columns
         panel(m, a, d, out, 0, length, max(bottom, base - .4), ground + .18, mats[st["plinth"]], .012, tile=UV_M["cement"])
         for k in range(1, floors + 1):
-            z = ground + k * fh
+            z = lv(k)
             panel(m, a, d, out, -.035, length + .035, z - .17, z + .10, trim, .03)
         n = max(1, min(8, int(round(length / 2.9))))
         cols = [0., length] if st["kind"] == "plaster" else [length * j / n for j in range(n + 1)]
@@ -303,16 +334,17 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
                     continue
                 for j in range(n):
                     s = length * (j + .5) / n
-                    if i == front and floor == 0 and abs(s - door_s) < 1.15:
+                    ww = min(wid, length / n * .5)
+                    if i == front and floor == 0 and not clear_of_door(s, door_s, ww):
                         continue
-                    window(m, a, d, out, s, ground + floor * fh + .95, min(wid, length / n * .5), 1.3, st, mats, False, i == front)
+                    window(m, a, d, out, s, lv(floor) + .95, ww, 1.3, st, mats, False, i == front)
         if i == front:
             if st["shop"]:
-                shutters(m, a, d, out, length, ground, fh, st, mats, False)
+                shutters(m, a, d, out, length, ground, fh + gx, st, mats, False)
             elif length >= 1.6:
                 door(m, a, d, out, door_s, ground, st, mats, False)
             for floor in st["balcony"]:
-                balcony(m, a, d, out, length, ground + floor * fh, st, mats, False)
+                balcony(m, a, d, out, length, lv(floor), st, mats, False)
     # --- roof slab
     m.poly([(float(p[0]), float(p[1]), top) for p in ring], [(float(p[0]) / UV_M["terrace"], float(p[1]) / UV_M["terrace"]) for p in ring],
            mats[st["terrace"]])

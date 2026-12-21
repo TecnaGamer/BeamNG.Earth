@@ -45,6 +45,13 @@ SHUTTERS = ((.55, .56, .56), (.20, .34, .26), (.22, .32, .46), (.42, .20, .18))
 GRILLS = ((.09, .09, .10), (.88, .88, .86), (.20, .17, .15))
 TERRACES = ((.88, .86, .81), (.80, .80, .78), (.90, .86, .78))
 TANKS = (.07, .07, .075)
+FASCIA = ((.85, .20, .16), (.15, .35, .65), (.95, .80, .20), (.93, .93, .90), (.20, .50, .30), (.90, .50, .15))
+# Shop houses (a shopfront ground floor: rolling-shutter bays, now and then a glass showroom bay, a painted fascia)
+MAIN_ROADS = {"primary", "secondary", "tertiary"}               # (and their _link): the market streets of a town
+MINOR_ROADS = {"unclassified", "residential", "living_street"}  # (a dense colony's lanes: some shops among the houses)
+SHOP_NEAR_M = 25.           # the front wall's middle this close to the road's centreline
+SHOP_MAIN_SHARE, SHOP_MINOR_SHARE = .80, .20
+DENSE_RADIUS_M, DENSE_MAIN, DENSE_MINOR = 35., 6, 8     # buildings within the radius that make a place built-up
 
 
 def _number(value):
@@ -246,7 +253,7 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         terrace=b.custom_look("bne_in_house_terrace", pick(TERRACES, "terrace")),
         frame=b.custom_look("bne_in_house_grill", pick(FRAMES, "frame")),
         grill=b.custom_look("bne_in_house_grill", pick(GRILLS, "grill")),
-        glass=b.custom_look("bne_in_house_glass", (.30, .38, .42)),
+        glass=b.custom_look("bne_in_house_glass", (.17, .22, .26)),
         door=b.custom_look("bne_in_house_door", pick(DOORS, "door")),
         shutter=b.custom_look("bne_in_house_shutter", pick(SHUTTERS, "shutter")),
         tank_look=b.custom_look("bne_in_house_tank", TANKS),
@@ -256,11 +263,47 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         floors=floors, plinth_h=plinth, parapet=parapet,
         shared_edges=attrs.get("_in_edges"), shop=shop, shared=shared,
         mumty=mumty, mumty_door=pick((-1, 1), "mumty door"), tank=tank, balcony=balcony,
-        chhajja=h("chhajja") < .90, grills=h("grills") < .85, stubs=(not shop and h("stubs") < .25))
+        chhajja=True, mapped_h=height is not None, grills=h("grills") < .85, stubs=(not shop and h("stubs") < .25))
     spec.floors, spec.height, spec.floor_h = floors, top, floor_h
+    if shop:
+        make_shop(spec)
     spec.roof, spec.pitch = "flat", 0.
     spec.roof_mat = spec.in_house["terrace"]
     spec.facade = spec.wall = wall
     # (plain False: doors() still finds the street-facing wall for spec.door; the model draws its own door)
     spec.band, spec.plain, spec.porch, spec.stoop = None, False, False, None
     return spec
+
+
+def make_shop(spec, edge=None):
+    """Turn an Indian house into a shop house: shutter bays, fascia colour, a 3.3 to 3.6 m ground floor (unless the
+    height is mapped), no roof stubs. edge: the wall facing the street."""
+    import buildings as b
+    st = spec.in_house
+    h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
+    st["shop"] = True
+    st["stubs"] = False
+    st["fascia"] = b.custom_look("bne_in_house_plaster", FASCIA[min(int(h("fascia") * len(FASCIA)), len(FASCIA) - 1)])
+    st["shop_glass"] = (h("showroom"), h("showroom bay"))
+    if edge is not None:
+        st["front"] = int(edge)
+    if not st.get("mapped_h") and not st.get("ground_extra"):
+        gx = max(0., 3.3 + .3 * h("ground height") - spec.floor_h)
+        st["ground_extra"] = gx
+        spec.height += gx
+    spec.shop = True
+
+
+def wants_shop(spec, road_cls, urban, dist, density):
+    """A house in India fronting a road: a shop house? Main roads (primary, secondary, tertiary, and their links) of a
+    built-up place mostly, a dense colony's lanes some; trunk and motorway never, an isolated house never."""
+    import buildings as b
+    base = str(road_cls or "").lower().removesuffix("_link")
+    if dist > SHOP_NEAR_M:
+        return False
+    v = b._hash01(spec.seed, "in-house-v1", "shopfront")
+    if base in MAIN_ROADS and density >= 2 and (urban or density >= DENSE_MAIN):
+        return v < SHOP_MAIN_SHARE
+    if base in MINOR_ROADS and density >= DENSE_MINOR:
+        return v < SHOP_MINOR_SHARE
+    return False
