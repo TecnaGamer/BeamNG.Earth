@@ -28,6 +28,20 @@ class CliffTextureInstallTest(unittest.TestCase):
             self.assertFalse(modtextures.plan(entries=cliffs, env={"BNE_CLIFF_ROAD_CUTS": "1"}))
             self.assertEqual(set(modtextures.plan(entries=cliffs, env={"BNE_CLIFFS": "1"})), set(cliffs))
 
+    def test_missing_primary_and_bundled_fallback(self):
+        import clifftextures
+        entries = {"test/cliff/color.dds": {"source": "missing.webp", "role": "color", "format": "BC7"}}
+        env = {"BNE_CLIFFS": "1"}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(modtextures.TexturesError, "texture source missing: .*missing.webp"):
+                modtextures.plan(directory, entries, env=env)
+            extra = Path(directory) / "optional.webp"
+            extra.write_bytes(b"test")
+            with patch.object(clifftextures, "source_overrides", return_value={"missing.webp": str(extra)}):
+                with self.assertRaises(FileNotFoundError) as err:
+                    modtextures.plan(directory, entries, env=env)
+            self.assertEqual(err.exception.filename, str(Path(directory) / "missing.webp"))
+
     def test_manifest_requirements_follow_actual_material_references(self):
         path = ROOT / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/cliff_materials.src.json"
         expected = texture_requirements(json.loads(path.read_text(encoding="utf-8")))
