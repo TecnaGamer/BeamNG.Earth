@@ -171,6 +171,7 @@ mod terrainpacks;
 mod classgrid;
 mod frontage;
 mod furnstations;
+mod apppaths;
 mod delineators;
 mod stationgeom;
 mod busstation;
@@ -7097,6 +7098,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(devctx::dev_pois, m)?)?;
     m.add_class::<devctx::DevContext>()?;
     m.add_function(wrap_pyfunction!(furnstations::furniture_stations, m)?)?;
+    apppaths::register(m)?;
     m.add_function(wrap_pyfunction!(delineators::delineator_rows, m)?)?;
     m.add_function(wrap_pyfunction!(delineators::delineator_curvature, m)?)?;
     // 188: devctx (development.py's Context whole: dev_building_bits / dev_land_bits / dev_pois, the labels of a
