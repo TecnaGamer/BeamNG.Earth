@@ -23,6 +23,57 @@ from test_roads import features, FRAME  # noqa: E402
 KEY = (14, 4000, 6000)
 
 
+class PackedArraysTest(unittest.TestCase):
+    def test_strided_empty_and_read_only_rows_keep_bits_and_views(self):
+        nan = np.array([0x7ff8000000000017], np.uint64).view(np.float64)[0]
+        x = np.array([[0., nan], [-0., 1.], [2., 3.], [4., 5.]])
+        items = [x[::-2], x[:0], x[::2]]
+        column = {}
+        plancache._pack(column, "x", items)
+        np.testing.assert_array_equal(column["x_n"], [2, 0, 2])
+        self.assertEqual(column["x_n"].dtype, np.int64)
+        column["x"].flags.writeable = False
+        parts = plancache._split(column, "x")
+        self.assertEqual(len(parts), 3)
+        for actual, source in zip(parts, items):
+            self.assertEqual(actual.shape, source.shape)
+            self.assertEqual(actual.tobytes(), source.tobytes())
+            self.assertFalse(actual.flags.writeable)
+            if len(actual):
+                self.assertTrue(np.shares_memory(actual, column["x"]))
+
+    def test_rejects_mixed_arrays_before_writing_the_payload(self):
+        a = np.arange(6, dtype=np.float64).reshape(3, 2)
+        for b in (a[:, :1], a.astype(np.float32)):
+            column = {}
+            with self.assertRaisesRegex(ValueError, "plancache: mixed arrays in xy"):
+                plancache._pack(column, "xy", [a, b])
+            self.assertEqual(list(column), ["xy_n"])
+
+    def test_sparse_columns_and_road_stage_flags(self):
+        xy = np.arange(6, dtype=np.float64).reshape(3, 2)
+        plans = [(str(i), grading.Plan(xy, np.ones(3), 1.5)) for i in range(4)]
+        plans[0][1].open_tunnel = True
+        plans[1][1].bank = np.arange(3, dtype=np.float32)
+        plans[2][1].surface_width = True
+        grading.set_widen(plans[3][1], np.array([1., 2., 3.]))
+        groups = {}
+        plancache._pack_plans(groups, plans)
+        meta = plancache._plans_meta(plans, stage=True)
+        self.assertNotIn("open_tunnel", meta[0])
+        self.assertTrue(plancache._plans_meta(plans)[0]["open_tunnel"])
+        got = plancache._plans_from(meta, groups, stage=True)
+        self.assertFalse(got[0][1].open_tunnel)
+        self.assertIsNone(got[0][1].bank)
+        np.testing.assert_array_equal(got[1][1].bank, plans[1][1].bank)
+        self.assertTrue(got[2][1].surface_width)
+        self.assertIsNone(got[2][1].widen)
+        self.assertEqual(got[3][1].bbox, plans[3][1].bbox)
+        meta[3]["bank"] = True
+        with self.assertRaises(StopIteration):
+            plancache._plans_from(meta, groups, stage=True)
+
+
 class PlanCacheTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

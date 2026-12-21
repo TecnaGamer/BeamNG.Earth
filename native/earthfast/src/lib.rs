@@ -167,6 +167,7 @@ mod underdeck;
 mod deckground;
 mod railseam;
 mod stageshare;
+mod planio;
 mod terrainpacks;
 mod classgrid;
 mod frontage;
@@ -7387,6 +7388,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
     // grading._Planner._road_stage)
     stageshare::register(m)?;
+    planio::register(m)?;
     // 293 (291 and 292 are other branches'): RoadReach.grow takes the driver's intent (intent_turn, intent_brake,
     // intent_s: server/reach.py intent())
     // 295 (on 293; 294 is the stage-sharing fix branch's; written as 288 on 285, then 291 on 290): a ground photo's
