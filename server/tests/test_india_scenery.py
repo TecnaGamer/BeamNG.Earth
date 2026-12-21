@@ -261,6 +261,16 @@ class StoneTest(unittest.TestCase):
         back = indiascenery.stones([self.road(dir=-1)], self.BOX, FRAME)
         self.assertTrue(back and all(abs(r[2] + 3.5 + indiascenery.STONE_OUT_M) < 1e-6 for r in back))
 
+    def test_none_at_a_junction(self):
+        rows = indiascenery.stones([self.road()], self.BOX, FRAME)
+        x = rows[1][1]            # a side road ending on the highway at the second stone's station: that stone goes
+        side = ("side", roads.Spec(5.5, "paved", False, "tertiary"), np.array([[x, -200., 0.], [x, 0., 0.]]), 0.)
+        rest = indiascenery.stones([self.road(), side], self.BOX, FRAME)
+        self.assertEqual(len(rest), len(rows) - 1)
+        self.assertTrue(all(abs(r[1] - x) > indiascenery.STONE_JUNCTION_M for r in rest))
+        far = ("side", side[1], np.array([[x + 60., -200., 0.], [x + 60., 0., 0.]]), 0.)
+        self.assertEqual(indiascenery.stones([self.road(), far], self.BOX, FRAME), rows, "60 m off: no change")
+
     def test_district_town_and_slip_roads_get_none(self):
         for road in (self.road("secondary"), self.road(urban=True), self.road(link=True)):
             self.assertEqual(indiascenery.stones([road], self.BOX, FRAME), [], road[1])

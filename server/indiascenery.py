@@ -122,7 +122,8 @@ def panel(cls, tags, fid):
 # the left verge, STONE_OUT_M outside the carriageway's edge, rural roads only, STONE_CLEAR_M from any other prop.
 STONE_GROUPS = {"motorway": "in_kmstone_nh", "trunk": "in_kmstone_nh", "primary": "in_kmstone_sh"}
 STONE_H = 1.0           # m above the ground (the catalog's height; the shape is buried 0.15 m more)
-STONE_EVERY_M, STONE_OUT_M, STONE_CLEAR_M = 1000.0, 1.0, 1.5
+STONE_EVERY_M, STONE_OUT_M, STONE_CLEAR_M = 1000.0, 1.5, 1.5
+STONE_JUNCTION_M = 30.0     # m from any road's end (a junction, its paved mouth wider than the centrelines say)
 # the stone's collider in its frame (furniture.COLLISION_BOXES: the face toward local +x, the road)
 COLLISION_BOXES = {g: (STONE_H, ((-.15, -.29, -.15, .15, .29, 1.0),)) for g in set(STONE_GROUPS.values())}   # (its base)
 
@@ -131,7 +132,7 @@ def stones(roads, box, frame, clearance=None, others=()):
     """Rows [group, x, y, z, yaw, scale, height, rank] of the kilometre stones of the tile box (x0, y0, x1, y1) along
     roads (build_tile's (fid, spec, centreline (k, 3), lon)): one every STONE_EVERY_M of station from a phase hashed
     from the road's id, on its left verge (a one-way carriageway's, by its direction of travel), its face turned to the
-    road; only where the point is in India, clear of the carriageways (clearance: furniture.RoadClearance; None: one
+    road; only where the point is in India, STONE_JUNCTION_M from every road's ends, clear of the carriageways (clearance: furniture.RoadClearance; None: one
     of these roads) and STONE_CLEAR_M from the rows of others. Nothing when OFF or without a frame."""
     if not ON or frame is None:
         return []
@@ -146,6 +147,9 @@ def stones(roads, box, frame, clearance=None, others=()):
         clearance = furniture.RoadClearance([(spec.width / 2, np.asarray(pts)) for _, spec, pts, _ in roads
                                              if len(pts) >= 2], bounds=box)
     taken = np.array([[float(r[1]), float(r[2])] for r in others], np.float64).reshape(-1, 2)
+    # the junctions: every road's ends (the user's review 2026-12-21: a stone on the paved mouth of a side road)
+    ends = np.array([q[:2] for _, _, pts, _ in roads if len(pts) >= 2 for q in (pts[0], pts[-1])],
+                    np.float64).reshape(-1, 2)
     rows = []
     for fid, spec, line in picked:
         length = float(furniture._arclen(line)[-1])
@@ -162,6 +166,8 @@ def stones(roads, box, frame, clearance=None, others=()):
             if not furniture._owns(box, q[0], q[1]) or not at(float(q[0]), float(q[1]), float(p[2])):
                 continue
             if len(taken) and float(np.min(dnp.hypot(*(taken - q).T))) < STONE_CLEAR_M:
+                continue
+            if len(ends) and float(np.min(dnp.hypot(*(ends - q).T))) < STONE_JUNCTION_M:
                 continue
             row = [STONE_GROUPS[spec.cls], round(float(q[0]), 2), round(float(q[1]), 2), round(float(p[2]), 2),
                    round(furniture._yaw(-left[0], -left[1]), 1), 1.0, STONE_H, 0.0]
