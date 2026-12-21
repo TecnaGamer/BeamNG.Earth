@@ -433,7 +433,7 @@ or the optional texture pack.
 
 | Set | Source and redistribution information |
 | --- | --- |
-| Plaster, cement, brick, rolling shutter, roof terrace | Contributor of #1805, CC0; OpenAI image generation through ChatGPT, made seamless and hue-neutral offline; [notice](server/data/india_houses.NOTICE.md) |
+| Plaster, cement, brick, rolling shutter, roof terrace, glazed elevation tiles, stone cladding, wood-look panel | Contributor of #1805, CC0; OpenAI image generation through ChatGPT, made seamless and hue-neutral offline; [notice](server/data/india_houses.NOTICE.md) |
 | Concrete, door, water tank, grills, glass | Procedural, drawn by `tools/build_india_houses.py` (no imagery) |
 
 ## Live air traffic (bundled, off by default)
