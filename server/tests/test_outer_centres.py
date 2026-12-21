@@ -44,6 +44,16 @@ class OuterCentresTest(unittest.TestCase):
         self.assertGreater(checked, 100)
         self.assertIs(f.outer_centres(fr)[0], cx)           # kept per frame
 
+    def test_prefix_rounding_keeps_points_from_previous_rows(self):
+        ll = np.array([[1.e18, 0.], [1., 3.], [1., 6.], [1., 9.], [1., 3.], [0., 10.]])
+        f = mapgeom.build("buildings", np.arange(3), [
+            (mapgeom.POINT, [[ll[:1]]]), (mapgeom.POLYGON, [[ll[1:5], ll[5:]]]), (mapgeom.POLYGON, [])])
+        f.xy_in = lambda frame: ll
+        cx, cy = f.outer_centres(geodesy.EnuFrame(0., 0., 0.))
+        # A per-ring sum would give 1. in x, unlike the original cumulative sum.
+        self.assertEqual((cx[1], cy[1]), (0., 6.))
+        self.assertTrue(np.isnan(cx[[0, 2]]).all() and np.isnan(cy[[0, 2]]).all())
+
 
 class BoxesTest(unittest.TestCase):
     def test_exact_boxes_of_all_coordinates(self):
@@ -75,6 +85,20 @@ class BoxesTest(unittest.TestCase):
             want = [xy[a:b, 0].min(), xy[a:b, 1].min(), xy[a:b, 0].max(), xy[a:b, 1].max()]
             self.assertEqual(bb[i].tolist(), want, i)
         self.assertIs(f.boxes(fr), bb, "kept per frame")
+
+    def test_preserve_signed_zero_and_nan_payloads_across_layouts(self):
+        x = [0., 0., 0., 100., 0., 0., -0., -0., 0., 100., 0., -0., 0., -0., -0., 100., 100.]
+        y = np.zeros(len(x))
+        y[1] = np.uint64(0x7ff8000000000042).view(np.float64)
+        ll = np.column_stack([x, y])
+        for xy in (ll, np.asfortranarray(ll), ll[::-1]):
+            f = mapgeom.build("buildings", np.array(["a"]), [(mapgeom.POLYGON, [[xy]])])
+            f.lonlat = xy
+            want = np.array([[op.reduceat(xy[:, axis], [0])[0]
+                              for op in (np.minimum, np.maximum) for axis in (0, 1)]])
+            boxes = f.lonlat_boxes()
+            self.assertEqual(boxes.tobytes(), want.tobytes())
+            self.assertIs(boxes, f.lonlat_boxes())
 
 
 if __name__ == "__main__":

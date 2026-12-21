@@ -147,6 +147,25 @@ class Features:
             memo[key] = got
         return got
 
+    def _measure(self, frame=None, *, centres=False):
+        import fast
+        fast.require(703, "feature bounds")
+        if getattr(fast._ef, "FEATURE_BOUNDS_ABI", None) != 1:
+            raise fast.NativeMissing("Map geometry needs FEATURE_BOUNDS_ABI 1, rebuild with python3 tools/build_native.py")
+        offsets = tuple(np.require(a, dtype=np.int64, requirements=("C", "A"))
+                        for a in (self.part_off, self.ring_off, self.coord_off))
+        if frame is not None and len(self.part_off) > 1 and len(self.lonlat):
+            xy = self.xy_in(frame)
+        else:
+            xy = np.asarray(self.lonlat, np.float64)
+        # Normal frames supply float64 pairs. Keep a custom frame's accumulator
+        # dtype when it differs and preserve the original column stride for extrema.
+        summed = centres and xy.dtype != np.float64
+        data = np.require(np.cumsum(xy, axis=0) if summed else xy, dtype=np.float64, requirements=("C", "A"))
+        if centres:
+            return fast._ef.feature_centres(*offsets, data, summed)
+        return fast._ef.feature_boxes(*offsets, data, xy)
+
     def outer_centres(self, frame):
         """(cx, cy): per feature the mean of its first ring's points (the closing point left out) in frame, from
         cumulative sums (within ~1e-6 m of the per-ring mean: a prefilter only); NaN without a ring of >= 4
@@ -155,27 +174,10 @@ class Features:
         memo = self.__dict__.setdefault("_centres", {})
         got = memo.get(key)
         if got is None:
-            n = len(self.part_off) - 1
-            cx = np.full(n, np.nan)
-            cy = np.full(n, np.nan)
-            if n > 0 and len(self.lonlat):
-                p0 = self.part_off[:-1]
-                ok = self.part_off[1:] > p0
-                r0 = self.ring_off[np.minimum(p0, len(self.ring_off) - 2)]
-                ok &= self.ring_off[np.minimum(p0 + 1, len(self.ring_off) - 1)] > r0
-                c0 = self.coord_off[np.minimum(r0, len(self.coord_off) - 2)]
-                c1 = self.coord_off[np.minimum(r0 + 1, len(self.coord_off) - 1)]
-                ok &= (c1 - c0) >= 4
-                xy = self.xy_in(frame)
-                cs = np.vstack([np.zeros((1, 2)), np.cumsum(xy, axis=0)])
-                k = np.maximum(c1 - c0 - 1, 1)
-                sx = cs[np.where(ok, c1 - 1, 0), 0] - cs[np.where(ok, c0, 0), 0]
-                sy = cs[np.where(ok, c1 - 1, 0), 1] - cs[np.where(ok, c0, 0), 1]
-                cx = np.where(ok, sx / k, np.nan)
-                cy = np.where(ok, sy / k, np.nan)
+            got = self._measure(frame, centres=True)
             if len(memo) >= 2:
                 memo.pop(next(iter(memo)))
-            got = memo[key] = (cx, cy)
+            memo[key] = got
         return got
 
     def boxes(self, frame):
@@ -186,19 +188,7 @@ class Features:
         memo = self.__dict__.setdefault("_boxes", {})
         got = memo.get(key)
         if got is None:
-            n = len(self.part_off) - 1
-            got = np.empty((max(n, 0), 4))
-            got[:, :2], got[:, 2:] = np.inf, -np.inf
-            if n > 0 and len(self.lonlat):
-                c = self.coord_off[self.ring_off[self.part_off]]           # each feature's first coordinate
-                c0, c1 = c[:-1], c[1:]
-                xy = self.xy_in(frame)
-                has = c1 > c0
-                if has.any():
-                    got[has, 0] = _reduce(np.minimum, xy[:, 0], c0[has], c1[has])
-                    got[has, 1] = _reduce(np.minimum, xy[:, 1], c0[has], c1[has])
-                    got[has, 2] = _reduce(np.maximum, xy[:, 0], c0[has], c1[has])
-                    got[has, 3] = _reduce(np.maximum, xy[:, 1], c0[has], c1[has])
+            got = self._measure(frame)
             if len(memo) >= 2:
                 memo.pop(next(iter(memo)))
             got = memo[key] = got
@@ -210,20 +200,7 @@ class Features:
         every coordinate of the cell in each frame (xy_in)."""
         got = self.__dict__.get("_ll_boxes")
         if got is None:
-            n = len(self.part_off) - 1
-            got = np.empty((max(n, 0), 4))
-            got[:, :2], got[:, 2:] = np.inf, -np.inf
-            if n > 0 and len(self.lonlat):
-                c = self.coord_off[self.ring_off[self.part_off]]
-                c0, c1 = c[:-1], c[1:]
-                ll = np.asarray(self.lonlat, np.float64)
-                has = c1 > c0
-                if has.any():
-                    got[has, 0] = _reduce(np.minimum, ll[:, 0], c0[has], c1[has])
-                    got[has, 1] = _reduce(np.minimum, ll[:, 1], c0[has], c1[has])
-                    got[has, 2] = _reduce(np.maximum, ll[:, 0], c0[has], c1[has])
-                    got[has, 3] = _reduce(np.maximum, ll[:, 1], c0[has], c1[has])
-            self.__dict__["_ll_boxes"] = got
+            got = self.__dict__["_ll_boxes"] = self._measure()
         return got
 
     def localize(self, frame):
