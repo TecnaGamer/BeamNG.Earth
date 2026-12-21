@@ -238,7 +238,11 @@ def adapt(spec, attrs, lat, lon):
     part = attrs.get("building_height") is not None
     attached = int(attrs.get("_fr_neighbours") or 0) >= 1
     lat, lon = attrs.get("_fr_location", (lat, lon))
-    if floors is None and total is None and not (cls == "apartments" or cls == "residential" and attached):
+    # (an untyped building between others, its height unknown, is a block of flats as much as one mapped as such: in
+    # Madrid's centre a sixth of them were, and drew the stock block; a lone one may be a garage or a shed. A hotel or a
+    # shop between others too: OLD_USES below keeps the recent ones the stock block)
+    if floors is None and total is None and not (cls == "apartments" or (cls in francehouses.UNTYPED or cls in OLD_USES)
+                                                 and attached):
         return None
     if max(floors or 0, (total or 0) / 3.6) > 45 or (floors or 9) < (2 if attached else 4) \
             or (floors is None and total is not None and total < (5.2 if attached else 10.5)):
@@ -252,21 +256,30 @@ def adapt(spec, attrs, lat, lon):
     h = lambda key: b._hash01(spec.seed, "es-town-v1", key)             # noqa: E731
     pick = lambda values, key: values[min(int(h(key) * len(values)), len(values) - 1)]      # noqa: E731
     if floors is None and total is None:
-        if barrio is None:
+        # (no neighbourhood: an old town's, an ensanche's or a resort's own storeys, es_typology.json's <kind>_floors;
+        # Seville's old town drew two thirds of its buildings as the stock block without them)
+        weights = floor_weights(city, barrio) if barrio is not None else typology().get(f"{district}_floors")
+        if not weights:
             return None
-        floors = FLOOR_CLASS[_pick(dict(enumerate(floor_weights(city, barrio))), h("floors"))]
+        floors = FLOOR_CLASS[_pick(dict(enumerate(weights)), h("floors"))]
     # (a part of a building: its type goes by the whole building's storeys)
     guess = max(1, int(round(floors if floors is not None else (total - 4.) / 3.05 + 1)))
     whole = max(guess, int(round((number(attrs["building_height"]) or 0.) / 3.15))) if part else guess
     year = _year(attrs)
     known = year is not None
-    if cls in OLD_USES and not (known and year < OLD_USE_YEAR):
+    if cls in OLD_USES and known and year >= OLD_USE_YEAR:
         return None
-    if not known:
-        year = ERA_YEARS[_pick(dict(enumerate(era_weights(city, barrio, whole, district))), h("period"))]
-    _, _, hl, hw = b.oriented_box(spec.ring)
     own = typology()["cities"].get(city, {})
     old_town = old_area or barrio is not None and barrios()["barrios"][barrio][0] in own.get("old_town", ())
+    if not known:
+        weights = era_weights(city, barrio, whole, district)
+        if old_town and not old_area:       # (a city's old-town barrio: its listings' periods, and an old town's own)
+            weights = tuple(w * o for w, o in zip(weights, typology()["old_town_era"]))
+        year = ERA_YEARS[_pick(dict(enumerate(weights)), h("period"))]
+        # (a hotel, an office, a shop of unknown age: its neighbourhood's period; a recent one stays the stock block)
+        if cls in OLD_USES and year >= OLD_USE_YEAR:
+            return None
+    _, _, hl, hw = b.oriented_box(spec.ring)
     kind = classify(year, whole, 2 * hw, attached, old_town)
     if kind is None or (guess <= 3 and not part and city is None and francehouses.eligible(spec, attrs)):
         return None                             # (a low house outside the profiled cities: spainhouses' own)

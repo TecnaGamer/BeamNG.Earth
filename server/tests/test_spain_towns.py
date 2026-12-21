@@ -127,7 +127,7 @@ class TypeTest(On):
             self.assertEqual(s.height, 20.)
 
     def test_other_buildings_keep_the_stock_generator(self):
-        for at in ({"class": "church"}, {"class": "industrial"}, {"class": "school"}, {"class": "hotel"},
+        for at in ({"class": "church"}, {"class": "industrial"}, {"class": "school"}, {"class": "hotel", "_osm_year": 2005},
                    {"class": "apartments", "min_height": 6.}, {"class": "apartments", "name": "Hospital Clínic, hôpital"}):
             s = b.plan(lot(20, 20), {"num_floors": 6, "seed_id": "x", "_fr_neighbours": 1, **at}, neighbours=1, lat=BCN[0],
                        lon=BCN[1])
@@ -137,6 +137,29 @@ class TypeTest(On):
         self.assertEqual(s.fr_house["town"], "ensanche")
         self.assertIsNone(b.plan(lot(14, 18), {"class": "apartments", "num_floors": 6, "_fr_neighbours": 1}, neighbours=1,
                                  lat=48.85, lon=2.35).fr_house)                         # Paris
+
+    def test_unknown_age_shops_and_untyped_neighbours_take_their_barrio(self):
+        # (a hotel or a shop of unknown age, an untyped building between others with no height: the neighbourhood's
+        # period and storeys; Madrid's centre drew a sixth of its buildings as the stock block)
+        sol = (40.4201, -3.7060)
+        for at in ({"class": "hotel"}, {"class": "commercial"}, {"class": ""}):
+            kinds = [(b.plan(lot(14, 18), {"seed_id": str(i), "_fr_neighbours": 2, **at}, neighbours=2, lat=sol[0],
+                             lon=sol[1]).fr_house or {}).get("town") for i in range(40)]
+            self.assertGreater(sum(k is not None for k in kinds), 30, at)
+            self.assertLess(kinds.count("pau"), 6, at)              # (an old town: mostly its old types)
+        lone = b.plan(lot(14, 18), {"class": "", "seed_id": "1", "_fr_neighbours": 0}, neighbours=0, lat=sol[0], lon=sol[1])
+        self.assertFalse((lone.fr_house or {}).get("town"))         # (a lone untyped one: a garage, a shed ...)
+
+    def test_an_old_town_without_barrios_takes_its_own_storeys(self):
+        seville = (37.3900, -5.9930)
+        floors = []
+        for i in range(60):
+            s = b.plan(lot(10, 16), {"class": "residential", "seed_id": str(i), "_fr_neighbours": 2}, neighbours=2,
+                       lat=seville[0], lon=seville[1])
+            if (s.fr_house or {}).get("town"):
+                floors.append(s.floors)
+        self.assertGreater(len(floors), 30)                         # (the low ones: spainhouses' own house models)
+        self.assertLessEqual(max(floors), 6)
 
     def test_off_is_the_stock_building(self):
         with patch.object(es, "ON", False):

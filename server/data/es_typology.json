@@ -17,6 +17,10 @@
  "old_town_era": [420, 300, 110, 90, 50, 30],
  "ensanche_era": [60, 420, 230, 170, 70, 50],
  "resort_era": [5, 10, 45, 420, 330, 190],
+ "floors_note": "Storeys of a building nothing says the height of, outside the profiled cities (FLOOR_CLASS 3 4 5 6 7 8 11 14): visual presets, not a census.",
+ "old_town_floors": [45, 35, 15, 5, 0, 0, 0, 0],
+ "ensanche_floors": [8, 20, 32, 25, 15, 0, 0, 0],
+ "resort_floors": [10, 14, 18, 18, 14, 12, 8, 6],
  "types": {
   "casco": {
    "front": "old", "floor_h": 3.1, "ground_h": 3.8, "bay": 2.7, "win": [1.0, 2.25], "depth": 0.42,
