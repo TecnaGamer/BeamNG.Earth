@@ -83,6 +83,61 @@ def south(m):
     return SEA_LAT - m / 111320.0
 
 
+class SeaRasterTest(unittest.TestCase):
+    def test_lagoon_contact_matches_shore_steps(self):
+        m = np.zeros((17, 17), bool)
+        m[8, 8] = True
+        steps = seacarve.shore_steps(~m, 9)
+        for k in range(9):
+            for y, x in ((0, 3), (0, 4), (2, 2), (6, 7), (7, 7), (8, 8)):
+                other = np.zeros_like(m)
+                other[y, x] = True
+                self.assertEqual(seacarve._touches(m, other, k), steps[y, x] <= k)
+
+    def test_coarse_offsets_flatness_and_bank_cutoff(self):
+        step = seacarve.RIVER_DEM_STEP
+        mask = np.zeros((6 * step, 9 * step), bool)
+        mask[step:4 * step, 2 * step:5 * step] = True
+        mask[0, -1] = True  # no interior in this component
+        dem = np.full((5, 8), 2.25)
+        sc = seacarve.SeaCarver.__new__(seacarve.SeaCarver)
+        sc._coarse_dem = lambda *args: (dem, 0, 2)
+        level = sc._river_levels(mask, 0, 0)
+        self.assertEqual(level[step, 2 * step], np.float32(2.2))
+        self.assertTrue(np.isnan(level[0, -1]))
+        self.assertFalse(sc._lake_dry(mask, 1.25, 0, 0).any())
+        dem[2, 1] += 0.5  # the only interior sample is well above the minimum
+        self.assertTrue(np.isnan(sc._river_levels(mask, 0, 0)).all())
+        self.assertEqual(sc._lake_dry(mask, 1.25, 0, 0).sum(), step ** 2)
+
+    def test_finish_checks_interior_before_extending_levels(self):
+        from unittest.mock import patch
+        sc = seacarve.SeaCarver.__new__(seacarve.SeaCarver)
+        sea = np.zeros((8, 8), bool)
+        depth = np.zeros(sea.shape, np.float32)
+        level = np.full(sea.shape, np.nan, np.float32)
+        level[1, 3] = 4.0
+        outline = sea.copy()
+        args = sea, depth, level, outline, 0, 0, 8, 1.5, False
+        with patch.multiple(seacarve, CELL_PX=4, PAD_PX=2, OUTLINE_PAD_PX=1, LEVEL_PAD_PX=1), \
+                patch.object(seacarve.natural, "BATHY", False):
+            self.assertIsNone(sc._finish(*args))
+            outline[1, 3] = True
+            d, z, o, complete = sc._finish(*args)
+        self.assertTrue(complete and o[1, 2])
+        self.assertEqual(z[1, 2], 4.0)
+        self.assertTrue(np.isnan(z[2, 2]))
+        self.assertEqual(d.shape, (6, 6))
+        self.assertFalse(np.shares_memory(d, depth))
+        self.assertTrue(np.isnan(level[2, 3]))
+
+    def test_short_coarse_dem_is_rejected(self):
+        mask = np.ones((8, 8), bool)
+        dem = np.zeros((1, 1), np.float64)
+        with self.assertRaises(ValueError):
+            seacarve._raster_native().sea_lake_dry(mask, dem, (4, 0, 0), 1.)
+
+
 class SeaCarveTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

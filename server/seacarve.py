@@ -313,54 +313,17 @@ def shore_steps(water, kmax):
     return fast._ef.shore_steps(np.ascontiguousarray(water, bool), int(kmax))
 
 
+def _raster_native():
+    import fast
+    fast.require(703, "sea raster processing")
+    if getattr(fast._ef, "SEA_RASTER_ABI", None) != 1:
+        raise fast.NativeMissing(f"sea raster processing needs SEA_RASTER_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _touches(m, other, k):
-    """Are pixels of `other` within k pixels (shore_steps) of the mask m (its box only)?"""
-    jm, im = np.nonzero(m)
-    if len(jm) == 0:
-        return False
-    j0, j1 = max(0, int(jm.min()) - k - 1), min(m.shape[0], int(jm.max()) + k + 2)
-    i0, i1 = max(0, int(im.min()) - k - 1), min(m.shape[1], int(im.max()) + k + 2)
-    near = shore_steps(~m[j0:j1, i0:i1], k + 1) <= k
-    return bool((near & other[j0:j1, i0:i1]).any())
-
-
-def _box_mean(v, w, r):
-    """The w-weighted mean of v over the (2r+1)^2 box around each cell (integral images); NaN where the
-    box has no weight."""
-    def box(a):
-        c = np.pad(np.cumsum(np.cumsum(a, 0), 1), ((1, 0), (1, 0)))
-        n, m = a.shape
-        j, i = np.arange(n), np.arange(m)
-        j0, j1 = np.clip(j - r, 0, n), np.clip(j + r + 1, 0, n)
-        i0, i1 = np.clip(i - r, 0, m), np.clip(i + r + 1, 0, m)
-        return c[j1][:, i1] - c[j0][:, i1] - c[j1][:, i0] + c[j0][:, i0]
-    sw = box(w)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(sw > 0, box(v * w) / sw, np.nan)
-
-
-def _components(mask):
-    """The 8-connected components of a boolean grid: a list of (rows, cols) index arrays."""
-    seen = np.zeros(mask.shape, bool)
-    n, m = mask.shape
-    out = []
-    for j0, i0 in zip(*np.nonzero(mask)):
-        if seen[j0, i0]:
-            continue
-        stack, rows, cols = [(j0, i0)], [], []
-        seen[j0, i0] = True
-        while stack:
-            j, i = stack.pop()
-            rows.append(j)
-            cols.append(i)
-            for dj in (-1, 0, 1):
-                for di in (-1, 0, 1):
-                    a, b = j + dj, i + di
-                    if 0 <= a < n and 0 <= b < m and mask[a, b] and not seen[a, b]:
-                        seen[a, b] = True
-                        stack.append((a, b))
-        out.append((np.array(rows), np.array(cols)))
-    return out
+    """Are pixels of other within k shore steps of the mask m?"""
+    return _raster_native().sea_touches(np.ascontiguousarray(m, bool), np.ascontiguousarray(other, bool), k)
 
 
 def _lonlat(mx, my, z=PX_ZOOM):
@@ -778,11 +741,7 @@ class SeaCarver:
                 # area water like a lake, tiles fitted to its fall; one River ribbon that wide folded over
                 # itself at bends and islands (holes, 2026-10-13). Narrow ones stay Rivers (the outline).
                 core_k = int(math.ceil(WIDE_RIVER_M / 2 / px))
-                wide = shore_steps(river, core_k) >= core_k
-                for _ in range(core_k):                 # the core grown back over its own river
-                    q = np.pad(wide, 1)
-                    wide = (q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]) & river
-                outline &= ~wide
+                _raster_native().sea_remove_wide(river, shore_steps(river, core_k), outline, core_k)
         if self.dem is not None:        # streams and the rivers the DEM does not flatten: their lines
             self._carve_lines(x, y, ox, oy, n, px, depth, level, outline)
         pre = None
@@ -795,49 +754,28 @@ class SeaCarver:
     def _finish(self, sea, depth, level, outline, ox, oy, n, px, with_bathy):
         """_build's last steps: the sea's floor (with its bathymetry when with_bathy and it can be had), the outline
         and level pads, the cell cut out. (depth, level, outline, complete) or None."""
+        native = _raster_native()
         complete = True
+        st = bathy = band = None
         if sea.any():
             bathy = self._bathy(ox, oy, n) if with_bathy else None
-            if bathy is None:           # no bathymetry (offline, refused): the generic floor, not cached
-                complete = False
-                kmax = int(math.ceil(DEPTH_CAP / DEPTH_SLOPE / px)) + 2
-                st = shore_steps(sea, kmax).astype(np.float32)
-                depth[sea] = np.minimum(DEPTH_CAP, DEPTH_SLOPE * (st[sea] - 0.5) * px)
-            else:
-                kmax = int(math.ceil(BATHY_MAX / SHORE_SLOPE / px)) + 2
-                st = shore_steps(sea, kmax).astype(np.float32)
-                # where the mosaic has no sea floor (its land DEM over Sydney Harbour: 2-6 m up) the generic floor,
-                # not BATHY_MIN: 1 m of clear water showed the aerial photo's bridge shadow on the bed, 2026-10-18
-                generic = np.minimum(DEPTH_CAP, DEPTH_SLOPE * (st - 0.5) * px)
-                if natural.BATHY:       # where the mosaic has no sea floor: the depth bands' (natural.py)
-                    band = self._bands(ox // CELL_PX + 1, oy // CELL_PX + 1, ox, oy, n)
-                    if band is not None:
-                        generic = np.where(np.isfinite(band) & (band >= BATHY_MIN),
-                                           np.clip(band, BATHY_MIN, BATHY_MAX), generic).astype(generic.dtype)
-                target = np.where(np.isfinite(bathy) & (bathy < -BATHY_MIN), np.clip(-bathy, BATHY_MIN, BATHY_MAX),
-                                  generic)
-                depth[sea] = np.minimum(target[sea], SHORE_SLOPE * (st[sea] - 0.5) * px)
-            level[sea] = SEA_E
-        for _ in range(OUTLINE_PAD_PX):  # the river mask a little wider than the water: a lookup next to a
-            q = np.pad(outline, 1)      # river (the depth is bilinear) is never taken for a lake
-            outline = q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]
-        inner = (slice(PAD_PX, -PAD_PX), slice(PAD_PX, -PAD_PX))
-        if not (np.isfinite(level[inner]).any() or outline[inner].any()):
+            complete = bathy is not None
+            reach = BATHY_MAX / SHORE_SLOPE if complete else DEPTH_CAP / DEPTH_SLOPE
+            st = shore_steps(sea, int(math.ceil(reach / px)) + 2)
+            if complete and natural.BATHY:
+                band = self._bands(ox // CELL_PX + 1, oy // CELL_PX + 1, ox, oy, n)
+        planes = native.sea_finish(sea, depth, level, outline, (CELL_PX, PAD_PX, OUTLINE_PAD_PX, LEVEL_PAD_PX),
+                                   (px, SEA_E, DEPTH_SLOPE, DEPTH_CAP, SHORE_SLOPE, BATHY_MIN, BATHY_MAX),
+                                   st, bathy, band)
+        if planes is None:
             return None
-        for _ in range(LEVEL_PAD_PX):   # spread the levels onto the shore (bilinear lookups beside it)
-            p = np.pad(level, 1, constant_values=np.nan)
-            nb = np.stack([p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]])
-            with np.errstate(all="ignore"):
-                fill = np.nanmax(np.where(np.isfinite(nb), nb, -np.inf), axis=0)
-            level = np.where(np.isnan(level) & np.isfinite(fill), fill, level).astype(np.float32)
-        c = slice(PAD_PX - 1, PAD_PX + CELL_PX + 1)
         if natural.BATHY:               # (a neighbour's depth bands not at hand: built short, not kept)
             xy = (ox // CELL_PX + 1, oy // CELL_PX + 1)
             with self._lock:
                 if xy in self._band_short:
                     self._band_short.discard(xy)
                     complete = False
-        return depth[c, c].copy(), level[c, c].copy(), outline[c, c].copy(), complete
+        return (*planes, complete)
 
     def _bands(self, x, y, ox, oy, n):
         """The depth bands' floor target (natural_bathy_target: m, NaN where no band) on cell (x, y)'s n x n raster at
@@ -1110,10 +1048,12 @@ class SeaCarver:
 
     def _coarse_dem(self, m, ox, oy):
         """The DEM every RIVER_DEM_STEP pixels over m's bounding box: (grid, j0, i0), None without one."""
-        jj, ii = np.nonzero(m)
+        bounds = _raster_native().sea_bounds(np.ascontiguousarray(m, bool))
+        if bounds is None:
+            return None
         k = RIVER_DEM_STEP
-        j0, j1 = jj.min() // k, jj.max() // k + 1
-        i0, i1 = ii.min() // k, ii.max() // k + 1
+        j0, j1 = bounds[0] // k, bounds[1] // k + 1
+        i0, i1 = bounds[2] // k, bounds[3] // k + 1
         gj, gi = np.meshgrid(np.arange(j0, j1 + 1), np.arange(i0, i1 + 1), indexing="ij")
         lat, lon = _lonlat(ox + gi * k + k / 2, oy + gj * k + k / 2)
         try:
@@ -1135,42 +1075,20 @@ class SeaCarver:
         if c is None:
             return None
         e, j0, i0 = c
-        k = RIVER_DEM_STEP
-        jj, ii = np.nonzero(m)
-        cj, ci = jj // k - j0, ii // k - i0
-        cm = np.zeros(e.shape, bool)
-        cm[cj, ci] = True
-        p = np.pad(np.where(cm, e, np.inf), 1, constant_values=np.inf)
-        lo = np.min(np.stack([p[a:a + e.shape[0], b:b + e.shape[1]] for a in range(3) for b in range(3)]), axis=0)
-        q = np.pad(cm, 1)
-        inner = np.all(np.stack([q[a:a + e.shape[0], b:b + e.shape[1]] for a in range(3) for b in range(3)]), axis=0)
-        flat = np.zeros(e.shape, bool)
-        for comp in _components(cm):
-            core = inner[comp]          # judged away from its edge (the outline's cells there read the banks)
-            if core.any() and np.percentile((e[comp] - lo[comp])[core], 90) <= RIVER_FLAT_M:
-                flat[comp] = True
-        # the surface smoothed over the river's own samples (a flattened DEM still steps by ~0.6 m within
-        # 128 m below a dam: tiles fitted to it split into dozens of small ones, 2026-10-13)
-        sm = _box_mean(np.where(cm & np.isfinite(lo), lo, 0.0), (cm & np.isfinite(lo)).astype(np.float64),
-                       RIVER_SMOOTH)
-        lvl = np.round(sm[cj, ci] / LEVEL_Q) * LEVEL_Q
-        ok = flat[cj, ci] & (e[cj, ci] <= lvl + WATER_BANK_M) & np.isfinite(lvl)
-        out = np.full(m.shape, np.nan, np.float32)
-        out[jj, ii] = np.where(ok, lvl, np.nan)
-        return out
+        return _raster_native().sea_river_levels(
+            np.ascontiguousarray(m, bool), np.ascontiguousarray(e, np.float64), (RIVER_DEM_STEP, j0, i0),
+            (RIVER_FLAT_M, RIVER_SMOOTH, LEVEL_Q, WATER_BANK_M))
 
     def _lake_dry(self, m, level, ox, oy):
         """The pixels of a lake (m) whose DEM stands more than WATER_BANK_M above its level: banks and
         islands its outline includes, left dry."""
         c = self._coarse_dem(m, ox, oy)
-        dry = np.zeros(m.shape, bool)
         if c is None:
-            return dry
+            return np.zeros(m.shape, bool)
         e, j0, i0 = c
-        k = RIVER_DEM_STEP
-        jj, ii = np.nonzero(m)
-        dry[jj, ii] = e[jj // k - j0, ii // k - i0] > level + WATER_BANK_M
-        return dry
+        return _raster_native().sea_lake_dry(
+            np.ascontiguousarray(m, bool), np.ascontiguousarray(e, np.float64), (RIVER_DEM_STEP, j0, i0),
+            level + WATER_BANK_M)
 
     @staticmethod
     def _sea_rows(f):
