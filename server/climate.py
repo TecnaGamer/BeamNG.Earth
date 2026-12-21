@@ -10,7 +10,6 @@ import fast
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "koppen_1991_2020_0p1.png")
 RES = 0.1
-NEAR_PX = 3             # a point on the sea's pixels (a coast at 11 km): the most common class within this many
 
 _grid = None
 _lock = threading.Lock()
@@ -20,9 +19,10 @@ def _load():
     global _grid
     with _lock:
         if _grid is None:
-            from PIL import Image
-            with Image.open(PATH) as im:
-                _grid = np.asarray(im, np.uint8)
+            fast.require(703, "Koppen climate grid")
+            if getattr(fast._ef, "CLIMATE_ABI", None) != 1:
+                raise fast.NativeMissing(f"Koppen climate grid needs CLIMATE_ABI 1: {fast.REBUILD}")
+            _grid = fast._ef.climate_grid(PATH)
         return _grid
 
 
@@ -35,13 +35,12 @@ def koppen_many(lat, lon):
 
 
 def koppen_at(lat, lon):
-    """The class (1-30) at (lat, lon), the most common one within NEAR_PX pixels on the sea's (a coast), else 0."""
-    g = _load()
-    j = min(max(int((90.0 - lat) / RES), 0), g.shape[0] - 1)
-    i = int(((lon + 180.0) % 360.0) / RES) % g.shape[1]
-    k = int(g[j, i])
-    if k:
-        return k
-    win = g[max(j - NEAR_PX, 0):j + NEAR_PX + 1, np.arange(i - NEAR_PX, i + NEAR_PX + 1) % g.shape[1]]
-    vals = win[win > 0]
-    return int(np.bincount(vals).argmax()) if vals.size else 0
+    """Include the most common land class within three pixels on the coast."""
+    grid = _load()
+    return fast._ef.climate_point(grid, lat, lon)
+
+
+def cliff_cells(lat, lon):
+    """Sample cell centres for the cliff grid so neighbouring tiles agree."""
+    grid = _load()
+    return fast._ef.climate_cliffs(grid, np.asarray(lat, np.float64).ravel(), np.asarray(lon, np.float64).ravel())
