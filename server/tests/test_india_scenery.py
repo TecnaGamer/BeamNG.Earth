@@ -1,4 +1,5 @@
-"""India's compound walls (server/indiascenery.py): the gate, the palette, the inferred and mapped rows, the catalog."""
+"""India's roadside scenery (server/indiascenery.py): the gate, the walls' palette, the inferred and mapped rows, the
+furniture, the kilometre stones, the painted kerbs, the bus shelter, the catalog."""
 import json
 import os
 import re
@@ -235,7 +236,157 @@ class FurnitureTest(unittest.TestCase):
             self.assertIsNone(blockworker._india_key())
 
 
+class StoneTest(unittest.TestCase):
+    """Kilometre stones (indiascenery.stones): a rural highway along x, 7 m wide; the left verge (left-hand traffic) at
+    y = 3.5 + STONE_OUT_M."""
+    ALSACE = geodesy.EnuFrame(48.82, 7.78)
+    LINE = np.array([[0., 0., 0.], [2500., 0., 0.], [5000., 0., 0.]])
+    BOX = (-10., -50., 5010., 50.)
+
+    def road(self, cls="trunk", urban=False, fid="nh-48", **kw):
+        return (fid, roads.Spec(7., "paved", urban, cls, **kw), self.LINE, 0.)
+
+    def test_a_rural_highway_gets_a_stone_every_kilometre_on_its_left_verge(self):
+        rows = indiascenery.stones([self.road()], self.BOX, FRAME)
+        self.assertGreaterEqual(len(rows), 4)
+        self.assertTrue(all(r[0] == "in_kmstone_nh" for r in rows))
+        xs = sorted(r[1] for r in rows)
+        self.assertTrue(all(abs(b - a - indiascenery.STONE_EVERY_M) < .02 for a, b in zip(xs, xs[1:])))
+        self.assertTrue(all(abs(r[2] - (3.5 + indiascenery.STONE_OUT_M)) < 1e-6 for r in rows), "the left verge")
+        self.assertTrue(all(r[4] == 270. and r[6] == indiascenery.STONE_H for r in rows), "its face to the road")
+        self.assertEqual(rows, indiascenery.stones([self.road()], self.BOX, FRAME), "deterministic")
+        sh = indiascenery.stones([self.road("primary")], self.BOX, FRAME)
+        self.assertTrue(sh and all(r[0] == "in_kmstone_sh" for r in sh), "a State Highway's green top")
+        # a one-way carriageway against its geometry: the left of its travel
+        back = indiascenery.stones([self.road(dir=-1)], self.BOX, FRAME)
+        self.assertTrue(back and all(abs(r[2] + 3.5 + indiascenery.STONE_OUT_M) < 1e-6 for r in back))
+
+    def test_district_town_and_slip_roads_get_none(self):
+        for road in (self.road("secondary"), self.road(urban=True), self.road(link=True)):
+            self.assertEqual(indiascenery.stones([road], self.BOX, FRAME), [], road[1])
+
+    def test_none_outside_india_or_when_off(self):
+        self.assertEqual(indiascenery.stones([self.road()], self.BOX, self.ALSACE), [])
+        self.assertEqual(indiascenery.stones([self.road()], self.BOX, None), [])
+        with patch.object(indiascenery, "ON", False):
+            self.assertEqual(indiascenery.stones([self.road()], self.BOX, FRAME), [])
+
+    def test_clear_of_other_props_and_of_the_carriageways(self):
+        rows = indiascenery.stones([self.road()], self.BOX, FRAME)
+        other = ["pole_concrete_recessed", rows[0][1] + .5, rows[0][2], 0., 0., 1., 8.5, 0.]
+        kept = indiascenery.stones([self.road()], self.BOX, FRAME, others=[other])
+        self.assertEqual(kept, rows[1:])
+        crossing = ("x", roads.Spec(7., "paved", False, "residential"),
+                    np.array([[rows[1][1], -40., 0.], [rows[1][1], 40., 0.]]), 0.)
+        kept = indiascenery.stones([self.road(), crossing], self.BOX, FRAME)
+        self.assertNotIn(rows[1], kept, "not on a crossing road")
+        self.assertIn(rows[0], kept)
+
+    def test_furniture_places_them_in_india_only(self):
+        import furniture
+        stones = [r for r in furniture.place([self.road()], [], self.BOX, pole_frame=FRAME)
+                  if r[0].startswith("in_kmstone_")]
+        self.assertEqual(stones, indiascenery.stones([self.road()], self.BOX, FRAME))
+        self.assertFalse([r for r in furniture.place([self.road()], [], self.BOX, pole_frame=self.ALSACE)
+                          if r[0].startswith("in_kmstone_")])
+        self.assertTrue(all(g in furniture.COLLISION_BOXES for g in indiascenery.STONE_GROUPS.values()))
+
+
+class KerbTest(unittest.TestCase):
+    """Black-and-yellow kerbs (indiascenery.paint_kerbs, sidewalks.IN_KERB) on the medians, junctions and islands."""
+    RUN = np.array([[0., 5., 0.], [20., 5., 0.], [40., 5., 0.]])
+
+    def walks(self):
+        corner = {"arc": np.array([[0., 0., 0.], [1., 1., 0.], [2., 3., 0.]]), "inward": np.zeros((3, 2)),
+                  "outer": np.zeros((3, 3))}
+        return [{"pts": self.RUN, "side": 1, "caps": (True, True), "ramps": [], "w": 2., "median": True},
+                {"pts": self.RUN, "side": 1, "caps": (True, True), "ramps": [], "w": 2., "fid": "road"},
+                {"corner": corner}, {"pts": self.RUN, "side": 1, "fid": "island"},
+                {"disc": {"ring": np.zeros((3, 3))}, "fid": "island"}]
+
+    def test_medians_junctions_and_islands_are_painted_in_india(self):
+        walks = self.walks()
+        self.assertEqual(indiascenery.paint_kerbs(walks, FRAME, BOX), 3)
+        self.assertEqual([w.get("paint") for w in walks], ["in", None, "in", "in", None], "the footway's plain")
+        for frame in (FurnitureTest.ALSACE, None):
+            walks = self.walks()
+            self.assertEqual(indiascenery.paint_kerbs(walks, frame, BOX), 0)
+            self.assertFalse(any("paint" in w for w in walks))
+        with patch.object(indiascenery, "ON", False):
+            self.assertEqual(indiascenery.paint_kerbs(self.walks(), FRAME, BOX), 0)
+
+    def test_a_painted_kerb_is_drawn_in_the_banded_material(self):
+        import sidewalks
+        self.assertEqual(sidewalks.MATERIALS[-1], sidewalks.IN_KERB)
+        self.assertEqual(sidewalks.TOWN_MATERIALS[-1], sidewalks.IN_KERB)
+        self.assertEqual(sidewalks.MATERIALS[7], "bne_sidewalk_sett", "no index before it moved")
+        self.assertEqual(sidewalks.TOWN_MATERIALS[sidewalks.TOWN_PAVERS], "italy_sidewalk_tiles")
+        meshes = []
+        for paint in (None, "in"):
+            b = sidewalks.Builder((0., 0., 0.))
+            b.add_walk({"pts": self.RUN, "side": 1, "caps": (True, True), "ramps": [], "w": 2., "median": True,
+                        "paint": paint}, 2.5)
+            meshes.append((b.arrays(), b.materials.index(sidewalks.IN_KERB)))
+        (P, T, UV, M), k = meshes[0]
+        self.assertNotIn(k, M, "unpainted: the stock curbs")
+        (P2, T2, UV2, M2), k = meshes[1]
+        np.testing.assert_array_equal(P, P2)
+        np.testing.assert_array_equal(M2 == k, M == 0, "the curb strip, and only it")
+        curb = np.unique(T2[M2 == k])
+        # u in IN_KERB_PERIOD_M along the kerb: the 40 m run spans 40 periods (a yellow and a black band each)
+        self.assertAlmostEqual(float(UV2[curb, 0].max() - UV2[curb, 0].min()), 40. / sidewalks.IN_KERB_PERIOD_M,
+                               places=3)
+
+
+class ShelterTest(unittest.TestCase):
+    def test_india_takes_the_rcc_shelter(self):
+        import shelters
+        for lat in (28.6, 12.9):        # (north and south of the tropic: one shelter for the country)
+            d = shelters.shelter_for("IN", lat)
+            self.assertEqual(d.group, indiascenery.SHELTER_GROUP)
+            self.assertEqual(tuple(d[1:]), indiascenery.SHELTER_DIMS)
+        self.assertIs(shelters.shelter_for("BD", 23.0), shelters.SHELTERS["tropics"], "not its neighbours")
+        self.assertIs(shelters.shelter_for("NP", 27.7), shelters.SHELTERS["other"])
+
+    def test_off_keeps_the_stock_shelters(self):
+        import shelters
+        with patch.object(indiascenery, "ON", False):
+            self.assertIs(shelters.shelter_for("IN", 28.6), shelters.SHELTERS["other"])
+            self.assertIs(shelters.shelter_for("IN", 12.9), shelters.SHELTERS["tropics"])
+
+
 class CatalogTest(unittest.TestCase):
+    def test_props_catalog_shapes_and_materials(self):
+        lua = (ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/inPropAssets.lua").read_text(encoding="utf-8")
+        groups = {m[0]: (m[1], float(m[2])) for m in re.findall(r"(in_\w+) = \{ '([^']+)', ([\d.]+), \d+ \}", lua)}
+        heights = {**{g: indiascenery.STONE_H for g in indiascenery.STONE_GROUPS.values()},
+                   indiascenery.SHELTER_GROUP: indiascenery.SHELTER_DIMS[4]}
+        self.assertEqual(set(groups), set(heights))
+        for group, (path, h) in groups.items():
+            self.assertEqual(h, heights[group], group)
+            dae = ROOT / "mod/beamng_earth" / (path.lstrip("/") + ".dae")
+            self.assertTrue(dae.exists(), path)
+            defined = json.loads((dae.parent / "main.materials.json").read_text(encoding="utf-8"))
+            used = set(re.findall(r'<material id="[^"]+" name="([^"]+)"', dae.read_text(encoding="utf-8")))
+            self.assertTrue(used and used <= set(defined), (group, used - set(defined)))
+        trees = (ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/trees.lua").read_text(encoding="utf-8")
+        self.assertIn("require('beamngEarth/inPropAssets')", trees)
+        self.assertIn("beamngEarth/in_stones'", trees)
+        self.assertIn("beamngEarth/in_shelters'", trees)
+
+    def test_kerb_material_and_its_texture(self):
+        import sidewalks
+        sys.path.insert(0, str(ROOT))           # (modtextures.py: the repository's root)
+        import modtextures
+        kerbs = ROOT / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/in_kerbs"
+        stage = json.loads((kerbs / "main.materials.json").read_text(encoding="utf-8"))[sidewalks.IN_KERB]["Stages"][0]
+        rel = stage["baseColorMap"].lstrip("/")
+        self.assertTrue(rel.endswith(".dds"))
+        self.assertIn(rel, modtextures.manifest(), "made at install from its source")
+        roads_lua = (ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/roads.lua").read_text(encoding="utf-8")
+        self.assertIn("beamngEarth/in_kerbs/main.materials.json'", roads_lua)
+
+
     def test_lua_catalog_and_shapes_match_the_module(self):
         lua = (ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/inWallAssets.lua").read_text(encoding="utf-8")
         groups = {m[0]: (m[1], float(m[2])) for m in re.findall(r"(in_wall_\w+) = \{ '([^']+)', ([\d.]+) \}", lua)}

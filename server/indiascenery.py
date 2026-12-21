@@ -15,8 +15,16 @@ border roads keep the stock pass, as indiaroads does). Without the border data (
 read at process start and is in every cache key (revisit.code_key, the code hash covers this module); the props are
 in the geotiles, keyed by the code, so no format number moves.
 
+Kilometre stones (stones): a 1 m stone with a rounded top every kilometre along a rural National (trunk, motorway: the
+yellow top) or State Highway (primary: the green top) on its left verge (left-hand traffic), the road's class standing
+for its ref (the specs carry no ref). Kerbs (paint_kerbs): the medians', junction returns' and islands' kerbs painted in
+0.5 m black and yellow bands (IRC:35 / IRC:67 practice), the sidewalk mesh's curb strip in bne_in_kerb (sidewalks.py).
+Bus shelters (SHELTER): an RCC shelter, a flat slab on four square posts over a low back wall and a bench slab, in place
+of the stock glass one (shelters.shelter_for).
+
 Assets: tools/build_india_walls.py writes in_walls/bne_in_wall_<style>.dae (PANEL_M long) and inWallAssets.lua;
-trees.lua registers them like the French panels. Sources: the dimensions are the common practice of PWD / CPWD
+trees.lua registers them like the French panels; tools/build_india_props.py the stones (in_stones/), the shelter
+(in_shelters/), the kerb's texture (in_kerbs/) and inPropAssets.lua. Sources: the dimensions are the common practice of PWD / CPWD
 boundary walls (230 mm brick wall on a 300 mm plinth, 350 mm piers at 3 m, 1.8 m high); estimates, not surveyed.
 """
 import os
@@ -24,7 +32,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
-VERSION = "in-scenery-v3"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows)
+VERSION = "in-scenery-v4"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER)
 BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
 
 # style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
@@ -107,3 +115,92 @@ def panel(cls, tags, fid):
     elif kind != "wall":
         return None
     return PALETTE[int(furniture._h01("in-wall", fid) * len(PALETTE))]
+
+
+# Kilometre stones (stones): the group by the road's class (trunk / motorway: a National Highway's yellow top; primary:
+# a State Highway's green; district roads' black-topped stones are left out), one every STONE_EVERY_M of station on
+# the left verge, STONE_OUT_M outside the carriageway's edge, rural roads only, STONE_CLEAR_M from any other prop.
+STONE_GROUPS = {"motorway": "in_kmstone_nh", "trunk": "in_kmstone_nh", "primary": "in_kmstone_sh"}
+STONE_H = 1.0           # m above the ground (the catalog's height; the shape is buried 0.15 m more)
+STONE_EVERY_M, STONE_OUT_M, STONE_CLEAR_M = 1000.0, 1.0, 1.5
+# the stone's collider in its frame (furniture.COLLISION_BOXES: the face toward local +x, the road)
+COLLISION_BOXES = {g: (STONE_H, ((-.15, -.29, -.15, .15, .29, 1.0),)) for g in set(STONE_GROUPS.values())}   # (its base)
+
+
+def stones(roads, box, frame, clearance=None, others=()):
+    """Rows [group, x, y, z, yaw, scale, height, rank] of the kilometre stones of the tile box (x0, y0, x1, y1) along
+    roads (build_tile's (fid, spec, centreline (k, 3), lon)): one every STONE_EVERY_M of station from a phase hashed
+    from the road's id, on its left verge (a one-way carriageway's, by its direction of travel), its face turned to the
+    road; only where the point is in India, clear of the carriageways (clearance: furniture.RoadClearance; None: one
+    of these roads) and STONE_CLEAR_M from the rows of others. Nothing when OFF or without a frame."""
+    if not ON or frame is None:
+        return []
+    import dnp
+    import furniture
+    at = at_frame(frame)
+    picked = [(fid, spec, np.asarray(line, np.float64)) for fid, spec, line, _ in roads
+              if spec.cls in STONE_GROUPS and not spec.urban and not spec.link and len(line) >= 2]
+    if not picked:
+        return []
+    if clearance is None:
+        clearance = furniture.RoadClearance([(spec.width / 2, np.asarray(pts)) for _, spec, pts, _ in roads
+                                             if len(pts) >= 2], bounds=box)
+    taken = np.array([[float(r[1]), float(r[2])] for r in others], np.float64).reshape(-1, 2)
+    rows = []
+    for fid, spec, line in picked:
+        length = float(furniture._arclen(line)[-1])
+        phase = furniture._h01("in-km-stone-v1", fid) * STONE_EVERY_M
+        if length < phase:
+            continue
+        s = phase + STONE_EVERY_M * np.arange(int((length - phase) // STONE_EVERY_M) + 1)
+        points, tangents = furniture._at(line, s)
+        travel = -1. if spec.dir and int(spec.dir) < 0 else 1.
+        for p, d in zip(points, tangents):
+            t = d[:2] * travel
+            left = np.array([-t[1], t[0]])
+            q = p[:2] + left * (spec.width / 2 + STONE_OUT_M)
+            if not furniture._owns(box, q[0], q[1]) or not at(float(q[0]), float(q[1]), float(p[2])):
+                continue
+            if len(taken) and float(np.min(dnp.hypot(*(taken - q).T))) < STONE_CLEAR_M:
+                continue
+            row = [STONE_GROUPS[spec.cls], round(float(q[0]), 2), round(float(q[1]), 2), round(float(p[2]), 2),
+                   round(furniture._yaw(-left[0], -left[1]), 1), 1.0, STONE_H, 0.0]
+            if not clearance.clear(row):
+                continue
+            rows.append(row)
+            taken = np.vstack([taken, q[None]])
+    return rows
+
+
+# Kerb paint (paint_kerbs): the walk records whose kerb is painted, and the material (sidewalks.IN_KERB)
+PAINTED_FIDS = {"island", "splitter", "ringcurb"}      # (a roundabout's island and outer kerb, a refuge's)
+
+
+def paint_kerbs(walks, frame, box):
+    """Mark the walk records (roads.build_tile's) of an Indian tile whose kerbs are painted black and yellow: the
+    medians', the junctions' curb returns and the islands' (walk["paint"] = "in": sidewalks.Builder draws their curb
+    strip in IN_KERB); the footways' kerbs stay plain. Returns how many were marked."""
+    if not ON or frame is None or not walks or not indian_tile(frame, box):
+        return 0
+    n = 0
+    for wk in walks:
+        if "disc" in wk or "town" in wk:
+            continue
+        if wk.get("median") or "corner" in wk or wk.get("fid") in PAINTED_FIDS:
+            wk["paint"] = "in"
+            n += 1
+    return n
+
+
+# Bus shelters (shelters.shelter_for): the RCC shelter, open toward its local -x (the street) like the stock ones:
+# (group, m from the origin to the street side, to the back, half length, m its base lies under the origin, height)
+SHELTER_GROUP = "in_busshelter"
+SHELTER_DIMS = (1.1, 1.0, 2.0, 0.2, 2.9)
+
+
+def shelter():
+    """India's bus shelter (shelters.Shelter), or None when OFF."""
+    if not ON:
+        return None
+    import shelters
+    return shelters.Shelter(SHELTER_GROUP, *SHELTER_DIMS)

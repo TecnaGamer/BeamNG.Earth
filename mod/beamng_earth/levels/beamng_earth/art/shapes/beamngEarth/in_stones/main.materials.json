@@ -1,0 +1,86 @@
+{
+  "bne_in_stone_white": {
+    "name": "bne_in_stone_white",
+    "mapTo": "bne_in_stone_white",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.9,
+          0.9,
+          0.87,
+          1.0
+        ],
+        "roughnessFactor": 0.85,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "e4919de1-bb5b-5b4e-accc-8f19b989df8e"
+  },
+  "bne_in_stone_yellow": {
+    "name": "bne_in_stone_yellow",
+    "mapTo": "bne_in_stone_yellow",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.93,
+          0.71,
+          0.1,
+          1.0
+        ],
+        "roughnessFactor": 0.7,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "0bf5c1bd-14da-59ec-9a61-de5dd3b674c1"
+  },
+  "bne_in_stone_green": {
+    "name": "bne_in_stone_green",
+    "mapTo": "bne_in_stone_green",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.08,
+          0.4,
+          0.2,
+          1.0
+        ],
+        "roughnessFactor": 0.7,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "e9f58323-028a-52a7-b696-7a9764256a8c"
+  },
+  "bne_in_stone_base": {
+    "name": "bne_in_stone_base",
+    "mapTo": "bne_in_stone_base",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.6,
+          0.6,
+          0.57,
+          1.0
+        ],
+        "roughnessFactor": 0.95,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "b85aa2a9-49d0-50ec-9561-2eb74d6ec9ed"
+  }
+}

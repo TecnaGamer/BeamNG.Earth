@@ -1040,6 +1040,11 @@
    "format": "BC7_SRGB",
    "role": "color"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_kerbs/kerb.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_kerbs/kerb.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.webp",
    "format": "BC7_SRGB",
