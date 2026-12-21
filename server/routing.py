@@ -8,6 +8,8 @@ destination (and per re-route when the player leaves the route); the geometry is
 which draws it on the map and steers the stock route arrows along it on its local graph (gps.lua).
 """
 import json
+import sys
+import fast
 import math
 import urllib.parse
 import dmath
@@ -201,28 +203,15 @@ def _steps(legs):
     return out if available else None
 
 
+fast.require(703, "route responses")
+_replies = fast._ef
+if getattr(_replies, "ROUTE_RESPONSE_ABI", None) != 1:
+    raise fast.NativeMissing(f"route responses need ROUTE_RESPONSE_ABI 1: {fast.REBUILD}")
+
+
 def parse(data):
-    """{points: [[lat, lon], ...], dist (m), dur (s)} of an OSRM route response, or raises ValueError. Pure."""
-    if not isinstance(data, dict) or data.get("code") != "Ok" or not data.get("routes"):
-        raise ValueError(f"no route ({(data or {}).get('code') if isinstance(data, dict) else 'bad answer'})")
-    r = data["routes"][0]
-    coords = r["geometry"]["coordinates"]
-    pts = [(float(c[1]), float(c[0])) for c in coords]
-    pts = simplify(pts)
-    tol = SIMPLIFY_M
-    while len(pts) > MAX_POINTS:            # very long routes: coarser
-        tol *= 2
-        pts = simplify(pts, tol)
-    out = {"points": [[round(a, 6), round(b, 6)] for a, b in pts], "dist": float(r.get("distance") or 0),
-           "dur": float(r.get("duration") or 0)}
-    legs = r.get("legs") or []
-    steps = _steps(legs)
-    if steps is not None:
-        out["steps"] = steps
-    if len(legs) > 1:               # (a route through waypoints: each leg's length and time, start to the first ...)
-        out["legs"] = [[round(float(g.get("distance") or 0), 1), round(float(g.get("duration") or 0), 1)]
-                       for g in legs]
-    return out
+    """OSRM overview, step and leg records in game order."""
+    return _replies.route_parse_osrm(sys.modules[__name__], data)
 
 
 def valhalla_url(lat0, lon0, lat1, lon1, heading=None):
@@ -272,32 +261,8 @@ def decode_polyline(s, precision=6):
 
 
 def parse_valhalla(data):
-    """parse()'s answer for a Valhalla route ({"trip": {"legs": [{"shape"}], "summary": {"length" km, "time" s}}}), or
-    raises ValueError. Pure."""
-    trip = data.get("trip") if isinstance(data, dict) else None
-    if isinstance(data, dict) and ("error_code" in data or "error" in data) and trip is None:
-        raise ValueError("no route (valhalla)")        # (its "no path" answers: error_code 442 and the like)
-    if not isinstance(trip, dict):
-        raise ValhallaUnavailable("no trip in the answer")
-    if trip.get("status", 0) != 0 or not trip.get("legs"):
-        raise ValueError("no route (valhalla)")
-    sm = trip.get("summary")
-    leg = trip["legs"][0] if isinstance(trip["legs"], list) else None
-    if not isinstance(sm, dict) or not isinstance(leg, dict) or not isinstance(leg.get("shape"), str) \
-            or not isinstance(sm.get("length", 0), (int, float)):
-        raise ValhallaUnavailable("malformed trip")
-    try:
-        pts = decode_polyline(leg["shape"])
-    except ValueError as e:
-        raise ValhallaUnavailable(str(e)) from None
-    if len(pts) < 2:
-        raise ValhallaUnavailable("shape of under two points")
-    out = parse({"code": "Ok", "routes": [{"distance": float(sm.get("length") or 0) * 1000, "duration": sm.get("time"),
-                                           "geometry": {"coordinates": [[lo, la] for la, lo in pts]}}]})
-    steps = valhalla_steps(leg.get("maneuvers"), pts)
-    if steps is not None:
-        out["steps"] = steps
-    return out
+    """Use the original decoded shape for turn indexes, simplifying only the overview."""
+    return _replies.route_parse_valhalla(sys.modules[__name__], data)
 
 
 # Valhalla's maneuver types as OSRM's (type, modifier): the GPS's turn-by-turn reads OSRM's steps (_steps)
