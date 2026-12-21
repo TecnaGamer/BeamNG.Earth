@@ -689,86 +689,47 @@ def served_folder(user_dir, extra):
     return server_options(user_dir, extra)[0].profile
 
 
+def _publish_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher settings publication")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_PUBLISH_ABI", None) != 1:
+        raise RuntimeError("launcher settings need LAUNCH_PUBLISH_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
+def _experiments():
+    import experimental
+    return experimental
+
+
+def _cpu_settings():
+    import cpupin
+    return cpupin
+
+
 def start_settings(user_dir):
-    """(settings, ok, text): the settings file read once for a server start (experimental.read_settings: {} when absent or
-    unreadable), the one dict the ground grid, the Experimental switches, the Ground's source and the restart page's
-    start view are all applied from (tq259: a file saved between two reads gave a server env and a START_ENV of
-    different files). The dict is {} also when the reader cannot be loaded or raises (round 4, Codex r259c #3: None
-    let each helper read for itself, a newer file); ok is False then, only for the log line (start_server): the
-    restart page's START_ENV is of the same {} (what the server got; the cliff workers read it, not the file).
-    The server gets this same dict (cpupin.SNAPSHOT_ENV, start_server) and reads no file of its own (round 5, Codex
-    r259d #3); a dict too large for that variable is {} here too, so the start keeps one view. text is that
-    variable's value, the one serialization the dict was checked with: start_server publishes it as it is, never a
-    second serialization that could fail where this one did not (round 17, Codex r259w P3-4: the 2 m grid applied and
-    "{}" published, so Performance cores became Auto)."""
-    try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import experimental
-        import cpupin
-        d = experimental.read_settings(user_dir)
-        if not isinstance(d, dict):
-            return {}, False, "{}"
-        text, fits = cpupin.snapshot_text(d)
-        return (d, True, text) if fits else ({}, False, "{}")
-    except Exception:
-        return {}, False, "{}"
+    """One checked settings read per generation. Failed or oversized reads publish an empty dict and its text."""
+    return _publish_kernel().launch_start_settings(user_dir, _experiments, _cpu_settings)
 
 
 def ground_square_setting(user_dir, settings=None):
-    """The terrain block's square the player's settings page chose (cpupin.player_settings' ground_square: "2" for
-    the lighter ground of the Low and Medium presets), or None (1 m, the server's default). Read at every server start:
-    a change on the page holds from the next one (the block size is fixed for a server's run)."""
-    try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import cpupin
-        return cpupin.player_settings(user_dir, d=settings).get("ground_square")
-    except Exception:           # (an unreadable file: the default)
-        return None
+    """The ground grid selected for this start, or None for the default."""
+    return _publish_kernel().launch_ground_square(user_dir, settings, _cpu_settings)
 
 
 def experimental_env(user_dir, env, settings=None):
-    """The settings page's Experimental switches (server/experimental.py: the BNE_* build switches the player turned
-    on) into env, the server's environment, before it starts: its modules read them at import, in every process alike.
-    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); a default-on switch
-    (experimental.DEFAULT_ON) adds its on-values unless the file says off; one set by hand stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
-    try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import experimental
-        ids = experimental.apply(env, user_dir, d=settings)
-    except Exception as e:      # (an unreadable file: the defaults, the default-on switches too)
-        say(t("launcher.settings.experimentsDefault", detail=f"{type(e).__name__}: {e}"))
-        try:
-            import experimental
-            experimental.apply_defaults(env)
-            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
-        except Exception as e2:     # (experimental itself not importable: nothing can apply them)
-            say(t("launcher.settings.experimentsOff", detail=f"{type(e2).__name__}: {e2}"))
-            return []
-    if ids:
-        say("Experimental features on (the settings page): " + ", ".join(ids))
-    return ids
+    """Apply the settings page's Experimental switches before server import and return the effective ids."""
+    return _publish_kernel().launch_experiments(user_dir, env, settings, _experiments, say, t)
 
 
 def ground_source_env(user_dir, env, settings=None):
-    """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
-    the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
-    hand stays. Read at every server start."""
-    try:
-        import experimental         # (experimental_env put the server folder on the path)
-        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir) if settings is None else settings)
-    except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
-        off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
-        key = "launcher.settings.groundPhotosFallback" if off else "launcher.settings.groundGeneratedFallback"
-        say(t(key, detail=f"{type(e).__name__}: {e}"))
-        return
-    if env.get("BNE_GEN_GROUND"):
-        say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")
+    """Apply the Ground selection, preserving hand-set source overrides."""
+    return _publish_kernel().launch_ground_source(user_dir, env, settings, _experiments, _srvrestart, say, t)
 
 
 def _srvrestart():
@@ -780,28 +741,17 @@ def _srvrestart():
 
 
 def restart_env(user_dir, env, times=(), settings=None):
-    """The server's environment (its settings applied) marked as one this launcher starts again when it asks
-    (srvrestart.ENV: the settings page's "Restart world server"), with what was applied here (srvrestart.START_ENV:
-    the page shows the button when one differs from the player's settings; the ones set by hand in this launcher's own
-    environment are left out) and the restarts so far (times: the server refuses one this launcher would not honour)."""
-    try:
-        import experimental         # (experimental_env put the server folder on the path)
-        _srvrestart().supervisor_env(env, experimental.read_settings(user_dir) if settings is None else settings,
-                                     base_env=server_base_env(), times=times)   # (BNGE_SERVER_ENV's hand-set
-        # names too: one base for every decision, tq259 round 8, Codex r259j #6/#7)
-    except Exception as e:          # (no button then; the server runs as before)
-        clear_restart_marks(env)
-        say(f"(the restart button is off: {type(e).__name__}: {e})")
+    """Publish the restart button, startup values and budget from the settings this generation applied."""
+    return _publish_kernel().launch_restart_marks(user_dir, env, times, settings, _experiments, _srvrestart,
+                                                  server_base_env, clear_restart_marks, say)
 
 
 RESTART_MARKS = ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES")   # (srvrestart's)
 
 
 def clear_restart_marks(env):
-    """No restart marks in env (srvrestart.ENV, START_ENV, TIMES_ENV): a failed publication leaves none, inherited or
-    partial, so the server is plainly not restartable (tq259 round 7, design review r259g F1)."""
-    for k in RESTART_MARKS:
-        env.pop(k, None)
+    """Drop inherited and partial marks after failed restart publication."""
+    return _publish_kernel().launch_clear_marks(env, RESTART_MARKS)
 
 
 class RestartingServer:
@@ -912,57 +862,31 @@ PORT_FREE_S = 20.0      # s a restart waits for the old server's port to be free
 
 
 def restart_extra(own, first):
-    """A restarted server's options: the player's own (own) with the download cache folder as saved now (the settings
-    page's "Change...": "next start"), as a new start would take it; first (the first start's) when the player gave
-    --cache-dir themselves (in any form earthd's parse takes: "--cache-d X", "--cache=X"; a scan of the text missed
-    them, tq259 round 8 own pass), the options are refused, or the saved folder cannot be read."""
-    parsed = server_profile("", [str(x) for x in own])
-    if parsed.refused is not None or parsed.args.cache_dir is not None:
-        return first
-    try:
-        cache = cache_dir_arg(None)
-    except OSError:
-        return first
-    return (["--cache-dir", cache] if cache else []) + list(own)
+    """Refresh the saved cache for a restart unless the original argv selected its own or was refused."""
+    return _publish_kernel().launch_restart_extra(own, first, server_profile, cache_dir_arg)
 
 
 PREP_OFFLINE_ENV = "BNGEARTH_PREP_OFFLINE"   # (clifftextures.OFFLINE_ENV: the cliff preparation of an --offline server)
 
 
 def server_base_env():
-    """The world server's base environment: this process's, canonical (childenv), with the developer's BNGE_SERVER_ENV
-    items over it. start_server builds the child's env in this order (its own writes between); the installer's cliff
-    choice (install.freeze_cliff_choice) and the Telemetry line take this same base, so a BNE_CLIFFS or BNE_TELEMETRY
-    set in BNGE_SERVER_ENV is seen by every decision as by the child (tq259 round 8, Codex r259j #6)."""
-    server = os.path.join(ROOT, "server")
-    if server not in sys.path:
-        sys.path.insert(0, server)
+    """Use the same canonical overlay for the child, installer and telemetry decisions."""
+    kernel = _publish_kernel()
     import childenv
-    return childenv.overlay(childenv.canonical(os.environ), os.environ.get("BNGE_SERVER_ENV", ""))
+    return kernel.launch_base_env(childenv, os.environ)
 
 
 def install_env(user_dir, settings, served):
-    """The mod's texture plan's environment (install.install_mod): the server's base (server_base_env) with this
-    start's cliff choice frozen from settings, and PREP_OFFLINE_ENV when the server is started --offline (served:
-    earthd's parse of the final argv), so the 4K texture resolver fetches nothing then (tq259 round 8, Codex r259j #4c
-    #6)."""
+    """The frozen mod texture plan, with a preparation-only flag for offline servers."""
     import install
-    env = install.freeze_cliff_choice(user_dir, settings, env=server_base_env())
-    if served.args is not None and served.args.offline:
-        env = dict(env, **{PREP_OFFLINE_ENV: "1"})
-    return env
+    return _publish_kernel().launch_install_env(user_dir, settings, served, install.freeze_cliff_choice,
+                                                server_base_env, PREP_OFFLINE_ENV)
 
 
 def first_start(user_dir, served):
-    """The first server generation's one settings read and its one cliff freeze (tq259 round 16, Codex r259t P3-3):
-    ((settings, ok, text, the frozen CHOICES_ENV value or None), the mod's texture plan environment (install_env);
-    text: start_settings' one serialization of settings). The
-    first start_server takes this read and this choice for its preparation and its child, so the plan, the preparation
-    and the server cannot disagree when one of two freezes failed (read before install_mod: round 7, r259g F2)."""
+    """Use one read and one cliff choice for the mod installer, preparation and first server generation."""
     import cliffsettings
-    settings, ok, text = start_settings(served.profile)
-    env = install_env(user_dir, settings, served)
-    return (settings, ok, text, env.get(cliffsettings.CHOICES_ENV)), env
+    return _publish_kernel().launch_first_start(user_dir, served, start_settings, install_env, cliffsettings)
 
 
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
