@@ -78,6 +78,12 @@ TOWN_PAVERS, TOWN_SETT = len(MATERIALS), len(MATERIALS) + 1
 TOWN_MATERIALS = (*MATERIALS[:3], "eca_bld_bricks_dark", *MATERIALS[4:], "italy_sidewalk_tiles", "italy_cobblestone",
                   "road_crack", "m_dirty_ground", "repair1_west_coast_usa", "m_gm_concrete_plain",
                   "road_asphalt_2lane", "m_dirt_road")
+# India's painted kerbs (indiascenery.paint_kerbs: a walk record's "paint"): the curb strip in 0.5 m black and yellow
+# bands (tools/build_india_props.py, in_kerbs/), last in both palettes so no index above moves
+IN_KERB = "bne_in_kerb"
+TOWN_MATERIALS = (*TOWN_MATERIALS, IN_KERB)
+MATERIALS = (*MATERIALS, IN_KERB)
+IN_KERB_PERIOD_M = 1.0      # m of kerb per texture width (a yellow and a black band)
 TOWN_FOOTWAY = {"asphalt": TOWN_MATERIALS.index("road_asphalt_2lane"),
                 "light_asphalt": TOWN_MATERIALS.index("road_asphalt_2lane"),
                 "gravel": TOWN_MATERIALS.index("m_dirt_road")}
@@ -252,6 +258,16 @@ def _soft_parts(p):
     return centre, tips
 
 
+def _painted(drawn, curb_tris, metres, index):
+    """drawn (P, T, UV, M) with the triangles curb_tris (bool per triangle) in material index, their u along the curb
+    in IN_KERB_PERIOD_M (the native sweep's u is CURB_REPEAT_M a unit, the European palette's already metres)."""
+    P, T, UV, M = drawn
+    verts = np.unique(T[curb_tris])
+    UV = UV.copy()
+    UV[verts, 0] *= (1.0 if metres else CURB_REPEAT_M) / IN_KERB_PERIOD_M
+    return P, T, UV, np.where(curb_tris, index, M)
+
+
 def _tip_mesh(points, stations, direction, pr, strips, origin, slab=1):
     """The two meshes use the same end profile and heights."""
     k = len(points)
@@ -288,6 +304,7 @@ class Builder:
         self.ground = ground
         self.pieces = []            # (kind 0 run / 1 corner, points (k, 3), dirs (k, 2), outer (m, 3), ramps, w, h, caps,
         self._built = None          # slab, europe, mat, surface, taper); the Rust meshes once built (full, lean)
+        self.painted = []           # per piece: its kerb painted (India's, IN_KERB)
         self.areas = []
         self.materials = TOWN_MATERIALS if V2 else MATERIALS
         self.discs = []             # island plantings (add_disc)
@@ -314,7 +331,8 @@ class Builder:
         if "corner" in walk:
             c = walk["corner"]
             ramps = c.get("ramps", ()) if h > LOW_EDGE_HEIGHT else ()
-            self.add_corner(c["arc"], c["inward"], c["outer"], ramps=ramps, mat=town_mat if town_mat != 1 else 0, **style)
+            self.add_corner(c["arc"], c["inward"], c["outer"], ramps=ramps, mat=town_mat if town_mat != 1 else 0,
+                            paint=bool(walk.get("paint")), **style)
             if V2:
                 otoe = c.get("otoe")
                 if otoe is not None and style["europe"] and len(otoe) == 3 and len(c["outer"]) == 3:
@@ -326,7 +344,8 @@ class Builder:
         slab = BRICK if town_mat != 1 or (walk.get("brick") and style["surface"] is None and "town_mat" not in walk) else 1
         ramps = walk.get("ramps", ()) if h > LOW_EDGE_HEIGHT else ()
         self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=style["europe"],
-                     mat=int(walk.get("mat", 0)) or (town_mat if town_mat != 1 else 0), **style)
+                     mat=int(walk.get("mat", 0)) or (town_mat if town_mat != 1 else 0), paint=bool(walk.get("paint")),
+                     **style)
         if V2 and len(curb) >= 2:
             k = len(curb)
             roll = walk.get("roll", 0.0)
@@ -344,20 +363,21 @@ class Builder:
             self._built = None
 
     def add_run(self, curb, toward_out, w, h=CURB_H, caps=(True, True), ramps=(), slab=1, europe=False, mat=0,
-                surface=None, taper=False):
+                surface=None, taper=False, paint=False):
         """One sidewalk run: curb (k, 3) the curb line (z = the road there), toward_out (k, 2) unit
         vectors from the curb outwards (scaled by the miter), w its width; caps: end caps at the
         (start, end) (not where the run goes on in the next tile or meets a corner piece); ramps:
-        curb ramps [(s0, s1)] in arc length along the curb."""
+        curb ramps [(s0, s1)] in arc length along the curb; paint: its curb strip in IN_KERB."""
         curb = np.asarray(curb, np.float64)
         if len(curb) < 2:
             return
         self.pieces.append((0, curb[:, :3], np.asarray(toward_out, np.float64)[:, :2], None, list(ramps), float(w),
                             float(h), (bool(caps[0]), bool(caps[1])), int(slab), bool(europe), int(mat), surface,
                             bool(taper)))
+        self.painted.append(bool(paint))
         self._built = None
 
-    def add_corner(self, arc, inward, outer, h=CURB_H, ramps=(), europe=False, surface=None, mat=0):
+    def add_corner(self, arc, inward, outer, h=CURB_H, ramps=(), europe=False, surface=None, mat=0, paint=False):
         """A corner piece: the curb along the polyline arc (k, 3) (a curb return, with the straight
         runs and tapers of curb extensions; inward: unit vectors toward the sidewalk), the slab from
         the curb top to the outer corner points [(x, y, z) ...] (from the second sidewalk's end round
@@ -371,6 +391,7 @@ class Builder:
         self.pieces.append((1, np.asarray(arc, np.float64)[:, :3], np.asarray(inward, np.float64)[:, :2],
                             outer, list(ramps), 2.5, float(h), (False, False),
                             BRICK if mat else 1, bool(europe), mat, surface, False))
+        self.painted.append(bool(paint))
         self._built = None
 
     def add_disc(self, ring, apex, mat, h, dome):
@@ -492,11 +513,12 @@ class Builder:
         if self._built is None:
             # Keep contiguous batches to preserve the order of the mesh pieces.
             from itertools import groupby
-            batches = [(style, list(ps)) for style, ps in groupby(self.pieces, key=lambda p: p[9:12])]
+            batches = [(style, [p for p, _ in ps]) for style, ps in
+                       groupby(zip(self.pieces, self.painted), key=lambda pp: (*pp[0][9:12], pp[1]))]
             if not batches:
-                batches = [((False, 0, None), [])]
+                batches = [((False, 0, None, False), [])]
             full, lean = [], []
-            for (european, mat, surface), ps in batches:
+            for (european, mat, surface, paint), ps in batches:
                 pieces, tips = [], []
                 for p in ps:
                     middle, ends = _soft_parts(p)
@@ -505,6 +527,7 @@ class Builder:
                 drawn, collision = self._native2(pieces) if V2 else self._native(pieces)
                 if tips:
                     drawn, collision = self._with_tips(drawn, collision, tips)
+                curb_tris = drawn[3] == 0 if paint else None       # (the curb strip, before the palettes below)
                 if european and not V2:
                     P, T, UV, M = drawn
                     UV = UV.copy()
@@ -526,6 +549,8 @@ class Builder:
                         slab = np.setdiff1d(np.unique(T[M == BRICK]), np.unique(T[M != BRICK]))
                         UV[slab] = P[slab, :2] / PLANT_REPEAT_M[PLANTINGS.index(mat)]
                     drawn = P, T, UV, np.where(M == BRICK, mat, M)
+                if paint:
+                    drawn = _painted(drawn, curb_tris, european and not V2, self.materials.index(IN_KERB))
                 full.append(drawn)
                 lean.append(collision)       # palette never changes collision geometry/materials
             disc = self._disc_mesh()

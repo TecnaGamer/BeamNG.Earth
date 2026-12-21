@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+
+- India: compound walls around houses (`server/indiascenery.py`, on by default; `BNE_IN_SCENERY=off` restores the stock scenery). A house in India gets its plot walled: the map has no plot boundaries, so the plot is estimated from the house and its neighbours (the front line along the street, from halfway to the neighbour on each side; side walls back to the house's rear, one between two plots; a house standing more than 9 m behind its street line, in an open yard or lot, gets none; no panel stands in a junction's mouth (a bend where two map ways meet is no junction) or more than 10 m from its house, and no single-panel stub is left), a 1.7-1.9 m plastered, ochre or exposed-brick masonry wall on a plinth with piers and a coping, or a steel grill over a dwarf wall, with a 3 m gate at the house's door, where the stock pass drew a low US wooden yard fence or nothing. A row of plots reads as one street wall broken by gates. Mapped walls and fences (OpenStreetMap `barrier=wall` / `fence`), which were dropped in India, are drawn with the same panels; hedges, retaining and noise walls and walls over 2.6 m keep the stock rules. Roadside furniture follows: the guessed and mapped utility poles are concrete (the European kit's recessed concrete pole, as India's PSC poles), street lights the galvanised steel tube or concrete post (`citylamps`, 20 % concrete) and the stop sign the Vienna octagon, whatever `--regional-poles` says, since India is not in the European set. Rural National and State Highways (the road's class standing for its ref: trunk and motorway National, primary State) get a kilometre stone every kilometre on the left verge, white with a yellow or green rounded top; the kerbs of medians, junction corners, roundabouts and traffic islands are painted in 0.5 m black and yellow bands (the footways' kerbs stay plain); and mapped bus stops get a Yatri Pratikshalaya RCC shelter (an open-fronted slab roof on steel posts with a bench; a CC BY model listed in `CREDITS.md`) instead of the stock glass or regional one. Border roads and tiles without the country-border data keep the stock scenery. Seen in game at Shahjahanpur (walls, poles, street lights, the stop sign, kilometre stones) and Mysuru (the bus shelter, painted medians).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

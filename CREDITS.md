@@ -296,6 +296,20 @@ weather). The pause-menu integration follows the pattern of the TAA Standalone m
 - Expanded DejaVu Sans Bold atlas (Latin/Greek/Cyrillic/Armenian/Georgian): retains
   `tools/fonts/DejaVu-LICENSE.txt`; white glyph atlas also used for ARRÊT and DUR.
 
+## India's roadside scenery (bundled)
+
+- Compound-wall panels: original procedural meshes (`tools/build_india_walls.py`, `server/indiascenery.py`),
+  textured with the French houses' procedural masonry (`tools/build_french_houses.py`). Dimensions follow the common
+  PWD / CPWD boundary-wall practice (a 230 mm brick wall on a 300 mm plinth, piers, 1.8 m); nothing redistributed.
+- Kilometre stones: original meshes modelled and their paint baked in Blender (`tools/blender_india_props.py`,
+  `tools/build_india_props.py`); the stone follows IRC:8 (a 1 m stone with a semicircular top, yellow for National
+  and green for State Highways); nothing redistributed. The black-and-yellow kerb: an original generated texture
+  (the same tools), the bands IRC practice for medians and junctions.
+- The bus shelter (`in_shelters/bne_in_busshelter.dae`, `shelter.color.webp`): "indian_ Yatri Pratikshalaya 3D Model"
+  by Mohit_3dWorld (kinggop134), https://sketchfab.com/3d-models/indian--yatri-pratikshalaya-3d-model-2075e96d84a0409fbb20a0eb23e2fffd,
+  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), changed: scaled to 3 m, turned, its base colour map
+  resampled to 1024 px, the other maps left out (`in_shelters/SHELTER.NOTICE.md`).
+
 ## State welcome and recreation boards (wyo-backroads, PRs #1117 / #1118)
 
 - State welcome faces: photographs from Wikimedia Commons (CC0, CC BY and CC BY-SA, one author per state), cropped,

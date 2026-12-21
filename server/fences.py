@@ -274,6 +274,9 @@ def _french_panel_row(style, centre, direction, length):
         # The stock East Coast shrub has a broad crown. Use its height for a planted row and
         # overlap the foliage, so a mapped hedge reads continuously along bends and slopes.
         return G_HEDGE, *centre, _yaw(*direction), 1.8 + .18 * dmath.sin(float(centre.sum()) * .7), 0.
+    if style.startswith("in_wall_"):          # (India's compound walls, indiascenery)
+        import indiascenery
+        return style, *centre, _yaw(*direction), indiascenery.WALLS[style[8:]] * length / PANEL_M, 0.
     return ("fr_fence_" + style, *centre, _yaw(*direction),
             FR_HEIGHTS[style] * length / PANEL_M, 0.)
 
@@ -406,14 +409,18 @@ def _street_front(ring, streets, door):
 
 
 def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, green, drives, z_at, photo, *,
-                  residential=(), public=(), driveways=(), bands=None):
-    """Supplement mapped French boundaries at suitable residential setbacks."""
+                  residential=(), public=(), driveways=(), bands=None, country="FR"):
+    """Supplement mapped French boundaries at suitable residential setbacks; country "IN": India's compound walls
+    on the estimated plots instead (indian_rows)."""
     import furniture
     import roads
     import streetfront
     from francehouses import HOUSE_CLASSES
     from house_regions import profile
 
+    if country == "IN":
+        return indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, drives, z_at, public=public,
+                           driveways=driveways, bands=bands)
     streets = _street_segments(carriageways)
     if not houses or not len(streets[0]):
         return []
@@ -520,16 +527,308 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
     return _forest_rows(pending, z_at(x, y))
 
 
+def _gap_to_ring(pts, ring):
+    """Distance of each point of pts (n, 2) to the closed ring's edges."""
+    a = np.asarray(ring, np.float64)[:, :2]
+    d = np.roll(a, -1, 0) - a
+    l2 = np.maximum(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1]), 1e-12)
+    rel = pts[:, None, :] - a[None]
+    t = np.clip((rel[..., 0] * d[None, :, 0] + rel[..., 1] * d[None, :, 1]) / l2, 0., 1.)
+    return dnp.hypot(rel[..., 0] - t * d[None, :, 0], rel[..., 1] - t * d[None, :, 1]).min(axis=1)
 
-def french_rows(frame, infra_fn, box, elev, carriageways=()):
+
+def _continuations(road_bands, tol=.5):
+    """The index pairs {i, j} of road_bands whose centre lines meet end to end (an end of each within tol of the other's)
+    with no third road at that point: a plain continuation (a degree-2 node, the same road in two ways), not a junction."""
+    lines = [np.asarray(line, np.float64)[:, :2] for line, _ in road_bands]
+    lo = np.array([line.min(axis=0) if len(line) else (np.inf, np.inf) for line in lines]).reshape(-1, 2) - tol
+    hi = np.array([line.max(axis=0) if len(line) else (-np.inf, -np.inf) for line in lines]).reshape(-1, 2) + tol
+    pairs = set()
+
+    def touching(p, skip):
+        """The roads (apart from skip) whose centre line passes within tol of p."""
+        out = []
+        for k in np.nonzero((lo <= p).all(axis=1) & (hi >= p).all(axis=1))[0]:
+            k = int(k)
+            line = lines[k]
+            if k in skip or len(line) < 2:
+                continue
+            a, d = line[:-1], line[1:] - line[:-1]
+            l2 = np.maximum(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1]), 1e-12)
+            rel = p - a
+            t = np.clip((rel[:, 0] * d[:, 0] + rel[:, 1] * d[:, 1]) / l2, 0., 1.)
+            if float(dnp.hypot(rel[:, 0] - t * d[:, 0], rel[:, 1] - t * d[:, 1]).min()) <= tol:
+                out.append(k)
+        return out
+
+    for i, line in enumerate(lines):
+        if len(line) < 2:
+            continue
+        for end in (line[0], line[-1]):
+            at = touching(end, {i})
+            if len(at) != 1:
+                continue                                # (no road here, or a third: a junction)
+            other = lines[at[0]]
+            if min(float(dnp.hypot(*(other[0] - end))), float(dnp.hypot(*(other[-1] - end)))) <= tol:
+                pairs.add((min(i, at[0]), max(i, at[0])))
+    return pairs
+
+
+class _MouthIndex:
+    """_in_mouth over road_bands, built once: each road's box (grown by its half width and reach) so a call looks only
+    at the roads near its points, and the plain continuations it does not count as junctions."""
+
+    def __init__(self, road_bands, reach, spread_deg):
+        self.bands, self.reach, self.spread = list(road_bands), reach, spread_deg
+        lines = [np.asarray(line, np.float64)[:, :2] for line, _ in self.bands]
+        grow = np.array([half + reach for _, half in self.bands]).reshape(-1, 1)
+        self.lo = np.array([ln.min(axis=0) if len(ln) else (np.inf, np.inf) for ln in lines]).reshape(-1, 2) - grow
+        self.hi = np.array([ln.max(axis=0) if len(ln) else (-np.inf, -np.inf) for ln in lines]).reshape(-1, 2) + grow
+        self.skip = _continuations(self.bands)
+
+    def __call__(self, pts):
+        pts = np.asarray(pts, np.float64)
+        near = np.nonzero((self.lo <= pts.max(axis=0)).all(axis=1) & (self.hi >= pts.min(axis=0)).all(axis=1))[0]
+        if len(near) < 2:
+            return np.zeros(len(pts), bool)
+        ids = [int(k) for k in near]
+        return _in_mouth(pts, [self.bands[k] for k in ids], self.reach, self.spread, ids, self.skip)
+
+
+def _in_mouth(pts, road_bands, reach, spread_deg, ids=None, skip=()):
+    """Bool per point of pts (n, 2): within reach of the carriageway edges of two or more roads whose directions there
+    differ by more than spread_deg (a corner or a bell-mouth; road_bands [(centre line (k, 2), half width)]). Roads
+    ids[i], ids[j] that are a plain continuation of each other (skip holds the index pairs) are one road, not a mouth."""
+    n = len(pts)
+    near, heads, kept = [], [], []
+    for r, (line, half) in enumerate(road_bands):
+        line = np.asarray(line, np.float64)[:, :2]
+        if len(line) < 2:
+            continue
+        a, d = line[:-1], line[1:] - line[:-1]
+        l2 = np.maximum(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1]), 1e-12)
+        rel = pts[:, None, :] - a[None]
+        t = np.clip((rel[..., 0] * d[None, :, 0] + rel[..., 1] * d[None, :, 1]) / l2, 0., 1.)
+        gap = dnp.hypot(rel[..., 0] - t * d[None, :, 0], rel[..., 1] - t * d[None, :, 1])
+        best = np.argmin(gap, axis=1)
+        kept.append(ids[r] if ids is not None else r)
+        near.append(gap[np.arange(n), best] - half <= reach)
+        heads.append(np.degrees(dnp.arctan2(d[best, 1], d[best, 0])) % 180.)
+    out = np.zeros(n, bool)
+    for i in range(len(near)):
+        for j in range(i):
+            if (min(kept[i], kept[j]), max(kept[i], kept[j])) in skip:
+                continue
+            diff = np.abs(heads[i] - heads[j])
+            out |= near[i] & near[j] & (np.minimum(diff, 180. - diff) > spread_deg)
+    return out
+
+
+def _tell_house_of_wall(st, ring, edge, c0, tangent, out):
+    """An India house with a front yard (st: its in_house dict, from indiahouses) learns of the compound wall in front
+    of it: st["walled"] is set (no gate pillars of its own) and st["yard"], the lawn's depth from the front wall
+    (ring[edge]) along its outward normal, is cut back to the wall's inner face (WALL_HALF_M and YARD_GAP_M past the
+    line through c0 along tangent; out points from the street to the house). The lawn is as wide as the front wall, so
+    the nearer of its ends decides; under YARD_MIN_M the yard is dropped. The yard's trees (st["trees"], prop rows) with
+    less than YARD_TREE_M behind that face go to st["trees_out"] (streetfront.india_walls takes them out of the props: a
+    wide footway sets the wall behind them). A yard on another wall (st["front"]) lies in front of no panel of this line and is left alone."""
+    import indiascenery
+    from buildings import _area2
+
+    if not (st.get("yard") or st.get("trees")) or st.get("front", edge) != edge:
+        return
+    a, b = ring[edge], ring[(edge + 1) % len(ring)]
+    along = (b - a) / max(float(dnp.norm(b - a)), 1e-9)
+    normal = np.array([along[1], -along[0]]) * (1 if _area2(ring) > 0 else -1)    # (outward, to the street)
+    across = np.array([-tangent[1], tangent[0]])                                  # (the wall line's normal, to the house)
+    if float(dnp.matmul(across, out)) < 0:
+        across = -across
+    cos = -float(dnp.matmul(across, normal))
+    if cos < .3:
+        return
+    inner = indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
+    reach = min((float(dnp.matmul(p - c0, across)) - inner) / cos for p in (a, b))
+    st["walled"] = True
+    gone = tuple(r for r in st.get("trees") or () if float(dnp.matmul(np.array([float(r[1]), float(r[2])]) - c0, across))
+                 < inner + indiascenery.YARD_TREE_M)
+    if gone:
+        st["trees_out"] = gone
+    if "yard" in st:
+        st["yard"] = min(st["yard"], reach)
+        if st["yard"] < indiascenery.YARD_MIN_M:
+            del st["yard"]
+
+
+def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, drives, z_at, *, public=(), driveways=(),
+                bands=None):
+    """India's compound walls (indiascenery) on each house's estimated plot: the map has house outlines and hardly
+    ever plot boundaries, so the plot is taken from the house and its neighbours. Its front line runs along the street
+    (FRONT_SETBACK_M behind the kerb or the footway: a drain and a parked scooter) from halfway to the neighbour on
+    each side (SIDE_MAX_M past the house at most, when none stands there), with the gate (GATE_HALF_M each side) at
+    the door's line; side walls run from the front line's ends back to the house's rear, the one between two plots
+    drawn once (by the plot on its right, so a row of plots reads as one street wall broken by gates). A piece
+    shorter than a panel is left out, and so is a plot whose front would be shorter than MIN_FRONT_M, a wall across a
+    carriageway, footway, drive, building or mapped barrier, and a house with another building between it and the
+    street. One of PLOT_SKIP in a hundred plots stays open. rows (Forest items) as inferred_rows'."""
+    import furniture
+    import indiascenery
+    import roads
+    import streetfront
+
+    streets = _street_segments(carriageways)
+    if not houses or not len(streets[0]):
+        return []
+    road_bands = [(road[:, :2], spec.width / 2) for _, spec, road, _ in carriageways]
+    mouth = _MouthIndex(road_bands, indiascenery.MOUTH_REACH_M, indiascenery.MOUTH_SPREAD_DEG) if road_bands else None
+    road_blocks = roads._blocker_segments([(line, half + .30) for line, half in road_bands])
+    access = [(road[:, :2], spec.width / 2 + .3) for _, spec, road, _ in carriageways if spec.cls == "service"]
+    access.extend((np.asarray(d["n"])[:, :2], d["w"] / 2 + .3) for d in drives)
+    access.extend((road[:, :2], spec.width / 2 + .3) for _, spec, road in driveways)
+    access_blocks = roads._blocker_segments(access)
+    footways = [(np.asarray(w["pts"]), w["w"] / 2) for w in walks if "pts" in w]
+    foot_blocks = roads._blocker_segments([(p[:, :2], hw + .15) for p, hw in footways])
+    walk_edges, corners = [], []
+    for walk in walks:
+        if "pts" in walk or "corner" in walk:
+            curb, back = streetfront._walk_outline(walk)
+            walk_edges.extend(line for line in (curb, back) if len(line) >= 2)
+            if "corner" in walk:
+                corners.append(np.concatenate([curb, back[::-1]]))
+    walk_walls = streetfront._walls([], walk_edges)
+    blocked_ground = [*paved, *public]
+    exclusion = streetfront._walls(blocked_ground, barriers)
+    building_walls = streetfront._walls(rings)
+    corner_walls = streetfront._walls(corners)
+    # every building's vertices, for the neighbours that bound a plot
+    verts = [np.asarray(r, np.float64)[:, :2] for r in rings if len(r) >= 3]
+    V = np.concatenate(verts) if verts else np.empty((0, 2))
+    first = np.cumsum([0] + [len(v) for v in verts[:-1]]) if verts else np.empty(0, np.int64)
+    gate_half, panel = indiascenery.GATE_HALF_M, PANEL_M
+
+    def clear(a, b):
+        d = b - a
+        n = np.array([-d[1], d[0]]) / max(float(dnp.norm(d)), 1e-9) * .36
+        strip = np.array([a - n, b - n, b + n, a + n])[None]
+        return not (streetfront._road_overlap(strip, road_blocks)[0] or streetfront._road_overlap(strip, foot_blocks)[0]
+                    or streetfront._road_overlap(strip, access_blocks)[0]
+                    or streetfront._green_overlap(strip, rings, building_walls)[0]
+                    or streetfront._green_overlap(strip, blocked_ground, exclusion, barriers)[0]
+                    or corners and streetfront._green_overlap(strip, corners, corner_walls)[0])
+
+    pending = []
+    for spec, ring in houses:
+        seed = spec.seed
+        if furniture._h01("fr-yard-fence", seed) >= 1. - indiascenery.PLOT_SKIP:
+            continue
+        door = getattr(spec, "door", None)
+        front = _street_front(ring, streets, door)
+        if front is None:
+            continue
+        edge, mid, along, width, q, out, tangent, half, setback, local = front
+        ring = np.asarray(ring, np.float64)[:, :2]
+        offset = half + indiascenery.FRONT_SETBACK_M
+        curb = q + (half - .15) * out
+        walk = walk_walls.ray(curb, out, min(4., setback))
+        if walk is not None:
+            second = walk_walls.ray(curb + (walk + .04) * out, out, min(4.9, setback - walk + .1))
+            edge_of_walk = walk if second is None else walk + .04 + second
+            offset = max(offset, half - .15 + edge_of_walk + .53)
+        depth = setback + half - offset                 # the front line to the house's face
+        if not .6 <= depth <= indiascenery.FRONT_DEPTH_MAX_M:
+            continue
+        c0 = q + offset * out
+        if building_walls.ray(c0, out, depth - .45) is not None:
+            continue                                    # (another building between the street and the house)
+        # the plot's frame: s along the street, d from the front line into the plot
+        rel = ring - c0
+        hs, hd = dnp.matmul(rel, tangent), dnp.matmul(rel, out)
+        hmin, hmax, hback = float(hs.min()), float(hs.max()), float(hd.max())
+        lo, hi = hmin - indiascenery.SIDE_MAX_M, hmax + indiascenery.SIDE_MAX_M
+        shared_right = False
+        if len(V):
+            rv = V - c0
+            s, d = dnp.matmul(rv, tangent), dnp.matmul(rv, out)
+            smin, smax = np.minimum.reduceat(s, first), np.maximum.reduceat(s, first)
+            dmin, dmax = np.minimum.reduceat(d, first), np.maximum.reduceat(d, first)
+            own = (smin >= hmin - 1e-6) & (smax <= hmax + 1e-6) & (dmin >= -.5) & (dmax <= hback + 1e-6)
+            row = ~own & (dmax > -.5) & (dmin < hback + 6.)
+            right, left = row & (smin > hmax - .3), row & (smax < hmin + .3)
+            if right.any():
+                hi, shared_right = min(hi, (hmax + float(smin[right].min())) / 2), True
+            if left.any():
+                lo = max(lo, (hmin + float(smax[left].max())) / 2)
+        lo, hi = min(lo, hmin - .6), max(hi, hmax + .6)
+        if hi - lo < indiascenery.MIN_FRONT_M:
+            continue
+        style = "in_wall_" + indiascenery.panel("wall", {}, seed)
+        a = ring[edge]
+        if door is not None and door[0] == edge:
+            entry = float(dnp.matmul(a + door[1] * along - c0, tangent))
+        else:
+            entry = (hmin + hmax) / 2 + (hmax - hmin) * (.3 if furniture._h01("in-plot-entry", seed) < .5 else -.3)
+        e0, e1 = lo + gate_half + panel, hi - gate_half - panel
+        entry = (lo + hi) / 2 if e0 > e1 else min(max(entry, e0), e1)
+        pieces = [(c0 + s0 * tangent, c0 + s1 * tangent)
+                  for s0, s1 in ((lo, entry - gate_half), (entry + gate_half, hi)) if s1 - s0 >= panel]
+        n_front = len(pieces)
+        side_depth = min(hback + .6, indiascenery.PLOT_DEPTH_MAX_M)
+        for s, room, draw in ((lo, hmin - lo, True), (hi, hi - hmax, not shared_right)):
+            if not draw or room < .8:
+                continue
+            start = c0 + s * tangent
+            reach = building_walls.ray(start, out, side_depth)
+            length = side_depth if reach is None else reach - .4
+            if length >= panel:
+                pieces.append((start, start + length * out))
+        if bands and any(bands.intersects([a_, b_], 1.0) for a_, b_ in pieces):
+            continue
+        # (panel by panel: a drive or a footway crossing the line opens just its panels; the panels in a junction's mouth
+        # and the front line's far from their own house go; a run of fewer than MIN_RUN_PANELS left of a cut piece goes)
+        on_front = False
+        for k_, (a_, b_) in enumerate(pieces):
+            allp = list(_panels(np.array([a_, b_])))
+            ok = np.array([clear(p - d * m / 2, p + d * m / 2) for p, d, m in allp], bool)
+            if ok.any():
+                mids = np.array([c[0] for c in allp])
+                if k_ < n_front:
+                    ok &= _gap_to_ring(mids, ring) <= indiascenery.ORPHAN_GAP_M
+                if mouth is not None:           # (a side wall in a corner plot reaches the mouth too)
+                    ok &= ~mouth(mids)
+            at = 0
+            while at < len(allp):
+                if not ok[at]:
+                    at += 1
+                    continue
+                end = at
+                while end < len(allp) and ok[end]:
+                    end += 1
+                if end - at >= indiascenery.MIN_RUN_PANELS or end - at == len(allp):
+                    pending.extend(_french_panel_row(style, p, d, m) for p, d, m in allp[at:end])
+                    on_front = on_front or k_ < n_front
+                at = end
+        st = getattr(spec, "in_house", None)
+        if on_front and isinstance(st, dict):      # (a house whose front wall has none keeps its own gate pillars)
+            _tell_house_of_wall(st, ring, edge, c0, tangent, out)
+    if not pending:
+        return []
+    x, y = np.array([(r[1], r[2]) for r in pending]).T
+    return _forest_rows(pending, z_at(x, y))
+
+
+def french_rows(frame, infra_fn, box, elev, carriageways=(), country="FR"):
     """(rows, fids) of PR #505's French mapped boundaries in box: fences (chain-link ones too), garden walls and hedges
     as regional panels / the stock shrub (french_panel), clear of the carriageways and of mapped gates; fids: the
     features drawn so (rows() leaves them out). Noise walls, the stone walls stone_walls draws and anything on a bridge
-    (its tags or Overture's level) are left to the other passes."""
+    (its tags or Overture's level) are left to the other passes. country "IN": the same for India's mapped compound
+    walls and fences (indiascenery.panel; hedges stay with the stock pass)."""
     if infra_fn is None:
         return [], set()
     import geotiles
     from house_regions import profile
+
+    india = country == "IN"
+    if india:
+        import indiascenery
     x0, y0, x1, y1 = map(float, box)
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
     try:
@@ -573,15 +872,19 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
                 lv = 0.0
             if lv > 0:
                 continue
-            la_, lo_, _ = frame.enu_to_geodetic(*boxes[i].reshape(2, 2).mean(axis=0), 0.)
-            region = profile(float(la_), float(lo_))
-            if region is None:
-                continue
-            style = french_panel(cls, tags, region, fid)
+            if india:
+                style = indiascenery.panel(cls, tags, fid)
+                style = None if style is None else "in_wall_" + style
+            else:
+                la_, lo_, _ = frame.enu_to_geodetic(*boxes[i].reshape(2, 2).mean(axis=0), 0.)
+                region = profile(float(la_), float(lo_))
+                if region is None:
+                    continue
+                style = french_panel(cls, tags, region, fid)
             heights = feats.attrs.get("height")
             if style is not None and style != "hedge" and heights is not None and heights[i] is not None:
                 try:
-                    if float(heights[i]) > 2.3:
+                    if float(heights[i]) > (indiascenery.MAX_MAPPED_H if india else 2.3):
                         style = None
                 except (TypeError, ValueError):
                     pass
@@ -629,7 +932,7 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
     return _forest_rows(pending, z), taken
 
 
-def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriageways=None):
+def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriageways=None, indian=False):
     """Forest rows [group, x, y, z, yaw, scale, height, rank] of the chain-link fences and noise walls whose
     centre is inside box (x0, y0, x1, y1). decks ([{"n": (k, 3) XYZ, "w": road width}], as guardrails.forest_rows
     takes them): a wall or fence on a bridge stands on its deck, not on the ground under it (GitHub #775: a noise
@@ -650,7 +953,8 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         return []
     if carriageways is not None and not roads:      # (PR #505's name for the same roads_out rows)
         roads = carriageways
-    fr_rows, fr_taken = french_rows(frame, infra_fn, box, elev, roads) if french else ([], set())
+    fr_rows, fr_taken = (french_rows(frame, infra_fn, box, elev, roads, country="IN" if indian else "FR")
+                         if french or indian else ([], set()))      # (indian: India's compound walls, indiascenery)
     x0, y0, x1, y1 = map(float, box)
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
     try:

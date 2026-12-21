@@ -1,0 +1,105 @@
+{
+  "bne_in_wall_mat_cream": {
+    "name": "bne_in_wall_mat_cream",
+    "mapTo": "bne_in_wall_mat_cream",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.93,
+          0.89,
+          0.78,
+          1.0
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "6604e2cb-ed1b-5ba6-a6ac-f3ee81ef3436"
+  },
+  "bne_in_wall_mat_ochre": {
+    "name": "bne_in_wall_mat_ochre",
+    "mapTo": "bne_in_wall_mat_ochre",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.84,
+          0.64,
+          0.38,
+          1.0
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "ff8b5fc0-b0fe-5291-9a7b-8a89987b65bd"
+  },
+  "bne_in_wall_mat_grey": {
+    "name": "bne_in_wall_mat_grey",
+    "mapTo": "bne_in_wall_mat_grey",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.64,
+          0.64,
+          0.6,
+          1.0
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+      }
+    ],
+    "persistentId": "bcf09121-13a1-5e3b-b877-25c6d019e179"
+  },
+  "bne_in_wall_mat_brick": {
+    "name": "bne_in_wall_mat_brick",
+    "mapTo": "bne_in_wall_mat_brick",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.74,
+          0.42,
+          0.31,
+          1.0
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0.0,
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/brick.color.dds",
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/brick.normal.dds"
+      }
+    ],
+    "persistentId": "57960ace-d972-5f89-9ea2-19023f38aceb"
+  },
+  "bne_in_wall_mat_steel": {
+    "name": "bne_in_wall_mat_steel",
+    "mapTo": "bne_in_wall_mat_steel",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.16,
+          0.17,
+          0.18,
+          1.0
+        ],
+        "roughnessFactor": 0.62,
+        "metallicFactor": 0.45
+      }
+    ],
+    "persistentId": "7ff049af-ead4-526c-9222-b0c6ced85501"
+  }
+}

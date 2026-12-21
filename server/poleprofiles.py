@@ -122,14 +122,31 @@ def geographic_profile(mode):
     return (countrybounds.ALGORITHM, mode, fingerprint)
 
 
+IN_POLE = RECESSED      # India's PSC (pre-stressed concrete) pole: the recessed concrete one, the same wires (indiascenery)
+
+
+def _india(at, frame):
+    """at (a selector's fid, x, y, z -> style) with India's pole at the points in India (indiascenery, on whatever the
+    regional-poles mode; None frame: as it is)."""
+    import indiascenery
+    india = indiascenery.at_frame(frame)
+    if not indiascenery.ON or frame is None:
+        return at
+
+    def wrapped(fid, x, y, z):
+        return IN_POLE if india(x, y, z) else at(fid, x, y, z)
+    return wrapped
+
+
 def selector(profile, frame):
     """Resolve a pole's country at its actual position in the tile's ENU frame.
 
     Legacy profile strings remain usable by small, geographic-independent tests.
-    The server only supplies geographic_profile tokens for enabled CLI modes.
+    The server only supplies geographic_profile tokens for enabled CLI modes. India's pole at the points in India
+    whatever the profile (indiascenery).
     """
     if not isinstance(profile, (tuple, list)):
-        return lambda fid, x, y, z: choose(profile, fid)
+        return _india(lambda fid, x, y, z: choose(profile, fid), frame)
     import countrybounds
     if len(profile) != 3 or tuple(profile) != geographic_profile(profile[1]):
         raise ValueError("Unknown regional pole/country data profile")
@@ -141,7 +158,7 @@ def selector(profile, frame):
     def at(fid, x, y, z):
         lat, lon, _ = frame.enu_to_geodetic(x, y, z)
         return choose(profile_for(index.at(float(lat), float(lon)), mode), fid)
-    return at
+    return _india(at, frame)
 
 
 def kit_enabled(profile):
@@ -151,13 +168,17 @@ def kit_enabled(profile):
 def lamp_country_selector(profile, frame):
     """x, y, z -> the ISO country code where the country's own street lamp posts stand (the "poles" and "europe" modes:
     Europe and its neighbours), else None (the stock post): citylamps.localize's gate."""
+    import indiascenery
+    india = indiascenery.at_frame(frame)           # ("IN" at the points in India whatever the mode, indiascenery)
     if not (isinstance(profile, (tuple, list)) and len(profile) == 3 and profile[1] in ("poles", "europe")):
-        return lambda x, y, z: None
+        return lambda x, y, z: "IN" if india(x, y, z) else None
     selector(profile, frame)
     import countrybounds
     index = countrybounds.bundled()
 
     def at(x, y, z):
+        if india(x, y, z):
+            return "IN"
         lat, lon, _ = frame.enu_to_geodetic(x, y, z)
         country = index.at(float(lat), float(lon))
         return country if country in EUROPE_COUNTRIES else None
