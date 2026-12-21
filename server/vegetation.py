@@ -42,11 +42,12 @@ import dnp
 import mapcells
 import pacer
 import revisit
+import nzfarm
 import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 37          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -65,7 +66,8 @@ VERSION = 36          #(the cached cells hold their groups: 14 for the regional 
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
-                      # predominantly deciduous woods)
+                      # predominantly deciduous woods;
+                      # 37: New Zealand's shelter belts from LINZ, nzfarm.belt_items)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -783,6 +785,7 @@ class Vegetation:
         push = np.zeros((3,) + h.shape, np.float32)
         push[2] = np.inf
         deck = np.zeros(h.shape, bool)      # bridge decks (+ DECK_CLEAR_M): no tree on, beside or moved off one
+        in_nz = _in_box((cd.bounds[1] + cd.bounds[3]) / 2, (cd.bounds[0] + cd.bounds[2]) / 2, NZ_BOX)
         lon0_, lat0_, lon1_, lat1_ = cd.bounds
         near_water = np.zeros(h.shape, bool) if _in_box((lat0_ + lat1_) / 2, (lon0_ + lon1_) / 2, RIPARIAN_BOX) \
             else None                       # (within RIPARIAN_M of a river, lake or shore: riverside poplars)
@@ -972,6 +975,11 @@ class Vegetation:
         rows = vineyard_items(lu, chm, blocked, bounds, self._heights if self.dem is not None else None)
         bales = bale_items(lu, chm, blocked, bounds)
         extra = []
+        if nzfarm.ON and in_nz:        # (New Zealand's shelter belts: LINZ's lines, trees along them)
+            belts = self._belt_trees(nzfarm.belt_items(getattr(self.md, "cache_dir", None), (lon0, lat0, lon1, lat1)),
+                                     tree, blocked | road, chm)
+            if belts is not None:
+                extra.append(belts)
         if mapped is not None:
             extra.append(self._mapped_items(mapped, lc, leaf, chm, near_water, (lat0 + lat1) / 2))
         if natural.CLIFFS and own_land is not None:
@@ -992,6 +1000,27 @@ class Vegetation:
             _sourced(bales, S.S_PRIOR)
             extra = [p if p.source is not None else _sourced(p, S.S_MAPPED) for p in extra]
         return _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+
+    def _belt_trees(self, belts, tree, off, chm):
+        """Items for nzfarm.belt_items' rows (None: none), those off roads, buildings and water (the mask off) and not
+        within nzfarm.BELT_NEAR_M of a canopy tree (the model sees a third of a real belt: the rest are these)."""
+        if belts is None:
+            return None
+        lon, lat, h, u, yaw, rank, sc = (belts[:, k] for k in range(7))
+        group = np.where(u < 0.6, G_NZ_PINE, G_NZ_EVERGREEN).astype(np.uint8)
+        items = Items(lon, lat, h.astype(np.float32), (0.1 * h + 1.0).astype(np.float32),
+                      np.full(len(lon), KIND_TREE, np.uint8), group, rank.astype(np.float32), yaw.astype(np.float32),
+                      sc.astype(np.float32))
+        items = items.take(_keep_off_mask(items, off, chm))
+        if len(items) and len(tree):
+            k = 111320.0 * float(dnp.cos(np.radians(float(np.mean(items.lat)))))
+            keep = np.ones(len(items), bool)
+            for i0 in range(0, len(items), 256):
+                s = slice(i0, i0 + 256)
+                d = dnp.hypot((items.lon[s, None] - tree.lon[None]) * k, (items.lat[s, None] - tree.lat[None]) * 111040.0)
+                keep[s] = d.min(axis=1) > nzfarm.BELT_NEAR_M
+            items = items.take(keep)
+        return items if len(items) else None
 
     # --- the mapped natural features (natural.py) ---------------------------------------------------------------
     def _land(self, key):
