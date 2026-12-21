@@ -96,6 +96,30 @@ class FlatpakSteam(unittest.TestCase):
                         and launcher.is_proton("proton_experimental"))
         self.assertFalse(launcher.is_proton("steamlinuxruntime_4") or launcher.is_proton("") or launcher.is_proton(None))
 
+    def test_compatibility_mapping_is_absent_unset_or_explicit(self):
+        config = Path(self.home) / "config" / "config.vdf"
+        config.parent.mkdir()
+        with mock.patch.object(install, "_steam_roots", return_value=[self.home]):
+            self.assertIsNone(launcher.steam_compat_tool())
+            config.write_bytes(b'"CompatToolMapping" {\r\n\t\t\t\t}\r\n"284160" {"name" "proton"}')
+            self.assertEqual(launcher.steam_compat_tool(), "")
+            config.write_bytes(b'"CompatToolMapping" {\r\n"284160" {"name" "GE-Proton9"}\r\n\t\t\t\t}')
+            self.assertEqual(launcher.steam_compat_tool(), "GE-Proton9")
+
+    def test_latest_log_is_read_once_per_native_folder_with_stable_ties(self):
+        touch(os.path.join(self.host, "beamng.log"), 100)
+        touch(os.path.join(self.flat, "beamng.log"), 100)
+        with mock.patch.object(launcher, "last_written", wraps=launcher.last_written) as timestamp:
+            self.assertEqual(launcher.native_folder(), self.host)
+        self.assertEqual(timestamp.call_args_list, [mock.call(self.host), mock.call(self.flat)])
+
+    def test_force_proton_never_reads_steam_config_or_treats_a_native_folder_as_a_prefix(self):
+        with mock.patch.object(launcher, "steam_compat_tool") as compat, mock.patch.object(launcher, "say") as say, \
+                mock.patch.object(install, "candidate_user_dirs", return_value=[self.host]):
+            self.assertEqual(launcher.linux_build("proton"), ("proton", self.flat))
+        compat.assert_not_called()
+        say.assert_called_once()
+
     def test_game_mode_overlay(self):
         # a Steam Deck's Game Mode shows only windows Steam's overlay tags as the game: found in the Steam root
         lib = os.path.join(self.home, *FP, ".local", "share", "Steam", "ubuntu12_64", "gameoverlayrenderer.so")

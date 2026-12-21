@@ -2858,31 +2858,24 @@ def under_wine():
         return False
 
 
+def _folder_kernel():
+    # The help path stays available without an installed world server.
+    import modtextures
+    ef = modtextures.native()
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "USER_FOLDER_ABI", None) != 1:
+        raise RuntimeError("user folder selection needs USER_FOLDER_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def steam_compat_tool():
-    """Linux: the compatibility tool Steam is set to use for the game (its name: a Proton, or a Steam Linux Runtime
-    container that runs the native build), "" for none, None when Steam's config does not say (it writes the setting
-    when it exits)."""
+    """Steam's compatibility tool, empty if unset, None before the setting is saved."""
     import install
-    import re
-    for root in install._steam_roots():
-        try:
-            with open(os.path.join(root, "config", "config.vdf"), encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:
-            continue
-        m = re.search(r'"CompatToolMapping"\s*\{(.*?)\n\t{4}\}', text, re.S)
-        if not m:
-            continue
-        e = re.search(r'"%s"\s*\{[^}]*?"name"\s*"([^"]*)"' % APP_ID, m.group(1))
-        return e.group(1) if e else ""
-    return None
+    return _folder_kernel().steam_compatibility(install._steam_roots(), APP_ID)
 
 
 def is_proton(tool):
-    """Is the compatibility tool tool (steam_compat_tool) a Proton, the Windows build's? (Steam also offers the Steam
-    Linux Runtime containers, which run the native build: steamlinuxruntime_4 was taken for a Proton and a stale
-    2024 Proton prefix used, GitHub #56.)"""
-    return bool(tool) and "proton" in tool.lower()
+    """Steam Linux Runtime runs the native build, unlike a Proton tool."""
+    return _folder_kernel().steam_is_proton(tool)
 
 
 def last_written(user_dir):
@@ -2893,74 +2886,34 @@ def last_written(user_dir):
 
 
 def native_folder():
-    """The native game's user folder: of those that exist, the one the game wrote its log in last (a Flatpak
-    Steam's game writes inside the Flatpak's home; an earlier launcher may have made ~/.local/share's without the
-    game ever using it); none yet: the Flatpak's when Steam is the Flatpak, else ~/.local/share's."""
+    """Prefer the native folder whose log was written most recently, including Flatpak and snap."""
     import install
-    dirs = install.native_user_dirs()
-    found = [d for d in dirs if os.path.isdir(d)]
-    used = [d for d in found if last_written(d) > 0]
-    if used:
-        return max(used, key=last_written)
-    if install.flatpak_steam() and not os.path.isdir(os.path.join(os.path.expanduser("~"), ".local", "share",
-                                                                  "Steam")):
-        return dirs[1]
-    return found[0] if found else dirs[0]
+    host_steam = os.path.join(os.path.expanduser("~"), ".local", "share", "Steam")
+    return _folder_kernel().native_user_folder(install.native_user_dirs(), host_steam, install.flatpak_steam,
+                                               last_written)
 
 
 def linux_build(force=None):
     """("native" | "proton", the BeamNG.drive user folder of that build) on Linux."""
     import install
-    native = native_folder()
-    natives = {os.path.realpath(d) for d in install.native_user_dirs()}
-    dirs = install.candidate_user_dirs()
-    proton_dirs = [d for d in dirs if os.path.realpath(d) not in natives]
-    mode = force
-    if mode is None:
-        tool = steam_compat_tool()
-        if is_proton(tool):
-            mode = "proton"
-        elif tool:                  # a Steam Linux Runtime container (steamlinuxruntime_4, _sniper): the native build
-            mode = "native"
-        elif not proton_dirs:
-            mode = "native"
-        elif tool is None or not os.path.isdir(native):
-            # Steam has not saved the setting: the build that ran last
-            mode = "proton" if max(map(last_written, proton_dirs)) > last_written(native) else "native"
-        else:
-            mode = "native"
-    if mode == "proton":
-        d = max(proton_dirs, key=last_written) if proton_dirs else None
-        if d is None:
-            say("no Proton user folder of BeamNG.drive yet: start the game once from Steam, then run this again")
-            d = native
-        return "proton", d
-    os.makedirs(native, exist_ok=True)
-    return "native", native
+    mode, folder, missing = _folder_kernel().linux_build_choice(
+        native_folder(), install.native_user_dirs(), install.candidate_user_dirs(), force,
+        steam_compat_tool() if force is None else None, last_written)
+    if missing:
+        say("no Proton user folder of BeamNG.drive yet: start the game once from Steam, then run this again")
+    if mode == "native":
+        os.makedirs(folder, exist_ok=True)
+    return mode, folder
 
 
 def user_folder():
     import install
-    # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
-    # apppaths.set_user_dir; GitHub #770: the game's user folder elsewhere, our files written where it never looked)
-    told = apppaths.saved_user_dir()
-    if told and os.path.isdir(os.path.join(told, "mods")):
-        return told
-    if IS_WIN:
-        uf = windows_beamng_ini().get("userFolder")       # a user folder moved in the game's launcher
-        if uf and os.path.isdir(uf):
-            return os.path.join(uf, "current") if os.path.isdir(os.path.join(uf, "current")) else uf
-    found = install.candidate_user_dirs()
-    if found:
-        return found[0]
-    # the game never ran: its default folder (the game uses it on its first start)
-    if IS_WIN:
-        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        d = os.path.join(base, "BeamNG", "BeamNG.drive", "current")
-    else:
-        d = os.path.join(os.path.expanduser("~"), ".local", "share", "BeamNG", "BeamNG.drive", "current")
-    os.makedirs(d, exist_ok=True)
-    return d
+    folder, create = _folder_kernel().game_user_folder(
+        IS_WIN, os.path.expanduser("~"), os.environ.get("LOCALAPPDATA"), apppaths.saved_user_dir(),
+        lambda: windows_beamng_ini().get("userFolder"), install.candidate_user_dirs)
+    if create:
+        os.makedirs(folder, exist_ok=True)
+    return folder
 
 
 def hand_over():
