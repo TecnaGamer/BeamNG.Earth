@@ -4808,7 +4808,7 @@ def _min_width(r):
         return 0.0
     u = e[ok] / ln[ok, None]
     nrm = np.stack([-u[:, 1], u[:, 0]], 1)
-    p = r @ nrm.T
+    p = r[:, 0:1] * nrm[:, 0][None, :] + r[:, 1:2] * nrm[:, 1][None, :]
     return float((p.max(0) - p.min(0)).min())
 
 
