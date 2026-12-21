@@ -30,7 +30,7 @@ zune-jpeg = "0.5"
 # Pillow-compatible RGB JPEG writers. Build the bundled libjpeg-turbo 3.1.0 statically.
 turbojpeg-sys = { version = "=1.2.0", path = "vendor/turbojpeg-sys-1.2.0", default-features = false, features = ["cmake"] }
 
-# Compressed shapes (cdaez.rs: the game reads .cdae bodies as one zstd frame); zstd, MIT / Apache-2.0 (libzstd: BSD)
+# Compressed shapes (cdaez.rs: the game reads .cdae bodies as one zstd frame); zstd and libzstd, BSD-3-Clause
 zstd = { version = "0.13", default-features = false }
 # Stable traffic-piece priority, compatible with the original route stream's BLAKE2s-64 priorities.
 blake2 = "0.10"
