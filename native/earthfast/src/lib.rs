@@ -33,6 +33,7 @@ mod demsample;
 mod demtiles;
 mod follow;
 mod terrainready;
+mod launchnotice;
 mod provisional;
 mod dembias;
 mod regionaldem;
@@ -7323,6 +7324,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     follow::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
+    launchnotice::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
