@@ -1475,6 +1475,13 @@ class SwitchTest(unittest.TestCase):
             return seen
         return asyncio.run(go())
 
+    def test_non_string_types_are_not_road_settings(self):
+        import earthd
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.lease = object()
+        for name in (None, [], {}, 1, False):
+            c.dispatch({"type": name})
+
     def test_junctions_invalidate_roads_signs_and_navigation_once(self):
         import asyncio
         from unittest.mock import Mock, patch

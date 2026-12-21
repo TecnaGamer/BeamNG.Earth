@@ -57,11 +57,16 @@ fn road_setting(
 #[pyfunction]
 fn road_display(
     conn: &Obj<'_>,
-    kind: &str,
+    kind: &Obj<'_>,
     msg: &Bound<'_, PyDict>,
     roads: &Obj<'_>,
     signs: &Obj<'_>,
 ) -> PyResult<bool> {
+    // The dispatcher also sends unrecognized message types here. Match the
+    // original string comparisons for non-string JSON values.
+    let Ok(kind) = kind.extract::<&str>() else {
+        return Ok(false);
+    };
     let Some(choice) = Setting::parse(kind) else {
         return Ok(false);
     };
