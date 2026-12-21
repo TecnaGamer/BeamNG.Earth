@@ -159,6 +159,7 @@ mod reportpack;
 mod farrestore;
 mod roadlanes;
 mod propassembly;
+mod worker_sizing;
 mod waytags;
 mod pmtiles;
 mod airtraffic;
@@ -7650,6 +7651,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(propassembly::assembly_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_assembly_cull, m)?)?;
+    worker_sizing::register(m)?;
     // 430: street furniture assemblies culled as one (propassembly; racedig.clear_props, under_decks)
     // 431: Codex's review of 1bc9f8cb: assembly_cull (any structural member culls the assembly, lenses follow;
     // replaces prop_assemblies / assembly_drop), wire_cull (a span goes with its end supports culled in this tile or
