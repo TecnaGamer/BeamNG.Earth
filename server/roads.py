@@ -5117,25 +5117,17 @@ def _chain_graph(lines):
     return nodes, edges, adj
 
 
+@functools.cache
+def _bridge_kernel():
+    fast.require(703, "bridge chain solving")
+    if getattr(fast._ef, "BRIDGE_CHAIN_ABI", None) != 1:
+        raise fast.NativeMissing(f"bridge chain solving needs BRIDGE_CHAIN_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _dijkstra(adj, seeds):
     """Shortest distances along the chain from seeds {node: start distance}."""
-    import heapq
-    d = np.full(len(adj), np.inf)
-    q = []
-    for n, d0 in seeds.items():
-        if d0 < d[n]:
-            d[n] = d0
-            q.append((d0, n))
-    heapq.heapify(q)
-    while q:
-        dd, u = heapq.heappop(q)
-        if dd > d[u]:
-            continue
-        for v, w in adj[u]:
-            if dd + w < d[v]:
-                d[v] = dd + w
-                heapq.heappush(q, (dd + w, v))
-    return d
+    return _bridge_kernel().bridge_distances(adj, seeds)
 
 
 MERGE_TOUCH_M = 1.5     # m: decks side by side this close (edge to edge) are pulled together too (the Queensboro
@@ -5224,100 +5216,8 @@ def _tie_beside(lines, zs, specs, measured=None):
     deck) held at
     that part's height while their slabs are joined (TIE_*), eased into its own profile after. lines: (k, >= 2) per
     part, zs: heights per point, specs: their Specs. Pure."""
-    zs = [np.asarray(z, np.float64).copy() for z in zs]
-    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
-    n = len(pts)
-    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] if len(p) >= 2 else np.zeros(len(p)) for p in pts]
-
-    def project(j, q):
-        """(distance, height) of q on part j's line."""
-        P, ab = pts[j][:-1], np.diff(pts[j], axis=0)
-        t = np.clip(((q - P) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
-        near = P + t[:, None] * ab
-        d = dnp.hypot(*(q - near).T)
-        k = int(np.argmin(d))
-        return float(d[k]), float(zs[j][k] + t[k] * (zs[j][k + 1] - zs[j][k]))
-
-    own = [z.copy() for z in zs]
-
-    def fixed(i, e, j):
-        """Whether end e of part i keeps its own height when i is held at part j's: an abutment (the road going on
-        on the ground from it) or a joint with another part (that part goes on at i's height there); only an end on
-        j's own deck and on nothing else follows j."""
-        p = pts[i][e]
-        for k in range(n):
-            if k in (i, j) or len(pts[k]) < 2:
-                continue
-            if min(dnp.hypot(*(pts[k][0] - p)), dnp.hypot(*(pts[k][-1] - p))) <= 1.0:
-                return True
-        return project(j, p[None])[0] > float(specs[j].width) / 2 + 1.0
-
-    for i in range(n):
-        if len(pts[i]) < 2:
-            continue
-        wi = float(specs[i].width)
-        for e in (0, -1):
-            p = pts[i][e]
-            best = None
-            for j in range(n):
-                if j == i or len(pts[j]) < 2:
-                    continue
-                wj = float(specs[j].width)
-                # (its end on the other's deck: at its end, or a few metres off it, where the map starts a ramp beside
-                # its road rather than on its joint: I-95 northbound by the Middle Branch, 2.2 m off, their slabs
-                # overlapping 0.2 m apart in height)
-                if project(j, p[None])[0] > wj / 2 + 1.0:
-                    continue
-                branch = (getattr(specs[i], "link", False) and not getattr(specs[j], "link", False)) or \
-                    (getattr(specs[i], "link", False) == getattr(specs[j], "link", False) and wi < wj - 0.5)
-                if not branch:
-                    continue
-                # the part it runs beside from the fork (of the parts at it: the nearest ~15 m along)
-                a = 15.0 if e == 0 else arcs[i][-1] - 15.0
-                q = np.array([dnp.interp(a, arcs[i], pts[i][:, 0]), dnp.interp(a, arcs[i], pts[i][:, 1])])
-                d, _ = project(j, q[None])
-                if best is None or d < best[0]:
-                    best = (d, j, wj)
-            if best is None:
-                continue
-            _, j, wj = best
-            # (its other end an abutment or a joint: held no nearer it than its ease back to its own profile takes,
-            # its own height there kept. A ramp beside its road the whole way from the fork to its abutment had been
-            # held at the road's height to its very start, 4.9 m over the ground road going on from it (MLK
-            # Boulevard by I-395, Baltimore); another to its joint with the next part, a 6.9 m step there)
-            far = fixed(i, -1 - e, j)
-            order = range(len(pts[i])) if e == 0 else range(len(pts[i]) - 1, -1, -1)
-            s0 = arcs[i][0 if e == 0 else -1]
-            sep, delta = None, 0.0
-            s_far = arcs[i][-1 if e == 0 else 0]
-            for k in order:
-                d, zj = project(j, pts[i][k][None])
-                if d - (wi + wj) / 2 >= TIE_JOIN_M:
-                    sep = k
-                    break
-                if abs(zj - zs[i][k]) > (TIE_MEASURED_M if measured is not None and measured[i]
-                                         else 2.0 + abs(arcs[i][k] - s0) * 0.1):
-                    sep = k                             # (another level: stacked, not side by side)
-                    break
-                if far and abs(s_far - arcs[i][k]) < max(TIE_EASE_MIN_M, abs(zj - own[i][k]) / TIE_EASE_GRADE):
-                    sep = k
-                    break
-                delta = zj - zs[i][k]
-                zs[i][k] = zj
-            if sep is None or abs(delta) < 1e-3:
-                continue
-            ss = arcs[i][sep]
-            span = max(TIE_EASE_MIN_M, abs(delta) / TIE_EASE_GRADE)
-            if far:
-                span = min(span, max(abs(s_far - ss), 1e-3))
-            for k in order:
-                along = abs(arcs[i][k] - ss)
-                if (e == 0 and k < sep) or (e == -1 and k > sep):
-                    continue
-                if along >= span:
-                    break
-                zs[i][k] += delta * (1.0 - along / span)
-    return zs
+    return _bridge_kernel().bridge_tie(lines, zs, specs, measured,
+                                       (TIE_JOIN_M, TIE_EASE_MIN_M, TIE_EASE_GRADE, TIE_MEASURED_M))
 
 
 def _joined_lines(lines, joins):
@@ -6488,14 +6388,7 @@ def _pin(nodes, deg, pins):
     """deg with the joints at pins made ends (1): abutments, held at the ground. Two motorway decks met at a node the
     motorway went on from on the ground; taken for a joint of decks it stood 3.9 m over the road it ran on to, a wall
     (the Four Level Interchange, Los Angeles, 2026-10-27). Pure."""
-    if pins is None or not len(pins):
-        return deg
-    P = np.asarray(pins, np.float64).reshape(-1, 2)
-    deg = deg.copy()
-    for i, nd in enumerate(nodes):
-        if deg[i] > 1 and (dnp.hypot(P[:, 0] - nd[0], P[:, 1] - nd[1]) < PIN_M).any():
-            deg[i] = 1
-    return deg
+    return _bridge_kernel().bridge_pins(nodes, deg, pins, PIN_M)
 
 
 def deck_heights(lines, end_z, pins=None):
@@ -6506,73 +6399,14 @@ def deck_heights(lines, end_z, pins=None):
     straight line). Weighting every point, a part from an abutment to a joint of three parts rose ~16 % off its
     abutment and flattened toward the joint, 38 % once smoothed: US-24's deck near Buena Vista CO, 1.1 m up in its
     first 3 m, 2026-10-27. Returns one height array per line. Pure given end_z."""
-    if not lines:
-        return []
-    edges, ez, dist = _end_dists(lines, end_z, pins)
-    out = []
-
-    def weighted(dk):
-        num, den = np.zeros(len(dk[0])), np.zeros(len(dk[0]))
-        for k, d in enumerate(dk):
-            ok = np.isfinite(d)
-            w = np.where(ok, 1.0 / np.maximum(d, 1e-6), 0.0)
-            num += w * np.where(ok, ez[k], 0.0)
-            den += w
-        return np.where(den > 0, num / np.maximum(den, 1e-12), np.nan)
-    for a, b, s in edges:
-        if not dist:                            # a closed loop: no abutment known
-            out.append(np.full(len(s), np.nan))
-            continue
-        za, zb = weighted([np.array([d[a], d[b]], np.float64) for d in dist])
-        if np.isfinite(za) and np.isfinite(zb) and s[-1] > 0:
-            out.append(za + (zb - za) * (s / s[-1]))
-        else:
-            out.append(weighted([np.minimum(d[a] + s, d[b] + (s[-1] - s)) for d in dist]))
-    return out
+    return _bridge_kernel().bridge_solve(lines, end_z, pins, PIN_M, True)
 
 
 def _end_dists(lines, end_z, pins=None):
     """The chain of lines (joined at end points within 0.5 m): its edges (start node, end node, arc (k,)),
     the heights end_z gives at its ends (points of one line only) and per end the distance along the chain
     to every node. Pure given end_z."""
-    join, nodes = _EndJoin(), []
-
-    def node(p):
-        k = join(p)                                                 # 0.5 m
-        if k == len(nodes):
-            nodes.append(np.asarray(p[:2], np.float64))
-        return k
-    edges = []
-    for ln in lines:
-        seg = dnp.hypot(*np.diff(ln[:, :2], axis=0).T)
-        s = np.r_[0.0, np.cumsum(seg)]
-        edges.append((node(ln[0]), node(ln[-1]), s))
-    deg = np.zeros(len(nodes), int)
-    adj = [[] for _ in nodes]
-    for a, b, s in edges:
-        deg[a] += 1
-        deg[b] += 1
-        adj[a].append((b, s[-1]))
-        adj[b].append((a, s[-1]))
-    deg = _pin(nodes, deg, pins)
-    ends = [i for i in range(len(nodes)) if deg[i] == 1]
-    ez = np.asarray(end_z(np.array([nodes[i] for i in ends]).reshape(-1, 2)), np.float64) if ends else np.zeros(0)
-    import heapq
-    dist = []                                   # per end: distance along the chain to every node
-    for e in ends:
-        d = np.full(len(nodes), np.inf)
-        d[e] = 0.0
-        q = [(0.0, e)]
-        while q:
-            dd, u = heapq.heappop(q)
-            if dd > d[u]:
-                continue
-            for v, w in adj[u]:
-                if dd + w < d[v]:
-                    d[v] = dd + w
-                    heapq.heappush(q, (dd + w, v))
-        dist.append(d)
-    return edges, ez, dist
+    return _bridge_kernel().bridge_solve(lines, end_z, pins, PIN_M, False)
 
 
 TUNNEL_COVER = 8.0      # m from the floor up to the ground over it wanted inside a tunnel (the tube's 6.5 m and rock)

@@ -95,6 +95,7 @@ mod lamps;
 mod decks;
 mod deckjoints;
 mod deckmerge;
+mod bridgechain;
 mod levels;
 mod levelrules;
 mod tapers;
@@ -7057,6 +7058,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (bridge chain solving: _merge_overlaps' pair pulls, _ground_pins)
     m.add_function(wrap_pyfunction!(deckmerge::deck_merge_round, m)?)?;
     m.add_function(wrap_pyfunction!(deckmerge::deck_ground_pins, m)?)?;
+    bridgechain::register(m)?;
     m.add_function(wrap_pyfunction!(waytags::way_tag_rows, m)?)?;
     m.add_function(wrap_pyfunction!(waytags::lane_parts, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::deck_capped, m)?)?;
