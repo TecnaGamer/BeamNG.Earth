@@ -230,6 +230,7 @@ mod landcover;
 mod roadsurf;
 mod levelways;
 mod meshtrim;
+mod cdaeshade;
 mod meshparts;
 mod shelterfit;
 mod tilecuts;
@@ -888,32 +889,9 @@ fn face_normal_sum<'py>(py: Python<'py>, positions: PyReadonlyArray2<'py, f64>, 
                         -> Bound<'py, PyArray2<f64>> {
     let (p, t) = (positions.as_array(), tris.as_array());
     let (n, m) = (p.nrows(), t.nrows());
-    let acc = py.detach(|| {
-        let mut fnrm = vec![[0.0f64; 3]; m];
-        for i in 0..m {
-            let (a, b, c) = (t[[i, 0]] as usize, t[[i, 1]] as usize, t[[i, 2]] as usize);
-            let e1 = [p[[b, 0]] - p[[a, 0]], p[[b, 1]] - p[[a, 1]], p[[b, 2]] - p[[a, 2]]];
-            let e2 = [p[[c, 0]] - p[[a, 0]], p[[c, 1]] - p[[a, 1]], p[[c, 2]] - p[[a, 2]]];
-            let f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            let l = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
-            let d = if l > 0.0 { l } else { 1.0 };
-            fnrm[i] = [f[0] / d, f[1] / d, f[2] / d];
-        }
-        let mut acc = vec![0.0f64; n * 3];
-        for k in 0..3 {
-            for i in 0..m {
-                let v = t[[i, k]] as usize;
-                for c in 0..3 { acc[v * 3 + c] += fnrm[i][c]; }
-            }
-        }
-        for v in 0..n {
-            let (x, y, z) = (acc[v * 3], acc[v * 3 + 1], acc[v * 3 + 2]);
-            let l = (x * x + y * y + z * z).sqrt();
-            let d = if l > 0.0 { l } else { 1.0 };
-            acc[v * 3] = x / d; acc[v * 3 + 1] = y / d; acc[v * 3 + 2] = z / d;
-        }
-        acc
-    });
+    let acc = py.detach(|| cdaeshade::core::normals(n, m,
+        |i| [p[[i, 0]], p[[i, 1]], p[[i, 2]]],
+        |i| [t[[i, 0]] as usize, t[[i, 1]] as usize, t[[i, 2]] as usize]));
     numpy::ndarray::Array2::from_shape_vec((n, 3), acc).unwrap().into_pyarray(py)
 }
 
@@ -3616,63 +3594,11 @@ pub(crate) fn season_grade_core(img: numpy::ndarray::ArrayView3<u8>, nv_: numpy:
 fn tangents<'py>(py: Python<'py>, v: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                  nrm: PyReadonlyArray2<'py, f64>, idx: PyReadonlyArray2<'py, i64>) -> Bound<'py, PyArray2<f64>> {
     let (v, uv, nr, ix) = (v.as_array(), uv.as_array(), nrm.as_array(), idx.as_array());
-    let out = release(py, ix.shape()[0] * 20, || {
-        let n = v.nrows();
-        let m = ix.nrows();
-        let mut sd = vec![[0f64; 3]; m];
-        let mut td = vec![[0f64; 3]; m];
-        for k in 0..m {
-            let (i0, i1, i2) = (ix[[k, 0]] as usize, ix[[k, 1]] as usize, ix[[k, 2]] as usize);
-            let e1 = [v[[i1, 0]] - v[[i0, 0]], v[[i1, 1]] - v[[i0, 1]], v[[i1, 2]] - v[[i0, 2]]];
-            let e2 = [v[[i2, 0]] - v[[i0, 0]], v[[i2, 1]] - v[[i0, 1]], v[[i2, 2]] - v[[i0, 2]]];
-            let d1 = [uv[[i1, 0]] - uv[[i0, 0]], uv[[i1, 1]] - uv[[i0, 1]]];
-            let d2 = [uv[[i2, 0]] - uv[[i0, 0]], uv[[i2, 1]] - uv[[i0, 1]]];
-            let den = d1[0] * d2[1] - d2[0] * d1[1];
-            let r = if den.abs() > 0.0 { 1.0 / den } else { 0.0 };
-            for c in 0..3 {
-                sd[k][c] = (e1[c] * d2[1] - e2[c] * d1[1]) * r;
-                td[k][c] = (e2[c] * d1[0] - e1[c] * d2[0]) * r;
-            }
-        }
-        let mut t1 = vec![[0f64; 3]; n];
-        let mut t2 = vec![[0f64; 3]; n];
-        for corner in 0..3 {
-            for k in 0..m {
-                let i = ix[[k, corner]] as usize;
-                for c in 0..3 {
-                    t1[i][c] += sd[k][c];
-                    t2[i][c] += td[k][c];
-                }
-            }
-        }
-        let mut out = numpy::ndarray::Array2::<f64>::zeros((n, 4));
-        for i in 0..n {
-            let nn = [nr[[i, 0]], nr[[i, 1]], nr[[i, 2]]];
-            let d = nn[0] * t1[i][0] + nn[1] * t1[i][1] + nn[2] * t1[i][2];
-            let mut t = [t1[i][0] - nn[0] * d, t1[i][1] - nn[1] * d, t1[i][2] - nn[2] * d];
-            let mut tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            for axis in 0..2 {
-                if !(tl < 1e-12) {
-                    break;
-                }
-                let mut e = [0f64; 3];
-                e[axis] = 1.0;
-                t = [e[0] - nn[0] * nn[axis], e[1] - nn[1] * nn[axis], e[2] - nn[2] * nn[axis]];
-                tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            }
-            let dv = if tl > 0.0 { tl } else { 1.0 };
-            for c in 0..3 {
-                t[c] /= dv;
-            }
-            let cr = [nn[1] * t[2] - nn[2] * t[1], nn[2] * t[0] - nn[0] * t[2], nn[0] * t[1] - nn[1] * t[0]];
-            let s = cr[0] * t2[i][0] + cr[1] * t2[i][1] + cr[2] * t2[i][2];
-            out[[i, 0]] = t[0];
-            out[[i, 1]] = t[1];
-            out[[i, 2]] = t[2];
-            out[[i, 3]] = if s < 0.0 { -1.0 } else { 1.0 };
-        }
-        out
-    });
+    let out = release(py, ix.shape()[0] * 20, || cdaeshade::core::tangents(
+        v.nrows(), ix.nrows(), |i| [v[[i, 0]], v[[i, 1]], v[[i, 2]]], |i| [uv[[i, 0]], uv[[i, 1]]],
+        |i| [nr[[i, 0]], nr[[i, 1]], nr[[i, 2]]],
+        |i| [ix[[i, 0]] as usize, ix[[i, 1]] as usize, ix[[i, 2]] as usize], |x| x));
+    let out = numpy::ndarray::Array2::from_shape_vec((v.nrows(), 4), out).unwrap();
     out.into_pyarray(py)
 }
 
@@ -6892,6 +6818,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(road_through, m)?)?;
     m.add_function(wrap_pyfunction!(face_normal_sum, m)?)?;
     m.add_function(wrap_pyfunction!(first_use, m)?)?;
+    cdaeshade::register(m)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;

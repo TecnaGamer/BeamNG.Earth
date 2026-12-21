@@ -446,28 +446,19 @@ def _empty(elem):
 
 def _mesh_data(P, T, TM, nmat, normals, uvs, uvs2, tangent_uvs, colors, split_drawn=False):
     """Compute shading on the whole surface, then marshal its bounded meshes. T is sorted by TM."""
-    if T.min() < 0 or T.max() >= len(P):
-        raise CdaeError("triangle index outside positions")
-    N = face_normal_sum(P, T) if normals is None else np.asarray(normals, np.float64).reshape(-1, 3)
-    UV = np.zeros((len(P), 2)) if uvs is None else np.asarray(uvs, np.float64).reshape(-1, 2)
-    TUV = UV if tangent_uvs is None else np.asarray(tangent_uvs, np.float64).reshape(-1, 2)
+    fast.require(703, "mesh shading")
+    if getattr(fast._ef, "CDAE_SHADE_ABI", None) != 1:
+        raise fast.NativeMissing(f"mesh shading needs CDAE_SHADE_ABI 1: {fast.REBUILD}")
 
-    # The engine numbers vertices in order of first use by the triangle list and stores the
-    # triangles with the opposite winding.
-    fast.require(74, "first_use")
-    order, idx = fast._ef.first_use(np.ascontiguousarray(T, np.int64), len(P))
-    order, idx = np.asarray(order), np.asarray(idx)
+    def channel(a, width, dtype=np.float64):
+        return None if a is None else np.ascontiguousarray(a, dtype).reshape(-1, width)
 
-    V = P[order].astype(np.float32)
-    NN = N[order].astype(np.float32)
-    UV32 = UV[order].astype(np.float32)
-    TV = np.stack([UV32[:, 0], np.float32(1.0) - UV32[:, 1]], 1)     # flipped in float32, as the engine does
-    TTV = np.stack([TUV[order, 0], 1.0 - TUV[order, 1]], 1)
-    TG = tangents(V.astype(np.float64), TTV, NN.astype(np.float64), idx).astype(np.float32)
-    UV2 = None if uvs2 is None else np.asarray(uvs2, np.float64).reshape(-1, 2)[order].astype(np.float32)
-    if UV2 is not None:
-        UV2[:, 1] = np.float32(1.0) - UV2[:, 1]
-    C = None if colors is None else np.asarray(colors, np.uint8).reshape(-1, 4)[order]
+    try:
+        V, NN, TV, UV2, TG, C, idx = fast._ef.cdae_shade(
+            np.ascontiguousarray(P, np.float64), np.ascontiguousarray(T, np.int64), channel(normals, 3),
+            channel(uvs, 2), channel(uvs2, 2), channel(tangent_uvs, 2), channel(colors, 4, np.uint8))
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
     if len(V) <= VERTS_MAX:
         return [_mesh_body(V, NN, TV, UV2, TG, C, idx, TM, nmat)]
     bodies = []
