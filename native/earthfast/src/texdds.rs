@@ -12,10 +12,7 @@
 //! full chain to 1 x 1, 2 x 2 box averages: colour in linear light (alpha-weighted where alpha varies), data as they
 //! are, normals as unit vectors renormalised at each level. Formats: BC7 (sRGB-flagged or not), BC5 (normal x, y), BC4.
 
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use crate::dm::Dm;
-use pyo3::types::PyBytes;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use texture_compressor::{encode, Effort, Format, ImageView, Settings};
@@ -397,7 +394,7 @@ fn rough_box(w: usize, h: usize, c: usize, px: &[u8]) -> Vec<u8> {
 
 /// The derived map named by `derive` ("normal_fft:S", "rough_fft:LO:HI", "normal_box:S", "rough_box") of a colour map:
 /// (channels, texels).
-fn derive_map(w: usize, h: usize, c: usize, px: &[u8], derive: &str) -> Result<(usize, Vec<u8>), String> {
+pub(crate) fn derive_map(w: usize, h: usize, c: usize, px: &[u8], derive: &str) -> Result<(usize, Vec<u8>), String> {
     let parts: Vec<&str> = derive.split(':').collect();
     let num = |i: usize| -> Result<f64, String> {
         parts.get(i).ok_or(format!("derive {derive:?}: a number missing"))?.parse::<f64>().map_err(|e| format!("derive {derive:?}: {e}"))
@@ -853,94 +850,55 @@ fn encode_batch(jobs: &[Job], threads: usize) -> Vec<Result<Vec<u8>, String>> {
     files
 }
 
+/// Source path, destination DDS path, format, role and optional derivation.
+pub type FileJob = (String, String, String, String, String);
+
 /// Encode a batch of sources into DDS files: jobs [(source path, DDS path, format, role, derive)]. A source is a PNG or
 /// a WebP (lossless for these); format "BC7_SRGB" / "BC7" / "BC5" / "BC4"; role "color" / "normal" / "data" (how the
 /// mips are made); derive "" (the source itself) or the map made from the source colour map ("normal_fft:S",
 /// "rough_fft:LO:HI", "normal_box:S", "rough_box": the dev tools' own functions). threads 0: one per CPU. Each DDS is
 /// written to "<path>.tmp" and renamed into place (its folder made). Returns one string per job: "" when written, else
 /// what went wrong (the other jobs are still written).
-#[pyfunction]
-pub fn texture_dds_files(py: Python<'_>, jobs: Vec<(String, String, String, String, String)>, threads: usize) -> Vec<String> {
-    py.detach(|| {
-        let mut errs = vec![String::new(); jobs.len()];
-        let mut work: Vec<Job> = vec![];
-        let mut index = vec![];
-        for (i, (src, _dst, fmt, role, derive)) in jobs.iter().enumerate() {
-            match std::fs::read(src) {
-                Ok(b) => {
-                    work.push((b, fmt.clone(), role.clone(), derive.clone()));
-                    index.push(i);
-                }
-                Err(e) => errs[i] = format!("{src}: {e}"),
+pub fn encode_files(jobs: &[FileJob], threads: usize) -> Vec<String> {
+    let mut errs = vec![String::new(); jobs.len()];
+    let mut work: Vec<Job> = vec![];
+    let mut index = vec![];
+    for (i, (src, _dst, fmt, role, derive)) in jobs.iter().enumerate() {
+        match std::fs::read(src) {
+            Ok(b) => {
+                work.push((b, fmt.clone(), role.clone(), derive.clone()));
+                index.push(i);
             }
+            Err(e) => errs[i] = format!("{src}: {e}"),
         }
-        let files = encode_batch(&work, threads);
-        drop(work);
-        for (k, r) in files.into_iter().enumerate() {
-            let i = index[k];
-            let (src, dst) = (&jobs[i].0, &jobs[i].1);
-            match r {
-                Err(e) => errs[i] = format!("{src}: {e}"),
-                Ok(data) => {
-                    let tmp = format!("{dst}.tmp");
-                    let res = std::path::Path::new(dst)
-                        .parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|_| std::fs::write(&tmp, &data))
-                        .and_then(|_| std::fs::rename(&tmp, dst));
-                    if let Err(e) = res {
-                        let _ = std::fs::remove_file(&tmp);
-                        errs[i] = format!("{dst}: {e}");
-                    }
-                }
-            }
-        }
-        errs
-    })
-}
-
-/// One DDS from a source's bytes (format, role and derive as texture_dds_files); threads 0: one per CPU.
-#[pyfunction]
-#[pyo3(signature = (source, format, role, derive="", threads=0))]
-pub fn texture_dds<'py>(
-    py: Python<'py>,
-    source: &[u8],
-    format: &str,
-    role: &str,
-    derive: &str,
-    threads: usize,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let job = vec![(source.to_vec(), format.to_string(), role.to_string(), derive.to_string())];
-    let r = py.detach(|| encode_batch(&job, threads)).pop().unwrap();
-    match r {
-        Ok(b) => Ok(PyBytes::new(py, &b)),
-        Err(e) => Err(PyValueError::new_err(e)),
     }
-}
-
-/// (width, height, channels, texels) of a source as the encoder sees it (decoded, the derived map made when derive is
-/// given; before the BC4 channel pick and the mips): for the tests and the dev tools.
-#[pyfunction]
-#[pyo3(signature = (source, derive=""))]
-pub fn texture_pixels<'py>(py: Python<'py>, source: &[u8], derive: &str) -> PyResult<(usize, usize, usize, Bound<'py, PyBytes>)> {
-    let r = py.detach(|| -> Result<(usize, usize, usize, Vec<u8>), String> {
-        let (w, h, c, px) = decode_image(source)?;
-        if derive.is_empty() {
-            return Ok((w, h, c, px));
+    let files = encode_batch(&work, threads);
+    drop(work);
+    for (k, r) in files.into_iter().enumerate() {
+        let i = index[k];
+        let (src, dst) = (&jobs[i].0, &jobs[i].1);
+        match r {
+            Err(e) => errs[i] = format!("{src}: {e}"),
+            Ok(data) => {
+                let tmp = format!("{dst}.tmp");
+                let res = std::path::Path::new(dst)
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|_| std::fs::write(&tmp, &data))
+                    .and_then(|_| std::fs::rename(&tmp, dst));
+                if let Err(e) = res {
+                    let _ = std::fs::remove_file(&tmp);
+                    errs[i] = format!("{dst}: {e}");
+                }
+            }
         }
-        let (c, px) = derive_map(w, h, c, &px, derive)?;
-        Ok((w, h, c, px))
-    });
-    let (w, h, c, px) = r.map_err(PyValueError::new_err)?;
-    Ok((w, h, c, PyBytes::new(py, &px)))
+    }
+    errs
 }
 
-pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(texture_dds_files, m)?)?;
-    m.add_function(wrap_pyfunction!(texture_dds, m)?)?;
-    m.add_function(wrap_pyfunction!(texture_pixels, m)?)?;
-    m.add("TEXDDS_ID", TEXDDS_ID)?;
-    Ok(())
+/// One DDS from an owned source, without copying the image into a batch.
+pub fn encode_source(source: Vec<u8>, format: String, role: String, derive: String, threads: usize) -> Result<Vec<u8>, String> {
+    encode_batch(&[(source, format, role, derive)], threads).pop().unwrap()
 }
 
 #[cfg(test)]
