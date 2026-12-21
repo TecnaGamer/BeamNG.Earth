@@ -119,21 +119,10 @@ def surface_u(frame, elev_fn, xs, ys):
 def surface(frame, elev_fn, xs, ys, keep=None):
     """(DEM elevation, ENU z of the surface point) under every plane point, indexed [j, i].
     keep (a dict, optional) receives the points' "lat" and "lon" (surface.py's land cover)."""
-    fast.require(564, "terrain block coordinates")
-    xs, ys = np.asarray(xs, np.float64), np.asarray(ys, np.float64)
-    if type(frame) is geodesy.EnuFrame:
-        lat, lon = fast._ef.block_coordinates(xs, ys, frame.origin, frame.rot)
-    else:
-        lat, lon, _ = frame.enu_to_geodetic(xs, ys[:, None], 0.0)
-        lat, lon = (np.broadcast_to(np.asarray(a, np.float64), (len(ys), len(xs))) for a in (lat, lon))
-    elev = elev_fn(lat, lon)
-    if keep is not None:
-        keep["lat"], keep["lon"] = lat, lon
-    if type(frame) is geodesy.EnuFrame:
-        u = fast._ef.block_up(lat, lon, np.broadcast_to(np.asarray(elev, np.float64), lat.shape), frame.origin, frame.rot)
-    else:
-        u = np.asarray(frame.geodetic_to_enu(lat, lon, elev)[2], np.float64)
-    return elev, u
+    fast.require(703, "terrain surface")
+    if getattr(fast._ef, "TERRAIN_SURFACE_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain surface needs TERRAIN_SURFACE_ABI 1: {fast.REBUILD}")
+    return fast._ef.terrain_surface(frame, type(frame) is geodesy.EnuFrame, elev_fn, xs, ys, keep)
 
 
 def grid_u(frame, elev_fn, cx=0.0, cy=0.0, size=SIZE, keep=None):

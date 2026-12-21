@@ -37,6 +37,15 @@ impl Chunk {
     }
 }
 
+/// A subset of the grid traversal remains in row-major chunk order.
+/// The original offset also selects the provider's compact sample range.
+fn row_chunks(chunks: &[Chunk], y: usize, side: usize) -> (usize, &[Chunk]) {
+    let top = y - y % side;
+    let start = chunks.partition_point(|c| c.y < top);
+    let end = chunks[start..].partition_point(|c| c.y == top);
+    (start, &chunks[start..start + end])
+}
+
 #[pyfunction]
 #[pyo3(signature=(origin, rot, xs, ys, first, side, cache, disk, keep, elev_fn, projection=None))]
 pub fn block_chunk_grid<'py>(
@@ -115,23 +124,14 @@ pub fn block_chunk_grid<'py>(
     let full = missing.len() == (n / side) * (n / side);
     if let Some((o, r)) = &tangent {
         py.detach(|| {
-            // (each sample's position from its own lattice point, over par's threads in fixed parts: the same bits on
-            // any number; then pasted into its chunk)
-            let ss = side * side;
-            let geo = crate::par::map(need_geo.len() * ss, |i| {
-                let (c, k) = (&need_geo[i / ss], i % ss);
-                let (la, lo, _) = crate::e2g_one(xs[c.x + k % side], ys[c.y + k / side], 0., o, r);
-                (la, lo)
-            });
-            for (j, c) in need_geo.iter().enumerate() {
-                for dy in 0..side {
-                    for dx in 0..side {
-                        let (la, lo) = geo[j * ss + dy * side + dx];
-                        lat[[c.y + dy, c.x + dx]] = la;
-                        lon[[c.y + dy, c.x + dx]] = lo;
+            crate::terrainblock::paired_rows(&mut lat, &mut lon, need_geo.len() * side * side, |y, la, lo| {
+                let (_, row) = row_chunks(&need_geo, y, side);
+                for c in row {
+                    for x in c.x..c.x + side {
+                        (la[x], lo[x], _) = crate::e2g_one(xs[x], ys[y], 0., o, r);
                     }
                 }
-            }
+            });
         });
     } else if !need_geo.is_empty() {
         // Override frames (including geotiles.WorldFrame) define their own inverse.
@@ -229,27 +229,20 @@ pub fn block_chunk_grid<'py>(
         let (la, lo) = (la.readonly(), lo.readonly());
         let (la, lo, z) = (la.as_array(), lo.as_array(), z.as_array());
         py.detach(|| {
-            // (each sample's height from its own position and elevation, over par's threads in fixed parts: the same
-            // bits on any number; then pasted into its chunk)
-            let ss = side * side;
-            let src_of = |j: usize, k: usize| -> [usize; 2] {
-                let c = &missing[j];
-                if full { [c.y + k / side, c.x + k % side] } else { [0, j * ss + k] }
-            };
-            let vals = crate::par::map(missing.len() * ss, |i| {
-                let src = src_of(i / ss, i % ss);
-                match &tangent {
-                    Some((o, r)) => crate::g2e_one(la[src], lo[src], z[src], o, r).2,
-                    None => projected.unwrap()[src],
-                }
-            });
-            for (j, c) in missing.iter().enumerate() {
-                for dy in 0..side {
+            let threads = crate::par::threads_for(missing.len() * side * side, crate::par::MAP_ITEMS_PER_THREAD);
+            crate::par::rows(u.as_slice_mut().unwrap(), n, threads, |y, out| {
+                let (start, row) = row_chunks(&missing, y, side);
+                for (j, c) in row.iter().enumerate() {
+                    let offset = ((start + j) * side + y - c.y) * side;
                     for dx in 0..side {
-                        u[[c.y + dy, c.x + dx]] = vals[j * ss + dy * side + dx];
+                        let src = if full { [y, c.x + dx] } else { [0, offset + dx] };
+                        out[c.x + dx] = match &tangent {
+                            Some((o, r)) => crate::g2e_one(la[src], lo[src], z[src], o, r).2,
+                            None => projected.unwrap()[src],
+                        };
                     }
                 }
-            }
+            });
         });
         for c in &missing {
             let chunk = c.take(u.view()).into_pyarray(py);

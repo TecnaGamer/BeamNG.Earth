@@ -66,6 +66,31 @@ class ChunkCacheTest(unittest.TestCase):
             self.assertLess(np.max(np.abs(east - xs)), 1e-5)
             self.assertLess(np.max(np.abs(north - ys[:, None])), 1e-5)
 
+    def test_diagonal_move_preserves_disjoint_coordinate_and_height_rows(self):
+        # The overlap is a corner. A missing chunk on a partly cached row
+        # must read its own offset in the flat elevation callback result.
+        frame = geodesy.EnuFrame(-68.1, 179.99)
+        side = heightmap.CHUNK
+        step = side * heightmap.SQUARE
+        cache = heightmap.ChunkCache()
+        for x, y in ((0, 0), (step, -step), (-step, step), (-step, step)):
+            kept, expected = {}, {}
+            got, _ = heightmap.grid_u_chunked(frame, elev, x, y, 4 * side, cache, kept)
+            want = heightmap.grid_u(frame, elev, x, y, 4 * side, expected)
+            self.assertEqual(got.tobytes(), want.tobytes())
+            for channel in ("lat", "lon"):
+                self.assertEqual(kept[channel].tobytes(), expected[channel].tobytes())
+
+    def test_surface_accepts_strides_and_scalar_height(self):
+        x = np.arange(35.)[::-2]
+        y = np.arange(10.)[::2]
+        keep = {}
+        scalar, up = heightmap.surface(self.frame, lambda la, lo: 17., x, y, keep)
+        self.assertEqual(scalar, 17.)
+        self.assertEqual(keep["lat"].shape, (len(y), len(x)))
+        full = heightmap.surface_u(self.frame, lambda la, lo: np.full_like(la, 17.), x.copy(), y.copy())
+        self.assertEqual(up.tobytes(), full.tobytes())
+
     def test_keep_matches_unchunked(self):
         k1, k2 = {}, {}
         heightmap.grid_u_chunked(self.frame, elev, 0.0, 0.0, 1024, heightmap.ChunkCache(), k1)
