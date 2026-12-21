@@ -473,6 +473,7 @@ class _Roof:
 
     def __init__(self, holes):
         self.roof, self.pitch, self.holes, self.skel_cap = "hipped", 21., holes, 2.4
+        self.eave = None        # (buildings._skel_roof: the stock overhang, EAVE_M)
 
 
 def fronts(spec, ring):
