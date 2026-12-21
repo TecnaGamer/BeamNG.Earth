@@ -500,9 +500,33 @@ class BeammpBesideEveryModeTest(Tmp):
 
 class CliTest(unittest.TestCase):
     def test_launch_flag(self):
-        src = (ROOT / "launcher.py").read_text(encoding="utf-8")
-        self.assertIn('"--launch", choices=["auto", "steam", "direct"]', src)
-        self.assertIn('"--choose-game"', src)
+        for mode in ("auto", "steam", "direct"):
+            with self.subTest(mode=mode):
+                args = launcher._launch_args(["--choose-game", "--launch", mode])
+                self.assertTrue(args.choose_game)
+                self.assertEqual(args.launch, mode)
+
+    def test_invalid_launch_mode_is_refused(self):
+        import io
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as result:
+            launcher._launch_args(["--launch", "unknown"])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--launch", err.getvalue())
+
+    def test_server_dispatch_precedes_launcher_parser(self):
+        with mock.patch.object(sys, "argv", ["launcher", "--server", "--no-game"]), \
+                mock.patch.object(launcher, "_cli_kernel", side_effect=AssertionError("loaded launcher parser")), \
+                mock.patch.object(launcher, "tee_log", side_effect=AssertionError("opened launcher log")), \
+                mock.patch.object(launcher, "run_server") as child:
+            launcher.main()
+        child.assert_called_once_with(["--no-game"])
+
+    def test_server_remainder_does_not_change_launcher_defaults(self):
+        args = launcher._launch_args(["--", "--choose-game", "--launch", "direct"])
+        self.assertFalse(args.choose_game)
+        self.assertIsNone(args.launch)
+        self.assertEqual(args.extra, ["--", "--choose-game", "--launch", "direct"])
+        self.assertEqual((args.gpu, args.gfx, args.beammp_wait), ("auto", "", 30.0))
 
 
 if __name__ == "__main__":
