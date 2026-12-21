@@ -5861,28 +5861,18 @@ def bridge_profile_mode():
     return "legacy" if os.environ.get("BNE_BRIDGE_PROFILE", "curve").lower() == "legacy" else "curve"
 
 
+@functools.cache
+def _deck_path_kernel():
+    fast.require(703, "bridge paths")
+    if getattr(fast._ef, "DECK_PATH_ABI", None) != 1:
+        raise fast.NativeMissing(f"bridge paths need DECK_PATH_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _simple_path(lines, graph=None):
     """[(edge index, reversed)] in order along the chain if the parts form one open path, else None."""
-    nodes, edges, adj = _chain_graph(lines) if graph is None else graph
-    deg = np.zeros(len(nodes), int)
-    for a, b, _ in edges:
-        deg[a] += 1
-        deg[b] += 1
-    ends = np.flatnonzero(deg == 1)
-    if len(ends) != 2 or deg.max() > 2 or len(edges) != len(nodes) - 1:
-        return None
-    at, used, order = int(ends[0]), set(), []
-    while len(order) < len(edges):
-        for k, (a, b, _) in enumerate(edges):
-            if k in used or at not in (a, b):
-                continue
-            used.add(k)
-            order.append((k, at == b and a != b))
-            at = a if at == b else b
-            break
-        else:
-            return None
-    return order
+    nodes, edges, _ = _chain_graph(lines) if graph is None else graph
+    return _deck_path_kernel().deck_simple_path(len(nodes), edges)
 
 
 CHORD_KINK = 0.02       # curve_profile keeps the straight line between abutments meeting the approaches within this grade
@@ -6020,79 +6010,16 @@ def _path_curve(lines, order, ground_fn, crossings, spans, clear, lift, max_grad
     the ground's height, the approach grade from the ground beyond it) or (z, grade dz/ds arriving) (a
     junction with a part already solved). Returns {part: heights}, the path's polyline (m, 2), its grid s,
     heights z. None if degenerate."""
-    pts, off, info = [], 0.0, {}
-    for k, rev in order:
-        ln = np.asarray(lines[k], np.float64)[:, :2]
-        a = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
-        info[k] = (off, rev, a)
-        seq = ln[::-1] if rev else ln
-        pts.append(seq if not pts else seq[1:])
-        off += a[-1]
-    P = np.concatenate(pts)
-    S = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(P, axis=0).T))]
-    L = S[-1]
-    if L < 1.0 or len(P) < 2:
-        return None
-    # A rotation can put an integral length a few ulps above its metre station.
-    n = max(int(math.ceil(L / DECK_CURVE_STEP - 1e-9)), 2)
-    s = np.linspace(0.0, L, n + 1)
-    xy = np.c_[dnp.interp(s, S, P[:, 0]), dnp.interp(s, S, P[:, 1])]
-
-    def to_s(k, arc):
-        o, rev, a = info[k]
-        return o + (a[-1] - arc if rev else arc)
-    t0 = (P[0] - P[1]) / max(dnp.hypot(*(P[0] - P[1])), 1e-9)
-    t1 = (P[-1] - P[-2]) / max(dnp.hypot(*(P[-1] - P[-2])), 1e-9)
-    out_pts = np.array([P[0] + t0 * 12.0, P[-1] + t1 * 12.0])
-    gz = np.asarray(ground_fn(np.r_[xy, out_pts]), np.float64)
-    g, go = gz[:len(s)], gz[len(s):]
-    if ends[0] is None:
-        z0, g0 = float(g[0]), float(np.clip((g[0] - go[0]) / 12.0, -APPROACH_GRADE, APPROACH_GRADE))
-    else:
-        z0, g0 = ends[0]
-    if ends[1] is None:
-        zL, gL = float(g[-1]), float(np.clip((go[1] - g[-1]) / 12.0, -APPROACH_GRADE, APPROACH_GRADE))
-    else:
-        zL, gL = ends[1]
-    req = g + lift
-    junction = np.full(len(s), np.inf)
-    for cr in crossings:
-        k, arc, zc = cr[:3]
-        own = not _road_crossing(cr)
-        cl = cr[3] if len(cr) > 3 and cr[3] is not None else clear
-        if k in info:
-            sc = to_s(k, arc)
-            # a road by an abutment the deck cannot get AT_GRADE_M over is a junction at grade (the intersection a
-            # ramp climbs from: deck_profile_once's rule): no requirement, the deck leaves the road's height
-            d_end = min(sc if ends[0] is None else np.inf, L - sc if ends[1] is None else np.inf)
-            if not own and d_end <= AT_GRADE_REACH_M and                     min(z0, zL) + DECK_MAX_GRADE * d_end < zc + AT_GRADE_M:
-                junction = np.minimum(junction, zc + DECK_MAX_GRADE * np.abs(s - sc))
-                continue
-            # (upstream's full-headroom corridor, DECK_CLEAR_REACH_M either side, and the curve's 5 cm acceptance
-            # taken up front: the corridor came out 4 cm short, test_bridge_clearance)
-            m = np.abs(s - sc) <= max(DECK_ROAD_HALF, DECK_CLEAR_REACH_M if not own else 0.0) + 1e-8
-            req[m] = np.maximum(req[m], zc + cl + (0.06 if not own else 0.0))
-    for k, a0, a1, zmin in spans:
-        if k in info:
-            x0, x1 = sorted((to_s(k, a0), to_s(k, a1)))
-            m = (s >= x0 - 1e-8) & (s <= x1 + 1e-8)
-            req[m] = np.maximum(req[m], zmin)
-    z = curve_profile(s, g, req, z0, zL, g0, gL, max_grade, lift, cap=junction, crest_r=_path_crest(info, crest))
-    out = {}
-    for k, rev in order:
-        o, r, a = info[k]
-        out[k] = dnp.interp(o + (a[-1] - a if r else a), s, z)
-    return out, xy, s, z
+    return _deck_path_kernel().deck_path_curve(
+        lines, order, ground_fn, crossings, spans, clear, lift, max_grade, crest, ends, curve_profile, RoadClear,
+        (DECK_CURVE_STEP, APPROACH_GRADE, AT_GRADE_REACH_M, AT_GRADE_M, DECK_MAX_GRADE, DECK_ROAD_HALF,
+         DECK_CLEAR_REACH_M))
 
 
 def _path_crest(info, crest):
     """The crest radius (m) of a path of parts (info: {part: (offset, reversed, arcs)}): its longest part's (the
     lowest index of equals), None without crest. Pure."""
-    if crest is None or not info:
-        return None
-    k = min(info, key=lambda q: (-float(info[q][2][-1]), q))
-    r = crest[k]
-    return None if r is None else float(r)
+    return _deck_path_kernel().deck_path_crest(info, crest)
 
 
 # Fast-road bridge ends (ski ramps, 2026-11-17): a motorway's or trunk's branched chain has as its trunk a line a car
@@ -6110,15 +6037,7 @@ TURN_LOOK_M = 10.0          # m along each part its direction at the joint is re
 def _dir_at(ln, start):
     """Unit direction (2,) out of polyline ln (k, 2+) at its start (start True: into it) or into its end, read over
     TURN_LOOK_M. Pure."""
-    p = np.asarray(ln, np.float64)[:, :2]
-    if not start:
-        p = p[::-1]
-    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))]
-    t = min(TURN_LOOK_M, float(s[-1]))
-    q = np.array([dnp.interp(t, s, p[:, 0]), dnp.interp(t, s, p[:, 1])])
-    u = (q - p[0]) if start else (p[0] - q)
-    n = float(dnp.hypot(*u))
-    return u / n if n > 1e-9 else np.zeros(2)
+    return _deck_path_kernel().deck_path_direction(ln, start, TURN_LOOK_M)
 
 
 def _deck_paths(lines, nodes, edges, need, fast_ends):
