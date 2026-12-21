@@ -1,6 +1,8 @@
 """The revisit cache (revisit.py): a tile's files kept and written back under another session's names; builds that
 read something missing are not kept."""
+import hashlib
 import json
+from pathlib import Path
 import os
 import sys
 import tempfile
@@ -14,6 +16,43 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import netfetch  # noqa: E402
 import revisit  # noqa: E402
 import revisitpack  # noqa: E402
+
+
+class SourceInventoryTest(unittest.TestCase):
+    def test_dependency_closure_and_cache_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "world.py": b"revisit.key('tile')\r\n    import a, revisitpack\n",
+                "a.py": b"from b.sub import f\rimport invalid",
+                "b.py": b"import world",
+                "unused.py": b"other_revisit_tile(1)",
+                "invalid.py": b"\xffrevisit.load(",
+                "revisitpack.py": b"import unused",
+                "revisit.py": b"revisit.store()",
+                "earthfast.so": b"data\x00" * 100_000,
+                "earthfast.pyd": b"win",
+            }
+            for name, data in files.items():
+                (root / name).write_bytes(data)
+            closure = ["a.py", "b.py", "revisit.py", "world.py"]
+            self.assertEqual(revisit.source_closure(root), closure)
+            ordered = closure + ["earthfast.pyd", "earthfast.so"]
+            raw = b"".join(n.encode() + b"\0" + files[n] for n in ordered)
+            self.assertEqual(revisit.source_id(root), hashlib.sha1(raw).hexdigest())
+            all_py = b"".join(n.encode() + b"\0" + files[n].replace(b"\r\n", b"\n")
+                              for n in sorted(files) if n.endswith(".py"))
+            self.assertEqual(revisit.all_source_id(root), hashlib.sha256(all_py).hexdigest()[:16])
+
+    def test_missing_inputs_and_unreadable_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "earthfast.partial").mkdir()
+            (root / "failed.py").mkdir()
+            self.assertEqual(revisit.source_closure(root), ["revisit.py"])
+            self.assertEqual(revisit.source_id(root), hashlib.sha1().hexdigest())
+            with self.assertRaises(OSError):
+                revisit.all_source_id(root)
 
 
 class RevisitTest(unittest.TestCase):
