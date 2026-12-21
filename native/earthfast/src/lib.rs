@@ -33,6 +33,7 @@ mod demsample;
 mod demtiles;
 mod follow;
 mod terrainready;
+mod restartpolicy;
 mod provisional;
 mod dembias;
 mod regionaldem;
@@ -7939,6 +7940,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 614: quality (the per-cell data-quality record, the adaptive plan's J2: quality_counts, quality_record,
     // quality_meta, quality_fields; server/quality.py, tools/build_cip.py's "q" section)
     quality::register(m)?;
+    restartpolicy::register(m)?;
     // 611 (608-610 kept for other branches): natural (OpenStreetMap's mapped natural features, BNE_NATURAL_*: mapped
     // trees and tree rows, forests' leaf type, natural ground, cliffs along mapped lines, depth bands; server/natural.py)
     natural::register(m)?;
