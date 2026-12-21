@@ -46,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 37          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 38          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -66,7 +66,8 @@ VERSION = 37          #(the cached cells hold their groups: 14 for the regional 
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: India's own trees, indiatrees.py: thinned low tops, small street trees,
                       # six Indian species by context, three more groups after the natural ones;
-                      # 37: each Indian shape drawn at 0.65 .. 1.35 of its height, young trees neem / gulmohar, banyan <= 20 m)
+                      # 37: each Indian shape drawn at 0.65 .. 1.35 of its height, young trees neem / gulmohar, banyan <= 20 m;
+                      # 38: India's trees only inside its borders (countrybounds), the stock conifers kept, species by height)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -113,7 +114,10 @@ CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_DECIDUOU
             G_NZ_PINE: G_CONIFER_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
 # the generic broadleaf groups India's species take the place of (indiatrees.apply); palms, junipers and the like stay
-INDIA_REPLACE = (G_DECIDUOUS, G_CONIFER, G_PINE_WEST, G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_EUCALYPTUS, G_POPLAR)
+INDIA_REPLACE = (G_DECIDUOUS, G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_EUCALYPTUS, G_POPLAR)
+# the stock conifers stay as they are in India, in every context: Himalayan deodar and pine forest beside a road or
+# above a village is not a neem, mango or eucalyptus
+INDIA_KEEP = (G_CONIFER, G_PINE_WEST)
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -644,6 +648,13 @@ class Vegetation:
         # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
+        if indiatrees.ON:
+            import countrybounds
+            if not isinstance(countrybounds.bundled(), countrybounds.Absent):
+                # (India's trees are gated by the borders: a cell built before the border data arrived is built again
+                # with it, and by the rules' version. Without border data the trees are the stock ones whatever the
+                # rules, so the identity stays what it was)
+                ident["india"] = [indiatrees.VERSION, countrybounds.signature()]
         return ident
 
     def _folder(self):
@@ -916,7 +927,7 @@ class Vegetation:
                 group, th, tlat, tlon, lcls, major[jj, ii], _hash01(gx, gy, indiatrees.SALT_KEEP),
                 _hash01(gx, gy, indiatrees.SALT_PICK), _hash01(gx, gy, indiatrees.SALT_BANYAN),
                 _hash01(gx, gy, indiatrees.SALT_HEIGHT), G_IN_NEEM, INDIA_REPLACE,
-                _hash01(gx, gy, 5))
+                _hash01(gx, gy, 5), keep_groups=INDIA_KEEP)
             if not keep.all():
                 jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4 = (
                     a[keep] for a in (jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4))

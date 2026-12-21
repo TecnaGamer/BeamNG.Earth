@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import countrybounds  # noqa: E402
 import indiatrees as it  # noqa: E402
 import vegetation as veg  # noqa: E402
 
@@ -18,6 +20,43 @@ ART = MOD / "levels" / "beamng_earth" / "art" / "shapes" / "beamngEarth" / "in_t
 CATALOG = MOD / "lua" / "ge" / "extensions" / "beamngEarth" / "inTreeAssets.lua"
 BASE = veg.G_IN_NEEM
 SLENDER = {"bne_in_tree_neem_2", "bne_in_tree_gulmohar_1", "bne_in_tree_eucalyptus_1"}
+
+
+CITIES = {"Lahore": (31.55, 74.34), "Kathmandu": (27.70, 85.31), "Dhaka": (23.81, 90.41), "Delhi": (28.61, 77.21),
+          "Lucknow": (26.85, 80.95), "Shahjahanpur": (27.88, 79.91), "Manali": (32.24, 77.19)}
+
+
+class Borders:
+    """A stand-in for the bundled border bands (the test fixture's are too coarse for a town): India inside its box
+    except the rough extents of Pakistan, Nepal and Bangladesh."""
+
+    def at(self, lat, lon):
+        if not it.in_box(lat, lon):
+            return None
+        if lon < 74.6 and lat > 24.0:
+            return "PK"
+        if 80.0 < lon < 88.2 and 27.3 < lat < 30.4:
+            return "NP"
+        if lon > 88.8 and lat < 26.6:
+            return "BD"
+        return "IN"
+
+    def codes_at(self, points):
+        return [self.at(a, b) for a, b in np.asarray(points, np.float64).reshape(-1, 2)]
+
+
+_patch = None
+
+
+def setUpModule():
+    global _patch
+    from unittest import mock
+    _patch = mock.patch.object(countrybounds, "bundled", lambda: Borders())
+    _patch.start()
+
+
+def tearDownModule():
+    _patch.stop()
 
 
 def run(th, lcls, lat=27.9, lon=79.9, major=False, u_keep=0.0, u_pick=0.0, u_banyan=0.9, u_height=0.5,
@@ -64,7 +103,7 @@ class RulesTest(unittest.TestCase):
         u = np.linspace(0, 0.999, 2000)
         n = len(u)
 
-        def shares(lcls, major=False, lat=27.9, th=9.0):
+        def shares(lcls, major=False, lat=27.9, th=12.0):
             _, _, g, _ = run(np.full(n, th), lcls, lat=lat, major=major, u_pick=u)
             return {name: float((g == BASE + k).mean()) for k, name in enumerate(it.NAMES)}
         street = shares(50)
@@ -72,17 +111,17 @@ class RulesTest(unittest.TestCase):
         self.assertGreater(street["in_peepal"], 0.15)
         self.assertGreater(street["in_mango"], 0.15)
         self.assertLess(street["in_eucalyptus"], 0.10)
-        highway = shares(10, major=True)
+        highway = shares(10, major=True, th=16.0)
         self.assertGreater(highway["in_eucalyptus"], 0.45)
-        crop = shares(40)
+        crop = shares(40, th=9.0)
         self.assertGreater(crop["in_mango"], 0.5)
         self.assertGreater(crop["in_neem"], 0.3)
         self.assertEqual(crop["in_gulmohar"], 0.0)
-        grove = shares(10)
+        grove = shares(10, th=12.0)
         self.assertGreater(grove["in_mango"], 0.3)
         self.assertAlmostEqual(sum(grove.values()), 1.0, places=6)
         # a town street with a highway beside it is still the town's mix (the highway rule is outside towns)
-        built_major = shares(50, major=True)
+        built_major = shares(50, major=True, th=12.0)
         self.assertLess(built_major["in_eucalyptus"], 0.10)
         # forest in the hills: the generic groups stay
         _, _, g, _ = run(np.full(10, 20.0), 10, lat=33.0, u_pick=0.3)
@@ -142,6 +181,99 @@ class RulesTest(unittest.TestCase):
         # plan-neutral (vegetation only): the road plans' and facts' key never moves, the vegetation cells' (switches_key) does
         self.assertIn("BNE_IN_TREES", revisit.PLAN_NEUTRAL)
         self.assertEqual(len(set(plans.values())), 1)
+
+    def test_country_gate(self):
+        """Only India's border gets the Indian trees: Pakistan, Nepal and Bangladesh inside the box keep the stock groups
+        and heights, and so does any place the border data does not place (no data at all)."""
+        n = 200
+        u = np.linspace(0, 0.999, n)
+        g0 = np.full(n, veg.G_DECIDUOUS, np.uint8)
+        for name, (lat, lon) in CITIES.items():
+            for lcls, major in ((50, False), (10, True), (40, False)):
+                for top in (2.5, 9.0, 16.0):
+                    keep, th, g, tree = run(np.full(n, top), lcls, lat=lat, lon=lon, major=major, u_pick=u, u_keep=u,
+                                            group=g0)
+                    if name in ("Lahore", "Kathmandu", "Dhaka"):
+                        self.assertTrue(keep.all() and (g == g0).all() and (th == top).all(), (name, lcls, top))
+                    elif top >= 9.0 and name != "Manali":
+                        self.assertTrue((g >= BASE).all(), (name, lcls, top))
+        for name in ("Delhi", "Lucknow"):
+            _, _, g, _ = run(np.full(n, 12.0), 50, lat=CITIES[name][0], lon=CITIES[name][1], u_pick=u, group=g0)
+            self.assertTrue(((g >= BASE) & (g < BASE + len(it.NAMES))).all(), name)
+        from unittest import mock
+        with mock.patch.object(countrybounds, "bundled", lambda: countrybounds.Absent()):
+            for name in ("Delhi", "Lucknow"):
+                keep, th, g, _ = run(np.full(n, 12.0), 50, lat=CITIES[name][0], lon=CITIES[name][1], u_pick=u, u_keep=u,
+                                     group=g0)
+                self.assertTrue(keep.all() and (g == g0).all(), "no border data: the stock trees")
+        # (a mixed array: each top by its own position)
+        lat = np.array([CITIES["Delhi"][0], CITIES["Lahore"][0]])
+        lon = np.array([CITIES["Delhi"][1], CITIES["Lahore"][1]])
+        _, _, g, _ = it.apply(np.full(2, veg.G_DECIDUOUS, np.uint8), np.full(2, 12.0), lat, lon, np.full(2, 50),
+                              np.zeros(2, bool), np.zeros(2), np.zeros(2), np.zeros(2), np.full(2, 0.5), BASE,
+                              veg.INDIA_REPLACE)
+        self.assertEqual((g[0] >= BASE, g[1]), (True, veg.G_DECIDUOUS))
+
+    def test_the_bundled_fixture_borders(self):
+        from unittest import mock
+        fixture = ROOT / "server" / "tests" / "fixtures" / "regional"
+        import regionaldata
+        with mock.patch.object(regionaldata, "LOCAL", str(fixture)):
+            countrybounds._loaded.cache_clear()
+            try:
+                real = countrybounds.BandIndex(fixture / "country_bands.bin")
+                got = it.in_country  # (the module's own gate, on the real index)
+                with mock.patch.object(countrybounds, "bundled", lambda: real):
+                    self.assertTrue(got(28.5, 77.0)[0], "Delhi: IN")
+                    self.assertFalse(got(28.5, 68.0)[0], "Sindh/Balochistan: PK")
+                    self.assertFalse(got(28.5, 81.0)[0], "Nepal")
+                    self.assertFalse(got(25.0, 89.0)[0], "Bangladesh")
+            finally:
+                countrybounds._loaded.cache_clear()
+
+    def test_stock_conifers_stay_in_every_context(self):
+        n = 300
+        u = np.linspace(0, 0.999, n)
+        for stock in (veg.G_CONIFER, veg.G_PINE_WEST):
+            for lcls, major in ((50, False), (10, True), (10, False), (40, False)):
+                for top in (2.5, 9.0, 16.0):
+                    g0 = np.full(n, stock, np.uint8)
+                    keep, th, g, _ = it.apply(g0, np.full(n, top), np.full(n, 27.9), np.full(n, 79.9), np.full(n, lcls),
+                                              np.full(n, major), np.zeros(n), u, np.zeros(n), np.full(n, 0.5), BASE,
+                                              veg.INDIA_REPLACE, u[::-1], keep_groups=veg.INDIA_KEEP)
+                    self.assertTrue((g == stock).all(), (stock, lcls, major, top))
+                    self.assertTrue((th == top).all(), (stock, lcls, major, top))
+        self.assertFalse(set(veg.INDIA_KEEP) & set(veg.INDIA_REPLACE))
+        # (the broadleaf beside them is still replaced)
+        _, _, g, _ = run(np.full(n, 16.0), 10, major=True, u_pick=u, group=veg.G_DECIDUOUS)
+        self.assertTrue((g >= BASE).all())
+
+    def test_species_follow_the_height_windows(self):
+        """A top's species come from the context's shares restricted to the shapes whose window admits its height."""
+        u = np.linspace(0, 0.999, 4000)
+        n = len(u)
+        for ctx, lcls, major in (("street", 50, False), ("highway", 10, True), ("crop", 40, False), ("grove", 10, False)):
+            for top in (6.0, 8.0, 10.0, 13.0, 16.0, 21.0, 28.0):
+                if ctx == "grove" and top > it.GROVE_MAX_M:
+                    continue
+                _, th, g, _ = run(np.full(n, top), lcls, major=major, u_pick=u)
+                got = np.bincount(g - BASE, minlength=len(it.NAMES)) / n
+                fit = it._fits(np.array([top]))[0]
+                w = np.asarray(it.MIX[ctx]) * fit
+                if w.sum() == 0:
+                    continue
+                np.testing.assert_allclose(got, w / w.sum(), atol=0.01, err_msg=(ctx, top))
+        # (below every window: young neem; above them all: the mix, clamped down)
+        _, th, g, _ = run(np.full(100, 4.0 + 0.0), 40, u_pick=np.linspace(0, 0.99, 100))
+        self.assertTrue((g == veg.G_IN_NEEM).all())
+        u100 = np.linspace(0, 0.99, 100)
+        _, th, g, _ = it.apply(np.full(100, veg.G_DECIDUOUS, np.uint8), np.full(100, 35.0), np.full(100, 27.9),
+                               np.full(100, 79.9), np.full(100, 10), np.ones(100, bool), np.zeros(100), u100,
+                               np.ones(100), np.full(100, 0.5), BASE, veg.INDIA_REPLACE, u100[::-1])
+        self.assertTrue(((g >= BASE) & (th <= 1.34 * 22.0 + 0.1)).all())
+        # (4-10 m beside a highway: mostly the species that fit, not the mix's 55 % eucalyptus drawn as neem)
+        _, _, g, _ = run(np.full(n, 8.0), 10, major=True, u_pick=u)
+        self.assertEqual(float((g == veg.G_IN_EUCALYPTUS).mean()), 0.0)
 
     def test_box(self):
         self.assertTrue(it.in_box(27.9, 79.9))
@@ -234,7 +366,7 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS[veg.G_IN_NEEM:], it.NAMES)
         self.assertEqual(veg.G_IN_NEEM, len(veg.BASE_GROUPS) + len(veg.NATURAL_GROUPS))
         self.assertLess(len(veg.GROUPS), 256)
-        self.assertEqual(veg.VERSION, 37)
+        self.assertEqual(veg.VERSION, 38)
 
     def test_tile_names_only_where_used(self):
         from unittest import mock
@@ -328,3 +460,78 @@ class CatalogTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CellTest(unittest.TestCase):
+    """Vegetation.cell's wiring of the Indian rules: the highway context from a primary road (_mask_major), the thinning
+    kept aligned with every per-tree array, and the country gate by the cell's own position."""
+
+    def cell(self, lat, lon, lcls=10, road="primary"):
+        from types import SimpleNamespace
+        from unittest import mock
+        import mapcells
+        import test_vegetation as tv
+        key = mapcells.cell_of(lat, lon)
+        lon0, lat0, lon1, lat1 = key.bounds()
+        x0, y1 = veg._to3857(lon0, lat1)
+        x1, y0 = veg._to3857(lon1, lat0)
+        dx = (x1 - x0) / 512
+        yy, xx = np.mgrid[0:512, 0:512]
+        # near the road (row 150, 4.8 m a pixel): row 144 (about 15 m tops: eucalyptus and peepal fit, a grove takes up to GROVE_MAX_M); far from it: row 400
+        crowns = [(144, 30 + 36 * k, 17) for k in range(12)] + [(400, 30 + 36 * k, 17) for k in range(12)]
+           
+        h = np.zeros((512, 512), np.float64)
+        for r, c, top in crowns:
+            h = np.maximum(h, np.clip(top - np.hypot(yy - r, xx - c) * 2.0, 0, top))
+        chm = tv.Raster(np.ceil(h).astype(np.uint8), x0, y1, dx, nodata=255)
+
+        def lonlat(r, c):
+            return veg._to4326(x0 + (c + 0.5) * dx, y1 - (r + 0.5) * dx)
+        a, b = lonlat(150, 0), lonlat(150, 511)
+        roads = tv.Feats(2, [[(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))]], [road])
+        layers = {"canopy": chm, "landcover": tv.Raster(None, 0, 0, 1), "buildings": tv.Feats(3, []), "roads": roads,
+                  "water": tv.Feats(3, [])}
+        cd = SimpleNamespace(bounds=key.bounds(), layers=layers)
+
+        class MD(tv.FakeMapData):
+            def __init__(self):
+                self.cd, self.lonlat, self.osmtags = cd, lonlat, "layercake"
+
+            def cell(self, k, layers=None, kind="demand"):
+                if tuple(k)[1:] == (key.x, key.y):
+                    return cd
+                return SimpleNamespace(bounds=None, layers={"buildings": None, "roads": None, "water": None})
+        with mock.patch.object(tv.Raster, "sample",
+                               lambda self, lon, lat: np.full(np.shape(lon), lcls if self.data is None else 0, np.uint8)):
+            items = veg.Vegetation(MD(), None).cell(key)
+        return items, lonlat
+
+    def test_primary_road_cell_in_india(self):
+        lat, lon = CITIES["Shahjahanpur"]
+        items, lonlat = self.cell(lat, lon)
+        n = len(items.group)
+        for f in ("lon", "lat", "height", "kind", "rank", "yaw", "scale"):
+            self.assertEqual(len(getattr(items, f)), n, f)
+        trees = items.take(items.kind == veg.KIND_TREE)
+        self.assertGreaterEqual(len(trees), 20)
+        ours = (trees.group >= BASE) & (trees.group < BASE + len(it.NAMES))
+        self.assertTrue((ours | np.isin(trees.group, veg.INDIA_KEEP)).all(), np.unique(trees.group))     # (stock conifers stay)
+        self.assertGreater(ours.mean(), 0.5)
+        # which row each item stands on (the road's row 150 splits the canopy rows 135 / 400 / 300)
+        r0 = lonlat(0, 0)
+        rows = (r0[1] - trees.lat) / (abs(lonlat(1, 0)[1] - r0[1]))
+        near = trees.take(np.abs(rows - 144) < 6)
+        far = trees.take(np.abs(rows - 400) < 15)
+        self.assertGreaterEqual(len(near), 8)
+        self.assertGreaterEqual(len(far), 8)
+        euc = lambda t: float((t.group == veg.G_IN_EUCALYPTUS).mean())      # noqa: E731
+        self.assertGreater(euc(near), 0.5, "the highway's eucalyptus rows")
+        self.assertGreater(euc(near), euc(far) + 0.2, "away from the road it is the grove mix")
+
+    def test_primary_road_cell_across_the_border_keeps_the_stock_trees(self):
+        for name in ("Lahore", "Kathmandu", "Dhaka"):
+            lat, lon = CITIES[name]
+            items, _ = self.cell(lat, lon)
+            trees = items.take(items.kind == veg.KIND_TREE)
+            self.assertGreaterEqual(len(trees), 20, name)
+            self.assertFalse(((trees.group >= BASE) & (trees.group < BASE + len(it.NAMES))).any(), name)

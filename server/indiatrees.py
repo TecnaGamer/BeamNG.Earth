@@ -23,13 +23,16 @@ import os
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2
 # BNE_IN_TREES: on by default; off gives the stock groups (the generic ones), byte for byte. Keyed with the build switches
 # only when off (revisit.KEYED_ONLY_OFF), so a cell built either way is kept apart.
 ON = os.environ.get("BNE_IN_TREES", "on").strip().lower() not in {"off", "false", "0", "no"}
 
-# south, west, north, east (degrees): the Indian subcontinent. Not the border data (countrybounds): that file is
-# fetched at run time and a cell's trees must not depend on whether it has arrived.
+# south, west, north, east (degrees): the Indian subcontinent, a prefilter only (a cell outside it is not looked at). A top
+# gets the Indian rules only where the border data (countrybounds) says "IN": Pakistan, Nepal, Bhutan, Bangladesh, Sri
+# Lanka, Myanmar, Afghanistan and Tibet keep the stock trees, and so does everywhere without border data (not fetched
+# yet, offline). The border signature is in the vegetation cells' key (vegetation._ident), so a cell built before the
+# data arrived is built again.
 INDIA_BOX = (6.0, 68.0, 36.0, 98.0)
 NAMES = ("in_neem", "in_peepal", "in_mango", "in_gulmohar", "in_banyan", "in_eucalyptus")
 NEEM, PEEPAL, MANGO, GULMOHAR, BANYAN, EUCALYPTUS = range(6)
@@ -73,29 +76,79 @@ def in_box(lat, lon):
     return (lat >= s) & (lat <= n) & (lon >= w) & (lon <= e)
 
 
+def in_country(lat, lon):
+    """Per point (arrays): inside the box and the bundled borders say India (countrybounds "IN"). No border data, or a
+    point the data does not place: False (the stock trees)."""
+    lat = np.atleast_1d(np.asarray(lat, np.float64))
+    lon = np.atleast_1d(np.asarray(lon, np.float64))
+    out = np.zeros(len(lat), bool)
+    idx = np.flatnonzero(in_box(lat, lon))
+    if len(idx):
+        import countrybounds
+        cb = countrybounds.bundled()
+        if not isinstance(cb, countrybounds.Absent):
+            codes = cb.codes_at(np.stack([lat[idx], lon[idx]], axis=1))
+            out[idx] = np.fromiter((c == "IN" for c in codes), bool, len(idx))
+    return out
+
+
 def cell_in_box(lat0, lon0, lat1, lon1):
     """Whether any of a cell's box (degrees) is inside INDIA_BOX."""
     s, w, n, e = INDIA_BOX
     return not (lat1 < s or lat0 > n or lon1 < w or lon0 > e)
 
 
-def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_height, base_ids, replace, rank=None):
+def _fits(h):
+    """(n, len(NAMES)) bool: whether some shape of the species has h (m, array) in its WIN_LO .. WIN_HI window. The banyan's
+    column is False (its own rule)."""
+    h = np.asarray(h, np.float64)[:, None]
+    out = np.zeros((len(h), len(NAMES)), bool)
+    for g, nat in enumerate(HEIGHTS):
+        if g == BANYAN:
+            continue
+        n = np.asarray(nat, np.float64)[None, :]
+        out[:, g] = ((h >= WIN_LO * n) & (h <= WIN_HI * n)).any(axis=1)
+    return out
+
+
+def _pick(ctx, h, u):
+    """The species index of each top of height h (m) by its hash u: the context's MIX shares of the species that have a
+    shape whose window admits h, renormalised. None fit: -1 for a top below every window (a young tree: neem, gulmohar),
+    and the whole mix for one above them (the clamp in _fit brings it down)."""
+    h = np.asarray(h, np.float64)
+    w = np.asarray(MIX[ctx], np.float64)[None, :] * _fits(h)
+    tot = w.sum(axis=1)
+    cum = np.cumsum(w, axis=1) / np.maximum(tot, 1e-12)[:, None]
+    pick = (np.asarray(u, np.float64)[:, None] >= cum).sum(axis=1).clip(0, len(NAMES) - 1)
+    none = tot <= 0
+    if none.any():
+        above = none & (h > WIN_HI * max(max(x) for x in HEIGHTS))
+        pick[above] = np.searchsorted(MIX_CUM[ctx], np.asarray(u, np.float64)[above], side="right").clip(0, len(NAMES) - 1)
+        pick[none & ~above] = -1
+    return pick
+
+
+def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_height, base_ids, replace, rank=None,
+          keep_groups=(), india=None):
     """The Indian rules for a cell's tops (arrays, one per top): returns (keep, th, group, is_tree).
 
     group: the generic group ids regional() chose; th: the canopy heights (m); lcls: the WorldCover classes;
     near_major: bool, beside a motorway / trunk / primary road (vegetation._mask_major); u_*: hashed [0, 1) per top
     (the pixel's: u_keep for the thinning, u_pick for the species, u_banyan, u_height the street trees' spread);
     base_ids: the group id of NAMES[0] (the others follow); replace: the generic broadleaf group ids a species takes
-    the place of. Tops outside INDIA_BOX come out as they went in."""
+    the place of; keep_groups: stock groups never replaced or raised, in any context (the conifers: Himalayan deodar and
+    pine forest beside a road stays); india: bool per top, the Indian rules apply (None: in_country(lat, lon)).
+    Tops outside India's border come out as they went in."""
     group = np.asarray(group).copy()
     th0 = np.asarray(th, np.float64)
     th = th0.copy()
     lcls = np.asarray(lcls)
-    ind = in_box(lat, lon)
+    ind = in_country(lat, lon) if india is None else np.asarray(india, bool)
+    stock = np.isin(group, list(keep_groups))
     urban_or_tree = (lcls == BUILT) | (lcls == TREE)
     low = ind & urban_or_tree & (th < LOW_TOP_M)
     keep = ~(low & (np.asarray(u_keep) >= LOW_KEEP))
-    mid = ind & urban_or_tree & (th >= LOW_TOP_M) & (th < TREE_MIN_M)
+    mid = ind & urban_or_tree & ~stock & (th >= LOW_TOP_M) & (th < TREE_MIN_M)
     keep &= ~(mid & (np.asarray(u_keep) >= MID_KEEP))
     th[mid] = STREET_TOP_M + (np.asarray(u_height, np.float64)[mid] - 0.5) * STREET_TOP_SPREAD_M
     is_tree = th >= TREE_MIN_M
@@ -106,13 +159,13 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     grove = (tree & ~built & ~major & ~crop & (lcls == TREE) & (np.asarray(lat) <= GROVE_MAX_LAT)
              & (th <= GROVE_MAX_M))
     # (a mid top: whatever group regional() gave the bush it was, a street tree now)
-    generic = np.isin(group, list(replace)) | mid
+    generic = (np.isin(group, list(replace)) & ~stock) | mid
     u = np.asarray(u_pick, np.float64)
     for ctx, sel in (("street", built), ("highway", major), ("crop", crop), ("grove", grove)):
         sel = sel & generic
         if sel.any():
-            pick = np.searchsorted(MIX_CUM[ctx], u[sel], side="right").clip(0, len(NAMES) - 1)
-            group[sel] = base_ids + pick
+            pick = _pick(ctx, th[sel], u[sel])
+            group[sel] = base_ids + np.where(pick < 0, NEEM, pick)       # (a top below every window: a young neem)
     big = ((built | major | crop | grove) & generic & (th >= BANYAN_MIN_M) & (th <= BANYAN_TOP_MAX_M)
            & (np.asarray(u_banyan) < BANYAN_SHARE))
     group[big] = base_ids + BANYAN
