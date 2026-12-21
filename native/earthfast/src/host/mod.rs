@@ -25,6 +25,7 @@ mod restore_tiles;
 mod renewal;
 mod pose;
 mod pose_view;
+mod profiler;
 pub mod farstate;
 pub mod msgs;
 pub mod pyjob;
@@ -692,6 +693,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     leases::register(m)?;
     m.add_class::<blockfiles::BlockFiles>()?;
     credits::register(m)?;
+    profiler::register(m)?;
     m.add_function(wrap_pyfunction!(shapes::prepare_shapes, m)?)?;
     m.add_function(wrap_pyfunction!(shapes::prepare_shape_files, m)?)?;
     staging::register(m)?;

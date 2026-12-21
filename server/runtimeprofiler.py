@@ -367,35 +367,31 @@ class TileJobs(_ProfiledSubmit):
         self._pool.shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
+def stream_kernel():
+    import fast
+    fast.require(703, "runtime profiler subscriptions")
+    if getattr(fast._ef, "PROFILER_STREAM_ABI", None) != 1:
+        raise fast.NativeMissing("runtime profiler subscriptions need a rebuilt earthfast")
+    return fast._ef
+
+
 async def stream(server):
     """Only live subscribers enable collection. Queue RPCs stay off the event loop."""
+    kernel = stream_kernel()
     interval = PUBLISH_S
     last = None             # (enabled, mode) last configured: off, nothing goes to a thread (each second, all session)
     try:
         while True:
             await asyncio.sleep(interval)
-            clients = [c for c in server.connections if getattr(c, "profile_until", 0) > time.monotonic()]
             try:
-                mode = 'full' if any(getattr(c, 'profile_mode', 'full') == 'full' for c in clients) else 'essential'
-                interval = PUBLISH_S if mode == 'full' else max(1.0, PUBLISH_S)
+                clients, mode, interval = kernel.profiler_clients(server.connections, time.monotonic, PUBLISH_S)
                 if (bool(clients), mode) != last:
                     await asyncio.to_thread(collector.configure, bool(clients), mode)
                     last = (bool(clients), mode)
                 if clients:
                     state = await asyncio.to_thread(collector.snapshot)
                     state['io'] = await asyncio.to_thread(collector.io_snapshot, server)
-                    for c in clients:
-                        # A slow consumer must not grow the world connection's write buffer without limit.
-                        if c.writer.transport.get_write_buffer_size() < 256 * 1024:
-                            client_mode = getattr(c, 'profile_mode', 'full')
-                            profile = dict(state, collectionMode=mode, mode=client_mode)
-                            if client_mode == 'essential':
-                                profile.update(active=[], recent=[])
-                                io = dict(state['io'], mode='essential', processes=[])
-                                io['services'] = [{k:v for k,v in row.items() if k not in ('responseHistory','responseP95Ms','jitterMs')}
-                                                  for row in io.get('services',[])]
-                                profile['io'] = io
-                            c.send({"type": "runtime_profiler", "profile": profile})
+                    kernel.profiler_send(clients, state, mode)
             except Exception:
                 logging.getLogger("earthd").exception("runtime profiler telemetry failed")
     finally:

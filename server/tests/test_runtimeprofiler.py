@@ -176,6 +176,45 @@ class ProfilerTest(unittest.TestCase):
         self.assertTrue(all(j["steps"][0]["name"] == 'test stage' for j in children))
 
 
+class SubscriptionTest(unittest.TestCase):
+    def test_invalid_modes_and_non_integer_probes(self):
+        k = profiler.stream_kernel()
+        sent = []
+        c = SimpleNamespace(send=sent.append)
+        with self.assertRaisesRegex(ValueError, "invalid profiler mode"):
+            k.profiler_request(c, {"mode": None}, lambda: 1.)
+        for probe in (False, True, -1, 0., 2**31, 2**65, "7", None):
+            k.profiler_request(c, {"enabled": True, "probe": probe}, lambda: 1.)
+        self.assertEqual(sent, [])
+        self.assertEqual(c.profile_until, 4.)
+        k.profiler_request(c, {"enabled": True, "probe": 0}, lambda: 2.)
+        self.assertEqual(sent, [{"type": "runtime_profiler_pong", "probe": 0}])
+        k.profiler_request(c, {"enabled": False, "probe": 2}, lambda: self.fail("unused clock"))
+        self.assertEqual(c.profile_until, 0)
+
+    def test_mixed_clients_keep_independent_profiles(self):
+        k = profiler.stream_kernel()
+        sent = []
+
+        def client(mode, buffered):
+            transport = SimpleNamespace(get_write_buffer_size=lambda: buffered)
+            return SimpleNamespace(profile_until=10., profile_mode=mode, send=sent.append,
+                                   writer=SimpleNamespace(transport=transport))
+
+        clients = [client("essential", 262143), client("full", 0), client("full", 262144)]
+        row = {"name": "test", "responseHistory": [1], "responseP95Ms": 2, "jitterMs": 3}
+        state = dict(active=[1], recent=[2], io=dict(services=[row], processes=[3]))
+        live, mode, interval = k.profiler_clients(clients, lambda: 9., 0.5)
+        self.assertEqual((mode, interval), ("full", 0.5))
+        k.profiler_send(live, state, mode)
+        lite, full = (msg["profile"] for msg in sent)
+        self.assertEqual(lite["io"]["services"], [{"name": "test"}])
+        self.assertEqual(lite["io"]["processes"], [])
+        self.assertEqual(full["io"]["processes"], [3])
+        self.assertEqual(full["io"]["services"][0]["responseHistory"], [1])
+        self.assertEqual(k.profiler_clients(clients, lambda: 10., 0.5), ([], "essential", 1.))
+
+
 class PublisherTest(unittest.IsolatedAsyncioTestCase):
     async def test_subscribe_publish_expire_and_backpressure(self):
         class FakeCollector:
