@@ -284,6 +284,21 @@ class SteamLaunchOptionsTest(unittest.TestCase):
     REGISTRY = ('"registry.vdf"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n'
                 '\t\t\t\t"Steam"\n\t\t\t\t{\n\t\t\t\t\t' + APPS + '\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
 
+    def test_duplicate_replaces_the_value_in_its_original_position(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = f'"{launcher.APP_ID}"'
+            text = (f'"a" {{ {app} {{ "LaunchOptions" "old" }} }} '
+                    f'"b" {{ {app} {{ "LaunchOptions" "second" }} }} '
+                    f'"a" {{ {app} {{ "LaunchOptions" "last" }} }}')
+            with open(os.path.join(d, "registry.vdf"), "w", encoding="utf-8") as f:
+                f.write(text)
+            self.assertEqual(launcher.steam_launch_options([d]), "last")
+
+    def test_wrapper_preserves_empty_arguments_and_game_backslashes(self):
+        line = r"""A=1 A=2 'with spaces' "" %command% -userpath C:\Me"""
+        self.assertEqual(launcher.split_launch_options(line),
+                         ({"A": "2"}, ["with spaces", ""], ["-userpath", r"C:\Me"]))
+
     def test_found(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(launcher.steam_launch_options([d]), "no Steam config here")

@@ -2048,44 +2048,18 @@ def gpu_plan(mode, environ=None, scan=None):
                                 f"{boot[0]} one has {_gb(boot[2])})")
 
 
+def _steam_reader():
+    # Keep launcher help and setup usable before a native kernel is installed.
+    import modtextures
+    ef = modtextures.native()
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "STEAM_OPTIONS_ABI", None) != 1:
+        raise RuntimeError("Steam settings need STEAM_OPTIONS_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def _vdf(text):
-    """Steam's VDF format as a dict tree ("key" "value" pairs in { } braces; // comments; a duplicate key keeps
-    the last)."""
-    import re
-    text = re.sub(r"(^|\s)//[^\n]*", r"\1", text)
-    out, stack, key = {}, [], None
-    cur = out
-    for quoted, brace in re.findall(r'"((?:\\.|[^"\\])*)"|([{}])', text):
-        if brace == "{":
-            stack.append((cur, key))
-            cur, key = {}, None
-        elif brace == "}":
-            done, (cur, key) = cur, stack.pop()
-            cur[key] = done
-            key = None
-        elif key is None:
-            key = re.sub(r"\\(.)", r"\1", quoted)
-        else:
-            cur[key] = re.sub(r"\\(.)", r"\1", quoted)
-            key = None
-    return out
-
-
-def _vdf_apps_options(tree, appid):
-    """LaunchOptions of appid in a parsed VDF tree: the value under the appid key's dict, wherever it nests
-    (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps)."""
-    found = []
-
-    def walk(node):
-        if not isinstance(node, dict):
-            return
-        for k, v in node.items():
-            if k == appid and isinstance(v, dict) and "LaunchOptions" in v:
-                found.append(str(v["LaunchOptions"] or ""))
-            walk(v)
-
-    walk(tree)
-    return found[0] if found else ""
+    """Parsed settings for callers that need the full tree."""
+    return _steam_reader().steam_vdf(text)
 
 
 def steam_launch_options(roots=None):
@@ -2094,19 +2068,8 @@ def steam_launch_options(roots=None):
     Steam config here. Steam writes the file when it saves the setting (a start through Steam applies the options
     itself, so only the direct start adopts them; the Windows game always starts through Steam)."""
     import install
-    seen = False
-    for root in roots if roots is not None else install._steam_roots():
-        for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
-            try:
-                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
-                    tree = _vdf(f.read())
-            except OSError:
-                continue
-            seen = True
-            line = _vdf_apps_options(tree, APP_ID)
-            if line:
-                return line
-    return "" if seen else None
+    paths = install._steam_roots() if roots is None else list(roots)
+    return _steam_reader().steam_options(paths, APP_ID)
 
 
 def steam_user_path(line):
@@ -2130,23 +2093,7 @@ def split_launch_options(line):
     %command% to export variables too, so none was meant). The part before %command% is split as a shell does (its
     quotes); a value's $NAME is expanded at the start (launch_env). The options after it are split at spaces (the
     Windows start reads them too: a shell's backslash rules would eat its paths)."""
-    import re
-    import shlex
-    pre, have_cmd, post = line.partition("%command%")
-    if not have_cmd:
-        return {}, [], pre.split()
-    env, wrapper = {}, []
-    try:        # (Steam runs the line in a shell: VAR="a b" is one variable without its quotes; r290)
-        words = shlex.split(pre)
-    except ValueError:          # (an unbalanced quote: as before)
-        words = pre.split()
-    for t in words:
-        name, eq, value = t.partition("=")
-        if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            env[name] = value
-        else:
-            wrapper.append(t)
-    return env, wrapper, post.split()
+    return _steam_reader().steam_split(line)
 
 
 _LAUNCH_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
