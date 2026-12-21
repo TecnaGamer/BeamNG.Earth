@@ -53,24 +53,17 @@ def _disc(m, cx, cy, z, r, n, mat):
 def tank(m, x, y, z, mats, st, lite):
     """A black ribbed round water tank standing at z: ribbed body, shoulder, neck, manhole lid."""
     mat = mats[st["tank_look"]]
-    n = 8 if lite else 14
+    n = 6 if lite else 10
     r, h = TANK_R, TANK_H
     _frustum(m, x, y, z, z + .96, r, r, n, mat, 0., .96 / h)
     _frustum(m, x, y, z + .96, z + 1.10, r, .30, n, mat, .96 / h, 1.10 / h)
-    _frustum(m, x, y, z + 1.10, z + 1.16, .30, .22, n, mat, 1.10 / h, 1.16 / h)
-    _disc(m, x, y, z + 1.16, .22, n, mat)
     if lite:
+        _disc(m, x, y, z + 1.10, .30, n, mat)
         return
-    _frustum(m, x, y, z + 1.16, z + 1.22, .17, .17, n, mat, 0., .05)
-    _disc(m, x, y, z + 1.22, .17, n, mat)
+    _frustum(m, x, y, z + 1.10, z + 1.22, .30, .20, n, mat, 1.10 / h, 1.22 / h)
+    _disc(m, x, y, z + 1.22, .20, n, mat)
     for zb in (.32, .66):               # raised bands: the rib rings
         _frustum(m, x, y, z + zb, z + zb + .07, r + .025, r + .025, n, mat, 0., .06)
-        ring = _circle(n)
-        for k in range(n):
-            (c0, s0), (c1, s1) = ring[k], ring[(k + 1) % n]
-            face(m, [(x + c0 * r, y + s0 * r, z + zb + .07), (x + c1 * r, y + s1 * r, z + zb + .07),
-                     (x + c1 * (r + .025), y + s1 * (r + .025), z + zb + .07),
-                     (x + c0 * (r + .025), y + s0 * (r + .025), z + zb + .07)], mat, (0., 0., 1.))
 
 
 def ledge(m, a, d, out, s0, s1, z0, z1, depth, mat):
@@ -83,78 +76,39 @@ def ledge(m, a, d, out, s0, s1, z0, z1, depth, mat):
         face(m, pts, mat, (0., 0., up), [(s0 / 2.4, 0.), (s1 / 2.4, 0.), (s1 / 2.4, depth / 2.4), (s0 / 2.4, depth / 2.4)])
 
 
-def _wallpoly(m, a, d, out, pts, mat, offset, tile=2.4):
-    """A convex quad in the wall's plane from (s, z) corners."""
-    ax, ay, dx, dy, ox, oy = float(a[0]), float(a[1]), float(d[0]), float(d[1]), float(out[0]), float(out[1])
-    face(m, [(ax + dx * s + ox * offset, ay + dy * s + oy * offset, z) for s, z in pts], mat, (ox, oy, 0.),
-         [(s / tile, z / tile) for s, z in pts])
-
-
-def arch_head(m, a, d, out, s, ztop, w, st, mats):
-    """A segmental arch for the window's head: wall-coloured spandrels hide the glass's top corners, a trim rim
-    follows the curve (3 segments a side)."""
-    rise = min(.32, w * .24)
-    zs, wall, trim = ztop - rise, mats[st["wall"]], mats[st["trim"]]
-    n = 3
-
-    def zz(t):
-        return zs + rise * (1. - dnp.sq(2. * t - 1.))
-    for k in range(2 * n):
-        t0, t1 = k / (2. * n), (k + 1) / (2. * n)
-        s0, s1 = s - w / 2 + w * t0, s - w / 2 + w * t1
-        pts = [(s0, zz(t0)), (s1, zz(t1)), (s1, ztop), (s0, ztop)]
-        pts = [q for j, q in enumerate(pts) if j == 0 or abs(q[1] - pts[j - 1][1]) > 1e-6 or abs(q[0] - pts[j - 1][0]) > 1e-6]
-        if abs(pts[-1][1] - pts[0][1]) < 1e-6 and abs(pts[-1][0] - pts[0][0]) < 1e-6:
-            pts.pop()
-        if len(pts) >= 3:
-            _wallpoly(m, a, d, out, pts, wall, .095, UV_M[st["kind"]])
-        _wallpoly(m, a, d, out, [(s0, zz(t0) - .06), (s1, zz(t1) - .06), (s1, zz(t1)), (s0, zz(t0))], trim, .105)
+_CELL = ((0, 0), (1, 0), (0, 1), (1, 1))        # the window atlas: (column, row from the top) of bars, arch, sliding, wood
 
 
 def window(m, a, d, out, s, z0, w, h, st, mats, lite, front=2, arch=False):
-    """A window: dark glass in a frame, an Indian MS grill standing proud of it (thin outer flats, thin vertical bars
-    about 12 cm apart, one or two horizontal flats; each one a front-facing strip), a chhajja slab over it.
-    front: 2 the street wall (all of it), 1 a side wall, 0 the back (glass, a few bars, the slab: the vertex budget)."""
-    glass = mats[st["glass"]]
-    back = front == 0
-    front = front == 2
+    """A window: ONE quad of the window atlas (tools/build_india_houses.py: dark glass, MS bars about 13 cm apart,
+    flats, painted over it), a chhajja over it. front: 2 the street wall: hi adds the four thin sides of the
+    projecting frame and the sill; 1 a side wall; 0 the back (no chhajja in lite: the vertex budget).
+    arch: this storey's windows take the atlas's arched cell (bars windows only)."""
+    kind = st["win_kind"]
+    if arch and kind == 0:
+        kind = 1
+    cx, cy = _CELL[kind]
+    u0, u1 = cx * .5 + .004, cx * .5 + .496
+    v0, v1 = 1. - cy * .5 - .496, 1. - cy * .5 - .004          # (the image's top row is v = 1)
+    off = .06 if front == 2 and not lite else .03
+    s0, s1, z1 = s - w / 2, s + w / 2, z0 + h
+    _quad_uv(m, a, d, out, s0, s1, z0, z1, mats[st["window"]], off, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
+    concrete = mats[st["concrete"]]
     if lite:
-        panel(m, a, d, out, s - w / 2, s + w / 2, z0, z0 + h, glass, .04)
+        if front == 2 and st["chhajja"]:
+            panel(m, a, d, out, s0 - .22, s1 + .22, z1 + .07, z1 + .13, concrete, .48)
         return
-    frame, grill = mats[st["frame"]], mats[st["grill"]]
-    if front:
-        panel(m, a, d, out, s - w / 2 - .04, s + w / 2 + .04, z0 - .04, z0 + h + .04, frame, .03)
-    panel(m, a, d, out, s - w / 2, s + w / 2, z0, z0 + h, glass, .045)
-    if st["grills"] and back:
-        for k in (1, 2):
-            t = s - w / 2 + w * k / 3
-            panel(m, a, d, out, t - .01, t + .01, z0, z0 + h, grill, .08)
-    elif st["grills"]:
-        inner = .035 if front else 0.                           # (the side strips own the corners)
-        for zf in (z0, z0 + h - .035):                          # the steel outer frame, flush with the opening
-            panel(m, a, d, out, s - w / 2 + inner, s + w / 2 - inner, zf, zf + .035, grill, .07)
-        if front:
-            for sf in (s - w / 2, s + w / 2 - .035):
-                panel(m, a, d, out, sf, sf + .035, z0, z0 + h, grill, .07)
-        bars = max(3, int(round(w / (.135 if front else .3))))
-        for k in range(1, bars):
-            t = s - w / 2 + w * k / bars
-            panel(m, a, d, out, t - .007, t + .007, z0, z0 + h, grill, .08)
-        for zr in ((z0 + h / 3, z0 + 2 * h / 3) if front else (z0 + h * .55,)):
-            panel(m, a, d, out, s - w / 2, s + w / 2, zr - .013, zr + .013, grill, .085)
-    if front:
-        panel(m, a, d, out, s - w / 2 - .07, s + w / 2 + .07, z0 - .09, z0 - .03, mats[st["concrete"]], .10)
-    if arch:
-        arch_head(m, a, d, out, s, z0 + h, w, st, mats)
+    if front == 2:
+        ax, ay, dx, dy, ox, oy = float(a[0]), float(a[1]), float(d[0]), float(d[1]), float(out[0]), float(out[1])
+        frame = mats[st["frame"]]
+        for sv, nrm in ((s0, (-dx, -dy, 0.)), (s1, (dx, dy, 0.))):         # the sides of the projecting frame
+            face(m, [(ax + dx * sv, ay + dy * sv, z0), (ax + dx * sv + ox * off, ay + dy * sv + oy * off, z0),
+                     (ax + dx * sv + ox * off, ay + dy * sv + oy * off, z1), (ax + dx * sv, ay + dy * sv, z1)], frame, nrm)
+        panel(m, a, d, out, s0 - .07, s1 + .07, z0 - .09, z0 - .03, concrete, .10)
     if st["chhajja"]:
-        ledge(m, a, d, out, s - w / 2 - .22, s + w / 2 + .22, z0 + h + .07, z0 + h + .13, .48, mats[st["concrete"]])
-    else:           # (modern: slim projecting frames instead of the slab)
-        accent = mats[st.get("accent") or st["trim"]]
-        ledge(m, a, d, out, s - w / 2 - .06, s + w / 2 + .06, z0 + h + .04, z0 + h + .10, .16, accent)
-        if front:
-            ledge(m, a, d, out, s - w / 2 - .06, s + w / 2 + .06, z0 - .10, z0 - .04, .16, accent)
-            panel(m, a, d, out, s - w / 2 - .06, s - w / 2, z0 - .04, z0 + h + .04, accent, .15)
-            panel(m, a, d, out, s + w / 2, s + w / 2 + .06, z0 - .04, z0 + h + .04, accent, .15)
+        ledge(m, a, d, out, s0 - .22, s1 + .22, z1 + .07, z1 + .13, .48, concrete)
+    else:           # (modern: a slim projecting lintel instead of the slab)
+        ledge(m, a, d, out, s0 - .06, s1 + .06, z1 + .04, z1 + .10, .16, mats[st.get("accent") or st["trim"]])
 
 
 def clear_of_door(s, door_s, w):
@@ -179,16 +133,16 @@ def balcony(m, a, d, out, length, level, st, mats, lite):
             panel(m, c + d * sign * (width / 2 - .03), out, d * sign, 0, depth, level + .06, level + 1.0, glass, 0.)
         return
     box(m, c + out * (depth - .03), d, width / 2, .03, level + .96, level + 1.01, grill)
-    for sign in (-1, 1):
-        box(m, c + d * sign * (width / 2 - .03) + out * depth / 2, out, depth / 2, .03, level + .96, level + 1.01, grill)
     if lite:
         return
-    bars = max(4, int(width / .2))
+    for sign in (-1, 1):
+        box(m, c + d * sign * (width / 2 - .03) + out * depth / 2, out, depth / 2, .03, level + .96, level + 1.01, grill)
+    bars = max(4, int(width / .24))
     for k in range(bars + 1):
         t = -width / 2 + width * k / bars
         panel(m, c + d * t, d, out, -.008, .008, level + .02, level + .96, grill, depth - .03)
     for sign in (-1, 1):
-        side = max(2, int(depth / .3))
+        side = 2
         for k in range(1, side):
             panel(m, c + d * sign * (width / 2 - .03), out, d * sign, depth * k / side - .008, depth * k / side + .008,
                   level + .02, level + .96, grill, 0.)
@@ -270,10 +224,12 @@ def stand(m, st, x, y, z, mats, lite):
     """A steel-angle stand 1 m high with a deck for the tank (the roof's corner without a mumty)."""
     steel = mats[st["steel"]]
     for sx in (-1, 1):
-        for sy in (-1, 1):
+        for sy in ((-1, 1) if not lite else (1,)):
             box(m, (x + sx * .62, y + sy * .62), (1., 0.), .035, .035, z, z + 1.0, steel)
     box(m, (x, y), (1., 0.), .72, .72, z + 1.0, z + 1.05, steel)
-    if not lite:
+    if lite:
+        return
+    if True:
         for sx in (-1, 1):
             box(m, (x + sx * .62, y), (0., 1.), .62, .02, z + .35, z + .38, steel)
             box(m, (x, y + sx * .62), (1., 0.), .62, .02, z + .35, z + .38, steel)
@@ -450,7 +406,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
         if bal:
             cc = a + d * length / 2
             box(m, cc - out * .02, d, length / 2 + .05, .13, top + .28, top + .36, trim)
-            k = max(2, int(length / .34))
+            k = max(2, int(length / .45))
             for j in range(k):
                 t = length * (j + .5) / k
                 panel(m, a, d, out, t - .04, t + .04, top + .36, top + par - .1, trim, .02)
@@ -473,7 +429,8 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
                     ww = min(wid, length / n * .5)
                     if i == front and floor == 0 and not clear_of_door(s, door_s, ww):
                         continue
-                    window(m, a, d, out, s, lv(floor) + .95, ww, 1.3, st, mats, True)
+                    window(m, a, d, out, s, lv(floor) + .95, ww, 1.3, st, mats, True,
+                           2 if i == front else 0 if dot < -.5 else 1)
             if i == front:
                 if st["shop"]:
                     shutters(m, a, d, out, length, ground, fh + gx, st, mats, True)

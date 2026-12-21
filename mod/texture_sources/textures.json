@@ -1140,6 +1140,16 @@
    "format": "BC5",
    "role": "normal"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/in_houses/wood.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/wood.color.webp",
    "format": "BC7_SRGB",

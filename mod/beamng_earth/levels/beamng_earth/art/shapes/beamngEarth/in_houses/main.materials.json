@@ -283,6 +283,30 @@
     "translucent": false,
     "version": 1.5
   },
+  "bne_in_house_window": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.color.dds",
+        "metallicFactor": 0.25,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.normal.dds",
+        "roughnessFactor": 0.35,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_window",
+    "name": "bne_in_house_window",
+    "persistentId": "41bcae6d-df74-52d1-a970-63cb31b82ef8",
+    "translucent": false,
+    "version": 1.5
+  },
   "bne_in_house_wood": {
     "Stages": [
       {

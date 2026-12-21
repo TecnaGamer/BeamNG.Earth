@@ -328,8 +328,8 @@ class ReviewFixesTest(unittest.TestCase):
             s.door = (0, 3.6)
             hi.append(len(b.build([(s, 0., 0.)])[0]))
             lo.append(len(b.build([(s, 0., 0.)], lite=True)[0]))
-        self.assertLessEqual(np.mean(hi), 3000)
-        self.assertLess(np.mean(lo), 700)
+        self.assertLessEqual(np.mean(hi), 1500)
+        self.assertLess(np.mean(lo), 400)
 
 
 class FamilyTest(unittest.TestCase):
@@ -362,7 +362,7 @@ class FamilyTest(unittest.TestCase):
                     hi_all.append(len(high[0]))
                     again = b.build([(s, 0., 0.)])
                     np.testing.assert_array_equal(high[0], again[0])
-            self.assertLess(np.mean(hi_all), 3800, fam)
+            self.assertLess(np.mean(hi_all), 2400, fam)
 
     def test_family_weights_shift_with_the_tier(self):
         metro, town = self.sample(DELHI), self.sample(self.TOWN)

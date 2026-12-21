@@ -22,7 +22,7 @@ VERSION = "in-houses-v2"
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
                   ("plaster", "cement", "brick", "shutter", "terrace", "grill", "glass", "door", "tank", "concrete",
-                   "tiles", "stone", "wood"))
+                   "tiles", "stone", "wood", "window"))
 HOUSE_CLASSES = {"house", "detached", "dwelling_house", "semidetached_house", "semi", "bungalow", "terrace",
                  "residential", "apartments"}
 UNTYPED = {"", "yes", "building"}
@@ -317,7 +317,13 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     balcony = ()
     if floors > 1 and h("balconies") < prof["balcony"]:
         balcony = tuple(f for f in range(1, floors) if h(("balcony", f)) < .65)
+    v = h("window kind")                 # the window atlas cell: 0 MS bars, 2 sliding aluminium, 3 wood and louvred shutters
+    win = 2 if h("grills") >= prof["grills"] else \
+        (2 if v < .8 else 0) if family == "modern" else \
+        (0 if v < .6 else 3 if v < .85 else 2) if family == "decorated" else \
+        (0 if v < .7 else 3) if family == "kothi" else (0 if v < .75 else 3 if v < .88 else 2)
     deco = dict(
+        window=b.custom_look("bne_in_house_window", (1., 1., 1.)), win_kind=win,
         tiles=b.custom_look("bne_in_house_tiles", pick(prof["tiles"], "tile colour")),
         tiles_mode="band" if h("tile mode") < .4 else "piers",
         arches=tuple(f for f in range(floors) if h(("arch", f)) < .5) if family == "decorated" and h("arches") < .55 else (),

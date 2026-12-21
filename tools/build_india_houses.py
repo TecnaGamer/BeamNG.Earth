@@ -18,6 +18,10 @@ near white). Scale:
     tiles.color     0.9 m (2 x 2 checker of beige and maroon glazed tiles)   stone.color   1.5 m (stone cladding)
     wood.color      1.2 m tall (8 horizontal planks, any width)   (tiles, stone and wood carry their own colour like brick)
     (tiles, stone and wood are PHOTO names too, procedural placeholders until their photos are committed)
+    window.color    a 2 x 2 atlas of one window each (a cell is the whole window, about 1.25 x 1.3 m): top left plain
+                    MS bars, top right bars with a segmental arch and fan above, bottom left a sliding aluminium
+                    window, bottom right a wood-framed window with louvred shutters (script-drawn, not PHOTO;
+                    the houses draw it untinted, white vertex colour)
     concrete.color  2.4 m (512 px)       door.color      one door leaf (u, v = 0..1 over 0.92 x 2.1 m)
     tank.color      1.22 m high (v up the ribs), u once round the tank
 Materials: bne_in_house_ plaster cement brick shutter terrace tiles stone wood concrete door tank (textured), grill glass (flat).
@@ -42,7 +46,8 @@ VFS = "/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 SURFACES = {"plaster": (1024, 1, .9, 0.), "cement": (1024, 2, .92, 0.), "brick": (1024, 3, .88, 0.),
             "shutter": (1024, 3, .5, .55), "terrace": (1024, 2, .93, 0.), "concrete": (512, 2, .9, 0.),
             "door": (512, 3, .6, .2), "tank": (512, 2, .42, 0.),
-            "tiles": (512, 2, .3, 0.), "stone": (512, 3, .85, 0.), "wood": (512, 2, .6, 0.)}
+            "tiles": (512, 2, .3, 0.), "stone": (512, 3, .85, 0.), "wood": (512, 2, .6, 0.),
+            "window": (1024, 4, .35, .25)}
 PHOTO = ("plaster", "cement", "brick", "shutter", "terrace", "tiles", "stone", "wood")
 SOURCES = ROOT / "mod/texture_sources/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 FLAT = {"grill": (.42, .75), "glass": (.12, .05)}      # name: (roughness, metallic)
@@ -148,6 +153,81 @@ def pixels(kind):
     return np.clip(np.floor(v + .5), 0, 255).astype(np.uint8)
 
 
+def window_atlas(size=1024):
+    """The window atlas (rgb, height): four 512 px cells, each one whole window; vertical MS bars about 13 cm
+    apart (the cell is 1.25 m wide, 410 px a metre), flats, dark glass with a faint reflection."""
+    c = size // 2
+    y, x = np.indices((size, size), dtype=np.int64)
+    rgb = np.zeros((size, size, 3), np.float64)
+    hgt = np.zeros((size, size), np.float64)
+    for cy in range(2):
+        for cx in range(2):
+            ly, lx = y[:c, :c], x[:c, :c]            # (a cell's own pixel coordinates)
+            f = 24
+            inner = (lx >= f) & (lx < c - f) & (ly >= f) & (ly < c - f)
+            # glass: dark blue-grey, a faint diagonal reflection and a lighter top
+            refl = np.exp(-((lx - .6 * ly - 150) / 42.) ** 2) * 26 + np.exp(-((lx - .6 * ly - 330) / 20.) ** 2) * 14
+            col = np.stack([40 + refl * .8 - ly * .02, 53 + refl * .9 - ly * .02, 62 + refl - ly * .02], axis=2)
+            col += (grain(c, 40 + cx + 2 * cy, 3)[:, :, None])
+            h = np.full((c, c), 30.)
+            paint = np.array([20., 20., 22.])
+            frame = np.array([88., 91., 95.])
+            def draw(mask, color, height, edge=True):
+                nonlocal col, h
+                col = np.where(mask[:, :, None], np.asarray(color, np.float64), col)
+                h = np.where(mask, height, h)
+            if cx == 0 and cy == 0 or cx == 1 and cy == 0:      # bars (+ arch)
+                top = 176 if (cx == 1) else f
+                nb = 9
+                for k in range(1, nb):
+                    xb = f + (c - 2 * f) * k // nb
+                    m = inner & (lx >= xb - 3) & (lx <= xb + 3) & (ly >= top)
+                    draw(m, paint, 235)
+                    draw(m & (lx == xb - 3), (70, 70, 74), 255)
+                for yb in ((c // 3, 2 * c // 3) if cx == 0 else (c // 2 + 40, 2 * c // 3 + 50)):
+                    draw(inner & (ly >= yb - 5) & (ly <= yb + 5), paint, 235)
+                if cx == 1:                                      # a segmental arch with a fan of spokes above
+                    r2 = (lx - c // 2) ** 2 + (ly - 340) ** 2
+                    arc = inner & (r2 >= 300 ** 2 - 2 * 300 * 6) & (r2 <= 300 ** 2 + 2 * 300 * 6) & (ly < 190)
+                    draw(arc, paint, 235)
+                    ang = np.arctan2(ly - 340., lx - c // 2 + 1e-9)
+                    for k in range(1, 6):
+                        a0 = -np.pi / 2 - .55 + 1.1 * k / 6
+                        d = np.abs(np.sin(ang - a0)) * np.sqrt(r2)
+                        draw(inner & (d < 3.2) & (r2 <= 300 ** 2) & (ly < 190) & (np.cos(ang - a0) > 0), paint, 235)
+            elif cy == 1 and cx == 0:                           # sliding aluminium: two sashes, a meeting stile
+                alu = np.array([168., 171., 175.])
+                for x0, x1 in ((f, c // 2 + 10), (c // 2 - 10, c - f)):
+                    ring = (lx >= x0) & (lx < x1) & (ly >= f) & (ly < c - f)
+                    core = (lx >= x0 + 14) & (lx < x1 - 14) & (ly >= f + 14) & (ly < c - f - 14)
+                    draw(ring & ~core, alu, 215)
+                draw((lx >= c // 2 - 12) & (lx <= c // 2 + 12) & inner, alu * .9, 235)
+                draw((lx >= c // 2 + 28) & (lx <= c // 2 + 40) & (ly >= 230) & (ly <= 290), (40, 40, 42), 250)
+                draw(inner & (ly >= c - f - 26), alu * .85, 225)       # the track
+            else:                                               # wood frame, louvred shutter leaves
+                wood = np.array([104., 66., 38.])
+                wgrain = (fbm(c, 2, 24, 3, 50 + cx) - .5) * 40
+                for x0, x1 in ((f, f + 128), (c - f - 128, c - f)):
+                    leaf = (lx >= x0) & (lx < x1) & (ly >= f) & (ly < c - f)
+                    slat = (ly % 24) / 24.
+                    shade = np.where(slat < .2, 34, np.where(slat > .85, -42, 6))
+                    draw(leaf, np.stack([np.clip(wood[0] + shade + wgrain, 0, 255), np.clip(wood[1] + shade + wgrain * .7, 0, 255),
+                                         np.clip(wood[2] + shade + wgrain * .5, 0, 255)], axis=2), 150 + (slat > .85) * -50 + (slat < .2) * 40)
+                draw(inner & (lx >= c // 2 - 6) & (lx <= c // 2 + 6), wood, 215)
+                draw(inner & (ly >= c // 2 + 30) & (ly <= c // 2 + 42) & (lx >= f + 128) & (lx < c - f - 128), wood, 215)
+            # the outer frame: bevelled steel (wood on the last cell)
+            outer = ~inner
+            bevel = np.minimum(np.minimum(lx, c - 1 - lx), np.minimum(ly, c - 1 - ly))
+            fc = np.array([104., 66., 38.]) if (cx == 1 and cy == 1) else frame
+            shade = np.where(bevel < 5, 26, np.where(bevel > f - 6, -30, 0))[:, :, None]
+            if cx == 0 and cy == 1:
+                fc = np.array([168., 171., 175.])
+            draw(outer, np.clip(fc[None, None, :] + shade, 0, 255), 215)
+            rgb[cy * c:(cy + 1) * c, cx * c:(cx + 1) * c] = col
+            hgt[cy * c:(cy + 1) * c, cx * c:(cx + 1) * c] = h
+    return np.clip(np.floor(rgb + .5), 0, 255).astype(np.uint8), np.clip(np.floor(hgt + .5), 0, 255).astype(np.uint8)
+
+
 def build(out=OUT):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -157,6 +237,8 @@ def build(out=OUT):
         if kind in PHOTO and src.exists():
             rgb = np.asarray(Image.open(src).convert("RGB"))
             gray = np.asarray(Image.fromarray(rgb).convert("L"))
+        elif kind == "window":
+            rgb, gray = window_atlas(size)
         else:
             gray = pixels(kind)
             rgb = np.repeat(gray[:, :, None], 3, axis=2)
