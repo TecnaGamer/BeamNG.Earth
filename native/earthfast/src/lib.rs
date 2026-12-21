@@ -164,6 +164,7 @@ mod pmtiles;
 mod airtraffic;
 mod radio;
 mod underdeck;
+mod installerplan;
 mod deckground;
 mod railseam;
 mod stageshare;
@@ -7112,6 +7113,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 189: specs::RoadRules (roads.road_specs / bridge_specs / tunnel_specs / _structure_width / dual_carriageways a
     // layer at a time; carriageway, ring_width, dual_cap, switchbacks, _ramp_junction) and gsrows (gradesep._layer_rows,
     // _to_frame, _rows / _owners, _underpasses and _spans' back mapping)
+    installerplan::register(m)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_probe, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_fit, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_apply, m)?)?;

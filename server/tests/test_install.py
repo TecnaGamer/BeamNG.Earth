@@ -13,6 +13,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import install  # noqa: E402
 
 
+class UserFolderPlan(unittest.TestCase):
+    def test_local_library_name_is_literal_and_versions_follow_current(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(install, "IS_WIN", True):
+            local = Path(tmp) / "Local [SSD]"
+            current = local / "BeamNG" / "BeamNG.drive" / "current"
+            old = local / "BeamNG.drive"
+            for d in (current, old / "0.31", old / "0.28", old / "hidden"):
+                d.mkdir(parents=True)
+            (old / "1").write_text("not a folder")
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+                self.assertEqual(install.candidate_user_dirs(),
+                                 [str(current), str(old / "0.31"), str(old / "0.28")])
+
+    def test_user_choice_retries_and_eof_keeps_first(self):
+        args = mock.Mock(user_dir=None, yes=False, dry_run=False)
+        with mock.patch.object(install, "candidate_user_dirs", return_value=["a", "b"]), \
+                mock.patch("builtins.input", side_effect=["0", "3", EOFError()]) as read, \
+                mock.patch.object(install, "say"):
+            self.assertEqual(install.choose_user_dir(args), "a")
+            self.assertEqual(read.call_count, 3)
+
+    def test_explicit_dry_run_skips_discovery_and_creation(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(install, "candidate_user_dirs") as discover, \
+                mock.patch.object(install, "say"), mock.patch.object(install, "ask") as ask:
+            path = os.path.join(tmp, "current")
+            args = mock.Mock(user_dir=path, yes=True, dry_run=True)
+            self.assertEqual(install.choose_user_dir(args), path)
+            self.assertFalse(os.path.exists(path))
+            discover.assert_not_called()
+            ask.assert_not_called()
+
+
 class SetupVenv(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
