@@ -1173,6 +1173,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
             land = _s.surface.natural_land(keep["lat"], keep["lon"])   # (mapped rock, sand, ice ...: natural.py)
             if land:
                 idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
+        idx = surfacemod.paint_linz(idx, keep["lat"], keep["lon"], getattr(_s.surface, "md", None))   # (NZ: LINZ's dunes, swamps)
         lots = _s.surface.lots(keep["lat"], keep["lon"]) if hasattr(_s.surface, "lots") else None
         if lots:                        # farmland under the carriageways (a field does not cover the asphalt)
             idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)
@@ -2273,6 +2274,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
             props[:] = natural.off_mapped(props, frame, tx, ty, _s.md, (furniture.G_STREET_TREE,))
         props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR", bands=bands))
+        props[:] = furniture.off_buildings(props, buildingsmod.verandah_rings(items, x0, y0),     # (no street
+                                          (furniture.G_STREET_TREE,), 0.5)                  # tree under a verandah)
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives

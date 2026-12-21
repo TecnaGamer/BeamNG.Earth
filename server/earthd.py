@@ -3948,6 +3948,8 @@ class Server:
                 props[:] = naturalmod.off_mapped(props, anchor.frame, tx, ty, self.mapdata,
                                                  (furnituremod.G_STREET_TREE,))
             props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR"))
+            props[:] = furnituremod.off_buildings(props, buildingsmod.verandah_rings(items, x0, y0),     # (no street
+                                              (furnituremod.G_STREET_TREE,), 0.5)                  # tree under a verandah)
             props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
             drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
             chunks += drives
@@ -5352,6 +5354,7 @@ class Server:
                 land = self.surface.natural_land(keep["lat"], keep["lon"])     # (mapped rock, sand ...: natural.py)
                 if land:
                     idx = surfacemod.paint_natural(idx, keep["lat"], keep["lon"], land)
+            idx = surfacemod.paint_linz(idx, keep["lat"], keep["lon"], getattr(self.surface, "md", None))   # (NZ: LINZ's dunes, swamps)
             lots = (self.surface.lots(keep["lat"], keep["lon"]) if hasattr(self.surface, "lots") else None)
             if lots:                    # farmland under the carriageways (a field does not cover the asphalt)
                 idx = surfacemod.paint_fields(idx, keep["lat"], keep["lon"], lots)

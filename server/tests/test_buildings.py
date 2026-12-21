@@ -1,5 +1,7 @@
 """buildings: footprints become closed walls and a roof, heights predicted where the data has none,
 deterministic, every triangle facing out."""
+import copy
+import collections
 import http.client
 import json
 import math
@@ -199,6 +201,205 @@ class RegionStyleTest(unittest.TestCase):
             self.assertIsNone(h.pitch)
 
 
+class VerandahTest(unittest.TestCase):
+    """New Zealand's shops on a town street have a verandah over the footpath."""
+    WELLINGTON, SYDNEY = (-41.29, 174.78), (-33.87, 151.21)
+    KERB = 5.0          # the street's half width: a road along y = 0
+
+    def shop(self, gap=3.0, cls="primary", urban=True, where=WELLINGTON, kind=None, at=None):
+        """(spec, its mesh's ring) of a 12 m shop gap m back from the kerb, through doors()."""
+        ring = rect(0.0, self.KERB + gap, 12.0, 10.0)
+        for k in range(200):
+            spec = bld.plan(ring, dict({"class": "retail", "seed_id": f"v{k}"}, **(at or {})), 1, *where)
+            if spec.verandah or where != self.WELLINGTON:
+                break
+        if kind:
+            spec.verandah = kind
+        line = np.array([(-30.0, 0.0), (40.0, 0.0)])
+        items = [(spec, 0.0, 0.0)]
+        bld.doors(items, [(line, self.KERB, cls, urban)], 0.0, 0.0)
+        return spec, items
+
+    def test_which_shops(self):
+        for gap, depth in ((3.0, 2.25), (5.0, 2.5), (2.0, 1.25)):
+            spec, _ = self.shop(gap)
+            self.assertEqual([d for _, d in spec.verandah_walls], [depth], gap)
+        for kw in ({"gap": 10.0}, {"gap": 1.5}, {"cls": "service"}, {"cls": "motorway"}, {"urban": False},
+                   {"where": self.SYDNEY}):
+            self.assertFalse(self.shop(**kw)[0].verandah_walls, kw)
+
+    def test_an_untyped_building_by_a_main_street_becomes_a_shop(self):
+        """The map calls few of New Zealand's main-street shops anything: one by the footpath is drawn as one."""
+        def drawn(gap=3.0, **kw):
+            at = dict({"class": ""}, **kw.pop("at", {}))
+            return self.shop(gap, at=at, **kw)[0]
+        for gap in (1.0, 4.0):
+            spec = drawn(gap)
+            self.assertTrue(spec.shop and spec.roof == "flat" and spec.wall is None and not spec.eave, gap)
+            self.assertGreaterEqual(spec.height, bld.SHOPFRONT_HEIGHT_M)
+            self.assertIsNotNone(spec.sign, gap)
+        self.assertTrue(drawn(3.0).verandah_walls or not drawn(3.0).verandah)
+        ring = rect(0.0, 8.0, 12.0, 10.0)      # (elsewhere the map's word and the region's own rules as before)
+        self.assertIsNone(bld.plan(ring, {"class": "", "seed_id": "a"}, 1, *self.SYDNEY).shopfront)
+        for kw in ({"gap": 4.5}, {"cls": "residential"}, {"urban": False}, {"at": {"class": "house"}}, {"at": {"subtype": "residential"}}, {"at": {"roof_shape": "gabled"}},
+                   {"at": {"facade_color": "red"}}):
+            self.assertFalse(drawn(**kw).shop, kw)
+
+    def test_kinds_by_era(self):
+        share = lambda ep: collections.Counter(bld.verandah_kind(ep, f"s{k}") for k in range(4000))
+        self.assertAlmostEqual(share("old")["posts"] / 4000, 0.80, delta=0.03)
+        self.assertAlmostEqual(share("new")["cantilever"] / 4000, 0.75, delta=0.03)
+        self.assertAlmostEqual(share(None)["posts"] / 4000, 0.45, delta=0.03)
+
+    def mesh(self, spec, walls=True):
+        if not walls:
+            spec = copy.copy(spec)
+            spec.verandah_walls = None
+        P, _uv, T, M = (np.asarray(v) for v in bld.build([(spec, 0.0, 0.0)])[:4])
+        return P.reshape(-1, 3), T.reshape(-1, 3), M
+
+    def test_canopy_posts_and_signs(self):
+        spec, _ = self.shop(3.0, kind="posts")
+        P, T, M = self.mesh(spec)
+        P0, _T0, _M0 = self.mesh(spec, walls=False)
+        self.assertGreater(len(P), len(P0))
+        front = self.KERB + 3.0 - 2.25          # the verandah's front edge (the wall at y = 8)
+        self.assertGreater(float(P[:, 1].min()), front - 0.1, "no board stands out past the front edge")
+        self.assertGreater(float(P0[:, 1].min()), self.KERB + 2.0, "without it: nothing over the footpath")
+        a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        n = np.cross(b - a, c - a)
+        mid = (a + b + c) / 3
+        under = (np.abs(mid[:, 2] - bld.VERANDAH_CLEAR_M) < 0.01) & (mid[:, 1] < 7.9) & (n[:, 2] < -1e-6)
+        self.assertTrue(under.any(), "an underside facing down")
+        posts = (np.abs(mid[:, 1] - (front + bld.VERANDAH_POST_IN_M)) < 0.06) & (mid[:, 2] < 3.0) & (mid[:, 2] > 0.0)
+        self.assertGreaterEqual(int(posts.sum()), 8 * 2 * 3, "eight-sided posts, at least three along 12 m")
+        # a sign a shop hangs under the canopy, across the footpath: faces looking along the street, over 2.6 m
+        low, high = bld.VERANDAH_CLEAR_M - bld.UNDER_SIGN_DROP_M - bld.UNDER_SIGN_H, bld.VERANDAH_CLEAR_M
+        along = (np.abs(n[:, 0]) > 0.99 * np.linalg.norm(n, axis=1)) & (mid[:, 1] < 7.6) & (mid[:, 1] > front + 0.2) \
+            & (mid[:, 2] > low - 0.01) & (mid[:, 2] < high) & (np.linalg.norm(n, axis=1) > 0.2)
+        self.assertGreater(low, 2.6, "walked under")
+        for sign in (-1.0, 1.0):                # (read from both ways along the footpath)
+            faces = along & (n[:, 0] * sign > 0)
+            self.assertEqual(len(np.unique(np.round(mid[faces, 0], 0))), 2, "one a shop along 12 m")
+        hung, _ = self.shop(3.0, kind="cantilever")
+        self.assertLess(len(self.mesh(hung)[0]), len(P))
+
+    def test_each_shops_signwriting_is_on_its_front_board_and_hanging_sign(self):
+        spec, _ = self.shop(3.0, kind="cantilever")
+        P, _uv, T, _M, _mats, C = (np.asarray(v) if i != 4 else v for i, v in enumerate(bld.build([(spec, 0.0, 0.0)])))
+        P, T, C = P.reshape(-1, 3), T.reshape(-1, 3), C.reshape(-1, 4)[:, :3].astype(float)
+        a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        n = np.cross(b - a, c - a)
+        size = np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        mid, col = (a + b + c) / 3, C[T[:, 0]]
+        front = self.KERB + 3.0 - 2.25
+        jitter = bld._Looks(spec.seed).f
+        self.assertEqual(bld.shopfronts_along(12.0), 2)
+        (edge, _depth), = spec.verandah_walls
+        for k, x in enumerate(sorted((3.0, 9.0), reverse=bool(self.wall_runs_back(spec, edge)))):
+            board, ink, _logo, _bars = bld.shop_sign(spec.seed, edge, k)
+            painted = lambda faces, rgb: bool((faces & (np.abs(col - np.clip(np.array(rgb) * 255 * jitter, 0, 255))
+                                                        .max(1)[:, None] <= 1.5)[:, 0]).any())
+            fascia = (n[:, 1] / size < -0.99) & (mid[:, 1] < front) & (np.abs(mid[:, 0] - x) < 3.0)
+            hanging = (np.abs(n[:, 0]) / size > 0.99) & (np.abs(mid[:, 0] - x) < 0.5) & (mid[:, 2] < 3.1) \
+                & (mid[:, 2] > 2.6)
+            for faces, where in ((fascia, "front board"), (hanging, "hanging sign")):
+                self.assertTrue(painted(faces, board) and painted(faces, ink), (where, k))
+
+    def test_a_shop_without_a_verandah_has_its_wall_board_signwritten(self):
+        spec, _ = self.shop(3.0)
+        spec.verandah_walls, spec.verandah = None, None
+        self.assertTrue(spec.signwritten and spec.sign is not None)
+        C = np.asarray(bld.build([(spec, 0.0, 0.0)])[5]).reshape(-1, 4)[:, :3].astype(float)
+        jitter = bld._Looks(spec.seed).f
+        for k in range(bld.shopfronts_along(12.0)):
+            board, ink, _logo, _bars = bld.shop_sign(spec.seed, spec.sign, k)
+            for rgb in (board, ink):
+                want = np.clip(np.array(rgb) * 255 * jitter, 0, 255)
+                self.assertTrue((np.abs(C - want).max(1) <= 1.5).any(), (k, rgb))
+        self.assertFalse(bld.plan(rect(0, 8, 12, 10), {"class": "retail", "seed_id": "a"}, 1, *self.SYDNEY).signwritten)
+
+    def test_sign_text_is_the_business_name_on_one_or_two_lines(self):
+        self.assertEqual(bld.sign_text("Harcourts Waipukurau"), ("Harcourts", "Waipukurau"))
+        self.assertEqual(bld.sign_text("ANZ"), ("ANZ",))
+        self.assertEqual(bld.sign_text("Story's Clothing Ltd."), ("Story's Clothing",))
+        self.assertEqual(bld.sign_text("Heatha Edwards - Selling CHB"), ("Heatha Edwards",))
+        self.assertIsNone(bld.sign_text("x" * 60))
+
+    def test_a_mapped_business_is_named_on_its_own_shop(self):
+        spec, _ = self.shop(3.0)
+        ring = bld.drawn_ring(spec)
+        a, b = ring[spec.sign], ring[(spec.sign + 1) % len(ring)]
+        d = (b - a) / np.linalg.norm(b - a)
+        out = np.array([d[1], -d[0]])
+        near, far = a + d * 3.0 + out * 2.0, a + d * 9.0 - out * 40.0
+        items = [(spec, 0.0, 0.0)]
+        bld.name_shops(items, [(near[0], near[1], "ANZ", 0.9), (far[0], far[1], "Paper Plus", 0.9),
+                               (near[0], near[1], "Doubtful", 0.1)], 0.0, 0.0)
+        self.assertEqual(spec.names, ((spec.sign, 0, ("ANZ",)),))
+        mesh = bld.build(items)
+        letters = np.asarray(mesh[3]) == bld.MATERIALS.index(bld.LETTER_LIGHT)
+        dark = np.asarray(mesh[3]) == bld.MATERIALS.index(bld.LETTER_DARK)
+        self.assertTrue(letters.any() or dark.any())
+        spec.names = None
+        plain = np.asarray(bld.build(items)[3])
+        self.assertFalse(np.isin(plain, [bld.MATERIALS.index(m) for m in (bld.LETTER_DARK, bld.LETTER_LIGHT)]).any())
+
+    def test_a_wall_board_stands_under_the_cornice_and_clear_of_a_verandah(self):
+        spec, _ = self.shop(3.0, at={"class": "retail", "height": 4.6})
+        ring = bld.drawn_ring(spec)
+
+        def board(eave):
+            m = bld.Mesh()
+            bld._painted_boards(m, spec, ring, 0.0, eave, eave, bld._Looks(spec.seed))
+            return m.arrays()[0][:, 2] if m.n else None
+
+        self.assertIsNone(board(spec.height))           # low: the verandah's front board carries the sign
+        self.assertGreaterEqual(board(7.0).min(), bld.VERANDAH_CLEAR_M + bld.VERANDAH_FASCIA_M)
+        spec.verandah_walls = None
+        self.assertLessEqual(board(spec.height).max(), spec.height - bld.CORNICE_DOWN_M)
+
+    def test_a_listed_shopping_streets_wall_stands_back_and_its_verandah_reaches_the_mapped_edge(self):
+        ring = rect(0, 8, 12, 10)                       # (south of it: the front, where the street is)
+        back = bld.nzoutlines.set_back(ring, (0.0, -1.0))
+        self.assertAlmostEqual(float(back[:, 1].min()), float(ring[:, 1].min()) + bld.nzoutlines.VERANDAH_M)
+        self.assertAlmostEqual(float(back[:, 1].max()), float(ring[:, 1].max()))
+        spec, _ = self.shop(30.0)                       # (far from the drawn road: none by the distance rule)
+        self.assertFalse(spec.verandah_walls)
+        bld.street_shop(spec, (0.0, -1.0), 1930)
+        walls = bld.verandah_walls(spec, bld.drawn_ring(spec), np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0),
+                                   np.zeros(0))
+        self.assertEqual([depth for _e, depth in walls], [bld.nzoutlines.VERANDAH_M])
+        self.assertTrue(spec.shop and spec.verandah and spec.signwritten)
+
+    @staticmethod
+    def wall_runs_back(spec, edge):
+        ring = bld.drawn_ring(spec)
+        return ring[(edge + 1) % len(ring)][0] < ring[edge][0]
+
+    def test_a_round_rods_faces_look_out(self):
+        for p1 in ((0.0, 0.0, 3.0), (2.0, 1.0, 1.5)):
+            m = bld.Mesh()
+            bld._rod(m, (0.0, 0.0, 0.0), p1, 0.04, 8, bld._Looks(0)["bne_bld_fac_white"])
+            P, _uv, T, _M, _c = m.arrays()
+            P, T = np.asarray(P, float).reshape(-1, 3), np.asarray(T).reshape(-1, 3)
+            self.assertEqual(len(T), 16)
+            axis = np.asarray(p1) / np.linalg.norm(p1)
+            for t in T:
+                a, b, c = P[t]
+                mid = (a + b + c) / 3
+                radial = mid - axis * np.dot(mid, axis)
+                self.assertGreater(np.dot(np.cross(b - a, c - a), radial), 0.0)
+
+    def test_no_street_tree_under_a_verandah(self):
+        import furniture
+        _spec, items = self.shop(3.0)
+        rows = [[furniture.G_STREET_TREE, 6.0, 5.9, 0, 0, 1, 8, 0.1], [furniture.G_STREET_TREE, 30.0, 5.9, 0, 0, 1, 8, 0.1],
+                ["bench", 6.0, 6.5, 0, 0, 1, 1, 0.1]]
+        got = furniture.off_buildings(rows, bld.verandah_rings(items, 0.0, 0.0), (furniture.G_STREET_TREE,), 0.5)
+        self.assertEqual([(r[0], r[1]) for r in got], [(furniture.G_STREET_TREE, 30.0), ("bench", 6.0)])
+
+
 class NewZealandStyleTest(unittest.TestCase):
     """New Zealand (2026-11-27: two storeys where there is one, colours not its own)."""
     WELLINGTON = (-41.31, 174.78)
@@ -396,6 +597,14 @@ class NewZealandStyleTest(unittest.TestCase):
         a, b = 7 - mouth / 2, 7 + mouth / 2
         return np.array([(0, 0), (14, 0), (14, 10), (b, 10), (b, 8), (11, 8), (11, 3), (3, 3), (3, 8), (a, 8), (a, 10),
                          (0, 10)], np.float64)
+
+    def test_more_houses_keep_their_own_shape(self):
+        """A house with a small wing missing from its box's corner is drawn on its outline in New Zealand."""
+        notched = np.array([(0, 0), (12, 0), (12, 6), (9, 6), (9, 9), (0, 9)], np.float64)       # 92 % of its box
+        for where, outline in ((self.WELLINGTON, True), ((-33.87, 151.21), False)):
+            specs = [bld.plan(notched, {"class": "house", "seed_id": f"n{k}", "roof_shape": "gabled"}, 0, *where)
+                     for k in range(20)]
+            self.assertEqual({bool(s.hf) for s in specs}, {outline}, where)
 
     def test_eave_clear(self):
         ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)

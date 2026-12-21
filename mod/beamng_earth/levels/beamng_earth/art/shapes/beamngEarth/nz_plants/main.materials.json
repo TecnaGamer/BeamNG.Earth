@@ -1,0 +1,244 @@
+{
+  "bne_nz_tussock_gold": {
+    "name": "bne_nz_tussock_gold",
+    "mapTo": "bne_nz_tussock_gold",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.66,
+          0.55,
+          0.3,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "dc270788-42a9-5731-aa45-1b1697b39421"
+  },
+  "bne_nz_tussock_olive": {
+    "name": "bne_nz_tussock_olive",
+    "mapTo": "bne_nz_tussock_olive",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.47,
+          0.46,
+          0.25,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "3ba9d8eb-2239-50d6-8e39-787e6c1f76f6"
+  },
+  "bne_nz_tussock_pale": {
+    "name": "bne_nz_tussock_pale",
+    "mapTo": "bne_nz_tussock_pale",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.74,
+          0.66,
+          0.42,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "58c123bd-4dae-5de8-af36-9c72c02276bc"
+  },
+  "bne_nz_marram": {
+    "name": "bne_nz_marram",
+    "mapTo": "bne_nz_marram",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.5,
+          0.55,
+          0.34,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "fdcd3d65-2590-5f4b-8cb1-624914eafcc1"
+  },
+  "bne_nz_flax_green": {
+    "name": "bne_nz_flax_green",
+    "mapTo": "bne_nz_flax_green",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.13,
+          0.26,
+          0.11,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "c02d0ff6-533e-591e-b2c6-841900d19c54"
+  },
+  "bne_nz_flax_dark": {
+    "name": "bne_nz_flax_dark",
+    "mapTo": "bne_nz_flax_dark",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.09,
+          0.19,
+          0.09,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "ebe0ffba-5d49-5170-a068-38299fee314f"
+  },
+  "bne_nz_flax_olive": {
+    "name": "bne_nz_flax_olive",
+    "mapTo": "bne_nz_flax_olive",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.21,
+          0.29,
+          0.1,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "4844e09f-2cba-5d00-b8b9-a3b79df296a0"
+  },
+  "bne_nz_rush_green": {
+    "name": "bne_nz_rush_green",
+    "mapTo": "bne_nz_rush_green",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.22,
+          0.32,
+          0.13,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "3ee8f3db-c913-5b15-a83d-e0ba9fc6e6c4"
+  },
+  "bne_nz_rush_olive": {
+    "name": "bne_nz_rush_olive",
+    "mapTo": "bne_nz_rush_olive",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.3,
+          0.33,
+          0.15,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "aca1857b-43f1-5044-88ba-0edbcb1fa994"
+  },
+  "bne_nz_rush_light": {
+    "name": "bne_nz_rush_light",
+    "mapTo": "bne_nz_rush_light",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.36,
+          0.43,
+          0.2,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "2385a642-9bda-504f-afca-b8ecfcf63efd"
+  },
+  "bne_nz_seed_brown": {
+    "name": "bne_nz_seed_brown",
+    "mapTo": "bne_nz_seed_brown",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.27,
+          0.16,
+          0.08,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": true,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "641d1479-df1c-5c19-8441-9326b8c06f88"
+  }
+}

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import nzoutlines  # noqa: E402
 import vegetation as veg  # noqa: E402
 
 LAT, LON = 39.29, -76.58
@@ -309,6 +310,106 @@ class LatitudeTest(unittest.TestCase):
         self.assertAlmostEqual(veg._merc_k(veg.MERC_REF_LAT), 1.0, places=9)
         self.assertAlmostEqual(veg._merc_k(69.0), 2.137, places=2)
         self.assertAlmostEqual(veg._merc_k(-69.0), veg._merc_k(69.0), places=12)
+
+
+class PlantationTest(unittest.TestCase):
+    """New Zealand's mapped needle-leaved forests are pines."""
+
+    def groups(self, leaf_type):
+        import json
+        from unittest import mock
+        md = FakeMapData()
+        if leaf_type:
+            w, s, e, n = KEY.bounds()
+            f = Feats(3, [[(w, s), (e, s), (e, n), (w, n), (w, s)]], ["forest"])
+            f.attrs["tags"] = np.array([json.dumps({"leaf_type": leaf_type})], object)
+            md.cd.layers["land"] = f
+        # (New Zealand moved over the fake cell at Baltimore; its mix all broad-leaved, so a pine is the forest's)
+        with mock.patch.object(veg, "NZ_BOX", (39.0, -77.0, 40.0, -76.0)), \
+                mock.patch.object(veg, "NZ_MIX", ((1.0, 0.0, 0.0, 0.0),) * len(veg.NZ_MIX)), \
+                mock.patch.object(veg, "NZ_PLANTATION_PINE", 1.0):
+            it = veg.Vegetation(md, None).cell(KEY)
+        trees = it.take(it.kind == veg.KIND_TREE)
+        self.assertGreater(len(trees), 0)
+        return set(trees.group.tolist())
+
+    def test_needle_leaved_forest_is_pine(self):
+        self.assertEqual(self.groups("needleleaved"), {veg.G_NZ_PINE})
+        for other in ("broadleaved", None):
+            self.assertNotIn(veg.G_NZ_PINE, self.groups(other), other)
+
+
+class NzPlantsTest(unittest.TestCase):
+    """New Zealand's tussock, flax and raupo (Vegetation._nz_plants)."""
+
+    def plants(self, cls, banks=False, z=None, off=False, linz_in=None):
+        """linz_in: the LINZ layer ("swamp" / "sand") whose polygons cover the whole cell, None: no LINZ data."""
+        from unittest import mock
+        md = FakeMapData()
+        chm = md.cd.layers["canopy"]
+
+        class LC:
+            def sample(self, lon, lat):
+                return np.full(np.shape(lon), cls, np.uint8)
+        v = veg.Vegetation(md, None)
+        if z is not None:
+            v.dem = SimpleNamespace()
+            v._heights = lambda lat, lon: np.full(np.shape(lat), float(z))
+        shape = chm.data.shape
+        inside = lambda cache, layer, bounds, lon, lat: np.full(np.shape(lon), layer == linz_in)
+        none = lambda cache, layer, bounds, lon, lat, r: np.zeros(np.shape(lon), bool)
+        with mock.patch.object(veg, "NZ_BOX", (39.0, -77.0, 40.0, -76.0)), \
+                mock.patch.object(veg.nzfarm, "ON", linz_in is not None), \
+                mock.patch.object(veg.nzfarm, "in_polygons", inside), mock.patch.object(veg.nzfarm, "near_points", none):
+            return v._nz_plants(md.cd, LC(), np.ones(shape, bool) if off else np.zeros(shape, bool),
+                                chm, np.zeros(shape, np.float32), np.full(shape, banks, bool))
+
+    def groups(self, got):
+        return {} if got is None else {veg.GROUPS[int(g)]: int((got.group == g).sum()) for g in np.unique(got.group)}
+
+    def test_a_wetland_has_raupo_and_a_little_flax(self):
+        g = self.groups(self.plants(veg.WC["wetland"]))
+        self.assertEqual(set(g), {"nz_rush", "nz_flax"})
+        self.assertGreater(g["nz_rush"], 5 * g["nz_flax"])
+
+    def test_tussock_stands_on_high_grassland_only(self):
+        self.assertEqual(set(self.groups(self.plants(veg.WC["grass"], z=1800))), {"nz_tussock"})
+        self.assertEqual(set(self.groups(self.plants(veg.WC["moss"], z=1800))), {"nz_tussock"})
+        self.assertIsNone(self.plants(veg.WC["grass"], z=150), "pasture")
+        self.assertIsNone(self.plants(veg.WC["grass"]), "no DEM, no altitude")
+        self.assertIsNone(self.plants(veg.WC["crop"], z=1800))
+
+    def test_flax_grows_on_a_bank_and_nothing_stands_on_a_road_or_building(self):
+        self.assertEqual(set(self.groups(self.plants(veg.WC["grass"], banks=True, z=100))), {"nz_flax"})
+        self.assertIsNone(self.plants(veg.WC["wetland"], off=True))
+
+    def test_a_linz_swamp_is_a_wetland_and_its_sand_a_dune(self):
+        self.assertEqual(set(self.groups(self.plants(veg.WC["grass"], z=100, linz_in="swamp"))), {"nz_rush", "nz_flax"})
+        dune = self.groups(self.plants(veg.WC["bare"], z=100, linz_in="sand"))
+        self.assertEqual(set(dune), {"nz_marram"})
+        self.assertIsNone(self.plants(veg.WC["bare"], z=100), "no LINZ, no dune")
+        self.assertIsNone(self.plants(veg.WC["bare"], z=1.5, linz_in="sand"), "the flat beach under the dunes stays bare")
+        self.assertIsNone(self.plants(veg.WC["bare"], z=100, banks=True, linz_in="sand"), "the shore's own strip stays bare sand")
+
+    def test_the_new_groups_are_new_zealands(self):
+        for g in (veg.G_NZ_TUSSOCK, veg.G_NZ_FLAX, veg.G_NZ_RUSH, veg.G_NZ_MARRAM):
+            self.assertIn(g, veg.NZ_IDS)
+        self.assertEqual(veg.tile_groups([veg.G_NZ_RUSH])[veg.G_NZ_RUSH], "nz_rush")
+        self.assertEqual(veg.tile_groups([veg.G_OAK_WEST])[veg.G_NZ_RUSH:], [], "named only where a tile has one")
+
+
+class ShopfrontStripTest(unittest.TestCase):
+    def test_only_the_listed_shopping_streets_buildings_are_masked(self):
+        rec = next(iter(nzoutlines.FRONTS))
+        md = FakeMapData()
+        chm, b = md.cd.layers["canopy"], md.cd.layers["buildings"]
+        for records, any_ in (([rec], True), (["w1@1"], False)):
+            b.attrs["src_record"] = np.array(records * len(b.kind), object)
+            mask = np.zeros(chm.data.shape, bool)
+            veg._mask_polys(b, mask, chm, 1.0, select=veg._listed_fronts(b))
+            self.assertEqual(bool(mask.any()), any_, records)
+        b.attrs.pop("src_record")
+        self.assertIsNone(veg._listed_fronts(b))
 
 
 class RegionalTest(unittest.TestCase):
@@ -721,9 +822,9 @@ class CellKeyTest(unittest.TestCase):
             self.assertEqual(text, self.ISO1_IDENT)
             self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
-            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v44",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
-            old = os.path.join(self.tmp.name, "vegetation", "v35", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            old = os.path.join(self.tmp.name, "vegetation", "v44", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
             built = []
 
             def build(x, y):
@@ -1614,9 +1715,9 @@ class ElsewhereParityTest(unittest.TestCase):
     def test_natural_groups_keep_their_names(self):
         self.assertEqual(veg.NATURAL_GROUPS, self.dev.NATURAL_GROUPS)
         self.assertEqual(veg.BASE_GROUPS[:len(self.dev.BASE_GROUPS)], self.dev.BASE_GROUPS)
-        for g in range(len(self.dev.GROUPS)):           # (a natural group's number moves by seven; its name does not)
+        for g in range(len(self.dev.GROUPS)):           # (a natural group's number moves by the NZ groups' count; its name does not)
             name = self.dev.GROUPS[g]
-            self.assertEqual(veg.GROUPS.index(name) - g, 0 if g < len(self.dev.BASE_GROUPS) else 7, name)
+            self.assertEqual(veg.GROUPS.index(name) - g, 0 if g < len(self.dev.BASE_GROUPS) else len(veg.NZ_IDS), name)
 
     def test_new_zealand_differs(self):
         """The harness sees New Zealand (Auckland): its bushes New Zealand's, its trees partly so (more far clumps)."""
@@ -1705,7 +1806,7 @@ class ElsewhereParityTest(unittest.TestCase):
             self.assertEqual(veg.tile_groups([veg.G_NZ_SHRUB_SOUTH]), base + [""] * 5 + ["nz_shrub_south"])
         with mock.patch.object(natural, "VEG_ON", True):
             got = veg.tile_groups([1])
-            self.assertEqual(got, base + [""] * 7 + list(veg.NATURAL_GROUPS), "natural: their numbers kept")
+            self.assertEqual(got, base + [""] * (len(veg.NZ_IDS)) + list(veg.NATURAL_GROUPS), "natural: their numbers kept")
             self.assertEqual([got[g] for g in range(veg.G_OAK, veg.G_LEAFOFF_S + 1)], list(veg.NATURAL_GROUPS))
 
     def test_header_marks_its_sparse_names(self):

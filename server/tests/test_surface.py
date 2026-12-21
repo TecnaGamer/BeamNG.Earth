@@ -85,6 +85,59 @@ class ClassifyTest(unittest.TestCase):
                 mk = np.array(Image.open(os.path.join(d, masks[i])))
                 self.assertTrue(np.array_equal(mk == 255, old == i), m)
 
+    def test_new_zealands_scrub_is_bush_and_holds_on_steep_ground(self):
+        n = 8
+        scrub = np.full((n, n), 20, np.uint8)
+        x = np.tile(np.arange(n) * 2.0, (n, 1))
+        deg = lambda d: x * np.tan(np.radians(d))
+        at = lambda lat, lon: (np.full((n, n), lat), np.full((n, n), lon))
+        nz, au = at(-35.6, 174.0), at(-33.9, 151.2)
+        for d, want in ((0.0, sf.BUSH), (42.0, sf.BUSH), (52.0, sf.ROCK)):
+            self.assertTrue((sf.classify(scrub, deg(d), 2.0, *nz) == want).all(), d)
+        self.assertTrue((sf.classify(scrub, deg(0.0), 2.0, *au) == sf.DUSTY).all(), "elsewhere as before")
+        self.assertTrue((sf.classify(scrub, deg(42.0), 2.0, *au) == sf.ROCK).all())
+
+    def test_new_zealands_wetland_is_mostly_green_marsh_with_mud_pools(self):
+        n = 120
+        wet = np.full((n, n), 90, np.uint8)
+        lat = np.full((n, n), -37.35) + np.arange(n)[:, None] * 2e-5
+        lon = np.full((n, n), 175.13) + np.arange(n)[None] * 2.5e-5
+        nz = sf.classify(wet, np.zeros((n, n)), 2.0, lat, lon)
+        share = float((nz == sf.GRASS).mean())
+        self.assertTrue(0.85 < share < 0.99 and ((nz == sf.GRASS) | (nz == sf.MUD)).all(), share)
+        elsewhere = sf.classify(wet, np.zeros((n, n)), 2.0, lat + 70.0, lon)
+        self.assertTrue((elsewhere == sf.MUD).all(), "other places' wetland as before")
+        mangrove = sf.classify(np.full((n, n), 95, np.uint8), np.zeros((n, n)), 2.0, lat, lon)
+        self.assertTrue((mangrove == sf.MUD).all())
+
+    def test_linz_sand_and_swamp_are_painted_over_open_ground_only(self):
+        from unittest import mock
+        import linz
+        n = 40
+        lat = np.full((n, n), -40.47) + np.arange(n)[:, None] * 2e-5
+        lon = np.full((n, n), 175.23) + np.arange(n)[None] * 2.5e-5
+        w, e = float(lon[0, 0]) - 1e-5, float(lon[0, 19]) + 1e-5          # (the left 20 columns)
+        s0, n0 = float(lat[0, 0]) - 1e-5, float(lat[-1, 0]) + 1e-5
+        ring = np.array([[w, s0], [e, s0], [e, n0], [w, n0], [w, s0]])
+        idx = np.full((n, n), sf.GRASS, np.uint8)
+        idx[:5] = sf.FOREST
+        md = type("MD", (), {"cache_dir": "x"})()
+        for layer, got_mat, from_mat in (("sand", sf.SAND, sf.GRASS), ("swamp", sf.GRASS, sf.MUD)):
+            start = np.where(idx == sf.GRASS, from_mat, idx).astype(np.uint8)
+            lines = lambda cache, name, *box: [ring] if name == layer else []
+            with mock.patch.object(linz, "ON", True), mock.patch.object(linz, "lines", lines):
+                out = sf.paint_linz(start, lat, lon, md)
+            left, right = out[5:, :19], out[5:, 21:]
+            if layer == "sand":
+                self.assertTrue((left == sf.SAND).all(), "inside the polygon")
+            else:
+                self.assertGreater(float((left == sf.GRASS).mean()), 0.8, "marsh grass, mud pools between")
+                self.assertTrue((left == sf.MUD).any())
+            self.assertTrue((right == start[5:, 21:]).all(), "outside it as it was")
+            self.assertTrue((out[:5] == sf.FOREST).all(), "forest kept")
+        with mock.patch.object(linz, "ON", False):
+            self.assertIs(sf.paint_linz(idx, lat, lon, md), idx)
+
     def test_unknown_class_is_dirt(self):
         self.assertEqual(sf.classify(np.array([[7, 255]], np.uint8), np.zeros((1, 2)), 2.0).tolist(), [[sf.DIRT, sf.DIRT]])
 
@@ -214,7 +267,7 @@ class NewZealandBushTest(unittest.TestCase):
         classes = np.array([[10, 30], [10, 20]], np.uint8)
         u = np.zeros((2, 2))
         nz = sf.classify(classes, u, 1.0, np.full((2, 2), -35.6), np.full((2, 2), 174.0))
-        self.assertEqual(nz.tolist(), [[sf.BUSH, sf.GRASS], [sf.BUSH, sf.DUSTY]])
+        self.assertEqual(nz.tolist(), [[sf.BUSH, sf.GRASS], [sf.BUSH, sf.BUSH]], "its scrub the bush floor")
         for lat, lon in ((-33.9, 151.2), (52.0, 5.0)):
             got = sf.classify(classes, u, 1.0, np.full((2, 2), lat), np.full((2, 2), lon))
             self.assertEqual(got.tolist(), [[sf.FOREST, sf.GRASS], [sf.FOREST, sf.DUSTY]], "elsewhere as before")
@@ -336,7 +389,8 @@ class NewZealandBushTest(unittest.TestCase):
             want[s, steep] = sf.BUSH         # 45 deg: rock elsewhere, bush in NZ (under NZ_BUSH_ROCK_DEG)
             want[s, cliff] = sf.ROCK         # 60 deg: rock in NZ too
         want[8:12, gentle] = sf.GRASS        # Wellington's climate (Cfb) is not arid: grass, not dry grass
-        want[12:16, gentle] = sf.DUSTY       # shrubland, as everywhere
+        want[12:16, gentle] = sf.BUSH        # shrubland in NZ: the bush floor
+        want[12:16, steep] = sf.BUSH         # ... and holds to NZ_BUSH_ROCK_DEG, as the bush
         lawn = sf.lawns(lat[16:22, gentle], lon[16:22, gentle])
         want[16:22, gentle] = np.where(lawn, sf.LAWN, sf.DIRT)      # built-up: yards by the world-fixed lawn noise
         want[22:24, gentle] = sf.CROP
@@ -354,7 +408,7 @@ class NewZealandBushTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _, used = sf.write_ter(d, "w.ter", np.zeros((n, n), np.uint16), got)
             _, _, names = l0roads.read_ter(os.path.join(d, "w.ter"))
-        self.assertEqual(used, [sf.GRASS, sf.DUSTY, sf.ROCK, sf.LAWN, sf.CROP, sf.BUSH, sf.DIRT])
+        self.assertEqual(used, [sf.GRASS, sf.ROCK, sf.LAWN, sf.CROP, sf.BUSH, sf.DIRT])
         self.assertEqual(names, [sf.MATERIALS[i][0] for i in used])
         pal = l0roads.ground_palette(names, -41.283, 174.76, True)
         self.assertEqual(pal[-2].tolist(), [62, 70, 42], "the bush floor's stand-in colour: dark olive")

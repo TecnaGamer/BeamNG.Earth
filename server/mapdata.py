@@ -79,6 +79,8 @@ import maprasters
 import bnwt
 import cip
 import netfetch
+import linz
+import nzoutlines
 import osmml
 import overture
 import pmtiles
@@ -1276,6 +1278,16 @@ class MapData:
         return r is not None and _cip_layer(layer) and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
 
     def layer_provenance(self, key, layer, wait=False):
+        """_layer_provenance, with LINZ among the roads' datasets where its fences and shelter belts are on disk (the
+        credits line: CC BY 4.0 asks for the credit where the data is used)."""
+        got = self._layer_provenance(key, layer, wait)
+        if layer == "roads" and got and str(got.get("id", "")).startswith("overture:") \
+                and linz.credited(self.cache_dir, _key(key).bounds()):
+            got = dict(got, datasets=list(got.get("datasets") or ()) + [
+                {"dataset": linz.CREDIT_DATASET, "license": "CC BY 4.0", "features": 1}])
+        return got
+
+    def _layer_provenance(self, key, layer, wait=False):
         """The provenance dict of a cached layer file, None when it is not cached (or has none, or, wait false, not
         read yet: read on a thread of its own, the next ask has it): only that entry of the file is read (np.load is
         lazy per array), and remembered per file (credits.feature_ids asks every second, from the event loop). Never
@@ -2125,6 +2137,7 @@ class MapData:
                     f = mapgeom.drop_huge(f, BUILDING_MAX_M2)
                     # (OpenStreetMap over machine-learned outlines where OSM maps the cell's buildings: osmml.py)
                     f = osmml.apply(f, _key(key))
+                    f = nzoutlines.apply(f)         # (New Zealand outlines measured out of place)
                 if fallback or not osm_ok or (layer == "roads" and (revisit.thread_faults() != read_faults
                                                                     or revisit.thread_lidar_faults() != read_lidar
                                                                     or rd.until is not None)):

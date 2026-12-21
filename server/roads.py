@@ -7308,6 +7308,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if shift is not None:                   # (the markings from here on: shifted at a merge / split)
         pts = offset_polyline(pts, shift)
     motorway = cls == "motorway"
+    solid_mat = st.solid_centre or st.centre         # (a solid centre line's: New Zealand's yellow)
     lw_ = st.w_motorway if motorway else (st.w_urban or st.w) if urban else st.w           # a line's width
     sweden = st is markings.STYLES["SE"]
     barrier = sweden and kind == "paved" and _motesfri_section(spec, osm)   # (a 2+1 road's: motesfri.py)
@@ -7395,14 +7396,14 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 if st.warning and w < markings.WARNING_BELOW_M:
                     mark("centre", st.centre, lw_, at(off), st.warning)
                 elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB") \
-                        or st is markings.STYLES.get("PL"):      # (P-4: two continuous 0.12 m lines)
+                        or st is markings.STYLES.get("PL") or st.solid_centre:      # (P-4: two continuous 0.12 m lines)
                     for sd in (1, -1):
-                        mark("centre", st.centre, lw_, at(off + sd * d))
+                        mark("centre", solid_mat, lw_, at(off + sd * d))
                 else:
-                    mark("centre", st.centre, lw_, at(off))
+                    mark("centre", solid_mat, lw_, at(off))
             elif how in ("solid_right", "solid_left"):
                 sd = -1 if how == "solid_right" else 1
-                mark("centre", st.centre, lw_, at(off + sd * d))
+                mark("centre", solid_mat, lw_, at(off + sd * d))
                 mark("centre", st.centre, lw_, at(off - sd * d), cpat)
             else:
                 mark("centre", st.centre, lw_, at(off), cpat)
@@ -7413,11 +7414,11 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         # more get a solid line (the Americas: double solid yellow), and in the US a town's street a double solid one;
         # otherwise one broken line in the country's colour and town / country pattern
         solid = lanes >= 4 or (st.double_centre_urban and urban)
-        if solid and (st.centre == "line_yellow" or sweden):
+        if solid and (st.centre == "line_yellow" or sweden or st.solid_centre):
             for side in (1, -1):
-                mark("centre", st.centre, lw_, offset_polyline(pts, side * (st.double_gap + lw_) / 2))
+                mark("centre", solid_mat, lw_, offset_polyline(pts, side * (st.double_gap + lw_) / 2))
         elif solid:
-            mark("centre", st.centre, lw_, pts.copy())
+            mark("centre", solid_mat, lw_, pts.copy())
         else:
             mark("centre", st.centre, lw_, pts.copy(), st.centre_urban if urban else st.centre_rural)
     if plan is None and kind == "paved" and cls in LANE_CLASSES:

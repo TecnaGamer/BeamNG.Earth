@@ -110,7 +110,7 @@ SHORT = {
 # airports, gravity. id -> short name.
 FEATURES = {
     "map:Overture": "Overture Maps", "map:OpenStreetMap": "OpenStreetMap", "map:Microsoft ML Buildings": "Microsoft",
-    "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
+    "map:LINZ": "LINZ (Land Information New Zealand)", "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
     "map:USGS Lidar": "USGS Lidar", "map:doi:10.5281/zenodo.8174931": "Shi et al. (East Asia buildings)",
     "land:esa-worldcover": "ESA WorldCover", "canopy:meta-wri-chm": "Meta & WRI",
     "canopy:lidarbc-chm": "LidarBC (OGL-BC)",
@@ -167,6 +167,8 @@ LONG = {
     "land:jrc-gsw": "Water share: Source: EC JRC/Google. Pekel, J.-F., Cottam, A., Gorelick, N., Belward, A. S. (2016): "
                     "High-resolution mapping of global surface water and its long-term changes. Nature 540, 418-422 "
                     "(Copernicus Programme), data changed",
+    "map:LINZ": "Farm fences, shelter belts, swamps and dunes in New Zealand: Source: Land Information New Zealand (LINZ), Topo50 "
+                "(CC BY 4.0), data changed",
     "roof:lod2-wien": "Roof shapes and heights in Vienna: Datenquelle: Stadt Wien - data.wien.gv.at (Generalisiertes "
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
 }

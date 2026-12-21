@@ -1647,7 +1647,12 @@ do -- the NZ shrub caps cost other places nothing: registered from the header of
   trees.tileHasGroup = realHas
   T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250 and scans == 0,
     'a marked NZ tile naming nz_shrub_north brings both caps (250 m, as shrub), no row scan (' .. scans .. ')')
-  T.check(#trees.bandCapsNow() == #legacy + 2, 'band caps grow only then')
+  T.check(#trees.bandCapsNow() == #legacy + 6, 'band caps grow only then (the two shrubs, tussock, flax, raupo and marram)')
+  T.check(trees.GROUP_MAX_M.nz_tussock == 150 and trees.GROUP_MAX_M.nz_flax == 250 and trees.GROUP_MAX_M.nz_rush == 150 and trees.GROUP_MAX_M.nz_marram == 150,
+    "New Zealand's tussock, flax and raupo are capped with the shrubs")
+  for _, g in ipairs({ 'nz_tussock', 'nz_flax', 'nz_rush', 'nz_marram' }) do
+    T.check(trees.CATALOG[g] and #trees.CATALOG[g] == (g == 'nz_rush' and 4 or 3) and trees.NO_COLLIDE[g], g .. ': its shapes, walked through')
+  end
   trees.clear()
   T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
     'clear: the NZ caps gone, the registry as at load')

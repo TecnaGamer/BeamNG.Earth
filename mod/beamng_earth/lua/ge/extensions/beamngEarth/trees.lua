@@ -59,8 +59,8 @@ M.capsNow = M.GROUP_MAX_M
 -- the S2 draft kept by a stale revisit, a header of every name) may name a group it has no item of: its rows decide,
 -- as before the marker (r2 P2-2), rather than no caps, which would leave real NZ shrubs uncapped. Server tiles
 -- elsewhere name none (no scan). M.clear takes the caps away again. Same 250 m as shrub.
-M.NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250 }
-local NZ_CAP_GROUPS = { 'nz_shrub_north', 'nz_shrub_south' }
+M.NZ_CAPS = { nz_shrub_north = 250, nz_shrub_south = 250, nz_tussock = 150, nz_flax = 250, nz_rush = 150, nz_marram = 150 }
+local NZ_CAP_GROUPS = { 'nz_shrub_north', 'nz_shrub_south', 'nz_tussock', 'nz_flax', 'nz_rush', 'nz_marram' }
 local nzCapsOn = false
 M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
@@ -133,7 +133,7 @@ M.BEHIND_HYST_M = 30
 -- ahead) ride the next rebuild, as before: a deadline for each of them doubled a Steam Deck drive's rebuilds (52 against
 -- 23-27 in Fells Point at 45 mph).
 M.CLOSE_M = 120
-M.NO_COLLIDE = { tuft = true, fern = true, nz_shrub_north = true, nz_shrub_south = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
+M.NO_COLLIDE = { tuft = true, fern = true, nz_shrub_north = true, nz_shrub_south = true, nz_tussock = true, nz_flax = true, nz_rush = true, nz_marram = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
   wallsign_lemon = true, wallsign_turboburger = true, rooftank = true }
 -- BeamNG Forest items only support static rigid collision ('1') or none ('0'), never bendable saplings.
 -- Keep saplings under TREE_SOLID_MIN_M (vegetation.TREE_MIN_M is 3.0 m, scaled down from 8-11 m stock meshes,
@@ -237,6 +237,7 @@ local JV = '/levels/johnson_valley/art/shapes/'
 local JRI = '/levels/jungle_rock_island/art/shapes/'
 local HIR = '/levels/hirochi_raceway/art/shapes/'
 local IT = '/levels/italy/art/shapes/'
+local NZP = '/levels/beamng_earth/art/shapes/beamngEarth/nz_plants/'
 local ATT = '/levels/automation_test_track/art/shapes/'
 -- the stock shapes per group with their measured heights (m; TSStatic world boxes, 2026-10-13/14)
 M.CATALOG = {
@@ -438,6 +439,20 @@ M.CATALOG = {
     { HIR .. 'groundcover/lush_ferns_01_a', 1.0 }, { HIR .. 'groundcover/lush_ferns_01_b', 1.49 },
     { IT .. 'trees/trees_italy/fluffy_bush', 2.5 }, { IT .. 'trees/trees_italy/cork_oak_bush_medium', 3.0 },
     { IT .. 'trees/trees_italy/holm_oak_bush', 5.9 },
+  },
+  -- New Zealand's tussock, flax and raupo (server vegetation.nz_plants; tools/build_nz_plants.py: the mod's own shapes,
+  -- the stock levels have none), the heights those shapes' bounds
+  nz_tussock = {
+    { NZP .. 'bne_nz_tussock_a', 0.33 }, { NZP .. 'bne_nz_tussock_b', 0.44 }, { NZP .. 'bne_nz_tussock_c', 0.73 },
+  },
+  nz_marram = {
+    { NZP .. 'bne_nz_marram_a', 0.60 }, { NZP .. 'bne_nz_marram_b', 1.22 }, { NZP .. 'bne_nz_marram_c', 1.52 },
+  },
+  nz_flax = {
+    { NZP .. 'bne_nz_flax_a', 1.02 }, { NZP .. 'bne_nz_flax_b', 1.53 }, { NZP .. 'bne_nz_flax_c', 2.43 },
+  },
+  nz_rush = {
+    { NZP .. 'bne_nz_sedge_a', 0.45 }, { NZP .. 'bne_nz_rush_a', 1.30 }, { NZP .. 'bne_nz_rush_b', 1.76 }, { NZP .. 'bne_nz_rush_c', 2.46 },
   },
   nz_broadleaf_clump = {
     { JRI .. 'trees/trees_tropical_2/tro_tree_2_filler', 20.2 }, { JRI .. 'trees/trees_tropical_2/tro_tree_2_filler_04', 24.2 },
@@ -782,6 +797,7 @@ M.PROP_CLASS = {
   tuft = 'ground', fern = 'ground',
   shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
   nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
+  nz_flax = 'shrub', nz_tussock = 'ground', nz_rush = 'ground', nz_marram = 'ground',
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
   hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
