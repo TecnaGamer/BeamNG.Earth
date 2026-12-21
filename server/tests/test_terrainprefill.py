@@ -556,6 +556,34 @@ class OverlayZipTest(unittest.TestCase):
             with open(os.path.join(d, "mods", name), "wb") as f:
                 f.write(raw)
 
+    def test_mounted_snapshot_ignores_renamed_copies_and_disabled_folders(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.mods(d, {"sub/a.zip": _zip_bytes([r"\LEVELS\active.png", "art/ignored"]),
+                          "sub/copy.zip": _zip_bytes(["levels/copy.png", tp.OUR_CODE.upper() + "init.lua"]),
+                          "db.json": b'{"mods":{"DISABLED":{"active":false}}}'})
+            root = Path(d) / "mods" / "unpacked"
+            for name in ("disabled", "copy", "active"):
+                folder = root / name / "assets" / "materials"
+                folder.mkdir(parents=True)
+                (folder / (name + ".png")).touch()
+            (root / "copy" / tp.OUR_CODE).mkdir(parents=True)
+            src = tp.Sources(d, None)
+            self.assertEqual(src._overlay_index(), {"levels/active.png", "assets/materials/active.png"})
+            self.assertFalse(src._overlay_unknown)
+            (root / "active" / "levels").mkdir()
+            (root / "active" / "levels" / "late").touch()
+            self.assertFalse(src.overridden("/levels/late"))
+            self.assertTrue(tp.Sources(d, None).overridden("/levels/late"))
+
+    def test_absent_mods_folder_is_not_an_unknown_overlay(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = tp.Sources(d, None)
+            self.assertFalse(src.overridden("/levels/absent.png"))
+            self.assertFalse(src._overlay_unknown)
+            (Path(d) / "mods").touch()
+            with self.assertLogs(tp.log, level="WARNING"):
+                self.assertTrue(tp.Sources(d, None).overridden("/levels/absent.png"))
+
     def test_odd_name_zip_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
             self.mods(d, {"odd.zip": self.odd_zip([self.ODD, "assets/materials/terrain/Rock_d.png", "lua/x.lua"]),
