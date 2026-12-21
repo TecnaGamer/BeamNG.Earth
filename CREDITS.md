@@ -429,6 +429,22 @@ Stock BeamNG rock models and contact-detail maps are read from the player's own
 installation. They and their derivatives are not redistributed in this repository
 or the optional texture pack.
 
+## Indian trees
+
+Street and roadside trees for India (neem, peepal, mango, gulmohar, banyan, eucalyptus). Every model is CC BY 4.0
+(Sketchfab) and was reduced for the game (fewer triangles, repacked textures); [notice](server/data/india_trees.NOTICE.md).
+
+| Shape | Model and author | Source |
+|---|---|---|
+| peepal 1 | "Bodhi Tree" by Ashim Shakya | https://sketchfab.com/3d-models/bodhi-tree-943594369dc84239bc140e6e7d07a005 |
+| peepal 2 | "Peepal tree (Ficus religiosa)" by iGauravRajput | https://sketchfab.com/3d-models/peepal-tree-ficus-religiosa-fig-or-bodhi-tree-5efc6feafea145a0bbf7604d49cc0d37 |
+| neem 1 | "Realistic HD Chinaberry tree (3/30)" by PlantCatalog | https://sketchfab.com/3d-models/realistic-hd-chinaberry-tree-330-3243b993f68041a8a35f6c286d189e31 |
+| neem 2 | "Realistic HD Chinaberry tree (27/30)" by PlantCatalog | https://sketchfab.com/3d-models/realistic-hd-chinaberry-tree-2730-3fc7f635eb67444582a2daa8131b25fb |
+| banyan | "Chinese Banyan (Ficus Microcarpa)" by Valery.Li | https://sketchfab.com/3d-models/chinese-banyan-ficus-microcarpa-2a0dbcdf8f5d48f5ad79987c7a8170ce |
+| mango | "Mango Tree" by stealth86 | https://sketchfab.com/3d-models/mango-tree-4b186052228d43d8b3fbb63213677de8 |
+| gulmohar | "Realistic HD Royal poinciana (32/40)" by PlantCatalog | https://sketchfab.com/3d-models/realistic-hd-royal-poinciana-3240-a29d5142842b414281fcb6164b11c106 |
+| eucalyptus | "Eucalyptus Tree Scan" by Michael Neocleous (its bark texture; the trunk, crown and leaf atlas are generated) | https://sketchfab.com/3d-models/eucalyptus-tree-scan-f657f078660e4380be3833c076956a4c |
+
 ## Live air traffic (bundled, off by default)
 
 Built in from **devo343**'s [Live Air Traffic add-on](https://github.com/TecnaGamer/BeamNG.Earth/pull/1580) (2.10.3),

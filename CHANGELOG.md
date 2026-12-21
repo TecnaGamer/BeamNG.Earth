@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+- India: street and roadside trees should now look like Indian trees (neem, peepal, mango, gulmohar, banyan, eucalyptus) instead of the generic US and European ones, chosen by place: a mix in towns, mostly eucalyptus beside highways outside towns, mango and neem on farmland. Canopy tops under 2 m in towns and tree cover should be thinned out and 2-3 m tops should become small street trees, which should remove the bushes sunk into the ground and the street clutter. This should apply after the first visit rebuilds a place's trees (needs the updated mod and server together; not tested in a game yet). The tree models are CC BY, credited in CREDITS.md.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
