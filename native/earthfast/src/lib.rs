@@ -137,6 +137,7 @@ mod colormatch;
 mod finished_tile;
 mod farglobal;
 mod farlocal;
+mod farcover;
 mod farpvs;
 mod farsel;
 mod dirtsteps;
@@ -7322,6 +7323,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demtiles::register(m)?;
     follow::register(m)?;
     farlocal::register(m)?;
+    farcover::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;

@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import earthd  # noqa: E402
@@ -71,6 +72,21 @@ class CoverSinkTest(unittest.TestCase):
     def test_no_overlap(self):
         self.assertIsNone(farfield.cover_sink(self.grid, (-1000.0, 0.0, -744.0, 256.0), self.h, self.bx0, self.by0, 1.0))
 
+    def test_far_edge_and_strided_heights(self):
+        # At the last vertex the diagonal correction is still included.
+        grid = np.array([[0, 0], [0, 4]], np.float32)
+        h = np.array([[40., 40.], [2., 40.]])[::-1]
+        self.assertEqual(farfield.cover_sink(grid.T, (0., 0., 2., 2.), h, 2., 2., 1., 0.25), 3.25)
+
+    def test_swap_extrema_include_all_overlapping_children(self):
+        old = [(farfield.Tile(1, -1, 0), np.zeros((3, 3)))]
+        z = np.zeros((5, 5), np.float32)
+        z[0, -1] = 7.25
+        new = [(farfield.Tile(0, -2, 0), z[::-1]), (farfield.Tile(0, -1, 1), np.full((3, 3), -3.)),
+               (farfield.Tile(0, 0, 0), np.full((5, 5), 99.))]   # edge contact only
+        self.assertEqual(farfield.group_deltas((new, old)), (7.25, 3.))
+        self.assertEqual(farfield.group_deltas((old, new)), (3., 7.25))
+
 
 class FarCoverTest(unittest.TestCase):
     """Connection.far_cover against a .ter on disk: the partial tiles' sinks, nothing for tiles inside or outside the
@@ -110,6 +126,18 @@ class FarCoverTest(unittest.TestCase):
         self.assertEqual(set(cover), {"2_0_0"})
         # its top 1 m over the block, 15.625 m more over the cut: sunk under both by the margin
         self.assertAlmostEqual(cover["2_0_0"], 1.0 + 15.625 + farfield.COVER_MARGIN, delta=0.011)
+
+    def test_png_flip_and_unaligned_ter_agree_to_the_centimetre(self):
+        key = (1, 0., 0.)
+        # The southern tile misses the northern cut. Rounding always goes up.
+        tile = farfield.Tile(2, 0, -1)
+        self.sent[tile.key] = tile
+        self.c.s.tiles[(1, tile.key)] = SimpleNamespace(grid=np.full((33, 33), self.block_z + 0.001))
+        q = np.fromfile(os.path.join(self.dir, "hm.ter"), dtype="<u2", offset=5, count=1024**2).reshape(1024, 1024)
+        Image.fromarray(q[::-1]).save(os.path.join(self.dir, "hm.png"))
+        expected = [("2_0_0", 17.13), ("2_0_-1", 0.51)]
+        for ter in ("hm.ter", None):
+            self.assertEqual(list(self.c.far_cover(key, dict(self.info, ter=ter)).items()), expected)
 
     def test_nothing_in_mesh_mode_or_for_another_anchor(self):
         self.assertEqual(self.c.far_cover((2, 0.0, 0.0), self.info), {})

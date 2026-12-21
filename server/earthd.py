@@ -11726,40 +11726,26 @@ class Connection:
         aid, cx, cy = key[0], float(key[1]), float(key[2])
         half = heightmap.half_extent(self.s.layout.block)
         bx0, by0, bx1, by1 = cx - half, cy - half, cx + half, cy + half
-        e = 0.01
         cands = []
-        for k, t in self.sent.items():
-            if not isinstance(t, farfield.Tile):
-                continue
-            x0, y0, x1, y1 = t.bbox
-            if not (x0 < bx1 - e and bx0 + e < x1 and y0 < by1 - e and by0 + e < y1):
-                continue        # (not over the block)
-            if x0 >= bx0 - e and y0 >= by0 - e and x1 <= bx1 + e and y1 <= by1 + e:
-                continue        # (inside it: hidden or under its floor, the mod's own rule)
+        for k, bb in farfield.cover_partials(self.sent, (bx0, by0, bx1, by1)):
             ti = self.s.tiles.get(self.s.far_ck(aid, k))
             if ti is not None and ti.grid is not None:
-                cands.append((k, t.bbox, ti.grid))
+                cands.append((k, bb, ti.grid))
         if not cands:
             return {}
         n = self.s.layout.block
-        hm = None
         try:
             ter = info.get("ter")
             if ter:
                 q = np.memmap(os.path.join(self.s.out_dir, ter), dtype="<u2", mode="r", offset=5, shape=(n, n))
             else:
                 with Image.open(os.path.join(self.s.out_dir, info["heightmap"])) as im:
-                    q = np.asarray(im).astype(np.uint16)[::-1]
-            hm = float(info["zBase"]) + q * (float(info["maxHeight"]) / 65536)
+                    q = np.asarray(im, dtype="<u2")[::-1]
+            zbase, scale = float(info["zBase"]), float(info["maxHeight"]) / 65536
         except (OSError, KeyError, ValueError) as ex:
             log.warning("far cover of block %s: no heights (%s)", key, ex)
             return {}
-        out = {}
-        for k, bb, grid in cands:
-            s = farfield.cover_sink(grid, bb, hm, bx0, by0, heightmap.SQUARE)
-            if s is not None:
-                out[k] = math.ceil(s * 100) / 100
-        return out
+        return farfield.cover_block(cands, q, (bx0, by0), heightmap.SQUARE, zbase, scale)
 
     def terrain_msg(self, key, info):
         fast.require(578, "terrain message")
