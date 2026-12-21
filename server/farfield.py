@@ -695,6 +695,13 @@ def horizon_extent(h_eye, margin=0.0):
     return max(1, math.ceil(e / s)) * s
 
 
+def _horizon_native():
+    fast.require(703, "far horizon sampling")
+    if getattr(fast._ef, "FAR_HORIZON_ABI", None) != 1:
+        raise fast.NativeMissing(f"far horizon needs FAR_HORIZON_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 class HorizonGrid:
     """The highest terrain (m above sea level) under every quadtree node of levels >= HORIZON_GRID_LEVEL
     over [-half, half]² of one anchor's plane (half: whole L10 nodes): base[j, i] for the L6 node
@@ -708,17 +715,11 @@ class HorizonGrid:
         # z + log2(512 / block)): the global far tiles' cull, the same for every anchor (select_global)
         self.merc = merc
         base = np.asarray(base, np.float64)
-        n = base.shape[0]
-        if base.shape != (n, n) or n * level_size(HORIZON_GRID_LEVEL) != 2 * half or n % (
-                1 << (HORIZON_MAX_LEVEL - HORIZON_GRID_LEVEL)):
+        if base.ndim != 2:
             raise ValueError("the grid must cover [-half, half]² in whole L10 nodes")
-        self.levels = {HORIZON_GRID_LEVEL: base}
-        a = base
-        for lvl in range(HORIZON_GRID_LEVEL + 1, HORIZON_MAX_LEVEL + 1):
-            m = a.shape[0] // 2
-            a = a.reshape(m, 2, m, 2).max(axis=(1, 3))
-            self.levels[lvl] = a
-        self._edges = (np.arange(n) - n // 2) * level_size(HORIZON_GRID_LEVEL)     # west / south cell edges
+        upper, self._edges = _horizon_native().far_horizon_levels(
+            base, half, level_size(HORIZON_GRID_LEVEL), HORIZON_MAX_LEVEL - HORIZON_GRID_LEVEL)
+        self.levels = dict(enumerate((base, *upper), HORIZON_GRID_LEVEL))
         self._base_c = self._edge_list = None       # (radius: the base contiguous and the edges as floats, once)
 
     @property
@@ -750,7 +751,7 @@ class HorizonGrid:
         fast.require(SELECT_NEED, "the horizon's radius")
         if self._base_c is None:
             self._base_c = np.ascontiguousarray(self.base, np.float64)
-            self._edge_list = [float(v) for v in self._edges]
+            self._edge_list = self._edges.tolist()
         r, zr = fast._ef.far_horizon_radius(self._base_c, self._edge_list, float(level_size(HORIZON_GRID_LEVEL)),
                                             float(px), float(py), float(horizon_distance(h_eye)), float(R_REFRACTED),
                                             float(HORIZON_MIN), float(HORIZON_MAX))
@@ -778,11 +779,9 @@ class Horizon:
 def _merc(lat, lon, zoom):
     """Global DEM pixel coordinates (x east, y south; pixel k covers [k, k + 1)) of lat/lon at a zoom,
     as dem.sample maps them; latitudes beyond the Web Mercator limit are clamped to it."""
-    w = 2 ** zoom * demmod.TILE
-    lat = np.clip(lat, -demmod.MAX_LAT, demmod.MAX_LAT)
-    fx = (np.asarray(lon, np.float64) / 360.0 + 0.5) * w
-    fy = (0.5 - dnp.arcsinh(dnp.tan(np.radians(lat))) / (2 * np.pi)) * w
-    return fx, fy
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    x, y = _horizon_native().far_horizon_pixels(lat.ravel(), lon.ravel(), 2 ** zoom * demmod.TILE, demmod.MAX_LAT)
+    return x.reshape(lon.shape), y.reshape(lat.shape)
 
 
 def dem_block_max(dem, zoom, x, y, block=HORIZON_BLOCK):
@@ -814,45 +813,9 @@ def horizon_grid(frame, dem, half, zoom=HORIZON_DEM_ZOOM, block=HORIZON_BLOCK, c
     e = (np.arange(2 * n + 1) - n) * (s / 2.0)
     X, Y = np.meshgrid(e, e)                    # [j north, i east]: cell corners and edge midpoints
     lat, lon, _ = frame.enu_to_geodetic(X, Y, 0.0)
-    nb = demmod.TILE // block
-    while True:
-        w = 2 ** zoom * demmod.TILE
-        fx, fy = _merc(lat, lon, zoom)
-        fx = fx - w * np.round((fx - fx[n, n]) / w)        # unwrapped around the anchor (antimeridian)
-        bx = np.floor(fx / block).astype(np.int64)
-        by = np.clip(np.floor(fy / block).astype(np.int64), 0, 2 ** zoom * nb - 1)
-        tx0, tx1 = int(bx.min() - 1) // nb, int(bx.max() + 1) // nb
-        ty0, ty1 = max(0, int(by.min() - 1) // nb), min(2 ** zoom - 1, int(by.max() + 1) // nb)
-        if (tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= HORIZON_DEM_TILES or zoom == 0:
-            break
-        zoom -= 1
-    keys = [(tx, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
-    todo = [(zoom, tx % 2 ** zoom, ty) for tx, ty in keys
-            if cache is None or (zoom, tx % 2 ** zoom, ty, block) not in cache]
-    if todo and hasattr(dem, "tiles"):
-        dem.tiles(todo)                         # fetched concurrently, then read from its memory cache
-    m = np.empty(((ty1 - ty0 + 1) * nb, (tx1 - tx0 + 1) * nb))
-    for tx, ty in keys:
-        k = (zoom, tx % 2 ** zoom, ty, block)
-        a = cache.get(k) if cache is not None else None
-        if a is None:
-            a = dem_block_max(dem, *k)
-            if cache is not None:
-                cache[k] = a
-        m[(ty - ty0) * nb:(ty - ty0 + 1) * nb, (tx - tx0) * nb:(tx - tx0 + 1) * nb] = a
-    # per cell: the block range of its 3 x 3 points, padded by one block
-    bx, by = bx - tx0 * nb, by - ty0 * nb
-    views = [(bx[dj:dj + 2 * n:2, di:di + 2 * n:2], by[dj:dj + 2 * n:2, di:di + 2 * n:2])
-             for dj in range(3) for di in range(3)]
-    x0 = np.clip(np.minimum.reduce([v[0] for v in views]) - 1, 0, m.shape[1] - 1)
-    x1 = np.clip(np.maximum.reduce([v[0] for v in views]) + 1, 0, m.shape[1] - 1)
-    y0 = np.clip(np.minimum.reduce([v[1] for v in views]) - 1, 0, m.shape[0] - 1)
-    y1 = np.clip(np.maximum.reduce([v[1] for v in views]) + 1, 0, m.shape[0] - 1)
-    base = np.empty((n, n))
-    for cj in range(n):
-        for ci in range(n):
-            base[cj, ci] = m[y0[cj, ci]:y1[cj, ci] + 1, x0[cj, ci]:x1[cj, ci] + 1].max()
-    merc = (zoom + int(round(dmath.log2(nb))), tx0 * nb, ty0 * nb, np.ascontiguousarray(m, np.float64))
+    base, zoom, merc = _horizon_native().far_horizon_grid(
+        np.ascontiguousarray(lat, np.float64), np.ascontiguousarray(lon, np.float64), dem, cache, dem_block_max,
+        (zoom, demmod.TILE, block, HORIZON_DEM_TILES, demmod.MAX_LAT))
     return HorizonGrid(half, base, zoom, merc)
 
 
