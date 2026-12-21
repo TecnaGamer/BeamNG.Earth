@@ -46,6 +46,8 @@ def _init_worker(cache):
     earthd.raise_open_files()
     bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, False)
     _w["bw"] = bw
+    if bw._s.md is not None:        # (every weekly build decided before the first plan, in the run's session, as earthd
+        bw._s.md.freeze_manifests()()   # does: a cold cache's first reads otherwise find them undecided; tq572)
     _warm_versions()
 
 

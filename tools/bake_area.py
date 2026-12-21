@@ -46,6 +46,8 @@ def _worker(args):
     import roads
     earthd.raise_open_files()
     bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, False)
+    if bw._s.md is not None:                # (every weekly build decided before the first read, in the run's session, as
+        bw._s.md.freeze_manifests()()       # earthd does: a cold cache's first reads otherwise find them undecided; tq572)
     import roadz
     if roadz.ON and roadz.DE_ON:            # (Germany's measured decks' build: in versions(), decided before planning,
         import dedom                        # the same in every worker through the run's session)

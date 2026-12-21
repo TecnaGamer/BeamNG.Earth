@@ -405,5 +405,79 @@ class PlanVersionsTest(unittest.TestCase):
         del grading
 
 
+class ToolWorkersFreezeTest(unittest.TestCase):
+    """tq572: bake_area's workers and the BeamMP share helper's decide every weekly build right after blockworker.init,
+    before their first read (as earthd's main process does): a cold cache's first reads otherwise find them undecided
+    (stand-ins, short plans). Stand-in server modules; the order of init, freeze, wait and the first anchor."""
+
+    class Stop(Exception):
+        pass
+
+    def fakes(self, events, md=True):
+        def waiter():
+            events.append("wait")
+
+        def freeze():
+            events.append("freeze")
+            return waiter
+
+        def anchor(*a):
+            events.append("anchor")
+            raise self.Stop()
+        s = SimpleNamespace(md=None, anchor=anchor)
+
+        def init(*a):
+            events.append("init")
+            s.md = SimpleNamespace(freeze_manifests=freeze, rail_tags=SimpleNamespace(
+                version=lambda: events.append("version"))) if md else None
+
+        class PlanCache:
+            def store(self, *a, **k):
+                return True
+        return {"blockworker": SimpleNamespace(init=init, AIRPORTS_POINTER=None, _s=s),
+                "earthd": SimpleNamespace(raise_open_files=lambda: None),
+                "mapcells": SimpleNamespace(), "roads": SimpleNamespace(_facts_store=None),
+                "plancache": SimpleNamespace(PlanCache=PlanCache),
+                "roadz": SimpleNamespace(ON=False, DE_ON=False)}
+
+    def bake_worker(self, md=True):
+        import importlib.util
+        import io
+        events = []
+        tmp = tempfile.mkdtemp(prefix="manifestfreeze-bake-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        path = list(sys.path)
+        try:
+            spec = importlib.util.spec_from_file_location("bake_area_t", os.path.join(root, "tools", "bake_area.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.open = lambda *a, **k: io.StringIO()       # (its record file: none written)
+            with mock.patch.dict(sys.modules, self.fakes(events, md)), self.assertRaises(self.Stop):
+                mod._worker((tmp, [(14, 1, 2, 1.0, 2.0)], os.path.join(tmp, "rec.jsonl"), 0))
+        finally:
+            sys.path[:] = path
+        return events
+
+    def share_worker(self, md=True):
+        import sharehelper
+        events = []
+        with mock.patch.dict(sys.modules, self.fakes(events, md)), mock.patch.dict(sharehelper._w, clear=True):
+            sharehelper._init_worker("cache")
+            try:
+                sharehelper._expect(1.0, 2.0)
+            except self.Stop:
+                pass
+        return events
+
+    def test_bake_area_worker(self):
+        self.assertEqual(self.bake_worker(), ["init", "freeze", "wait", "anchor"])
+        self.assertEqual(self.bake_worker(md=False), ["init", "anchor"])
+
+    def test_share_helper_worker(self):
+        self.assertEqual(self.share_worker(), ["init", "freeze", "wait", "version", "version", "anchor"])
+        self.assertEqual(self.share_worker(md=False), ["init", "anchor"])
+
+
 if __name__ == "__main__":
     unittest.main()
