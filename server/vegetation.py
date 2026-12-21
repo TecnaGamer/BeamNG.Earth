@@ -38,6 +38,7 @@ import natural
 import dmath
 import dnp
 
+import indiatrees
 import mapcells
 import pacer
 import revisit
@@ -45,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 39          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +64,11 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: India's own trees, indiatrees.py: thinned low tops, small street trees,
+                      # six Indian species by context, three more groups after the natural ones;
+                      # 37: each Indian shape drawn at 0.65 .. 1.35 of its height, young trees neem / gulmohar, banyan <= 20 m;
+                      # 38: India's trees only inside its borders (countrybounds), the stock conifers kept, species by height;
+                      # 39: the Indian plains' tall groves and open land's trees, no stock broadleaves among them)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -84,9 +89,14 @@ GROUPS = ("deciduous", "conifer", "shrub", "rock", "pine_west", "palm", "juniper
 BASE_GROUPS = GROUPS
 NATURAL_GROUPS = ("oak", "beech", "birch", "pine", "fir", "redwood", "cypress", "olive", "holm_oak", "cliff",
                   "leafoff_n", "leafoff_s")
-GROUPS = BASE_GROUPS + NATURAL_GROUPS
+# India's street and roadside trees (indiatrees.py): after the natural ones, so no group's number moves (the tiles name
+# them only where they have an item of one: tile_groups)
+INDIA_GROUPS = indiatrees.NAMES
+GROUPS = BASE_GROUPS + NATURAL_GROUPS + INDIA_GROUPS
+(G_IN_NEEM, G_IN_PEEPAL, G_IN_MANGO, G_IN_GULMOHAR, G_IN_BANYAN, G_IN_EUCALYPTUS) = range(
+    len(BASE_GROUPS) + len(NATURAL_GROUPS), len(GROUPS))
 (G_OAK, G_BEECH, G_BIRCH, G_PINE, G_FIR, G_REDWOOD, G_CYPRESS, G_OLIVE, G_HOLM_OAK, G_CLIFF, G_LEAFOFF_N,
- G_LEAFOFF_S) = range(len(BASE_GROUPS), len(GROUPS))
+ G_LEAFOFF_S) = range(len(BASE_GROUPS), len(BASE_GROUPS) + len(NATURAL_GROUPS))
 (G_DECIDUOUS, G_CONIFER, G_SHRUB, G_ROCK, G_PINE_WEST, G_PALM, G_JUNIPER, G_DESERT_SHRUB, G_DESERT_ROCK,
  G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_CONIFER_CLUMP, G_DECIDUOUS_CLUMP, G_OAK_WEST_CLUMP,
  G_MEDITERRANEAN_CLUMP, G_VINE, G_STRAW_N, G_STRAW_S, G_SILAGE_N, G_SILAGE_S, G_EUCALYPTUS, G_EUCALYPTUS_CLUMP,
@@ -104,6 +114,12 @@ CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_DECIDUOU
             G_NZ_BROADLEAF: G_NZ_BROADLEAF_CLUMP, G_NZ_EVERGREEN: G_MEDITERRANEAN_CLUMP,   # (holm oaks' own filler)
             G_NZ_PINE: G_CONIFER_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
+# the generic broadleaf groups India's species take the place of (indiatrees.apply); palms, junipers and the like stay
+INDIA_REPLACE = (G_DECIDUOUS, G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_EUCALYPTUS, G_POPLAR)
+# the stock conifers stay as they are in India, in every context: Himalayan deodar and pine forest beside a road or
+# above a village is not a neem, mango or eucalyptus
+INDIA_KEEP = (G_CONIFER, G_PINE_WEST)
+INDIA_EVERGREEN = (G_TROPICAL,)         # (left alone in tall forest and open land)
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -634,6 +650,14 @@ class Vegetation:
         # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
+        if indiatrees.ON:
+            import countrybounds
+            if not isinstance(countrybounds.bundled(), countrybounds.Absent):
+                # (India's trees are gated by the borders: a cell built before the border data arrived is built again
+                # with it, and by the rules' version. Without border data the trees are the stock ones whatever the
+                # rules, so the identity stays what it was. The border file's own hash, not the regional build's stamp:
+                # another regional file's republish rebuilds no cell)
+                ident["india"] = [indiatrees.VERSION, countrybounds.file_signature()]
         return ident
 
     def _folder(self):
@@ -898,6 +922,18 @@ class Vegetation:
         if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
             group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42),
                              None if code is None else _leaf_typed(code))
+        if indiatrees.ON and indiatrees.cell_in_box(lat0, lon0, lat1, lon1) and len(jj):     # (South Asia: indiatrees.py)
+            major = np.zeros(h.shape, bool)
+            for rc in road_cells:
+                _mask_major(rc, major, chm)
+            keep, th, group, is_tree = indiatrees.apply(
+                group, th, tlat, tlon, lcls, major[jj, ii], _hash01(gx, gy, indiatrees.SALT_KEEP),
+                _hash01(gx, gy, indiatrees.SALT_PICK), _hash01(gx, gy, indiatrees.SALT_BANYAN),
+                _hash01(gx, gy, indiatrees.SALT_HEIGHT), G_IN_NEEM, INDIA_REPLACE,
+                _hash01(gx, gy, 5), keep_groups=INDIA_KEEP, evergreen=INDIA_EVERGREEN)
+            if not keep.all():
+                jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4 = (
+                    a[keep] for a in (jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4))
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
@@ -2206,17 +2242,30 @@ def _mask_roads(f, mask, chm, push=None, clear=ROAD_CLEAR_M, specs=None, walks=F
         fast._ef.road_corridors(mask, push, np.ascontiguousarray(got[0]), np.ascontiguousarray(got[1]))
 
 
-def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margins=None):
+MAJOR_CLASSES = frozenset(("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"))
+MAJOR_NEAR_M = 25.0         # India's roadside trees (indiatrees): within this of a motorway, trunk or primary road's edge
+
+
+def _mask_major(f, mask, chm):
+    """Mark on the CHM-grid mask the ground within MAJOR_NEAR_M of the edge of the road Features f's motorways, trunk and
+    primary roads (indiatrees: the highway's eucalyptus rows); other roads left out."""
+    got = _road_segs(f, mask.shape, chm, MAJOR_NEAR_M, None, False, None, MAJOR_CLASSES)
+    if got is not None:
+        fast._ef.road_corridors(mask, None, np.ascontiguousarray(got[0]), np.ascontiguousarray(got[1]))
+
+
+def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margins=None, only=None):
     """(segs (m, 4) c0 r0 c1 r1, hws (m,) px) of road Features f's carriageways (footpaths left out) on the CHM grid
     (shape: its rows, cols), each its half width (the drawn one, specs(f): roads.road_specs; walks: with its sidewalks;
-    or its class's, the wider) + clear, or + margins[class] (margins: a dict, clear the default); None when it has
-    none."""
+    or its class's, the wider) + clear, or + margins[class] (margins: a dict, clear the default); only: just the roads
+    of these classes; None when it has none."""
     if f is None:
         return None
     n_r, n_c = shape
     cls = f.attrs.get("class", np.full(len(f.kind), "", object))
     fast.require(63, "road_segments")
-    sel = [i for i in np.flatnonzero(f.kind == 2) if str(cls[i]) not in PATH_CLASSES]
+    sel = [i for i in np.flatnonzero(f.kind == 2) if str(cls[i]) not in PATH_CLASSES
+           and (only is None or str(cls[i]) in only)]
     if not sel:
         return None
     sp = specs(f) if specs is not None else [None] * len(f.kind)
@@ -2552,26 +2601,38 @@ def groups_list():
 
 
 NZ_IDS = tuple(range(G_NZ_BROADLEAF, G_NZ_BROADLEAF_CLUMP + 1))     # New Zealand's groups (nz_groups, CLUMP_OF)
+INDIA_IDS = tuple(range(G_IN_NEEM, G_IN_EUCALYPTUS + 1))     # India's groups (indiatrees)
 NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it has an item of one (write_tile, trees.lua)
 
 
 def _nz_used(group):
-    """The NZ_IDS among a tile's item groups, ascending."""
+    """The NZ_IDS and INDIA_IDS among a tile's item groups, ascending (the groups a header names only where it has an
+    item of one)."""
     g = np.asarray(group)
     if not len(g) or int(g.max()) < NZ_IDS[0]:
         return ()
-    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1] or v >= INDIA_IDS[0])
 
 
 def tile_groups(used):
-    """A tile file's group names (groups_list) with New Zealand's (NZ_IDS) named only when the tile has an item of
-    one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
-    numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
-    registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
+    """A tile file's group names (groups_list) with New Zealand's (NZ_IDS) and India's (INDIA_IDS) named only when the
+    tile has an item of one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its
+    last name. The numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and
+    the mod registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2). With the
+    natural groups off the list is padded with "" to India's numbers when a tile names one."""
     names = groups_list()
     have = {int(g) for g in used}
     for g in NZ_IDS:
         if g not in have:
+            names[g] = ""
+    if have & set(INDIA_IDS):
+        names += [""] * (INDIA_IDS[0] - len(names))
+        names += list(INDIA_GROUPS)[len(names) - INDIA_IDS[0]:]
+        for g in INDIA_IDS:
+            if g not in have:
+                names[g] = ""
+    elif len(names) > INDIA_IDS[0]:         # (the natural groups on: India's names are in the list, none used)
+        for g in INDIA_IDS:
             names[g] = ""
     while names and names[-1] == "":
         names.pop()

@@ -650,7 +650,8 @@ def switch_on(name, log=None):
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
 KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
-                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false"),
+                  "BNE_IN_TREES": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -1092,6 +1093,8 @@ PLAN_NEUTRAL = {
     # vienna_s1_rautenweg, stelvio, phoenix_i10, zermatt, tromso) on a filled copy of the corpus cache with no roadsurf
     # store, unset against BNE_GEN_GROUND=off, and unset again as the control: plancmp 116 plans and factcmp 1243 facts
     # identical both ways)
+    "BNE_IN_TREES": "indiatrees.ON: India's tree groups in the vegetation cells (vegetation.py, tile output), never "
+                    "the roads layer, plans or facts (keyed off only, KEYED_ONLY_OFF; the vegetation keys hold it)",
     "BNE_GEN_GROUND": "genground.ON off (the 1 m photos): the base photos, far textures and roofs only; its photo "
                       "pipeline state never reaches the planning (test_plan_neutral GATED_WRITES_OK / GATED_CALLS_OK), "
                       "roadsurf's verdicts from photos on the disk are keyed per cell (cell_tags) and never archived",

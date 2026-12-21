@@ -77,7 +77,8 @@ NAME_TABLES = {("revisit", "PLAN_NEUTRAL"), ("revisit", "NOT_SWITCHES"), ("exper
 # "Aerial photos" is BNE_GEN_GROUND=off); proven plan-neutral like the Experimental ones
 PAGE_SWITCHES = {"BNE_GEN_GROUND": {"BNE_GEN_GROUND": "off"}}
 # Operator switches with the same tile-only key semantics.
-TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"}}
+TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"},
+                 "BNE_IN_TREES": {"BNE_IN_TREES": "off"}}
 # What a listed switch's gated code may write or hand on beyond its locals, with why the planning never sees it; each
 # entry is checked (test_allowed_gated_state_is_never_planning_input): a written attribute or module name is never
 # loaded by a planning function, a call's callee or item kind never runs or is read in the planning.
@@ -878,6 +879,20 @@ class KeysTest(unittest.TestCase):
             self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), base)
         for spelling in ("0", " NO ", "false"):
             self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), off)
+
+    def test_india_tree_keys(self):
+        """BNE_IN_TREES (vegetation only): off keeps the plans' keys and moves switches_key (the vegetation cells');
+        on / unset / 1 are the default's keys."""
+        base = self.keys({})
+        off = self.keys({"BNE_IN_TREES": "off"})
+        for key in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertEqual(off[key], base[key], key)
+        for key in ("switches", "code", "other_kind"):
+            self.assertNotEqual(off[key], base[key], key)
+        for spelling in ("on", "1", ""):
+            self.assertEqual(self.keys({"BNE_IN_TREES": spelling}), base)
+        for spelling in ("0", " NO ", "false"):
+            self.assertEqual(self.keys({"BNE_IN_TREES": spelling}), off)
 
     def test_the_settings_page_neutral_ones(self):
         """The settings page's switches whose variables are all listed keep the archives (the user's tester)."""

@@ -516,6 +516,14 @@ M.CATALOG.holm_oak = {  -- (evergreen oaks and the evergreen broadleaves' stand-
   { IT .. 'trees/trees_italy/holm_oak_city_small', 5.6 }, { IT .. 'trees/trees_italy/holm_oak_city_tall', 9.6 },
   { IT .. 'trees/trees_italy/holm_oak', 12.9 },
 }
+-- India's street and roadside trees (server indiatrees.py; tools/build_india_trees.py makes the shapes, CC BY models
+-- reduced for the game: CREDITS.md "Indian trees"): neem, peepal, mango, gulmohar, banyan, eucalyptus, each a few shapes
+-- of different heights, with their own detail levels, collision and imposter (in_trees/*.dae.asset.json). A mod without
+-- them (an older one) draws the unknown group as the deciduous tree (M.pick).
+for group, list in pairs(require('beamngEarth/inTreeAssets')) do
+  M.CATALOG[group] = list
+  M.TREE_GROUPS[group] = true
+end
 -- the mapped deciduous broadleaf forests (BNE_NATURAL_LEAF=season) by hemisphere: their leafy broadleaves, bare in
 -- their winter months (LEAFOFF: East Coast USA's leafless oaks; applySeason, at setup only)
 M.CATALOG.leafoff_n = M.CATALOG.deciduous
@@ -834,6 +842,7 @@ function M.propCap(base, factor)
   return best
 end
 local MATERIALS = {
+  '/levels/beamng_earth/art/shapes/beamngEarth/in_trees',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_radars',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_fences',
   '/levels/beamng_earth/art/shapes/beamngEarth/europe_stops',

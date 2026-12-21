@@ -721,9 +721,9 @@ class CellKeyTest(unittest.TestCase):
             self.assertEqual(text, self.ISO1_IDENT)
             self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
-            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v39",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
-            old = os.path.join(self.tmp.name, "vegetation", "v35", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            old = os.path.join(self.tmp.name, "vegetation", "v39", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
             built = []
 
             def build(x, y):
@@ -1739,7 +1739,7 @@ class ElsewhereParityTest(unittest.TestCase):
         with mock.patch.object(natural, "VEG_ON", True):
             for lat, lon in ((39.29, -76.58), (21.31, -157.86), (-43.95, -176.56)):
                 ours, base = self.files(lat, lon)
-                self.assertEqual(len(ours["groups"]), len(veg.GROUPS))
+                self.assertEqual(len(ours["groups"]), len(veg.GROUPS) - len(veg.INDIA_GROUPS))
                 self.assertEqual(self.named(ours), self.named(base), (lat, lon))
                 self.assertEqual({k: v for k, v in ours.items() if k not in ("groups", "flat")},
                                  {k: v for k, v in base.items() if k not in ("groups", "flat")})
