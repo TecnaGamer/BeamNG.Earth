@@ -218,6 +218,18 @@ class OptionsTest(unittest.TestCase):
                                data_dir=os.path.join(self.d, "data"))
         self.addCleanup(self.a.runner.stop_all)
 
+    def test_card_reads_companion_values_once(self):
+        e = self.a.entry("tool")
+        with mock.patch.object(self.a, "_saved_options", side_effect=[{"port": 47990}]) as read, \
+                mock.patch.object(self.a, "_releases", return_value=([], 0, False)), \
+                mock.patch.object(addons, "_lan_ip", return_value="192.0.2.1") as lan:
+            card = self.a.card(e)
+        read.assert_called_once_with(e)
+        lan.assert_called_once_with()
+        self.assertEqual(card["lanPage"], "http://192.0.2.1:47990/map")
+        self.assertEqual(card["page"], "http://127.0.0.1:47990/map")
+        self.assertEqual(card["options"][0]["value"], 47990)
+
     def test_defaults_values_args_and_page(self):
         e = self.a.entry("tool")
         self.assertEqual(self.a.values(e), {"port": 47700, "fast": False, "units": "km/h"})

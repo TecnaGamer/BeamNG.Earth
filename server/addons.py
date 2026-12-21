@@ -55,6 +55,7 @@ A game mod's code (addonrun.mod_code: its own GE extensions and modules, whether
 hand-over to the mod, which unloads it before an update / turning off / removing and reloads the UI after, so a change
 applies without restarting the game (the game's own files a mod replaces still need a restart: said on the page).
 """
+import functools
 import hashlib
 import json
 import logging
@@ -91,22 +92,11 @@ STALE_S = 24 * 3600.0       # leftovers of an interrupted install older than thi
 CHUNK = 1 << 16
 DL_MAX = 512 << 20          # an asset this large is refused
 
-_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,40}")
-_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
-_ZIP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.zip")
-_SHA = re.compile(r"[0-9a-f]{64}")
-_APP = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost):[0-9]{2,5}")
-_PAGE = re.compile(r"http://(?:127\.0\.0\.1|localhost):(?:[0-9]{2,5}|\{[a-z][A-Za-z0-9_]{0,30}\})(?:/[A-Za-z0-9._~/-]{0,100})?")
-_ARG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]{0,40}")
-_OPT_KEY = re.compile(r"[a-z][A-Za-z0-9_]{0,30}")
-_OPT_ENV = re.compile(r"BNE_[A-Z0-9_]{1,40}")
 OPT_TYPES = ("int", "bool", "text", "choice")
 OPTIONS_MAX = 16
 OPTIONS_FILE = "options.json"
 MANIFEST = "beamngEarth_addon.json"     # an add-on's own declaration (a mod zip's top, a repository's root)
 LOCAL_NAME = "local.json"
-_TEXT_MAX = {"name": 80, "author": 40, "summary": 400, "licence": 300, "note": 600}
 
 
 class AddonError(RuntimeError):
@@ -115,189 +105,27 @@ class AddonError(RuntimeError):
 
 # --- the registry -----------------------------------------------------------------------------------------------
 
+@functools.cache
+def _registry():
+    import fast
+    fast.require(703, "add-on registry")
+    if getattr(fast._ef, "ADDON_REGISTRY_ABI", None) != 1:
+        raise fast.NativeMissing("add-on registry needs ADDON_REGISTRY_ABI 1: " + fast.REBUILD)
+    return fast._ef.AddonRegistry
+
+
 def parse_registry(data, local=False):
-    """The valid entries of a registry document (a dict), in order; an invalid entry is left out (logged). local: the
-    local list (entries may name a file on this computer)."""
-    if not isinstance(data, dict) or data.get("format") != REGISTRY_FORMAT or not isinstance(data.get("addons"), list):
-        raise ValueError("not an add-on registry of format %d" % REGISTRY_FORMAT)
-    out, seen = [], set()
-    for raw in data["addons"]:
-        try:
-            e = _entry(raw, local)
-        except (ValueError, TypeError, re.error) as err:
-            log.warning("add-ons: registry entry %r left out: %s", raw.get("id") if isinstance(raw, dict) else raw, err)
-            continue
-        if e["id"] in seen:
-            log.warning("add-ons: registry entry %r twice: the second left out", e["id"])
-            continue
-        seen.add(e["id"])
-        out.append(e)
-    return out
-
-
-def _text(raw, key, need=True):
-    v = raw.get(key, "")
-    if not isinstance(v, str) or (need and not v.strip()) or len(v) > _TEXT_MAX.get(key, 200):
-        raise ValueError(f"bad {key}")
-    return v.strip()
+    """Valid registry entries in order. Only the local list may name a file on this computer."""
+    return _registry().parse(data, bool(local), re, os.path.isabs, log.warning)
 
 
 def _entry(raw, local=False):
-    if not isinstance(raw, dict):
-        raise ValueError("not an object")
-    e = {"id": raw.get("id"), "repo": raw.get("repo"), "kind": raw.get("kind")}
-    if not isinstance(e["id"], str) or not _ID.fullmatch(e["id"]):
-        raise ValueError("bad id")
-    if not isinstance(e["repo"], str) or not _REPO.fullmatch(e["repo"]) or ".." in e["repo"]:
-        raise ValueError("bad repo")
-    if e["kind"] not in KINDS:
-        raise ValueError("bad kind")
-    for k in ("name", "author", "summary", "licence"):
-        e[k] = _text(raw, k)
-    e["note"] = _text(raw, "note", need=False)
-    pat = raw.get("asset", "")
-    if not isinstance(pat, str) or len(pat) > 200 or (e["kind"] != "link" and not pat):
-        raise ValueError("bad asset pattern")
-    e["asset"] = re.compile(pat) if pat else None
-    e["links"] = []
-    for ln in raw.get("links") or ():
-        if not (isinstance(ln, dict) and isinstance(ln.get("label"), str) and 0 < len(ln["label"]) <= 60
-                and isinstance(ln.get("asset"), str) and len(ln["asset"]) <= 200):
-            raise ValueError("bad link")
-        e["links"].append({"label": ln["label"], "asset": re.compile(ln["asset"])})
-    e["modFile"], e["oldFiles"], e["uiApps"] = None, [], []
-    if e["kind"] == "beamng-mod":
-        mf = raw.get("modFile")
-        if not isinstance(mf, str) or not _ZIP.fullmatch(mf):
-            raise ValueError("bad modFile")
-        e["modFile"] = mf
-        for of in raw.get("oldFiles") or ():
-            if not isinstance(of, str) or not _ZIP.fullmatch(of) or of.lower() == mf.lower():
-                raise ValueError("bad oldFiles")
-            e["oldFiles"].append(of)
-        for app in raw.get("uiApps") or ():
-            if not isinstance(app, str) or not _APP.fullmatch(app):
-                raise ValueError("bad uiApps")
-            e["uiApps"].append(app)
-    e["trust"] = raw.get("trust", "latest")
-    if e["trust"] not in ("latest", "reviewed"):
-        raise ValueError("bad trust")
-    e["reviewed"] = {}
-    for r in raw.get("reviewed") or ():
-        if not (isinstance(r, dict) and isinstance(r.get("tag"), str) and isinstance(r.get("sha256"), str)
-                and _SHA.fullmatch(r["sha256"])):
-            raise ValueError("bad reviewed")
-        e["reviewed"][r["sha256"]] = r["tag"][:60]
-    e["feedOrigins"] = []           # its own local web page reads the companion feed (companionfeed.py CORS)
-    for o in raw.get("feedOrigins") or ():
-        if not isinstance(o, str) or not _ORIGIN.fullmatch(o):
-            raise ValueError("bad feedOrigins")
-        e["feedOrigins"].append(o)
-    e["options"] = parse_options(raw.get("options"))
-    e["minEarth"] = raw.get("minEarth") or ""
-    if not isinstance(e["minEarth"], str):
-        raise ValueError("bad minEarth")
-    e["run"] = None
-    if e["kind"] == "companion" and raw.get("run") is not None:     # (none: downloads only, as a link)
-        run = raw["run"]
-        if not isinstance(run, dict):
-            raise ValueError("bad run")
-        args = run.get("args") or []
-        if not isinstance(args, list) or len(args) > 8 or not all(isinstance(a, str) and _ARG.fullmatch(a) for a in args):
-            raise ValueError("bad run args")
-        page = run.get("page") or ""
-        if page and not (isinstance(page, str) and _PAGE.fullmatch(page)):
-            raise ValueError("bad run page")
-        port = run.get("port")
-        if port is not None and not (isinstance(port, int) and 1024 <= port <= 65535):
-            raise ValueError("bad run port")
-        e["run"] = {"args": list(args), "page": page, "port": port, "lan": run.get("lan") is True}
-    e["added"] = raw.get("added") is True
-    if e["added"] and not local:
-        raise ValueError("added entries only in the local list")
-    e["local"] = None
-    if raw.get("local") is not None:
-        lo = raw["local"]
-        if not local:
-            raise ValueError("local entries only in the local list")
-        if not (isinstance(lo, dict) and isinstance(lo.get("file"), str) and os.path.isabs(lo["file"])):
-            raise ValueError("bad local file")
-        tag = lo.get("tag") or "local"
-        if not isinstance(tag, str) or len(tag) > 60:
-            raise ValueError("bad local tag")
-        e["local"] = {"file": lo["file"], "tag": tag}
-    return e
+    return _registry().entry(raw, bool(local), re.compile, os.path.isabs)
 
 
 def parse_options(raw):
-    """An add-on's declared options, checked (ValueError): [{key, label, type, default, min, max, choices, help, arg,
-    env}]; none -> []."""
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or len(raw) > OPTIONS_MAX:
-        raise ValueError("bad options")
-    out, keys = [], set()
-    for o in raw:
-        if not isinstance(o, dict) or not isinstance(o.get("key"), str) or not _OPT_KEY.fullmatch(o["key"]):
-            raise ValueError("bad option key")
-        if o["key"] in keys:
-            raise ValueError("option key twice")
-        keys.add(o["key"])
-        t = o.get("type")
-        if t not in OPT_TYPES:
-            raise ValueError("bad option type")
-        label = o.get("label") or o["key"]
-        help_ = o.get("help") or ""
-        if not isinstance(label, str) or len(label) > 60 or not isinstance(help_, str) or len(help_) > 300:
-            raise ValueError("bad option label / help")
-        opt = {"key": o["key"], "label": label, "type": t, "help": help_, "arg": None, "env": None}
-        if o.get("arg") is not None:
-            if not isinstance(o["arg"], str) or not _ARG.fullmatch(o["arg"]):
-                raise ValueError("bad option arg")
-            opt["arg"] = o["arg"]
-        if o.get("env") is not None:
-            if not isinstance(o["env"], str) or not _OPT_ENV.fullmatch(o["env"]):
-                raise ValueError("bad option env (BNE_ names only)")
-            opt["env"] = o["env"]
-        if t == "int":
-            lo, hi = o.get("min", -(1 << 31)), o.get("max", 1 << 31)
-            if not all(isinstance(v, int) and not isinstance(v, bool) for v in (lo, hi)) or lo > hi:
-                raise ValueError("bad option range")
-            opt.update(min=lo, max=hi)
-        elif t == "choice":
-            ch = o.get("choices")
-            if not (isinstance(ch, list) and 0 < len(ch) <= 20 and all(isinstance(c, str) and 0 < len(c) <= 60 for c in ch)):
-                raise ValueError("bad option choices")
-            opt["choices"] = list(ch)
-        elif t == "text":
-            opt["maxLength"] = 200
-        ok, default = _opt_value(opt, o.get("default", {"int": opt.get("min", 0) if t == "int" else 0, "bool": False,
-                                                       "text": "", "choice": (o.get("choices") or [""])[0]}[t]))
-        if not ok:
-            raise ValueError("bad option default")
-        opt["default"] = default
-        out.append(opt)
-    return out
-
-
-def _opt_value(opt, v):
-    """(ok, the value as its type) of a value for an option."""
-    t = opt["type"]
-    if t == "int":
-        if isinstance(v, bool):
-            return False, None
-        try:
-            iv = int(v)
-        except (TypeError, ValueError):
-            return False, None
-        if isinstance(v, float) and v != iv:
-            return False, None
-        return (opt["min"] <= iv <= opt["max"]), iv
-    if t == "bool":
-        return isinstance(v, bool), v
-    if t == "text":
-        return (isinstance(v, str) and len(v) <= 200 and not any(c in v for c in "\0\n\r")), v
-    return (isinstance(v, str) and v in opt["choices"]), v
+    """An add-on's checked options, or ValueError for an invalid declaration."""
+    return _registry().options(raw)
 
 
 def load_registry(path=REGISTRY_PATH):
@@ -393,60 +221,18 @@ class GitHubCache:
 
 # --- releases ---------------------------------------------------------------------------------------------------
 
-def _asset(release, pattern, repo):
-    """{name, url, size, sha256} of the release's first asset matching pattern from repo's own downloads with a
-    SHA-256 digest, or None."""
-    prefix = f"https://github.com/{repo}/releases/download/"
-    for a in release.get("assets") or ():
-        if not isinstance(a, dict):
-            continue
-        name, url, digest = str(a.get("name") or ""), str(a.get("browser_download_url") or ""), str(a.get("digest") or "")
-        if "/" in name or "\\" in name or not pattern.search(name) or not url.startswith(prefix):
-            continue
-        if not digest.startswith("sha256:") or not _SHA.fullmatch(digest[7:].lower()):
-            continue
-        size = a.get("size")
-        return {"name": name, "url": url, "size": int(size) if isinstance(size, int) and size > 0 else 0,
-                "sha256": digest[7:].lower()}
-    return None
-
-
 def releases(entry, body_text):
-    """The add-on's releases (newest first, drafts left out): [{tag, name, date, prerelease, body, asset, links}],
-    asset: the file to install (see _asset) or None; links: [{label, url, size}] of the entry's extra downloads."""
+    """Non-draft releases in source order. Only same-repository downloads with a digest can be installed."""
     try:
         got = json.loads(body_text)
     except ValueError:
         return []
-    out = []
-    for r in got if isinstance(got, list) else ():
-        if not isinstance(r, dict) or r.get("draft"):
-            continue
-        tag = str(r.get("tag_name") or "")[:60]
-        if not tag:
-            continue
-        a = _asset(r, entry["asset"], entry["repo"]) if entry["asset"] is not None else None
-        links = []
-        for ln in entry["links"]:
-            la = _asset(r, ln["asset"], entry["repo"])
-            if la:
-                links.append({"label": ln["label"], "url": la["url"], "size": la["size"], "name": la["name"]})
-        out.append({"tag": tag, "name": str(r.get("name") or tag)[:120], "date": str(r.get("published_at") or "")[:20],
-                    "prerelease": bool(r.get("prerelease")), "body": str(r.get("body") or "")[:README_MAX],
-                    "asset": a, "links": links})
-    return out
+    return _registry().releases(entry, got, README_MAX)
 
 
 def offered(entry, rels):
-    """The release the Install / Update button takes: the newest that is not a pre-release and has the file (with
-    trust "reviewed": a reviewed file only), or None."""
-    for r in rels:
-        if r["prerelease"] or not r["asset"]:
-            continue
-        if entry["trust"] == "reviewed" and r["asset"]["sha256"] not in entry["reviewed"]:
-            continue
-        return r
-    return None
+    """First stable release with an installable asset allowed by the add-on's trust policy."""
+    return _registry().offered(entry, rels)
 
 
 # --- the game's mods folder -------------------------------------------------------------------------------------
@@ -623,10 +409,6 @@ class Addons:
                 if inst.get("exit") not in (None, 0) and not inst["running"]:
                     c["exitCode"] = inst["exit"]
                     c["logTail"] = self.runner.log_tail(e["id"], 6)
-            run = e["run"] or {}
-            c["page"] = self.page(e)
-            if run.get("lan") and c["page"]:
-                c["lanPage"] = c["page"].replace("127.0.0.1", _lan_ip()).replace("localhost", _lan_ip())
         if e["kind"] == "beamng-mod":
             inst = self.installed(e, rels)
             c.update(installed=inst["installed"], oldFiles=inst.get("oldFiles", []))
@@ -639,8 +421,15 @@ class Addons:
                 import updates
                 c["tooNew"] = updates.newer(e["minEarth"], self.version)
             c["canInstall"] = bool(best) and not c["tooNew"]
-        vals = self.values(e)
-        c["options"] = [dict(o, value=vals[o["key"]]) for o in self.options_of(e)]
+        # The page URL and option controls must show the same saved values.
+        opts, vals = self._option_snapshot(e)
+        c["options"] = [dict(o, value=vals[o["key"]]) for o in opts]
+        if e["kind"] == "companion":
+            run = e["run"] or {}
+            c["page"] = _registry().page(run.get("page", ""), vals)
+            if run.get("lan") and c["page"]:
+                ip = _lan_ip()
+                c["lanPage"] = c["page"].replace("127.0.0.1", ip).replace("localhost", ip)
         return c
 
     def refresh_registry(self, fresh=False):
@@ -884,20 +673,21 @@ class Addons:
                     log.info("add-ons: %s's own options left out: %s", e["id"], err)
         return []
 
-    def values(self, e):
-        """{key: value} of the add-on's options: the saved ones that are still valid, else the defaults."""
-        saved = {}
+    def _saved_options(self, e):
         try:
             with open(os.path.join(self.runner.dir(e["id"]), OPTIONS_FILE), encoding="utf-8") as f:
                 got = json.load(f)
-            saved = got if isinstance(got, dict) else {}
+            return got if isinstance(got, dict) else {}
         except (OSError, ValueError):
-            pass
-        out = {}
-        for o in self.options_of(e):
-            ok, v = _opt_value(o, saved.get(o["key"], o["default"])) if o["key"] in saved else (True, o["default"])
-            out[o["key"]] = v if ok else o["default"]
-        return out
+            return {}
+
+    def _option_snapshot(self, e):
+        opts = self.options_of(e)
+        return opts, _registry().values(opts, self._saved_options(e), None) if opts else {}
+
+    def values(self, e):
+        """Saved values that are still valid, otherwise each option's default."""
+        return self._option_snapshot(e)[1]
 
     def set_options(self, aid, values):
         """Save the player's values (each checked against its option). True when a running program was restarted
@@ -908,13 +698,10 @@ class Addons:
             raise AddonError("this add-on has no options")
         if not isinstance(values, dict):
             raise AddonError("no values")
-        cur = self.values(e)
-        for o in opts:
-            if o["key"] in values:
-                ok, v = _opt_value(o, values[o["key"]])
-                if not ok:
-                    raise AddonError(f"{o['label']}: not a valid value")
-                cur[o["key"]] = v
+        try:
+            cur = _registry().values(opts, self._saved_options(e), values)
+        except ValueError as err:
+            raise AddonError(str(err)) from err
         d = self.runner.dir(aid)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, OPTIONS_FILE + ".tmp"), "w", encoding="utf-8") as f:
@@ -929,28 +716,13 @@ class Addons:
 
     def run_args(self, e):
         """(args, env) a program beside the game starts with: its run args, then its options' (arg value / env)."""
-        args, env = list((e["run"] or {}).get("args", ())), {}
-        vals = self.values(e)
-        for o in self.options_of(e):
-            v = vals[o["key"]]
-            if o["arg"]:
-                if o["type"] == "bool":
-                    if v:
-                        args.append(o["arg"])
-                elif v != "":
-                    args += [o["arg"], str(v)]
-            if o["env"]:
-                env[o["env"]] = ("1" if v else "0") if o["type"] == "bool" else str(v)
-        return args, env
+        opts, vals = self._option_snapshot(e)
+        return _registry().run_args(e["run"] or {}, opts, vals)
 
     def page(self, e):
-        """The program's own page with its options' values in it ({port}), or "" (none, or not a local page then)."""
+        """The program's own local page with its option values substituted, or an empty string."""
         page = (e["run"] or {}).get("page", "")
-        if not page:
-            return ""
-        vals = self.values(e)
-        out = re.sub(r"\{([a-z][A-Za-z0-9_]{0,30})\}", lambda m: str(vals.get(m.group(1), m.group(0))), page)
-        return out if _PAGE.fullmatch(out) and "{" not in out else ""
+        return _registry().page(page, self.values(e)) if page else ""
 
     # --- Add from GitHub ---
     def add_repo(self, text):
@@ -964,7 +736,7 @@ class Addons:
         if not isinstance(info, dict) or not isinstance(info.get("full_name"), str):
             raise AddonError(f"no repository {repo} on GitHub")
         repo = info["full_name"]
-        if not _REPO.fullmatch(repo):
+        if not _registry().valid_repo(repo):
             raise AddonError("an unusual repository name")
         for e in self.entries:          # (already on the list: that one)
             if e["repo"].lower() == repo.lower():
@@ -1137,31 +909,16 @@ def check_mod_zip(path):
     return ""
 
 
-_URL = re.compile(r"(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})(?:[/?#].*)?")
-
-
 def parse_repo(text):
-    """owner/name of a pasted repository (owner/name, or a github.com link to it or to a page in it). AddonError."""
-    t = (text or "").strip() if isinstance(text, str) else ""
-    m = _URL.fullmatch(t)
-    repo = f"{m.group(1)}/{m.group(2)}" if m else t
-    if repo.endswith(".git"):
-        repo = repo[:-4]
-    if not _REPO.fullmatch(repo) or ".." in repo:
+    """Return owner/name from a pasted repository name or GitHub link."""
+    repo = _registry().repo(text)
+    if repo is None:
         raise AddonError("paste a GitHub repository: owner/name or its github.com link")
     return repo
 
 
 def _repo_id(repo, taken):
-    """A list id for a pasted repository: its name in lower case ([a-z0-9-]), made unique."""
-    base = re.sub(r"[^a-z0-9]+", "-", repo.split("/", 1)[1].lower()).strip("-")[:30] or "addon"
-    if not base[0].isalnum():
-        base = "a" + base
-    base = base if len(base) >= 2 else base + "-x"
-    aid, n = base, 2
-    while aid in taken:
-        aid, n = f"{base}-{n}", n + 1
-    return aid
+    return _registry().repo_id(repo, taken)
 
 
 def _lan_ip():

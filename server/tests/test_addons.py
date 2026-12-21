@@ -141,6 +141,36 @@ class Base(unittest.TestCase):
 
 
 class RegistryTest(unittest.TestCase):
+    def test_registry_checks_native_abi(self):
+        addons._registry.cache_clear()
+        with mock.patch.object(fast._ef, "ADDON_REGISTRY_ABI", 0):
+            with self.assertRaisesRegex(fast.NativeMissing, "ADDON_REGISTRY_ABI"):
+                addons.parse_registry(registry())
+        self.assertIs(addons._registry(), fast._ef.AddonRegistry)
+
+    def test_local_fields_and_warnings_in_order(self):
+        good = registry(name="  🚌 路線  ")["addons"][0]
+        local = dict(good, id="local-file", local={"file": os.path.abspath("demo.zip")})
+        doc = {"format": 1, "addons": [local, good, dict(good, name="Duplicate")]}
+        with self.assertLogs(addons.log, "WARNING") as logs:
+            items = addons.parse_registry(doc)
+        self.assertEqual([e["name"] for e in items], ["🚌 路線"])
+        self.assertIn("local entries only", logs.output[0])
+        self.assertIn("twice", logs.output[1])
+        doc["addons"].pop()
+        self.assertEqual(addons.parse_registry(doc, local=True)[0]["local"]["tag"], "local")
+
+    def test_option_limits_and_exact_integer_conversion(self):
+        number = {"key": "port", "type": "int", "max": 1 << 90, "default": str(1 << 80)}
+        text = {"key": "title", "type": "text", "default": "🚌" * 200}
+        opts = addons.parse_options([number, text])
+        self.assertEqual(opts[0]["default"], 1 << 80)
+        self.assertEqual(opts[1]["default"], text["default"])
+        for bad in (dict(number, default=True), dict(number, default=4.25), dict(number, env="PATH"),
+                    dict(text, default="a\rb"), dict(text, default="🚌" * 201)):
+            with self.assertRaises(ValueError):
+                addons.parse_options([bad])
+
     def test_bundled_registry_is_valid(self):
         # (only add-ons whose authors agreed to be listed: the trucking career back on 2026-11-09, the user: "add the
         # worldwide trucking carrer back to the addon list"; every entry it has must be valid)
@@ -207,6 +237,17 @@ class ReleasesTest(unittest.TestCase):
         self.assertIsNone(addons.releases(self.e, json.dumps([r]))[0]["asset"])
         got = addons.releases(self.e, json.dumps([REL2]))[0]["asset"]
         self.assertEqual((got["sha256"], got["size"]), (SHA2, len(ZIP2)))
+
+    def test_first_good_download_and_extra_links(self):
+        e = addons.parse_registry(registry(links=[{"label": "Notes", "asset": r"\.txt$"}]))[0]
+        rel = dict(REL1, assets=[asset("v", SHA1, 12, name="sub/file.txt"),
+                                 asset("v", SHA1.upper(), 20), asset("v", SHA2, 21),
+                                 asset("v", SHA2, -1, name="notes.txt")])
+        rels = addons.releases(e, releases_json(rel))
+        self.assertIs(addons.offered(e, rels), rels[0])
+        self.assertEqual(rels[0]["asset"]["sha256"], SHA1)
+        self.assertEqual(rels[0]["links"], [{"label": "Notes", "url": DL + "v/notes.txt",
+                                             "name": "notes.txt", "size": 0}])
 
     def test_drafts_out_prereleases_not_offered(self):
         rels = addons.releases(self.e, releases_json(PRE, REL2, REL1, DRAFT))
