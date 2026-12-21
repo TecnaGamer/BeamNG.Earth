@@ -1,4 +1,6 @@
 //! Shared deterministic scalar operations and the server's array helpers.
+// This module is also loaded by path from the offline snow builders.
+#[path = "dm/ops.rs"]
 mod ops;
 pub use ops::Dm;
 
