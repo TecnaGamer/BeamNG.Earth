@@ -88,6 +88,13 @@ def signature():
     return m.get("built", "absent") if m else "absent"
 
 
+def file_hash(name):
+    """The sha256 the manifest names for the whole file `name` of the build, or None (no manifest, or no such entry): the
+    file's own content, unlike signature() (the build's stamp, moved by any file's republish)."""
+    m = manifest()
+    return ((m or {}).get("files", {}).get(name)) or None
+
+
 def _build_dir():
     m = manifest()
     if _local() is not None:

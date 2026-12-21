@@ -653,8 +653,9 @@ class Vegetation:
             if not isinstance(countrybounds.bundled(), countrybounds.Absent):
                 # (India's trees are gated by the borders: a cell built before the border data arrived is built again
                 # with it, and by the rules' version. Without border data the trees are the stock ones whatever the
-                # rules, so the identity stays what it was)
-                ident["india"] = [indiatrees.VERSION, countrybounds.signature()]
+                # rules, so the identity stays what it was. The border file's own hash, not the regional build's stamp:
+                # another regional file's republish rebuilds no cell)
+                ident["india"] = [indiatrees.VERSION, countrybounds.file_signature()]
         return ident
 
     def _folder(self):

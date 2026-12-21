@@ -422,6 +422,25 @@ class CatalogTest(unittest.TestCase):
                 self.assertRegex(text, r'name="Colmesh_bne_in_tree_\w+-1"')
                 self.assertEqual(len(re.findall(r'<node id="bne_in_tree_\w+_a(?:1000|500|250)"', text)), 3)
 
+    def test_every_shape_has_its_baked_imposters(self):
+        """The engine-baked imposters ship (no bake hitch at first use): both files, non-empty, with a DDS header; none
+        without its shape; every catalogued shape has its .dae."""
+        daes = sorted(ART.glob("*.dae"))
+        self.assertTrue(daes)
+        for dae in daes:
+            for suffix in (".imposter.dds", ".imposter_normals.dds"):
+                f = Path(str(dae) + suffix)
+                self.assertTrue(f.exists(), f.name)
+                body = f.read_bytes()
+                self.assertGreater(len(body), 128, f.name)
+                self.assertEqual(body[:4], b"DDS ", f.name)
+        have = {d.name for d in daes}
+        for f in ART.glob("*.dae.imposter*.dds"):
+            self.assertIn(f.name.split(".dae.")[0] + ".dae", have, f"{f.name}: an imposter without its shape")
+        for items in self.entries().values():
+            for path, _ in items:
+                self.assertIn(path.rsplit("/", 1)[1] + ".dae", have, path)
+
     def test_materials_name_files_that_exist(self):
         mats = json.load(open(ART / "main.materials.json", encoding="utf-8"))
         manifest = json.load(open(ROOT / "mod/texture_sources/textures.json", encoding="utf-8"))["textures"]
@@ -460,6 +479,49 @@ class CatalogTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IdentTest(unittest.TestCase):
+    """The cells' identity (Vegetation._ident) carries the border file's own content, not the regional build's stamp:
+    republishing another regional file rebuilds no vegetation cell in the world."""
+
+    def folder(self, manifest, bundled=None):
+        import tempfile
+        from unittest import mock
+        import regionaldata
+        import test_vegetation as tv
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(regionaldata, "manifest", lambda: manifest):
+            v = veg.Vegetation(tv.CellKeyTest.md(), tmp)
+            if bundled is None:
+                return v._ident(), v._folder()
+            with mock.patch.object(countrybounds, "bundled", bundled):
+                return v._ident(), v._folder()
+
+    def test_only_the_border_files_hash_moves_the_folder(self):
+        base = {"built": "b1", "files": {countrybounds.FILE: "aa" * 32, "quebec_bands.bin": "11" * 32}}
+        ident, folder = self.folder(base)
+        self.assertEqual(ident["india"], [it.VERSION, countrybounds.ALGORITHM + ":" + "aa" * 32])
+        for other in (dict(base, built="b2"), dict(base, files=dict(base["files"], **{"quebec_bands.bin": "22" * 32}))):
+            self.assertEqual(self.folder(other), (ident, folder), "another file / a new build stamp: the same cells")
+        moved = self.folder(dict(base, files=dict(base["files"], **{countrybounds.FILE: "bb" * 32})))
+        self.assertNotEqual(moved[1], folder)
+        self.assertNotEqual(moved[0]["india"], ident["india"])
+
+    def test_no_border_entry_in_the_manifest(self):
+        from unittest import mock
+        import regionaldata
+        with mock.patch.object(regionaldata, "manifest", lambda: {"built": "b1", "files": {}}):
+            self.assertEqual(countrybounds.file_signature(), countrybounds.ALGORITHM + ":absent")
+        with mock.patch.object(regionaldata, "manifest", lambda: None):
+            self.assertEqual(countrybounds.file_signature(), countrybounds.ALGORITHM + ":absent")
+
+    def test_absent_borders_keep_the_stock_identity(self):
+        base = {"built": "b1", "files": {countrybounds.FILE: "aa" * 32}}
+        ident, folder = self.folder(base, lambda: countrybounds.Absent())
+        self.assertNotIn("india", ident)
+        self.assertEqual(self.folder(dict(base, built="b2"), lambda: countrybounds.Absent()), (ident, folder))
+        with_borders, other = self.folder(base)
+        self.assertNotEqual(other, folder, "the border data arriving rebuilds the cell")
 
 
 class CellTest(unittest.TestCase):
