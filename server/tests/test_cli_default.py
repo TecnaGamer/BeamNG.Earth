@@ -217,6 +217,7 @@ class CliDefaultTest(unittest.TestCase):
         self.assertAlmostEqual(gt.pop("groundZ"), wt.pop("groundZ"), delta=wq)
         self.assertEqual(got["terrain_png"][:2], want["terrain_png"][:2])
         got["terrain_png"], want["terrain_png"] = got["terrain_png"][:2], want["terrain_png"][:2]
+        self.assertEqual(got["hello"].pop("apiCaps"), ["placeDetails"])    # the optional API this server answers (api.has)
         for k in want:
             self.assertEqual(got[k], want[k], k)
 

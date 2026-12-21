@@ -83,6 +83,31 @@ sr.answer(r, 1, false, 'this world server was not started by the BeamNG.Earth ap
 T.check(r.phase == 'failed' and sr.text(r):find('not started by the BeamNG.Earth app', 1, true) and sr.level(r) == 'warn',
   'refused: the reason')
 T.check(sr.step(r, ctx(2)) == false, 'refused: never held')
+-- (Codex r1 P3 on #1484) the failure line is shown every frame for FAILED_S: translated once per failure and language,
+-- not once a frame
+do
+  local i18n = require('beamngEarth/i18n')
+  local realT, realLanguage = i18n.t, i18n.language
+  local calls, language = 0, 'en'
+  i18n.t = function(...) calls = calls + 1; return realT(...) end
+  i18n.language = function() return language end
+  local first = sr.text(r)
+  for _ = 1, 1000 do sr.text(r) end
+  T.check(calls <= 1 and sr.text(r) == first, 'an unchanged failure: translated once in 1000 frames (' .. calls .. ')')
+  local before = calls
+  sr.fail(r, 3, 'another reason')
+  T.check(sr.text(r):find('another reason', 1, true) ~= nil and calls == before + 1, 'a new failure: its own line')
+  language = 'pl-PL'
+  sr.text(r)
+  T.check(calls == before + 2, 'the language changed: translated again')
+  sr.text(r)
+  T.check(calls == before + 2, 'and kept again')
+  -- (Codex r2 P3 on #1484 slice a) the catalog read again under the same language (English text before): again
+  i18n.revision = (i18n.revision or 0) + 1
+  sr.text(r)
+  T.check(calls == before + 3, 'a new catalog revision: translated again')
+  i18n.t, i18n.language = realT, realLanguage
+end
 for _, case in ipairs({
   { 'asked', function(x) end, sr.ASK_S, 'no answer' },
   { 'stopping', function(x) sr.answer(x, 0, true) end, sr.STOP_S, 'did not stop' },

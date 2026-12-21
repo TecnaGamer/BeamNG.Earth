@@ -35,7 +35,8 @@ LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave
 # Not _road_revision: the new layer is a new object with none of the source's memos, and at 0 it never equals an
 # unsplit layer's of the same cell (>= 1: its joins' roadlanes.invalidate) in the memos keyed by cell and revision
 # (roadsys._Cells.table, paintlist._cell_key)
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")
+# (_bnge_joinev: the joins' evidence, tq557 D3 S3: read by the decision archive only)
+KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
 
 
 def _ease(s, length, reach, ends):
@@ -125,6 +126,8 @@ def _new_layer(f, jobs):
     for key in KEPT:
         if key in f.__dict__:
             out.__dict__[key] = f.__dict__[key]
+    if isinstance(out.__dict__.get("_bnge_joinev"), dict):     # (its own lists: entries appended to this layer only)
+        out.__dict__["_bnge_joinev"] = {k: list(v) for k, v in out.__dict__["_bnge_joinev"].items()}
     return out
 
 

@@ -285,6 +285,7 @@ def summarize(polls, profile, label=None, visual=False):
         "falls": drive.get("falls"), "resets": drive.get("resets"), "rebases": drive.get("rebases"),
         "headingResyncs": drive.get("resyncs"),
         "pathJumps": drive.get("jumps"),
+        "rayFallbacks": drive.get("rayFallbacks"), "climbHits": drive.get("climbHits"),   # tq 562: see drive_driver.lua
         "fpsMean": _r(len(frames) / (sum(frames) / 1000.0), 1) if frames and sum(frames) > 0 else None,
         "p50": _r(_pct(frames, 0.5)), "p95": _r(_pct(frames, 0.95)), "p99": _r(_pct(frames, 0.99)),
         "maxMs": _r(max(frames) if frames else None),
@@ -396,6 +397,10 @@ def run_ge(a, profile, call=None, clock=time):
     with open(DRIVER) as f:
         code = f.read()
     cfg = dict(profile)
+    if getattr(a, "path", None):
+        cfg["path"] = json.load(open(a.path))           # [[lat, lon], ...] along roads (tq 562)
+    if getattr(a, "max_climb", None):
+        cfg["maxClimb"] = a.max_climb
     if a.exact_level is not None:
         cfg["exactLevel"] = a.exact_level
     polls = []
@@ -475,6 +480,10 @@ def main(argv=None):
     ap.add_argument("--shots", type=float, default=0.0,
                     help="visual run: a screenshot every S seconds (not a timing run; default 0 = none)")
     ap.add_argument("--max-s", type=float, default=3600.0, help="give up after this many seconds")
+    ap.add_argument("--path", help="JSON file [[lat, lon], ...]: follow this road route instead of a straight "
+                    "heading (tq 562: straight legs cross rivers and banks)")
+    ap.add_argument("--max-climb", type=float, default=None,
+                    help="m of ground rise allowed per frame (default: no clamp; hits are counted either way)")
     ap.add_argument("--exact-level", type=int, default=None,
                     help="exact level for a mod without farfield.exactState (default -2)")
     ap.add_argument("--use-player-vehicle", action="store_true",

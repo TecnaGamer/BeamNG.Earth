@@ -705,7 +705,10 @@ class StacIndex:
             item = self._json(href, os.path.join(self._dir(theme, typ), "items", name), kind)
             a = item["assets"]
             urls = [a["aws"]["href"]] + ([a["azure"]["href"]] if "azure" in a else [])
-            out.append((urls[0].rsplit("/", 1)[-1], urls, int(a["aws"]["file:size"])))
+            name = urls[0].rsplit("/", 1)[-1]
+            with self._lock:    # (the file's STAC box by its name, as a bundle's rows give it: for bnwtunit; no reader)
+                c.setdefault("boxes", {})[name] = bb
+            out.append((name, urls, int(a["aws"]["file:size"])))
         return out
 
 

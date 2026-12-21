@@ -144,6 +144,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
     # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
     "BNGE_BRIDGE_LANE",
+    # (where the lock and claim files are: xproc.local_locks, the switch and its decision for the workers)
+    "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
@@ -168,9 +170,24 @@ _ENV_IGNORED = frozenset({
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
     "BNGE_SHORT_CLIMB",
+    # (tq334's session answer ledger, demledger.ENV: "port:secret", new each start and only with a token, whose keys
+    # are per start already; which process answers a read, never what is kept, and the secret stays out of keys and
+    # note names)
+    "BNGE_DEM_LEDGER_KEY",
+    # (tq557 D3 S10: the decision archive's counters as a log line at exit; records only)
+    "BNGE_DEC_STATS",
 })
+# Keyed except at the value that keys as unset: (name, that value). BNGE_DEC_NS (tq557 D3 S7, revisit.NS_ENV) is earthd's
+# revisit namespace for its workers, set in every run: "off" (an archive-off run on a cache that never had the archive
+# on) is the keys of before D3, so it keys as unset and every archive-off player's block keys and place notes stay
+# db446ba51's; "dec:N" (archive on; BNGE_DECISIONS=on keys it too, this also follows a DEC_EPOCH) and "decseen:N"
+# (archive off on a cache that had it on, whose blocks of before D3 may stand on archive answers) keep keys of their
+# own, as the revisit keys do
+_ENV_UNSET_AT = {"BNGE_DEC_NS": "off"}
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
-_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB"})
+_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",
+                                # (xproc: where lock files go, never what is made; earthd sets the last two itself)
+                                "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT"})
 
 _code = []
 _lock = threading.Lock()
@@ -216,6 +233,8 @@ def env_key():
     out = []
     for k, v in os.environ.items():
         if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k in _ENV_UNSET_AT and v.strip() == _ENV_UNSET_AT[k]:    # (revisit._ns_parse's reading of "off")
+                continue
             if k == "BNGE_SERVER_ENV":
                 v = jobtrace.strip_server_env(v)
                 if v is not None:
@@ -379,7 +398,10 @@ class Build:
         parts = {"format": FORMAT, "code": _code_id(), "plans": _plans_format(), "versions": _versions(self.md),
                  "settings": self.setting, "env": env_key(),
                  "frame": (repr(float(f.lat0)), repr(float(f.lon0)), repr(float(getattr(f, "h0", 0.0)))),
-                 "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK))}
+                 "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK)),
+                 # (tq557 iso-F: a block holds plan output (graded ground, holes) a release before may have made from
+                 # the decision archive's answers; its chunks and the place's note too: none of them read again)
+                 "iso": revisit.ISO_EPOCH}
         pal = _palettes_key(f, self.cx, self.cy, self.size * heightmap.SQUARE)
         if pal:                         # (the palettes / NVIS raster surface.au_cover reads: where they cover alone)
             parts["palettes"] = pal

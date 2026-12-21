@@ -93,6 +93,7 @@ class PickTest(unittest.TestCase):
             "404": stac_get(extra={f"{op.STAC_ROOT}/{NEW}/catalog.json": netfetch.NotFound("gone")}, switch=sw),
             "another release": stac_get(cat=dict(NEW_CAT, **{"release:version": OLD}), switch=sw),
             "schema": stac_get(cat=dict(NEW_CAT, **{"schema:version": "9.0.0"}), switch=sw),
+            "schema 9.9.9": stac_get(cat=dict(NEW_CAT, **{"schema:version": "9.9.9"}), switch=sw),
             "malformed": stac_get(switch={"overture": {"release": "../x"}}),
         }
         for why, get in cases.items():
@@ -102,6 +103,20 @@ class PickTest(unittest.TestCase):
             except OSError:
                 pass
             self.assertEqual(pick(self.cache, get).release(), op.RELEASE, why)
+
+    def test_schema_2_1_0_taken(self):
+        """tq555: a release stating schema 2.1.0 is taken (2.0.0 still is); the build's own release keeps the first
+        entry, 2.0.0, as its schema."""
+        self.assertEqual(op.SUPPORTED_SCHEMAS, ("2.0.0", "2.1.0"))
+        for schema in ("2.0.0", "2.1.0"):
+            get = stac_get(cat=dict(NEW_CAT, **{"schema:version": schema}), switch={"overture": {"release": NEW}})
+            self.assertEqual(pick(self.cache, get).release(), NEW, schema)
+        self.assertEqual(op.SUPPORTED_SCHEMAS[0], "2.0.0")
+        import re
+        line = [x for x in open(op.__file__, encoding="utf-8").read().splitlines()
+                if x.startswith("SUPPORTED_SCHEMAS = ")]
+        self.assertEqual(len(line), 1)          # (the data repo reads this one line as text)
+        self.assertEqual(re.findall(r'"(\d+\.\d+\.\d+)"', line[0]), ["2.0.0", "2.1.0"])
 
     def test_unreadable_is_no_answer(self):
         """A page that is no catalogue (a captive portal): no answer, not a no (the fallback; nothing forgotten)."""

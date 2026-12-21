@@ -373,7 +373,7 @@ class Builder:
         import earthd
         earthd.raise_open_files()
         self.cache, self.online, self.layers = cache, online, layers
-        bw.init(cache, not online, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+        bw.init(cache, not online, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
         import mapdata
         # (no uncompressed mirror of the layer files: a server's shared read cache; the builder reads each layer once,
         # and pool workers never prune it: 2.1 GB beside a Manhattan unit's 78 MB of cells, ~50-80 GB a CI shard)
@@ -509,7 +509,7 @@ class Builder:
                         rz.lines(src, key)
                     except Exception as e:
                         lacks.append((f"z:{src}", f"{type(e).__name__}: {e}"))
-            lidar_root = rz.lidar_root()
+            lidar_root = rz.lidar_files()     # (roadz._path's folder of the lidar sources: tq557 iso-F)
             for src in cip.ROADZ_SRCS:
                 root = lidar_root if src in ("lidar", "lidar-nogaps") else rz.dir
                 p = os.path.join(root, src, str(key.z), str(key.x), f"{key.y}.npz") if root else None
@@ -1064,6 +1064,11 @@ def world(a, b, inputs, build, outdir, meta, layers, build_bnwt):
     b.store = False                 # (each cell's layers are built once: no layer files kept, nor read back)
     _B["data"] = {k: inputs["data"][k] for k in ("rails", "lanes", "osmtags")}     # (the build's: never two)
     same_data(b)
+    import mapdata
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     if a.jobs <= 1:
         _B["b"] = b
         results = map(build_unit, jobs)

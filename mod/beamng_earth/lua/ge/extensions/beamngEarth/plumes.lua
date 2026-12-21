@@ -550,9 +550,14 @@ local function ensureMaterials()
 end
 
 -- BeamNG's setPosRot takes the rotation's conjugate (as windturbines.lua): yaw degrees counter-clockwise about +z.
+-- (one scale vector for every move: the engine copies it, as trees.lua's itemVec; a new vec3 a billow a frame was
+-- the live animation's garbage, tq549)
+local scaleVec = nil
 local function place(o, x, y, z, yawDeg, sx, sy, sz)
   local h = (yawDeg or 0) * rad / 2
-  o:setScale(vec3(sx, sy, sz))
+  if not scaleVec then scaleVec = vec3(0, 0, 0) end
+  scaleVec:set(sx, sy, sz)
+  o:setScale(scaleVec)
   o:setPosRot(x, y, z, 0, 0, -math.sin(h), math.cos(h))
 end
 

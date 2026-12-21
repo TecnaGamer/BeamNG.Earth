@@ -161,8 +161,9 @@ class _State:
         _railways.COARSE_AT = self.dem.coarse_at
         # (and no separation in the ground under a rail bridge: railways.flat_rail_crossing)
         _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
-        # runways graded in (--airports on): the copy the server loaded, never refreshed here
-        self.airports = load_airports(cache_dir, self.dem) if airports else None
+        # runways graded in (--airports on): the rows the server loaded (airports: its run file, or AIRPORTS_POINTER: the
+        # pointer's copy, tools), never refreshed here; False: none
+        self.airports = load_airports(cache_dir, self.dem, airports) if airports else None
         md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
         if md is not None:
             md.dem = self.dem       # (gradesep's ground)
@@ -264,7 +265,7 @@ class _State:
                     grader.wet = self.sea.depth if getattr(self, "sea", None) is not None else None
                     grader.water = self.sea.water if getattr(self, "sea", None) is not None else None
                     grader.tunnel_raw = lambda la, lo: ground(None, la, lo,
-                        self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
+                        self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
                     grader.dem = self.dem          # (its urgent lane: _plan_missing)
                     grader.shared = _plan_cache(self.cache_dir, grader, self.widths)
                 self.graders[aid] = grader
@@ -281,17 +282,33 @@ SIGNALS_MARGIN_M = 60.0         # m around a road tile its junctions' mapped tra
 WATER_BED_M = 0.05           # ground carved deeper than this under the water gets the bed layer (MUD)
 
 
-def load_airports(cache_dir, dem):
-    """An airportgrade.AirportGrader over the OurAirports copy in the cache (no download), or None."""
+AIRPORTS_POINTER = "pointer"     # load_airports' mode for tools: the copy the pointer names (dev's), None without one
+
+
+def load_airports(cache_dir, dem, airports):
+    """An airportgrade.AirportGrader over the run's airport rows (no download). airports: the run file earthd's main
+    process wrote, (path, sha256) (airports.write_run, in every pool's init args): exactly those rows, or the worker
+    does not start (an ERROR line and the exception: its pool is made again, never ground on other rows than its
+    siblings', never an automatic 'off'); or AIRPORTS_POINTER (tools with no run file): the copy the pointer names,
+    None with a warning when there is none. Any other value is no mode: ValueError (#1588 unit G design3)."""
     import airportgrade
     import airports as airportsmod
-    try:
-        db = airportsmod.Store(cache_dir, netfetch.Fetcher(offline=True)).load(
-            max_age=float("inf"))
-    except (airportsmod.AirportsUnavailable, OSError, ValueError) as e:
-        log.warning("airports: no runway grading (%s)", e)
-        return None
-    return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
+    if isinstance(airports, tuple) and len(airports) == 2 and all(isinstance(v, str) for v in airports):
+        try:
+            db = airportsmod.read_run(*airports)
+        except (OSError, ValueError, TypeError) as e:
+            log.error("airports: this worker cannot read the run's runway file %s (%s: %s): it does not start",
+                      airports[0], type(e).__name__, e)
+            raise
+        return airportgrade.AirportGrader(db, dem)          # (main's lean copy: runways only)
+    if isinstance(airports, str) and airports == AIRPORTS_POINTER:
+        try:
+            db = airportsmod.Store(cache_dir, netfetch.Fetcher(offline=True)).load(max_age=float("inf"))
+        except (airportsmod.AirportsUnavailable, OSError, ValueError) as e:
+            log.warning("airports: no runway grading (%s)", e)
+            return None
+        return airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
+    raise ValueError(f"airports: {airports!r} is no mode (a run file (path, sha256) or blockworker.AIRPORTS_POINTER)")
 
 
 def _rss_mb():
@@ -822,18 +839,63 @@ def sea_ahead(frame, cx, cy, half):
         log.debug("sea ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
 
 
-def ground(frame, la, lo, z, grader=None, yards=True):
+_no_airports = threading.local()     # (airport_free: this thread reads its ground without the airports)
+
+
+def airport_free(elev):
+    """elev(la, lo) with the airports left out of every ground it reads (ground, earthd.Server.ground, the provisional
+    blocks' ground: airports_of), the rest of it as it was: the tunnel chain stores' own ground (their _ground: a
+    portal's end when no grading gives the ends, the bore fit's crossings), as their raw, whatever elev the store's
+    first caller handed it (#1588 unit G, Codex r2 #5: no planning path reads the airport ground). Per thread; nests.
+    (The grading's plans read no ground() of this module: what elev plans while inside reads what it always reads.)"""
+    def free(la, lo):
+        was = getattr(_no_airports, "on", False)
+        _no_airports.on = True
+        try:
+            return elev(la, lo)
+        finally:
+            _no_airports.on = was
+    free.tag = ("airport_free", getattr(elev, "tag", getattr(elev, "__name__", "")))
+    return free
+
+
+def airport_aware(elev):
+    """elev(la, lo) reading the airport ground whatever the thread's airport_free state: a bridge chain store's ground
+    (_chain_store), whose first solve may run nested inside a tunnel's bore fit (a profile pin's solve) and is kept
+    for every later reader (Codex r3 #4: tunnel-first gave airport-free bridge heights, bridge-first airport-aware
+    ones). Its tag is elev's: the same ground as dev's, the same memo keys."""
+    def aware(la, lo):
+        was = getattr(_no_airports, "on", False)
+        _no_airports.on = False
+        try:
+            return elev(la, lo)
+        finally:
+            _no_airports.on = was
+    aware.tag = getattr(elev, "tag", getattr(elev, "__name__", ""))
+    return aware
+
+
+def airports_of(holder):
+    """holder's airport grader (the worker's state or earthd.Server's), None without one or inside airport_free."""
+    return None if getattr(_no_airports, "on", False) else getattr(holder, "airports", None)
+
+
+def ground(frame, la, lo, z, grader=None, yards=True, airports=True):
     """The DEM heights z at (la, lo) shaped before the road grading: runways graded in (--airports on),
     the sea floor carved in (--sea on), and the land off the roads roughened (grading.terrain_bumps; grader: the
     Grader that grades it after this, which keeps the bumps off the built roads' sides). yards=False: the bus stations'
     yards left out (the tunnels' raw ground, tunnel_raw: their solve must not read the pads this process's road tiles
-    happened to stream in first, tq410 A2; the terrain itself keeps them levelled)."""
+    happened to stream in first, tq410 A2; the terrain itself keeps them levelled). airports=False: the runways and
+    the ground smoothed round them left out (the tunnels' raw ground too: no road plan depends on the airports, so
+    their key, packs, archives and sharing are dev's; #1588 unit G, the user 2026-12-14; a covered section under an
+    apron is solved on the DEM: test_airportgrade.TunnelCoverClampTest; inside airport_free the same)."""
     import grading
     st = _st()          # (the server's own process too: _profile_pins' first stage, _elev_stage1)
     z = np.asarray(z, np.float64) + grading.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                           grader)
-    if st.airports is not None:
-        z = st.airports.apply(la, lo, z)
+    air = airports_of(st) if airports else None
+    if air is not None:
+        z = air.apply(la, lo, z)
     if getattr(st, "lids", None) is not None:
         z = st.lids.apply(la, lo, z)
     if yards:
@@ -1027,7 +1089,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         t2 = time.perf_counter()
         if provisional:
             part_s["dem"] += t2 - t1
-            return _level_yards_of(_s, _s.airports.apply(la, lo, z) if _s.airports is not None else z, la, lo)
+            air = airports_of(_s)
+            return _level_yards_of(_s, air.apply(la, lo, z) if air is not None else z, la, lo)
         z = ground(frame, la, lo, z, g)
         part_s["dem"] += t2 - t1
         part_s["sea"] += time.perf_counter() - t2
@@ -1165,8 +1228,11 @@ def _chain_store(name, cls, elev, setup=None):
     BNE_ROADSHAPE=profile (P3b): the road bridges' stores take the plans' FIRST stage (_elev_stage1), whoever asks: the
     second stage is pinned from their solves (_profile_pins)."""
     import roads as roadsmod
+    free = name == FREE_BRIDGES
     if _joint_built() and name in ("bridges", "nav_bridges") and elev is not None:
         elev = _elev_stage1
+    elif free:
+        pass        # (_profile_pins' airport-free bridges, Codex r4 #2: their first stage as given, _elev_stage1_free)
     elif _joint_built() and cls is roadsmod.BridgeProfiles:
         # (the far tiles' stores, on the raw ground: today's heights, no joint profile; they take the road tiles'
         # chains where solved, ChainView prefer)
@@ -1176,6 +1242,14 @@ def _chain_store(name, cls, elev, setup=None):
             p.PROFILE_OFF = True
             if inner is not None:
                 inner(p)
+    # The store's airport mode at its own boundary, whoever asks first (Codex r3 #4): a bridge store's ground airport-
+    # aware (FREE_BRIDGES': airport-free, Codex r4 #2). A tunnel ChainStore's elev stays the terrain as given: it is its
+    # views' read side (ChainView.elev: portal walls on the terrain, as earthd.Server.chain_view's); its region stores'
+    # own ground (the bore fit, an end with no grading) is made airport-free by the setup (tunnel_profiles; Codex r2
+    # #5), and on the late path below.
+    tunnel = cls is roadsmod.TunnelProfiles
+    if elev is not None and not tunnel:
+        elev = airport_free(elev) if free else airport_aware(elev)
     ps = _st()          # (the server's own process too: _profile_pins under BNE_ROADSHAPE=profile)
     with ps.lock:
         stores = ps.__dict__.setdefault("chain_stores", {})
@@ -1186,7 +1260,7 @@ def _chain_store(name, cls, elev, setup=None):
         elif got.elev is None and elev is not None:     # (made as another's preferred one, reading only)
             got.elev = elev
             for st in list(got.stores.values()):
-                st.elev = elev
+                st.elev = airport_free(elev) if tunnel else elev
         return got
 
 
@@ -1222,14 +1296,33 @@ def sample_at_zoom(la, lo):
 def _elev_stage1(la, lo):
     """BNE_ROADSHAPE=profile (P3b): the physics ground as the road tiles' elev, lifted under roads, graded by the plans'
     first stage alone (no approach pins): the bridge chains' solves read it, the pins are made from them. The DEM at
-    each point's own zoom (stage_zoom). In the server's own process too (_st: its grading's PROFILE_PINS)."""
-    z = sample_at_zoom(la, lo)
-    g = _frame_grader(_PIN_FRAME) if _st().grading else None
-    z = ground(None, la, lo, z, g)
-    return g.apply(la, lo, z, gradingmod.ROAD_LIFT, pinned=False) if g is not None else z
+    each point's own zoom (stage_zoom). In the server's own process too (_st: its grading's PROFILE_PINS). Airport-
+    aware whatever the thread's airport_free state (roadsys.pins_near takes it outside any chain store: Codex r3 #4)."""
+    return _stage1(la, lo, False)
+
+
+def _elev_stage1_free(la, lo):
+    """_elev_stage1 with no airports whatever the thread's airport_free state: the first stage under an airport_free
+    reader's second stage (a tunnel region store's bore fit, a long building's axis): FREE_BRIDGES' ground and
+    roadsys.pins_near's today there (_profile_pins; Codex r4 #2)."""
+    return _stage1(la, lo, True)
+
+
+def _stage1(la, lo, free):
+    was = getattr(_no_airports, "on", False)
+    _no_airports.on = free
+    try:
+        z = sample_at_zoom(la, lo)
+        g = _frame_grader(_PIN_FRAME) if _st().grading else None
+        z = ground(None, la, lo, z, g)
+        return g.apply(la, lo, z, gradingmod.ROAD_LIFT, pinned=False) if g is not None else z
+    finally:
+        _no_airports.on = was
 
 
 _PIN_FRAME = geodesy.EnuFrame(0.0, 0.0)     # (any frame: a Grader's heights are its planners', anchor-free)
+FREE_BRIDGES = "bridges_free"   # the bridge chain store of the pins asked inside airport_free with airports on
+                                # (_profile_pins; in process only, as every chain store: no revisit kind)
 PIN_PARTS_KEPT = 256        # cells whose bridge parts' end boxes are kept (_cell_bridge_parts)
 
 
@@ -1310,15 +1403,21 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     import roads as roadsmod
     import roadshape
     import roadsys
+    # (Codex r4 #2: asked inside airport_free with airports on (a tunnel region store's bore fit, a long building's
+    # axis), the pins come from the airport-free first stage, the chains solved in a store of their own (FREE_BRIDGES):
+    # the "bridges" store's ground is airport-aware (Codex r3 #4) and its kept solves serve every other reader.
+    # Airports off: the one "bridges" store, as dev's)
+    free = getattr(_no_airports, "on", False) and getattr(_st(), "airports", None) is not None
+    stage1 = _elev_stage1_free if free else _elev_stage1
     if roadsys.HEIGHTS and not roadshape.PROFILE_BUILT:
         # (BNE_ROADSYS=heights: the profile squares' terrain targets, by square: no chain is asked)
         try:
-            return roadsys.pins_near(la0, lo0, la1, lo1, pad, _roads_cell, _elev_stage1)
+            return roadsys.pins_near(la0, lo0, la1, lo1, pad, _roads_cell, stage1)
         except (netfetch.FetchError, demmod.DemUnavailable):     # (short, not kept)
             import revisit
             revisit.fault()
             return []
-    cs = _chain_store("bridges", roadsmod.BridgeProfiles, _elev_stage1, _bridge_setup)
+    cs = _chain_store(FREE_BRIDGES if free else "bridges", roadsmod.BridgeProfiles, stage1, _bridge_setup)
     reach = pad + roadshape.PIN_REACH_M + 10.0
     dla = reach / 110574.0
     dlo = reach / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
@@ -1594,6 +1693,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
+                    ("rules", _ground_rules()),     # (policy R: its bridge chains read airport ground anywhere)
                     bool(de_junctions), *de)     # (the German junction parts last)
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
@@ -1651,6 +1751,47 @@ def _ground_rules():
                                    getattr(_s, "widths", None), getattr(_s, "surface", None),
                                    getattr(_s, "sea", None), getattr(_s, "airports", None),
                                    getattr(_s, "lids", None))
+
+
+AIRPORT_AREA_PAD_M = 250.0      # m round an item's box its airport area tag covers (content past the box's edge)
+
+
+def _airport_area(lat, lon, x0, y0, x1, y1):
+    """_airport_area_of this process's grader."""
+    return _airport_area_of(getattr(_s, "airports", None), lat, lon, x0, y0, x1, y1)
+
+
+def _airport_area_of(ag, lat, lon, x0, y0, x1, y1):
+    """airportgrade.area_tags of the box x0..x1, y0..y1 (m) of anchor lat / lon grown by AIRPORT_AREA_PAD_M (its edges
+    sampled): () with airports off or where no runway group's ground reaches, so the key stays as it was (review F5 on
+    #1588 unit G: the items built on ground() but kept apart from the blocks name the airport ground they stand on)."""
+    if ag is None:
+        return ()
+    import airportgrade
+    p = AIRPORT_AREA_PAD_M
+    t = np.linspace(0.0, 1.0, 9)
+    xa, xb, ya, yb = x0 - p, x1 + p, y0 - p, y1 + p
+    xs = np.concatenate([xa + (xb - xa) * t, xa + (xb - xa) * t, np.full(9, xa), np.full(9, xb)])
+    ys = np.concatenate([np.full(9, ya), np.full(9, yb), ya + (yb - ya) * t, ya + (yb - ya) * t])
+    la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(xs, ys, np.zeros_like(xs))
+    return airportgrade.area_tags(ag, la, lo)
+
+
+def _airport_area_cell(z, x, y):
+    """_airport_area_cell_of this process's grader."""
+    return _airport_area_cell_of(getattr(_s, "airports", None), z, x, y)
+
+
+def _airport_area_cell_of(ag, z, x, y):
+    """_airport_area of a Web-Mercator tile z/x/y (a global far tile), grown by AIRPORT_AREA_PAD_M."""
+    if ag is None:
+        return ()
+    import airportgrade
+    import mapcells
+    w, s, e, n = mapcells.CellKey(int(z), int(x), int(y)).bounds()
+    dla = AIRPORT_AREA_PAD_M / 111000.0
+    dlo = dla / max(dmath.cos(math.radians(min(89.0, max(abs(s), abs(n)) + dla))), 1e-6)
+    return airportgrade.area_tags(ag, np.array([s - dla, n + dla]), np.array([w - dlo, e + dlo]))
 
 
 def _surf_tags(frame, x0, y0, x1, y1):
@@ -1981,6 +2122,14 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # (its manifest pinned where the tile's key reads it: the map data's folder, blockworker._nyc_key)
         _tanks = nyctanks.Fetch(frame, box[0], box[1], box[2], box[3],
                                 getattr(_s.md, "cache_dir", None) or cache_dir) if props is not None else None
+        # (the tile's 3dmr.eu / local models, then the model bridges reaching it: before the props, whose ground waits
+        # on the road plans; neither reads the props, decks, ground or buildings. The same requests in the same order
+        # as when road_tile_items found them after the buildings: tq529 D1)
+        _custom = buildingsmod.tile_models(frame, tx, ty, cache_dir)
+        _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
+            frame, tx, ty, cache_dir,
+            cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
+        mark("3dmr")
         # stock towers, containers, billboards and barns; a replaced barn's id is left out of the buildings
         try:
             import worldprops
@@ -1995,10 +2144,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         items, _custom = buildingsmod.road_tile_items(frame, tx, ty, _s.md, elev,
                                                       decks=_tile_decks(bridges, cells, tx, ty) + _tile_decks(tunnels, cells, tx, ty),
                                                       skip=skip, cache_dir=cache_dir, urban_fn=urban, widths=_s.widths,
-                                                      left_hand=left_hand)
-        _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
-            frame, tx, ty, cache_dir,
-            cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
+                                                      left_hand=left_hand, custom=_custom)
         if bands:
             items = [item for item in items if not bands.intersects(item[0].ring + np.asarray(box[:2]), filled=True)]
             bridge_ids = {model for _, _, model in _bridge_fps}
@@ -2544,7 +2690,8 @@ def _frame_grader(frame):
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
     gr.water = _s.sea.water if getattr(_s, "sea", None) is not None else None
-    gr.tunnel_raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
+    gr.tunnel_raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False,
+                                          airports=False)
     gr.dem = _s.dem
     if getattr(_s.plan_store, "shared", None) is None:
         gr.shared = _plan_cache(_s.cache_dir, gr, _s.widths)
@@ -4353,10 +4500,11 @@ def tunnel_profiles(aid, frame, elev, g=None):
 
     def setup(t):
         sea = getattr(_s, "sea", None)
+        t.elev = airport_free(t.elev)   # (its own _ground: a portal's end with no grading, the bore fit; Codex r2 #5)
         t.wet = sea.depth if sea is not None else None
         t.water = sea.water if sea is not None else None
         t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731
-                                      yards=False)
+                                      yards=False, airports=False)
         if g is not None:
             t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
             # (the safety net's road stage: point by point, as the grading's own store reads it)
@@ -4376,7 +4524,8 @@ def far_buildings_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, lamp_regio
     import revisit
     frame = geodesy.EnuFrame(lat, lon)
     k = revisit.key("bldfar", *revisit.frame_parts(lat, lon), zoom, tx, ty,
-                    _md_versions(True), lamp_region, bool(left_hand), _nyc_key(frame, roadsmod_tile_bbox(tx, ty)))
+                    _md_versions(True), lamp_region, bool(left_hand), _nyc_key(frame, roadsmod_tile_bbox(tx, ty)),
+                    *_airport_area(lat, lon, *roadsmod_tile_bbox(tx, ty)))
     return _revisit_tile("bldfar", k, aid, tx, ty, out_dir, vfs_dir, f"bldfar_{aid}_{tx}_{ty}.json",
                          lambda: buildingsmod.far_tile(frame, tx, ty, _s.md,
                                                        lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
@@ -4393,11 +4542,11 @@ def skyline_tile(aid, lat, lon, zoom, ux, uy, out_dir, vfs_dir, lamp_region=None
     import buildings as buildingsmod
     import revisit
     frame = geodesy.EnuFrame(lat, lon)
-    k = revisit.key("bldsky", *revisit.frame_parts(lat, lon), zoom, ux, uy,
-                    _md_versions(True), lamp_region)
     u = buildingsmod.SKY_UNIT
     sx0, sy0, _, _ = roadsmod_tile_bbox(ux * u, uy * u)
     _, _, sx1, sy1 = roadsmod_tile_bbox(ux * u + u - 1, uy * u + u - 1)
+    k = revisit.key("bldsky", *revisit.frame_parts(lat, lon), zoom, ux, uy,
+                    _md_versions(True), lamp_region, *_airport_area(lat, lon, sx0, sy0, sx1, sy1))
     return _revisit_tile("bldsky", k, aid, ux, uy, out_dir, vfs_dir, f"bldsky_{aid}_{ux}_{uy}.json",
                          lambda: buildingsmod.skyline_tile(frame, ux, uy, _s.md,
                                                            lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
@@ -4426,7 +4575,7 @@ def far_bridge_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir):
                      lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, zoom)), far_setup), frame,
         prefer=_chain_store("bridges", roadsmod.BridgeProfiles, None, _bridge_setup))
     k = revisit.key("brfar", *revisit.frame_parts(lat, lon), zoom, tx, ty,
-                    _s.md.versions() if _s.md is not None else None)
+                    _s.md.versions() if _s.md is not None else None, ("rules", _ground_rules()))   # (policy R: chains)
     return _revisit_tile("brfar", k, aid, tx, ty, out_dir, vfs_dir, f"brfar_{aid}_{tx}_{ty}.json",
                          lambda: buildingsmod.far_bridge_tile(frame, tx, ty, _s.md, bridges, out_dir, vfs_dir, aid),
                          lambda res: {"n": int(res[1])},
@@ -4652,7 +4801,10 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
     k = revisit.key(kind, "g", tile.key, int(gzoom), _md_versions(kind != "brfar"), lamp_region,
                     _nyc_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack") else None,
                     *((f"style={style}",) if style != "lite" else ()),     # (the lite packs' keys as before)
-                    *(_bldhz_key(gx, gy) if kind == "bldhz" else ()))
+                    *(_bldhz_key(gx, gy) if kind == "bldhz" else ()),
+                    # (brfar: policy R, its decks' chains read airport ground outside the box; the rest: the area tag)
+                    *((("rules", _ground_rules()),) if kind == "brfar" else
+                      _airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)))
     frame_ll = (float(tile.frame.lat0), float(tile.frame.lon0))
     got = revisit.load(_s.cache_dir, kind, k)
     if got is not None:
@@ -4737,7 +4889,8 @@ def far_global_geometry(z, x, y, zoom, ref_zoom, layout):
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
         return built
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
-        base = _s.airports.wrap(_s.dem) if _s.airports is not None else _s.dem
+        import airportgrade
+        base = _far_dem(airportgrade.graded_zoom(z))
         if _s.sea is not None:
             base = seacarvemod.SeaDem(base, None)       # (carving stops at seacarve.CARVE_MAX_LEVEL < the global levels)
         built = farfield.build_global(base, z, x, y, zoom, ref_zoom, layout)
@@ -4752,18 +4905,54 @@ def far_global_geometry(z, x, y, zoom, ref_zoom, layout):
     return built
 
 
+def _far_dem(graded):
+    """The far terrain's DEM sampler: the airport ground in (airportgrade.wrap) when the tile's level is graded
+    (airportgrade.graded_level / graded_zoom, the integer rule) and airports are on, else the bare DEM (#1588 Codex r2 #1)."""
+    return _s.airports.wrap(_s.dem) if _s.airports is not None and graded else _s.dem
+
+
 def _far_global_key(z, x, y, zoom, ref_zoom, layout):
-    """What a global far tile's geometry is built from (no anchor: the revisit key any anchor finds)."""
+    """What a global far tile's geometry is built from (no anchor: the revisit key any anchor finds). A tile coarser
+    than airportgrade.MIN_GRADED_ZOOM reads the bare DEM: the airports-off key (False)."""
     return ("m", farfield.GLOBAL_GEO_VERSION, int(z), int(x), int(y), zoom, ref_zoom, repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None, _s.airports is not None)
+            _s.md.versions() if _s.md is not None else None, _s.sea is not None, far_global_tag(_s.airports, z, x, y))
+
+
+def far_global_tag(ag, z, x, y):
+    """The airport part of a global far tile's geometry key (_far_global_key's last): False off or coarser than the
+    rule, True on with no group reaching, else the area tag. The texture's key takes it too (earthd _far_tex_tag)."""
+    import airportgrade
+    on = ag is not None and airportgrade.graded_zoom(z)
+    return (_airport_area_cell_of(ag, z, x, y) or True) if on else False
+
+
+def far_policy_r(ag, grading, level):
+    """Does an anchor far tile at this level take policy R (Codex r5 #3 on #1588 unit G)? Airports and grading on, a
+    level <= 0 (_far_geometry's GradedDem: the ordinary grading, its bridge approach pins included) and joint bridge
+    profiles built (_joint_built: the pins come from airport-aware solves of whole chains, which read airport ground
+    anywhere along a bridge, outside every box's area tag)."""
+    return ag is not None and bool(grading) and level <= 0 and _joint_built()
+
+
+def far_tag(ag, lat, lon, tile, *, grading, rules):
+    """The airport part of an anchor far tile's geometry key (_far_key's last), as far_global_tag; at far_policy_r
+    ("rules", rules()): rules, the ground rules fingerprint of the caller's process (the whole snapshot), asked only
+    then. Elsewhere df4a0ee43's: False off or past the graded levels, True with no group reaching, else the area tag."""
+    import airportgrade
+    if far_policy_r(ag, grading, tile.level):
+        return ("rules", rules())
+    on = ag is not None and airportgrade.graded_level(tile.level)
+    return (_airport_area_of(ag, lat, lon, *tile.bbox) or True) if on else False
 
 
 def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
-    """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts)."""
+    """What a far tile's geometry is built from (the revisit cache's key): the frame exactly (revisit.frame_parts). A
+    level past airportgrade.MAX_GRADED_LEVEL reads the bare DEM: the airports-off key (False)."""
     import revisit
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
-            _s.md.versions() if _s.md is not None else None, _s.sea is not None, _s.airports is not None)
+            _s.md.versions() if _s.md is not None else None, _s.sea is not None,
+            far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 
 def _built_blob(built):
@@ -4792,7 +4981,8 @@ def _built_from(blob, meta):
 def _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     g, _ = _s.anchor(aid, lat, lon)
     frame = geodesy.EnuFrame(lat, lon)
-    base = _s.airports.wrap(_s.dem) if _s.airports is not None else _s.dem
+    import airportgrade
+    base = _far_dem(airportgrade.graded_level(tile.level))
     if _s.sea is not None:
         base = seacarvemod.SeaDem(base, _s.sea if tile.level <= seacarvemod.CARVE_MAX_LEVEL else None)
     # (past the graded levels: the bridges the elevation holds under decks taken out where already found, DeckGroundDem)

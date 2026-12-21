@@ -407,6 +407,43 @@ class LegacyArchiveTest(ShardsMatchLayercakeTest):
     PARTS = False
 
 
+@unittest.skipIf(duckdb is None, "DuckDB not installed")
+class BridgeOnlyWayTest(unittest.TestCase):
+    def test_a_bridge_only_way_is_not_a_row_and_the_join_is_as_before(self):
+        """Codex r2 on #1605 P2: "bridge" in USED made a way with only highway and bridge=* a row of the Layercake read
+        (and of the shards' builder), so the join found its way id and skipped the same-named way's tags: the Overture
+        primary "Main" on w5@1 lost w9's width 12 and gravel (10 m, unspecified). Those facts and plans are kept by
+        FACTS_FORMAT / PLANS_FORMAT under the constant "layercake", so a warm cache kept the old roads beside new ones.
+        The bridge tag is read only on a way kept for another tag (here w11's layer)."""
+        import roads
+        from test_roads import LAT, LON, M_LAT, M_LON, features
+
+        def ll(pts):
+            return np.array([(LON + e / M_LON, LAT + n / M_LAT) for e, n in pts], np.float64)
+        tmp = tempfile.mkdtemp(prefix="otg-bridge-")
+        try:
+            path = os.path.join(tmp, "highways.parquet")
+            write_parquet(path, [(5, dict(highway="primary", bridge="yes"), ll([(40, 0), (60, 0)])),
+                                 (9, dict(highway="primary", name="Main", width="12", surface="gravel"),
+                                  ll([(0, 0), (100, 0)])),
+                                 (11, dict(highway="footway", bridge="covered", layer="1"), ll([(0, 50), (25, 50)]))])
+            store, _ = layercake_store(os.path.join(tmp, "lc"), path)
+            bounds = (LON - 0.01, LAT - 0.01, LON + 0.01, LAT + 0.01)
+            tags, _ways = store._cell(SimpleNamespace(cache_dir=os.path.join(tmp, "lc", "rg")), bounds, "demand")
+            self.assertNotIn(5, tags, "a way with only highway and bridge=* is not a row (as before #1605)")
+            self.assertEqual(tags[11].get("osm_bridge"), "covered", "a kept way has its bridge tag")
+            f = features([[(0, 0), (100, 0)]], ["primary"])
+            f.attrs["src_record"] = np.array(["w5@1"])
+            f.attrs["name"] = np.array(["Main"])
+            osmtags.join(f, tags)
+            self.assertEqual(float(f.attrs["osm_width"][0]), 12.0, "the same-named way's width, as before")
+            self.assertEqual(str(f.attrs["osm_surface"][0]), "gravel")
+            self.assertEqual(roads.road_specs(f)[0].width, 12.0)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class BuilderTest(unittest.TestCase):
     def test_split_parts(self):
         ents = [(t, t * 100, 100, 1) for t in range(10)]
@@ -422,6 +459,7 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(bt.TEXT_COLUMNS, osmtags.TEXT_COLUMNS)
         self.assertEqual(bt.EXACT32, osmtags.EXACT32)
         self.assertEqual(bt.USED, osmtags.USED)
+        self.assertEqual(bt.ROW_TAGS, osmtags.ROW_TAGS)
         self.assertEqual(bt.UNBUILT, osmtags.UNBUILT)
         self.assertEqual(bt.RACEWAY_COLUMNS, osmtags.RACEWAY_COLUMNS)
         self.assertEqual(bt.linestring(_wkb([[1.5, 2.5], [3.0, 4.0]])).tolist(), [[1.5, 2.5], [3.0, 4.0]])

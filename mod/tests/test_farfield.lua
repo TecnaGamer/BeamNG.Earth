@@ -418,7 +418,9 @@ FS.fileExists = realExists
 farfield.onSwap(swap(1, 401, { '0_50_50', '0_51_50' }))
 step(free, camNorth)
 T.check(obj('0_50_50').pos.z == 2, 'the newer far_tile of a key wins')
-T.check(farfield.stats().failed == 1 and farfield._tile('0_51_50') ~= nil, 'failed add counted, group not stuck')
+-- (tq387 slice 4: a failed add never enters live; it leaves pending and is owed with its box)
+T.check(farfield.stats().failed == 1 and farfield._tile('0_51_50') == nil and farfield._pending('0_51_50') == nil
+  and farfield.stats().groups == 0, 'failed add counted, group not stuck')
 -- stale anchor messages are ignored
 farfield.onTile(tile(7, 0, 60, 60)); farfield.onSwap(swap(7, 1, { '0_60_60' }))
 step(free, camNorth)

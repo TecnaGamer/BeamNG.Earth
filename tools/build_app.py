@@ -44,6 +44,21 @@ def _overture_release():
         return re.search(r'^RELEASE = "([^"]+)"', f.read(), re.M).group(1)
 
 
+def _stac_bundles():
+    """server/overture_stac_<release>.json.gz of the pinned release and of every newer one in the tree (sorted)."""
+    import glob
+    import re
+    pinned = _overture_release()
+    out = []
+    for f in sorted(glob.glob(os.path.join(ROOT, "server", "overture_stac_*.json.gz"))):
+        m = re.fullmatch(r"overture_stac_(\d{4}-\d{2}-\d{2}\.\d+)\.json\.gz", os.path.basename(f))
+        if m and tuple(map(int, re.split(r"[-.]", m.group(1)))) >= tuple(map(int, re.split(r"[-.]", pinned))):
+            out.append(f)
+    if f"overture_stac_{pinned}.json.gz" not in [os.path.basename(f) for f in out]:
+        sys.exit(f"missing: server/overture_stac_{pinned}.json.gz")
+    return out
+
+
 def version():
     with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
         return f.read().strip()
@@ -168,6 +183,11 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'bridges_us.npz')}{SEP}.",     # (bridgetypes.DB_PATH: beside the modules)
            "--add-data", f"{os.path.join(server, 'bridges_wd.npz')}{SEP}.",     # (bridgetypes.WD_PATH)
            "--add-data", f"{os.path.join(server, 'koppen_1991_2020_0p1.png')}{SEP}.",  # (climate.PATH)
+           # (PR #1545's species maps: shipped, nothing reads them yet; a CCI map joins leaftype.PATHS and here once built)
+           "--add-data", f"{os.path.join(server, 'ecoregions_2017_0p05.png')}{SEP}.",  # (ecoregion.PATH)
+           "--add-data", f"{os.path.join(server, 'ecoregions_2017.json')}{SEP}.",  # (ecoregion.META_PATH)
+           "--add-data", f"{os.path.join(server, 'leaftype_2019.png')}{SEP}.",  # (leaftype.PATH, leaftype.PATHS)
+           "--add-data", f"{os.path.join(server, 'treegenus_2020.npz')}{SEP}.",  # (treegenus.PATH)
            "--add-data", f"{os.path.join(server, 'oil_wells.npz')}{SEP}.",  # (oilwells.PATH)
            "--add-data", f"{os.path.join(server, 'wind_turbine_phase1.json')}{SEP}.",  # (windturbines.DATA_PATH)
            "--add-data", f"{os.path.join(server, 'wind_turbines.npz')}{SEP}.",  # (windturbines.INDEX_PATH)
@@ -175,8 +195,9 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'refineries.npz')}{SEP}.",  # (industry.PATH)
            "--add-data", f"{os.path.join(server, 'power_plants.npz')}{SEP}.",  # (powerplants.PATH)
            "--add-data", f"{os.path.join(server, 'power_plants.provenance.json')}{SEP}.",
-           # (overture.BUNDLED: the pinned release's STAC index, tools/build_stac_index.py)
-           "--add-data", f"{os.path.join(server, 'overture_stac_' + _overture_release() + '.json.gz')}{SEP}.",
+           # (overture.BUNDLED: the pinned release's STAC index, tools/build_stac_index.py) and the newer releases' the
+           # switch file may move players to (a release read from its shipped file asks STAC for no file list)
+           *[a for f in _stac_bundles() for a in ("--add-data", f"{f}{SEP}.")],
            "--add-data", f"{os.path.join(server, 'lidarbc_index.json.gz')}{SEP}.",     # (lidarbc.INDEX_PATH)
            "--add-data", f"{os.path.join(server, 'lidarbc_dsm_index.json.gz')}{SEP}.",     # (lidarbc.DSM_INDEX_PATH)
            "--add-data", f"{os.path.join(server, 'lidarbc_ortho_index.json.gz')}{SEP}.",     # (bcortho.INDEX_PATH)

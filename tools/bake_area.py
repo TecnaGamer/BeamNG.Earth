@@ -45,7 +45,7 @@ def _worker(args):
     import plancache
     import roads
     earthd.raise_open_files()
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, False)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, False)
     import roadz
     if roadz.ON and roadz.DE_ON:            # (Germany's measured decks' build: in versions(), decided before planning,
         import dedom                        # the same in every worker through the run's session)
@@ -132,6 +132,11 @@ def main():
     cells = [(k.z, k.x, k.y, *k.center()) for k in keys]
     print(f"{len(cells)} cells, {a.procs} processes", flush=True)
     os.makedirs(a.cache, exist_ok=True)
+    # (this process prunes the map-data mirror its workers write: tq1660 design 2; the workers only signal)
+    import mapdata
+    start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
+    if start_pruner is not None:
+        start_pruner(a.cache)
     plancache.start_run(a.cache)            # (one run: the workers share plans, lock files)
     import pagesdata                        # (one build of each weekly dataset in every worker: pagesdata's session)
     pagesdata.ensure_session(a.cache)

@@ -15,6 +15,7 @@ import grading  # noqa: E402
 import mapcells  # noqa: E402
 import roads  # noqa: E402
 import roadz  # noqa: E402
+import revisit  # noqa: E402
 from test_approaches import overpass, flat_elev, FLAT  # noqa: E402
 from test_roads import FRAME  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
@@ -265,8 +266,9 @@ class PartsTest(unittest.TestCase):
 
     def _parts(self, d, key, name="USGS_X"):
         import glob
+        # (the salt's folder inside the cell's: tq557 iso-F; the cell's whole file removes them all)
         return sorted(glob.glob(os.path.join(d, "roadz", f"v{roadz.VERSION}", "eptparts", str(key).replace("/", "_"),
-                                             name, "*", "*.npz")))
+                                             "iso1", name, "*", "*.npz")))
 
     def test_a_node_another_process_reads_is_waited_for(self):
         """The main process's warm and a block process read the same cell: a node the other one has claimed (its
@@ -349,6 +351,42 @@ class PartsTest(unittest.TestCase):
                 roadz.LIDAR_FETCH_THREADS = old
             self.assertEqual(len(got), 0)
             self.assertEqual(got.gaps, [])
+
+    def test_a_cell_built_whole_removes_only_this_epochs_parts(self):
+        """tq557 Codex r8 P2-1: a cell measured whole removes its partial node reads of this epoch (eptparts/<cell>/
+        iso1/...) only: a release before's interrupted measurement (eptparts/<cell>/USGS_X/...) and another epoch's
+        claims stay where they are (no deletion of old files; another release may be measuring the cell)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            rz = roadz.RoadZ(d, None)
+            key = mapcells.CellKey(14, 4683, 6266)
+            cell = os.path.join(d, "roadz", f"v{roadz.VERSION}", "eptparts", str(key).replace("/", "_"))
+            old = os.path.join(cell, "USGS_X", "0123456789abcdef", "0-0-0-0.npz")      # (pre-epoch layout)
+            other = os.path.join(cell, "iso0", "USGS_X", "0123456789abcdef", "1-0-0-0.npz.lock")
+            for f in (old, other):
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                with open(f, "wb") as fh:
+                    fh.write(b"old")
+            rz._fetch = lambda url, headers=None, lane=None: las_bytes([(100, 200, 550, 2)])
+            read = []
+
+            def lidar(k):
+                read.append(rz._read("USGS_X", ["0-0-0-0", "1-0-0-0"], [(1000.0, 2000.0, 1060.0, 2010.0)], k))
+                self.assertTrue(self._parts(d, k), "(this epoch's parts written by the read)")
+                return roadz.Lines.build([], corrected=True)
+            rz._lidar = lidar
+            roadz.LIDAR_FETCH_THREADS, keep = 1, roadz.LIDAR_FETCH_THREADS
+            try:
+                rz.lines("lidar", key)
+            finally:
+                roadz.LIDAR_FETCH_THREADS = keep
+            self.assertTrue(read)
+            self.assertTrue(os.path.exists(rz._path("lidar", key)), "(the cell written whole)")
+            self.assertEqual(self._parts(d, key), [], "this epoch's parts removed")
+            self.assertFalse(os.path.exists(os.path.join(cell, revisit.ISO_TAG)))
+            with open(old, "rb") as fh:
+                self.assertEqual(fh.read(), b"old", "a release before's partial measurement kept")
+            self.assertTrue(os.path.exists(other), "another epoch's claim kept")
 
 class FakeDem:
     def __init__(self, z):
@@ -815,6 +853,130 @@ class SlowGapsTest(unittest.TestCase):
         self.assertLessEqual(joins[1], 0.1 + 1e-6, "the second cell waited the full time again")
         self.assertGreaterEqual(t1 - t0, 0.55)
         self.assertLess(t2 - t1, 2.5, "the second cell waited for the slow read itself")
+
+
+class ArchiveNamespaceTest(unittest.TestCase):
+    """tq557 iso-A (b, Codex r4 P1-2): a cell's lidar measurement (and Germany's decks: the same "lidar" source) is
+    measured along the roads' bridge ranges and widths, the decision archive's answers among them with it on: its
+    file is kept under the revisit namespace (a folder of its own past the DEM's), so an archive-on run's is never read
+    by an archive-off run nor the other way; namespace (): the path of before. The other sources (Hong Kong's, the
+    surveys') are measured from their own data: their paths unchanged."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        from unittest import mock
+        import revisit
+        self.mock, self.revisit = mock, revisit
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        p = mock.patch.dict(os.environ, {roadz.SESSION_ENV: f"w{time.monotonic_ns()}"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.key = mapcells.CellKey(14, 1, 2)
+        self.built = []
+
+    def ns(self, ns):
+        return self.mock.patch.object(self.revisit, "namespace", lambda cache_dir=None: ns)
+
+    def provider(self, tag):
+        rz = roadz.RoadZ(self.tmp, None)
+
+        def lidar(key, cdn_only=False):
+            self.built.append(tag)
+            ln = roadz.Lines.build([], corrected=True)
+            ln.gaps = [(tag, (0.0, 0.0), (1.0, 1.0))]
+            return ln
+        rz._lidar = lidar
+        rz._short_fit = lambda mk: None
+        return rz
+
+    def test_default_path_unchanged(self):
+        with self.ns(()):
+            rz = roadz.RoadZ(self.tmp, None)
+            src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
+            self.assertEqual(rz._path("lidar", self.key),
+                             os.path.join(rz.lidar_root(), "iso1", src, "14", "1", "2.npz"),
+                             "namespace (): as before under the salt's folder (tq557 iso-F)")
+            for s in ("hk", "ign", "nvdb"):
+                p = rz._path(s, self.key)
+                with self.ns(("dec", 1)):
+                    self.assertEqual(rz._path(s, self.key), p, f"{s}: its own data, one path")
+        with self.ns(("dec", 1)):
+            on = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
+        with self.ns(("decseen", 1)):
+            seen = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
+        self.assertEqual(len({on, seen, rz._path("lidar", self.key)}), 3)
+        self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(on)))), src,
+                         "the source's folder name kept (CIP's roadz_files reads it)")
+
+    def test_files_of_before_the_salt_not_read(self):
+        """tq557 iso-F (Codex r7 P1-2): a cell's lidar answer where e65e78b81 kept it (namespace (): <dem>/<src>/...,
+        no salt folder) is never read: measured again; the file stays."""
+        src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
+        with self.ns(()):
+            rz = self.provider("old")
+            rz.lines("lidar", self.key)
+            old = os.path.join(rz.lidar_root(), src, "14", "1", "2.npz")
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            new = rz._path("lidar", self.key)
+            self.assertNotEqual(new, old)
+            for ext in ("", ".gaps.json"):
+                if os.path.exists(new + ext):
+                    os.replace(new + ext, old + ext)
+            got = self.provider("new").lines("lidar", self.key)
+        self.assertEqual([g[0] for g in got.gaps], ["new"], "measured again")
+        self.assertEqual(self.built, ["old", "new"])
+        self.assertTrue(os.path.exists(old), "nothing deleted")
+
+    def test_session_decisions_of_before_the_salt_not_read(self):
+        """tq557 iso-F (Codex designF P2-1): a session's elevated-stretch answer where e65e78b81 kept it (the same
+        session id, <src>_<z>_<x>_<y>.json) is never taken: this session decides its own."""
+        import xproc
+        rz = roadz.RoadZ(self.tmp, None)
+        new = rz._decision("lidar", self.key)
+        self.assertTrue(new.endswith("lidar_14_1_2.iso1.json"), new)
+        old = os.path.join(os.path.dirname(new), "lidar_14_1_2.json")
+        xproc.decide(old, {"gaps": [["old", [0.0, 0.0], [1.0, 1.0]]]})
+        self.assertIs(rz._committed("lidar", self.key), ..., "nothing decided this epoch")
+        self.assertEqual(rz._decide(self.key, [("new", (0.0, 0.0), (1.0, 1.0))]), [("new", (0.0, 0.0), (1.0, 1.0))])
+        self.assertTrue(os.path.exists(old), "nothing deleted")
+
+    def test_archive_on_and_off_never_read_each_other(self):
+        for ns, tag in ((("dec", 1), "on"), ((), "off"), (("dec", 1), "on"), ((), "off")):
+            with self.subTest(ns=ns), self.ns(ns):
+                got = self.provider(tag).lines("lidar", self.key)
+                self.assertEqual([g[0] for g in got.gaps], [tag], "its own namespace's measurement")
+        self.assertEqual(self.built, ["on", "off"], "each measured once, then read from its own file")
+
+    def test_german_deck_path_and_decseen_round_trip(self):
+        """tq557 iso-C (Codex r5 P3): a German cell's measured decks (the "lidar" source as "dedecks-<build>"): its
+        file under the namespace's folder past the DEM's, the source's folder name kept the last but two; namespace
+        (): db446ba51's path. A decseen run's measurement kept and read back by a decseen run, never by a () or an
+        archive-on run, nor the other way."""
+        import dedom
+        m = self.mock
+        tail = "" if roads.LIDAR_GAPS_ON else "-nogaps"
+        src = "dedecks-b7" + tail
+        seen, on = ("decseen", self.revisit.DEC_EPOCH), ("dec", self.revisit.DEC_EPOCH)
+        with m.patch.object(roadz, "DE_ON", True), m.patch.object(dedom, "service_at", lambda la, lo: "nrw"), \
+                m.patch.object(dedom, "identity", lambda network=True: "b7"):
+            with self.ns(()):
+                rz = roadz.RoadZ(self.tmp, None)
+                plain = rz._path("lidar", self.key)
+                self.assertEqual(plain, os.path.join(rz.lidar_root(), "iso1", src, "14", "1", "2.npz"),
+                                 "() as db446ba51, under the salt's folder (tq557 iso-F)")
+            with self.ns(seen):
+                p = roadz.RoadZ(self.tmp, None)._path("lidar", self.key)
+                self.assertEqual(p, os.path.join(rz.lidar_root(), "iso1", "ns-decseen-%d" % seen[1], src, "14", "1",
+                                                 "2.npz"))
+            self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p)))), src)
+            for ns, tag in ((seen, "seen"), ((), "off"), (on, "on"), (seen, "seen"), ((), "off"), (on, "on")):
+                with self.subTest(ns=ns), self.ns(ns):
+                    got = self.provider(tag).lines("lidar", self.key)
+                    self.assertEqual([g[0] for g in got.gaps], [tag], "its own namespace's measurement")
+            self.assertEqual(self.built, ["seen", "off", "on"], "each measured once, then read from its own file")
+            self.assertTrue(os.path.exists(p) and os.path.exists(plain), "the decseen and the () files on disk")
 
 
 class PrefetchWantsTest(unittest.TestCase):

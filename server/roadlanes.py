@@ -8,6 +8,7 @@ import numpy as np
 import dnp
 
 import fast
+import joinwit
 
 HIGHWAYS = {"motorway", "trunk"}
 MAX_LANES = 12
@@ -110,6 +111,8 @@ def join(feats, tags, ids, geometry=None):
                     if wid in tags:
                         tags[wid]["_coords"] = p
             except Exception as e:      # (the counts from the ways' own ids only)
+                if joinwit.ON:          # (the builder's witness, tq557: a cell joined so is never recorded)
+                    joinwit.poison("geometry")
                 import logging
                 logging.getLogger("earthd.roadlanes").warning("highway geometry: %s: %s", type(e).__name__, e)
     _ef_lanes.lanes_join(feats.attrs, tags, ids, n, *off, hw, lambda i: _direction(feats, i),

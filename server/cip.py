@@ -105,10 +105,14 @@ def code_inputs(release):
     import mapdata
     import osmtags
     import roads
+    # (osm_columns without osmtags.OPTIONAL_TEXT, #1605's osm_bridge: a CONTENT 2 build bakes no OSM road tags in, the
+    # reader joins its own run's tag build at the decode as a player off CIP does (mapdata._osm_join), a tag build
+    # without the column reading NULL on both paths; the "q" section reads none of them (quality.KEEP) and is used only
+    # with the build's own tag build. So the published build stays the server's own output: tests/test_cip_pin.py)
     return {"cip": [FORMAT, CONTENT], "pipeline": mapdata.VERSION, "layer_versions": dict(mapdata.LAYER_VERSIONS),
             "overture": release, "mapsrc": pmtiles.source_key() if mapdata.MAP_SOURCE == "pmtiles" else "parquet",
             "pmtiles": pmtiles.FORMAT, "worldcover": maprasters.WORLDCOVER_RELEASE, "canopy": maprasters.CHM_RELEASE,
-            "osm_columns": list(osmtags.COLUMNS), "osm_poi": mapdata.OSM_POI_VERSION,
+            "osm_columns": [c for c in osmtags.COLUMNS if c not in osmtags.OPTIONAL_TEXT], "osm_poi": mapdata.OSM_POI_VERSION,
             "lidar": lidarz.lkey_doc(), "lidar_gaps": bool(roads.LIDAR_GAPS_ON),
             "dem": [dem.ELEVATION_ID, dem.SOURCE_ID, dem.source_cache_id()]}
 
@@ -286,6 +290,16 @@ class Reader(bnwt.Reader):
         """{name: build} of the weekly data the build pinned (WEEKLY), {} when no build can be read."""
         m = self.manifest()
         return dict(((m or {}).get("inputs") or {}).get("data") or {})
+
+    def loaded_data_builds(self):
+        """data_builds() as far as known without a read (tq557: decisions' nonfetching questions): from the build's
+        index when this process has read it, else None (unknown: nothing opened, resolved or fetched here)."""
+        with self._lock:
+            a = self._arch.get(ARCHIVE)
+        m = None if a is None else a.meta
+        if m is None:
+            return None
+        return dict((m.get("inputs") or {}).get("data") or {})
 
     def _cell_bytes(self, key, kind):
         arch = self.archive().open(kind)
