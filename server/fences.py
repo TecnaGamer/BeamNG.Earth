@@ -684,15 +684,16 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
                 pieces.append((start, start + length * out))
         if bands and any(bands.intersects([a_, b_], 1.0) for a_, b_ in pieces):
             continue
-        # (panel by panel: a drive or a footway crossing the line opens just its panels; the front line's panels in a
-        # junction's mouth or far from their own house go; a run of fewer than MIN_RUN_PANELS left of a cut piece goes)
+        # (panel by panel: a drive or a footway crossing the line opens just its panels; the panels in a junction's mouth
+        # and the front line's far from their own house go; a run of fewer than MIN_RUN_PANELS left of a cut piece goes)
         for k_, (a_, b_) in enumerate(pieces):
             allp = list(_panels(np.array([a_, b_])))
             ok = np.array([clear(p - d * m / 2, p + d * m / 2) for p, d, m in allp], bool)
-            if k_ < n_front and ok.any():
+            if ok.any():
                 mids = np.array([c[0] for c in allp])
-                ok &= _gap_to_ring(mids, ring) <= indiascenery.ORPHAN_GAP_M
-                if road_bands:
+                if k_ < n_front:
+                    ok &= _gap_to_ring(mids, ring) <= indiascenery.ORPHAN_GAP_M
+                if road_bands:                  # (a side wall in a corner plot reaches the mouth too)
                     ok &= ~_in_mouth(mids, road_bands, indiascenery.MOUTH_REACH_M, indiascenery.MOUTH_SPREAD_DEG)
             at = 0
             while at < len(allp):

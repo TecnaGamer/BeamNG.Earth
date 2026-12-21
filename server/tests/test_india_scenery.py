@@ -138,13 +138,16 @@ class InferredWallTest(unittest.TestCase):
         cross = ("cross", STREET, np.array([[0., -10., 0.], [0., 40., 0.]]), 7.78)
         with patch("furniture._h01", return_value=.3):
             plain = self.front(self.rows(house, streets=STREETS))
-            rows = self.front(self.rows(house, streets=[*STREETS, cross]))
+            every = self.rows(house, streets=[*STREETS, cross])
+            rows = self.front(every)
             with patch.object(indiascenery, "MOUTH_REACH_M", 0.):
                 unguarded = self.front(self.rows(house, streets=[*STREETS, cross]))
         self.assertTrue(any(r[1] < 3. + indiascenery.MOUTH_REACH_M for r in unguarded), "the corner was walled before")
         self.assertTrue(rows and all(r[1] >= 3. + indiascenery.MOUTH_REACH_M for r in rows), [r[1] for r in rows])
         self.assertTrue(any(r[1] > 12. for r in rows), "the street-side wall away from the corner stays")
         self.assertEqual([r for r in plain if r[1] > 10.], [r for r in rows if r[1] > 10.], "only the mouth changed")
+        reach = 3. + indiascenery.MOUTH_REACH_M
+        self.assertEqual([r for r in self.sides(every) if r[1] < reach and r[2] < reach], [], "nor a side wall's")
 
     def test_a_stub_run_is_dropped(self):
         # a drive near the plot's left end leaves one panel between it and the end: no single stub stays
