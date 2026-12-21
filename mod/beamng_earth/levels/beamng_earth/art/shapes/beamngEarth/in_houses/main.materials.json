@@ -1,0 +1,334 @@
+{
+  "bne_in_house_brick": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/brick.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/brick.normal.dds",
+        "roughnessFactor": 0.88,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_brick",
+    "name": "bne_in_house_brick",
+    "persistentId": "b070da10-2bd4-5858-8924-273624cf27a0",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_cement": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/cement.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/cement.normal.dds",
+        "roughnessFactor": 0.92,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_cement",
+    "name": "bne_in_house_cement",
+    "persistentId": "ad9c3309-18b7-5f7b-8078-f26f408118ee",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_concrete": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/concrete.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/concrete.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_concrete",
+    "name": "bne_in_house_concrete",
+    "persistentId": "78f57ab9-11cb-5d14-8e1a-e40aa4fae8f5",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_door": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/door.color.dds",
+        "metallicFactor": 0.2,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/door.normal.dds",
+        "roughnessFactor": 0.6,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_door",
+    "name": "bne_in_house_door",
+    "persistentId": "f6c4639f-7c92-5be7-8012-cc88a0d89a98",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_glass": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.05,
+        "roughnessFactor": 0.12,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_glass",
+    "name": "bne_in_house_glass",
+    "persistentId": "69dcf3e4-900d-5bc8-8e83-16af32fd5a74",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_grill": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.75,
+        "roughnessFactor": 0.42,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_grill",
+    "name": "bne_in_house_grill",
+    "persistentId": "dab72849-a646-5c5f-8bb9-5dd174290b32",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_plaster": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/plaster.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/plaster.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_plaster",
+    "name": "bne_in_house_plaster",
+    "persistentId": "441f8dd7-6dba-5b36-90d8-396006a61294",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_shutter": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/shutter.color.dds",
+        "metallicFactor": 0.55,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/shutter.normal.dds",
+        "roughnessFactor": 0.5,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_shutter",
+    "name": "bne_in_house_shutter",
+    "persistentId": "924e33b3-3c47-54a4-aa15-8096d2f17dc4",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_stone": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/stone.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/stone.normal.dds",
+        "roughnessFactor": 0.85,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_stone",
+    "name": "bne_in_house_stone",
+    "persistentId": "ee1c01bb-c6a8-5cf9-8e31-c7ce5a439801",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_tank": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/tank.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/tank.normal.dds",
+        "roughnessFactor": 0.42,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_tank",
+    "name": "bne_in_house_tank",
+    "persistentId": "05c59795-c06e-50bc-8e78-29dfbe2c46ba",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_terrace": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/terrace.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/terrace.normal.dds",
+        "roughnessFactor": 0.93,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_terrace",
+    "name": "bne_in_house_terrace",
+    "persistentId": "ad026508-c188-50e0-a2fc-586303e138e8",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_tiles": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/tiles.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/tiles.normal.dds",
+        "roughnessFactor": 0.3,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_tiles",
+    "name": "bne_in_house_tiles",
+    "persistentId": "7c57b458-7a98-5f35-b845-8d53549c543f",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_window": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.color.dds",
+        "metallicFactor": 0.25,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/window.normal.dds",
+        "roughnessFactor": 0.35,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_window",
+    "name": "bne_in_house_window",
+    "persistentId": "41bcae6d-df74-52d1-a970-63cb31b82ef8",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_in_house_wood": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/wood.color.dds",
+        "metallicFactor": 0.0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_houses/wood.normal.dds",
+        "roughnessFactor": 0.6,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_in_house_wood",
+    "name": "bne_in_house_wood",
+    "persistentId": "3aa6c0b2-ff21-54ca-94aa-ef04a4421b9d",
+    "translucent": false,
+    "version": 1.5
+  }
+}
