@@ -32,7 +32,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
-VERSION = "in-scenery-v7"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed; 6: no street wall for a house more than FRONT_DEPTH_MAX_M behind it; 7: no front-line panel in a junction's mouth (MOUTH_REACH_M, MOUTH_SPREAD_DEG), none more than ORPHAN_GAP_M from its house, and no run of fewer than MIN_RUN_PANELS left of a cut piece
+VERSION = "in-scenery-v8"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed; 6: no street wall for a house more than FRONT_DEPTH_MAX_M behind it; 7: no front-line panel in a junction's mouth (MOUTH_REACH_M, MOUTH_SPREAD_DEG), none more than ORPHAN_GAP_M from its house, and no run of fewer than MIN_RUN_PANELS left of a cut piece; 8: nor a side wall's panel in the mouth
 BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
 
 # style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
