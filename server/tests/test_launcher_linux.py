@@ -559,6 +559,29 @@ class ModsOffAfterUpdateTest(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertIn("turned all mods off", got[0][0])
 
+    def test_marker_after_a_truncation_crosses_a_read_boundary(self):
+        marker = b"Mods disabled by setting disableModsAfterUpdate"
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "beamng.log")
+            with open(log, "wb") as f:
+                f.write(b"x" * (128 * 1024))
+            monitor = launcher._game_log()
+            pos, disabled = monitor.game_log_poll(d, 0, 0)
+            self.assertFalse(disabled)
+            self.assertEqual(pos, 128 * 1024)
+            with open(log, "wb") as f:
+                f.write(b"x" * (65536 - 4) + marker)
+            self.assertTrue(monitor.game_log_poll(d, 0, pos)[1])
+
+    def test_status_uses_first_line_and_current_optional_switch(self):
+        text = "97: READY but NO THREAD\n100: ready"
+        self.assertEqual(launcher.patch_state(text, 100), ("failed", "READY but NO THREAD"))
+        self.assertEqual(launcher.patch_state(text, 100.5), ("none", None))
+        switched = mock.Mock(side_effect=[False, True])
+        args = ("cloudctl", "failed", "no thread", {"cloudctl": switched})
+        self.assertEqual(launcher.patch_row(*args)[0], "row")
+        self.assertEqual(launcher.patch_row(*args), ("problem", "no thread"))
+
     def test_last_runs_log_is_ignored(self):
         got = []
         old = launcher.problem

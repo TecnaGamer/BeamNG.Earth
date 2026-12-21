@@ -165,6 +165,7 @@ mod airtraffic;
 mod radio;
 mod underdeck;
 mod deckground;
+mod gamelog;
 mod railseam;
 mod stageshare;
 mod terrainpacks;
@@ -8015,6 +8016,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
+    gamelog::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
