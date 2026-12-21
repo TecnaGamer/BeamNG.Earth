@@ -324,6 +324,11 @@ ENV_INVENTORY = {
     "BNGE_FAR_SLOPE_SAFETY": (KEYED, "farpvs: slope sizing"),
     "BNGE_FIRST_RAMP": (KEYED, "earthd: the first photo ramp on or off"),
     "BNGE_FIRST_RAMP_PX": (KEYED, "earthd: the first ramp's texture size"),
+    # The launcher writes these only to the child dialog. Preserve the existing
+    # block key for any value already present in the server environment.
+    "BNGE_PICK_FILTER": (KEYED, "apppaths: Windows file picker filter, existing inherited key"),
+    "BNGE_PICK_START": (KEYED, "apppaths: Windows file picker start directory, existing inherited key"),
+    "BNGE_PICK_TITLE": (KEYED, "apppaths: Windows file picker title, existing inherited key"),
     "BNGE_GAME_ARGS": (KEYED, "launcher: the game's arguments; keyed as in 1.11.0 (reaches the server env if set)"),
     "BNGE_GAME_FIRST": (KEYED, "launcher: start order; keyed as in 1.11.0 (reaches the server env if set)"),
     "BNGE_GAME_WRAPPER": (KEYED, "launcher: the game's wrapper; keyed as in 1.11.0 (reaches the server env if set)"),
