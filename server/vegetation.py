@@ -46,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 38          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 39          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -67,7 +67,8 @@ VERSION = 38          #(the cached cells hold their groups: 14 for the regional 
                       # _leaf_typed; 36: India's own trees, indiatrees.py: thinned low tops, small street trees,
                       # six Indian species by context, three more groups after the natural ones;
                       # 37: each Indian shape drawn at 0.65 .. 1.35 of its height, young trees neem / gulmohar, banyan <= 20 m;
-                      # 38: India's trees only inside its borders (countrybounds), the stock conifers kept, species by height)
+                      # 38: India's trees only inside its borders (countrybounds), the stock conifers kept, species by height;
+                      # 39: the Indian plains' tall groves and open land's trees, no stock broadleaves among them)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less

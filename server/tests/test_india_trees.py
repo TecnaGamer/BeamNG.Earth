@@ -275,6 +275,31 @@ class RulesTest(unittest.TestCase):
         _, _, g, _ = run(np.full(n, 8.0), 10, major=True, u_pick=u)
         self.assertEqual(float((g == veg.G_IN_EUCALYPTUS).mean()), 0.0)
 
+    def test_plains_keep_no_stock_broadleaf_in_tall_groves_or_open_land(self):
+        u = np.linspace(0, 0.999, 1000)
+        n = len(u)
+
+        def ours(top, lcls, lat=27.9, lon=79.9, group=veg.G_DECIDUOUS):
+            _, th, g, _ = it.apply(np.full(n, group, np.uint8), np.full(n, top), np.full(n, lat), np.full(n, lon),
+                                   np.full(n, lcls), np.zeros(n, bool), np.zeros(n), u, np.ones(n), np.full(n, 0.5), BASE,
+                                   veg.INDIA_REPLACE, u[::-1], keep_groups=veg.INDIA_KEEP, india=np.ones(n, bool))
+            return th, g
+        for lcls, tops in ((10, (9.0, 16.5, 19.0, 25.0, 29.4)), (20, (5.0, 19.0)), (30, (5.0, 12.0, 19.0)), (60, (9.0,))):
+            for top in tops:
+                th, g = ours(top, lcls)
+                self.assertTrue((g >= BASE).all(), (lcls, top))
+                k = it.scale_of(g.astype(int) - BASE, th, u[::-1])
+                self.assertTrue(((k >= 0.65) & (k <= 1.35)).all(), (lcls, top))
+                if top > it.GROVE_MAX_M:
+                    np.testing.assert_allclose(th, top, atol=0.06)      # (its own height, not clamped down)
+        self.assertEqual(set(np.unique(ours(19.0, 10)[1])), {veg.G_IN_PEEPAL, veg.G_IN_EUCALYPTUS})
+        # a top over every window, the Himalayan and eastern hills, the conifers and the wetland stay stock
+        for top, lcls, lat, lon in ((29.6, 10, 27.9, 79.9), (19.0, 10, 29.3, 79.5), (9.0, 30, 29.3, 79.5),
+                                    (19.0, 10, 27.0, 88.3), (9.0, 30, 27.5, 94.0), (9.0, 90, 27.9, 79.9)):
+            self.assertTrue((ours(top, lcls, lat, lon)[1] == veg.G_DECIDUOUS).all(), (top, lcls, lat, lon))
+        for lcls in (10, 30):
+            self.assertTrue((ours(19.0, lcls, group=veg.G_CONIFER)[1] == veg.G_CONIFER).all())
+
     def test_box(self):
         self.assertTrue(it.in_box(27.9, 79.9))
         self.assertFalse(it.in_box(48.85, 2.35))
@@ -366,7 +391,7 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS[veg.G_IN_NEEM:], it.NAMES)
         self.assertEqual(veg.G_IN_NEEM, len(veg.BASE_GROUPS) + len(veg.NATURAL_GROUPS))
         self.assertLess(len(veg.GROUPS), 256)
-        self.assertEqual(veg.VERSION, 38)
+        self.assertEqual(veg.VERSION, 39)
 
     def test_tile_names_only_where_used(self):
         from unittest import mock

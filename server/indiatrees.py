@@ -11,7 +11,8 @@ applied after vegetation.regional() has chosen the generic groups (Python: the R
   - a top of LOW_TOP_M to TREE_MIN_M there becomes a small street tree, raised to about STREET_TOP_M;
   - the broadleaf trees choose an Indian species by their context (vegetation.py passes it in): the street trees of
     built-up land a neem / peepal / gulmohar / mango mix; outside towns beside a motorway, trunk or primary road mostly
-    eucalyptus (safeda); cropland mostly mango (orchards) and neem; village groves on the plains a mixed grove; a
+    eucalyptus (safeda); cropland mostly mango (orchards) and neem; village groves on the plains a mixed grove (the
+    tall ones peepal and eucalyptus), and so the trees of open grass, scrub and bare land there; a
     banyan on SOME large tall tops (BANYAN_SHARE, from BANYAN_MIN_M) in any of them.
 The choices are by the hashes of the canopy's global pixel (vegetation._hash01), nothing else: the same on every machine
 and run. Outside the box nothing changes (vegetation.py calls it only for a cell inside the box).
@@ -23,7 +24,7 @@ import os
 
 import numpy as np
 
-VERSION = 2
+VERSION = 3                     # 3: the plains' tall groves and open land (PLAINS_MAX_LAT, GROVE_TALL_MAX_M)
 # BNE_IN_TREES: on by default; off gives the stock groups (the generic ones), byte for byte. Keyed with the build switches
 # only when off (revisit.KEYED_ONLY_OFF), so a cell built either way is kept apart.
 ON = os.environ.get("BNE_IN_TREES", "on").strip().lower() not in {"off", "false", "0", "no"}
@@ -47,6 +48,7 @@ BANYAN_TOP_MAX_M = 22.0         # the tallest top that becomes one (its window a
 YOUNG_GULMOHAR_SHARE = 0.3      # of the young trees (tops under every big shape's window) that are gulmohar, not neem
 
 BUILT, TREE, CROP = 50, 10, 40          # WorldCover classes (vegetation.WC)
+OPEN = (20, 30, 60)                     # shrubland, grassland, bare ground
 LOW_TOP_M = 2.0
 TREE_MIN_M = 3.0
 LOW_KEEP = 0.20
@@ -58,12 +60,20 @@ BANYAN_SHARE = 0.03
 BANYAN_MIN_M = 12.0
 GROVE_MAX_LAT = 29.5            # village groves (tree cover with a mixed grove) on the plains, not the Himalayan forest
 GROVE_MAX_M = 16.0
+# On the plains proper a grove is one whatever its height, and so is a tree in open land: the stock broadleaves left there
+# (measured at Rupaidiha, 25 cells: 2,393 trees of tree cover, all over 16 m, median 19) stood bare in winter among green
+# ones. Up to the tallest window's top (eucalyptus, WIN_HI x 22 m); a taller top stays stock. The plains: south of the
+# Himalaya's foothills (PLAINS_MAX_LAT), without the eastern hills (Darjeeling, Sikkim, Bhutan's edge, Arunachal)
+GROVE_TALL_MAX_M = 29.4
+PLAINS_MAX_LAT = 29.0
+EAST_HILLS = (26.7, 87.9)       # north of and east of this (lat, lon): no plains
 # species shares by context, in NAMES' order (neem, peepal, mango, gulmohar, banyan (own rule), eucalyptus)
 MIX = {
     "street": (0.36, 0.24, 0.20, 0.14, 0.0, 0.06),
     "highway": (0.20, 0.08, 0.10, 0.07, 0.0, 0.55),
     "crop": (0.35, 0.05, 0.55, 0.00, 0.0, 0.05),
     "grove": (0.30, 0.10, 0.35, 0.05, 0.0, 0.20),
+    "tall_grove": (0.0, 0.60, 0.0, 0.0, 0.0, 0.40),      # (over GROVE_MAX_M only these two have a shape)
 }
 MIX_CUM = {k: np.cumsum(v) / sum(v) for k, v in MIX.items()}
 # salts of vegetation._hash01 (the canopy pixel's): kept clear of the ones it uses (1-7, 29, 41, 42)
@@ -90,6 +100,12 @@ def in_country(lat, lon):
             codes = cb.codes_at(np.stack([lat[idx], lon[idx]], axis=1))
             out[idx] = np.fromiter((c == "IN" for c in codes), bool, len(idx))
     return out
+
+
+def on_plains(lat, lon):
+    """Per point (arrays): the plains, where tall groves and open land's trees are Indian too (GROVE_TALL_MAX_M)."""
+    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    return (lat <= PLAINS_MAX_LAT) & ~((lat >= EAST_HILLS[0]) & (lon >= EAST_HILLS[1]))
 
 
 def cell_in_box(lat0, lon0, lat1, lon1):
@@ -158,15 +174,19 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     crop = tree & ~built & ~major & (lcls == CROP)
     grove = (tree & ~built & ~major & ~crop & (lcls == TREE) & (np.asarray(lat) <= GROVE_MAX_LAT)
              & (th <= GROVE_MAX_M))
+    plains = (tree & ~built & ~major & ~crop & on_plains(lat, lon) & (th <= GROVE_TALL_MAX_M)
+              & ((lcls == TREE) | np.isin(lcls, OPEN)))
+    tall = plains & (th > GROVE_MAX_M)
+    grove = (grove | plains) & ~tall
     # (a mid top: whatever group regional() gave the bush it was, a street tree now)
     generic = (np.isin(group, list(replace)) & ~stock) | mid
     u = np.asarray(u_pick, np.float64)
-    for ctx, sel in (("street", built), ("highway", major), ("crop", crop), ("grove", grove)):
+    for ctx, sel in (("street", built), ("highway", major), ("crop", crop), ("grove", grove), ("tall_grove", tall)):
         sel = sel & generic
         if sel.any():
             pick = _pick(ctx, th[sel], u[sel])
             group[sel] = base_ids + np.where(pick < 0, NEEM, pick)       # (a top below every window: a young neem)
-    big = ((built | major | crop | grove) & generic & (th >= BANYAN_MIN_M) & (th <= BANYAN_TOP_MAX_M)
+    big = ((built | major | crop | grove | tall) & generic & (th >= BANYAN_MIN_M) & (th <= BANYAN_TOP_MAX_M)
            & (np.asarray(u_banyan) < BANYAN_SHARE))
     group[big] = base_ids + BANYAN
     stay = mid & (group < base_ids)       # (a mid top no context gave a species: the bush it was)
