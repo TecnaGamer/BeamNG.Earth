@@ -58,6 +58,7 @@ mod lanesections;
 mod s3url;
 mod netfetch;
 mod countrymap;
+mod mirrorpaths;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
@@ -6747,6 +6748,7 @@ fn exit_guard_counts() -> (isize, isize, isize) {
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
+    mirrorpaths::register(m)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_place, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_set_fonts, m)?)?;
