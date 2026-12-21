@@ -542,6 +542,57 @@ class BathyKeptTest(unittest.TestCase):
             self.assertTrue(glob.glob(os.path.join(d, "seacarve", seacarve.BATHY_DIR, "*.tif")), "and kept")
 
 
+class WaterPolygonTest(unittest.TestCase):
+    def test_scanline_matches_ring_crossings_at_pixel_centres(self):
+        from polygon import contains_points
+        from types import SimpleNamespace
+        ox, oy = 8388608, 8388608
+        def ring(points):
+            x, y = np.asarray(points, np.float64).T
+            lat, lon = seacarve._lonlat(x + ox, y + oy)
+            return np.column_stack((lon, lat))
+        parts = [[ring([(-5, -5), (-5, 24.5), (24.5, 24.5), (24.5, -5)]),
+                  ring([(1.5, 1.5), (20.5, 20.5), (1.5, 20.5), (1.5, 1.5)])],
+                 [ring([(5.5, 5.5), (5.5, 28.5), (29.5, 28.5), (5.5, 5.5)])]]
+        actual = np.zeros((32, 32), bool).T
+        actual[-1, -1] = True
+        expected = actual.copy()
+        y, x = np.indices(actual.shape)
+        centres = np.column_stack((x.ravel(), y.ravel())) + 0.5
+        for part in parts:
+            inside = np.zeros_like(expected)
+            for ll in part:
+                mx, my = seacarve._merc(ll[:, 1], ll[:, 0])
+                projected = np.column_stack((mx - ox, my - oy))
+                inside ^= contains_points(projected, centres).reshape(actual.shape)
+            expected |= inside
+        seacarve.SeaCarver._rasterise(SimpleNamespace(parts=lambda i: parts), 0, actual, ox, oy)
+        np.testing.assert_array_equal(actual, expected)
+
+    def test_tagged_bay_can_also_be_a_lake(self):
+        f = Water([(kind, []) for kind in ("ocean", "lake", "lake", "river", "river", "lake")])
+        f.attrs["tags"] = ["", '{"water" : "bay"}', "", "", "", ""]
+        f.attrs["name"] = ["", "", "FOUNTAIN", "", "", ""]
+        f.attrs["is_intermittent"] = [0, 0, 0, 0, 1, 0]
+        f.kind[-1] = 2
+        sea, rivers, lakes = seacarve._water_rows(f, True)
+        self.assertEqual((sea.tolist(), rivers.tolist(), lakes.tolist()), ([0, 1], [3], [1]))
+
+    def test_shore_probes_match_bounded_erosion_and_exclude_wet(self):
+        m = np.zeros((36, 69), bool)
+        m[1:23, 54:67] = True
+        wet = m.copy()
+        wet[8:19, 46:50] = True
+        inner, outer = seacarve.SHORE_RING_PX
+        dist = seacarve.shore_steps(~m, outer + 1)
+        y, x = np.nonzero((dist >= inner) & (dist <= outer) & ~wet)
+        idx = np.linspace(0, len(x) - 1, 37).astype(np.int64)
+        expected = seacarve._lonlat(571 + x[idx] + 0.5, 482 + y[idx] + 0.5)
+        actual = seacarve._polygon_native().sea_sample_points(
+            m, "shore", (37, 100, inner, outer), (571, 482, 256 << seacarve.PX_ZOOM), wet)
+        np.testing.assert_array_equal(actual, expected)
+
+
 class LakeTest(unittest.TestCase):
     def setUp(self):
         self.sc = seacarve.SeaCarver(LakeMapData(), None, dem=LakeDem())
