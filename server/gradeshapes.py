@@ -626,6 +626,19 @@ def one_part(members):
     return [m for n, m in enumerate(members) if n not in drop] if drop else members
 
 
+def _structure_apart(mi, mj):
+    """Whether one member is a structure at a mapped level or by a bridge/tunnel tag (a deck, a rail deck, a tunnel, or
+    a member at a level) and the other is a ground member, the two at different levels (their order keys differ): a
+    shared map connector both lines pass through is a crossing over or under, not a junction (LA Pregerson's flyover
+    ramp and the ground spur under it share an Overture connector). Both ground or two members at one level keep their
+    join, and so does a connector where either line ends (a ramp off a deck, a tunnel's portal onto a street)."""
+    a = (LEVEL_BAND[mi.kind], float(mi.level))
+    b = (LEVEL_BAND[mj.kind], float(mj.level))
+    sa = a[0] != 0 or a[1] != 0.0
+    sb = b[0] != 0 or b[1] != 0.0
+    return sa != sb and a != b
+
+
 _NODES_APART = set()       # (each map node of two members whose lines do not meet by it, logged once a process)
 
 
@@ -672,7 +685,9 @@ def _node_s(net, i, x, y):
 def _joins(net, i, j, ends):
     """[(s on i, s on j)]: where the map's node graph joins members i and j, at any levels:
     - at each map node both hold (Member.nodes), where their lines meet by it (_meet, within NODE_M of where each
-      places it: Member.node_xy, placed from the map's connector fractions, metres apart on two short ways);
+      places it: Member.node_xy, placed from the map's connector fractions, metres apart on two short ways), unless
+      both lines pass through the node, one a structure at a level and the other on the ground at another level: an
+      overpass crossing, not a junction (_structure_apart, #877);
     - two parts of one way (its ground, deck and tunnel pieces, its lane sections) end to end: one road going on;
     - a member whose nodes are not known (no node_xy) where an end's point lies on the other's (_coincide).
     Nothing else: two lines lying near each other are not joined. A node of both whose lines do not meet by it is no
@@ -686,6 +701,9 @@ def _joins(net, i, j, ends):
         for c, x, y in mi.node_xy:
             for xj, yj in on_j.get(c, ()):
                 si0, sj0 = _node_s(net, i, x, y), _node_s(net, j, xj, yj)
+                if (_structure_apart(mi, mj) and min(si0, float(net.L[i]) - si0) > JOIN_M
+                        and min(sj0, float(net.L[j]) - sj0) > JOIN_M):
+                    continue
                 # (where an end of either lies on the other by the node, there: Perth's two short ways place their
                 # node 3.3 m apart, the nearest approach of their lines beside the end where they meet)
                 by_end = [(max(abs(a - si0), abs(b - sj0)), a, b) for a, b in
