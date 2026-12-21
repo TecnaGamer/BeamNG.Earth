@@ -4850,6 +4850,8 @@ def _measured_widths(feats, specs, widths):
         minimum = 3.0 if sp.cls in {"residential", "living_street", "unclassified", "tertiary"} else 0.6 * dflt
         if m is not None and minimum <= m[0] <= MEASURE_MAX * dflt:
             if sp.street is None:
+                import indiaroads
+                m = indiaroads.measured_width(feats, j, sp, m)    # (India: a footpath-less gali paved wall to wall)
                 out[j] = sp._replace(width=m[0], walk=m[1])
             elif m[0] <= sp.width + 5.:
                 out[j] = europewalks.finish_width(sp, m[0], measured_walk=m[1])
@@ -4965,7 +4967,11 @@ def _wall_capped(feats, specs, widths):
             continue
         dflt = carriageway(sp.cls, sp.kind, True, None, sp.oneway, sp.lanes, link=sp.link)
         floor = 3.0 if sp.cls not in {"primary", "secondary"} else 0.6 * dflt
-        if not sp.oneway and (row is None or row - 2.0 * roadwidth.CLEAR_SLACK_M >= CAP_TWO_WAY_M):
+        import indiaroads
+        in_floor = indiaroads.cap_floor(feats, j, sp)      # (India: a footpath-less gali may be one lane)
+        if in_floor is not None:
+            floor = in_floor
+        elif not sp.oneway and (row is None or row - 2.0 * roadwidth.CLEAR_SLACK_M >= CAP_TWO_WAY_M):
             # (the walls near its line on one side only, the street itself wider: its line off the houses' street, a
             # two-way road keeps two lanes, the houses over it cut)
             floor = max(floor, CAP_TWO_WAY_M)
