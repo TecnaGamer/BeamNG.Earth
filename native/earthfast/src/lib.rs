@@ -28,6 +28,7 @@ mod roadsysbind;
 mod roadareas;
 mod unalign;
 mod island_kerb;
+mod deckstacks;
 mod deckreach;
 mod demsample;
 mod demtiles;
@@ -6808,6 +6809,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_gather_rows, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_end_on, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad, m)?)?;
+    deckstacks::register(m)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad_rim, m)?)?;
     m.add_function(wrap_pyfunction!(islands::road_cycles, m)?)?;
     m.add_function(wrap_pyfunction!(ribbons::ribbon_edges, m)?)?;

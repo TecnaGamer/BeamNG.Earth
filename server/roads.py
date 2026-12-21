@@ -5557,73 +5557,27 @@ def _no_merge():
 STACK_STEP_M = 16.0     # m between the points where an upper deck must clear the one under it (_deck_stacks)
 
 
+@functools.cache
+def _deck_stack_kernel():
+    fast.require(703, "deck stack and neighbour search")
+    if getattr(fast._ef, "DECK_STACKS_ABI", None) != 1:
+        raise fast.NativeMissing(f"deck stacks need DECK_STACKS_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _deck_stacks(lines, levels, widths, step=STACK_STEP_M):
     """(upper part, arc on it, lower part, arc on that) every `step` m where a part of a higher level runs over one
     of a lower level, their surfaces overlapping in plan: the Queensboro Bridge's upper and lower roadways lay at
     one height, one road through the other (the user's report, 2026-10-17); _deck_crossings only finds crossings.
     Pure."""
-    out = []
-    n = len(lines)
-    if levels is None or n < 2:
-        return out
-    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
-    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))] for p in pts]
-    lo_b = [p.min(0) for p in pts]
-    hi_b = [p.max(0) for p in pts]
-    for i in range(n):
-        for j in range(n):
-            if levels[i] <= levels[j] or len(pts[i]) < 2 or len(pts[j]) < 2:
-                continue
-            reach = (float(widths[i]) + float(widths[j])) / 2
-            if (hi_b[i] + reach < lo_b[j]).any() or (hi_b[j] + reach < lo_b[i]).any():
-                continue
-            # over it means over at least half the narrower deck: two carriageways side by side that the map gives
-            # different layers touch edge to edge (the Vincent Thomas Bridge's, 8.5 m apart, 11.8 m wide: the upper
-            # was lifted 10 m over its twin, 2026-10-27)
-            reach -= 0.5 * min(float(widths[i]), float(widths[j]))
-            s = np.arange(0.0, arcs[i][-1], step)
-            q = np.c_[dnp.interp(s, arcs[i], pts[i][:, 0]), dnp.interp(s, arcs[i], pts[i][:, 1])]
-            P, ab = pts[j][:-1], np.diff(pts[j], axis=0)
-            L2 = np.maximum((ab * ab).sum(1), 1e-12)
-            t = np.clip(((q[:, None, :] - P[None]) * ab[None]).sum(2) / L2[None], 0.0, 1.0)
-            near = P[None] + t[..., None] * ab[None]
-            d = dnp.hypot(*(q[:, None, :] - near).transpose(2, 0, 1))
-            m = np.argmin(d, axis=1)
-            dd = d[np.arange(len(q)), m]
-            # (two parts joined at an end: a ramp leaving the mainline overlaps it from the fork on. A requirement there
-            # falls back to the shared end at DECK_GRADE and lifted the upper part's end alone: a ramp of a higher
-            # level started 2.2 m over the fork, a ledge across the lanes, I-83 in Baltimore 2026-10-21. None within
-            # the distance it takes to fall away.)
-            shared = [ei for ei in (0, -1) for ej in (0, -1) if dnp.hypot(*(pts[i][ei] - pts[j][ej])) < 0.5]
-            for a in np.flatnonzero(dd < reach):
-                k = m[a]
-                sl = arcs[j][k] + t[a, k] * (arcs[j][k + 1] - arcs[j][k])
-                if any((s[a] if ei == 0 else arcs[i][-1] - s[a]) * DECK_GRADE < DECK_ROAD_CLEAR for ei in shared):
-                    continue
-                out.append((i, float(s[a]), j, float(sl)))
-    return out
+    return _deck_stack_kernel().deck_stacks(lines, levels, widths, step, DECK_GRADE, DECK_ROAD_CLEAR)
 
 
 def _deck_beside(lines, widths, step=STACK_STEP_M):
     """(i, j), i < j: deck parts whose surfaces come within MERGE_TOUCH_M of each other in plan (side by side or one
     over the other: solved together): 2 or more of part i's points every `step` m along it within half their widths
     + MERGE_TOUCH_M of part j's line. earthfast.deck_beside (Rust) on the samples. Pure."""
-    import fast
-    fast.require(89, "deck_beside")
-    pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
-    qs = []
-    for p in pts:
-        if len(p) < 2:
-            qs.append(np.zeros((0, 2)))
-            continue
-        si = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))]
-        t = np.arange(0.0, si[-1] + 1e-9, step)
-        qs.append(np.c_[dnp.interp(t, si, p[:, 0]), dnp.interp(t, si, p[:, 1])])
-    off = lambda arrs: np.r_[0, np.cumsum([len(a) for a in arrs])].astype(np.int64)      # noqa: E731
-    pairs = fast._ef.deck_beside(np.ascontiguousarray(np.concatenate(qs) if qs else np.zeros((0, 2))), off(qs),
-                                 np.ascontiguousarray(np.concatenate(pts) if pts else np.zeros((0, 2))), off(pts),
-                                 np.asarray(widths, np.float64), float(MERGE_TOUCH_M))
-    return [(int(a), int(b)) for a, b in pairs]
+    return _deck_stack_kernel().deck_neighbors(lines, widths, step, MERGE_TOUCH_M)
 
 
 def water_clear(w):
