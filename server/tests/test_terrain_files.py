@@ -69,6 +69,71 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(p.exists() for p in files))
         self.assertTrue(all(p.exists() for p in current))
 
+    def test_invalid_ticket_batch_cannot_release_a_prefix(self):
+        c = self.game()
+        b = self.s.block_files
+        c.lease.terrain_pinned = True
+        token = c.lease.token
+        ticket = b.hold(token, ["height.png"])
+        self.assertEqual(b.retire(["height.png"]), [])
+        self.s.remove_revision_files = mock.Mock()
+        for invalid in [True, False, 0, -1, 1.0000000000000002, 2**53, 2**1024,
+                        float("inf"), float("nan"), "1", [], {}, None]:
+            with self.subTest(invalid=invalid):
+                c.dispatch(dict(type="terrain_release", tickets=[ticket, invalid]))
+                self.assertTrue(c.lease.terrain_pinned)
+                self.s.remove_revision_files.assert_not_called()
+        c.dispatch(dict(type="terrain_release", tickets=[float(ticket), ticket, 2**53 - 1]))
+        self.s.remove_revision_files.assert_called_once_with(["height.png"])
+        self.assertFalse(c.lease.terrain_pinned)
+
+    def test_complete_snapshot_only_on_matching_first_hello(self):
+        c = self.game()
+        lease, c.lease = c.lease, None
+        lease.terrain_pinned = True
+        self.s.sea = None
+        self.s.block_files.hold(lease.token, ["mask.png"])
+        self.assertEqual(self.s.block_files.retire(["mask.png"]), [])
+        self.s.remove_revision_files = mock.Mock()
+
+        def attach(conn, msg):
+            conn.lease = lease
+            return lease.token
+
+        self.s.attach_stream = attach
+        # Stop immediately after negotiation, before rendering the rest of hello.
+        self.s.check_user_dir = mock.Mock(side_effect=StopIteration)
+        for token, held in [("other", []), (lease.token, [1, True]), (lease.token, {"partial": 1})]:
+            c.lease = None
+            with self.assertRaises(StopIteration):
+                c.dispatch(dict(type="hello", terrainFiles=1, leaseId=token, terrainHeld=held))
+            self.assertTrue(lease.terrain_pinned)
+        with self.assertRaises(StopIteration):
+            c.dispatch(dict(type="hello", terrainFiles=1, leaseId=lease.token, terrainHeld=[]))
+        self.s.remove_revision_files.assert_not_called()
+        c.lease = None
+        with self.assertRaises(StopIteration):
+            c.dispatch(dict(type="hello", terrainFiles=1.0, leaseId=lease.token, terrainHeld={}))
+        self.s.remove_revision_files.assert_called_once_with(["mask.png"])
+        self.assertFalse(lease.terrain_pinned)
+
+    def test_only_current_connection_can_signal_unload(self):
+        c = self.game()
+        self.s.remove_revision_files = mock.Mock()
+        c.lease.terrain_pinned = True
+        self.s.block_files.hold(c.lease.token, ["current.ter"])
+        self.assertEqual(self.s.block_files.retire(["current.ter"]), [])
+        c.lease.connection = None
+        c.dispatch(dict(type="terrain_release", unloaded=True))
+        c.lease.connection = c
+        c.dispatch(dict(type="terrain_release", unloaded=1))
+        self.assertTrue(c.lease.terrain_pinned)
+        self.s.remove_revision_files.assert_not_called()
+        c.dispatch(dict(type="terrain_release", unloaded=True))
+        self.s.remove_revision_files.assert_called_once_with(["current.ter"])
+        self.assertTrue(c.terrain_unloaded)
+        self.assertFalse(c.lease.terrain_pinned)
+
     def test_older_game_keeps_same_centre_repaints_until_it_commits_elsewhere(self):
         c = self.game()
         c.terrain_files, c.swap_token, c.pending_block = False, None, SimpleNamespace(cx=128, cy=0)
