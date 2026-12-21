@@ -458,6 +458,24 @@ class PrefillTest(unittest.TestCase):
         r = self.run_prefill(lua_text=self.WET_LUA, active_px=self.PX, on_wet_ready=lambda px, ls: got.append((px, ls)))
         return r, got
 
+    def test_write_failure_reports_only_verified_layers_once(self):
+        self.wet_setup()
+        events = []
+        with mock.patch.object(tp, "write", side_effect=OSError("full")), \
+                mock.patch.object(tp.log, "warning", side_effect=lambda *a, **kw: events.append("warning")):
+            report = self.run_prefill(lua_text=self.WET_LUA, active_px=self.PX,
+                                      on_wet_ready=lambda px, layers: events.append((px, layers)))
+        self.assertEqual(events, ["warning", (self.PX, [])])
+        self.assertEqual(report["written"], [])
+
+    def test_callback_failure_does_not_repeat_notification(self):
+        self.wet_setup()
+        callback = mock.Mock(side_effect=ValueError("callback"))
+        with self.assertLogs(tp.log, level="WARNING"):
+            report = self.run_prefill(lua_text=self.WET_LUA, active_px=self.PX, on_wet_ready=callback)
+        callback.assert_called_once_with(self.PX, ["bngEarthGroundAsphalt"])
+        self.assertTrue(report["written"])
+
     def test_wet_ready_only_verified(self):
         """A size is reported with the paved layers whose wet packs are on disk: written or fresh (Codex round 2)."""
         self.wet_setup()
