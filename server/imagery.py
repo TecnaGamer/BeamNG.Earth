@@ -382,24 +382,16 @@ def mercator_px(lat, lon, z):
     return x, y
 
 
+def _tile_masks():
+    fast.require(703, "imagery tile inspection")
+    if getattr(fast._ef, "IMAGERY_MASK_ABI", None) != 1:
+        raise fast.NativeMissing(f"imagery tile inspection needs IMAGERY_MASK_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def is_uniform(a):
-    """True for a one-colour (blank) tile: every channel varies by at most BLANK_RANGE. A sparse sample first: its
-    range is at most the tile's, so a photo is told apart without reducing every pixel (~9 s of a teleport's
-    fetch threads in Fells Point, 2026-10-16); only a sample that looks blank checks them all. One colour that is
-    EOX's open sea (SEA_RGB) is data, not a blank: taken for missing, the next layer was fetched for the same water
-    (Bergen: 374 of EOX 2023's tiles were its sea, and EOX 2016 drew them in the same blue; EOX 2023 left the chain
-    2026-11-23)."""
-    if a.ndim == 3 and a.shape[0] >= 32 and a.shape[1] >= 32:
-        sm = a[::16, ::16]
-        if int((sm.max(axis=(0, 1)).astype(int) - sm.min(axis=(0, 1))).max()) > BLANK_RANGE:
-            return False
-    if int((a.max(axis=(0, 1)).astype(int) - a.min(axis=(0, 1))).max()) > BLANK_RANGE:
-        return False
-    if a.ndim == 3 and a.shape[-1] >= 3:
-        c = a.reshape(-1, a.shape[-1])[0, :3].astype(int)
-        if int(np.abs(c - np.array(SEA_RGB)).max()) <= SEA_TOL:
-            return False
-    return True
+    """A decoded uint8 tile is blank if all channel ranges fit BLANK_RANGE, except for EOX open sea."""
+    return _tile_masks().imagery_uniform(np.ascontiguousarray(a), BLANK_RANGE, SEA_RGB, SEA_TOL)
 
 
 MATCH_SIGMA_M = 40.0     # m: match_colours keeps the detail below this scale, the colours above it (20: haloes)
@@ -509,50 +501,12 @@ def mercator_bbox(z, x, y):
     return x0, y1 - size, x0 + size, y1
 
 
-def _box_any(a, k):
-    """For each element of the bool image a: is it inside some k x k window of a that is all True? Pure."""
-    h, w = a.shape
-    if h < k or w < k:
-        return np.zeros_like(a)
-    s = np.zeros((h + 1, w + 1), np.int32)
-    s[1:, 1:] = a.cumsum(0).cumsum(1)
-    full = (s[k:, k:] - s[:-k, k:] - s[k:, :-k] + s[:-k, :-k]) == k * k      # window starts, (h-k+1, w-k+1)
-    f = np.zeros((h, w), bool)
-    f[:h - k + 1, :w - k + 1] = full
-    # a texel (i, j) is covered when a full window starts within [i-k+1, i] x [j-k+1, j]: the starts grown down-right
-    g = np.zeros((h + 1, w + 1), np.int32)
-    g[1:, 1:] = f.cumsum(0).cumsum(1)
-    i0, i1 = np.clip(np.arange(h) - k + 1, 0, h), np.arange(h) + 1
-    j0, j1 = np.clip(np.arange(w) - k + 1, 0, w), np.arange(w) + 1
-    return (g[np.ix_(i1, j1)] - g[np.ix_(i0, j1)] - g[np.ix_(i1, j0)] + g[np.ix_(i0, j0)]) > 0
-
-
-def _dilate(m, e):
-    """m grown by e texels each way (a (2e+1)-square window). Pure."""
-    h, w = m.shape
-    s = np.zeros((h + 1, w + 1), np.int32)
-    s[1:, 1:] = m.cumsum(0).cumsum(1)
-    i0, i1 = np.clip(np.arange(h) - e, 0, h), np.clip(np.arange(h) + e + 1, 0, h)
-    j0, j1 = np.clip(np.arange(w) - e, 0, w), np.clip(np.arange(w) + e + 1, 0, w)
-    return (s[np.ix_(i1, j1)] - s[np.ix_(i0, j1)] - s[np.ix_(i1, j0)] + s[np.ix_(i0, j0)]) > 0
-
-
 def nodata_mask(rgb):
     """The texels of a source tile outside its data: in a NODATA_BLOCK square all black (NODATA_MAX), and NODATA_EDGE
     round it; None when there are none. A regional photo stops mid-tile with black past its edge (New Jersey's over
     Manhattan drew black streets and blocks: GitHub #251); a whole tile mostly black was caught (NODATA_SHARE, export
     sources), a black part of one was not. A deep shadow is rarely a whole square of pure black. Pure."""
-    dark = np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2]) <= NODATA_MAX    # (max(axis=2): 20x slower)
-    if dark.sum() < NODATA_BLOCK * NODATA_BLOCK:
-        return None
-    h, w = dark.shape
-    q = NODATA_BLOCK // 2           # an all-black square of NODATA_BLOCK holds an all-black aligned one of half its size
-    if h % q == 0 and w % q == 0 and not dark.reshape(h // q, q, w // q, q).all(axis=(1, 3)).any():
-        return None
-    m = _box_any(dark, NODATA_BLOCK)
-    if not m.any():
-        return None
-    return _dilate(m, NODATA_EDGE) if NODATA_EDGE else m
+    return _tile_masks().imagery_holes(np.ascontiguousarray(rgb), NODATA_MAX, NODATA_BLOCK, NODATA_EDGE)
 
 
 @dataclass(frozen=True)
