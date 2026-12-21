@@ -133,6 +133,21 @@ class PickTest(unittest.TestCase):
                    for k in range(-4, 5)]
             self.assertEqual(got, want)
 
+    def test_nearby_border_prefers_local_town_but_all_across_still_resolve(self):
+        east = town("East", 0.0, 0.8, klass="city")
+        west = town("West", 0.0, -1.2, klass="hamlet")
+        border = np.array([[[LON + 0.004, LAT - 0.1], [LON + 0.004, LAT + 0.1]]])
+        areas = table([MD, US])
+        both = table([east, west])
+        self.assertEqual(pn.pick(both, areas, LAT, LON)["place"], "East")
+        self.assertEqual(pn.pick(both, areas, LAT, LON, border)["place"], "West")
+        self.assertEqual(pn.pick(table([east]), areas, LAT, LON, border)["place"], "East")
+
+    def test_region_alone_identifies_the_country_outside_its_box(self):
+        far = town("Far", 45.0, pop=1000.0)
+        areas = [area("Nation", "country", "US", box=(0.0, 0.0, 1.0, 1.0)), MD]
+        self.assertEqual(self.pick([far], areas), {"place": "", "region": "Maryland", "country": "Nation"})
+
     def test_reach(self):
         r = pn.reach_km([585708.0, np.nan, 0.0, 2e8], ["city", "hamlet", "village", "megacity"])
         self.assertAlmostEqual(r[0], 2 * 0.68 * 585.708 ** 0.4, places=6)       # Baltimore: ~17 km
@@ -145,6 +160,23 @@ class PickTest(unittest.TestCase):
         got = pn.pick(table(towns), table([area("Fiji", "country", "FJ", box=(-180.0, -21.0, 180.0, -12.0))]),
                       LAT, -179.99)
         self.assertEqual(got["place"], "East")
+
+
+class LabelSelectionTest(unittest.TestCase):
+    def test_class_before_population_and_first_rounded_location_only(self):
+        names = pn.PlaceNames("", None, release="synthetic")
+        rows = table([town("Busy", 1.0, klass="town", pop=85000.0),
+                      town("Busy", 1.001, klass="town", pop=80000.0),
+                      town("Old", 2.0, klass="city", pop=60000.0, en="Old City"),
+                      town("Park", 0.1, subtype="neighborhood", pop=90000.0)])
+        names.cell = lambda key, kind: (rows, {}, None)
+        labels = names.labels(LAT, LON, 5000, fetch=True)
+        self.assertEqual([(r[0], r[4]) for r in labels], [("Old City", 60000.0), ("Busy", 85000.0)])
+        self.assertEqual(names.labels(LAT, LON, 5000, limit=1, fetch=True), labels[:1])
+
+    def test_distance_wraps_on_both_sides_of_the_date_line(self):
+        d = pn._dist_km(0.0, 179.99, [0.0, 0.0], [-179.99, 179.97])
+        np.testing.assert_allclose(d, [2.2264, 2.2264], atol=1e-10, rtol=0.0)
 
 
 class CellsTest(unittest.TestCase):
