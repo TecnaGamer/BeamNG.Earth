@@ -1962,50 +1962,24 @@ GFX_ARG = {"dx11": "dx11", "dx12": "d3d12", "vk": "vk"}
 
 STEER_VARS = ("DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "MESA_VK_DEVICE_SELECT",
               "VK_DRIVER_FILES", "VK_ICD_FILENAMES")     # one set: the player (or their launch options) steer
-GPU_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel"}
+_DRM_DIRECTORY = "/sys/class/drm"
+
+
+def _launch_gpu():
+    """Load the native module only when planning graphics on Linux."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, "hybrid graphics selection")
+    if getattr(fast._ef, "LAUNCH_GPU_ABI", None) != 1:
+        raise fast.NativeMissing(f"hybrid graphics need LAUNCH_GPU_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def gpu_scan():
-    """Every PCI display controller, in DRM card order: (vendor, boot, vram, driver) — vendor from the PCI ID
-    ("nvidia"/"amd"/"intel"/"other"), boot: the firmware starts it (the GPU apps get by default), vram: the bytes
-    the driver reports (0: it does not say; NVIDIA's proprietary one never does), driver: the bound kernel
-    module's name ("" none)."""
-    import glob
-    out = []
-    for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
-        d = os.path.join(card, "device")
-        try:
-            with open(os.path.join(d, "class")) as f:
-                if not f.read().strip().startswith("0x03"):    # a display controller (VGA, or NVIDIA's 3D one)
-                    continue
-            with open(os.path.join(d, "vendor")) as f:
-                vendor = GPU_VENDORS.get(f.read().strip().lower(), "other")
-        except OSError:
-            continue                    # a non-PCI card (simpledrm, a VM's): nothing to read
-        boot, vram, driver = False, 0, ""
-        try:
-            with open(os.path.join(d, "boot_vga")) as f:
-                boot = f.read().strip() == "1"
-        except OSError:
-            pass
-        for n in ("mem_info_vram_size", "mem_info_vram_total"):        # amdgpu's name, then nouveau's
-            try:
-                with open(os.path.join(d, n)) as f:
-                    vram = int(f.read())
-                    break
-            except (OSError, ValueError):
-                pass
-        try:
-            driver = os.path.basename(os.path.realpath(os.path.join(d, "driver")))
-        except OSError:
-            pass
-        out.append((vendor, boot, vram, driver))
-    return out
-
-
-def _gb(n):
-    """VRAM bytes as text (0: "unknown")."""
-    return f"{n / (1 << 30):.1f} GB" if n else "unknown"
+    """PCI display controllers in DRM card order as (vendor, boot, VRAM bytes, driver)."""
+    return _launch_gpu().launch_gpu_scan(_DRM_DIRECTORY)
 
 
 def gpu_plan(mode, environ=None, scan=None):
@@ -2021,31 +1995,7 @@ def gpu_plan(mode, environ=None, scan=None):
     the default one) through its device-select layer, which the server's wgpu compute sees too. Which of two Mesa
     GPUs is the discrete one comes from the VRAM they report; without that (and without the NVIDIA driver) auto
     gives up and discrete guesses DRI_PRIME=1."""
-    environ = os.environ if environ is None else environ
-    for k in STEER_VARS:
-        if environ.get(k):
-            return None, f"{k} is set already: the player steers, nothing done"
-    if mode == "off":
-        return None, ""
-    gpus = scan if scan is not None else gpu_scan()
-    if len(gpus) < 2:
-        return None, ("one GPU: nothing to steer" if gpus else "no GPU seen: nothing to steer")
-    boot = next((g for g in gpus if g[1]), gpus[0])
-    nv = [g for g in gpus if g[0] == "nvidia" and g[3] == "nvidia"]
-    if nv:
-        if boot not in nv or mode == "discrete":
-            return ({"__NV_PRIME_RENDER_OFFLOAD": "1", "__GLX_VENDOR_LIBRARY_NAME": "nvidia"},
-                    "NVIDIA PRIME render offload: the game renders on the NVIDIA GPU" +
-                    (" (--gpu discrete; the default GPU is the NVIDIA one already)" if boot in nv else ""))
-        return None, "the default GPU is the NVIDIA one already: nothing to steer"
-    big = max(gpus, key=lambda g: g[2])
-    if big[2] <= boot[2]:
-        if mode == "discrete" and not big[2] and not boot[2]:
-            return {"DRI_PRIME": "1"}, "DRI_PRIME=1 (--gpu discrete; the drivers do not say which GPU has more VRAM)"
-        return None, ("the default GPU has the most VRAM: nothing to steer" if big[2] else
-                      "cannot tell which GPU has more VRAM: nothing steered (set DRI_PRIME=1, or --gpu discrete)")
-    return {"DRI_PRIME": "1"}, (f"DRI_PRIME=1: the game renders on the {big[0]} GPU ({_gb(big[2])}; the default "
-                                f"{boot[0]} one has {_gb(boot[2])})")
+    return _launch_gpu().launch_gpu_plan(mode, os.environ if environ is None else environ, STEER_VARS, scan, gpu_scan)
 
 
 def _vdf(text):
