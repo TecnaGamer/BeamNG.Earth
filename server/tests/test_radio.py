@@ -100,6 +100,34 @@ class DirectoryTests(unittest.TestCase):
         self.assertIsNone(self.dir.raw(radio.Request("rb", p[0].url, 100), lambda: None))
         self.assertFalse(list(self.dir.root.rglob("*.raw")))
 
+    def test_wrapping_and_mirror_cache_keys(self):
+        self.assertEqual(radio.snap(-0.5, 179.5, 1), (0, -180))
+        first = list(radio.plan(-0.5, 179.5, ("wikidata",), "NZ", RB))
+        second = list(radio.plan(-0.5, 179.5, ("wikidata",), "NZ", "fr1.api.radio-browser.info"))
+        self.assertEqual(first[0].key, second[0].key)
+        self.assertIn("geo_lat=0&geo_long=-180", first[0].url)
+        self.assertIn("Point(179.5 -0.5)", parse_qs(urlsplit(first[1].url).query)["query"][0])
+
+    def test_fcc_selection_bounds_and_late_duplicates(self):
+        def tile(x):
+            return {"tile": f"fm_17_{x:02}", "bytes": 4 << 20, "sha256": "a" * 64}
+        rows = [tile(x) for x in range(36)]
+        raw = json.dumps(dict(format=2, built="2026-11-29", tiles=rows))
+        selected = list(radio.fcc_tiles(raw, 90, 0, False))
+        self.assertEqual(len(selected), 32)
+        self.assertEqual(selected, list(radio.fcc_tiles(
+            json.dumps(dict(format=2, built="2026-11-29", tiles=rows[::-1])), 90, 0, False)))
+        with self.assertRaisesRegex(ValueError, "invalid FCC shard metadata"):
+            next(radio.fcc_tiles(json.dumps(dict(format=2, built="2026-11-29", tiles=rows + [tile(35)])),
+                                 90, 0, False))
+
+    def test_radio_dates_and_strict_numbers(self):
+        self.assertEqual(radio.game_utc(dict(y=1970, mo=1, d=1, t=0.5, u=1), 99), -3600)
+        self.assertEqual(radio.game_utc(dict(y=1900, mo=2, d=29, t=0.5, u=0), 99), 99)
+        self.assertFalse(radio.point(True, 0))
+        self.assertEqual(radio.number(float("nan"), 4, 0, 10), 4)
+        self.assertEqual(radio.number(False, 4, 0, 10), 4)
+
     def test_build_cache_and_source_switches(self):
         off = threading.Event()
         sources = radio.OFFICIAL + radio.THIRD_PARTY

@@ -163,6 +163,7 @@ mod waytags;
 mod pmtiles;
 mod airtraffic;
 mod radio;
+mod radio_directory;
 mod underdeck;
 mod deckground;
 mod railseam;
@@ -8030,6 +8031,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (roadlayercache.decode) and gsrows::gradesep_styles (gradesep._layer_rows); the native train of 2026-11-28
     // carries 662 (rail tunnels, far swaps) and 663 (power plants) with it: 664 has every kernel of the three
     radio::register(m)?;
+    radio_directory::register(m)?;
     // 654 (the tunnel branch's kernels; 645-653 are taken by other branches): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
