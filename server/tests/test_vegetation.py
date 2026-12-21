@@ -311,6 +311,45 @@ class LatitudeTest(unittest.TestCase):
         self.assertAlmostEqual(veg._merc_k(-69.0), veg._merc_k(69.0), places=12)
 
 
+class RegionalKernelTest(unittest.TestCase):
+    def test_regional_queries_only_needed_climate_points_in_order(self):
+        import climate
+        from unittest.mock import Mock, patch
+        kernel = Mock(wraps=veg._regions_kernel())
+        lat = np.array([22., 42., 46.5, 60., 38.5, 0.])
+        lon = np.array([-120., -10., 30., 30., -98., 0.])
+        samples = [np.array([8, 15], np.int64), np.array([4, 7], np.int64)]
+        with patch.object(veg, "_regions_kernel", return_value=kernel), \
+                patch.object(climate, "koppen_many", side_effect=samples) as query:
+            groups = veg.regional(np.full(6, veg.G_DECIDUOUS), 9., lat, lon, 10, 0.1, riparian=True)
+        kernel.zones.assert_called_once()
+        self.assertEqual(query.call_count, 2)
+        np.testing.assert_array_equal(query.call_args_list[0].args, (lat[[1, 2]], lon[[1, 2]]))
+        np.testing.assert_array_equal(query.call_args_list[1].args, (lat[[0, 4]], lon[[0, 4]]))
+        self.assertEqual(groups[1], veg.G_MEDITERRANEAN)
+        self.assertEqual(groups[2], veg.G_POPLAR)
+
+    def test_mapped_leaves_and_palm_cutoff(self):
+        from unittest.mock import Mock
+        v = veg.Vegetation(None)
+        v.dem = Mock()
+        v.dem.sample.return_value = np.array([300., 301., np.nan])
+        group = np.array([veg.G_DECIDUOUS] * 4 + [veg.G_CONIFER], np.uint8)
+        lat = np.full(5, -36.)
+        lon = np.arange(170., 175.)
+        result = v._nz(group, lat, lon, 10, np.full(5, 0.99), np.ones(5), [False, True, False, False, True])
+        v.dem.sample.assert_called_once()
+        np.testing.assert_array_equal(v.dem.sample.call_args.args[1], lon[[0, 2, 3]])
+        np.testing.assert_array_equal(result, [veg.G_NZ_PALM, veg.G_NZ_EVERGREEN, veg.G_NZ_EVERGREEN,
+                                               veg.G_NZ_PALM, veg.G_NZ_PINE])
+        self.assertEqual(result.dtype, np.uint8)
+
+    def test_conifer_share_broadcasts_and_preserves_empty_shapes(self):
+        np.testing.assert_array_equal(veg._conifer_share(np.array([[24.], [25.]]), [-115., -100.]),
+                                      [[0.08, 0.08], [0.7, 0.2]])
+        self.assertEqual(veg._conifer_share(np.empty((2, 0)), 12.).shape, (2, 0))
+
+
 class RegionalTest(unittest.TestCase):
     def g(self, group, h, lat, lon, lcls, u=0.9):
         return int(veg.regional(np.array([group]), np.array([h]), np.array([lat]), np.array([lon]),

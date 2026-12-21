@@ -303,95 +303,78 @@ NZ_TOWN_DECIDUOUS = (0.10, 0.35)    # built-up land's European trees, north and 
 NZ_PALM_MAX_M = 300.0               # palms stand on ground under this
 
 
+@functools.cache
+def _regions_kernel():
+    fast.require(703, "vegetation regions")
+    if getattr(fast._ef, "VEG_REGIONS_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation regions need VEG_REGIONS_ABI 1: {fast.REBUILD}")
+    return fast._ef.VegRegions(
+        (MED_BOX, RIPARIAN_BOX, HOT_DESERT_BOX, NZ_BOX), MED_KOPPEN, HOT_DESERT_KOPPEN,
+        (ZONE_MED, ZONE_RIPARIAN, ZONE_HOT_DESERT),
+        (G_DECIDUOUS, G_CONIFER, G_SHRUB, G_DESERT_SHRUB, G_ROCK, G_DESERT_ROCK),
+        NZ_TREES, (G_NZ_SHRUB_NORTH, G_NZ_SHRUB_SOUTH), WC["built"], NZ_MIX_LAT, NZ_MIX,
+        NZ_NORTH_SOUTH, NZ_TOWN_DECIDUOUS, NZ_PALM_MAX_M)
+
+
+def _region_points(lat, lon):
+    a, b = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    if a.shape != b.shape:
+        a, b = np.broadcast_arrays(a, b)
+    return a.ravel(), b.ravel(), a.shape
+
+
+def _nz_columns(group, lat, lon, lcls, u, town_u, leaf, elevation=None):
+    group = np.ascontiguousarray(group, np.uint8)
+
+    def column(a, dtype=np.float64):
+        a = np.asarray(a, dtype)
+        return np.ascontiguousarray(a if a.shape == group.shape else np.broadcast_to(a, group.shape))
+
+    return _regions_kernel().nz_groups(group, column(lat), column(lon), column(lcls, np.uint8), column(u),
+                                       column(town_u), None if leaf is None else column(leaf, bool), elevation)
+
+
 def nz_groups(group, lat, lon, lcls, u, town_u, leaf=None):
     """The groups of New Zealand's items (inside NZ_BOX; elsewhere unchanged) from regional()'s: its trees by NZ_MIX
     at their latitude, built-up land's partly left European; its bushes the north's or the south's (a share falling
     southward). Desert bushes and rocks, which regional() gives dry-looking land north of 42, are New Zealand's scrub
     and stone. u, town_u: two hashed [0, 1) per item. leaf (None: no item): True where the map says the tree's leaf
     type, which is then kept (a conifer a pine, a broadleaf one of the broad-leaved trees). Pure."""
-    group = np.asarray(group, np.uint8)
-    n = len(group)
-    lat, lon = (np.broadcast_to(np.asarray(a, np.float64), (n,)) for a in (lat, lon))
-    out = group.copy()
-    nz = _in_box(lat, lon, NZ_BOX)
-    if not nz.any():
-        return out
-    alat = np.abs(lat)
-    mix = np.column_stack([dnp.interp(alat, NZ_MIX_LAT, [m[k] for m in NZ_MIX]) for k in range(len(NZ_TREES))])
-    tree = nz & ((group == G_DECIDUOUS) | (group == G_CONIFER))
-    town = tree & (np.asarray(lcls) == WC["built"]) \
-        & (np.asarray(town_u) < dnp.interp(alat, NZ_NORTH_SOUTH, NZ_TOWN_DECIDUOUS))
-    pick = np.minimum((np.asarray(u)[:, None] >= np.cumsum(mix, axis=1)).sum(1), len(NZ_TREES) - 1)
-    out[tree] = np.asarray(NZ_TREES, np.uint8)[pick[tree]]
-    out[town] = G_DECIDUOUS
-    if leaf is not None:
-        said = tree & np.asarray(leaf, bool)
-        broad = said & (group == G_DECIDUOUS) & ~town
-        share = mix[:, 0] / (mix[:, 0] + mix[:, 1])          # (of the two broad-leaved: NZ_TREES' first two)
-        out[broad] = np.where(np.asarray(u)[broad] < share[broad], G_NZ_BROADLEAF, G_NZ_EVERGREEN)
-        out[said & (group == G_CONIFER)] = G_NZ_PINE
-    shrub = nz & ((group == G_SHRUB) | (group == G_DESERT_SHRUB))
-    north = np.asarray(u) < dnp.interp(alat, NZ_NORTH_SOUTH, (1.0, 0.0))
-    out[shrub & north] = G_NZ_SHRUB_NORTH
-    out[shrub & ~north] = G_NZ_SHRUB_SOUTH
-    out[nz & (group == G_DESERT_ROCK)] = G_ROCK
-    return out
+    return _nz_columns(group, lat, lon, lcls, u, town_u, leaf)
 
 
 def _near_nz(lat, lon):
     """Whether any point is inside NZ_BOX: elsewhere nz_groups changes nothing, and its hashes are not made."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    return lat.size > 0 and bool(_in_box(lat, lon, NZ_BOX).any())
+    a, b, _ = _region_points(lat, lon)
+    return _regions_kernel().near_nz(a, b)
 
 
 def _in_box(lat, lon, box):
     return (lat >= box[0]) & (lat <= box[2]) & (lon >= box[1]) & (lon <= box[3])
 
 
+def _koppen(lat, lon):
+    import climate
+    return np.ascontiguousarray(climate.koppen_many(lat, lon), np.int64)
+
+
 def zones(lat, lon, riparian=None):
     """Per point: its regional zone for earthfast.regional_groups (ZONE_*; 0 none)."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    z = np.where(mediterranean(lat, lon), ZONE_MED, 0).astype(np.uint8)
-    if riparian is not None:
-        z[(z == 0) & np.asarray(riparian, bool) & _in_box(lat, lon, RIPARIAN_BOX)] = ZONE_RIPARIAN
-    box = _in_box(lat, lon, HOT_DESERT_BOX)
-    if box.any():
-        import climate
-        hot = np.zeros(len(lat), bool)
-        hot[box] = np.isin(climate.koppen_many(lat[box], lon[box]), HOT_DESERT_KOPPEN)
-        z[hot & (z == 0)] = ZONE_HOT_DESERT
-    return np.ascontiguousarray(z)
+    a, b, shape = _region_points(lat, lon)
+    river = None if riparian is None else np.broadcast_to(np.asarray(riparian, bool), shape).ravel()
+    return np.ascontiguousarray(_regions_kernel().zones(a, b, river, False, _koppen).reshape(shape))
 
 
 def mediterranean(lat, lon):
     """Per point: in the Mediterranean basin's Cs climates (MED_KOPPEN inside MED_BOX)."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    box = (lat >= MED_BOX[0]) & (lat <= MED_BOX[2]) & (lon >= MED_BOX[1]) & (lon <= MED_BOX[3])
-    out = np.zeros(lat.shape, bool)
-    if box.any():
-        import climate
-        out[box] = np.isin(climate.koppen_many(lat[box], lon[box]), MED_KOPPEN)
-    return np.ascontiguousarray(out)
-
-
-def _north_america(lat, lon):
-    lat, lon = np.asarray(lat), np.asarray(lon)
-    return (lat > 24.0) & (lon > -170.0) & (lon < -50.0)
+    a, b, shape = _region_points(lat, lon)
+    return np.ascontiguousarray((_regions_kernel().zones(a, b, None, True, _koppen) == ZONE_MED).reshape(shape))
 
 
 def _conifer_share(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in until a species map). Beyond North America
-    (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
-    Mediterranean, the boreal north."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    west = lon < -100.0
-    share = np.where(west, 0.7, 0.2)
-    share = np.where(np.abs(lat) > 45.0, np.maximum(share, 0.6), share)
-    alat = np.abs(lat)
-    other = np.where(alat < 23.5, 0.02, np.where(alat < 35.0, 0.08, np.where(alat <= 45.0, 0.2, share)))
-    mediterranean = (lat > 30.0) & (lat < 46.0) & (lon > -10.0) & (lon < 40.0)
-    other = np.where(mediterranean, 0.3, other)
-    return np.where(_north_america(lat, lon), share, other)
+    """The coarse regional conifer share before applying height and mapped leaf type."""
+    a, b, shape = _region_points(lat, lon)
+    return _regions_kernel().conifers(a, b).reshape(shape)
 
 
 def _plain(o):
@@ -1161,18 +1144,15 @@ class Vegetation:
     def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
         """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
         cannot answer: the cell is not kept (_short)."""
-        out = nz_groups(group, lat, lon, lcls, u, town_u, leaf)
-        palm = np.flatnonzero(out == G_NZ_PALM)
-        if len(palm) and self.dem is not None:
+        def heights(a, b):
             try:
-                z = np.asarray(self.dem.sample(np.asarray(lat)[palm], np.asarray(lon)[palm], ROCK_SLOPE_ZOOM),
-                               np.float64)
+                return np.ascontiguousarray(self.dem.sample(a, b, ROCK_SLOPE_ZOOM), np.float64)
             except Exception as e:          # (offline, no tile)
                 log.debug("vegetation: no height for palms: %s", e)
                 self._short()
-                return out
-            out[palm[z > NZ_PALM_MAX_M]] = G_NZ_EVERGREEN
-        return out
+                return None
+
+        return _nz_columns(group, lat, lon, lcls, u, town_u, leaf, heights if self.dem is not None else None)
 
     def _slope(self, px, py):
         """The ground's slope (rise over run) at Web Mercator points (px, py), from the DEM ROCK_SLOPE_D m either side
