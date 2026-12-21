@@ -98,6 +98,32 @@ cargo tree --locked --manifest-path native/earthfast/transport/Cargo.toml
 
 The standalone Linux tests exercised a TCP exchange and shutdown with a paused reader. The standalone dependency graph excludes Python, PyO3 and NumPy. An optimized Linux extension passed all 34 synthetic protocol checks with the native transport enabled and again with the default asyncio path. The unoptimized default path timed out in one horizon scenario. See the PR for the shutdown leak measurement and the remaining platform checks. In the existing server, `protocol.HostServer` still passes messages to Python handlers through the extension. Keep the default server selection until both the handler port and the release tests pass. Next, connect the Rust consumer to session state and protocol handlers and compare complete message streams and file contents.
 
+## Session and worker ports proposed for review
+
+| PR | Rust work | Remaining integration |
+| --- | --- | --- |
+| [#1818](https://github.com/TecnaGamer/BeamNG.Earth/pull/1818) | Terrain ticket ownership and reconnect validation | Dispatch, release callbacks and cleanup of files |
+| [#1819](https://github.com/TecnaGamer/BeamNG.Earth/pull/1819) | Client capabilities and world stream negotiation | Connection state, trackers and reply assembly |
+| [#1820](https://github.com/TecnaGamer/BeamNG.Earth/pull/1820) | Local privacy defaults and installation ID retention decision | Startup, consent UI and telemetry callers |
+| [#1821](https://github.com/TecnaGamer/BeamNG.Earth/pull/1821) | Background admission while urgent terrain work runs | Worker pools and job submission |
+| [#1822](https://github.com/TecnaGamer/BeamNG.Earth/pull/1822) | Route sampling, elevation tile ordering, nearby map cells and download progress | Provider calls, map objects and the download loop |
+| [#1823](https://github.com/TecnaGamer/BeamNG.Earth/pull/1823) | Ground clearance and curvature calculation | Elevation provider, worker scheduling and game messages |
+
+Local integration uses the branches together without waiting for reviews or merging them into dev. Each PR still targets dev. The combination through #1823 removes three top-level server Python modules (privacyregion, urgency and groundahead). It leaves 369 of the original 372, including routeahead as an import bridge. This is a source inventory, not a percentage of work complete. The published packages have not changed.
+
+On Linux x86-64 with GPU encoding off, an optimized extension combining these changes and the earlier terrain and transport work matched 264 recorded calls or batches. The 12 focused suites passed 244 tests, including 34 protocol checks with the Rust host enabled. An earlier combined build through #1819 passed 298 tests across 13 suites. These runs overlap. The regional policy comparison covered 3,126 decisions and the Windows lookup core was cross-checked with the MSVC target. Windows runtime testing remains open.
+
+Five alternating process pairs compared the tracked dev extension and the combined optimized build. These medians cover warmed, synthetic inputs. Each process includes the Python runtime and the rest of the loaded server. No live downloads, in-game driving or end-to-end startup timing was included.
+
+| Workload | Wall ms, dev → combined | Process CPU ms | Peak RSS KiB |
+| --- | ---: | ---: | ---: |
+| Plan 20 km of a route | 2.46 → 0.46 | 2.46 → 0.46 | 72,920 → 77,360 |
+| Plan 500 km of a route | 66.84 → 9.53 | 66.75 → 9.53 | 74,108 → 78,568 |
+| 3,000 clearance estimates | 215.23 → 104.59 | 215.20 → 104.60 | 72,800 → 76,972 |
+| 200,000 urgent scopes | 246.57 → 59.31 | 246.53 → 59.33 | 72,580 → 76,444 |
+
+The combined processes used more peak memory in these cases. Investigate load cost in a matched release build. In a separate native ownership test in #1818, live RSS with 24,000 deliveries of 64 repeated revisions fell from 38,252 to 9,396 KiB. That workload isolates repeated file paths and does not estimate typical server memory.
+
 ## Evidence for each PR
 
 - Capture a nonempty production call and an error or edge case on unmodified `dev`. Use `tools/portcheck/replay.py` where applicable. Prove that a changed result fails. Report synthetic fixtures separately from game sessions.
