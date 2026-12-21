@@ -1504,6 +1504,55 @@ class GolfSurfaceTest(unittest.TestCase):
         c, d = lat0 + r0 * 2e-5, lat0 + r1 * 2e-5
         return np.array([(a, c), (b, c), (b, d), (a, d), (a, c)])
 
+    def test_mixed_cells_use_one_affine_grid_and_keep_layer_order(self):
+        from unittest import mock
+        lat0, lon0, lat, lon = self.grid()
+        ring = self.ring(lon0, lat0, 5, 25, 5, 25)
+        calls = []
+
+        class Cell:
+            kind = np.array([3, 3, 2], np.uint8)
+
+            def __init__(self, labels):
+                self.attrs = {"class": np.array(labels), "subtype": np.array([" GOLF ", "", "golf"])}
+
+            def __len__(self):
+                return 3
+
+            def parts(self, i):
+                calls.append(self.attrs["class"][i])
+                return [[], [ring, ring]]
+
+        a = Cell(["BUN\u212aER", "green", "tee"])
+        b = Cell([" Tee ", "rough", "bunker"])
+        idx = np.full(lat.shape, sf.GRASS, np.uint8)
+        with mock.patch.object(sf, "grid_affine_coef", wraps=sf.grid_affine_coef) as coef:
+            painted = sf.paint_golf(idx, lat, lon, [None, a, b])
+        self.assertEqual(coef.call_count, 1)
+        self.assertEqual(calls, ["rough", " Tee ", "green", "BUN\u212aER"])
+        self.assertEqual(painted[15, 15], sf.GOLF_BUNKER)
+        self.assertTrue((idx == sf.GRASS).all())
+        self.assertIs(sf.paint_golf(idx, lat + 1., lon, [a, b]), idx)
+
+    def test_lot_exclusions_and_case_sensitive_plazas(self):
+        from types import SimpleNamespace
+        attrs = {"class": np.array(["parking", "parking", "plaza", "plaza", "substation", "farmland"]),
+                 "surface": np.array([" GRAVEL ", None, "", "", "", ""], object),
+                 "subtype": np.array(["", "", "pedestrian", "Pedestrian", "", ""])}
+        cell = SimpleNamespace(attrs=attrs)
+        for select, row in ((sf._parking, 1), (sf._plazas, 2), (sf._yards, 4), (sf._farmland, 5)):
+            mask = select(cell)
+            self.assertEqual(mask.dtype, np.bool_)
+            self.assertEqual(np.flatnonzero(mask).tolist(), [row])
+        del attrs["subtype"]
+        self.assertIsNone(sf._plazas(cell))
+
+    def test_earlier_polygon_extension_requests_rebuild(self):
+        from unittest import mock
+        with mock.patch.object(sf.fast._ef, "SURFACE_POLYGON_ABI", 0):
+            with self.assertRaisesRegex(RuntimeError, "Rebuild earthfast"):
+                sf._golf_rings([], sf.GOLF_GREEN_CLASSES)
+
     def test_layers_cover_in_order_and_skip_other_bunkers(self):
         lat0, lon0, lat, lon = self.grid()
         rings = [
