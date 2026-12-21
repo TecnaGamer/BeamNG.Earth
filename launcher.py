@@ -180,8 +180,10 @@ data_dir, app_settings, save_app_settings = apppaths.data_dir, apppaths.app_sett
 
 def _cache_kernel():
     # The supervisors use the cache before NumPy and the world server are loaded.
-    import modtextures
-    ef = modtextures.native()
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast as ef
     if "fast" in sys.modules:
         import fast
         fast.require(703, "launcher cache selection")
