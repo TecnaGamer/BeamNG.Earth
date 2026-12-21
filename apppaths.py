@@ -110,6 +110,18 @@ def saved_cache_dir(dd=None):
     return p if isinstance(p, str) and p else None
 
 
+def _probe_cache_dir(path):
+    # Keep reading app.json possible before the desktop launcher loads a kernel.
+    import modtextures
+    ef = modtextures.native()
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "cache folder validation")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "CACHE_PROBE_ABI", None) != 1:
+        raise RuntimeError("cache folder validation needs CACHE_PROBE_ABI 1: rebuild with python3 tools/build_native.py")
+    ef.app_cache_probe(path)
+
+
 def set_cache_dir(path, dd=None):
     """Keep path as the download cache's folder for the next starts ("" or "default": the default folder again).
     Returns (the folder or None for the default, error text or None). The folder is made and must be writable; files
@@ -122,11 +134,7 @@ def set_cache_dir(path, dd=None):
         return None, bad
     path = clean(path)
     try:
-        os.makedirs(path, exist_ok=True)
-        probe = os.path.join(path, ".bnge-write-test")
-        with open(probe, "w") as f:
-            f.write("ok")
-        os.remove(probe)
+        _probe_cache_dir(path)
     except OSError as e:
         return None, f"cannot use {path}: {e.strerror or e}"
     save_app_settings(dd, cacheDir=path)
