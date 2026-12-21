@@ -165,7 +165,10 @@ repo holds the current file):
 
 The snowpack key is currently absent. The six-hourly build workflow never edits `cdn.json`.
 
-BNWT is not in the switch file yet: it is on only when a player sets `BNGE_BNWT_URL`.
+The `bnwt` and `cip` keys (`{"enabled": true, "release": "2026-11-18.0"}`; `cip` may also name a `build`) turn the
+[BNWT archives](#prebaked-world-input-tiles-bnwt-bnwtformatrelease) and the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) on for
+a server reading that Overture release; a server reading another release (the `overture` key, `server/overturepick.py`)
+uses the sources until the key names a release built for it. `BNGE_BNWT_URL` and `BNE_V2_CIP` override them.
 
 Changing `cdn.json` reaches every player within about an hour, without a release. Treat an edit like a release.
 
@@ -378,7 +381,9 @@ decision blocks (see below).
   `bnwt` workflow: thousands of shards spread over many jobs, resumable.
 - **How often:** monthly (the 26th, after Overture's release), plus by hand.
 - **Size:** roughly 200 GB per world release (estimate). Not edge-cached, so every read is an R2 read.
-- **Status:** players use it only with `BNGE_BNWT_URL=https://tiles.tgforever.net`.
+- **Status:** on for players through the switch file's `bnwt` key (`{"enabled": true, "release": ...}`;
+  `server/cdn.py` `bnwt_base`) when `BNGE_BNWT_URL` is unset: read only by a server whose Overture release is the key's
+  `release`, else the sources as before. `BNGE_BNWT_URL` (a base URL, or `off`) overrides the switch.
 
 ### Compact per-cell inputs (CIP): `cip<FORMAT>/<release>/<build>/`
 
@@ -406,7 +411,10 @@ decision blocks (see below).
 - **How often:** monthly (after the BNWT build), plus by hand.
 - **Size:** roughly 250-330 GB per world release (estimate from samples; vector layers only, the rasters stay on
   their sources).
-- **Status:** not published yet; players use it only with `BNE_V2_CIP=on`.
+- **Status:** on for players through the switch file's `cip` key (`{"enabled": true, "release": ...}`, optional
+  `build`; `server/cdn.py` `cip_build`) when `BNE_V2_CIP` is unset: read only by a server whose Overture release is the
+  key's `release` and whose code made the build (`cip.code_inputs`), else the sources as before. `BNE_V2_CIP=on` reads
+  it whatever the switch says, `off` never.
 
 ### Snow pack: `snowpack/v1/<build>/`
 
@@ -612,6 +620,30 @@ can compute them once for popular places and publish them (`server/decisions.py`
 `native/earthfast/src/decisions.rs`). The client downloads a block instead of planning it, and plans it itself on any
 miss, version mismatch, bad signature or network error.
 
+**What they serve today (tq557 D3, iso-A).** Nothing that reaches a player. The archive is live in shipped builds:
+the public switch file (`cdn.json`) has `decisions.enabled` true (and `request` false), and it is meant to stay on.
+What this release changes is the client: `decisions.SCOPE` is `"none"`, so road plans are never taken from an archive
+and no facts item is used either (none is asked for; each question is counted `ineligible.none`); every plan and fact
+is made here. The "island" scope (a facts item only for a cell whose ring 1 is all join-free marker cells, no road
+row and no rail row: mostly coasts, lakes and remote valleys) stays in the code, reached by tests' override only; the
+builder's client check prints `island: n of m facts items`, the most such a scope could serve. The revisit keys
+(plans, cell facts) still carry a namespace (`revisit.namespace`): `("dec", DEC_EPOCH)` while the switch is on,
+`("decseen", DEC_EPOCH)` on a cache that has had it on (a `decisions/` folder) and is now off, `()` on one that never
+had it; earthd exports it to its workers as `BNGE_DEC_NS` (`off` for `()`, which keys the terrain blocks and place
+notes as unset, `blockcache._ENV_UNSET_AT`). `BNGE_DEC_STATS=1` logs the archive's counters at each process's exit.
+
+**One-time re-plan (tq557 iso-F).** Releases from v1.11.4-beta took archive answers and kept what they made from
+them under the ordinary keys, so one salt, `revisit.ISO_EPOCH` (folder / tag `iso<n>`), moves every store that may
+hold such a product, and this release ignores every entry written before it: the revisit keys (format markers end in
+`:iso<n>`), stale generations, terrain blocks and place notes, vegetation cells, RoadZ lidar files
+(`<dem>/iso<n>/...`), session gap decisions and partial EPT reads (`eptparts/<cell>/iso<n>/`: a cell measured whole
+removes only that folder, never a release before's partial reads), run-local plans (`plans/<run>/r10/iso<n>/`) and
+the BeamMP sharing code (`mpshare.plans_code`). The new code deletes none of the old entries (it only removes this epoch's own partial EPT reads); they should age out with the cache's own pruning. What a player should notice
+is the one re-plan of each place visited before (a slower first revisit; in the US it also re-reads the 3DEP lidar nodes of that place, up to about 50 MB a cell, and a failed read falls back to the road inference) and BeamMP plan sharing starting over: plans
+a receiver imported before and upload markers left from before match no new request, and a BeamMP server running the
+share helper (`server/sharehelper.py`) must run the same release's helper as its players, or its stored plans match
+no one. Bumping `ISO_EPOCH` is another one-time re-plan for everyone.
+
 **Layout** (under `BNGE_DECISIONS_URL`, by default `https://tiles.tgforever.net/dec`):
 
 ```
@@ -659,21 +691,38 @@ chmod 600 decisions-signing.key key.pem
 Then either set `BNGE_DECISIONS_PUBKEY=<public key hex>` on the clients (a comma-separated list; it **replaces** the
 compiled keys), or put your key into `TRUSTED` and build the native module yourself. Never commit or share the seed.
 
-**Build and upload.** [`hosting/decisions-builder/run.py`](../hosting/decisions-builder/run.py) wraps
-`tools/build_decisions.py` with the credentials mapping, a disk guard and a cache cap. The unit
-`hosting/systemd/bnge-decisions-builder.service` runs `run.py all`: it builds the place list, then uploads. It has no
-timer; start it after each release and after each weekly data build. By hand:
+**Build and publish.** [`hosting/decisions-builder/run.py`](../hosting/decisions-builder/run.py) wraps
+`tools/build_decisions.py` in runs and generations (its docstring has the layout and the exit codes):
 
-```sh
-python3 tools/build_decisions.py build --places "@top:200" --cache ~/bnge-builder/decisions-cache \
-    --out ~/bnge-builder/dec-out --key ~/bnge-builder/decisions-signing.key --procs 4
-# upload the <vkey> folder: the new block files first (by name: sync uploads only new names), the manifest last
-aws s3 sync ~/bnge-builder/dec-out/d2/<vkey>/12 s3://<bucket>/dec/d2/<vkey>/12 --exclude "*" --include "*.bngd" \
-    --endpoint-url "$R2_ENDPOINT" --content-type application/octet-stream \
-    --cache-control "public, max-age=31536000, immutable"
-aws s3 cp ~/bnge-builder/dec-out/d2/<vkey>/manifest.bngm s3://<bucket>/dec/d2/<vkey>/manifest.bngm \
-    --endpoint-url "$R2_ENDPOINT" --content-type application/octet-stream --cache-control "no-cache"
-```
+- `run.py build --config release.json` makes a run folder (`runs/<run_id>/`: the config's and places' bytes, the
+  pins of one seeded session, `inventory.json` written by tmp + fsync + rename). It then runs every job in a new
+  attempt folder (`tmp/<job>.<uuid>`, never reused). A job counts only when its `job.json` is the inventory's and its
+  blocks verify; it is then copied to `jobs/<job>` and renamed into place. After the jobs come the disk guard,
+  `assemble` and `client-check`. The result is a generation `gen/<vkey>/<gen_id>/` (fsynced, then one rename).
+  `build --run RUN [--accept F]` resumes a run from its own folder only: it runs new attempts of the missing jobs and
+  then assembles again. A run without `inventory.json` cannot be resumed (exit 2: start a new run).
+- A generation counts as checked only when `gen/<vkey>/.checked/<gen_id>.json` records that its `client-check`
+  passed. That record holds the gen_id, the manifest and `taken.json` hashes, and the per-job counts of `gen.json`.
+  `publish` refuses a generation without a matching record. This happens after a crash or kill between the
+  generation's rename and the end of its check, or after a failed check. **Recovery:** run `run.py build --run RUN`
+  for that generation's run. It assembles again and runs `client-check`, which writes the record. Then publish the
+  generation it prints. Do not write or copy a `.checked` record by hand.
+- The parent is the local generation whose manifest is the remote's. If none has it, exit 7 (foreign). If several
+  have it with another config, exit 7 (ambiguous). If the remote has no manifest, there is no parent.
+- `run.py publish --gen DIR` is the only step that writes to R2. It checks the generation, then runs a preflight
+  before any upload: the aws CLI must list `--if-match` and `--if-none-match`, and on `dec/_cas/probe` both
+  `--if-none-match '*'` (repeated) and `--if-match '"0000"'` must answer 412. Otherwise it exits 2. It then reads
+  the remote manifest. If that manifest is neither the generation's parent nor the generation itself, it exits 7
+  (stale: `build --run RUN` re-assembles). Otherwise it syncs and lists the blocks and puts the manifest **only
+  conditionally**: `--if-match <ETag>`, or `--if-none-match '*'` when absent. It then reads the manifest back. A lost
+  answer is decided by that read, and the same conditional put is retried (at most 3 times). Last, it reads the
+  public URL once: only a correct 200 allows the `cdn.json` flip. Nothing is ever removed from R2.
+- `run.py all --config F` = `build`, then `publish` of that generation. `run.py status` reads the folders only.
+  `run.py --scratch DIR build ...` keeps everything under DIR with `DIR/test.key`, and its `publish` exits 2.
+
+The unit `hosting/systemd/bnge-decisions-builder.service` has no timer; start it after each release and after each
+weekly data build. It runs `all --config %h/bnge-builder/decisions/release.json` (the old `all --places-file` line
+exits 2): write the release config there first (`run.py probe --config F` prints the vkey for its `expect_vkey`).
 
 The builder needs a full server checkout at the release commit (with its native module), its own cache (10 to 15 GB)
 and many CPU hours: a block is 1 to 3.5 minutes at 4 processes once its area is cached (7 minutes cold), and
@@ -683,9 +732,9 @@ rate limits.
 
 **Cache headers.** A block file never changes: a rebuild writes a new name, and the manifest names the current file of
 each block. So blocks are `immutable` with a long lifetime, and only the manifest is `no-cache`; no edge purge is ever
-needed. The builder keeps the names it replaced in `retired.json`. `run.py prune-out --keep <vkey>` removes them,
-here and in the bucket, after a grace period (7 days), so a client that still holds the previous manifest finds its
-blocks meanwhile. The collector does not yet have an endpoint for requesting missing blocks (TELEMETRY.md, section 8),
+needed. Nothing is removed from the bucket: a block a newer manifest no longer names stays, so a client that still
+holds the previous manifest finds its blocks. Local generations (`gen/`) and runs (`runs/`) are never removed by code
+either (`run.py status` prints their sizes). The collector does not yet have an endpoint for requesting missing blocks (TELEMETRY.md, section 8),
 so keep `"request": false` in the switch file.
 
 ## Lidar road heights
@@ -762,8 +811,8 @@ launcher or `run_server.sh` / `run_server.bat`. With the launcher you can also p
 | `BNGE_AERIAL_REQUEST_URL` | `https://earth.tgforever.net/aerial/request` | where to ask for on-demand aerial builds; `off` never asks |
 | `BNGE_DEM_CDN` | the switch file | a Mapterhorn release to read from the CDN (e.g. `0.0.13`), or `off` |
 | `BNGE_S2_MAX_ZOOM`, `BNGE_S2_MAX_LAT` | the switch file | the Sentinel-2 packs' finest zoom (12 to 14) and per-zoom latitude limits (`14:50`); normally set from the switch |
-| `BNGE_BNWT_URL` | unset (off) | where the BNWT archives are: `https://...`, `file://...` or a folder. Set it to `https://tiles.tgforever.net` to use the project's. |
-| `BNE_V2_CIP` | `off` | `on`: read the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) first; every cell or section a build lacks comes from its source as before |
+| `BNGE_BNWT_URL` | the switch file | `off`, or where the BNWT archives are: `https://...`, `file://...` or a folder. Set it to `https://tiles.tgforever.net` to use the project's. |
+| `BNE_V2_CIP` | the switch file | `on` / `off` whatever the switch says; `on`: read the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) first; every cell or section a build lacks comes from its source as before |
 | `BNE_V2_CIP_URL`, `BNE_V2_CIP_BUILD` | `<BNGE_CDN_BASE>`; `latest.json`'s | where the CIP builds are (`https://...`, `file://...` or a folder) and which build |
 | `BNGE_DECISIONS` | the switch file | `on` / `off`: use the decision archives whatever the switch says |
 | `BNGE_DECISIONS_URL` | `<BNGE_CDN_BASE>/dec` | where the decision archives are |

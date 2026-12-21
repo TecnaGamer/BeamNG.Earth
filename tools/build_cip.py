@@ -509,7 +509,7 @@ class Builder:
                         rz.lines(src, key)
                     except Exception as e:
                         lacks.append((f"z:{src}", f"{type(e).__name__}: {e}"))
-            lidar_root = rz.lidar_root()
+            lidar_root = rz.lidar_files()     # (roadz._path's folder of the lidar sources: tq557 iso-F)
             for src in cip.ROADZ_SRCS:
                 root = lidar_root if src in ("lidar", "lidar-nogaps") else rz.dir
                 p = os.path.join(root, src, str(key.z), str(key.x), f"{key.y}.npz") if root else None

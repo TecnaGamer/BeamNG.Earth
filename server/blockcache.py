@@ -174,7 +174,16 @@ _ENV_IGNORED = frozenset({
     # are per start already; which process answers a read, never what is kept, and the secret stays out of keys and
     # note names)
     "BNGE_DEM_LEDGER_KEY",
+    # (tq557 D3 S10: the decision archive's counters as a log line at exit; records only)
+    "BNGE_DEC_STATS",
 })
+# Keyed except at the value that keys as unset: (name, that value). BNGE_DEC_NS (tq557 D3 S7, revisit.NS_ENV) is earthd's
+# revisit namespace for its workers, set in every run: "off" (an archive-off run on a cache that never had the archive
+# on) is the keys of before D3, so it keys as unset and every archive-off player's block keys and place notes stay
+# db446ba51's; "dec:N" (archive on; BNGE_DECISIONS=on keys it too, this also follows a DEC_EPOCH) and "decseen:N"
+# (archive off on a cache that had it on, whose blocks of before D3 may stand on archive answers) keep keys of their
+# own, as the revisit keys do
+_ENV_UNSET_AT = {"BNGE_DEC_NS": "off"}
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",
                                 # (xproc: where lock files go, never what is made; earthd sets the last two itself)
@@ -224,6 +233,8 @@ def env_key():
     out = []
     for k, v in os.environ.items():
         if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k in _ENV_UNSET_AT and v.strip() == _ENV_UNSET_AT[k]:    # (revisit._ns_parse's reading of "off")
+                continue
             if k == "BNGE_SERVER_ENV":
                 v = jobtrace.strip_server_env(v)
                 if v is not None:
@@ -373,7 +384,10 @@ class Build:
         parts = {"format": FORMAT, "code": _code_id(), "plans": _plans_format(), "versions": _versions(self.md),
                  "settings": self.setting, "env": env_key(),
                  "frame": (repr(float(f.lat0)), repr(float(f.lon0)), repr(float(getattr(f, "h0", 0.0)))),
-                 "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK))}
+                 "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK)),
+                 # (tq557 iso-F: a block holds plan output (graded ground, holes) a release before may have made from
+                 # the decision archive's answers; its chunks and the place's note too: none of them read again)
+                 "iso": revisit.ISO_EPOCH}
         if hasattr(self, "parts"):      # (the end of a build: what changed, for the log)
             self.why = [n if n != "env" else f"env {sorted(set(self.parts[n]) ^ set(v))}"
                         for n, v in parts.items() if self.parts.get(n) != v]

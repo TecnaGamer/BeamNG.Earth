@@ -14,7 +14,10 @@ index.json ({cell: {"complete": ...}}: a plan made short of an input is marked s
 _<extra hash>.json ({kind, cell, extra, versions, data}). OUT/build-<place>.log: the run's warnings.
 
 --online fills the corpus cache once. Offline builds use a temporary work copy in the output's staging directory.
-See pcommon.py.
+See pcommon.py. A tree with an isolation epoch (revisit.ISO_TAG, tq557 iso-F) reads RoadZ's lidar answer files under
+roadz/v<N>/<dem>/<ISO_TAG>/; a corpus filled before it holds them at roadz/v<N>/<dem>/ (corpus2: the US cities'
+cells), and offline nothing can measure them again. The work copy (never the corpus) gets those answers under the
+tree's folder too, where the tree has none of its own (carry_presalt_lidar), so both trees read the same inputs.
 
 --stage-share off: the road stages each process's own, as players have them (earthd's startup gate turns them off
 unless BNE_STAGE_SHARE / BNE_FIRST_FANOUT say "on"); default: as the environment says (plancache: on).
@@ -426,6 +429,13 @@ def _cell_name(key):
     return "_".join(str(int(v)) for v in key) if isinstance(key, (list, tuple)) else str(key).replace("/", "_")
 
 
+def _freeze_weekly(bw):
+    """The weekly builds decided before the first read, as earthd does (tq572): a cold cache's first reads otherwise
+    find them undecided at the seams: stand-ins, short plans. Called right after bw.init/init_late."""
+    if bw._s.md is not None:
+        bw._s.md.freeze_manifests()()
+
+
 def child(a):
     """One place, in a process of its own (the tree's modules, fresh in-memory caches). --fanout: one cell of it
     (--cell), or the place's last process (the rest of its plans, its facts, the merged outputs)."""
@@ -479,7 +489,6 @@ def child(a):
     else:               # (the revisit cache as players have it; no baked pack nor decision archive)
         roads._facts_baked = lambda feats, kind, extra: None
     plancache.PlanCache._baked = lambda self, key: None
-    plancache.PlanCache._decided = lambda self, key: None
     made, kept, written, twice = {}, {}, {}, []
 
     orig_store = plancache.PlanCache.store
@@ -546,6 +555,7 @@ def child(a):
     initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None,
                 True)
     (bw.init_late if a.retry else bw.init)(*initargs)      # (a retry: a process of the late pool, its own run)
+    _freeze_weekly(bw)
     frame = geodesy.EnuFrame(place["lat"], place["lon"])
     h = float(place["plan_half_m"])
     la, lo, _ = frame.enu_to_geodetic(np.array([-h, h]), np.array([-h, h]), 0.0)
@@ -921,6 +931,56 @@ def _fan_pass(a, stage, name, place, cmd, log, t0, extra=()):
     return subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
 
 
+ISO_DIR_RE = r"iso[0-9]+"   # (an isolation epoch's folder: never carried into another one)
+
+
+def tree_iso_tag(server_dir):
+    """The isolation epoch's folder name (revisit.ISO_TAG, tq557 iso-F) of the tree under test, asked of the tree's own
+    modules in a process of their own with the pinned switches; None for a tree before it. A tree whose revisit
+    cannot be imported fails the build here (never taken for a tree without the tag)."""
+    import re
+    code = ("import json, sys; sys.path[0] = sys.argv[1]; import revisit; "     # (not the working folder's)
+            "print(json.dumps(getattr(revisit, 'ISO_TAG', None)))")
+    r = subprocess.run([sys.executable, "-c", code, server_dir], env=dict(os.environ, **pcommon.PINNED_ENV),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if r.returncode:
+        raise SystemExit(f"cannot ask {server_dir} for revisit.ISO_TAG (exit {r.returncode}): {r.stderr[-ERROR_CHARS:]}")
+    lines = r.stdout.strip().splitlines()
+    tag = json.loads(lines[-1]) if lines else None
+    if tag is not None and not (isinstance(tag, str) and re.fullmatch(ISO_DIR_RE, tag)):
+        raise SystemExit(f"unexpected revisit.ISO_TAG {tag!r} in {server_dir}")
+    return tag
+
+
+def carry_presalt_lidar(work, tag):
+    """Give a tree with isolation epoch tag the work copy's pre-salt lidar answers: every folder beside the epochs'
+    under roadz/v*/dem*/ (RoadZ.lidar_root: "lidar", "lidar-nogaps", "dedecks-*", a namespace's "ns-*") copied to
+    roadz/v*/dem*/<tag>/ where that has none of the same name (what the tree made or holds of its own is never
+    replaced). work must be a work copy (pcommon.work_copy), never the frozen corpus. The copied folders (relative to
+    work, sorted); none for tag None (a tree before the salt reads the folders where they are)."""
+    import re
+    import shutil
+    if not tag:
+        return []
+    done = []
+    roadz = os.path.join(work, "roadz")
+    for v in sorted(os.listdir(roadz)) if os.path.isdir(roadz) else ():
+        vd = os.path.join(roadz, v)
+        if not (re.fullmatch(r"v[0-9]+", v) and os.path.isdir(vd)):
+            continue
+        for dem in sorted(os.listdir(vd)):
+            dd = os.path.join(vd, dem)
+            if not (dem.startswith("dem") and os.path.isdir(dd)):
+                continue
+            for src in sorted(os.listdir(dd)):
+                sp, dp = os.path.join(dd, src), os.path.join(dd, tag, src)
+                if re.fullmatch(ISO_DIR_RE, src) or not os.path.isdir(sp) or os.path.lexists(dp):
+                    continue
+                shutil.copytree(sp, dp)
+                done.append(os.path.relpath(dp, work).replace(os.sep, "/"))
+    return done
+
+
 def build(a, stage):
     if a.online:
         os.makedirs(a.cache, exist_ok=True)
@@ -931,6 +991,12 @@ def build(a, stage):
     failed = []
     warm1 = os.path.join(a.out, "warm1")
     try:
+        if not a.online:    # (the work copy only: the corpus stays as filled)
+            tag = tree_iso_tag(a.server_dir)
+            carried = carry_presalt_lidar(work, tag)
+            if carried:
+                print(f"work copy: the corpus's pre-salt lidar answers carried under {tag}: {', '.join(carried)}",
+                      flush=True)
         for name, place in selected:
             import uuid
             cmd = [sys.executable, os.path.abspath(__file__), "--one", "--places", name, "--cache", work, "--out",

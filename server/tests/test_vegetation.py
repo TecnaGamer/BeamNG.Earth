@@ -652,6 +652,94 @@ class CellKeyTest(unittest.TestCase):
         self.assertEqual(self.path(), base)
         self.assertIsNone(veg.Vegetation(None, self.tmp.name)._path(KEY.x, KEY.y), "no map data identity: not kept")
 
+    def test_archive_namespace_keys_the_cells(self):
+        """tq557 iso-A (b, Codex r4 P1-2): the revisit namespace (decision archive on: ("dec", n); off on a cache that
+        had it: ("decseen", n)) in the cells' identity: a cell an archive-on run kept is not read by an archive-off
+        run, nor the other way; namespace () the folder and its key the same as before (no "ns" in the identity)."""
+        from unittest import mock
+        import revisit
+        built = []
+
+        def veg_at(ns):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+
+            def build(x, y):
+                built.append(ns)
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            return v
+        paths = {}
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                v = veg_at(ns)
+                self.assertEqual("ns" in v._ident(), bool(ns))
+                paths[ns] = v._path(KEY.x, KEY.y)
+                v._load(KEY.x, KEY.y)
+                self.assertTrue(os.path.exists(paths[ns]), "kept in its namespace")
+        self.assertEqual(len(set(paths.values())), 3, "one folder per namespace")
+        self.assertEqual(len(built), 3, "each namespace built its own (none read another's)")
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                got = veg_at(ns)._load(KEY.x, KEY.y)
+            self.assertEqual(float(got.lon[0]), float(built.index(ns) + 1), "its own namespace's cell read back")
+        self.assertEqual(len(built), 3, "read, not built again")
+        with mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            import hashlib
+            import json
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(paths[()], os.path.join(v.dir, hashlib.sha256(text.encode()).hexdigest()[:24],
+                                                     str(KEY.x), f"{KEY.y}.npz"), "namespace (): the folder of before")
+
+    # db446ba51's Vegetation._ident() / _folder() / _path() for CellKeyTest.md() with no BNE_* / BNGE_* variable set
+    # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
+    # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only.
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"layers":{"roads":10},'
+                      '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                      '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    BASE_446_FOLDER = "1236904cf25d2336956796cf"
+    # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
+    # before may have masked a cell with the decision archive's road answers under the identity above).
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"iso":1,"layers":{"roads":10},'
+                  '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                  '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    ISO1_FOLDER = "b25f73a3a94b4604f5ee5300"
+
+    def test_default_identity_is_db446ba51s_salted(self):
+        """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
+        bytes, folder and path are db446ba51's (the hard-coded baseline above) with tq557 iso-F's salt; a cell kept
+        in db446ba51's folder is not read (built again), and stays on disk."""
+        import json
+        from unittest import mock
+        import revisit
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            revisit._switches.clear()
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(text, self.ISO1_IDENT)
+            self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
+            self.assertEqual(v._folder(), self.ISO1_FOLDER)
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
+                                                                 self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
+            old = os.path.join(self.tmp.name, "vegetation", "v35", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            built = []
+
+            def build(x, y):
+                built.append((x, y))
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            v._load(KEY.x, KEY.y)
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            os.replace(v._path(KEY.x, KEY.y), old)          # (a cell where db446ba51 .. e65e78b81 kept it)
+            again = veg.Vegetation(self.md(), self.tmp.name)
+            again._build = build
+            again._load(KEY.x, KEY.y)
+            self.assertEqual(len(built), 2, "the cell of before not read: built again")
+            self.assertTrue(os.path.exists(old), "nothing deleted")
+        revisit._switches.clear()
+
     def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):
         # (Codex r384-vegkey r3 P1: BNE_ROADSURF_NOW's live verdicts; LidarBC's indexes, a repaired one, the same key)
         from unittest import mock

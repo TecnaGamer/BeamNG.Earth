@@ -12,7 +12,7 @@ practical part.
 | `systemd/bnge-aerial-builder.path` | starts the builder once its credentials file exists |
 | `aerial-builder/run.py` | the builder's service wrapper: credentials, disk guard, crash recovery |
 | `systemd/bnge-decisions-builder.service` | the decision-archive builder's oneshot unit (no timer; started by hand) |
-| `decisions-builder/run.py`, `decisions-builder/places.txt` | its wrapper (credentials, disk guard, cache cap, upload, pruning) and place list |
+| `decisions-builder/run.py`, `decisions-builder/places.txt` | its wrapper (runs, resume, disk guard, conditional publish; no remote removal) and place list |
 | `r2.env.example` | the credentials file's variable names, with placeholders only |
 
 Everything runs as **systemd user units** of one ordinary user: no root service, no container. `%h` in the units is
@@ -140,12 +140,16 @@ python3 -m venv venv && venv/bin/pip install -r src/server/requirements.txt awsc
 cp <repo>/hosting/systemd/bnge-decisions-builder.service ~/.config/systemd/user/ && systemctl --user daemon-reload
 ```
 
-**Run** after each release and after each weekly data build: `systemctl --user start bnge-decisions-builder`, then
-`journalctl --user -u bnge-decisions-builder -f` (it ends with `uploaded <vkey>: manifest of N blocks`). The unit has no
-`[Install]` section and there is no timer. Settings: `--procs 4`, `Nice=15`, idle IO priority, `CPUQuota=400%`,
-`MemoryMax=12G`; no place starts with less than 20 GB free or with the cache over 15 GB. **After a release:**
-`venv/bin/python run.py prune-out --keep <new vkey>` (through the unit's environment to remove retired files from the
-bucket too). **Off:** leave `decisions` out of the switch file; the builder only runs when started.
+**Run** after each release and after each weekly data build: `run.py build --config release.json`, then
+`run.py publish --gen gen/<vkey>/<gen_id>` through the unit's environment. `run.py all --config release.json` does
+both. The unit's `ExecStart` runs `all --config %h/bnge-builder/decisions/release.json` (write that config first;
+the old `--places-file` line exits 2). Follow it with `journalctl --user -u bnge-decisions-builder -f`. On success it prints
+`published <vkey>: generation <id>` and then the public check (only `correct 200` allows the `cdn.json` flip). The
+unit has no `[Install]` section and there is no timer. Settings: `Nice=15`, idle IO priority, `CPUQuota=400%`,
+`MemoryMax=12G`. No job attempt, assemble or block sync starts with less than 20 GB free or with the cache over
+15 GB (exit 5: free space, then `build --run RUN`). Exit codes and the next step are in `run.py`'s docstring.
+`runs/` and `gen/` are never removed by code (`run.py status` shows their sizes), and nothing is ever removed from
+the bucket. **Off:** leave `decisions` out of the switch file; the builder only runs when started.
 
 ## Keep secrets off the repo
 
