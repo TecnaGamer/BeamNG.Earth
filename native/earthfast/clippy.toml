@@ -4,6 +4,7 @@
 # narrow #[allow(...)] with a one-line reason.
 
 disallowed-methods = [
+    { path = "pyo3::types::PySlice::new", reason = "PyO3 0.30.1 retains integer bounds. Use crate::owned_slice." },
     # The transcendental functions call the platform's C maths library (glibc 2.35 and 2.44, mingw and the UCRT give
     # other last bits): use dm::Dm (the pinned libm crate), x.dsin() for x.sin(). sqrt, abs, floor, ceil, round,
     # round_ties_even, trunc, min, max, %, the operators are exact IEEE operations and stay.

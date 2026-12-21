@@ -6,7 +6,7 @@
 
 use numpy::IntoPyArray;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyList, PySlice, PyString};
+use pyo3::types::{PyDict, PyFloat, PyList, PyString};
 
 use super::pyobj::unpack;
 use crate::lanesections::{split_coords, split_rules};
@@ -190,10 +190,10 @@ pub fn lane_split_layer<'py>(py: Python<'py>, f: Bound<'py, PyAny>, jobs: Bound<
                 let vals = np.call_method1("empty", (k + extra.len(), &object))?;
                 if k > 0 {
                     let own = PyList::new(py, values.as_ref().expect("values").try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
-                    vals.set_item(PySlice::new(py, 0, k as isize, 1), own)?;
+                    vals.set_item(crate::owned_slice(py, 0, k as isize, 1)?, own)?;
                 }
                 let cut = PyList::new(py, extra.iter().map(|e| e.1.clone()))?;
-                vals.set_item(PySlice::new(py, k as isize, (k + extra.len()) as isize, 1), cut)?;
+                vals.set_item(crate::owned_slice(py, k as isize, (k + extra.len()) as isize, 1)?, cut)?;
                 let ez: Vec<i64> = extra.iter().map(|e| e.0).collect();
                 let ev: Vec<f64> = extra.iter().map(|e| e.2).collect();
                 let all_z: Vec<i64> = zs.iter().chain(&ez).copied().collect();

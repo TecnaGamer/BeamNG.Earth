@@ -558,7 +558,7 @@ fn rail_dead_ends<'p>(
     let out = PyList::empty(py);
     for (e, skip) in ends.iter().zip(remove) {
         if !skip {
-            out.append(e.get_item(PySlice::new(py, 0, 3, 1))?)?;
+            out.append(e.get_item(crate::owned_slice(py, 0, 3, 1)?)?)?;
         }
     }
     Ok(out)

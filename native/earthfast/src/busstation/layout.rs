@@ -5,7 +5,7 @@ use blake2::{
     digest::{Update, VariableOutput},
     Blake2bVar,
 };
-use pyo3::types::{PyDict, PyList, PySet, PySlice};
+use pyo3::types::{PyDict, PyList, PySet};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Dict<'p> = Bound<'p, PyDict>;
@@ -154,7 +154,7 @@ impl<'p> Item<'p> {
         if n == self.ring.len() {
             Ok(self.xy.clone())
         } else {
-            self.xy.get_item(PySlice::new(self.xy.py(), 0, n as isize, 1))
+            self.xy.get_item(crate::owned_slice(self.xy.py(), 0, n as isize, 1)?)
         }
     }
     fn canopy(&self, hall: bool) -> PyResult<Dict<'p>> {
@@ -428,7 +428,7 @@ fn assemble<'p>(
         placed.append(&r.obj)?;
         let ow = optional_float(r.obj.get_item("oneway")?)?;
         let xy = if ow < 0.0 {
-            r.xy.get_item(PySlice::new(py, isize::MAX, isize::MIN, -1))?
+            r.xy.get_item(crate::owned_slice(py, isize::MAX, isize::MIN, -1)?)?
         } else {
             r.xy.clone()
         };

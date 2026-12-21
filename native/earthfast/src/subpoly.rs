@@ -10,7 +10,7 @@
 use numpy::{IntoPyArray, PyArray2, PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PySlice};
+use pyo3::types::PyList;
 
 use crate::dm::{interp, Dm};
 use crate::levels::np_sum;
@@ -190,7 +190,7 @@ fn to_py<'py>(py: Python<'py>, v: Vec<f64>, rows: usize, d: usize) -> PyResult<B
 
 /// ring[:1], a view of the ring as the old code gave it.
 fn first<'py>(py: Python<'py>, ring: &Bound<'py, PyArray2<f64>>) -> PyResult<Bound<'py, PyAny>> {
-    ring.as_any().get_item(PySlice::new(py, 0, 1, 1))
+    ring.as_any().get_item(crate::owned_slice(py, 0, 1, 1)?)
 }
 
 /// A ring's arc (empty for fewer than two points) from its first two columns.

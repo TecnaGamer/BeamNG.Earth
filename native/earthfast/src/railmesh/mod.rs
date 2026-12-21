@@ -12,7 +12,7 @@ use numpy::IntoPyArray;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyDict, PyFrozenSet, PyList, PySlice, PyTuple},
+    types::{PyDict, PyFrozenSet, PyList, PyTuple},
 };
 use sections::Run;
 use std::collections::BTreeSet;
@@ -138,7 +138,7 @@ fn cross_heights<'p>(py: Python<'p>, cr: &Obj<'p>, ground: &Obj<'p>) -> PyResult
         out.append((
             xy,
             l.get_item(1)?,
-            z.get_item(PySlice::new(py, k as isize, end as isize, 1))?,
+            z.get_item(crate::owned_slice(py, k as isize, end as isize, 1)?)?,
         ))?;
         k = end;
     }
@@ -714,7 +714,7 @@ fn rail_tile_mesh<'p>(
             let (parts, hx, hy, mi): (Obj, f64, f64, i64) = entry.extract()?;
             let c = parts.get_item(0)?;
             let n = c.len()?.min(room);
-            let sl = PySlice::new(py, 0, n as isize, 1);
+            let sl = crate::owned_slice(py, 0, n as isize, 1)?;
             mesh.call_method1(
                 "boxes",
                 (

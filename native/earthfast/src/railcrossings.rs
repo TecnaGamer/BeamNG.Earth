@@ -4,7 +4,7 @@ use crate::railindex::box_hit;
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PySlice, PyTuple};
+use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 /// Add one layer's crossings. Keep the existing ground-parts and projection providers: the
 /// former resolves the cell's current level ranges and the latter also handles non-ENU frames.
@@ -351,7 +351,7 @@ pub fn rail_cut_worn<'py>(
                 continue;
             }
             if stop - start >= 2 {
-                let part = xy.get_item(PySlice::new(py, start as isize, stop as isize, 1))?;
+                let part = xy.get_item(crate::owned_slice(py, start as isize, stop as isize, 1)?)?;
                 out.append(PyTuple::new(
                     py,
                     [row.get_item(0)?, row.get_item(1)?, row.get_item(2)?, part],

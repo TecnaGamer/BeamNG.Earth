@@ -1035,7 +1035,7 @@ pub fn lane_cell_rows<'py>(
     connectors: Vec<String>,
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
     use numpy::ndarray::s;
-    use pyo3::types::{PyDict, PySlice, PyString};
+    use pyo3::types::{PyDict, PyString};
     let n = ids.len();
     let geom = ll.as_array();
     let offsets = |v: &[usize], total: usize| {
@@ -1082,7 +1082,7 @@ pub fn lane_cell_rows<'py>(
         let row = PyDict::new(py);
         row.set_item(
             "ll",
-            ll.get_item(PySlice::new(py, a as isize, b as isize, 1))?,
+            ll.get_item(crate::owned_slice(py, a as isize, b as isize, 1)?)?,
         )?;
         let st: Vec<_> = rules[i].iter().map(|&j| starts[j]).collect();
         let verts = super::segments::vertices(line, &st);
