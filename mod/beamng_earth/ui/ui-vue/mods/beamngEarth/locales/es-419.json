@@ -938,6 +938,8 @@
   "settings.item.skyMode.note": "Cambiar la hora en el menú de pausa activa el modo Manual.",
   "settings.item.softDrag.desc": "Experimental. Si vas rápido y el suelo de adelante aún carga, el auto pierde velocidad de forma gradual (hasta un 4 % por segundo). La detención en el borde queda como último recurso.",
   "settings.item.softDrag.name": "Frenado suave si el mundo tarda en cargar",
+  "settings.item.standalonePaths.desc": "Muestra paseos, senderos y ciclovías del mapa separados de las aceras. Añade faroles en los tramos marcados como iluminados en OpenStreetMap y entradas cortas para vehículos donde se pueda estimar el recorrido de la calle a la casa.",
+  "settings.item.standalonePaths.name": "Senderos independientes y entradas a casas",
   "settings.item.stationBuses.desc": "Con tráfico activo, aparece un bus urbano estacionado en la terminal de buses más próxima. En equipos lentos puede detener la imagen cerca de un segundo. Desactívalo para que no aparezca. Se aplica en unos segundos.",
   "settings.item.stationBuses.name": "Autobuses en terminales",
   "settings.item.stats.desc": "Tiempos de cuadro, presupuesto del regulador, importaciones y eliminaciones por segundo, cola, objetos, saltos visuales, fallos y trabajo pendiente del servidor. Solo para esta sesión.",

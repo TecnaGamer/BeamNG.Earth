@@ -267,6 +267,30 @@ class Record(unittest.TestCase):
             quality.lanes_slice = orig
         self.assertEqual(quality.fields(got)["cells"], 9, "made from the run's 3 x 3 cells")
 
+    def test_unpinned_tags_do_not_match_an_unversioned_section(self):
+        class Reader:
+            def data_builds(self):
+                return {"osmtags": None}
+
+            def one(self, key, name, kind="demand"):
+                raise AssertionError("an unknown revision cannot identify the stored counts")
+
+        md = FakeMd({}, osm=None)
+        md.cip = Reader()
+        self.assertIsNone(quality.Source(md).data(KEY))
+
+    def test_quality_counts_follow_the_active_layercake_revision(self):
+        md = FakeMd({KEY: cell_layers(KEY)}, osm='layercake:"first"')
+        src = quality.Source(md)
+        first = src.cell_counts(KEY)
+        self.assertIsNotNone(first)
+        md.cells[KEY] = cell_layers(KEY, roads=False)
+        md.osm = 'layercake:"second"'
+        second = src.cell_counts(KEY)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(second, first)
+        self.assertEqual(second, quality.Source(md).cell_counts(KEY))
+
     def test_cip_puts_the_record_first(self):
         import cip
         nine = [self.counts_of(k) if k == KEY else None for k in quality.ring(KEY)]

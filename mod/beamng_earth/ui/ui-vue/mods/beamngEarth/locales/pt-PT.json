@@ -938,6 +938,8 @@
   "settings.item.skyMode.note": "Alterar a hora no menu de pausa ativa o modo Manual.",
   "settings.item.softDrag.desc": "Experimental. A alta velocidade, se o terreno à frente ainda estiver a carregar, o carro abranda gradualmente (até cerca de 4% por segundo). Parar no limite fica como último recurso.",
   "settings.item.softDrag.name": "Abrandamento suave se o mundo demorar a carregar",
+  "settings.item.standalonePaths.desc": "Mostra alamedas, caminhos pedonais e ciclovias assinalados no mapa, afastados dos passeios junto à estrada. Adiciona candeeiros nos troços marcados como iluminados no OpenStreetMap e pequenos acessos para veículos quando é possível estimar o percurso da rua até à casa.",
+  "settings.item.standalonePaths.name": "Caminhos separados e acessos a moradias",
   "settings.item.stationBuses.desc": "Com trânsito ativo, coloca um autocarro urbano estacionado no terminal mais próximo. Em computadores mais lentos, pode suspender o jogo durante cerca de um segundo. Desative para impedir que apareça. Aplica-se em poucos segundos.",
   "settings.item.stationBuses.name": "Autocarros nas estações",
   "settings.item.stats.desc": "Tempos de fotograma, orçamento do regulador, importações e eliminações por segundo, fila, objetos, aparecimentos bruscos, falhas e pendências do servidor. Apenas nesta sessão.",

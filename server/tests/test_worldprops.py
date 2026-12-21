@@ -63,6 +63,27 @@ class WorldPropsTest(unittest.TestCase):
         rows, _ = wp.tile_props(FRAME, tx, ty, md, elev, lamps=out)
         return rows, out
 
+    def test_lamp_halo_reads_the_adjacent_map_cell(self):
+        import mapcells
+        import roads
+        from unittest.mock import patch
+        # Put the tile origin just east of a map-cell seam. The western cell
+        # contains one lamp 39 m from the tile and another just outside the halo.
+        west, south, _, north = mapcells.cell_of(FRAME.lat0, FRAME.lon0).bounds()
+        frame = geodesy.EnuFrame((south + north) / 2, west + .0002)
+        with patch(__name__ + ".FRAME", frame):
+            lamps = feats("infrastructure", [
+                ("inside", (-39., 80.), {"class": "street_lamp", "src_record": "n1@1"}),
+                ("outside", (-41., 80.), {"class": "street_lamp", "src_record": "n2@1"}),
+            ], mg.POINT)
+            lat, lon, _ = frame.enu_to_geodetic(-39., 80., 0.)
+            owner = mapcells.cell_of(lat, lon)
+            self.assertNotIn(owner, roads.cells_of_tile(frame, 0, 0))
+            md = FakeMD({})
+            md.cell = lambda k, layers, kind: FakeMD({"infrastructure": lamps} if k == owner else {}).cell(k, layers)
+            _, rows = self.lamps(md)
+            self.assertEqual([row[1] for row in rows], [-39.])
+
     def test_mapped_lamps_guess_none_along_their_road_only(self):
         import furniture
         from test_furniture import LampTest, road

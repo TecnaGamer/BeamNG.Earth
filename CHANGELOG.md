@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- In Experimental, turn on Standalone paths and residential driveways to see paths away from roads and short driveways inferred near homes. Walking and cycling routes marked as lit in OpenStreetMap get lamps where mapped lamps are missing. Off by default. Restart the world server to apply. Not yet tested in game.
+
 ## 1.11.5 beta (2026-12-20)
 
 **TLDR: which file do I need?**

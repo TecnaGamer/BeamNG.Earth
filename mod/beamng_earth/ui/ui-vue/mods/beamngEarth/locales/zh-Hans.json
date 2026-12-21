@@ -932,6 +932,8 @@
   "settings.item.skyMode.note": "在暂停菜单中更改时间会切换到手动。",
   "settings.item.softDrag.desc": "实验功能。高速行驶时，若前方地面还在加载，车辆会逐渐减速（每秒最多约 4%），在边缘停车仅作为最后手段。",
   "settings.item.softDrag.name": "世界加载滞后时平缓减速",
+  "settings.item.standalonePaths.desc": "显示地图上与路边人行道分开的散步道、步行小径和自行车道。在 OpenStreetMap 中标为有照明的路段添加路灯。如果能推断出从街道到住宅的路线，还会添加一小段入户车道。",
+  "settings.item.standalonePaths.name": "独立步道和住宅车道",
   "settings.item.stationBuses.desc": "开启交通后，在最近的公交总站停放一辆城市公交车。较慢的电脑上生成车辆可能让游戏暂停约一秒。关闭后不会生成。更改几秒后生效。",
   "settings.item.stationBuses.name": "汽车站的公交车",
   "settings.item.stats.desc": "显示帧时间、调节器预算、每秒导入和删除、队列、物体、突现、失败及服务器积压。仅本次会话。",

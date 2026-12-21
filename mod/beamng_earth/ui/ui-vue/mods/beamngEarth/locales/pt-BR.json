@@ -938,6 +938,8 @@
   "settings.item.skyMode.note": "Alterar a hora no menu de pausa ativa o modo Manual.",
   "settings.item.softDrag.desc": "Experimental. Em alta velocidade, se o solo à frente ainda carrega, o carro desacelera gradualmente (até cerca de 4% por segundo). Parar na borda fica como último recurso.",
   "settings.item.softDrag.name": "Desaceleração suave com atraso no mundo",
+  "settings.item.standalonePaths.desc": "Mostra passeios, trilhas e ciclovias mapeados longe das calçadas. Adiciona postes de iluminação nos trechos marcados como iluminados no OpenStreetMap e entradas curtas para veículos onde é possível estimar o trajeto da rua até a casa.",
+  "settings.item.standalonePaths.name": "Caminhos separados e acessos a residências",
   "settings.item.stationBuses.desc": "Com trânsito ativo, coloca um ônibus urbano estacionado no terminal mais próximo. Em computadores mais lentos, pode travar o jogo por cerca de um segundo. Desative para impedir que apareça. A mudança é aplicada em poucos segundos.",
   "settings.item.stationBuses.name": "Ônibus em terminais rodoviários",
   "settings.item.stats.desc": "Tempos de quadro, orçamento do regulador, importações e exclusões por segundo, fila, objetos, aparecimentos bruscos, falhas e pendências do servidor. Apenas nesta sessão.",

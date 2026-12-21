@@ -239,6 +239,17 @@ class BuildIdTest(Case):
             rc, again = self.run_main(self.fresh(), "--pins", pins)
         self.assertEqual((rc, again["build"]), (0, plan["build"]))
 
+    def test_layercake_revision_is_not_a_weekly_shard_pin(self):
+        # A first road read can establish the fallback file's ETag during a build.
+        with mock.patch.object(FakeMD, "osm_tags_build", return_value=None) as build:
+            rc, cold = self.run_main(self.cache)
+            self.assertEqual(rc, 0)
+            build.return_value = 'layercake:"revision-1"'
+            rc, warm = self.run_main(self.cache)
+            self.assertEqual(rc, 0)
+        self.assertIsNone(warm["inputs"]["data"]["osmtags"])
+        self.assertEqual(warm["build"], cold["build"])
+
     def test_the_pin_set_is_in_the_build_id(self):
         inputs = {"code": {"cip": [1, 2]}, "data": {"lanes": "a", "lidar": "skip"}}
         a = dict(inputs, data=dict(inputs["data"], pins=build_cip.pin_summary({f"lanes|{LANES}": OLD})))
@@ -346,7 +357,7 @@ class PinnedOsmTagsTest(tj.JoinAtDecodeTest if tj is not None else unittest.Test
         self.addCleanup(md.close)
         md.rail_tags = md.lane_tags = md.station_tags = None
         md.layer_arrays = lambda key, layer, kind="demand": (dict(self.files_by_cell[tj.mapdata._key(key)]), True)
-        md.osmtags = mock.Mock(cell=mock.Mock(side_effect=OSError("no Layercake here")),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(side_effect=OSError("no Layercake here")),
                                highway_geometry=lambda *a, **k: {})
         return md, t
 
