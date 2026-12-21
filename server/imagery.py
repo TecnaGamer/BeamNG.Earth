@@ -326,13 +326,8 @@ _DEFERRED = (netfetch.Deferred, netfetch.PolicyDenied, netfetch.BudgetExceeded)
 
 def parse_chain(text):
     """--imagery value -> tuple of source names, or None for 'off'."""
-    if text.strip().lower() == "off":
-        return None
-    chain = tuple(s.strip().lower() for s in text.split(",") if s.strip() and s.strip().lower() not in RETIRED)
-    bad = [s for s in chain if s not in SOURCES]
-    if bad or not chain:
-        raise ValueError(f"unknown imagery source(s) {bad or text!r}; choose from {', '.join(SOURCES)} or off")
-    return chain
+    import earthargs
+    return earthargs.parse_chain(text, SOURCES, RETIRED)
 
 
 def tone_lut(strength=1.0, lift=1.0):
