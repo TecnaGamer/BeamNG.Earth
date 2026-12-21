@@ -1226,7 +1226,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
     in_guess = False
     if h is not None and indiahouses.ON and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
-            and indiahouses.in_box(lat, lon) \
+            and indiahouses.in_box(lat, lon) and indiahouses.house_candidate(attrs, abs(area)) \
             and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
         h = None            # (India: no machine-learned footprint height is a building's: 25 m on a town house; floors below)
         in_guess = nf is None
@@ -1368,7 +1368,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             nf = 2 + int(seed * 2)
         else:
             nf = 2 + int(seed * 3)
-    if in_guess and indiahouses.ON and indiahouses.in_box(lat, lon) \
+    if in_guess and indiahouses.ON and indiahouses.in_box(lat, lon) and indiahouses.house_candidate(attrs, abs(area)) \
             and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
         nf = indiahouses.cap_floors(nf, area, 2 * min(hl, hw))      # (India: a guessed storey count a house has)
     # (Overture writes half_hipped: OSM's half-hipped never matched, its 133 k roofs came out predicted; its saltbox is

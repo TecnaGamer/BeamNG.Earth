@@ -351,7 +351,7 @@ def yard(m, a, d, out, length, door_s, depth, base, st, mats):
     def quad(s0, s1, t0, t1, zz, mat, tile):
         pts = [(ax + dx * s + ox * t, ay + dy * s + oy * t, zz) for s, t in ((s0, t0), (s1, t0), (s1, t1), (s0, t1))]
         face(m, pts, mat, (0., 0., 1.), [(p[0] / tile, p[1] / tile) for p in pts])
-    quad(-.8, length + .8, .35, depth, z, lawn, 3.)
+    quad(0., length, .35, depth, z, lawn, 3.)     # (the front's own width: a neighbour's lawn never overlaps it)
     quad(door_s - .7, door_s + .7, .35, depth, z + .02, path, 2.4)
     for sg in (-1, 1):
         c = a + d * (door_s + sg * 1.05) + out * depth
@@ -452,7 +452,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
         panel(m, a, d, out, 0, length, max(bottom, base - .4), ground + .18, mats[st["plinth"]], .012, tile=UV_M["cement"])
         for k in range(1, floors + 1):
             z = lv(k)
-            panel(m, a, d, out, -.035, length + .035, z - .17, z + .10, trim, .03)
+            panel(m, a, d, out, -.035, length + .035, z - .17, min(z + .10, height) if shared else z + .10, trim, .03)
         n = max(1, min(8, int(round(length / 2.9))))
         cols = [0., length] if st["kind"] == "plaster" else [length * j / n for j in range(n + 1)]
         for s in cols:

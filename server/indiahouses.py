@@ -12,12 +12,14 @@ import functools
 import math
 import os
 
+import re
+
 import numpy as np
 import dmath
 import dnp
 
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v4"
+VERSION = "in-houses-v5"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
@@ -27,9 +29,13 @@ HOUSE_CLASSES = {"house", "detached", "dwelling_house", "semidetached_house", "s
                  "residential", "apartments"}
 UNTYPED = {"", "yes", "building"}
 SHOP_CLASSES = {"retail", "commercial", "kiosk", "supermarket", "restaurant"}     # ground floor of rolling shutters
-NONHOUSE_NAMES = ("school", "college", "university", "hospital", "clinic", "temple", "mandir", "masjid", "mosque",
-                  "gurudwara", "gurdwara", "church", "factory", "godown", "warehouse", "bank", "hotel", "office",
-                  "vidyalaya", "mahavidyalaya", "dharamshala", "police", "station", "market", "mall", "stadium")
+NONHOUSE_NAMES = frozenset((
+    "school", "college", "university", "hospital", "clinic", "temple", "mandir", "masjid", "mosque", "gurudwara",
+    "gurdwara", "church", "factory", "godown", "warehouse", "bank", "hotel", "office", "vidyalaya", "mahavidyalaya",
+    "dharamshala", "dharamsala", "police", "station", "market", "mall", "stadium"))
+NONHOUSE_SUBTYPES = frozenset(("civic", "education", "religious", "industrial", "medical", "transportation",
+                               "agricultural", "outbuilding"))
+_WORD = re.compile(r"[a-z]+")
 PARAPET_M = .9              # the parapet wall above the roof slab
 FLOOR_M = 3.0               # RCC storey height (10 ft)
 PLINTH_M = .45              # the ground floor's level over the ground
@@ -138,6 +144,15 @@ def in_india(lat, lon):
     return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
 
 
+def ring_margin(frame, box, margin):
+    """near_rings' margin for the tile box: in India at least DENSE_RADIUS_M + 2, so the shop and yard density counts
+    every building of that radius whichever path built the tile (blockworker, earthd). Elsewhere margin unchanged."""
+    if not ON:
+        return margin
+    lat, lon, _ = frame.enu_to_geodetic((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, 0.)
+    return max(margin, DENSE_RADIUS_M + 2.) if in_india(lat, lon) else margin
+
+
 def touched_edges(ring, others, tol=.6):
     """Indices of the ring's edges a neighbouring ring touches (a vertex of it within tol of the edge, or the
     edge's middle within tol of one of its walls): the party walls of row houses."""
@@ -190,6 +205,24 @@ def cap_floors(floors, area, min_width):
     return max(1, floors)
 
 
+def named_nonhouse(attrs):
+    """A building named or typed as something else than a house: whole words only (a 'Bankim Nagar' house stays one)."""
+    words = _WORD.findall(str(attrs.get("name") or "").lower())
+    if any(w in NONHOUSE_NAMES for w in words):
+        return True
+    return str(attrs.get("subtype") or "").lower() in NONHOUSE_SUBTYPES or \
+        str(attrs.get("amenity") or "").lower() in NONHOUSE_NAMES
+
+
+def house_candidate(attrs, area):
+    """The cheap class, area and name test eligible() starts with: the footprints the house generator may take (the
+    height rules for them apply to no other building)."""
+    cls = str(attrs.get("class") or "").lower()
+    if cls not in HOUSE_CLASSES | UNTYPED | SHOP_CLASSES or named_nonhouse(attrs):
+        return False
+    return AREA_MIN <= area <= (UNTYPED_AREA_MAX if cls in UNTYPED else AREA_MAX)
+
+
 def eligible(spec, attrs):
     """A house-shaped footprint the Indian model may replace (cheap tests only; the border test comes after)."""
     import buildings as b
@@ -198,7 +231,7 @@ def eligible(spec, attrs):
         return False
     if attrs.get("_holes"):
         return False                    # (a courtyard: the flat roof is drawn solid)
-    if any(k in str(attrs.get("name") or "").lower() for k in NONHOUSE_NAMES):
+    if named_nonhouse(attrs):
         return False
     if spec.steeple or spec.deck or (attrs.get("min_height") or 0) > .5 or spec.cls == "toll_booth":
         return False
@@ -300,7 +333,7 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         trim = pick(prof["trim"], "trim") if v < .5 else tuple(min(1., c * 1.06) for c in color) if v < .75 \
             else tuple(c * .78 for c in color)
         trim_mat = "bne_in_house_plaster"
-    wall = b.custom_look("bne_in_house_" + kind, color)
+    wall = b.custom_look("bne_in_house_" + kind, tuple(round(float(c), 3) for c in color))
     # --- shared walls: the sides (seen from the street) a neighbour's wall touches
     n = int(neighbours or 0)
     shared = () if n <= 0 else (("L",) if h("shared") < .5 else ("R",)) if n == 1 else ("L", "R")
@@ -478,7 +511,7 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, g
     kothi's door, and returns the yard's tree rows. A wall under YARD_MIN_M from the road has none (a kothi there is
     a decorated house); the yard's depth is cut back until its lawn, path and gate stand clear of every other
     building and of the road (obstacles: Obstacles), and skipped under 3 m. ground(xs, ys) gives the terrain height
-    where known: a lawn on ground that falls more than 0.4 m, or leaves the house's base by more than 0.3 m, is not
+    where known: a lawn on ground that falls more than 0.4 m, or leaves the house's base by more than 0.1 m, is not
     drawn (the trees stay, each on its own ground)."""
     import buildings as b
     st = spec.in_house
@@ -512,7 +545,7 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, g
         corners = [at(s, t) for s in (-.8, length + .8) for t in (.35, depth, depth + .3)]
         try:
             zs = np.asarray(ground(np.array([q[0] for q in corners]), np.array([q[1] for q in corners])), np.float64)
-            flat = bool(np.isfinite(zs).all() and float(zs.max() - zs.min()) <= .4 and float(np.abs(zs - base).max()) <= .3)
+            flat = bool(np.isfinite(zs).all() and float(zs.max() - zs.min()) <= .4 and float(np.abs(zs - base).max()) <= .1)
         except Exception:
             flat = False
     if flat:

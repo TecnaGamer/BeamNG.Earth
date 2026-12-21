@@ -99,7 +99,7 @@ class HouseTest(unittest.TestCase):
     def test_mapped_tags_win(self):
         s = self.plan(height=12., facade_material="brick", facade_color="#c0b0a0", num_floors=None)
         self.assertEqual(s.in_house["kind"], "brick")
-        np.testing.assert_allclose(b.LOOKS[s.facade][1], np.array([192, 176, 160]) / 255.)
+        np.testing.assert_allclose(b.LOOKS[s.facade][1], np.array([192, 176, 160]) / 255., atol=1e-3)
         self.assertAlmostEqual(s.height + ih.PARAPET_M, 12., delta=.01)
         self.assertEqual(self.plan(num_floors=4).floors, 4)
         self.assertEqual(self.plan(facade_material="concrete").in_house["kind"], "cement")
@@ -658,6 +658,47 @@ class ShopfrontTest(unittest.TestCase):
         for i in range(30):
             s = b.plan(rect(), {"class": "house", "seed_id": str(i)}, 0, DELHI[0], DELHI[1])
             self.assertEqual(s.in_house["chhajja"], s.in_house["family"] != "modern")
+
+
+class ReviewRound2Test(unittest.TestCase):
+    def plan(self, ring, **attrs):
+        return b.plan(ring, {"seed_id": "r2", "height_src": "Google Open Buildings", **attrs}, 0, DELHI[0], DELHI[1])
+
+    def test_big_ml_height_buildings_keep_their_height(self):
+        for cls in ("hospital", "apartments", "commercial", "hotel"):
+            with self.subTest(cls=cls):
+                s = self.plan(rect(w=30, d=25), **{"class": cls, "height": 60.})
+                self.assertIsNone(s.in_house)
+                self.assertGreater(s.height, 30.)
+                with patch.object(ih, "ON", False):
+                    self.assertEqual(self.plan(rect(w=30, d=25), **{"class": cls, "height": 60.}).height, s.height)
+
+    def test_slender_ml_house_is_still_capped(self):
+        s = self.plan(rect(w=5, d=9), **{"class": "house", "height": 40.})
+        self.assertTrue(s.in_house)
+        self.assertLessEqual(s.floors, 3)
+
+    def test_names_match_whole_words(self):
+        for name, off in (("Bankim Nagar", False), ("Officers Colony", False), ("City Hospital", True), ("Govt School", True),
+                          ("Shiv Mandir", True), ("Ram Dharamshala", True)):
+            self.assertEqual(ih.named_nonhouse({"name": name}), off, name)
+        self.assertTrue(ih.named_nonhouse({"subtype": "education"}))
+
+    def test_yard_lawn_stays_in_the_front_width(self):
+        import indiahouse_mesh as im
+        with open(im.__file__, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("quad(0., length, .35, depth, z, lawn, 3.)", src)
+
+    def test_ring_margin_is_one_value_for_india_tiles(self):
+        frame = geodesy.EnuFrame(*DELHI)
+        box = (-100., -100., 100., 100.)
+        for m in (2., 8.):
+            self.assertEqual(ih.ring_margin(frame, box, m), ih.DENSE_RADIUS_M + 2.)
+        with patch.object(countrybounds, "bundled", lambda: Fixed("PK")):
+            self.assertEqual(ih.ring_margin(frame, box, 2.), 2.)
+        with patch.object(ih, "ON", False):
+            self.assertEqual(ih.ring_margin(frame, box, 2.), 2.)
 
 
 if __name__ == "__main__":

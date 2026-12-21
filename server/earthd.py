@@ -164,6 +164,7 @@ import seacarve as seacarvemod  # noqa: E402
 import seatiles as seatilesmod  # noqa: E402
 import vegetation as vegetationmod
 import buildings as buildingsmod  # noqa: E402
+import indiahouses  # noqa: E402
 import bldhz as bldhzmod  # noqa: E402
 import rockface as rockfacemod  # noqa: E402
 import snowcover as snowcovermod  # noqa: E402
@@ -3942,6 +3943,7 @@ class Server:
         if items is not None:           # front doors and shopfronts, driveways into the road mesh
             # (no street tree in a house: its own or the next tile's)
             margin = streetfront.BUILT_FRONT_M + 2. if frontage_country else 2.
+            margin = indiahouses.ring_margin(anchor.frame, box, margin)
             rings = buildingsmod.near_rings(anchor.frame, tx, ty, self.mapdata, margin=margin, skip=skip)
             props[:] = furnituremod.off_buildings(props, rings)
             if naturalmod.TREES:        # (nor a made-up one by a mapped tree, natural.py)
