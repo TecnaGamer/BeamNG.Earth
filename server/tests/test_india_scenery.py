@@ -228,6 +228,109 @@ class InferredWallTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertTrue(all(abs(r[1] - 2.) > 1.4 for r in rows), "no panel across the drive")
 
+    # the wall tells a house with a yard (in_house, indiahouses) of its line: the yard stops at the wall's inner face
+    def yard_house(self, yard=8., **kw):
+        st = {"yard": yard, "front": 0}
+        return SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2, in_house=st, **kw), st
+
+    def yard_rows(self, ring, house, walks=()):
+        args = (FRAME, [(house, ring)], [ring], list(walks), STREETS, [], [], [])
+        with patch("furniture._h01", return_value=.3):
+            return fences.inferred_rows(*args, [], flat, None, country="IN")
+
+    @staticmethod
+    def reach(ring, edge, line_y):
+        """The shortest way from the front wall's ends (and the lawn's spill) to the wall line's inner face along the
+        front wall's normal, worked out on its own: the wall line is the horizontal y = line_y."""
+        a, b = ring[edge], ring[(edge + 1) % len(ring)]
+        along = (b - a) / np.hypot(*(b - a))
+        normal = np.array([along[1], -along[0]])
+        plane = line_y + indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
+        return min((p[1] - plane) / -normal[1]
+                   for p in (a - indiascenery.YARD_SPILL_M * along, b + indiascenery.YARD_SPILL_M * along))
+
+    def test_the_yard_stops_at_the_wall_and_the_house_is_told(self):
+        for back in (-1.8, 0., 1.2):                 # (a front wall 6 to 9 m behind the wall line)
+            ring = rectangle(4., 12. + back, 17., 23. + back)[:-1]
+            own = ring[0][1] - 3. - 1.                   # (indiahouses: up to 1 m from the road's edge)
+            house, st = self.yard_house(yard=own)
+            rows = self.yard_rows(ring, house)
+            self.assertTrue(self.front(rows), back)
+            self.assertTrue(st.get("walled"), back)
+            self.assertAlmostEqual(st["yard"], 12. + back - self.FRONT_Y - indiascenery.WALL_HALF_M -
+                                   indiascenery.YARD_GAP_M, 6, back)
+            self.assertLess(st["yard"], own, back)
+        # a short yard stays as it is, and is walled all the same
+        house, st = self.yard_house(yard=3.)
+        self.yard_rows(rectangle(4., 12., 17., 23.)[:-1], house)
+        self.assertEqual((st["yard"], st["walled"]), (3., True))
+
+    def test_a_footway_pushes_the_wall_and_the_clip_back(self):
+        ring = rectangle(4., 12., 17., 23.)[:-1]
+        walk = {"pts": np.array([[-10., 4.5, 0.], [35., 4.5, 0.]]), "side": 1, "caps": (True, True), "ramps": [], "w": 2.}
+        house, st = self.yard_house()
+        rows = self.yard_rows(ring, house, [walk])
+        line_y = min(r[2] for r in rows)
+        self.assertGreater(line_y, self.FRONT_Y + 1., "the wall stands behind the footway")
+        self.assertAlmostEqual(st["yard"], self.reach(ring, 0, line_y), 6)
+        self.assertLess(st["yard"], 7.5)
+
+    def test_a_slanted_front_clips_at_its_nearer_end(self):
+        for deg in (20., -20.):
+            c, s_ = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+            ring = rectangle(4., 12., 17., 23.)[:-1]
+            mid = ring.mean(axis=0)
+            ring = (ring - mid) @ np.array([[c, s_], [-s_, c]]) + mid
+            house, st = self.yard_house(yard=6.)
+            rows = self.yard_rows(ring, house)
+            line_y = min(r[2] for r in rows)
+            self.assertAlmostEqual(line_y, self.FRONT_Y, 6)
+            self.assertTrue(st["walled"], deg)
+            self.assertAlmostEqual(st["yard"], min(6., self.reach(ring, 0, line_y)), 6, deg)
+            self.assertLess(st["yard"], 6., "the nearer end of the slanted front sets the clip")
+
+    def test_the_wall_half_thickness_is_the_builders_widest_part(self):
+        src = (ROOT / "tools" / "build_india_walls.py").read_text(encoding="utf-8")
+        pier = float(re.search(r"^PIER = ([.\d]+)", src, re.M).group(1))
+        wall_t = float(re.search(r"^WALL_T = ([.\d]+)", src, re.M).group(1))
+        plinth_t = float(re.search(r"^PLINTH_H, PLINTH_T = [.\d]+, ([.\d]+)", src, re.M).group(1))
+        self.assertIn('box(mesh, "grey", x, 0., h + .10 + .03, PIER + .03, PIER + .03, .03)', src)
+        self.assertEqual(indiascenery.WALL_HALF_M, round(max(pier + .03, wall_t, plinth_t), 6))
+
+    def test_a_yard_cut_under_a_metre_is_dropped(self):
+        ring = rectangle(4., 5.2, 17., 16.2)[:-1]            # (the face 1 m behind the line: a lawn of 0.75 m)
+        house, st = self.yard_house(yard=1.)
+        with patch.object(indiascenery, "FRONT_DEPTH_MAX_M", 9.):
+            self.yard_rows(ring, house)
+        self.assertEqual(st, {"front": 0, "walled": True})
+
+    def test_a_house_with_no_front_panel_is_left_alone(self):
+        ring = rectangle(4., 12., 17., 23.)[:-1]
+        for patched in ({"ORPHAN_GAP_M": 4.}, {"MIN_FRONT_M": 40.}):    # (every front panel filtered / no plot front)
+            house, st = self.yard_house()
+            with patch.multiple(indiascenery, **patched):
+                self.yard_rows(ring, house)
+            self.assertEqual(st, {"yard": 8., "front": 0}, patched)
+        house, st = self.yard_house()
+        self.yard_rows(ring, house)
+        self.assertTrue(st.get("walled"), "(the control: unfiltered it is walled)")
+
+    def test_a_yard_on_another_wall_is_left_alone(self):
+        ring = rectangle(4., 12., 17., 23.)[:-1]
+        house, st = self.yard_house()
+        st["front"] = 2
+        self.assertTrue(self.yard_rows(ring, house))
+        self.assertEqual(st, {"yard": 8., "front": 2})
+
+    def test_the_rows_do_not_depend_on_the_yard(self):
+        ring = rectangle(4., 12., 17., 23.)[:-1]
+        plain = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        house, _ = self.yard_house()
+        a, b = self.yard_rows(ring, plain), self.yard_rows(ring, house)
+        self.assertTrue(a)
+        self.assertEqual(a, b)
+        self.assertFalse(hasattr(plain, "in_house"), "a spec without one works as before")
+
     def test_off_draws_nothing_through_the_tile_gate(self):
         with patch.object(indiascenery, "ON", False):
             self.assertFalse(indiascenery.indian_tile(FRAME, BOX))
