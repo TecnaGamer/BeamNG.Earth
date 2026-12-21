@@ -214,6 +214,45 @@ class GeomTest(unittest.TestCase):
         with self.assertRaises(mg.WkbError):
             mg.parse_wkb(line[:-4])
 
+    def test_native_wkb_collection_ewkb_and_bad_lengths(self):
+        import earthfast
+        import struct
+        pt = struct.pack(">bIIdddd", 0, 0xE0000001, 4326, -0.0, 2.5, 9.0, 7.0)  # SRID + Z + M
+        with mock.patch.object(earthfast, "mapgeom_parse", wraps=earthfast.mapgeom_parse) as parse:
+            _, p = mg.parse_wkb(memoryview(pt))
+        parse.assert_called_once()
+        self.assertEqual(p[0][0].tobytes(), np.array([[-0.0, 2.5]]).tobytes())
+        ring = [(0, 0), (1, 0), (1, 1), (0, 0)]
+        collection = struct.pack("<bII", 1, 7, 2) + pt + wkb_polygon([ring])
+        k, parts = mg.parse_wkb(collection)
+        self.assertEqual(k, mg.POLYGON)
+        np.testing.assert_array_equal(parts[0][0], ring)
+        with self.assertRaisesRegex(mg.WkbError, "truncated WKB"):
+            mg.parse_wkb(struct.pack("<bII", 1, 2, 0xffffffff))
+        with self.assertRaises(struct.error):
+            mg.parse_wkb(struct.pack("<bI", 1, 2))
+        with self.assertRaisesRegex(mg.WkbError, "unsupported WKB type 10"):
+            mg.parse_wkb(struct.pack(">bI", 0, 10))
+
+    def test_three_dimensional_clip_and_dtype_promotion(self):
+        ring = np.array([(-1, 0, 1), (1, 0, 3), (1, 1, 4), (-1, 1, 2), (-1, 0, 1)], np.float32)
+        box = (0., 0., 1., 1.)
+        want = [(0, 0, 2), (1, 0, 3), (1, 1, 4), (0, 1, 3), (0, 0, 2)]
+        for bounds, dtype in [(box, np.float32), (np.array(box), np.float64)]:
+            out = mg.clip_ring(np.asfortranarray(ring), bounds)
+            self.assertEqual(out.dtype, dtype)
+            np.testing.assert_array_equal(out, want)
+
+    def test_simplify_and_unchanged_parts(self):
+        ring = np.array([[0., 0.], [0.5, 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]])
+        part = [ring]
+        clipped, changed = mg.clip_polygon_parts([part], (0., 0., 1., 1.))
+        self.assertFalse(changed)
+        self.assertIs(clipped[0], part)
+        self.assertIs(mg.simplify_ring(ring, 100.), ring)
+        out = mg.simplify_polygon_parts(clipped, 0.)
+        np.testing.assert_array_equal(out[0][0], ring[[0, 2, 3, 4, 5]])
+
     def area(self, ring):
         x, y = ring[:, 0], ring[:, 1]
         return 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))

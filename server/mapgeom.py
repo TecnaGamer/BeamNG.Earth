@@ -16,8 +16,7 @@ with start/end the fraction of the feature's length (0..1; a rule without `betwe
 Everything here is a pure function of its input: no dict-order, set-order or float-summation
 order dependence (features come sorted by id from the reader).
 """
-import math
-import struct
+import functools
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -452,196 +451,46 @@ class WkbError(ValueError):
     pass
 
 
-def _coords(buf, off, n, bo, dims):
-    end = off + n * dims * 8
-    if end > len(buf):
-        raise WkbError("truncated WKB")
-    a = np.frombuffer(buf, dtype=f"{bo}f8", count=n * dims, offset=off).reshape(n, dims)[:, :2]
-    return a.astype(np.float64), end
-
-
-def _geom(buf, off):
-    """(kind, parts, new offset); parts as lists of rings ((k, 2) arrays)."""
-    if off + 5 > len(buf):
-        raise WkbError("truncated WKB")
-    bo = "<" if buf[off] == 1 else ">"
-    t = struct.unpack_from(bo + "I", buf, off + 1)[0]
-    off += 5
-    dims = 2
-    if t & 0x80000000:                      # EWKB Z flag
-        dims += 1
-    if t & 0x40000000:                      # EWKB M flag
-        dims += 1
-    if t & 0x20000000:                      # EWKB SRID
-        off += 4
-    t &= 0x0FFFFFFF
-    if t >= 1000:                           # ISO Z / M / ZM
-        dims = {1: 3, 2: 3, 3: 4}[t // 1000]
-        t %= 1000
-    if t == 1:
-        c, off = _coords(buf, off, 1, bo, dims)
-        return POINT, [[c]], off
-    if t == 2:
-        n = struct.unpack_from(bo + "I", buf, off)[0]
-        c, off = _coords(buf, off + 4, n, bo, dims)
-        return LINE, [[c]], off
-    if t == 3:
-        nr = struct.unpack_from(bo + "I", buf, off)[0]
-        off += 4
-        rings = []
-        for _ in range(nr):
-            n = struct.unpack_from(bo + "I", buf, off)[0]
-            c, off = _coords(buf, off + 4, n, bo, dims)
-            rings.append(c)
-        return POLYGON, [rings], off
-    if t in (4, 5, 6, 7):
-        n = struct.unpack_from(bo + "I", buf, off)[0]
-        off += 4
-        kinds, parts = [], []
-        for _ in range(n):
-            k, p, off = _geom(buf, off)
-            kinds.append(k)
-            parts += p
-        kind = {4: POINT, 5: LINE, 6: POLYGON}.get(t) or (max(kinds) if kinds else POINT)
-        if t == 7:                          # a collection: keep the parts of its highest kind
-            keep = [p for k, p in zip(kinds, parts) if k == kind] if kinds else []
-            parts = keep
-        return kind, parts, off
-    raise WkbError(f"unsupported WKB type {t}")
+@functools.cache
+def _kernel():
+    import fast
+    fast.require(703, "map feature geometry")
+    if getattr(fast._ef, "MAP_GEOMETRY_ABI", None) != 1:
+        raise fast.NativeMissing(f"map geometry needs MAP_GEOMETRY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def parse_wkb(buf):
     """WKB bytes -> (kind, parts)."""
-    kind, parts, _ = _geom(bytes(buf), 0)
-    return kind, parts
+    return _kernel().mapgeom_parse(bytes(buf), WkbError)
 
 
 def build(layer, ids, geoms):
     """Features from sorted ids and (kind, parts) geometries (attributes added by the caller)."""
-    kinds = np.array([k for k, _ in geoms], np.uint8)
-    part_off, ring_off, coord_off, coords = [0], [0], [0], []
-    np_ = nr = nc = 0
-    for _, parts in geoms:
-        for rings in parts:
-            for r in rings:
-                coords.append(r)
-                nc += len(r)
-                coord_off.append(nc)
-            nr += len(rings)
-            ring_off.append(nr)
-        np_ += len(parts)
-        part_off.append(np_)
-    lonlat = np.concatenate(coords) if coords else np.zeros((0, 2), np.float64)
-    return Features(layer, ids, kinds, np.array(part_off, np.int64), np.array(ring_off, np.int64),
-                    np.array(coord_off, np.int64), np.ascontiguousarray(lonlat, np.float64))
+    return Features(layer, ids, *_kernel().mapgeom_build(geoms, np))
 
 
 # --- clipping -----------------------------------------------------------------------------------
-def _clip_edge(p, axis, v, keep_ge):
-    """Sutherland-Hodgman against one half-plane: p is an open ring (k, 2); returns the open ring."""
-    if len(p) == 0:
-        return p
-    inside = p[:, axis] >= v if keep_ge else p[:, axis] <= v
-    if inside.all():
-        return p
-    if not inside.any():
-        return p[:0]
-    q = np.roll(p, -1, axis=0)
-    qin = np.roll(inside, -1)
-    cross = inside != qin
-    cnt = qin.astype(np.int64) + cross
-    d = q[:, axis] - p[:, axis]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = np.where(cross, (v - p[:, axis]) / np.where(d == 0, 1.0, d), 0.0)
-    inter = p + t[:, None] * (q - p)
-    inter[cross, axis] = v
-    total = int(cnt.sum())
-    idx = np.repeat(np.arange(len(p)), cnt)
-    slot = np.arange(total) - np.repeat(np.cumsum(cnt) - cnt, cnt)
-    use_i = (slot == 0) & cross[idx]
-    return np.where(use_i[:, None], inter[idx], q[idx])
-
-
 def clip_ring(ring, bounds):
     """A closed ring clipped to the box (x0, y0, x1, y1); a closed ring, or None if < 3 vertices
-    or no area is left."""
-    x0, y0, x1, y1 = bounds
-    p = ring[:-1] if len(ring) > 1 and np.array_equal(ring[0], ring[-1]) else ring
-    for axis, v, ge in ((0, x0, True), (0, x1, False), (1, y0, True), (1, y1, False)):
-        p = _clip_edge(p, axis, v, ge)
-        if len(p) < 3:
-            return None
-    # drop consecutive duplicates (vertices on the box edges)
-    keep = np.ones(len(p), bool)
-    keep[1:] = np.any(p[1:] != p[:-1], axis=1)
-    p = p[keep]
-    if len(p) > 1 and np.array_equal(p[0], p[-1]):
-        p = p[:-1]
-    if len(p) < 3:
-        return None
-    # no area left (a sliver along the box edge, a spike out and back): twice the signed area summed
-    # exactly with math.fsum, so the answer does not depend on the order of the terms (the ring's
-    # first vertex, or the order a BLAS sums np.dot in on another CPU: a rounded sum kept or dropped
-    # such rings at random, and the cell's content with them)
-    x, y = p[:, 0], p[:, 1]
-    if math.fsum(np.concatenate([x * np.roll(y, -1), -(y * np.roll(x, -1))]).tolist()) == 0.0:
-        return None
-    return np.concatenate([p, p[:1]])
+    or no area is left. Interpolate every ordinate, including height for road paint polygons."""
+    return _kernel().mapgeom_clip(ring, bounds)
 
 
 def clip_polygon_parts(parts, bounds):
     """Polygon parts clipped to the box; parts whose exterior vanishes are dropped. Returns
     (parts, changed)."""
-    x0, y0, x1, y1 = bounds
-    out, changed = [], False
-    for rings in parts:
-        ext = rings[0]
-        lo, hi = ext.min(axis=0), ext.max(axis=0)
-        if lo[0] >= x0 and hi[0] <= x1 and lo[1] >= y0 and hi[1] <= y1:
-            out.append(rings)
-            continue
-        changed = True
-        e = clip_ring(ext, bounds)
-        if e is None:
-            continue
-        new = [e]
-        for h in rings[1:]:
-            c = clip_ring(h, bounds)
-            if c is not None:
-                new.append(c)
-        out.append(new)
-    return out, changed
+    return _kernel().mapgeom_clip_parts(parts, bounds)
 
 
 def simplify_ring(ring, tol):
-    """A closed ring (k, 2) with the vertices closer than tol to their neighbours' line dropped (Ramer-Douglas-Peucker,
-    iterative: sidewalks.simplify's), still closed; the ring itself when fewer than 4 vertices would be left. Pure."""
-    p = np.asarray(ring, np.float64)
-    k = len(p)
-    if k <= 4:
-        return p
-    keep = np.zeros(k, bool)
-    far = int(np.argmax((dnp.sq(p - p[0])).sum(1)))      # (a closed ring's ends are one point: split it at the far one)
-    keep[[0, far, k - 1]] = True
-    stack = [(0, far), (far, k - 1)]
-    while stack:
-        a, b = stack.pop()
-        if b - a < 2:
-            continue
-        seg, rel = p[b] - p[a], p[a + 1:b] - p[a]
-        L2 = float(dnp.matmul(seg, seg))
-        d = rel - np.clip(dnp.matmul(rel, seg) / L2, 0.0, 1.0)[:, None] * seg if L2 > 0 else rel
-        d2 = (d * d).sum(1)
-        i = int(np.argmax(d2))
-        if d2[i] > tol * tol:
-            keep[a + 1 + i] = True
-            stack += [(a, a + 1 + i), (a + 1 + i, b)]
-    return p[keep] if keep.sum() >= 4 else p
+    """Iterative Ramer-Douglas-Peucker on a closed ring. Keep it if fewer than four vertices would remain."""
+    return _kernel().mapgeom_simplify(ring, tol)
 
 
 def simplify_polygon_parts(parts, tol):
     """Polygon parts with each ring simplify_ring'd at tol (the parts' own units). Pure."""
-    return [[simplify_ring(r, tol) for r in rings] for rings in parts]
+    return _kernel().mapgeom_simplify_parts(parts, tol)
 
 
 def _reduce(ufunc, v, a, b):

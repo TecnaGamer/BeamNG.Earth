@@ -72,6 +72,7 @@ mod traffic;
 mod dsm;
 mod vegmask;
 mod roadgeom;
+mod mapgeom;
 mod roadsmooth;
 mod roadshape;
 mod shore;
@@ -6837,6 +6838,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lonlat_to_ecef, m)?)?;
     m.add_function(wrap_pyfunction!(ecef_to_frame, m)?)?;
     m.add_function(wrap_pyfunction!(enu_rings, m)?)?;
+    mapgeom::register(m)?;
     m.add_function(wrap_pyfunction!(enu_bounds, m)?)?;
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
