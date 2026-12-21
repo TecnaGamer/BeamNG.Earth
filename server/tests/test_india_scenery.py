@@ -89,10 +89,10 @@ class InferredWallTest(unittest.TestCase):
     kerb."""
     FRONT_Y = 3. + indiascenery.FRONT_SETBACK_M
 
-    def rows(self, house, drives=(), photo=None, country="IN", others=(), back=0.):
+    def rows(self, house, drives=(), photo=None, country="IN", others=(), back=0., streets=STREETS):
         ring = rectangle(4., 12. + back, 17., 23. + back)[:-1]
         rings = [ring, *others]
-        args = (FRAME, [(house, ring)], rings, [], STREETS, [], [], [])
+        args = (FRAME, [(house, ring)], rings, [], streets, [], [], [])
         return fences.inferred_rows(*args, list(drives), flat, photo, country=country)
 
     def front(self, rows):
@@ -130,6 +130,40 @@ class InferredWallTest(unittest.TestCase):
             far = self.rows(house, back=indiascenery.FRONT_DEPTH_MAX_M - 7.8 + 1.)    # front line to face: 7.8 m + this
         self.assertTrue(near)
         self.assertEqual(far, [])
+
+    def test_no_panel_stands_in_a_junctions_mouth(self):
+        # a cross street at x 0 (edge at x 3) meets the street: the front line's panels within MOUTH_REACH_M of both
+        # kerbs are left out, the wall away from the corner stays
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        cross = ("cross", STREET, np.array([[0., -10., 0.], [0., 40., 0.]]), 7.78)
+        with patch("furniture._h01", return_value=.3):
+            plain = self.front(self.rows(house, streets=STREETS))
+            rows = self.front(self.rows(house, streets=[*STREETS, cross]))
+            with patch.object(indiascenery, "MOUTH_REACH_M", 0.):
+                unguarded = self.front(self.rows(house, streets=[*STREETS, cross]))
+        self.assertTrue(any(r[1] < 3. + indiascenery.MOUTH_REACH_M for r in unguarded), "the corner was walled before")
+        self.assertTrue(rows and all(r[1] >= 3. + indiascenery.MOUTH_REACH_M for r in rows), [r[1] for r in rows])
+        self.assertTrue(any(r[1] > 12. for r in rows), "the street-side wall away from the corner stays")
+        self.assertEqual([r for r in plain if r[1] > 10.], [r for r in rows if r[1] > 10.], "only the mouth changed")
+
+    def test_a_stub_run_is_dropped(self):
+        # a drive near the plot's left end leaves one panel between it and the end: no single stub stays
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        drive = {"n": [[4.2, 0., 0.], [4.2, 13., 0.]], "w": 2.8}
+        with patch("furniture._h01", return_value=.3):
+            with patch.object(indiascenery, "MIN_RUN_PANELS", 1):
+                stub = self.front(self.rows(house, drives=[drive]))
+            rows = self.front(self.rows(house, drives=[drive]))
+        self.assertTrue([r for r in stub if r[1] < 2.8], "the stub stands without the rule")
+        self.assertFalse([r for r in rows if r[1] < 2.8], "no stub")
+        self.assertTrue([r for r in rows if r[1] > 5.], "the rest of the wall stays")
+
+    def test_a_plot_front_far_from_its_house_gets_no_front_wall(self):
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        with patch("furniture._h01", return_value=.3):
+            with patch.object(indiascenery, "ORPHAN_GAP_M", 4.):
+                self.assertFalse(self.front(self.rows(house)), "7.8 m to the face: an orphan front")
+            self.assertTrue(self.front(self.rows(house)))
 
     def test_neighbours_bound_the_plot_and_share_one_side_wall(self):
         house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)

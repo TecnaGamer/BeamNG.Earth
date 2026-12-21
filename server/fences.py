@@ -527,6 +527,41 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
     return _forest_rows(pending, z_at(x, y))
 
 
+def _gap_to_ring(pts, ring):
+    """Distance of each point of pts (n, 2) to the closed ring's edges."""
+    a = np.asarray(ring, np.float64)[:, :2]
+    d = np.roll(a, -1, 0) - a
+    l2 = np.maximum(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1]), 1e-12)
+    rel = pts[:, None, :] - a[None]
+    t = np.clip((rel[..., 0] * d[None, :, 0] + rel[..., 1] * d[None, :, 1]) / l2, 0., 1.)
+    return dnp.hypot(rel[..., 0] - t * d[None, :, 0], rel[..., 1] - t * d[None, :, 1]).min(axis=1)
+
+
+def _in_mouth(pts, road_bands, reach, spread_deg):
+    """Bool per point of pts (n, 2): within reach of the carriageway edges of two or more roads whose directions there
+    differ by more than spread_deg (a corner or a bell-mouth; road_bands [(centre line (k, 2), half width)])."""
+    n = len(pts)
+    near, heads = [], []
+    for line, half in road_bands:
+        line = np.asarray(line, np.float64)[:, :2]
+        if len(line) < 2:
+            continue
+        a, d = line[:-1], line[1:] - line[:-1]
+        l2 = np.maximum(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1]), 1e-12)
+        rel = pts[:, None, :] - a[None]
+        t = np.clip((rel[..., 0] * d[None, :, 0] + rel[..., 1] * d[None, :, 1]) / l2, 0., 1.)
+        gap = dnp.hypot(rel[..., 0] - t * d[None, :, 0], rel[..., 1] - t * d[None, :, 1])
+        best = np.argmin(gap, axis=1)
+        near.append(gap[np.arange(n), best] - half <= reach)
+        heads.append(np.degrees(dnp.arctan2(d[best, 1], d[best, 0])) % 180.)
+    out = np.zeros(n, bool)
+    for i in range(len(near)):
+        for j in range(i):
+            diff = np.abs(heads[i] - heads[j])
+            out |= near[i] & near[j] & (np.minimum(diff, 180. - diff) > spread_deg)
+    return out
+
+
 def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, drives, z_at, *, public=(), driveways=(),
                 bands=None):
     """India's compound walls (indiascenery) on each house's estimated plot: the map has house outlines and hardly
@@ -637,6 +672,7 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
         entry = (lo + hi) / 2 if e0 > e1 else min(max(entry, e0), e1)
         pieces = [(c0 + s0 * tangent, c0 + s1 * tangent)
                   for s0, s1 in ((lo, entry - gate_half), (entry + gate_half, hi)) if s1 - s0 >= panel]
+        n_front = len(pieces)
         side_depth = min(hback + .6, indiascenery.PLOT_DEPTH_MAX_M)
         for s, room, draw in ((lo, hmin - lo, True), (hi, hi - hmax, not shared_right)):
             if not draw or room < .8:
@@ -648,9 +684,27 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
                 pieces.append((start, start + length * out))
         if bands and any(bands.intersects([a_, b_], 1.0) for a_, b_ in pieces):
             continue
-        for a_, b_ in pieces:           # (panel by panel: a drive or a footway crossing the line opens just its panels)
-            pending.extend(_french_panel_row(style, p, d, m) for p, d, m in _panels(np.array([a_, b_]))
-                           if clear(p - d * m / 2, p + d * m / 2))
+        # (panel by panel: a drive or a footway crossing the line opens just its panels; the front line's panels in a
+        # junction's mouth or far from their own house go; a run of fewer than MIN_RUN_PANELS left of a cut piece goes)
+        for k_, (a_, b_) in enumerate(pieces):
+            allp = list(_panels(np.array([a_, b_])))
+            ok = np.array([clear(p - d * m / 2, p + d * m / 2) for p, d, m in allp], bool)
+            if k_ < n_front and ok.any():
+                mids = np.array([c[0] for c in allp])
+                ok &= _gap_to_ring(mids, ring) <= indiascenery.ORPHAN_GAP_M
+                if road_bands:
+                    ok &= ~_in_mouth(mids, road_bands, indiascenery.MOUTH_REACH_M, indiascenery.MOUTH_SPREAD_DEG)
+            at = 0
+            while at < len(allp):
+                if not ok[at]:
+                    at += 1
+                    continue
+                end = at
+                while end < len(allp) and ok[end]:
+                    end += 1
+                if end - at >= indiascenery.MIN_RUN_PANELS or end - at == len(allp):
+                    pending.extend(_french_panel_row(style, p, d, m) for p, d, m in allp[at:end])
+                at = end
     if not pending:
         return []
     x, y = np.array([(r[1], r[2]) for r in pending]).T
