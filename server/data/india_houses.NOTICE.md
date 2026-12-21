@@ -17,7 +17,7 @@ recorded**. Each prompt asked for a flat, evenly lit, object-free square texture
 
 ## Licence and contributor confirmation
 
-The contributor confirmed that the set used only their own prompts and generated images, with no third-party
+On 2026-12-21 the contributor confirmed that the set used only their own prompts and generated images, with no third-party
 reference images, and dedicated their rights in it to CC0. To the extent possible under law, the contributor has
 waived all copyright and related or neighboring rights in this generated texture set under
 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). This covers the source images and their
