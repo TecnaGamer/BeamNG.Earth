@@ -217,6 +217,20 @@ class SplitCollisionTest(unittest.TestCase):
 
 
 class DrawnPartsTest(unittest.TestCase):
+    def test_long_utf8_names_and_sixteen_objects(self):
+        points = [[0., 0., 0.], [3., 0., 0.], [0., 4., 0.]]
+        tris = [[0, 1, 2]]
+        parts = [dict(positions=points, tris=tris) for _ in range(15)]
+        name = "道路" * 50
+        expected = [name] + [name + str(i) for i in range(2, 17)]
+        for packed in (False, True):
+            b = cdae.encode(points, tris, parts=parts, object_name=name, packed=packed)
+            d = cdae.decode(b)
+            self.assertEqual(d["header"]["objectNames"], expected)
+            self.assertEqual(d["names"], expected + ["detail2"])
+            self.assertEqual(d["radius"], 2.5)
+            self.assertEqual(len(d["meshes"]), 16)
+
     def test_oversized_draw_preserves_every_triangle_and_vertex_channel(self):
         from unittest.mock import patch
         p = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 1.], [2., 1., 0.]])
