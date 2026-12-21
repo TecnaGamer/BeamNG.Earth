@@ -135,6 +135,9 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1829](https://github.com/TecnaGamer/BeamNG.Earth/pull/1829) | Limit decoded mip chains and write compressed strips into final DDS buffers | Batch input and output files are still held until encoding finishes |
 | [#1830](https://github.com/TecnaGamer/BeamNG.Earth/pull/1830) | Discover game installations, apply store precedence and choose launch modes | Registry, user choice, platform integration and process startup |
 | [#1831](https://github.com/TecnaGamer/BeamNG.Earth/pull/1831) | Route 44 world service requests and select arguments in Rust | Async task ownership, stateful messages and each service implementation |
+| [#1832](https://github.com/TecnaGamer/BeamNG.Earth/pull/1832) | Stop imagery submissions before cancelling pending work | Temporary Python fix until Rust owns the worker pools |
+| [#1833](https://github.com/TecnaGamer/BeamNG.Earth/pull/1833) | Read Steam settings, parse VDF and split launch options | Root discovery, path choice, launcher and platform integration |
+| [#1834](https://github.com/TecnaGamer/BeamNG.Earth/pull/1834) | Guard grade rank subtraction in the absence of a higher road | Rebuild for both platforms and check road generation in game |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -152,6 +155,10 @@ Five alternating pairs per case on Linux x86-64 compared the shipped dev extensi
 The BC4 memory saving came with a small elapsed-time cost in an otherwise quiet run. With concurrent builds the median elapsed-time penalty grew to about one second. The imagery workloads used more peak memory. The isolated discovery process includes the cost of loading the native extension, already used elsewhere in the launcher. Compare matched release builds on both platforms before using these figures to set defaults.
 
 The installer and launcher proposals passed 57 texture and installation tests, 292 environment and supervisor tests and 301 launch and installation tests in separate runs. Some suites overlap. The discovery core passed a Windows MSVC compile check. The request router matched 45 recorded batches with in-process services, including failures, unknown names and closed clients.
+
+During integration the shadow worker and imagery shutdown stalled while each held the lock the other needed. A local reproducer also stalled on unmodified dev. With #1832 the reproducer completed ten times and the 11 imagery-related suites passed 341 tests with two skips. A separate optimized Linux build combining work through #1832 matched all 240 recorded calls or batches and passed 267 tests, including 36 protocol checks with the Rust host enabled.
+
+The Steam reader matched 12 batches and passed 286 launcher and installation tests. Three warm reads of a synthetic 16 MiB configuration used a median 182 ms of process CPU, down from 2,908 ms. Peak RSS fell from 51,444 to 50,108 KiB for this case and grew from 28,084 to 33,724 KiB with 20,000 small game entries. The core compiled for Windows MSVC. The grade fix matched five recorded output arrays and passed 12 tests including AVX2 on and off and thread caps of 1, 2, 3 and 8.
 
 The local Cargo index marked the existing locked serde 1.0.229 release as yanked during a standalone build check. The locked builds pass. Check the upstream reason, review a supported version and revalidate the dependency graph before release.
 
