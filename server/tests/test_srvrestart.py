@@ -1183,6 +1183,16 @@ class Round7EnvTest(unittest.TestCase):
         dup = sorted({u for u in ups if ups.count(u) > 1})
         self.assertEqual(dup, [], "one key per case-folded name")
 
+    def test_last_write_order_and_surrogate_escape(self):
+        import childenv
+        base = {"foo": "a", "bar": "b", "FOO": "c", "path\udcff": "x"}
+        env = childenv.canonical(base, win=True)
+        self.assertEqual(list(env), ["BAR", "FOO", "PATH\udcff"])
+        self.assertIs(childenv.overlay(env, "foo=1 a=2 Foo=3 path\udcff=v\udcfe", win=True), env)
+        self.assertEqual(list(env.items()), [("BAR", "b"), ("A", "2"), ("FOO", "3"),
+                                             ("PATH\udcff", "v\udcfe")])
+        self.assertEqual(list(base), ["foo", "bar", "FOO", "path\udcff"])
+
     def test_put_every_case_variant(self):
         import childenv
         name = "BNE_CLIFFS"

@@ -5,6 +5,7 @@
 // whose keys vary per process or per Rust release. A site that needs one anyway carries a narrow #[allow(...)] with its
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
+mod childenv;
 mod cliffcuts;
 mod powerplants;
 mod mapcells;
@@ -6745,6 +6746,7 @@ fn exit_guard_counts() -> (isize, isize, isize) {
 // Py_mod_gil slot; a 3.13+ free-threaded build then re-enables the GIL instead of running the module without it).
 #[pymodule(gil_used = true)]
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    childenv::register(m)?;
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_place, m)?)?;

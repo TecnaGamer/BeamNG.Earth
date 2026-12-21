@@ -18,56 +18,25 @@ kept apart here, and no launcher-owned name has one."""
 
 import os
 
+# This helper runs before the world server is loaded. Import the native
+# module directly so starting a child doesn't initialize NumPy via fast.
+import earthfast as _ef
+
+if getattr(_ef, "VERSION", 0) < 703 or getattr(_ef, "CHILD_ENV_ABI", None) != 1:
+    raise RuntimeError("child environment needs CHILD_ENV_ABI 1: rebuild with python3 tools/build_native.py")
+
 WIN = os.name == "nt"
-
-
-_ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+WORKER_ONLY = _ef.CHILD_WORKER_ONLY
+drop_worker_only = _ef.child_drop_worker_only
 
 
 def put(env, key, value, win=None):
-    """env[key] = value as the child will see it: on Windows (win, default this system) every ASCII case variant of key
-    is removed first and the key is stored with its ASCII letters upper-case. Returns env."""
-    if WIN if win is None else win:
-        up = key.translate(_ASCII_UPPER)
-        for k in [k for k in env if k.translate(_ASCII_UPPER) == up]:
-            del env[k]
-        env[up] = value
-    else:
-        env[key] = value
-    return env
+    return _ef.child_put(env, key, value, WIN if win is None else win)
 
 
 def overlay(env, text, win=None):
-    """The 'NAME=value NAME2=value2' items of text (BNGE_SERVER_ENV) into env through put(); an item without '=' or
-    with an empty name is skipped. Returns env."""
-    for kv in (text or "").split():
-        k, sep, v = kv.partition("=")
-        if sep and k:
-            put(env, k, v, win)
-    return env
+    return _ef.child_overlay(env, text, WIN if win is None else win)
 
 
 def canonical(mapping, win=None):
-    """A new dict of mapping's items through put(), in order: on Windows one key per case-folded name, the
-    last-inserted value of several (what Windows would hand the child anyway), so the env is canonical from its first
-    lookup; elsewhere a plain copy. Every spawn env starts from canonical() (the launcher, start.py, the add-on
-    runner) and is canonical() again at its spawn boundary."""
-    out = {}
-    for k, v in mapping.items():
-        put(out, k, v, win)
-    return out
-
-
-# Variables for this start's own worker processes only (spawned from os.environ, which keeps them): a child that is
-# no worker (a third-party companion add-on, the browser, the radio synth) never gets them. BNGE_DEM_LEDGER_KEY:
-# demledger.ENV, the session answer ledger's port and HMAC secret (tq334, Codex r1 P2-3).
-WORKER_ONLY = ("BNGE_DEM_LEDGER_KEY",)
-
-
-def drop_worker_only(env):
-    """env without WORKER_ONLY's names, in every ASCII case variant (on any system: an alias is never meant). Returns
-    env."""
-    names = {n.translate(_ASCII_UPPER) for n in WORKER_ONLY}
-    for k in [k for k in env if k.translate(_ASCII_UPPER) in names]:
-        del env[k]
-    return env
+    return _ef.child_canonical(mapping, WIN if win is None else win)
