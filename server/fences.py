@@ -628,9 +628,8 @@ def _tell_house_of_wall(st, ring, edge, c0, tangent, out):
     """An India house with a front yard (st: its in_house dict, from indiahouses) learns of the compound wall in front
     of it: st["walled"] is set (no gate pillars of its own) and st["yard"], the lawn's depth from the front wall
     (ring[edge]) along its outward normal, is cut back to the wall's inner face (WALL_HALF_M and YARD_GAP_M past the
-    line through c0 along tangent; out points from the street to the house). Both ends of the front wall count, each
-    YARD_SPILL_M further out (the lawn's width), the smallest reach wins; under YARD_MIN_M the yard is dropped. A yard
-    on another wall (st["front"]) lies in front of no panel of this line and is left alone."""
+    line through c0 along tangent; out points from the street to the house). The lawn is as wide as the front wall, so
+    the nearer of its ends decides; under YARD_MIN_M the yard is dropped. A yard on another wall (st["front"]) lies in front of no panel of this line and is left alone."""
     import indiascenery
     from buildings import _area2
 
@@ -646,8 +645,7 @@ def _tell_house_of_wall(st, ring, edge, c0, tangent, out):
     if cos < .3:
         return
     inner = indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
-    reach = min((float(dnp.matmul(p - c0, across)) - inner) / cos
-                for p in (a - indiascenery.YARD_SPILL_M * along, b + indiascenery.YARD_SPILL_M * along))
+    reach = min((float(dnp.matmul(p - c0, across)) - inner) / cos for p in (a, b))
     st["walled"] = True
     st["yard"] = min(st["yard"], reach)
     if st["yard"] < indiascenery.YARD_MIN_M:
