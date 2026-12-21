@@ -71,7 +71,7 @@ const PRUNE_M: f64 = 1e-6;          // m a box must lie past the best distance t
 /// Each part's segments in boxes of BLOCK, so the nearest segment of a long part is found without measuring the far
 /// ones: a box farther than the best distance so far (+ PRUNE_M) holds no segment as near, nor one tying it (every
 /// projection lies within its segment's box, to rounding). A part with a non-finite coordinate is scanned whole.
-struct Blocks {
+pub(crate) struct Blocks {
     first: Vec<usize>,              // part k's boxes: boxes[first[k]..first[k + 1]]
     boxes: Vec<[f64; 4]>,           // x0 y0 x1 y1
     finite: Vec<bool>,
@@ -79,7 +79,7 @@ struct Blocks {
 }
 
 impl Blocks {
-    fn of(xy: &numpy::ndarray::ArrayView2<f64>, off: &numpy::ndarray::ArrayView1<i64>) -> Blocks {
+    pub(crate) fn of(xy: &numpy::ndarray::ArrayView2<f64>, off: &numpy::ndarray::ArrayView1<i64>) -> Blocks {
         let n = off.len().saturating_sub(1);
         let (mut first, mut boxes, mut finite) = (Vec::with_capacity(n + 1), Vec::new(), Vec::with_capacity(n));
         for k in 0..n {
@@ -107,7 +107,7 @@ impl Blocks {
 
     /// (segment, distance, t) of part j nearest (ax, ay): numpy's argmin of the distances (the first least; the first
     /// NaN, scanning whole). hint: a segment to measure first (the last point's nearest).
-    fn nearest(&self, xy: &numpy::ndarray::ArrayView2<f64>, j: usize, ax: f64, ay: f64, hint: usize)
+    pub(crate) fn nearest(&self, xy: &numpy::ndarray::ArrayView2<f64>, j: usize, ax: f64, ay: f64, hint: usize)
                -> (usize, f64, f64) {
         let b0 = self.off[j];
         let ns = self.off[j + 1] - b0 - 1;
