@@ -178,6 +178,41 @@ class MatchTest(unittest.TestCase):
 
 
 class RowsTest(unittest.TestCase):
+    def test_lazy_cells_missing_columns_and_match_order(self):
+        calls = []
+
+        def cells():
+            for pid, cat in [("a", "Shop"), ("a", "Bank"), ("a", "Bar"), ("b", "Bank")]:
+                calls.append(("read", pid))
+                f = place_cell([(pid, "  商店\t 🏦  ", cat, 25, 0.9, "open")])
+                for k in ("taxonomy", "operating_status", "confidence"):
+                    del f.attrs[k]
+                yield f
+
+        def bank(cat, tax):
+            calls.append(("match", cat, tax))
+            return cat == "bank"
+
+        rows = places.place_rows(cells(), LAT, LON, 1000, bank)
+        self.assertEqual(calls, [("read", "a"), ("match", "shop", ""), ("read", "a"), ("match", "bank", ""),
+                                 ("read", "a"), ("read", "b"), ("match", "bank", "")])
+        self.assertEqual([r["id"] for _, r in rows], ["a", "b"])
+        self.assertEqual(rows[0][1]["name"], "商店 🏦")
+        self.assertIsNone(rows[0][1]["confidence"])
+        self.assertEqual(rows[0][1]["open"], "")
+        self.assertEqual(places.place_rows(cells(), LAT, LON, 1000, bank, min_conf=0.01), [])
+
+    def test_large_strided_cell_and_cursor_with_separator(self):
+        cell = place_cell([(f"id|{i:04d}", "Site", "park", i, 0.5, "") for i in range(1200)])
+        cell.attrs["cy"] = cell.attrs["cy"][::-1]
+        cell.attrs["confidence"] = cell.attrs["confidence"].astype(np.float32)
+        keyed = places.place_rows([cell], LAT, LON, 5, places.matcher(["park"]), min_conf=0.5)
+        self.assertEqual(keyed[0][0], (0.0, "id|1199"))
+        _, cursor = places.page(keyed, None, 1)
+        self.assertEqual(cursor, "0.00|id|1199")
+        rows, _ = places.page(keyed, cursor, 1)
+        self.assertEqual(rows[0]["id"], "id|1198")
+
     def test_nearest_first_named_once(self):
         a = place_cell([("p3", "Far Diner", "diner", 900, 0.9, "open"), ("p1", "Near Bank", "bank", 100, 0.6, ""),
                         ("p2", "", "park", 50, 0.9, "open"), ("p4", "Out Of Reach", "bank", 5000, 0.9, "open")])
@@ -218,6 +253,13 @@ class BuildingsTest(unittest.TestCase):
         ring = [(lo0 + side_m * M_LAT * np.cos(2 * np.pi * k / n), la0 + side_m * M_LAT * np.sin(2 * np.pi * k / n))
                 for k in range(n)]
         return ring + [ring[0]]
+
+    def test_nearest_cap_ties_and_duplicate_ids(self):
+        f = building_cell([self.square(20), self.square(20), self.square(1), self.square(20)])
+        f.ids = np.array(["z", "c", "z", "a"])
+        # The first sighting owns an id even if a later copy is nearer.
+        rows = places.building_rows([f], LAT, LON, 500, limit=2)
+        self.assertEqual([r["id"] for r in rows], ["a", "c"])
 
     def test_outlines_nearest_first_within_reach(self):
         f = building_cell([self.square(300), self.square(20), self.square(places.BUILDINGS_RADIUS_MAX_M + 200)],
