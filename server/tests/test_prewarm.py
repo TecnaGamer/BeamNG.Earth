@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -23,6 +24,45 @@ from test_roads import LAT, LON, FRAME, features  # noqa: E402
 
 
 class PrewarmTest(unittest.TestCase):
+    def test_nested_constants_respect_the_two_material_formats(self):
+        import plazas
+        import railways
+        both = {"m": "both_1", "sub": [{"m": "both_2"}], ("bne_tuple_key", 4): {"bne_from_set", "bne_skip_"}}
+        order = {"m": "both_3", "bne_not_a_name": "bne_not_a_material"}
+        with patch.object(roadmesh, "TEST_BOTH", both, create=True), \
+                patch.object(roadmesh, "V2_ORDER_TEST", order, create=True), \
+                patch.object(railways, "TEST_TRACK", frozenset(["bne_track_test"]), create=True), \
+                patch.object(plazas, "TEST_PLAZA", {"m": "extended_only"}, create=True), \
+                patch.object(roads, "DIRT_STRIPS", True), patch.object(prewarm, "_shape") as shape:
+            prewarm.write("unused", "/test")
+            plain = shape.call_args_list[0].args[1]
+            road = shape.call_args_list[1].args[1]
+            self.assertEqual((plain, road), (prewarm.materials(), prewarm.road_materials()))
+            self.assertLessEqual({"both_1", "both_2", "both_3"}, set(plain) & set(road))
+            self.assertLessEqual({"bne_tuple_key", "bne_from_set", "bne_track_test"}, set(plain) - set(road))
+            self.assertIn("extended_only", set(road) - set(plain))
+            self.assertFalse({"bne_skip_", "bne_not_a_name", "bne_not_a_material"} & set(plain))
+        self.assertNotIn("both_1", prewarm.materials())
+
+    def test_corner_runs_reach_the_shape_encoder(self):
+        with patch.object(cdae, "write") as writer:
+            prewarm._shape("unused", ["a", "b"], extra=True)
+        _, positions, tris = writer.call_args.args
+        kw = writer.call_args.kwargs
+        np.testing.assert_array_equal(tris, [[0, 2, 4], [1, 3, 5]])
+        np.testing.assert_array_equal(positions[5], [0.1, 0.05, 0.])
+        np.testing.assert_array_equal(kw["tri_materials"], [0, 1])
+        np.testing.assert_array_equal(kw["uvs"], np.zeros((6, 2)))
+        np.testing.assert_array_equal(kw["uvs2"], np.full((6, 2), 0.5))
+        np.testing.assert_array_equal(kw["colors"], np.full((6, 4), 255, np.uint8))
+
+    def test_old_binary_fails_before_writing(self):
+        import fast
+        with patch.object(fast._ef, "PREWARM_ABI", 0), patch.object(cdae, "write") as writer:
+            with self.assertRaisesRegex(fast.NativeMissing, "PREWARM_ABI"):
+                prewarm.write("unused", "/test")
+            writer.assert_not_called()
+
     def test_lists_every_material(self):
         mats = prewarm.materials()
         self.assertEqual(mats, sorted(set(mats)))

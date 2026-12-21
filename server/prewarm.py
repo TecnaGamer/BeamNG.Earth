@@ -10,7 +10,7 @@ first uses no longer stall the frames of a drive.
 """
 import os
 
-import numpy as np
+import fast
 
 NAME = "prewarm.cdae"
 NAME_X = "prewarm_x.cdae"     # the road meshes' other vertex format (road_materials); the mod loads it beside NAME
@@ -18,108 +18,67 @@ NAME_X = "prewarm_x.cdae"     # the road meshes' other vertex format (road_mater
 EXTRA = ("line_yellow", "line_white", "bne_wire", "bne_cat_wire_copper", "bne_cat_wire_bronze", "bne_cat_wire_steel", "bne_cat_wire_ins", "bne_cable_steel", "bne_cable_reflector")   # (the median cable barrier's: medians.py)
 
 
-def _marks(v, out):
-    """Every {"m": material} string in v (nested dicts, lists, tuples)."""
-    if isinstance(v, dict):
-        for k, x in v.items():
-            if k == "m" and isinstance(x, str):
-                out.add(x)
-            _marks(x, out)
-    elif isinstance(v, (list, tuple)):
-        for x in v:
-            _marks(x, out)
+def _native():
+    fast.require(703, "material prewarm")
+    if getattr(fast._ef, "PREWARM_ABI", None) != 1:
+        raise fast.NativeMissing(f"prewarm needs PREWARM_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
-def _named(v, out):
-    """Every "bne_..." material name in v (a constant, or nested in dicts' keys and values, lists, tuples): modules
-    that name their materials as plain strings (railways.BALLAST, buildings' tint tables) rather than {"m": ...}.
-    Their first tile instanced them mid-drive: a 104 ms rail import at 120 mph, 2026-11-04."""
-    if isinstance(v, str):
-        if v.startswith("bne_") and not v.endswith("_"):
-            out.add(v)
-    elif isinstance(v, dict):
-        for k, x in v.items():
-            _named(k, out)
-            _named(x, out)
-    elif isinstance(v, (list, tuple, set, frozenset)):
-        for x in v:
-            _named(x, out)
+def _lists(plain, extended):
+    """Pass the live tables to Rust. Keep lazy imports visible to the app packager."""
+    import airportgrade
+    import junctions
+    import roadmesh
+    import roads
+    import roadwear
+
+    tables = plazas = None
+    if plain:
+        import buildings
+        import exitsigns
+        import mergesigns
+        import milemarkers
+        import rails
+        import railways
+        import sidewalks
+        import speedsigns
+        # Only explicit building materials. Its "bne_bld_fac_..." looks add tints to a base material.
+        tables = ((buildings.MATERIALS, sidewalks.MATERIALS, exitsigns.GUIDE_MATERIALS,
+                   milemarkers.MATERIALS, mergesigns.MATERIALS, speedsigns.MATERIALS), rails, railways)
+    if extended:
+        import plazas
+    return _native().prewarm_materials((roads, junctions, airportgrade), roadmesh,
+                                       (roads.DIRT_MATERIALS, roadwear.MATERIALS), EXTRA, tables, plazas)
 
 
 def materials():
     """The sorted material names the server's shapes may use."""
-    import airportgrade
-    import buildings
-    import junctions
-    import roadmesh
-    import roads
-    import sidewalks
-    import exitsigns
-    import mergesigns
-    import milemarkers
-    import speedsigns
-    out = set(buildings.MATERIALS) | set(sidewalks.MATERIALS) | set(EXTRA)
-    # the highway signs' (signstream.py)
-    out |= set(exitsigns.GUIDE_MATERIALS) | set(milemarkers.MATERIALS) | set(mergesigns.MATERIALS)
-    out |= set(speedsigns.MATERIALS)
-    for mod in (roads, roadmesh, junctions, airportgrade):
-        for name, v in vars(mod).items():
-            if name.isupper():
-                _marks(v, out)
-    for name in ("DECK_SIDE", "TRUSS_STEEL", "TUNNEL_INNER", "TUNNEL_STONE", "TUNNEL_STONE_IN", "TUNNEL_SOIL", "WALL_SCREE",
-                 "TUNNEL_LIGHT"):
-        out.add(getattr(roadmesh, name))
-    out |= set(roads.DIRT_MATERIALS)            # (the dirt and gravel strips: roads.DIRT_LOOK, one variation per road)
-    import roadwear
-    out |= set(roadwear.MATERIALS)              # (the road wear's: roadwear.LOOKS)
-    import rails
-    import railways
-    # (not buildings / ships: their "bne_bld_fac_..." / "bne_precast" names are looks, a base material and a tint)
-    for mod in (rails, railways, roadmesh):
-        for name, v in vars(mod).items():
-            if name.isupper():
-                _marks(v, out)
-                if not name.startswith("V2_ORDER_"):    # (roadmesh's draw-order prefixes, "bne_wear_patch": no material)
-                    _named(v, out)
-    return sorted(out)
+    return _lists(True, False)[0]
 
 
 def road_materials():
-    """The sorted materials a road mesh with a dirt or gravel strip may use: such a mesh has the second uv and colour
-    (roadmesh.write), another vertex format, whose material instances the plain prewarm shape does not set up."""
-    import airportgrade
-    import junctions
-    import plazas
-    import roadmesh
-    import roads
-    import roadwear
-    out = set(EXTRA[:2]) | set(roads.DIRT_MATERIALS) | set(roadwear.MATERIALS)     # (a worn road's mesh: second uv)
-    for mod in (roads, roadmesh, junctions, airportgrade, plazas):
-        for name, v in vars(mod).items():
-            if name.isupper():
-                _marks(v, out)
-    return sorted(out)
+    """Sorted materials for the roads' second-UV and colour vertex format."""
+    return _lists(False, True)[1]
 
 
 def _shape(path, mats, extra=False):
-    """A tiny triangle per material, far below anything; extra: with the second uv and a colour (road_materials)."""
+    """A tiny triangle per material, optionally with a second UV and a colour."""
     import cdae
-    n = len(mats)
-    k = np.arange(n, dtype=np.float64)[:, None] * 0.1
-    P = np.concatenate([np.hstack([k, np.zeros((n, 2))]), np.hstack([k + 0.05, np.zeros((n, 2))]),
-                        np.hstack([k, np.full((n, 1), 0.05), np.zeros((n, 1))])])
-    T = np.stack([np.arange(n), np.arange(n) + n, np.arange(n) + 2 * n], axis=1)
-    kw = dict(uvs2=np.full((3 * n, 2), 0.5), colors=np.full((3 * n, 4), 255, np.uint8)) if extra else {}
-    cdae.write(path, P, T, close=False, uvs=np.zeros((3 * n, 2)), material=mats, tri_materials=np.arange(n), object_name="prewarm",
-               **kw)
+    positions, tris, uv, ids, uv2, colors = _native().prewarm_geometry(len(mats), extra)
+    kw = dict(uvs2=uv2, colors=colors) if extra else {}
+    cdae.write(path, positions, tris, close=False, uvs=uv, material=mats, tri_materials=ids,
+               object_name="prewarm", **kw)
 
 
 def write(out_dir, vfs_dir):
     """The shape written to out_dir (and, with the dirt strips on, its NAME_X sibling); returns its vfs path."""
     import roads
-    _shape(os.path.join(out_dir, NAME), materials())
-    if roads.DIRT_STRIPS:
-        _shape(os.path.join(out_dir, NAME_X), road_materials(), extra=True)
+    extended = roads.DIRT_STRIPS
+    plain, road = _lists(True, extended)
+    _shape(os.path.join(out_dir, NAME), plain)
+    if extended:
+        _shape(os.path.join(out_dir, NAME_X), road, extra=True)
     else:
         try:
             os.remove(os.path.join(out_dir, NAME_X))
