@@ -1930,11 +1930,11 @@ def bridge_levels(feats, i):
 def _layered(feats, i, want, spans):
     """Whether each (start, end) span of feature i's off-ground range of kind want ("bridge" | "tunnel") is OSM's layer
     alone: a level rule of its sign (layer above or below 0) overlaps it and no flag of that kind (OSM's bridge / tunnel
-    tag, Overture's is_bridge / is_tunnel) does. Such a range is an order for where the way crosses another, not a
-    structure (grade3d.layers; the coordinator on #803: Porte Maillot's westbound Avenue du General de Gaulle, layer 1
-    with no bridge tag over the tunnels under it, was held 6.35 m over its own eastbound carriageway beside it, the two
-    at one node 20 m away, and its block had no answer). A range of neither (the lidar's elevated stretch) is a
-    structure."""
+    tag, Overture's is_bridge / is_tunnel) does. Such a range is never a structure: no clearance at all, shared node or
+    crossing in plan, unless it is a car park's road or ramp (grade3d.layers; the coordinator on #803 and #878: Porte
+    Maillot's westbound Avenue du General de Gaulle, layer 1 with no bridge tag over the tunnels under it, was held
+    6.35 m over its own eastbound carriageway beside it, the two at one node 20 m away, and its block had no answer). A
+    range of neither (the lidar's elevated stretch) is a structure."""
     memo = feats.__dict__.get("_layer_rule_rows")
     if memo is None:
         memo = feats.__dict__["_layer_rule_rows"] = (_tag_rule_rows(feats.rules.get("flags"), "flags"),

@@ -118,8 +118,8 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M); ramp: None, or a car park's entrance
 # ramp's landings (roads.car_park_ramp: ((x, y), ...) where it meets the street), held to a ramp's grades (laws.lay)
 # layered: a deck or tunnel of OSM's layer alone, no bridge or tunnel tag (roads.bridge_layered,
-# tunnel_layered): an order where it crosses another road it shares no node with, never a structure over or under
-# a road beside it or one it shares a node with (grade3d.layers)
+# tunnel_layered): never a structure, so no clearance at all against it, shared node or crossing in plan, unless it
+# is a car park's road or ramp (grade3d.layers)
 
 # a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
 # roads, and the structure under its storey (its floor slab)

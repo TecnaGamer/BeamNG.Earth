@@ -327,12 +327,23 @@ def _crossing_at(net, xy):
     return x
 
 
-def test_a_way_of_osm_s_layer_alone_is_over_what_it_crosses_with_no_shared_node():
-    # (the coordinator on #803: OSM's layer with no bridge tag orders the way over what it crosses)
+def test_a_way_of_osm_s_layer_alone_is_no_deck_over_a_road_it_crosses_in_plan():
+    # (#878: a way whose only structure evidence is OSM's layer alone, with no bridge or tunnel tag and not a car
+    # park's, is never a structure: no clearance at all, shared node or crossing in plan)
     deck = _m("deck", _line(-60, 0, 60, 0), "deck", 1.0)
-    for d in (deck, _layered(deck)):
-        _net, x = _one([d, _m("road", _line(0, -100, 0, 100))])
-        assert x.why == "kinds" and x.need > 5.0
+    _net, x = _one([deck, _m("road", _line(0, -100, 0, 100))])
+    assert x.why == "kinds" and x.need > 5.0
+    _net, x = _one([_layered(deck), _m("road", _line(0, -100, 0, 100))])
+    assert x.upper is None and x.need == 0.0 and x.why == "layer"
+
+
+def test_a_layer_only_way_classified_as_a_car_park_keeps_its_clearance():
+    road = _m("road", _line(0, -100, 0, 100))
+    for extra in ({"park": True}, {"ramp": ((0.0, 0.0),)}):
+        linenet.reset()
+        deck = _m("deck", _line(-60, 0, 60, 0), "deck", 1.0)._replace(layered=True, **extra)
+        _net, x = _one([deck, road])
+        assert x.why == "kinds" and x.upper is not None and x.need > 0.0
 
 
 def test_a_way_of_osm_s_layer_alone_is_no_deck_over_a_road_it_shares_a_node_with():
