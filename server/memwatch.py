@@ -26,6 +26,7 @@ what the system has free past its reserve and the game's share (native ram_burst
 limit can change while the server runs (set_setting, the settings page); the process counts and the caches' sizes
 follow it from the next start. Python here is the glue: reading the processes' memory and acting; the rules are native.
 """
+import functools
 import logging
 import multiprocessing
 import os
@@ -38,7 +39,7 @@ import fast
 
 log = logging.getLogger("earthd.memwatch")
 
-MEMWATCH_KERNEL = 637       # earthfast ram_swap_weight / ram_counted_mb / ram_burst_room_mb
+MEMWATCH_KERNEL = 703       # RAM_WATCH_ABI 1, in addition to the native memory kernels
 CHECK_S = float(os.environ.get("BNGE_MEMWATCH_S", "") or 5.0)
 LOG_EVERY_S = float(os.environ.get("BNGE_MEMWATCH_LOG_S", "") or 300.0)   # a summary line in the log this often
 # A shed request goes to the processes holding more than this times an equal share of the limit: a shed costs a worker
@@ -68,22 +69,18 @@ GATE_LEAVE_FRAC = 0.97
 GATE_RELAX_S = TOO_LOW_S
 
 
-class _Gate:
-    """budget.OVER_LIMIT's hysteresis. step(limit, total, eff, now) -> (on, relaxed)."""
+@functools.cache
+def _native():
+    fast.require(MEMWATCH_KERNEL, "server memory watchdog")
+    if getattr(fast._ef, "RAM_WATCH_ABI", None) != 1:
+        raise fast.NativeMissing(f"memory watchdog needs RAM_WATCH_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
-    def __init__(self):
-        self.on, self.n, self.since = False, 0, None
 
-    def step(self, limit, total, eff, now):
-        if not limit:
-            self.on, self.n, self.since = False, 0, None
-            return False, False
-        self.n = self.n + 1 if total >= eff else 0
-        if not self.on and self.n >= GATE_ENTER_N:
-            self.on, self.since = True, now
-        elif self.on and total < GATE_LEAVE_FRAC * eff:
-            self.on, self.since = False, None
-        return self.on, bool(self.on and now - self.since >= GATE_RELAX_S)
+def _Gate():
+    """One native pressure gate per watchdog. Creation stays lazy until the first actual check."""
+    return _native().RamGate(GATE_ENTER_N, GATE_LEAVE_FRAC, GATE_RELAX_S, FLOOR_MB, HARD_HOLD_S, TOO_LOW_S, SHED_SHARE)
+
 
 _lock = threading.Lock()
 _pools = []                 # callables -> [RespawningPool]: the pools the watchdog may rotate
@@ -211,34 +208,7 @@ def by_pool(mbs, pools, bursts=()):
     biggest first): the main process, each pool's processes (pools: [RespawningPool]), a stopped burst's processes
     still finishing their jobs (bursts: the ElasticPools; "far tile (stopping)"), and the rest ("other": replaced
     processes finishing their jobs, pools not registered)."""
-    seen, rows = set(), []
-    me = os.getpid()
-    if me in mbs:
-        rows.append(("main", [mbs[me]]))
-        seen.add(me)
-    named = {}
-    for p in pools:
-        pids = _sample(p)[1]
-        got = [mbs[pid] for pid in pids if pid in mbs and pid not in seen]
-        seen.update(pids)
-        if got:
-            named.setdefault(str(getattr(p, "name", "pool")), []).extend(got)
-    for b in bursts:
-        try:
-            pids = list(b.draining_pids())
-        except Exception:
-            pids = []
-        got = [mbs[pid] for pid in pids if pid in mbs and pid not in seen]
-        seen.update(pids)
-        if got:
-            named.setdefault(f"{getattr(b, 'name', 'pool')} (stopping)", []).extend(got)
-    rows += sorted(named.items())
-    rest = [mb for pid, mb in mbs.items() if pid not in seen]
-    if rest:
-        rows.append(("other", rest))
-    rows.sort(key=lambda r: -sum(r[1]))
-    return ", ".join(f"{n} {v[0]:.0f}" if len(v) == 1 else f"{n} {len(v)} x {max(v):.0f} max = {sum(v):.0f}"
-                     for n, v in rows)
+    return _native().ram_pool_summary(mbs, os.getpid(), pools, bursts, _sample)
 
 
 def _avail_mb():
@@ -256,7 +226,7 @@ def start(limit_mb=None):
         _state["tier"] = budget.TIER
     if not ON or not limit_mb or _thread is not None:
         return False
-    fast.require(MEMWATCH_KERNEL, "the memory watchdog (ram_counted_mb, ram_burst_room_mb)")
+    _native()
     _thread = threading.Thread(target=_loop, daemon=True, name="memwatch")
     _thread.start()
     log.info("memory: the server's limit %.1f GB (%s; settings page: Max RAM for BeamNG.Earth), tier %s",
@@ -361,32 +331,22 @@ class _Watch:
                         and prev[1] is not cell and prev[2]:
                     budget.shed_retired(prev[2])
                 execs[id(p)] = (p, cell, _births(cell, pids))
-            big = max([mbs.get(pid, 0.0) for pid in pids] or [0.0])
-            cands.append((big, p.inflight > p.workers))     # (advisory: re-read under pools._L, rotate(no_backlog=))
+            # The backlog is advisory. rotate(no_backlog=) checks it again under pools._L.
+            cands.append(_native().ram_pool_candidate(mbs, pids, p, sizes))
             cells.append(cell)
-            name = str(getattr(p, "name", ""))
-            if big > 0 and name:
-                sizes[name] = max(sizes.get(name, 0.0), big)
         self.execs = execs
         eff = fast.ram_effective_mb(limit, total, avail, reserve) if limit else 0.0
-        w_limit, w_avail = limit, avail
-        if limit and eff < FLOOR_MB:        # (the system short of memory: lowered at most to FLOOR_MB)
-            w_limit, w_avail, eff = FLOOR_MB, -1.0, FLOOR_MB
-        if limit and total >= eff:
-            if self.over_since is None:
-                self.over_since = now
-        elif not limit or total < 0.9 * eff:
-            self.over_since = None
-        over_s = now - self.over_since if self.over_since is not None else 0.0
-        # (the background pools: one job at a time each meanwhile, pools.RespawningPool over_limit_gate)
-        gate = self.gate.step(limit, total, eff, now)
+        floor, eff, self.over_since, over_s, gate, stop_due = self.gate.pressure(
+            limit, total, eff, now, self.over_since)
+        # Avoid applying the same availability adjustment a second time below the floor.
+        w_limit, w_avail = (eff, -1.0) if floor else (limit, avail)
         # Every decision of this sample made first, then its budget values published in ONE step (a burst's commit
         # reads them under pools._L: never the gate of this sample with the room of the last, Codex r259-ram P2 6),
         # then the actions carried out, each on what was sampled (the burst, the executor), never on what is there now
         # (each burst read ONCE: a second read could see it detached, (b, None), and stop_burst(burst=None) would stop
         # whichever burst runs by then, Codex r259b-ram P2)
         running = [(b, x) for b, x in ((b, getattr(b, "extra", None)) for b in bursts) if x is not None]
-        if limit and total >= eff and over_s >= HARD_HOLD_S and running:
+        if stop_due and running:
             # (the burst's processes before any replacement: a replacement keeps the old processes beside the new ones
             # until their jobs are done, the burst's stop gives its memory back after them)
             action, idx = "burst", -1
@@ -397,13 +357,13 @@ class _Watch:
                 # (a stopped burst's processes still finish their jobs: new processes beside them would add to the
                 # memory they are about to give back. Not counted as a replacement: asked again at the next check)
                 action, idx = "wait", -1
-        if over_s >= TOO_LOW_S and not self.too_low_said:
-            self.too_low_said = True
+        was_low = self.too_low_said
+        self.too_low_said = self.gate.warning(was_low, self.over_since, over_s)
+        if self.too_low_said and not was_low:
             log.warning("memory: the server over its limit of %.0f MB for %.0f s in spite of its sheds and "
                         "replacements (%.0f MB in %d processes): the limit is too low for this place, the world "
                         "loads slowly (settings page: Max RAM for BeamNG.Earth)", eff, over_s, total, len(mbs))
-        elif self.over_since is None and self.too_low_said:
-            self.too_low_said = False
+        elif was_low and not self.too_low_said:
             log.info("memory: the server back under its limit (%.0f MB of %.0f)", total, eff)
         # The room a far-tile burst may take (pools.ElasticPool; native ram_burst_room_mb): under the player's own Max
         # RAM what is left under it (7 far-tile processes of ~0.7 GB each started at 21-22 GB of a 24 GB limit took the
@@ -422,7 +382,7 @@ class _Watch:
                 b.stop_burst(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s", burst=burst)
         elif action == "shed":
             self.last_shed = now
-            share = SHED_SHARE * eff / max(1, len(mbs))    # (the biggest processes: a shed costs a worker its warm caches)
+            share = self.gate.share(eff, len(mbs))    # (the biggest processes: a shed costs a worker its warm caches)
             budget.shed_ask(share)
             log.info("memory: the server at %.0f MB of %.0f (%d processes): caches dropped where over %.0f MB (%s)",
                      total, eff, len(mbs), share, by_pool(mbs, pools, bursts))
