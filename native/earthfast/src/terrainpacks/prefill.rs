@@ -5,37 +5,43 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 fn pack(color: bool, [a, b, c, d]: [&[u8]; 4]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(a.len() / 3 * 4);
+    // Write fixed-size chunks directly, with no per-pixel Vec growth checks.
+    let mut result = vec![0; a.len() / 3 * 4];
+    let out = result.chunks_exact_mut(4);
+    // Colour uses base RGB and AO red. The other pack uses roughness,
+    // height and the X and Y normal channels.
     if color {
-        // Base colour RGB and the red channel of the AO map.
-        for (rgb, ao) in a.chunks_exact(3).zip(d.chunks_exact(3)) {
-            result.extend_from_slice(&[rgb[0], rgb[1], rgb[2], ao[0]]);
+        for ((pixel, rgb), ao) in out.zip(a.chunks_exact(3)).zip(d.chunks_exact(3)) {
+            pixel.copy_from_slice(&[rgb[0], rgb[1], rgb[2], ao[0]]);
         }
     } else {
-        // Roughness, height, normal X and normal Y.
-        for ((r, h), (x, y)) in a
-            .chunks_exact(3)
-            .zip(b.chunks_exact(3))
+        for ((pixel, (r, h)), (x, y)) in out
+            .zip(a.chunks_exact(3).zip(b.chunks_exact(3)))
             .zip(c.chunks_exact(3).zip(d.chunks_exact(3)))
         {
-            result.extend_from_slice(&[r[0], h[0], x[0], y[1]]);
+            pixel.copy_from_slice(&[r[0], h[0], x[0], y[1]]);
         }
     }
     result
 }
-
 fn half(image: &[u8], width: usize) -> Vec<u8> {
+    // Widen only four samples at a time. Round half up at every level.
     let stride = width * 4;
-    let mut out = Vec::with_capacity(image.len() / 4);
-    for rows in image.chunks_exact(2 * stride) {
+    let mut out = vec![0; image.len() / 4];
+    for (rows, dst) in image
+        .chunks_exact(2 * stride)
+        .zip(out.chunks_exact_mut(stride / 2))
+    {
         let (top, bottom) = rows.split_at(stride);
-        for (a, b) in top.chunks_exact(8).zip(bottom.chunks_exact(8)) {
-            // Widen only the four samples in use. Round half up at every
-            // level before the next downsample, just like the game packs.
-            let pixel: [u8; 4] = std::array::from_fn(|i| {
-                ((a[i] as u16 + a[i + 4] as u16 + b[i] as u16 + b[i + 4] as u16 + 2) >> 2) as u8
-            });
-            out.extend_from_slice(&pixel);
+        for ((pixel, a), b) in dst
+            .chunks_exact_mut(4)
+            .zip(top.chunks_exact(8))
+            .zip(bottom.chunks_exact(8))
+        {
+            for i in 0..4 {
+                pixel[i] = ((a[i] as u16 + a[i + 4] as u16 + b[i] as u16 + b[i + 4] as u16 + 2)
+                    >> 2) as u8;
+            }
         }
     }
     out
