@@ -42,7 +42,7 @@ def route_refs(tags, relations):
             refs.append(('I' if r['network'] == 'US:I' else 'US', r['ref']))
     return sorted(set(refs))
 
-def posted_direction(tags, relations, direction, route, axis):
+def posted_cardinal(tags, relations, direction):
     suffix = ':forward' if direction > 0 else ':backward'
     value = throughsigns.cardinal(tags.get('destination:direction'+suffix,
                                 tags.get('destination:direction', tags.get('direction'))))
@@ -52,6 +52,13 @@ def posted_direction(tags, relations, direction, route, axis):
     choices.discard('')
     if value or len(choices) == 1:
         return value or next(iter(choices))
+    return ''
+
+
+def posted_direction(tags, relations, direction, route, axis):
+    value = posted_cardinal(tags, relations, direction)
+    if value:
+        return value
     # No posted direction: use the route's numbered axis, then local travel.
     # Directional relations take priority on roads like Michigan I-69 (E/W).
     ns = int(route[1]) % 2 if route else abs(axis[1]) >= abs(axis[0])

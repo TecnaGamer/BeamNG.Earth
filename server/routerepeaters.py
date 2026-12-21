@@ -8,14 +8,19 @@ import math
 import threading
 import numpy as np
 import dmath
-import dnp
+import fast
 import osmtags
 import routeindex
 import signstates
 
+fast.require(703, "route shield stations")
+_native = fast._ef
+if getattr(_native, 'ROUTE_POST_ABI', None) != 1:
+    raise fast.NativeMissing(f"route shields need ROUTE_POST_ABI 1: {fast.REBUILD}")
+
 CELL_DEG = .1
-CANDIDATE_M = 700.
-SEPARATION_M = 2400.       # local minima: typically about three miles apart
+CANDIDATE_M = _native.ROUTE_POST_STEP
+SEPARATION_M = _native.ROUTE_POST_SEPARATION
 HALO_M = SEPARATION_M + 200.
 
 
@@ -68,39 +73,19 @@ def read_routes(tags, remote, bounds, kind='demand'):
         con.close()
 
 
-def candidates(ways):
-    result = []
-    for wid, line, tags in sorted(ways, key=lambda w: w[0]):
+def _ways(ways):
+    """Use the same OSM metadata as the weekly index, including Unicode refs."""
+    for wid, line, tags in ways:
         routes = routeindex.route_refs(tags, ())
         if not routes or tags.get('highway') not in routeindex.ROAD_CLASSES or not routeindex.ground(tags):
             continue
-        path = np.asarray(line, float)
-        scale = np.array([111320.*dmath.cos(math.radians(float(path[0, 1]))), 111320.])
-        arc = np.r_[0., np.cumsum(dnp.norm(np.diff(path, axis=0)*scale, axis=1))]
-        length = float(arc[-1])
-        if length < 10.:
-            continue
-        at = lambda s: np.array([dnp.interp(s, arc, path[:, j]) for j in (0, 1)])
-        one = routeindex.exitsigns._direction(tags)
-        if not one and tags.get('highway') == 'motorway' and tags.get('oneway') not in ('no', 'false', '0'):
-            one = 1
-        stations = np.linspace(0., length, max(1, int(math.ceil(length/CANDIDATE_M)))+1)
-        for k, station in enumerate((stations[:-1]+stations[1:])/2):
-            point = at(station)
-            a, b = max(0., station-60.), min(length, station+60.)
-            local = np.vstack([at(a), path[(arc > a) & (arc < b)], at(b)])
-            for direction in ((one,) if one else (1, -1)):
-                approach = local if direction > 0 else local[::-1]
-                axis = (approach[-1]-approach[0])*scale
-                axis /= max(dnp.norm(axis), 1e-9)
-                panels = [dict(kind='interstate' if r[0]=='I' else 'us', number=r[1],
-                               direction=routeindex.posted_direction(tags, (), direction, r, axis)) for r in routes[:3]]
-                extra = dict(type='shield', routes=panels, main_id=wid, point=point.tolist(),
-                             approach=approach.tolist(), axis=axis.tolist())
-                obj = routeindex.record(('fallback-shield-v1', wid, k, direction), point, extra)
-                obj.pop('ways'); obj['roadside'] = extra
-                result.append(obj)
-    return result
+        posted = (routeindex.posted_cardinal(tags, (), 1), routeindex.posted_cardinal(tags, (), -1))
+        yield (wid, np.asarray(line, float), routeindex.exitsigns._direction(tags), posted,
+               [(kind, number, bool(int(number) % 2)) for kind, number in routes[:3]])
+
+
+def candidates(ways):
+    return _native.route_posts(list(_ways(ways)), None)
 
 
 def keys(obj):
@@ -108,26 +93,25 @@ def keys(obj):
 
 
 def distance(a, b):
-    scale = dmath.cos(math.radians((a['lat']+b['lat'])/2))
-    return 111320.*math.hypot((a['lon']-b['lon'])*scale, a['lat']-b['lat'])
+    return _native.route_post_distance(a['lon'], a['lat'], b['lon'], b['lat'])
 
 
-def thin(objects, bounds):
-    """Keep local priority minima; all competitors within HALO_M must be supplied."""
-    x0, y0, x1, y1 = bounds
-    out = []
-    keyed = [(o, keys(o)) for o in objects]
-    for obj, routes in keyed:
-        if not (x0 <= obj['lon'] < x1 and y0 <= obj['lat'] < y1):
-            continue
-        if any(other['id'] < obj['id'] and routes & other_routes and distance(obj, other) < SEPARATION_M
-               for other, other_routes in keyed):
-            continue
-        out.append(obj)
+def _sites(objects, indexed=False):
+    return [(0 if indexed else o['id'], o['lon'], o['lat'], list(keys(o))) for o in objects]
+
+
+def _in_states(out):
     if out:
         states = signstates.states(np.array([o['lat'] for o in out]), np.array([o['lon'] for o in out]))
         out = [o for o, state in zip(out, states) if state]
     return out
+
+
+def thin(objects, bounds):
+    """Keep local priority minima, including competitors in the supplied halo."""
+    objects = list(objects)
+    indices = _native.route_post_select(_sites(objects), tuple(bounds), None)
+    return _in_states([objects[i] for i in indices])
 
 
 class Source:
@@ -146,7 +130,9 @@ class Source:
                 dx = dy/max(.25, dmath.cos(math.radians(max(abs(box[1]), abs(box[3]))+dy)))
                 area = (box[0]-dx, box[1]-dy, box[2]+dx, box[3]+dy)
                 try:
-                    self.cache[key] = thin(candidates(read_routes(self.tags, remote, area)), box)
+                    # Only materialize the selected dictionaries at the Python boundary.
+                    ways = read_routes(self.tags, remote, area)
+                    self.cache[key] = _in_states(_native.route_posts(list(_ways(ways)), box))
                 except osmtags.rangeread.Changed:
                     self.tags._forget()
                     if attempt:
@@ -167,5 +153,8 @@ class Source:
             for x in range(math.floor(lon0/CELL_DEG), math.floor(lon1/CELL_DEG)+1):
                 for y in range(math.floor(lat0/CELL_DEG), math.floor(lat1/CELL_DEG)+1):
                     result.extend(o for o in self._cell(x, y) if lon0 <= o['lon'] <= lon1 and lat0 <= o['lat'] <= lat1)
-        shields = [(o, keys(o)) for o in existing if o.get('roadside', {}).get('type') == 'shield']
-        return [o for o in result if not any(keys(o) & k and distance(o, old) < SEPARATION_M for old, k in shields)]
+        shields = [o for o in existing if o.get('roadside', {}).get('type') == 'shield']
+        if not shields or not result:
+            return result
+        kept = _native.route_post_select(_sites(result), None, _sites(shields, indexed=True))
+        return [result[i] for i in kept]
