@@ -133,9 +133,6 @@ NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
-    "BNE_IN_HOUSES": "Indian house models only (indiahouses.adapt, called from buildings.plan; gated on the building's own "
-                     "position inside India); it stores into its callers' objects (Spec.in_house), like BNE_FR_HOUSES, "
-                     "and the building meshes are keyed by the source hash, not the plans",
     "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
     "BNE_WINTER": "no build switch at all (revisit.NOT_SWITCHES): a live snowstate message only (snow.py); the snow "
                   "on the ground photos is keyed by its specs in the items it changes (snowcover.key_parts: far "
