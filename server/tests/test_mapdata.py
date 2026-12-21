@@ -75,10 +75,8 @@ class SmallBlocks:
 
 # --- cells ---------------------------------------------------------------------------------------
 class CellKeyTest(unittest.TestCase):
-    def test_crossing_coverage_and_vertex_order(self):
+    def test_crossing_coverage_and_budget(self):
         self.assertEqual(mapcells.cells_for_bbox(0, 179, 0, -179, z=2), [(2, 3, 2), (2, 0, 2)])
-        self.assertEqual(mapcells.cells_near_points([0, 0, 0], [179, 179, -180], 0, 1, z=2),
-                         [(2, 0, 2), (2, 3, 2)])
         with self.assertRaisesRegex(mapcells.CellBudgetExceeded, "2 cells in the box"):
             mapcells.cells_for_bbox(0, 179, 0, -179, z=2, max_cells=1)
 

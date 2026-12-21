@@ -2,7 +2,6 @@
 //! padded vertex includes both endpoints. Keep the columns unwrapped for
 //! grading and wrap only at the point of emitting keys.
 use super::{exact_col, exact_row, tile_xy, MAX_LAT};
-use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Span {
@@ -17,6 +16,7 @@ impl Span {
         (self.east - self.west + 1) * (self.south - self.north + 1)
     }
 
+    #[cfg(test)]
     pub fn cells(self, n: i64) -> impl Iterator<Item = (i64, i64)> {
         (self.north..=self.south)
             .flat_map(move |row| (self.west..=self.east).map(move |col| (col.rem_euclid(n), row)))
@@ -66,29 +66,6 @@ pub fn owner(lat: f64, lon: f64, n: i64) -> (i64, i64) {
     (if col == n { n - 1 } else { col.rem_euclid(n) }, row)
 }
 
-/// Work is proportional to the covered rows and columns of each point.
-/// Consecutive positions on the same road often cover the very same cells.
-pub fn nearby(lat: &[f64], lon: &[f64], dy: f64, dx: f64, n: i64) -> BTreeSet<(i64, i64)> {
-    let mut cells = BTreeSet::new();
-    let mut previous = None;
-    for (&a, &b) in lat.iter().zip(lon) {
-        let (x0, y0) = tile_xy(a + dy, b - dx, n as f64);
-        let (x1, y1) = tile_xy(a - dy, b + dx, n as f64);
-        let west = x0.floor() as i64;
-        let span = Span {
-            west,
-            east: (x1.floor() as i64).min(west.saturating_add(n - 1)),
-            north: (y0.floor() as i64).clamp(0, n - 1),
-            south: (y1.floor() as i64).clamp(0, n - 1),
-        };
-        if previous != Some(span) {
-            cells.extend(span.cells(n).map(|(x, y)| (y, x)));
-            previous = Some(span);
-        }
-    }
-    cells
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,13 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn sorted_points_and_distinct_ownership_rule() {
-        assert_eq!(
-            nearby(&[0.; 3], &[179., 179., -180.], 0., 1., 4)
-                .into_iter()
-                .collect::<Vec<_>>(),
-            [(2, 0), (2, 3)]
-        );
+    fn feature_ownership_at_date_line() {
         assert_eq!(owner(0., 180., 4), (3, 2));
         assert_eq!(owner(0., -180., 4), (0, 2));
     }

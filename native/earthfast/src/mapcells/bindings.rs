@@ -88,29 +88,6 @@ fn mapcells_ranges<'py>(
 }
 
 #[pyfunction]
-fn mapcells_near(
-    py: Python<'_>,
-    lat: PyReadonlyArray1<'_, f64>,
-    lon: PyReadonlyArray1<'_, f64>,
-    pad_lat: f64,
-    pad_lon: f64,
-    z: u32,
-) -> PyResult<Vec<(i64, i64)>> {
-    let n = width(z)?;
-    let (la, lo) = (lat.as_slice()?, lon.as_slice()?);
-    if la.len() != lo.len() {
-        return Err(PyValueError::new_err(
-            "mapcells_near: lat and lon differ in length",
-        ));
-    }
-    Ok(py.detach(|| {
-        coverage::nearby(la, lo, pad_lat, pad_lon, n)
-            .into_iter()
-            .collect()
-    }))
-}
-
-#[pyfunction]
 fn mapcells_owner<'py>(
     py: Python<'py>,
     lon: PyReadonlyArray1<'py, f64>,
@@ -137,7 +114,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAP_COVERAGE_ABI", 1)?;
     m.add_function(wrap_pyfunction!(mapcells_box, m)?)?;
     m.add_function(wrap_pyfunction!(mapcells_ranges, m)?)?;
-    m.add_function(wrap_pyfunction!(mapcells_near, m)?)?;
     m.add_function(wrap_pyfunction!(mapcells_owner, m)?)?;
     Ok(())
 }
