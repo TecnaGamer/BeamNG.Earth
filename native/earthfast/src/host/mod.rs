@@ -31,6 +31,7 @@ pub mod pyjob;
 pub mod pyjson;
 mod record;
 pub mod sched;
+mod pool;
 mod trackers;
 mod wire;
 
@@ -684,6 +685,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pyjson::pyjson_round, m)?)?;
     pyjob::register(m)?;
     sched::register(m)?;
+    pool::register(m)?;
     msgs::register(m)?;
     farstate::register(m)?;
     trackers::register(m)?;
