@@ -9,38 +9,12 @@ desktop sizes.
 
     budget.apply()          # in each process before its caches are made (earthd main, blockworker.init)
 """
+import functools
 import os
 import sys
 
 SMALL_GB = 20.0             # below this much RAM: the small profile (a Steam Deck shows ~14.5 GB)
-TINY_GB = 13.0              # ... and below this (an 8 or 12 GB PC) its smaller sizes (TINY_*)
-# per process, small profile (desktop size in the module: dem 512 tiles). The sea floors (seacarve.MEM_CELLS) and the
-# imagery tiles (imagery.MEM_TILES, the main process only) keep theirs, the map data cells nearly: smaller,
-# the workers and the server's ground-ahead and imagery threads spent minutes reading them back from disk and
-# decoding them again (sampled on a Steam Deck, 2026-10-20)
-SMALL_DEM_TILES = 192       # decoded 512² float32 DEM tiles (1 MB each)
-SMALL_WALL_CELLS = 12       # cells of building walls for the street widths (roadwidth.WALL_CELLS, 48)
-SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 until 2026-12-10): a road tile's cells fit, and so
-                            # do the layers of the neighbouring ones. At 160 a cold Paris re-decoded 20,000 layers in 15 minutes
-                            # (a Steam Deck's decode_s 1,622 -> 739, settled -38 %; a PC small arm -43 %), at 384 the server's
-                            # peak the same (tq473 knee, 160/256/384/512: 512 only +300 MB for little more). The desktop tier
-                            # never keeps less (apply: max with it). Only a Steam Deck (14.8 GB) is measured: from SMALL_BIG_GB of RAM
-                            # (a machine of 13.0 up to, not including, 14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
-SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
-SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
-TINY_DEM_TILES = 128
-TINY_MAPDATA_MB = 128       # (a Baltimore road tile's cells: ~124 MB)
-SMALL_ROAD_PROCESSES = 2    # road-tile processes (earthd ROAD_PROCESSES; with one the road tiles never caught up)
-# A desktop's road-tile processes by its threads and memory (each ~1-1.5 GB): driving off right after a teleport into
-# Manhattan at 50 mph, 2 had the road under the car for the first ~15 s and solid ~27 s after, 4 at ~6 s and ~15 s,
-# at the same frame rate (a 16-thread PC, 2026-10-25). Six on a machine with 20+ threads and 32+ GB: a game-less cold
-# 40 mph Midtown drive on the 16-thread PC with 6 (the PC loaded by another game session): the road ahead median
-# 193 -> 361 m, on-route tiles late by 15.2 -> 3.8 s (median), the server's memory +1.9 GB (mean; peak 19.2 -> 21.9 GB),
-# its CPU the same; not on 16 threads, where the game's own frame rate beside them is not measured yet (2026-11-13).
-# The server's RAM limit caps them (earthd machine_profile: budget.desktop_sizes)
-ROAD_PROCESSES_BY_CPU = ((20, 32.0, 6), (12, 24.0, 4), (8, 16.0, 3))     # (threads at least, GB at least, processes)
-SMALL_FAR_K = 0.8           # the far field's refinement factors (farfield.K_TABLE) times this: 204 tiles for 332
-SMALL_FAR_TEX = 256         # px of the far tiles' textures at every level (512 from L2 on a desktop)
+# Worker cache sizes and CPU thresholds live in membudget/profile.rs.
 ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one per thread kept freed memory ...
 TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
                             # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
@@ -50,14 +24,6 @@ SMALL_SERVER_SHARE = 0.5    # of the physical cores for the server (cpupin.SERVE
 # threads busy (colour matching ~85 s of CPU in a Baltimore drive) and stream large arrays through the memory the GPU
 # shares (on a desktop such a thread made the game's shadow pass 5-6x slower, pacer.py)
 SMALL_ANALYSES_OFF = True
-# The finished imagery pyramid's memory (imagery.MEM_FINISHED_MB of its JPEGs, MEM_DECODED tiles decoded at 192 KB) in
-# every process that renders textures (the server; on a small machine its far-tile workers too, the analyses off):
-# 160 MB + 384 on a desktop, ~230 MB a process; on a small machine FIN_MB_PER_GB per GB of RAM (at most the desktop's,
-# at least SMALL_FIN_MB) and SMALL_FIN_DECODED (a rebase's textures share their neighbours' tiles: a far texture
-# touches 9-16 of them)
-FIN_MB_PER_GB = 4.0
-SMALL_FIN_MB = 32
-SMALL_FIN_DECODED = 96
 # The lean tiers (tier()): an 8 GB PC (LEAN_GB) and one with 4-6 GB (EMERGENCY_GB). BeamNG.drive itself asks for 16 GB
 # (its minimum since 0.3x; it holds ~6.5-7.5 GB private on Windows), so an 8 GB machine leaves the server ~1-1.5 GB before
 # everything swaps: the small profile's eight processes held ~6 GB + 2 GB of swap after 2 minutes of a cold Baltimore
@@ -69,34 +35,33 @@ SMALL_FIN_DECODED = 96
 LEAN_ON = os.environ.get("BNGE_LEAN", "on").lower() not in ("off", "0", "false", "no")
 LEAN_GB = 10.0              # below this much RAM: the lean tier (an 8 GB PC shows ~7.7-8.4 GB)
 EMERGENCY_GB = 6.0          # ... below this the emergency tier (4 GB: below what the game needs to run at all)
-LEAN_DEM_TILES = 64
-LEAN_MAPDATA_MB = 128
-LEAN_WALL_CELLS = 8
-LEAN_FACTS_CELLS = 96
-LEAN_FIN_MB = 24
-LEAN_FIN_DECODED = 64
-LEAN_IMAGERY_TILES = 128    # imagery.MEM_TILES (512: ~100 MB of decoded source tiles a process)
-LEAN_PMTILES_MB = 32        # pmtiles.MEM_TILES_MB (96)
-LEAN_RANGEREAD_MB = 16      # rangeread.MEM_BYTES (64 MB)
-LEAN_SEA_CELLS = 6          # seacarve.MEM_CELLS (24 rasters of ~10 MB)
-LEAN_FAR_K = 0.6            # (instead of SMALL_FAR_K)
-LEAN_FAR_TEX = 256
-EMERGENCY_DEM_TILES = 48
-EMERGENCY_MAPDATA_MB = 96
-EMERGENCY_FAR_K = 0.45
-EMERGENCY_FAR_TEX = 128
 LEAN_ROAD_PROCESSES = 1
 LEAN_FAR_WORKERS = 1
-LEAN_SHED_MB = 700          # a worker's ceiling (SHED_MB) ...
-LEAN_ROTATE_MB = 1000       # ... and its pool's rotation (ROTATE_MB)
-EMERGENCY_SHED_MB = 500
-EMERGENCY_ROTATE_MB = 800
 TIERS = ("desktop", "small", "lean", "emergency")
 # The lean tiers' road-tile process is replaced by a fresh one after this many jobs (pools.tasks_per_child_kw; its
 # queue kept): its caches' sheds gave back ~0.3 of 1-1.6 GB, a rotation never ran with its queue always full (the old
 # process would finish the whole queue beside the new one), and it grew to 1.58 GB in 8 minutes of Baltimore + I-95
 # (drive_mem, 2026-11-12). BNGE_TASKS_PER_CHILD=<n>, 0 off.
 LEAN_TASKS_PER_CHILD = 40
+
+
+@functools.cache
+def _policy():
+    # Importing budget for its OS probes must still work before the kernel is loaded.
+    import fast
+    fast.require(703, "worker memory profiles")
+    if getattr(fast._ef, "RAM_PROFILE_ABI", None) != 1:
+        raise fast.NativeMissing(f"worker memory profiles need RAM_PROFILE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def __getattr__(name):
+    """Keep the public sizing constants available from the same source as the worker policy."""
+    if name.isupper():
+        defaults = _policy().RAM_PROFILE_DEFAULTS
+        if name in defaults:
+            return defaults[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def tasks_per_child():
@@ -372,27 +337,22 @@ def small_machine(gb=None):
     return gb is not None and gb < SMALL_GB
 
 
-SMALL_FACTS_CELLS = 192         # roads._FACTS_MEM entries on a small machine (~24 cells; a Steam Deck: ~9 server processes)
+
+
+def _ceilings(is_small, gb, tier_, limit):
+    if not is_small and tier_ not in ("lean", "emergency") and limit is None and gb is not None:
+        limit = limit_mb(gb)
+    return _policy().ram_worker_ceilings(is_small, gb, tier_, limit or 0)
 
 
 def shed_mb(is_small, gb, tier_=None, limit=None):
-    """A worker's memory ceiling (SHED_MB) for the profile and the machine's RAM (GB, None unknown); 0: none.
-    tier_: the lean tiers' own (tier()); a desktop's by the RAM limit (limit MB, None: limit_mb(gb); desktop_sizes)."""
-    if tier_ == "emergency":
-        return EMERGENCY_SHED_MB
-    if tier_ == "lean":
-        return LEAN_SHED_MB
-    if is_small:
-        return TINY_SHED_MB if gb is not None and gb < TINY_GB else SMALL_SHED_MB
-    sizes = desktop_sizes(limit_mb(gb) if limit is None and gb is not None else (limit or 0))
-    return sizes[2] if sizes else 0
+    """Worker cache eviction ceiling in MB, 0 when unknown."""
+    return _ceilings(is_small, gb, tier_, limit)[0]
 
 
 def low_free_gb(gb):
-    """The free memory (GB) under which a worker drops its caches between jobs (LOW_FREE_*), for RAM gb."""
-    if gb is None:
-        return LOW_FREE_MIN_GB
-    return min(LOW_FREE_MAX_GB, max(LOW_FREE_MIN_GB, LOW_FREE_FRAC * gb))
+    """The free memory (GB) under which a worker drops its caches between jobs."""
+    return _policy().ram_low_free_gb(gb)
 
 
 def apply(is_small=None):
@@ -404,7 +364,8 @@ def apply(is_small=None):
     TIER = tier(gb) if is_small else "desktop"
     if TIER == "desktop" and is_small:
         TIER = "small"
-    SHED_MB = shed_mb(is_small, gb, TIER, limit=LIMIT_MB)
+    policy = _policy()
+    SHED_MB, rotate = policy.ram_worker_ceilings(is_small, gb, TIER, LIMIT_MB)
     if os.environ.get("BNGE_SHED_MB"):              # (A/B: the ceiling in MB, 0 off)
         SHED_MB = int(os.environ["BNGE_SHED_MB"])
     LOW_FREE_GB = low_free_gb(gb)
@@ -413,7 +374,7 @@ def apply(is_small=None):
     TREE_MB = tree_mb(gb) if TREE_ON else 0
     if os.environ.get("BNGE_TREE_MB"):              # (A/B: the whole server's budget in MB, 0 off)
         TREE_MB = int(os.environ["BNGE_TREE_MB"])
-    ROTATE_MB = rotate_mb(is_small, gb, TIER, limit=LIMIT_MB)
+    ROTATE_MB = rotate
     if os.environ.get("BNGE_ROTATE_MB"):            # (A/B: the pools' rotation ceiling in MB, 0 off)
         ROTATE_MB = int(os.environ["BNGE_ROTATE_MB"])
     if is_small:
@@ -421,48 +382,26 @@ def apply(is_small=None):
         import farfield
         import mapdata
         import roadwidth
-        tiny = gb is not None and gb < TINY_GB
-        emergency, leanest = TIER == "emergency", TIER in ("lean", "emergency")
-        dem.MEM_TILES = EMERGENCY_DEM_TILES if emergency else LEAN_DEM_TILES if leanest else \
-            TINY_DEM_TILES if tiny else SMALL_DEM_TILES
-        mapdata.MEM_MB = EMERGENCY_MAPDATA_MB if emergency else LEAN_MAPDATA_MB if leanest else \
-            TINY_MAPDATA_MB if tiny else \
-            SMALL_MAPDATA_MB if gb is not None and gb >= SMALL_BIG_GB else SMALL_LOW_MAPDATA_MB
-        roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
+        dem.MEM_TILES, mapdata.MEM_MB, roadwidth.WALL_CELLS, facts, lean, far = policy.ram_small_caches(gb, TIER)
         import roads
-        roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
+        roads.FACTS_MEM_KEPT = facts
         import imagery
-        gb = total_gb() or 16.0
-        imagery.MEM_FINISHED_MB = int(min(imagery.MEM_FINISHED_MB, max(SMALL_FIN_MB, round(FIN_MB_PER_GB * gb))))
-        imagery.MEM_DECODED = min(imagery.MEM_DECODED, SMALL_FIN_DECODED)
-        if leanest:
-            imagery.MEM_FINISHED_MB = min(imagery.MEM_FINISHED_MB, LEAN_FIN_MB)
-            imagery.MEM_DECODED = min(imagery.MEM_DECODED, LEAN_FIN_DECODED)
-            # (the per-process caches the small profile keeps at a desktop's size: a lean block process held 291 MB
-            # of imagery arrays after two minutes of Baltimore, 2026-11-12)
+        imagery.MEM_FINISHED_MB, imagery.MEM_DECODED = policy.ram_imagery(
+            total_gb(), lean, imagery.MEM_FINISHED_MB, imagery.MEM_DECODED)
+        if lean:
             import pmtiles
             import rangeread
             import seacarve
-            imagery.MEM_TILES = min(imagery.MEM_TILES, LEAN_IMAGERY_TILES)
-            pmtiles.MEM_TILES_MB = min(pmtiles.MEM_TILES_MB, LEAN_PMTILES_MB)
-            rangeread.MEM_BYTES = min(rangeread.MEM_BYTES, LEAN_RANGEREAD_MB * 2 ** 20)
-            seacarve.MEM_CELLS = min(seacarve.MEM_CELLS, LEAN_SEA_CELLS)
-        far_k = EMERGENCY_FAR_K if emergency else LEAN_FAR_K if leanest else SMALL_FAR_K
-        far_tex = EMERGENCY_FAR_TEX if emergency else LEAN_FAR_TEX if leanest else SMALL_FAR_TEX
-        for cells, table in farfield.K_TABLE.items():       # (read when the server makes its Layout)
-            farfield.K_TABLE[cells] = {lvl: k * far_k for lvl, k in table.items()}
-        for cells, tex in farfield.TEX_DEFAULT.items():
-            farfield.TEX_DEFAULT[cells] = tuple(min(t, far_tex) for t in tex)
+            (imagery.MEM_TILES, pmtiles.MEM_TILES_MB, rangeread.MEM_BYTES,
+             seacarve.MEM_CELLS) = policy.ram_lean_caches(imagery.MEM_TILES, pmtiles.MEM_TILES_MB,
+                                                         rangeread.MEM_BYTES, seacarve.MEM_CELLS)
+        policy.ram_scale_far(far, farfield.K_TABLE, farfield.TEX_DEFAULT)
     else:
-        sizes = desktop_sizes()
-        if sizes:           # (the desktop tier by the RAM limit: a 32 GB PC: ~315 DEM tiles, the small tier's 384 MB of map data at least)
-            import dem
-            import mapdata
-            dem.MEM_TILES = min(dem.MEM_TILES, sizes[0])
-            mapdata.MEM_MB = max(sizes[1], SMALL_MAPDATA_MB)    # (the limit's: 384 at the 24 GB cap; never below the small tier's)
         import dem
-        if dem.MIRROR_ZSTD:     # (a packed mirror's tiles are each process's own: dem.PACKED_MEM_TILES)
-            dem.MEM_TILES = min(dem.MEM_TILES, dem.PACKED_MEM_TILES)
+        dem.MEM_TILES, mb = policy.ram_desktop_caches(LIMIT_MB, dem.MEM_TILES, dem.MIRROR_ZSTD, dem.PACKED_MEM_TILES)
+        if mb is not None:
+            import mapdata
+            mapdata.MEM_MB = mb
     if os.environ.get("BNGE_DEM_MEM_TILES"):        # (A/B: decoded DEM tiles kept per process)
         import dem
         dem.MEM_TILES = int(os.environ["BNGE_DEM_MEM_TILES"])
@@ -497,8 +436,6 @@ _trimming = False
 # count entries, and the results kept on cached map features are counted nowhere. 0 = off (a desktop: apply()).
 SHED_MB = 0
 TIER = "desktop"         # (apply(): tier() of this process's machine)
-SMALL_SHED_MB = 1400     # (1200 on a Deck in Manhattan: two road workers dropped every ~15 s, 1206 -> 822 MB, their working set)
-TINY_SHED_MB = 1000      # (an 8-12 GB machine: TINY_GB)
 # A desktop's ceiling follows the RAM limit (desktop_sizes: 3000 MB from a 16 GB limit up, a 32 GB PC's Auto).
 # Before 2026-11-11 a desktop had none: a 32 GB PC's server grew to 20 GB after 15 miles of Los Angeles, the system
 # killed it after ~90 miles, other players' games swapped (Discord, GitHub #893 #1026); a road worker's working set in
@@ -509,9 +446,6 @@ SHED_MIN_S = 90.0        # a worker drops its caches at most this often (a dense
 # ceiling by process cannot know the game's and the other programs' share, and a machine that starts swapping makes the
 # game hitch long before the server's own ceilings are reached (RAM is the strongest predictor of hitches in the
 # performance reports, 8 GB 1,435 / 16 GB 540 / 32 GB 308 over 100 ms an hour, 2026-11-11)
-LOW_FREE_FRAC = 0.08     # of the RAM ...
-LOW_FREE_MIN_GB = 1.0    # ... at least ...
-LOW_FREE_MAX_GB = 3.0    # ... at most
 LOW_FREE_GB = 0.0        # (apply(); 0 off)
 SHED_FLOOR_MB = 600
 _shedders = []
@@ -670,23 +604,14 @@ def process_mb(pid):
 # London and New York with their caches shed (drive_mem, 2026-11-11), the server at 25 GB, and growing with each
 # new city: the same growth as the 16 GB PC's, later.
 ROTATE_MB = 0
-SMALL_ROTATE_MB = 1800
 # (a desktop's: desktop_sizes, by the RAM limit)
 ROTATE_CHECK_S = 30.0
 ROTATE_MIN_S = 300.0
 
 
 def rotate_mb(is_small, gb, tier_=None, limit=None):
-    """The pools' rotation ceiling (ROTATE_MB) for the profile and the machine's RAM (GB, None unknown); 0: none.
-    tier_: the lean tiers' own (tier()); a desktop's by the RAM limit (limit MB, None: limit_mb(gb); desktop_sizes)."""
-    if tier_ == "emergency":
-        return EMERGENCY_ROTATE_MB
-    if tier_ == "lean":
-        return LEAN_ROTATE_MB
-    if is_small:
-        return SMALL_ROTATE_MB
-    sizes = desktop_sizes(limit_mb(gb) if limit is None and gb is not None else (limit or 0))
-    return sizes[3] if sizes else 0
+    """Worker pool rotation ceiling in MB, 0 when unknown."""
+    return _ceilings(is_small, gb, tier_, limit)[1]
 
 
 def maybe_shed(ceiling=True, collect=True):
@@ -860,7 +785,6 @@ def _idle_loop():
 # process's caches are capped on their own, but a desktop runs ~20 processes: a 32 GB PC's server held 19.5 GB after
 # eight minutes of a fresh Los Angeles (drive_mem, 2026-11-11; Discord: "20 GB after 15 miles of LA", the system's
 # out-of-memory killer after ~90 miles), each worker under its own caps.
-TREE_FRAC = 0.33            # of the RAM for the whole server (16 GB: 5.3 GB, 32 GB: 10.6 GB, 64 GB: 21 GB)
 # OFF by default (BNGE_TREE=on, or BNGE_TREE_MB=<MB>): measured 2026-11-11 (drive_mem, LA -> London -> NYC, cold) the
 # budget was out of reach: a shed gives back ~0.3-0.6 GB of a worker's 1-2.4 GB, the rest is not in the registered
 # caches and comes straight back, so a 16 GB machine's server stayed at ~13 GB private (budget 5.3) while its workers
@@ -868,7 +792,6 @@ TREE_FRAC = 0.33            # of the RAM for the whole server (16 GB: 5.3 GB, 32
 # median; on the 32 GB profile -13 % peak for +5 % CPU. The free-memory shed (LOW_FREE_GB) covers a machine that is
 # really short; the table stays for when the floors come down.
 TREE_ON = os.environ.get("BNGE_TREE", "off").lower() in ("on", "1", "true")
-TREE_MIN_MB = 2500
 TREE_MB = 0                 # (apply(); 0 off)
 TREE_ENV = "BNGE_MEMTABLE"
 TREE_SLOTS = 64
@@ -882,17 +805,13 @@ _tree_slot = None
 
 def tree_mb(gb):
     """The whole server's memory budget (MB) for RAM gb (None: unknown, no budget)."""
-    if gb is None:
-        return 0
-    return int(max(TREE_MIN_MB, TREE_FRAC * gb * 1000))
+    return int(_policy().ram_tree_mb(gb))
 
 
 def tree_should_shed(mine, total, n, budget_mb):
     """Should a process holding `mine` MB drop its caches, the server at `total` MB in n processes against budget_mb?
     Over the budget, the processes over an equal share of it: the big ones give their memory back first."""
-    if not budget_mb or total <= budget_mb or mine < SHED_FLOOR_MB:
-        return False
-    return mine >= budget_mb / max(1, n)
+    return _policy().ram_tree_should_shed(mine, total, n, budget_mb, SHED_FLOOR_MB)
 
 
 def _tree_struct():
@@ -1299,7 +1218,4 @@ def road_processes(cpus=None, gb=None):
     """Road-tile processes for a desktop (ROAD_PROCESSES_BY_CPU), 2 below them."""
     cpus = (os.cpu_count() or 1) if cpus is None else cpus
     gb = (total_gb() or 0.0) if gb is None else gb
-    for c, g, n in ROAD_PROCESSES_BY_CPU:
-        if cpus >= c and gb >= g:
-            return n
-    return SMALL_ROAD_PROCESSES
+    return _policy().ram_road_processes(cpus, gb)

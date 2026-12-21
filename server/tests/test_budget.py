@@ -52,6 +52,26 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(budget.road_processes(6, 16.0), 2)
         self.assertEqual(budget.road_processes(16, 8.0), 2)
 
+    def test_worker_policy_matches_python_rounding_and_never_expands_smaller_caches(self):
+        import farfield
+        outer = (farfield.K_TABLE, farfield.TEX_DEFAULT)
+        with mock.patch.object(budget, "_malloc_small"), mock.patch.dict(os.environ, {"BNGE_BUDGET": "small"}):
+            for gb, expected in ((14.125, 56), (14.375, 58), (None, 64)):
+                imagery.MEM_FINISHED_MB, imagery.MEM_DECODED = 160, 32
+                with mock.patch.object(budget, "total_gb", return_value=gb):
+                    budget.apply(True)
+                self.assertEqual((imagery.MEM_FINISHED_MB, imagery.MEM_DECODED), (expected, 32))
+        self.assertIs(farfield.K_TABLE, outer[0])
+        self.assertIs(farfield.TEX_DEFAULT, outer[1])
+        self.assertIsInstance(farfield.TEX_DEFAULT[64], tuple)
+        self.assertEqual(list(farfield.K_TABLE[64]), list(self.far[0][64]))
+
+    def test_road_worker_thresholds_are_inclusive(self):
+        for cpus, gb, n in budget.ROAD_PROCESSES_BY_CPU:
+            self.assertEqual(budget.road_processes(cpus, gb), n)
+            self.assertLess(budget.road_processes(cpus - 1, gb), n)
+            self.assertLess(budget.road_processes(cpus, gb - 0.01), n)
+
     def test_small_caches(self):
         with mock.patch.object(budget, "total_gb", return_value=64.0):     # (Auto's cap: the desktop sizes)
             self.assertFalse(budget.apply(False))
