@@ -40,8 +40,9 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839, #1844–1882 and #1884–1898 | 256,964 | 236,589 | 3,282 | 51.720% |
 | Local combination through #1839, #1844–1882 and #1884–1906 | 260,834 | 235,904 | 3,282 | 52.165% |
 | Local combination through #1839, #1844–1882 and #1884–1913 | 263,963 | 235,368 | 3,282 | 52.518% |
+| Local combination through #1839, #1844–1882 and #1884–1922 | 267,972 | 234,756 | 3,282 | 52.958% |
 
-The combination through #1913 removes 7,115 lines of production Python and adds 2,199, a net reduction of 4,916 or 2.046% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1922 removes 7,977 lines of production Python and adds 2,449, a net reduction of 5,528 or 2.301% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -231,6 +232,15 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1911](https://github.com/TecnaGamer/BeamNG.Earth/pull/1911) | Compute warm road cell order and promote bridge lanes | Bounding box adapter, distance callback and queue submission |
 | [#1912](https://github.com/TecnaGamer/BeamNG.Earth/pull/1912) | Stream distant terrain cover and swap deltas | Tile source I/O and world state |
 | [#1913](https://github.com/TecnaGamer/BeamNG.Earth/pull/1913) | Replace tunnel portal crossing matrices with indexed scans | Remaining tunnel and road mesh generation |
+| [#1914](https://github.com/TecnaGamer/BeamNG.Earth/pull/1914) | Assemble range reads directly in the destination buffer | Filesystem, lease and executor adapters |
+| [#1915](https://github.com/TecnaGamer/BeamNG.Earth/pull/1915) | Reuse parsed options for report and launcher profile selection | Parser and child process operations |
+| [#1916](https://github.com/TecnaGamer/BeamNG.Earth/pull/1916) | Rank places and select nearby building outlines with bounded storage | Map data readers, cell traversal and label cleanup |
+| [#1917](https://github.com/TecnaGamer/BeamNG.Earth/pull/1917) | Index Overture file bounds once per collection | Network access and catalogue storage |
+| [#1918](https://github.com/TecnaGamer/BeamNG.Earth/pull/1918) | Isolate ledger tests that use the same process-wide connection | Test change only |
+| [#1919](https://github.com/TecnaGamer/BeamNG.Earth/pull/1919) | Track restart generations and process ownership | Lock, subprocess and cleanup adapters |
+| [#1920](https://github.com/TecnaGamer/BeamNG.Earth/pull/1920) | Plan sea and lake tiles and reuse terrain projections | Water and elevation providers |
+| [#1921](https://github.com/TecnaGamer/BeamNG.Earth/pull/1921) | Resolve bridge overlap and stream profile smoothing | Road data and ground sampling |
+| [#1922](https://github.com/TecnaGamer/BeamNG.Earth/pull/1922) | Plan terrain material installation and retain only requested ZIP names | ZIP decoding, image conversion and file replacement |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -292,6 +302,10 @@ The optimized combination through the initial #1906 revision matched 2,703 recor
 The #1907 profiler snapshot fixture with 512 active and 120 recent jobs fell from 108.51 to 50.65 ms CPU per 100 snapshots, with higher overhead when enabled but empty. For #1911, 75 synthetic road warm-up calls at 80°N took 80.90 → 16.48 ms CPU. The #1912 optimized isolated 1,024² cover fixture took 23.92 → 4.52 ms CPU. The unoptimized debug candidate was slower. The #1913 crossing fixture with two 1,001-point paths reduced peak RSS from 98,904 to 48,204 KiB.
 
 The local Cargo index marked the existing locked serde 1.0.229 release as yanked during a standalone build check. The locked builds pass. Check the upstream reason, review a supported version and revalidate the dependency graph before release.
+
+The #1913 Linux build passed 955 enabled Rust tests serially with one ignored. Parallel testing exposed a timeout in a shared ledger socket test. With the #1918 test mutex, all 15 ledger tests passed eight times with six test threads.
+
+For #1914, warm unaligned 16 MiB reads took 233 → 76 ms CPU. For #1916, searching 40,000 synthetic building footprints took 129.4 → 63.0 ms CPU. The #1919 temporary process bridge added about 43 ns per mocked poll. In #1920, the mixed lake and river fixture took 200.71 → 112.52 ms CPU while the low shoreline took 227.11 → 230.06 ms. For #1921, peak process RSS fell from 108,704 to 45,444 KiB on a 4,096-point bridge envelope. For #1922, 300 warm terrain material checks took 27.91 → 10.85 ms CPU. These are local component benchmarks.
 
 ## Evidence for each PR
 
