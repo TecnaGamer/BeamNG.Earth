@@ -19,7 +19,7 @@ import dmath
 import dnp
 
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v6"
+VERSION = "in-houses-v7"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
@@ -71,6 +71,7 @@ MAIN_ROADS = {"primary", "secondary", "tertiary"}               # (and their _li
 MINOR_ROADS = {"unclassified", "residential", "living_street"}  # (a dense colony's lanes: some shops among the houses)
 SHOP_NEAR_M = 25.           # the front wall's middle this close to the road's centreline
 YARD_MIN_M = 6.             # the front wall this far from the road's edge: a yard
+YARD_T0_M, YARD_CELL_M, YARD_CELLS_MAX = .35, 2., 6     # yard_ground: the lawn starts this far from the wall, its cells
 TREE_ROAD_M = 3.            # a yard tree's trunk this far from the road's edge at least (a compound wall, a footway)
 DENSE_RADIUS_M, DENSE_MAIN, DENSE_MINOR = 35., 6, 8     # buildings within the radius that make a place built-up
 
@@ -226,7 +227,7 @@ def recut(spec, old_ring):
         return
     st = dict(st)
     st["shared_edges"] = remap_edges(spec.ring, old_ring, st.get("shared_edges"))
-    for key in ("front", "yard", "trees"):
+    for key in ("front", "yard", "yard_z", "trees"):
         st.pop(key, None)
     st["mumty"], st["tank"] = roof_spots(spec.ring, spec.seed, st["floors"], REGIONS[st["profile"]], (st["mumty"], st["tank"]))
     spec.in_house = st
@@ -619,7 +620,31 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, g
             flat = False
     if flat:
         st["yard"] = depth
+        grid = yard_ground(a, d, out, length, depth, base, ground)
+        if grid is not None:
+            st["yard_z"] = grid
     return add_yard(spec, a, d, out, length, door_s, depth, base, obstacles, own, ground, gap)
+
+
+def yard_ground(a, d, out, length, depth, base, ground):
+    """The ground under a yard for its mesh (indiahouse_mesh.yard): (depth, rows), rows[j][k] the terrain's height over
+    base (to the cm) at length * k / columns along the front wall and from YARD_T0_M to depth out from it, cells of about
+    YARD_CELL_M (YARD_CELLS_MAX a side at most). None: no ground known, or none above base and none far under it (the
+    flat slab lies right)."""
+    if ground is None:
+        return None
+    cells = lambda m: min(max(int(math.ceil(m / YARD_CELL_M)), 1), YARD_CELLS_MAX)
+    nc, nr = cells(length), cells(depth - YARD_T0_M)
+    pts = [a + d * (length * k / nc) + out * (YARD_T0_M + (depth - YARD_T0_M) * j / nr)
+           for j in range(nr + 1) for k in range(nc + 1)]
+    try:
+        z = np.asarray(ground(np.array([p[0] for p in pts]), np.array([p[1] for p in pts])), np.float64) - base
+    except Exception:
+        return None
+    if not np.isfinite(z).all() or (float(z.max()) <= .005 and float(z.min()) >= -.05):
+        return None
+    z = np.round(z, 2).reshape(nr + 1, nc + 1)
+    return round(float(depth), 3), tuple(tuple(float(v) for v in row) for row in z)
 
 
 def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=None, ground=None, gap=None):

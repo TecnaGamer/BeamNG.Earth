@@ -498,6 +498,58 @@ class FamilyTest(unittest.TestCase):
         for r in trees:
             self.assertAlmostEqual(r[3], r[2] * .2, 2)
 
+    def test_lawn_and_path_follow_uneven_ground(self):
+        """Ground that bulges up to 9 cm between the house and the road (the corners level): the flat slab at 3 cm lay
+        under it. Clipped by a wall or not, lawn and path stay over the ground and under the door's sill."""
+        bulge = lambda xs, ys: .09 * np.sin(np.clip(-np.asarray(ys, float) / 8., 0., 1.) * np.pi)
+        spec, _, _ = self.street(9., ground=bulge)
+        st = spec.in_house
+        self.assertEqual(st["yard"], 8.)
+        self.assertIn("yard_z", st)
+        level, _, _ = self.street(9., ground=lambda xs, ys: np.zeros(len(xs)))
+        self.assertNotIn("yard_z", level.in_house)          # (level ground: the flat slab)
+        none, _, _ = self.street(9.)
+        self.assertNotIn("yard_z", none.in_house)
+        np.testing.assert_array_equal(b.build([(level, 0., 0.)])[0], b.build([(none, 0., 0.)])[0])
+
+        def lawn(depth):
+            """The yard's own vertices."""
+            st["yard"] = depth
+            import indiahouse_mesh as im
+            got, real = [], im.face
+            with patch.object(im, "face", lambda m, pts, mat, *a: (got.append((mat, np.array(pts))), real(m, pts, mat, *a))):
+                P = b.build([(spec, 0., 0.)])
+            mats = {}
+            for mat, pts in got:
+                if len(pts) == 4 and pts[:, 1].max() < -.3 and np.ptp(pts[:, 2]) < .1 and np.ptp(pts[:, 1]) > .3 \
+                        and np.ptp(pts[:, 0]) > .3 and pts[:, 2].max() < .4:
+                    mats.setdefault(mat, []).append(pts)
+            return P, mats
+        for depth in (8., 5.5):
+            _, mats = lawn(depth)
+            self.assertEqual(len(mats), 2, "a lawn and a path")
+            P = np.concatenate([p for q in mats.values() for p in q])
+            self.assertAlmostEqual(float(P[:, 1].min()), -depth, 6)
+            self.assertAlmostEqual(float(P[:, 1].max()), -.35, 6)
+            for quad in (q for m in mats.values() for q in m):      # (the corners and the middle, over the ground)
+                for p in (*quad, quad.mean(0)):
+                    self.assertGreater(p[2], float(bulge(0., p[1])) + .015)
+                    self.assertLess(p[2], float(bulge(0., p[1])) + .09)
+            self.assertLess(float(P[:, 2].max()), st["plinth_h"] - .04)
+            self.assertAlmostEqual(sum(float(np.ptp(q[:, 0]) * np.ptp(q[:, 1])) for m in mats.values() for q in m),
+                                   14. * (depth - .35), 5)          # (one layer, the front's width, no hole)
+            self.assertLessEqual(len(P), 4 * 8 * 6)
+
+    def test_gate_pillars_stand_on_the_ground(self):
+        spec, _, _ = self.street(9., ground=lambda xs, ys: np.asarray(ys, float) * .01)    # (8 cm down at the gate)
+        self.assertIn("yard_z", spec.in_house)
+        z = b.build([(spec, 0., 0.)])[0][:, 2]
+        self.assertTrue(np.any(np.abs(z - (1.68 - .08)) < 1e-3))
+        self.assertFalse(np.any(np.abs(z - 1.68) < 1e-3))
+        spec.in_house["walled"] = True
+        z = b.build([(spec, 0., 0.)])[0][:, 2]
+        self.assertFalse(np.any(np.abs(z - (1.68 - .08)) < 1e-3))
+
     def yard_mesh(self, spec):
         """(the mesh, the lawn's vertices, the vertices a gate pillar owns) of the house drawn at ground 0: the lawn is
         the quad at .03 m, the pillars the boxes with the stone cap's top at 1.68 m."""
@@ -696,11 +748,12 @@ class CutRingTest(unittest.TestCase):
     def test_recut_drops_the_front_wall_and_yard_doors_decided(self):
         old = rect(0, 0, 12, 9)
         s = b.plan(old, {"class": "house", "num_floors": 2, "seed_id": "front"}, 0, DELHI[0], DELHI[1])
-        s.in_house["front"], s.in_house["yard"] = 2, 3.
+        s.in_house["front"], s.in_house["yard"], s.in_house["yard_z"] = 2, 3., (3., ((0., 0.), (0., 0.)))
         s.ring = np.array([[12., 2.], [12., 9.], [0., 9.], [0., 2.]])
         ih.recut(s, old)
         self.assertNotIn("front", s.in_house)
         self.assertNotIn("yard", s.in_house)
+        self.assertNotIn("yard_z", s.in_house)
 
     @CUT
     def test_a_raised_passage_house_is_stock_and_stands_over_the_road(self):

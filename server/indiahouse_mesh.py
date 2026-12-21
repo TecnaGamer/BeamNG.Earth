@@ -10,7 +10,9 @@ import dmath
 import dnp
 
 from francehouse_mesh import face, panel, box, model_box
+from indiahouses import YARD_T0_M as T0
 
+LAWN_OVER_M = .05                   # a yard's lawn over uneven ground (the drawn terrain is not the samples' plane)
 TANK_R, TANK_H = .55, 1.22          # the black water tank (a 1 kL Sintex-style one: ~1.1 m across)
 MUMTY = (1.5, 1.35, 2.4)            # the stair headroom's half length (along the box's long axis), half width, height
 _CIRCLES = {}
@@ -341,24 +343,58 @@ def front_decor(m, a, d, out, length, door_s, lv, ground, top, par, floors, n, s
             panel(m, a, d, out, sw - .42, sw + .42, ground + .2, lv(floors) - .17, mats[st["wood"]], .035, tile=UV_M["wood"])
 
 
+def _yard_height(grid, length, s, t):
+    """indiahouses.yard_ground's grid at s along the front wall and t out from it (bilinear, over the house's base)."""
+    depth, rows = grid
+    nr, nc = len(rows) - 1, len(rows[0]) - 1
+    u = min(max(s / length * nc, 0.), float(nc))
+    v = min(max((t - T0) / (depth - T0) * nr, 0.), float(nr))
+    k, j = min(int(u), nc - 1), min(int(v), nr - 1)
+    u, v = u - k, v - j
+    return ((rows[j][k] * (1. - u) + rows[j][k + 1] * u) * (1. - v)
+            + (rows[j + 1][k] * (1. - u) + rows[j + 1][k + 1] * u) * v)
+
+
 def yard(m, a, d, out, length, door_s, depth, base, st, mats):
     """The yard between a setback house and the road: a lawn over the front's width, a paved path to the gate, two
     gate pillars (the compound wall itself is not drawn). A yard the scenery's compound wall stands in front of
     (st["walled"], set after doors(): indiascenery draws the wall and its own gate) has no pillars, and ends at its
-    st["yard"]."""
+    st["yard"]. On uneven ground (st["yard_z"], indiahouses.yard_ground) lawn and path follow it, LAWN_OVER_M above, and
+    the pillars stand on it; else a flat slab at the house's base."""
     lawn, path = mats[st["lawn"]], mats[st["path"]]
     z = base + .03
+    grid = st.get("yard_z")
     ax, ay, dx, dy, ox, oy = float(a[0]), float(a[1]), float(d[0]), float(d[1]), float(out[0]), float(out[1])
 
     def quad(s0, s1, t0, t1, zz, mat, tile):
         pts = [(ax + dx * s + ox * t, ay + dy * s + oy * t, zz) for s, t in ((s0, t0), (s1, t0), (s1, t1), (s0, t1))]
         face(m, pts, mat, (0., 0., 1.), [(p[0] / tile, p[1] / tile) for p in pts])
-    quad(0., length, .35, depth, z, lawn, 3.)     # (the front's own width: a neighbour's lawn never overlaps it)
-    quad(door_s - .7, door_s + .7, .35, depth, z + .02, path, 2.4)
+    if grid is None:
+        quad(0., length, .35, depth, z, lawn, 3.)     # (the front's own width: a neighbour's lawn never overlaps it)
+        quad(door_s - .7, door_s + .7, .35, depth, z + .02, path, 2.4)
+        over = lambda s, t: 0.
+    else:
+        over = lambda s, t: _yard_height(grid, length, s, t)
+        rows = grid[1]
+        nr, nc = len(rows) - 1, len(rows[0]) - 1
+        s0, s1 = max(door_s - .7, 0.), min(door_s + .7, length)
+        cols = sorted({0., length, s0, s1, *(c for c in (length * k / nc for k in range(1, nc))
+                                             if min(abs(c - s0), abs(c - s1)) > .25 and .25 < c < length - .25)})
+        outs = [t for t in (T0 + (grid[0] - T0) * j / nr for j in range(nr)) if t < depth - .25] + [depth]
+        top = st["plinth_h"] - .05                    # (never up to the door's sill)
+        zs = [[base + min(over(s, t) + LAWN_OVER_M, top) for s in cols] for t in outs]
+        for j in range(len(outs) - 1):
+            for k in range(len(cols) - 1):
+                on_path = s0 <= (cols[k] + cols[k + 1]) / 2 <= s1       # (the path in the lawn's place: they never overlap)
+                tile = 2.4 if on_path else 3.
+                pts = [(ax + dx * cols[c] + ox * outs[r], ay + dy * cols[c] + oy * outs[r], zs[r][c])
+                       for r, c in ((j, k), (j, k + 1), (j + 1, k + 1), (j + 1, k))]
+                face(m, pts, path if on_path else lawn, (0., 0., 1.), [(p[0] / tile, p[1] / tile) for p in pts])
     for sg in (() if st.get("walled") else (-1, 1)):
         c = a + d * (door_s + sg * 1.05) + out * depth
-        box(m, c, d, .22, .22, base, base + 1.55, mats[st["trim"]])
-        box(m, c, d, .27, .27, base + 1.55, base + 1.68, mats[st["stone"]])
+        foot = base + over(door_s + sg * 1.05, depth)
+        box(m, c, d, .22, .22, foot if grid is None else foot - .15, foot + 1.55, mats[st["trim"]])
+        box(m, c, d, .27, .27, foot + 1.55, foot + 1.68, mats[st["stone"]])
 
 
 def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
