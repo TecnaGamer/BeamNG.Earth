@@ -1466,6 +1466,18 @@ class Round7ArgvTest(unittest.TestCase):
                 self.assertIsNone(parsed.refused)
         self.assertEqual(launcher.server_options("/A", ["--x"], telemetry=True)[0].status, 2)
 
+    def test_default_telemetry_reuses_one_parse_and_matches_the_final_argv(self):
+        import earthargs
+        import launcher
+        for extra in ([], ["--user", "a/../b", "--port", "1234"], ["--cache-d", "~/other", "--no-horizon"],
+                      ["--tele=off"], ["--off"], ["--port", "invalid"]):
+            original = list(extra)
+            with self.subTest(extra=extra), mock.patch.object(earthargs, "build_parser", wraps=earthargs.build_parser) as build:
+                profile, options = launcher.server_options("current", extra, telemetry=True)
+                build.assert_called_once()
+            self.assertEqual(extra, original)
+            self.assertEqual(profile, launcher.server_profile("current", options))
+
     def test_windows_drive_relative_folder_refused(self):
         import ntpath
         import launcher
