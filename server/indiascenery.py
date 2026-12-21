@@ -1,5 +1,7 @@
 """India's roadside scenery (BNE_IN_SCENERY, on by default): compound walls where the stock pass drew a US yard fence
-or nothing.
+or nothing; concrete utility poles, steel street lights and the octagonal STOP in place of the US wooden pole, cobra-head
+lamp and MUTCD sign (furniture_rows, poleprofiles.selector / lamp_country_selector: India's gate beside the European
+modes, whatever --regional-poles says).
 
 An Indian plot is walled on its street front: a 1.7-1.9 m plastered or exposed-brick masonry wall on a plinth, piers
 every few metres, a concrete coping, often a steel grill over a dwarf wall, and a gate wide enough for a car. The stock
@@ -22,7 +24,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
-VERSION = "in-scenery-v1"
+VERSION = "in-scenery-v2"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile)
 BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
 
 # style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
@@ -46,6 +48,35 @@ def indian_tile(frame, box):
         return False
     lat, lon, _ = frame.enu_to_geodetic((box[0] + box[2]) / 2., (box[1] + box[3]) / 2., 0.)
     return indian_point(float(lat), float(lon))
+
+
+STOP_GROUP, STOP_H = "eu_stop_vienna", 2.506      # (the European kit's Vienna STOP: India's is the same octagon)
+LAMP_CONCRETE_SHARE = 0.2       # (citylamps: most Indian street lights are galvanised steel tubes; some on PSC poles)
+
+
+def at_frame(frame):
+    """x, y, z -> whether the point of the tile's ENU frame is in India (None frame: never)."""
+    if not ON or frame is None:
+        return lambda x, y, z: False
+
+    def at(x, y, z):
+        lat, lon, _ = frame.enu_to_geodetic(x, y, z)
+        return indian_point(float(lat), float(lon))
+    return at
+
+
+def furniture_rows(rows, frame):
+    """rows (furniture.place's) with the MUTCD stop signs standing in India turned into the Vienna octagon: the group
+    and its catalog height; the rest as they are."""
+    at = at_frame(frame)
+    if not ON or frame is None:
+        return rows
+    out = []
+    for r in rows:
+        if r[0] == "stop" and at(float(r[1]), float(r[2]), float(r[3])):
+            r = [STOP_GROUP, *r[1:6], STOP_H, *r[7:]]
+        out.append(r)
+    return out
 
 
 def panel(cls, tags, fid):

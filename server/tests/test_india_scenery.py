@@ -146,6 +146,51 @@ class MappedWallTest(unittest.TestCase):
         self.assertTrue(all(abs(r[2]) > 3. for r in rows))
 
 
+class FurnitureTest(unittest.TestCase):
+    """Poles, street lights and stop signs in India, whatever the regional-poles mode."""
+    ALSACE = geodesy.EnuFrame(48.82, 7.78)
+
+    def test_poles_in_india_are_concrete_the_rest_as_the_mode_says(self):
+        import poleprofiles as pp
+        self.assertIs(pp.selector(None, FRAME)("fid", 0., 0., 0.), pp.IN_POLE, "mode off: India's pole still")
+        self.assertIs(pp.selector(None, self.ALSACE)("fid", 0., 0., 0.), pp.STOCK, "mode off elsewhere: stock")
+        self.assertIs(pp.selector(None, None)("fid", 0., 0., 0.), pp.STOCK, "no frame: as before")
+        europe = pp.geographic_profile("europe")
+        self.assertIs(pp.selector(europe, FRAME)("fid", 0., 0., 0.), pp.IN_POLE, "mode europe: India's pole")
+        self.assertEqual(pp.IN_POLE.group, "pole_concrete_recessed")
+        with patch.object(indiascenery, "ON", False):
+            self.assertIs(pp.selector(None, FRAME)("fid", 0., 0., 0.), pp.STOCK, "off: stock")
+
+    def test_lamps_in_india_are_local_posts(self):
+        import citylamps
+        import poleprofiles as pp
+        self.assertEqual(pp.lamp_country_selector(None, FRAME)(0., 0., 0.), "IN")
+        self.assertIsNone(pp.lamp_country_selector(None, self.ALSACE)(0., 0., 0.), "mode off elsewhere: stock")
+        self.assertEqual(pp.lamp_country_selector(pp.geographic_profile("poles"), FRAME)(0., 0., 0.), "IN")
+        rows = citylamps.localize([["streetlight", 1., 2., 3., 90., 1., 9., 0.]], lambda x, y, z: "IN")
+        self.assertIn(rows[0][0], citylamps.GROUPS)
+        groups = {citylamps.group_for("IN", float(i), 0.) for i in range(200)}
+        self.assertEqual(groups, set(citylamps.GROUPS), "steel mostly, some concrete")
+        self.assertLess(sum(citylamps.group_for("IN", float(i), 0.) == citylamps.G_CONCRETE for i in range(400)), 140)
+
+    def test_stop_signs_in_india_are_the_vienna_octagon(self):
+        stop = ["stop", 1., 2., 3., 90., 1., 2.1, 0.]
+        other = ["giveway", 1., 2., 3., 90., 1., 2.1, 0.]
+        rows = indiascenery.furniture_rows([stop, other], FRAME)
+        self.assertEqual(rows[0], ["eu_stop_vienna", 1., 2., 3., 90., 1., 2.506, 0.])
+        self.assertEqual(rows[1], other)
+        self.assertEqual(indiascenery.furniture_rows([stop], self.ALSACE), [stop], "Alsace: the European pass's")
+        self.assertEqual(indiascenery.furniture_rows([stop], None), [stop])
+        with patch.object(indiascenery, "ON", False):
+            self.assertEqual(indiascenery.furniture_rows([stop], FRAME), [stop])
+
+    def test_the_tile_key_carries_the_version_when_on(self):
+        import blockworker
+        self.assertEqual(blockworker._india_key(), indiascenery.VERSION)
+        with patch.object(indiascenery, "ON", False):
+            self.assertIsNone(blockworker._india_key())
+
+
 class CatalogTest(unittest.TestCase):
     def test_lua_catalog_and_shapes_match_the_module(self):
         lua = (ROOT / "mod/beamng_earth/lua/ge/extensions/beamngEarth/inWallAssets.lua").read_text(encoding="utf-8")

@@ -1535,6 +1535,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     # (the tile's own, at their mapped points: not moved off the clearance like a guessed one)
     rows += [list(r) for r in mapped_lamps if _owns(box, r[1], r[2])]
     rows = citylamps.localize(rows, poleprofiles.lamp_country_selector(pole_profile, pole_frame))
+    import indiascenery
+    rows = indiascenery.furniture_rows(rows, pole_frame)      # (India's STOP octagon, whatever the regional mode)
     lenses = lamp_lenses(rows)
     rows = [r[:8] if len(r) == 9 else r for r in rows]     # (a mapped lamp's colour: its lens's, not the row's)
     return under_decks(rows + lenses, list(decks), wires)
