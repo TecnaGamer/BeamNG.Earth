@@ -882,63 +882,49 @@ GOLF_PHOTO = (
 )
 
 
-def _text_col(feats, name):
-    """Attribute `name` as lower-case strings, or None when the column is absent."""
-    a = feats.attrs.get(name)
-    if a is None:
-        return None
-    return np.array([str(v or "").strip().lower() for v in a], dtype=object)
+def _polygon_kernel():
+    fast.require(703, "mapped surface polygons")
+    if getattr(fast._ef, "SURFACE_POLYGON_ABI", None) != 1:
+        raise RuntimeError("Rebuild earthfast for mapped surface polygons")
+    return fast._ef
+
+
+def _selection(feats, rule, groups, detail=None, qualifiers=()):
+    """The native selector returns one-based layer numbers. A single layer is a boolean mask."""
+    def column(name):
+        values = feats.attrs.get(name)
+        if values is None:
+            return None
+        a = np.asarray(values)
+        if rule == "plaza" or (name == "class" and rule in ("class", "parking")):
+            a = a.astype(str, copy=False)
+        if a.dtype.kind == "U" and a.dtype.isnative and a.flags.c_contiguous:
+            return a.view(np.uint32).reshape(len(a), a.itemsize // 4)
+        return a.tolist()
+
+    levels = _polygon_kernel().surface_selection(rule, column("class"), column(detail) if detail else None,
+                                                  groups, tuple(qualifiers))
+    return levels.view(np.bool_) if levels is not None and len(groups) == 1 else levels
 
 
 def _golf_mask(feats, classes):
     """True for polygons of these land-use classes whose subtype is golf (or unset)."""
-    cls = _text_col(feats, "class")
-    if cls is None:
-        return None
-    sub = _text_col(feats, "subtype")
-    if sub is None:
-        sub = np.full(len(cls), "", dtype=object)
-    return np.isin(cls, classes) & np.isin(sub, GOLF_SUBTYPES)
+    return _selection(feats, "golf", (classes,), "subtype", GOLF_SUBTYPES)
 
 
 def _golf_rings(feats_list, classes):
     """Outer rings (lon, lat) of the golf polygons of these classes."""
-    rings = []
-    for feats in feats_list or ():
-        if feats is None or len(feats) == 0:
-            continue
-        sel = _golf_mask(feats, classes)
-        if sel is None:
-            continue
-        for i in np.flatnonzero(sel & (np.asarray(feats.kind) == 3)):
-            for part in feats.parts(int(i)):
-                if not part or len(part[0]) < 3:
-                    continue
-                rings.append(np.asarray(part[0], np.float64))
-    return rings
+    return _polygon_kernel().surface_outer_rings(feats_list or (), lambda f: _golf_mask(f, classes))
 
 
 def paint_golf(idx, lat, lon, feats_list):
-    """idx with rough, then fairway (tees and the driving range too), then greens, then bunkers.
-    A later layer covers an earlier one. Pure."""
-    cols = {}                           # (each Features' class / subtype read once, not per layer: every block)
+    """Rough, then fairway (including tees and ranges), greens and bunkers, all on a single grid."""
+    groups, materials = zip(*GOLF_LAYERS)
 
-    def mask(feats, classes):
-        k = id(feats)
-        if k not in cols:
-            cls = _text_col(feats, "class")
-            sub = _text_col(feats, "subtype") if cls is not None else None
-            golf = None if cls is None else np.isin(cls, sum((c for c, _ in GOLF_LAYERS), ())) & (
-                np.isin(sub, GOLF_SUBTYPES) if sub is not None else True)
-            cols[k] = (cls, golf)
-        cls, golf = cols[k]
-        if cls is None or not golf.any():
-            return None
-        return golf & np.isin(cls, classes)
+    def select(feats):
+        return _selection(feats, "golf", groups, "subtype", GOLF_SUBTYPES)
 
-    for classes, material in GOLF_LAYERS:
-        idx = _paint(idx, lat, lon, feats_list, lambda feats, c=classes: mask(feats, c), material)
-    return idx
+    return _paint(idx, lat, lon, feats_list, select, materials)
 
 
 def photo_golf(rgb, frame, x0, y0, size, feats_list):
@@ -1167,10 +1153,8 @@ def paint_grass(idx, lat, lon, feats_list):
         return idx
 
     def select(feats):
-        cls = feats.attrs.get("class")
-        mat = feats.attrs.get("surface")
-        grass = np.isin(cls, ("grass", "grassland", "meadow", "village_green", "lawn")) if cls is not None else False
-        return grass | np.isin(mat, ("grass", "grass_paver")) if mat is not None else grass
+        return _selection(feats, "grass", (("grass", "grassland", "meadow", "village_green", "lawn"),),
+                          "surface", ("grass", "grass_paver"))
 
     grass = _paint(idx, lat, lon, feats_list, select, GRASS)
     if grass is not idx:
@@ -1463,8 +1447,7 @@ def _field_phase(fid, xy):
 
 
 def _farmland(feats):
-    cls = feats.attrs.get("class")
-    return None if cls is None else np.isin(np.asarray(cls).astype(str), list(FARM_CLASSES))
+    return _selection(feats, "class", (tuple(FARM_CLASSES),))
 
 
 def lots_mask(frame, x0, y0, size, px, feats_list):
@@ -1473,28 +1456,16 @@ def lots_mask(frame, x0, y0, size, px, feats_list):
 
 
 def _parking(feats):
-    cls = feats.attrs.get("class")
-    if cls is None:
-        return None
-    sel = np.isin(cls.astype(str), list(PARKING_CLASSES))
-    surf = feats.attrs.get("surface")
-    if surf is not None:
-        import parking
-        bare = np.array([str(v or "").strip().lower() in parking.LOT_UNPAVED for v in surf], bool)
-        sel = sel & ~bare
-    return sel
+    import parking
+    return _selection(feats, "parking", (tuple(PARKING_CLASSES),), "surface", parking.LOT_UNPAVED)
 
 
 def _yards(feats):
-    cls = feats.attrs.get("class")
-    return None if cls is None else np.isin(cls.astype(str), list(YARD_CLASSES))
+    return _selection(feats, "class", (tuple(YARD_CLASSES),))
 
 
 def _plazas(feats):
-    cls, sub = feats.attrs.get("class"), feats.attrs.get("subtype")
-    if cls is None or sub is None:
-        return None
-    return (sub.astype(str) == "pedestrian") & np.isin(cls.astype(str), list(PLAZA_CLASSES))
+    return _selection(feats, "plaza", (tuple(PLAZA_CLASSES),), "subtype", ("pedestrian",))
 
 
 def paint_natural(idx, lat, lon, land):
@@ -1510,32 +1481,9 @@ def paint_natural(idx, lat, lon, land):
 
 
 def _paint(idx, lat, lon, feats_list, select, material):
-    h, w = idx.shape
-    to_px = grid_affine(lat, lon)
-    im = Image.new("L", (w, h), 0)
-    draw = ImageDraw.Draw(im)
-    n = 0
-    for feats in feats_list:
-        if feats is None or len(feats) == 0:
-            continue
-        sel = select(feats)
-        if sel is None:
-            continue
-        for i in np.flatnonzero(sel & (feats.kind == 3)):
-            for part in feats.parts(i):
-                if not part:
-                    continue
-                ring = np.asarray(part[0], np.float64)
-                c, r = to_px(ring[:, 0], ring[:, 1])
-                if c.max() < 0 or c.min() > w or r.max() < 0 or r.min() > h:
-                    continue
-                draw.polygon(list(zip(c.tolist(), r.tolist())), fill=255)
-                n += 1
-    if n == 0:
-        return idx
-    out = idx.copy()
-    out[np.asarray(im) > 0] = material
-    return out
+    layers = material if isinstance(material, tuple) else (material,)
+    out = _polygon_kernel().surface_polygons(idx, grid_affine_coef(lat, lon), feats_list, select, layers)
+    return idx if out is None else out
 
 
 def mask_names(stem):

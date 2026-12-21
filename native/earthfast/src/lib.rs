@@ -245,6 +245,7 @@ mod lidarz;
 mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
 mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
 mod paintlist;
+mod surfacepolygons;
 mod paintpar;
 mod nearcross;
 
@@ -7394,6 +7395,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // PaintPolys, PaintFields, paint_photo, pil_raster; server/paintlist.py, surface.paint_square), roadtone's coverage
     // loop shared with it
     paintlist::register(m)?;
+    surfacepolygons::register(m)?;
     // 652: the ground photos' tone paint on several threads (paintpar.rs), their steps' times
     paintpar::register(m)?;
     // 296 (on 295; written as 294 on 290): the stage claims with an owner token, the process's start time and an
