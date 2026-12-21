@@ -2582,6 +2582,31 @@ class GravelTest(unittest.TestCase):
         with mock.patch.object(roads, "REGIONAL_ON", False):
             self.assertEqual(roads.road_specs(self.roads(4, "gravel"))[-1].kind, "paved")
 
+    def test_the_owner_copy_decides_and_layer_order_does_not(self):
+        """Two cells' copies of the same roads, one surfaced gravel, the other asphalt: the copy in each road's owner
+        cell (the cell of its first point) decides for both, whichever order the neighbours are read in."""
+        lines = [[(-600.0, 0.0), (600.0, 10.0 * k)] for k in range(4)] + [[(-300.0, -50.0), (300.0, -50.0)]]
+
+        def pair(surface):
+            f = features(lines, ["unclassified"] * 5)
+            f.attrs["osm_surface"] = np.array([surface] * 4 + [""])
+            return f
+
+        home, other = pair("gravel"), pair("asphalt")
+        home_key = str(roads._home_cells(home)[0])
+        self.assertEqual(set(roads._home_cells(home)[:4]), {home_key})
+        home.__dict__.update(_bnge_cell=(home_key, "roads", "t"), _bnge_neighbours=lambda: [other])
+        other.__dict__.update(_bnge_cell=("other/cell", "roads", "t"), _bnge_neighbours=lambda: [home])
+        self.assertIn("unclassified", roads.regional_unpaved(home))
+        self.assertEqual(roads.regional_unpaved(other), roads.regional_unpaved(home))
+        self.assertEqual(roads.road_specs(other)[-1].kind, "gravel")
+        owner_asphalt, other_gravel = pair("asphalt"), pair("gravel")
+        owner_asphalt.__dict__.update(_bnge_cell=(home_key, "roads", "t2"), _bnge_neighbours=lambda: [other_gravel])
+        other_gravel.__dict__.update(_bnge_cell=("other/cell", "roads", "t2"), _bnge_neighbours=lambda: [owner_asphalt])
+        self.assertEqual(roads.regional_unpaved(owner_asphalt), frozenset())
+        self.assertEqual(roads.regional_unpaved(other_gravel), frozenset())
+        self.assertEqual(roads.road_specs(other_gravel)[-1].kind, "paved")
+
 
 class MergedSurfaceTest(unittest.TestCase):
     """A segment Overture merged from several OpenStreetMap ways (src_ways): the joined way's surface does not hold
