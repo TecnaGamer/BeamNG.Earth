@@ -19,12 +19,12 @@ Kilometre stones (stones): a 1 m stone with a rounded top every kilometre along 
 yellow top) or State Highway (primary: the green top) on its left verge (left-hand traffic), the road's class standing
 for its ref (the specs carry no ref). Kerbs (paint_kerbs): the medians', junction returns' and islands' kerbs painted in
 0.5 m black and yellow bands (IRC:35 / IRC:67 practice), the sidewalk mesh's curb strip in bne_in_kerb (sidewalks.py).
-Bus shelters (SHELTER): an RCC shelter, a flat slab on four square posts over a low back wall and a bench slab, in place
-of the stock glass one (shelters.shelter_for).
+Bus shelters (SHELTER): the Yatri Pratikshalaya, a steel-framed shelter with a curved roof, side panels and a bench on a
+concrete plinth (Mohit_3dWorld's CC BY model, CREDITS.md), in place of the stock glass one (shelters.shelter_for).
 
 Assets: tools/build_india_walls.py writes in_walls/bne_in_wall_<style>.dae (PANEL_M long) and inWallAssets.lua;
-trees.lua registers them like the French panels; tools/build_india_props.py the stones (in_stones/), the shelter
-(in_shelters/), the kerb's texture (in_kerbs/) and inPropAssets.lua. Sources: the dimensions are the common practice of PWD / CPWD
+trees.lua registers them like the French panels; tools/build_india_props.py (with tools/blender_india_props.py in
+Blender) the stones (in_stones/), the shelter (in_shelters/), the kerb's texture (in_kerbs/) and inPropAssets.lua. Sources: the dimensions are the common practice of PWD / CPWD
 boundary walls (230 mm brick wall on a 300 mm plinth, 350 mm piers at 3 m, 1.8 m high); estimates, not surveyed.
 """
 import os
@@ -32,7 +32,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_SCENERY", "on").lower() not in ("off", "0", "false", "no")
-VERSION = "in-scenery-v4"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER)
+VERSION = "in-scenery-v5"      # 2: poles, street lights and stop signs (in the road tiles' keys with pole_profile); 3: the walls on the estimated plot (fences.indian_rows); 4: kilometre stones (stones), black-and-yellow kerbs (paint_kerbs) and the RCC bus shelter (SHELTER); 5: the stones and shelter as Blender-made shapes (tools/blender_india_props.py), the shelter's footprint changed
 BOX = (6.0, 68.0, 37.5, 97.5)       # (lat0, lon0, lat1, lon1): India's extent, a cheap pre-check before the borders
 
 # style -> panel height (m); the group is "in_wall_<style>" (inWallAssets.lua)
@@ -192,10 +192,11 @@ def paint_kerbs(walks, frame, box):
     return n
 
 
-# Bus shelters (shelters.shelter_for): the RCC shelter, open toward its local -x (the street) like the stock ones:
+# Bus shelters (shelters.shelter_for): the Yatri Pratikshalaya (tools/build_india_props.py: a steel-framed shelter with a
+# curved roof, side panels and a bench on a concrete plinth), open toward its local -x (the street) like the stock ones:
 # (group, m from the origin to the street side, to the back, half length, m its base lies under the origin, height)
 SHELTER_GROUP = "in_busshelter"
-SHELTER_DIMS = (1.1, 1.0, 2.0, 0.2, 2.9)
+SHELTER_DIMS = (1.3, 1.3, 2.37, 0.0, 2.95)
 
 
 def shelter():

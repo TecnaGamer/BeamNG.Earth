@@ -1,65 +1,23 @@
 {
-  "bne_in_shelter_concrete": {
-    "name": "bne_in_shelter_concrete",
-    "mapTo": "bne_in_shelter_concrete",
+  "bne_in_shelter": {
+    "name": "bne_in_shelter",
+    "mapTo": "bne_in_shelter",
     "class": "Material",
     "version": 1.5,
+    "persistentId": "6281d719-50bd-5052-a105-5d2ecb80c23b",
     "Stages": [
       {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_shelters/shelter.color.dds",
         "baseColorFactor": [
-          0.72,
-          0.72,
-          0.69,
-          1.0
+          1,
+          1,
+          1,
+          1
         ],
-        "roughnessFactor": 0.92,
-        "metallicFactor": 0.0,
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
-        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
+        "metallicFactor": 0,
+        "roughnessFactor": 0.55
       }
     ],
-    "persistentId": "f22d2fc7-b8e5-5484-9e07-73752a1ea636"
-  },
-  "bne_in_shelter_bench": {
-    "name": "bne_in_shelter_bench",
-    "mapTo": "bne_in_shelter_bench",
-    "class": "Material",
-    "version": 1.5,
-    "Stages": [
-      {
-        "baseColorFactor": [
-          0.58,
-          0.58,
-          0.56,
-          1.0
-        ],
-        "roughnessFactor": 0.9,
-        "metallicFactor": 0.0,
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
-        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
-      }
-    ],
-    "persistentId": "fc4a0135-17fe-558a-8916-399b723f0518"
-  },
-  "bne_in_shelter_band": {
-    "name": "bne_in_shelter_band",
-    "mapTo": "bne_in_shelter_band",
-    "class": "Material",
-    "version": 1.5,
-    "Stages": [
-      {
-        "baseColorFactor": [
-          0.16,
-          0.33,
-          0.6,
-          1.0
-        ],
-        "roughnessFactor": 0.75,
-        "metallicFactor": 0.0,
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.color.dds",
-        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/stucco.normal.dds"
-      }
-    ],
-    "persistentId": "c315584d-7467-5f77-8f93-6a7aaab987ff"
+    "doubleSided": true
   }
 }

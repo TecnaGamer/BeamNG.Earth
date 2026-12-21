@@ -2,5 +2,5 @@
 return {
   in_kmstone_nh = { '/levels/beamng_earth/art/shapes/beamngEarth/in_stones/bne_in_kmstone_nh', 1, 250 },
   in_kmstone_sh = { '/levels/beamng_earth/art/shapes/beamngEarth/in_stones/bne_in_kmstone_sh', 1, 250 },
-  in_busshelter = { '/levels/beamng_earth/art/shapes/beamngEarth/in_shelters/bne_in_busshelter', 2.9, 600 },
+  in_busshelter = { '/levels/beamng_earth/art/shapes/beamngEarth/in_shelters/bne_in_busshelter', 2.95, 600 },
 }
