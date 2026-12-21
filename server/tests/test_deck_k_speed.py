@@ -34,6 +34,42 @@ def overpass(L=900.0, step=4.0):
 
 
 class DeckKSpeedTest(unittest.TestCase):
+    def test_free_ends_use_a_strict_join_radius(self):
+        a = np.array([[0., 0.], [1., 0.], [10., 0.]])
+        b = np.array([[-5., 0.], [-0.75, 0.]])
+        z = [np.array([10., 0., 0.]), np.zeros(2)]
+        self.assertEqual(roads._end_step([a, b], z), 2.0)
+        b[-1, 0] = -0.749
+        self.assertEqual(roads._end_step([a, b], z), 0.0)
+        self.assertEqual(roads._end_step([b, a[::-1]], [z[1], z[0][::-1]]), 0.0)
+
+    def test_guards_compare_only_finite_neighbours(self):
+        a = overpass(8.)
+        z = np.array([3., np.nan, 6.])
+        self.assertTrue(roads._no_worse([a], [z], [np.array([3., np.inf, 6.])]))
+        self.assertFalse(roads._no_worse([a], [z], [np.array([3., 4., 6.])]))
+        self.assertEqual(roads._curve_grade([a, a], [z, np.array([1., 2., 3.])]), 0.25)
+
+    def test_deck_fit_reuses_the_lower_clearance_and_returns_the_converged_profile(self):
+        lines = [overpass(8.), overpass(8.)[:, ::-1]]
+        levels = [1., 2.]
+        clear = roads.RoadClear(5.)
+        road = (1, 2., 0.)
+        profiles = [[np.array([0., 4., 8.]) + dz, np.zeros(3)] for dz in (0., 0.03, 0.05)]
+        with (mock.patch.object(roads, "deck_profile_once", side_effect=profiles) as solve,
+              mock.patch.object(roads, "bridge_profile_mode", return_value="envelope"),
+              mock.patch.object(roads, "_deck_crossings", return_value=[(0, 1, 5., 6.)])):
+            out = roads._deck_profile(lines, flat, [road], 5., 0.04, 0.05, levels, None, None, None,
+                                      level_clear=[clear, None])
+        self.assertIs(out, profiles[-1])
+        self.assertEqual(solve.call_count, 3)
+        for call, height in zip(solve.call_args_list[1:], (5., 5.03)):
+            self.assertEqual(call.kwargs["n_road"], 1)
+            self.assertIs(call.kwargs["levels"], levels)
+            rows = call.args[2]
+            self.assertEqual(rows, [road, (1, 6., height, clear, levels[1])])
+            self.assertIs(rows[1][3], clear)
+
     def test_ground_reuse_preserves_batches_and_retries_short_reads(self):
         import revisit
         calls = []

@@ -5487,67 +5487,27 @@ def deck_profile(lines, ground_fn, crossings=(), clear=None, grade=None, lift=No
     return _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, None, fast, level_clear)
 
 
+@functools.cache
+def _deck_fit_kernel():
+    fast.require(703, "bridge deck fit")
+    if getattr(fast._ef, "DECK_FIT_ABI", None) != 1:
+        raise fast.NativeMissing(f"bridge deck fit needs DECK_FIT_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _no_worse(lines, base, new):
     """Does every part of new stand at most DECK_K_OVER_M over base at each of its points and climb at most
     DECK_K_GRADE more steeply than base on each of its segments (deck_profile's DECK_K_SPEED guard; point by point,
     not maxima against maxima: a rise moved to where base was level is a regression even at an equal peak)? Pure."""
-    if base is None or new is None or len(base) != len(new):
-        return False
-    for ln, a, b in zip(lines, base, new):
-        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-        if len(a) != len(b) or not np.array_equal(np.isfinite(a), np.isfinite(b)):
-            return False
-        ok = np.isfinite(a)
-        if (b[ok] > a[ok] + DECK_K_OVER_M + 1e-9).any():
-            return False
-        if len(a) < 2:
-            continue
-        ds = np.maximum(dnp.hypot(*np.diff(np.asarray(ln, np.float64)[:, :2], axis=0).T), 1e-6)
-        seg = ok[:-1] & ok[1:]
-        ga, gb = np.abs(np.diff(a)) / ds, np.abs(np.diff(b)) / ds
-        if (gb[seg] > ga[seg] + DECK_K_GRADE + 1e-9).any():
-            return False
-    return True
+    return _deck_fit_kernel().deck_no_worse(lines, base, new, DECK_K_OVER_M, DECK_K_GRADE)
 
 
 def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, crest, fast=False,
                   level_clear=None):
     """deck_profile's solve (crest as there, used as given)."""
-    zs = deck_profile_once(lines, ground_fn, crossings, clear, grade, lift, pins=pins, crest=crest, fast=fast)
-    n_road = len(crossings)
-    if levels is None or len(lines) < 2:
-        return zs
-    over = _deck_crossings(lines)
-    stacks = _deck_stacks(lines, levels, widths) if widths is not None else []
-    if not over and not stacks:
-        zs = _merge_overlaps(lines, zs, widths, levels, pins=pins) if widths is not None and not _no_merge() else zs
-        return _ease(lines, zs, ground_fn, lift) if bridge_profile_mode() == "curve" else zs
-    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln[:, :2], axis=0).T))] for ln in lines]
-    # curve mode: one round. Its grades carry a requirement along the line to the parts joined to it whatever their
-    # level, so a ramp under the upper deck rose with it and lifted it again each round (the Morrison Bridge 21 ->
-    # 41 m over the Willamette, 2026-10-19)
-    for _ in range(1 if bridge_profile_mode() == "curve" else 4):
-        extra = []
-        # (LEVEL_SPACING: the clearance of the lower part's own road, level_clear; else `clear`)
-        for i, j, si, sj in over:
-            if levels[i] == levels[j]:
-                continue
-            hi, lo, sh, sl = (i, j, si, sj) if levels[i] > levels[j] else (j, i, sj, si)
-            extra.append((hi, sh, float(dnp.interp(sl, arcs[lo], zs[lo])),
-                          None if level_clear is None else level_clear[lo], levels[hi]))
-        for hi, sh, lo, sl in stacks:               # a deck over another along it (an upper roadway)
-            extra.append((hi, sh, float(dnp.interp(sl, arcs[lo], zs[lo])),
-                          None if level_clear is None else level_clear[lo], levels[hi]))
-        if not extra:
-            break
-        new = deck_profile_once(lines, ground_fn, list(crossings) + extra, clear, grade, lift, n_road=n_road,
-                                levels=levels, pins=pins, crest=crest, fast=fast)
-        if all(np.allclose(a, b, atol=0.02, equal_nan=True) for a, b in zip(new, zs)):
-            zs = new
-            break
-        zs = new
-    zs = _merge_overlaps(lines, zs, widths, levels, pins=pins) if widths is not None and not _no_merge() else zs
-    return _ease(lines, zs, ground_fn, lift) if bridge_profile_mode() == "curve" else zs
+    return _deck_fit_kernel().deck_fit(
+        lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, crest, fast, level_clear,
+        (deck_profile_once, _deck_crossings, _deck_stacks, _merge_overlaps, _ease, _no_merge, bridge_profile_mode))
 
 
 def _no_merge():
@@ -5662,13 +5622,7 @@ GAP_SEA_M = 1.0             # ... and at most this high (a river at sea level)
 
 def _curve_grade(lines, zs):
     """The steepest grade (rise / run) between consecutive points of any part of a deck profile. Pure."""
-    g = 0.0
-    for ln, z in zip(lines, zs):
-        if len(ln) < 2:
-            continue
-        run = np.maximum(dnp.hypot(*np.diff(np.asarray(ln, np.float64)[:, :2], axis=0).T), 0.5)
-        g = max(g, float(np.max(np.abs(np.diff(np.asarray(z, np.float64))) / run)))
-    return g
+    return _deck_fit_kernel().deck_curve_grade(lines, zs)
 
 
 END_STEP_RUN_M = 5.0    # m from a free end _end_step measures its grade over (the part's length when shorter)
@@ -5679,21 +5633,7 @@ def _end_step(lines, zs):
     within 0.75 m), where a curve that cannot meet its end leaves a step. Over its first segment alone, 0.59 m long on
     one of the Shuto's 76 parts, 1 m of ground there chose between the curve and the ground envelope for the whole
     chain, 23 m apart over 4 km (2026-11-17). Pure."""
-    ends = [np.asarray(ln, np.float64)[k, :2] for ln in lines for k in (0, -1)]
-    g = 0.0
-    for ln, z in zip(lines, zs):
-        ln = np.asarray(ln, np.float64)
-        if len(ln) < 2:
-            continue
-        z = np.asarray(z, np.float64)
-        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln[:, :2], axis=0).T))]
-        run = max(min(END_STEP_RUN_M, float(s[-1])), 0.5)
-        for a in (0, -1):
-            if sum(dnp.hypot(*(e - ln[a, :2])) < 0.75 for e in ends) > 1:
-                continue
-            zr = float(dnp.interp(run, s, z)) if a == 0 else float(dnp.interp(s[-1] - run, s, z))
-            g = max(g, abs(zr - float(z[a])) / run)
-    return g
+    return _deck_fit_kernel().deck_end_step(lines, zs, END_STEP_RUN_M)
 
 
 def _curve_crossings(crossings, n_road=None, levels=None):

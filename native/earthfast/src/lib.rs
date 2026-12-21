@@ -19,6 +19,7 @@ mod cliffselect;
 mod clifflod;
 mod cliffdetail;
 mod cliffstream;
+mod deckfit;
 mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
@@ -7255,6 +7256,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 238: gradesep_underpasses' prm[7] (a junction over a tunnel: its arms' crossings by the node count); deck_weld
     // (one height at each joint of a deck chain's per-part profile)
     m.add_function(wrap_pyfunction!(decks::deck_weld, m)?)?;
+    deckfit::register(m)?;
     // 240: the road tiles' kernels (tilecuts: build_tile's cut lists as masks of the tile's roads packed once,
     // road_cut_boxes / inside_road_cuts; retaining_walls' deck_floor; offset_polyline; railways' PointMemo; doors'
     // nearest_segments), building_walls_np (Mesh's numpy blocks), segment_crossings_lists (roads._crossings)
