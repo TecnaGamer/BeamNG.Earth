@@ -13,9 +13,10 @@ them as z = B c). Rows are written only where something happens:
   are cubic between: the measure reads them every metre);
 - one pavement (problem "lean", samples.shared_ground): two roads on the ground that overlap or run side by side into a join
   stand at one height: |z_a - z_b at the foot of a on b's line| at most its lean;
-- a grade law: every control coefficient of the grade at most its span's law (curves.grade_rows: the grade lies between
-  them, so the whole curve holds it); a vertical curve law and a major road's drive law: |z''| at every breakpoint (z''
-  is linear between them) at most 1 / R, 1 / the drive radius;
+- a grade law: every control coefficient of the grade (curves.grade_rows: the grade lies between them) at most the
+  loosest segment limit of its span, and each segment stricter than that held once more at its midpoint at its own limit
+  (a span of one law is that law; #867); a vertical curve law and a major road's drive law: |z''| at every breakpoint
+  (z'' is linear between them) at most 1 / R, 1 / the drive radius;
 - a sea floor: a sample by the sea never under it;
 - a road on the ground under another's clearance (problem's "road"): never under its ground's curve tau by more than
   FIT_TOL_M there; the upper makes the room (AGENTS.md 3 and 5, #716).
@@ -403,22 +404,34 @@ def _land(c, u):
     return run[b] - run[a] == 0
 
 
-def _grade_limit(c):
-    """(n_control - 1,) the grade law of each control coefficient of the grade: the strictest of the segments its span
-    covers (curves.grade_rows: d_k is the grade's coefficient on [u_{k+1}, u_{k+4}] of the full knot vector u). Where
-    every sample of its span is on land (laws), no stricter than the coefficient of tau, the road's own terrain curve:
-    tau always holds its limit, so a road on its ground never has to leave it."""
+def _grade_span(c):
+    """(lim, mid, glm): the grade law as the program and the measure apply it.
+    lim (n_control - 1,): the bound of each control coefficient of the grade (curves.grade_rows: d_k is the grade's
+    coefficient on [u_{k+1}, u_{k+4}] of the full knot vector u): the loosest of the segment limits its span covers (a
+    span of one law is that law). Where every sample of its span is on land (laws), no stricter than the coefficient of
+    tau, the road's own terrain curve: tau always holds its limit, so a road on its ground never has to leave it.
+    mid, glm (k,): one exact row per segment stricter than the loosest limit of a coefficient whose span mixes laws: its
+    midpoint and its own limit there (on land, no stricter than tau's own grade there). A span's single minimum spread
+    a short stricter stretch over the whole span: a car park ramp's 5 m landing at 5 % held the ramp's first 16 m to
+    5 % (#867)."""
     curve = c["curve"]
     g = np.asarray(c["glim"], np.float64)
     nc = curve.n_control
     if nc < 2 or not len(g):
-        return np.full(max(nc - 1, 0), np.inf)
+        return np.full(max(nc - 1, 0), np.inf), np.zeros(0), np.zeros(0)
     u = curve.full
     s = np.asarray(c["s"], np.float64)
     i0 = np.clip(np.searchsorted(s, u[1:nc], "right") - 1, 0, len(g) - 1)
     i1 = np.clip(np.searchsorted(s, u[4:nc + 3], "left") - 1, 0, len(g) - 1)
-    out = np.array([g[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
-    out = np.where(out > 0, out, np.inf)
+    gg = np.where(g > 0, g, np.inf)
+    lo_sp = np.array([gg[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
+    hi_sp = np.array([gg[a:max(a, b) + 1].max() for a, b in zip(i0.tolist(), i1.tolist())])
+    mixed = hi_sp > lo_sp
+    out = np.where(mixed, hi_sp, lo_sp)
+    segs = sorted({j for k in np.flatnonzero(mixed).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
+                   if gg[j] < hi_sp[k]})
+    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
+    glm = gg[segs] if segs else np.zeros(0)
     land = np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
     if land.any():
         D, _den = _curves.grade_rows(curve)
@@ -426,7 +439,16 @@ def _grade_limit(c):
         run = np.r_[0, np.cumsum(~land)]
         whole = run[i1 + 2] - run[i0] == 0          # (segments i0 .. i1: samples i0 .. i1 + 1)
         out = np.where(whole & np.isfinite(out), np.maximum(out, own), out)
-    return out
+        if segs:
+            ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
+            glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
+    return out, mid, glm
+
+
+def _grade_limit(c):
+    """(n_control - 1,) the bound of each control coefficient of the grade (_grade_span): the loosest segment limit of
+    its span, no stricter than tau's own grade on land."""
+    return _grade_span(c)[0]
 
 
 def _clears(couplings, why, ab, s, pid):
@@ -642,9 +664,11 @@ def program(problem):
         curve = c["curve"]
         D, _den = _curves.grade_rows(curve)
         if D.shape[0]:
-            lim = _grade_limit(c)
+            lim, mid, glm = _grade_span(c)
             on = np.isfinite(lim)
             rows.two(_shift(D[np.flatnonzero(on)], int(coff[p]), ncol), lim[on], ("grade", p))
+            if len(mid):
+                rows.two(_shift(_curves.basis(curve, mid, 1), int(coff[p]), ncol), glm, ("grade", p))
         lo = np.asarray(c["lo"], np.float64)
         fin = np.flatnonzero(np.isfinite(lo))
         if len(fin):
@@ -887,7 +911,7 @@ def measure(problem, sol):
         cp = sol.c[coff[p]:coff[p + 1]]
         s = np.unique(np.r_[np.arange(0.0, curve.length, 1.0), curve.knots])
         g = _curves.basis(curve, s, 1) @ cp
-        lim_k = _grade_limit(c)
+        lim_k, mid, glm = _grade_span(c)
         if len(lim_k):
             # (the grade at a station is between those of the 3 coefficients of its span: its limit the greatest of them)
             j = np.clip(np.searchsorted(curve.knots, s, "right") - 1, 0, curve.n - 1)
@@ -895,6 +919,9 @@ def measure(problem, sol):
             lim = np.maximum.reduce([pad[np.minimum(j + q, len(pad) - 1)] for q in range(3)])
             lim = np.where(np.isfinite(lim), lim, 0.0)
             gx.append(float(max(0.0, np.max(np.abs(g) - lim, where=lim > 0, initial=0.0))))
+        if len(mid):
+            gm = _curves.basis(curve, mid, 1) @ cp
+            gx.append(float(max(0.0, np.max(np.abs(gm) - glm, initial=0.0))))
         zz = np.abs(_curves.basis(curve, curve.knots, 2) @ cp)
         for key, out in (("curve", cx), ("drive", dx)):
             lim = _bounds(c, curve.knots)[key]
