@@ -53,6 +53,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import staging
 import terraincache
@@ -426,21 +427,34 @@ class Sources:
             return f.read()
 
 
-def channels(data, px):
+def channels(data, px, compact=False, red_only=False):
     """(px, px, 3) uint8 RGB of an image file's bytes (a grey map's R = its value), or None: not that size, or not
-    8-bit (L, LA, RGB, RGBA, P; the game's conversion of anything else is not known)."""
+    8-bit (L, LA, RGB, RGBA, P). The streaming reader can consume one channel for grey or red-only inputs."""
     from PIL import Image
     try:
         im = Image.open(io.BytesIO(data))
         if im.size == (px, px) and im.mode in ("I;16", "I;16B", "I") and im.getextrema() == (0, 0):
             # (an all-zero 16-bit map, the level's flat heightmap PNG as the wet look's black colour map: black in any
             # conversion)
-            return np.zeros((px, px, 3), np.uint8)
+            return np.zeros((px, px, 1 if compact else 3), np.uint8)
         if im.size != (px, px) or im.mode not in ("L", "LA", "RGB", "RGBA", "P"):
             return None
-        return np.asarray(im.convert("RGB"), np.uint8)
+        if compact and im.mode in ("L", "LA"):
+            return np.asarray(im if im.mode == "L" else im.getchannel("L"), np.uint8)[..., None]
+        if compact and red_only and im.mode in ("RGB", "RGBA"):
+            return np.asarray(im.getchannel("R"), np.uint8)[..., None]
+        return np.asarray(im if im.mode == "RGB" else im.convert("RGB"), np.uint8)
     except Exception:
         return None
+
+
+def _collect_sources(p, src):
+    """Read each distinct image once, releasing its RGB array before the next read."""
+    fast.require(703, "terrain source assembly")
+    if getattr(fast._ef, "TERRAIN_INPUT_ABI", None) != 1:
+        raise fast.NativeMissing("terrain source assembly needs TERRAIN_INPUT_ABI 1")
+    return fast._ef.terrain_collect(p.kind == "color", p.sources, tuple(set(p.sources)), p.px,
+                                    src.read, channels, pacer.pace)
 
 
 def pack_image(kind, imgs):
@@ -602,17 +616,16 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
                 out["fresh"] += 1
                 wet_done(k, True)
                 continue
-            imgs = {}
-            for v in set(p.sources):
-                imgs[v] = channels(src.read(v), p.px)
-                pacer.pace()
-            if any(imgs[v] is None for v in p.sources):
+            rgba = _collect_sources(p, src)
+            if rgba is None:
                 out["skipped"].append((k, "source not %d px 8-bit" % p.px))
                 wet_done(k, False)
                 continue
-            data = dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
+            data = dds_bytes(p, rgba)
+            del rgba
             os.makedirs(d, exist_ok=True)
             write(path, data, max(times))
+            del data
             out["written"].append(k)
             wet_done(k, True)
             pacer.idle()
