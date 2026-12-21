@@ -272,6 +272,19 @@ class Features:
         return f
 
 
+def _filter_kernel():
+    import fast
+    fast.require(703, "building and feature filters")
+    if getattr(fast._ef, "BUILDING_FILTER_ABI", None) != 1:
+        raise fast.NativeMissing("Map geometry needs BUILDING_FILTER_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef
+
+
+def _offsets(f):
+    return tuple(np.require(a, dtype=np.int64, requirements=("C", "A"))
+                 for a in (f.part_off, f.ring_off, f.coord_off))
+
+
 def drop_huge(f, max_m2):
     """f with every polygon whose outer ring encloses more than max_m2 collapsed onto its first point (a ring of no
     area: every reader leaves it out), or f itself when there is none. An OpenStreetMap "building" of 15.8 km2 roofed
@@ -279,53 +292,18 @@ def drop_huge(f, max_m2):
     n = len(f)
     if not n or not len(f.lonlat):
         return f
-    # every outer ring's area at once (a Python loop per building was ~0.14 s of each city layer's load, and the layers
-    # are loaded again and again: 2026-11-02)
-    part_off = np.asarray(f.part_off, np.int64)
-    ring_off = np.asarray(f.ring_off, np.int64)
-    coord_off = np.asarray(f.coord_off, np.int64)
-    ok = (np.asarray(f.kind)[:n] == POLYGON) & (part_off[1:n + 1] > part_off[:n])
-    cand = np.flatnonzero(ok)
-    r0 = ring_off[part_off[cand]]
-    a, b = coord_off[r0], coord_off[r0 + 1]
-    keep = (b - a) >= 3
-    cand, a, b = cand[keep], a[keep], b[keep]
-    huge = []
-    if len(cand):
-        ln = b - a
-        first = np.concatenate([[0], np.cumsum(ln)[:-1]])
-        idx = np.repeat(a - first, ln) + np.arange(int(ln.sum()))
-        nxt = idx + 1
-        ends = np.cumsum(ln) - 1
-        nxt[ends] = a                               # (the ring's last point to its first)
-        ll = np.asarray(f.lonlat, np.float64)
-        lat_mean = np.add.reduceat(ll[idx, 1], first) / ln
-        k = np.repeat(dnp.cos(np.radians(lat_mean)) * 111320.0, ln)
-        x, y = ll[idx, 0] * k, ll[idx, 1] * 110540.0
-        xn, yn = ll[nxt, 0] * k, ll[nxt, 1] * 110540.0
-        area = 0.5 * np.abs(np.add.reduceat(x * yn - y * xn, first))
-        huge = [int(i) for i in cand[area > max_m2]]
+    polygon = np.ascontiguousarray(np.asarray(f.kind)[:n] == POLYGON)
+    ll = np.require(f.lonlat, dtype=np.float64, requirements=("C", "A"))
+    huge = _filter_kernel().building_spans(polygon, *_offsets(f), ll, max_m2)
     if not huge:
         return f
     lonlat = np.array(f.lonlat, np.float64, copy=True)
     en = None if f.en is None else np.array(f.en, np.float64, copy=True)
-    for i in huge:
-        a = f.coord_off[f.ring_off[f.part_off[i]]]
-        b = f.coord_off[f.ring_off[f.part_off[i + 1]]]
+    for a, b in huge:
         lonlat[a:b] = lonlat[a]
         if en is not None:
             en[a:b] = en[a]
     return replace(f, lonlat=lonlat, en=en)
-
-
-def _ranges(a, b):
-    """The indices of the ranges [a[k], b[k]) one after another (int64)."""
-    ln = np.asarray(b, np.int64) - np.asarray(a, np.int64)
-    total = int(ln.sum())
-    if total == 0:
-        return np.zeros(0, np.int64)
-    first = np.concatenate([[0], np.cumsum(ln)[:-1]])
-    return np.repeat(np.asarray(a, np.int64) - first, ln) + np.arange(total, dtype=np.int64)
 
 
 def take(f, keep):
@@ -336,32 +314,20 @@ def take(f, keep):
         raise ValueError("take: keep needs a value per feature")
     if keep.all():
         return f
-    rows = np.flatnonzero(keep)
-    part_off = np.asarray(f.part_off, np.int64)
-    ring_off = np.asarray(f.ring_off, np.int64)
-    coord_off = np.asarray(f.coord_off, np.int64)
-    p0, p1 = part_off[rows], part_off[rows + 1]
-    parts = _ranges(p0, p1)
-    r0, r1 = ring_off[parts], ring_off[parts + 1]
-    rings = _ranges(r0, r1)
-    c0, c1 = coord_off[rings], coord_off[rings + 1]
-    coords = _ranges(c0, c1)
-    new_part_off = np.r_[0, np.cumsum(p1 - p0)].astype(np.int64)
-    new_ring_off = np.r_[0, np.cumsum(r1 - r0)].astype(np.int64)
-    new_coord_off = np.r_[0, np.cumsum(c1 - c0)].astype(np.int64)
+    kernel = _filter_kernel()
+    ll = np.require(f.lonlat, dtype=np.float64, requirements=("C", "A")).reshape(-1, 2)
+    rows, new_part_off, new_ring_off, new_coord_off, lonlat, en, new_index = kernel.feature_take(
+        np.ascontiguousarray(keep.ravel()), *_offsets(f), ll, bool(f.rules),
+        None if f.en is None else np.asarray(f.en))
     out = Features(f.layer, f.ids[rows], np.asarray(f.kind)[rows], new_part_off, new_ring_off, new_coord_off,
-                   np.asarray(f.lonlat, np.float64).reshape(-1, 2)[coords],
-                   None if f.en is None else np.asarray(f.en)[coords],
+                   lonlat, en,
                    None if f.own is None else np.asarray(f.own)[rows],
                    None if f.clipped is None else np.asarray(f.clipped)[rows])
     out.attrs = {k: np.asarray(v)[rows] for k, v in f.attrs.items()}
-    new_index = np.full(len(f), -1, np.int64)
-    new_index[rows] = np.arange(len(rows))
     for k, r in f.rules.items():
-        fi = new_index[np.asarray(r.feature, np.int64)] if len(r.feature) else np.zeros(0, np.int64)
-        m = fi >= 0
-        out.rules[k] = RuleTable(fi[m].astype(np.int32), np.asarray(r.value)[m], np.asarray(r.start)[m],
-                                 np.asarray(r.end)[m])
+        features = np.require(r.feature, dtype=np.int64, requirements=("C", "A"))
+        fi, m = kernel.feature_rules(new_index, features)
+        out.rules[k] = RuleTable(fi, np.asarray(r.value)[m], np.asarray(r.start)[m], np.asarray(r.end)[m])
     return out
 
 
