@@ -1367,6 +1367,13 @@ def game_running(at_start=True):
         return True
 
 
+def _graphics_kernel():
+    fast.require(703, "world graphics settings")
+    if getattr(fast._ef, "WORLD_GRAPHICS_ABI", None) != 1:
+        raise fast.NativeMissing(f"world graphics settings need WORLD_GRAPHICS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def road_tracker(conn):
     """A connection's road tiles' tracker: geotiles (roads.GeoTracker) when its mod places them (Connection.road_geo),
     else the anchor's."""
@@ -9498,6 +9505,8 @@ class Connection:
     A group is emitted (far_swap) once all its adds are sent; C then becomes C - remove + add.
     Sent tiles that no group needs any more are evicted with far_remove."""
 
+    # The Rust pose handler reads this tuple directly, without a Python callback on every pose.
+    _building_config = (buildingsmod, MAP_BLD_FAR_EYE, MAP_BLD_FAR_MAX_M, MAP_BLD_SKY_EYE, MAP_BLD_SKY_MAX_M)
     first_ramp = None               # (the coarse cover's start, set per connection: __init__ / commit_anchor)
     teleport_pending = False
     pvs = None                      # the far PVS in effect (farpvs.Set), or None: every far tile visible (pvs_tick)
@@ -11528,43 +11537,8 @@ class Connection:
         skyline's and the far bridges' (buildings.FAR_SEND_M / SKY_SEND_M / BRIDGE_FAR_SEND_M times it), photoPx the
         ground photo's size (Server.set_base_px). Scales are clamped to GRAPHICS_SCALE; the far field is selected
         again at once, the trackers send and drop by their new reach at the next pose."""
-        def scale(name, cur):
-            v = msg.get(name)
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-                return cur
-            return min(GRAPHICS_SCALE[1], max(GRAPHICS_SCALE[0], float(v)))
-        lod, tree, bld = (scale("lodScale", self.lod_scale), scale("treeScale", self.tree_scale),
-                          scale("buildingScale", self.building_scale))
-        far = lod != self.lod_scale
-        self.lod_scale = lod
-        if tree != self.tree_scale:
-            self.tree_scale = tree
-            self.veg.send_m = vegetationmod.SEND_M * tree
-            self.veg.drop_m = self.veg.send_m + (vegetationmod.DROP_M - vegetationmod.SEND_M)
-        if bld != self.building_scale:
-            self.building_scale = bld
-            self.set_far_reach(buildingsmod.FAR_SEND_M * bld)
-            if self.bldsky is not None:
-                self.bldsky.send_m = buildingsmod.SKY_SEND_M * bld
-                self.bldsky.drop_m = self.bldsky.send_m + (buildingsmod.SKY_DROP_M - buildingsmod.SKY_SEND_M)
-                self.bldsky.inner = (self.far_reach(), buildingsmod.SKY_UNIT)
-            self.set_hz_reach()
-            if self.brfar is not None:
-                self.brfar.send_m = buildingsmod.BRIDGE_FAR_SEND_M * bld
-                self.brfar.drop_m = self.brfar.send_m + (buildingsmod.BRIDGE_FAR_DROP_M - buildingsmod.BRIDGE_FAR_SEND_M)
-        if msg.get("photoPx") is not None:
-            self.s.set_base_px(msg.get("photoPx"))
-        v = msg.get("lodPx")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-            v = min(LOD_PX_MAX, max(0.0, float(v)))
-            far = far or v != self.lod_px_now()
-            self.lod_px = v
-        v = msg.get("viewM")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-            cap = max(VIEW_CAP_MIN_M, float(v)) if v > 0 else None
-            far = far or cap != self.view_cap
-            self.view_cap = cap
-            self.set_hz_reach()             # (the horizon ring's "max": to the fixed view distance when shorter)
+        far = _graphics_kernel().world_graphics(self, msg, vegetationmod, buildingsmod, GRAPHICS_SCALE,
+                                                LOD_PX_MAX, VIEW_CAP_MIN_M)
         log.info("graphics: terrain detail x%.2f, trees to %.0f m, far buildings to %.0f m, ground photo %d px, view %s, "
                  "pixel error %s", self.lod_scale, self.veg.send_m, self.bldfar.send_m, self.s.base_px,
                  "to the horizon" if self.view_cap is None else f"{self.view_cap / 1000:.0f} km",
@@ -13705,20 +13679,7 @@ class Connection:
     def building_reach(self):
         """The far buildings' and the skyline's send distances: the graphics setting's, farther with the 3D map open as
         the eye rises (the user, 2026-11-07: "make buildings start rendering further out"), at most MAP_BLD_*_MAX_M."""
-        bld = getattr(self, "building_scale", None) or 1.0
-        far = buildingsmod.FAR_SEND_M * bld
-        sky = buildingsmod.SKY_SEND_M * bld
-        if self.map_view or self.map_open:
-            e = self.eye_clearance()
-            far = max(far, min(e * MAP_BLD_FAR_EYE, MAP_BLD_FAR_MAX_M))
-            sky = max(sky, min(e * MAP_BLD_SKY_EYE, MAP_BLD_SKY_MAX_M))
-        if abs(self.far_reach() - far) > 50.0:
-            self.set_far_reach(far)
-        if self.bldsky is not None and abs(self.bldsky.send_m - sky) > 50.0:
-            self.bldsky.send_m = sky
-            self.bldsky.drop_m = sky + (buildingsmod.SKY_DROP_M - buildingsmod.SKY_SEND_M)
-        if self.bldsky is not None:
-            self.bldsky.inner = (self.far_reach(), buildingsmod.SKY_UNIT)
+        _graphics_kernel().world_building_reach(self)
 
     def far_reach(self):
         """The far buildings' send distance (the packs' with packs on: buildings.PACK_*)."""

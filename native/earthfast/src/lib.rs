@@ -31,6 +31,7 @@ mod island_kerb;
 mod deckreach;
 mod demsample;
 mod demtiles;
+mod worldgraphics;
 mod follow;
 mod terrainready;
 mod provisional;
@@ -7320,6 +7321,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dm::register(m)?;
     demsample::register(m)?;
     demtiles::register(m)?;
+    worldgraphics::register(m)?;
     follow::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
