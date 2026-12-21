@@ -156,6 +156,22 @@ class FormatTest(unittest.TestCase):
         a = cdae.mesh_arrays(d["meshes"][0])
         np.testing.assert_array_equal(a["tverts2"], a["tverts"])
 
+    def test_sparse_groups_are_stable_and_parts_are_reusable(self):
+        tris = np.arange(12, dtype=np.int64).reshape(-1, 3)[:, ::-1]
+        for nmat in (4, 100000):
+            grouped, ids = cdae._sorted_tris(tris, [3, 0, 3, 1], nmat)
+            np.testing.assert_array_equal(grouped, tris[[1, 3, 0, 2]])
+            np.testing.assert_array_equal(ids, [0, 1, 3, 3])
+
+        points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
+        indices = np.array([3], dtype=np.int64)
+        part = {"positions": points, "tris": [[0, 1, 2]], "tri_materials": indices}
+        for first in (0, 1):
+            b = cdae.encode(points, [[0, 1, 2]], material=list("abcd"), tri_materials=[first], parts=[part])
+            self.assertEqual([m["name"] for m in cdae.decode(b)["materials"]], ["abcd"[first], "d"])
+            self.assertIs(part["tri_materials"], indices)
+            np.testing.assert_array_equal(indices, [3])
+
     def test_only_used_materials_listed(self):
         # the engine makes a material instance for every material a shape lists when it loads it: a shape lists the
         # ones its levels use, in the given order, each primitive pointing at its own (2026-10-20)

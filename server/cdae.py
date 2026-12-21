@@ -515,6 +515,13 @@ def _mesh_body(V, NN, TV, UV2, TG, colors, idx, TM, nmat):
     return bytes(out), lo, hi, ntri
 
 
+def _materials_kernel():
+    fast.require(703, "mesh materials")
+    if getattr(fast._ef, "CDAE_MATERIALS_ABI", None) != 1:
+        raise fast.NativeMissing(f"mesh materials need CDAE_MATERIALS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _sorted_tris(tris, tri_materials, nmat):
     T = np.asarray(tris, np.int64).reshape(-1, 3)
     if len(T) == 0:
@@ -523,10 +530,11 @@ def _sorted_tris(tris, tri_materials, nmat):
         if nmat != 1:
             raise CdaeError("several materials need tri_materials")
         return T, np.zeros(len(T), np.int64)
-    TM = np.asarray(tri_materials, np.int64).reshape(-1)
-    if len(TM) != len(T) or TM.min() < 0 or TM.max() >= nmat:
-        raise CdaeError("tri_materials: one index into material per triangle")
-    return T[np.argsort(TM, kind="stable")], np.sort(TM, kind="stable")
+    try:
+        return _materials_kernel().cdae_group(np.ascontiguousarray(T),
+                                               np.ascontiguousarray(tri_materials, np.int64).reshape(-1), nmat)
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 # Colliders off the axis-aligned lattice (native unalign.rs, 2026-11-22): BeamNG's Windows collision build degenerates on
@@ -603,30 +611,13 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
         raise CdaeError("parts: not with collision_only, lods or collisions")
     materials = [material] if isinstance(material, str) else list(material)
     if tri_materials is not None and len(materials) > 1:
-        # only the materials a level uses: the engine makes a material instance for every material a shape lists
-        # when it loads it (MatInstance::init / processMaterial were most of a new shape's load, ~0.4 ms each here;
-        # the buildings listed all 15 of theirs, a far tile used a few)
-        used = np.zeros(len(materials), bool)
-        used[np.unique(np.asarray(tri_materials, np.int64))] = True
-        for _size, d in (lods or []):
-            if d.get("tri_materials") is not None:
-                used[np.unique(np.asarray(d["tri_materials"], np.int64))] = True
-        for _Pc, _Tc, TMc in (collisions or []):
-            if TMc is not None:
-                used[np.unique(np.asarray(TMc, np.int64))] = True
-        for d in parts:
-            if d.get("tri_materials") is not None:
-                used[np.unique(np.asarray(d["tri_materials"], np.int64))] = True
-        if not used.all():
-            new = np.cumsum(used) - 1
-            materials = [m for m, u in zip(materials, used) if u]
-            tri_materials = new[np.asarray(tri_materials, np.int64)]
-            lods = [(size, dict(d, tri_materials=new[np.asarray(d["tri_materials"], np.int64)])
-                     if d.get("tri_materials") is not None else d) for size, d in (lods or [])] or None
-            collisions = [(Pc, Tc, None if TMc is None else new[np.asarray(TMc, np.int64)])
-                          for Pc, Tc, TMc in (collisions or [])] or None
-            parts = [dict(d, tri_materials=new[np.asarray(d["tri_materials"], np.int64)])
-                     if d.get("tri_materials") is not None else d for d in parts]
+        # Keep only material instances used by at least one draw or collider.
+        def channel(ids):
+            return np.ascontiguousarray(ids, np.int64).reshape(-1)
+
+        pruned = _materials_kernel().cdae_prune(materials, tri_materials, lods or [], collisions or [], parts, channel)
+        if pruned is not None:
+            materials, tri_materials, lods, collisions, parts = pruned
     nmat = len(materials)
     if close:                   # every mesh a closed solid (shells.py; the user, 2026-11-07)
         positions, tris, tri_materials, normals, uvs, uvs2, tangent_uvs, colors = _closed(

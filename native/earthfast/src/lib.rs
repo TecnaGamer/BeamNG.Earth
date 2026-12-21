@@ -231,6 +231,7 @@ mod roadsurf;
 mod levelways;
 mod meshtrim;
 mod meshparts;
+mod cdaematerials;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
@@ -6895,6 +6896,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
+    cdaematerials::register(m)?;
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;
     m.add_function(wrap_pyfunction!(near_crossers, m)?)?;
     m.add_function(wrap_pyfunction!(clip_polyline, m)?)?;
