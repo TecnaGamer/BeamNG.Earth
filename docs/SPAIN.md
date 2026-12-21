@@ -83,6 +83,34 @@ Es decir: la mezcla del barrio sale bien, el edificio concreto falla más de la 
 **Geometría.** Solo se modelan los muros que dan a una calle. Los patios y traseras usan la hoja de ventanas general, y las
 medianeras quedan ciegas. Las barandillas son un cuadrilátero con textura recortada por alfa.
 
+## Suelo urbano
+
+WorldCover marca el suelo edificado (clase 50) y el juego lo pintaba como tierra o césped con matas en el 90 % de los
+climas húmedos: la acera de 15 m del Passeig de Gràcia salía como arena. En España, con `BNE_ES_HOUSES`:
+
+- `surface.spain_paving`: el material del terreno edificado pasa a adoquín (`PAVERS`), con un 12 % de manchas de césped
+  (`spainhouses.URBAN_LAWN_SHARE`) para parques y alcorques que el mapa no trae.
+- `genground.base_kinds`: el mismo suelo es `CONCRETE` (pavimento claro) en lugar de `BUILT`, y `genground.spain_pavement`
+  aclara el color de la foto en esos texeles (en una calle estrecha, la foto de 10 m son tejados y sombras).
+- `spainhouses.in_spain`: el contorno de provincias, vectorizado por celdas de 0,002°, para que Perpiñán, Andorra,
+  Gibraltar o Portugal no cambien. Fuera de España, o con la opción apagada, el resultado es idéntico (prueba
+  `GroundTest`).
+
+## Edificios sin altura ni tipo
+
+En el centro de Madrid el 80 % de las huellas no trae plantas ni altura, y muchas no tienen tipo. Antes caían en el
+edificio genérico (ladrillo y ventanas de guillotina). Ahora:
+
+- Un edificio sin tipo, o un hotel, comercio u oficina, **entre medianeras** toma la época y las plantas de su barrio.
+  Uno suelto sin tipo (garaje, caseta) sigue siendo el genérico.
+- Un hotel o comercio sin año toma la época del barrio; si sale moderno, se queda el genérico.
+- En un casco histórico la época se inclina hacia la antigua (`old_town_era`) aunque el barrio tenga su propio reparto.
+- Fuera de las ciudades con barrios (Sevilla, Zaragoza…), un casco, ensanche o costa turística usa sus propias plantas
+  (`old_town_floors`, `ensanche_floors`, `resort_floors` en `es_typology.json`).
+
+Efecto, con `buildings.plan` sobre huellas reales en 250 m: Callao (Madrid) de 73 genéricos a 29 de 266; casco de
+Sevilla, de 479 a 175 de 721.
+
 ## Construcciones tradicionales
 
 `server/traditional.py` dibuja molino manchego, hórreo asturiano y gallego, palomar, silo de la Red Nacional, torre
@@ -159,9 +187,31 @@ de noche y que los edificios se parezcan a los de cada barrio.
 | `benidorm` | 38.5370, -0.1240 | Costa turística: torres, terrazas, vidrio |
 | `albacete` | 38.9943, -1.8585 | Control: sin perfil ni casco |
 
+## Comparado con la realidad (1.11.5, Street View)
+
+Visto en el juego el 21-12-2026 en Madrid (Callao, Gran Vía), Barcelona (Passeig de Gràcia, Aragó) y Sevilla (casco):
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| Aceras y suelo urbano | Arena o césped con matas | Adoquín y baldosa clara |
+| Fachadas de casco y ensanche | Muchas de ladrillo americano | Mayoría con balcones, persianas y colores de la zona |
+| Cubiertas en Sevilla | — | Teja árabe, cal y albero; vista aérea coherente |
+
+Sigue sin resolver (no es solo de España, o necesita más trabajo):
+
+- Semáforos: el pórtico americano (`s_trafficlight_boom_sn`) en todas partes; en España son báculos o columnas.
+- Pasos de peatones: el dibujo de EE. UU. en todos los brazos del cruce; en España son bandas sin borde y solo donde
+  el mapa marca `crossing`.
+- Calles de coexistencia (`living_street`, p. ej. Calle Sales y Ferré, Sevilla): llevan bordillo enrasado con una
+  rigola oscura a cada lado; en la realidad suelen ser plataforma única.
+- Ensanche de Barcelona: el chaflán y la altura uniforme se ven, pero hay bloques de ladrillo oscuro de posguerra en
+  plena Dreta de l'Eixample, donde casi todo es de 1870-1930.
+- Con *Local road state* activado las calzadas y aceras se ven mojadas con tiempo seco en algunas sesiones; en otra con
+  el servidor recién arrancado no hubo ningún cambio de color. No es específico de España.
+
 ## Pendiente de comprobar
 
-- Dentro del juego: nada. Ni aspecto, ni FPS, ni colisiones (ver «Comprobarlo en el juego»). La cobertura de alfa de las
+- En el juego solo se ha mirado el aspecto (capturas). Ni FPS ni colisiones. La cobertura de alfa de las
   barandillas se mantiene hasta el mip de 32 px y la malla lejana no las lleva, pero el parpadeo solo se ve en el juego.
 - Barcelona y València solo se han probado con solares sintéticos; Madrid, con huellas reales de 8 teselas.
 - Las cuotas de balcones, colores, miradores o esgrafiado de cada ciudad y de cada zona son criterio visual, sin muestreo

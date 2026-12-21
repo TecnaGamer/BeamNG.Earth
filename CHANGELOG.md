@@ -26,6 +26,14 @@ What changed in each release of BeamNG.Earth, newest first.
   in-game tour has 17 places.
 - Spain: `building:levels=0` no longer draws one-storey blocks of flats or 6 m storeys, and a house with 1 storey in
   13 m is drawn with 3.
+- Spain: built-up ground is paved (pavers, with some lawn patches) instead of sand or lawn with grass tufts: Passeig de
+  Gracia's 15 m pavements read as sand. Spain only, part of `BNE_ES_HOUSES=on`; elsewhere the ground is unchanged.
+- Spain: untyped buildings, hotels and shops between neighbours, with no height mapped, take their neighbourhood's
+  period and storeys instead of the stock block (Madrid's Callao: 73 stock buildings of 266 down to 29; Seville's old
+  town: 479 of 721 down to 175). Old towns without a city profile have their own storeys.
+
+### Fixed
+- Spain: the Spanish town roofs failed with 1.11.5's roof skeleton (`_Roof` had no `eave`).
 
 ## 1.11.6 beta (2026-12-21)
 
