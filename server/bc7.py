@@ -133,23 +133,20 @@ def dds(rgb, fade=None):
     the canopy version equal to rgb."""
     img = np.asarray(rgb, np.uint8)
     h, w = img.shape[:2]
-    chain = mips(img)
-    if fade is not None:
+    if fade is None:
+        chain = mips(img)
+    else:
         import genground
+        import imagery
         can = np.asarray(fade[0], np.uint8)
         if can.shape[:2] != img.shape[:2]:
             raise ValueError(f"bc7.dds: a {can.shape} canopy version for a {img.shape} image")
-        if img.shape[2] == 4 and can.shape[2] == 3:
-            can = np.concatenate([can, img[:, :, 3:]], 2)
-        cchain = mips(can)
-        out = []
-        for a, c, s in zip(chain, cchain, genground.fade_weights(float(fade[1]), len(chain))):
-            m = genground.fade_mix(a, c, s)
-            if m is not a and a.shape[2] == 4:      # (the alpha as rgb's own chain)
-                m = np.array(m, np.uint8, copy=True)
-                m[:, :, 3] = a[:, :, 3]
-            out.append(m)
-        chain = out
+        fast.require(703, "terrain canopy mips")
+        if getattr(fast._ef, "BC7_FADE_ABI", None) != 1:
+            raise fast.NativeMissing(f"terrain canopy mips need BC7_FADE_ABI 1: {fast.REBUILD}")
+        chain = fast._ef.bc7_fade_mips(np.ascontiguousarray(img), np.ascontiguousarray(can), imagery._TO_LIN,
+                                       float(imagery.MIP_SHARPEN), float(fade[1]), genground.FADE_NEAR_M,
+                                       genground.FADE_FAR_M)
     body = _encode_gpu(chain)
     if body is None:
         body = b"".join(encode(m) for m in chain)
