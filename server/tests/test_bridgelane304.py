@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import math
 import queue
+import re
 import sys
 import types
 import unittest
@@ -1208,7 +1209,7 @@ class SwapInventoryTest(unittest.TestCase):
         "earthd Connection.__init__ self.swap_gen =": "no capability yet",
         "earthd Connection.__init__ self.swap_token =": "None: idle",
         "earthd Connection.__init__ self.swap_done =": "None",
-        "earthd Connection.dispatch self.swap_gen =": "the mod's hello",
+        "earthd worldhello.rs self.swap_gen =": "the mod's hello, set by the native connection adapter",
         "earthd Connection._prepare_anchor anchor.stale_fut =": "the probe out: busy until its verdict, stale_of's "
                                                                "give-up or the future done",
         "earthd Connection.stale_run anchor.stale =": "(): the anchor left, nothing swapped",
@@ -1358,7 +1359,12 @@ class SwapInventoryTest(unittest.TestCase):
 
     def all_sites(self):
         e, g = self.trees()
-        return (self.sites(e, "earthd", lambda b, a: a.startswith(("stale", "swap")) and b != "info")
+        # Negotiation writes the same Connection fields through PyO3 now.
+        # Keep the adapter in the inventory, including repeated writes.
+        adapter = Path(__file__).resolve().parents[2] / "native/earthfast/src/host/worldhello.rs"
+        fields = re.findall(r'\.setattr\(\s*"((?:swap|stale)\w*)"', adapter.read_text(encoding="utf-8"))
+        return ([f"earthd worldhello.rs self.{field} =" for field in fields]
+                + self.sites(e, "earthd", lambda b, a: a.startswith(("stale", "swap")) and b != "info")
                 + self.sites(g, "GeoTracker", lambda b, a: b == "self" and a.startswith(("swap", "redo"))))
 
     def inventory(self):
