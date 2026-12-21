@@ -177,6 +177,21 @@ class WidthRepair(unittest.TestCase):
         f.__dict__["_bnge_neighbours"] = lambda: []
         self.assertTrue(kept(f)[0])
 
+    def test_the_lane_evidence_takes_the_owner_copy_without_a_home_copy_lookup(self):
+        """The other copy's own lanes are 2, the owner copy's 4: the lane evidence and width repair read the owner's
+        count, and home_copy itself does no first-point lookup."""
+        line = [(0, 0), (1500, 0)]
+        home = layer("trunk", width=25.0, lanes=4, line=line)
+        other = layer("trunk", width=25.0, lanes=2, line=line)
+        home_key = str(roads._home_cells(home)[0])
+        home.__dict__["_bnge_cell"] = (home_key, "roads", "{}")
+        other.__dict__["_bnge_cell"] = ("14/0/0", "roads", "{}")
+        other.__dict__["_bnge_neighbours"] = lambda: [home]
+        self.assertIsNone(roads.home_copy(other, 0))
+        self.assertEqual(int(roads._lane_evidence(other)[0]), int(roads._lane_evidence(home)[0]))
+        self.assertEqual(int(roads._lane_evidence(other)[0]), 4)
+        self.assertTrue(kept(other)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

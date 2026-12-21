@@ -376,35 +376,10 @@ def _home_cells(feats):
 
 
 def home_copy(feats, i):
-    """(feats', j) of feature i's copy in its home cell (the cell of its first point, among the eight round feats'
-    cell: mapdata's _bnge_neighbours), None where that is this cell or not at hand. A road's copies in the cells it
-    crosses each see other roads round them: what depends on those (its lanes, its bridge ranges) is taken from one."""
-    me = feats.__dict__.get("_bnge_cell")
-    hook = feats.__dict__.get("_bnge_neighbours")
-    if me is None or hook is None:
-        return None
-    home = _home_cells(feats)[i]        # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
-    if home == me[0]:
-        return None
-    import mapdata
-    import revisit
-    try:
-        near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, {home})
-                if f is not None and f.__dict__.get("_bnge_cell")}
-    except Exception as e:              # (this cell's own; not kept: made again with them, as _gradesep_many)
-        log.debug("home copy: neighbours: %s: %s", type(e).__name__, e)
-        revisit.fault()
-        return None
-    other = near.get(home)
-    if other is None:
-        return None
-    if "_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other):
-        revisit.fault(here=True)        # (a stand-in or stale home copy, held: its first taker had the fault)
-    pos = other.__dict__.get("_id_pos")
-    if pos is None:
-        pos = other.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(other.ids.tolist())}
-    j = pos.get(feats.ids[i])
-    return None if j is None else (other, j)
+    """None: the owner copy's lanes are taken by _lane_evidence itself, so width_rejected reads each road's owner
+    lanes from its layer's own evidence without a per-feature first-point/home-cell lookup here. Kept as
+    width_rejected's callback (tests patch it to count the lookup)."""
+    return None
 
 
 SOLVED_DECKS_HOOK = None    # grading: (feats, i) -> [(a, b)] fractions of feature i the 3D solve makes a deck over
@@ -4275,13 +4250,58 @@ def _lane_evidence(feats):
     way, the lane tags' total and count (lane_count, generated_counts), lanes:forward + backward + both_ways, and each of
     its lane parts' (LANE_PARTS: a merged highway's sections, 2 here and 4 there, give 4); a lane section split off its
     road (lanesections.split) the road's own before the split (lanesections.LANE_MAX: the split sets each section's
-    count and clears its parts). Remembered on feats (earthfast roadnet::widthlanes::lane_evidence).
+    count and clears its parts). Each road's count is its owner copy's (the copy in the cell of its first point,
+    _home_cells, where that copy is among the neighbour layers), so every copy decides alike; a layer without cells
+    decides on its own. Remembered on feats (earthfast roadnet::widthlanes::lane_evidence).
 
     Input contract (R2a): the columns are None, exact lists / tuples or 1-D numpy arrays of a number / text dtype or
     of objects that are None, bool, int, float, str or numpy scalars; generated_counts a list of such; the lane parts
     None, scalars, exact dicts or exact lists / tuples of parts, a part a list / tuple of scalars and exact dicts of
     str keys and scalar values. Anything else (subclasses, proxies, other objects) raises TypeError."""
     got = feats.__dict__.get("_lane_evidence")
+    if got is not None:
+        return got
+    out = np.array(_lane_evidence_local(feats), np.int64, copy=True)
+    cell = feats.__dict__.get("_bnge_cell")
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if cell is not None and hook is not None:
+        here = str(cell[0])
+        homes = _home_cells(feats)
+        want = sorted({h for h in homes if h != here})
+        if want:
+            import mapdata
+            import revisit
+            try:
+                near = _near_layers(hook, set(want))
+            except Exception as e:      # (this cell's own; not kept: made again with them)
+                log.debug("lane evidence: owner copies: %s: %s", type(e).__name__, e)
+                revisit.fault()
+                near = []
+            owners = {str(f.__dict__["_bnge_cell"][0]): f for f in near
+                      if f is not None and f.__dict__.get("_bnge_cell")}
+            ids = feats.ids.tolist()
+            for i, home in enumerate(homes):
+                if home == here:
+                    continue
+                other = owners.get(home)
+                if other is None:
+                    continue
+                if "_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other):
+                    revisit.fault(here=True)
+                pos = other.__dict__.get("_id_pos")
+                if pos is None:
+                    pos = other.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(other.ids.tolist())}
+                j = pos.get(ids[i])
+                if j is not None:
+                    out[int(i)] = _lane_evidence_local(other)[j]
+    out = np.ascontiguousarray(out, np.int64)
+    feats.__dict__["_lane_evidence"] = out
+    return out
+
+
+def _lane_evidence_local(feats):
+    """_lane_evidence of feats' own copy (not yet owner-canonical)."""
+    got = feats.__dict__.get("_lane_evidence_local")
     if got is not None:
         return got
     import fast
@@ -4297,7 +4317,7 @@ def _lane_evidence(feats):
     # numbers, text or objects of None / bool / int / float / str / numpy scalars; the lane parts lists / tuples of
     # such and of exact dicts of str keys; anything else TypeError before a row is read)
     ev = fast._ef.lane_evidence(len(feats), cols, gen, dirs, a.get(railtags.LANE_PARTS))
-    feats.__dict__["_lane_evidence"] = ev
+    feats.__dict__["_lane_evidence_local"] = ev
     return ev
 
 
