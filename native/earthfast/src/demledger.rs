@@ -769,7 +769,8 @@ mod tests {
         }
         s
     };
-    // the tests that use the process's one ledger (ask_inner's direct path) take turns
+    // ask_inner shares both the direct ledger and a single socket client across tests.
+    // Keep a silent server or a reconnect on another port from consuming a test's deadline.
     static STATIC_LEDGER: Mutex<()> = Mutex::new(());
 
     fn hex(s: &str) -> Vec<u8> {
@@ -1084,6 +1085,7 @@ mod tests {
 
     #[test]
     fn client_socket_path() {
+        let _g = STATIC_LEDGER.lock().unwrap_or_else(|e| e.into_inner());
         let l = ledger(16, 8);
         let k = (12, 1194, 1550);
         let (a, b) = ([1u8; 32], [2u8; 32]);
@@ -1113,6 +1115,7 @@ mod tests {
 
     #[test]
     fn client_reconnects_once() {
+        let _g = STATIC_LEDGER.lock().unwrap_or_else(|e| e.into_inner());
         let l = start_ledger(TOKEN, SECRET, 16, 8,
                              Timeouts { first: Duration::from_millis(300), frame: Duration::from_millis(300),
                                         idle: Duration::from_millis(200) }).unwrap();
@@ -1126,6 +1129,7 @@ mod tests {
 
     #[test]
     fn client_times_out_on_a_silent_server() {
+        let _g = STATIC_LEDGER.lock().unwrap_or_else(|e| e.into_inner());
         // a listener that accepts and never answers
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = silent.local_addr().unwrap().port();
