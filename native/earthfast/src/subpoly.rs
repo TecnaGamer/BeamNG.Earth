@@ -266,6 +266,8 @@ pub fn sub_polylines<'py>(py: Python<'py>, rings: Vec<PyReadonlyArray2<'py, f64>
     Ok(out)
 }
 
+pub mod intervals;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7042,6 +7042,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gridinterp::grid_bilinear2, m)?)?;
     m.add_function(wrap_pyfunction!(streetlabels::polyline_label_points, m)?)?;
     m.add_function(wrap_pyfunction!(levels::bridge_level_spans, m)?)?;
+    subpoly::intervals::register(m)?;
     m.add_class::<classgrid::ClassGridCache>()?;
     m.add_class::<classgrid::ClassGridPlan>()?;
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;

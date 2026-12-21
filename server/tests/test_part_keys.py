@@ -6,6 +6,8 @@ import sys
 import unittest
 from unittest import mock
 
+import numpy as np
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import roads  # noqa: E402
@@ -44,6 +46,39 @@ class PartKeysTest(unittest.TestCase):
         a = keys(self.RAW, self.RAW + [(0.95, 0.97, "bridge")], "bridge")
         self.assertEqual(len(set(a)), 3)
         self.assertGreater(a[2], roads.PART_KEY_OWN * roads.PART_KEY_SUB)
+
+    def test_first_overlap_wins_and_subindices_saturate(self):
+        raw = [(0., .5, "tunnel"), (.5, 1., "tunnel")]
+        final = [(.25, .75, "tunnel")] * (roads.PART_KEY_SUB + 2)
+        self.assertEqual(keys(raw, final, "tunnel"),
+                         list(range(roads.PART_KEY_SUB)) + [roads.PART_KEY_SUB - 1] * 2)
+
+    def test_own_start_rounds_to_even(self):
+        final = [(.0000005, .2, "tunnel"), (.0000015, .5, "tunnel")]
+        self.assertEqual(keys([], final, "tunnel"),
+                         [(roads.PART_KEY_OWN + i) * roads.PART_KEY_SUB for i in (0, 2)])
+
+    def test_whole_identity_and_filtered_cuts_share_ring_numbers(self):
+        f = features([[(0., 0.), (1., 0.)]], ["motorway"])
+        flat = np.zeros((2, 2))
+        line = np.array([[0., 0.], [1., 0.]], np.float32)[::-1]
+        f.parts = lambda i: [[line[:1], flat], [line]]
+        a, b = roads._parts_by_level_new(f, 0, "ground", [])
+        self.assertIs(a, flat)
+        self.assertIs(b, line)
+        ranges = [(0., .5, "tunnel")]
+        with mock.patch.object(roads, "raw_level_ranges", return_value=ranges):
+            self.assertEqual(roads._part_keys_new(f, 0, "tunnel", ranges), [roads.PART_KEY_RING])
+        cut, = roads._parts_by_level_new(f, 0, "tunnel", ranges)
+        np.testing.assert_array_equal(cut, [[1., 0.], [.5, 0.]])
+        self.assertEqual(cut.dtype, np.float64)
+        self.assertEqual(roads._feature_length_new(f, 0), 111320.)
+
+    def test_ground_ranges_coalesce_overlap_and_drop_short_gaps(self):
+        ranges = [(roads.MIN_PART, .5, "bridge"), (.3, .75, "tunnel")]
+        self.assertEqual(roads.ground_ranges(ranges), [(.75, 1.)])
+        with self.assertRaisesRegex(ValueError, "not enough values"):
+            roads.ground_ranges([(.1, .2)])
 
 
 if __name__ == "__main__":
