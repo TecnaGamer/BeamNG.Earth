@@ -154,6 +154,14 @@ def balcony(m, a, d, out, length, level, st, mats, lite):
         box(m, c + out * (depth - .06), d, width / 2 + .09, .07, top - .02, top + .12, slab)
 
 
+def pier_look(st, mats):
+    """The shop piers' material and metres per repeat: the wall's own (plaster tinted like the house, or cement), on
+    a brick house plain cement; the same world scale as the wall, never a decor texture or the bare-RCC trim."""
+    if st["kind"] in ("plaster", "cement"):
+        return mats[st["wall"]], UV_M[st["kind"]]
+    return mats[st["plinth"]], UV_M["cement"]
+
+
 def shutters(m, a, d, out, length, z0, gh, st, mats, lite):
     """A shop's ground floor (gh high): two or three bays between RCC piers, each a rolling shutter, now and then a
     glass showroom bay, a painted fascia band over them and a slab over that."""
@@ -162,7 +170,8 @@ def shutters(m, a, d, out, length, z0, gh, st, mats, lite):
     bay = usable / nb
     if bay < 1.4:
         return
-    shutter, trim, concrete = mats[st["shutter"]], mats[st["trim"]], mats[st["concrete"]]
+    shutter, concrete = mats[st["shutter"]], mats[st["concrete"]]
+    pier, pier_tile = pier_look(st, mats)
     hg, pick = st.get("shop_glass", (1., 0.))
     glass_bay = int(pick * nb) % nb if nb >= 2 and hg < .25 else None
     z2 = z0 + gh - .15
@@ -183,7 +192,7 @@ def shutters(m, a, d, out, length, z0, gh, st, mats, lite):
         return
     for k in range(nb + 1):
         s = .4 + bay * k
-        panel(m, a, d, out, s - .15, s + .15, z0, z2, trim, .06)
+        panel(m, a, d, out, s - .15, s + .15, z0, z1, pier, .05, tile=pier_tile)   # (stops under the fascia: no overlap)
     box(m, a + d * length / 2 + out * .3, d, length / 2 - .2, .3, z2, z2 + .08, concrete)
     box(m, a + d * length / 2 + out * .06, d, length / 2 - .3, .06, z0 - .02, z0 + .03, concrete)
 

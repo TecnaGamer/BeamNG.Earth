@@ -17,7 +17,7 @@ import dmath
 import dnp
 
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v2"
+VERSION = "in-houses-v3"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in

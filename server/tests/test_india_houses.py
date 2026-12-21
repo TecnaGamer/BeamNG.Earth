@@ -593,6 +593,29 @@ class ShopfrontTest(unittest.TestCase):
                 self.assertGreaterEqual(fascia[0][6], max(c[7] for c in bays) - .04)
                 self.assertGreater(fascia[0][7] - fascia[0][6], .2)
 
+    def test_shop_piers_use_the_wall_or_cement_at_wall_scale_and_clear_of_the_fascia(self):
+        import indiahouse_mesh as im
+        seen = set()
+        for i in range(120):
+            s = b.plan(rect(w=14, d=11), {"class": "retail", "seed_id": str(i), "num_floors": 2}, 0, DELHI[0], DELHI[1])
+            st = s.in_house
+            calls = []
+            real = im.panel
+            mats = b._Looks("s")
+            with patch.object(im, "panel", lambda *a, **k: (calls.append((a, k)), real(*a, **k))[1]):
+                im.shutters(b.Mesh(), np.zeros(2), np.array([1., 0.]), np.array([0., -1.]), 14., 0., s.floor_h, st, mats, False)
+            piers = [c for c in calls if abs(c[0][5] - c[0][4] - .3) < 1e-9]
+            fascia = [c for c in calls if c[0][5] - c[0][4] > 13.]
+            self.assertTrue(piers and len(fascia) == 1)
+            want = mats[st["wall"]] if st["kind"] in ("plaster", "cement") else mats[st["plinth"]]
+            tile = im.UV_M[st["kind"]] if st["kind"] in ("plaster", "cement") else im.UV_M["cement"]
+            for a, k in piers:
+                self.assertEqual(a[8], want)
+                self.assertEqual(k["tile"], tile)
+                self.assertLessEqual(a[7], fascia[0][0][6] + 1e-9)       # (no overlap with the fascia band)
+            seen.add(st["kind"])
+        self.assertGreaterEqual(len(seen), 2)
+
     def test_windows_keep_clear_of_the_door(self):
         im = __import__("indiahouse_mesh")
         self.assertFalse(im.clear_of_door(3.0, 3.0, 1.0))
