@@ -1367,6 +1367,13 @@ def game_running(at_start=True):
         return True
 
 
+def _road_settings_kernel():
+    fast.require(703, "road settings")
+    if getattr(fast._ef, "ROAD_SETTINGS_ABI", None) != 1:
+        raise fast.NativeMissing(f"road settings need ROAD_SETTINGS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def road_tracker(conn):
     """A connection's road tiles' tracker: geotiles (roads.GeoTracker) when its mod places them (Connection.road_geo),
     else the anchor's."""
@@ -4195,12 +4202,7 @@ class Server:
     def set_dej(self, on):
         """The settings page's German junction signs switch (message german_junctions): True when it changed (the road
         tiles and the sign tiles are then sent again, as the gas stations' and the direction signs' are)."""
-        on = bool(on)
-        changed = on != self.dej_on
-        self.dej_on = on
-        if changed:
-            log.info("German junction signs %s (settings)", "on" if on else "off")
-        return changed
+        return _road_settings_kernel().road_setting(self, "german_junctions", on, Server.wear_tier, log.info)
 
     def towns_enabled(self):
         """Whether the town signs are built (townentry.enabled: the settings page's Town signs, BNE_TOWNSIGNS), and
@@ -4244,51 +4246,26 @@ class Server:
     def set_road_wear(self, value):
         """The settings page's Road detail (message road_wear {value: 'off' / 'basic' / 'full'}): True when the tier
         changed (the road tiles are then sent again)."""
-        before = Server.wear_tier(self)
-        self.road_wear = value
-        changed = Server.wear_tier(self) != before
-        if changed:
-            log.info("road wear tier %d (settings)", Server.wear_tier(self))
-        return changed
+        return _road_settings_kernel().road_setting(self, "road_wear", value, Server.wear_tier, log.info)
 
     def set_towns(self, on):
         """The settings page's Town signs switch (message town_signs): True when it changed (the road tiles and the
         sign tiles are then sent again, as the gas stations' and the direction signs' are)."""
-        on = bool(on)
-        changed = on != self.towns_on
-        self.towns_on = on
-        if changed:
-            log.info("town signs %s (settings)", "on" if on else "off")
-        return changed
+        return _road_settings_kernel().road_setting(self, "town_signs", on, Server.wear_tier, log.info)
 
     def set_dirs(self, on):
         """The settings page's Direction signs switch (message direction_signs): True when it changed."""
-        on = bool(on)
-        changed = on != self.dirs_on
-        self.dirs_on = on
-        return changed
+        return _road_settings_kernel().road_setting(self, "direction_signs", on, Server.wear_tier, log.info)
 
     def set_rsigns(self, on):
         """The settings page's Road signs switch (message road_signs): True when it changed."""
-        on = bool(on)
-        changed = on != self.rsigns_on
-        self.rsigns_on = on
-        return changed
+        return _road_settings_kernel().road_setting(self, "road_signs", on, Server.wear_tier, log.info)
 
     def set_gas_stations(self, on):
         """The settings page's "Gas stations" switch (the mod's gas_stations; the user, 2026-10-23: off saves their
         cost on a small machine): stations laid out, pads painted and the region's shapes named only while on, never
         on without --gas-stations on. Returns whether it changed (the road tiles are then sent again)."""
-        on = bool(on) and self.gas_allowed
-        if on == self.gas_stations:
-            return False
-        self.gas_stations = on
-        if self.surface is not None and hasattr(self.surface, "gas_pads"):
-            self.surface.gas_pads = on
-            self.surface.clear_fuel_pads()
-        self.pads_stale()               # (the blocks' photos again: with or without their forecourts)
-        log.info("gas stations %s (settings)", "on" if on else "off")
-        return True
+        return _road_settings_kernel().road_setting(self, "gas_stations", on, Server.wear_tier, log.info)
 
     def live_busy(self):
         """The live world has work in flight: a worker pool's jobs (blocks, far tiles, road tiles, far buildings), or
@@ -11473,24 +11450,6 @@ class Connection:
             self.forget_world()                 # every tile): all sent again
         elif kind == "far_missing":             # far tiles a far_swap named that the mod never had: sent again
             self.far_missing(msg)
-        elif kind == "roads_reset":             # the mod dropped its roads (settings): send them all again
-            self.roads.close()
-            self.roads = road_tracker(self)
-            self.signs.close()
-            self.signs = signstream.Tracker()
-        elif kind == "highway_signs":           # the settings page's switch: no sign tiles built while it is off
-            self.signs_on = bool(msg.get("on", True))
-        elif kind == "direction_signs":         # the settings page's switch: the sign tiles again, with or without
-            if self.s.set_dirs(msg.get("on")):
-                self.signs.refresh()
-        elif kind == "road_signs":              # the settings page's switch: the sign tiles again, with or without
-            if self.s.set_rsigns(msg.get("on")):
-                self.signs.refresh()
-        elif kind == "town_signs":              # the settings page's switch: the road and sign tiles again, with or without
-            if self.s.set_towns(msg.get("on")):
-                self.roads.close()
-                self.roads = road_tracker(self)
-                self.signs.refresh()
         elif kind == "weather_audio":           # the Weather page's Weather sounds: live (weathersynth) or pre-recorded
             self.s.liveaudio.on_message(self, msg)
         elif kind == "snow_mode":               # winter (BNE_WINTER): another snow state live (a preset; dev / tests)
@@ -11498,23 +11457,9 @@ class Connection:
                 self.s.snow_changed()
                 for c in list(self.s.connections):
                     c.send({"type": "snow", "snow": snowcovermod.hello()})
-        elif kind == "road_wear":               # the settings page's Road detail: the road tiles again, worn or not
-            if self.s.set_road_wear(msg.get("value")):
-                self.roads.close()
-                self.roads = road_tracker(self)
         elif kind == "graphics":                # the settings page's graphics knobs (set_graphics)
             self.set_graphics(msg)
-        elif kind == "german_junctions":        # the settings page's switch: the road and sign tiles again, with or without
-            if self.s.set_dej(msg.get("on")):   # (and the AI's graph: its stops, give-ways and zone speeds)
-                self.roads.close()
-                self.roads = road_tracker(self)
-                self.signs.refresh()
-                self.nav.refresh()
-        elif kind == "gas_stations":            # the settings page's switch: the road tiles again, with or without
-            if self.s.set_gas_stations(msg.get("on")):
-                self.roads.close()
-                self.roads = road_tracker(self)
-        else:
+        elif not _road_settings_kernel().road_display(self, kind, msg, road_tracker, signstream.Tracker):
             log.debug("ignoring message type %r", kind)
 
     def set_graphics(self, msg):
