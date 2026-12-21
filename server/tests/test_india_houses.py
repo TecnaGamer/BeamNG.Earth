@@ -230,5 +230,107 @@ class HouseTest(unittest.TestCase):
             b.LOOKS.update(dynamic)
 
 
+class ReviewFixesTest(unittest.TestCase):
+    def plan(self, ring=None, **attrs):
+        return b.plan(rect() if ring is None else ring, {"class": "house", "seed_id": "r", **attrs}, 0, DELHI[0], DELHI[1])
+
+    def test_roof_stand_never_overlaps_the_mumty(self):
+        import francehouse_mesh as fm
+        checked = 0
+        for w in (4.5, 5, 5.5, 6, 7, 8, 10, 12):
+            for d in (4, 4.5, 5, 5.5, 6, 7, 9, 12):
+                for seed in range(40):
+                    s = self.plan(rect(w=w, d=d), seed_id=str(seed))
+                    st = s.in_house
+                    if not st or not st["mumty"] or not st["tank"] or st["tank"][0] != "stand":
+                        continue
+                    _, _, hl, hw = fm.model_box(s.ring)
+                    mx, my = st["mumty"][0] * (hl - 2.35), st["mumty"][1] * (hw - 2.2)
+                    tx, ty = st["tank"][1] * (hl - 1.7), st["tank"][2] * (hw - 1.7)
+                    checked += 1
+                    self.assertTrue(abs(mx - tx) >= 1.5 + .72 or abs(my - ty) >= 1.35 + .72, (w, d, seed))
+        self.assertGreater(checked, 50)
+
+    def test_no_driveway_for_indian_houses(self):
+        for on in (True, False):
+            with patch.object(ih, "ON", on):
+                s = self.plan(rect(w=12, d=9))
+            s.shop = False
+            drives = []
+            lines = [(np.array([[-20., -8.], [30., -8.]]), 3.5, "residential", False)]
+            b.doors([(s, 0., 0.)], lines, 0., 0., drives=drives)
+            self.assertIsNotNone(s.door)
+            if on:
+                self.assertTrue(s.in_house)
+                self.assertEqual(drives, [])
+
+    def test_shared_walls_come_from_the_neighbours_geometry(self):
+        mine = rect()
+        east = rect(x=12.2, w=10)
+        self.assertEqual(ih.touched_edges(mine, [east]), (1,))
+        self.assertEqual(ih.touched_edges(mine, [rect(x=40)]), ())
+        frame = geodesy.EnuFrame(*DELHI)
+        recs = [("a", rect(0, 0), {"class": "house", "num_floors": 2}), ("b", rect(12.2, 0, w=10), {"class": "house", "num_floors": 2})]
+        f = fr_tests.features(frame, "buildings", recs)
+        items = b.tile_buildings(frame, -200., -200., 200., 200., [f], lambda la, lo: np.full(np.shape(la), 200.),
+                                 structures=({}, []))
+        edges = sorted(s.in_house["shared_edges"] for s, _, _ in items if s.in_house)
+        self.assertEqual(len(edges), 2)
+        self.assertTrue(all(len(e) == 1 for e in edges), edges)
+
+    def test_front_is_a_wall_no_neighbour_touches(self):
+        s = self.plan(rect(w=14, d=8))
+        s.in_house["shared_edges"] = (0,)            # the long south wall is the party wall
+        s.in_house["shared"] = ("L", "R")
+        s.door = None
+        P = b.build([(s, 0., 0.)])[0]
+        # (the door's leaf stands on the front: the long north wall, y = 8)
+        self.assertTrue(np.any(np.abs(P[:, 1] - 8.) < .2))
+        self.assertGreater(len(P), 100)
+
+    def test_lite_windows_keep_off_the_default_door(self):
+        s = self.plan(rect(w=9, d=9))
+        s.door = None
+        low = b.build([(s, 0., 0.)], lite=True)
+        high = b.build([(s, 0., 0.)])
+        self.assertGreater(len(high[0]), len(low[0]))
+
+    def test_holes_and_big_untyped_footprints_are_not_houses(self):
+        self.assertIsNone(self.plan(_holes=[[(1, 1), (2, 1), (2, 2)]]).in_house)
+        big = rect(w=20, d=15)
+        self.assertIsNone(self.plan(big, **{"class": ""}).in_house)
+        self.assertTrue(self.plan(big, **{"class": "house"}).in_house)
+
+    def test_mapped_height_fits_floors_and_total(self):
+        for height, floors in ((7., None), (7., 5), (7., 1), (10., 3), (4., 1), (15., 2), (18., 4)):
+            s = self.plan(height=height, **({} if floors is None else {"num_floors": floors}))
+            st = s.in_house
+            self.assertAlmostEqual(s.height + st["parapet"], height, 5)
+            self.assertLessEqual(s.height + st["parapet"], height + .5)
+            self.assertTrue(2.4 <= s.floor_h <= 3.6, (height, floors, s.floor_h))
+        self.assertEqual(self.plan(height=10., num_floors=3).floors, 3)
+
+    def test_stubs_stay_off_the_parapet_face(self):
+        import indiahouse_mesh as im
+        ring = rect(w=6, d=6)
+        m = b.Mesh()
+        st = {"rust": b.custom_look("bne_in_house_grill", (.3, .2, .1)), "concrete": b.custom_look("bne_in_house_concrete", (.6, .6, .6))}
+        mats = b._Looks("s")
+        im.stubs(m, ring, 3., mats, st)
+        P = np.asarray(m.arrays()[0])
+        inner = np.minimum(np.minimum(P[:, 0], 6 - P[:, 0]), np.minimum(P[:, 1], 6 - P[:, 1]))
+        self.assertGreater(inner.min(), .2 + .02)
+
+    def test_vertex_budget_of_a_three_floor_house(self):
+        hi, lo = [], []
+        for i in range(40):
+            s = self.plan(rect(w=12, d=10), seed_id=str(i), num_floors=3)
+            s.door = (0, 3.6)
+            hi.append(len(b.build([(s, 0., 0.)])[0]))
+            lo.append(len(b.build([(s, 0., 0.)], lite=True)[0]))
+        self.assertLessEqual(np.mean(hi), 2500)
+        self.assertLess(np.mean(lo), 700)
+
+
 if __name__ == "__main__":
     unittest.main()

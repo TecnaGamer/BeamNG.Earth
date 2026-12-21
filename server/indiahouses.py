@@ -28,6 +28,7 @@ PARAPET_M = .9              # the parapet wall above the roof slab
 FLOOR_M = 3.0               # RCC storey height (10 ft)
 PLINTH_M = .45              # the ground floor's level over the ground
 AREA_MIN, AREA_MAX = 25., 600.
+UNTYPED_AREA_MAX = 250.     # an untyped footprint is a house only when small
 MAX_FLOORS, MAX_HEIGHT = 5, 18.
 
 # Distemper / emulsion pastels with their share: cream, white, peach, pink, mint, sky, yellow, grey, a few stronger.
@@ -53,16 +54,55 @@ def _number(value):
         return None
 
 
-def in_india(lat, lon):
-    """The point is inside India's border (BOX first, then the bundled border bands). Unknown (no border data) is no."""
+def in_box(lat, lon):
+    """The point is inside BOX (the cheap reject before the border lookup)."""
     try:
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError):
         return False
-    if not (BOX[0] <= lat <= BOX[2] and BOX[1] <= lon <= BOX[3]):
+    return BOX[0] <= lat <= BOX[2] and BOX[1] <= lon <= BOX[3]
+
+
+def in_india(lat, lon):
+    """The point is inside India's border (BOX first, then the bundled border bands). Unknown (no border data) is no."""
+    if not in_box(lat, lon):
         return False
     import countrybounds
-    return countrybounds.bundled().at(lat, lon) == "IN"
+    return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
+
+
+def touched_edges(ring, others, tol=.6):
+    """Indices of the ring's edges a neighbouring ring touches (a vertex of it within tol of the edge, or the
+    edge's middle within tol of one of its walls): the party walls of row houses."""
+    import numpy as np
+    import dnp
+    ring = np.asarray(ring, np.float64)[:, :2]
+    a, e = ring, np.roll(ring, -1, 0) - ring
+    length = np.sqrt((e * e).sum(1))
+    hit = []
+    for i in range(len(ring)):
+        if length[i] < .5:
+            continue
+        u = e[i] / length[i]
+        n = np.array([-u[1], u[0]])
+        for o in others:
+            o = np.asarray(o, np.float64)[:, :2]
+            oe = np.roll(o, -1, 0) - o
+            ol = np.sqrt((oe * oe).sum(1))
+            for j in range(len(o)):
+                if ol[j] < .5 or abs(float(dnp.dot(oe[j] / ol[j], n))) > .2:
+                    continue                    # (only a wall running along this one touches it)
+                p, q = o[j] - a[i], o[j] + oe[j] - a[i]
+                if abs(float(dnp.dot(p, n))) > tol or abs(float(dnp.dot(q, n))) > tol:
+                    continue
+                s0, s1 = sorted((float(dnp.dot(p, u)), float(dnp.dot(q, u))))
+                if min(s1, length[i]) - max(s0, 0.) > 1.:
+                    hit.append(i)
+                    break
+            else:
+                continue
+            break
+    return tuple(hit)
 
 
 def eligible(spec, attrs):
@@ -71,6 +111,8 @@ def eligible(spec, attrs):
     cls = str(attrs.get("class") or "").lower()
     if cls not in HOUSE_CLASSES | UNTYPED | SHOP_CLASSES or attrs.get("_in_part") or attrs.get("building_height"):
         return False
+    if attrs.get("_holes"):
+        return False                    # (a courtyard: the flat roof is drawn solid)
     if any(k in str(attrs.get("name") or "").lower() for k in NONHOUSE_NAMES):
         return False
     if spec.steeple or spec.deck or (attrs.get("min_height") or 0) > .5 or spec.cls == "toll_booth":
@@ -80,11 +122,11 @@ def eligible(spec, attrs):
     if str(attrs.get("facade_material") or "").lower() in {"glass", "metal", "steel", "aluminium", "copper"}:
         return False
     area = abs(b._area2(spec.ring)) / 2
-    if not AREA_MIN <= area <= AREA_MAX:
+    if not AREA_MIN <= area <= (UNTYPED_AREA_MAX if cls in UNTYPED else AREA_MAX):
         return False
     floors, height = _number(attrs.get("num_floors")), _number(attrs.get("height"))
     if (floors is not None and not 1 <= floors <= MAX_FLOORS + .5) or \
-            (height is not None and not 2.5 <= height <= MAX_HEIGHT):
+            (height is not None and not 3.2 <= height <= MAX_HEIGHT):
         return False
     _, _, hl, hw = b.oriented_box(spec.ring)
     return hw >= 1.8 and hl <= 40 and area / (4 * hl * hw) >= .72
@@ -101,9 +143,11 @@ def _weighted(value, table):
 
 def adapt(spec, attrs, lat, lon, neighbours=0):
     """spec with `in_house` set (and its floors, walls and flat roof to match), or the stock spec."""
-    if not ON or not eligible(spec, attrs):
+    if not ON:
         return spec
     lat, lon = attrs.get("_in_location", (lat, lon))
+    if not in_box(lat, lon) or not eligible(spec, attrs):
+        return spec
     if not in_india(lat, lon):
         return spec
     import buildings as b
@@ -113,10 +157,18 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     pick = lambda values, key: values[min(int(h(key) * len(values)), len(values) - 1)]
     area = abs(b._area2(spec.ring)) / 2
     mapped_floors, height = _number(attrs.get("num_floors")), _number(attrs.get("height"))
-    if mapped_floors is not None:
+    parapet, plinth = PARAPET_M, PLINTH_M
+    if height is not None:
+        # (the mapped height wins: the roof slab at height - parapet, floors fitted into it, 2.6 to 3.6 m each)
+        if height < 4.4:
+            parapet, plinth = .4, .2
+        avail = height - parapet - plinth
+        floors = int(round(mapped_floors)) if mapped_floors is not None else 0
+        if not floors or not 2.6 <= avail / floors <= 3.6:
+            floors = int(round(avail / FLOOR_M))
+        floors = max(1, min(MAX_FLOORS, floors))
+    elif mapped_floors is not None:
         floors = int(round(mapped_floors))
-    elif height is not None:
-        floors = int(round((height - PARAPET_M - PLINTH_M) / FLOOR_M))
     else:
         v = h("floors")
         floors = (1 if v < .30 else 2 if v < .75 else 3) if area < 50 else \
@@ -125,11 +177,8 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         if cls == "apartments":
             floors = max(floors, 3)
     floors = max(1, min(MAX_FLOORS, floors))
-    if height is not None:
-        top = min(max(floors * 2.5 + PLINTH_M, height - PARAPET_M), floors * 4. + PLINTH_M)
-    else:
-        top = floors * FLOOR_M + PLINTH_M
-    floor_h = (top - PLINTH_M) / floors
+    top = height - parapet if height is not None else floors * FLOOR_M + plinth
+    floor_h = (top - plinth) / floors
     # --- walls
     fm = str(attrs.get("facade_material") or "").lower()
     v = h("kind")
@@ -169,6 +218,9 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     corners = ((1, 1), (1, -1), (-1, 1), (-1, -1))
     first = int(h("corner") * 4) % 4
     order = corners[first:] + corners[:first]
+    def centre(su, sv, hx, hy):
+        return su * (hl - .85 - hx), sv * (hw - .85 - hy)
+
     mumty = None
     if hw >= 2.4 and hl >= 3.0 and h("mumty") < (.30, .65, .85, .90, .90)[floors - 1]:
         mumty = next(((su, sv) for su, sv in order if fits(su, sv, 1.5, 1.35)), None)
@@ -177,8 +229,13 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         if mumty is not None and h("tank on mumty") < .65:
             tank = ("mumty",)
         else:
-            spot = next(((su, sv) for su, sv in order if (su, sv) != mumty and fits(su, sv, .85, .85)), None)
-            tank = ("stand",) + spot if spot is not None else None
+            def free(su, sv):           # the stand's deck (.72 half) clear of the mumty's box
+                if mumty is None:
+                    return True
+                (mx, my), (tx, ty) = centre(*mumty, 1.5, 1.35), centre(su, sv, .85, .85)
+                return abs(mx - tx) >= 1.5 + .72 + .05 or abs(my - ty) >= 1.35 + .72 + .05
+            spot = next(((su, sv) for su, sv in order if fits(su, sv, .85, .85) and free(su, sv)), None)
+            tank = ("stand",) + spot if spot is not None else ("mumty",) if mumty is not None else None
     balcony = ()
     if floors > 1 and h("balconies") < .55:
         balcony = tuple(f for f in range(1, floors) if h(("balcony", f)) < .65)
@@ -196,7 +253,8 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
         steel=b.custom_look("bne_in_house_grill", (.16, .15, .15)),
         rust=b.custom_look("bne_in_house_grill", (.36, .20, .12)),
         concrete=b.custom_look("bne_in_house_concrete", CONCRETE),
-        floors=floors, plinth_h=PLINTH_M, parapet=PARAPET_M, shop=shop, shared=shared,
+        floors=floors, plinth_h=plinth, parapet=parapet,
+        shared_edges=attrs.get("_in_edges"), shop=shop, shared=shared,
         mumty=mumty, mumty_door=pick((-1, 1), "mumty door"), tank=tank, balcony=balcony,
         chhajja=h("chhajja") < .90, grills=h("grills") < .85, stubs=(not shop and h("stubs") < .25))
     spec.floors, spec.height, spec.floor_h = floors, top, floor_h

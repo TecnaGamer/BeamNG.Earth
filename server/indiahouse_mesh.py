@@ -72,27 +72,37 @@ def tank(m, x, y, z, mats, st, lite):
                      (x + c0 * (r + .025), y + s0 * (r + .025), z + zb + .07)], mat, (0., 0., 1.))
 
 
-def window(m, a, d, out, s, z0, w, h, st, mats, lite):
+def ledge(m, a, d, out, s0, s1, z0, z1, depth, mat):
+    """A projecting slab drawn as its three visible faces (front, top, underside): no ends."""
+    panel(m, a, d, out, s0, s1, z0, z1, mat, depth)
+    for z, up in ((z0, -1.),):          # (the underside is what the street sees; the top is left out)
+        ax, ay, dx, dy, ox, oy = float(a[0]), float(a[1]), float(d[0]), float(d[1]), float(out[0]), float(out[1])
+        pts = [(ax + dx * s0, ay + dy * s0, z), (ax + dx * s1, ay + dy * s1, z),
+               (ax + dx * s1 + ox * depth, ay + dy * s1 + oy * depth, z), (ax + dx * s0 + ox * depth, ay + dy * s0 + oy * depth, z)]
+        face(m, pts, mat, (0., 0., up), [(s0 / 2.4, 0.), (s1 / 2.4, 0.), (s1 / 2.4, depth / 2.4), (s0 / 2.4, depth / 2.4)])
+
+
+def window(m, a, d, out, s, z0, w, h, st, mats, lite, front=True):
     """A window: frame, glass, steel grill (bars and rails as flat strips), sill and chhajja sunshade over it."""
     glass = mats[st["glass"]]
     if lite:
         panel(m, a, d, out, s - w / 2, s + w / 2, z0, z0 + h, glass, .04)
         return
     frame, grill = mats[st["frame"]], mats[st["grill"]]
-    panel(m, a, d, out, s - w / 2 - .05, s + w / 2 + .05, z0 - .05, z0 + h + .05, frame, .03)
+    if front:
+        panel(m, a, d, out, s - w / 2 - .05, s + w / 2 + .05, z0 - .05, z0 + h + .05, frame, .03)
     panel(m, a, d, out, s - w / 2, s + w / 2, z0, z0 + h, glass, .045)
-    if w > 1.0:
-        panel(m, a, d, out, s - .02, s + .02, z0, z0 + h, frame, .055)
-    if st["grills"]:
-        bars = max(3, int(w / .12))
+    if st["grills"]:                    # (a few thick bars: each one face, seen from the front)
+        bars = max(3, int(w / .26))
         for k in range(bars):
             t = s - w / 2 + w * (k + .5) / bars
-            panel(m, a, d, out, t - .008, t + .008, z0, z0 + h, grill, .08)
-        for zr in (z0 + .02, z0 + h / 2, z0 + h - .04):
-            panel(m, a, d, out, s - w / 2, s + w / 2, zr, zr + .03, grill, .085)
-    box(m, a + d * s + out * .08, d, w / 2 + .07, .08, z0 - .09, z0 - .03, mats[st["concrete"]])
+            panel(m, a, d, out, t - .016, t + .016, z0, z0 + h, grill, .08)
+        for zr in (z0 + h / 2 - .02, z0 + h - .05):
+            panel(m, a, d, out, s - w / 2, s + w / 2, zr, zr + .04, grill, .085)
+    if front:
+        panel(m, a, d, out, s - w / 2 - .07, s + w / 2 + .07, z0 - .09, z0 - .03, mats[st["concrete"]], .10)
     if st["chhajja"]:
-        box(m, a + d * s + out * .24, d, w / 2 + .22, .24, z0 + h + .07, z0 + h + .13, mats[st["concrete"]])
+        ledge(m, a, d, out, s - w / 2 - .22, s + w / 2 + .22, z0 + h + .07, z0 + h + .13, .48, mats[st["concrete"]])
 
 
 def balcony(m, a, d, out, length, level, st, mats, lite):
@@ -109,12 +119,12 @@ def balcony(m, a, d, out, length, level, st, mats, lite):
         box(m, c + d * sign * (width / 2 - .03) + out * depth / 2, out, depth / 2, .03, level + .96, level + 1.01, grill)
     if lite:
         return
-    bars = max(4, int(width / .13))
+    bars = max(4, int(width / .2))
     for k in range(bars + 1):
         t = -width / 2 + width * k / bars
         panel(m, c + d * t, d, out, -.008, .008, level + .02, level + .96, grill, depth - .03)
     for sign in (-1, 1):
-        side = max(3, int(depth / .13))
+        side = max(2, int(depth / .3))
         for k in range(1, side):
             panel(m, c + d * sign * (width / 2 - .03), out, d * sign, depth * k / side - .008, depth * k / side + .008,
                   level + .02, level + .96, grill, 0.)
@@ -203,7 +213,7 @@ def stubs(m, ring, top, mats, st):
         norm = float(dnp.norm(bis))
         if norm < .3:
             continue
-        q = p + bis / norm * .45
+        q = p + bis / norm * .75
         box(m, q, (1., 0.), .115, .115, top, top + .45, concrete)
         for dx, dy in ((-.07, -.07), (.07, .07)):
             box(m, (q[0] + dx, q[1] + dy), (1., 0.), .009, .009, top + .4, top + 1.6, rust)
@@ -220,12 +230,16 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     top = base + spec.height                    # the roof slab
     count = len(ring)
     lengths = [float(dnp.norm(ring[(i + 1) % count] - ring[i])) for i in range(count)]
+    edges = st.get("shared_edges")                  # the edges neighbours touch (None: not known)
+    if edges is not None and (not edges or max(edges) >= count):
+        edges = () if not edges else None
+    free = [i for i in range(count) if not edges or i not in edges] or list(range(count))
     if spec.door and spec.door[0] < count:
         front = spec.door[0]
     elif st["shop"] and spec.street and any(i < count for i in spec.street):
         front = max((i for i in spec.street if i < count), key=lambda i: lengths[i])
     else:
-        front = max(range(count), key=lambda i: lengths[i])
+        front = max(free, key=lambda i: lengths[i])     # (the longest wall no neighbour touches)
     fa, fb = ring[front], ring[(front + 1) % count]
     fd = (fb - fa) / lengths[front]
     fout = np.array([fd[1], -fd[0]])
@@ -241,7 +255,10 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
         dot = float(out[0] * fout[0] + out[1] * fout[1])
         cross = float(fout[0] * out[1] - fout[1] * out[0])
         side = "L" if cross < 0 else "R"
-        shared = i != front and abs(dot) < .6 and side in st["shared"]
+        if edges is not None:
+            shared = i != front and i in edges
+        else:
+            shared = i != front and abs(dot) < .6 and side in st["shared"]
         height = top + (0. if shared else par)
         panel(m, a, d, out, 0, length, bottom, height, wall, 0., tile=tile)
         if collision:
@@ -250,6 +267,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
         if not shared and not lite:
             panel(m, a, d, -out, 0, length, top, top + par - .07, wall, .2, tile=tile)
             box(m, a + d * length / 2 - out * .07, d, length / 2 + .05, .13, top + par - .07, top + par + .03, trim)
+        door_s = spec.door[1] if spec.door else length * (.22 if length < 9 else .5)
         if lite:
             for floor in range(floors):
                 if shared or length < 1.6 or (i == front and (floor == 0 and st["shop"])):
@@ -257,15 +275,14 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
                 n = max(1, min(8, int(round(length / 2.9))))
                 for j in range(n):
                     s = length * (j + .5) / n
-                    if i == front and floor == 0 and spec.door and abs(s - spec.door[1]) < 1.1:
+                    if i == front and floor == 0 and abs(s - door_s) < 1.15:
                         continue
                     window(m, a, d, out, s, ground + floor * fh + .95, min(wid, length / n * .5), 1.3, st, mats, True)
             if i == front:
                 if st["shop"]:
                     shutters(m, a, d, out, length, ground, fh, st, mats, True)
                 else:
-                    door(m, a, d, out, spec.door[1] if spec.door else length * (.22 if length < 9 else .5),
-                         ground, st, mats, True)
+                    door(m, a, d, out, door_s, ground, st, mats, True)
                 for floor in st["balcony"]:
                     balcony(m, a, d, out, length, ground + floor * fh, st, mats, True)
             continue
@@ -280,7 +297,6 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
             s0, s1 = (s - .035, s + .20) if s < length / 2 else (s - .20, s + .035)
             panel(m, a, d, out, s0, s1, ground, top, trim, .035)
         # --- windows, door or shutters
-        door_s = spec.door[1] if spec.door else length * (.22 if length < 9 else .5)
         if length >= 1.6 and not shared:
             for floor in range(floors):
                 if i == front and floor == 0 and st["shop"]:
@@ -289,7 +305,7 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
                     s = length * (j + .5) / n
                     if i == front and floor == 0 and abs(s - door_s) < 1.15:
                         continue
-                    window(m, a, d, out, s, ground + floor * fh + .95, min(wid, length / n * .5), 1.3, st, mats, False)
+                    window(m, a, d, out, s, ground + floor * fh + .95, min(wid, length / n * .5), 1.3, st, mats, False, i == front)
         if i == front:
             if st["shop"]:
                 shutters(m, a, d, out, length, ground, fh, st, mats, False)

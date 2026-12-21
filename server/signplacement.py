@@ -245,7 +245,6 @@ def _tile_footprints(frame, tx, ty, md, items, skip):
             or spec.wall
             or spec.porch
             or spec.portal
-            or (spec.in_house and (spec.in_house.get("balcony") or spec.in_house.get("shop")))
             or (
                 spec.fr_house
                 and (

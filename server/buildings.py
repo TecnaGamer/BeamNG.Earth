@@ -5875,6 +5875,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         from polygon import Path
         tank_paths = [Path(np.asarray(r, np.float64)) for r, _a in tanks]
     tank_used = set()
+    in_rings = in_cent = in_rad = None
     land_paths = None
     if industrial:
         from polygon import Path
@@ -5913,6 +5914,14 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         if indiahouses.ON:
             at = dict(at, _in_location=(float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())),
                       _in_part=look is not None or mh > .5)
+            if sh and look is None and indiahouses.in_box(*at["_in_location"]):
+                # (the walls neighbours touch, from their rings: row houses' party walls)
+                if in_rings is None:
+                    in_rings = [np.asarray(r, np.float64)[:, :2] for r in rings]
+                    in_cent = np.array([r.mean(0) for r in in_rings])
+                    in_rad = np.array([float(dnp.hypot(*(r - r.mean(0)).T).max()) for r in in_rings])
+                near = np.flatnonzero(dnp.hypot(*(in_cent - in_cent[k]).T) < in_rad + in_rad[k] + 1.)
+                at["_in_edges"] = indiahouses.touched_edges(in_rings[k], [in_rings[j] for j in near if j != k])
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
@@ -6324,7 +6333,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         # brick row houses (an eastern city's): white marble steps up to the door
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
             spec.stoop = (edge, Le * f)
-        if drives is not None and spec.wall and Le >= 7.0:
+        if drives is not None and spec.wall and Le >= 7.0 and not spec.in_house:
             # the driveway beside the door, straight out to the road's edge
             g = 0.82 if f <= 0.5 else 0.18
             p0 = a + d * (Le * g) + out * 0.2
