@@ -1640,236 +1640,83 @@ def _field_rings(feats, cls_name, min_m2):
             yield fid, np.column_stack([x, y]), parts[0][1:], area
 
 
+def _vineyard_kernel():
+    fast.require(703, "vineyard rows")
+    if getattr(fast._ef, "VEG_VINES_ABI", None) != 1:
+        raise fast.NativeMissing(f"vineyard rows need VEG_VINES_ABI 1: {fast.REBUILD}")
+    return fast._ef.Vineyard(
+        (VINE_ALONG_M, VINE_ACROSS_M, VINE_JOIN_M, VINE_ROW_M, VINE_SEG_M),
+        (VINE_FILL_STEP_M, VINE_FILL_MIN, VINE_FILL_OVER, VINE_FILL_MAX_SAMPLES),
+        (VINE_FALL_STEP_M, VINE_FALL_POINTS, VINE_FALL_D_M, VINE_FALL_MIN, VINE_SNAP_DEG, EDGE_AXIS_DEG, VINE_RUN_PCT),
+        (G_VINE, G_VINE_ROW), VINE_CELL_MAX, VINE_H_M)
+
+
+def _vine_holes(holes):
+    rings = []
+    for hole in holes:
+        if len(hole) >= 3:
+            h = np.asarray(hole, np.float64)
+            rings.append(np.column_stack(_to3857(h[:, 0], h[:, 1])))
+    return rings
+
+
+def _vine_dem(heights):
+    if heights is None:
+        return None
+
+    def sample(lat, lon):
+        z = heights(lat, lon)
+        return None if z is None else np.asarray(z, np.float64).ravel()
+
+    return sample
+
+
+def _vine_mask(chm, blocked):
+    if blocked is None:
+        return None, None
+    return np.ascontiguousarray(blocked, bool), None if chm is None else (chm.x0, chm.y0, chm.dx, chm.dy)
+
+
 def _canonical_axis(u):
-    """A unit axis pointing east, or north when it runs north-south (as _edge_axis gives it)."""
-    u = np.asarray(u, np.float64)
-    if u[0] < -1e-9 or (abs(float(u[0])) <= 1e-9 and u[1] < 0):
-        u = -u
-    return u
+    """A unit axis pointing east, or north when it runs north-south."""
+    return np.asarray(_vineyard_kernel().canonical(u))
 
 
 def _fall_axis(xy, holes, area, heights, sec):
-    """(the fall line's axis as a unit vector pointing east or north, the mean slope as rise over run) of a field
-    (ring xy and area in Web Mercator m, holes as lon / lat rings; sec: Web Mercator m per ground m), or None (too
-    few points, the DEM cannot say). heights(lat, lon): the ground's heights, or None. The gradients' structure
-    tensor rather than their mean: a field over a crest, its sides falling either way, has one axis (World-to-BeamNG's
-    _fall_line)."""
-    from polygon import Path
-    x0, y0 = (float(v) for v in xy.min(axis=0))
-    x1, y1 = (float(v) for v in xy.max(axis=0))
-    step = max(VINE_FALL_STEP_M * sec, dmath.sqrt(area / VINE_FALL_POINTS))
-    gx, gy = np.meshgrid(np.arange(x0 + step / 2, x1, step), np.arange(y0 + step / 2, y1, step))
-    p = np.column_stack([gx.ravel(), gy.ravel()])
-    if len(p) == 0:
-        return None
-    inside = np.asarray(Path(xy).contains_points(p), bool)
-    for hole in holes:
-        hole = np.asarray(hole, np.float64)
-        if len(hole) >= 3:
-            inside &= ~np.asarray(Path(np.column_stack(_to3857(hole[:, 0], hole[:, 1]))).contains_points(p), bool)
-    p = p[inside]
-    if len(p) < 3:
-        return None
-    d = VINE_FALL_D_M * sec
-    px = np.concatenate([p[:, 0] + d, p[:, 0] - d, p[:, 0], p[:, 0]])
-    py = np.concatenate([p[:, 1], p[:, 1], p[:, 1] + d, p[:, 1] - d])
-    lon, lat = _to4326(px, py)
-    z = heights(lat, lon)
-    if z is None:
-        return None
-    z = np.asarray(z, np.float64).reshape(4, len(p))
-    ge = (z[0] - z[1]) / (2 * VINE_FALL_D_M)
-    gn = (z[2] - z[3]) / (2 * VINE_FALL_D_M)
-    sxx, syy, sxy = float(np.mean(ge * ge)), float(np.mean(gn * gn)), float(np.mean(ge * gn))
-    angle = 0.5 * dmath.atan2(2.0 * sxy, sxx - syy)        # (the tensor's major eigenvector)
-    u = _canonical_axis([dmath.cos(angle), dmath.sin(angle)])
-    return u, float(np.mean(np.sqrt(ge * ge + gn * gn))), ge, gn
+    """Terrain gradient tensor's major axis, mean slope and the two gradient columns, or None."""
+    return _vineyard_kernel().fall_axis(np.asarray(xy, np.float64), _vine_holes(holes), area, sec, _vine_dem(heights))
 
 
 def _row_axis(xy, holes, area, heights, sec):
-    """(the way a vineyard's rows run, their slope along it) (VINE_FALL_MIN, VINE_SNAP_DEG): the fall line on a
-    slope, the field's dominant edge (_edge_axis) where that is near it, on flat ground or without heights. The slope
-    (rise over run) is a steep part of the field's along the rows (VINE_RUN_PCT): the groups and single rows lie
-    pitched on it (_vine_tilt), so they are spaced by their length as it runs over the ground (_row_cos)."""
-    edge = _edge_axis(xy)
-    if heights is None:
-        return edge, 0.0
-    fall = _fall_axis(xy, holes, area, heights, sec)
-    if fall is None:
-        return edge, 0.0
-    u = fall[0]
-    if fall[1] < VINE_FALL_MIN or (abs(float(edge[0] * u[0] + edge[1] * u[1]))
-                                   >= dmath.cos(math.radians(VINE_SNAP_DEG))):
-        u = edge
-    run = np.abs(fall[2] * float(u[0]) + fall[3] * float(u[1]))
-    return u, float(np.percentile(run, VINE_RUN_PCT))
+    """Vineyard row direction and along-row slope, snapping shallow and near-parallel slopes to the field edge."""
+    return _vineyard_kernel().row_axis(np.asarray(xy, np.float64), _vine_holes(holes), area, sec, _vine_dem(heights))
 
 
 def _row_cos(slope):
     """An item's run over the ground per metre of its length, pitched on slope (rise over run)."""
-    return 1.0 / dmath.sqrt(1.0 + slope * slope)
+    return _vineyard_kernel().run_cos(slope)
 
 
 def vineyard_items(feats, chm, blocked, bounds=None, heights=None):
-    """The rows of vines of land_use class vineyard (VINE_*): G_VINE items, yaw along the rows. blocked: the canopy
-    grid's buildings, roads and water; bounds (lon0, lat0, lon1, lat1) keeps an item in this cell; heights(lat, lon):
-    the ground's heights (or None: the DEM cannot say), for rows down the slope (_row_axis)."""
-    from polygon import Path
-    xs, ys, yaws, us, gs = [], [], [], [], []
-    for fid, xy, holes, area in _field_rings(feats, "vineyard", VINE_MIN_M2):
-        key = np.uint64(_fid_key(fid))
-        sec = 1.0 / max(dmath.cos(math.radians(float(_to4326(xy[:1, 0], xy[:1, 1])[1][0]))), 0.05)   # (merc m / m)
-        u, run = _row_axis(xy, holes, area, heights, sec)
-        # end to end along the rows as the pitched groups run over the ground, a little overlapping (VINE_JOIN_M:
-        # the mesh is 7.96 / 7.88 m either side of its origin, every other group is turned round); 15.9 m flat
-        # apart left a gap of a few decimetres at every joint on a slope (the user's in-game check 2026-11-20)
-        cos_run = _row_cos(run)
-        along, across = (VINE_ALONG_M - VINE_JOIN_M) * cos_run * sec, VINE_ACROSS_M * sec
-        phase_a = float(_hash01(np.array([key]), np.array([1], np.uint64), 31)[0]) * along
-        phase_b = float(_hash01(np.array([key]), np.array([2], np.uint64), 31)[0]) * across
-        pts = _lattice(xy, holes, u, along, across, phase_a, phase_b)
-        if pts is None:                 # (a side of more than max_steps: none, as before)
-            continue
-        path = Path(xy)
-        hole_paths = [Path(np.column_stack(_to3857(np.asarray(h, np.float64)[:, 0], np.asarray(h, np.float64)[:, 1])))
-                      for h in holes if len(h) >= 3]
-        pts = np.asarray(pts, np.float64).reshape(-1, 2)
-        if len(pts):
-            # each of its three rows inside the field and free at its middle and both ends (a quarter metre in from
-            # them): only the middle row's were looked at, and an outer row stood up to a row's width past the field's
-            # edge or on a road along the rows; what a group leaves, the single rows fill (_row_fill)
-            k = (0.5 * VINE_ALONG_M - 0.25) * cos_run * sec
-            vv = np.array([-u[1], u[0]]) * (VINE_ROW_M * sec)
-            probes = [pts + a * k * u + b * vv for b in (-1, 0, 1) for a in (-1, 0, 1)]
-            ok = np.ones(len(pts), bool)
-            for p in probes:
-                ok &= np.asarray(path.contains_points(p), bool)
-            for hp in hole_paths:
-                for p in probes:
-                    ok &= ~np.asarray(hp.contains_points(p), bool)
-            if blocked is not None and np.any(blocked):
-                for p in probes:
-                    ok &= ~_blocked_at(p, chm, blocked)
-            pts = pts[ok]
-        # the rows' rest up to the field's edge, its roads, paths and buildings: single rows (_row_fill)
-        fill = _row_fill(xy, path, hole_paths, u, phase_b, pts, chm, blocked, sec, cos_run)
-        group = np.concatenate([np.full(len(pts), G_VINE, np.uint8), np.full(len(fill), G_VINE_ROW, np.uint8)])
-        pts = np.concatenate([pts, fill]) if len(fill) else pts
-        if bounds is not None and len(pts):
-            ex0, ey0 = _to3857(bounds[0], bounds[1])
-            ex1, ey1 = _to3857(bounds[2], bounds[3])
-            inb = (pts[:, 0] >= ex0) & (pts[:, 0] < ex1) & (pts[:, 1] > ey0) & (pts[:, 1] <= ey1)
-            pts, group = pts[inb], group[inb]
-        if len(pts) == 0:
-            continue
-        # (hashed by position, not by index: a row's fill and the groups keep their flips whatever else the cell has)
-        qx = np.floor(pts[:, 0] * 10.0).astype(np.int64).astype(np.uint64)
-        qy = np.floor(pts[:, 1] * 10.0).astype(np.int64).astype(np.uint64)
-        uh = _hash01(qx ^ key, qy, 32)
-        yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-        xs.append(pts[:, 0])
-        ys.append(pts[:, 1])
-        yaws.append(yaw0 + 180.0 * (uh < 0.5))
-        us.append(uh)
-        gs.append(group)
-    if not xs:
+    """Place grouped vines and single-row segments within the parcel, leaving roads and buildings clear."""
+    fields = ((_fid_key(fid), xy, _vine_holes(holes), area)
+              for fid, xy, holes, area in _field_rings(feats, "vineyard", VINE_MIN_M2))
+    box = None if bounds is None else (*_to3857(*bounds[:2]), *_to3857(*bounds[2:]))
+    got = _vineyard_kernel().plant(fields, *_vine_mask(chm, blocked), box, _vine_dem(heights))
+    if got is None:
         return _empty()
-    x, y, yaw, u, g = (np.concatenate(a) for a in (xs, ys, yaws, us, gs))
-    rank = (u * 0.15).astype(np.float32)
-    if len(x) > VINE_CELL_MAX:
-        keep = np.sort(np.argsort(rank, kind="stable")[:VINE_CELL_MAX])
-        x, y, yaw, u, rank, g = x[keep], y[keep], yaw[keep], u[keep], rank[keep], g[keep]
+    x, y, height, group, rank, yaw = got
     lon, lat = _to4326(x, y)
     n = len(lon)
-    h = (VINE_H_M * (0.95 + 0.1 * _hash01(np.arange(n, dtype=np.uint64), np.full(n, 7, np.uint64), 33))).astype(
-        np.float32)
-    return Items(lon, lat, h, np.full(n, 1.2, np.float32), np.full(n, KIND_BUSH, np.uint8),
-                 g, rank, yaw.astype(np.float32), np.ones(n, np.float32))
+    return Items(lon, lat, height, np.full(n, 1.2, np.float32), np.full(n, KIND_BUSH, np.uint8),
+                 group, rank, yaw, np.ones(n, np.float32))
 
 
 def _row_fill(xy, path, hole_paths, u, phase_b, groups, chm, blocked, sec, cos_run=1.0):
-    """The single rows (Italy's grape_vine, VINE_SEG_M long) that carry each row of a vineyard on from its groups up to
-    the field's edge, its holes and the canopy grid's blocked pixels (roads, paths, buildings, water): the groups'
-    15.9 m steps left stairs and open triangles along a road or a slanted edge. As World-to-BeamNG lays its rows, a
-    row's free stretch is filled end to end and never past its ends; here always closed (World-to-BeamNG's nearest
-    count spread the segments apart when rounded down and left stretches under VINE_FILL_MIN empty: a gap beside
-    each group and small triangles at a slanted edge, the user's in-game check 2026-11-20). groups: the groups'
-    centres (Web Mercator m, before the cell's bounds) whose rows are taken; cos_run: the items' run over the ground
-    per metre of length (_row_cos: pitched on the slope, a group and a segment cover that much less of the map).
-    The centres of the segments, (k, 2) Web Mercator m."""
-    v = np.array([-u[1], u[0]])
-    row, seg, step = VINE_ROW_M * sec, VINE_SEG_M * cos_run * sec, VINE_FILL_STEP_M * sec
-    t_ring, s_ring = dnp.matmul(xy, u), dnp.matmul(xy, v)
-    m0 = int(np.ceil((float(s_ring.min()) - phase_b) / row))
-    m1 = int(np.floor((float(s_ring.max()) - phase_b) / row))
-    if m1 < m0:
-        return np.zeros((0, 2))
-    t0, t1 = float(t_ring.min()), float(t_ring.max())
-    n_t = int(np.ceil((t1 - t0) / step))
-    if (m1 - m0 + 1) * n_t > VINE_FILL_MAX_SAMPLES:       # (a huge field: coarser samples)
-        step = (t1 - t0) * (m1 - m0 + 1) / VINE_FILL_MAX_SAMPLES
-        n_t = int(np.ceil((t1 - t0) / step))
-    ts = t0 + (np.arange(n_t) + 0.5) * step
-    ss = phase_b + np.arange(m0, m1 + 1) * row
-    tt, sv = np.meshgrid(ts, ss)
-    p = tt.reshape(-1, 1) * u + sv.reshape(-1, 1) * v
-    free = np.asarray(path.contains_points(p), bool)
-    for hp in hole_paths:
-        free &= ~np.asarray(hp.contains_points(p), bool)
-    if blocked is not None and np.any(blocked):
-        free &= ~_blocked_at(p, chm, blocked)
-    free = free.reshape(len(ss), n_t)
-    taken = None
-    if len(groups):
-        # a group's three rows are taken along its length (a difference array over the samples, then its sum)
-        tg, sg = dnp.matmul(groups, u), dnp.matmul(groups, v)
-        mid = np.rint((sg - phase_b) / row).astype(np.int64) - m0
-        half = 0.5 * (VINE_ALONG_M - VINE_JOIN_M) * cos_run * sec
-        a = np.clip(np.ceil((tg - half - t0) / step - 0.5).astype(np.int64), 0, n_t)
-        b = np.clip(np.floor((tg + half - t0) / step - 0.5).astype(np.int64) + 1, 0, n_t)
-        diff = np.zeros((len(ss), n_t + 1), np.int64)
-        for dm in (-1, 0, 1):
-            r = mid + dm
-            ok = (r >= 0) & (r < len(ss)) & (b > a)
-            np.add.at(diff, (r[ok], a[ok]), 1)
-            np.add.at(diff, (r[ok], b[ok]), -1)
-        taken = np.cumsum(diff, axis=1)[:, :n_t] > 0
-        free &= ~taken
-    # the free stretches of each row: runs of free samples
-    pad = np.zeros((len(ss), 1), bool)
-    edges = np.diff(np.hstack([pad, free, pad]).astype(np.int8), axis=1)
-    out = []
-    for r, c in zip(*np.nonzero(edges == 1)):
-        stop = int(np.flatnonzero(edges[r, c:] == -1)[0]) + c
-        lo, hi = t0 + c * step, t0 + stop * step          # (the stretch's ends: its outer samples' half steps)
-        length = hi - lo
-        # Closed end to end, as many segments as cover it (rounded up: overlapping a little rather than leaving a gap
-        # beside a group or a triangle at a slanted edge), flush with both ends. A stretch beside a group may take a
-        # segment longer than itself: it reaches into the group's rows, where the overlap does not show. Between the
-        # field's edge, roads or buildings on both sides, one under VINE_FILL_MIN segments stays empty.
-        by_lo = taken is not None and c > 0 and bool(taken[r, c - 1])
-        by_hi = taken is not None and stop < n_t and bool(taken[r, stop])
-        if length < seg:
-            if by_lo and by_hi:
-                t = np.array([(lo + hi) / 2.0])
-            elif by_lo:
-                t = np.array([hi - seg / 2.0])
-            elif by_hi:
-                t = np.array([lo + seg / 2.0])
-            elif length >= seg * VINE_FILL_MIN:
-                t = np.array([(lo + hi) / 2.0])
-            else:
-                continue
-        else:
-            # (a stretch up to VINE_FILL_OVER segments longer than a whole number of them: that many end to end in its
-            # middle, a few decimetres short of each end, rather than one more on top of the others)
-            count = max(1, int(np.ceil(length / seg - VINE_FILL_OVER)))
-            if count * seg >= length:
-                t = np.linspace(lo + seg / 2.0, hi - seg / 2.0, count) if count > 1 else np.array([(lo + hi) / 2.0])
-            else:
-                t = (lo + hi) / 2.0 + (np.arange(count) - (count - 1) / 2.0) * seg
-        out.append(t.reshape(-1, 1) * u + ss[r] * v)
-    return np.vstack(out) if out else np.zeros((0, 2))
+    """Single segments filling a vineyard's free stretches, in row order, before clipping to the cell."""
+    return _vineyard_kernel().fill(np.asarray(xy, np.float64), path.vertices, [h.vertices for h in hole_paths],
+                                    u, phase_b, np.asarray(groups, np.float64).reshape(-1, 2),
+                                    sec, cos_run, *_vine_mask(chm, blocked))
 
 
 # Round bales on fields after the harvest (the asset survey's #16): the stock race props s_haybaleround_large_01
