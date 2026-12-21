@@ -215,6 +215,7 @@ mod buildcolours;
 mod gradebins;
 mod batter;
 mod par;
+mod cpu_split;
 mod bc1fast;
 mod l0roads;
 mod groundphoto;
@@ -7380,6 +7381,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // kernels; bc1_encode_fast, mip_levels_fast, bc1_ispc_linked)
     m.add_function(wrap_pyfunction!(par::set_native_threads, m)?)?;
     m.add_function(wrap_pyfunction!(par::native_threads, m)?)?;
+    cpu_split::register(m)?;
     m.add_function(wrap_pyfunction!(bc1fast::bc1_encode_fast, m)?)?;
     m.add_function(wrap_pyfunction!(bc1fast::mip_levels_fast, m)?)?;
     m.add_function(wrap_pyfunction!(bc1fast::bc1_ispc_linked, m)?)?;
