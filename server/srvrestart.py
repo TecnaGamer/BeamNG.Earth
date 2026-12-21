@@ -69,10 +69,7 @@ def view(settings, environ=None):
     out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
     out["models3dmr"] = experimental.saved_bool(d.get("models3dmr")) is not False
     out[cpupin.LEND_KEY] = cpupin.lends(d)      # ("Borrow game cores when behind": cpupin.apply_player_settings)
-    for sid in experimental.IDS:
-        # (the one rule: the default-on switches and the v5 migration too; the value in effect, a dependent switch off
-        # with Winter off whatever its own choice, as the mod compares it: Codex r279-weather P2)
-        out[sid] = experimental.effective(d, sid)
+    out.update(experimental.settings_view(d))
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
@@ -128,19 +125,7 @@ def supervisor_part(settings, env, base_env):
     import experimental
     d = settings if isinstance(settings, dict) else {}
     v = view(d, env)
-    fixed = []
-    for sid, feature_env, needs in experimental.FEATURES:
-        # (what experimental.apply sets for the file: its own value, its needed switch as in effect in env, a fixed
-        # parent's too: BNE_WINTER=on by hand keeps the children the page chose, Codex r279-round2 P2)
-        want = feature_env if experimental.value(d, sid) and (
-            needs is None or experimental.env_value(env, needs)) else {}
-        gate = experimental.GATES.get(sid)
-        if any(base_env.get(k) or env.get(k) != want.get(k) for k in feature_env):
-            fixed.append(sid)
-        elif needs in fixed and not experimental.env_value(env, needs):
-            fixed.append(sid)   # (its needed switch off by hand: the page cannot turn it on either)
-        elif gate is not None and not gate(env):
-            fixed.append(sid)   # (its runtime gate shut by hand, BNE_WINTER=heavy / BNE_WINTER_ROADS=off: off, fixed)
+    fixed = experimental.fixed(d, env, base_env)
     if base_env.get(GROUND_ENV) or _grid_of(env.get(GROUND_ENV)) != v["groundGrid"]:
         fixed.append("groundGrid")      # (by hand, or a dev's BNGE_SERVER_ENV square other than the page's)
     if base_env.get(GEN_GROUND_ENV) or _source_of(env.get(GEN_GROUND_ENV)) != v["groundSource"]:
@@ -149,7 +134,7 @@ def supervisor_part(settings, env, base_env):
     # (every switch as in effect in the environment the server starts with: a fixed one as it runs, Codex r277 #5; a
     # dependent one under its parent as in effect, fixed or not, r279-weather / r279-round2: the client compares the
     # page's choices to these, a child of a fixed-on Winter by its own choice)
-    values = {sid: experimental.env_effective(env, sid) for sid in experimental.IDS}
+    values = experimental.env_view(env)
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
     return {"values": values, "fixed": fixed}
@@ -194,8 +179,7 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
     if not isinstance(given, dict) or not isinstance(given.get("values"), dict):
         # (no supervisor's view, earthd run by hand: the switches as this process's environment has them, not the
         # file's wish, which nothing applied; Codex r277 #5: a default-on switch would show on while it runs off)
-        for sid in experimental.IDS:
-            out[sid] = experimental.env_effective(environ, sid)
+        out.update(experimental.env_view(environ))
     if isinstance(given, dict):
         values = given.get("values")
         if isinstance(values, dict):
