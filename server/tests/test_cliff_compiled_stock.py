@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import zipfile
 import numpy as np
 import cdae
@@ -52,6 +52,22 @@ class CompiledStockTest(unittest.TestCase):
         self.assertEqual(self.prepare(),target)
         self.assertEqual((target/'utah_boulder_1.cdae').read_bytes(),self.plain)
         self.assertEqual(self.native.cdae_unpack.call_count,count*2)
+
+    def test_warm_cache_streams_models_and_still_checks_source_crc(self):
+        target = self.prepare()
+        stamp = (target / "sources.json").read_bytes()
+        with patch.object(zipfile.ZipFile, "read", side_effect=AssertionError("whole model read")):
+            self.assertEqual(self.prepare(), target)
+            # Damage a stored payload without touching the directory or its CRC.
+            path = self.game / "content/levels/Utah.zip"
+            raw = bytearray(path.read_bytes())
+            raw[raw.index(self.plain)] ^= 1
+            path.write_bytes(raw)
+            self.assertIsNone(self.prepare())
+        self.assertIn("Bad CRC", self.messages[-1])
+        self.assertEqual((target / "sources.json").read_bytes(), stamp)
+        self.assertEqual(self.native.cdae_unpack.call_count, sum(map(len, cliffstock.MODEL_SOURCES.values())))
+
     def test_disabled_missing_and_invalid_models(self):
         self.assertIsNone(self.prepare(False))
         self.assertFalse(self.user.exists())

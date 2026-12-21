@@ -111,6 +111,40 @@ class StockCacheTest(unittest.TestCase):
                 self.assertTrue(value.startswith(cliffstock.VIRTUAL_ROOT))
                 self.assertTrue((target / Path(value).name).exists())
 
+    def test_hit_avoids_full_reads_and_rejects_foreign_output_names(self):
+        self.archive()
+        target = self.prepare()
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("whole cache file read")):
+            self.assertEqual(self.prepare(), target)
+        stamp = target / "sources.json"
+        data = json.loads(stamp.read_text())
+        marker = target.parent / "foreign"
+        marker.write_bytes((target / "normal.dds").read_bytes())
+        data["outputs"]["../foreign"] = data["outputs"].pop("normal.dds")
+        stamp.write_text(json.dumps(data))
+        self.assertEqual(self.prepare(), target)
+        self.assertEqual(self.native.cliff_contact_maps.call_count, 2)
+        self.assertEqual(set(json.loads(stamp.read_text())["outputs"]), cliffstock.OUTPUTS)
+        self.assertTrue(marker.exists())
+
+    def test_failed_output_replacement_cleans_up_and_preserves_stamp(self):
+        self.archive()
+        target = self.prepare()
+        stamp = target / "sources.json"
+        old = stamp.read_bytes()
+        output = target / "coverage.data.dds"
+        output.unlink()
+        output.mkdir()
+        self.archive(b"changed height")
+        self.assertIsNone(self.prepare())
+        self.assertIn("contact decoration unavailable", self.messages[-1])
+        self.assertEqual(stamp.read_bytes(), old)
+        self.assertEqual({p.name for p in target.iterdir()}, cliffstock.OUTPUTS | {"sources.json"})
+        output.rmdir()
+        self.assertEqual(self.prepare(), target)
+        self.assertNotEqual(stamp.read_bytes(), old)
+        self.assertEqual(output.read_bytes(), b"DDS coverage")
+
     def test_incomplete_stamp_cannot_hide_missing_outputs(self):
         self.archive()
         target = self.prepare()
