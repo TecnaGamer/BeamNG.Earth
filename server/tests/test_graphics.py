@@ -53,6 +53,21 @@ class GraphicsMessageTest(unittest.TestCase):
             return c
         return asyncio.run(go())
 
+    def test_graphics_invalid_values_keep_current_limits(self):
+        c = self.conn([{"type": "graphics", "viewM": 1800, "treeScale": 1.1, "lodPx": 2.0}])
+        c.set_graphics({"viewM": math.inf, "treeScale": True, "lodPx": float("nan")})
+        self.assertEqual((c.view_cap, c.tree_scale, c.lod_px), (1800, 1.1, 2.0))
+        c.set_graphics({"viewM": -1, "lodPx": -2})
+        self.assertIsNone(c.view_cap)
+        self.assertEqual(c.lod_px, 0.0)
+
+    def test_open_map_reach_never_shortens_scaled_buildings(self):
+        c = self.conn([{"type": "graphics", "buildingScale": 3.0}])
+        c.map_open = True
+        c.eye_clearance = lambda: 100000.0
+        c.building_reach()
+        self.assertEqual(c.far_reach(), max(3.0 * buildings.FAR_SEND_M, earthd.MAP_BLD_FAR_MAX_M))
+
     def test_defaults_are_todays(self):
         c = self.conn([])
         self.assertEqual((c.lod_scale, c.tree_scale, c.building_scale), (1.0, 1.0, 1.0))
