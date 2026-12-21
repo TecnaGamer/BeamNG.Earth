@@ -221,12 +221,23 @@ Batlló, Pedrera, Camp Nou, Hotel Arts, Santa Coloma de Gramenet), comparado con
 | Calles de coexistencia | Bordillo con rigola oscura | Plataforma única, rigola clara y adoquín |
 | Depósito de agua bajo (Turó de la Rovira) | Torre de celosía americana encima | El edificio mapeado, sin torre |
 | Piezas con patio (Camp Nou) | Disco macizo con tapa azul | Gradas abiertas al campo (verificado en el juego) |
-| Césped dentro de una plaza | Pavimentado (Plaça de Catalunya) | Verde en el suelo generado y en la capa de material; en el juego aún sale asfalto (sin explicar: quizá el plegado de capas del bloque) |
+| Césped dentro de una plaza | Pavimentado (Plaça de Catalunya) | Verde en los datos; en el juego aún sale asfalto (ver abajo) |
 
 Visto y sin corregir todavía: semáforos de pórtico americano; escalones y astillas entre la plaza y la acera en la
 Rambla; parches en Glòries; costa en dientes de sierra en el Port Vell y el Litoral; muros ciegos y rocas en las
 laderas (Ronda de Dalt, Santa Coloma alta); el Pont de Can Peixauet con dos pórticos en vez de su mástil único con
 tirantes rojos.
+
+Césped de Plaça de Catalunya, lo que se sabe: `surface.paint_plazas` pinta en el servidor 8.573 muestras de césped
+en el bloque de la plaza (el proceso tiene la capa activada y encuentra los 27 céspedes), pero el terreno del juego
+sigue dando `bngEarthGroundAsphalt` y `Pavers` en una rejilla de 900 puntos sobre la plaza, sin ningún `Lawn`, y la
+malla de la plaza (`plazas.mesh`, asfalto `road_asphalt_2lane` con sus marcas) sigue encima. No es el plegado de capas
+(`BNE_LAYER_FOLD=off` da lo mismo) ni la caché de bloques (`code_key` incluye `surface.py` y `plazas.py`). Falta
+seguir el índice de materiales después de `paint` dentro de `build_block` y ver de qué teselas sale la malla.
+
+Semáforos: el único semáforo de columna de los recursos comunes del juego (`art/shapes/objects/trafficlight_city1`) usa
+el material `trafficlight-material`, no `instanced_trafficlight`, así que sus luces no se encenderían con la IA
+(`navgraph.lua` cambia el color de la instancia). Hace falta un modelo propio o adaptar ese.
 
 Rotondas: Plaça de Tetuan, Francesc Macià y tres de Santa Coloma encajan bien con sus calles (anillo, isleta, bordillos
 y alturas). La que falla es **Plaça de Monterrey**, donde el Pont de Can Peixauet llega a Barcelona: en la realidad es
