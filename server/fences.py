@@ -624,6 +624,36 @@ def _in_mouth(pts, road_bands, reach, spread_deg, ids=None, skip=()):
     return out
 
 
+def _tell_house_of_wall(st, ring, edge, c0, tangent, out):
+    """An India house with a front yard (st: its in_house dict, from indiahouses) learns of the compound wall in front
+    of it: st["walled"] is set (no gate pillars of its own) and st["yard"], the lawn's depth from the front wall
+    (ring[edge]) along its outward normal, is cut back to the wall's inner face (WALL_HALF_M and YARD_GAP_M past the
+    line through c0 along tangent; out points from the street to the house). Both ends of the front wall count, each
+    YARD_SPILL_M further out (the lawn's width), the smallest reach wins; under YARD_MIN_M the yard is dropped. A yard
+    on another wall (st["front"]) lies in front of no panel of this line and is left alone."""
+    import indiascenery
+    from buildings import _area2
+
+    if "yard" not in st or st.get("front", edge) != edge:
+        return
+    a, b = ring[edge], ring[(edge + 1) % len(ring)]
+    along = (b - a) / max(float(dnp.norm(b - a)), 1e-9)
+    normal = np.array([along[1], -along[0]]) * (1 if _area2(ring) > 0 else -1)    # (outward, to the street)
+    across = np.array([-tangent[1], tangent[0]])                                  # (the wall line's normal, to the house)
+    if float(dnp.matmul(across, out)) < 0:
+        across = -across
+    cos = -float(dnp.matmul(across, normal))
+    if cos < .3:
+        return
+    inner = indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
+    reach = min((float(dnp.matmul(p - c0, across)) - inner) / cos
+                for p in (a - indiascenery.YARD_SPILL_M * along, b + indiascenery.YARD_SPILL_M * along))
+    st["walled"] = True
+    st["yard"] = min(st["yard"], reach)
+    if st["yard"] < indiascenery.YARD_MIN_M:
+        del st["yard"]
+
+
 def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, drives, z_at, *, public=(), driveways=(),
                 bands=None):
     """India's compound walls (indiascenery) on each house's estimated plot: the map has house outlines and hardly
@@ -749,6 +779,7 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
             continue
         # (panel by panel: a drive or a footway crossing the line opens just its panels; the panels in a junction's mouth
         # and the front line's far from their own house go; a run of fewer than MIN_RUN_PANELS left of a cut piece goes)
+        on_front = False
         for k_, (a_, b_) in enumerate(pieces):
             allp = list(_panels(np.array([a_, b_])))
             ok = np.array([clear(p - d * m / 2, p + d * m / 2) for p, d, m in allp], bool)
@@ -768,7 +799,11 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
                     end += 1
                 if end - at >= indiascenery.MIN_RUN_PANELS or end - at == len(allp):
                     pending.extend(_french_panel_row(style, p, d, m) for p, d, m in allp[at:end])
+                    on_front = on_front or k_ < n_front
                 at = end
+        st = getattr(spec, "in_house", None)
+        if on_front and isinstance(st, dict):      # (a house whose front wall has none keeps its own gate pillars)
+            _tell_house_of_wall(st, ring, edge, c0, tangent, out)
     if not pending:
         return []
     x, y = np.array([(r[1], r[2]) for r in pending]).T
