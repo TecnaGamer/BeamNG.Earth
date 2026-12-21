@@ -1,8 +1,8 @@
 # Rust migration of the world server and release packages
 
-**Goal** — 100% Rust for the world server and all code delivered in the Windows EXE and Linux AppImage. Keep the current game experience, offline use, install and update paths. Measure CPU, memory and time to a driveable world throughout the migration. This goal is open.
+**Goal** — 100% Rust for all first-party world server, launcher and helper logic in the Windows EXE and Linux AppImage. Retain only required game and UI adapters and audited external libraries. Keep the current game experience, offline use, install and update paths. Measure CPU, memory and time to a driveable world throughout the migration. This goal is open.
 
-Development tools and tests can still run outside the packages. Data such as maps, images, fonts and audio can stay in their original formats. Count code embedded in data, installers, helpers, statically linked dependencies and the packaging runtime. Record external platform requirements separately. Any exception needs an explicit decision and an updated goal.
+Development tools and tests can still run outside the packages. Data such as maps, images, fonts and audio can stay in their original formats. Count code embedded in data, installers, helpers, statically linked dependencies and the packaging runtime. Record external platform requirements separately. The finished packages must run without Python, Python bytecode, PyO3 or PyInstaller.
 
 ## Starting inventory
 
@@ -24,7 +24,11 @@ The report uses the Git index so sparse checkouts give the same tracked file lis
 | Bundled mod | 153 Lua, 28 JS, 8 Vue, 1 HTML, 1 CSS and 1 HLSL file across copied inputs. | Identify the game callbacks, UI and shader interfaces BeamNG requires. Check code embedded in other files too. |
 | Distribution | Windows PyInstaller one-file and Linux PyInstaller directory inside an AppImage, plus weather synth and banks. | Replace the freezer and bootloader. Audit the AppImage runtime, native dependencies and signed outputs. |
 
-**Open compatibility decision.** BeamNG loads Lua extensions, UI resources and shaders through its own interfaces. Verify which can be replaced, and whether a separately delivered game integration is acceptable if the engine requires those files. Also resolve bundled third-party native code such as libjpeg-turbo and zstd, and the AppImage runtime. Keep these items open until tested and decided. Do not remove functionality, hide code in resources or move it to a download to pass a scan.
+## What may stay outside Rust
+
+- **Required game and UI adapters.** For each retained Lua, Vue, JavaScript or shader component, record its path, the BeamNG interface that requires it, inputs and outputs, and an in-game test. Keep only the calls, event forwarding, rendering and bindings needed by that interface. Move generation, scheduling, data processing, settings decisions and other first-party logic to Rust. Review every file in the bundled mod.
+- **Audited external libraries.** Record the owner, version, verified source or digest, platform, linkage, purpose, licence, notices and review result for each component, including transitive static libraries. Audit libjpeg-turbo, zstd, audio dependencies and the AppImage runtime. Replace unaudited components before release. A library wrapper does not exempt first-party code.
+- **First-party helpers.** Convert the Linux C helper and Windows integration logic to Rust. Account for generated or embedded code as well as sidecar processes. Keep install, update and rollback behaviour intact.
 
 ## Published package baseline
 
@@ -58,8 +62,20 @@ Each row comprises multiple independently reviewable PRs against current `dev`. 
 3. **World builders.** Use `tools/portcheck/depmap.py` and real callers to split terrain, imagery, roads and bridges, furniture, signs, buildings, vegetation and stations. Keep stable ordering across threads. Transfer batches through owned buffers and eliminate duplicate full-tile conversions.
 4. **Data and workers.** Replace Python fetch, range reads, geographic queries, array and image loaders, caches and worker supervision. Preserve offline behaviour, request restrictions, coordinate transforms and invalidation. Replace the DuckDB, fsspec, Pillow and NumPy paths only after corpus parity. Bound queues and cancel stale jobs.
 5. **Standalone server.** Reuse `native/earthfast/src/host` for protocol 4 (little-endian u32 lengths, UTF-8 JSON, 16 MiB limit). Move the asyncio handlers, scheduling, state, settings, multiplayer and shutdown into Rust. Test framing, backpressure, disconnects and restart. Run the server with no interpreter, PyO3 or Python callbacks.
-6. **App and integration.** Port root entry points, discovery, install, update and rollback, process supervision and platform helpers. Verify Steam, Proton and Windows paths. Resolve the engine integration and third-party decisions above. Retain notices, attribution, asset integrity checks and signing.
+6. **App and integration.** Port root entry points, discovery, install, update and rollback, process supervision and platform helpers. Verify Steam, Proton and Windows paths. Verify every retained adapter and complete dependency reviews. Retain notices, attribution, asset integrity checks and signing.
 7. **Distribution and cutover.** Package the Rust executables directly. Keep offline assets and the expected launch options. Compare release candidates with the baseline and keep the last working release available for rollback. Retire the old distribution path only after both platforms pass the exit checks.
+
+## Terrain work proposed for review
+
+These are independent ports against the starting commit. Count them as landed only after merge and a native rebuild. All three still use versioned PyO3 bindings.
+
+| PR | Rust work | Remaining work on this path |
+| --- | --- | --- |
+| [#1810](https://github.com/TecnaGamer/BeamNG.Earth/pull/1810) | Colour centring, normal reconstruction, roughness and occlusion | Stock archive reads, Pillow decode, resize, PNG writes and version stamp |
+| [#1811](https://github.com/TecnaGamer/BeamNG.Earth/pull/1811) | Terrain cache key generation and filename stems | Photo encoding, cache I/O, orchestration and base texture writes |
+| [#1812](https://github.com/TecnaGamer/BeamNG.Earth/pull/1812) | RGBA channel packing and box-filtered mip levels | Material selection, source decoding, paced scheduling, DDS assembly and writes |
+
+The number of Python files bundled remains unchanged at this stage. Preserve a direct Rust call path to each core as the Python adapters are removed.
 
 ## Evidence for each PR
 
@@ -73,5 +89,5 @@ Each row comprises multiple independently reviewable PRs against current `dev`. 
 
 - [ ] Start, generate, drive, reconnect, cancel, restart and stop the standalone Rust server on both platforms without Python installed. Pass deterministic offline, cold and warm generation, multiplayer and in-game checks.
 - [ ] Build both release artifacts from the reviewed commit. Recursively inventory the EXE and extracted AppImage, including nested archives, game payload, bootstraps, dynamically loaded helpers and downloaded runtime requirements. Reconcile every executable component against a build dependency manifest, linker inputs and runtime observations.
-- [ ] Confirm zero remaining non-Rust code in scope. Check for embedded interpreters, bytecode, frozen archives, scripts, native libraries and static objects. Fail on unknown components. File suffixes or a Rust source percentage alone cannot establish this.
+- [ ] Confirm zero remaining non-Rust first-party server, launcher and helper logic. Match every retained adapter and external library to its review. Check for embedded interpreters, bytecode, frozen archives, scripts, native libraries and static objects. Fail on unknown components. File suffixes or a Rust source percentage alone cannot establish this.
 - [ ] Verify install, upgrade, rollback, offline and online launches and clean shutdown on Windows and Linux with BeamNG. Publish performance results, output comparisons, provenance and any explicitly approved scope decisions with the release review.
