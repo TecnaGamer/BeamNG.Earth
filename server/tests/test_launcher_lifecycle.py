@@ -176,6 +176,29 @@ class ServerReadinessTest(unittest.TestCase):
                     probe.assert_not_called()
             self.assertLessEqual(clock.now, 1)
 
+    def test_final_poll_rejects_a_child_that_died_after_the_marker(self):
+        proc = mock.Mock()
+        proc.poll.side_effect = [None, -9]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "server.log")
+            path.write_bytes(b"earthd listening on 127.0.0.1:47613 session test\n")
+            self.assertFalse(launcher.wait_server_ready(proc, path, timeout=1))
+        self.assertEqual(proc.poll.call_count, 2)
+
+    def test_phase_repeated_across_poll_batches_is_reported_once(self):
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        clock = Clock()
+        phase = b"2026-10-01 INFO earthd: startup: loading\n"
+        with mock.patch.object(launcher, "_startup_tail", side_effect=[phase, phase, phase +
+                b"earthd listening on 127.0.0.1:47613 session test\n"]), \
+                mock.patch.object(launcher.time, "sleep", side_effect=clock.sleep), \
+                mock.patch.object(launcher.time, "monotonic", side_effect=lambda: clock.now), \
+                mock.patch.object(launcher, "row") as report:
+            self.assertTrue(launcher.wait_server_ready(proc, "server.log", timeout=1))
+        report.assert_called_once_with(mock.ANY, "loading")
+        self.assertEqual(clock.now, 0.5)
+
     def test_missing_or_wrong_port_marker_times_out(self):
         for contents in (None, "starting\n", "earthd listening on 127.0.0.1:476130 session wrong\n"):
             clock = Clock()
