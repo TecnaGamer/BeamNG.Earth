@@ -531,7 +531,7 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
                 bands=None):
     """India's compound walls (indiascenery) on each house's estimated plot: the map has house outlines and hardly
     ever plot boundaries, so the plot is taken from the house and its neighbours. Its front line runs along the street
-    (FRONT_SETBACK_M behind the kerb or the footway, as the French boundaries' line) from halfway to the neighbour on
+    (FRONT_SETBACK_M behind the kerb or the footway: a drain and a parked scooter) from halfway to the neighbour on
     each side (SIDE_MAX_M past the house at most, when none stands there), with the gate (GATE_HALF_M each side) at
     the door's line; side walls run from the front line's ends back to the house's rear, the one between two plots
     drawn once (by the plot on its right, so a row of plots reads as one street wall broken by gates). A piece
