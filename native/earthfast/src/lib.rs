@@ -141,6 +141,7 @@ mod farpvs;
 mod farsel;
 mod dirtsteps;
 mod drivefeat;
+mod startsupervisor;
 mod dirtnoise;
 mod racedig;
 mod racejoin;
@@ -7945,6 +7946,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 612 (608-611 kept for other branches): drivefeat (the mapped driving features: calming_apply, the speed
     // bumps / humps / tables / fords in a road plan's profile, BNE_CALMING / BNE_UNPAVED; server/calming.py)
     drivefeat::register(m)?;
+    startsupervisor::register(m)?;
     // 617: both 608 (areas) and 610 (xsec) in one binary; RoadsysSegments(areas=, fit=, xsec=) compose (the areas fit
     // sets the carriageway's total width and edges, the cross-section strips divide it)
     // 622: begin_exit, exit_guard_counts (the vendored PyO3's exit_guard: threads that would attach while the interpreter shuts down
