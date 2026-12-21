@@ -20,6 +20,7 @@ MATERIALS = tuple("bne_in_house_" + k for k in
 HOUSE_CLASSES = {"house", "detached", "dwelling_house", "semidetached_house", "semi", "bungalow", "terrace",
                  "residential", "apartments"}
 UNTYPED = {"", "yes", "building"}
+SHOP_CLASSES = {"retail", "commercial", "kiosk", "supermarket", "restaurant"}     # ground floor of rolling shutters
 NONHOUSE_NAMES = ("school", "college", "university", "hospital", "clinic", "temple", "mandir", "masjid", "mosque",
                   "gurudwara", "gurdwara", "church", "factory", "godown", "warehouse", "bank", "hotel", "office",
                   "vidyalaya", "mahavidyalaya", "dharamshala", "police", "station", "market", "mall", "stadium")
@@ -41,7 +42,7 @@ FRAMES = ((.20, .17, .15), (.90, .90, .88), (.16, .24, .20), (.12, .12, .13))   
 DOORS = ((.30, .18, .10), (.16, .30, .40), (.42, .12, .10), (.20, .30, .20))
 SHUTTERS = ((.55, .56, .56), (.20, .34, .26), (.22, .32, .46), (.42, .20, .18))
 GRILLS = ((.09, .09, .10), (.88, .88, .86), (.20, .17, .15))
-TERRACES = ((.58, .57, .54), (.50, .50, .48), (.62, .60, .55))
+TERRACES = ((.88, .86, .81), (.80, .80, .78), (.90, .86, .78))
 TANKS = (.07, .07, .075)
 
 
@@ -68,7 +69,7 @@ def eligible(spec, attrs):
     """A house-shaped footprint the Indian model may replace (cheap tests only; the border test comes after)."""
     import buildings as b
     cls = str(attrs.get("class") or "").lower()
-    if cls not in HOUSE_CLASSES | UNTYPED or attrs.get("_in_part") or attrs.get("building_height"):
+    if cls not in HOUSE_CLASSES | UNTYPED | SHOP_CLASSES or attrs.get("_in_part") or attrs.get("building_height"):
         return False
     if any(k in str(attrs.get("name") or "").lower() for k in NONHOUSE_NAMES):
         return False
@@ -181,7 +182,7 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     balcony = ()
     if floors > 1 and h("balconies") < .55:
         balcony = tuple(f for f in range(1, floors) if h(("balcony", f)) < .65)
-    shop = bool(spec.shop)
+    shop = bool(spec.shop) or cls in SHOP_CLASSES
     spec.in_house = dict(
         region="IN", kind=kind, inferred=cls in UNTYPED, wall=wall, trim=b.custom_look(trim_mat, trim),
         plinth=b.custom_look("bne_in_house_cement", (.42, .41, .39) if kind != "brick" else (.50, .46, .43)),
