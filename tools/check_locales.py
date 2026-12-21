@@ -86,6 +86,8 @@ def validate(value, locale):
 TOKENS = {
     ".lua": re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S),
     ".js": re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`", re.S),
+    # Launcher bindings use ordinary strings. Single quotes can introduce Rust lifetimes.
+    ".rs": re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"", re.S),
     ".py": re.compile(r"#[^\n]*|\"\"\"(?:\\.|[^\\])*?\"\"\"|'''(?:\\.|[^\\])*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
                       re.S),
 }
@@ -190,6 +192,7 @@ def key_literals(text, suffix, namespaces, nested=True):
 def sources():
     roots = [MOD / "ui/ui-vue/mods/beamngEarth", MOD / "lua/ge/extensions/beamngEarth"]
     paths = [ROOT / "launcher.py", ROOT / "apppaths.py", *MOD.glob("ui/modules/apps/BeamNGEarth*/app.js")]
+    paths.append(ROOT / "native/earthfast/src/launchcrash.rs")
     for root in roots:
         paths.extend(path for path in root.glob("*") if path.suffix in (".js", ".vue", ".lua"))
     return paths

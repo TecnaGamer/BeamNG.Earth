@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import check_locales as cl  # noqa: E402
 
 WITNESSES = (
+    "launcher.server.crashSign",          # Rust launcher adapter
     "settings.item.telemetry.name",       # a settings field (name: "...") read through settingText
     "welcome.beamNGEarthCanSendSmall",    # the welcome page's translated("...") wrapper
     "report.upload.privacy",              # Lua i18n.critical('...', nil, fallback)
@@ -80,6 +81,11 @@ class KeyLiterals(unittest.TestCase):
 
     def keys(self, text, suffix):
         return {key for key, _ in cl.key_literals(text, suffix, self.NAMESPACES)}
+
+    def test_rust_launcher_literals(self):
+        text = """fn show<'a>(obj: &'a str) { prompt("map.label"); } // "map.old"
+                  /* "map.unused" */ let s = "map.second";"""
+        self.assertEqual(self.keys(text, ".rs"), {"map.label", "map.second"})
 
     def test_lua_forms(self):
         text = "\n".join([
