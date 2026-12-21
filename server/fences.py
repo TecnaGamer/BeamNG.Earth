@@ -601,7 +601,7 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
             edge_of_walk = walk if second is None else walk + .04 + second
             offset = max(offset, half - .15 + edge_of_walk + .53)
         depth = setback + half - offset                 # the front line to the house's face
-        if not .6 <= depth <= indiascenery.PLOT_DEPTH_MAX_M:
+        if not .6 <= depth <= indiascenery.FRONT_DEPTH_MAX_M:
             continue
         c0 = q + offset * out
         if building_walls.ray(c0, out, depth - .45) is not None:

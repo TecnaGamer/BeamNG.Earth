@@ -89,8 +89,8 @@ class InferredWallTest(unittest.TestCase):
     kerb."""
     FRONT_Y = 3. + indiascenery.FRONT_SETBACK_M
 
-    def rows(self, house, drives=(), photo=None, country="IN", others=()):
-        ring = rectangle(4., 12., 17., 23.)[:-1]
+    def rows(self, house, drives=(), photo=None, country="IN", others=(), back=0.):
+        ring = rectangle(4., 12. + back, 17., 23. + back)[:-1]
         rings = [ring, *others]
         args = (FRAME, [(house, ring)], rings, [], STREETS, [], [], [])
         return fences.inferred_rows(*args, list(drives), flat, photo, country=country)
@@ -121,6 +121,15 @@ class InferredWallTest(unittest.TestCase):
         self.assertTrue(all(abs(r[4] - 90.) < 1e-6 for r in sides), "turned along the side")
         self.assertGreater(max(r[6] for r in rows), 1.0)
         self.assertTrue(all(r[6] <= max(indiascenery.WALLS.values()) + 1e-9 for r in rows))
+
+    def test_a_house_far_behind_its_street_line_gets_no_plot_walls(self):
+        # a house standing back in an open yard or lot: no U of walls out in the open ground in front of it
+        house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
+        with patch("furniture._h01", return_value=.3):
+            near = self.rows(house)
+            far = self.rows(house, back=indiascenery.FRONT_DEPTH_MAX_M - 7.8 + 1.)    # front line to face: 7.8 m + this
+        self.assertTrue(near)
+        self.assertEqual(far, [])
 
     def test_neighbours_bound_the_plot_and_share_one_side_wall(self):
         house = SimpleNamespace(door=(0, 6.5), seed=99, cls="house", roof="flat", floors=2)
