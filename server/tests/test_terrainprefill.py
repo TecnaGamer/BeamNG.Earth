@@ -389,6 +389,50 @@ class PrefillTest(unittest.TestCase):
             mean = exp.reshape(-1, 4).mean(0)
             self.assertTrue((np.abs(top[-1][0, 0] - mean) < 6).all(), "1x1 mip = the mean")
 
+    def test_native_pack_and_all_mips(self):
+        kernel = tp._prefill_kernel()
+        rng = np.random.default_rng(179)
+        images = [rng.integers(0, 256, (128, 128, 3), np.uint8)[:, ::-1] for _ in range(4)]
+        originals = [img.copy() for img in images]
+        for kind in ("color", "pack"):
+            with mock.patch.object(kernel, "terrain_pack_rgba", wraps=kernel.terrain_pack_rgba) as pack:
+                actual = tp.pack_image(kind, images)
+                pack.assert_called_once()
+            if kind == "color":
+                expected = np.dstack((images[0], images[3][..., 0]))
+            else:
+                expected = np.dstack([img[..., c] for img, c in zip(images, (0, 0, 0, 1))])
+            self.assertTrue(actual.flags.c_contiguous)
+            np.testing.assert_array_equal(actual, expected)
+            events = []
+            with mock.patch.object(tp.pacer, "pace", lambda: events.append("pace")), \
+                    mock.patch.object(tp.pacer, "hold", lambda: events.append("hold")), \
+                    mock.patch.object(kernel, "terrain_box_mip", wraps=kernel.terrain_box_mip) as half:
+                levels = tp.box_mips(actual[::-1])
+                self.assertEqual(half.call_count, 7)
+            self.assertEqual(events, ["pace", "hold"] * 7)
+            expected = expected[::-1]
+            for level in levels:
+                self.assertEqual(level.dtype, np.uint8)
+                np.testing.assert_array_equal(level, expected)
+                n = len(level)
+                if n > 1:
+                    sums = expected.reshape(n // 2, 2, n // 2, 2, 4).sum(axis=(1, 3))
+                    expected = ((sums + 2) >> 2).astype(np.uint8)
+        for original, image in zip(originals, images):
+            np.testing.assert_array_equal(original, image)
+
+    def test_native_prefill_guards(self):
+        kernel = tp._prefill_kernel()
+        a = np.zeros((2, 2, 3), np.uint8)
+        with self.assertRaises(ValueError):
+            tp.pack_image("pack", [a, a, a, a[:1]])
+        with self.assertRaises(ValueError):
+            kernel.terrain_box_mip(a)
+        with mock.patch.object(kernel, "TERRAIN_PREFILL_ABI", 0):
+            with self.assertRaisesRegex(tp.fast.NativeMissing, "TERRAIN_PREFILL_ABI"):
+                tp.pack_image("color", [a] * 4)
+
     def test_box_mips(self):
         a = np.zeros((4, 4, 4), np.uint8)
         a[:2, :2] = 10
