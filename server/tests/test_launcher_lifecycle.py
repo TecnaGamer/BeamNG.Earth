@@ -1689,6 +1689,28 @@ class StartOrderTest(unittest.TestCase):
                     launcher.run(args)
         return order
 
+    def test_refusal_precedes_game_detection_and_saved_folder_changes(self):
+        import io
+        args = argparse.Namespace(user_dir="/u", game_dir="/new", build="native", extra=["--", "--port", "bad"])
+        with ExitStack() as stack:
+            for name in ("title", "support_notice", "memory_notice", "row", "overture_pick",
+                         "update_at_start", "under_wine", "telemetry_on"):
+                stack.enter_context(mock.patch.object(launcher, name, return_value=None))
+            stack.enter_context(mock.patch.object(launcher, "IS_WIN", True))
+            running = stack.enter_context(mock.patch.object(launcher, "game_still_running",
+                                                            side_effect=AssertionError("checked a game after refusal")))
+            save = stack.enter_context(mock.patch.object(launcher.apppaths, "set_game_dir"))
+            install_mod = stack.enter_context(mock.patch("install.install_mod"))
+            out = stack.enter_context(mock.patch.object(sys, "stdout", io.StringIO()))
+            with self.assertRaises(SystemExit) as error:
+                launcher.run(args)
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("--port", out.getvalue())
+        self.assertFalse(out.getvalue().endswith("\n\n"))
+        running.assert_not_called()
+        save.assert_not_called()
+        install_mod.assert_not_called()
+
     def test_game_first(self):
         self.assertEqual(self.run_launcher(), ["server spawned", "beammp", "game", "server waited", "follow"])
 
