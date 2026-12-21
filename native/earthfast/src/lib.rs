@@ -165,6 +165,7 @@ mod airtraffic;
 mod radio;
 mod underdeck;
 mod deckground;
+mod launchchoice;
 mod railseam;
 mod stageshare;
 mod terrainpacks;
@@ -7041,6 +7042,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<dirtnoise::DirtNoise>()?;
     m.add_function(wrap_pyfunction!(gridinterp::grid_bilinear2, m)?)?;
     m.add_function(wrap_pyfunction!(streetlabels::polyline_label_points, m)?)?;
+    launchchoice::register(m)?;
     m.add_function(wrap_pyfunction!(levels::bridge_level_spans, m)?)?;
     m.add_class::<classgrid::ClassGridCache>()?;
     m.add_class::<classgrid::ClassGridPlan>()?;
