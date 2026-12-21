@@ -133,6 +133,61 @@ class ClassifyTest(unittest.TestCase):
             self.assertEqual(lawn_mask[-2, 8], 0)
 
 
+class TerrainPhotoTest(unittest.TestCase):
+    def write(self, directory, layer, ids):
+        path = os.path.join(directory, "b.ter")
+        heightmap.write_ter(path, np.zeros_like(layer, dtype=np.uint16), layer,
+                            [sf.MATERIALS[i][0] for i in ids], ids)
+        return path
+
+    def test_photo_thresholds_on_a_strided_north_first_image(self):
+        idx = np.full((8, 8), sf.SNOW, np.uint8)
+        idx[:, :4] = sf.LAWN
+        rgb = np.empty((16, 16, 3), np.uint8)[::2, ::2]
+        rgb[:4, :4], rgb[4:, :4] = [40, 46, 40], [40, 45, 40]
+        rgb[:4, 4:], rgb[4:, 4:] = [145, 165, 185], [144, 165, 186]
+        with tempfile.TemporaryDirectory() as d:
+            path = self.write(d, idx, [sf.LOOSE, sf.LAWN, sf.SNOW, sf.DIRT])
+            names = sf.mask_names("b")
+            self.assertEqual(sf.photo_lawns(d, "b.ter", names, rgb), 18)
+            lay = sf._read_ter(path)[3]
+            self.assertTrue((lay[1:4, 1:4] == sf.DIRT).all())
+            self.assertTrue((lay[1:4, 4:7] == sf.LOOSE).all())
+            self.assertTrue((lay[4:7, 1:7] == idx[4:7, 1:7]).all())
+            self.assertTrue((lay[[0, -1]] == heightmap.TER_HOLE).all())
+            for m in (sf.LAWN, sf.DIRT, sf.SNOW, sf.LOOSE):
+                with Image.open(os.path.join(d, names[m])) as image:
+                    np.testing.assert_array_equal(np.array(image), 255 * (lay[::-1] == m))
+
+    def test_unlisted_replacement_does_not_rewrite_the_block(self):
+        idx = np.full((8, 8), sf.LAWN, np.uint8)
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, idx, [sf.LAWN])
+            names = sf.mask_names("b")
+            self.assertEqual(sf.photo_lawns(d, "b.ter", names, np.zeros((3, 3, 3), np.uint8)), 0)
+            self.assertEqual(sf.snow_layers(d, "b.ter", names, None, 0., 0., 1.), 0)
+            self.assertEqual(os.listdir(d), ["b.ter"])
+
+    def test_strided_snow_samples_keep_roads_and_sample_centres(self):
+        class Look:
+            def sample(inner, x, y):
+                np.testing.assert_array_equal(x, [-.75, 1.25, -.75, 1.25])
+                np.testing.assert_array_equal(y, [2.25, 2.25, 4.25, 4.25])
+                return np.array([230, 0, 229, 0, 255, 0, 255, 0], np.uint8)[::2], np.array([3, 5, 2, 4], np.uint8)
+
+        idx = np.full((8, 8), sf.GRASS, np.uint8)
+        idx[2, 2] = sf.ASPHALT
+        with tempfile.TemporaryDirectory() as d:
+            path = self.write(d, idx, [sf.SNOW, sf.ASPHALT, sf.GRASS])
+            masks = sf.mask_names("b")
+            self.assertEqual(sf.snow_layers(d, "b.ter", masks, Look(), -1., 2., .5), 17)
+            lay = sf._read_ter(path)[3]
+            self.assertEqual(lay[2, 2], sf.ASPHALT)
+            self.assertEqual(lay[1, 1], sf.SNOW)
+            self.assertEqual(lay[5, 3], sf.GRASS)
+            self.assertEqual(set(os.listdir(d)), {"b.ter", masks[sf.SNOW], masks[sf.GRASS]})
+
+
 def _glob(lay, used):
     """A .ter's layer map (indices into its own list) as MATERIALS indices."""
     lut = np.full(256, 255, np.uint8)
