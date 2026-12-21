@@ -45,8 +45,9 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839, #1844–1882 and #1884–1938 | 276,291 | 233,524 | 3,282 | 53.848% |
 | Local combination through #1839, #1844–1882 and #1884–1947 | 280,216 | 232,982 | 3,282 | 54.255% |
 | Local combination through #1839, #1844–1882 and #1884–1958 | 285,014 | 232,404 | 3,282 | 54.737% |
+| Local combination through #1839, #1844–1882 and #1884–1974 | 292,109 | 231,421 | 3,282 | 55.448% |
 
-The combination through #1958 removes 11,209 lines of production Python and adds 3,329, a net reduction of 7,880 or 3.279% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1974 removes 12,581 lines of production Python and adds 3,718, a net reduction of 8,863 or 3.689% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -281,6 +282,22 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1956](https://github.com/TecnaGamer/BeamNG.Earth/pull/1956) | Split bridge branches and sample grade at junctions | Profile fitting and terrain callbacks |
 | [#1957](https://github.com/TecnaGamer/BeamNG.Earth/pull/1957) | Assemble shape metadata and compress geometry directly | Input conversion and draw preparation |
 | [#1958](https://github.com/TecnaGamer/BeamNG.Earth/pull/1958) | Encode and read sparse sea raster blocks | Disk storage and water level calculation |
+| [#1959](https://github.com/TecnaGamer/BeamNG.Earth/pull/1959) | Classify regional terrain and bound shoreline buffers | Raster loading and output orchestration |
+| [#1960](https://github.com/TecnaGamer/BeamNG.Earth/pull/1960) | Validate radio controls and order tuning commands | Event loop, audio and status delivery |
+| [#1961](https://github.com/TecnaGamer/BeamNG.Earth/pull/1961) | Parse launcher arguments and select terminal behavior | Startup and terminal I/O |
+| [#1962](https://github.com/TecnaGamer/BeamNG.Earth/pull/1962) | Prune mesh materials and group triangles | Mesh preparation and array conversions |
+| [#1963](https://github.com/TecnaGamer/BeamNG.Earth/pull/1963) | Generate planted orchard and farm rows | Feature selection and terrain sampling |
+| [#1964](https://github.com/TecnaGamer/BeamNG.Earth/pull/1964) | Index bridge segments and project deck stacks | Road inputs and profile callbacks |
+| [#1965](https://github.com/TecnaGamer/BeamNG.Earth/pull/1965) | Batch vegetation shoreline probes | Shore and elevation callbacks |
+| [#1966](https://github.com/TecnaGamer/BeamNG.Earth/pull/1966) | Finalize coastal rasters and river levels | Source polygons, DEM queries and file access |
+| [#1967](https://github.com/TecnaGamer/BeamNG.Earth/pull/1967) | Sample terrain surfaces and write projected grids by row | Elevation and custom coordinate frames |
+| [#1968](https://github.com/TecnaGamer/BeamNG.Earth/pull/1968) | Apply world graphics settings and update building reach on pose | Server state and graphics messages |
+| [#1969](https://github.com/TecnaGamer/BeamNG.Earth/pull/1969) | Derive current weather and hourly rain history | Network, caching and task scheduling |
+| [#1970](https://github.com/TecnaGamer/BeamNG.Earth/pull/1970) | Format launcher notices and startup diagnostics | Console, localization and special wrapping |
+| [#1971](https://github.com/TecnaGamer/BeamNG.Earth/pull/1971) | Plan radio directories and choose FCC shards | Networking and JSON decoding |
+| [#1972](https://github.com/TecnaGamer/BeamNG.Earth/pull/1972) | Read compiled shapes and edit vertex spans | Python callbacks, public objects and rim tooling |
+| [#1973](https://github.com/TecnaGamer/BeamNG.Earth/pull/1973) | Generate vineyard placements and terrain-aligned rows | Sampling and tile emission |
+| [#1974](https://github.com/TecnaGamer/BeamNG.Earth/pull/1974) | Fit deck profiles and evaluate grade constraints | Road inputs and profile callbacks |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -362,6 +379,10 @@ In five alternating runs of #1940 with synthetic terrain and 700 far tiles, dev 
 #1948, #1953 and #1957 cover the three mesh writing steps. The optimized isolated #1948 writer used 176.89 → 57.97 µs CPU on 1,217 vertices and 15.45 → 5.06 ms on 65,000. The three changes together passed 59 existing CDAE and farfield tests using optimized isolated extensions. Plain and compressed synthetic shapes were checked against dev, including splits, collisions, multiple detail levels and non-ASCII names. This does not measure in-game startup.
 
 In #1952 a synthetic 512² block with a 4096² photo required 298,696 → 99,908 KiB peak process RSS and 55.823 → 6.015 ms CPU, including terrain and PNG writes. #1958 reduced sparse plane packing from 14.77 to 3.46 ms and median incremental peak RSS from 12,520 to 1,332 KiB. The bounded launcher history in #1949 trades slower mocked starts for constant space. Median CPU for 80 launches was 283 → 295 ms and for 80 ten-restart sessions 312 → 341 ms.
+
+The optimized Linux combination through #1955 plus #1957, #1958, #1968 and #1971 matched 2,656 recorded cases across 20 adapters. The isolated optimized graphics interface passed 82 server and graphics tests. The corresponding radio directory check passed all 34 protocol agreement tests. These are separate checks from the full integration run.
+
+Isolated CPU results on synthetic inputs include 37.0 → 15.4 ms for 1088² coastal raster finalization (#1966), 155.02 → 125.85 ms for 1024² coordinates (#1967), 853.89 → 31.01 µs for an unchanged 65,000-vertex edit (#1972) and 219.30 → 39.42 ms for a large vineyard parcel (#1973). The graphics wrapper itself was slower in #1968. Its native pose path skips that wrapper. See each PR for workload, limitations and memory measurements. These timings cannot be added to estimate world startup.
 
 ## Evidence for each PR
 
