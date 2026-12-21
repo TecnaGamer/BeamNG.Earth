@@ -46,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 37          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -65,7 +65,8 @@ VERSION = 36          #(the cached cells hold their groups: 14 for the regional 
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: India's own trees, indiatrees.py: thinned low tops, small street trees,
-                      # six Indian species by context, three more groups after the natural ones)
+                      # six Indian species by context, three more groups after the natural ones;
+                      # 37: each Indian shape drawn at 0.65 .. 1.35 of its height, young trees neem / gulmohar, banyan <= 20 m)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -914,7 +915,8 @@ class Vegetation:
             keep, th, group, is_tree = indiatrees.apply(
                 group, th, tlat, tlon, lcls, major[jj, ii], _hash01(gx, gy, indiatrees.SALT_KEEP),
                 _hash01(gx, gy, indiatrees.SALT_PICK), _hash01(gx, gy, indiatrees.SALT_BANYAN),
-                _hash01(gx, gy, indiatrees.SALT_HEIGHT), G_IN_NEEM, INDIA_REPLACE)
+                _hash01(gx, gy, indiatrees.SALT_HEIGHT), G_IN_NEEM, INDIA_REPLACE,
+                _hash01(gx, gy, 5))
             if not keep.all():
                 jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4 = (
                     a[keep] for a in (jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4))

@@ -29,6 +29,15 @@ INDIA_BOX = (6.0, 68.0, 36.0, 98.0)
 NAMES = ("in_neem", "in_peepal", "in_mango", "in_gulmohar", "in_banyan", "in_eucalyptus")
 NEEM, PEEPAL, MANGO, GULMOHAR, BANYAN, EUCALYPTUS = range(6)
 
+# the native heights (m) of each group's shapes, in trees.lua's CATALOG order (inTreeAssets.lua; test_india_trees checks)
+HEIGHTS = ((8.5, 11.0), (15.0, 17.0), (12.0,), (9.0,), (18.0,), (22.0,))
+# a shape is drawn only at WIN_LO .. WIN_HI of its native height (a crowned tree scaled to 0.3 reads as a bonsai); the
+# bounds are a little inside the stated 0.65 .. 1.35 so the row's 0.1 m rounding stays within them
+WIN_LO, WIN_HI = 0.66, 1.34
+BANYAN_MAX_M = 20.0             # a banyan is never drawn taller (a town's banyan is not a 30 m tree)
+BANYAN_TOP_MAX_M = 22.0         # the tallest top that becomes one (its window and cap then hold)
+YOUNG_GULMOHAR_SHARE = 0.3      # of the young trees (tops under every big shape's window) that are gulmohar, not neem
+
 BUILT, TREE, CROP = 50, 10, 40          # WorldCover classes (vegetation.WC)
 LOW_TOP_M = 2.0
 TREE_MIN_M = 3.0
@@ -63,7 +72,7 @@ def cell_in_box(lat0, lon0, lat1, lon1):
     return not (lat1 < s or lat0 > n or lon1 < w or lon0 > e)
 
 
-def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_height, base_ids, replace):
+def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_height, base_ids, replace, rank=None):
     """The Indian rules for a cell's tops (arrays, one per top): returns (keep, th, group, is_tree).
 
     group: the generic group ids regional() chose; th: the canopy heights (m); lcls: the WorldCover classes;
@@ -96,8 +105,84 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
         if sel.any():
             pick = np.searchsorted(MIX_CUM[ctx], u[sel], side="right").clip(0, len(NAMES) - 1)
             group[sel] = base_ids + pick
-    big = (built | major | crop | grove) & generic & (th >= BANYAN_MIN_M) & (np.asarray(u_banyan) < BANYAN_SHARE)
+    big = ((built | major | crop | grove) & generic & (th >= BANYAN_MIN_M) & (th <= BANYAN_TOP_MAX_M)
+           & (np.asarray(u_banyan) < BANYAN_SHARE))
     group[big] = base_ids + BANYAN
     stay = mid & (group < base_ids)       # (a mid top no context gave a species: the bush it was)
     th[stay] = th0[stay]
+    if rank is not None:
+        group, th = _fit(group, th, np.asarray(rank, np.float64), tree & (th >= TREE_MIN_M), base_ids,
+                         np.asarray(u_pick, np.float64))
     return keep, th, group, th >= TREE_MIN_M
+
+
+def lua_pick(natives, h, rank):
+    """The index into natives (a group's shape heights, catalog order) trees.lua's M.pick takes for items of height h
+    (arrays) and rank: those within 0.8 .. 1.25 of h, else 0.6 .. 1.6, picked by floor(rank * 7919) % count, else the
+    nearest. h is the row's (0.1 m) and rank its (4 decimals) rounding."""
+    n = np.asarray(natives, np.float64)[None, :]
+    h = np.asarray(h, np.float64)[:, None]
+    pick = np.floor(np.asarray(rank, np.float64) * 7919.0).astype(np.int64)
+    r1 = (n >= h * 0.8) & (n <= h * 1.25)
+    r2 = (n >= h * 0.6) & (n <= h * 1.6)
+    cand = np.where(r1.any(axis=1)[:, None], r1, r2)
+    cnt = cand.sum(axis=1)
+    nearest = np.abs(np.log(n / np.maximum(h, 0.1))).argmin(axis=1)
+    want = pick % np.maximum(cnt, 1)
+    order = np.cumsum(cand, axis=1) - 1
+    hit = (cand & (order == want[:, None])).argmax(axis=1)
+    return np.where(cnt > 0, hit, nearest)
+
+
+def scale_of(group_idx, h, rank):
+    """The scale trees.lua draws India items at: h (as written: 0.1 m) over the picked shape's native height."""
+    h = np.round(np.asarray(h, np.float64), 1)
+    rank = np.round(np.asarray(rank, np.float64), 4)
+    out = np.ones(len(h))
+    for g, nat in enumerate(HEIGHTS):
+        m = np.asarray(group_idx) == g
+        if m.any():
+            k = lua_pick(nat, h[m], rank[m])
+            out[m] = h[m] / np.asarray(nat)[k]
+    return out
+
+
+def _fit(group, th, rank, sel, base_ids, u_pick):
+    """The India trees of sel with heights in their shapes' windows (WIN_LO .. WIN_HI of the native height the mod will
+    pick for them, scale_of), banyans capped at BANYAN_MAX_M: a young tree (shorter than every shape of its species'
+    window) is a neem or gulmohar, the group's smallest shapes; a height out of its shape's window is clamped into it."""
+    group = group.copy()
+    th = th.copy()
+    sp = group.astype(np.int64) - base_ids
+    sel = sel & (sp >= 0) & (sp < len(HEIGHTS))
+    if not sel.any():
+        return group, th
+    rank = np.round(rank, 4)
+    smallest = np.array([WIN_LO * min(h) for h in HEIGHTS])
+    # (a species whose smallest shape's window is above the top: a young tree, a neem or gulmohar)
+    young = sel & ~np.isin(sp, (0, 3)) & (th < smallest[np.clip(sp, 0, len(HEIGHTS) - 1)])
+    neem_ok = th >= WIN_LO * HEIGHTS[3][0]
+    to_gul = young & neem_ok & (u_pick < YOUNG_GULMOHAR_SHARE)
+    group[young] = base_ids + 0
+    group[to_gul] = base_ids + 3
+    sp = group.astype(np.int64) - base_ids
+    for g, nat in enumerate(HEIGHTS):
+        m = np.flatnonzero(sel & (sp == g))
+        if not len(m):
+            continue
+        nat = np.asarray(nat, np.float64)
+        hi_cap = np.full(len(nat), np.inf)
+        if g == 4:
+            hi_cap[:] = BANYAN_MAX_M
+        h = np.round(th[m], 1)
+        r = rank[m]
+        for _ in range(2):
+            k = lua_pick(nat, h, r)
+            lo, hi = WIN_LO * nat[k], np.minimum(WIN_HI * nat[k], hi_cap[k])
+            h = np.round(np.clip(h, lo, hi), 1)
+        k = lua_pick(nat, h, r)
+        bad = (h < WIN_LO * nat[k] - 1e-9) | (h > np.minimum(WIN_HI * nat[k], hi_cap[k]) + 1e-9)
+        if bad.any():           # (the clamp moved the pick: its own height always stays in its window)
+            h[bad] = nat[k][bad] if g != 4 else np.minimum(nat[k][bad], BANYAN_MAX_M)
+        th[m] = h
+    return group, th

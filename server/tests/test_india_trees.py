@@ -119,6 +119,82 @@ class RulesTest(unittest.TestCase):
         self.assertFalse(it.cell_in_box(39.0, -77.0, 40.0, -76.0))
 
 
+class ScaleWindowTest(unittest.TestCase):
+    """No India item is drawn below 0.65 or above 1.35 of its shape's native height (trees.lua's M.pick: a crowned mature
+    model scaled to 0.3 reads as a bonsai), a banyan never above 20 m, young trees neem or gulmohar."""
+
+    def lua_scale(self, group, h, rank):
+        """trees.lua's M.pick, written out again (a second reading of it, not indiatrees.lua_pick), on the row's rounding."""
+        nat = it.HEIGHTS[group - BASE]
+        h, rank = round(float(h), 1), round(float(rank), 4)
+        cands = []
+        for lo, hi in ((0.8, 1.25), (0.6, 1.6)):
+            cands = [v for v in nat if h * lo <= v <= h * hi]
+            if cands:
+                break
+        if not cands:
+            cands = [min(nat, key=lambda v: abs(np.log(v / max(h, 0.1))))]
+        v = cands[int(np.floor(rank * 7919)) % len(cands)]
+        return max(0.3, min(2.5, h / v)), v
+
+    def test_catalog_heights_match(self):
+        cat = CatalogTest.entries(CatalogTest())
+        for k, name in enumerate(it.NAMES):
+            self.assertEqual(tuple(h for _, h in cat[name]), it.HEIGHTS[k], name)
+
+    def test_every_drawn_height_is_in_its_window(self):
+        rng = np.random.default_rng(11)
+        n = 6000
+        th = np.concatenate([rng.uniform(2.0, 40.0, n), rng.uniform(2.0, 3.0, 1000)])
+        n = len(th)
+        for lcls, major, lat in ((50, False, 27.9), (40, False, 27.9), (10, True, 27.9), (10, False, 27.9)):
+            u = rng.random((4, n))
+            keep, th2, g, is_tree = it.apply(
+                np.full(n, veg.G_DECIDUOUS, np.uint8), th, np.full(n, lat), np.full(n, 79.9), np.full(n, lcls),
+                np.full(n, major), u[0], u[1], np.where(u[2] < 0.3, 0.0, 0.9), u[3], BASE, veg.INDIA_REPLACE, rng.random(n))
+            rank = rng.random(n)
+            th3 = np.round(th2, 1)
+            sel = keep & (g >= BASE) & (g < BASE + len(it.NAMES))
+            self.assertTrue(sel.any())
+            seen = set()
+            # (the rank the apply was given is not `rank`: re-run with the same one)
+            rk = np.random.default_rng(1).random(n)
+            _, th2, g, _ = it.apply(
+                np.full(n, veg.G_DECIDUOUS, np.uint8), th, np.full(n, lat), np.full(n, 79.9), np.full(n, lcls),
+                np.full(n, major), u[0], u[1], np.where(u[2] < 0.3, 0.0, 0.9), u[3], BASE, veg.INDIA_REPLACE, rk)
+            for i in np.flatnonzero(sel):
+                s, v = self.lua_scale(int(g[i]), th2[i], rk[i])
+                self.assertGreaterEqual(s, 0.65 - 1e-9, (g[i], th2[i], v))
+                self.assertLessEqual(s, 1.35 + 1e-9, (g[i], th2[i], v))
+                seen.add(int(g[i]) - BASE)
+                if g[i] == veg.G_IN_BANYAN:
+                    self.assertLessEqual(round(float(th2[i]), 1), 20.0)
+            self.assertGreaterEqual(len(seen), 2)
+
+    def test_young_trees_are_slender_shapes(self):
+        n = 400
+        u = np.linspace(0, 0.999, n)
+        keep, th, g, _ = it.apply(np.full(n, veg.G_SHRUB, np.uint8), np.full(n, 2.5), np.full(n, 27.9),
+                                  np.full(n, 79.9), np.full(n, 50), np.zeros(n, bool), np.zeros(n), u, np.zeros(n),
+                                  np.full(n, 0.5), BASE, veg.INDIA_REPLACE, u[::-1])
+        self.assertTrue(set(np.unique(g)) <= {veg.G_IN_NEEM, veg.G_IN_GULMOHAR}, np.unique(g))
+        self.assertTrue((th >= 0.65 * 8.5).all())
+
+    def test_banyan_only_where_its_window_and_cap_hold(self):
+        n = 1000
+        u = np.linspace(0, 0.999, n)
+        for top in (12.0, 16.0, 21.0, 25.0, 35.0):
+            _, th, g, _ = it.apply(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, top), np.full(n, 27.9),
+                                   np.full(n, 79.9), np.full(n, 50), np.zeros(n, bool), np.zeros(n), u, u * 0,
+                                   np.full(n, 0.5), BASE, veg.INDIA_REPLACE, u[::-1])
+            b = g == veg.G_IN_BANYAN
+            if top > it.BANYAN_TOP_MAX_M:
+                self.assertFalse(b.any(), top)
+            else:
+                self.assertTrue(b.any(), top)
+                self.assertLessEqual(th[b].max(), 20.0)
+
+
 class GroupsTest(unittest.TestCase):
     def test_numbers_after_the_natural_ones(self):
         self.assertEqual(veg.GROUPS[:len(veg.BASE_GROUPS)], veg.BASE_GROUPS)
@@ -127,7 +203,7 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS[veg.G_IN_NEEM:], it.NAMES)
         self.assertEqual(veg.G_IN_NEEM, len(veg.BASE_GROUPS) + len(veg.NATURAL_GROUPS))
         self.assertLess(len(veg.GROUPS), 256)
-        self.assertEqual(veg.VERSION, 36)
+        self.assertEqual(veg.VERSION, 37)
 
     def test_tile_names_only_where_used(self):
         from unittest import mock
