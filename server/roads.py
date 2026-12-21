@@ -422,41 +422,22 @@ def _single_ring(feats, i):
     return r[:, :2] if r.ndim == 2 and len(r) >= 2 else None
 
 
-def _ring_metric(ring):
-    """(c, x (k,), y (k,), dx, dy, arc (k,)) of a lon/lat ring in sub_polyline's metric (m: lon scaled by c, the cos of
-    its mean lat)."""
-    c = dmath.cos(math.radians(float(np.mean(ring[:, 1]))))
-    x, y = ring[:, 0] * (c * 111320.0), ring[:, 1] * 111320.0
-    dx, dy = np.diff(x), np.diff(y)
-    return c, x, y, dx, dy, np.r_[0.0, np.cumsum(dnp.hypot(dx, dy))]
-
-
-def _metric_point(ring, m, f):
-    """The lon/lat point at fraction f of ring's length (m: its _ring_metric)."""
-    s = m[5]
-    return np.array([dnp.interp(f * s[-1], s, ring[:, 0]), dnp.interp(f * s[-1], s, ring[:, 1])])
-
-
-def _metric_project(m, pt):
-    """(m off, fraction along) of the point of the ring (m: its _ring_metric) nearest lon/lat pt."""
-    c, x, y, dx, dy, s = m
-    px, py = float(pt[0]) * c * 111320.0, float(pt[1]) * 111320.0
-    L2 = np.maximum(dx * dx + dy * dy, 1e-12)
-    t = np.clip(((px - x[:-1]) * dx + (py - y[:-1]) * dy) / L2, 0.0, 1.0)
-    ex, ey = x[:-1] + t * dx - px, y[:-1] + t * dy - py
-    d2 = ex * ex + ey * ey
-    k = int(np.argmin(d2))
-    return math.sqrt(float(d2[k])), float((s[k] + t[k] * (s[k + 1] - s[k])) / max(s[-1], 1e-9))
+@functools.cache
+def _range_kernel():
+    fast.require(703, "road range projection")
+    if getattr(fast._ef, "ROAD_MAP_RANGES_ABI", None) != 1:
+        raise fast.NativeMissing(f"road range projection needs ROAD_MAP_RANGES_ABI 1. {fast.REBUILD}")
+    return fast._ef
 
 
 def _ring_point(ring, f):
     """The lon/lat point at fraction f of ring's length (sub_polyline's metric)."""
-    return _metric_point(ring, _ring_metric(ring), f)
+    return _range_kernel().road_ring_point(ring, f)
 
 
 def _ring_project(ring, pt):
     """(m off, fraction along) of the point of ring nearest lon/lat pt, in ring's own metric."""
-    return _metric_project(_ring_metric(ring), pt)
+    return _range_kernel().road_ring_project(ring, pt)
 
 
 def map_ranges(home, mine, rngs, tol=HOME_MAP_TOL_M):
@@ -465,41 +446,7 @@ def map_ranges(home, mine, rngs, tol=HOME_MAP_TOL_M):
     copy ran on 13.8 km, its home cell's 10.9 km): each end of a range is the same point on the ground in both. Ranges
     past mine's extent are cut at its ends or dropped. rngs itself where the rings are the same, or where the two do
     not lie along each other (reversed, another route, a range's end off mine). Pure."""
-    if not rngs or home is None or mine is None:
-        return rngs
-    if home.shape == mine.shape and np.array_equal(home, mine):
-        return rngs
-    mh, mm = _ring_metric(home), _ring_metric(mine)
-    d0, h0 = _metric_project(mh, mine[0])       # (mine's ends on home: where mine starts and stops along it)
-    d1, h1 = _metric_project(mh, mine[-1])
-    on0, on1 = d0 <= tol, d1 <= tol
-    if not on0 and _metric_project(mm, home[0])[0] > tol:
-        return rngs                             # (neither starts on the other: no common line)
-    if not on1 and _metric_project(mm, home[-1])[0] > tol:
-        return rngs
-    h0 = h0 if on0 else 0.0
-    h1 = h1 if on1 else 1.0
-    if h1 <= h0:
-        return rngs
-    out = []
-    for a, b, kind in rngs:
-        if b <= h0 or a >= h1:
-            continue                            # (off this copy)
-        if on0 and a <= h0:
-            a2 = 0.0
-        else:
-            da, a2 = _metric_project(mm, _metric_point(home, mh, a))
-            if da > tol:
-                return rngs
-        if on1 and b >= h1:
-            b2 = 1.0
-        else:
-            db, b2 = _metric_project(mm, _metric_point(home, mh, b))
-            if db > tol:
-                return rngs
-        if b2 > a2:
-            out.append((a2, b2, kind))
-    return out
+    return _range_kernel().road_map_ranges(home, mine, rngs, tol)
 
 
 def home_ranges(feats, i, other, j, rngs):
