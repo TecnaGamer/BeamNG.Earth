@@ -173,6 +173,62 @@ class PreloaderTest(unittest.TestCase):
             ex.step()
         self.spin()
 
+    def test_queued_upgrades_preserve_handles_and_drain_only_the_latest(self):
+        def queue():
+            hover = self.pl.request(*NYC, "hover")
+            self.assertIsNone(self.pl.request(*NYC, "hover"))
+            pick = self.pl.request(*NYC, "pick")
+            self.assertTrue(hover.dead)
+            self.assertIs(self.pl.queued, pick)
+            self.assertIsNone(self.pl.request(*NYC, "hover"))
+            return pick
+        pick = self.on_loop(queue)
+        self.assertIs(self.pl.job, pick)
+        self.run_all()
+        self.assertFalse(pick.dead)
+        self.assertEqual(pick.done, {"dem": 1, "cells": 5, "photos": [512, 2048]})
+        again = self.on_loop(self.pl.request, *NYC, "hover")
+        self.run_all()
+        self.assertEqual(again.done, {})
+        self.assertEqual(self.pl.last, (*NYC, "pick"))
+        self.assertEqual(len(self.s.calls), 5)
+
+    def test_plan_batch_retries_in_order_keeping_near_anchors(self):
+        plans = [(9, FELLS), (10, NYC), (7, FELLS), (4, NYC)]
+        self.pl.plans = plans
+        calls = []
+
+        def publish(add):
+            calls.append(add)
+            return len(calls) > 1
+
+        self.s.set_abandoned = publish
+        self.pl.teleport(*NYC)
+        self.assertIs(self.pl.plans, plans)
+        self.pl.teleport(*NYC)
+        self.assertEqual(self.pl.plans, [plans[1], plans[3]])
+        self.pl.close()
+        self.assertEqual(self.pl.plans, [])
+        self.assertEqual(calls, [[9, 7], [9, 7], [10, 4]])
+
+    def test_strict_distance_boundaries(self):
+        import math
+        self.assertFalse(preload.same((0., 0.), (preload.SAME_DEG, 0.)))
+        self.assertTrue(preload.same((0., 0.), (math.nextafter(preload.SAME_DEG, 0.), 0.)))
+        dy = preload.CANCEL_M / 111320.
+        self.assertFalse(preload.far((dy, 0., "pick"), (0., 0.)))
+        # The first representable step still rounds to exactly 3000 m.
+        dy = math.nextafter(dy, math.inf)
+        self.assertFalse(preload.far((dy, 0.), (0., 0.)))
+        self.assertTrue(preload.far((math.nextafter(dy, math.inf), 0.), (0., 0.)))
+
+    def test_stale_native_queue_is_rejected(self):
+        from unittest.mock import patch
+        import fast
+        with patch.object(fast._ef, "PRELOAD_QUEUE_ABI", 0):
+            with self.assertRaisesRegex(fast.NativeMissing, "PRELOAD_QUEUE_ABI"):
+                self.make(self.s)
+
     def test_hover_then_pick_then_the_same_again(self):
         self.on_loop(self.pl.request, *NYC, "hover")
         self.run_all()
