@@ -173,6 +173,7 @@ mod frontage;
 mod furnstations;
 mod delineators;
 mod stationgeom;
+mod stacindex;
 mod busstation;
 mod railpiers;
 mod bdtopo;
@@ -7213,6 +7214,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stationgeom::station_contains, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_path_dist, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_crossings, m)?)?;
+    stacindex::register(m)?;
     // 230: road_smooth_g2 (roadsmooth.py: the roads curvature continuous, spirals into and out of the arcs; pins)
     m.add_function(wrap_pyfunction!(roadsmooth::road_smooth_g2, m)?)?;
     // 231: roadsurf (road_photo_surface: an untagged minor road's surface from the aerial's z17 tiles on the disk,

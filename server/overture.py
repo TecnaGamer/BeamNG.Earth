@@ -27,6 +27,7 @@ polygons are clipped to the cell (an ocean or a national park would otherwise re
 outline in every cell); everything else is whole (a building or road segment that crosses the
 cell edge is listed in every cell it touches, `own` marks the one cell that owns it).
 """
+from functools import cache
 import hashlib
 import jobtrace
 import json
@@ -435,10 +436,18 @@ def _duckdb():
     return duckdb
 
 
+@cache
+def _stac():
+    import fast
+    fast.require(703, "Overture STAC index")
+    if getattr(fast._ef, "STAC_INDEX_ABI", None) != 1:
+        raise fast.NativeMissing("Overture STAC needs STAC_INDEX_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef
+
+
 def intersects(b, bounds):
     """STAC bbox [xmin, ymin, xmax, ymax] against (lon0, lat0, lon1, lat1), edges inclusive."""
-    lon0, lat0, lon1, lat1 = bounds
-    return b[0] <= lon1 and b[2] >= lon0 and b[1] <= lat1 and b[3] >= lat0
+    return _stac().stac_intersects(b, bounds)
 
 
 # The pinned release's whole index shipped with the app (tools/build_stac_index.py): the server never asks
@@ -466,22 +475,14 @@ def _cache_of(raw_dir):
 
 
 def _stac_pairs():
-    return sorted({(v["theme"], v["type"]) for v in LAYERS.values()})
+    return _stac().stac_pairs(LAYERS)
 
 
 def bundle_rows(index, kind="background"):
     """The release's whole STAC index read through a StacIndex (every collection of LAYERS, every item), as the
     bundle's {"theme/type": {"license", "files": [[name, bbox, urls, size], ...]}} (tools/build_stac_index.py: the
     shipped one; keep_local_bundle)."""
-    out = {}
-    for theme, typ in _stac_pairs():
-        c = index.collection(theme, typ, kind=kind)
-        rows = []
-        for (name, urls, size), bb in zip(index.files(theme, typ, (-180.0, -90.0, 180.0, 90.0), kind=kind),
-                                          c["bboxes"]):
-            rows.append([name, [float(v) for v in bb], urls, size])
-        out[f"{theme}/{typ}"] = {"license": c.get("license"), "files": rows}
-    return out
+    return _stac().stac_bundle(index, _stac_pairs(), kind)
 
 
 def write_bundle(path, release, collections):
@@ -503,7 +504,7 @@ def write_bundle(path, release, collections):
 
 def bundle_complete(collections):
     """Does a bundle's {"theme/type": ...} hold every collection this build reads (_stac_pairs)?"""
-    return bool(collections) and all(f"{t}/{y}" in collections for t, y in _stac_pairs())
+    return _stac().stac_complete(collections, _stac_pairs())
 
 
 def keep_local_bundle(release, cache_dir, fetcher, kind="background"):
@@ -667,49 +668,37 @@ class StacIndex:
     def _dir(self, theme, typ):
         return os.path.join(self.raw_dir, "overture", self.release, "stac", theme, typ)
 
-    def collection(self, theme, typ, kind="demand"):
+    def _indexed(self, theme, typ, kind):
+        # Publish the view and its immutable numeric boxes together. Clearing
+        # _coll also invalidates every corresponding native index.
         key = (theme, typ)
         with self._lock:
-            c = self._coll.get(key)
-        if c is None and f"{theme}/{typ}" in self._bundled:
-            b = self._bundled[f"{theme}/{typ}"]
-            c = {"items": [r[0] for r in b["files"]], "bboxes": [r[1] for r in b["files"]], "license": b.get("license"),
-                 "rows": b["files"]}
+            cached = self._coll.get(key)
+        if cached is None:
+            name = f"{theme}/{typ}"
+            bundled = name in self._bundled
+            source = self._bundled[name] if bundled else self._json(
+                f"{STAC_ROOT}/{self.release}/{name}/collection.json",
+                os.path.join(self._dir(theme, typ), "collection.json"), kind)
+            cached = _stac().stac_collection(source, bundled, theme, typ, OvertureError)
             with self._lock:
-                self._coll[key] = c
-        if c is None:
-            raw = self._json(f"{STAC_ROOT}/{self.release}/{theme}/{typ}/collection.json",
-                             os.path.join(self._dir(theme, typ), "collection.json"), kind)
-            items = [link["href"] for link in raw["links"] if link.get("rel") == "item"]
-            bboxes = raw["extent"]["spatial"]["bbox"][1:]
-            if len(items) == 1 and not bboxes:  # (one file: the collection's extent is its box; divisions/division)
-                bboxes = raw["extent"]["spatial"]["bbox"][:1]
-            if len(items) != len(bboxes):
-                raise OvertureError(f"STAC {theme}/{typ}: {len(items)} items but {len(bboxes)} file boxes")
-            c = {"items": items, "bboxes": bboxes, "license": raw.get("license")}
-            with self._lock:
-                self._coll[key] = c
-        return c
+                cached = self._coll.setdefault(key, cached)
+        return cached
+
+    def collection(self, theme, typ, kind="demand"):
+        return self._indexed(theme, typ, kind)[0]
+
+    def _item(self, theme, typ, href, name, kind):
+        return self._json(href, os.path.join(self._dir(theme, typ), "items", name), kind)
+
+    def _record_box(self, collection, name, bb):
+        with self._lock:
+            collection.setdefault("boxes", {})[name] = bb
 
     def files(self, theme, typ, bounds, kind="demand"):
-        """[(name, [aws url, azure url], size)] of the files whose bbox intersects `bounds`, in
-        index order."""
-        c = self.collection(theme, typ, kind)
-        if "rows" in c:                         # (the shipped index: no item requests)
-            return [(name, list(urls), int(size)) for name, bb, urls, size in c["rows"] if intersects(bb, bounds)]
-        out = []
-        for i, (href, bb) in enumerate(zip(c["items"], c["bboxes"])):
-            if not intersects(bb, bounds):
-                continue
-            name = href.rstrip("/").rsplit("/", 1)[-1]
-            item = self._json(href, os.path.join(self._dir(theme, typ), "items", name), kind)
-            a = item["assets"]
-            urls = [a["aws"]["href"]] + ([a["azure"]["href"]] if "azure" in a else [])
-            name = urls[0].rsplit("/", 1)[-1]
-            with self._lock:    # (the file's STAC box by its name, as a bundle's rows give it: for bnwtunit; no reader)
-                c.setdefault("boxes", {})[name] = bb
-            out.append((name, urls, int(a["aws"]["file:size"])))
-        return out
+        """[(name, [aws url, azure url], size)] of the files whose bbox intersects bounds, in index order."""
+        collection, query = self._indexed(theme, typ, kind)
+        return query.files(collection, bounds, self, theme, typ, kind)
 
 
 _WHERE_UNUSABLE = set()     # layers' `where`s that name the query's own expressions (_plan: boxes of every row)
