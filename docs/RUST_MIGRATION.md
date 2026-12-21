@@ -33,8 +33,10 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | --- | ---: | ---: | ---: | ---: |
 | Starting dev | 232,013 | 240,284 | 3,282 | 48.785% |
 | Local combination through #1839 plus #1844 | 238,795 | 239,109 | 3,282 | 49.626% |
+| Local combination through #1839 and #1844–1854 | 242,132 | 238,662 | 3,282 | 50.019% |
+| Local combination through #1839 and #1844–1867 | 245,878 | 238,256 | 3,282 | 50.445% |
 
-The latter removes 1,628 lines of production Python and adds 453, a net reduction of 1,175 or 0.489% of the starting Python lines. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1867 removes 3,044 lines of production Python and adds 1,016, a net reduction of 2,028 or 0.844% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -159,6 +161,26 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1845](https://github.com/TecnaGamer/BeamNG.Earth/pull/1845) | Translate waypoints, maneuvers and lane guidance | Provider JSON and Python record adapter |
 | [#1846](https://github.com/TecnaGamer/BeamNG.Earth/pull/1846) | Build the shared DDS encoder without PyO3 | Connect the native installer and package it |
 | [#1847](https://github.com/TecnaGamer/BeamNG.Earth/pull/1847) | Select app paths, dialogs and prompts | Settings IO, process creation and platform interaction |
+| [#1848](https://github.com/TecnaGamer/BeamNG.Earth/pull/1848) | Read launcher logs in batches and decide readiness, rotation and diagnostics | Process, clock and UI integration |
+| [#1849](https://github.com/TecnaGamer/BeamNG.Earth/pull/1849) | Compute worker profiles, cache ceilings and memory limits | Host probes, environment and worker pools |
+| [#1850](https://github.com/TecnaGamer/BeamNG.Earth/pull/1850) | Validate localized labels, catalog selection and confirmation prompts | Platform locale, JSON and Unicode format adapters |
+| [#1851](https://github.com/TecnaGamer/BeamNG.Earth/pull/1851) | Generate and select fallback highway shields | Tag normalization, index IO and state lookups |
+| [#1852](https://github.com/TecnaGamer/BeamNG.Earth/pull/1852) | Probe cache folder writes without overwriting existing files | Folder settings and real Windows filesystem tests |
+| [#1853](https://github.com/TecnaGamer/BeamNG.Earth/pull/1853) | Build GPS queries and apply provider retry limits | HTTP transport, JSON and response parsing |
+| [#1854](https://github.com/TecnaGamer/BeamNG.Earth/pull/1854) | Manage stream claims, orphan expiry and detached terrain | Token creation, storage, event loop and IO |
+| [#1855](https://github.com/TecnaGamer/BeamNG.Earth/pull/1855) | Classify server crashes and stop messages | Process supervision and UI |
+| [#1856](https://github.com/TecnaGamer/BeamNG.Earth/pull/1856) | Account for memory pressure and choose when to shed work | Platform measurements, callbacks and pool actions |
+| [#1857](https://github.com/TecnaGamer/BeamNG.Earth/pull/1857) | Choose among installs and launch preferences | Interactive input, game process and Steam |
+| [#1858](https://github.com/TecnaGamer/BeamNG.Earth/pull/1858) | Write installed texture records with exclusive temporary files | Installer orchestration and empty-install path |
+| [#1859](https://github.com/TecnaGamer/BeamNG.Earth/pull/1859) | Validate cliff manifests and read cached sources in bounded blocks | Source downloads and image processing |
+| [#1860](https://github.com/TecnaGamer/BeamNG.Earth/pull/1860) | Release temporary slices in road, bus and rail kernels | PyO3 array interfaces and in-game memory checks |
+| [#1861](https://github.com/TecnaGamer/BeamNG.Earth/pull/1861) | Manage protocol stream queues and dispatch events | Python event loop and service handlers |
+| [#1862](https://github.com/TecnaGamer/BeamNG.Earth/pull/1862) | Track game lifetime and select game processes | Platform process queries and launch |
+| [#1863](https://github.com/TecnaGamer/BeamNG.Earth/pull/1863) | Choose between Linux profiles and reuse game log scans | Steam and Proton runtime tests |
+| [#1864](https://github.com/TecnaGamer/BeamNG.Earth/pull/1864) | Pack road columns and rebuild plans using array views | Python objects and cached plan consumers |
+| [#1865](https://github.com/TecnaGamer/BeamNG.Earth/pull/1865) | Compare installed files without whole-file reads | Installation, rollback and Windows filesystem tests |
+| [#1866](https://github.com/TecnaGamer/BeamNG.Earth/pull/1866) | Write terrain chunks from snapshots and coordinate pruning | Thread launch, metadata and validation |
+| [#1867](https://github.com/TecnaGamer/BeamNG.Earth/pull/1867) | Assemble GPS replies from decoded positions | JSON objects and geometry and instruction callbacks |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -188,6 +210,12 @@ The optimized Linux combination through #1839 plus #1844 matched all 325 recorde
 On warm synthetic data, 160 hot 1,024² height requests fell from 526 to 337 ms and peak RSS from 105,948 to 101,652 KiB. The reopen test used about 4 MiB more. A 30,000-position scalar test fell from 204 to 47 ms, while eight full grids rose from 57 to 75 ms across fresh processes. Process CPU for those grids was 54 versus 53 ms. The grid result varied substantially with concurrent work. Reusing 100 collision patches for 500 requests took 394 versus 238 ms with 4.4 MiB more peak RSS. Four simplifications of a synthetic 6,000-point route took 319 versus 4.37 ms. These timings cover individual operations. Measure a real drive on both release targets before drawing conclusions about the whole game.
 
 A standalone Linux test executable combined game discovery, mode choice, Steam options, child environment construction, texture planning, cache reuse, stamping and a simulated game-process event. It passed ten tests without linking Python, PyO3 or NumPy. A second executable linked the installer and source-plan cores to #1846. It encoded all 277 textures from the bundled manifest with three threads. An independent run of the dev installer with two threads produced identical paths, cache keys, lengths and SHA256 hashes. Both runs used fresh outputs. Neither exercised an actual BeamNG process. The launcher and world server in both packages still need Python.
+
+The optimized standalone log monitor reduced process peak RSS from 68,072 to 32,784 KiB on a 22.7 MB synthetic log. A separate Linux test for 100 roads generated identical ordered signs and used 23 versus 158 ms of CPU, with 0.6 MiB more peak memory. The 44 worker profile defaults stayed unchanged. The unoptimized session sweep passed all 50 targeted tests, including two drive simulations with crashes. In an isolated optimized check, 5,000 folders took 0.95 versus 2.73 ms per sweep, while 32 took 9.16 versus 4.47 µs. Live driving remains untested.
+
+The Linux combination through #1854, including the picker environment key classification from #1847, matched all 562 recorded calls or batches. Across 47 suites, 976 tests passed and one optional pyosmium test was skipped. The environment inventory suite passed on rerun after the key classification fix.
+
+For #1860, 300 groups of 4,096 features grew resident memory by a median 72,556 KiB on dev and 52 KiB with the temporary slice fix across five alternating pairs. Process CPU fell from 548 to 502 ms and elapsed time rose from 735 to 767 ms. A 64 MiB file comparison in #1865 reduced peak RSS from 85,308 to 20,276 KiB. For #1866, 40 repeat terrain publications fell from 469 to 27 ms, with identical file digests. Five initial publications rose from 163 to 200 ms in the same benchmark under load and a second fresh test showed a small improvement. The effect on first generation remains uncertain.
 
 The local Cargo index marked the existing locked serde 1.0.229 release as yanked during a standalone build check. The locked builds pass. Check the upstream reason, review a supported version and revalidate the dependency graph before release.
 
