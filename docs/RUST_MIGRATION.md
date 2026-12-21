@@ -43,7 +43,7 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839, #1844–1882 and #1884–1922 | 267,972 | 234,756 | 3,282 | 52.958% |
 | Local combination through #1839, #1844–1882 and #1884–1928 | 271,404 | 234,238 | 3,282 | 53.329% |
 | Local combination through #1839, #1844–1882 and #1884–1938 | 276,291 | 233,524 | 3,282 | 53.848% |
-| Local combination through #1839, #1844–1882 and #1884–1947 | 279,246 | 232,982 | 3,282 | 54.169% |
+| Local combination through #1839, #1844–1882 and #1884–1947 | 280,216 | 232,982 | 3,282 | 54.255% |
 
 The combination through #1947 removes 10,341 lines of production Python and adds 3,039, a net reduction of 7,302 or 3.039% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
