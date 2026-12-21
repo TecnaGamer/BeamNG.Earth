@@ -283,6 +283,33 @@ def lua_function(text, name):
     return "\n".join(m.group(0) for m in ms)
 
 
+class WorldRequestTest(unittest.TestCase):
+    def test_request_arguments_and_scheduling(self):
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.lease = object()
+        events = []
+        c.spawn = lambda value: events.append(("spawn", value))
+        c.addon_install = lambda *args: ("install", args)
+        c.commit_anchor = lambda aid: events.append(("commit", aid))
+        c.plants_query = lambda m: ("plants", m)
+        c.dispatch({"type": "addon_install", "id": "trees", "consent": 1, "mp": True})
+        c.dispatch({"type": "commit_anchor", "anchorId": "here"})
+        msg = {"type": "plants"}
+        c.dispatch(msg)
+        self.assertEqual(events, [("spawn", ("install", ("trees", False, True))),
+                                  ("commit", "here"), ("spawn", ("plants", msg))])
+        self.assertIs(events[-1][1][1], msg)
+
+    def test_unknown_and_closed_requests_do_nothing(self):
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.lease = object()
+        c.spawn = c.on_cache = lambda *args: self.fail("unexpected request")
+        for name in ("on_cache", "spawn", "unknown", None, []):
+            c.dispatch({"type": name})
+        c.closing = True
+        c.dispatch({"type": "cache"})
+
+
 class AgreementTableTest(unittest.TestCase):
     def test_mod_sends_match_table(self):
         sends = mod_sends()
