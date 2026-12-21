@@ -235,6 +235,21 @@ class SkewTest(unittest.TestCase):
         self.assertLess(roads.level_ranges(a, 0)[0][0], 0.49 - 0.01)
         self.assertEqual(roads.level_ranges(b, 0), roads.level_ranges(a, 0))
 
+    def test_the_owner_copy_decides_the_skew_not_the_copy_s_window(self):
+        """A copy's own cell may hold another road near the bridge, but its deck ranges are those its owner copy (the
+        cell of the road's first point) finds; every copy reads the owner's answer."""
+        line = [(-200.0, 0.0), (200.0, 0.0)]
+        owner = features([line, [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"], ids=["m", "t"],
+                         flags=[(0, "is_bridge", 0.49, 0.51)])
+        copy = features([line, [(20.0, -25.0), (20.0, 25.0)]], ["motorway", "residential"], ids=["m", "x"],
+                        flags=[(0, "is_bridge", 0.49, 0.51)])
+        home = str(roads._home_cells(owner)[0])
+        owner.__dict__.update(_bnge_cell=(home, "roads", "t"), _bnge_neighbours=lambda: [])
+        copy.__dict__.update(_bnge_cell=("other/cell", "roads", "t"), _bnge_neighbours=lambda: [owner])
+        self.assertEqual(roads.level_ranges(copy, 0), roads.level_ranges(owner, 0))
+        r = roads.level_ranges(owner, 0)[0]
+        self.assertLess((r[1] - 0.5) * 400.0, 24.0, "the owner's deck does not grow over the copy's other road")
+
     def test_no_bridge_grows_over_a_road_joined_at_its_end(self):
         """The roads joined at a bridge's end node are not roads crossing under it (earthfast levelrules END_EPS_M)."""
         import random
