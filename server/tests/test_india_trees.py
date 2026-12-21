@@ -125,7 +125,7 @@ class RulesTest(unittest.TestCase):
         import os
         from unittest import mock
         self.assertTrue(it.ON)
-        keys = {}
+        keys, plans = {}, {}
         for v in (None, "on", "1", "off", "0"):
             env = {k: x for k, x in os.environ.items() if k != "BNE_IN_TREES"}
             if v is not None:
@@ -133,11 +133,15 @@ class RulesTest(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True):
                 revisit._switches.clear()
                 keys[v] = revisit.switches_key()
+                plans[v] = revisit.plans_switches_key()
         revisit._switches.clear()
         self.assertEqual(keys[None], keys["on"])
         self.assertEqual(keys[None], keys["1"])
         self.assertNotEqual(keys[None], keys["off"])
         self.assertEqual(keys["off"], keys["0"])
+        # plan-neutral (vegetation only): the road plans' and facts' key never moves, the vegetation cells' (switches_key) does
+        self.assertIn("BNE_IN_TREES", revisit.PLAN_NEUTRAL)
+        self.assertEqual(len(set(plans.values())), 1)
 
     def test_box(self):
         self.assertTrue(it.in_box(27.9, 79.9))
