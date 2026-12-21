@@ -68,9 +68,9 @@ def indian_feature(feats, i):
     lat0, lon0, lat1, lon1 = BOX
     if not ((ll[:, 0] >= lon0) & (ll[:, 0] <= lon1) & (ll[:, 1] >= lat0) & (ll[:, 1] <= lat1)).all():
         return False
-    idx = countrybounds.bundled()
-    return all(idx.at(float(lat), float(lon)) == "IN"
-               for lon, lat in np.vstack([ll, (ll[:-1] + ll[1:]) / 2]))
+    pts = np.vstack([ll, (ll[:-1] + ll[1:]) / 2])       # (vertices and segment midpoints)
+    codes = countrybounds.bundled().codes_at([(float(lat), float(lon)) for lon, lat in pts])   # (one batched call)
+    return all(c == "IN" for c in codes)
 
 
 def _unmapped_width(feats, i, sp):
