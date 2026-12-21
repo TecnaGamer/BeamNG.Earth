@@ -337,6 +337,21 @@ class MemoryNoticeTest(unittest.TestCase):
             shown = launcher.memory_notice(notice)
         return shown, out
 
+    def test_notice_wraps_plain_and_complex_text_like_the_console(self):
+        import textwrap
+        for text in ("one two three " * 16 + "four", "low-memory computer " * 10, "word\tword", "地图" * 60):
+            with self.subTest(text=text):
+                shown, out = self.lines(("Title", text))
+                self.assertTrue(shown)
+                self.assertEqual(out[3:-1], ["  " + line for line in textwrap.wrap(text, 76)])
+
+    def test_unavailable_memory_info_does_not_prevent_startup(self):
+        with mock.patch.object(launcher, "_memory_warning", side_effect=OSError("unavailable")):
+            self.assertEqual(self.lines(), (False, []))
+        with mock.patch.object(launcher, "_memory_warning", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.lines()
+
     def test_emergency(self):
         shown, out = self.lines(gb=4.1)
         self.assertTrue(shown)

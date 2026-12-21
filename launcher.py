@@ -121,56 +121,44 @@ def title(text):
 DISCORD = "https://discord.gg/tgf"
 
 
+def _notice_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher startup notices")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_NOTICE_ABI", None) != 1:
+        raise RuntimeError("launcher notices need LAUNCH_NOTICE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def support_notice(multiplayer=False):
-    """Where to get help (the BeamMP team, 2026-10-27: players kept asking them about BeamNG.Earth): the Discord once at
-    every start; once BeamMP is up, what it means for multiplayer (said once each: the user, 2026-10-27)."""
-    if not multiplayer:
-        say(t("launcher.support.line1"))
-        say(t("launcher.support.line2", url=DISCORD))
-        return
-    _out("")
-    _out("  " + "=" * 78)
-    _out("  BeamNG.Earth is not like a normal BeamNG mod: it needs this app running")
-    _out("  next to the game. If something is not working in multiplayer, it is almost")
-    _out("  certainly a BeamNG.Earth problem, not a BeamMP one: ask on the TGForever")
-    _out("  Discord above, and do NOT contact the BeamMP team or open BeamMP support")
-    _out("  tickets about it.")
-    _out("  BeamNG.Earth servers are in the \"BeamNG.Earth\" tab of BeamMP's server browser.")
-    _out("  " + "=" * 78)
+    """Show the regular help links at startup and the BeamMP guidance when multiplayer starts."""
+    return _notice_kernel().launch_support(
+        multiplayer, lambda: t("launcher.support.line1"), lambda: t("launcher.support.line2", url=DISCORD), say, _out)
+
+
+def _wrap_notice(text, width):
+    import textwrap
+    return textwrap.wrap(text, width)
+
+
+def _memory_warning():
+    import budget
+    return budget.memory_notice()
 
 
 def memory_notice(notice=None):
-    """A computer with too little memory for the game (8 GB, 4 GB: server/budget.py's lean tiers, memory_notice): said
-    at every start, set apart, before anything else happens. It never stops the start. True when shown."""
-    import textwrap
-    if notice is None:
-        try:
-            sys.path.insert(0, os.path.join(ROOT, "server"))
-            import budget
-            notice = budget.memory_notice()
-        except Exception:           # (never in the way of a start)
-            return False
-    if not notice:
-        return False
-    head, text = notice
-    _out("")
-    _out("  " + "=" * 78)
-    _out(f"  {head}:")
-    for line in textwrap.wrap(text, 76):
-        _out(f"  {line}")
-    _out("  " + "=" * 78)
-    return True
+    """Show a low-memory warning when available and return whether it was shown."""
+    return _notice_kernel().launch_memory_notice(notice, _memory_warning, _wrap_notice, _out)
 
 
 def problem(msg, hint=None):
-    """Something that stops the start: set apart, with what to do about it."""
-    import textwrap
-    _out("")
-    _out("  " + t("launcher.problem.prefix", message="\n           ".join(textwrap.wrap(msg, 78))))
-    if hint:
-        for line in textwrap.wrap(hint, 78):
-            _out(f"           {line}")
-    _out("")
+    """Describe a problem that prevents startup, with an optional hint."""
+    return _notice_kernel().launch_problem(
+        msg, hint, lambda message: t("launcher.problem.prefix", message=message), _wrap_notice, _out)
 
 
 # where the launcher keeps its files and remembered choices (app.json: cacheDir, gameDir), shared with the server's
