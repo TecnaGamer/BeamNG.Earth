@@ -226,7 +226,7 @@ def recut(spec, old_ring):
         return
     st = dict(st)
     st["shared_edges"] = remap_edges(spec.ring, old_ring, st.get("shared_edges"))
-    for key in ("front", "yard"):
+    for key in ("front", "yard", "trees"):
         st.pop(key, None)
     st["mumty"], st["tank"] = roof_spots(spec.ring, spec.seed, st["floors"], REGIONS[st["profile"]], (st["mumty"], st["tank"]))
     spec.in_house = st
@@ -625,7 +625,8 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, g
 def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=None, ground=None, gap=None):
     """The yard's small trees (rows in the anchor frame): each at least 1.5 m from every building and off the road,
     on the terrain's own height. gap (the front wall to the road's edge): none stands nearer than TREE_ROAD_M to the
-    road's edge, where a compound wall (indiascenery) and a footway before it may come."""
+    road's edge, where a compound wall (indiascenery) and a footway before it may come; the rows are kept in the
+    house's "trees" too, so that wall can take back those a wide footway leaves on its street side."""
     import buildings as b
     h = lambda key: b._hash01(spec.seed, "in-house-v1", key)
     rows = []
@@ -652,4 +653,6 @@ def add_yard(spec, a, d, out, length, door_s, depth, base, obstacles=None, own=N
         rows.append(["deciduous", round(float(q[0]), 2), round(float(q[1]), 2), round(z, 2),
                      round(h(("tree r", k)) * 360., 1), 1.0, round(2.2 + 2.0 * h(("tree h", k)), 1),
                      round(h(("tree v", k)), 3)])
+    if rows:
+        spec.in_house["trees"] = tuple(rows)
     return rows

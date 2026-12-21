@@ -530,6 +530,8 @@ class FamilyTest(unittest.TestCase):
         for gap in (6., 6.5, 7., 9., 12., 20.):
             for seed in range(25):
                 spec, rows, _ = self.street(gap, seed=f"t{seed}")
+                trees = tuple(r for r in rows if r[0] == "deciduous")
+                self.assertEqual(spec.in_house.get("trees", ()), trees)     # (kept for indiascenery's wall to take back)
                 for r in rows:
                     if r[0] == "deciduous":
                         seen += 1
@@ -566,6 +568,29 @@ class FamilyTest(unittest.TestCase):
             self.assertGreaterEqual(float(lawn[:, 1].min()), inner - 1e-6, gap)
             path = P[0][np.abs(P[0][:, 2] - .05) < 1e-6]
             self.assertGreaterEqual(float(path[:, 1].min()), inner - 1e-6, gap)
+
+    @unittest.skipUnless(importlib.util.find_spec("indiascenery"), "India scenery (PR #1803) is not merged yet")
+    def test_a_wall_behind_a_wide_footway_takes_back_the_trees_on_its_street_side(self):
+        import fences
+        import indiascenery
+        taken = 0
+        for seed in range(25):
+            spec, rows, pts = self.street(9., seed=f"t{seed}")
+            streets = [("street", roads.Spec(7., "paved", True, "residential"), np.column_stack((pts, np.zeros(len(pts)))), 7.78)]
+            walk = {"pts": np.array([[-40., -7.5, 0.], [40., -7.5, 0.]]), "side": 1, "caps": (True, True), "ramps": [], "w": 3.}
+            ring = b.drawn_ring(spec)
+            with patch("furniture._h01", return_value=.3):
+                walls = fences.indian_rows(geodesy.EnuFrame(*DELHI), [(spec, ring)], [ring], [walk], streets, [], [], [],
+                                           lambda x, y: np.zeros(len(x)))
+            self.assertTrue(walls)
+            line = min(r[2] for r in walls)
+            self.assertGreater(line, -9. + indiascenery.FRONT_SETBACK_M + 1., "behind the footway")
+            out = spec.in_house.get("trees_out", ())
+            for r in rows:
+                if r[0] == "deciduous":
+                    self.assertEqual(r in out, r[2] < line + 1.25, (seed, r))
+            taken += len(out)
+        self.assertGreater(taken, 0)
 
 
 class CutRingTest(unittest.TestCase):
