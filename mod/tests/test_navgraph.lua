@@ -753,8 +753,12 @@ do
       if fn(g, x, y) then hid = hid + 1 end
     end
     T.check(same and hid > 100, 'signalSuppress: the same answers as the string grid (' .. hid .. ' hidden of 20,000)')
-    T.check(type(groups) == 'table' and groups.signal and groups.signal_left and next(groups, next(groups, next(groups))) == nil
-      and not groups.deciduous, 'signalSuppress: its groups are signal and signal_left only')
+    local only, count = true, 0
+    for g in pairs(type(groups) == 'table' and groups or {}) do
+      count = count + 1
+      if g ~= 'signal' and g ~= 'signal_left' and g ~= 'au_signal' and g ~= 'au_signal_mast' then only = false end
+    end
+    T.check(only and count == 4, "signalSuppress: its groups are the signal heads only (Australia's two too)")
     collectgarbage('collect')
     collectgarbage('stop')
     local kb = collectgarbage('count')
