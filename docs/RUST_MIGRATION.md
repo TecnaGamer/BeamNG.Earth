@@ -35,8 +35,9 @@ The `--lines` report compares physical lines in the indexed Rust source trees, r
 | Local combination through #1839 plus #1844 | 238,795 | 239,109 | 3,282 | 49.626% |
 | Local combination through #1839 and #1844–1854 | 242,132 | 238,662 | 3,282 | 50.019% |
 | Local combination through #1839 and #1844–1867 | 245,878 | 238,256 | 3,282 | 50.445% |
+| Local combination through #1839 and #1844–1882 | 251,275 | 237,384 | 3,282 | 51.078% |
 
-The combination through #1867 removes 3,044 lines of production Python and adds 1,016, a net reduction of 2,028 or 0.844% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
+The combination through #1882 removes 4,288 lines of production Python and adds 1,388, a net reduction of 2,900 or 1.207% of the starting Python lines. It still has 368 top-level server Python modules and 16 root Python candidates. Adding Rust tests or expanding bindings can raise the Rust share even when the same Python code still runs. The release goal depends on the exit checks below.
 
 ## What may stay outside Rust
 
@@ -181,6 +182,21 @@ The combined processes used more peak memory in these cases. Investigate load co
 | [#1865](https://github.com/TecnaGamer/BeamNG.Earth/pull/1865) | Compare installed files without whole-file reads | Installation, rollback and Windows filesystem tests |
 | [#1866](https://github.com/TecnaGamer/BeamNG.Earth/pull/1866) | Write terrain chunks from snapshots and coordinate pruning | Thread launch, metadata and validation |
 | [#1867](https://github.com/TecnaGamer/BeamNG.Earth/pull/1867) | Assemble GPS replies from decoded positions | JSON objects and geometry and instruction callbacks |
+| [#1868](https://github.com/TecnaGamer/BeamNG.Earth/pull/1868) | Read the game log and classify status messages | Thread waits, actual game logs and UI |
+| [#1869](https://github.com/TecnaGamer/BeamNG.Earth/pull/1869) | Find and choose native, Windows and Proton user directories | Filesystem adapters, prompts and installation |
+| [#1870](https://github.com/TecnaGamer/BeamNG.Earth/pull/1870) | Snapshot and restore road layers | Column descriptors, writer queue and files |
+| [#1871](https://github.com/TecnaGamer/BeamNG.Earth/pull/1871) | Choose scheduler limits and coalesce road warm-up requests | Worker callbacks, JSON parsing and CellKey objects |
+| [#1872](https://github.com/TecnaGamer/BeamNG.Earth/pull/1872) | Evaluate feature switches and settings dependencies | Schema metadata, JSON and early startup adapter |
+| [#1873](https://github.com/TecnaGamer/BeamNG.Earth/pull/1873) | Schedule preload work and cancel superseded plans | Event loop, executor and callbacks |
+| [#1874](https://github.com/TecnaGamer/BeamNG.Earth/pull/1874) | Select Linux graphics drivers and environment settings | Physical GPU and driver validation |
+| [#1875](https://github.com/TecnaGamer/BeamNG.Earth/pull/1875) | Compute map coverage and feature ownership | NumPy inputs, CellKey objects and error reporting |
+| [#1876](https://github.com/TecnaGamer/BeamNG.Earth/pull/1876) | Reuse road layouts and measure their memory footprint | Python container ownership and build callbacks |
+| [#1877](https://github.com/TecnaGamer/BeamNG.Earth/pull/1877) | Apply restart limits and ground overrides | Supervisor, settings and OS process control |
+| [#1878](https://github.com/TecnaGamer/BeamNG.Earth/pull/1878) | Share 64 server options and validation rules | Argument parser, help rendering and startup |
+| [#1879](https://github.com/TecnaGamer/BeamNG.Earth/pull/1879) | Handle profiler subscriptions, expiry, backpressure and publication | Collectors, task wrappers and event loop |
+| [#1880](https://github.com/TecnaGamer/BeamNG.Earth/pull/1880) | Resolve initial destinations and defer unused file reads | Game-file corpus and Windows validation |
+| [#1881](https://github.com/TecnaGamer/BeamNG.Earth/pull/1881) | Admit, prioritize and retry late road work | Threading, notifications and service calls |
+| [#1882](https://github.com/TecnaGamer/BeamNG.Earth/pull/1882) | Find Steam, Game Mode and sandboxed runtime paths on Linux | Launch and Steam runtime validation |
 
 The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
 
@@ -216,6 +232,16 @@ The optimized standalone log monitor reduced process peak RSS from 68,072 to 32,
 The Linux combination through #1854, including the picker environment key classification from #1847, matched all 562 recorded calls or batches. Across 47 suites, 976 tests passed and one optional pyosmium test was skipped. The environment inventory suite passed on rerun after the key classification fix.
 
 For #1860, 300 groups of 4,096 features grew resident memory by a median 72,556 KiB on dev and 52 KiB with the temporary slice fix across five alternating pairs. Process CPU fell from 548 to 502 ms and elapsed time rose from 735 to 767 ms. A 64 MiB file comparison in #1865 reduced peak RSS from 85,308 to 20,276 KiB. For #1866, 40 repeat terrain publications fell from 469 to 27 ms, with identical file digests. Five initial publications rose from 163 to 200 ms in the same benchmark under load and a second fresh test showed a small improvement. The effect on first generation remains uncertain.
+
+The optimized Linux combination through #1867 matched 1,109 recorded calls or batches across 40 adapters. Across 58 suites, 1,244 tests passed and one was skipped after two reruns. The original run found five keys missing from the translation scanner after moving the crash messages to Rust. The #1855 checker fix passed all 14 locale tests. A pool test took 1.10 seconds against a 0.95 second threshold during concurrent builds. All 93 pool tests passed in isolation with the original thresholds. The combined debug build passed 809 kernel and 17 transport tests with one ignored kernel test.
+
+A separate Linux harness joined the transport from #1817, incoming queue from #1861 and subscription policy from #1879. It answered all 24 probe requests, sent no reply for the 12 unsubscribe messages and drained all 12 connections over three start and shutdown cycles. The harness supplied the JSON glue and linked no Python runtime. It did not generate a world. The packaged server still handles dispatch and collection through Python.
+
+Synthetic road cache results varied by operation. Four snapshots of 16 × 4 MiB arrays in #1870 reduced process CPU from 252 to 145 ms and peak RSS from 231,824 to 167,668 KiB. Restore timings were mixed. For #1875, 2,000 scalar queries fell from 38 to 4.5 ms CPU, while four batches of 100,000 boxes rose from 48.6 to 54.1 ms. Across coverage and ownership together peak RSS fell from 49,916 to 41,288 KiB. The #1878 option parser used about 0.13 ms more CPU at setup.
+
+The combined debug build through #1882 matched 1,733 recorded calls or batches across 55 adapters. In 29 suites it passed 1,034 tests. The 12 skipped dirt-road tests ran separately with the experimental roughness and banking values (BNE_DIRT_BUMP=1 and BNE_DIRT_BANK=0.015). All 113 grading tests passed in that run. The two configurations and the earlier 58-suite run have overlapping coverage.
+
+When applying these branches together, keep each registration in the kernel and host modules exactly once. The dispatch table in #1831 already handles report_context and report_saved beside the #1879 profiler request. Use #1822 for padded vertex selection and #1875 for box coverage and ownership. Keep the #1847 environment classification and the #1855 translation checker changes. Include #1834 before testing grading in debug builds. Each combination needs its own rebuild, source inventory and integration tests.
 
 The local Cargo index marked the existing locked serde 1.0.229 release as yanked during a standalone build check. The locked builds pass. Check the upstream reason, review a supported version and revalidate the dependency graph before release.
 
