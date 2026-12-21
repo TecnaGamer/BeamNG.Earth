@@ -262,6 +262,38 @@ class HandOver(unittest.TestCase):
         self.assertEqual(dropped, [1])
 
 
+class ConsoleRoutes(unittest.TestCase):
+    def test_relaunch_in_desktop_terminal_once(self):
+        env = {"XDG_CURRENT_DESKTOP": "GNOME", "WAYLAND_DISPLAY": "seat", "APPIMAGE": "/image path",
+               "TERMINAL": "myterm"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["app", "one arg"]), \
+                mock.patch.object(launcher, "clean_env", return_value={"LANG": "C"}), \
+                mock.patch.object(launcher.shutil, "which", side_effect=lambda exe: "/bin/" + exe), \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=[OSError("closed"), object()]) as spawn:
+            self.assertTrue(launcher.open_terminal())
+            self.assertEqual([call.args[0] for call in spawn.call_args_list],
+                             [["/bin/myterm", "-e", "/image path", "one arg"],
+                              ["/bin/kgx", "--", "/image path", "one arg"]])
+            self.assertEqual(spawn.call_args.kwargs["env"], {"LANG": "C", "BNGEARTH_TERMINAL": "1"})
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            os.environ["BNGEARTH_TERMINAL"] = "1"
+            self.assertTrue(launcher.own_window())
+            self.assertFalse(launcher.open_terminal())
+            self.assertEqual(spawn.call_count, 2)
+
+    def test_closed_log_still_forwards_and_console_can_be_attached(self):
+        import io
+        with TemporaryDirectory() as dd, mock.patch.object(sys, "stdout", None), \
+                mock.patch.object(sys, "stderr", None):
+            self.assertIsNotNone(launcher.tee_log(dd, windows=True))
+            self.assertEqual(sys.stdout.write("a🚦"), 2)
+            sys.stdout._log.close()
+            sys.stdout._stream = io.StringIO()
+            self.assertEqual(sys.stdout.write("later"), 5)
+            self.assertEqual(sys.stdout.getvalue(), "later")
+            sys.stdout.flush()
+
+
 class TeeLog(unittest.TestCase):
     def test_windows_output_also_in_the_log_appended_and_trimmed(self):
         import io

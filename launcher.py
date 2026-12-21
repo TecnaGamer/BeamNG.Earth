@@ -2722,57 +2722,29 @@ TERMINALS = [("konsole", ["-e"]), ("kgx", ["--"]), ("gnome-terminal", ["--"]), (
              ("wezterm", ["start", "--"]), ("x-terminal-emulator", ["-e"]), ("xterm", ["-e"])]
 
 
+def _console_kernel():
+    # The Windows log opens before server startup. Keep NumPy out of this path.
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher console")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_CONSOLE_ABI", None) != 1:
+        raise RuntimeError("launcher console needs LAUNCH_CONSOLE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def open_terminal():
-    """Linux, started without a terminal (a file manager): run this again in a terminal window. True when one
-    opened (this process then ends)."""
-    if os.environ.get("BNGEARTH_TERMINAL") or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        return False
-    me = [os.environ["APPIMAGE"]] if os.environ.get("APPIMAGE") else \
-        [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
-    desk = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
-    order = sorted(TERMINALS, key=lambda t: 0 if (("KDE" in desk and t[0] == "konsole") or
-                                                  ("GNOME" in desk and t[0] in ("kgx", "gnome-terminal"))) else 1)
-    term = os.environ.get("TERMINAL")
-    if term and shutil.which(term):
-        order.insert(0, (term, ["-e"]))
-    env = clean_env()
-    env["BNGEARTH_TERMINAL"] = "1"
-    for name, flag in order:
-        exe = shutil.which(name)
-        if not exe:
-            continue
-        try:
-            subprocess.Popen([exe] + flag + me + sys.argv[1:], env=env, start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-        except OSError:
-            continue
-    return False
+    """Try the player's terminal and desktop defaults, relaunching at most once."""
+    return _console_kernel().launch_console_open(
+        os.environ, sys.executable, None if FROZEN else os.path.abspath(__file__), sys.argv[1:], TERMINALS,
+        shutil.which, clean_env, lambda argv, env: subprocess.Popen(
+            argv, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
 
 LOG_KEEP_BYTES = 512 * 1024     # launcher.log: the last starts kept (a start appends; trimmed at the next start)
-
-
-class _Tee:
-    """sys.stdout / stderr written to the console and to the log file too (attributes otherwise the console's)."""
-
-    def __init__(self, stream, log):
-        self._stream, self._log = stream, log
-
-    def write(self, text):
-        try:
-            self._log.write(text)
-            self._log.flush()
-        except (OSError, ValueError):
-            pass
-        return self._stream.write(text) if self._stream is not None else len(text)
-
-    def flush(self):
-        if self._stream is not None:
-            self._stream.flush()
-
-    def __getattr__(self, name):
-        return getattr(self._stream, name)
 
 
 def tee_log(dd=None, windows=None):
@@ -2785,21 +2757,14 @@ def tee_log(dd=None, windows=None):
     try:
         path = os.path.join(dd or data_dir(), "logs", "launcher.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        try:
-            if os.path.getsize(path) > LOG_KEEP_BYTES:
-                with open(path, "rb") as f:
-                    f.seek(-LOG_KEEP_BYTES // 2, os.SEEK_END)
-                    tail = f.read()
-                with open(path, "wb") as f:
-                    f.write(tail)
-        except OSError:
-            pass
+        console = _console_kernel()
+        console.launch_console_trim(path, LOG_KEEP_BYTES)
         log = open(path, "a", encoding="utf-8", errors="replace")
         import datetime
         log.write(f"\n===== {datetime.datetime.now().isoformat(timespec='seconds')} {sys.executable} "
                   f"{' '.join(sys.argv[1:])}\n")
         log.flush()
-        sys.stdout, sys.stderr = _Tee(sys.stdout, log), _Tee(sys.stderr, log)
+        sys.stdout, sys.stderr = console.LauncherTee(sys.stdout, log), console.LauncherTee(sys.stderr, log)
         return path
     except Exception:           # never a reason not to start
         return None
@@ -2814,7 +2779,7 @@ def windows_console():
             k32.FreeConsole()
             if k32.AllocConsole():
                 con = open("CONOUT$", "w", buffering=1, encoding="utf-8", errors="replace")
-                if isinstance(sys.stdout, _Tee):        # (tee_log: the log goes on)
+                if isinstance(sys.stdout, _console_kernel().LauncherTee):        # (tee_log: the log goes on)
                     sys.stdout._stream = sys.stderr._stream = con
                 else:
                     sys.stdout = sys.stderr = con
@@ -2826,16 +2791,11 @@ def windows_console():
 
 def own_window():
     """Whether this console window closes with us (opened for us): then wait before closing on an error."""
-    if os.environ.get("BNGEARTH_TERMINAL"):
-        return True
-    if IS_WIN:
-        try:
-            import ctypes
-            arr = (ctypes.c_uint * 8)()
-            return ctypes.windll.kernel32.GetConsoleProcessList(arr, 8) <= 2
-        except (OSError, AttributeError):
-            return False
-    return False
+    def process_count():
+        import ctypes
+        return ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 8)(), 8)
+
+    return _console_kernel().launch_console_owned(bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, process_count)
 
 
 def pause(msg):
