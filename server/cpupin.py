@@ -19,11 +19,11 @@ Windows: its process affinity mask, no CPU Sets on it); anything else, an unclea
 one class as it always was. The plan is made once, from the CPU set the process started on.
 """
 import json
-import math
 import os
 import re
 import sys
 from collections import namedtuple
+from functools import cache
 
 EXE = "BeamNG.drive.x64"
 WIN = sys.platform == "win32"
@@ -114,6 +114,19 @@ def _siblings(usable=None):
 FEW_CORES = 4               # a machine of this many physical cores or fewer (a Steam Deck): native_threads' rule
 
 
+@cache
+def _policy():
+    # start_split must run before NumPy, planning imports and thread pools.
+    message = "CPU placement needs CPU_SPLIT_ABI 1: rebuild with python3 tools/build_native.py"
+    try:
+        import earthfast
+    except ImportError as e:
+        raise RuntimeError(message) from e
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "CPU_SPLIT_ABI", None) != 1:
+        raise RuntimeError(message)
+    return earthfast.CpuSplit
+
+
 def native_threads(server_cpus, cores=None):
     """The cap on the native kernels' threads per call (earthfast par.rs, BNGE_NATIVE_THREADS) for the server's CPU set,
     or None for no cap of its own (the kernels stop at the process's CPU set and at 8 anyway). On a machine of FEW_CORES
@@ -122,13 +135,7 @@ def native_threads(server_cpus, cores=None):
     if not server_cpus:
         return None
     try:
-        if cores is not None:       # (start_split: the cores of its one start snapshot, no second read)
-            if len(cores) > FEW_CORES:
-                return None
-            return max(1, sum(1 for _, cpus in cores if set(cpus) & set(server_cpus)))
-        if len(_siblings()) > FEW_CORES:
-            return None
-        return max(1, len(_siblings(sorted(server_cpus))))
+        return _policy().native_threads(server_cpus, cores, _siblings, FEW_CORES)
     except (OSError, ValueError):
         return None
 
@@ -143,24 +150,14 @@ def _want(environ=None):
 
 def _k(cores, share, want):
     """The server's share in cores: share of them, at least one, at most half (want > 0: the player's count)."""
-    k = max(1, min(len(cores) // 2, int(round(len(cores) * share))))
-    if want > 0:
-        k = max(1, min(len(cores) // 2, want))
-    return k
+    return _policy().target(len(cores), share, want)
 
 
 def _by_position(cores, k):
     """(server, game): the last cores (with their siblings) until they hold k cores of the widest core's CPUs, never
     more than half of the cores. The split of one class of cores as it always was, byte for byte (frozen: tq256's
     OneClassSameSplitTest replays the old code). Pure."""
-    need = k * max(len(cpus) for _, cpus in cores)
-    n = have = 0
-    while n < len(cores) // 2 and have < need:
-        n += 1
-        have += len(cores[-n][1])
-    server = {c for _, cpus in cores[-n:] for c in cpus}
-    game = {c for _, cpus in cores[:-n] for c in cpus}
-    return server, game
+    return _policy().by_position(cores, k)
 
 
 def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
@@ -186,65 +183,7 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
     count k gives the server at most k physical cores; auto without a count gives the server a fast core whenever there
     are more than GAME_MIN_FAST, and every slow core that fits under half of the CPUs (the user, 2026-12-02: "all
     E-cores + at least one P-core"; so not at most half of the physical cores: a 13600K's server holds 9 of 14)."""
-    if len(cores) < 4:
-        return None, None, "too few cores"
-    k = _k(cores, share, want)
-    top = max(caps) if caps else 0
-    if caps and len(caps) == len(cores) and top > 0:
-        caps = [c / top for c in caps]          # (the fastest present is the fast class: a test's or an offline core's)
-    if not caps or len(caps) != len(cores) or all(c >= 1.0 for c in caps):
-        s, g = _by_position(cores, k)
-        return s, g, "one class"
-    explicit = want > 0
-    width = [len(cpus) for _, cpus in cores]
-    fast = [i for i, c in enumerate(caps) if c >= 1.0]
-    slow = [i for i, c in enumerate(caps) if c < 1.0]
-    half = sum(width) // 2
-    floor = 1 if explicit else min(GAME_MIN_FAST, len(fast))
-    spare = len(fast) - floor                   # fast cores the server may take
-    how = mode
-    if mode == "performance" and spare <= 0:
-        mode, how = "auto", f"performance: no fast core to spare of {len(fast)}, auto"
-    if mode == "performance":
-        order = fast[::-1]
-    elif mode == "efficiency":
-        order = slow[::-1] + fast[::-1]
-    else:
-        mode = "auto"
-        order = fast[-1:] + slow[::-1] + fast[-2::-1]
-    take, used, worths, nfast = [], 0, [], 0
-    for i in order:
-        is_fast = caps[i] >= 1.0
-        if explicit:
-            if len(take) >= k:
-                break
-        elif mode == "efficiency" and used >= k * max(width):
-            break
-        elif mode == "performance" and len(take) >= k:
-            break
-        elif mode == "auto" and is_fast and nfast and math.fsum(worths) + WORTH_EPS >= k:
-            continue                            # (fast cores past the first only while the worth is short of k)
-        if used + width[i] > half or (is_fast and nfast >= spare):
-            continue
-        take.append(i)
-        used += width[i]
-        worths.append(min(1.0, caps[i]))
-        nfast += is_fast
-    if not take:
-        return None, None, f"{how}: no core fits"
-    idx = set(take)
-    server = {c for i, (_, cpus) in enumerate(cores) if i in idx for c in cpus}
-    game = {c for i, (_, cpus) in enumerate(cores) if i not in idx for c in cpus}
-    how += f": {len(take) - nfast} slow + {nfast} fast cores"
-    left = len(fast) - nfast
-    if explicit:
-        how += f" (BNGE_SERVER_CORES={want}"
-        if left < GAME_MIN_FAST:
-            how += f" leaves the game {left} fast core{'s' if left != 1 else ''}; the default keeps {GAME_MIN_FAST}"
-        how += ")"
-    elif not nfast and len(fast) <= GAME_MIN_FAST:
-        how += f" (only {len(fast)} fast cores: the game keeps them)"
-    return server, game, how
+    return _policy().plan(cores, caps, share, want, mode, GAME_MIN_FAST, WORTH_EPS, False)
 
 
 INFO = {}                   # the last split's detection and choice (describe(); the server's startup line)
@@ -278,14 +217,9 @@ def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None, detect
     if len(cores) >= 4:
         caps, source = (None, why) if not classes else detected if detected is not None else core_capacities(cores, read)
     mode = core_class()
-    server, game, how = plan_split(cores, caps, share, _want(), mode)
-    fast = None
-    if caps and len(caps) == len(cores) and how not in ("one class", "too few cores"):
-        top = max(caps)         # (plan_split's normalisation: the fastest present is the fast class)
-        fast = frozenset(c for (_, cpus), cap in zip(cores, caps) if cap >= top for c in cpus) or None
-    info = dict(source=source, mode=mode, how=how, cores=len(cores),
-                fast=sum(1 for c in caps if c >= max(caps)) if caps and fast else len(cores),
-                slow=sum(1 for c in caps if c < max(caps)) if caps and fast else 0)
+    server, game, how, fast, nfast, nslow = _policy().plan(
+        cores, caps, share, _want(), mode, GAME_MIN_FAST, WORTH_EPS, True)
+    info = dict(source=source, mode=mode, how=how, cores=len(cores), fast=nfast, slow=nslow)
     return Plan(server, game, fast, info, cores)
 
 
@@ -1052,11 +986,7 @@ def _groups_of(cpus):
     (_START["cores"], the one its split was planned over; round 5, Codex r259d P3: a regroup reads the topology again
     and can see it otherwise, five two-thread P-cores counted as ten), a fresh one only when there is none or it does
     not hold every CPU of cpus."""
-    cpus = set(cpus)
-    saved = _START.get("cores")
-    if saved and cpus <= {c for _, cs in saved for c in cs}:
-        return [[c for c in cs if c in cpus] for _, cs in saved if cpus & set(cs)]
-    return [cs for _, cs in _siblings(sorted(cpus))]
+    return _policy().groups(cpus, _START.get("cores"), _siblings)
 
 
 def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
@@ -1066,13 +996,7 @@ def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
     hyperthread siblings) alone; None when there is no split or too few cores to leave the game."""
     if not server_cpus or not game_cpus:
         return None
-    cores = _groups_of(game_cpus)
-    if len(cores) <= keep:
-        return None
-    fast = FAST.get("cpus")
-    if fast:                # (two classes: the game's fast cores first, r256a)
-        cores = sorted(cores, key=lambda cpus: not set(cpus) <= fast)
-    return set(server_cpus) | set(game_cpus), {c for cpus in cores[:keep] for c in cpus}
+    return _policy().full(server_cpus, game_cpus, _START.get("cores"), _siblings, FAST.get("cpus"), keep)
 
 
 def boosted(server_cpus, game_cpus, share=LEND_SHARE):
@@ -1080,22 +1004,8 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
     hyperthread siblings); None when there is nothing to lend."""
     if not server_cpus or not game_cpus:
         return None
-    # (every CPU of the split: the server process itself is pinned to its own by now)
-    cores = [cpus for cpus in _groups_of(set(server_cpus) | set(game_cpus)) if set(cpus) <= set(game_cpus)]
-    k = int(len(cores) * share)
-    if k <= 0:
-        return None
-    fast = FAST.get("cpus")
-    if fast:
-        # (two classes, r256a: the game's slow cores lent first, from the last, then its fast ones while it keeps
-        # GAME_MIN_FAST of them unshared; a planning floor, its frame time unmeasured)
-        quick = [cpus for cpus in cores if set(cpus) <= fast]
-        order = [cpus for cpus in reversed(cores) if cpus not in quick] + list(reversed(quick))
-        lend = order[:min(k, len(order) - min(len(quick), GAME_MIN_FAST))]
-        if not lend:
-            return None
-        return set(server_cpus) | {c for cpus in lend for c in cpus}
-    return set(server_cpus) | {c for cpus in cores[-k:] for c in cpus}
+    return _policy().boosted(server_cpus, game_cpus, _START.get("cores"), _siblings, FAST.get("cpus"),
+                             share, GAME_MIN_FAST)
 
 
 

@@ -430,6 +430,34 @@ HOMOGENEOUS = {
 }
 
 
+class PlacementPolicyTest(unittest.TestCase):
+    def test_half_even_and_large_player_count(self):
+        self.assertEqual(cpupin._k([None] * 10, .25, 0), 2)
+        self.assertEqual(cpupin._k([None] * 14, .25, 0), 4)
+        cores, caps = topology(6, 8)
+        want = 2 ** 100
+        server, game, how = cpupin.plan_split(cores, caps, want=want)
+        self.assertIn(f"BNGE_SERVER_CORES={want}", how)
+        self.assertEqual(len(server | game), 20)
+        self.assertLessEqual(len(server), 10)
+
+    def test_snapshot_thread_cap_never_reads_topology_again(self):
+        with mock.patch.object(cpupin, "_siblings", side_effect=AssertionError("unexpected hardware read")):
+            self.assertEqual(cpupin.native_threads({0, 1, 8}, CORES[:4]), 2)
+            self.assertIsNone(cpupin.native_threads({0, 1}, CORES))
+            self.assertIsNone(cpupin.native_threads(None, CORES))
+
+    def test_only_fastest_present_cores_count_as_fast(self):
+        cores, caps = topology(6, 8)
+        values = [c * 0.5 for c in caps]
+        with mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: "auto"}):
+            result = cpupin.plan(cores=cores, detected=(values, "fixture"))
+        self.assertEqual(result.fast, frozenset(range(12)))
+        self.assertIsInstance(result.fast, frozenset)
+        self.assertEqual((result.info["fast"], result.info["slow"]), (6, 8))
+        self.assertEqual((result.server, result.game, result.info["how"]), cpupin.plan_split(cores, values))
+
+
 class OneClassSameSplitTest(unittest.TestCase):
     """tq256: where every core is of one class the split is today's, byte for byte, whatever the class setting."""
 
