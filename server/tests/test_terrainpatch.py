@@ -52,6 +52,23 @@ class TerrainPatchTest(unittest.TestCase):
             self.assertEqual(len(tris), 512)
             self.assertAlmostEqual(float(np.abs(pos[:, :2]).max()), 64.0, 5, "a piece's vertices round its own centre")
 
+    def test_partial_hit_samples_whole_patch_once(self):
+        frame = geodesy.EnuFrame(39.28, -76.59)
+        calls = []
+
+        def elev(lat, lon):
+            calls.append(lat.shape)
+            return np.zeros_like(lat)
+
+        with tempfile.TemporaryDirectory() as d:
+            prefix = os.path.join(d, "patch")
+            terrainpatch.build(frame, elev, (-128, 0, 0, 128), prefix)
+            first = terrainpatch.build(frame, elev, (-128, 0, 128, 128), prefix)
+            again = terrainpatch.build(frame, elev, (-128, 0, 128, 128), prefix)
+            self.assertEqual(first, again)
+            self.assertEqual(calls, [(17 * 17,), (33 * 17,)])
+            self.assertEqual(first[1], 1024)
+
     def test_heights_on_the_curve_of_the_earth(self):
         """10 km from the anchor the patch lies where the block's ground is drawn, the frame's up (~7.8 m under the
         raw height): raw heights stood it over the ground and the far cars on it seemed to float."""
