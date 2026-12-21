@@ -317,6 +317,55 @@ class ArchiveFormatTest(Base):
         self.assertEqual(list(feats.ids), ["seg-a", "seg-b"])
 
 
+class BatchFetchTest(Base):
+    def test_one_lookup_per_leaf_and_one_merged_read_for_shared_tiles(self):
+        reader, _ = self.reader({})
+        self.addCleanup(reader.close)
+        arch = reader.archive("transportation")
+        # Hilbert ids 1, 2 share their bytes, 3 is a byte further on and 4 is absent.
+        keys = [(1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0)]
+        a, b = directory([(1, 0, 4, 2)]), directory([(3, 5, 3, 1)])
+        root = directory([(1, 0, len(a), 0), (3, len(a), len(b), 0)])
+        arch._head = ({"data_offset": 100}, root, '"release"')
+        arch._leaf = mock.Mock(side_effect=lambda off, ln, kind, tag: a if off == 0 else b)
+        arch._get = mock.Mock(return_value=(b"ABCD.abc", '"release"'))
+        got = arch.tiles(keys[::-1] + keys, "prefetch")
+        self.assertEqual(list(got), [keys[3], *keys[:3]])
+        self.assertEqual([got[k] for k in keys], [b"ABCD", b"ABCD", b"abc", b""])
+        self.assertIs(got[keys[0]], got[keys[1]], "a shared range needs only one slice")
+        self.assertCountEqual(arch._leaf.call_args_list, [mock.call(0, len(a), "prefetch", '"release"'),
+                                                       mock.call(len(a), len(b), "prefetch", '"release"')])
+        arch._get.assert_called_once_with(100, 108, "prefetch", '"release"')
+        self.assertEqual(arch.tiles(keys, "demand"), got)
+        self.assertEqual(arch._get.call_count, 1)
+        self.assertEqual(arch._inflight, {})
+
+    def test_directory_depth_failure_releases_every_tile(self):
+        reader, _ = self.reader({})
+        self.addCleanup(reader.close)
+        arch = reader.archive("transportation")
+        root = directory([(1, 0, 3, 0)])
+        arch._head = ({"data_offset": 100}, root, None)
+        arch._leaf = mock.Mock(return_value=root)
+        with self.assertRaisesRegex(pmtiles.PmtilesError, "directories deeper than 4 levels"):
+            arch.tiles([A, EAST], "demand")
+        self.assertEqual(arch._leaf.call_count, 4)
+        self.assertEqual(arch._inflight, {})
+        self.assertEqual(reader._mem_bytes, 0)
+        self.assertFalse(os.path.exists(arch._tile_path(*A)))
+
+    def test_waiter_retries_when_another_owner_has_no_result(self):
+        reader, _ = self.reader({})
+        self.addCleanup(reader.close)
+        arch = reader.archive("transportation")
+        ev = arch._inflight[A] = mock.Mock()
+        arch._fetch = mock.Mock(return_value={A: b"retry"})
+        self.assertEqual(arch.tiles([A], "demand"), {A: b"retry"})
+        ev.wait.assert_called_once_with(120.0)
+        ev.set.assert_not_called()
+        arch._fetch.assert_called_once_with([A], "demand")
+
+
 class RoadsTest(Base):
     def setUp(self):
         super().setUp()

@@ -161,6 +161,7 @@ mod roadlanes;
 mod propassembly;
 mod waytags;
 mod pmtiles;
+mod pmtiles_fetch;
 mod airtraffic;
 mod radio;
 mod underdeck;
@@ -7161,6 +7162,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // railway stations' signs; PR #1106 / #1023, their 188)
     // 205: the night's 204s at once (roadtone::paint_cover_toned and dirsigns_face::dirsign_town_face, two branches)
     m.add_function(wrap_pyfunction!(pmtiles::pmt_tile_id, m)?)?;
+    pmtiles_fetch::register(m)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_header, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_find, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_layer, m)?)?;

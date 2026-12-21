@@ -33,9 +33,11 @@ Layers (LAYERS): those whose columns the tiles hold (overture.LAYERS: roads, con
 transportation; buildings, building_parts; places; water, land_use, infrastructure from base, its z13 tiles, only with
 BNGE_PMT_BASE=1). The divisions' layers read areas' whole bboxes and outlines a tile does not have: parquet.
 """
+import functools
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -77,6 +79,14 @@ RANK_TTL_S = 6 * 3600.0
 DEMOTE_S = 300.0
 MEM_TILES_MB = 96           # tiles (as stored) kept in memory per process
 FETCH_THREADS = 8
+
+
+@functools.cache
+def _kernel():
+    fast.require(703, "PMTiles acquisition")
+    if getattr(fast._ef, "PMT_FETCH_ABI", None) != 1:
+        raise fast.NativeMissing(f"PMTiles acquisition needs PMT_FETCH_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def source_key():
@@ -126,9 +136,7 @@ class Mirrors:
         with self._lock:
             if self._order is None:
                 self._order = self._load() or self._measure(release, kind)
-            now = time.monotonic()
-            up = [i for i in self._order if now - self._down.get(i, -1e9) >= DEMOTE_S]
-            return up + [i for i in self._order if i not in up]
+            return _kernel().pmt_mirror_order(self._order, self._down, time.monotonic(), DEMOTE_S)
 
     def failed(self, i):
         with self._lock:
@@ -175,8 +183,7 @@ class Mirrors:
             if old is not None:
                 log.info("pmtiles: no mirror answered; the order measured before stays in use")
                 return old
-        order = [i for i, s in sorted((g for g in got if g[1] is not None), key=lambda g: (g[1], g[0]))]
-        order += [i for i, s in got if s is None]
+        order = _kernel().pmt_mirror_rank(got)
         log.info("pmtiles: mirrors by answer time %s", ms)
         try:
             _write(self._path(), json.dumps({"t": time.time(), "order": order, "mirrors": list(MIRRORS),
@@ -201,27 +208,7 @@ class Archive:
     def _get(self, start, end, kind, etag=None, short_ok=False):
         """Bytes [start, end) through the mirrors in turn: (body, etag). short_ok: fewer when the file ends sooner
         (the head read of an archive smaller than HEAD_BYTES)."""
-        err = None
-        for i in self.r.mirrors.order(self.r.release, kind):
-            url = MIRRORS[i].format(release=self.r.release, theme=self.theme)
-            try:
-                res = self.r.fetcher.get(url, kind=kind, headers={"Range": f"bytes={start}-{end - 1}"})
-                n = len(res.body)
-                if res.status != 206 or not (n == end - start or (short_ok and 127 <= n < end - start)):
-                    raise PmtilesError(f"{url}: HTTP {res.status}, {len(res.body)} bytes for {start}-{end - 1}")
-                tag = (res.headers.get("etag") or "").strip()
-                if etag is not None and tag and tag != etag:
-                    self._reset()
-                    raise Changed(f"{url}: ETag {tag}, the cached directories are {etag}")
-                return res.body, tag
-            except Changed:
-                raise
-            except netfetch.NotFound as e:
-                raise PmtilesError(f"{url}: not found (release {self.r.release} gone?)") from e
-            except _FAILOVER as e:
-                self.r.mirrors.failed(i)
-                err = e
-        raise err if err is not None else PmtilesError("no mirror")
+        return _kernel().pmt_get(sys.modules[__name__], self, start, end, kind, etag, short_ok)
 
     def _reset(self):
         with self._lock:
@@ -247,21 +234,15 @@ class Archive:
         if b is None:
             self.r.mirrors.order(self.r.release, kind)          # (measured first: its reads may hold the head)
             with self.r.mirrors._lock2:
-                seen = sorted(self.r.mirrors.heads.pop((self.r.release, self.theme), []), key=lambda h: h[0])
+                seen = self.r.mirrors.heads.pop((self.r.release, self.theme), [])
             if seen:
-                _, b, tag = seen[0]
+                _, b, tag = min(seen, key=lambda h: h[0])
             else:
                 b, tag = self._get(0, HEAD_BYTES, kind, short_ok=True)
             meta = {"etag": tag}
             _write(os.path.join(self.dir, "head.bin"), b)
             _write(os.path.join(self.dir, "head.json"), json.dumps(meta).encode())
-        h = fast._ef.pmt_header(b)
-        if h["internal_compression"] not in (1, 2) or h["tile_compression"] not in (1, 2) or h["tile_type"] != 1:
-            raise PmtilesError(f"{self.theme}: unsupported archive (compression {h['internal_compression']}/"
-                               f"{h['tile_compression']}, type {h['tile_type']})")
-        ro, rl = h["root_offset"], h["root_length"]
-        root = b[ro:ro + rl] if ro + rl <= len(b) else self._get(ro, ro + rl, kind, meta.get("etag"))[0]
-        got = (h, root, meta.get("etag") or None)
+        got = _kernel().pmt_root(sys.modules[__name__], self, b, meta, kind)
         with self._lock:
             self._head = got
         return got
@@ -288,17 +269,8 @@ class Archive:
     def locate(self, z, x, y, kind):
         """(absolute offset, length) of tile z/x/y's bytes, or None when the archive has no such tile."""
         h, root, etag = self.head(kind)
-        t = fast._ef.pmt_tile_id(z, x, y)
-        d = root
-        for _ in range(4):
-            e = fast._ef.pmt_find(d, t)
-            if e is None:
-                return None
-            off, ln, leaf = e
-            if not leaf:
-                return h["data_offset"] + off, ln
-            d = self._leaf(off, ln, kind, etag)
-        raise PmtilesError(f"{self.theme}: directories deeper than 4 levels")
+        return _kernel().pmt_location(sys.modules[__name__], self.theme, (z, x, y), root, h["data_offset"],
+                                      lambda refs: [self._leaf(off, ln, kind, etag) for off, ln in refs])
 
     def _tile_path(self, z, x, y):
         return os.path.join(self.dir, "tiles", str(z), str(x), f"{y}.mvt")
@@ -306,28 +278,12 @@ class Archive:
     def tiles(self, zxys, kind):
         """{(z, x, y): tile bytes as stored (b"" when the archive has none)}: memory, disk, else the network, tiles
         near each other in the archive in one range."""
-        out, todo = {}, []
-        for k in sorted(set(zxys)):
-            b = self.r.mem_get((self.theme, k))
-            if b is None:
-                b = _read(self._tile_path(*k))
-                if b is not None:
-                    self.r.mem_put((self.theme, k), b)
-            if b is None:
-                todo.append(k)
-            else:
-                out[k] = b
+        native = _kernel()
+        out, todo = native.pmt_cached(self, zxys, _read)
         if not todo:
             return out
-        mine, theirs = [], []
         with self._lock:
-            for k in todo:
-                ev = self._inflight.get(k)
-                if ev is None:
-                    self._inflight[k] = threading.Event()
-                    mine.append(k)
-                else:
-                    theirs.append((k, ev))
+            mine, theirs = native.pmt_claim(self._inflight, todo, threading.Event)
         try:
             if mine:
                 out.update(self._fetch(mine, kind))
@@ -335,18 +291,12 @@ class Archive:
             with self._lock:
                 for k in mine:
                     self._inflight.pop(k).set()
-        for k, ev in theirs:
-            ev.wait(120.0)
-            b = self.r.mem_get((self.theme, k))
-            if b is None:
-                b = _read(self._tile_path(*k))
-            if b is None:
-                b = self._fetch([k], kind)[k]
-            out[k] = b
+        if theirs:
+            native.pmt_wait(self, theirs, kind, _read, out)
         return out
 
     def _fetch(self, keys, kind):
-        h, _root, etag = self.head(kind)
+        h, root, etag = self.head(kind)
         quiet = getattr(netfetch._quiet, "on", False)
 
         def pooled(fn, items):          # (on the fetch pool, with the caller's netfetch "quiet" state)
@@ -358,35 +308,23 @@ class Archive:
                 finally:
                     netfetch._quiet.on = prev
             return list(self.r.pool.map(run, items)) if len(items) > 1 else [fn(it) for it in items]
-        # (their leaf directories at once: neighbours may sit in different leaves)
-        where = dict(zip(keys, pooled(lambda k: self.locate(*k, kind), keys)))
-        out = {k: b"" for k, w in where.items() if w is None}
-        runs = []                       # [start, end, [(key, offset, length)]]
-        for k, (off, ln) in sorted(((k, w) for k, w in where.items() if w is not None), key=lambda kv: kv[1]):
-            if runs and off - runs[-1][1] <= MERGE_GAP:
-                runs[-1][1] = max(runs[-1][1], off + ln)
-                runs[-1][2].append((k, off, ln))
-            else:
-                runs.append([off, off + ln, [(k, off, ln)]])
+
+        def leaves(refs):
+            return pooled(lambda ref: self._leaf(*ref, kind, etag), refs)
 
         def one(run):
-            a, b, items = run
-            body, _ = self._get(a, b, kind, etag)
-            return {k: body[off - a:off - a + ln] for k, off, ln in items}
-        for got in pooled(one, runs):
-            out.update(got)
-        for k in keys:
-            b = out[k]
-            _write(self._tile_path(*k), b)
-            self.r.mem_put((self.theme, k), b)
-        return out
+            body, _ = self._get(run.start, run.end, kind, etag)
+            return run.split(body)
+
+        return _kernel().pmt_fetch(sys.modules[__name__], self, keys, root, h["data_offset"], MERGE_GAP, leaves,
+                                   lambda runs: pooled(one, runs))
 
 
 class Reader:
     """Overture layers per cell from the PMTiles archives (overture.Reader's query: the same Features and sources)."""
 
     def __init__(self, raw_dir, fetcher, release=None):
-        fast.require(NATIVE, "pmtiles")
+        _kernel()
         release = release or overture.effective()
         self.root = os.path.join(raw_dir, "overture-pmtiles")
         self.fetcher, self.release = fetcher, release
@@ -409,14 +347,7 @@ class Reader:
 
     def mem_put(self, k, b):
         with self._lock:
-            old = self._mem.pop(k, None)
-            if old is not None:
-                self._mem_bytes -= len(old)
-            self._mem[k] = b
-            self._mem_bytes += len(b)
-            while self._mem_bytes > MEM_TILES_MB * 1e6 and len(self._mem) > 1:
-                _, o = self._mem.popitem(last=False)
-                self._mem_bytes -= len(o)
+            _kernel().pmt_cache_put(self, k, b, MEM_TILES_MB)
 
     def archive(self, theme):
         with self._lock:
@@ -443,17 +374,7 @@ class Reader:
         ahead (earthd download_ahead) asked each cell's 3 x 3 tiles on its own, several range reads where one or two
         would do (the retro optimization study's section N: a round trip costs as much as ~1 MB). Returns the tiles
         asked for."""
-        want = {}
-        for cell, layer in needs:
-            if layer not in LAYERS:
-                continue
-            theme, ts = self.tiles_for(layer, cell)
-            want.setdefault(theme, set()).update(ts)
-        n = 0
-        for theme, ts in want.items():
-            self.archive(theme).tiles(ts, kind)
-            n += len(ts)
-        return n
+        return _kernel().pmt_prefetch(self, needs, LAYERS, kind)
 
     def query(self, layer, cell, kind="demand"):
         """The layer's Features of one cell (lon/lat; mapdata localises and marks `own`) and {(dataset, license):
