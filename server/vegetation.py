@@ -2309,14 +2309,27 @@ def _no_items(as_json, lat, lon):
 GRADED_CLEAR_M = 1.5
 
 
+@functools.cache
+def _tile_kernel():
+    fast.require(703, "vegetation tiles")
+    if getattr(fast._ef, "VEG_TILES_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation tiles need VEG_TILES_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _f64(values):
+    return np.ascontiguousarray(values, np.float64)
+
+
 def _off_graded(it, e, n, zg, raw):
     """(it, e, n, zg) without the trees and bushes standing where the graded ground zg is GRADED_CLEAR_M or more off
     the DEM's (raw(lat, lon); None: all kept)."""
     if raw is None or not len(it):
         return it, e, n, zg
-    zr = np.asarray(raw(it.lat, it.lon), np.float64)
-    keep = (np.abs(zg - zr) < GRADED_CLEAR_M) | np.isin(it.group, (G_ROCK, G_DESERT_ROCK))
-    if keep.all():
+    zr = np.broadcast_to(np.asarray(raw(it.lat, it.lon), np.float64), np.shape(zg))
+    keep = _tile_kernel().veg_clearance(np.ascontiguousarray(it.group, np.uint8), _f64(zg), _f64(zr),
+                                        (G_ROCK, G_DESERT_ROCK), GRADED_CLEAR_M)
+    if keep is None:
         return it, e, n, zg
     return it.take(keep), e[keep], n[keep], zg[keep]
 
@@ -2324,13 +2337,8 @@ def _off_graded(it, e, n, zg, raw):
 def _capped(it):
     """The rows a tile sends (sorted indices): the TILE_ROWS_MAX lowest ranks of its single items, and the
     CLUMP_ROWS_MAX lowest of its far clumps beside them (they never show where the single ones do)."""
-    clump = np.isin(it.group, CLUMP_GROUPS)
-    out = []
-    for sel, cap in ((np.flatnonzero(~clump), TILE_ROWS_MAX), (np.flatnonzero(clump), CLUMP_ROWS_MAX)):
-        if len(sel) > cap:
-            sel = sel[np.sort(np.argsort(it.rank[sel], kind="stable")[:cap])]
-        out.append(sel)
-    return np.sort(np.concatenate(out))
+    return _tile_kernel().veg_cap(np.ascontiguousarray(it.group, np.uint8), _f64(it.rank), CLUMP_GROUPS,
+                                   (TILE_ROWS_MAX, CLUMP_ROWS_MAX))
 
 
 def tile_items(frame, tx, ty, veg, cell_ready, elev, sea=None, as_json=False, raw=None):
@@ -2423,57 +2431,34 @@ TILT_STRIDE = 10            # a tile with vines: FLAT_STRIDE's numbers and the i
 def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
     """tile_items' rows [group, x, y, z, yaw, scale, height, rank] (as_json: their JsonRows text), each with its
     [pitch, roll] after them when tilt (_vine_tilt: a tile with vines) is given; the stride is the row's length."""
-    if as_json:
-        # Rust: the same text json.dumps would write for the rows below, without a Python list per tree
-        fast.require(0, "veg_rows_json")
-        f64 = lambda a: np.ascontiguousarray(a, np.float64)     # noqa: E731
-        text = fast._ef.veg_rows_json(np.ascontiguousarray(it.group, np.int64), f64(e), f64(n), f64(z),
-                                      f64(it.yaw), f64(it.scale), f64(it.height), f64(it.rank))
-        if tilt is not None:
-            # (the native module's rows with the tilt spliced in: only a tile with vines, and no rebuild of earthfast)
-            extra = [f",{round(float(p), 1)!r},{round(float(r), 1)!r}" for p, r in zip(tilt[0], tilt[1])]
-            parts = text[2:-2].split("],[")
-            text = "[[" + "],[".join(a + b for a, b in zip(parts, extra)) + "]]"
-        out = JsonRows(text)
-        out.n = len(it)
-        out.nz = _nz_used(it.group)
-        out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
-        out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
-        return out
-    rows = [[int(g), round(float(a), 2), round(float(b), 2), round(float(c), 2), round(float(yw), 1),
-             round(float(sc), 3), round(float(h), 1), round(float(r), 4)]
-            for g, a, b, c, yw, sc, h, r in zip(it.group, e, n, np.asarray(z), it.yaw, it.scale, it.height, it.rank)]
-    if tilt is not None:
-        for row, p, r in zip(rows, tilt[0], tilt[1]):
-            row += [round(float(p), 1), round(float(r), 1)]
-    return rows
+    columns = tuple(map(_f64, (e, n, z, it.yaw, it.scale, it.height, it.rank)))
+    rows = _tile_kernel().veg_tile_rows(np.ascontiguousarray(it.group, np.int64), columns,
+                                        None if tilt is None else _f64(tilt), as_json)
+    if not as_json:
+        return rows
+    out = JsonRows(rows)
+    out.n = len(it)
+    out.nz = _nz_used(it.group)
+    out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
+    out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
+    return out
+
+
+def _tile_ground(frame, elev):
+    """Sample the drawn ground at one batch of tile-frame offsets."""
+    def sample(ex, ny):
+        la, lo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
+        _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
+        return _f64(zz).ravel()
+
+    return sample
 
 
 def _vine_tilt(frame, it, e, n, elev):
-    """(pitch, roll) in degrees of each item, or None when the tile has no vines: a vine group (Italy's
-    grape_vine_group, 15.9 m along its x, three rows across) lies on the slope as World-to-BeamNG's rows do, its x
-    from the ground at its two ends, its y from the ground under its outer rows (VINE_ROW_M); laid flat its ends
-    stood 0.8 m clear of a 10 % slope or sank into it. A single row (G_VINE_ROW, _row_fill) pitches from its own ends
-    and does not roll (World-to-BeamNG's segments: upright across the row). Everything else 0 (upright)."""
-    grp = np.asarray(it.group)
-    vine = (grp == G_VINE) | (grp == G_VINE_ROW)
-    if not vine.any():
-        return None
-    k = np.flatnonzero(vine)
-    single = grp[k] == G_VINE_ROW
-    yaw = np.radians(np.asarray(it.yaw, np.float64)[k])
-    c, s = dnp.cos(yaw), dnp.sin(yaw)
-    a = np.where(single, 0.5 * VINE_SEG_M - 0.3, 0.5 * VINE_ALONG_M - 1.0)
-    w = VINE_ROW_M
-    ex = np.concatenate([e[k] + a * c, e[k] - a * c, e[k] - w * s, e[k] + w * s])
-    ny = np.concatenate([n[k] + a * s, n[k] - a * s, n[k] + w * c, n[k] - w * c])
-    la, lo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
-    _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
-    zz = np.asarray(zz, np.float64).reshape(4, len(k))
-    out = np.zeros((2, len(it)), np.float64)
-    out[0, k] = np.degrees(dnp.arctan2(zz[0] - zz[1], 2 * a))
-    out[1, k] = np.where(single, 0.0, np.degrees(dnp.arctan2(zz[2] - zz[3], np.full(len(k), 2 * w))))
-    return np.clip(out, -VINE_TILT_MAX_DEG, VINE_TILT_MAX_DEG)
+    """Pitch and roll in degrees, or None for tiles without vines. Single rows pitch but do not roll."""
+    return _tile_kernel().veg_tilt(np.ascontiguousarray(it.group, np.uint8), _f64(it.yaw), _f64(e), _f64(n),
+                                    (G_VINE, G_VINE_ROW), (VINE_ALONG_M, VINE_SEG_M, VINE_ROW_M, VINE_TILT_MAX_DEG),
+                                    _tile_ground(frame, elev))
 
 
 ROCK_SINK = 0.35            # a rock sinks this share of its height per unit of ground slope (1 = 45 degrees) ...
@@ -2484,20 +2469,10 @@ SLOPE_STEP_M = 1.5
 
 def _sink_rocks(frame, it, e, n, z, elev):
     """z with the rocks lowered into sloping ground (ROCK_SINK)."""
-    rock = (it.group == G_ROCK) | (it.group == G_DESERT_ROCK)
-    if not rock.any():
-        return z
-    k = np.flatnonzero(rock)
-    d = SLOPE_STEP_M
-    ex = np.concatenate([e[k] + d, e[k] - d, e[k], e[k]])
-    ny = np.concatenate([n[k], n[k], n[k] + d, n[k] - d])
-    la, lo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
-    _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
-    zz = np.asarray(zz, np.float64).reshape(4, len(k))
-    slope = dnp.hypot(zz[0] - zz[1], zz[2] - zz[3]) / (2 * d)
-    z = z.copy()
-    z[k] -= np.minimum(ROCK_SINK * slope, ROCK_SINK_MAX) * it.height[k]
-    return z
+    result = _tile_kernel().veg_sink(np.ascontiguousarray(it.group, np.uint8), _f64(it.height),
+                                      _f64(e), _f64(n), _f64(z), (G_ROCK, G_DESERT_ROCK),
+                                      (SLOPE_STEP_M, ROCK_SINK, ROCK_SINK_MAX), _tile_ground(frame, elev))
+    return z if result is None else result
 
 
 def _fit_cliffs(frame, it, e, n, z, elev):
@@ -2507,20 +2482,16 @@ def _fit_cliffs(frame, it, e, n, z, elev):
     if not len(k):
         return it, z
     import roads as roadsmod
-    ef = natural.require()
+    natural.require()
     shapes = [float(v) for sh in roadsmod.CLIFF_SHAPES for v in sh]
-    f64 = lambda a: np.ascontiguousarray(a, np.float64)     # noqa: E731
-    pr = np.asarray(ef.natural_cliff_probes(f64(e[k]), f64(n[k]), f64(it.yaw[k]), f64(it.height[k]), shapes,
-                                            float(roadsmod.CLIFF_TALL_M), natural.CLIFF_PROBE_M))
-    la, lo, _ = frame.enu_to_geodetic(pr[:, 0], pr[:, 1], np.zeros(len(pr)))
-    _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
-    zc, hc = ef.natural_cliff_fit(f64(it.height[k]), f64(zz), f64(it.rank[k] / 0.3), shapes,
-                                  float(roadsmod.CLIFF_TALL_M), natural.CLIFF_SINK_M, natural.CLIFF_OVER_M,
-                                  natural.CLIFF_MAX_M)
+    zc, hc = _tile_kernel().veg_cliffs(
+        k, _f64(it.height[k]), _f64(it.yaw[k]), _f64(it.rank[k] / 0.3), _f64(e), _f64(n), shapes,
+        natural.CLIFF_PROBE_M, (roadsmod.CLIFF_TALL_M, natural.CLIFF_SINK_M, natural.CLIFF_OVER_M,
+                                natural.CLIFF_MAX_M), _tile_ground(frame, elev))
     z = z.copy()
     z[k] = zc
     height = it.height.copy()
-    height[k] = np.asarray(hc, np.float32)
+    height[k] = hc
     it = Items(it.lon, it.lat, height, it.radius, it.kind, it.group, it.rank, it.yaw, it.scale)
     return it, z
 
@@ -2540,9 +2511,8 @@ def flat_json(rows):
     the same numbers as json.dumps writes in the rows: no table per item in the game's Lua, which every garbage
     collection walks (trees.lua). The JsonRows text is flattened as text, without Python objects."""
     import json
-    if isinstance(rows, JsonRows):
-        return "[" + rows[2:-2].replace("],[", ",") + "]" if len(rows) > 2 else "[]"
-    return json.dumps([v for r in rows for v in r], separators=(",", ":"))
+    flat = _tile_kernel().veg_flat(rows)
+    return flat if isinstance(rows, JsonRows) else json.dumps(flat, separators=(",", ":"))
 
 
 def groups_list():
@@ -2557,10 +2527,7 @@ NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it ha
 
 def _nz_used(group):
     """The NZ_IDS among a tile's item groups, ascending."""
-    g = np.asarray(group)
-    if not len(g) or int(g.max()) < NZ_IDS[0]:
-        return ()
-    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+    return tuple(_tile_kernel().veg_nz_used(np.ascontiguousarray(group, np.int64), NZ_IDS))
 
 
 def tile_groups(used):
@@ -2568,14 +2535,7 @@ def tile_groups(used):
     one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
     numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
     registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
-    names = groups_list()
-    have = {int(g) for g in used}
-    for g in NZ_IDS:
-        if g not in have:
-            names[g] = ""
-    while names and names[-1] == "":
-        names.pop()
-    return names
+    return _tile_kernel().veg_tile_groups(groups_list(), NZ_IDS, list(set(map(int, used))))
 
 
 def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):

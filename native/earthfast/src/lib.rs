@@ -192,6 +192,7 @@ mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
 mod natural;
+mod vegtiles;
 mod roadwear;
 mod roadtone;
 mod railbeds;
@@ -5341,17 +5342,6 @@ fn deck_edges_covered<'py>(py: Python<'py>, p: PyReadonlyArray2<'py, f64>, op: P
     numpy::ndarray::Array1::from(out).into_pyarray(py)
 }
 
-/// Python's repr(round(x, nd)) for a finite float in fixed range (|x| < 1e16, nonzero |x| >= 1e-4): round correctly
-/// (ties to even on the exact value, as float.__round__), then the shortest round-trip digits, ".0" for a whole number.
-fn py_round_repr(x: f64, nd: usize, out: &mut String) {
-    let v: f64 = format!("{:.*}", nd, x).parse().unwrap_or(x);
-    let s = format!("{}", v);
-    out.push_str(&s);
-    if !s.contains('.') && !s.contains('e') && !s.contains("inf") && !s.contains("NaN") {
-        out.push_str(".0");
-    }
-}
-
 /// vegetation.tile_items' rows as json.dumps(rows, separators=(",", ":")) writes them: [[group, round(e, 2), round(n, 2),
 /// round(z, 2), round(yaw, 1), round(scale, 3), round(height, 1), round(rank, 4)], ...], byte for byte.
 #[pyfunction]
@@ -5369,13 +5359,7 @@ fn veg_rows_json<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, i64>, e: PyR
             if i > 0 {
                 out.push(',');
             }
-            out.push('[');
-            out.push_str(&g[i].to_string());
-            for (x, nd) in [(e[i], 2), (n[i], 2), (z[i], 2), (yaw[i], 1), (sc[i], 3), (h[i], 1), (r[i], 4)] {
-                out.push(',');
-                py_round_repr(x, nd, &mut out);
-            }
-            out.push(']');
+            vegtiles::core::append_row(&mut out, g[i], &[e[i], n[i], z[i], yaw[i], sc[i], h[i], r[i]]);
         }
         out.push(']');
         out
@@ -6931,6 +6915,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_near_segments, m)?)?;
     m.add_function(wrap_pyfunction!(over_tunnel, m)?)?;
     m.add_function(wrap_pyfunction!(veg_rows_json, m)?)?;
+    vegtiles::register(m)?;
     m.add_function(wrap_pyfunction!(follow_tris, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_probes, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_cuts, m)?)?;

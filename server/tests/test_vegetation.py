@@ -515,6 +515,40 @@ class GradedFaceTest(unittest.TestCase):
         self.assertEqual(len(same[0]), 4, "no raw ground: all kept")
 
 
+class NativeTileRowsTest(unittest.TestCase):
+    def test_native_tilt_encoder_matches_python_round_and_json(self):
+        import json
+        from unittest.mock import patch
+        e = np.array([2.675, -0.001, 1.125, 1.375, np.nextafter(1.125, 2.), -1.125])
+        n = e[::-1]
+        z = np.full(e.shape, 3.375)
+        k = len(e)
+        it = veg.Items(e, n, np.full(k, 2.6), np.ones(k), np.ones(k, np.uint8),
+                       np.full(k, veg.G_VINE, np.uint8), np.full(k, 0.00006), np.full(k, -90.25), np.ones(k))
+        tilt = np.full((2, k), [[12.25], [5.75]])
+        want = [[veg.G_VINE, round(float(x), 2), round(float(y), 2), 3.38, -90.2, 1.0, 2.6, 0.0001, 12.2, 5.8]
+                for x, y in zip(e, n)]
+        ef = veg._tile_kernel()
+        with patch.object(ef, "veg_tile_rows", wraps=ef.veg_tile_rows) as emit:
+            result = veg._tile_rows(it, e, n, z, tilt, True, LAT, LON)
+            rows = veg._tile_rows(it, e, n, z, tilt, False, LAT, LON)
+        self.assertEqual(emit.call_count, 2)
+        self.assertEqual(rows, want)
+        self.assertEqual(result, json.dumps(want, separators=(",", ":")))
+        self.assertEqual(veg.flat_json(result), json.dumps([v for row in want for v in row], separators=(",", ":")))
+
+    def test_signed_zero_and_nan_cap_keep_the_earliest_finite_rank(self):
+        from unittest.mock import patch
+        it = SimpleNamespace(group=np.zeros(5, np.uint8), rank=np.array([np.nan, 0., -0., 0., np.nan]))
+        with patch.object(veg, "TILE_ROWS_MAX", 2):
+            self.assertEqual(veg._capped(it).tolist(), [1, 2])
+
+    def test_misaligned_columns_rejected(self):
+        ef = veg._tile_kernel()
+        with self.assertRaisesRegex(ValueError, "columns"):
+            ef.veg_tile_rows(np.zeros(2, np.int64), (np.zeros(1),) * 7, None, True)
+
+
 class FlatTileTest(unittest.TestCase):
     """A vegetation tile as one flat array (the mod's hello.vegFlat): no table per item in the game's Lua (trees.lua)."""
 
