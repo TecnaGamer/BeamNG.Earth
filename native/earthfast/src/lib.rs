@@ -61,6 +61,7 @@ mod countrymap;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
+mod cdaewrite;
 mod cdaez;
 mod texdds;
 mod clearance;
