@@ -37,6 +37,48 @@ class RangeIntegrityTest(unittest.TestCase):
         self.remote = rangeread.RemoteFile("https://example.invalid/data", len(self.data),
                                           self.temp.name, self.fetcher, block=16)
 
+    def test_partial_lock_failure_releases_earlier_locks(self):
+        with mock.patch.object(rangeread.xproc, "take", side_effect=[True, OSError("lock failed")]), \
+                mock.patch.object(rangeread.xproc, "release") as release:
+            with self.assertRaisesRegex(OSError, "lock failed"):
+                self.remote.read(0, 48)
+        release.assert_called_once_with(self.remote._lock_path(0))
+        self.assertEqual(self.remote._inflight, {})
+        self.assertEqual(self.fetcher.calls, [])
+        self.assertEqual(self.remote.read(0, 48), self.data[:48])
+
+    def test_single_and_multi_block_offsets_on_warm_native_path(self):
+        import earthfast
+        with mock.patch.object(earthfast, "range_read", wraps=earthfast.range_read) as read:
+            self.assertEqual(self.remote.read(0, 64), self.data)
+        read.assert_called_once()
+        for start in range(66):
+            for end in range(66):
+                self.assertEqual(self.remote.read(start, end, "cached_only"), self.data[start:end])
+        self.assertEqual(self.fetcher.calls, [(0, 64)])
+
+    def test_short_block_does_not_zero_fill_result(self):
+        with mock.patch.object(self.remote, "blocks", return_value={0: self.data[:16], 1: self.data[16:20]}):
+            with self.assertRaisesRegex(rangeread.RangeError, "short read for range 3-31: 17 bytes"):
+                self.remote.read(3, 32)
+
+    def test_hot_block_survives_eviction_across_readers(self):
+        rangeread.clear_memory()
+        other = rangeread.RemoteFile("https://example.invalid/other", 64,
+                                     os.path.join(self.temp.name, "other"), self.fetcher, block=16)
+        with mock.patch.object(rangeread, "MEM_BYTES", 32):
+            self.remote._remember(0, self.data[:16])
+            other._remember(0, self.data[16:32])
+            self.assertEqual(self.remote.read(3, 12, "cached_only"), self.data[3:12])
+            other._remember(1, self.data[32:48])
+            self.assertEqual(rangeread.mem_bytes(), 32)
+            self.assertEqual(other.blocks(0, 2, "cached_only"), {1: self.data[32:48]})
+            self.assertEqual(self.remote.blocks(0, 1, "cached_only"), {0: self.data[:16]})
+        rangeread.clear_memory()
+        self.assertEqual(rangeread.mem_bytes(), 0)
+        self.assertEqual(self.remote.blocks(0, 1, "cached_only"), {})
+        self.assertEqual(self.fetcher.calls, [])
+
     def test_process_finishes_before_lock_acquisition(self):
         """Another process fills block 0 after our second cache miss, before we own its lock."""
         take = rangeread.xproc.take
