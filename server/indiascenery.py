@@ -42,7 +42,7 @@ GATE_HALF_M = 1.5           # m each side of the entry: a 3 m gate, a car's widt
 # the estimated plot (fences.indian_rows): its front line this far behind the kerb (a drain's width), its sides this
 # far past the house at most when no neighbour bounds it, its depth to the house's rear at most this, a front shorter
 # than this not walled (two panels), and this share of the plots left open
-FRONT_SETBACK_M, SIDE_MAX_M, PLOT_DEPTH_MAX_M, MIN_FRONT_M, PLOT_SKIP = .8, 4., 25., 4.4, .03
+FRONT_SETBACK_M, SIDE_MAX_M, PLOT_DEPTH_MAX_M, MIN_FRONT_M, PLOT_SKIP = 1.2, 4., 25., 4.4, .03
 MAX_MAPPED_H = 2.6          # m: a mapped wall taller than this is a compound of another kind, left to the stock pass
 
 
