@@ -75,6 +75,7 @@ mod roadgeom;
 mod roadsmooth;
 mod roadshape;
 mod shore;
+mod lowroads;
 mod photofill;
 mod ambience;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
@@ -6782,6 +6783,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
+    lowroads::register(m)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
     m.add_function(wrap_pyfunction!(shore::carve_segments, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::mask_polys, m)?)?;

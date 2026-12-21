@@ -13535,6 +13535,10 @@ class Connection:
                         if memo is None or memo[0] != aid:
                             memo = self._sea_low_cells = (aid, {})
                         cells = memo[1]
+
+                        def raw_at(la, lo):
+                            return dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
+
                         for key in keys:
                             if key in cells:
                                 continue
@@ -13545,18 +13549,12 @@ class Connection:
                                 if sub is not None and str(sub[i]) != "road":
                                     continue
                                 lines += roadsmod.ground_parts(f, i) + roadsmod.tunnel_parts(f, i)
-                            pts = seatilesmod.road_points(frame, lines)
-                            la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-                            raw = np.asarray(dem.sample(np.asarray(la, np.float64).reshape(-1),
-                                                        np.asarray(lo, np.float64).reshape(-1),
-                                                        seatilesmod.LAKE_DEM_ZOOM), np.float64).reshape(-1)
-                            if np.isfinite(raw).all():      # (a DEM tile missing: read again next time)
-                                cells[key] = (pts, raw)
+                            cell = seatilesmod.road_cell(frame, lines, raw_at)
+                            if cell is not None:       # a DEM tile missing is read again next time
+                                cells[key] = cell
                         for key in [k for k in cells if k not in keys][:max(0, len(cells) - LOW_ROAD_CELLS)]:
                             del cells[key]
                         got = [cells[key] for key in keys if key in cells]
-                        pts = np.concatenate([p for p, _ in got]) if got else np.zeros((0, 2))
-                        raw = np.concatenate([r for _, r in got]) if got else np.zeros(0)
 
                         def sea_at(la, lo):
                             return sea.sea_at(dem, la, lo, seatilesmod.SEA_TILE_FLOOR, False)
@@ -13567,7 +13565,7 @@ class Connection:
                             # planned for it, held it 46 s on a first visit)
                             z = dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
                             return grader.apply(la, lo, z, planned_only=True) if grader is not None else z
-                        return seatilesmod.low_points(frame, x, y, pts, low_ground, sea_at, raw)
+                        return seatilesmod.low_cells(frame, x, y, got, low_ground, sea_at)
                     except Exception as e:      # none: the tiles as before
                         log.debug("sea tiles' low roads: %s", e)
                         return None
