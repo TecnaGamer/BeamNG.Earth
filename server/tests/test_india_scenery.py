@@ -240,14 +240,13 @@ class InferredWallTest(unittest.TestCase):
 
     @staticmethod
     def reach(ring, edge, line_y):
-        """The shortest way from the front wall's ends (and the lawn's spill) to the wall line's inner face along the
+        """The shortest way from the front wall's ends to the wall line's inner face along the
         front wall's normal, worked out on its own: the wall line is the horizontal y = line_y."""
         a, b = ring[edge], ring[(edge + 1) % len(ring)]
         along = (b - a) / np.hypot(*(b - a))
         normal = np.array([along[1], -along[0]])
         plane = line_y + indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
-        return min((p[1] - plane) / -normal[1]
-                   for p in (a - indiascenery.YARD_SPILL_M * along, b + indiascenery.YARD_SPILL_M * along))
+        return min((p[1] - plane) / -normal[1] for p in (a, b))
 
     def test_the_yard_stops_at_the_wall_and_the_house_is_told(self):
         for back in (-1.8, 0., 1.2):                 # (a front wall 6 to 9 m behind the wall line)
@@ -281,13 +280,13 @@ class InferredWallTest(unittest.TestCase):
             ring = rectangle(4., 12., 17., 23.)[:-1]
             mid = ring.mean(axis=0)
             ring = (ring - mid) @ np.array([[c, s_], [-s_, c]]) + mid
-            house, st = self.yard_house(yard=6.)
+            house, st = self.yard_house(yard=8.)
             rows = self.yard_rows(ring, house)
             line_y = min(r[2] for r in rows)
             self.assertAlmostEqual(line_y, self.FRONT_Y, 6)
             self.assertTrue(st["walled"], deg)
-            self.assertAlmostEqual(st["yard"], min(6., self.reach(ring, 0, line_y)), 6, deg)
-            self.assertLess(st["yard"], 6., "the nearer end of the slanted front sets the clip")
+            self.assertAlmostEqual(st["yard"], min(8., self.reach(ring, 0, line_y)), 6, deg)
+            self.assertLess(st["yard"], 8., "the nearer end of the slanted front sets the clip")
 
     def test_the_wall_half_thickness_is_the_builders_widest_part(self):
         src = (ROOT / "tools" / "build_india_walls.py").read_text(encoding="utf-8")
