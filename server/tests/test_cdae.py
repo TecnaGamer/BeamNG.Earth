@@ -392,6 +392,31 @@ class PackedTest(unittest.TestCase):
     """Shapes are written with their body as one zstd frame (the game reads them as its own compressed shapes,
     earthfast cdaez.rs); they decode as the plain file does, and plain() gives that file back."""
 
+    def test_patch_preserves_identity_and_callback_exceptions(self):
+        def ignore(index, points):
+            self.assertEqual(index, 0)
+            points[:] = 123
+            return None
+
+        def fail(index, points):
+            raise ValueError("callback failed")
+
+        for packed in (True, False):
+            data = cdae.encode(np.eye(3), np.array([[0, 1, 2]]), material="m", packed=packed)
+            self.assertIs(cdae.patch_verts(data, ignore), data)
+            self.assertIs(cdae.patch_verts(data, lambda i, v: v), data)
+            with self.assertRaisesRegex(ValueError, "callback failed"):
+                cdae.patch_verts(data, fail)
+            changed = cdae.patch_verts(data, lambda i, v: v[:, ::-1])
+            self.assertEqual(cdae.is_packed(changed), packed)
+            mesh = cdae.decode(changed)["meshes"][0]
+            np.testing.assert_array_equal(cdae.mesh_arrays(mesh)["verts"], np.eye(3)[:, ::-1])
+
+    def test_read_truncated_and_nested_metadata(self):
+        for body in (b"\xc6\xff\xff\xff\xff", b"\xca\x00", b"\x91" * 130 + b"\xc0"):
+            with self.assertRaises(cdae.CdaeError):
+                cdae.unpack_one(body, 0)
+
     def test_packed_round_trip(self):
         P = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 1], [10, 10, 2]], float)
         T = np.array([[0, 1, 2], [1, 3, 2]])
