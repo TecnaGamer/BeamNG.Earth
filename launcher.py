@@ -1234,6 +1234,19 @@ def server_up(server, log_path, port, game_started):
     raise SystemExit(1)
 
 
+def _shutdown_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "world server shutdown")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_SHUTDOWN_ABI", None) != 1:
+        raise RuntimeError("server shutdown needs LAUNCH_SHUTDOWN_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 class ServerProc:
     """The world server's Popen behind a reap lock the launcher owns (tq259 round 8 own pass, Codex r259j #1): every
     reap of the server (poll, wait: echo_server_log, wait_server_ready, RestartingServer._follow, stop_server, the run
@@ -1265,14 +1278,9 @@ class ServerProc:
             return self._p.poll()
 
     def wait(self, timeout=None):
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            code = self.poll()
-            if code is not None:
-                return code
-            if deadline is not None and time.monotonic() >= deadline:
-                raise subprocess.TimeoutExpired(self._p.args, timeout)
-            time.sleep(self.WAIT_STEP_S)
+        return _shutdown_kernel().launch_process_wait(
+            self, timeout, self.WAIT_STEP_S, time.monotonic, time.sleep,
+            lambda: subprocess.TimeoutExpired(self._p.args, timeout))
 
     def kill(self):
         with self._reap_lock:
@@ -1304,39 +1312,22 @@ def signal_group(proc, sig):
 def wait_server(server):
     """Until the server (a RestartingServer: its restarts included) has ended, by polling (ServerProc.wait polls too:
     nothing holds its reap lock across a blocking waitpid, which would hold off stop_server's signal)."""
-    while server.poll() is None:
-        time.sleep(0.5)
+    _shutdown_kernel().launch_session_wait(server, time.sleep)
 
 
 def stop_server(proc):
     if isinstance(proc, RestartingServer):
         proc.stopping = True                    # (its exit now is the end: never started again; a restart starting
         proc = proc.proc                        # now stops its new server itself: RestartingServer._again)
-    if proc is None or proc.poll() is not None:
-        return
-    row(t("launcher.label.worldServer"), t("launcher.server.stopping"))
-    try:
-        if IS_WIN:
-            if _srvrestart().request_stop(proc.pid):
-                try:
-                    proc.wait(15)  # server and workers drain their log listeners
-                    return
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            if taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
-                raise subprocess.TimeoutExpired("taskkill", 10)
-        else:
-            signal_group(proc, signal.SIGTERM)  # (only while unreaped: a follower may reap it meanwhile, round 8)
-        proc.wait(15)
-    except (OSError, subprocess.TimeoutExpired):
-        try:
-            if IS_WIN:
-                proc.kill()
-            else:
-                signal_group(proc, signal.SIGKILL)
-            proc.wait(timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    # Preserve the lock-protected poll and signal operations in ServerProc.
+    # Time limits and the order of graceful stop and final cleanup are native.
+    _shutdown_kernel().launch_shutdown(
+        proc, IS_WIN,
+        notify=lambda: row(t("launcher.label.worldServer"), t("launcher.server.stopping")),
+        request=lambda: _srvrestart().request_stop(proc.pid), tree=taskkill_tree,
+        terminate=lambda: signal_group(proc, signal.SIGTERM),
+        force=lambda: proc.kill() if IS_WIN else signal_group(proc, signal.SIGKILL),
+        timeout_error=subprocess.TimeoutExpired)
 
 
 # --- the game -------------------------------------------------------------------------------------

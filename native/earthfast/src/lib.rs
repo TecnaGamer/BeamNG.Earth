@@ -30,6 +30,7 @@ mod unalign;
 mod island_kerb;
 mod deckreach;
 mod demsample;
+mod launchshutdown;
 mod demtiles;
 mod follow;
 mod terrainready;
@@ -7321,6 +7322,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // the dm_<fn> scalars for server/dnp.py / dmath.py: Windows and Linux plan the same roads, GitHub #1169)
     dm::register(m)?;
     demsample::register(m)?;
+    launchshutdown::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
     farlocal::register(m)?;

@@ -147,6 +147,29 @@ class ServerReadinessTest(unittest.TestCase):
             launcher.stop_server(proc)
             check_taskkill(self, log, 1234)     # (bounded, threadless: round 16, Codex r259t P2-1)
 
+    def test_expired_deadline_polls_before_timing_out_and_releases_lock(self):
+        raw = mock.Mock(args=["server"])
+        raw.poll.side_effect = [0, None]
+        proc = launcher.ServerProc(raw)
+        with mock.patch.object(launcher.time, "monotonic", return_value=1.5), \
+                mock.patch.object(launcher.time, "sleep", side_effect=AssertionError("slept past deadline")):
+            self.assertEqual(proc.wait(timeout=0), 0)
+            with self.assertRaises(subprocess.TimeoutExpired) as error:
+                proc.wait(timeout=0)
+        self.assertFalse(proc._reap_lock.locked())
+        self.assertEqual((error.exception.cmd, error.exception.timeout), (["server"], 0))
+
+    def test_interrupted_stop_does_not_escalate(self):
+        proc = mock.Mock(pid=1234)
+        proc.poll.return_value = None
+        proc.wait.side_effect = KeyboardInterrupt
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "row"), \
+                mock.patch.object(launcher._srvrestart(), "request_stop", return_value=True), \
+                mock.patch.object(launcher, "taskkill_tree") as tree, self.assertRaises(KeyboardInterrupt):
+            launcher.stop_server(proc)
+        tree.assert_not_called()
+        proc.kill.assert_not_called()
+
     def test_os_selected_port_accepts_only_a_valid_bound_port(self):
         import tempfile
         proc = mock.Mock()
