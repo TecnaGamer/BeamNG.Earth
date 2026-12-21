@@ -89,7 +89,11 @@ class SpecsTest(IndiaTest):
     def test_rural_widths_from_irc_73(self):
         f = indian_features([[(0, 0), (200, 0)]] * 4, ["primary", "tertiary", "unclassified", "residential"])
         ss = roads.road_specs(f)
-        self.assertEqual([s.width for s in ss], [7.0, 5.5, 3.75, 3.75])
+        self.assertEqual([s.width - 2 * roads.edge_margin(s) for s in ss], [7.0, 5.5, 3.75, 3.75],
+                         "IRC's carriageways are what lane_layout leaves after the edge strips")
+        self.assertEqual(roads.lane_layout(ss[0]), (7.0, 2), "the AI drives two 3.5 m lanes")
+        self.assertEqual(roads.lane_layout(ss[1]), (5.5, 1), "IRC:73's intermediate lane: one wide lane")
+        self.assertEqual([s.width for s in ss], [9.0, 5.5, 3.75, 5.75])
 
     def test_mapped_width_and_lanes_win(self):
         f = indian_features([[(0, 0), (200, 0)]] * 3, ["tertiary"] * 3, widths=[(0, 7.2)])
@@ -186,15 +190,56 @@ class SpecsTest(IndiaTest):
     def test_links_keep_the_ramp_width(self):
         f = indian_features([[(0, 0), (200, 0)]] * 2, ["primary", "primary"], subclasses=[(1, "link")])
         ss = roads.road_specs(f)
-        self.assertEqual(ss[0].width, 7.0)
+        self.assertEqual(ss[0].width, 9.0)
         self.assertTrue(ss[1].link)
-        self.assertNotEqual(ss[1].width, 7.0, "a slip road is one lane and its shoulders, not a two-lane highway")
+        self.assertNotEqual(ss[1].width, 9.0, "a slip road is one lane and its shoulders, not a two-lane highway")
+
+    def test_trunk_roads_keep_their_two_default_lanes(self):
+        f = indian_features([[(0, 0), (200, 0)]], ["trunk"])
+        on = roads.road_specs(f)
+        with patch.object(indiaroads, "ON", False):
+            off = roads.road_specs(f)
+        self.assertEqual(on[0].lanes, 2)
+        self.assertEqual(on[0].width, off[0].width, "a national highway: the kernel's two lanes, not IRC:73's 7.0 m")
 
     def test_version_in_the_spec_key(self):
         with patch.object(indiaroads, "ON", True):
             self.assertIn(indiaroads.VERSION, roads._street_spec_key(None, None, False))
         with patch.object(indiaroads, "ON", False):
             self.assertNotIn(indiaroads.VERSION, roads._street_spec_key(None, None, False))
+
+    def test_version_change_misses_the_stored_facts(self):
+        """CONTRIBUTING: the cache filled, the input changed, the old result not served: the specs' facts key moves
+        with VERSION (a stored cellfacts entry made with an older rule is not read)."""
+        f = indian_features([[(0, 0), (200, 0)]], ["residential"])
+        e1 = roads._specs_facts_extra(f, None, False)
+        with patch.object(indiaroads, "VERSION", indiaroads.VERSION + "-next"):
+            e2 = roads._specs_facts_extra(f, None, False)
+        with patch.object(indiaroads, "ON", False):
+            e3 = roads._specs_facts_extra(f, None, False)
+        self.assertIn(indiaroads.VERSION, e1)
+        self.assertNotEqual(e1, e2)
+        self.assertNotIn(indiaroads.VERSION, e3)
+        memo = f.__dict__.setdefault("_road_specs", {})
+        roads.road_specs(f)
+        self.assertTrue(memo, "the specs remembered on the layer")
+        with patch.object(indiaroads, "VERSION", indiaroads.VERSION + "-next"):
+            self.assertNotIn(roads._street_spec_key(None, None, False), memo, "a new VERSION: made again")
+
+    def test_without_the_borders_nothing_is_kept(self):
+        """countrybounds Absent (offline, a first start): the features in BOX are a revisit fault, so the stock result
+        made then is not stored as India's; none counts as Indian."""
+        import revisit
+        f = indian_features([[(0, 0), (200, 0)]], ["residential"])
+        with patch.object(countrybounds, "bundled", lambda: countrybounds._ABSENT):
+            n0 = revisit.faults()
+            self.assertFalse(indiaroads.indian_features(f).any())
+            self.assertEqual(revisit.faults(), n0 + 1)
+        f = indian_features([[(0, 0), (200, 0)]], ["residential"], at=(39.2834, -76.5934))
+        with patch.object(countrybounds, "bundled", lambda: countrybounds._ABSENT):
+            n0 = revisit.faults()
+            self.assertFalse(indiaroads.indian_features(f).any())
+            self.assertEqual(revisit.faults(), n0, "outside BOX the borders are not asked")
 
 
 class FakeWidths:
@@ -232,26 +277,29 @@ class WalledStreetTest(IndiaTest):
         with patch.object(indiaroads, "ON", False):
             self.assertEqual(roads.road_specs(f, TOWN, widths=lambda fid, ll: (4.2, 1.8))[0].width, 4.2)
 
-    def test_measured_width_never_shrinks_the_carriageway(self):
-        sp = roads.Spec(5.5, "paved", True, "residential", False, sides=())
+    def test_wide_compound_walls_do_not_make_a_sheet(self):
+        """Compound walls 15 m apart: a lane with earth verges (GALI_MAX_M), not a 14 m sheet of asphalt."""
         f = indian_features([[(0, 0), (200, 0)]], ["residential"])
-        self.assertEqual(indiaroads.measured_width(f, 0, sp, (6.0, 0.3)), (6.0, 0.3), "strips wider than the split's")
+        ss = roads.road_specs(f, TOWN, widths=lambda fid, ll: roadwidth.split(15.0))
+        self.assertEqual(ss[0].width, indiaroads.GALI_MAX_M)
+        self.assertEqual(ss[0].sides, ())
+        sp = roads.Spec(5.5, "paved", True, "residential", False, sides=())
+        got = indiaroads.measured_width(f, 0, sp, roadwidth.split(7.8))
+        self.assertAlmostEqual(got[0], 6.8, places=6, msg="walls 7.8 m apart: wall to wall less the strips")
+        self.assertEqual(got[1], roadwidth.split(7.8)[1])
 
-    def test_one_sided_walls_take_a_gali_down_to_one_lane(self):
-        f = indian_features([[(0, 0), (200, 0)]] * 2, ["residential", "residential"])
-        f.attrs["osm_sidewalk"] = np.array(["", "both"], object)
-        fw = FakeWidths(measured=None, clearance=(4.4, None))         # houses 2.2 m off the line on one side
-        ss = roads.road_specs(f, TOWN, widths=fw.get)
-        self.assertAlmostEqual(ss[0].width, 4.4 - 2 * roadwidth.CLEAR_SLACK_M, places=6,
-                               msg="no footpath: the nearer wall's room, below the two-lane floor")
-        self.assertGreaterEqual(ss[1].width, roads.CAP_TWO_WAY_M, "with a footpath: the stock two-lane floor")
+    def test_one_sided_walls_keep_the_stock_floors(self):
+        """The nearer wall's cap (roads._wall_capped) is the stock rule in India too: a two-way street keeps two lanes
+        where the far side is open or unknown (the one-lane galis come from the wall-to-wall measurement)."""
+        f = indian_features([[(0, 0), (200, 0)]], ["residential"])
+        fw = FakeWidths(measured=None, clearance=(4.4, None))         # houses 2.2 m off the line on one side only
+        on = roads.road_specs(f, TOWN, widths=fw.get)
+        with patch.object(indiaroads, "ON", False):
+            off = roads.road_specs(f, TOWN, widths=fw.get)
+        self.assertEqual(on[0].width, off[0].width)
+        self.assertGreaterEqual(on[0].width, roads.CAP_TWO_WAY_M)
         far = roads.road_specs(f, TOWN, widths=FakeWidths(clearance=(30.0, None)).get)
         self.assertEqual(far[0].width, 5.5, "walls far off: the IRC:86 default stands")
-
-    def test_one_sided_cap_outside_india_keeps_two_lanes(self):
-        f = indian_features([[(0, 0), (200, 0)]], ["residential"], at=(39.2834, -76.5934))
-        fw = FakeWidths(clearance=(4.4, None))
-        self.assertGreaterEqual(roads.road_specs(f, TOWN, widths=fw.get)[0].width, roads.CAP_TWO_WAY_M)
 
 
 class CalmingTest(unittest.TestCase):
