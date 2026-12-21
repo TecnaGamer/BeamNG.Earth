@@ -124,6 +124,37 @@ Five alternating process pairs compared the tracked dev extension and the combin
 
 The combined processes used more peak memory in these cases. Investigate load cost in a matched release build. In a separate native ownership test in #1818, live RSS with 24,000 deliveries of 64 repeated revisions fell from 38,252 to 9,396 KiB. That workload isolates repeated file paths and does not estimate typical server memory.
 
+## Installer, launcher and world generation proposals
+
+| PR | Work under review | Remaining integration |
+| --- | --- | --- |
+| [#1824](https://github.com/TecnaGamer/BeamNG.Earth/pull/1824) | Stream texture installation, cache validation and copy with 128 KiB buffers | Source plan, stamp serialization and Python encoder callback |
+| [#1825](https://github.com/TecnaGamer/BeamNG.Earth/pull/1825) | Prepare child process environments and isolate worker settings | Launcher, worker supervision and OS process creation |
+| [#1827](https://github.com/TecnaGamer/BeamNG.Earth/pull/1827) | Stream imagery correction regions and calculate priorities and wait windows | Python queues, clocks and background workers |
+| [#1828](https://github.com/TecnaGamer/BeamNG.Earth/pull/1828) | Decode climate PNG, vote at coasts and look up cliff cells | Broadcast adapter, grid lock and remaining mesh generation |
+| [#1829](https://github.com/TecnaGamer/BeamNG.Earth/pull/1829) | Limit decoded mip chains and write compressed strips into final DDS buffers | Batch input and output files are still held until encoding finishes |
+| [#1830](https://github.com/TecnaGamer/BeamNG.Earth/pull/1830) | Discover game installations, apply store precedence and choose launch modes | Registry, user choice, platform integration and process startup |
+| [#1831](https://github.com/TecnaGamer/BeamNG.Earth/pull/1831) | Route 44 world service requests and select arguments in Rust | Async task ownership, stateful messages and each service implementation |
+
+The combined work through #1831 removes mercator.py, leaving 368 top-level server Python files and all 16 root Python candidates. These changes still require rebuilt native extensions. None of these file counts establishes readiness for either package.
+
+Five alternating pairs per case on Linux x86-64 compared the shipped dev extension with local optimized builds, using synthetic inputs and no hardware GPU. The imagery rows are from a combined build and the other rows from individual branches. RSS is the entire process peak, including Python and any earlier stages in that benchmark.
+
+| Workload | Median wall ms, dev → candidate | Process CPU ms | Peak RSS KiB |
+| --- | ---: | ---: | ---: |
+| Install one 64 MiB cached texture and stamp it | 105.09 → 66.18 | 105.08 → 66.16 | 83,588 → 22,284 |
+| Prepare colour regions ten times at 84.5° N | 328.70 → 62.96 | 180.47 → 42.30 | 54,556 → 58,796 |
+| Prepare shadow regions ten times at 84.5° N | 277.52 → 70.21 | 230.14 → 54.34 | 56,096 → 60,492 |
+| Five 512×512 cliff climate lookups | 131.65 → 13.08 | 131.69 → 13.10 | 61,468 → 47,932 |
+| Encode 24 grayscale 1024² BC4 images with four threads | 3,357.95 → 3,408.88 | 12,385.78 → 12,162.23 | 96,724 → 69,460 |
+| 50 searches over synthetic Steam, Epic and manual copies | 114.01 → 18.73 | 48.42 → 9.12 | 12,364 → 23,560 |
+
+The BC4 memory saving came with a small elapsed-time cost in an otherwise quiet run. With concurrent builds the median elapsed-time penalty grew to about one second. The imagery workloads used more peak memory. The isolated discovery process includes the cost of loading the native extension, already used elsewhere in the launcher. Compare matched release builds on both platforms before using these figures to set defaults.
+
+The installer and launcher proposals passed 57 texture and installation tests, 292 environment and supervisor tests and 301 launch and installation tests in separate runs. Some suites overlap. The discovery core passed a Windows MSVC compile check. The request router matched 45 recorded batches with in-process services, including failures, unknown names and closed clients.
+
+The local Cargo index marked the existing locked serde 1.0.229 release as yanked during a standalone build check. The locked builds pass. Check the upstream reason, review a supported version and revalidate the dependency graph before release.
+
 ## Evidence for each PR
 
 - Capture a nonempty production call and an error or edge case on unmodified `dev`. Use `tools/portcheck/replay.py` where applicable. Prove that a changed result fails. Report synthetic fixtures separately from game sessions.
