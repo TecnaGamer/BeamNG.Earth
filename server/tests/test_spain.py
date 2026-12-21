@@ -253,6 +253,99 @@ class GroundTest(On):
             self.assertIs(genground.spain_pavement(rgb, kind, geodesy.EnuFrame(37.39, -5.993), -100., -100., 200.), rgb)
 
 
+class StreetsTest(unittest.TestCase):
+    def test_spanish_living_streets_are_one_level(self):
+        import europewalks
+        import roads
+        spec = roads.Spec(6.5, "paved", True, "living_street", True)
+        es = europewalks.plan(spec, "ES", 2.1765, 41.3821, "Carrer de Ferran", "both", None, (.8, .8), True)
+        fr = europewalks.plan(spec, "FR", 2.35, 48.85, "Rue X", "both", None, (.8, .8), True)
+        for _, walk in es.street.walks():
+            self.assertLessEqual(walk.height, europewalks.LOW_EDGE_HEIGHT)
+            self.assertNotIn(walk.surface, ("asphalt", "light_asphalt"))
+        self.assertTrue(all(w.height > europewalks.LOW_EDGE_HEIGHT for _, w in fr.street.walks()))
+        res = europewalks.plan(spec._replace(cls="residential"), "ES", 2.1765, 41.3821, "C", "both", None, (.8, .8), True)
+        self.assertTrue(all(w.height > europewalks.LOW_EDGE_HEIGHT for _, w in res.street.walks()))
+
+    def test_a_low_water_tower_building_is_a_tank(self):
+        import json
+        import types
+        import worldprops
+        def feats(tags):
+            return types.SimpleNamespace(attrs={"tags": [json.dumps(tags)], "height": [float("nan")]})
+        low = feats({"building": "industrial", "building:levels": "1", "man_made": "water_tower"})
+        with patch.object(es, "ON", True):
+            self.assertTrue(worldprops.spain_ground_tank(low, 0, 41.4191, 2.1612))
+            self.assertFalse(worldprops.spain_ground_tank(low, 0, 48.85, 2.35))           # (France: the tower)
+            self.assertFalse(worldprops.spain_ground_tank(feats({"man_made": "water_tower"}), 0, 41.4191, 2.1612))
+        with patch.object(es, "ON", False):
+            self.assertFalse(worldprops.spain_ground_tank(low, 0, 41.4191, 2.1612))
+
+    def test_a_part_keeps_its_inner_ring(self):
+        import buildings
+        sq = lambda a: np.array([[0, 0], [a, 0], [a, a], [0, a], [0, 0]], np.float64)
+        got = buildings.part_holes({"_inner": [sq(40.0) + 100]}, 50.0, 50.0)
+        self.assertEqual(len(got), 1)
+        self.assertLess(buildings._area2(got[0]), 0)                    # (clockwise: its walls face the pitch)
+        self.assertAlmostEqual(float(np.min(got[0][:, 0])), 50.0)
+        self.assertIsNone(buildings.part_holes({"_inner": [sq(1.0)]}, 0.0, 0.0))     # (a slip: left covered)
+        self.assertIsNone(buildings.part_holes({}, 0.0, 0.0))
+
+    def test_the_lawns_in_a_spanish_square_stay_green(self):
+        import plazas
+
+        class F:
+            def __init__(self, rings, cls):
+                self.rings, self.kind = rings, np.full(len(rings), 3)
+                self.attrs = {"class": np.array(cls, object)}
+
+            def __len__(self):
+                return len(self.rings)
+
+            def parts(self, i):
+                return [[self.rings[i]]]
+
+        def sq(lo, la, d):
+            return np.array([[lo, la], [lo + d, la], [lo + d, la + d], [lo, la + d], [lo, la]], np.float64)
+        square = sq(2.1690, 41.3860, 0.002)                     # (Plaça de Catalunya)
+        lawn, away = sq(2.1700, 41.3870, 0.0003), sq(2.1800, 41.3870, 0.0003)
+        f = F([lawn, away, sq(2.1000, 41.3000, 0.5)], ["grass", "garden", "park"])
+        with patch.object(es, "ON", True):
+            got = plazas.lawn_holes(square, plazas.spain_lawns([f]))
+            self.assertEqual(len(got), 1)                       # (the lawn in it; not the one away, not the big park)
+            self.assertIs(got[0], f.rings[0])
+            self.assertEqual(plazas.spain_lawns([F([sq(2.35, 48.85, 0.001)], ["grass"])]), [])     # (Paris)
+        with patch.object(es, "ON", False):
+            self.assertEqual(plazas.spain_lawns([f]), [])
+
+    def test_the_ground_draws_lawns_over_a_spanish_square(self):
+        import genground
+        import geodesy
+
+        class F:
+            attrs = {"class": np.array(["pedestrian", "grass", "grass"], object)}
+        sq = np.array([[0, 0], [100, 0], [100, 100], [0, 100]], np.float64)
+        lawn, away = sq / 10 + 40, sq / 10 + 300
+        items = [(1, -1e4, "a", 0, genground.PAVERS, [sq], ("land_use", F, 0, None)),
+                 (0, -100., "b", 0, genground.LAWN, [lawn], ("land_use", F, 1, None)),
+                 (0, -100., "c", 0, genground.GRASS, [away], ("land_use", F, 2, None))]
+        box = (-100., -100., 100., 100.)
+        with patch.object(es, "ON", True):
+            got = genground.lawns_over_squares(items, geodesy.EnuFrame(41.387, 2.17), box)
+            self.assertEqual([it[0] for it in got], [1, 1, 0])     # (the lawn in the square over it; not the other)
+            self.assertIs(genground.lawns_over_squares(items, geodesy.EnuFrame(48.85, 2.35), box), items)
+        with patch.object(es, "ON", False):
+            self.assertIs(genground.lawns_over_squares(items, geodesy.EnuFrame(41.387, 2.17), box), items)
+
+    def test_lines_skip_tunnel_and_bridge_ranges(self):
+        import genground
+        r = np.array([[0., 0.], [10., 0.], [20., 0.]])
+        self.assertEqual([p.tolist() for p in genground.on_ground(r, ((.25, .5),))],
+                         [[[0., 0.], [5., 0.]], [[10., 0.], [20., 0.]]])
+        self.assertEqual(genground.on_ground(r, ((0., 1.),)), [])
+        self.assertIs(genground.on_ground(r, ())[0], r)
+
+
 class TraditionalTest(On):
     LAT, LON = 39.4500, -3.6100
 

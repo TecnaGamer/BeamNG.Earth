@@ -34,6 +34,13 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Spain: the Spanish town roofs failed with 1.11.5's roof skeleton (`_Roof` had no `eave`).
+- Spain: rail ballast and paths no longer cross the ground over their tunnels and under their bridges (Plaça de
+  Catalunya: a dark ballast band over the square from the FGC tunnel under it).
+- Spain: living streets (`living_street`) are one level, with a light gutter and paving instead of asphalt, as in the
+  old towns (Carrer de Ferran, Barcelona).
+- Spain: a low water tank mapped as a building (Turó de la Rovira's, one storey) no longer gets the US lattice tower.
+- Spain: a building part's inner rings are kept: Camp Nou's stands drew one solid disc over the pitch.
+- Spain: lawns and flowerbeds mapped inside a square are kept out of its paving (Plaça de Catalunya). Not seen in game yet.
 
 ## 1.11.6 beta (2026-12-21)
 

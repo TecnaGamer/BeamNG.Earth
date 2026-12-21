@@ -209,6 +209,32 @@ Sigue sin resolver (no es solo de España, o necesita más trabajo):
 - Con *Local road state* activado las calzadas y aceras se ven mojadas con tiempo seco en algunas sesiones; en otra con
   el servidor recién arrancado no hubo ningún cambio de color. No es específico de España.
 
+## Barcelona y Santa Coloma (segunda pasada, 21-12-2026)
+
+Recorrido por 30 puntos con la capa activada (Plaça de Catalunya, Rambla, Gòtic, Glòries, Port Vell, Montjuïc, Park
+Güell, Sagrada Família, Bunkers del Carmel, Ronda Litoral, Nus de la Trinitat, Plaça d'Espanya, Arc de Triomf, Casa
+Batlló, Pedrera, Camp Nou, Hotel Arts, Santa Coloma de Gramenet), comparado con Street View. Corregido, solo en España:
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| Vías en túnel o en puente (`genground.lines`) | El balasto del túnel de FGC cruzaba Plaça de Catalunya | Se corta en sus tramos de túnel y puente |
+| Calles de coexistencia | Bordillo con rigola oscura | Plataforma única, rigola clara y adoquín |
+| Depósito de agua bajo (Turó de la Rovira) | Torre de celosía americana encima | El edificio mapeado, sin torre |
+| Piezas con patio (Camp Nou) | Disco macizo con tapa azul | Gradas abiertas al campo (verificado en el juego) |
+| Césped dentro de una plaza | Pavimentado (Plaça de Catalunya) | Verde en el suelo generado y en la capa de material; en el juego aún sale asfalto (sin explicar: quizá el plegado de capas del bloque) |
+
+Visto y sin corregir todavía: semáforos de pórtico americano; escalones y astillas entre la plaza y la acera en la
+Rambla; parches en Glòries; costa en dientes de sierra en el Port Vell y el Litoral; muros ciegos y rocas en las
+laderas (Ronda de Dalt, Santa Coloma alta); el Pont de Can Peixauet con dos pórticos en vez de su mástil único con
+tirantes rojos.
+
+Rotondas: Plaça de Tetuan, Francesc Macià y tres de Santa Coloma encajan bien con sus calles (anillo, isleta, bordillos
+y alturas). La que falla es **Plaça de Monterrey**, donde el Pont de Can Peixauet llega a Barcelona: en la realidad es
+una losa continua sobre la Ronda Litoral, que el mapa marca como túnel; Earth deja la ronda en zanja abierta y dibuja
+la plaza como tableros sueltos, porque Overture marca como puente solo algunos tramos del anillo (`w727309203`,
+`w531161678`...) y otros no (`w727309201`). Arreglarlo es cosa de la red de carreteras (rangos de nivel de un anillo y
+falsos túneles), no de la capa España.
+
 ## Pendiente de comprobar
 
 - En el juego solo se ha mirado el aspecto (capturas). Ni FPS ni colisiones. La cobertura de alfa de las

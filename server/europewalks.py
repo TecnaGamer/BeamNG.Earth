@@ -14,6 +14,8 @@ VILLAGE_WIDTH = dict(primary=6.1, secondary=5.8, tertiary=5.2, unclassified=4.9,
                      residential=4.6, living_street=4.0)
 PLACE_RADIUS = dict(city=7200., town=3200., village=1250., hamlet=650.)
 LOW_EDGE_HEIGHT = .045
+SINGLE_LEVEL_ES = {"living_street"}
+SINGLE_LEVEL_SURFACE = {"asphalt": "slabs", "light_asphalt": "slabs", "concrete": "slabs"}
 
 # Defaults for unknown surfaces, weighted by repetition. Reference photos
 # inform the palette; these weights are scenery choices, not survey statistics.
@@ -248,6 +250,10 @@ def plan(spec, country, lon, lat, name, sidewalk, mapped_width, frontage, infer)
                 1 if frontage[0] > frontage[1] else -1,)
         walk = (Walk(1.45, 1.25, .035, "asphalt") if detached else
                 Walk(1.95 if spec.cls in {"primary", "secondary"} else 1.65, 0., .13, surface))
+        if country == "ES" and spec.cls in SINGLE_LEVEL_ES:
+            # (a Spanish shared street, "calle de plataforma única": paving from wall to wall at one level, no raised
+            # kerb or gutter; Barcelona's Carrer de Ferran, Seville's old town, 2026-12-21)
+            walk = walk._replace(height=LOW_EDGE_HEIGHT, surface=SINGLE_LEVEL_SURFACE.get(surface, surface))
         sides = sides or ()
         left, right = (walk if side in sides else None for side in (1, -1))
     street = Street(left, right, 0., village)

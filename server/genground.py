@@ -606,6 +606,28 @@ def _axis_rings(frame, fid, f, i, key, more):
     return out
 
 
+def lawns_over_squares(items, frame, box):
+    """polygons' items with, in a square touching Spain (spainhouses on), the lawns and grass whose middle lies in a
+    square or pedestrian area drawn over it (its order, a surface's): Plaça de Catalunya's twenty lawns and gardens, not
+    the square's inner rings, were paved over (2026-12-21). Elsewhere items themselves."""
+    import spainhouses
+    if not spainhouses.ON or not spainhouses.touches(frame, box):
+        return items
+    import plazas
+    squares = [it[5][0] for it in items if it[0] == 1 and it[6][0] == "land_use"
+               and (_attr(it[6][1], "class", it[6][2]) or "") in ("pedestrian", "plaza")]
+    if not squares:
+        return items
+    out = []
+    for it in items:
+        if it[0] == 0 and it[4] in (LAWN, GRASS) and it[5]:
+            c = np.asarray(it[5][0], np.float64)[:, :2].mean(0)[None]
+            if any(bool(plazas._inside_many(sq, c)[0]) for sq in squares):
+                it = (1,) + it[1:]
+        out.append(it)
+    return out
+
+
 def polygons(frame, x0, y0, size, px, feats_list, more=None):
     """(poly (px, px) uint32: 0 or 1 + the index of the polygon over each texel, kinds (polygons,) uint8, dirs
     (polygons, 2) each one's rows' direction (east, north), phases (polygons,) m) of the land-use, water and
@@ -649,6 +671,7 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
     poly = np.zeros((px, px), np.uint32)
     if not items:
         return poly, np.zeros(0, np.uint8), np.zeros((0, 2)), np.zeros(0)
+    items = lawns_over_squares(items, frame, (x0, y0, x0 + size, top))
     items.sort(key=lambda it: it[:4])
     pts, ring_off, poly_off, kinds, phases = [], [0], [0], [], []
     apts, askip, aring, apoly = [], [], [0], [0]
@@ -773,6 +796,42 @@ def _line_rows(layer, f):
     return out
 
 
+# Spain: a railway or path in a tunnel or on a bridge only by Overture's flags (no OSM layer: the Tunel de Placa
+# Catalunya under Barcelona's square drew a ballast band across it, 2026-12-21) is not drawn on the ground there.
+def off_ground(f, i):
+    """Feature i's (start, end) fractions of its length in a tunnel or on a bridge, as the map's tags say
+    (roads.tag_level_ranges); () if none or unreadable."""
+    import roads as roadsmod
+    try:
+        return tuple((float(a), float(b)) for a, b, _ in roadsmod.tag_level_ranges(f, i))
+    except Exception:
+        return ()
+
+
+def on_ground(r, off):
+    """The pieces of polyline r (n, 2+) outside the fractions off of its length: [r] without any."""
+    if not off or len(r) < 2:
+        return [r]
+    seg = np.hypot(*np.diff(r[:, :2], axis=0).T)
+    total = float(seg.sum())
+    if total <= 0:
+        return [r]
+    s = np.concatenate([[0.], np.cumsum(seg)]) / total
+    keep, a = [], 0.
+    for lo, hi in sorted(off) + [(1., 1.)]:
+        if lo > a + 1e-9:
+            keep.append((a, lo))
+        a = max(a, hi)
+    out = []
+    for lo, hi in keep:
+        inner = (s > lo) & (s < hi)
+        p = np.vstack([[np.interp(lo, s, r[:, k]) for k in range(r.shape[1])], r[inner],
+                       [np.interp(hi, s, r[:, k]) for k in range(r.shape[1])]])
+        if len(p) >= 2:
+            out.append(p)
+    return out
+
+
 def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
     """(line (px, px) uint32: 0 or 1 + the index of the line over each texel, kinds (lines,) uint8) of line_items,
     buffered to their widths (earthfast.gg_fill_lines), in their order."""
@@ -782,6 +841,9 @@ def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
     pts, offs, halves, kinds, keys, seen = [], [0], [], [], [], set()
     items = sorted(line_items(roads_list, water_list, infra_list), key=lambda it: it[:2])
     xys = {}
+    road_ids = {id(f) for f in roads_list if f is not None}
+    import spainhouses
+    es = spainhouses.ON and spainhouses.touches(frame, (x0, y0, x0 + size, top))
     for order, fid, kind, half, f, i in items:
         if (order, fid) in seen:
             continue
@@ -789,16 +851,17 @@ def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
         xy = xys.get(id(f))
         if xy is None:
             xy = xys[id(f)] = f.xy_in(frame)
+        off = off_ground(f, i) if es and id(f) in road_ids else ()
         for part in f.parts(i, xy):
             for ring in part:
-                r = np.asarray(ring, np.float64)
-                if len(r) < 2 or r[:, 0].max() < x0 - half or r[:, 0].min() > x0 + size + half \
-                        or r[:, 1].max() < y0 - half or r[:, 1].min() > top + half:
-                    continue
-                pts.append(np.stack([(r[:, 0] - x0) / t, (top - r[:, 1]) / t], 1))
-                offs.append(offs[-1] + len(r))
-                halves.append(half / t)
-                kinds.append(kind)
+                for r in on_ground(np.asarray(ring, np.float64), off):
+                    if len(r) < 2 or r[:, 0].max() < x0 - half or r[:, 0].min() > x0 + size + half \
+                            or r[:, 1].max() < y0 - half or r[:, 1].min() > top + half:
+                        continue
+                    pts.append(np.stack([(r[:, 0] - x0) / t, (top - r[:, 1]) / t], 1))
+                    offs.append(offs[-1] + len(r))
+                    halves.append(half / t)
+                    kinds.append(kind)
     line = np.zeros((px, px), np.uint32)
     if not kinds:
         return line, np.zeros(0, np.uint8)

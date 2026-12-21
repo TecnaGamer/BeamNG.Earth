@@ -4989,6 +4989,9 @@ class _PartsOf:
         own = {k: (a[k][i] if k in a else None) for k in PART_OWN}
         if self.colours is not None and "src_record" in a:
             own = self.colours.fill(own, a["src_record"][i])
+        inner = [np.asarray(r, np.float64) for r in pp[0][1:] if len(r) >= 4]
+        if inner:       # (its inner rings, ENU: a stadium's stands round the pitch, part_holes)
+            own = dict(own, _inner=[np.stack(mapgeom.enu_xy(f, self.frame, r), 1) for r in inner])
         return np.stack([e, n], 1), _part_heights(a, i), own
 
     def get(self, bid, default=None):
@@ -5027,6 +5030,18 @@ class _PartsOf:
                 if p is not None:
                     out.append(p[:2])
         return out
+
+
+def part_holes(own, x0, y0):
+    """A building part's inner rings (_PartsOf: own["_inner"], ENU) in the tile's frame, clockwise, the ones of at
+    least COURTYARD_MIN_M2; None without. Spain only for now (tile_buildings' es_parts): Camp Nou's stands, three
+    rings round the pitch, drew one solid disc with a blue lid, 2026-12-21."""
+    out = []
+    for inner in (own or {}).get("_inner") or ():
+        hr = clean_ring(np.asarray(inner, np.float64) - np.array([x0, y0]))
+        if hr is not None and abs(_area2(hr)) / 2 >= COURTYARD_MIN_M2:
+            out.append(hr if _area2(hr) < 0 else hr[::-1])
+    return out or None
 
 
 def _hulls_nearby(frame, layers, x0, y0, x1, y1, water_xy, reach=ships.PIER_REACH_M):
@@ -5454,6 +5469,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
     parts_of = _PartsOf(frame, part_layers, col_idx if col_idx is not None and col_idx.c is not None else None)
+    es_parts = spainhouses.ON and spainhouses.touches(frame, (x0, y0, x1, y1))     # (part_holes)
     nyc_idx = nyc.index() if nyc is not None else None
     seen = set()
     turbines = None                             # (turbine_points, looked up at the first building)
@@ -5669,6 +5685,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     p_finh = not p_fcol and bool(sib["facade_color"])
                     p_fcol = p_fcol or sib["facade_color"]
                     p_rcol = pat.get("roof_color") or at.get("roof_color")
+                    p_holes = part_holes(pat, x0, y0) if es_parts else None
                     attrs.append({"class": at["class"], "height": ph, "num_floors": None,
                                   "roof_shape": p_rshape,
                                   "building_height": top, "_part_min": pmh, "_masonry_colour": masonry_c,
@@ -5688,6 +5705,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                   "bridge_masonry": str(at.get("facade_material") or "").lower()
                                   if _on_support(r, supports) is not None and str(at.get("facade_material") or "")
                                   .lower() not in STEEL_MATERIALS else None})
+                    if p_holes:
+                        attrs[-1]["_holes"] = p_holes
                     if nyc_group is not None:
                         attrs[-1]["_photo_group"] = nyc_group
                     looks.append(look)
