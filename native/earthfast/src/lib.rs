@@ -81,6 +81,7 @@ mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow
 mod gradeguard;
 mod power;
 mod underpass;
+mod riverflow;
 mod coarseease;
 mod junctionsnap;
 mod landings;
@@ -6763,6 +6764,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck_radii, m)?)?;      // (390: BNE_DECK_K_SPEED)
     m.add_function(wrap_pyfunction!(roadgeom::deck_crest_radii, m)?)?;
+    riverflow::register(m)?;
     m.add_function(wrap_pyfunction!(underpass::underpass_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(coarseease::ease_coarse, m)?)?;
     m.add_function(wrap_pyfunction!(junctionsnap::snap_junctions, m)?)?;

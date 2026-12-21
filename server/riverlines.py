@@ -129,8 +129,14 @@ class River:
     nodes: tuple            # ((x, y, z, width, depth), ...) in the anchor frame, downstream order
 
     def to_msg(self):
-        return [self.key, self.kind, self.flow,
-                [[round(x, 2), round(y, 2), round(z, 2), round(w, 1), round(d, 1)] for x, y, z, w, d in self.nodes]]
+        return [self.key, self.kind, self.flow, _flow_native().river_node_message(self.nodes)]
+
+
+def _flow_native():
+    fast.require(703, "river selection and pieces")
+    if getattr(fast._ef, "RIVER_FLOW_ABI", None) != 1:
+        raise fast.NativeMissing(f"river pieces need RIVER_FLOW_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def underground(f, i):
@@ -139,27 +145,11 @@ def underground(f, i):
     centre) was drawn as open water and its bed carved: a strip of water lay along the streets (2026-10-25); a culvert
     under a road, a strip across it."""
     tags = f.attrs.get("tags") if hasattr(f, "attrs") else None
-    if tags is None:
-        return False
-    t = tags[i]
-    if not isinstance(t, str) or ('"tunnel"' not in t and '"location"' not in t):
-        return False
-    try:
-        d = json.loads(t)
-    except ValueError:
-        return False
-    if not isinstance(d, dict):
-        return False
-    return (str(d.get("tunnel", "no")).strip().lower() not in ("no", "")
-            or str(d.get("location", "")).strip().lower() == "underground")
+    return tags is not None and _flow_native().river_hidden(tags[i], json.loads)
 
 
 def _kind(sub, cls):
-    if cls in SKIP_CLASSES or sub not in SUBTYPES:
-        return None
-    if sub == "canal":
-        return "canal" if cls == "canal" else None
-    return "river" if sub == "river" else "stream"
+    return _flow_native().river_kind(sub, cls, SUBTYPES, SKIP_CLASSES)
 
 
 def chains(ways):
@@ -225,44 +215,11 @@ def plan(frame, x, y, cell_water, water_at, dem_at, outline_at=None, radius=None
     class); level_at(lat, lon) -> the carved river level there (seacarve: the same the bed is cut to;
     NaN where none: the DEM rule); road_clear(points) -> the distance to the nearest road edge (RoadClearance;
     None: widths as measured)."""
-    r = RADIUS_M if radius is None else radius
-    la0, lo0, _ = frame.enu_to_geodetic(x - r, y - r, 0.0)
-    la1, lo1, _ = frame.enu_to_geodetic(x + r, y + r, 0.0)
-    try:
-        keys = mapcells.cells_for_bbox(float(la0), float(lo0), float(la1), float(lo1), max_cells=256)
-    except ValueError:
-        return []
-    ways, seen = [], set()
-    for k in keys:
-        f = cell_water(k)
-        if f is None:
-            continue
-        for i in np.flatnonzero(f.kind == 2):
-            kind = _kind(str(f.attrs["subtype"][i]), str(f.attrs.get("class", [""] * len(f.kind))[i]))
-            if kind is None or bool(f.attrs.get("is_intermittent", np.zeros(len(f.kind), bool))[i]) \
-                    or underground(f, i):
-                continue
-            gid = str(f.ids[i])
-            if gid in seen:
-                continue
-            seen.add(gid)
-            for part in f.parts(i):
-                for ring in part:
-                    if len(ring) >= 2:
-                        ways.append((gid, kind, np.asarray(ring, np.float64)))
-    rivers = []
-    for ids, kind, ll in chains(ways):
-        e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-        xy = np.stack([np.asarray(e), np.asarray(n)], -1)
-        if dnp.hypot(xy[:, 0] - x, xy[:, 1] - y).min() > r + PIECE_M:
-            continue
-        pts, _ = _resample(xy, SPACING_M[kind])
-        rivers.append(_nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at, road_clear))
-    _confluences(rivers)
-    out = []
-    for rv in rivers:
-        out += _pieces(rv, x, y, r)
-    return out
+    player = (x, y, RADIUS_M if radius is None else radius, PIECE_M)
+    providers = (cell_water, water_at, dem_at, outline_at, level_at, road_clear)
+    geometry = (chains, _resample, _nodes, _confluences, _pieces)
+    return _flow_native().river_flow_plan(frame, player, providers, geometry, mapcells.cells_for_bbox, json.loads,
+                                          (SUBTYPES, SKIP_CLASSES), SPACING_M)
 
 
 def _confluences(rivers):
@@ -323,38 +280,9 @@ def _nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at=None, r
 
 
 def _pieces(rv, x, y, r):
-    ids, kind, pts, centre, z, width, depth = (rv[k] for k in ("ids", "kind", "pts", "centre", "z", "width",
-                                                               "depth"))
-    near = dnp.hypot(pts[:, 0] - x, pts[:, 1] - y) <= r + PIECE_M / 2
-    gone = rv["wet"] | rv["into"]       # a lake, the sea or a wider river carries the water there
-    keep = ~gone & near
-    # one node on into the water it flows into (and out of), so they meet without a gap
-    ext = keep.copy()
-    ext[1:] |= keep[:-1] & gone[1:] & near[1:]
-    ext[:-1] |= keep[1:] & gone[:-1] & near[:-1]
-    keep = ext
-    sq = np.floor(pts / PIECE_M).astype(np.int64)
-    out = []
-    base = hashlib.sha1("|".join(ids).encode()).hexdigest()[:10]
-    i, n = 0, len(pts)
-    while i < n:
-        if not keep[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and keep[j + 1] and tuple(sq[j + 1]) == tuple(sq[i]):
-            j += 1
-        # the piece and the first node of the next: they share a node, never a segment (two Rivers over
-        # the same stretch drew by turns as the camera moved, 2026-10-13)
-        a, b = i, (j + 1 if (j + 1 < n and keep[j + 1]) else j)
-        if b > a:
-            nodes = tuple((float(centre[k, 0]), float(centre[k, 1]), float(z[k]), float(width[k]), float(depth[k]))
-                          for k in range(a, b + 1))
-            # the key names the piece and its nodes: a piece whose nodes changed is made again by the mod
-            h = hashlib.sha1(repr([tuple(round(v, 1) for v in nd) for nd in nodes]).encode()).hexdigest()[:6]
-            out.append(River(f"R{base}_{sq[i][0]}_{sq[i][1]}_{i}_{h}", kind, FLOW_MS[kind], nodes))
-        i = j + 1
-    return out
+    kind = rv["kind"]
+    rows = _flow_native().river_piece_rows(rv, (x, y, r, PIECE_M), hashlib.sha1)
+    return [River(key, kind, FLOW_MS[kind], nodes) for key, nodes in rows]
 
 
 def _widths(frame, kind, pts, outline_at):
