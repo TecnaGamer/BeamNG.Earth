@@ -5,11 +5,13 @@ afterwards so only the .webp sources and their textures.json entries stay (serve
 Integer hashes and plain float arithmetic only: no host fonts, downloaded imagery or random state, the output is the
 same on every machine.
 
-Texture file names are stable on purpose. plaster, cement, brick, shutter and terrace are PLACEHOLDERS (1024 x 1024,
-seamless, grey): they are to be replaced later by photo-based or AI-made tileable textures under the same names
-(`<name>.color.webp` / `<name>.normal.webp` in mod/texture_sources/.../in_houses/). The houses tint every surface by
-vertex colour (the distemper colour, the brick red), so a replacement must be close to a neutral mid-grey average so
-the tint decides the hue, with the scale below:
+Texture file names are stable on purpose. plaster, cement, brick, shutter and terrace (PHOTO) are AI-made photographic
+textures (OpenAI image generation, made seamless by period-cropping and edge blending, see CREDITS.md). Their colour
+maps live only as the committed sources mod/texture_sources/.../in_houses/<name>.color.webp: this tool reads them back,
+re-emits the PNG unchanged and derives the normal map from their luminance; where a source is missing it draws the
+grey procedural placeholder below instead. The houses tint every surface by vertex colour (the distemper colour), so
+those colour maps are hue-neutral, averaging the placeholder's grey; brick keeps the photo's own red (its tints are
+near white). Scale:
     plaster.color   2.5 m per repeat     cement.color    2.5 m          brick.color    1.40 m
     shutter.color   1.17 m tall (horizontal slats, any width)     terrace.color   3.0 m
     (the same constants: indiahouse_mesh.UV_M)
@@ -37,6 +39,8 @@ VFS = "/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 SURFACES = {"plaster": (1024, 1, .9, 0.), "cement": (1024, 2, .92, 0.), "brick": (1024, 3, .88, 0.),
             "shutter": (1024, 3, .5, .55), "terrace": (1024, 2, .93, 0.), "concrete": (512, 2, .9, 0.),
             "door": (512, 3, .6, .2), "tank": (512, 2, .42, 0.)}
+PHOTO = ("plaster", "cement", "brick", "shutter", "terrace")
+SOURCES = ROOT / "mod/texture_sources/levels/beamng_earth/art/shapes/beamngEarth/in_houses"
 FLAT = {"grill": (.42, .75), "glass": (.12, .05)}      # name: (roughness, metallic)
 
 
@@ -130,8 +134,14 @@ def build(out=OUT):
     out.mkdir(parents=True, exist_ok=True)
     materials = {}
     for kind, (size, strength, rough, metal) in SURFACES.items():
-        gray = pixels(kind)
-        save_png(Image.fromarray(np.repeat(gray[:, :, None], 3, axis=2)), out / (kind + ".color.png"))
+        src = SOURCES / (kind + ".color.webp")
+        if kind in PHOTO and src.exists():
+            rgb = np.asarray(Image.open(src).convert("RGB"))
+            gray = np.asarray(Image.fromarray(rgb).convert("L"))
+        else:
+            gray = pixels(kind)
+            rgb = np.repeat(gray[:, :, None], 3, axis=2)
+        save_png(Image.fromarray(rgb), out / (kind + ".color.png"))
         h = gray.astype(np.int16)
         nx = np.clip(128 + (np.roll(h, 1, 1) - np.roll(h, -1, 1)) * strength, 1, 254)
         ny = np.clip(128 - (np.roll(h, 1, 0) - np.roll(h, -1, 0)) * strength, 1, 254)
