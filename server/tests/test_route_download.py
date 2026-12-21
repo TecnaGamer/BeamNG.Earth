@@ -1,4 +1,4 @@
-"""routeahead.py (pure corridor point/key generation) and earthd.Connection.route_download (the fetch loop
+"""routeahead/core.rs (pure corridor point/key generation) and earthd.Connection.route_download (the fetch loop
 and its progress pushes, superseded by a newer route())."""
 import sys
 import types
@@ -74,6 +74,19 @@ class NeedAndDoneCountTest(unittest.TestCase):
         self.assertEqual(routeahead.done_count(dem, mapdata, dem_keys, cell_layer_pairs), 0)
         dem.cached.add(dem_keys[0])
         self.assertEqual(routeahead.done_count(dem, mapdata, dem_keys, cell_layer_pairs), 1)
+
+    def test_real_dem_parents_and_layer_order(self):
+        import dem
+        import mapcells
+        source = object.__new__(dem.Dem)
+        pts = [(0.0, 0.0)] * 2
+        layers = ("roads", "buildings")
+        keys, pairs = routeahead.need(source, None, pts, 300.0, 15, layers)
+        self.assertEqual(keys, [(z, x, y) for z in (12, 15) for y in (2**(z-1)-1, 2**(z-1))
+                                for x in (2**(z-1)-1, 2**(z-1))])
+        self.assertEqual(pairs, [(mapcells.CellKey(14, x, y), layer)
+                                 for y in (8191, 8192) for x in (8191, 8192) for layer in layers])
+        self.assertIsInstance(pairs[0][0], mapcells.CellKey)
 
     def test_no_layers_means_no_cells(self):
         dem, mapdata = FakeDem(), FakeMapdata()

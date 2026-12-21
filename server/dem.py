@@ -1654,8 +1654,8 @@ class Dem:
 
     def has(self, z, x, y):
         """True when Mapterhorn tile (z, x, y) needs no download: on disk, a 404 remembered, or not in Mapterhorn's
-        file list (_listed; those never land on disk, and routeahead.py's bar stopped short of its total). For
-        routeahead.py's progress count: no tile fetch (the file list is read once per session)."""
+        file list (_listed; those never land on disk, and routeahead's bar stopped short of its total). For
+        routeahead's progress count: no tile fetch (the file list is read once per session)."""
         if os.path.exists(self._path(MAPTERHORN, z, x, y)):
             return True
         if missindex.known(self._miss(MAPTERHORN, z, x, y)):
@@ -1665,21 +1665,8 @@ class Dem:
     def keys_around(self, lat, lon, radius_m, zoom):
         """The tile keys (z, x, y) of zoom covering radius_m around lat/lon, nearest first; with the ground
         filter also their z12 parents (a z15 tile without lidar is made from z12 ground)."""
-        import mapcells
-        dlat = radius_m / 111320.0
-        dlon = radius_m / (111320.0 * max(0.05, dmath.cos(math.radians(lat))))
-        x0, y0 = mapcells.tile_xy(lat + dlat, lon - dlon, zoom)
-        x1, y1 = mapcells.tile_xy(lat - dlat, lon + dlon, zoom)
-        cx, cy = mapcells.tile_xy(lat, lon, zoom)
-        n = 2 ** zoom
-        keys = [(zoom, x % n, y) for y in range(max(0, int(y0)), min(n - 1, int(y1)) + 1)
-                for x in range(int(math.floor(x0)), int(math.floor(x1)) + 1)]
-        keys.sort(key=lambda k: dnp.sq(k[1] + 0.5 - cx) + dnp.sq(k[2] + 0.5 - cy))
-        if self.ground_filter and zoom > GLOBAL_ZOOM:
-            sh = zoom - GLOBAL_ZOOM
-            parents = list(dict.fromkeys((GLOBAL_ZOOM, x >> sh, y >> sh) for _, x, y in keys))
-            keys = parents + keys
-        return keys
+        import routeahead
+        return routeahead.keys_around(lat, lon, radius_m, zoom, GLOBAL_ZOOM if self.ground_filter else None)
 
     def _decode(self, src, z, x, y, data):
         """decode_terrarium of a source tile; a body that is no image (empty, or cut short where the

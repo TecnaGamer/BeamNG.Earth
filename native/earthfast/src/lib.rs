@@ -8,6 +8,7 @@
 mod cliffcuts;
 mod powerplants;
 mod mapcells;
+mod routeahead;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
@@ -2853,29 +2854,8 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
                       step: f64) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
     let (lat, lon) = (lat.as_array(), lon.as_array());
     let n = lat.len().min(lon.len());
-    let (mut ola, mut olo) = (Vec::new(), Vec::new());
-    if n > 0 {
-        ola.push(lat[0]);
-        olo.push(lon[0]);
-    }
-    let m = 111320.0;
-    let c = lat.get(0).copied().unwrap_or(0.0).to_radians().dcos();
-    let xy = |i: usize| (lon[i] * m * c, lat[i] * m);
-    let (mut next, mut cum) = (step, 0.0);
-    for i in 1..n {
-        let ((ax, ay), (bx, by)) = (xy(i - 1), xy(i));
-        let seg = (bx - ax).dhypot(by - ay);
-        while step > 0.0 && next <= cum + seg && next <= max_m {
-            let t = if seg > 0.0 { (next - cum) / seg } else { 0.0 };
-            ola.push(lat[i - 1] + (lat[i] - lat[i - 1]) * t);
-            olo.push(lon[i - 1] + (lon[i] - lon[i - 1]) * t);
-            next += step;
-        }
-        cum += seg;
-        if cum >= max_m {
-            break;
-        }
-    }
+    let (ola, olo): (Vec<_>, Vec<_>) = routeahead::samples(n, |i| (lat[i], lon[i]), max_m, step)
+        .into_iter().unzip();
     (ola.into_pyarray(py), olo.into_pyarray(py))
 }
 
@@ -6860,6 +6840,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnel_sections_buried, m)?)?;
     m.add_function(wrap_pyfunction!(smooth_profile, m)?)?;
     m.add_function(wrap_pyfunction!(chain_extensions, m)?)?;
+    routeahead::register(m)?;
     m.add_function(wrap_pyfunction!(route_samples, m)?)?;
     m.add_function(wrap_pyfunction!(node_parts, m)?)?;
     m.add_function(wrap_pyfunction!(median_profile, m)?)?;
