@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -56,6 +57,35 @@ class TerrainTexTest(unittest.TestCase):
             self.assertEqual(terraintex.ensure(user, None), [])
             self.assertEqual(terraintex.ensure(os.path.join(user, "x"), os.path.join(game, "none")), [],
                              "no game folder: nothing, no raise")
+
+    def test_install_last_case_variant_and_recheck_only_missing(self):
+        table = {"out.png": ("m.png", "color", ("a.zip",)), "absent.png": ("x.png", "color", ("a.zip",))}
+        with tempfile.TemporaryDirectory() as root, patch.object(terraintex, "TEXTURES", table):
+            output = Path(terraintex.out_dir(root))
+            with zipfile.ZipFile(Path(root) / "a.zip", "w") as z:
+                z.writestr("m.png", _png((0, 0, 0)))
+                z.writestr("M.PNG", _png((20, 21, 22)))
+            with self.assertLogs(terraintex.log, level="WARNING"):
+                self.assertEqual(terraintex.ensure(root, root), ["out.png"])
+            with Image.open(output / "out.png") as img:
+                self.assertEqual(img.getpixel((0, 0)), (20, 21, 22))
+            self.assertTrue((output / f"v{terraintex.VERSION}").is_file())
+            with zipfile.ZipFile(Path(root) / "a.zip", "w") as z:
+                z.writestr("x.png", _png((1, 1, 1)))
+            self.assertEqual(terraintex.ensure(root, root), ["absent.png"])
+            with patch.object(zipfile, "ZipFile") as archive:
+                self.assertEqual(terraintex.ensure(root, root), [])
+                archive.assert_not_called()
+
+    def test_install_continues_after_bad_archive_without_stamping(self):
+        table = {"ok.png": ("m.png", "color", ("b.zip",)), "fail.png": ("m.png", "color", ("a.zip",))}
+        with tempfile.TemporaryDirectory() as root, patch.object(terraintex, "TEXTURES", table):
+            (Path(root) / "a.zip").write_bytes(b"invalid")
+            with zipfile.ZipFile(Path(root) / "b.zip", "w") as z:
+                z.writestr("m.png", _png((1, 2, 3)))
+            with self.assertLogs(terraintex.log, level="WARNING"):
+                self.assertEqual(terraintex.ensure(root, root), ["ok.png"])
+            self.assertFalse((Path(terraintex.out_dir(root)) / f"v{terraintex.VERSION}").exists())
 
     def test_recentre(self):
         rng = np.random.default_rng(3)

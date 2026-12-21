@@ -32,6 +32,7 @@ mod deckreach;
 mod demsample;
 mod demtiles;
 mod follow;
+mod materialinstall;
 mod terrainready;
 mod provisional;
 mod dembias;
@@ -7322,6 +7323,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demtiles::register(m)?;
     follow::register(m)?;
     farlocal::register(m)?;
+    materialinstall::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
