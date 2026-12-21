@@ -2350,6 +2350,25 @@ class ServerStoppedMessageTest(unittest.TestCase):
             with self.subTest(label=label, log=log[:40]):
                 self.assertEqual(self.sign(b"INFO start\n" + log), f"Its log's last crash sign: {label}.")
 
+    def test_rust_thread_id_and_memory_aliases_hide_log_text(self):
+        cases = [
+            (b"thread 'private worker' (178) panicked at private path", "Rust panic"),
+            (b"Traceback (most recent call last):\nnumpy._core._exceptions._ArrayMemoryError: private",
+             "out of memory (Python _ArrayMemoryError)"),
+            (b"Traceback (most recent call last):\nduckdb.OutOfMemoryException: private",
+             "out of memory (Python OutOfMemoryException)"),
+            (b"Traceback (most recent call last):\nprivate.MemoryError: private",
+             "Python traceback (exception not named)"),
+        ]
+        for log, label in cases:
+            with self.subTest(label=label):
+                self.assertEqual(self.sign(log), f"Its log's last crash sign: {label}.")
+
+    def test_signal_and_windows_labels_do_not_wrap_large_codes(self):
+        self.assertIsNone(launcher.exit_code_label((1 << 64) + 0xc0000005))
+        self.assertEqual(launcher.exit_code_label(-99999), "killed by signal 99999")
+        self.assertIsNone(launcher.exit_code_label("0xc0000005"))
+
     def test_unknown_windows_codes_never_shown(self):
         """Only fixed labels: a code from the log not in the table is never echoed (the exit code is the OS's own)."""
         for code_text in (b"0xDEADBEEF", b"0xdeadbeef", b"0x12345678", b"0xC0000005 Bob"):
