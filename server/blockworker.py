@@ -1856,7 +1856,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     lod2roofs.tile_versions(_md_versions(bool(buildings)), geodesy.EnuFrame(lat, lon),
                                             roadsmod_tile_bbox(tx, ty)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
-                    pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
+                    pole_profile, _india_key(), threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
                     *_radar_key(geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty))),
                     bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
@@ -3164,6 +3164,13 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _india_key():
+    """India's scenery in a road tile's key (indiascenery: its walls, poles, lamps and stops, on by a switch of its own):
+    its version when on, else None."""
+    import indiascenery
+    return indiascenery.VERSION if indiascenery.ON else None
+
+
 def _geo_lat(key):
     """The latitude of geotile key's own frame (its content's: roads.build_tile's frame.lat0, roadwear.fall_of)."""
     import geotiles
@@ -3201,7 +3208,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        lod2roofs.tile_versions(_md_versions(bool(buildings)) if md is None else md, tile.frame, tile.box),
                        float(buried), lamp_region, country,
                        GEO_SKIN_MARGIN_M, *cliff_settings.content_parts,
-                       pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir),
+                       pole_profile, _india_key(), threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir),
                        *_radar_key(tile.frame, designs.tile_reach(tile.box, GEO_SKIN_MARGIN_M)),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
