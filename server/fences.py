@@ -629,11 +629,13 @@ def _tell_house_of_wall(st, ring, edge, c0, tangent, out):
     of it: st["walled"] is set (no gate pillars of its own) and st["yard"], the lawn's depth from the front wall
     (ring[edge]) along its outward normal, is cut back to the wall's inner face (WALL_HALF_M and YARD_GAP_M past the
     line through c0 along tangent; out points from the street to the house). The lawn is as wide as the front wall, so
-    the nearer of its ends decides; under YARD_MIN_M the yard is dropped. A yard on another wall (st["front"]) lies in front of no panel of this line and is left alone."""
+    the nearer of its ends decides; under YARD_MIN_M the yard is dropped. The yard's trees (st["trees"], prop rows) with
+    less than YARD_TREE_M behind that face go to st["trees_out"] (streetfront.india_walls takes them out of the props: a
+    wide footway sets the wall behind them). A yard on another wall (st["front"]) lies in front of no panel of this line and is left alone."""
     import indiascenery
     from buildings import _area2
 
-    if "yard" not in st or st.get("front", edge) != edge:
+    if not (st.get("yard") or st.get("trees")) or st.get("front", edge) != edge:
         return
     a, b = ring[edge], ring[(edge + 1) % len(ring)]
     along = (b - a) / max(float(dnp.norm(b - a)), 1e-9)
@@ -647,9 +649,14 @@ def _tell_house_of_wall(st, ring, edge, c0, tangent, out):
     inner = indiascenery.WALL_HALF_M + indiascenery.YARD_GAP_M
     reach = min((float(dnp.matmul(p - c0, across)) - inner) / cos for p in (a, b))
     st["walled"] = True
-    st["yard"] = min(st["yard"], reach)
-    if st["yard"] < indiascenery.YARD_MIN_M:
-        del st["yard"]
+    gone = tuple(r for r in st.get("trees") or () if float(dnp.matmul(np.array([float(r[1]), float(r[2])]) - c0, across))
+                 < inner + indiascenery.YARD_TREE_M)
+    if gone:
+        st["trees_out"] = gone
+    if "yard" in st:
+        st["yard"] = min(st["yard"], reach)
+        if st["yard"] < indiascenery.YARD_MIN_M:
+            del st["yard"]
 
 
 def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, drives, z_at, *, public=(), driveways=(),

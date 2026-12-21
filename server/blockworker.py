@@ -2294,7 +2294,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         if india:           # (India's compound walls in front of the houses, indiascenery)
             props.extend(streetfront.india_walls(frame, tx, ty, _s.md, frontage_walks, rings, items, near_roads,
                                                  mapped_drives or [], drives, lambda x, y: roadmeshmod.drawn_ground(
-                                                     frame, drawn, np.c_[x, y], q), bands=bands))
+                                                     frame, drawn, np.c_[x, y], q), bands=bands, props=props))
         if city:        # (the sidewalks widened to the city's buildings: their slabs, raised, with collision)
             try:
                 streetfront.city_frontage(frame, tx, ty, _s.md, frontage_walks, rings, items, near_roads,

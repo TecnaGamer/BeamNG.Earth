@@ -3967,7 +3967,8 @@ class Server:
             if india:       # (India's compound walls in front of the houses, indiascenery)
                 props.extend(streetfront.india_walls(anchor.frame, tx, ty, self.mapdata, walks, rings, items, near_roads,
                                                      mapped_drives or [], drives, lambda x, y: roadmeshmod.drawn_ground(
-                                                         anchor.frame, drawn, np.c_[x, y], self.anchor_q(anchor))))
+                                                         anchor.frame, drawn, np.c_[x, y], self.anchor_q(anchor)),
+                                                     props=props))
             if frontage_country and front_grass is not None:
                 key = f"{anchor.frame.lat0:.8f}:{anchor.frame.lon0:.8f}:{tx}:{ty}"
                 self.keep_fuel_pads(streetfront.pad_items(anchor.frame, box, key, paving, front_grass))

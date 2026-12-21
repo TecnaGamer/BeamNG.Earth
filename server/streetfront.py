@@ -798,11 +798,12 @@ def tile(frame, box, features, walks, rings, items, carriageways, driveways, dri
     return paved + marks, spots
 
 
-def india_walls(frame, tx, ty, md, walks, rings, items, carriageways, driveways, drives, z_at, bands=None):
+def india_walls(frame, tx, ty, md, walks, rings, items, carriageways, driveways, drives, z_at, bands=None, props=None):
     """India's compound walls (indiascenery) in front of the tile's houses: fences.inferred_rows with country "IN" on
     the inputs tile() gives the French boundaries (the houses up to three floors and 28-410 m2, the mapped barriers
     and areas), without the rest of the European frontage pass (finish: paving, bays, widened walks), which stays off
-    outside europewalks' countries."""
+    outside europewalks' countries. props (the tile's prop rows, changed in place) lose the yard trees that would stand
+    in a wall or on its street side."""
     import logging
     import buildings
     import fences
@@ -833,9 +834,15 @@ def india_walls(frame, tx, ty, md, walks, rings, items, carriageways, driveways,
         return []
     areas = _areas(frame, features, near)
     barriers = barrier_lines(frame, features, near)
-    return fences.inferred_rows(frame, yards, rings, walks, carriageways, barriers, areas[0], areas[1], drives, z_at,
+    rows = fences.inferred_rows(frame, yards, rings, walks, carriageways, barriers, areas[0], areas[1], drives, z_at,
                                 None, residential=areas[4], public=areas[3] + areas[5], driveways=driveways,
                                 bands=bands, country="IN")
+    if props is not None:
+        out = [r for spec, _ in yards for r in (getattr(spec, "in_house", None) or {}).get("trees_out", ())]
+        if out:
+            groups = {r[0] for r in out}
+            props[:] = [r for r in props if r[0] not in groups or r not in out]
+    return rows
 
 
 def finish(frame, tx, ty, md, walks, rings, items, carriageways, driveways, drives, z_at, country, left_hand,
