@@ -31,6 +31,7 @@ import osmyears
 import ships
 import staging
 import francehouses
+import indiahouses
 
 FLOOR_M = 3.0               # m per storey (residential)
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
@@ -150,7 +151,7 @@ LANDMARK_LAMP = "bne_lm_lamp"   # ... its lamps (the Eiffel Tower's, the Colosse
 LANDMARK_DIAL = "bne_lm_dial"   # ... a clock's dials (Big Ben's), lit from behind at night
 MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, STUCCO, ROOF_METAL, PANEL, METALWALL,
              STONE, MARBLE, BRICK_WALL, CONCRETE, SKY_WALL, LANDMARK_IRON, LANDMARK_STONE, LANDMARK_LAMP,
-             LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
+             LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + indiahouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
                                                                   SKY_WALL_DAY, ROOF_CORRUGATED)
 LOOKS = {
@@ -708,7 +709,7 @@ class _Looks:
     def __getitem__(self, name):
         if name in LOOKS:
             mat, c = LOOKS[name]
-        elif name.startswith("bne_fr_house_") and "|c_" in name:
+        elif name.startswith(("bne_fr_house_", "bne_in_house_")) and "|c_" in name:
             mat, rgb = name.split("|c_", 1)
             c = tuple(float(v) for v in rgb.split("_"))
         elif "|p_" in name:                 # (paint_look's: the colour is its key)
@@ -878,7 +879,7 @@ def oriented_box(p):
 class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
-                 "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
+                 "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "in_house", "across", "hi",
                  "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
 
     def __init__(self, **kw):
@@ -1770,7 +1771,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
-    return francehouses.adapt(spec, attrs, lat, lon)
+    return indiahouses.adapt(francehouses.adapt(spec, attrs, lat, lon), attrs, lat, lon, neighbours)
 
 
 _BLDMESH_V = 519             # earthfast's bldmesh (BldMesh and the bld_* pieces: the full Rust port's r2a19)
@@ -2159,7 +2160,7 @@ def drawn_ring(spec):
     ring = spec.ring
     if spec.roof != "flat" and spec.roof not in DOME_ROOFS and not getattr(spec, "hf", False):
         # (a dome stands on its own round drum; a heightfield roof on the outline itself)
-        if spec.fr_house:
+        if spec.fr_house or spec.in_house:
             import francehouse_mesh
             c, u, hl, hw = francehouse_mesh.model_box(ring)
         else:
@@ -3090,7 +3091,7 @@ def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod
     if not isinstance(specs_and_ground, (list, tuple)):
         specs_and_ground = list(specs_and_ground)
     prepared = None
-    if any(item[0].fr_house for item in specs_and_ground) and max_verts == MAX_MESH_VERTS:
+    if any(item[0].fr_house or item[0].in_house for item in specs_and_ground) and max_verts == MAX_MESH_VERTS:
         import francehouse_mesh
         prepared = francehouse_mesh.prepared_parts(specs_and_ground, lite, with_lod, max_verts)
     make_lod = with_lod and not lite
@@ -3394,6 +3395,10 @@ def build(specs_and_ground, lite=False):
             import francehouse_mesh
             francehouse_mesh.draw(m, spec, gmin, gmax, mat_idx, lite)
             continue
+        if spec.in_house:
+            import indiahouse_mesh
+            indiahouse_mesh.draw(m, spec, gmin, gmax, mat_idx, lite)
+            continue
         if spec.cls in BRIDGE_CLASSES:
             _steel_frame(m, spec, gmin, mat_idx[spec.facade if spec.facade in LOOKS else STEEL], lite)
             continue
@@ -3492,6 +3497,10 @@ def collision_mesh(specs_and_ground):
         if spec.fr_house:
             import francehouse_mesh
             francehouse_mesh.draw(m, spec, gmin, gmax, _Looks(spec.seed), collision=True)
+            continue
+        if spec.in_house:
+            import indiahouse_mesh
+            indiahouse_mesh.draw(m, spec, gmin, gmax, _Looks(spec.seed), collision=True)
             continue
         if spec.cls in BRIDGE_CLASSES:          # its legs (the decks run between them)
             _steel_frame(m, spec, gmin, tok, True, legs_only=True)
@@ -4880,7 +4889,7 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
                 fl = max(1, int(round(h / max(spec.floor_h or FLOOR_M, 1.0))))
                 body.append((_spec_copy(spec, ring=p, gring=gp, height=h, roof="flat", holes=None, floors=fl,
                                         floor_h=h / fl, door=None, porch=False, stoop=None, sign=None, steeple=False,
-                                        tank=False, hf=False, skel=False, fr_house=False),
+                                        tank=False, hf=False, skel=False, fr_house=False, in_house=False),
                              float(gp.min()), g1 if tall else float(gp.max())))   # (tall: its top meets the part over)
             if tall:
                 items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
@@ -5901,6 +5910,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
                       _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
+        if indiahouses.ON:
+            at = dict(at, _in_location=(float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())),
+                      _in_part=look is not None or mh > .5)
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
@@ -5912,7 +5924,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             spec, clat, clon, abs(_area2(ring)) / 2, era(at.get("_year")),
             floors=int(round(float(top_b) / FLOOR_M)) if top_part else None)
         if at.get("_holes") and ((spec.roof == "flat" and not spec.hf) or spec.skel) and spec.cls not in CANOPY_CLASSES \
-                and not spec.deck and not spec.fr_house and spec.cls != landmarks.LANDMARK:
+                and not spec.deck and not spec.fr_house and not spec.in_house and spec.cls != landmarks.LANDMARK:
             spec.holes = at["_holes"]
         spec.portal = bool(at.get("portal"))
         spec.ml = bool(at.get("ml"))
@@ -6334,7 +6346,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         p = a + d * (Le * f) + out * DOOR_OUT_M
         gd = door_ground(spec, edge, Le * f, gmax) if spec.stoop else gmax     # a stoop's door: over its own ground
         base = gd + (STOOP_H if spec.stoop else 0.0) + (PORCH_DECK_M if has_porch(spec) else 0.0)   # (the deck / stoop)
-        if spec.fr_house:
+        if spec.fr_house or spec.in_house:
             continue                    # the regional model contains its own fitted front door
         rows.append([G_DOOR, round(float(p[0]), 2), round(float(p[1]), 2), round(base, 2),
                      round(math.degrees(dmath.atan2(d[1], d[0])) % 360.0, 1), 1.0, 2.2,
@@ -7857,7 +7869,7 @@ def pack_meshes(items, style=None):
         # and the dome's / gable's / skillion's rise came off the walls' height in plan(), so every sloped form needed
         # its own height rule (nine review rounds, each a new form 2-350 m off: mapped skillions, skeleton pyramids,
         # greenhouses, steeples ...): sloped, domed and steepled buildings keep the lite mesh, flat ones lose nothing.
-        return (s.cls != landmarks.LANDMARK and not s.fr_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
+        return (s.cls != landmarks.LANDMARK and not s.fr_house and not s.in_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
                 and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth" and s.roof in (None, "flat")
                 and not s.steeple)
     sky = [it for it in items if boxy(it[0]) and (style == "sky" or int(it[0].floors or 0) > PACK_SKY_FLOORS)]

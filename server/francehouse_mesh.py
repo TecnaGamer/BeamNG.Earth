@@ -316,7 +316,7 @@ def prepared_parts(items, lite, with_lod, max_verts):
     prepared = []
     for item in items:
         high = b.build([item], lite)
-        low = b.build([item], True) if not lite and (with_lod or item[0].fr_house) else None
+        low = b.build([item], True) if not lite and (with_lod or item[0].fr_house or item[0].in_house) else None
         prepared.append([high, low])
     if lite:
         return prepared
@@ -331,7 +331,7 @@ def prepared_parts(items, lite, with_lod, max_verts):
                 used += n
         return count
     candidates = [(len(high[0]) - len(low[0]), i) for i, ((spec, _, _), (high, low)) in
-                  enumerate(zip(items, prepared)) if spec.fr_house and high is not None and low is not None]
+                  enumerate(zip(items, prepared)) if (spec.fr_house or spec.in_house) and high is not None and low is not None]
     for _, i in sorted(candidates, reverse=True):
         if slots() <= roads.BLD_PARTS_MAX:
             break

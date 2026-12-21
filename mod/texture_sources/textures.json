@@ -1040,6 +1040,86 @@
    "format": "BC7_SRGB",
    "role": "color"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/brick.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/brick.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/brick.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/brick.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/cement.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/cement.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/cement.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/cement.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/concrete.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/concrete.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/concrete.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/concrete.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/door.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/door.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/door.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/door.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/plaster.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/plaster.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/plaster.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/plaster.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/shutter.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/shutter.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/shutter.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/shutter.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/tank.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/tank.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/tank.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/tank.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/terrace.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/terrace.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_houses/terrace.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_houses/terrace.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.webp",
    "format": "BC7_SRGB",
