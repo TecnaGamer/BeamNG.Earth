@@ -7055,6 +7055,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (PR #861, zolaski333: power-line tower avoidance in one native call per tower)
     m.add_function(wrap_pyfunction!(power::power_off_roads, m)?)?;
     // (bridge chain solving: _merge_overlaps' pair pulls, _ground_pins)
+    deckmerge::overlap::register(m)?;
     m.add_function(wrap_pyfunction!(deckmerge::deck_merge_round, m)?)?;
     m.add_function(wrap_pyfunction!(deckmerge::deck_ground_pins, m)?)?;
     m.add_function(wrap_pyfunction!(waytags::way_tag_rows, m)?)?;

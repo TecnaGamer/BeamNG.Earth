@@ -1,11 +1,41 @@
 """The original NumPy roads._merge_overlaps and roads._ground_pins (bridge chain solving), kept only as test oracles
 for their Rust ports (native/earthfast/src/deckmerge.rs: deck_merge_round, deck_ground_pins): the ported functions
 must give the same heights and pins bit for bit (test_deckmerge.py)."""
+import math
+
 import numpy as np
 import dnp
 
 from roads import (DECK_MAX_GRADE, DUAL_DECK_M, MERGE_TOUCH_M, PIN_M, PIN_ROAD_M, DECK_SIGMA, _chain_graph,
-                   _dijkstra, _ground_envelope, _pin, _smooth_pinned)
+                   _dijkstra, _pin)
+
+
+def _ground_envelope(s, g, grade, curve=0.0):
+    """The least profile over the ground heights g (at arcs s) that falls from each no faster than grade * d + curve *
+    d^2 at d m from it: max_j g_j - grade |s - s_j| - curve (s - s_j)^2. Pure."""
+    s, g = np.asarray(s, np.float64), np.asarray(g, np.float64)
+    out = np.full(len(s), -np.inf)
+    for i0 in range(0, len(s), 512):        # (in blocks: a long chain's (n, n) would be large)
+        d = np.abs(s[None, :] - s[i0:i0 + 512, None])
+        out = np.maximum(out, (g[i0:i0 + 512, None] - grade * d - curve * d * d).max(axis=0))
+    return out
+
+
+def _smooth_pinned(z, step, sigma):
+    """Gaussian smoothing that keeps both end values and the trend at the ends (the profile is
+    point-reflected about each end: plain mirroring pulled a hump's height into its pinned ends and
+    made 15 % steps there). Pure."""
+    z = np.asarray(z, np.float64)
+    r = int(math.ceil(3 * sigma / step))
+    r = min(r, len(z) - 1)
+    if r < 1:
+        return z.copy()
+    k = dnp.exp(-0.5 * dnp.sq(np.arange(-r, r + 1) * step / sigma))
+    k /= k.sum()
+    pad = np.r_[2 * z[0] - z[r:0:-1], z, 2 * z[-1] - z[-2:-r - 2:-1]]
+    out = dnp.convolve(pad, k, mode="valid")
+    out[0], out[-1] = z[0], z[-1]
+    return out
 
 
 def _ground_pins(lines, ground_lines):
@@ -85,7 +115,9 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
         cnt = [np.zeros(len(z)) for z in zs]
         up = [np.zeros(len(z)) for z in zs]     # twin carriageways: how far up to the other's height
         for i, j in pairs:
-            A, B = lines[i][:, :2], lines[j][:, :2]
+            # fast.DeckMerge used _rows, which promotes the projected XY coordinates
+            # to float64. The final smoothing step below retains the input dtype.
+            A, B = np.asarray(lines[i], np.float64)[:, :2], np.asarray(lines[j], np.float64)[:, :2]
             P, Q = B[:-1], B[1:]
             ab = Q - P
             L2 = np.maximum(((ab * ab)).sum(1), 1e-12)
