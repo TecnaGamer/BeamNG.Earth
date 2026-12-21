@@ -3,6 +3,7 @@ DEM never rising downstream, cut into pieces on a lattice with stable keys, left
 import math
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -139,6 +140,42 @@ class RoadClearanceTest(unittest.TestCase):
         kept = riverlines._nodes(frame, ("w",), "river", pts, water, dem, None, road_clear=rc)
         self.assertGreater(free["width"].min(), 14.0)
         self.assertLessEqual(kept["width"].max(), 2 * (7.0 - riverlines.ROAD_MARGIN_M) + 1e-6)
+
+
+class RiverIndexTest(unittest.TestCase):
+    def test_chain_rounding_and_loop_identity(self):
+        a = ("a", "stream", np.array([[0., 0.], [1.00000005, 0.]]))
+        b = ("b", "stream", np.array([[1., 0.], [2., 0.]]))
+        c = ("c", "river", np.array([[4., 1.], [6., 1.]], np.float32))
+        d = ("d", "river", c[2][::-1])
+        rows = riverlines.chains([b, d, a, c])
+        self.assertEqual([ids for ids, _, _ in rows], [("a", "b"), ("d",), ("c",)])
+        self.assertIs(rows[1][2], d[2])
+        np.testing.assert_array_equal(rows[0][2], [a[2][0], a[2][1], b[2][1]])
+
+    def test_clearance_uses_bucket_radius_and_preserves_grid_order(self):
+        road = riverlines.RoadClearance([[0., 0., 0., 0., 3.], [0., 0., 64., 0., 4.]])
+        self.assertEqual(list(road.grid), [(-1, -1), (-1, 0), (0, -1), (0, 0), (1, -1), (1, 0)])
+        points = np.array([[10., 50.], [0., 1.], [400., 0.]])[::-1]
+        np.testing.assert_array_equal(road(points, search_m=0.), [np.inf, 0., 46.])
+
+    def test_feature_segments_do_not_bridge_gaps(self):
+        frame = geodesy.EnuFrame(LAT, LON)
+
+        class Features:
+            attrs = {"class": ["primary", "trail", "residential"]}
+
+            def __len__(self):
+                return 3
+
+        def parts(f, i):
+            return [np.array([east(i * 100.), east(i * 100. + 30.)])]
+
+        with mock.patch("roads.ground_parts", side_effect=parts) as ground:
+            road = riverlines.RoadClearance.from_features(frame, [None, Features()])
+        self.assertEqual([args[0][1] for args in ground.call_args_list], [0, 2])
+        np.testing.assert_array_equal(road.segs[:, 4], [5.5, 4.])
+        self.assertGreater(road([[100., 0.]])[0], 50.)
 
 
 class UndergroundTest(unittest.TestCase):
