@@ -374,12 +374,16 @@ pub fn veg_clumps<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f64>, y: PyRead
 /// polygon.contains_points' test (even-odd crossings of a ray toward +x: an edge counts when lo <= y < hi and it
 /// crosses y right of the point) for one point and one ring.
 fn inside_ring(r: &[[f64; 2]], px: f64, py_: f64) -> bool {
+    inside_edges(r, px, py_, 0..r.len())
+}
+
+pub(crate) fn inside_edges(r: &[[f64; 2]], px: f64, py_: f64, edges: impl Iterator<Item = usize>) -> bool {
     let n = r.len();
     if n < 3 {
         return false;
     }
     let mut c = 0u32;
-    for i in 0..n {
+    for i in edges {
         let (x0, y0) = (r[i][0], r[i][1]);
         let (x1, y1) = (r[(i + 1) % n][0], r[(i + 1) % n][1]);
         if y0 == y1 {
