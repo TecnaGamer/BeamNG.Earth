@@ -278,6 +278,35 @@ class SessionAdoptionTest(unittest.TestCase):
         for folder in (self.a[0], self.b[0]):
             self.assertIn(("getmtime", Path(folder).name), calls)
 
+    def test_terrain_rechecks_disconnect_after_process_probe(self):
+        """A lease may reconnect, or reconnect then detach again, during the slow process check."""
+        for reconnect in (True, False):
+            with self.subTest(reconnect=reconnect):
+                lease = earthd.streamleases.Lease(None, True, token="fixture", terrain_pinned=True,
+                                                  detached_at=time.monotonic() - earthd.LEASE_GRACE_S - 10)
+                self.s.stream_leases.entries[lease.token] = lease
+
+                async def interleave(fn, *args):
+                    if fn is earthd.game_running:
+                        self.assertEqual(args, (False,))
+                        if reconnect:
+                            lease.connection = self.conn()
+                        else:
+                            lease.detached_at = time.monotonic()
+                        return False
+                    return fn(*args)
+
+                with mock.patch.object(asyncio, "to_thread", interleave), \
+                        mock.patch.object(self.s, "block_files") as files:
+                    asyncio.run(self.s.sweep_sessions_async())
+                    files.close.assert_not_called()
+                self.assertTrue(lease.terrain_pinned)
+                self.assertIs(self.s.stream_leases.entries[lease.token], lease)
+                if reconnect:
+                    self.assertIsNotNone(lease.connection)
+                else:
+                    self.assertLess(time.monotonic() - lease.detached_at, earthd.LEASE_GRACE_S)
+
     def test_grace_restart_in_the_same_clock_tick_is_seen(self):
         # Windows' monotonic clock ticks every ~15.6 ms: a disconnect in the same tick as the sweep's snapshot must
         # still change the stored grace start, or the sweep deletes a folder whose grace just restarted.

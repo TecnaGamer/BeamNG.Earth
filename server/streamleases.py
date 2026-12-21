@@ -20,6 +20,14 @@ slots_let_go = _native.slots_let_go
 held_anchors = _native.held_anchors
 
 
+def sweeper():
+    """Check on first use so launcher imports still work without a built kernel."""
+    fast.require(703, "session sweep")
+    if getattr(_native, "SESSION_SWEEP_ABI", None) != 1:
+        raise fast.NativeMissing(f"session sweep needs SESSION_SWEEP_ABI 1: {fast.REBUILD}")
+    return _native
+
+
 @dataclass
 class Lease:
     connection: object
