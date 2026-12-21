@@ -965,87 +965,52 @@ def first_start(user_dir, served):
     return (settings, ok, text, env.get(cliffsettings.CHOICES_ENV)), env
 
 
+def _prepare_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "server launch preparation")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_PREPARE_ABI", None) != 1:
+        raise RuntimeError("server launch needs LAUNCH_PREPARE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
-    # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
-    # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
-    mod_dir = user_dir
+    """Prepare one server from one settings read. The game assets use the mod folder,
+    while the child uses earthd's parsed profile including any forwarded --user-dir."""
     parsed, options = server_options(user_dir, extra)
-    if parsed.refused is not None:      # (main refused it before anything started: a restart's options are the same)
-        raise RuntimeError("the world server's options are refused: " + parsed.refused.strip())
-    user_dir = parsed.profile
-    cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
-    cmd += ["--server", "--user-dir", parsed.user_dir] + options
-    import childenv     # (canonical from the first lookup: one key per case-folded name on Windows, tq259 round 7)
-    env = childenv.canonical(os.environ)
-    if sys.platform.startswith("linux"):    # (gamescope's WSI layer aborted the server's GPU kernels: earthd.main)
-        env.setdefault("DISABLE_GAMESCOPE_WSI", "1")
-    try:            # (the game's own files: an add-on mod replacing one needs a restart, addonrun.mod_code)
-        gd = game_install_dir()
-        if gd:
-            env["BNGEARTH_GAME_DIR"] = str(gd)
-    except Exception:
-        pass
-    if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
-        env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
-    # (one read of the settings file for all below, tq259; read: the first start's, made before install_mod so the
-    # mod's texture plan had the same cliff choice, round 7 design review r259g F2)
-    settings, settings_ok, *more = start_settings(user_dir) if read is None else read
-    snapshot = more[0] if more else None        # (start_settings' one serialization of settings: published as it is)
-    frozen = more[1] if len(more) > 1 else None     # (first_start's cliff choice: the first generation's one freeze)
-    if snapshot is None:        # (a read given without its text: serialized here, once, before anything is applied;
-        try:                    # a failure or a dict too large is the {} applied and published, round 17, r259w P3-4)
-            import cpupin
-            snapshot, fits = cpupin.snapshot_text(settings)
-        except Exception:
-            snapshot, fits = "{}", False
-        if not fits:
-            settings, settings_ok, snapshot = {}, False, "{}"
-    if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
-        sq = ground_square_setting(user_dir, settings)
-        if sq:
-            env["BNGE_GROUND_SQUARE"] = sq
-    experimental_env(user_dir, env, settings)   # the settings page's Experimental switches (server/experimental.py)
-    ground_source_env(user_dir, env, settings)  # ... its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
-    # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
-    # alone, not the game, e.g. a heap profiler)
-    # (through childenv: on Windows a case variant, "bngearth_parent=", is the same name and becomes the upper-case
-    # key, so the writes below and the cliff preparation's reads see what the child will: tq259 round 7, r259f #1)
-    childenv.overlay(env, os.environ.get("BNGE_SERVER_ENV", ""))
-    # the launcher's own variables after that overlay, which cannot replace them (tq259 round 6, Codex r259e #4: an
-    # empty BNGEARTH_PARENT turned both parent guards off, a snapshot of its own made the server's a second view)
-    childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))     # the server ends when this launcher does (watch_parent)
-    # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well; the text the
-    # dict was checked with, not a second serialization: round 17, Codex r259w P3-4)
-    childenv.put(env, SNAPSHOT_ENV, snapshot)
-    # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
-    if not settings_ok:
-        say(t("launcher.settings.unreadable"))
-    restart_env(user_dir, env, restart_times, settings)
-    try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6;
-        # the first generation's from first_start, frozen once with the mod's texture plan: round 16, r259t P3-3)
+    kernel = _prepare_kernel()
+    profile, cmd = kernel.prepare_server_command(
+        parsed, options, sys.executable, None if FROZEN else os.path.abspath(__file__))
+    import childenv
+
+    def serialize(settings):
+        import cpupin
+        return cpupin.snapshot_text(settings)
+
+    def cliffs():
         import cliffsettings
-        if frozen is not None:
-            childenv.put(env, cliffsettings.CHOICES_ENV, frozen)
-        else:
-            env = cliffsettings.frozen_env(env, settings)
-    except Exception:           # (the defaults published, as install.freeze_cliff_choice: no consumer falls through
-        # to an inherited choice, CHOICES_ENV or START_ENV's values; put: the canonical key, ASCII fold only, tq259
-        # round 9, Codex r259n P3 #6)
-        childenv.put(env, "BNGEARTH_CLIFF_CHOICES", "{}")
-    env = childenv.canonical(env)       # (the spawn boundary: the preparation reads what the child will see)
-    # Prepare with the actual child environment, including server-only flags,
-    # before its workers can stream. Cached maps also cover --keep-mod/restarts.
+        return cliffsettings
+
+    env = kernel.prepare_server_env(
+        profile, read, game_running, restart_times, childenv, os.environ, sys.platform.startswith("linux"),
+        game_dir=game_install_dir, settings=start_settings, serialize=serialize, square=ground_square_setting,
+        experimental=experimental_env, ground=ground_source_env, pid=os.getpid, snapshot_key=SNAPSHOT_ENV,
+        unreadable=lambda: say(t("launcher.settings.unreadable")), restart=restart_env, cliffs=cliffs)
+
     import cliffstock
-    if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-        given = parsed.args.cache_dir       # (earthd's parse of the final argv: "--cache-d X" too, round 7 F5; one
-        # token: a value that starts with "-" ("--cache-dir=--maps") stays the value, round 9, Codex r259n P2 #1)
-        childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, [] if given is None else [f"--cache-dir={given}"]))
-        if parsed.args.offline:     # (the preparation fetches nothing for an --offline server: tq259 round 8, #4c)
-            childenv.put(env, PREP_OFFLINE_ENV, "1")
-    cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row(t("launcher.label.cliffs"), text))
-    env.pop(PREP_OFFLINE_ENV, None)     # (the preparation's alone, never the child's; canonical: upper-case)
-    if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
-        childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
+
+    def prepare(child):
+        cliffstock.prepare_enabled(game_install_dir, user_dir, env=child,
+                                   diagnostic=lambda text: row(t("launcher.label.cliffs"), text))
+
+    kernel.prepare_server_assets(
+        env, parsed.args, childenv, PREP_OFFLINE_ENV, overture_release,
+        normalize=lambda p: os.path.abspath(os.path.join(ROOT, os.path.expanduser(p))),
+        fallback=lambda: pick_cache_dir(None, []), prepare=prepare)
     kw = {"cwd": ROOT, "env": env}
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP

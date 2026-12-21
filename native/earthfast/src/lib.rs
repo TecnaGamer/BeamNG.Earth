@@ -221,6 +221,7 @@ mod groundphoto;
 mod genground;
 mod ggshapes;
 mod ggshade;
+mod launchprepare;
 mod layerfold;
 mod terrainblock;
 mod blockgrid;
@@ -7437,6 +7438,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // gen_ground(..., poly, pdir, pphase, ...), ggshapes::gg_fill_lines / gg_poly_axes
     ggshapes::register(m)?;
     ggshade::register(m)?;
+    launchprepare::register(m)?;
     // 309: gg_poly_axes(..., skip): linear (a histogram of the edge directions), all of a polygon's rings, clip edges left
     // out (Codex review of 308)
     // 616 (608-615 kept for other branches): PR #1412's opt-in dynamic cliffs (BNE_CLIFFS; server/cliffsettings.py

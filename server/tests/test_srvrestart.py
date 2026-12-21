@@ -1696,6 +1696,15 @@ class Round8EnvTest(unittest.TestCase):
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", preps[1])
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", runs[0], "the preparation's alone")
 
+    def test_preparation_reuses_the_servers_parsed_cache(self):
+        import launcher
+        with mock.patch.object(launcher, "pick_cache_dir", side_effect=AssertionError("reparsed server options")):
+            child, prep, _ = self.launch(["--cache-dir=--maps", "--off"],
+                                         {"BNE_CLIFFS": "on", "BNGE_SERVER_ENV": ""})
+        self.assertEqual(prep["BNGE_CACHE_DIR"], os.path.abspath(os.path.join(launcher.ROOT, "--maps")))
+        self.assertEqual(prep[launcher.PREP_OFFLINE_ENV], "1")
+        self.assertNotIn(launcher.PREP_OFFLINE_ENV, child)
+
     def test_preparation_cache_is_earthds_for_every_value(self):
         # tq259 round 9 (Codex r259n P2 #1, the attached-value part): the folder launcher.start_server tells the cliff
         # preparation is the one earthd's parse of the same options takes, for every value it takes
