@@ -20,7 +20,6 @@ in the revisit cache as a pre-cache's is (blockworker.prebuild_geo), so:
 Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most.
 BNGE_LATE=off: none. Glue only: the builds are the road processes' own code."""
 import logging
-import math
 import os
 import threading
 import time
@@ -39,17 +38,21 @@ LATE_SCAN_S = 10.0          # s between looks for the run's plan cells made shor
 CELL_FIRST_M = 500.0        # m: a cell's plans before a geotile this much nearer (the blocks and tiles read them)
 
 
+def _kernel():
+    import fast
+    fast.require(703, "late road scheduling")
+    if getattr(fast._ef, "LATE_WORK_ABI", None) != 1:
+        raise fast.NativeMissing(f"late road scheduling needs LATE_WORK_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _name(k):
-    return f"road geotile {k[1]}_{k[2]}" if k[0] == "g" else f"cell {k[1]}/{k[2]}/{k[3]}'s plans"
+    return _kernel().late_name(k)
 
 
 def processes():
     """The late pool's processes (builds at once): BNGE_LATE_PROCS, else 2 on 12 cores or more, else 1."""
-    try:
-        return max(1, int(os.environ.get("BNGE_LATE_PROCS") or 0)) if os.environ.get("BNGE_LATE_PROCS") else (
-            2 if (os.cpu_count() or 4) >= 12 else 1)
-    except ValueError:
-        return 1
+    return _kernel().late_processes(os.environ.get("BNGE_LATE_PROCS"), os.cpu_count)
 
 
 class LateWork:
@@ -60,6 +63,7 @@ class LateWork:
     every LATE_SCAN_S."""
 
     def __init__(self, build, kept, cells, lidar=None, workers=1, scan=None, idle=None):
+        self._native = _kernel()
         self.build, self.kept, self.cells, self.lidar, self.scan = build, kept, cells, lidar, scan
         self.idle = idle            # () -> bool: the live work leaves room (no build started meanwhile otherwise)
         self.where = None           # item -> m from the player (the server's latest focus), or None
@@ -82,26 +86,17 @@ class LateWork:
             return
         k = tuple(k)
         with self.cv:
-            if k in self.q:
-                return
-            if len(self.q) >= LATE_MAX:
-                far = self._farthest()
-                if far is None:
-                    return
-                del self.q[far]
-            self.q[k] = [0, time.monotonic()]
-            self.stats["noted"] += 1
-            self.start()            # (the lock is re-entrant: threading.Condition's RLock)
-            self.cv.notify()
+            if self._native.late_note(self, k, LATE_MAX, CELL_FIRST_M, time.monotonic):
+                self.start()        # (the lock is re-entrant: threading.Condition's RLock)
+                self.cv.notify()
 
     def _scan(self):
         """Note the items scan() names (one thread at a time, every LATE_SCAN_S)."""
         if self.scan is None:
             return
         with self.cv:
-            if time.monotonic() - self.scanned < LATE_SCAN_S:
+            if not self._native.late_scan_due(self, LATE_SCAN_S, time.monotonic):
                 return
-            self.scanned = time.monotonic()
         try:
             got = [tuple(k) for k in self.scan()]
         except Exception as e:
@@ -109,8 +104,7 @@ class LateWork:
             return
         for k in got:
             with self.cv:
-                new = k not in self.seen
-                self.seen.add(k)
+                new = self._native.late_first(self.seen, k)
             if new:
                 self.note_item(k)
 
@@ -123,65 +117,26 @@ class LateWork:
                     self.thread.start()
 
     def _dist(self, k):
-        w = self.where
-        if w is None:
-            return 0.0
-        try:
-            return float(w(k)) - (CELL_FIRST_M if k[0] == "c" else 0.0)
-        except Exception:
-            return math.inf
+        return self._native.late_distance(self, k, CELL_FIRST_M)
 
     def _farthest(self):
-        if not self.q:
-            return None
-        return max(self.q, key=lambda k: (self._dist(k), k))
+        return self._native.late_farthest(self, CELL_FIRST_M)
 
     def ready(self, k):
         """Is the lidar of geotile k's cells in (on disk, or its read failed: the build waits for or does without
         what is left)? Cells never asked for are asked of the prefetch."""
-        prov = self.lidar
-        if prov is None:
-            return True
-        waiting, todo = False, []
-        for c in self.cells(k):
-            if not prov.lidar_wanted(c) or prov.lidar_on_disk(c):
-                continue
-            st = prov.prefetch_state(c)
-            if st in ("done", "failed"):
-                continue
-            waiting = True
-            if st is None:
-                todo.append(c)
-        if todo:
-            prov.prefetch(todo)
-        return not waiting
+        return self._native.late_ready(self, k)
 
     def _pick(self):
-        """The nearest geotile due and ready (under the lock), or None; the ones far behind dropped."""
-        now = time.monotonic()
-        best = None
-        for k, (tries, due) in sorted(self.q.items(), key=lambda kv: (self._dist(kv[0]), kv[0])):
-            if self._dist(k) > LATE_FAR_M:
-                del self.q[k]
-                self.stats["dropped"] += 1
-                continue
-            if best is None and due <= now and k not in self.busy:
-                best = k
-        return best
+        """The nearest due item (under the lock). Drop those far behind."""
+        return self._native.late_pick(self, CELL_FIRST_M, LATE_FAR_M, time.monotonic())
 
     def _loop(self):
         while not self.stop:
             self._scan()
-            try:
-                room = self.idle is None or self.idle()
-            except Exception:
-                room = True
-            if not room:            # (the player's current needs first: the near ring, a teleport's first block)
-                with self.cv:
-                    self.cv.wait(LATE_POLL_S)
-                continue
+            room = self._native.late_room(self.idle)
             with self.cv:
-                k = self._pick()
+                k = self._pick() if room else None
                 if k is None:
                     self.cv.wait(LATE_POLL_S)
                     continue
@@ -196,40 +151,10 @@ class LateWork:
     def _one(self, k, tries):
         """Look at geotile k (tries builds so far): waits on, already kept, or built (outside the lock)."""
         try:
-            if not self.ready(k):
-                with self.cv:
-                    if k in self.q:
-                        self.q[k][1] = time.monotonic() + LATE_WAIT_S
-                return
-            if self.kept(k):
-                with self.cv:
-                    self.q.pop(k, None)
-                    if tries == 0:
-                        self.stats["already"] += 1
-                return
-            t0 = time.monotonic()
-            ok = self.build(k)
-            took = time.monotonic() - t0
+            result = self._native.late_run(self, k, time.monotonic)
         except Exception as e:      # (tried again later)
             log.debug("late work: geotile %s: %s: %s", k, type(e).__name__, e)
-            ok, took = False, 0.0
+            result = None
         with self.cv:
-            self.stats["busy_s"] += took
-            if ok is None:          # (could not run now: the pool gone)
-                if k in self.q:
-                    self.q[k][1] = time.monotonic() + LATE_RETRY_S
-                return
-            if ok:
-                self.q.pop(k, None)
-                self.stats["kept"] += 1
-                log.info("late work: %s built again and kept (%.1f s, try %d; %d kept, %d queued)", _name(k), took,
-                         tries + 1, self.stats["kept"], len(self.q))
-                return
-            self.stats["short"] += 1
-            tries += 1
-            if tries >= LATE_TRIES:
-                self.q.pop(k, None)
-                self.stats["given_up"] += 1
-                log.info("late work: %s still short after %d builds: left to the next visit", _name(k), tries)
-            elif k in self.q:
-                self.q[k] = [tries, time.monotonic() + LATE_RETRY_S * tries]
+            self._native.late_finish(self, k, tries, (LATE_TRIES, LATE_WAIT_S, LATE_RETRY_S),
+                                     time.monotonic, log, result)

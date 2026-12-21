@@ -3734,6 +3734,9 @@ class Server:
                 return math.hypot(float(e) - x, float(n) - y)
             return cell_m(mapcells.CellKey(*item[1:4]))
         if self.late is not None:
+            # A new function per focus. The scheduler can reuse its distances within one pick
+            # for an ordinary anchor frame and scalar position while this exact function is current.
+            item_m._late_fixed = type(frame) is geodesy.EnuFrame and type(x) in (int, float) and type(y) in (int, float)
             self.late.where = item_m
         return cell_m
 
