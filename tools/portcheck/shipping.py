@@ -22,6 +22,8 @@ def group(path):
     if any(p.is_relative_to(root) for root in ("mod/beamng_earth", "mod/texture_sources", "server/data")):
         # Include every extension, so new kinds of executable data are visible.
         return "payload" + (p.suffix.lower() or ".extensionless")
+    if p.is_relative_to("native/earthfast/transport/src") and p.suffix == ".rs":
+        return "rust_sources.earth-transport"
     if len(p.parts) >= 4 and p.parts[0] == "native" and p.parts[2] == "src" and p.suffix == ".rs":
         if p.parts[1] in ("earthfast", "roadsys", "radio", "weathersynth"):
             return "rust_sources." + p.parts[1]

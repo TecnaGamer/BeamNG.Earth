@@ -34,6 +34,8 @@ See the [game and UI adapter review](RUST_ADAPTERS.md) for the first set of inte
 
 [PR #1815](https://github.com/TecnaGamer/BeamNG.Earth/pull/1815) checks the source notices and locked archive digests for zune-core, zune-jpeg, zstd, zstd-safe, zstd-sys and libm. Verify the actual linked versions and credits in each built package before signing off on them.
 
+[PR #1816](https://github.com/TecnaGamer/BeamNG.Earth/pull/1816) traces the AppImage's outer runtime and AppRun symlink. Keep the handover contract and verify the embedded library versions and their redistribution terms. The runtime in the released image and the tool selected by a future build can differ.
+
 ## Published package baseline
 
 The latest public release available during this audit was [1.11.5-beta](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.5-beta). The `dev` baseline above is 1.11.6-beta. Matching names across these versions establishes inclusion only. Repeat this check against packages built from the final reviewed commit.
@@ -84,6 +86,17 @@ These are independent ports against the starting commit. Count them as landed on
 A local Linux build combining these five branches matched all 93 recorded calls with GPU encoding disabled. The four focused suites (terrain textures, prefill, terrain packs and BC7) passed all 69 tests. This comparison covers synthetic inputs and offline fixtures. Full game and hardware GPU checks remain open.
 
 The number of Python files bundled remains unchanged at this stage. Preserve a direct Rust call path to each core as the Python adapters are removed.
+
+## Standalone transport proposed for review
+
+[PR #1817](https://github.com/TecnaGamer/BeamNG.Earth/pull/1817) separates the Rust TCP listener, frame queues, recording, backpressure, pose merging and statistics from the Python bindings. Run the crate on its own with
+
+```sh
+cargo test --locked --manifest-path native/earthfast/transport/Cargo.toml
+cargo tree --locked --manifest-path native/earthfast/transport/Cargo.toml
+```
+
+The standalone Linux tests exercised a TCP exchange and shutdown with a paused reader. The standalone dependency graph excludes Python, PyO3 and NumPy. An optimized Linux extension passed all 34 synthetic protocol checks with the native transport enabled and again with the default asyncio path. The unoptimized default path timed out in one horizon scenario. See the PR for the shutdown leak measurement and the remaining platform checks. In the existing server, `protocol.HostServer` still passes messages to Python handlers through the extension. Keep the default server selection until both the handler port and the release tests pass. Next, connect the Rust consumer to session state and protocol handlers and compare complete message streams and file contents.
 
 ## Evidence for each PR
 

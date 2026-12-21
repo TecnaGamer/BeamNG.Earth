@@ -11,6 +11,12 @@ class ShippingTest(unittest.TestCase):
                          {"root_python_candidates": ["launcher.py"],
                           "server_hidden_imports": ["server/a.py", "server/z.py"]})
 
+    def test_transport_crate_keeps_its_own_source_group(self):
+        core = "native/earthfast/transport/src/lib.rs"
+        self.assertEqual(inventory([core, "native/earthfast/transport/target/build/out.rs",
+                                    "native/earthfast/transport/src/notes.md"]),
+                         {"rust_sources.earth-transport": [core]})
+
     def test_payload_includes_new_extensions_and_ignores_unrelated_projects(self):
         paths = ["mod/beamng_earth/ui/a.vue", "mod/texture_sources/a.NEW", "server/data/example",
                  "mod/other/a.lua", "native/viewer/src/main.rs", "native/earthfast/vendor/lib/src/lib.rs",
