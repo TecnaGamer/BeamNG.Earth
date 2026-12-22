@@ -1,5 +1,6 @@
 //! Provisional road corridors for a terrain block. The caller resolves
 //! feature specs. Map tags or resolved ground parts determine where to flatten.
+pub mod attributes;
 #[path = "../../../earthfast/src/l0roads/flatten.rs"]
 pub mod flatten;
 pub mod levels;
@@ -96,6 +97,17 @@ pub struct TaggedFeature<'a> {
     pub spec: Option<&'a Spec<'a>>,
     pub rings: &'a [levels::Ring<'a>],
     pub tags: levels::Tags<'a>,
+}
+
+impl TaggedFeature<'_> {
+    /// Apply the native spec gate before a duplicate ID can claim a cell.
+    /// Callers supplying final resolved specs can skip this step.
+    pub fn with_eligibility(mut self, row: attributes::Row, raw: &[levels::Span]) -> Self {
+        if !row.needs_spec(raw) {
+            self.spec = None;
+        }
+        self
+    }
 }
 
 /// A map-only preview. Match quick_ground_parts without waiting for
@@ -285,5 +297,14 @@ mod tagged_tests {
             ..f
         };
         assert!(tagged_corridors(&frame, bounds, &policy, [deck, f]).is_empty());
+        let layer = attributes::Columns::default()
+            .resolve(&["unknown"], &[deck.tags])
+            .unwrap();
+        let raw = deck.tags.classify(deck.rings);
+        let filtered = deck.with_eligibility(layer.rows[0], &raw);
+        assert_eq!(
+            tagged_corridors(&frame, bounds, &policy, [filtered, f]).len(),
+            2
+        );
     }
 }

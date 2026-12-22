@@ -14,7 +14,7 @@ use std::{
 pub type Point = [f64; 2];
 pub type Interval = (f64, f64);
 pub type Ring<'a> = &'a [Point];
-const MIN_PART: f64 = 1e-3;
+pub(super) const MIN_PART: f64 = 1e-3;
 const PASSAGE_M: f64 = 40.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
