@@ -85,3 +85,9 @@ For a retained chunk at least 32 samples across, the worker checks the largest l
 ## Local provider recovery
 
 The default `Roots` implementation reads only the processed directory. A release-aware caller can opt in per tile through `raw_directory`. Missing processed tiles, original files and processed files are distinct states. The job revalidates the selected body type and content before reusing a height. The original buffer shares the same retained source allowance as processed tiles. The decoder accepts bounded native-size provider images. The elevation worker skips an unresolved coarse source classification and leaves regional corrections to the processed cache. The worker never treats a missing source as sea.
+
+## Optional snow pack reader
+
+The `snowpack-reader` Cargo feature enables the shared v1 index, manifest, shard and snow field kernels in the host without Python or NumPy. Use `parse_index`, `parse_manifest` and `decode_shard` with the original bytes, size limits and parent references. Use `Shard::decoded_bytes` for the shard and its owned buffers. Container overhead and any copies remain the caller's responsibility. `Cell::point` returns the ground and ten road rows at one hour and site elevation. It preserves depth history and six hours of forecast lookahead. This feature does not select or fetch a pack for a server.
+
+The offline pack builder includes the observation bands and calendar source files in its kernel identity. Start a fresh build after this change. An older private carry is incompatible. Published v1 packs retain the same wire format. In a workspace that already includes world-host as a member, record the existing zstd dependency on the host in the parent Cargo.lock.

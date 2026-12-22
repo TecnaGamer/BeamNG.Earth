@@ -21,6 +21,16 @@ pub mod ground;
 pub mod leases;
 #[path = "../../src/snow.rs"]
 pub mod snow;
+#[cfg(feature = "snowpack-reader")]
+#[path = "../../src/snowfield.rs"]
+pub mod snowfield;
+#[cfg(feature = "snowpack-reader")]
+#[path = "../../src/snowobs/bands.rs"]
+pub mod snowobs;
+#[cfg(feature = "snowpack-reader")]
+#[path = "../../src/snowpack.rs"]
+pub mod snowpack;
+#[cfg(not(feature = "snowpack-reader"))]
 #[path = "../../src/snowpack/calendar.rs"]
 mod snowpack;
 #[path = "../../src/snowroad/appearance.rs"]
