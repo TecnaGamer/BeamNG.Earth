@@ -23,6 +23,7 @@ mod staging;
 mod restore;
 mod restore_tiles;
 mod renewal;
+mod late;
 mod pose;
 mod pose_view;
 pub mod farstate;
@@ -688,6 +689,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     farstate::register(m)?;
     trackers::register(m)?;
     renewal::register(m)?;
+    late::register(m)?;
     matslots::register(m)?;
     leases::register(m)?;
     m.add_class::<blockfiles::BlockFiles>()?;

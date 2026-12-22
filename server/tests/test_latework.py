@@ -250,6 +250,67 @@ class LateWorkTest(unittest.TestCase):
         with lw.cv:
             lw.cv.notify_all()
 
+    def test_duplicate_capacity_ties_and_due_boundary(self):
+        lw = latework.LateWork(None, None, None)
+        lw.start = lambda: None
+        a, b, c = ("g", 2, 1), ("g", 2, 2), ("c", 14, 1, 2)
+        with mock.patch.object(latework, "ON", True), mock.patch.object(latework, "LATE_MAX", 2), \
+                mock.patch.object(time, "monotonic", return_value=10.0):
+            for k in (b, a, a, c):
+                lw.note_item(k)
+            self.assertEqual(list(lw.q), [a, c], "the larger key loses a distance tie")
+            self.assertEqual(lw.stats["noted"], 3)
+            self.assertEqual(lw._pick(), c)
+            lw.busy.add(c)
+            self.assertEqual(lw._pick(), a)
+            lw.q[a][1] = 10.01
+            self.assertIsNone(lw._pick())
+
+    def test_focus_reuse_stops_at_each_pick_and_on_frame_change(self):
+        from types import SimpleNamespace
+        import earthd
+        import geodesy
+
+        lw = latework.LateWork(None, None, None)
+        server = SimpleNamespace(late=lw)
+        frame = geodesy.EnuFrame(*CELL.center())
+        near = SimpleNamespace(frame=frame)
+        far = SimpleNamespace(frame=geodesy.EnuFrame(0., 0.))
+        k = ("c", *CELL)
+        lw.q[k] = [0, 0.]
+        earthd.Server.late_focus(server, near, 0., 0.)
+        convert = frame.geodetic_to_enu
+        with mock.patch.object(frame, "geodetic_to_enu", wraps=convert) as measure:
+            self.assertEqual(lw._pick(), k)
+            self.assertEqual(lw._pick(), k)
+            self.assertEqual(measure.call_count, 2, "one conversion per item per stable pick")
+
+        def move(*args):
+            earthd.Server.late_focus(server, far, 0., 0.)
+            return convert(*args)
+        with mock.patch.object(frame, "geodetic_to_enu", side_effect=move):
+            self.assertIsNone(lw._pick(), "resample after a focus change during ranking")
+        self.assertEqual(lw.q, {})
+        self.assertEqual(lw.stats["dropped"], 1)
+
+    def test_dynamic_focus_rechecks_and_failed_build_cannot_revive_eviction(self):
+        k = ("g", 1, 2)
+        lw = latework.LateWork(None, lambda item: False, None)
+        lw.q[k] = [0, 0.]
+        lw.where = mock.Mock(side_effect=[0., latework.LATE_FAR_M + 1.])
+        self.assertIsNone(lw._pick())
+        self.assertEqual(lw.stats["dropped"], 1)
+
+        def build(item):
+            del lw.q[item]
+            raise RuntimeError("worker exited")
+        lw.build = build
+        lw.q[k] = [0, 0.]
+        lw._one(k, 0)
+        self.assertNotIn(k, lw.q)
+        self.assertEqual(lw.stats["short"], 1)
+        self.assertEqual(lw.stats["busy_s"], 0.)
+
     def test_waits_for_the_lidar_then_keeps(self):
         state = {"in": False}
         built = []
