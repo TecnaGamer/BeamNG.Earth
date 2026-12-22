@@ -204,8 +204,10 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         if owner:
             pending = _PENDING[key] = Future()
     if not owner:
-        entry, short = pending.result()
-        if short:                   # (the owner's build read something short: what this one makes is not kept either)
+        entry, short, faults, lidar_faults = pending.result()
+        if faults or lidar_faults:
+            revisit.carry(faults, lidar_faults)
+        elif short:                   # (the owner's build read something short: what this one makes is not kept either)
             revisit.fault(here=True)
         return entry
     try:
@@ -219,7 +221,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
                     _CACHE.popitem(last=False)
                 _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)
             _PENDING.pop(key, None)
-        pending.set_result((entry, short))
+        pending.set_result((entry, short, b.n, b.lidar))
         return entry
     except BaseException as exc:
         with _LOCK:

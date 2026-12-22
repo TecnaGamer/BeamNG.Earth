@@ -53,7 +53,7 @@ import structures
 log = logging.getLogger("earthd.roads")
 
 VERSION = 1
-SIDEWALK_SIDES_VERSION = 1  # separately mapped sidewalks: independent of the optional drive-feature switches
+SIDEWALK_SIDES_VERSION = 2  # explicit per-side sidewalk tags, independent of the optional drive-feature switches
 TILE = 256.0            # m, tile side in the anchor frame
 SEND_M = float(os.environ.get("BNE_ROADS_SEND_M", "640"))     # tiles whose square comes this close to the player
                                                                 # (Euclidean, tiles_near: a disc) are sent
@@ -4023,8 +4023,8 @@ SEPARATE_KERB_W = 0.30
 RESIDENTIAL_KERB_CLASSES = {"residential", "living_street"}
 
 
-def _separate_walk_sides(feats, i):
-    """(attached sidewalk sides, kerb-only sides) for roads that declare a separately mapped sidewalk."""
+def _separate_walk_sides(feats, i, default=(), explicit_only=False):
+    """(attached sides, kerb-only sides), applying specific side tags over the general tag and default."""
     attrs = feats.attrs
     xsec = attrs.get("osm_xsec")
     tags = (xsec[i] if xsec is not None else None) or {}
@@ -4035,9 +4035,13 @@ def _separate_walk_sides(feats, i):
 
     base = value("sidewalk")
     both = value("sidewalk:both")
-    sides = [(side, value("sidewalk:" + name) or both
-              or ("separate" if base == "separate" else "yes" if side in SIDEWALK_TAG.get(base, ()) else "no"))
-             for side, name in ((1, "left"), (-1, "right"))]
+    overrides = (value("sidewalk:left") or both, value("sidewalk:right") or both)
+    if explicit_only and not any(overrides):
+        return None, ()
+    fallback = SIDEWALK_TAG.get(base, default)
+    sides = [(side, override
+              or ("separate" if base == "separate" else "yes" if side in fallback else "no"))
+             for side, override in zip((1, -1), overrides)]
     return (tuple(side for side, tag in sides if tag == "yes"),
             tuple(side for side, tag in sides if tag == "separate"))
 
@@ -4123,13 +4127,16 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
         for i in np.flatnonzero(np.logical_or.reduce([np.asarray(col, dtype=bool) for col in columns])):
             if out[i] is None:
                 continue
-            attached, kerbs = _separate_walk_sides(feats, i)
-            if kerbs:
-                street = out[i].street
-                if street is not None:
-                    street = street._replace(left=street.left if 1 in attached else None,
-                                             right=street.right if -1 in attached else None)
-                out[i] = out[i]._replace(sides=attached, street=street)
+            street = out[i].street
+            sides = out[i].sides or ()
+            default = sides if street is None else tuple(side for side, walk in ((1, street.left), (-1, street.right)) if walk)
+            attached, _ = _separate_walk_sides(feats, i, default, explicit_only=True)
+            if attached is None:
+                continue
+            if street is not None:
+                street = street._replace(left=street.left if 1 in attached else None,
+                                         right=street.right if -1 in attached else None)
+            out[i] = out[i]._replace(sides=attached, street=street)
     return out
 
 
@@ -4836,8 +4843,9 @@ def _measured_widths(feats, specs, widths):
                         houses = frontage(ll, sp.width)
                         if houses is not None:
                             left, right = europewalks.village_walks(sp, country, sidewalk, buildings=houses)
-                            attached, kerbs = _separate_walk_sides(feats, j)
-                            if kerbs:
+                            sides = tuple(side for side, walk in ((1, left), (-1, right)) if walk)
+                            attached, _ = _separate_walk_sides(feats, j, sides, explicit_only=True)
+                            if attached is not None:
                                 left = left if 1 in attached else None
                                 right = right if -1 in attached else None
                             edge = sp.street._replace(left=left, right=right)
@@ -7625,7 +7633,8 @@ def join_walk_ends(runs, carriageways):
         if ki == kj:
             continue
         ri, rj = runs[ki], runs[kj]
-        if ri.get("footway") != rj.get("footway") or bool(ri.get("median")) != bool(rj.get("median")):
+        if (ri.get("footway") != rj.get("footway") or bool(ri.get("median")) != bool(rj.get("median"))
+                or bool(ri.get("kerb_only")) != bool(rj.get("kerb_only"))):
             continue                            # a change of kerb, width or surface ends the run
         # the pieces in travel order: ri toward its joined end, then rj away from its joined end
         pi_ = ri["pts"] if ei else ri["pts"][::-1]
@@ -7650,6 +7659,8 @@ def join_walk_ends(runs, carriageways):
                                                                + rj.get("ramp_keys", [(rj["fid"], rj["side"])])))}
         if "footway" in ri:
             runs[ki]["footway"] = ri["footway"]
+        if ri.get("kerb_only"):
+            runs[ki]["kerb_only"] = True
         runs[kj] = None
         alias[kj] = ki
     return [r for r in runs if r is not None]
@@ -16453,7 +16464,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if walks is not None:
             walks.extend(roadends.circle_edges(circles, roads, wexact))
         if not ROADS_IN_GROUND:
-            chunks.extend(roadends.circle_meshes(circles, roads, exact))
+            chunks.extend(roadends.circle_meshes(circles, roads, exact, chunks))
     import rampmerges, roadmarkings
     merge_layouts = rampmerges.ground(frame, cells, urban_fn, widths, left_hand)
     ramp_connections = rampmerges.connections(roads)
@@ -16614,7 +16625,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             runs_near.append({"pts": run, "side": side, "w": w, "fid": fid, "j": (at_j0, at_j1),
                                               "median": bool(look.get("median")),
                                               "open": (not _on_box(run[0], near), not _on_box(run[-1], near)),
-                                              **({"footway": footway} if footway is not None else {})})
+                                              **({"footway": footway} if footway is not None else {}),
+                                              **({"kerb_only": True} if look.get("kerb_only") else {})})
                 continue
             if walks is not None and gutter:     # gutters end where their curb turns
                 gcuts = jcuts.get((fid, side), [])
@@ -16752,7 +16764,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 rl = [r for key in rn.get("ramp_keys", [(fid, side)]) for r in jramps.get(key, [])]
                 ramps = [] if detached else junctions.ramp_ranges(run, rl)
                 walks.append({"pts": run, "side": side, "caps": caps, "ramps": ramps, "w": w, "fid": fid,
-                              "median": rn.get("median", False), **style, **v2_extra})
+                              "median": rn.get("median", False), **style, **v2_extra,
+                              **({"kerb_only": True} if rn.get("kerb_only") else {})})
                 if v2_extra:
                     ends = []
                     for q in (run[0, :2], run[-1, :2]):

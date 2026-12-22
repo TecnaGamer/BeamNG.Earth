@@ -779,6 +779,8 @@ Mapped turning circles (`BNE_ROAD_ENDS=on`) need a drive-tag build containing th
 separately mapped sidewalks use `sidewalk:left`, `sidewalk:right` and `sidewalk:both` from rebuilt lane-tag shards
 (`tools/build_lane_tags.py`), or the existing cross-section feed. Older lane-tag shards do not contain these
 per-side keys; testing them needs a rebuilt dataset. The general `sidewalk=separate` tag continues to work.
+When using `BNE_LANES_XSEC_DIR`, keep the `manifest.json` from the `--xsec` build beside the shards. Restart the
+world server after rebuilding the directory so the new data gets its own cache keys.
 
 ### Gas stations (`server/gasstations.py`; the user, 2026-10-23: "the refueling is the main part")
 

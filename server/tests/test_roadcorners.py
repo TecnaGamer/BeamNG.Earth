@@ -37,6 +37,12 @@ def curved(chunks, m="line_white"):
 
 class CurbCornerPaintTest(unittest.TestCase):
     def test_concurrent_pad_readers_both_inherit_a_failed_shard(self):
+        self._concurrent_pad_readers(lidar=False)
+
+    def test_concurrent_pad_readers_both_inherit_missing_lidar(self):
+        self._concurrent_pad_readers(lidar=True)
+
+    def _concurrent_pad_readers(self, lidar):
         import drivefeat
         import revisit
         from concurrent.futures import Future, ThreadPoolExecutor
@@ -53,7 +59,7 @@ class CurbCornerPaintTest(unittest.TestCase):
             reading.set()
             if not waiting.wait(5.):
                 raise AssertionError("second pad reader did not join the in-flight build")
-            revisit.fault()
+            revisit.fault(lidar=lidar)
             return None
 
         f = features([[(10, 80), (50, 80)]], ["residential"])
@@ -73,6 +79,21 @@ class CurbCornerPaintTest(unittest.TestCase):
             self.assertFalse(owner.result(timeout=10.))
             self.assertFalse(waiter.result(timeout=10.))
             self.assertEqual(fetch.call_count, 1)
+            self.assertFalse(roadcorners._CACHE)
+
+    def test_a_warm_ground_parts_memo_does_not_hide_missing_lidar_from_paint(self):
+        import paintlist
+        import revisit
+
+        f = tee()
+        roads.ground_parts(f, 0)
+        self.assertIn((0, "ground"), f._parts_by_level)
+        f._lidar_rule = True
+        paint = paintlist.cell_set(FRAME, [f])
+        with patch.object(roadcorners, "_CACHE", OrderedDict()), revisit.scope() as build:
+            paint.corners(-128., -128., 256., [f])
+            self.assertGreater(build.lidar, 0)
+            self.assertFalse(paint.corner_groups)
             self.assertFalse(roadcorners._CACHE)
 
     def test_failed_drive_shard_is_retried_and_paint_mask_and_kerbs_share_pads(self):
@@ -104,8 +125,8 @@ class CurbCornerPaintTest(unittest.TestCase):
                     chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)
                     self.assertEqual(read.call_count, 2, "the tile must reuse the ground's entry")
                 self.assertTrue(walks)
-                fills = [c for c in chunks if len(c.get("poly", ())) == roadends.SEGS]
-                self.assertEqual(len(fills), int(not in_ground))
+                fills = [c for c in chunks if c.get("poly") and c["m"] == roads.look_of(roads.road_specs(f)[0])["m"]]
+                self.assertEqual(bool(fills), not in_ground)
                 sf = SimpleNamespace(urban=None)
                 with patch.object(surface, "_square_roads", return_value=[f]), \
                         patch.object(surface, "_square_pads", return_value=[]), \

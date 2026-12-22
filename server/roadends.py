@@ -148,36 +148,55 @@ def circle_edges(pads, rows, box):
         for arc in roads.cut_outside(line, clearance, spacing=0.15, min_piece=0.5):
             for run in roads.clip_polyline(arc, *box):
                 walks.append({"pts": run, "side": -1, "w": CIRCLE_KERB_W, "fid": pad["fid"],
-                              "ramps": [], "caps": (False, False)})
+                              "ramps": [], "caps": (False, False), "kerb_only": True})
     return walks
 
 
-def circle_meshes(pads, rows, box):
-    """Draw each circle's part inside the exact tile bounds, at the height of the road at the circle."""
+def circle_meshes(pads, rows, box, carriageways=()):
+    """Draw the circle inside the exact tile and outside already drawn carriageways."""
+    from frontage_geometry import Coverage
     from mapgeom import clip_ring
     import roads
+    import roadmesh
+
+    if not pads:
+        return []
+    cover = Coverage(box) if carriageways else None
+    if cover is not None:
+        base = [c for c in carriageways if roadmesh.layer_of(c) == "base" and not c.get("deck")]
+        for left, right, *_ in roadmesh.ribbons(base):
+            for a, b, c, d in zip(left[:-1], right[:-1], right[1:], left[1:]):
+                cover.reserve(np.array([a, b, c, d]))
+        for chunk in base:
+            if chunk.get("poly"):
+                cover.reserve(chunk["poly"])
     chunks = []
     for pad in pads:
-        x, y = pad["centre"]
         ring = clip_ring(pad["fills"][0][:, :2], box)
         if ring is None:
             continue
-        matches = [(float(d.min()), float(pts[d.argmin(), 2]), spec)
-                   for fid, spec, pts, _ in rows if fid == pad["fid"]
-                   for d in (dnp.hypot(pts[:, 0] - x, pts[:, 1] - y),)]
-        _, z, spec = min(matches, key=lambda item: item[0])
-        fill = np.column_stack((ring[:-1], np.full(len(ring) - 1, z)))
+        _, spec, pts, _ = min((row for row in rows if row[0] == pad["fid"]),
+                              key=lambda row: roads._seg_dist_min(row[2][:, :2], pad["centre"]))
         look = roads.look_of(spec, pad["fid"])
-        chunks.append({"m": look["m"], "w": 0., "tl": look["tl"], "p": look["p"],
-                       "poly": np.round(fill, 4).tolist(), "n": []})
+        for part in cover.claim(ring[:-1]) if cover is not None else (ring[:-1],):
+            fill = np.column_stack((part, _profile_at(pts[:, :2], pts[:, 2], part)))
+            chunks.append({"m": look["m"], "w": 0., "tl": look["tl"], "p": look["p"],
+                           "poly": np.round(fill, 4).tolist(), "n": []})
     return chunks
+
+
+def _profile_at(line, heights, points):
+    import roads
+
+    return dnp.interp(np.array([roads._station(line, point) for point in points]), roads._arc(line), heights)
 
 
 def grade(pads, plans, frame=None):
     """[(fid, Plan)] holding the ground under each pad at its road's planned height (plans [(fid, Plan)] of the cell):
     a disc as one closed ring Plan of half its radius round its centre (the ring's core reaches the centre and the
-    rim); a lay-by as a Plan along its middle. The height: the nearest planned point of its road."""
+    rim); a lay-by as a Plan along its middle. Heights follow the selected road's interpolated profile."""
     import grading
+    import roads
     out = []
     by = {}
     for fid, p in plans:
@@ -187,26 +206,19 @@ def grade(pads, plans, frame=None):
         if not ps:
             continue
         c = pd["centre"]
-        best = None
-        for p in ps:
-            xy = np.asarray(p.xy, np.float64)[:, :2]
-            d = dnp.hypot(*(xy - c).T)
-            i = int(np.argmin(d))
-            if best is None or d[i] < best[0]:
-                best = (float(d[i]), float(np.asarray(p.z)[i]))
-        z = best[1]
+        closest = min(ps, key=lambda plan: roads._seg_dist_min(plan.xy[:, :2], c))
         poly = np.asarray(pd["fills"][0], np.float64)[:, :2]
         if pd["drive_pad"] == 1:
             r = float(np.max(dnp.hypot(*(poly - c).T)))
             t = np.linspace(0.0, 2 * np.pi, 25)
             ring = np.c_[c[0] + 0.5 * r * dnp.cos(t), c[1] + 0.5 * r * dnp.sin(t)]
-            q = grading.Plan(ring, np.full(len(ring), z), 0.5 * r + 0.3, road_half=0.0)
+            q = grading.Plan(ring, _profile_at(closest.xy[:, :2], closest.z, ring), 0.5 * r + 0.3, road_half=0.0)
         else:
             u = poly[3] - poly[2] if len(poly) == 4 else poly[1] - poly[0]
             u = u / max(float(dnp.hypot(*u)), 1e-9)
             h = 0.5 * 15.0 + 3.0
             line = np.array([c - u * h, c + u * h], np.float64)
-            q = grading.Plan(line, np.full(2, z), 0.5 * PASS_W + 0.3, road_half=0.0)
+            q = grading.Plan(line, _profile_at(closest.xy[:, :2], closest.z, line), 0.5 * PASS_W + 0.3, road_half=0.0)
         fid = "drivepad:" + repr((pd["fid"], tuple(np.round(c, 1).tolist())))
         q.rid = grading.road_id(fid)
         out.append((fid, q))

@@ -52,6 +52,10 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
 
+### Fixed
+- Mapped turning circles use their mapped position and diameter where available, with kerbs on residential streets.
+  Residential road edges keep their kerbs where the sidewalk is mapped separately, when the map data has the per-side tags.
+
 ## 1.11.4 beta (2026-12-16)
 
 **TLDR: which file do I need?**
@@ -430,8 +434,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 ### Fixed
 - The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name or is damaged.
   While a zip like that is in your mods folder, the ground textures a mod could replace should be left to the game.
-- Mapped turning circles use their mapped position and diameter where available, with kerbs on residential streets.
-  Residential road edges keep their kerbs where the sidewalk is mapped separately, when the map data has the per-side tags.
 - The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should
   be rejected and deleted like any other bad download.
 - Far terrain photos should no longer depend on when gas-station and bus-yard pads were published: a far tile
