@@ -13,6 +13,7 @@ import urllib.parse
 import dmath
 import dnp
 
+import fast
 import netfetch
 
 # "Avoid highways" (GitHub #330): FOSSGIS's OSRM has no exclude=motorway, its Valhalla has use_highways=0 (a trip over
@@ -141,64 +142,15 @@ def resample(points, max_points=120, min_step_m=50.0):
     return out
 
 
-def _nonnegative(value, default=0.0):
-    return float(value) if type(value) in (int, float) and math.isfinite(value) and value >= 0 else default
+fast.require(703, "route instructions")
+_directions = fast._ef
+if getattr(_directions, "DIRECTIONS_ABI", None) != 1:
+    raise fast.NativeMissing(f"route instructions need DIRECTIONS_ABI 1: {fast.REBUILD}")
 
 
 def _steps(legs):
-    """OSRM maneuvers in leg order, independent of the simplified overview's vertices (GitHub #1075).
-
-    A step's distance/duration run FROM its maneuver to the next. offset is its distance from the route's start;
-    leg is one-based, including each leg's depart/arrive steps. Only the first intersection's lanes belong to
-    the maneuver; later intersections along the step must not be shown as its turn lanes.
-    """
-    out, offset, available = [], 0.0, False
-    for index, leg in enumerate(legs, 1):
-        if not isinstance(leg, dict):
-            continue
-        raw = leg.get("steps")
-        available |= isinstance(raw, list)
-        along = 0.0
-        for s in raw if isinstance(raw, list) else ():
-            if not isinstance(s, dict):
-                continue
-            distance = _nonnegative(s.get("distance"))
-            at = offset + along
-            along += distance
-            m = s.get("maneuver")
-            if not isinstance(m, dict) or not isinstance(m.get("type"), str):
-                continue
-            try:
-                lon, lat = map(float, m["location"][:2])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-                continue
-            step = {"type": m["type"], "name": s.get("name") if isinstance(s.get("name"), str) else "",
-                    "distance": distance, "duration": _nonnegative(s.get("duration")), "leg": index,
-                    "offset": round(at, 1), "location": {"lat": round(lat, 6), "lon": round(lon, 6)}}
-            if isinstance(m.get("modifier"), str):
-                step["modifier"] = m["modifier"]
-            if type(m.get("exit")) is int and m["exit"] > 0:
-                step["exit"] = m["exit"]
-            for key in ("ref", "destinations", "rotary_name", "driving_side"):
-                if isinstance(s.get(key), str) and s[key]:
-                    step[key] = s[key]
-            for src, dst in (("bearing_before", "bearingBefore"), ("bearing_after", "bearingAfter")):
-                value = _nonnegative(m.get(src), None)
-                if value is not None and value < 360:
-                    step[dst] = value
-            intersections = s.get("intersections")
-            first = intersections[0] if isinstance(intersections, list) and intersections else None
-            lanes = first.get("lanes") if isinstance(first, dict) else None
-            if isinstance(lanes, list):
-                step["lanes"] = [{"valid": lane["valid"],
-                                  "indications": [v for v in lane["indications"] if isinstance(v, str)]}
-                                 for lane in lanes if isinstance(lane, dict) and type(lane.get("valid")) is bool
-                                 and isinstance(lane.get("indications"), list)]
-            out.append(step)
-        offset += _nonnegative(leg.get("distance"), along)
-    return out if available else None
+    """OSRM maneuvers and first-intersection lanes, with cumulative route offsets."""
+    return _directions.route_steps(legs)
 
 
 def parse(data):
@@ -300,61 +252,14 @@ def parse_valhalla(data):
     return out
 
 
-# Valhalla's maneuver types as OSRM's (type, modifier): the GPS's turn-by-turn reads OSRM's steps (_steps)
-_VALHALLA_TYPES = {
-    1: ("depart", None), 2: ("depart", "right"), 3: ("depart", "left"),
-    4: ("arrive", None), 5: ("arrive", "right"), 6: ("arrive", "left"),
-    7: ("new name", "straight"), 8: ("continue", "straight"),
-    9: ("turn", "slight right"), 10: ("turn", "right"), 11: ("turn", "sharp right"), 12: ("turn", "uturn"),
-    13: ("turn", "uturn"), 14: ("turn", "sharp left"), 15: ("turn", "left"), 16: ("turn", "slight left"),
-    17: ("on ramp", "straight"), 18: ("on ramp", "right"), 19: ("on ramp", "left"),
-    20: ("off ramp", "slight right"), 21: ("off ramp", "slight left"),
-    22: ("fork", "straight"), 23: ("fork", "slight right"), 24: ("fork", "slight left"),
-    25: ("merge", "straight"), 26: ("roundabout", None), 27: ("exit roundabout", None),
-    37: ("merge", "slight right"), 38: ("merge", "slight left"),
-}
-
-
 def valhalla_steps(maneuvers, pts):
-    """_steps' list (one leg) from a Valhalla leg's maneuvers (length km, time s, begin_shape_index into pts, the
-    decoded shape), or None without them. Pure."""
-    if not isinstance(maneuvers, list):
-        return None
-    out, offset = [], 0.0
-    for m in maneuvers:
-        if not isinstance(m, dict):
-            continue
-        distance = _nonnegative(m.get("length")) * 1000.0
-        at = offset
-        offset += distance
-        kind = _VALHALLA_TYPES.get(m.get("type"), ("continue", None))
-        k = m.get("begin_shape_index")
-        if type(k) is not int or not 0 <= k < len(pts):
-            continue
-        lat, lon = pts[k]
-        names = m.get("street_names")
-        step = {"type": kind[0], "name": names[0] if isinstance(names, list) and names and isinstance(names[0], str)
-                else "", "distance": round(distance, 1), "duration": _nonnegative(m.get("time")), "leg": 1,
-                "offset": round(at, 1), "location": {"lat": round(lat, 6), "lon": round(lon, 6)}}
-        if kind[1]:
-            step["modifier"] = kind[1]
-        if kind[0] == "roundabout" and type(m.get("roundabout_exit_count")) is int and m["roundabout_exit_count"] > 0:
-            step["exit"] = m["roundabout_exit_count"]
-        out.append(step)
-    return out
+    """Translate Valhalla maneuvers into the game's OSRM step format."""
+    return _directions.route_valhalla_steps(maneuvers, pts)
 
 
 def via_points(raw):
-    """A route message's via ([[lat, lon], ...]) as [(lat, lon)]: the valid coordinates, at most MAX_VIA. Pure."""
-    out = []
-    for p in raw if isinstance(raw, (list, tuple)) else ():
-        try:
-            la, lo = float(p[0]), float(p[1])
-        except (TypeError, ValueError, IndexError, KeyError):
-            continue
-        if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
-            out.append((la, lo))
-    return out[:MAX_VIA]
+    """Return at most MAX_VIA valid (latitude, longitude) pairs."""
+    return _directions.route_via(raw, MAX_VIA)
 
 
 def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=False):

@@ -31,6 +31,7 @@ mod island_kerb;
 mod deckreach;
 mod demsample;
 mod demtiles;
+mod directions;
 mod follow;
 mod terrainready;
 mod provisional;
@@ -7944,6 +7945,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     natural::register(m)?;
     // 612 (608-611 kept for other branches): drivefeat (the mapped driving features: calming_apply, the speed
     // bumps / humps / tables / fords in a road plan's profile, BNE_CALMING / BNE_UNPAVED; server/calming.py)
+    directions::register(m)?;
     drivefeat::register(m)?;
     // 617: both 608 (areas) and 610 (xsec) in one binary; RoadsysSegments(areas=, fit=, xsec=) compose (the areas fit
     // sets the carriageway's total width and edges, the cross-section strips divide it)

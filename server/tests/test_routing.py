@@ -52,6 +52,24 @@ def gz(body):
     return 200, {"content-encoding": "gzip"}, gzip.compress(body)
 
 
+class RouteInstructionTest(unittest.TestCase):
+    def test_skipped_steps_still_count_and_leg_totals_override(self):
+        turn = {"type": "turn", "exit": True, "location": ["-70", "42"], "bearing_after": 360}
+        valid = {"maneuver": turn, "distance": 4, "intersections": [{}, {"lanes": []}]}
+        steps = routing._steps([None, {"steps": [{"distance": 1.25}, valid], "distance": 6.75},
+                                {"steps": [valid]}])
+        self.assertEqual([(s["leg"], s["offset"]) for s in steps], [(2, 1.2), (3, 6.8)])
+        self.assertEqual(steps[0]["location"], {"lat": 42.0, "lon": -70.0})
+        for key in ("exit", "lanes", "bearingAfter"):
+            self.assertNotIn(key, steps[0])
+
+    def test_valhalla_skipped_index_and_exit(self):
+        steps = routing.valhalla_steps([{"begin_shape_index": True, "length": 0.002},
+                                       {"begin_shape_index": 0, "type": 26, "roundabout_exit_count": 3}],
+                                      [(12.0, 34.0)])
+        self.assertEqual([(s["type"], s["offset"], s["exit"]) for s in steps], [("roundabout", 2.0, 3)])
+
+
 class OsrmCapTest(unittest.TestCase):
     """Codex r323 P1-1 / C1a: an OSRM answer is refused past OSRM_CAP bytes, on the wire or decoded, before any JSON
     decode (it had no limit plain and 256 MiB gzip); the route fails as for any fetch failure, with one GET."""
