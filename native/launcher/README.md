@@ -27,6 +27,12 @@ This experimental path uses the effective server profile and the selected game c
 
 The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
 
+### Profile diagnostics
+
+The game reports its user folder on the first connection. When a visible local directory differs from the server profile the native launcher sends that client a `user_dir_mismatch` warning with `saved: false`. The Lua adapter displays it through the game's warning and restart interfaces. Pass the indicated folder as `--user-dir` when relaunching. An explicit `--user-dir` after the separator takes precedence.
+
+The offline host leaves app.json alone. It never selects a write destination from a socket message. A matching path needs no filesystem lookup. An alternative absolute path requires a directory identity check at hello. Inaccessible paths, non-directories and Windows UNC and mapped network drives do not trigger a warning. This does not cover sandboxed profile translation.
+
 ## Offline first terrain
 
 The optional `cached-world` feature connects the source launcher's `--server` route to a native loopback server. It supports a ticketed initial join, unpainted provisional terrain, commits, ground queries, explicit teleports, adjacent raw terrain and file release. With an active car, a map request creates just a frame. A map request before the initial join needs terrain. Returning to the car with `carback` restores a full raw block at its saved position. Only the latest successfully delivered preparation on the same connection can be committed. A failed jump leaves the current frame in place. Its on-disk source is a single pinned, processed elevation mirror. There is no network fallback. Startup does not install a mod or start the game.

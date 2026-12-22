@@ -7,6 +7,7 @@ mod files;
 mod layout;
 pub(super) mod manual;
 mod platform;
+mod profile;
 #[cfg(feature = "bundled-mod")]
 mod presence;
 mod survey;
@@ -156,6 +157,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
+        profile: std::path::absolute(profile)?,
         info,
         pool,
         files: files::Files::start(dir.clone(), marker)?,

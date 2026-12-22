@@ -955,3 +955,65 @@ exit 0
     assert!(!stale.exists());
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
 }
+
+#[test]
+fn profile_warning_is_private_and_never_changes_the_output_path() {
+    let root = fixture();
+    let served = root.0.join("game");
+    let other = root.0.join("Mikołaj/BeamNG.drive/current");
+    fs::create_dir_all(&other).unwrap();
+    let data =
+        earth_launcher::app_settings::data_dir(&root.0, Some(root.0.as_os_str()), cfg!(windows))
+            .unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let prefs = data.join("app.json");
+    let saved = br#"{"gameUserDir":"unchanged","unknownSetting":true}"#;
+    fs::write(&prefs, saved).unwrap();
+    let (mut server, port, sid) = launch(&root.0);
+    let mut driver = connect(port);
+    let mut second = connect(port);
+    let greet = |s: &mut TcpStream, profile: Value| {
+        send(
+            s,
+            json!({"type":"hello","protocol":4,"format":4,"streamLease":1,
+            "terrainFiles":1,"geoTiles":17,"roadGeo":1,"cloudCtl":1,"userPath":profile}),
+        );
+    };
+    let mut quiet = vec![
+        json!(null),
+        json!(false),
+        json!(" "),
+        json!(served.join(".")),
+        json!(root.0.join("absent")),
+        json!(root.0.join("dem/10/512/512.f32z")),
+    ];
+    #[cfg(unix)]
+    {
+        let link = root.0.join("alias");
+        std::os::unix::fs::symlink(&served, &link).unwrap();
+        quiet.push(json!(link));
+    }
+    #[cfg(windows)]
+    quiet.push(json!(root.0.join("GAME")));
+    for path in quiet {
+        greet(&mut driver, path);
+        assert_eq!(receive(&mut driver, "hello")["sessionId"], sid);
+    }
+    greet(&mut second, json!(format!("  {}/  ", other.display())));
+    let mismatch = receive(&mut second, "user_dir_mismatch");
+    assert_eq!(
+        mismatch,
+        json!({"type":"user_dir_mismatch","game":other,"server":served,"saved":false})
+    );
+    assert_eq!(receive(&mut second, "hello")["sessionId"], sid);
+    hello(&mut driver, &sid);
+    let response = prepare(&mut driver, 70, "teleport", 0., "anchor_ready");
+    let terrain = response["terrain"]["ter"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('/');
+    assert!(served.join(terrain).is_file());
+    assert!(!other.join("temp").exists());
+    assert_eq!(fs::read(prefs).unwrap(), saved);
+    stop(&mut server);
+}

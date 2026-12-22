@@ -15,6 +15,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Cached {
+    pub profile: std::path::PathBuf,
     pub info: Description,
     pub pool: Pool,
     pub files: Files,
@@ -81,7 +82,10 @@ impl Backend for Cached {
     fn released(&mut self, _: Vec<usize>, paths: Vec<String>) {
         self.files.release(paths)
     }
-    fn negotiated(&mut self, _: u64, c: &mut Client, _: &Message, _: Changes, _: Reply<'_>) {
+    fn negotiated(&mut self, _: u64, c: &mut Client, msg: &Message, _: Changes, reply: Reply<'_>) {
+        if let Some(path) = msg.get("userPath").and_then(Value::as_str) {
+            super::profile::check(&self.profile, path, reply);
+        }
         c.streams.turbines = false;
     }
     fn adopted(&mut self, _: &str) {}
