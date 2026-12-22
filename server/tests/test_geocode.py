@@ -248,6 +248,27 @@ class RankingTest(unittest.TestCase):
                      ("Hauptstr.", "Hauptstrasse")):
             self.assertEqual(geocode.fold(a), geocode.fold(b))
 
+    def test_fuzzy_match_keeps_block_ties_and_popular_letter_cutoff(self):
+        self.assertEqual(geocode.match("tide", "diet"), 0.85 * 0.25 * 0.25)
+        self.assertEqual(geocode.match("diet", "tide"), 0.85 * 0.5 * 0.5)
+        self.assertEqual(geocode.match("a" * 201, "b" + "a" * 200), 0.0)
+
+    def test_unicode_address_is_not_an_automatic_choice(self):
+        row = {"name": "新宿 １２", "kind": "house", "lat": 35.69, "lon": 139.7}
+        self.assertEqual(geocode.fold(row["name"]), "新宿 12")
+        result = geocode.merge("新宿 １２", [row])[0]
+        self.assertEqual(result["result_type"], "address")
+        self.assertNotIn("sure", result)
+
+    def test_tied_results_merge_details_without_mutating_provider_rows(self):
+        a = {"name": "Café", "detail": "", "lat": 1.0, "lon": 1.0}
+        b = dict(a, name="Cafe", detail="First", lat=1.001)
+        c = dict(a, name="Cafe", detail="Second", lat=1.002)
+        result = geocode.merge("Cafe", [a, b, c])
+        self.assertEqual([(r["name"], r["detail"]) for r in result], [("Café", "First")])
+        self.assertEqual(a["detail"], "")
+        self.assertNotIn("score", a)
+
     def test_the_named_place_beats_the_near_one(self):
         far = {"name": "Ganterbrücke", "detail": "", "lat": 46.3, "lon": 8.05, "rank": 5}
         near = {"name": "Gander Bridge", "detail": "", "lat": 38.6, "lon": -83.3, "rank": 1}
@@ -350,6 +371,13 @@ class StatusBarRoadTest(unittest.TestCase):
         self.assertEqual(geocode.route_label("e-road", "E 45"), "E 45")
         self.assertEqual(geocode.road_route("us:us|212|0.0|1.0;us:i|94|0.0|1.0"), "I-94")
         self.assertEqual(geocode.road_route(""), "")
+
+    def test_distance_ties_keep_first_named_road_across_layers(self):
+        line = [(-0.1, 0.0), (0.1, 0.0)]
+        a = self.roads([("x", "residential", None, line), ("a", "residential", "First", line)])
+        b = self.roads([("b", "trunk", "Second", line)])
+        self.assertEqual(geocode.nearest_street([a, None, b], 0.0, 0.0), "First")
+        self.assertEqual(geocode.nearest_street([a], 0.0, 0.0, max_m=0.0), "")
 
     def test_an_interstate_without_a_name_is_called_by_its_number(self):
         lat, lon = 45.87295, -108.33252
