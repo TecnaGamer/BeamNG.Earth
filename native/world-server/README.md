@@ -1,6 +1,6 @@
 # World server core
 
-This library supplies the shared server code for the Rust migration in [#1809](https://github.com/TecnaGamer/BeamNG.Earth/issues/1809). It builds separately so that changes to its dependency graph are easy to review. The released application still uses the existing launcher and server. This library alone cannot start a game session.
+This library supplies the shared server code for the Rust migration in [#1809](https://github.com/TecnaGamer/BeamNG.Earth/pull/1809). It builds separately so that changes to its dependency graph are easy to review. The released application still uses the existing launcher and server. This library alone cannot start a game session.
 
 ## Review guide
 
