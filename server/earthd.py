@@ -11439,14 +11439,7 @@ class Connection:
         elif kind == "app_path":                # the settings page's folders: the cache's, the BeamMP launcher's
             self.spawn(self.app_path(msg))
         elif kind == "runtime_profiler":
-            mode = msg.get("mode", "full")
-            if mode not in ("essential", "full"):
-                raise ValueError("invalid profiler mode")
-            self.profile_mode = mode
-            self.profile_until = time.monotonic() + 3 if msg.get("enabled") is True else 0
-            probe = msg.get("probe")
-            if msg.get("enabled") is True and type(probe) is int and 0 <= probe <= 2147483647:
-                self.send({"type": "runtime_profiler_pong", "probe": probe})
+            runtimeprofiler.stream_kernel().profiler_request(self, msg, time.monotonic)
         elif kind == "report_context":          # the reporter's moment (report.lua): the server's state and logs into the
             self.spawn(self.report_context(msg))    # report folder (reportsend.py)
         elif kind == "report_saved":            # ... the mod's own files written: scrubbed in place
