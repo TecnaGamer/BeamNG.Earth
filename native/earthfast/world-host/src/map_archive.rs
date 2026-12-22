@@ -2,11 +2,11 @@
 //! offsets and compressed tile bodies never cross archive instances.
 use crate::{
     map_bytes::{Source, MAX_READ},
+    map_layers::Layer,
     pmtiles::{
         archive::{self as codec, Entry, Header},
         Key, Output,
     },
-    road_tiles,
     tile_plan::{self, Span},
 };
 use std::{
@@ -267,10 +267,14 @@ impl<S: Source> Archive<S> {
             .collect())
     }
 
+    /// Use the archive for layer.theme(). PMTiles headers carry the tile
+    /// format but no authoritative Overture theme identifier.
+    pub fn query(&mut self, cell: Key, layer: Layer) -> Result<Output, String> {
+        layer.query(cell, String::new(), &mut |keys| self.tiles(keys))
+    }
+
     pub fn roads(&mut self, cell: Key) -> Result<Output, String> {
-        // Per-archive compressed cache only. A mutable file name is not a
-        // stable identity for the process-wide decompressed tile cache.
-        road_tiles::query(cell, String::new(), &mut |keys| self.tiles(keys))
+        self.query(cell, Layer::Roads)
     }
 }
 

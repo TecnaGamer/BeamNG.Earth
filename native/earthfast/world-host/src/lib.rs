@@ -34,6 +34,10 @@ pub mod map_archive;
 #[cfg(feature = "map-tiles")]
 pub mod map_bytes;
 #[cfg(feature = "map-tiles")]
+pub mod map_layers;
+#[cfg(feature = "map-tiles")]
+pub mod map_store;
+#[cfg(feature = "map-tiles")]
 #[path = "../../src/pmtiles_fetch/core.rs"]
 pub mod tile_plan;
 #[cfg(feature = "snowpack-reader")]

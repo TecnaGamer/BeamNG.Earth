@@ -6,7 +6,7 @@
 //! Attribution and max_height_m remain on the source columns for consumers
 //! outside road preparation.
 
-use crate::pmtiles::{Columns, Fetch, Key, Output, Request, Rule, Spec};
+use crate::pmtiles::{Columns, Fetch, Key, Output, Rule, Spec};
 use earth_world::terrain::roads::{
     attributes,
     layer::{Input, Row},
@@ -22,23 +22,7 @@ use std::{borrow::Cow, cell::OnceCell};
 /// Overture's roads selection from the "segment" MVT layer. Request whole
 /// features so rule fractions still refer to the original line.
 pub fn spec() -> Spec {
-    Spec {
-        layer: "roads".into(),
-        text: [
-            "subtype",
-            "class",
-            "subclass",
-            "name",
-            "src_dataset",
-            "src_record",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect(),
-        road_rules: true,
-        src_own: true,
-        ..Default::default()
-    }
+    crate::map_layers::Layer::Roads.spec()
 }
 
 /// Read one roads layer using the transportation archive. The caller
@@ -46,38 +30,7 @@ pub fn spec() -> Spec {
 /// Use a new archive identity whenever the release or ETag changes, or
 /// pass an empty string to disable the shared decompressed tile cache.
 pub fn query(cell: Key, archive_key: String, fetch: &mut Fetch<'_>) -> Result<Output, String> {
-    const Z: u8 = 14;
-    let (z, x, y) = cell;
-    if !(Z..=31).contains(&z) || !(0..1i64 << z).contains(&x) || !(0..1i64 << z).contains(&y) {
-        return Err("invalid transportation cell".into());
-    }
-    let (cx, cy) = (x >> (z - Z), y >> (z - Z));
-    let last = (1 << Z) - 1;
-    let mut want = Vec::with_capacity(9);
-    for tx in (cx - 1).max(0)..=(cx + 1).min(last) {
-        for ty in (cy - 1).max(0)..=(cy + 1).min(last) {
-            want.push((Z, tx, ty));
-        }
-    }
-    let bodies = fetch(&want)?;
-    if bodies.len() != want.len() {
-        return Err("fetch gave another number of tiles than asked".into());
-    }
-    let initial = want
-        .into_iter()
-        .zip(bodies)
-        .map(|((z, x, y), bytes)| (z, x, y, bytes))
-        .collect();
-    Request {
-        spec: spec(),
-        mvt_layer: "segment".into(),
-        cell,
-        tz: Z,
-        cap: 6,
-        max_rounds: 8,
-        cache_key: archive_key,
-    }
-    .decode(initial, Some(fetch))
+    crate::map_layers::Layer::Roads.query(cell, archive_key, fetch)
 }
 
 /// Resolve decoded cells in source order. Only original strings and
