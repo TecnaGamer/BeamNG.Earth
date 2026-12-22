@@ -27,6 +27,7 @@ mod pose;
 mod pose_view;
 pub mod farstate;
 pub mod msgs;
+mod requests;
 pub mod pyjob;
 pub mod pyjson;
 mod record;
@@ -685,6 +686,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pyjob::register(m)?;
     sched::register(m)?;
     msgs::register(m)?;
+    requests::register(m)?;
     farstate::register(m)?;
     trackers::register(m)?;
     renewal::register(m)?;
