@@ -208,11 +208,50 @@ pub fn reads_f(place: &Place, bx: [f64; 4], opts: Opts, field: bool) -> Reads {
 pub fn reads_for_features(place: &Place, bx: [f64; 4], opts: Opts, field: bool,
                           features: Option<&BTreeSet<String>>) -> Reads {
     let t0 = crate::cpu_now();
-    let order: Vec<usize> = (0..place.segs.len()).collect();
-    let mut net = net::build_opts(place, &order, opts);
-    let lay = part::layout(&mut net);
-    let plan = prof::plan(&net, None);
-    let mut d = delivered(&net, bx);
+    let mut r = ReadNet::new(place, opts).reads(bx, field, features);
+    r.cpu = crate::cpu_now() - t0;
+    r
+}
+
+/// What a read list is walked on: the network of the segments read so far, its layout and its vertical plan. A
+/// function of the segments and the options alone, never of the box or the features asked for, so the reads of many
+/// boxes over the same segments share one (nearly all of a read's time is in making it).
+pub struct ReadNet { net: Net, lay: part::Layout, plan: prof::Plan }
+
+impl ReadNet {
+    pub fn new(place: &Place, opts: Opts) -> ReadNet {
+        let order: Vec<usize> = (0..place.segs.len()).collect();
+        let mut net = net::build_opts(place, &order, opts);
+        let lay = part::layout(&mut net);
+        let plan = prof::plan(&net, None);
+        // (kept with the segments for later reads: what no read looks at is let go, the rows' programs and the
+        // segments' records above all; reads_on, delivered and deps_f walk the lines, the ends and the sections)
+        for st in &mut net.strokes {
+            st.slots = Vec::new();
+            st.right_windows = Vec::new();
+            st.stations = Vec::new();
+            st.dense = Vec::new();
+            st.sup = Vec::new();
+            st.lane_scale = Vec::new();
+            st.over = Vec::new();
+            st.area = Vec::new();
+        }
+        for s in &mut net.segs { *s = Seg { fid: std::mem::take(&mut s.fid), ..Seg::default() }; }
+        net.rails = Vec::new();
+        net.lays = Vec::new();
+        ReadNet { net, lay, plan }
+    }
+
+    /// The read list of the box bx (reads_for_features).
+    pub fn reads(&self, bx: [f64; 4], field: bool, features: Option<&BTreeSet<String>>) -> Reads {
+        reads_on(&self.net, &self.lay, &self.plan, bx, field, features)
+    }
+}
+
+fn reads_on(net: &Net, lay: &part::Layout, plan: &prof::Plan, bx: [f64; 4], field: bool,
+            features: Option<&BTreeSet<String>>) -> Reads {
+    let t0 = crate::cpu_now();
+    let mut d = delivered(net, bx);
     if let Some(features) = features {
         for (seed, stroke) in d.iter_mut().zip(&net.strokes) {
             *seed &= stroke.parts.iter().any(|p| {
@@ -221,7 +260,7 @@ pub fn reads_for_features(place: &Place, bx: [f64; 4], opts: Opts, field: bool,
             });
         }
     }
-    let dp = deps_f(&net, &lay, &plan, &d, field);
+    let dp = deps_f(net, lay, plan, &d, field);
     let mut boxes = Vec::new();
     let mut fids: BTreeSet<String> = BTreeSet::new();
     let mut counts = [0usize; 4];
@@ -467,6 +506,25 @@ mod tests {
         assert!(read.fids.iter().any(|id| id == "c")); // an arm of b's junction
         assert!(!read.fids.iter().any(|id| id == "remote"));
         assert!(reads_f(&p, bx, Opts::default(), true).fids.iter().any(|id| id == "remote"));
+    }
+
+    #[test]
+    fn one_network_reads_every_box_as_its_own_would() {
+        let mut p = place(false);
+        p.segs.push(seg("remote", &[[-3000., 45.], [500., 45.]], 4, 0, 50., &[], None));
+        let net = ReadNet::new(&p, Opts::default());
+        let roots = BTreeSet::from([String::from("b")]);
+        // (twice round: a read leaves nothing behind for the next)
+        for _ in 0..2 {
+            for bx in [[-5., -5., 5., 5.], [390., -10., 410., 10.], [-128., -128., 128., 128.], [5000., 5000., 5010., 5010.]] {
+                for field in [false, true] {
+                    for features in [None, Some(&roots)] {
+                        let (a, b) = (net.reads(bx, field, features), reads_for_features(&p, bx, Opts::default(), field, features));
+                        assert_eq!((a.boxes, a.fids, a.counts), (b.boxes, b.fids, b.counts));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
