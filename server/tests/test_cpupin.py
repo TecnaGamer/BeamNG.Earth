@@ -586,6 +586,39 @@ class CoreClassDetectionTest(unittest.TestCase):
             self.assertIsNone(cpupin.core_capacities([((0, 0), [0])], win=True)[0])
 
 
+class SnapshotPolicyTest(unittest.TestCase):
+    def test_pmu_overlap_outside_a_restricted_mask_stops_before_capacity_reads(self):
+        files = {"/sys/devices/cpu_core/cpus": "0,8\n",
+                 "/sys/devices/cpu_atom/cpus": "2,8\n"}
+        paths = []
+        labels = {}
+        result = cpupin.linux_cpu_capacities([2, 0, 2], lambda path: paths.append(path) or files.get(path), labels)
+        self.assertEqual(result, ({}, "hybrid PMU lists unclear"))
+        self.assertEqual(labels, {})
+        self.assertEqual(paths, [f"/sys/devices/{name}/cpus" for name, _ in cpupin.PMU_CLASSES])
+
+    def test_capacity_denied_after_bad_number_takes_precedence(self):
+        seen = []
+        def read(path):
+            seen.append(path)
+            if path == "/1":
+                raise cpupin.Unreadable("denied")
+            return "01\n"
+        with self.assertRaisesRegex(cpupin.Unreadable, "denied"):
+            cpupin._numbers([0, 1, 2], read, "/{}")
+        self.assertEqual(seen, ["/0", "/1", "/2"])
+
+    def test_high_mask_bit_and_out_of_order_windows_records(self):
+        records = [(1 << 63, 0), (0b11, 1)]
+        buf = CoreClassDetectionTest.slpi_ex(records)
+        parsed = cpupin.parse_core_classes(bytearray(buf))
+        self.assertEqual(parsed, [(0, 1 << 63, 0), (0, 3, 1)])
+        cores = cpupin.cores_from_masks([m for m, _ in records], {0, 1, 63})
+        self.assertEqual(cores, [((0, 0), [0, 1]), ((0, 1), [63])])
+        self.assertEqual(cpupin.core_capacities(cores, win=True, win_records=parsed),
+                         ([1.0, cpupin.SLOW_WORTH], "EfficiencyClass"))
+
+
 class HybridSplitTest(unittest.TestCase):
     """tq256 on two classes of cores (mocked: no hybrid CPU here; the PC is a Ryzen 7 5800XT)."""
 
