@@ -7898,6 +7898,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(layerfold::block_fold_policy, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::block_fold, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_warp, m)?)?;
+    m.add("SURFACE_CLASS_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(landcover::landcover_needs_climate, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_classify, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_lawns, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_sand, m)?)?;
