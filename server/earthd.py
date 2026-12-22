@@ -9150,11 +9150,17 @@ class Server:
                 self.retex_stats["sent"] += 1
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
+    @staticmethod
+    def _retirement():
+        fast.require(703, "anchor retirement")
+        if getattr(fast._ef, "ANCHOR_RETIRE_ABI", None) != 1:
+            raise fast.NativeMissing(f"anchor retirement needs ANCHOR_RETIRE_ABI 1: {fast.REBUILD}")
+        return fast._ef
+
     def schedule_prune(self, keep_from):
         """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
         (_prune_pass)."""
-        if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
-                not any(a < keep_from for a in self._known_anchor_ids()):
+        if not self._retirement().anchor_schedule(self, keep_from):
             return
         self._prune_scheduled.add(keep_from)
 
@@ -9187,47 +9193,16 @@ class Server:
         if self._prune_timer is not None:
             self._prune_timer.cancel()
             self._prune_timer = None
-        held = set(self.held_anchors())
-        floor = min(held) if held else None
-        runnable = [k for k in self._prune_ready if floor is None or k <= floor]
-        if runnable:
-            self._prune_ready.difference_update(runnable)
-            self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
-        # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
-        # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
-        known = self._known_anchor_ids()
-        points = sorted(known | held)
-        keep = []
-        for k in sorted(self._prune_ready):
-            if not any(a < k for a in known):
-                continue                    # (nothing older left to forget, nor being prepared)
-            if keep and not any(keep[-1] <= a < k for a in points):
-                keep.pop()
-            keep.append(k)
-        self._prune_ready = set(keep)
+        # Run the largest unblocked cutoff, then compact the set including any busy-anchor retries.
+        self._retirement().anchor_cutoffs(self)
         if self._prune_ready and self._prune_timer is None:
             self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        # (farowner O5: a lease, a dispatched delete or a waiting request of a local slot holds its anchor; global
-        # slots' anchor id GLOBAL_AID is never an anchor's)
-        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting} | {k[0] for k in self.far_waiters}
-        busy.update(k[0] for k in self.hm_inflight)
-        busy.update(k[0] for k in self.prov_info)
-        busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
-        # every connection's active anchor and the ones its prepare requests pin (Codex r259b #5, r259c S4): keep_from
-        # is one connection's far field done, and the mod's held report leaves out its own current anchor, so B's done
-        # pruned A's active anchor (A's stream then stopped serving its queue and its pose code met a missing anchor);
-        # and A's view anchor between its anchor_ready and the commit (the commit was then ignored as unknown)
-        for c in list(self.connections):
-            a = getattr(c, "active", None)
-            if a is not None:
-                busy.add(a)
-            busy.update(getattr(c, "anchor_pins", ()))
-        # (an older anchor still being prepared, pinned but not in s.anchors yet: this keep_from comes back for it once
-        # it can go, Codex r259h S5)
-        retry = any(a < keep_from for a in self._known_anchor_ids() - set(self.anchors))
+        # Retain every connection's active and preparing anchors, including pins before publication.
+        # File writers, slot owners, pending deletes, terrain jobs and swaps can all defer retirement.
+        batches, retry = self._retirement().anchor_retire(self, keep_from)
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
         # (and indexed once by "<kind>_<anchor id>_": a scan of every name for each anchor and kind was ~10 x anchors x
@@ -9253,27 +9228,22 @@ class Server:
 
         def listed(p):
             return os.path.basename(p) in names(os.path.dirname(p))[0]
-        for aid in [a for a in self.anchors if a < keep_from]:
-            if aid in busy:
-                # A running worker still owns its files and pooled shape slot.
-                # Its asyncio Future must not be cancelled to hurry pruning.
-                retry = True
-                continue
+        for aid, tile_keys, error_keys, texture_keys in batches:
             del self.anchors[aid]
             self.horizon_grids.pop(aid, None)
             self.horizon_failed.pop(aid, None)
             self.pvs_fields.pop(aid, None)      # (its rings and viewpoints: ~15 MB)
             self.pvs_failed.pop(aid, None)
-            for ck in [k for k in self.tiles if k[0] == aid]:
+            for ck in tile_keys:
                 del self.tiles[ck]
-            for k in [k for k in self.lod_errs if k[0] == aid]:
+            for k in error_keys:
                 del self.lod_errs[k]
             self.lod_errs_gen = getattr(self, "lod_errs_gen", 0) + 1
             for ck in [k for k in self.matslots.holders() if k[0] == aid]:
                 self.matslots.release(ck)
             for ck in [ck for ck in list(self.degraded) if ck[0] == aid]:     # list(): workers add meanwhile
                 self.degraded.discard(ck)
-            for ck in [k for k in self.tex_rev if k[0] == aid]:
+            for ck in texture_keys:
                 del self.tex_rev[ck]
             self.retex_todo = {ck for ck in self.retex_todo if ck[0] != aid}
             refused = self.__dict__.get("renew_refused", {})
