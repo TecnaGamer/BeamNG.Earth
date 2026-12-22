@@ -13,7 +13,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Hong Kong: street lamps should stand where the Highways Department's surveyed lamp posts are instead of at a guessed spacing; roads on flyovers and in tunnels keep guessed lamps (thanks glki6, #1492). Not yet checked in a game by us.
 - Hong Kong: many more buildings should have their real height and storeys, from the Lands Department's survey, where the map has none (thanks glki6, #1466). Not yet checked in a game by us.
 - Mapped footpath slabs (experimental, off by default; set BNE_MAPPED_FOOTPATHS=on with sidewalks on): separately mapped sidewalks and paved footways can be low, textured slabs with openings at driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
-- German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587).
+- German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Not yet checked in a game by us.
 
 ### Changed
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
