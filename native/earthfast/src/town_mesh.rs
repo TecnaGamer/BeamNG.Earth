@@ -166,10 +166,11 @@ pub fn town_outline<'py>(
 const FIT_JOIN_M: f64 = 0.10; // m from a walk's back edge a paved area's point meets it at the walk's own top
 const FIT_REACH_M: f64 = 2.0; // m the area then takes to ease back to its own height
 const FIT_MOST_M: f64 = 0.10; // m apart at most: a walk on another level is none of its
+const FIT_RAISE_M: f64 = 0.06; // m up at most away from the walk itself: the area's open edge is a kerb there, 15 cm as built
 
 /// The heights of a paved area's points (n, 3), z its top, met with the back edges of the walks beside it: edges their
 /// tops (m, 3), off where each edge starts (k + 1). A point within FIT_JOIN_M of one takes its top there, one farther
-/// off a share of the difference that is gone at FIT_REACH_M. The nearest edge counts, on a tie the first.
+/// off a share of the difference that is gone at FIT_REACH_M, at most FIT_RAISE_M up. The nearest edge counts, on a tie the first.
 pub fn fit_to_walks(points: &[[f64; 3]], edges: &[[f64; 3]], off: &[usize]) -> Vec<f64> {
     use std::collections::BTreeMap;
     let cell = |v: f64| (v / FIT_REACH_M).floor() as i64;
@@ -204,7 +205,8 @@ pub fn fit_to_walks(points: &[[f64; 3]], edges: &[[f64; 3]], off: &[usize]) -> V
                 }
             }
             let t = ((best.0 - FIT_JOIN_M) / (FIT_REACH_M - FIT_JOIN_M)).clamp(0., 1.);
-            p[2] + (best.1 - p[2]) * (1. - t * t * (3. - 2. * t))
+            let dz = (best.1 - p[2]) * (1. - t * t * (3. - 2. * t));
+            p[2] + if best.0 > FIT_JOIN_M { dz.min(FIT_RAISE_M) } else { dz }
         })
         .collect()
 }
@@ -384,6 +386,15 @@ mod fit_tests {
         assert!((z[0] - 1.05).abs() < 1e-12 && (z[1] - 1.05).abs() < 1e-12);
         assert!(z[2] > 1.01 && z[2] < 1.04);
         assert_eq!(&z[3..], &[1., 1.]); // (nor the line between the two walks' ends)
+    }
+
+    #[test]
+    fn an_area_away_from_a_higher_walk_is_raised_by_a_part_only() {
+        let edges = [[0., 0., 1.09], [10., 0., 1.09], [0., 50., 0.91], [10., 50., 0.91]];
+        let points = [[5., 0., 1.], [5., 0.2, 1.], [5., 50., 1.], [5., 49.8, 1.]];
+        let z = fit_to_walks(&points, &edges, &[0, 2, 4]);
+        assert!((z[0] - 1.09).abs() < 1e-12 && (z[1] - 1.06).abs() < 1e-12);
+        assert!((z[2] - 0.91).abs() < 1e-12 && z[3] < 0.92); // (down: all the way)
     }
 
     #[test]
