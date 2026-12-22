@@ -224,7 +224,9 @@ class ContentBands:
         self.frame, self.cell_fn = frame, cell_fn
         self.short = False
         self._windows = {}
+        self._window_ends = {}          # _windows' key -> its deck ends (earthfast.RoadsysEnds)
         self.kept_supports = set()
+        self._last = None
 
     @functools.cached_property
     def layers(self):
@@ -302,8 +304,11 @@ class ContentBands:
                 ends = roadsys._ends_from(frame, self.cell_fn, keys, region, snapshot=dict(self.layers))
             self.short |= not reads.inputs_complete
             if len(self._windows) >= 64:
+                self._window_ends.pop(next(iter(self._windows)), None)
                 self._windows.pop(next(iter(self._windows)))
+            self._window_ends[cache_key] = ends
             self._windows[cache_key] = ends.boxes(2.0 * heightmap.SQUARE) if ends is not None else ()
+        self._last = cache_key
         return frame, self._windows[cache_key]
 
     def candidates(self, xy, pad):
@@ -353,6 +358,35 @@ class ContentBands:
             for i in np.flatnonzero(~hit):
                 hit[i] = self.intersects(xy[i], pad)
         return hit
+
+    def modules(self, xy, pad):
+        """[bool] of a barrier run's modules (their middles (n, 2), each reaching pad): its ground is one a deck's seat
+        can raise for some anchor (RoadsysEnds.seat_band), so a content tile leaves it out. Only those modules: the rest
+        of the run stands (GitHub #1650: one bridge on a mountain road took all of the road's rails with it)."""
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        hit = np.zeros(len(xy), bool)
+        if not len(xy) or not self.nearby:
+            return hit
+        if np.isfinite(xy).all():       # (a run with no end's box near its bounds: one look)
+            corners = np.array([xy.min(axis=0), xy.max(axis=0)])
+            if self.window(corners, pad)[1] is not None and next(self.candidates(corners, pad), None) is None:
+                return hit
+        hit = self.points(xy, pad)
+        for i in np.flatnonzero(hit):
+            hit[i] = self._seated(xy[i], pad)
+        return hit
+
+    def _seated(self, p, pad):
+        """Does p, or a point pad from it, lie in a deck end's seat band (True where the ends are not known)?"""
+        import geotiles
+        self._last = None
+        frame, _boxes = self.window(p[None], pad)
+        ends = self._window_ends.get(self._last)
+        if ends is None:
+            return True
+        q = p + np.array([[0., 0.], [pad, 0.], [-pad, 0.], [0., pad], [0., -pad]])
+        q = np.round(geotiles.world_xy_map(self.frame, frame, q), 6)
+        return any(ends.seat_band(q[:, 0].tolist(), q[:, 1].tolist()))
 
     def clear_wires(self, props, wires, context):
         """Decide each physical span once, with every conductor and both supports present.

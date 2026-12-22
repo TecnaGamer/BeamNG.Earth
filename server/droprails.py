@@ -127,15 +127,13 @@ def tile_rows(frame, near_roads, box, elev, mapped=(), decks=()):
     rsegs = guardrails._road_segments(near_roads)
     ra, rb = euguardrails._rail_segments(mapped)
     deck_segs = guardrails._deck_segments(decks)
+    bands = getattr(elev, "content_bands", None)
     out, seen = [], set()
     for fid, spec, line, *_ in near_roads:
         if not wanted(spec):
             continue
         line = np.asarray(line, np.float64)
         if line.ndim != 2 or len(line) < 2 or line.shape[1] < 3:
-            continue
-        bands = getattr(elev, "content_bands", None)
-        if bands and bands.intersects(line, spec.width / 2 + 6.0):
             continue
         ident = (str(fid), tuple(np.round(line[0, :2], 2)), tuple(np.round(line[-1, :2], 2)))
         if ident in seen:
@@ -169,6 +167,8 @@ def tile_rows(frame, near_roads, box, elev, mapped=(), decks=()):
             ground = np.stack([_ground(frame, elev, q + n * d) for d in DROP_REACH_M], 1)
             drop = (p[:, 2:3] - ground).max(1)
             ok = _clear(q, rsegs, CLEAR_M) & ~_near(q, ra, rb, MAPPED_M)
+            if bands:
+                ok &= ~bands.modules(q, 0.5 * MODULE_LENGTH_M)
             if deck_segs is not None:
                 ok &= np.array([guardrails._relate(qq, deck_segs, tt) is None for qq, tt in zip(q, t)], bool)
             cover = runs((drop >= DROP_M) & ok) & ok

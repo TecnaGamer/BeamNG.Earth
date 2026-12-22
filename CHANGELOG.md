@@ -17,6 +17,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - With **New sidewalks** switched on (Experimental settings), mapped paved squares should now meet the sidewalks beside them, and each other, without the small steps of up to about 5 cm (found at Place de la Concorde in Paris). Not seen in a game yet.
 - With **Revamped roads** switched on, a street that goes on as one of another class (a motorway ending as a main road, a residential street turning into a living street) should now widen or narrow gradually instead of changing width in one step. Areas built before with Revamped roads on are built again once. Not seen in a game yet.
 - With **Revamped roads** switched on, small paved streets whose houses stand far apart should no longer be built much too wide: most of the extra room between the houses is now left as ground instead of road. Streets with a mapped width or lane count, main roads and cobbled streets are unchanged. Areas built before with Revamped roads on are built again once. Not seen in a game yet.
+- Guard rails and median barriers should no longer go missing along a whole road when Revamped roads is on and the road has a bridge anywhere on it (GitHub #1650). Only the few rail pieces right at the bridge's end are still left out. Checked on generated tiles, not yet seen in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
