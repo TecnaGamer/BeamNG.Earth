@@ -459,6 +459,55 @@ fn slope_preview_publishes_dev_terrain_and_releases_all_four_paths() {
 }
 
 #[test]
+fn winter_presets_reserve_snow_without_repainting_bare_dirt() {
+    for (mode, source, look) in [
+        ("light", "BNGE_SLOPE_ONLY", "real"),
+        ("heavy", "BNGE_WORLDCOVER", "none"),
+        ("ice", "BNGE_SLOPE_ONLY", "deep"),
+    ] {
+        let root = fixture();
+        let (mut server, port, sid) = configured_surface(&root.0, "on", |cmd| {
+            cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+                .env(source, "1")
+                .env("BNE_WINTER", mode);
+            if look != "real" {
+                cmd.env("BNE_SNOW", look);
+            }
+        });
+        let mut driver = connect(port);
+        send(
+            &mut driver,
+            json!({"type":"hello","protocol":4,"format":3,"streamLease":1,"terrainFiles":1,
+            "geoTiles":17,"roadGeo":1,"turbineGeo":1}),
+        );
+        let hello = receive(&mut driver, "hello");
+        let snow = if look == "deep" {
+            json!({"mode":"deep","cover":8,"depth":6})
+        } else {
+            json!({"mode":look})
+        };
+        assert_eq!(hello["snow"], snow);
+        let ready = prepare(&mut driver, 1, "", 0., "anchor_ready");
+        let t = &ready["terrain"];
+        assert_eq!(
+            t["materials"],
+            json!([["bngEarthGroundSnow", "SNOW"], ["beamngEarthDirt", "DIRT"]])
+        );
+        let dir = root.0.join("game/temp/beamngEarth").join(&sid);
+        let paths = [".ter", ".png", "_m5.png", "_m15.png"]
+            .map(|suffix| dir.join(format!("hm_1_0_0_0{suffix}")));
+        assert!(paths.iter().all(|p| p.is_file()));
+        let bytes = fs::read(&paths[0]).unwrap();
+        let cells = &bytes[5 + 2 * 2048 * 2048..][..2048 * 2048];
+        for row in cells.as_chunks::<2048>().0.iter().skip(1).take(2046) {
+            assert!(row[1..2047].iter().all(|&id| id == 1));
+        }
+        release(&mut driver, t["terrainTicket"].as_u64().unwrap(), &paths);
+        stop(&mut server);
+    }
+}
+
+#[test]
 fn cached_cover_mixes_one_development_cell_and_three_misses() {
     let root = fixture();
     // dev 8c09ea1 mapdata._savez_deflated at level 3, class 70 for

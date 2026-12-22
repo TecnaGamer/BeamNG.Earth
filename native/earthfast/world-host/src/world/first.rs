@@ -204,7 +204,7 @@ impl First {
             let surface = indices.as_deref().map(|indices| Surface {
                 indices,
                 holes: None,
-                deep_snow: false,
+                deep_snow: session.deep_snow,
             });
             let rev = session
                 .publish_tracked(

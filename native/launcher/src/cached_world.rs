@@ -264,8 +264,16 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             .to_ascii_lowercase()
     };
     let winter = mode("BNE_WINTER");
-    if painted && !matches!(winter.as_str(), "" | "off" | "0" | "false" | "no") {
-        return Err(invalid("offline surface terrain needs BNE_WINTER=off"));
+    let appearance = !matches!(
+        mode("BNE_WINTER_ROADS").as_str(),
+        "off" | "0" | "no" | "false"
+    );
+    let preset = earth_world_host::world::winter::Preset::new(&winter, appearance);
+    if painted && preset.is_none() && !matches!(winter.as_str(), "" | "off" | "0" | "false" | "no")
+    {
+        return Err(invalid(
+            "offline surface terrain needs BNE_WINTER=off, light, heavy or ice",
+        ));
     }
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
@@ -279,14 +287,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let packed = pack.is_some();
     #[cfg(not(feature = "snowpack-reader"))]
     let packed = false;
-    let appearance = !matches!(
-        mode("BNE_WINTER_ROADS").as_str(),
-        "off" | "0" | "no" | "false"
-    );
     let mut extra = std::collections::BTreeMap::new();
     #[cfg(any(feature = "weather-http", feature = "snowpack-reader"))]
     let mut cover = false;
-    if hourly || packed {
+    if hourly || packed || preset.is_some() {
         if let Some(value) = snow_greeting(&winter, &mode("BNE_SNOW")) {
             #[cfg(any(feature = "weather-http", feature = "snowpack-reader"))]
             {
@@ -374,6 +378,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             session.with_slopes(fold)
         };
     }
+    if painted && preset.is_some() {
+        session = session.with_winter_slot();
+    }
     let per_job = session.job_paths();
     let pool = Pool::new(
         Arc::new(session),
@@ -386,7 +393,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
-        winter: earth_world_host::world::winter::Preset::new(&winter, appearance),
+        winter: preset,
         wet: None,
         gravity: None,
         profile: std::path::absolute(profile)?,

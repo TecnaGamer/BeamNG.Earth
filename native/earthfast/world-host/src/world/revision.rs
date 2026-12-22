@@ -60,6 +60,7 @@ pub struct Session {
     prefix: String,
     next: AtomicU64,
     pub(super) paint: Option<Paint>,
+    pub(super) deep_snow: bool,
 }
 
 /// Keep private until the ready reply is accepted. Hand the absolute
@@ -100,11 +101,12 @@ impl Session {
             prefix: format!("/temp/beamngEarth/{sid}/"),
             next: AtomicU64::new(0),
             paint: None,
+            deep_snow: false,
         })
     }
 
     /// Limit this session to the no-WorldCover path, without imagery,
-    /// tunnel holes or deep winter. An explicit false disables folding.
+    /// or tunnel holes. An explicit false disables folding.
     pub fn with_slopes(mut self, fold: bool) -> Self {
         self.paint = Some(Paint::Slopes(fold));
         self
@@ -116,11 +118,18 @@ impl Session {
         self
     }
 
-    /// Maximum names per worker job, including fallback masks. The slope
-    /// path can only emit dirt and rock. Check that bound before any write.
+    /// A fixed winter can need a snow slot even before any imagery is
+    /// painted. Leave the original samples untouched.
+    pub fn with_winter_slot(mut self) -> Self {
+        self.deep_snow = true;
+        self
+    }
+
+    /// Slope-only blocks use dirt and rock plus an optional snow slot.
+    /// Check the reservation before any write.
     pub fn job_paths(&self) -> usize {
         match self.paint {
-            Some(Paint::Slopes(_)) => 4,
+            Some(Paint::Slopes(_)) => 4 + usize::from(self.deep_snow),
             #[cfg(feature = "worldcover")]
             // Unpainted WorldCover emits up to thirteen IDs including
             // reserved replacements. Never depend on folding for safety.

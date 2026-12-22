@@ -279,14 +279,20 @@ Use the direct `--server` example with an explicit `BNGE_PINNED_DEM`. Set `BNGE_
 
 This exercises the missing WorldCover case on purpose, even where raster files exist. The worker samples the DEM once per block and classifies steep rock against dirt before quantization. It keeps two rows of elevation scratch and one byte per material sample. It folds rare rock patches unless `BNE_LAYER_FOLD=off`. It bypasses the sliding window because the cached height codes discard precision needed for the slope threshold. With surfaces off, the existing sliding window remains available.
 
-The game gets a heightmap, a Torque file and one or two north-first masks per ticket. Pending work reserves four paths per job out of 256. Files still awaiting deletion count toward the limit. This preview does not read land cover, roads, imagery, sea or winter layers.
+With winter off the game gets a heightmap, a Torque file and one or two north-first masks per ticket. Pending work reserves four paths per job out of 256. Files still awaiting deletion count toward the limit. This preview does not read land cover, roads, imagery, sea or winter layers.
 
 ## Cached WorldCover preview
 
-For a direct offline server, set `BNGE_WORLDCOVER=1` and leave `BNGE_SLOPE_ONLY` unset. Use a pinned processed DEM and `BNE_WINTER=off`. Run with `--server --offline --surface on --near-visual terrain --imagery off --airports off`. This uses the existing `--cache-dir` for the WorldCover cells. A second opt-in, a live weather request or a winter scenario cannot activate this path.
+For a direct offline server, set `BNGE_WORLDCOVER=1` and leave `BNGE_SLOPE_ONLY` unset. Use a pinned processed DEM and `BNE_WINTER=off`. Run with `--server --offline --surface on --near-visual terrain --imagery off --airports off`. This uses the existing `--cache-dir` for the WorldCover cells. The two surface previews are mutually exclusive. Live weather and snow packs cannot activate this path.
 
 The worker reads standard v2 WorldCover v200-2021 NPZ files. Missing, damaged, unsupported and over-budget cells follow the same dirt or rock fallback as uncached land. No files are downloaded or rewritten. Each job starts with a fresh view of the cache. CIP-only and packed mirror data, vector paint, ocean bathymetry, hole generation, snow updates and imagery remain outside this preview.
 
 Classification uses exact projected coordinates and unrounded heights. The terrain includes climate-sensitive grass, lawns, beaches, rock, snow and forest, including the New Zealand bush cutoff. `BNE_LAYER_FOLD=off` keeps rare materials. Each worker reserves 15 paths to cover all 13 possible ground layers, even with folding disabled. The server advertises the source credits in its welcome message.
 
 For this WorldCover preview, the terrain thread limit includes projection helpers. One to three threads work on a block. With a four- or five-thread limit, two pairs can work on separate blocks when the cache and path budgets allow it. A single thread uses the serial path. This division leaves the original request queue capacity in place. The server still applies its file limits before starting jobs.
+
+### Fixed winter with terrain surfaces
+
+In either offline surface preview you can replace `BNE_WINTER=off` with `light`, `heavy` or `ice`. The greeting reports the snow look from `BNE_SNOW`, defaulting to `real`. The fixed winter supplies the driving conditions. These choices are independent. Even `BNE_SNOW=none` leaves the winter material reservation in place.
+
+The worker lists a snow slot when the original terrain could receive deep snow. The slope preview reserves five file paths per job, including the snow mask. WorldCover already budgets for snow. Existing snow retains its own mask and loose-ground fallback. A reserved slot alone has an empty mask and does not add loose ground. No imagery is rendered and the server does not repaint the terrain or switch winter modes during play.
