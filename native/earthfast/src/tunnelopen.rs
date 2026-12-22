@@ -1,0 +1,372 @@
+//! roadmesh.tunnel: one hollow where tunnels meet inside a hill.
+//!
+//! Each bore's tube is built round its own road, so where a bore branches off or two of them meet, each tube's wall ran on
+//! straight across the other's lanes (Tromso's roundabouts in the mountain; Oslo's Operatunnelen, GitHub
+//! #1213). The parts of a tube that stand inside another one at the same level are taken out:
+//! what is left is the outline of both together. Comparisons, IEEE products, sums and sqrt only, no hash order: the same
+//! on every machine.
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::prelude::*;
+
+/// A tunnel's room: its floor's centre line, the half width and height kept clear, the height its walls stand upright
+/// (from there an elliptic vault; its height itself for a box or a lane in the open), and how far past its (start, end)
+/// it reaches (a tube cut at a tile's edge runs on a little).
+pub struct Room {
+    pub line: Vec<[f64; 3]>,
+    pub half: f64,
+    pub high: f64,
+    pub wall: f64,
+    pub past: [f64; 2],
+}
+
+/// How the rooms take a tube apart: margin, m inside a room's outline a wall must stand to go (two pieces of one bore
+/// meet wall on wall); level, m the two floors may differ; piece, the longest side (m) a cut edge is stepped in.
+pub struct Rules {
+    pub margin: f64,
+    pub level: f64,
+    pub piece: f64,
+}
+
+type P5 = [f64; 5];     // (x, y, z, u, v)
+
+impl Room {
+    /// The floor's height beside point p, and p's distance from the centre line; None past the room's ends.
+    fn at(&self, p: &[f64], segs: &[usize]) -> Option<(f64, f64)> {
+        let mut best: Option<(f64, f64)> = None;
+        let n = self.line.len();
+        for &k in segs {
+            let (a, b) = (self.line[k], self.line[k + 1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = dx * dx + dy * dy;
+            if !(l2 > 0.0) {
+                continue;
+            }
+            let l = l2.sqrt();
+            let t0 = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
+            if (k == 0 && t0 * l < -self.past[0]) || (k + 2 == n && (t0 - 1.0) * l > self.past[1]) {
+                continue;
+            }
+            let t = t0.clamp(0.0, 1.0);
+            // (past an end the distance is still from the line carried on)
+            let free = (k == 0 && t0 < 0.0) || (k + 2 == n && t0 > 1.0);
+            let s = if free { t0 } else { t };
+            let (ex, ey) = (p[0] - a[0] - s * dx, p[1] - a[1] - s * dy);
+            let d = (ex * ex + ey * ey).sqrt();
+            if best.is_none_or(|q| d < q.1) {
+                best = Some((a[2] + t * (b[2] - a[2]), d));
+            }
+        }
+        best
+    }
+
+    /// Is p inside, margin off the outline, and its own tube's floor (at p) within level of this one's?
+    fn holds(&self, p: &[f64], segs: &[usize], own: &Room, own_segs: &[usize], r: &Rules) -> bool {
+        let Some((z, d)) = self.at(p, segs) else { return false };
+        let h = p[2] - z;
+        if !(h > r.margin) || h > self.high - r.margin || d > self.half - r.margin {
+            return false;
+        }
+        if h > self.wall {
+            // (the vault: an ellipse from the walls' tops)
+            let (a, b) = ((self.half - r.margin).max(1e-6), (self.high - r.margin - self.wall).max(1e-6));
+            let (x, y) = (d / a, (h - self.wall) / b);
+            if x * x + y * y > 1.0 {
+                return false;
+            }
+        }
+        own.floor_near(p, own_segs).is_some_and(|o| (o - z).abs() <= r.level)
+    }
+
+    /// The floor's height at the line's nearest point to p.
+    fn floor_near(&self, p: &[f64], segs: &[usize]) -> Option<f64> {
+        let mut best: Option<(f64, f64)> = None;
+        for &k in segs {
+            let w = [self.line[k], self.line[k + 1]];
+            let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 { (((p[0] - w[0][0]) * dx + (p[1] - w[0][1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (ex, ey) = (p[0] - w[0][0] - t * dx, p[1] - w[0][1] - t * dy);
+            let d2 = ex * ex + ey * ey;
+            if best.is_none_or(|q| d2 < q.0) {
+                best = Some((d2, w[0][2] + t * (w[1][2] - w[0][2])));
+            }
+        }
+        best.map(|q| q.1)
+    }
+
+    fn bounds(&self) -> [f64; 6] {
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let r = self.half + self.past[0].max(self.past[1]);
+        for p in &self.line {
+            for c in 0..3 {
+                let (lo, hi) = if c < 2 { (r, r) } else { (0.0, self.high) };
+                b[c] = b[c].min(p[c] - lo);
+                b[c + 3] = b[c + 3].max(p[c] + hi);
+            }
+        }
+        b
+    }
+
+    /// Per kept segment its distance from (x, y) in plan.
+    fn far(&self, c: &[f64; 3], segs: &[usize]) -> Vec<f64> {
+        segs.iter().map(|&k| {
+            let (a, b) = (self.line[k], self.line[k + 1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 { (((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (ex, ey) = (c[0] - a[0] - t * dx, c[1] - a[1] - t * dy);
+            (ex * ex + ey * ey).sqrt()
+        }).collect()
+    }
+}
+
+/// A room a triangle may stand in, and the segments of its line that can hold a point of it.
+#[derive(Clone)]
+struct Near<'a> {
+    room: &'a Room,
+    segs: Vec<usize>,
+    bounds: [f64; 6],
+}
+
+/// m: added to every reach below, so that rounding never drops a segment that counts
+const REACH_SLACK_M: f64 = 1e-6;
+
+impl<'a> Near<'a> {
+    fn new(room: &'a Room, bounds: [f64; 6]) -> Self {
+        Near { room, segs: (0..room.line.len().saturating_sub(1)).collect(), bounds }
+    }
+
+    /// The room for the points of triangle t (rad: its corners' reach round c): None when it can hold none of them. The
+    /// answer for each point stays the same: a held point is within `lim` of its nearest segment, and a segment is
+    /// left out only when the whole triangle is farther than that from it: out of reach, or past one side of its line
+    /// (a wall along its neighbour's, the commonest case).
+    fn within(&self, t: &[P5; 3], c: &[f64; 3], rad: f64, r: &Rules) -> Option<Near<'a>> {
+        let q = self.room;
+        let lim = q.half - r.margin + REACH_SLACK_M;
+        let reach = lim + q.past[0].max(q.past[1]) + rad;
+        let beside = |k: usize| {
+            let (a, b) = (q.line[k], q.line[k + 1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = lim * (dx * dx + dy * dy).sqrt();
+            let off = t.map(|p| (p[1] - a[1]) * dx - (p[0] - a[0]) * dy);
+            off.iter().all(|v| *v > l) || off.iter().all(|v| *v < -l)
+        };
+        let far = q.far(c, &self.segs);
+        let segs: Vec<usize> = self.segs.iter().zip(&far).filter(|w| *w.1 <= reach && !beside(*w.0)).map(|w| *w.0).collect();
+        let at_height = segs.iter().any(|&k| {
+            let (a, b) = (q.line[k][2], q.line[k + 1][2]);
+            c[2] + rad + REACH_SLACK_M >= a.min(b) + r.margin && c[2] - rad - REACH_SLACK_M <= a.max(b) + q.high
+        });
+        at_height.then_some(Near { room: q, segs, bounds: self.bounds })
+    }
+}
+
+/// The segments of a tube's own line that can be the nearest to a point within rad of c.
+fn own_near(own: &Room, segs: &[usize], c: &[f64; 3], rad: f64) -> Vec<usize> {
+    let far = own.far(c, segs);
+    let reach = far.iter().copied().fold(f64::INFINITY, f64::min) + 2.0 * rad + REACH_SLACK_M;
+    segs.iter().zip(&far).filter(|w| *w.1 <= reach).map(|w| *w.0).collect()
+}
+
+/// The lowest and the highest floor of these segments of a room.
+fn floors(q: &Room, segs: &[usize]) -> [f64; 2] {
+    segs.iter().flat_map(|&k| [q.line[k][2], q.line[k + 1][2]])
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |b, z| [b[0].min(z), b[1].max(z)])
+}
+
+fn meets(t: &[P5; 3], b: &[f64; 6]) -> bool {
+    (0..3).all(|c| t.iter().map(|p| p[c]).fold(f64::INFINITY, f64::min) <= b[c + 3]
+                   && t.iter().map(|p| p[c]).fold(f64::NEG_INFINITY, f64::max) >= b[c])
+}
+
+/// Triangle t of a tube (own) without its parts inside the rooms: Some(pieces) or None when it stays as it is.
+fn cut(t: &[P5; 3], own: &Room, own_segs: &[usize], rooms: &[Near], r: &Rules) -> Option<Vec<[P5; 3]>> {
+    let mid = [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0];
+    let rad = t.iter().map(|p| {
+        let d = [p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    }).fold(0.0, f64::max);
+    let mut near: Vec<Near> = rooms.iter().filter(|q| meets(t, &q.bounds)).filter_map(|q| q.within(t, &mid, rad, r)).collect();
+    if near.is_empty() {
+        return None;
+    }
+    let own_segs = own_near(own, own_segs, &mid, rad);
+    // (and a road that crosses at another level all along both pieces: holds() refuses every point)
+    let o = floors(own, &own_segs);
+    near.retain(|q| {
+        let f = floors(q.room, &q.segs);
+        f[0] - o[1] <= r.level + REACH_SLACK_M && o[0] - f[1] <= r.level + REACH_SLACK_M
+    });
+    if near.is_empty() {
+        return None;
+    }
+    let side = |i: usize| -> f64 {
+        let (a, b) = (&t[i], &t[(i + 1) % 3]);
+        ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])).sqrt()
+    };
+    let l = [side(0), side(1), side(2)];
+    let e = if l[0] >= l[1] && l[0] >= l[2] { 0 } else if l[1] >= l[2] { 1 } else { 2 };
+    if l[e] <= r.piece {
+        return if near.iter().any(|q| q.room.holds(&mid, &q.segs, own, &own_segs, r)) { Some(Vec::new()) } else { None };
+    }
+    let (a, b, c) = (t[e], t[(e + 1) % 3], t[(e + 2) % 3]);
+    let mut m = [0.0; 5];
+    for k in 0..5 {
+        m[k] = (a[k] + b[k]) / 2.0;
+    }
+    let halves = [[a, m, c], [m, b, c]];
+    let got = [cut(&halves[0], own, &own_segs, &near, r), cut(&halves[1], own, &own_segs, &near, r)];
+    if got[0].is_none() && got[1].is_none() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (h, g) in halves.iter().zip(got) {
+        match g {
+            None => out.push(*h),
+            Some(v) => out.extend(v),
+        }
+    }
+    Some(out)
+}
+
+/// The mesh (points (x, y, z, u, v), triangles, each one's material and tube, -1 none) with every tube opened where it
+/// stands in another room at its level: the same points, the pieces' own after them.
+pub fn open_rooms(pts: &[P5], tris: &[[i64; 3]], mat: &[i64], owner: &[i64], rooms: &[Room], tubes: usize, r: &Rules)
+                  -> (Vec<P5>, Vec<[i64; 3]>, Vec<i64>) {
+    let bounds: Vec<[f64; 6]> = rooms.iter().map(|q| q.bounds()).collect();
+    // (per tube the rooms its own box meets)
+    let near: Vec<Vec<Near>> = (0..tubes).map(|k| (0..rooms.len()).filter(|&j| j != k
+        && (0..3).all(|c| bounds[j][c] <= bounds[k][c + 3] + 5.0 && bounds[j][c + 3] >= bounds[k][c] - 5.0))
+        .map(|j| Near::new(&rooms[j], bounds[j])).collect()).collect();
+    let all: Vec<Vec<usize>> = rooms[..tubes].iter().map(|q| (0..q.line.len().saturating_sub(1)).collect()).collect();
+    let (mut p, mut t, mut m) = (pts.to_vec(), Vec::with_capacity(tris.len()), Vec::with_capacity(tris.len()));
+    for ((tri, &mt), &o) in tris.iter().zip(mat).zip(owner) {
+        let got = if o >= 0 && (o as usize) < tubes && !near[o as usize].is_empty() {
+            cut(&[pts[tri[0] as usize], pts[tri[1] as usize], pts[tri[2] as usize]], &rooms[o as usize],
+                &all[o as usize], &near[o as usize], r)
+        } else {
+            None
+        };
+        match got {
+            None => {
+                t.push(*tri);
+                m.push(mt);
+            }
+            Some(v) => for q in v {
+                let n = p.len() as i64;
+                p.extend(q);
+                t.push([n, n + 1, n + 2]);
+                m.push(mt);
+            },
+        }
+    }
+    (p, t, m)
+}
+
+type Mesh<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<i64>>);
+
+/// open_rooms over a tunnel mesh: pos (n, 3), tris (m, 3), uv (n, 2), mat and owner (m,). lines (k, 3) with starts (rooms
+/// + 1): each room's floor line, the mesh's tubes (owner's numbers) first, then the lanes in the open; dims (rooms, 5):
+/// half, high, wall, past at the start, past at the end; rules: [margin, level, piece]. None: nothing to open.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_open_rooms<'py>(py: Python<'py>, pos: PyReadonlyArray2<'py, f64>, tris: PyReadonlyArray2<'py, i64>,
+                              uv: PyReadonlyArray2<'py, f64>, mat: PyReadonlyArray1<'py, i64>, owner: PyReadonlyArray1<'py, i64>,
+                              lines: PyReadonlyArray2<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                              dims: PyReadonlyArray2<'py, f64>, tubes: usize, rules: [f64; 3]) -> PyResult<Option<Mesh<'py>>> {
+    let (pos, uv, tr, li, di) = (pos.as_array(), uv.as_array(), tris.as_array(), lines.as_array(), dims.as_array());
+    let pts: Vec<P5> = (0..pos.nrows()).map(|i| [pos[[i, 0]], pos[[i, 1]], pos[[i, 2]], uv[[i, 0]], uv[[i, 1]]]).collect();
+    let tris: Vec<[i64; 3]> = tr.rows().into_iter().map(|q| [q[0], q[1], q[2]]).collect();
+    let n = pts.len() as i64;
+    if tris.iter().flatten().any(|&v| v < 0 || v >= n) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_open_rooms: a triangle past the points"));
+    }
+    let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
+    let rooms: Vec<Room> = st.windows(2).enumerate().map(|(k, w)| Room {
+        line: (w[0]..w[1].min(li.nrows())).map(|i| [li[[i, 0]], li[[i, 1]], li[[i, 2]]]).collect(),
+        half: di[[k, 0]], high: di[[k, 1]], wall: di[[k, 2]], past: [di[[k, 3]], di[[k, 4]]],
+    }).collect();
+    let (mat, owner): (Vec<i64>, Vec<i64>) = (mat.as_array().to_vec(), owner.as_array().to_vec());
+    let r = Rules { margin: rules[0], level: rules[1], piece: rules[2].max(0.05) };
+    let tubes = tubes.min(rooms.len());
+    let (p, t, m) = py.detach(|| open_rooms(&pts, &tris, &mat, &owner, &rooms, tubes, &r));
+    if p.len() == pts.len() && t.len() == tris.len() {
+        return Ok(None);
+    }
+    let flat = |it: Vec<f64>, c: usize| -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let k = it.len() / c;
+        Ok(numpy::ndarray::Array2::from_shape_vec((k, c), it).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?
+           .into_pyarray(py))
+    };
+    let tt = numpy::ndarray::Array2::from_shape_vec((t.len(), 3), t.into_iter().flatten().collect())
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?.into_pyarray(py);
+    Ok(Some((flat(p.iter().flat_map(|q| [q[0], q[1], q[2]]).collect(), 3)?, tt,
+             flat(p.iter().flat_map(|q| [q[3], q[4]]).collect(), 2)?, m.into_pyarray(py))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const R: Rules = Rules { margin: 0.15, level: 1.0, piece: 0.5 };
+
+    fn room(a: [f64; 3], b: [f64; 3]) -> Room {
+        Room { line: vec![a, b], half: 5.0, high: 6.8, wall: 4.6, past: [0.0, 0.0] }
+    }
+
+    /// The upright wall along y = side of a tube along x (0..40, floor 0), 4.6 m high: two triangles.
+    fn wall(side: f64) -> (Vec<P5>, Vec<[i64; 3]>) {
+        (vec![[0.0, side, 0.0, 0.0, 0.0], [40.0, side, 0.0, 40.0, 0.0], [40.0, side, 4.6, 40.0, 4.6], [0.0, side, 4.6, 0.0, 4.6]],
+         vec![[0, 1, 2], [0, 2, 3]])
+    }
+
+    fn area(p: &[P5], t: &[[i64; 3]]) -> f64 {
+        t.iter().map(|q| {
+            let (a, b, c) = (p[q[0] as usize], p[q[1] as usize], p[q[2] as usize]);
+            ((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])).abs() / 2.0
+        }).sum()
+    }
+
+    #[test]
+    fn a_branch_opens_the_wall_it_leaves_through() {
+        let (p, t) = wall(5.0);
+        let rooms = [room([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]), room([20.0, 0.0, 0.0], [20.0, 40.0, 0.0])];
+        let (q, u, m) = open_rooms(&p, &t, &[3, 3], &[0, 0], &rooms, 2, &R);
+        assert_eq!(u.len(), m.len());
+        // 9.7 m of the wall, all but its foot
+        let gone = 40.0 * 4.6 - area(&q, &u);
+        assert!((gone - 9.7 * 4.45).abs() < 4.0, "{gone}");
+        for c in &u {
+            let mid = (0..3).map(|k| q[c[k] as usize][0]).sum::<f64>() / 3.0;
+            let z = (0..3).map(|k| q[c[k] as usize][2]).sum::<f64>() / 3.0;
+            assert!((mid - 20.0).abs() > 4.8 || z < 0.2, "{mid} {z}");
+            // (the texture goes on over the pieces)
+            for k in 0..3 {
+                assert!((q[c[k] as usize][0] - q[c[k] as usize][3]).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn tubes_apart_at_another_level_or_wall_on_wall_stay() {
+        let (p, t) = wall(5.0);
+        let own = || room([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]);
+        for other in [room([20.0, 12.0, 0.0], [20.0, 40.0, 0.0]), room([20.0, 0.0, 2.0], [20.0, 40.0, 2.0]),
+                      room([30.0, 0.0, 0.0], [80.0, 0.0, 0.0])] {
+            let (q, u, _) = open_rooms(&p, &t, &[0, 0], &[0, 0], &[own(), other], 2, &R);
+            assert_eq!((q.len(), u.len()), (4, 2));
+        }
+        // what belongs to no tube stays
+        let (_, u, _) = open_rooms(&p, &t, &[0, 0], &[-1, -1], &[own(), room([20.0, 0.0, 0.0], [20.0, 40.0, 0.0])], 2, &R);
+        assert_eq!(u.len(), 2);
+    }
+
+    #[test]
+    fn a_lane_in_the_open_opens_only_its_own_width() {
+        let (p, t) = wall(5.0);
+        let lane = Room { half: 2.0, high: 4.5, wall: 4.5, ..room([20.0, 0.0, 0.0], [20.0, 40.0, 0.0]) };
+        let (q, u, _) = open_rooms(&p, &t, &[0, 0], &[0, 0], &[room([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]), lane], 1, &R);
+        let gone = 40.0 * 4.6 - area(&q, &u);
+        assert!((gone - 3.7 * 4.2).abs() < 3.0, "{gone}");
+    }
+}

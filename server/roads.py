@@ -13847,7 +13847,10 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             # on the ground as any road (the grading lays the ground at its floor, Grader._open_tunnels:
                             # at the floor's own heights the ground graded from the grader's profile covered it
                             # outside 97th Street's arch, 2026-10-17)
-                            out.append(_chunk(look, w, c))
+                            ch = _chunk(look, w, c)
+                            if line is pts:             # (its lanes, clear of the tubes beside it: roadmesh._open_joins)
+                                ch["open_lane"] = True
+                            out.append(ch)
     parts = [p for p in tunnels.parts(cells, exact) if np.isfinite(p[3]).all()]
     layouts = rampmerges.plans([(fid, sp, np.c_[xy, z], lon) for fid, sp, xy, z, lon in parts])
     # (UNDERWATER_BOX: the solved underwater parts, whose side-by-side bores subsea holds at one floor: their floors
