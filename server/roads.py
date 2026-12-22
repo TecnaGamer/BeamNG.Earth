@@ -8110,7 +8110,7 @@ def _drape_walks_v2(frame, elev, walks, ground):
         wk["drop"] = np.ascontiguousarray(cols[:, 4])
 
 
-def drape_walks(frame, elev, walks, ground=None):
+def drape_walks(frame, elev, walks, ground=None, beside=()):
     """The sidewalk runs and corner pieces of build_tile's walks put on the ground, in place: z = elev at the curb line,
     as the road mesh's draped edges there. The runs carried the road's centreline z, sampled at its vertices only and
     interpolated along straight stretches (simplify keeps the xy bends), so a sidewalk crossing a dip ran as a chord
@@ -8120,7 +8120,7 @@ def drape_walks(frame, elev, walks, ground=None):
     frame (roadmesh.drawn_ground), which the road surfaces lie on (roadmesh.build follow) and elev is off by its
     height quantum and more between its samples; the curbs take it instead, sampled every WALK_GROUND_M m (the user,
     2026-10-21: sidewalks on the drawn ground with upstream's road surfaces). One ground call. (Sidewalks v2:
-    _drape_walks_v2.)"""
+    _drape_walks_v2. beside: walks already on the ground that a paved area among walks may meet.)"""
     import sidewalks
     if sidewalks.V2:
         for wk in walks:
@@ -8131,7 +8131,10 @@ def drape_walks(frame, elev, walks, ground=None):
                     p[:, 2] = frame.geodetic_to_enu(la, lo, elev(la, lo))[2]
                 else:
                     p[:, 2] = ground(p[:, 0], p[:, 1])
-        return _drape_walks_v2(frame, elev, [w for w in walks if "town" not in w], ground)
+        runs = [w for w in walks if "town" not in w]
+        _drape_walks_v2(frame, elev, runs, ground)
+        sidewalks.fit_areas([w["town"] for w in walks if "town" in w], [*runs, *beside])
+        return
     items, xy = [], []
     for wk in walks:
         if "disc" in wk:                    # (an island's planting: its ring and its middle on the ground)

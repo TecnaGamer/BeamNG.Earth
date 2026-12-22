@@ -7883,6 +7883,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(sidewalks::town::town_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(sidewalks::town::town_conform, m)?)?;
     // 561: merged
     // 562: merged
     // 563: merged

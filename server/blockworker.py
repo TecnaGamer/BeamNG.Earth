@@ -2322,7 +2322,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             frontage_walks.append(area)
             if walks_raw is None:
                 roadsmod.drape_walks(frame, elev, [area], ground=lambda x, y: roadmeshmod.drawn_ground(
-                    frame, drawn, np.c_[x, y], q))
+                    frame, drawn, np.c_[x, y], q), beside=[w for w in walks if w is not area])
     mark("doors_park")
     chunks += parkingmod.finish_markings(frame, tx, ty, _s.md, elev, items, marks, separate_bays=bool(frontage_country))
     chunks += _bay_lines(frame, tx, ty, _s.md)
