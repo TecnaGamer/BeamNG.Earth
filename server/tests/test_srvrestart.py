@@ -155,6 +155,23 @@ class ViewTest(unittest.TestCase):
         srvrestart.supervisor_env(env, {"version": 4}, base_env={})
         self.assertNotIn("groundSource", json.loads(env[srvrestart.START_ENV])["fixed"], "the page's own value")
 
+    def test_supervisor_snapshot_types_and_authority(self):
+        snapshot = {"values": {"expWinter": 1, "groundSource": "photos", "serverCores": "2"},
+                    "fixed": ["expWinter", None, "expWinter", "groundSource", "serverCores", {}, "bogus"]}
+        env = {srvrestart.START_ENV: json.dumps(snapshot)}
+        view, fixed = srvrestart.start_view(None, env, hand=["bogus", "serverPriority"],
+                                            settings={"version": 5, "expWinter": False})
+        self.assertIs(view["expWinter"], False, "a number cannot set a switch")
+        self.assertEqual((view["groundSource"], view["serverCores"]), ("generated", "auto"))
+        self.assertEqual(fixed, ["expWinter", "groundSource", "serverPriority"])
+
+    def test_apply_grid_skips_the_full_switch_snapshot(self):
+        with mock.patch.object(srvrestart, "view", side_effect=AssertionError):
+            env = {}
+            self.assertIs(srvrestart.apply_ground(env, {"quality": "medium"}), env)
+            self.assertEqual(env, {srvrestart.GROUND_ENV: "2"})
+            self.assertEqual(srvrestart.apply_ground({}, {"quality": "medium", "groundGrid": 2}), {})
+
     def test_supervisor_part_and_start_view(self):
         with tempfile.TemporaryDirectory() as folder:
             d = {"version": 3, "expAiTunnels": True, "serverCores": "2"}
@@ -243,6 +260,23 @@ class LimiterTest(unittest.TestCase):
         self.assertIsNone(srvrestart.budget_refusal(env, now + srvrestart.WINDOW_S + 1), "later: allowed again")
         self.assertIsNone(srvrestart.budget_refusal({srvrestart.TIMES_ENV: "x,,nan"}, now), "garbage: no times")
         self.assertIsNone(srvrestart.budget_refusal({}, now))
+
+    def test_wait_uses_expiry_order_without_changing_history(self):
+        lim = srvrestart.Limiter(most=2, window_s=10, times=[16, 3, 14, 15, 15.0])
+        self.assertEqual(lim.wait_s(20), 5.0)
+        self.assertIs(type(lim.wait_s(20)), float, "the second tied timestamp expires last")
+        self.assertFalse(lim.would_allow(20))
+        self.assertEqual(lim.times, [16, 3, 14, 15, 15.0])
+        self.assertFalse(lim.allow(20))
+        self.assertEqual(lim.times, [16, 14, 15, 15.0])
+        self.assertTrue(lim.allow(25))
+        self.assertEqual(lim.times, [16, 25])
+
+    def test_history_preserves_float_grammar_and_exact_boundary(self):
+        env = {srvrestart.TIMES_ENV: "nan,?, 1_0 ,1e1,+10.0,10.,10"}
+        self.assertEqual(srvrestart.Limiter.from_env(env).times, [10.0] * 5)
+        self.assertIn("try again in 1 min", srvrestart.budget_refusal(env, 609.999))
+        self.assertIsNone(srvrestart.budget_refusal(env, 610))
 
     def test_only_the_restart_code(self):
         self.assertTrue(srvrestart.wants_restart(srvrestart.EXIT_CODE))

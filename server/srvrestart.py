@@ -24,6 +24,8 @@ Glue only: no world-building logic here (the rules for the values are the settin
 """
 import json
 import os
+import sys
+from functools import cache
 
 EXIT_CODE = 85                          # (not a Python, signal or Windows crash code: a crash is never a restart)
 ENV = "BNGEARTH_RESTARTABLE"            # "1": a supervisor starts the server again on EXIT_CODE (not BNE_*: no key)
@@ -50,6 +52,25 @@ GROUND_SOURCES = ("generated", "photos")
 GROUND_SOURCE_SINCE = 4
 
 
+@cache
+def _native():
+    # The launcher may import srvrestart before the server or NumPy exists.
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "server restart policy")
+    import earthfast
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "RESTART_POLICY_ABI", None) != 1:
+        raise RuntimeError("server restart policy needs RESTART_POLICY_ABI 1, rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
+def _ground(settings, env=None, grid_key=None, source_key=None):
+    import cpupin
+    import experimental
+    return _native().restart_ground(settings, experimental, cpupin.LIGHT_GROUND_PRESETS, GROUND_SOURCE_SINCE,
+                                    env, grid_key, source_key)
+
+
 def view(settings, environ=None):
     """{setting id: value} of the restart-needing settings in a settings file's dict, as the server takes them (the
     same rules as cpupin.player_settings and experimental.chosen; values as the mod's settings.lua holds them)."""
@@ -59,11 +80,7 @@ def view(settings, environ=None):
     out = {}
     # (every value read by the one grammar of saved values, experimental.saved_bool / saved_enum / file_version, as the
     # mod's settings.lua M.validate reads it: the number 2 is not the choice "2", "false" is a false; Codex r279-flip3 #1)
-    grid = d.get("groundGrid")
-    if grid is None and experimental.saved_enum(d.get("quality"), cpupin.LIGHT_GROUND_PRESETS):
-        grid = "2"
-    out["groundGrid"] = "2" if experimental.saved_enum(grid, ("2",)) else "1"
-    out["groundSource"] = ground_source(d)
+    out["groundGrid"], out["groundSource"] = _ground(d)
     out["serverCores"] = experimental.saved_enum(d.get("serverCores"), cpupin.CORE_CHOICES) or "auto"
     out["serverCoreClass"] = experimental.saved_enum(d.get("serverCoreClass"), cpupin.CORE_CLASSES) or "auto"
     out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
@@ -83,10 +100,7 @@ def ground_source(settings):
     """The Ground setting of a settings file's dict: "photos" only when a file of GROUND_SOURCE_SINCE or newer says so,
     else "generated". The version by the one reader, experimental.file_version (Codex r279-flip3 #1: int("5.0") failed
     here while the mod read 5)."""
-    import experimental
-    d = settings if isinstance(settings, dict) else {}
-    photos = experimental.saved_enum(d.get("groundSource"), ("photos",))
-    return "photos" if photos and experimental.file_version(d) >= GROUND_SOURCE_SINCE else "generated"
+    return _ground(settings)[1]
 
 
 def _source_of(value):
@@ -99,16 +113,14 @@ def apply_ground_source(env, settings):
     """The settings page's Ground into a server environment env (BNE_GEN_GROUND=off for the photos; nothing for the
     generated ground, the default: its keys are the defaults'), unless the variable is set there already (by hand: it
     wins). The launcher's and start.py's rule."""
-    if not env.get(GEN_GROUND_ENV) and ground_source(settings) == "photos":
-        env[GEN_GROUND_ENV] = "off"
+    _ground(settings, env, source_key=GEN_GROUND_ENV)
     return env
 
 
 def apply_ground(env, settings):
     """The settings page's Ground grid into a server environment env (BNGE_GROUND_SQUARE "2" for 2 m), unless one is
     set there already (by hand: it wins). The launcher's and start.py's rule (heightmap.ground_square reads it)."""
-    if not env.get(GROUND_ENV) and view(settings)["groundGrid"] == "2":
-        env[GROUND_ENV] = "2"
+    _ground(settings, env, grid_key=GROUND_ENV)
     return env
 
 
@@ -197,13 +209,7 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
         for sid in experimental.IDS:
             out[sid] = experimental.env_effective(environ, sid)
     if isinstance(given, dict):
-        values = given.get("values")
-        if isinstance(values, dict):
-            for k, v in values.items():
-                if k in out and (k in experimental.IDS or k in cliffsettings.KEYS) and type(v) is type(out[k]):
-                    out[k] = v
-        if isinstance(given.get("fixed"), list):
-            fixed |= {k for k in given["fixed"] if isinstance(k, str) and (k in experimental.IDS or k in SUPERVISOR_KEYS)}
+        return out, _native().restart_merge(out, given, fixed, experimental.IDS, cliffsettings.KEYS, SUPERVISOR_KEYS)
     return out, sorted(fixed)
 
 
@@ -225,46 +231,37 @@ class Limiter:
     @classmethod
     def from_env(cls, environ=None):
         environ = os.environ if environ is None else environ
-        times = []
-        for part in (environ.get(TIMES_ENV) or "").split(","):
-            try:
-                t = float(part)
-            except ValueError:
-                continue
-            if t == t:
-                times.append(t)
-        return cls(times=times)
+        serialized = environ.get(TIMES_ENV)
+        return cls(times=_native().restart_history(serialized) if serialized else ())
 
     def _recent(self, now):
-        return [t for t in self.times if now - t < self.window_s]
+        return _native().restart_recent(self.times, now, self.window_s, self.most, False)[0]
 
     def would_allow(self, now):
-        return len(self._recent(now)) < self.most
+        return _native().restart_recent(self.times, now, self.window_s, self.most, False)[1]
 
     def allow(self, now):
-        self.times = self._recent(now)
-        if len(self.times) >= self.most:
-            return False
-        self.times.append(now)
-        return True
+        self.times, allowed = _native().restart_recent(self.times, now, self.window_s, self.most, True)
+        return allowed
+
+    def _delay(self, now):
+        # None when allowed. An exhausted budget must refuse even if the wait rounds to zero.
+        return _native().restart_wait(self.times, now, self.window_s, self.most)
 
     def wait_s(self, now):
         """s until one more is allowed (0: now)."""
-        recent = sorted(self._recent(now))
-        if len(recent) < self.most:
-            return 0.0
-        return max(0.0, recent[len(recent) - self.most] + self.window_s - now)
+        return self._delay(now) or 0.0
 
 
 def budget_refusal(environ=None, now=None):
     """Why this server must not restart now (its supervisor's limit reached: it would stay stopped), or None."""
     import time
     now = time.time() if now is None else now
-    lim = Limiter.from_env(environ)
-    if lim.would_allow(now):
+    delay = Limiter.from_env(environ)._delay(now)
+    if delay is None:
         return None
     return (f"the world server was restarted {MAX_RESTARTS} times in the last {WINDOW_S / 60:g} minutes: try again in "
-            f"{max(1, round(lim.wait_s(now) / 60))} min, or start BeamNG.Earth again")
+            f"{max(1, round(delay / 60))} min, or start BeamNG.Earth again")
 
 
 def write_key(root):
