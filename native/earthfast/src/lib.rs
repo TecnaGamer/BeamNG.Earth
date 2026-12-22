@@ -58,6 +58,7 @@ mod lanesections;
 mod s3url;
 mod netfetch;
 mod countrymap;
+mod launchflight;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
@@ -7430,6 +7431,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
     genground::register(m)?;
     host::register(m)?;
+    launchflight::register(m)?;
     netfetch::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
     // (Codex review of 306: overlapping blocks drew the same ground in other colours)

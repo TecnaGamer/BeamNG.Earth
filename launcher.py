@@ -3611,6 +3611,19 @@ def beammp_up(user_dir, build, args, launch=None):
     return proc
 
 
+def _preflight_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher preflight")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_FLIGHT_ABI", None) != 1:
+        raise RuntimeError("launcher preflight needs LAUNCH_FLIGHT_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def run(args):
     import install
     title(f"BeamNG.Earth {install.version()}")
@@ -3620,55 +3633,15 @@ def run(args):
         return
     memory_notice()                     # (8 GB or less: what to expect; never stops the start)
     wine = under_wine()
-    build = "native"
-    if args.user_dir:
-        user_dir = args.user_dir
-        build = args.build or "native"
-    elif not IS_WIN:
-        build, user_dir = linux_build(args.build)
-    else:
-        user_dir = user_folder()
-    tool = steam_compat_tool() if not IS_WIN and not args.user_dir else None
-    if not args.user_dir and build != "proton":
-        # the player's own -userpath in Steam's launch options: the game uses that folder whatever we pass, so the
-        # mod and the world's files go there too (GitHub #770; Discord 2026-11-05: "the fix was removing the custom
-        # launch option from steam")
-        own = steam_user_path(steam_launch_options())
-        if own and not apppaths.same_dir(own, user_dir):
-            row(t("launcher.label.gameFolder"), f"{own}  (your Steam launch options' -userpath)")
-            user_dir = own
-    steam_args = ({}, [], [])
-    if not IS_WIN:
-        line = steam_launch_options()
-        if line:
-            steam_args = split_launch_options(line)
-            if any(steam_args):
-                row(t("launcher.label.steamOptions"), line)
-        gpu_env, gpu_note = gpu_plan(args.gpu, environ=dict(os.environ, **steam_args[0]))
-        if gpu_env:
-            os.environ.update(gpu_env)      # the server inherits them too (its own GPU work: earthfast's compute)
-        if gpu_note:
-            row("GPU", gpu_note)
-    row(t("launcher.label.gameFolder"), user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
-        + (f"  (Steam compatibility tool: {tool})" if tool else ""))       # (which was read: GitHub #56)
-    # the world server's options through earthd's own parser, before anything starts (tq259 round 7, design review
-    # r259g F5): a command earthd refuses, or its --help, is printed here as earthd would, and nothing is read,
-    # installed or prepared for a server that would never serve
-    served = server_options(user_dir, args.extra[1:] if args.extra[:1] == ["--"] else args.extra)[0]
-    if served.refused is not None:
-        print(served.refused, end="" if served.refused.endswith("\n") else "\n")
-        sys.exit(served.status)
-    running = game_still_running()
-    if getattr(args, "game_dir", None):
-        if args.game_dir.strip().strip('"').lower() == "default":
-            apppaths.set_game_dir("default")
-            row(t("launcher.label.game"), "found as before (the chosen folder forgotten)")
-        elif apppaths.set_game_dir(args.game_dir):
-            row(t("launcher.label.game"), f"{apppaths.saved_game_dir()} (kept for the next starts)")
-        else:
-            say(f"  --game-dir: BeamNG.drive is not in {args.game_dir}")
-    # the copy and the launch mode, before anything starts (gameinstall.py; asks when several copies are found)
-    launch = resolve_launch(args, user_dir, build, can_ask=not (args.no_game or running or wine))
+    kernel = _preflight_kernel()
+    build, user_dir, steam_args, extra = kernel.launch_preflight(
+        args, IS_WIN, linux_build, user_folder, steam_compat_tool, steam_launch_options, steam_user_path,
+        apppaths.same_dir, split_launch_options, gpu_plan, os.environ, row, t)
+    # Let earthd refuse options or answer --help before installation or any server preparation.
+    served = server_options(user_dir, extra)[0]
+    running, launch = kernel.launch_resolution(
+        args, user_dir, build, wine, served, print, sys.exit, game_still_running, apppaths,
+        say, row, t, resolve_launch)
     if not running:
         install.clear_reload_files(user_dir)
     reload_game = False
@@ -3692,7 +3665,6 @@ def run(args):
                            "builds its shaders again once)")
         except Exception as e:      # (never in the way of a start)
             row(t("launcher.label.sky"), f"not patched ({type(e).__name__}: {e})")
-    extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
     port = served.args.port     # (earthd's parse: "--po 1" is its --port too, round 7 F5)
     own_extra = list(extra)             # (the player's own server options; the cache folder below, again at a restart)
     cache_given = served.args.cache_dir     # (the folder --clear-cache clears: earthd's parse, round 7 own pass)
