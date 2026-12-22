@@ -18,6 +18,10 @@ What changed in each release of BeamNG.Earth, newest first.
 
 - Revamped roads: a flat highway's bridge over a road that has been dug out under it no longer humps several metres up and down again (NH34 near Aligarh, India, #1707). Not seen in a game yet.
 
+- Bridges on long motorways and railways without an exit or junction for about 11 km should stand where they really
+  are, not tens of metres or more along the road, and such a motorway should no longer be built twice, one copy slightly
+  off the other (#1767, #1770, #1773: the Ohio Turnpike). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

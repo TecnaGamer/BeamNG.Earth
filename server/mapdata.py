@@ -257,8 +257,17 @@ def _mode_ok(layer, arrays):
         return True
 
 
-def _if_mode_ok(layer, arrays):
-    return arrays if arrays is not None and _mode_ok(layer, arrays) else None
+def _placed(key, layer, arrays):
+    """False for a roads cell made before pmtiles.FOLLOW (a cell file, a CIP or prebaked cell) that holds a long road cut
+    short with its bridges in the wrong place: read from Overture's tiles again. Few cells do (1 in 100 or so)."""
+    if layer != "roads" or not pmtiles.follows():
+        return True
+    try:
+        if (json.loads(str(arrays["provenance"])) or {}).get("follow") == pmtiles.FOLLOW:
+            return True                 # (followed: a road longer than pmtiles.FAR stays as it is)
+        return not pmtiles.unplaced(key, arrays)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return True
 
 
 def _cip_layer(layer):
@@ -1102,6 +1111,8 @@ class MapData:
             # (the cells from Overture's tiles: their own key, so plans, cell facts and tiles built from them never mix
             # with the parquet cells'; BNGE_MAP_SOURCE=parquet keeps the keys as before)
             v["mapsrc"] = pmtiles.source_key()
+            if pmtiles.follows():               # (long roads followed until their bridges have a place: pmtiles.FAR)
+                v["follow"] = pmtiles.FOLLOW
         if roadsmooth.ON:                       # (a key only while on: what is built without it keeps its cache keys)
             v["roadsmooth"] = roadsmooth.VERSION
         import lanesections
@@ -1229,6 +1240,13 @@ class MapData:
     def _pmt(self, layer):
         """Does this layer come from Overture's tiles (pmtiles.py; BNGE_MAP_SOURCE)?"""
         return getattr(self, "pmtiles", None) is not None and layer in pmtiles.LAYERS
+
+    def _if_good(self, key, layer, arrays):
+        return arrays if self._good(key, layer, arrays) else None
+
+    def _good(self, key, layer, arrays):
+        """May a stored layer of this cell be used as it is (_mode_ok, _placed)?"""
+        return arrays is not None and _mode_ok(layer, arrays) and (not self._pmt(layer) or _placed(key, layer, arrays))
 
     @staticmethod
     def layer_name(layer):
@@ -1378,7 +1396,7 @@ class MapData:
         arrays)."""
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None and _mode_ok(layer, got):
+            if self._good(key, layer, got):
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),
@@ -1388,9 +1406,13 @@ class MapData:
             feats = fell = None
             if self._pmt(layer) and getattr(self, "bnwt", None) is not None and layer in bnwt.LAYERS:
                 feats, sources = self._bnwt_query(layer, key, kind, bnwt.PMT)
+                if feats is not None and not self._good(key, layer, dict(_layer_arrays(feats), provenance="null")):
+                    feats = None        # (a long road cut short: from the tiles, followed on)
+            followed = False
             if self._pmt(layer) and feats is None:
                 try:
                     feats, sources = self.pmtiles.query(layer, key, kind)
+                    followed = layer == "roads" and pmtiles.follows()
                 except Exception as e:      # (any: the parquet files have the same layer, slower)
                     if refusal_raises(e, kind):
                         if osm is not None:
@@ -1427,6 +1449,8 @@ class MapData:
             prov = overture.sources_provenance(THEME_OF[layer], self.release, sources) if len(feats) else None
             if prov is not None and self._pmt(layer):
                 prov["format"] = "parquet" if fell is not None else "pmtiles"
+                if followed:
+                    prov["follow"] = pmtiles.FOLLOW
             if fell is not None:
                 arrays["_fallback"] = np.array(True)
         elif layer == "landcover":
@@ -1836,17 +1860,21 @@ class MapData:
         key = _key(key)
         path = self.path(key, layer)
         arrays = self._mirror_load(path)
-        if arrays is not None and _mode_ok(layer, arrays):
+        if self._good(key, layer, arrays):
             return arrays, True
         arrays = self._load(path)
-        if arrays is not None and _mode_ok(layer, arrays):
+        if self._good(key, layer, arrays):
             return self._mirrored(key, layer, path, arrays), True
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None and _mode_ok(layer, got):    # (a CIP built with LidarBC's blend: from the sources)
+            if self._good(key, layer, got):     # (a CIP built with LidarBC's blend: from the sources)
                 return got, True
+            if got is not None and _mode_ok(layer, got):
+                arrays = got
+        # (a roads cell with a long road cut short, _placed: what is used where the tiles cannot be read now)
+        short = arrays if arrays is not None and _mode_ok(layer, arrays) else None
         # (the tiles failed less than STAND_IN_S ago: the fallback's outcome again, a stand-in still; the tiles' file,
         # once there, is read above before this)
         got = self._stand_in_get(path, kind)
@@ -1854,7 +1882,7 @@ class MapData:
             return got, False
         with self._key_lock(key, layer):
             # another thread, or another of the server's processes (xproc), built it meanwhile
-            arrays, mine = xproc.once(path + ".lock", lambda: _if_mode_ok(layer, self._load(path)), BUILD_WAIT_S, kind)
+            arrays, mine = xproc.once(path + ".lock", lambda: self._if_good(key, layer, self._load(path)), BUILD_WAIT_S, kind)
             if arrays is not None:
                 self._stand_in_drop(path)
                 return self._mirrored(key, layer, path, arrays), True
@@ -1869,6 +1897,9 @@ class MapData:
                     bare = _bare_error(e) if _fell.on and kind in _FALLBACK_KINDS and _keeps(e) else None
                     if bare is not None:
                         self._stand_in_put(path, None, bare, kind)     # (the fallback failed too, lastingly: kept too)
+                    if short is not None and not refusal_raises(e, kind):
+                        revisit.fault()             # (nothing built from it is kept)
+                        return short, False
                     raise
                 finally:
                     fell, _fell.on = _fell.on, False
