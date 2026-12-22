@@ -230,8 +230,8 @@ class SubseaInfeasibleTest(unittest.TestCase):
         wet = lambda x: (x > 300.0) & (x < 700.0)
         return _bore_owner({self.cell}, ground, wet), pool
 
-    def test_a_dry_ground_under_a_portals_reach_is_final_by_default(self):
-        # (BNE_SUBSEA_RELAX off, the default: infeasible as it is, left out as today, no fault)
+    def test_a_dry_ground_under_a_portals_reach_is_final_without_relax(self):
+        # (BNE_SUBSEA_RELAX=off: infeasible as it is, left out, no fault)
         old, subsea.RELAX = subsea.RELAX, False
         try:
             got, b = self.solve(*self._reach_case())
@@ -241,12 +241,9 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertTrue(b.complete)
 
     def test_a_dry_ground_under_a_portals_reach_is_solved_with_relax(self):
-        # (BNE_SUBSEA_RELAX=on: that ground does not hold the floor within the portal's grade reach)
-        old, subsea.RELAX = subsea.RELAX, True
-        try:
-            got, b = self.solve(*self._reach_case())
-        finally:
-            subsea.RELAX = old
+        # (the default: that ground does not hold the floor within the portal's grade reach)
+        self.assertTrue(subsea.RELAX)
+        got, b = self.solve(*self._reach_case())
         self.assertIsNot(got, subsea.LEFT_OUT)
         self.assertIsNotNone(got)
         floors, membership = got
@@ -254,6 +251,38 @@ class SubseaInfeasibleTest(unittest.TestCase):
         z = floors[("f", 1)]
         self.assertAlmostEqual(float(z[0]), 3.0, places=2)
         self.assertAlmostEqual(float(z[-1]), 10.0, places=2)
+        self.assertTrue(b.complete)
+
+
+    def _shore_case(self, length=600.0):
+        # The bed falls to its full depth at the bank, 60 m from each portal (Cork's Jack Lynch Tunnel, GitHub #1204)
+        ground = lambda x: np.where((x > 60.0) & (x < length - 60.0), -6.0, 1.0)
+        return _bore_owner({self.cell}, ground, lambda x: (x > 60.0) & (x < length - 60.0)), _bore(length)
+
+    def test_a_deep_bed_at_the_bank_is_solved_along_the_ramps(self):
+        got, b = self.solve(*self._shore_case())
+        self.assertIsNot(got, subsea.LEFT_OUT)
+        self.assertIsNotNone(got)
+        self.assertTrue(b.complete)
+        z = got[0][("f", 1)]
+        self.assertEqual(z.shape, (2,))
+        self.assertAlmostEqual(float(z[0]), 1.0, places=2)
+        self.assertAlmostEqual(float(z[-1]), 1.0, places=2)
+        # the floor between: on the ramps' line near the shores, the whole cover under the bed past their reach
+        spec = types.SimpleNamespace(width=7.0)
+        owner, _ = self._shore_case()
+        x = np.linspace(0.0, 600.0, 151)
+        got, _ = self.solve(owner, {("f", 1): (spec, np.column_stack([x, np.zeros(len(x))]), None, 0, 2)})
+        z = got[0][("f", 1)]
+        d = np.minimum(x, 600.0 - x)
+        bed = np.where((x > 60.0) & (x < 540.0), -6.0, 1.0)
+        self.assertLessEqual(float((z - np.maximum(bed - subsea.COVER, 1.0 - subsea.GRADE * d))[d > 60.0].max()), 0.02)
+        self.assertLessEqual(float(np.abs(np.diff(z) / np.diff(x)).max()), subsea.GRADE + 1e-3)
+
+    def test_a_deep_bed_at_the_bank_is_left_out_without_relax(self):
+        with mock.patch.object(subsea, "RELAX", False):
+            got, b = self.solve(*self._shore_case())
+        self.assertIs(got, subsea.LEFT_OUT)
         self.assertTrue(b.complete)
 
 

@@ -796,8 +796,6 @@
   "settings.item.expRoughDirt.name": "Nierówne drogi gruntowe",
   "settings.item.expStaleRevisit.desc": "Funkcja eksperymentalna. Po aktualizacji odwiedzone miejsca pokazują drogi, drzewa, znaki i zdjęcia terenu z poprzedniej wersji do czasu, aż nowa wersja odbuduje obszar.",
   "settings.item.expStaleRevisit.name": "Poprzednia wersja świata podczas przebudowy",
-  "settings.item.expSubseaTunnels.desc": "Funkcja eksperymentalna. Tworzy także podwodne tunele, które standardowe reguły pomijają, gdy ich zakończenia nie pasują dokładnie do terenu.",
-  "settings.item.expSubseaTunnels.name": "Więcej tuneli podwodnych",
   "settings.item.expSurfaceOverlay.desc": "Funkcja eksperymentalna w trakcie dopracowywania. Dodaje drugą warstwę nawierzchni z łatami, śladami zużycia i łagodnymi przejściami przy krawędziach. Oznakowanie leży tuż nad asfaltem. W niektórych miastach warstwa może się chować pod terenem. Odwiedzone miejsca zostaną jednorazowo przygotowane ponownie.",
   "settings.item.expSurfaceOverlay.name": "Dodatkowa warstwa nawierzchni",
   "settings.item.expTerrainBumps.desc": "Funkcja eksperymentalna. Dodaje drobne nierówności pól i poboczy poza drogami. Nieznacznie wydłuża generowanie świata.",
