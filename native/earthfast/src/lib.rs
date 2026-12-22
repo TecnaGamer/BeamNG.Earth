@@ -223,6 +223,7 @@ mod ggshapes;
 mod ggshade;
 mod layerfold;
 mod terrainblock;
+mod terrainio;
 mod blockgrid;
 mod blockphoto;
 mod farstandin;
@@ -7906,6 +7907,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_cached_grid, m)?)?;
+    terrainio::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_params, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
