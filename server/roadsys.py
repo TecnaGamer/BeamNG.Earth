@@ -760,6 +760,7 @@ def clear_memory():
         _ceil_memo.clear()
         _ends_memo.clear()
         _views.clear()
+        _tops_memo.clear()
 
 
 def _reads_of(cell_fn):
@@ -2536,11 +2537,12 @@ def deck_faces(frame, exact, bridges, cells, country=None):
     return _deck_faces(frame, exact, bridges, cells, country, None)
 
 
-def deck_tops(frame, exact, bridges, country, end_box, features):
-    """Clipped drawn tops and their bridge profile signature for the calling build."""
+def deck_tops(frame, exact, bridges, country, end_box, features, layers=None):
+    """Clipped drawn tops and their bridge profile signature for the calling build. layers: a dict the map layers it
+    read are put in ({map cell key: roads layer}; deck_tops_kept)."""
     import fast
     raw = {}
-    _deck_faces(frame, exact, bridges, None, country, raw, end_box, features)
+    _deck_faces(frame, exact, bridges, None, country, raw, end_box, features, layers)
     r = raw.get("raw", "short")
     if r is None:
         out = ("none",)
@@ -2560,7 +2562,57 @@ def deck_tops(frame, exact, bridges, country, end_box, features):
     return (*out, raw.get("chains", ""))
 
 
-def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, features=None):
+_tops_memo = {}
+TOPS_KEPT = 128             # bridge ends' deck tops kept (deck_tops_kept)
+TOPS_STATS = {"made": 0, "hits": 0}
+
+
+def _layer_id(cell_fn, key, layers):
+    """What tells map cell key's roads layer from any other (its cell and data versions, its lane tags' revision), or
+    None: read short, a stand-in, or a layer that does not say (nothing made from it is kept)."""
+    feats = _road_layer(cell_fn, key, layers)
+    if _provisional(feats):
+        return None
+    d = getattr(feats, "__dict__", {})
+    cell = d.get("_bnge_cell")
+    return None if cell is None else (cell, d.get("_road_revision", 0))
+
+
+def deck_tops_kept(key, cell_fn, make):
+    """make(layers) = deck_tops of the bridge end and drawing tile key names, kept: every job near an end (the content's
+    lattice, the skin's, each terrain block, the hand-over) seats it and asked for the same tops again. The rule is
+    ceil_of_cell's, whose decks are the same chains: under GROUND_STATE, only of a complete read, let go with the other
+    memos (clear_memory). Each map layer it read is read again and must be the one it was made from."""
+    import revisit
+    mk = (*key, GROUND_STATE)
+    with _ends_lock:
+        got = _tops_memo.get(mk)
+    if got is not None:
+        layers = {}
+        if all(_layer_id(cell_fn, k, layers) == v for k, v in got[1]):
+            with _ends_lock:
+                TOPS_STATS["hits"] += 1
+            return got[0]
+    layers = {}
+    with revisit.scope() as read:
+        out = make(layers)
+    with _ends_lock:
+        TOPS_STATS["made"] += 1
+    if read.complete and out[0] in ("ok", "none") and layers:
+        ids = [(k, _layer_id(cell_fn, k, layers)) for k in sorted(layers, key=str)]
+        if all(v is not None for _k, v in ids):
+            for a in out:
+                if isinstance(a, np.ndarray):
+                    a.setflags(write=False)     # (one answer for every job)
+            with _ends_lock:
+                _tops_memo.pop(mk, None)
+                _tops_memo[mk] = (out, ids)
+                while len(_tops_memo) > TOPS_KEPT:
+                    _tops_memo.pop(next(iter(_tops_memo)))
+    return out
+
+
+def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, features=None, layers=None):
     """BNE_ROADSYS=surface: the decks of the tile box exact (x0, y0, x1, y1, in frame) from the road system's own
     faces (native/roadsys deck.rs) as roads.build_tile chunks: ([chunk], {map features drawn so}), or None (no deck
     here, or today's decks: a read short, the kernel failing). Chunks: per material the deck's top ("tri" chunks,
@@ -2599,7 +2651,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     with _memo_lock:
         DECK_STATS["tiles"] += 1
     t0 = time.perf_counter()
-    layers = {}
+    layers = {} if layers is None else layers
     if features is not None:
         fast.require(670, "roadsys_reads(features=)")
     try:
