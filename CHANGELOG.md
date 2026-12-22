@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- With **Revamped roads** switched on, a street that goes on as one of another class (a motorway ending as a main road, a residential street turning into a living street) should now widen or narrow gradually instead of changing width in one step. Areas built before with Revamped roads on are built again once. Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
