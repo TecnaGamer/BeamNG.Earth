@@ -7578,6 +7578,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
     m.add_class::<roadnet::surfaces::SurfaceRules>()?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_unpaved, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_tagged_share, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::map_surface_values, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::aisles, m)?)?;
     // 380: R2a's surfaces (roadnet::surfaces: SurfaceRules.token / kind / spec_surfaces / sweden_surfaces,
