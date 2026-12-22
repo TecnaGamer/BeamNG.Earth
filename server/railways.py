@@ -2225,8 +2225,19 @@ def _foot_limits(xy, side, foot, others, crossers):
     return fast._ef.rail_foot_limits(np.asarray(xy, np.float64), np.asarray(side, np.float64), foot, others, crossers)
 
 
+def drawn_streets(near_roads):
+    """[(line (k, 2), half width)] of roads.build_tile's roads_out: the carriageways as the tile draws them, what a
+    track's ballast beside one stops at (tile_mesh's streets). Paths have none. Pure."""
+    out = []
+    for r in near_roads:
+        s, line = r[1], r[2]
+        if s.kind is not None and s.cls not in roads.FOOT_CLASSES and len(line) >= 2:
+            out.append((np.ascontiguousarray(np.asarray(line, np.float64)[:, :2]), float(s.width) / 2.0))
+    return out
+
+
 def tile_mesh(frame, tx, ty, cells, ground, sign_style=None, far_ground=None, return_decks=False, load=None,
-              bed_elev=None, _drop=frozenset(), furniture=None, under=None, records=None):
+              bed_elev=None, _drop=frozenset(), furniture=None, under=None, records=None, streets=None):
     """The road tile (tx, ty)'s railway mesh (roadmesh.write's (positions, tris, uvs, materials, tri material)) or
     None. cells: the roads layers of the cells within REACH_M of the tile (cells_of_tile(..., margin=REACH_M));
     ground(xy (n, 2)) -> z: the drawn ground in the frame. far_ground: the natural ground, read beyond GRADED_NEAR_M
@@ -2239,10 +2250,12 @@ def tile_mesh(frame, tx, ty, cells, ground, sign_style=None, far_ground=None, re
     Quay footbridge, GitHub #1071); the track's profile still runs over it.
     load (a roads layer by cell key) and bed_elev (the grader's DEM): the beds from railprofile's lattice, the same in
     every tile (railprofile.py). records: crossing_records of the same arguments (BNE_RAIL_ROAD_FIT: made here when not
-    given; the caller hands the same ones to rails.tile_chunks for the crossing decks)."""
+    given; the caller hands the same ones to rails.tile_chunks for the crossing decks). streets: drawn_streets, the
+    carriageways the ballast beside them ends at (None: the crossing roads, by the width they have in the map data)."""
     fast.require(584, "rail_tile_mesh")
+    more = () if streets is None or not hasattr(fast._ef, "rail_street_room") else (streets,)
     return fast._ef.rail_tile_mesh(frame, tx, ty, list(cells), ground, sign_style, far_ground, return_decks,
-                                   load, bed_elev, _drop, furniture, under, records)
+                                   load, bed_elev, _drop, furniture, under, records, *more)
 
 
 # The materials only drawn (from mpsteppe's lean rail collider, in Madderose's PR #41): the rails and sleepers were ~88 %

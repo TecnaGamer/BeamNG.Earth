@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Railway ballast should no longer lie over the outer lane of a road that runs beside the track (measured at the places of GitHub #479, #1300 and #1655). The ballast now ends at the road's edge, and where the map puts the track inside the road's edge its rails lie level with the ground, as at a crossing. Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -1,5 +1,6 @@
 //! Cross-sections of a contiguous visible run. Each band has its own rows and its own UV seam.
 use super::mesh::{at, RailMesh};
+use super::profile::BALLAST_TOP;
 use crate::{busstation::Point, dm::Dm};
 const UP: [[f64; 3]; 1] = [[0., 0., 1.]];
 const DOWN: [[f64; 3]; 1] = [[0., 0., -1.]];
@@ -8,6 +9,13 @@ pub(super) struct Run<'a> {
     pub u: &'a [Point],
     pub top: &'a [f64],
     pub v: Vec<f64>,
+}
+/// One side of the ballast, per vertex: how far out its foot lies and at what height, and how far out its top ends.
+#[derive(Clone, Copy)]
+pub(super) struct Side<'a> {
+    pub foot: &'a [f64],
+    pub z: &'a [f64],
+    pub top: &'a [f64],
 }
 impl Run<'_> {
     fn row(&self, mut f: impl FnMut(Point, Point, f64, usize) -> [f64; 3]) -> Vec<[f64; 3]> {
@@ -21,13 +29,13 @@ impl Run<'_> {
     fn side(&self, sg: f64, z: f64) -> Vec<[f64; 3]> {
         self.u.iter().map(|u| at(*u * sg, z)).collect()
     }
-    pub fn ballast(&self, mesh: &mut RailMesh, feet: [(&[f64], &[f64]); 2], mat: i64, tile: f64) {
+    pub fn ballast(&self, mesh: &mut RailMesh, feet: [Side; 2], mat: i64, tile: f64) {
         let v: Vec<_> = self.v.iter().map(|v| v * 3. / tile).collect();
-        let left = self.offset(1.8, 0.);
-        let right = self.offset(-1.8, 0.);
+        let left = self.row(|p, u, t, i| at(p + u * feet[0].top[i], t));
+        let right = self.row(|p, u, t, i| at(p - u * feet[1].top[i], t));
         mesh.band(&left, &right, 0., 2. * 1.8 / tile, &v, mat, &UP);
         for (k, sg) in [1., -1.].into_iter().enumerate() {
-            let (foot, z) = feet[k];
+            let Side { foot, z, .. } = feet[k];
             let bottom = self.row(|p, u, t, i| {
                 at(
                     if k == 0 {
@@ -97,7 +105,12 @@ impl Run<'_> {
         let k = self.p.len();
         let flat = vec![3.9 - 0.3; k];
         let z: Vec<_> = self.top.iter().map(|t| t - 0.3 - 0.3).collect();
-        self.ballast(mesh, [(&flat, &z), (&flat, &z)], ballast, 3.);
+        let side = Side {
+            foot: &flat,
+            z: &z,
+            top: &vec![BALLAST_TOP; k],
+        };
+        self.ballast(mesh, [side, side], ballast, 3.);
         let mut section = vec![Point(-3.9, -0.3)];
         let pi = std::f64::consts::PI;
         for i in 0..14 {
