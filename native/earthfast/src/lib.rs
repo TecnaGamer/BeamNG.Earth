@@ -73,6 +73,7 @@ mod dsm;
 mod vegmask;
 mod roadgeom;
 mod roadsmooth;
+mod roadlayout;
 mod roadshape;
 mod shore;
 mod photofill;
@@ -7563,6 +7564,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // leading onto a bridge (gradebins Pt.arank: the Stonehouse Bridge's deck end stepped 1.6 m into the gyratory it
     // runs into, GitHub #1374)
     m.add_function(wrap_pyfunction!(roadnet::copies::joint_desc, m)?)?;
+    roadlayout::register(m)?;
     // 378: the road revamp's R2a (roadnet: the spec inputs' Python glue ported byte for byte): roadnet::copies::joint_desc
     // (roads.joint_desc: each joint from the copy in its own cell, keys by Python's round(x, 6))
     m.add_function(wrap_pyfunction!(roadnet::columns::cycle_streets, m)?)?;
