@@ -11,8 +11,17 @@ fn app_path_typed(path: &str) -> &str {
 }
 
 #[pyfunction]
-fn app_path_reset(path: &str, cache: bool) -> bool {
-    core::reset(path, cache)
+fn app_path_reset(path: &Bound<'_, PyAny>, cache: bool) -> PyResult<bool> {
+    if path.is_exact_instance_of::<PyString>() {
+        return Ok(core::reset(path.extract()?, cache));
+    }
+    // The settings API accepts Python objects. Let their string operations
+    // preserve the caller's exceptions before any directory is touched.
+    let value = path
+        .call_method0("strip")?
+        .call_method1("strip", ("\"",))?
+        .call_method0("lower")?;
+    Ok((cache && value.eq("")?) || value.eq("default")?)
 }
 
 #[pyfunction]

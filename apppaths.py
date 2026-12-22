@@ -121,10 +121,6 @@ def saved_cache_dir(dd=None):
     return p if isinstance(p, str) and p else None
 
 
-def _probe_cache_dir(path):
-    launcher_kernel("CACHE_PROBE_ABI", "cache folder validation").app_cache_probe(path)
-
-
 def set_cache_dir(path, dd=None):
     """Keep path as the download cache's folder for the next starts ("" or "default": the default folder again).
     Returns (the folder or None for the default, error text or None). The folder is made and must be writable; files
@@ -137,7 +133,11 @@ def set_cache_dir(path, dd=None):
         return None, bad
     path = clean(path)
     try:
-        _probe_cache_dir(path)
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".bnge-write-test")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
     except OSError as e:
         return None, f"cannot use {path}: {e.strerror or e}"
     save_app_settings(dd, cacheDir=path)
