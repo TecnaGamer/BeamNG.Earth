@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Bridges on long motorways and railways without an exit or junction for about 11 km should stand where they really
+  are, not tens of metres or more along the road, and such a motorway should no longer be built twice, one copy slightly
+  off the other (#1767, #1770, #1773: the Ohio Turnpike). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

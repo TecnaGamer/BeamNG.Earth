@@ -22,7 +22,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use numpy::ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -1510,10 +1510,16 @@ fn junction_vertices(lines: &mut [Vec<Vec<P>>], p: &Props, conns: &HashMap<Strin
     }
 }
 
+/// The least share of our line its anchors must span to say where the rest of a cut one lies: tile coordinates are whole
+/// 0.6 m steps, so two junctions 25 m apart put the far end of a 12 km line hundreds of metres off.
+const ANCHOR_SPAN_MIN: f64 = 0.1;
+
 /// The anchors (Anchors) of a line made of lines[..][0] in order: its connectors with 0 <= at <= 1 that are vertices of
 /// it (junction_vertices put the mid-line ones in), in `at` order, each at its arc along the line. None where there
-/// are fewer than two, or where they agree with the identity to ANCHOR_MIN_DEV_M (a line that came whole).
-fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz: u8) -> Option<Anchors> {
+/// are fewer than two, or where they agree with the identity to ANCHOR_MIN_DEV_M (a line that came whole). known: set
+/// when they span enough of the line (ANCHOR_SPAN_MIN) to place its ranges, whether or not they agree.
+fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz: u8, known: &mut bool)
+                -> Option<Anchors> {
     let js = p.json("connectors");
     let mut cs: Vec<(f64, P)> = vec![];
     for x in js.as_array()? {
@@ -1563,6 +1569,7 @@ fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz
     if n < 2 || at[n - 1] - at[0] <= 0.0 || fr[n - 1] - fr[0] <= 0.0 {
         return None;
     }
+    *known = fr[n - 1] - fr[0] >= ANCHOR_SPAN_MIN;
     // metres per world unit at the line's first vertex (Web Mercator)
     let lat = lonlat(pts[0], tz)[1].to_radians();
     let m_unit = 2.0 * std::f64::consts::PI * 6378137.0 * lat.dcos() / ((1u64 << tz) as f64 * EXT);
@@ -1615,6 +1622,53 @@ fn lonlat(p: P, z: u8) -> [f64; 2] {
     [lon, lat]
 }
 
+/// Of a map cell's lines as stored (coord_off: the offsets of line i's points; lonlat; its junctions' rows: line and
+/// fraction), those that end on a tile's edge `cap` rings or more out from tile `center` of zoom tz with too few of their
+/// junctions to place their ranges by: cut copies whose fractions are of the whole segment (pmt_layer's far).
+fn unplaced(lines: &[(usize, usize)], ll: &[[f64; 2]], junctions: &[(i64, f64)], center: (i64, i64), tz: u8, cap: i64)
+            -> Vec<usize> {
+    let n = (1u64 << tz) as f64;
+    // (within a millimetre or so of a tile's edge at least cap rings off)
+    let cut = |p: [f64; 2]| -> bool {
+        let x = (p[0] + 180.0) / 360.0 * n;
+        let y = (1.0 - p[1].to_radians().dtan().dasinh() / std::f64::consts::PI) / 2.0 * n;
+        [(x, center.0), (y, center.1)].iter().any(|&(v, c)| {
+            let e = (v + 0.5).floor();
+            (v - e).abs() < 1e-6 && (e <= (c - cap) as f64 || e >= (c + 1 + cap) as f64)
+        })
+    };
+    let mut span: Vec<(f64, f64)> = vec![(f64::INFINITY, f64::NEG_INFINITY); lines.len()];
+    for &(i, at) in junctions {
+        if let Some(s) = usize::try_from(i).ok().and_then(|i| span.get_mut(i)) {
+            *s = (s.0.min(at), s.1.max(at));
+        }
+    }
+    (0..lines.len()).filter(|&i| {
+        let (a, b) = lines[i];
+        if b < a + 2 || b > ll.len() {
+            return false;
+        }
+        let (c0, c1) = (cut(ll[a]), cut(ll[b - 1]));
+        // (the junction at the segment's very end listed on a line that stops short of it: fractions never placed)
+        (c0 && span[i].0 <= 1e-6) || (c1 && span[i].1 >= 1.0 - 1e-6) || ((c0 || c1) && !(span[i].1 - span[i].0 >= ANCHOR_SPAN_MIN))
+    }).collect()
+}
+
+/// unplaced for a stored cell's arrays: the first and last point of each line, the junction rows' line and fraction.
+#[pyfunction]
+pub fn pmt_unplaced(first: Vec<i64>, last: Vec<i64>, lonlat: PyReadonlyArray2<'_, f64>,
+                    junction_line: PyReadonlyArray1<'_, i32>, junction_at: PyReadonlyArray1<'_, f32>,
+                    center: (i64, i64), tz: u8, cap: i64) -> PyResult<Vec<usize>> {
+    if first.len() != last.len() || lonlat.shape()[1] != 2 {
+        return Err(PyValueError::new_err("pmt_unplaced: the arrays do not fit together"));
+    }
+    let ll: Vec<[f64; 2]> = lonlat.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    let lines: Vec<(usize, usize)> = first.iter().zip(&last).map(|(&a, &b)| (a.max(0) as usize, b.max(0) as usize)).collect();
+    let js: Vec<(i64, f64)> = junction_line.as_array().iter().zip(junction_at.as_array().iter())
+        .map(|(&i, &a)| (i as i64, a as f64)).collect();
+    Ok(unplaced(&lines, &ll, &js, center, tz, cap))
+}
+
 struct Spec {
     layer: String,
     text: Vec<String>,
@@ -1628,12 +1682,14 @@ struct Spec {
 #[allow(clippy::type_complexity)]
 struct Out {
     need: Vec<(i64, i64)>,
+    /// past the cap: the tiles the lines without a place for their ranges go on in (pmt_layer's far)
+    beyond: Vec<(i64, i64)>,
     feats: Vec<Built>,
     partial: usize,
     partial_ids: Vec<String>,
 }
 
-fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) -> Out {
+fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64, far: i64) -> Out {
     let sh = cell.0 as i64 - tz as i64;
     let center = (cell.1 >> sh, cell.2 >> sh);
     let cs = EXT / (1i64 << sh) as f64;
@@ -1670,6 +1726,7 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
     }
     let conns = if tiles.iter().any(|t| t.conn.as_ref().map_or(false, |c| c.is_some())) { Some(connector_points(tiles)) } else { None };
     let mut need = Need { want: BTreeSet::new(), have: tiles.iter().map(|t| (t.x, t.y)).collect() };
+    let mut lost: BTreeSet<(i64, i64)> = BTreeSet::new();
     let mut feats = vec![];
     let mut partial = 0usize;
     let mut partial_ids: Vec<String> = vec![];
@@ -1697,15 +1754,22 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
                 (g.into_iter().filter(|r| !r.is_empty()).map(|r| vec![vec![r[0]]]).collect(), false)
             }
             LINE => {
+                let others = std::mem::take(&mut need.want);
                 let mut l = whole_line(occ, tiles, &parts_of, &mut need);
+                let open = std::mem::replace(&mut need.want, others);
+                let mut known = false;
                 if let Some(cp) = &conns {
                     let lay = tiles[ti0].lay().unwrap();
                     let p = Props { lay, tags: &f0.tags };
                     junction_vertices(&mut l, &p, cp);
                     if spec.road_rules && anchors_on() {
-                        anchors = line_anchors(&l, &p, cp, tz);
+                        anchors = line_anchors(&l, &p, cp, tz, &mut known);
+                    }
+                    if !known && far > cap && spec.road_rules && p.s("subtype").as_deref() != Some("water") {
+                        lost.extend(open.iter().copied());
                     }
                 }
+                need.want.extend(open);
                 (l, false)
             }
             POLYGON if spec.clip => {
@@ -1751,11 +1815,13 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
     }
     let have: BTreeSet<(i64, i64)> = tiles.iter().map(|t| (t.x, t.y)).collect();
     let n = 1i64 << tz;
-    let nd: Vec<(i64, i64)> = need.want.into_iter()
-        .filter(|&(x, y)| x >= 0 && y >= 0 && x < n && y < n && !have.contains(&(x, y))
-            && (x - center.0).abs() <= cap && (y - center.1).abs() <= cap)
-        .collect();
-    Out { need: nd, feats, partial, partial_ids }
+    let within = |want: BTreeSet<(i64, i64)>, rings: i64| -> Vec<(i64, i64)> {
+        want.into_iter()
+            .filter(|&(x, y)| x >= 0 && y >= 0 && x < n && y < n && !have.contains(&(x, y))
+                && (x - center.0).abs() <= rings && (y - center.1).abs() <= rings)
+            .collect()
+    };
+    Out { need: within(need.want, cap), beyond: within(lost, far), feats, partial, partial_ids }
 }
 
 /// A cell's layer from its PMTiles tiles (see the module docstring). tiles: [(z, x, y, tile bytes)] (absent tiles:
@@ -1766,14 +1832,19 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
 /// features still need, at most max_rounds - 1 times (each tile decoded once in the call); cache_key: the archive's
 /// identity (release, theme, ETag): its decompressed tiles kept per process (RAWS), none when empty. The result also
 /// says which tiles were read ("tiles"), the rounds, and the features still cut at the end ("partial_ids").
+///
+/// far (0: none): the ring a line cut at the cap is followed into while too few of its junctions are in the tiles read
+/// to say where its ranges lie (line_anchors): a motorway of 13 km between two exits has a junction at each end only,
+/// so a copy cut short at one of them took its fractions as they are, and its bridges stood where no road crosses
+/// (GitHub #1767: 30 m off, half over the road below). At most far more rounds.
 #[pyfunction]
 #[pyo3(signature = (layer, mvt_layer, tiles, cell, tz, text, float, boolean, clip, road_rules, src_own, cap,
-                    fetch=None, max_rounds=8, cache_key=String::new()))]
+                    fetch=None, max_rounds=8, cache_key=String::new(), far=0))]
 #[allow(clippy::too_many_arguments)]
 pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: Vec<(u8, i64, i64, Bound<'py, PyBytes>)>,
                       cell: (u8, i64, i64), tz: u8, text: Vec<String>, float: Vec<String>, boolean: Vec<String>,
                       clip: bool, road_rules: bool, src_own: bool, cap: i64, fetch: Option<Bound<'py, PyAny>>,
-                      max_rounds: usize, cache_key: String) -> PyResult<Bound<'py, PyDict>> {
+                      max_rounds: usize, cache_key: String, far: i64) -> PyResult<Bound<'py, PyDict>> {
     if cell.0 < tz {
         return Err(PyValueError::new_err("the cell's zoom is below the tiles'"));
     }
@@ -1784,7 +1855,7 @@ pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: 
     let mut new: Vec<(u8, i64, i64, Vec<u8>)> = tiles.into_iter()
         .map(|(z, x, y, b)| (z, x, y, b.as_bytes().to_vec())).collect();
     let mut ts: Vec<Tile> = vec![];
-    let mut rounds = 0usize;
+    let (mut rounds, mut more) = (0usize, 0i64);
     let out = loop {
         rounds += 1;
         let (got, out) = py.detach(|| -> Result<(Vec<Tile>, Out), String> {
@@ -1792,15 +1863,24 @@ pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: 
             all.extend(sorted_tiles(std::mem::take(&mut new), &mvt_layer, center, conn, &cache_key)?);
             all.sort_by_key(|t| (if (t.x, t.y) == center { 0 } else { 1 }, t.z, t.x, t.y));
             all.dedup_by_key(|t| (t.z, t.x, t.y));
-            let out = build(&all, cell, tz, &spec, cap);
+            let out = build(&all, cell, tz, &spec, cap, far);
             Ok((all, out))
         }).map_err(PyValueError::new_err)?;
         ts = got;
         let f = match &fetch {
-            Some(f) if !out.need.is_empty() && rounds < max_rounds => f,
-            _ => break out,
+            Some(f) => f,
+            None => break out,
         };
-        let want: Vec<(u8, i64, i64)> = out.need.iter().map(|&(x, y)| (tz, x, y)).collect();
+        // (the lines within the cap first; then the ones whose ranges have no place yet, past it)
+        let next = if !out.need.is_empty() && rounds < max_rounds {
+            &out.need
+        } else if !out.beyond.is_empty() && more < far {
+            more += 1;
+            &out.beyond
+        } else {
+            break out;
+        };
+        let want: Vec<(u8, i64, i64)> = next.iter().map(|&(x, y)| (tz, x, y)).collect();
         let got = f.call1((want.clone(),))?;
         let bodies: Vec<Vec<u8>> = got.extract::<Vec<Bound<'py, PyBytes>>>()?.iter().map(|b| b.as_bytes().to_vec()).collect();
         if bodies.len() != want.len() {
