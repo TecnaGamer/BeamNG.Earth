@@ -345,6 +345,19 @@ impl RoadsysSquare {
         Ok(out)
     }
 
+    /// Per line of pins(), in its order, how far (0..1, per point) its ground is raised to the profile (square.rs fill:
+    /// the approaches of a bridge newer than its survey).
+    fn fills<'py>(&self, py: Python<'py>) -> Vec<Bound<'py, PyArray1<f64>>> {
+        roadsys::square::pins(&self.sq).into_iter().map(|p| PyArray1::from_vec(py, p.fill)).collect()
+    }
+
+    /// How far (0..1) the ground at each point (n, 2) is raised to the profile of a road running along its tangent.
+    fn fill_at<'py>(&self, py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, tans: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let (p, t) = (pts.as_array(), tans.as_array());
+        if p.ncols() != 2 || t.ncols() != 2 || t.nrows() != p.nrows() { return Err(PyValueError::new_err("fill_at: inconsistent columns")); }
+        Ok(PyArray1::from_vec(py, (0..p.nrows()).map(|i| self.sq.fill_at([p[[i, 0]], p[[i, 1]]], Some([t[[i, 0]], t[[i, 1]]]))).collect()))
+    }
+
     /// (637, T1 r5; 694, tq257) per line of pins(), in its order, what roadsys_pins_legacy needs to leave any tunnel end
     /// off the record: (the weight before any tunnel fade, the distance along to the nearest low that is not a record
     /// mouth (inf: none), the stroke's hand-over reach, the questions [(a tunnel end's map feature, its mapped point
@@ -488,7 +501,7 @@ pub fn roadsys_blend<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare
 }
 
 /// (M3) The drawn depth (m) of the structure of map feature feats[i] under each point (square.rs sample_depth: the
-/// first square in the weights' order that holds it): NaN where none does; the full depth (2.2 m) where its segments
+/// least of the squares' weighing it, each fitted to the crossings on its own ground, fitdepth.rs): NaN where none does; the full depth (2.2 m) where its segments
 /// gave none.
 #[pyfunction]
 pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare>>, pts: PyReadonlyArray2<'py, f64>,
@@ -503,7 +516,8 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
         let q = [p[[i, 0]], p[[i, 1]]];
         let tv = [t[[i, 0]], t[[i, 1]]];
         let tt = if tv[0] == 0.0 && tv[1] == 0.0 { None } else { Some(tv) };
-        roadsys::square::weights(q).iter().find_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i]))).unwrap_or(f64::NAN)
+        roadsys::square::weights(q).iter().filter_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i])))
+            .fold(f64::NAN, |a, v| if v < a || a.is_nan() { v } else { a })
     }).collect();
     Ok(PyArray1::from_vec(py, out))
 }
