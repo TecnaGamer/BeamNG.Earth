@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Measured offline at 25 undersea tunnels; not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

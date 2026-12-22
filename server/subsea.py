@@ -18,10 +18,11 @@ import dnp
 log = logging.getLogger("earthd.roads")
 
 GRADE = .08                # maximum modeled grade; an engineering bound, not a survey
-# BNE_SUBSEA_RELAX=on: a network whose bounds cannot be met is solved again with the dry ground within a pinned
-# portal's grade reach not bounding its floor (_profiles). Off by default until it is seen in game: it builds bores
-# left out today (the Fort McHenry Tunnel's four, bore 2's west end climbing to a portal point on a cut's wall).
-RELAX = os.environ.get("BNE_SUBSEA_RELAX", "off").strip().lower() in ("on", "1", "yes", "true")
+# A network whose bounds cannot be met is solved again with the dry ground within a pinned portal's grade reach not
+# bounding its floor (_profiles): the Fort McHenry Tunnel's four bores (bore 2's west end climbs to a portal point on a
+# cut's wall), one of the Blackwall Tunnel's and 6 km of Tokyo's Aqua-Line were left out without it. On since
+# 2026-12-22: at 25 undersea places it builds these and changes no other. BNE_SUBSEA_RELAX=off: left out as before.
+RELAX = os.environ.get("BNE_SUBSEA_RELAX", "on").strip().lower() in ("on", "1", "yes", "true")
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
@@ -531,7 +532,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     return None
                 lower[at] = upper[at] = p
         # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
-        # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
+        # only when the bounds as they are cannot be met: the second solve below, RELAX)
         reach = upper.copy()
         for at in (0, -1):
             if np.isfinite(lower[at]):
@@ -553,8 +554,8 @@ def _profiles(owner, comp, pool, roads_ground=None):
         # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
         # asked, 8 % allowed; 2026-11-13): no floor leaves its portal steeply enough to stay under it, so there the
         # floor is held under the portal's reach instead (wet ground keeps its cover). Only after the bounds as they
-        # are failed: every network solved before is solved by the same call on the same bounds. (RELAX: off by
-        # default; such a network is then infeasible, and final below.)
+        # are failed: every network solved before is solved by the same call on the same bounds. (RELAX off:
+        # such a network is infeasible, and final below.)
         up = pack(reaches)
         if not np.array_equal(up, pack(uppers)):
             z, info = solve(up)
