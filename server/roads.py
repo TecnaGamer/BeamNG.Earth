@@ -5341,98 +5341,23 @@ def _ground_pins(lines, ground_lines):
     return list(fast.deck_ground_pins(ends, ground_lines, PIN_ROAD_M, PIN_M))
 
 
+@functools.cache
+def _overlap_kernel():
+    fast.require(703, "bridge deck overlap")
+    if getattr(fast._ef, "DECK_OVERLAP_ABI", None) != 1:
+        raise fast.NativeMissing(f"bridge deck overlap needs DECK_OVERLAP_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
     """Heights of decks lying over each other (a ramp leaving the mainline, parallel carriageways of
     one level) pulled to their mean where their surfaces overlap, so a split is one surface until the
     decks part (2026-10-11 the user: exits and splits not clean). Parts are related when they share an
     end node or a level and run within ~30 degrees of each other. Abutment ends stay (pins: deck_profile's). Pure."""
     nodes, edges, adj = _chain_graph(lines)
-    deg = np.zeros(len(nodes), int)
-    for a, b, _ in edges:
-        deg[a] += 1
-        deg[b] += 1
-    deg = _pin(nodes, deg, pins)
-    n = len(lines)
-    pairs = []
-    # the related pairs (i, j), i then j ascending, as a double loop testing each would find them, one line against
-    # all others at a time (that loop was ~4 s of a Fells Point teleport, on the event loop)
-    if n:
-        ea = np.array([e[0] for e in edges[:n]])
-        eb = np.array([e[1] for e in edges[:n]])
-        lo = np.array([np.asarray(ln)[:, :2].min(0) for ln in lines])
-        hi = np.array([np.asarray(ln)[:, :2].max(0) for ln in lines])
-        lv = None if levels is None else np.empty(n, object)
-        if lv is not None:
-            lv[:] = list(levels)[:n]
-        idx = np.arange(n)
-        for i in range(n):
-            ok = (ea[i] == ea) | (ea[i] == eb) | (eb[i] == ea) | (eb[i] == eb)
-            if lv is not None:
-                ok |= ~(lv != lv[i]).astype(bool)          # elementwise, the same != as levels[i] != levels[j]
-            ok &= ~(hi[i] < lo - 30).any(1) & ~(hi < lo[i] - 30).any(1)
-            ok &= idx != i
-            pairs.extend((i, int(j)) for j in np.flatnonzero(ok))
-    if not pairs:
-        return zs
-    floors = [np.array(z, np.float64) for z in zs]
-    zs = [z.copy() for z in floors]
-    # never raised faster than DECK_MAX_GRADE from any abutment of the chain, along it (a lift at a joint reached the
-    # parts beyond it: Spaghetti Junction's ramps, lifted to a higher deck of their level beside them, stood 21 m up at
-    # the joint of a 48 m part ending on the ground, 40 %)
-    reach = [np.full(len(z), np.inf) for z in zs]
-    for k0, (a0, b0, _s) in enumerate(edges[:n]):
-        for node, zend in ((a0, floors[k0][0]), (b0, floors[k0][-1])):
-            if deg[node] != 1 or not np.isfinite(zend):
-                continue
-            d = _dijkstra(adj, {node: 0.0})
-            for k, (ea, eb, es) in enumerate(edges[:n]):
-                reach[k] = np.minimum(reach[k], zend + DECK_MAX_GRADE * np.minimum(d[ea] + es, d[eb] + (es[-1] - es)))
-    import fast
-    merge = fast.DeckMerge(lines, widths, pairs, [levels is not None and levels[i] == levels[j] for i, j in pairs],
-                           MERGE_TOUCH_M, DUAL_DECK_M)
-    for _ in range(rounds):
-        new = [z.copy() for z in zs]
-        # (every pair's points projected onto the other's line, weighted by overlap and parallelism, in Rust:
-        # earthfast.deck_merge_round, 0.75 s of a cold Manhattan road tile in numpy, 2026-11-08)
-        acc, cnt, up = merge.round(zs)
-        for i in range(n):
-            m = cnt[i] > 0
-            new[i][m] = (zs[i][m] + acc[i][m]) / (1 + cnt[i][m])
-            new[i] = np.maximum(new[i], zs[i] + up[i])
-            a, b, es = edges[i]
-            # a lift fades along the deck no faster than DECK_MAX_GRADE: it ended where the parts drew apart, over a
-            # few metres of their spacing (a High Five ramp lifted 11 m to its twin fell back over ~60 m, 35 %)
-            lifted = new[i] > zs[i] + 1e-6
-            if lifted.any():
-                new[i] = np.maximum(new[i], _ground_envelope(es, np.where(lifted, new[i], -np.inf), DECK_MAX_GRADE))
-            # never raised faster than DECK_MAX_GRADE from an abutment (a road's bridge forking off uphill near one,
-            # taken for a carriageway beside it, pulled US-24's deck 1.1 m up in the first 3 m off its abutment near
-            # Buena Vista CO, 2026-10-27)
-            # (fading out toward a joint with other parts, where the parts must meet: capped right up to it, an 8 m
-            # ramp part of a Calgary diverging diamond stood 0.7 m under the joint it leaves, #369)
-            rise = np.full(len(es), np.inf)
-            to_joint = np.full(len(es), np.inf)
-            for end, d, at in ((a, es, 0), (b, es[-1] - es, -1)):
-                if deg[end] == 1:
-                    rise = np.minimum(rise, floors[i][at] + DECK_MAX_GRADE * d)
-                else:
-                    to_joint = np.minimum(to_joint, d)
-            capped = np.minimum(new[i], np.maximum(floors[i], rise))     # (from the unmerged heights: no creep per round)
-            if np.isfinite(to_joint).any() and np.isfinite(rise).any():
-                w = np.clip(to_joint / max(float(es[-1]), 1e-6), 0.0, 1.0)
-                capped = w * capped + (1.0 - w) * new[i]
-            new[i] = np.minimum(capped, np.maximum(reach[i], floors[i]))
-            if deg[a] == 1:
-                new[i][0] = zs[i][0]
-            if deg[b] == 1:
-                new[i][-1] = zs[i][-1]
-        zs = new
-    out = []
-    for i, z in enumerate(zs):                  # re-smoothed, ends kept
-        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(lines[i][:, :2], axis=0).T))]
-        sm = _smooth_pinned(z, s[-1] / max(len(s) - 1, 1), DECK_SIGMA) if len(z) > 3 else z
-        out.append(np.maximum(sm, floors[i]))
-    return out
+    deg = _pin(nodes, np.array([len(neighbours) for neighbours in adj], int), pins)
+    return _overlap_kernel().deck_overlaps(lines, zs, widths, levels, rounds, edges, deg, adj, _dijkstra,
+                                           (MERGE_TOUCH_M, DUAL_DECK_M, DECK_MAX_GRADE, DECK_SIGMA))
 
 
 DUAL_DECK_M = 30.0      # m: parts of one level parallel within this are one deck's carriageways (_merge_overlaps)
@@ -6420,29 +6345,15 @@ def _dedupe(xy, tol=0.5):
 def _ground_envelope(s, g, grade, curve=0.0):
     """The least profile over the ground heights g (at arcs s) that falls from each no faster than grade * d + curve *
     d^2 at d m from it: max_j g_j - grade |s - s_j| - curve (s - s_j)^2. Pure."""
-    s, g = np.asarray(s, np.float64), np.asarray(g, np.float64)
-    out = np.full(len(s), -np.inf)
-    for i0 in range(0, len(s), 512):        # (in blocks: a long chain's (n, n) would be large)
-        d = np.abs(s[None, :] - s[i0:i0 + 512, None])
-        out = np.maximum(out, (g[i0:i0 + 512, None] - grade * d - curve * d * d).max(axis=0))
-    return out
+    return _overlap_kernel().deck_ground_envelope(np.require(s, np.float64, "CA"), np.require(g, np.float64, "CA"),
+                                                  grade, curve)
 
 
 def _smooth_pinned(z, step, sigma):
     """Gaussian smoothing that keeps both end values and the trend at the ends (the profile is
     point-reflected about each end: plain mirroring pulled a hump's height into its pinned ends and
     made 15 % steps there). Pure."""
-    z = np.asarray(z, np.float64)
-    r = int(math.ceil(3 * sigma / step))
-    r = min(r, len(z) - 1)
-    if r < 1:
-        return z.copy()
-    k = dnp.exp(-0.5 * dnp.sq(np.arange(-r, r + 1) * step / sigma))
-    k /= k.sum()
-    pad = np.r_[2 * z[0] - z[r:0:-1], z, 2 * z[-1] - z[-2:-r - 2:-1]]
-    out = dnp.convolve(pad, k, mode="valid")
-    out[0], out[-1] = z[0], z[-1]
-    return out
+    return _overlap_kernel().deck_smooth(np.require(z, np.float64, "CA"), step, sigma, math.ceil(3 * sigma / step))
 
 
 PIN_M = 1.0             # m: a ground road's end this near a joint of decks makes the joint an abutment (_pin) ...
