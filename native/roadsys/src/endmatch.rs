@@ -18,13 +18,30 @@ const SWEEPS: usize = 400;
 /// Per part (points, heights) and the plans' ground just past each of its two ends (NaN: not read): the heights with
 /// the chain lifted onto its abutments' ground (see the module's notes). Returns the lifts per part vertex.
 pub fn lifts(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: f64, drop_max: f64) -> Vec<Vec<f64>> {
-    lifts_held(parts, ends, lift_max, drop_max, &vec![Vec::new(); parts.len()])
+    lifts_held(parts, ends, lift_max, drop_max, &vec![Vec::new(); parts.len()], &[])
+}
+
+const GIVE_GRADE: f64 = 0.06;       // the climb from a dropped deck end to a hold that gives (lifts_held)
+
+/// The height of heights z along the line pts at arc h.
+fn height_at(pts: &[P2], z: &[f64], h: f64) -> f64 {
+    let mut s = 0.0;
+    for (w, v) in pts.windows(2).zip(z.windows(2)) {
+        let l = norm(sub(w[1], w[0]));
+        if s + l >= h && l > 0.0 { return v[0] + (v[1] - v[0]) * clampf((h - s) / l, 0.0, 1.0); }
+        s += l;
+    }
+    z[z.len() - 1]
 }
 
 /// lifts() with holds per part (arc stations of the floors it holds over other roads): where a part's end is dropped,
 /// the drop reaches no further than its nearest hold (piecewise linear through 0 at every hold): a floor met by the
-/// profile stays met.
-pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: f64, drop_max: f64, holds: &[Vec<f64>]) -> Vec<Vec<f64>> {
+/// profile stays met. gives (per part, per hold; none: 0): m the road under a hold lies lower on the plans' ground than
+/// the profile had it (dug out under the deck): where the deck would climb from a dropped end to the hold steeper than
+/// GIVE_GRADE, the drop goes on there by as much as brings it to that grade, at most the give and never past the
+/// straight line between the ends' drops. Without it the deck climbed over a road that was no longer there: 6 m up in
+/// 15 m. A deck within the grade stays as it was (its neighbours' lanes meet it at that height).
+pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: f64, drop_max: f64, holds: &[Vec<f64>], gives: &[Vec<f64>]) -> Vec<Vec<f64>> {
     // nodes: part ends merged within JOIN_M, in order of first appearance
     let mut nodes: Vec<P2> = Vec::new();
     let mut count: Vec<usize> = Vec::new();
@@ -87,15 +104,25 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
             if sw > 0.0 { c[n] = sv / sw; }
         }
     }
-    parts.iter().enumerate().map(|(i, (pts, _))| {
+    parts.iter().enumerate().map(|(i, (pts, z))| {
         if pts.len() < 2 { return vec![0.0; pts.len()]; }
         let (c0, c1) = (c[of[i][0]], c[of[i][1]]);
-        // anchors: its two ends, and (where an end drops) 0 at each hold
+        // anchors: its two ends, and (where an end drops) 0 at each hold, or as far down as the hold gives
         let mut anc: Vec<(f64, f64)> = vec![(0.0, c0)];
         if c0 < 0.0 || c1 < 0.0 {
-            let mut hs: Vec<f64> = holds.get(i).cloned().unwrap_or_default().into_iter().filter(|&h| h > 0.0 && h < len[i]).collect();
+            let give = |j: usize| gives.get(i).and_then(|g| g.get(j)).copied().filter(|g| g.is_finite()).unwrap_or(0.0).max(0.0);
+            let mut hs: Vec<(f64, f64)> = holds.get(i).map(|v| v.as_slice()).unwrap_or(&[]).iter().enumerate()
+                .filter(|(_, &h)| h > 0.0 && h < len[i]).map(|(j, &h)| (h, give(j))).collect();
             hs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            for h in hs { anc.push((h, 0.0)); }
+            for (h, g) in hs {
+                let mut v = 0.0;
+                if g > 0.0 && z.len() == pts.len() {
+                    let zh = height_at(pts, z, h);
+                    if c0 < 0.0 { v = z[0] + c0 + GIVE_GRADE * h - zh; }
+                    if c1 < 0.0 { v = v.min(z[z.len() - 1] + c1 + GIVE_GRADE * (len[i] - h) - zh); }
+                }
+                anc.push((h, v.max(-g).max(c0 + (c1 - c0) * (h / len[i])).min(0.0)));
+            }
         }
         anc.push((len[i], c1));
         let mut s = 0.0;
@@ -323,8 +350,15 @@ mod tests {
         assert!((l[0][1] - 0.5).abs() < 1e-9 && (l[1][1] - 0.5).abs() < 1e-9, "{:?}", l);
         // a drop stops at the part's hold (a floor it holds there)
         let e = (vec![[0.0, 0.0], [20.0, 0.0], [40.0, 0.0], [100.0, 0.0]], vec![10.0, 10.5, 11.0, 12.0]);
-        let l = lifts_held(&[e], &[(8.0, f64::NAN)], 5.0, 5.0, &[vec![40.0]]);
+        let l = lifts_held(&[e], &[(8.0, f64::NAN)], 5.0, 5.0, &[vec![40.0]], &[]);
         assert!((l[0][0] + 2.0).abs() < 1e-9 && (l[0][1] + 1.0).abs() < 1e-9 && l[0][2].abs() < 1e-9 && l[0][3].abs() < 1e-9, "{:?}", l);
+        // the road under the hold dug out: the deck comes down there to a ramp of GIVE_GRADE, by what it gives at most
+        let f = (vec![[0.0, 0.0], [20.0, 0.0], [40.0, 0.0]], vec![180.0, 181.0, 180.0]);
+        let at = |e: (f64, f64), g: f64| lifts_held(&[f.clone()], &[e], 9.0, 9.0, &[vec![20.0]], &[vec![g]])[0][1];
+        assert!((at((175.0, 177.0), 8.0) + 4.0).abs() < 1e-9, "no further than the ends' line");
+        assert!((at((175.0, 178.0), 8.0) + 3.5).abs() < 1e-9 && (at((177.0, 177.0), 8.0) + 2.8).abs() < 1e-9);
+        assert!((at((175.0, 177.0), 1.5) + 1.5).abs() < 1e-9 && at((175.0, 177.0), -1.0) == 0.0 && at((175.0, 177.0), f64::NAN) == 0.0);
+        assert!(at((179.9, 179.9), 8.0) == 0.0, "gentle enough: as it was");
     }
 
     #[test]
