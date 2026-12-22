@@ -7360,6 +7360,20 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         if kind == "paved" and (cls in CENTRE_CLASSES or cls in LANE_CLASSES) else None
     if plan is not None and not spec.oneway and w - parking_width(spec) < st.min_centre_m:
         plan = None                     # (the map's lanes do not widen it: as the count's, too narrow a road has none)
+    # (no overtaking tag on a two-lane road out of town: its no-passing zones by the view ahead, markings.no_passing)
+    not_mapped = (st in (markings.STYLES["US"], markings.STYLES["CA"]) and not urban and not spec.oneway and lanes <= 2
+                  and not left_hand and not any((osm or {}).get(k) not in (None, "") for k in
+                                                ("overtaking", "overtaking:forward", "overtaking:backward")))
+
+    def centre(along, d, cpat):
+        for piece, how, before in markings.no_passing(along, cls):
+            if how is None:
+                mark("centre", st.centre, lw_, piece, cpat, dash_phase=phase + before)
+                continue
+            for sd in (1, -1):
+                solid_ = how == "double" or sd == (-1 if how == "solid_right" else 1)
+                mark("centre", st.centre, lw_, offset_polyline(piece, sd * d), None if solid_ else cpat,
+                     dash_phase=phase + before)
     if plan is not None:
         # the map's lanes: each line where its lanes meet (OpenStreetMap lanes:forward / backward / both_ways,
         # overtaking, change:lanes; research §5)
@@ -7391,6 +7405,8 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             elif role == "twltl":           # solid on the through side, broken on the turn lane's (MUTCD 3B.05)
                 mark("centre", st.centre, lw_, at(off + how * d))
                 mark("centre", st.centre, lw_, at(off - how * d), cpat)
+            elif how is None and not_mapped and len(plan) == 1:
+                centre(at(off), d, cpat)
             elif how == "double" or (sweden and lanes >= 4 and how is None):     # (TSFS 2010:171 2 kap. 17 §)
                 if st.warning and w < markings.WARNING_BELOW_M:
                     mark("centre", st.centre, lw_, at(off), st.warning)
@@ -7418,6 +7434,8 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 mark("centre", st.centre, lw_, offset_polyline(pts, side * (st.double_gap + lw_) / 2))
         elif solid:
             mark("centre", st.centre, lw_, pts.copy())
+        elif not_mapped:
+            centre(pts, (st.double_gap + lw_) / 2, st.centre_rural)
         else:
             mark("centre", st.centre, lw_, pts.copy(), st.centre_urban if urban else st.centre_rural)
     if plan is None and kind == "paved" and cls in LANE_CLASSES:
