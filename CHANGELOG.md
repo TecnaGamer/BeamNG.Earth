@@ -29,6 +29,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Buildings should no longer stand in roads whose class the map leaves open (GitHub #1500). They are now cut back to the road's edge, or left out, as along any other street. Checked on generated tiles, not yet seen in a game.
 - Parked cars should no longer stand in the service roads through a car park (GitHub #576). Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
 - Trees and bushes at the top of a rock face or a steep cutting should no longer float over the slope. Checked on generated tiles, not yet seen in a game.
+### Changed
+- Revamped roads: places with many bridges close together should build faster the first time you visit them (two map tiles at
+  Cincinnati's riverfront took about a quarter less time in our test builds; not timed in the game yet). The roads themselves are the same.
 
 ## 1.11.6 beta (2026-12-21)
 

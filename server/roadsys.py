@@ -193,6 +193,7 @@ class _Cells:
         self.memo = {}
         self.rows = {}
         self.short = {}         # (str(key) -> monotonic time: tables built short (a fault while reading), SHORT_TTL_S)
+        self.segs = {}          # (_deck_segments: (tables, RoadsysSegments) by frame, style and the tables themselves)
         self.xext = {}          # (_xsec_extents per cell: a pure function of its table, by the table's stamp)
         self.lock = threading.Lock()
 
@@ -2372,6 +2373,36 @@ def _clip_boxes(boxes, w):
     return out
 
 
+DECK_SEGS_KEPT = 8          # segment tables (each with its network) a _Cells keeps for the decks' reads
+
+
+def _deck_segments(cc, keys, layers, frame, style, areas, fit):
+    """(tables, earthfast.RoadsysSegments) of map cells keys in frame. The segments are kept by their tables:
+    a bridge end's decks are read for every tile under it and by every job that seats it, mostly over the same cells,
+    and the kernel's network of them (roadsys_reads makes it once per RoadsysSegments) is nearly all of a read's
+    time. The tables are in the key as the objects they are, held with the segments (a table read again after a fault
+    has the short one's stamp), the mapped areas by what they hold (RoadsysAreas.digest). A table without a stamp (a
+    stand-in layer's) keeps nothing. Every cell is still read through cc.entry, so a short one faults each build that
+    uses it."""
+    pairs = [cc.entry(k, layers) for k in keys]
+    tables = [p[1] for p in pairs]
+    if any(p[0] is None for p in pairs):
+        return tables, _segments(tables, frame, style, areas, fit)
+    mk = (_frame_key(frame), float(getattr(frame, "h0", 0.0)), style, tuple(map(id, tables)),
+          None if areas is None else areas.digest(), bool(fit))
+    with cc.lock:
+        got = cc.segs.pop(mk, None)
+        if got is not None:
+            cc.segs[mk] = got           # (the last used last)
+            return tables, got[1]
+    segs = _segments(tables, frame, style, areas, fit)
+    with cc.lock:
+        cc.segs[mk] = (tables, segs)
+        while len(cc.segs) > DECK_SEGS_KEPT:
+            cc.segs.pop(next(iter(cc.segs)))
+    return tables, segs
+
+
 def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=None):
     """Return segments, topology boxes, cell keys and profile feature IDs for a complete deck read.
     Seed it with the roads in box, optionally restricted to selected features. Its outer limit is
@@ -2396,9 +2427,8 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=
                     DECK_STATS["short_cell"] += 1
                 return None
         seen |= cells
-        tables = [cc.table(k, layers) for k in sorted(cells, key=str)]
         areas, fit = _areas(AREAS_MD_FN() if AREAS_MD_FN is not None else None, cells, frame)
-        segs = _segments(tables, frame, style, areas, fit)
+        tables, segs = _deck_segments(cc, sorted(cells, key=str), layers, frame, style, areas, fit)
         select = {} if features is None else {"features": features}
         boxes, fids, _counts, _cpu = fast._ef.roadsys_reads(segs, list(map(float, box)), CUT, True, **select)
         boxes = _clip_boxes(boxes, w)
