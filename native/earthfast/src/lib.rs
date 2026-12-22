@@ -73,6 +73,7 @@ mod dsm;
 mod vegmask;
 mod roadgeom;
 mod roadsmooth;
+mod routeresponse;
 mod roadshape;
 mod shore;
 mod photofill;
@@ -7323,6 +7324,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     follow::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
+    routeresponse::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;

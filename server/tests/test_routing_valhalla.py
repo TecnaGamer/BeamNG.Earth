@@ -80,6 +80,14 @@ class ValhallaTest(unittest.TestCase):
             with self.assertRaises(routing.ValhallaUnavailable, msg=bad):
                 routing.parse_valhalla(bad)
 
+    def test_turn_uses_original_shape_index_after_simplification(self):
+        pts = [(50.0, 1.0), (50.0, 1.5), (50.0, 2.0)]
+        leg = {"shape": encode(pts), "maneuvers": [{"type": 10, "begin_shape_index": 1}]}
+        result = routing.parse_valhalla({"trip": {"summary": {"length": 2.5}, "legs": [leg]}})
+        self.assertEqual(result["dist"], 2500.0)
+        self.assertEqual(result["points"], [[50.0, 1.0], [50.0, 2.0]])
+        self.assertEqual(result["steps"][0]["location"], {"lat": 50.0, "lon": 1.5})
+
     def test_decoder_bounds(self):
         for bad in ("~" * 40, "\x01\x02", "?" * (routing.SHAPE_MAX_CHARS + 1), encode([(95.0, 0.0), (0.0, 0.0)])):
             with self.assertRaises(ValueError):
