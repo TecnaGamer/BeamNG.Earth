@@ -2219,6 +2219,19 @@ def started_with_shader_flag(proc):
     return proc is not None and getattr(proc, "bnge_shader_flag", False) is True
 
 
+def _startup_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "game startup")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_STARTUP_ABI", None) != 1:
+        raise RuntimeError("game startup needs LAUNCH_STARTUP_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({}, [], []), meanwhile=None,
                launch=None):
     """Start the game; returns a Popen when this process started it directly, else None (through Steam).
@@ -2275,16 +2288,8 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
                                     exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
             proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            if meanwhile:
-                meanwhile()
-            t0 = time.time()
-            while time.time() - t0 < DIRECT_FAIL_S:
-                if proc.poll() is not None:
-                    break
-                time.sleep(1)
-            if proc.poll() is None:
+            if _startup_kernel().launch_game_startup(proc, meanwhile, DIRECT_FAIL_S, time, say) is not None:
                 return proc
-            say(f"the direct start ended (code {proc.returncode}); starting the game through Steam instead")
         elif exe:
             row(t("launcher.label.game"), "Steam is not running: starting through Steam (without the grass patch; --launch direct "
                         "starts the game without Steam)")
@@ -2302,21 +2307,9 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
     game_args: Windows: a renderer's -gfx and tests' options; Linux: tests' options (Steam's launch options' own come
     from steam_args, their variables too; wrapper: start_game's, with their wrapper command). Returns the Popen."""
     inst, exe = launch.install, launch.exe
-    store = inst.store if inst else ""
-    if not inst or not exe or not os.path.isfile(exe):
-        problem(f"BeamNG.drive's program for a start without Steam was not found: {exe or '(no game folder)'}",
-                "Point the app at the game's folder with --game-dir PATH, or start through Steam again with "
-                "--launch steam.")
-        raise SystemExit(1)
-    if not IS_WIN and sandboxed_game(exe):
-        problem("this copy of BeamNG.drive belongs to a Flatpak / snap Steam: it runs only inside that sandbox, "
-                "through Steam.", "Start with --launch steam (or --launch auto).")
-        raise SystemExit(1)
-    row(t("launcher.label.game"), f"starting without Steam ({exe})")
-    say("  (Steam's overlay, Steam Input and play time are not there in this mode; --launch steam goes back)")
-    if store == "epic":
-        say("  (an Epic Games copy: if the game asks you to sign in or closes at once, open the Epic Games Launcher, "
-            "start BeamNG.drive there once, then try again)")
+    kernel = _startup_kernel()
+    store = kernel.launch_direct_check(
+        inst, exe, IS_WIN, os.path.isfile, sandboxed_game, lambda msg: row(t("launcher.label.game"), msg), say, problem)
     if IS_WIN:
         cmd, kw = [exe] + gameinstall.direct_args(launch.user_base, game_args), {"cwd": inst.root}
     else:
@@ -2339,25 +2332,13 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
     try:
         proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, **kw)
     except OSError as e:
-        problem(f"BeamNG.drive could not be started without Steam: {exe} ({e})",
-                "Check that the folder is the game's, or start through Steam with --launch steam.")
-        raise SystemExit(1)
-    if meanwhile:
-        meanwhile()
-    t0 = time.time()
-    while time.time() - t0 < DIRECT_FAIL_S:
-        if proc.poll() is not None:
-            break
-        time.sleep(1)
-    if proc.poll() is None:
-        return proc
-    hint = {"epic": "Open the Epic Games Launcher, start BeamNG.drive from your library once, then start BeamNG.Earth "
-                    "again. ",
-            "steam": "This copy may need Steam: start BeamNG.Earth with --launch steam. "}.get(store, "")
-    log = os.path.join(user_dir, "beamng.log") if user_dir else "beamng.log in the game's user folder"
-    problem(f"BeamNG.drive ended right after its start without Steam (exit code {proc.returncode}): {exe}",
-            hint + f"The game's own log may say why: {log}")
-    raise SystemExit(1)
+        return kernel.launch_direct_error(exe, e, problem)
+
+    def game_log():
+        return os.path.join(user_dir, "beamng.log") if user_dir else "beamng.log in the game's user folder"
+
+    # Explicit direct launches must never retry through Steam.
+    return kernel.launch_game_startup(proc, meanwhile, DIRECT_FAIL_S, time, say, direct=(exe, store, game_log, problem))
 
 
 # A game update turns every mod off (core_modmanager.getModsDisabledAfterUpdate: "Mods will be disabled after updating

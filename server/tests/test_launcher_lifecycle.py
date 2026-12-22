@@ -1548,6 +1548,67 @@ def steam_line(text):
     return "[2026-11-12 16:34:25] GameAction [AppID 284160, ActionID 3] : " + text
 
 
+class GameStartupTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.proc = mock.Mock(returncode=13)
+        self.proc.poll.return_value = None
+        self.launch = argparse.Namespace(mode="direct", install=argparse.Namespace(store="epic", root="/game"),
+                                         exe="/game/drive", user_base="/players")
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.spawn = stack.enter_context(mock.patch.object(launcher.subprocess, "Popen", return_value=self.proc))
+        self.steam = stack.enter_context(mock.patch.object(launcher, "steam_launch"))
+        self.problem = stack.enter_context(mock.patch.object(launcher, "problem"))
+        stack.enter_context(mock.patch.object(launcher.os.path, "isfile", return_value=True))
+        stack.enter_context(mock.patch.object(launcher, "time", argparse.Namespace(
+            time=lambda: self.clock.now, sleep=self.clock.sleep)))
+        stack.enter_context(mock.patch.multiple(launcher, DIRECT_FAIL_S=2, IS_WIN=True, row=mock.DEFAULT, say=mock.DEFAULT))
+
+    def test_server_watch_precedes_polling(self):
+        seen = []
+        self.proc.poll.side_effect = lambda: seen.append(self.clock.now)
+        result = launcher.direct_start(self.launch, meanwhile=lambda: seen.append("server"))
+        self.assertIs(result, self.proc)
+        self.assertEqual(seen, ["server", 0, 1, 2])
+        self.steam.assert_not_called()
+
+    def test_exit_at_deadline_gives_store_and_log_hint(self):
+        self.proc.poll.side_effect = [None, None, 13]
+        with self.assertRaises(SystemExit) as failed:
+            launcher.direct_start(self.launch, user_dir="/players/current")
+        self.assertEqual(failed.exception.code, 1)
+        message, hint = self.problem.call_args.args
+        self.assertIn("exit code 13", message)
+        self.assertIn("Epic Games Launcher", hint)
+        self.assertIn(os.path.join("/players/current", "beamng.log"), hint)
+        self.steam.assert_not_called()
+
+    def test_missing_game_and_spawn_failure(self):
+        self.launch.exe = None
+        with self.assertRaises(SystemExit):
+            launcher.direct_start(self.launch)
+        self.spawn.assert_not_called()
+        self.assertIn("(no game folder)", self.problem.call_args.args[0])
+        self.launch.exe = "/game/drive"
+        self.spawn.side_effect = OSError("fixture")
+        with self.assertRaises(SystemExit):
+            launcher.direct_start(self.launch)
+        self.assertIn("fixture", self.problem.call_args.args[0])
+        self.steam.assert_not_called()
+
+    def test_native_early_exit_retries_through_steam(self):
+        self.launch.mode = "steam"
+        self.proc.poll.return_value = 13
+        with mock.patch.multiple(launcher, IS_WIN=False, sandboxed_game=lambda exe: False, steam_running=lambda: True,
+                                 clean_env=dict, under_gamescope=lambda: False, native_game_env=mock.DEFAULT,
+                                 steam_runtime=lambda exe: None):
+            self.assertIsNone(launcher.start_game(False, launch=self.launch))
+        self.spawn.assert_called_once()
+        self.steam.assert_called_once_with(())
+        self.problem.assert_not_called()
+
+
 class SteamHandoffTest(unittest.TestCase):
     """The Windows start through Steam is watched (a player's dev 401 start stopped at "starting through Steam" with no
     game, four times, Discord 2026-11-12): Steam silent -> asked again -> the game started directly; Steam working on the
