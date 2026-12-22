@@ -22,6 +22,10 @@ What changed in each release of BeamNG.Earth, newest first.
   are, not tens of metres or more along the road, and such a motorway should no longer be built twice, one copy slightly
   off the other (#1767, #1770, #1773: the Ohio Turnpike). Not seen in a game yet.
 
+- Railway bridges should no longer lie across the road under them: a long railway viaduct now rises over the roads it
+  crosses (#1789, Interstate 95 at Philadelphia airport), and a track over a deep cutting keeps its level instead of
+  dipping into it (#1761, Interstate 71 in Columbus). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
