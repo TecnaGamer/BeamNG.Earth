@@ -184,6 +184,14 @@ pub fn width(r: &Room, gap: f64, w: f64, lanes: Option<i64>, ow: f64, olanes: Op
     w.min((room * share).max(room - ow).max(r.min_w))
 }
 
+/// The width of a carriageway sized against one that was itself sized against a third (a long merged segment beside
+/// several short ones: Portici's four-lane A3 and the three-lane piece beside its end): what the other's final width ow
+/// leaves of the room, but not under LANE_KEEP_M a lane.
+pub fn yielded(r: &Room, gap: f64, w: f64, lanes: Option<i64>, ow: f64) -> f64 {
+    let keep = (LANE_KEEP_M * lanes.unwrap_or(1).max(1) as f64).max(r.min_w);
+    w.min((2.0 * (gap - r.min_median) - ow).max(keep))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +259,10 @@ mod tests {
             let w = width(&R, 6.28, 3.5 * l as f64, Some(l), 3.5 * o as f64, Some(o), false);
             assert!((w - 5.68).abs() < 1e-9, "{l}: {w}");
         }
+        // beside one that keeps 16.9 m of the 26.4 between them: the rest, its lanes' least width, or as it was
+        assert!((yielded(&R, 13.8, 11.3, Some(3), 16.9) - 9.5).abs() < 1e-9);
+        assert!((yielded(&R, 13.8, 11.3, Some(3), 21.0) - 8.28).abs() < 1e-9);
+        assert_eq!(yielded(&R, 13.8, 11.3, Some(3), 12.0), 11.3);
         // the other needs less than its half
         assert!((width(&R, 9.0, 14.0, None, 5.0, None, false) - 11.8).abs() < 1e-9);
         assert!((width(&R, 9.0, 14.0, None, 14.0, None, false) - 8.4).abs() < 1e-9);

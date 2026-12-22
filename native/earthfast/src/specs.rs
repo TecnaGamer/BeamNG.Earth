@@ -779,15 +779,18 @@ fn dual_width(l: &Layer, rules: &RoadRules, sp: &Sp, w: f64, gap: f64, i: usize)
     (rules.cap(gap, w, None, None), false)
 }
 
+fn room_of(rules: &RoadRules) -> Room {
+    Room { min_median: rules.dual_min_median, min_w: rules.dual_min_w, town_median: rules.urban_median,
+           town_max_w: rules.urban_dual_max_w }
+}
+
 /// dual_width with both carriageways known (dualpair::width): ow / olanes the other's.
 fn pair_width(l: &Layer, rules: &RoadRules, sp: &Sp, w: f64, gap: f64, i: usize, ow: f64, olanes: Option<i64>)
               -> (f64, bool) {
     if l.mapped_w(i) {
         return (w, true);
     }
-    let room = Room { min_median: rules.dual_min_median, min_w: rules.dual_min_w, town_median: rules.urban_median,
-                      town_max_w: rules.urban_dual_max_w };
-    let got = dualpair::width(&room, gap, w, sp.lanes, ow, olanes,
+    let got = dualpair::width(&room_of(rules), gap, w, sp.lanes, ow, olanes,
                               sp.urban && sp.parking && gap <= rules.urban_median_gap);
     (got, got == w)
 }
@@ -834,6 +837,7 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
             rules.cw(s.cls, l.built(s.kind), s.urban, None, true, s.lanes.map(|v| v as f64), s.link).0
         }
     };
+    let mut pairs: Vec<(usize, usize, f64)> = Vec::new();       // (road, its other carriageway, gap)
     for key in order {
         let idx = &groups[&key];
         if idx.len() < 2 {
@@ -913,6 +917,7 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
                     s.width = w;
                     s.w32 = false;
                 }
+                pairs.push((i, bj, gap));
                 changed[i] = 2;
                 continue;
             }
@@ -932,7 +937,23 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
             s.width = w2;
             s.w32 = keep && w32;
             s.median = Some(gap);
+            pairs.push((i, bj, gap));
             changed[i] = 3;
+        }
+    }
+    if prm.street_dual_overlap {        // (a pair not sized against each other: dualpair::yielded)
+        let of: HashMap<usize, usize> = pairs.iter().map(|&(i, j, _)| (i, j)).collect();
+        let sized: Vec<f64> = specs.iter().map(|s| s.as_ref().map_or(f64::NAN, |s| s.width)).collect();
+        for &(i, j, gap) in &pairs {
+            if of.get(&j) == Some(&i) || l.mapped_w(i) {
+                continue;
+            }
+            let s = specs[i].as_mut().unwrap();
+            let w = dualpair::yielded(&room_of(rules), gap, s.width, s.lanes, sized[j]);
+            if w < s.width {
+                s.width = w;
+                s.w32 = false;
+            }
         }
     }
     changed
