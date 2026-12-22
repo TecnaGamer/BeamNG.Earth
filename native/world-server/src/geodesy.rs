@@ -48,9 +48,40 @@ fn metres(a: f64) -> f64 {
 /// (origin (3,) ECEF, rot (3, 3) rows E, N, U). The one copy every entry below uses (their numbers the same).
 #[inline]
 pub fn g2e_one(lat: f64, lon: f64, hv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
+    if !lat.is_finite() || !lon.is_finite() {
+        return nonfinite_projection(lat, lon, hv);
+    }
     let (phi, lam) = (lat.to_radians(), lon.to_radians());
     let (x, y, z) = ecef(sin(phi), cos(phi), sin(lam), cos(lam), hv);
     to_enu(x, y, z, o, r)
+}
+
+// A nonfinite angle contaminates every row of the rotation, even at
+// zero coefficients. Which operand supplies the NaN sign and payload
+// would otherwise depend on LLVM's register allocation. Preserve the
+// original projection's precedence on each axis. sin quiets signalling
+// NaNs and produces the invalid-operation NaN for infinite angles.
+#[cold]
+fn nonfinite_projection(lat: f64, lon: f64, height: f64) -> Point {
+    let quiet_height = || f64::from_bits(height.to_bits() | (1_u64 << 51));
+    let east = if !lat.is_finite() {
+        sin(lat)
+    } else if height.is_nan() {
+        quiet_height()
+    } else if height.is_infinite() {
+        // Zero times the infinite vertical component.
+        -f64::NAN
+    } else {
+        sin(lon)
+    };
+    let north_up = if !lon.is_finite() {
+        sin(lon)
+    } else if height.is_nan() {
+        quiet_height()
+    } else {
+        east
+    };
+    (east, north_up, north_up)
 }
 
 #[inline]
@@ -162,6 +193,27 @@ mod tests {
                 assert!((e - x).abs() < 1e-7 && (n - y).abs() < 1e-7 && u.abs() < 1e-7);
                 assert_eq!(u, f.up(a, b, h));
             }
+        }
+    }
+
+    #[test]
+    fn projection_preserves_nonfinite_operands() {
+        let o = [0.; 3];
+        let r = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let payload = f64::from_bits(0x7ff8_0000_0000_00b5);
+        let invalid = -f64::NAN;
+        for (lat, lon, h, expected) in [
+            (
+                f64::INFINITY,
+                payload,
+                f64::NAN,
+                [invalid, payload, payload],
+            ),
+            (0., f64::INFINITY, payload, [payload, invalid, invalid]),
+            (payload, 0., invalid, [payload, invalid, invalid]),
+        ] {
+            let (x, y, z) = g2e_one(lat, lon, h, &o, &r);
+            assert_eq!([x, y, z].map(f64::to_bits), expected.map(f64::to_bits));
         }
     }
 
