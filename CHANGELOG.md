@@ -31,6 +31,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 - A freeway bridge no longer drops to the foot of its own embankment where a ramp's bridge passes over its end (GitHub
   #1599, Katy Freeway in Texas). Not seen in a game yet.
+- Bridge supports should no longer stand in the lanes below: a bridge's piers now keep clear of each road's own width
+  and of lower bridges, and a steel truss under a deck is drawn shallower, or left out, where a road passes under it
+  (#1744, #1743). Not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 
