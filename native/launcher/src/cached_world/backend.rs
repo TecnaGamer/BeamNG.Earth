@@ -15,6 +15,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Cached {
+    pub gravity: bool,
     pub profile: std::path::PathBuf,
     pub info: Description,
     pub pool: Pool,
@@ -127,8 +128,16 @@ impl Backend for Cached {
                     .into_iter()
                     .flatten()
                     .any(|id| aid == id as f64)
+                    && r.client.update_pose(&r.resources.anchors, r.msg)
+                    && self.gravity
                 {
-                    r.client.update_pose(&r.resources.anchors, r.msg);
+                    if let Some(point) = r.client.gravity_due(
+                        &r.resources.anchors,
+                        r.msg,
+                        earth_world::gravity::Source::Normal,
+                    ) {
+                        r.client.normal_gravity(point, r.reply);
+                    }
                 }
             }
             "prepare_anchor" => {

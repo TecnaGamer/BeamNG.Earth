@@ -4,6 +4,7 @@ pub mod anchors;
 pub mod first;
 pub mod first_pool;
 mod follow;
+mod gravity;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
@@ -52,6 +53,7 @@ pub struct Description {
 
 #[derive(Default)]
 pub struct Client {
+    gravity: Option<earth_world::gravity::Reading>,
     lease: Option<String>,
     pub streams: Streams,
     pub cloud_control: bool,
@@ -245,6 +247,7 @@ impl<B: Backend> Service for World<B> {
                         return Action::Abort(old);
                     }
                 }
+                c.replay_gravity(reply);
                 return old.map_or(Action::Continue, Action::Replace);
             }
             "traffic_visuals" => {

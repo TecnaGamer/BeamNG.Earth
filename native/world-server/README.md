@@ -33,3 +33,7 @@ cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 ```
 
 The Windows target check verifies compilation. Runtime checks still require a Windows machine. The native host integration also exercises framed TCP sessions and compares the cached terrain output with the development server.
+
+## Player gravity
+
+The offline launcher uses WGS84 normal gravity from the player's pose when `--gravity on` (the default). The host uses the original anchor even for a delayed pose after a rebase. It measures movement from the last delivered position and sends a new reading after more than 2 km horizontally or more than 200 m vertically. A repeated hello on the same connection repeats the last reading. Use `--gravity off` to suppress both. This first step implements the normal-gravity path without downloading or loading EGM2008.

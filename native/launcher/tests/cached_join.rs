@@ -554,6 +554,25 @@ fn adjacent_terrain_is_ticketed_only_for_the_active_driver() {
 }
 
 #[test]
+fn disabling_gravity_suppresses_pose_and_hello_updates() {
+    let root = fixture();
+    let (mut server, port, sid) = configured(&root.0, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .args(["--gravity", "off"]);
+    });
+    let mut s = connect(port);
+    let lease = hello(&mut s, &sid);
+    let first = prepare(&mut s, 1, "", 0., "anchor_ready");
+    send(
+        &mut s,
+        json!({"type":"pose","anchorId":first["anchorId"],"z":1500.}),
+    );
+    assert_eq!(hello(&mut s, &sid), lease);
+    assert_eq!(hello(&mut s, &sid), lease);
+    stop(&mut server);
+}
+
+#[test]
 fn pose_and_terrain_commit_adopt_only_the_drivers_pending_frames() {
     fn follow(s: &mut TcpStream, id: u64, aid: u64, expected: &str) -> Value {
         send(
@@ -583,6 +602,14 @@ fn pose_and_terrain_commit_adopt_only_the_drivers_pending_frames() {
     send(&mut other, pose.clone());
     follow(&mut other, 31, 1, "terrain_error");
 
+    send(&mut driver, pose.clone());
+    let gravity = receive(&mut driver, "gravity");
+    assert_eq!(
+        gravity,
+        json!({"type":"gravity","v":1,"g":9.7756954,"lat":0.,"lon":0.,"h":1500.,"source":"normal"})
+    );
+    assert_eq!(hello(&mut driver, &sid), lease);
+    assert_eq!(receive(&mut driver, "gravity"), gravity);
     send(&mut driver, pose.clone());
     let next = prepare(&mut driver, 32, "rebase", 0.002, "anchor_ready");
     assert_eq!(next["anchorId"], 2);

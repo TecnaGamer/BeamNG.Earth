@@ -22,7 +22,7 @@ fn camera(msg: &Message, (fx, fy): Position) -> Option<Position> {
     (earth_ground_query::py_hypot(x - fx, y - fy) > VIEW_AWAY_M).then_some((x, y))
 }
 
-fn number(msg: &Message, key: &str) -> Option<f64> {
+pub(super) fn number(msg: &Message, key: &str) -> Option<f64> {
     match msg.get(key) {
         None | Some(Value::Null) => Some(0.),
         Some(v) => prepare::number(v).filter(|n| n.is_finite()),

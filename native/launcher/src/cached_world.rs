@@ -159,6 +159,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
+        gravity: text(plan, "--gravity")? == "on",
         profile: std::path::absolute(profile)?,
         info,
         pool,
