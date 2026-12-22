@@ -530,6 +530,105 @@ class KeptEndsTest(unittest.TestCase):
         self.assertGreaterEqual(revisit.ROADSYS_SURFACE_VERSION, 12)
 
 
+class DeckTopsKeptTest(unittest.TestCase):
+    """roadsys.deck_tops_kept: a bridge end's deck tops made once for every job that seats it."""
+
+    def setUp(self):
+        import roadsys
+        self.rs = roadsys
+        old = roadsys.GROUND_STATE
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.set_ground_state, old)
+        self.layers = {k: self.layer(k) for k in ("a", "b")}
+        self.made = 0
+        self.status = "ok"
+        self.short = False
+
+    @staticmethod
+    def layer(key, version="v1", revision=0):
+        f = type("F", (), {})()
+        f._bnge_cell = (key, "roads", version)
+        f._road_revision = revision
+        return f
+
+    def make(self, layers):
+        self.made += 1
+        for k in ("a", "b"):
+            self.rs._road_layer(self.layers.get, k, layers)
+        if self.short:
+            revisit.fault(lidar=True)
+        return (self.status, np.full((3, 3), float(self.made)), np.array([[0, 1, 2]]), "chains")
+
+    def get(self, key=(1, 2)):
+        with revisit.scope() as b:
+            out = self.rs.deck_tops_kept(key, self.layers.get, self.make)
+        return out, b
+
+    def test_the_same_end_is_made_once(self):
+        first, _ = self.get()
+        again, b = self.get()
+        self.assertIs(again, first)
+        self.assertTrue(b.complete)
+        self.assertEqual(self.made, 1)
+        with self.assertRaises(ValueError):
+            again[1][0, 0] = 5.0            # (one job cannot change another's)
+        self.get((1, 3))
+        self.assertEqual(self.made, 2)
+
+    def test_a_changed_map_layer_makes_it_again(self):
+        self.get()
+        for n, changed in enumerate((self.layer("b", "v2"), self.layer("b", "v2", 1)), 2):
+            self.layers["b"] = changed
+            self.get()
+            self.assertEqual(self.made, n)
+            self.get()
+            self.assertEqual(self.made, n)
+        self.layers["b"] = self.layer("b", "v2", 1)     # (decoded again: the same layer)
+        self.get()
+        self.assertEqual(self.made, 3)
+
+    def test_a_layer_gone_short_is_not_answered_for(self):
+        self.get()
+        good = self.layers.pop("b")
+        _, b = self.get()
+        self.assertEqual(self.made, 2)
+        self.assertFalse(b.complete)
+        self.layers["b"] = good
+        _, b = self.get()
+        self.assertTrue(b.complete)
+
+    def test_a_short_read_is_not_kept(self):
+        self.short = True
+        for n in (1, 2):
+            _, b = self.get()
+            self.assertEqual(self.made, n)
+            self.assertFalse(b.complete)
+        self.short = False
+        self.status = "short"
+        self.get()
+        self.get()
+        self.assertEqual(self.made, 4)
+        self.assertFalse(self.rs._tops_memo)
+
+    def test_a_layer_without_its_version_is_not_kept(self):
+        del self.layers["a"]._bnge_cell
+        self.get()
+        self.get()
+        self.assertEqual(self.made, 2)
+
+    def test_another_ground_state_makes_it_again(self):
+        self.get()
+        self.rs.set_ground_state(("lids",))
+        self.get()
+        self.assertEqual(self.made, 2)
+        self.assertTrue(all(k[-1] == ("lids",) for k in self.rs._tops_memo))
+
+    def test_only_so_many_are_kept(self):
+        for i in range(self.rs.TOPS_KEPT + 5):
+            self.get((i,))
+        self.assertEqual(len(self.rs._tops_memo), self.rs.TOPS_KEPT)
+
+
 class EmbankTest(unittest.TestCase):
     """(M5 round 8, surface 14) A road's embankment in the surface model's ground (embankfield, earthfast embank_lift /
     embank_along): the ground filter's cut given back where it is the road's own (0bff: filtered 68.4, raw 76.6 at
@@ -1798,7 +1897,7 @@ class GroundStateMemoTest(unittest.TestCase):
         import roadsys
         names = self._memos()
         for want in ("_squares", "_short_sq", "_pins", "_cells_of", "_run_memo", "_kept_memo", "_views", "_ceil_memo",
-                     "_ends_memo"):
+                     "_ends_memo", "_tops_memo"):
             self.assertIn(want, names)
         old = roadsys.GROUND_STATE
         try:
