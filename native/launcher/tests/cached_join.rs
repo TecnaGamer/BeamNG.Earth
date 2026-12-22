@@ -12,7 +12,10 @@ use std::{
     net::{Ipv4Addr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -31,7 +34,9 @@ fn fixture() -> Scratch {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = env::temp_dir().join(format!("earth-join-{}-{nonce}", std::process::id()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = env::temp_dir().join(format!("earth-join-{}-{nonce}-{id}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let scratch = Scratch(root);
     fs::create_dir(scratch.0.join("game")).unwrap();
@@ -270,6 +275,10 @@ fn offline_first_join_publishes_and_releases_a_ticketed_revision() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(marker.is_file());
+    stop(&mut server);
+}
+
+fn stop(server: &mut Server) {
     request_stop(&server.0);
     let start = Instant::now();
     while server.0.try_wait().unwrap().is_none() {
@@ -293,4 +302,50 @@ fn refuse_incompatible_modes_before_opening_the_profile() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("--offline"));
     assert!(result.stdout.is_empty());
     assert!(!profile.exists());
+}
+
+#[test]
+fn ridge_and_slopes_match_the_development_server_across_four_tiles() {
+    let root = fixture();
+    // Dev 8c09ea1, processed float mirror at z10 (survey) and z14 (block).
+    // Two slopes meet a 110 m ridge. Its edges exceed the local delta range.
+    for z in [10, 14] {
+        let mid = 1 << (z - 1);
+        for x in [mid - 1, mid] {
+            for y in [mid - 1, mid] {
+                let heights: Vec<f32> = (0..512 * 512)
+                    .map(|n: i32| {
+                        let i = (x - mid) * 512 + n % 512;
+                        let j = (y - mid) * 512 + n / 512;
+                        let ridge = if i.abs() < 10 { 110. } else { 0. };
+                        300. + 0.125 * i as f32 + 0.5 * j as f32 + ridge
+                    })
+                    .collect();
+                let tile = earth_float_cache::pack(&heights, 1).unwrap();
+                fs::write(root.0.join(format!("dem/{z}/{x}/{y}.f32z")), tile).unwrap();
+            }
+        }
+    }
+    let (mut server, port, sid) = launch(&root.0);
+    let mut player = connect(port);
+    hello(&mut player, &sid);
+    send(
+        &mut player,
+        json!({"type":"prepare_anchor","requestId":1,"lat":0.,"lon":0.}),
+    );
+    receive(&mut player, "anchor_progress");
+    let ready = receive(&mut player, "anchor_ready");
+    assert_eq!(ready["groundZ"], 409.688);
+    assert_eq!(ready["terrain"]["zBase"], 152.);
+    assert_eq!(ready["terrain"]["q"], 1. / 128.);
+    let path = root
+        .0
+        .join(format!("game/temp/beamngEarth/{sid}/hm_1_0_0_0.ter"));
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(path).unwrap(), &mut digest).unwrap();
+    assert_eq!(
+        format!("{:x}", digest.finalize()),
+        "6511e33225e69373421962a1a782642298ed5bfe08bdb0f7df070a15975b46dd"
+    );
+    stop(&mut server);
 }

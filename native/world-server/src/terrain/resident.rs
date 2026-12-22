@@ -501,10 +501,18 @@ impl<'a> Tiles<'a> {
 // All midpoints for these quantizers lie at integer multiples of 1/2048 m.
 // Even codes mark exact multiples, odd codes mark the open intervals
 // between them. Record the original extrema before discarding any bits.
+// Adjacent terrain usually fits within 16 metres. Use the eventual output
+// buffer to hold differences from a local minimum. Steep groups instead
+// split each signed code into two halves, preserving every bit.
+const GROUP: usize = 32;
+const SPLIT: i32 = i32::MIN; // outside the compact range
+
 struct Compact {
     lo: f64,
     hi: f64,
-    codes: Vec<i32>,
+    codes: Vec<u16>,
+    groups: Vec<(i32, u8)>,
+    upper: Vec<i16>,
     wide: Vec<f64>,
 }
 
@@ -514,6 +522,8 @@ impl Compact {
             lo: f64::INFINITY,
             hi: f64::NEG_INFINITY,
             codes: Vec::with_capacity(n),
+            groups: Vec::with_capacity(n.div_ceil(GROUP)),
+            upper: Vec::new(),
             wide: Vec::new(),
         }
     }
@@ -523,24 +533,38 @@ impl Compact {
         self.hi = row.iter().copied().fold(self.hi, f64::max);
         // 500000 * 4096 + the largest rounding bias fits in i32.
         if self.lo >= -500_000. && self.hi <= 500_000. {
-            self.codes.extend(row.iter().map(|&z| {
-                let y = z * 2048.;
-                let t = y as i32;
-                let cmp = f64::from(t);
-                let sticky = i32::from(y > cmp) - i32::from(y < cmp);
-                2 * t + sticky
-            }));
+            for group in row.chunks(GROUP) {
+                let mut buf = [0_i32; GROUP];
+                let values = &mut buf[..group.len()];
+                for (code, &z) in values.iter_mut().zip(group) {
+                    let y = z * 2048.;
+                    let t = y as i32;
+                    let cmp = f64::from(t);
+                    let sticky = i32::from(y > cmp) - i32::from(y < cmp);
+                    *code = 2 * t + sticky;
+                }
+                let lo = *values.iter().min().unwrap();
+                let hi = *values.iter().max().unwrap();
+                let base = if hi.abs_diff(lo) <= u32::from(u16::MAX) {
+                    self.codes.extend(values.iter().map(|&v| (v - lo) as u16));
+                    lo
+                } else {
+                    self.codes.extend(values.iter().map(|&v| v as u16));
+                    self.upper.extend(values.iter().map(|&v| (v >> 16) as i16));
+                    SPLIT
+                };
+                self.groups.push((base, group.len() as u8));
+            }
         } else {
             if self.wide.is_empty() {
-                let remaining = self.codes.capacity() - self.codes.len();
-                self.codes.shrink_to_fit();
-                self.wide.reserve_exact(remaining);
+                self.wide
+                    .reserve_exact(self.codes.capacity() - self.codes.len());
             }
             self.wide.extend_from_slice(row);
         }
     }
 
-    fn quantize(self, q: f64, base: f64) -> Vec<u16> {
+    fn quantize(mut self, q: f64, base: f64) -> Vec<u16> {
         let shift = ((q * 4096.) as u32).trailing_zeros();
         debug_assert!((2..=8).contains(&shift));
         let bias = (1 << (shift - 1)) - 1;
@@ -548,16 +572,34 @@ impl Compact {
         // A wide negative outlier may place the base below i32::MIN
         // in quantum units. All compact samples then saturate at u16::MAX.
         let offset = quantizer.offset as i32;
-        let mut result = Vec::with_capacity(self.codes.len() + self.wide.len());
-        result.extend(self.codes.iter().map(|&code| {
+        let round = |code: i32| {
             // Signed right shift rounds down, including below zero.
             // Round half up only if the lower integer is odd.
             let parity = (code >> shift) & 1;
             let rounded = (code + bias + parity) >> shift;
             rounded.saturating_sub(offset).clamp(0, 65535) as u16
-        }));
-        result.extend(self.wide.iter().map(|&z| quantizer.sample(z)));
-        result
+        };
+        let mut lows = self.codes.as_mut_slice();
+        let mut highs = self.upper.as_slice();
+        for (base, n) in self.groups {
+            let (chunk, rest) = lows.split_at_mut(n as usize);
+            lows = rest;
+            if base == SPLIT {
+                let (upper, rest) = highs.split_at(n as usize);
+                highs = rest;
+                for (lo, &hi) in chunk.iter_mut().zip(upper) {
+                    *lo = round((i32::from(hi) << 16) | i32::from(*lo));
+                }
+            } else {
+                for lo in chunk {
+                    *lo = round(base + i32::from(*lo));
+                }
+            }
+        }
+        debug_assert!(lows.is_empty() && highs.is_empty());
+        self.codes
+            .extend(self.wide.iter().map(|&z| quantizer.sample(z)));
+        self.codes
     }
 }
 
@@ -613,6 +655,29 @@ mod tests {
                         .map(|&v| expected.sample(v))
                         .collect::<Vec<_>>()
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_slopes_quantize_in_place_on_every_rung() {
+        let mut row = vec![-0.125; GROUP];
+        row.extend((0..GROUP).map(|i| if i % 2 == 0 { -499999.5 } else { 499999.5 }));
+        row.extend([1.125, 0.25, -1.5, -0.0, 2.125]);
+        for q in LADDER {
+            for base in [-500000., -8., 0., 499992.] {
+                let mut scratch = Compact::new(row.len() * 2);
+                let allocation = scratch.codes.as_ptr();
+                scratch.extend(&row);
+                scratch.extend(&row);
+                assert_eq!(scratch.upper.len(), GROUP * 2);
+                let output = scratch.quantize(q, base);
+                assert_eq!(allocation, output.as_ptr());
+                let expected = Quantizer::new(q, base);
+                for (&got, &z) in output.iter().zip(row.iter().cycle()) {
+                    assert_eq!(got, expected.sample(z));
+                }
+                assert_eq!(output.len(), 2 * row.len());
             }
         }
     }
