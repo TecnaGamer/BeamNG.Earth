@@ -51,6 +51,13 @@ import seatiles
 
 log = logging.getLogger("earthd.grading")
 
+
+def _has_kernels(*names):
+    """Does the native module hold these (new kernels, asked for by name: its version is raised at a release)?"""
+    import fast
+    return all(hasattr(fast._ef, n) for n in names)
+
+
 VERSION = 2
 PROFILE_STEP = 2.0          # m between profile samples
 SIGMA_M = 12.0              # m, profile smoothing of built roads
@@ -89,10 +96,16 @@ MEDIAN_M = float(os.environ.get("BNE_GRADE_MEDIAN", "24"))
 # at least half that long stays (profile_median; motorways, trunks and the major corridor keep MEDIAN_M, which takes the
 # tree and bridge spikes out of coarse elevation, #271). One switch for every caller (the chains', the pins', l0roads' profile_sigma): pieces of one
 # road planned in other calls still smooth alike. On the coarse global model the roads ride more of its noise: a
-# switch for lidar places. BNE_ROAD_FOLLOW=on (the settings page's "Roads follow the land"); =lidar (Revamped roads):
-# only where the elevation is finer than the global model (dem.coarse_at: _follows), as before elsewhere.
-FOLLOW_ON = os.environ.get("BNE_ROAD_FOLLOW", "off") in ("on", "lidar")
-FOLLOW_LIDAR = os.environ.get("BNE_ROAD_FOLLOW", "off") == "lidar"
+# switch for lidar places. BNE_ROAD_FOLLOW=on (the settings page's "Roads follow the land").
+# BNE_ROAD_LIDAR=on (in the Revamped roads setting): roads as the lidar shows them, only where the elevation is finer than
+# the global model (dem.coarse_at): they follow the land as far as a road of their class bends (FOLLOW_LIDAR,
+# road_profile), stand at the real carriageway's height (ROAD_BENCH_ON) and lean as it does (RURAL_BANK_ON, ROAD_LEAN).
+# Off with a native module built before these kernels.
+ROAD_LIDAR_ON = os.environ.get("BNE_ROAD_LIDAR", "off") == "on"
+ROAD_LIDAR_ON = ROAD_LIDAR_ON and _has_kernels("follow_profile", "road_lean_mix")
+FOLLOW_ON = os.environ.get("BNE_ROAD_FOLLOW", "off") == "on"
+FOLLOW_LIDAR = ROAD_LIDAR_ON and not FOLLOW_ON
+FOLLOW_ON = FOLLOW_ON or FOLLOW_LIDAR
 # (first cut 14 / 11 / 9 / 8 / 7 / 6 m and a 12 m median; the user on Bakers Ridge Road, Morgantown, a rough residential
 # street: "roads still feel a little flattened", 2026-11-21. The plan's 4 m vertices and the physics block's 2 m lattice
 # take nothing much shorter than ~8 m to the tyres either way.)
@@ -102,6 +115,14 @@ FOLLOW_CLASS_SIGMA_M = {"motorway": 15.0, "trunk": 14.0, "primary": 12.0, "secon
                         "residential": 4.0, "service": 4.0, "living_street": 4.0}
 FOLLOW_LINK_SIGMA_M = 8.0   # a slip road's (SIGMA_M otherwise)
 FOLLOW_MEDIAN_M = 8.0
+# With FOLLOW_LIDAR a road follows the land only as far as a road of its class bends (road_profile, earthfast
+# follow_profile): its tightest crest or dip, FOLLOW_G of vertical push at the class's speed. Where the elevation bends
+# more (an abutment's face, the edge of a road below, a kerb), the longer smoothing of the other roads stands in. The
+# short smoothing alone doubled the bumps over 0.5 g at Columbus' I-70 / I-71 split (GitHub #1753, 67 to 138).
+FOLLOW_G = 0.10
+FOLLOW_KMH = {"motorway": 110.0, "trunk": 95.0, "primary": 80.0, "secondary": 70.0, "tertiary": 60.0,
+              "unclassified": 50.0, "residential": 35.0}
+FOLLOW_LINK_KMH = 60.0
 DIRT_MEDIAN_M = 10.0        # (tracks keep their small real bumps)
 RAIL_GRADE_ON = os.environ.get("BNE_RAIL_GRADE", "1") != "0"    # the ground laid to the railways' bed (railways.py)
 RAIL_TAG = "rail:"
@@ -1122,7 +1143,7 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                 bank_side.append(resample(np.asarray(out, np.float64), step)[0][1:])
                 # Extra bank geometry must not change longitudinal DEM sampling
                 # or the bridge solver's established approach/underpass profiles.
-                reach = 3.0 * profile_sigma(spec, coarse) + PROFILE_STEP
+                reach = 3.0 * smoothing_reach(road_smoothing(spec, coarse)) + PROFILE_STEP
                 arc = np.r_[0., np.cumsum(dnp.norm(np.diff(out, axis=0), axis=1))]
                 if arc[-1] > reach + 1e-8:
                     out = np.vstack([np.asarray(out)[arc < reach], _point_along(out, reach)])
@@ -1402,7 +1423,9 @@ def _point_along(line, d):
 
 def _follows(spec, coarse=False):
     """Does a paved road of this spec keep the land's own crests and dips (FOLLOW_ON), its elevation coarse or not?"""
-    return FOLLOW_ON and not (coarse and FOLLOW_LIDAR) and (FOLLOW_LIDAR or spec.cls not in ("motorway", "trunk"))
+    if FOLLOW_LIDAR:        # (by class speed; a driveway or a car park's lane as before: nothing gained at its speed)
+        return not coarse and spec.cls in FOLLOW_KMH
+    return FOLLOW_ON and spec.cls not in ("motorway", "trunk")
 
 
 def profile_median(spec, coarse=False):
@@ -1433,6 +1456,33 @@ def profile_sigma(spec, coarse=False):
     if spec.cls in MAJOR_CLASSES and not link:
         return max(SIGMA_M, SIGMA_MAJOR_M)
     return max(SIGMA_M, CLASS_SIGMA_M.get(spec.cls, SIGMA_M)) if not link else SIGMA_M
+
+
+def road_smoothing(spec, coarse=False):
+    """How a road of this spec takes its heights from the ground along it (road_profile): (running median's window m,
+    Gaussian's sigma m), and where it follows the lidar (FOLLOW_LIDAR) those of the other roads and the tightest crest
+    or dip of its class (1/m) after them."""
+    short = (profile_median(spec, coarse), profile_sigma(spec, coarse))
+    if not (FOLLOW_LIDAR and spec.kind in roadsmod.BUILT and _follows(spec, coarse)):
+        return short
+    v = (FOLLOW_LINK_KMH if getattr(spec, "link", False) else FOLLOW_KMH[spec.cls]) / 3.6
+    return short + (profile_median(spec, True), profile_sigma(spec, True), FOLLOW_G * 9.81 / (v * v))
+
+
+def smoothing_reach(how):
+    """m: the longest sigma of a road_smoothing."""
+    return max(how[1], how[3]) if len(how) > 2 else how[1]
+
+
+def road_profile(z, step, how):
+    """(n,) the heights a road takes from the ground z sampled every step m along it: smoothed as how (road_smoothing)
+    says, the short way as far as a road of its class bends and the long one elsewhere (earthfast follow_profile)."""
+    if len(how) > 2 and step > 0.0:
+        import fast
+        return fast._ef.follow_profile(np.ascontiguousarray(z, np.float64), float(step),
+                                       (int(round(how[0] / 2.0 / step)), float(how[1])),
+                                       (int(round(how[2] / 2.0 / step)), float(how[3])), float(how[4]))
+    return smooth_profile(median_profile(z, step, how[0]), step, how[1])
 
 
 # strength of a minor dirt road's damage (1: as below). Off by default: its 3-4 cm potholes every ~5 m across the
@@ -1586,8 +1636,7 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
     False: level across (a roundabout's ring). lean: (bench_lean of the samples and of the road going on past the
     part's ends, samples before, after) of a country road where the elevation shows the roads, else None."""
     built = spec.kind in roadsmod.BUILT
-    zs = smooth_profile(median_profile(z, step, profile_median(spec, coarse)), step,
-                        profile_sigma(spec, coarse))[ext[0]:len(z) - ext[1]]
+    zs = road_profile(z, step, road_smoothing(spec, coarse))[ext[0]:len(z) - ext[1]]
     bumps = dirt_bumps(xy, spec, len(z), ext, step, rough)
     if bumps is not None:                       # (not smoothed again: a pothole's edge is sharp, that is the point)
         damage = bumps[ext[0]:len(z) - ext[1]].copy()
@@ -1704,6 +1753,7 @@ RING_LEVEL_ON = os.environ.get("BNE_RING_LEVEL", "on") != "off"
 # road, a mountain pass road (graded to its walls and parapets: Plan.steep) or a roundabout's ring (RING_LEVEL_ON);
 # level across on a bridge's deck. BNE_RURAL_BANK=on (the settings page's "Banked country roads").
 RURAL_BANK_ON = os.environ.get("BNE_RURAL_BANK", "off") == "on"
+RURAL_BANK_ON = RURAL_BANK_ON or ROAD_LIDAR_ON
 RURAL_BANK_E_MAX = 0.06
 RURAL_BANK_DESIGN = {"primary": (90.0, 0.13), "secondary": (80.0, 0.14), "tertiary": (70.0, 0.15),
                      "unclassified": (60.0, 0.16), "residential": (50.0, 0.17)}    # km/h without a limit, friction
@@ -1759,10 +1809,10 @@ RURAL_BENCH_ROUGH = 2.0
 RURAL_BENCH_OFF = 0.01
 RURAL_BENCH_FLAT = 0.03
 RURAL_BENCH_APART = 0.02
-# The road's height from the same strip (BNE_ROAD_BENCH=on): a paved road's profile is read on the real carriageway's
+# The road's height from the same strip (BNE_ROAD_LIDAR): a paved road's profile is read on the real carriageway's
 # plane where it meets the map's line, not off the elevation under that line, which lies on the bank or in the ditch
 # where the map is a metre or three out. Every class (a slip road, a motorway's carriageway); lidar only.
-ROAD_BENCH_ON = os.environ.get("BNE_ROAD_BENCH", "off") == "on"
+ROAD_BENCH_ON = ROAD_LIDAR_ON
 ROAD_BENCH_MAX_M = 1.5      # m, either way
 # ... and the cross slope of the motorways, trunks and their slip roads from it (road_lean_mix), where bank()'s design rule
 # gave the straights none (the A 61's fall 2 % to the side, I-70's in Glenwood Canyon 1-2.5 %) and the slip roads at Bad
@@ -4563,12 +4613,12 @@ class _Planner:
             bridges += [(line, True, True) for line in c.get("rail_bridges", ())]
             gl, gi = c["ground"], c["ground_ids"]
             for n_ in np.flatnonzero(_boxes_meet(c["ground_box"], lo, hi)).tolist():
-                (line, _h, cls), (fid, j, sg, med) = gl[n_], gi[n_]
+                (line, _h, cls), (fid, j, how) = gl[n_], gi[n_]
                 if cls in UNGRADED or len(line) < 2:
                     continue
                 got = ground.get((fid, j))      # (the longest copy of a part, as each cell has it)
                 if got is None or len(line) > len(got[0]):
-                    ground[(fid, j)] = (line, sg, med, cls)
+                    ground[(fid, j)] = (line, how, cls)
         if not bridges or not ground:
             return
         # (single spans: neither end continues into another bridge part; deduplicated across cells, a piece lying
@@ -4716,7 +4766,7 @@ class _Planner:
         if not cands:
             return
         # (over as _Decks: its boxes and segments made once for every road's test, not per deck per road)
-        zc = self._under_ground(lines, [ground[g][1:3] for g in gids], cands, None if coarse else _Decks(over))
+        zc = self._under_ground(lines, [ground[g][1] for g in gids], cands, None if coarse else _Decks(over))
         dem = getattr(self, "dem", None) or getattr(self.md, "dem", None)
         lidar = UNDER_LIDAR_ON and not coarse and dem is not None and hasattr(dem, "coarse_at")
         requirements, xs_floor = [], []
@@ -4739,7 +4789,7 @@ class _Planner:
                               deck, target)
                 if target < z - 0.1:
                     requirements.append((i, sc, z - target))
-                    xs_floor.append((np.asarray(pt, f64), target, _road_fids(i, lines, [ground[g][3] for g in gids],
+                    xs_floor.append((np.asarray(pt, f64), target, _road_fids(i, lines, [ground[g][2] for g in gids],
                                                                             gids), 8.0 + _xs.UNDER_GAP_M))
                 continue
             sol = self._xsolve(spans[bi][0]) if XS_ON and not rail_span[bi] else None
@@ -4757,7 +4807,7 @@ class _Planner:
                         target = max(target, floor)
                     if target < z - 0.1:
                         requirements.append((i, sc, z - target))
-                        xs_floor.append((np.asarray(pt, f64), target, _road_fids(i, lines, [ground[g][3] for g in gids],
+                        xs_floor.append((np.asarray(pt, f64), target, _road_fids(i, lines, [ground[g][2] for g in gids],
                                                                                 gids), sol["reach"]))
                     continue
             if rail_span[bi] and lidar and n_c not in signed and \
@@ -4801,7 +4851,7 @@ class _Planner:
         # lines meeting there)
         net, runs = requirements, []
         if coarse and UNDER_RUN_ON:
-            net, runs = street_runs(lines, [ground[g][3] for g in gids], requirements)
+            net, runs = street_runs(lines, [ground[g][2] for g in gids], requirements)
         if UNDER_SPEED:         # (a fast road's own dips on speed-based curves: under_speed_grade)
             net = [(i, sc, d, under_speed_grade(ground[gids[int(i)]][3], ground[gids[int(i)]][1], d))
                    for i, sc, d in net]
@@ -4858,15 +4908,15 @@ class _Planner:
     def _under_ground(self, lines, smooth, cands, decks=None):
         """The heights of ground roads where they cross under a bridge, cands [(line, arc m, _)]: their ground along
         them, read beside the decks over them (decks: deck_capped's, None: as it is), median-filtered and smoothed as
-        their plans are (_plan: smooth (sigma, median width) per line), at the crossing. A pure function of the road
+        their plans are (_plan: smooth, a road_smoothing per line), at the crossing. A pure function of the road
         and the ground (its plan's own height is only in the cells planning it)."""
         f64 = np.float64
         pts, spans = [], []
         for i, sc, _d in cands:
-            sg, med = smooth[i]
+            how = smooth[i]
             xy = lines[i]
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-            k = int(math.ceil(3.0 * sg / PROFILE_STEP))
+            k = int(math.ceil(3.0 * smoothing_reach(how) / PROFILE_STEP))
             raw = sc + PROFILE_STEP * np.arange(-k, k + 1)
             a = np.clip(raw, 0.0, s[-1])
             pts.append(np.stack([dnp.interp(a, s, xy[:, 0]), dnp.interp(a, s, xy[:, 1])], axis=1))
@@ -4878,22 +4928,22 @@ class _Planner:
                 d1 = (xy[-1] - xy[-2]) / max(float(dnp.hypot(*(xy[-1] - xy[-2]))), 1e-9)
                 ext = pts[-1] + np.where(raw < 0.0, -raw, 0.0)[:, None] * d0 \
                     + np.where(raw > s[-1], raw - s[-1], 0.0)[:, None] * d1
-            spans.append((k, sg, med, raw, a, ext))
+            spans.append((k, how, raw, a, ext))
         allp = np.concatenate(pts)
         la, lo, _ = self.frame.enu_to_geodetic(allp[:, 0], allp[:, 1], 0.0)
         z = np.asarray(self.elev(np.asarray(la, f64), np.asarray(lo, f64)), f64).ravel()
         zp = None                   # (the ground past the parts' ends, at once; capped on the parts alone without it)
-        past = [raw != a for _k, _sg, _med, raw, a, _e in spans]
+        past = [raw != a for _k, _how, raw, a, _e in spans]
         if decks and any(m.any() for m in past):
             try:
-                ep = np.concatenate([sp[5][m] for sp, m in zip(spans, past)])
+                ep = np.concatenate([sp[4][m] for sp, m in zip(spans, past)])
                 ela, elo, _ = self.frame.enu_to_geodetic(ep[:, 0], ep[:, 1], 0.0)
                 zp = np.asarray(self.elev(np.asarray(ela, f64), np.asarray(elo, f64)), f64).ravel()
             except Exception as e:
                 _caught(e)
                 log.debug("grading: ground past the ends under decks: %s: %s", type(e).__name__, e)
         out, k0, j0 = [], 0, 0
-        for (k, sg, med, raw, a, ext), p, m in zip(spans, pts, past):
+        for (k, how, raw, a, ext), p, m in zip(spans, pts, past):
             zz = z[k0:k0 + 2 * k + 1]
             k0 += 2 * k + 1
             if decks:
@@ -4905,7 +4955,7 @@ class _Planner:
                 capped = deck_capped(q, zx, decks)
                 if capped is not zx:            # (the clipped samples at most the capped ground there)
                     zz = np.minimum(zz, dnp.interp(a, raw, capped))
-            out.append(float(smooth_profile(median_profile(zz, PROFILE_STEP, med), PROFILE_STEP, sg)[k]))
+            out.append(float(road_profile(zz, PROFILE_STEP, how)[k]))
         return out
 
     # ---- carriageways (carriageways.py): a motorway's roads and decks as one profile ----
@@ -5641,7 +5691,7 @@ class _Planner:
     def _cell_enu(self, k, ground=True):
         """Cell k's road parts in the anchor frame, made once: {"bridges": [line (k, 2)], "ends": (n, 2) bridge end
         points, "end_of": [bridge index per end], "ground": [(line, half width, cls)], "ground_ids":
-        [(feature id, part index, profile sigma, median width)] per ground part} (the longest copy of each part).
+        [(feature id, part index, road_smoothing)] per ground part} (the longest copy of each part).
         With ground False, only the bridges (most plan ends touch none: their cells' ground roads are not needed).
         Kept for the ENU_CACHE_MAX cells used last; a cell another thread is making is waited for (cleared whole at
         128 cells, while the planning threads made the same cells at once, a 36-tile downtown Los Angeles set made
@@ -5775,7 +5825,7 @@ class _Planner:
             else:
                 ground_l.append((line, sp.width / 2 + shoulder(sp), sp.cls))
                 far = FOLLOW_LIDAR and self._coarse_ll(ring)
-                ground_ids.append((fid, j, profile_sigma(sp, far), profile_median(sp, far)))
+                ground_ids.append((fid, j, road_smoothing(sp, far)))
                 ground_link.append(_is_link(sp))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:

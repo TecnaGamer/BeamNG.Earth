@@ -56,7 +56,10 @@ FEATURES = (
                        # the revamped roads toggle uses the updated rewritten roads"): decks from the road system's own
                        # surface faces with the deck ends' hand-over (M4), the mapped road areas (area:highway) as the
                        # carriageway edges and the OSM street tags' cross-sections (lanes, cycle, bus, parking strips)
-                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on"}, None),
+                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on",
+                       # roads as the lidar shows them (2026-12-22): their hills, height and cross slope (PR #1528 by
+                       # S-moreo, whose own switch below does the country roads' cross slopes alone)
+                       "BNE_ROAD_LIDAR": "on"}, None),
                        # (BNE_ROADSYS_TUNNELS, tunnel plan T1, stays out of this setting until its corpus gate passes:
                        # 2026-11-25 it made 24 of 51 tunnel mouths and 15 of 66 road places worse on drivability)
                        # (tq259 round 14: the record-built tunnels are removed from the server; the variable is
@@ -292,7 +295,7 @@ def env_rules():
         "BNE_PRIORITY_STOPS": _ON,
         "BNE_BUMPS": _number, "BNE_DIRT_BUMP": _number, "BNE_DIRT_BANK": _number,
         "BNE_WEAR_STRIPS": _is("on", how="strip"),
-        "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_CLIFF_WALLS": _ON,
+        "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_ROAD_LIDAR": _ON, "BNE_RURAL_BANK": _ON, "BNE_CLIFF_WALLS": _ON,
         "BNE_TUNNEL_LIDS": _YES3L, "BNE_SUBSEA_RELAX": _YES4S, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
         "BNE_CATENARY": _NOTOFF, "BNE_RAIL_XING": _NOTOFF, "BNE_RAIL_TUNNELS": _NOTOFF,
         "BNE_RAIL_CURVES": _is("on", "1", "true"),                              # roadsmooth.RAIL_ON (no folding)

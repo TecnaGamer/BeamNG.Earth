@@ -124,6 +124,8 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               "BNE_SPEED_TAPERS",
               # (grading.RURAL_BANK_ON: the plans' cross slopes)
               "BNE_RURAL_BANK",
+              # (grading.ROAD_LIDAR_ON: their heights and cross slopes; in the Revamped roads setting)
+              "BNE_ROAD_LIDAR",
               # (road revamp v2 in the Revamped roads setting, 2026-11-19)
               "BNE_BATTER", "BNE_ROADSHAPE", "BNE_SIDEWALK_V2", "BNE_ROADSURF_V3",
               # (the road system rewrite in the Revamped roads setting, 2026-11-24: the plans' format suffix, the

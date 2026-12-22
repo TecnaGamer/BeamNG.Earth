@@ -25,6 +25,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Bridge supports should no longer stand in the lanes below: a bridge's piers now keep clear of each road's own width and of lower bridges, and a steel truss under a deck is drawn shallower, or left out, where a road passes under it (#1744, #1743).
 - Roads should no longer dip several metres down the side of a cutting at the end of a bridge, or between two bridges close together, where the map ends the bridge part way down that slope. The road should now stay level with the top of the slope, with both kinds of roads (#1670).
 - A motorway should no longer dip down, up to 4 m in places, where a farm track or service road passes under it in a short tunnel. With Revamped roads the tunnel should now stay covered under the road, and with both kinds of roads a shallow underpass should no longer pull the motorway down onto it (#1688, #1722, #1292).
+- Revamped roads: where there is lidar elevation, roads should now follow the real road more closely: its height, read from the real roadway instead of a smoothed line through the land, its hills and dips as far as a road of its class bends, and its sideways tilt. Measured on a hilly main road near Morgantown, West Virginia: from 38 cm off the real road to 5 cm. Places with only the coarse worldwide elevation keep their roads as they were. Builds on the banked country roads by S-moreo (GitHub #1528).
 
 ## 1.11.6 beta (2026-12-21)
 
