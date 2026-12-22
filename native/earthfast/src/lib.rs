@@ -111,6 +111,7 @@ mod dirsigns_face;
 mod cachemap;
 mod areacover;
 mod geotiles;
+mod launchmp;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
@@ -7371,6 +7372,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
     decisions::register(m)?;
     decslice::register(m)?;  // (tq567: needs the module number decisions.SLICE_NATIVE names)
+    launchmp::register(m)?;
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
     texdds::register(m)?;

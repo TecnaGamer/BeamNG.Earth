@@ -3211,13 +3211,22 @@ def start_replaced(path):
     return False
 
 
+def _beammp_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "BeamMP supervisor")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_MP_ABI", None) != 1:
+        raise RuntimeError("BeamMP supervisor needs LAUNCH_MP_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def beammp_wait_seconds(value):
-    import math
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError):
-        raise argparse.ArgumentTypeError("BeamMP wait must be seconds greater than 0 and at most 600")
-    if not math.isfinite(seconds) or not 0 < seconds <= 600:
+    seconds = _beammp_kernel().launchmp_wait(value)
+    if seconds is None:
         raise argparse.ArgumentTypeError("BeamMP wait must be seconds greater than 0 and at most 600")
     return seconds
 
@@ -3453,162 +3462,55 @@ _BEAMMP_REFUSAL = "BeamMP setup skipped because its English installation notice 
 
 
 def beammp_disclosure(windows):
-    key, expected = _BEAMMP_QUESTIONS[windows]
-    keys = ("launcher.multiplayer.install", key, "launcher.multiplayer.installChoices")
-    english = [english_disclosure(k, text) for k, text in zip(keys, (_BEAMMP_NOTICE, expected, _BEAMMP_CHOICES))]
-    if not all(english):
-        return None
-    local = [localized_prompt(k) or text for k, text in zip(keys, english)]
-    disclosure = "\n".join(line.strip() for line in local[:2])
-    if local[:2] != english[:2]:
-        disclosure += "\n" + "\n".join(line.strip() for line in english[:2])
-    return disclosure, local[2]
+    entries = (("launcher.multiplayer.install", _BEAMMP_NOTICE), _BEAMMP_QUESTIONS[windows],
+               ("launcher.multiplayer.installChoices", _BEAMMP_CHOICES))
+    return _beammp_kernel().launchmp_disclosure(entries, english_disclosure, localized_prompt)
+
+
+def _beammp_missing():
+    say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)
+
+
+def _beammp_setup(dd, setup):
+    import install
+    return setup(dd, f"BeamNG.Earth/{install.version()}", say=lambda m: say("  " + m))
 
 
 def beammp_install(user_dir, dd, ask=None):
-    """BeamMP isn't installed: the player is asked (the user, 2026-10-24: "Yes/No/No and dont ask again", on both
-    systems). Yes: the official launcher downloaded (bmplaunch.download). No: not this time. Don't ask again: the
-    setting "Start BeamMP with BeamNG.Earth" turned off (turning it on again in the game asks again). Returns the
-    launcher's path, or None."""
+    """Offer setup only with a verified notice. An existing launcher can be chosen without installing another."""
     import bmplaunch
     ask = ask or input
-    disclosure = beammp_disclosure(IS_WIN)
-    if disclosure is None:
-        say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)
-        return None
-    notice, choices = disclosure
-    say(notice)
-    try:
-        answer = ask(choices)
-    except (EOFError, OSError):
-        return None                         # (no console to ask in: asked next time)
-    answer = (answer or "").strip().casefold()
-    if answer in ("h", "have", "have it", "have it already"):
-        # (a player's own launcher in a folder of their own: they did not want a second one, Discord 2026-10-24)
+
+    def existing():
         exe = apppaths.ask_path(t("launcher.multiplayer.pickLauncher", program=bmplaunch.EXE), "file",
                                 lambda p: bmplaunch.remember(dd, p), ask=ask, say=say, name=bmplaunch.EXE)
-        if exe:
-            say(t("launcher.multiplayer.useLauncher", path=exe))
-        else:
-            say(t("launcher.multiplayer.noLauncher", program=bmplaunch.EXE))
+        say(t("launcher.multiplayer.useLauncher", path=exe) if exe else
+            t("launcher.multiplayer.noLauncher", program=bmplaunch.EXE))
         return exe
-    if answer in ("d", "don't", "dont", "never"):
-        bmplaunch.set_on_launch(user_dir, False)
-        say("  Not installed, and not asked again. To use multiplayer later, turn on \"Start BeamMP with BeamNG.Earth\"")
-        say("  in the game: Pause menu, Mods, BeamNG.Earth.")
-        return None
-    # A translated refusal or any other unrecognized input must leave setup untouched. Only "y" and whole words are
-    # a yes: a bare "s" (Portuguese "sim", Spanish "sí") could be an English player's "skip" (the user, 2026-12-14).
-    if answer not in ("y", "yes", "ja", "sí", "si", "oui", "はい", "예", "tak", "sim", "да", "是"):
-        say(t("launcher.multiplayer.skipInstall"))
-        return None
-    import install
-    ua = f"BeamNG.Earth/{install.version()}"
-    if not IS_WIN:
-        return bmplaunch.build_linux(dd, ua, say=lambda m: say("  " + m))
-    exe = bmplaunch.download(dd, ua, say=lambda m: say("  " + m))
-    if exe:          # (BeamMP's own installer sets the firewall up; started from here Windows asks once)
-        say("  Windows Firewall may ask whether the BeamMP launcher may use the network: allow it, or multiplayer "
-            "cannot connect.")
-    return exe
+
+    return _beammp_kernel().launchmp_install(
+        IS_WIN, beammp_disclosure(IS_WIN), ask, say, missing=_beammp_missing, existing=existing,
+        disable=lambda: bmplaunch.set_on_launch(user_dir, False), skip=lambda: say(t("launcher.multiplayer.skipInstall")),
+        download=lambda: _beammp_setup(dd, bmplaunch.download), build=lambda: _beammp_setup(dd, bmplaunch.build_linux))
 
 
 def beammp_up(user_dir, build, args, launch=None):
-    """BeamMP for multiplayer (bmplaunch.py): the official BeamMP launcher started before the game (it updates BeamMP's
-    mod in the game, which then connects to it). Returns its process (stopped with the server), or None. Whatever the
-    launch mode (launch: gameinstall.Launch): BeamMP never starts the game (--no-launch) and uses the game's user
-    folder (a start without Steam on Windows names it to both: -userpath / --user-path)."""
+    """Start BeamMP with --no-launch. Only a ready child we own is handed back to the game session."""
     import bmplaunch
-    if getattr(args, "no_beammp", False):
-        return None
-    if under_wine() or (not IS_WIN and build == "proton"):
-        row(t("launcher.label.multiplayer"), "BeamMP not started with the Windows build under Proton / Wine (start it yourself)")
-        return None
-    if bmplaunch.running():
-        row(t("launcher.label.multiplayer"), t("launcher.multiplayer.running"))
-        return None
-    dd = data_dir()
-    own = apppaths.saved_game_dir()
-    outside = (launch.install.store != "steam") if launch is not None and launch.install else \
-        bool(own and not apppaths.in_steam_library(own))
-    if not IS_WIN and outside:
-        # (BeamMP's launcher looks for the game in Steam's libraries only on Linux, and has no option for a folder; it
-        # does not need Steam running: a Steam library's copy started without Steam still has multiplayer)
-        row(t("launcher.label.multiplayer"), "BeamMP not started: on Linux BeamMP needs BeamNG.drive in a Steam library for now (its "
-                           "launcher finds the game only there). Single player works as usual.")
-        return None
-    if not bmplaunch.on_launch(user_dir, dd):
-        row(t("launcher.label.multiplayer"), "BeamMP not started (turned off: BeamNG.Earth settings, \"Start BeamMP with BeamNG.Earth\")")
-        return None
-    if getattr(args, "beammp_launcher", None):
-        if bmplaunch.remember(dd, args.beammp_launcher):
-            say(f"  BeamMP launcher: {bmplaunch.remembered(dd)} (kept for the next starts)")
-        else:
-            say(f"  --beammp-launcher: no {bmplaunch.EXE} at {args.beammp_launcher}")
-    exe = bmplaunch.find(dd)
-    if exe and not IS_WIN and bmplaunch.rebuild_due(dd) and exe == os.path.join(dd, "beammp", bmplaunch.EXE):
-        if beammp_disclosure(False) is None:
-            say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)
-        else:
-            import install      # (the previously approved system build is too old for BeamMP's mod)
-            exe = bmplaunch.build_linux(dd, f"BeamNG.Earth/{install.version()}", say=lambda m: say("  " + m)) or exe
-    if not exe:
-        exe = beammp_install(user_dir, dd)
-    if exe and not IS_WIN:
-        too_old = bmplaunch.system_too_old(exe)
-        if too_old:
-            row(t("launcher.label.multiplayer"), f"BeamMP cannot start: {too_old}")
-            return None
-    if not exe:
-        row(t("launcher.label.multiplayer"), t("launcher.multiplayer.notInstalled"))
-        return None
-    log_path = os.path.join(dd, "logs", "beammp-launcher.log")
-    proc = bmplaunch.start(exe, user_dir, log_path,
-                           user_path=bool(IS_WIN and launch is not None and launch.mode == "direct"))
-    timeout = getattr(args, "beammp_wait", 30.0)
-    try:
-        row(t("launcher.label.multiplayer"), f"starting BeamMP (up to {timeout:g}s; --no-beammp skips this) ...")
-        ready = bmplaunch.wait_ready(proc, timeout=timeout)
-    except BaseException:
-        bmplaunch.stop(proc)
-        raise
-    if not ready:
-        bmplaunch.stop(proc)
-        row(t("launcher.label.multiplayer"), f"BeamMP did not become ready; continuing in single player. "
-                           f"Use --beammp-wait for a longer wait, or --no-beammp to skip it. "
-                           f"Logs: {log_path}; {os.path.join(os.path.dirname(exe), 'Launcher.log')}")
-        return None
-    try:
-        version = bmplaunch.log_version(bmplaunch.read_log(log_path, exe))
-        row(t("launcher.label.multiplayer"), f"BeamMP{' v' + version if version else ''} ready: in the game, Multiplayer, then a server "
-            "running BeamNG.Earth")
-        support_notice(multiplayer=True)
-    except BaseException:
-        bmplaunch.stop(proc)
-        raise
+    kernel = _beammp_kernel()
 
-    def watch():                            # (a launcher too old for BeamMP's current mod: said once, plainly)
-        for _ in range(60):
-            time.sleep(5)
-            if proc.poll() is not None:
-                return
-            if bmplaunch.log_too_old(bmplaunch.read_log(log_path, exe)):
-                if not IS_WIN and exe == os.path.join(dd, "beammp", bmplaunch.EXE):
-                    bmplaunch.save_settings(dd, rebuild=True)
-                    problem("BeamMP's launcher built here is older than BeamMP's mod (\"Invalid lua communication\").",
-                            "It is built again from BeamMP's newest source at the next start of BeamNG.Earth.")
-                    return
-                problem(f"BeamMP's launcher{' v' + version if version else ''} ({exe}) cannot talk to BeamMP's mod in "
-                        "the game (\"Invalid lua communication\" in its log): it is older than the mod it downloaded.",
-                        "Update BeamMP's launcher (on Linux: build the latest from github.com/BeamMP/BeamMP-Launcher)."
-                        " Multiplayer will not work until then; single player is not affected.")
-                return
-    try:
-        threading.Thread(target=watch, daemon=True, name="beammp-watch").start()
-    except BaseException:
-        bmplaunch.stop(proc)
-        raise
-    return proc
+    def watch(*state):
+        def check():
+            kernel.launchmp_watch(*state, IS_WIN, bmplaunch, os.path, time.sleep, problem)
+        threading.Thread(target=check, daemon=True, name="beammp-watch").start()
+
+    return kernel.launchmp_start(
+        IS_WIN, build == "proton", user_dir, args, launch, bmplaunch, apppaths, os.path,
+        data_dir=data_dir, wine=under_wine, say=say, status=lambda text: row(t("launcher.label.multiplayer"), text),
+        running=lambda: t("launcher.multiplayer.running"), absent=lambda: t("launcher.multiplayer.notInstalled"),
+        install=beammp_install, disclosure=beammp_disclosure, missing=_beammp_missing,
+        rebuild=lambda dd: _beammp_setup(dd, bmplaunch.build_linux),
+        support=lambda: support_notice(multiplayer=True), watch=watch)
 
 
 def run(args):

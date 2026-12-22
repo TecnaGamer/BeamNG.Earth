@@ -277,6 +277,34 @@ class BeammpStartupTest(unittest.TestCase):
             with self.subTest(failure=type(failure).__name__):
                 self.run_startup(failure=failure)
 
+    def test_ready_child_watcher_and_start_failure(self):
+        dd = "test-data"
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(launcher, "IS_WIN", False))
+            for owner, name, value in (
+                    (launcher, "under_wine", False), (launcher, "data_dir", dd),
+                    (launcher.apppaths, "saved_game_dir", None), (launcher, "row", None),
+                    (launcher, "problem", None), (launcher, "support_notice", None), (launcher.time, "sleep", None),
+                    (bmplaunch, "running", False), (bmplaunch, "on_launch", True),
+                    (bmplaunch, "find", os.path.join(dd, "beammp", bmplaunch.EXE)),
+                    (bmplaunch, "rebuild_due", False), (bmplaunch, "system_too_old", None),
+                    (bmplaunch, "start", proc), (bmplaunch, "wait_ready", True), (bmplaunch, "read_log", ""),
+                    (bmplaunch, "log_too_old", True)):
+                stack.enter_context(mock.patch.object(owner, name, return_value=value))
+            queue = stack.enter_context(mock.patch.object(launcher.threading, "Thread"))
+            stop = stack.enter_context(mock.patch.object(bmplaunch, "stop"))
+            save = stack.enter_context(mock.patch.object(bmplaunch, "save_settings"))
+            self.assertIs(launcher.beammp_up("/game", "native", argparse.Namespace()), proc)
+            queue.call_args.kwargs["target"]()
+            save.assert_called_once_with(dd, rebuild=True)
+            stop.assert_not_called()
+            queue.return_value.start.side_effect = RuntimeError("no watcher")
+            with self.assertRaisesRegex(RuntimeError, "no watcher"):
+                launcher.beammp_up("/game", "native", argparse.Namespace())
+            stop.assert_called_once_with(proc)
+
     def test_wait_setting_is_finite_and_bounded(self):
         for bad in ("0", "-1", "nan", "inf", "601", "bad"):
             with self.assertRaises(argparse.ArgumentTypeError):
