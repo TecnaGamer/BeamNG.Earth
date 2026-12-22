@@ -2,6 +2,30 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+(None of the changes below has been checked in the game yet. Most need the new server module.)
+
+### Fixed
+- Revamped roads: bridges should no longer hang as low over the road under them. A bridge's girders are now drawn no thicker than the room between its road and the clearance the road below needs, instead of always at the full thickness for its span. Measured on built tiles at two reported places (Cincinnati I-75/I-71, GitHub #1744, and GitHub #1772), the lanes with too little headroom under a bridge went down by more than 90 %.
+- Revamped roads: interchanges built after the lidar survey should no longer be flattened. Where the survey shows a bridge lying on the road it crosses, it is older than the bridge: that height is now ignored, the bridge should rise over the road, and its ramps should climb to it. Measured on built tiles near Indianapolis (I-465 / I-69, GitHub #1736): lanes with too little headroom went down from 601 to 96 samples. The bridge should also come up to its road where that was already raised higher (#1717, a bridge 5 m under both its ends). Ramps can be steeper than before where they are short.
+- Revamped roads: the ends of a bridge should no longer sag into low ground beside them. A bridge that the lidar survey measured keeps that height to its end, and the ground within 30 m comes up to meet it, instead of the bridge dropping to a dip in the elevation data (up to 3 m at Chicago's Kennedy Expressway, #1785, where the spots with too little headroom fell by about half).
+- Revamped roads: bridges that no lidar survey measured should no longer dive at their ends either. Where the elevation data smears the embankment into a slope, the bridge came down onto that slope, up to 5 m, and each roadway by a different amount. The ground should now rise to the road there and end level with the bridge. Measured on built tiles at the Perth interchange (#514), spots too low to drive under went from 81 to 0 and stretches steeper than 15 % from 74 to 15.
+- Revamped roads: where a ramp splits from a motorway on a bridge, the two should now be much closer to the same height, instead of standing up to half a metre apart along the line where you change lanes (#514).
+- Revamped roads: a motorway should no longer have a trench in its lanes where a ramp leaves it on a bridge. The ground was cut away under the ramp's bridge also where the ramp still lies on the motorway's own surface. Measured on built tiles at one reported place (Columbus, GitHub #1762), spots with a step in the lane went down from 3088 to 335.
+- Revamped roads: the bridge of a ramp should no longer hang as far into the lane of the road beside it. Where a ramp climbs away close to its motorway, the bridge's shoulder on that side is now narrower, never its lane (up to 2 m at Chicago's Kennedy Expressway, #1785), also at the very end of a bridge that starts well above the road beside it (Columbus, #1752).
+- Revamped roads: where a motorway lane joins and its mapped line crosses the main road just before the join, the lane should now be drawn on the side it really comes from. It was drawn on the other side, which left a stretch of the joining road without pavement (GitHub #1753, I-70/71 in Columbus).
+- Revamped roads: a flat highway's bridge over a road that has been dug out under it should no longer hump several metres up and down again (NH34 near Aligarh, India, #1707).
+- Bridges: the earth under a bridge's end should no longer spill onto the paved shoulder of the road below. It stood up to 3 m high at the edge of I-70/71 in Columbus (GitHub #1753).
+- Bridges: a map tile with bridge piers should now come out the same whatever was built before it. The piers and truss beams were drawn in the order their bridges happened to be worked out, so the same tile could be saved as slightly different files.
+- Bridges on long motorways and railways without an exit or junction for about 11 km should stand where they really are, not tens of metres or more along the road, and such a motorway should no longer be built twice, one copy slightly off the other (#1767, #1770, #1773: the Ohio Turnpike).
+- Railway bridges should no longer lie across the road under them: a long railway viaduct should now rise over the roads it crosses (#1789, Interstate 95 at Philadelphia airport), and a track over a deep cutting should keep its level instead of dipping into it (#1761, Interstate 71 in Columbus).
+- Flyovers and their ramps at interchanges built after the area's lidar survey should no longer be pulled down to the height of the roads they cross (GitHub #1731, Morton, Illinois).
+- A freeway bridge should no longer drop to the foot of its own embankment where a ramp's bridge passes over its end (GitHub #1599, Katy Freeway in Texas).
+- Bridge supports should no longer stand in the lanes below: a bridge's piers now keep clear of each road's own width and of lower bridges, and a steel truss under a deck is drawn shallower, or left out, where a road passes under it (#1744, #1743).
+- Roads should no longer dip several metres down the side of a cutting at the end of a bridge, or between two bridges close together, where the map ends the bridge part way down that slope. The road should now stay level with the top of the slope, with both kinds of roads (#1670).
+- A motorway should no longer dip down, up to 4 m in places, where a farm track or service road passes under it in a short tunnel. With Revamped roads the tunnel should now stay covered under the road, and with both kinds of roads a shallow underpass should no longer pull the motorway down onto it (#1688, #1722, #1292).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

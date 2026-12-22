@@ -823,6 +823,25 @@ def keyed_env(k):
 # BNE_ROADSYS 17 (tq265 friday merge of roads-general-rule's 15 and roads-worse-fix's 16, earthfast 697): both change
 # the heights output; 17 was never keyed by a build of either branch. BNE_ROADSYS_TUNNELS dropped (the record-built
 # tunnels removed in roads-worse-fix round 14: NOT_SWITCHES there). No tunnel plan key.
+# BNE_ROADSYS 18 (QP_FORMAT 12, SQ_FORMAT 8; the bridge batch, 2026-12-22):
+#  - a structure is drawn no deeper than the room between its road and the clearance of what it crosses (native/roadsys
+#    fitdepth.rs; roadsys.chain_heights' depth): the decks' undersides, not the roads' heights;
+#  - a structure measured on the ground of the road it crosses is newer than its survey: not measured, its floor held,
+#    its approaches raised to the profile (RoadsysSquare.fills / fill_at, pins_near, chain_heights); two measured decks a
+#    little closer than their floor keep their distance; a road under a measured deck gives way to its least clearance;
+#  - the ground at the end of a structure solved at its measured height is raised to the profile too, within 30 m: a hole
+#    in the elevation beside an abutment pulled the deck's end down to it;
+#  - a structure mapped to end down a cutting's side meets the road level with the slope's top (native/roadsys banks.rs);
+#  - a fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753);
+#  - a tube too low for its way stays covered under a road crossing over it (roads.low_tube_under; the plans keep the
+#    tunnels' open sections).
+# BNE_ROADSYS 19 (SQ_FORMAT 9; GitHub #514):
+#  - the end of a structure that is not measured counts as one at its measured height where the ground just past it lies
+#    1 m or more under the road and is back at it within 60 m: an embankment smeared to a slope in the elevation. Its
+#    approach is raised to the profile as far as that goes (native/roadsys square.rs on_slope); the decks came down on it;
+#  - the decks of a chain that run side by side take their lifts onto the abutments together (native/roadsys beside.rs);
+#  - ground raised to a road takes its height over the road's whole width, not the slope it was raised from
+#    (profile_pin_field's qflat): it ended 2 to 15 cm under the deck it leads onto.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -873,12 +892,17 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
 # 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
 # a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
-ROADSYS_SURFACE_VERSION = 25
+# 26 (the bridge batch, 2026-12-22): the ground under a deck running along its own approach at one height keeps the
+# approach's pavement (native/roadsys ceil.rs allow, SAME_LEVEL_M); a bridge deck's outer shoulder drawn in where it
+# hangs low over the lanes of a road running along beside it (native/roadsys gorecut.rs, GitHub #1785).
+ROADSYS_SURFACE_VERSION = 26
+# BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 9 (the bridge batch, 2026-12-22): a
+# fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 19, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 
@@ -892,7 +916,7 @@ def keyed_value(k, v):
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
     # The surface generation includes the supporting deck and its parapet outline.
-    n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
+    n = 9 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}"     # (heights' meaning and its own: either moves its keys)
     if k == "BNE_ROADSYS" and v.strip().lower() == "surface":
@@ -900,7 +924,7 @@ def keyed_value(k, v):
     if k in ("BNE_SIDEWALK_V2", "BNE_SURFACE_V2") and v.strip().lower() in ("on", "1", "yes", "true"):
         n = 2
     if (k, v) == ("BNE_ROADSHAPE", "profile") and os.environ.get("BNE_ROADSURF_V3") == "surface":
-        n = 10 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 11
+        n = 12 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 13
     return f"{k}={v}" if n is None else f"{k}={v}@v{n}"
 
 
