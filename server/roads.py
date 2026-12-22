@@ -6587,6 +6587,9 @@ TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far aw
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
 UNDERWATER_FULL_MIN_M = 30.0
+# (standard roads) an underwater tunnel on land is covered from where a box fits under the ground (BURY_OPEN_M), not only
+# where a full tube has TUNNEL_COVER over it: the ramps between were open trenches under the streets over them.
+UNDERWATER_LAND = os.environ.get("BNE_UNDERWATER_LAND", "on") != "off"
 # (BNE_ROADSYS=surface, earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once
 # (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
 TUNNEL_CANON = roadsys.SURFACE
@@ -11092,6 +11095,12 @@ class TunnelProfiles(BridgeProfiles):
                     kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                         np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
+                elif UNDERWATER_LAND:
+                    # (a box on land from where one fits: earthfast tunnel_underwater_land_kinds)
+                    import fast
+                    kinds = np.asarray(fast._ef.tunnel_underwater_land_kinds(
+                        np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
+                        float(TUNNEL_COVER - .02), float(BURY_OPEN_M), float(SECTION_MIN_M)), np.int64)
                 else:
                     kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
                 if uw_box and olds.get(k) is not None and np.asarray(olds[k], bool).any():

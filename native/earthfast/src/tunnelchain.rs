@@ -770,6 +770,58 @@ pub fn underwater_kinds(s: &[f64], cover: &[f64], need: f64, full_min_m: f64) ->
     k
 }
 
+/// The sections of an underwater tunnel's part in the standard roads (0 open, 1 a low box, 2 a full tube): a full tube
+/// where the ground (or the water over it) is `need` or more over the floor; on the way down to it on land a low box
+/// from where one fits, `fits` or more. It was an open trench there up to `need`: 100 to 200 m of the Holland Tunnel's
+/// and Mobile's Wallace Tunnel's ramps, 6 to 8 m under the streets lying over them (the ground on such a ramp came out
+/// half way up to the street, a ridge in the lanes). A box is built only next to a full tube, at least min_m long, and
+/// an open gap shorter than min_m between two of them is not left. Pure.
+pub fn underwater_land_kinds(s: &[f64], cover: &[f64], need: f64, fits: f64, min_m: f64) -> Vec<i64> {
+    let n = cover.len().min(s.len());
+    let mut k: Vec<i64> = (0..n).map(|i| if cover[i] >= need { 2 } else { 0 }).collect();
+    let full = k.clone();
+    let mut q = 0;
+    while q < n {
+        if full[q] != 0 {
+            q += 1;
+            continue;
+        }
+        let mut e = q;
+        while e + 1 < n && full[e + 1] == 0 {
+            e += 1;
+        }
+        // (from each full tube beside this stretch, as far as a box fits)
+        let (mut lo, mut hi) = (q, e + 1); // covered: q..lo and hi..=e
+        if q > 0 {
+            while lo <= e && cover[lo] >= fits {
+                lo += 1;
+            }
+        }
+        if e + 1 < n {
+            while hi > lo && cover[hi - 1] >= fits {
+                hi -= 1;
+            }
+        }
+        if lo < hi && q > 0 && e + 1 < n && s[hi.min(n - 1)] - s[lo.max(1) - 1] < min_m && (lo..hi).all(|i| cover[i] >= fits - 1.0) {
+            hi = lo;
+        }
+        if lo > q && (s[lo - 1] - s[q - 1] >= min_m || lo == hi) {
+            k[q..lo].fill(1);
+        }
+        if hi <= e && (s[e + 1] - s[hi] >= min_m || lo == hi) {
+            k[hi..=e].fill(1);
+        }
+        q = e + 1;
+    }
+    k
+}
+
+#[pyfunction]
+pub fn tunnel_underwater_land_kinds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, cover: PyReadonlyArray1<'py, f64>,
+                                         need: f64, fits: f64, min_m: f64) -> Bound<'py, PyArray1<i64>> {
+    underwater_land_kinds(s.as_slice().unwrap(), cover.as_slice().unwrap(), need, fits, min_m).into_pyarray(py)
+}
+
 #[pyfunction]
 pub fn tunnel_underwater_kinds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, cover: PyReadonlyArray1<'py, f64>,
                                     need: f64, full_min_m: f64) -> Bound<'py, PyArray1<i64>> {
@@ -2339,6 +2391,23 @@ mod uw_tests {
         assert_eq!(underwater_kinds(&[0.0, 5.0], &[9.0, 9.0], 7.98, 30.0), vec![2, 2]);
         // the same on any platform: no float sums, comparisons only
         assert_eq!(underwater_kinds(&s, &c, 7.98, 30.0), k);
+    }
+
+    #[test]
+    fn on_land_a_box_from_where_one_fits() {
+        let k = |c: &[f64]| super::underwater_land_kinds(&(0..c.len()).map(|i| i as f64 * 5.0).collect::<Vec<_>>(), c,
+                                                         7.98, 6.0, 8.0);
+        // the ramp open up to 6 m of cover, a box to 8 m, the full tube past it; the same the other way
+        assert_eq!(k(&[0.0, 3.0, 5.9, 6.0, 6.5, 7.0, 8.0, 9.0]), vec![0, 0, 0, 1, 1, 1, 2, 2]);
+        assert_eq!(k(&[9.0, 8.0, 7.0, 6.5, 6.0, 5.9, 3.0, 0.0]), vec![2, 2, 1, 1, 1, 0, 0, 0]);
+        // a dip between two full tubes: roofed whole where the box fits all through, open where it does not
+        assert_eq!(k(&[9.0, 7.0, 6.2, 7.0, 9.0]), vec![2, 1, 1, 1, 2]);
+        assert_eq!(k(&[9.0, 7.0, 7.0, 2.0, 2.0, 2.0, 7.0, 7.0, 9.0]), vec![2, 1, 1, 0, 0, 0, 1, 1, 2]);
+        // no full tube beside it: open as before; one sample short of a full tube is no box of its own
+        assert_eq!(k(&[6.5, 7.0, 7.0, 6.5]), vec![0, 0, 0, 0]);
+        assert_eq!(k(&[0.0, 3.0, 7.0, 8.0, 9.0]), vec![0, 0, 0, 2, 2]);
+        // no cover read: open
+        assert_eq!(k(&[9.0, f64::NAN, f64::NAN, f64::NAN]), vec![2, 0, 0, 0]);
     }
 }
 
