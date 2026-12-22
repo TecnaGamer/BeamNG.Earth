@@ -632,6 +632,26 @@ class RailwayTest(unittest.TestCase):
         left = railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.full(len(xy), 10.0), left_hand=True)
         self.assertTrue(all(r[0].endswith("_l") for r in left if r[0].startswith("rrgate")))
 
+    def test_a_double_track_is_one_crossing_beside_the_drawn_road(self):
+        """GitHub #667, #1428: one device per approach before the outer tracks, off the road at its drawn (town) width."""
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(0.0, 104.5), (250.0, 104.5)], [(120.0, 0.0), (120.0, 250.0)]],
+                     ["standard_gauge", "standard_gauge", "secondary"], subtypes=["rail", "rail", "road"])
+        flat = lambda xy: np.zeros(len(xy))       # noqa: E731
+        town = lambda la, lo: np.ones(len(la), bool)    # noqa: E731
+        for urban in (None, town):
+            width = roads.road_specs(f, urban)[2].width
+            rows = railways.crossing_props(FRAME, 0, 0, [f], flat, urban=urban)
+            self.assertEqual(len(rows), 2, rows)
+            for r in rows:
+                self.assertFalse(97.0 < r[2] < 107.5, "never between the tracks")
+                self.assertGreater(abs(r[1] - 120.0), width / 2 + 1.0, "beside the carriageway")
+
+    def test_a_motorway_has_no_level_crossing(self):
+        """GitHub #1777: Interstate 94 over a line with no bridge in the map had gates across it."""
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["standard_gauge", "motorway"],
+                     subtypes=["rail", "road"])
+        self.assertEqual(railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.zeros(len(xy))), [])
+
     def test_light_rail_crossings_only_with_data(self):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["light_rail", "secondary"],
                      subtypes=["rail", "road"])
