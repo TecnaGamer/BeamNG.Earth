@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Tunnels under water should stay roofed further up on land, where a lower box fits under the streets, instead of being an open trench there: at Mobile's Wallace Tunnel three blocked entrances should be open. Measured offline; not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
