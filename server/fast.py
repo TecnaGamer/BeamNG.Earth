@@ -8,8 +8,7 @@ what is missing when it cannot be loaded.
 import os
 import sys
 
-import numpy as np
-
+# Keep NumPy local to the array adapters. CPU placement needs require() before BLAS starts.
 try:
     import earthfast as _ef
 except ImportError:         # no binary for this platform / Python: require() says so
@@ -152,6 +151,7 @@ def native(version, what):
 
 def segments(lines_hw):
     """(segs (m, 4) ax ay bx by, hw (m,)) of [(polyline (k, 2), half width)]."""
+    import numpy as np
     segs, hws = [], []
     for pts, hw in lines_hw:
         p = np.asarray(pts, np.float64)[:, :2]
@@ -166,6 +166,7 @@ def segments(lines_hw):
 
 def island_ring_rays(poly, lines_hw, c, rays, step, rmax, refine=False):
     """(rays, 2): the island's curb ring by rays from c, stopped by the polygon and the roads."""
+    import numpy as np
     require(570, "island_ring_rays")
     segs, hw = segments(lines_hw)
     return _ef.island_ring_rays(np.ascontiguousarray(poly[:, :2], np.float64), segs, hw, float(c[0]), float(c[1]),
@@ -176,6 +177,7 @@ class Others:
     """furniture's (fid, half width, polyline) roads as segment arrays once, for clear() at every candidate."""
 
     def __init__(self, others):
+        import numpy as np
         self.others = others
         require(1, "Others")
         ids = {}
@@ -377,6 +379,7 @@ def md_html(text, base, fold_details=False):
 
 def _rows(parts):
     """(rows (n, 2) float64 contiguous, offsets (k + 1,) int64) of polylines (m, 2+)."""
+    import numpy as np
     pts = [np.asarray(p, np.float64).reshape(len(p), -1)[:, :2] for p in parts]
     off = np.r_[0, np.cumsum([len(p) for p in pts])].astype(np.int64)
     return np.ascontiguousarray(np.concatenate(pts) if pts else np.zeros((0, 2))), off
@@ -387,6 +390,7 @@ class DeckMerge:
     of related parts, dual[p]: the pair's parts are one level's (the lower lifted to the higher)."""
 
     def __init__(self, lines, widths, pairs, dual, touch, dual_m):
+        import numpy as np
         require(169, "deck_merge_round")
         self.xy, self.off = _rows(lines)
         self.widths = np.ascontiguousarray(np.asarray(widths, np.float64))
@@ -397,6 +401,7 @@ class DeckMerge:
     def round(self, zs):
         """([acc], [cnt], [up]) per part, one value per height of zs: the pairs' weighted heights of the other part
         (acc), their weights (cnt) and the lift of one level's twin carriageways (up)."""
+        import numpy as np
         z = [np.asarray(v, np.float64) for v in zs]
         zoff = np.r_[0, np.cumsum([len(v) for v in z])].astype(np.int64)
         acc, cnt, up = _ef.deck_merge_round(self.xy, self.off, np.ascontiguousarray(np.concatenate(z) if z else
@@ -409,6 +414,7 @@ class DeckMerge:
 def deck_ground_pins(ends, ground_lines, pin_road_m, pin_m):
     """(m, 2): of the deck ends (e, 2) the joints (another end within 0.5 m) an end of a ground line (k, 2+)
     pin_road_m or longer lies within pin_m of, per line and its first then last end (roads._ground_pins)."""
+    import numpy as np
     require(169, "deck_ground_pins")
     gl, goff = _rows(ground_lines)
     return _ef.deck_ground_pins(np.ascontiguousarray(np.asarray(ends, np.float64).reshape(-1, 2)), gl, goff,
@@ -416,6 +422,7 @@ def deck_ground_pins(ends, ground_lines, pin_road_m, pin_m):
 def ucs4(values):
     """values (a numpy unicode array, else each one's str) as (n, width) uint32: its UCS-4 code points, NUL padded
     (the native string kernels' input: no Python string per value)."""
+    import numpy as np
     a = np.asarray(values)
     if a.dtype.kind != "U":
         a = np.array([str(v) for v in a.tolist()], dtype=str)
@@ -428,6 +435,7 @@ def way_tag_rows(codes, ids, idx):
     """(n,) int64 per record (codes: ucs4 of Overture source records, "w<id>@<version>") the tag set index of its way in
     a lane / rail shard (railtags.Ways: its sorted ids, their tag set indices): -1 without a way id or not in the
     shard, -2 for railtags.way_id to decide (non-ASCII after the digits, past int64). Native waytags.rs."""
+    import numpy as np
     require(169, "way_tag_rows")
     return _ef.way_tag_rows(codes, np.ascontiguousarray(ids, np.int64), np.ascontiguousarray(idx, np.int32))
 
@@ -436,6 +444,7 @@ def lane_parts(codes, feature, start, end, ids, idx, tags, ask):
     """railtags.LaneTags.join's parts (native waytags.rs): (features (f,), [[(start, end, way id, tags), ...] each])
     of the rule rows codes (ucs4 of their records) of features feature (sorted), tags the shard's tag sets (its
     tags[k] or a new {} without), ask(k) -> (way id, tags) where railtags.way_id decides."""
+    import numpy as np
     require(169, "lane_parts")
     return _ef.lane_parts(codes, np.ascontiguousarray(feature, np.int64), np.ascontiguousarray(start, np.float64),
                           np.ascontiguousarray(end, np.float64), np.ascontiguousarray(ids, np.int64),
@@ -445,6 +454,7 @@ def lane_parts(codes, feature, start, end, ids, idx, tags, ask):
 def rail_seam_couple(xy, z, half, rxy, rz, off, rh, reach, slope, tol, max_move, grade):
     """railroadseam.couple's native work (railseam.rs): the moved bed heights (n,), or None when nothing moved. The
     roads flattened: their points rxy (m, 2), heights rz (m,), road r = rows off[r]:off[r + 1], half widths rh."""
+    import numpy as np
     require(283, "rail_seam_couple")     # (283: a vertex keeps to its own band after the run-out)
     return _ef.rail_seam_couple(np.ascontiguousarray(xy, np.float64), np.ascontiguousarray(z, np.float64), float(half),
                                 np.ascontiguousarray(rxy, np.float64), np.ascontiguousarray(rz, np.float64),
@@ -454,6 +464,7 @@ def rail_seam_couple(xy, z, half, rxy, rz, off, rh, reach, slope, tol, max_move,
 
 def _lines_flat(lines):
     """(off (n + 1,) int64, xy (m, 2), half (n,)) of [(line (k, 2+), half width)]."""
+    import numpy as np
     xy = [np.asarray(ln, np.float64)[:, :2] for ln, _h in lines]
     off = np.r_[0, np.cumsum([len(a) for a in xy])].astype(np.int64)
     return (off, np.ascontiguousarray(np.concatenate(xy) if xy else np.zeros((0, 2)), np.float64),
@@ -462,6 +473,7 @@ def _lines_flat(lines):
 
 def deck_ground_probe(lines, step, offs, fix, dirs, reach):
     """grading's bridges-in-the-elevation probe (deckground.rs): the sample points (m, 2) of lines [(line, half)]."""
+    import numpy as np
     require(190, "deck_ground_probe")
     off, xy, half = _lines_flat(lines)
     return _ef.deck_ground_probe(off, xy, half, float(step), np.asarray(offs, np.float64), np.asarray(fix, np.float64),
@@ -471,6 +483,7 @@ def deck_ground_probe(lines, step, offs, fix, dirs, reach):
 def deck_ground_fit(lines, step, offs, fix, dirs, reach, z, masks, mask_of, slope, t0, t1, mask_m):
     """deckground.rs: (active (n,) bool, station offsets of the active decks (a + 1,), their rows (m, 6)) from the
     probe's heights z; masks [(line, half)], deck i's being masks[j] for j in mask_of[i]."""
+    import numpy as np
     require(190, "deck_ground_fit")
     off, xy, half = _lines_flat(lines)
     moff, mxy, mhalf = _lines_flat(masks)
@@ -483,6 +496,7 @@ def deck_ground_fit(lines, step, offs, fix, dirs, reach, z, masks, mask_of, slop
 
 def deck_ground_apply(e, n, base, off, xy, half, soff, rows, blend, end):
     """deckground.rs: base (n,) lowered under the corrected decks, or None when nothing changes."""
+    import numpy as np
     require(190, "deck_ground_apply")
     return _ef.deck_ground_apply(np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64),
                                  np.ascontiguousarray(base, np.float64), off, xy, half, soff, rows, float(blend),
@@ -491,6 +505,7 @@ def deck_ground_apply(e, n, base, off, xy, half, soff, rows, blend, end):
 
 def deck_capped(pts, z, la, box, test_box, flat, max_m, side_m, min_cross):
     """grading.deck_capped's native work (underdeck.rs): (code, out) with code 0 z as it is, 1 z as float64, 2 out."""
+    import numpy as np
     require(169, "deck_capped")
     off, q, sv, lb, half = flat
     return _ef.deck_capped(pts, np.ascontiguousarray(z, np.float64), np.ascontiguousarray(la, np.float64),
@@ -500,5 +515,6 @@ def deck_capped(pts, z, la, box, test_box, flat, max_m, side_m, min_cross):
 
 def photo_jpeg(rgb, quality, full_chroma):
     """RGB JPEG bytes for stored photos and previews."""
+    import numpy as np
     require(563, "photo_jpeg")
     return _ef.photo_jpeg(np.asarray(rgb, np.uint8), quality, full_chroma)

@@ -94,8 +94,11 @@ def protected():
                           (apppaths.saved_user_dir(dd), "the game's user folder (app.json)")):
             if got:
                 out.append((os.path.realpath(got), what))
-    except Exception:           # (no app settings: the defaults below still hold)
-        pass
+    except Exception as exc:
+        # A missing profile ABI must never silently remove a configured cache
+        # or game folder from the protected list. Missing app.json is handled
+        # by the preferences reader itself.
+        raise SystemExit(f"cannot check protected profile paths: {exc}") from exc
     home = os.path.expanduser("~")
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     flatpak = os.path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share")
@@ -463,3 +466,9 @@ def comparison_places(a, b, sub, selected):
             if os.path.exists(os.path.join(root, f"{kind}-{name}.pending")):
                 raise SystemExit(f"incomplete {kind} for {name} in {root}")
     return sorted(names)
+
+
+if __name__ == "__main__":
+    # Isolated preflight for a worker about to load a different server tree.
+    for path in sys.argv[1:]:
+        check_cache(path)
