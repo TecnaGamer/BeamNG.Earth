@@ -161,7 +161,7 @@ fn road_rows(rows: &[Vec<i64>]) -> Result<Value, &'static str> {
     Ok(Value::Array(result))
 }
 
-fn encode(parts: Parts, output: Output<'_>) -> Result<State, &'static str> {
+pub(crate) fn encode(parts: Parts, output: Output<'_>) -> Result<State, &'static str> {
     if !output.lat.is_finite() || !output.lon.is_finite() {
         return Err("snow: invalid location");
     }

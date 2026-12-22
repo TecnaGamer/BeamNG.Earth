@@ -83,7 +83,7 @@ impl Parts {
             lake: lake.to_vec(),
         }
     }
-    fn road_rows(roads: &[snow::RoadOut]) -> Vec<Vec<i64>> {
+    pub(crate) fn road_rows(roads: &[snow::RoadOut]) -> Vec<Vec<i64>> {
         roads
             .iter()
             .map(|r| {

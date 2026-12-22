@@ -19,6 +19,8 @@ pub mod climate;
 pub mod elevation;
 pub mod ground;
 pub mod leases;
+#[cfg(feature = "snowpack-reader")]
+pub mod pack;
 #[path = "../../src/snow.rs"]
 pub mod snow;
 #[cfg(feature = "snowpack-reader")]
