@@ -198,3 +198,21 @@ python3 tools/build_offline.py --launcher native/launcher/target/release/earth-l
 The builder verifies the official AppImage releases by SHA-256 before use. Use appimagetool asset 715388534 and type2-runtime asset 657374641 on GitHub. Supply the reviewed third-party notices for this exact binary and runtime. The AppRun link targets the Rust program directly. Only committed files in mod/beamng_earth and mod/texture_sources are selected. The build writes a separate JSON manifest with the executable, package and input file digests.
 
 Use `--appimage-extract-and-run` as the first argument on systems without FUSE. The test package needs the same offline arguments and elevation data as the source binary. Check each file against the adjacent build manifest after extraction. Do not publish this prototype. Runtime dependencies, including the statically linked libfuse source and relinking requirements, toolchain support libraries and adapter inventory require release review.
+
+## Windows package experiment
+
+Use an x86-64 GNU cross toolchain and GNU objcopy on the Linux build host. Supply the Windows third-party notices separately. Build from the full checkout and keep the resulting EXE and adjacent manifest together for testing.
+
+```sh
+cargo build --manifest-path native/launcher/Cargo.toml --locked --release \
+  --target x86_64-pc-windows-gnu --features embedded-mod
+python3 tools/build_offline.py \
+  --launcher native/launcher/target/x86_64-pc-windows-gnu/release/earth-launcher.exe \
+  --notices "$REVIEWED_NOTICES" --output offline.exe
+BEAMNG_PREVIEW_EXE="$PWD/offline.exe" cargo test --manifest-path native/launcher/Cargo.toml \
+  --locked --release --features embedded-mod --bin earth-launcher embedded:: -- --include-ignored
+```
+
+Only the Windows installer uses the embedded reader. It streams the committed mod and texture sources out of the read-only .bngmod PE section under the player's temporary directory. Files have a stable source time across extraction. The installer checks the archive digest and rejects malformed entries before staging. Each normal return removes its private directory. A crash during preparation can leave temporary files. The EXE is unsigned and the integrity digest does not authenticate the publisher. The regular server and supervisor do not extract assets. The installer skips extraction with --keep-mod.
+
+The test command validates every entry against the manifest and runs the Rust installer twice on the host. This does not start Windows. Run the finished EXE under Windows and verify the actual BeamNG session before proposing a release switch. The existing distribution workflow remains unchanged.

@@ -85,25 +85,87 @@ def linux(args, work, output):
             for path in sorted(image.rglob("*")) if path.is_file() and not path.is_symlink()}
 
 
+def windows(args, work, output):
+    """Attach assets as read-only data in an unsigned PE32+ test build."""
+    import struct
+    with args.launcher.open("rb") as file:
+        if file.read(2) != b"MZ":
+            raise ValueError("Expected a PE file")
+        file.seek(60)
+        offset, = struct.unpack("<I", file.read(4))
+        file.seek(offset)
+        if file.read(6) != b"PE\0\0\x64\x86":
+            raise ValueError("Expected an x86-64 Windows launcher")
+        file.seek(offset + 24)
+        hdr = file.read(152)
+        if hdr[:2] != b"\x0b\x02" or any(hdr[144:152]):
+            raise ValueError("Expected unsigned PE32+")
+        base, = struct.unpack_from("<Q", hdr, 24)
+        size, = struct.unpack_from("<I", hdr, 56)
+        if b"invalid embedded mod bundle" not in file.read():
+            raise ValueError("Rebuild the Windows launcher with --features embedded-mod")
+    raw = work / "mod.bin"
+    files = {}
+    with raw.open("xb") as file:
+        checksum = hashlib.sha256()
+
+        def emit(data):
+            checksum.update(data)
+            file.write(data)
+
+        def put(name, data):
+            encoded = name.encode("utf-8")
+            if name in files or len(encoded) > 4096 or len(data) > 64 * 1024**2:
+                raise ValueError(name)
+            emit(struct.pack("<H", len(encoded)))
+            emit(encoded)
+            emit(struct.pack("<Q", len(data)))
+            emit(data)
+            files[name] = hashlib.sha256(data).hexdigest()
+
+        emit(b"BNGEMOD1")
+        for name, data in inputs():
+            put(name, data)
+        # Keep licenses separate from the tree installed in the game.
+        for notice in ["LICENSE", "CREDITS.md", "SOURCES.md"]:
+            put("texture_sources/" + notice, (ROOT / notice).read_bytes())
+        put("texture_sources/THIRD_PARTY.txt", args.notices.read_bytes())
+        emit(b"\0\0")
+        file.write(checksum.digest())
+    subprocess.run(["objcopy", "--add-section", f".bngmod={raw}",
+                    "--set-section-flags", ".bngmod=alloc,load,readonly,data,contents",
+                    "--change-section-vma", f".bngmod={base + size:#x}",
+                    args.launcher, output], check=True)
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--notices", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--tool", type=Path, required=True)
-    parser.add_argument("--runtime", type=Path, required=True)
+    parser.add_argument("--tool", type=Path)
+    parser.add_argument("--runtime", type=Path)
     args = parser.parse_args()
     output = args.output.absolute()
     manifest = output.with_suffix(output.suffix + ".json")
-    if output.exists() or manifest.exists():
+    if os.path.lexists(output) or os.path.lexists(manifest):
         parser.error("Use a new output path")
+    if args.launcher.stat().st_size > 64 * 1024**2 or b"--stage-bundled-mod" not in args.launcher.read_bytes():
+        parser.error("Expected a release launcher with bundled-mod support")
     if not args.notices.read_text(encoding="utf-8").strip():
         parser.error("Third-party notices are required")
-    args.tool = args.tool.resolve(strict=True)
-    args.runtime = args.runtime.resolve(strict=True)
+    if output.suffix.lower() == ".exe":
+        build = windows
+    elif output.suffix == ".AppImage" and args.tool and args.runtime:
+        args.tool = args.tool.resolve(strict=True)
+        args.runtime = args.runtime.resolve(strict=True)
+        build = linux
+    else:
+        parser.error("Use .exe or .AppImage with --tool and --runtime")
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         candidate = Path(work) / output.name
-        files = linux(args, Path(work), candidate)
+        files = build(args, Path(work), candidate)
         report = dict(sha256=digest(candidate), size=candidate.stat().st_size,
                       launcher=digest(args.launcher), files=files)
         # The manifest is build evidence, never an input to the application.

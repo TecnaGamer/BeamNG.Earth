@@ -222,6 +222,13 @@ pub(crate) fn stage_child(profile: &Path) -> io::Result<()> {
     let running = super::presence::running();
     // Neither the working directory nor server environment overrides choose
     // the package. Use the resolved executable that will run the child.
+    #[cfg(all(feature = "embedded-mod", windows))]
+    let assets = super::embedded::extract(&env::current_exe()?, &profile.join("temp"), || {
+        shutdown.requested()
+    })?;
+    #[cfg(all(feature = "embedded-mod", windows))]
+    let bundle = assets.path().to_owned();
+    #[cfg(not(all(feature = "embedded-mod", windows)))]
     let bundle = env::current_exe()?
         .parent()
         .ok_or_else(|| invalid("missing launcher directory"))?

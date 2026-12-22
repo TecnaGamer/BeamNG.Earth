@@ -762,7 +762,7 @@ fn manual_host_reports_an_unavailable_child_without_touching_the_mod() {
     assert!(!root.join("game/temp").exists());
 }
 
-#[cfg(feature = "bundled-mod")]
+#[cfg(all(feature = "bundled-mod", not(all(windows, feature = "embedded-mod"))))]
 fn bundled_command(root: &Path) -> Command {
     let package = root.join("app bundle");
     let exe = package.join(if cfg!(windows) {
@@ -785,7 +785,7 @@ fn bundled_command(root: &Path) -> Command {
     cmd
 }
 
-#[cfg(feature = "bundled-mod")]
+#[cfg(all(feature = "bundled-mod", not(all(windows, feature = "embedded-mod"))))]
 fn bundle(root: &Path) {
     let dir = root.join("app bundle/mod");
     for (file, data) in [
@@ -802,7 +802,7 @@ fn bundle(root: &Path) {
     }
 }
 
-#[cfg(feature = "bundled-mod")]
+#[cfg(all(feature = "bundled-mod", not(all(windows, feature = "embedded-mod"))))]
 #[test]
 fn manual_installs_only_the_executable_bundle_before_starting_the_server() {
     let scratch = fixture();
@@ -833,7 +833,7 @@ fn manual_installs_only_the_executable_bundle_before_starting_the_server() {
     stop(&mut launcher);
 }
 
-#[cfg(feature = "bundled-mod")]
+#[cfg(all(feature = "bundled-mod", not(all(windows, feature = "embedded-mod"))))]
 #[test]
 fn missing_or_invalid_sources_and_unusable_mirror_never_replace_the_mod() {
     let scratch = fixture();

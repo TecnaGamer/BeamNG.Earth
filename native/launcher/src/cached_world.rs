@@ -3,6 +3,8 @@
 mod backend;
 #[cfg(feature = "bundled-mod")]
 mod direct;
+#[cfg(all(feature = "embedded-mod", any(windows, test)))]
+mod embedded;
 mod files;
 mod layout;
 pub(super) mod manual;
