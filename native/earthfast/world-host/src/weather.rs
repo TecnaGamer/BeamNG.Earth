@@ -6,3 +6,4 @@ pub mod snow_tracker;
 pub mod present;
 pub use worker::Roads;
 pub mod wet;
+pub mod shared;

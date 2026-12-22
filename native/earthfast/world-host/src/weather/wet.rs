@@ -1,4 +1,4 @@
-//! Real wet roads without winter. One blocking worker owns the forecast
+//! Hourly roads, with or without winter. One blocking worker owns the forecast
 //! cache. Each driver still gets their own plow regime and site altitude.
 use super::{
     derive::Point,
@@ -13,6 +13,7 @@ const CACHE_MAX: usize = 64;
 // 24 past + 6 forecast hours per cell. Charge the original time array
 // length, since even invalid stamps can consume reserved vector capacity.
 const ROW_BUDGET: usize = CACHE_MAX * (24 + 6);
+const WINTER_BUDGET: usize = CACHE_MAX * (240 + 6);
 
 struct Entry {
     cell: Point,
@@ -22,10 +23,15 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub struct Wet {
+pub struct Forecasts<const WINTER: bool> {
     cache: VecDeque<Entry>,
     stamps: usize,
 }
+
+/// Separate types prevent mixing the 24-hour and 240-hour histories
+/// even if the same cell and UTC slot are requested in both modes.
+pub type Wet = Forecasts<false>;
+pub type Winter = Forecasts<true>;
 
 impl Wet {
     /// Errors carry the provider's requested retry delay in seconds.
@@ -33,12 +39,40 @@ impl Wet {
     pub fn get(
         &mut self,
         job: &Job,
+        now: impl FnMut() -> f64,
+        regime: impl FnMut(f64, f64) -> i64,
+        fetch: impl FnMut(f64, f64, i64, i64) -> Result<Value, f64>,
+    ) -> Result<State, f64> {
+        self.render(job, None, now, regime, fetch)
+    }
+}
+
+impl Winter {
+    /// A pack-free winter site. Pass the last committed bank bins for
+    /// road appearance, or None when road appearance is disabled.
+    pub fn get(
+        &mut self,
+        job: &Job,
+        banks: Option<&[i64; 5]>,
+        now: impl FnMut() -> f64,
+        regime: impl FnMut(f64, f64) -> i64,
+        fetch: impl FnMut(f64, f64, i64, i64) -> Result<Value, f64>,
+    ) -> Result<State, f64> {
+        self.render(job, banks, now, regime, fetch)
+    }
+}
+
+impl<const WINTER: bool> Forecasts<WINTER> {
+    fn render(
+        &mut self,
+        job: &Job,
+        banks: Option<&[i64; 5]>,
         mut now: impl FnMut() -> f64,
         mut regime: impl FnMut(f64, f64) -> i64,
         mut fetch: impl FnMut(f64, f64, i64, i64) -> Result<Value, f64>,
     ) -> Result<State, f64> {
         let (lat, lon) = job.pose.point;
-        let request = Request::new(lat, lon, now(), false, false);
+        let request = Request::new(lat, lon, now(), WINTER, false);
         // The slot is the worker's start hour. Read the clock a second
         // time for the current row, since a fetch can span an hour change.
         let mut render = |data: &Forcing| {
@@ -52,9 +86,9 @@ impl Wet {
                 z_cell: window.z_cell,
                 regime: regime(lat, lon),
                 src: "real",
-                winter: false,
-                look: false,
-                prev_banks: None,
+                winter: WINTER,
+                look: banks.is_some(),
+                prev_banks: banks.map(|bins| bins.as_slice()),
             };
             present::message(window.rows, i, job.previous_bin, 0, output).map_err(|_| 0.)
         };
@@ -75,8 +109,9 @@ impl Wet {
         let result = render(&data)?;
         // Keep a FIFO, not an LRU. Unusually long valid forecasts can
         // serve this driver without evicting the entire working set.
-        if stamps <= ROW_BUDGET {
-            while self.cache.len() >= CACHE_MAX || self.stamps + stamps > ROW_BUDGET {
+        let limit = if WINTER { WINTER_BUDGET } else { ROW_BUDGET };
+        if stamps <= limit {
+            while self.cache.len() >= CACHE_MAX || self.stamps + stamps > limit {
                 self.stamps -= self.cache.pop_front().unwrap().stamps;
             }
             self.cache.push_back(Entry {
@@ -157,6 +192,54 @@ mod tests {
             Some(0.)
         );
         assert_eq!(wet.cache.len(), 1);
+    }
+
+    #[test]
+    fn winter_reuses_only_the_weather_across_drivers() {
+        let mut winter = Winter::default();
+        let a = job((44.01, 6.99), 320.);
+        let b = job((44.02, 7.01), 1420.);
+        let state=winter.get(&a,Some(&[-1;5]),||1.,|_,_|2,|lat,lon,past,ahead| {
+            assert_eq!((lat,lon,past,ahead),(44.,7.,240,6));
+            Ok(json!({"hourly":{"time":[0,3600],"temperature_2m":[-10.,3.],"snowfall":[9.,0.]},"elevation":520}))
+        }).unwrap();
+        assert_eq!(state.message["winter"], true);
+        assert_eq!(state.parts.bands.len(), 8);
+        assert!(state.look.is_some());
+        let second = winter
+            .get(
+                &b,
+                None,
+                || 1.,
+                |_, _| 4,
+                |_, _, _, _| panic!("cached cell"),
+            )
+            .unwrap();
+        assert_eq!(second.message["elevM"], 1420);
+        assert_eq!(second.message["regime"], 4);
+        assert!(second.look.is_none());
+        assert_eq!(winter.stamps, 2);
+    }
+
+    #[test]
+    fn winter_retains_at_most_64_full_windows() {
+        let mut winter = Winter::default();
+        let driver = job((45., 25.), 0.);
+        let readings = json!({"hourly":{"time":vec![0;246]}});
+        for h in 0..=CACHE_MAX {
+            winter
+                .get(
+                    &driver,
+                    None,
+                    || (h * 3600) as f64,
+                    |_, _| 0,
+                    |_, _, _, _| Ok(readings.clone()),
+                )
+                .unwrap();
+        }
+        assert_eq!(winter.cache.len(), CACHE_MAX);
+        assert_eq!(winter.cache.front().unwrap().slot, 1);
+        assert_eq!(winter.stamps, WINTER_BUDGET);
     }
 
     #[test]
