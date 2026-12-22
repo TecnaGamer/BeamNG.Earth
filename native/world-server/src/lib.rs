@@ -1,0 +1,13 @@
+//! Native world server logic shared with the launcher and Python bridge.
+
+pub mod cpu_detection;
+pub mod cpu_split;
+pub mod geodesy;
+pub mod host;
+pub mod membudget;
+pub mod placement;
+pub mod rebase;
+pub mod server_flags;
+pub mod staging;
+pub mod startup;
+pub mod terrain;
