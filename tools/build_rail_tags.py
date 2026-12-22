@@ -126,14 +126,23 @@ def _second_pass(src, ids):
     return i[o], np.asarray(got_lon, np.float64)[o], np.asarray(got_lat, np.float64)[o]
 
 
-def _tiles(refs, nid, nlon, nlat, shift):
-    """The SHARD_ZOOM tiles (x, y) the node refs' places fall in, None when no place is known."""
+def _tiles(refs, nid, nlon, nlat, shift, reach_m=0.0):
+    """The SHARD_ZOOM tiles (x, y) the node refs' places fall in, None when no place is known. reach_m: and those
+    within that many metres of them, north / south and east / west."""
     j = np.searchsorted(nid, refs)
     ok = (j < len(nid)) & (nid[np.minimum(j, len(nid) - 1)] == refs)
     if not ok.any():
         return None
     j = j[ok]
-    x, y = cell_xy(nlat[j], nlon[j])
+    lat, lon = nlat[j], nlon[j]
+    if reach_m > 0.0:
+        k = np.array([-1.0, 0.0, 1.0])
+        dlat = reach_m / 110_540.0
+        dlon = reach_m / (111_320.0 * np.maximum(np.cos(np.radians(lat)), 0.05))
+        lon = ((lon[:, None] + dlon[:, None] * k)[:, :, None] + np.zeros(3) + 180.0) % 360.0 - 180.0
+        lat = np.clip((lat[:, None] + dlat * k)[:, None, :] + np.zeros((3, 1)), -85.0, 85.0)
+        lat, lon = lat.ravel(), lon.ravel()
+    x, y = cell_xy(lat, lon)
     return set(zip((x >> shift).tolist(), (y >> shift).tolist()))
 
 
@@ -154,21 +163,22 @@ def _xsec_table(rows):
             "set": [at[r] for r in vals]}
 
 
-def write(out, ways, nodes, nid, nlon, nlat, rules=None, xsec=None):
+def write(out, ways, nodes, nid, nlon, nlat, rules=None, xsec=None, reach=None):
     """The shards: <out>/<x>/<y>.json.gz per SHARD_ZOOM tile with rails, {"ways": {id: tags}, "nodes": [[id, lon,
     lat, tags]]} (a way in every shard its cells are in), and <out>/manifest.json. rules (the lane shards' road rules,
     tools/build_lane_tags.py: [(way id, {key: value}, node refs)], placed as the ways are) add "rules": {key: {value:
     [way ids, sorted, delta-coded: the first, then each minus the one before]}} to the shards that have any; None (the
     rail shards): no "rules" anywhere. xsec (the lane shards' street tags, build_lane_tags.py --xsec: [(way id, {key:
     value}, node refs)], placed as the ways are) adds "xsec" (_xsec_table) to the shards that have any; None: none
-    anywhere."""
+    anywhere. reach (build_lane_tags.reach): tags -> how far (m) from its nodes a way of ways is still written; None:
+    only where they are."""
     import gzip
     import json
     shards = {}
     shift = ZOOM - SHARD_ZOOM
     missing = 0
     for oid, tags, refs in ways:
-        at = _tiles(refs, nid, nlon, nlat, shift)
+        at = _tiles(refs, nid, nlon, nlat, shift, 0.0 if reach is None else reach(tags))
         if at is None:
             missing += 1
             continue

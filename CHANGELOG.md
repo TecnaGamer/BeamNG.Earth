@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- After the next rebuild of the lane data, motorways and trunk roads mapped only with a plain lane count should get that count along their whole length, instead of a guess taken from a junction or a default (GitHub #1252, #1523, by IliasR). Nothing changes in the game until that data is published.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
