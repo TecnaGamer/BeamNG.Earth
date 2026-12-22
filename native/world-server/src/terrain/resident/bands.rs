@@ -25,18 +25,42 @@ impl Tiles<'_> {
         q: f64,
         lanes: usize,
         cancel: impl Fn() -> bool + Sync,
-        mut point: impl FnMut(f64, f64, f64, f64),
+        point: impl FnMut(f64, f64, f64, f64),
         mut row: impl FnMut(&[f64]),
     ) -> Result<Block, Error> {
+        let (grid, (x, y)) = block_lattice(center, square, size, q)?;
+        let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
+        let mut values = Compact::new(size * size);
+        self.cover_rows(frame, &axis(x)?, &axis(y)?, lanes, cancel, point, |zs| {
+            row(zs);
+            values.extend(zs);
+        })?;
+        values.finish(size, q)
+    }
+
+    // Share projection with provisional roads. A graded block keeps exact
+    // heights until after flattening and must not also build Compact codes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cover_rows(
+        &self,
+        frame: &Frame,
+        xs: &[f64],
+        ys: &[f64],
+        lanes: usize,
+        cancel: impl Fn() -> bool + Sync,
+        mut point: impl FnMut(f64, f64, f64, f64),
+        mut row: impl FnMut(&[f64]),
+    ) -> Result<(), Error> {
+        let size = xs.len();
         if lanes <= 1 || size < 256 {
             let mut warp = Warp::default();
-            return self.block_rows(
+            let mut first = None;
+            return self.project_rows(
                 frame,
-                center,
-                square,
-                size,
-                q,
-                cancel,
+                xs,
+                ys,
+                &cancel,
+                |x| *first.get_or_insert(x),
                 |lat, lon| {
                     let (a, b) = warp.sample(lat, lon);
                     point(lat, lon, a, b);
@@ -45,9 +69,6 @@ impl Tiles<'_> {
             );
         }
         let lanes = lanes.min(3);
-        let (grid, (x, y)) = block_lattice(center, square, size, q)?;
-        let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
-        let (xs, ys) = (axis(x)?, axis(y)?);
         let first = column(
             frame.coordinates(xs[0], ys[0]).1,
             (self.count * SIDE as i64) as f64,
@@ -58,14 +79,13 @@ impl Tiles<'_> {
                 heights: Vec::with_capacity(size * ROWS),
             })
             .collect();
-        let mut values = Compact::new(size * size);
         let project = |out: &mut Band, lines: &[f64]| {
             let mut warp = Warp::default();
             out.points.clear();
             out.heights.clear();
             self.project_rows(
                 frame,
-                &xs,
+                xs,
                 lines,
                 &cancel,
                 |_| first,
@@ -89,7 +109,6 @@ impl Tiles<'_> {
                     point(lat, lon, a, b);
                 }
                 row(zs);
-                values.extend(zs);
             }
             Ok(())
         };
@@ -155,8 +174,7 @@ impl Tiles<'_> {
                 }
             }
             outcome
-        })?;
-        values.finish(size, q)
+        })
     }
 }
 

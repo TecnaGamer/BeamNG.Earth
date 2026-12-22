@@ -3,11 +3,16 @@
 #[path = "../../../../earthfast/src/mapcells/grid.rs"]
 mod grid;
 
-use super::flow::{Correction, Segment};
-use std::collections::HashMap;
+use super::{
+    flow::{Correction, Segment},
+    Bounds,
+};
+use crate::geodesy::Frame;
+use std::collections::{BTreeSet, HashMap};
 
 const ZOOM: u32 = 14;
 const SIDE: i32 = 1 << ZOOM;
+const MAX_CELLS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Cell {
@@ -58,6 +63,96 @@ impl Cell {
             })
         })
     }
+}
+
+/// Cells under an unpadded provisional grid. Pass the raw latitude and
+/// longitude extrema already accumulated while sampling the terrain.
+/// As in mapcells.cells_for_points, only an oversized bounding box needs
+/// another projection pass (typically a block crossing the dateline).
+pub fn footprint(
+    block: Bounds,
+    frame: &Frame,
+    xs: &[f64],
+    ys: &[f64],
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<Cell>, &'static str> {
+    if cancel() {
+        return Err("cancelled");
+    }
+    if xs.is_empty() || ys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Bounds {
+        west,
+        east,
+        south,
+        north,
+    } = block;
+    if ![west, east, south, north].into_iter().all(f64::is_finite) {
+        return Err("non-finite road footprint");
+    }
+    let (south, north) = (south.min(north), south.max(north));
+    if south > grid::MAX_LAT || north < -grid::MAX_LAT {
+        return Ok(Vec::new());
+    }
+
+    // Use the fractional grid directly. The east and south edges are
+    // exclusive, except that a point-sized box has at least one cell.
+    let n = f64::from(SIDE);
+    let (x0, y0) = grid::tile_xy(north, west, n);
+    let (mut x1, y1) = grid::tile_xy(south, east, n);
+    if x1 < x0 {
+        x1 += n;
+    }
+    let first = x0.floor().rem_euclid(n) as i32;
+    let columns = (x1.ceil() - x0.floor()).clamp(1., n) as i32;
+    let top = y0.floor().clamp(0., n - 1.) as i32;
+    let bottom = (y1.ceil() - 1.).clamp(f64::from(top), n - 1.) as i32;
+    let count = (columns * (bottom - top + 1)) as usize;
+    if count <= MAX_CELLS {
+        let mut cells = Vec::with_capacity(count);
+        for y in top..=bottom {
+            for x in first..first + columns {
+                cells.push(Cell {
+                    x: (x % SIDE) as u16,
+                    y: y as u16,
+                });
+            }
+        }
+        return Ok(cells);
+    }
+
+    // cells_near_points uses floor on both axes, without the near-edge
+    // correction in Cell::at. Keep only distinct (row, column) pairs.
+    let mut seen = BTreeSet::new();
+    let mut last = None;
+    for &y in ys {
+        if cancel() {
+            return Err("cancelled");
+        }
+        for &x in xs {
+            let (lat, lon) = frame.coordinates(x, y);
+            if !lat.is_finite() || !lon.is_finite() {
+                return Err("non-finite road footprint");
+            }
+            if lat.abs() > grid::MAX_LAT {
+                continue;
+            }
+            let (col, row) = grid::tile_xy(lat, lon, n);
+            let key = (
+                row.floor().clamp(0., n - 1.) as u16,
+                (col.floor() as i32).rem_euclid(SIDE) as u16,
+            );
+            if last != Some(key) {
+                seen.insert(key);
+                if seen.len() > MAX_CELLS {
+                    return Err("road footprint exceeds 4096 cells");
+                }
+                last = Some(key);
+            }
+        }
+    }
+    Ok(seen.into_iter().map(|(y, x)| Cell { x, y }).collect())
 }
 
 /// Look up each requested cell once, in order of its first counted road.
@@ -123,6 +218,114 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footprint_uses_fractional_edges_and_excludes_east_and_south() {
+        let frame = Frame::new(0., 0., 0.);
+        let cells = |block| {
+            footprint(block, &frame, &[0.], &[0.], || false)
+                .unwrap()
+                .into_iter()
+                .map(Cell::xy)
+                .collect::<Vec<_>>()
+        };
+        let block = Bounds {
+            west: -0.03,
+            east: 0.,
+            south: 0.,
+            north: 0.03,
+        };
+        assert_eq!(
+            cells(block),
+            [[8190, 8190], [8191, 8190], [8190, 8191], [8191, 8191]]
+        );
+        // At this north edge the forward projection rounds just below
+        // row 6008. The dev bbox rule differs from cell_of's correction.
+        let edge = 43.197167282501276;
+        assert_eq!(Cell::at([0., edge]).unwrap().xy(), [8192, 6008]);
+        assert_eq!(
+            cells(Bounds {
+                west: 0.,
+                east: 0.,
+                north: edge,
+                south: edge
+            }),
+            [[8192, 6007]]
+        );
+        assert!(cells(Bounds {
+            north: 88.,
+            south: 86.,
+            ..block
+        })
+        .is_empty());
+        assert_eq!(
+            cells(Bounds {
+                west: 179.99,
+                east: -179.99,
+                north: 0.,
+                south: 0.
+            }),
+            [[16383, 8192], [0, 8192]]
+        );
+    }
+
+    #[test]
+    fn seam_uses_only_sampled_cells_in_row_major_order() {
+        let frame = Frame::new(84.9, 179.9999, 0.);
+        let block = Bounds {
+            west: -179.96990040962086,
+            east: 179.96970040962088,
+            south: 84.89731317001369,
+            north: 84.90268541881606,
+        };
+        let xs = [-300., 300., -300.];
+        let ys = [-300., 300.];
+        let cells = footprint(block, &frame, &xs, &ys, || false).unwrap();
+        assert_eq!(
+            cells.into_iter().map(Cell::xy).collect::<Vec<_>>(),
+            [[1, 77], [16382, 77], [1, 79], [16382, 79]]
+        );
+        let polls = std::cell::Cell::new(0);
+        assert_eq!(
+            footprint(block, &frame, &xs, &ys, || {
+                polls.set(polls.get() + 1);
+                polls.get() == 3
+            }),
+            Err("cancelled")
+        );
+    }
+
+    #[test]
+    fn footprint_bounds_both_paths() {
+        let frame = Frame::new(0., 0., 0.);
+        let block = Bounds {
+            west: 0.,
+            east: 90.,
+            north: 0.,
+            south: 0.,
+        };
+        assert_eq!(
+            footprint(block, &frame, &[0.], &[0.], || false)
+                .unwrap()
+                .len(),
+            MAX_CELLS
+        );
+        // Sample once in the middle of each of 4097 consecutive columns.
+        let step = std::f64::consts::TAU / f64::from(SIDE);
+        let xs: Vec<_> = (-2048..=2048)
+            .map(|i| 6378137. * libm::tan((f64::from(i) + 0.5) * step))
+            .collect();
+        let wide = Bounds {
+            west: -45.,
+            east: 45.02,
+            ..block
+        };
+        assert!(footprint(wide, &frame, &xs, &[0.], || false).is_err());
+        assert!(footprint(wide, &frame, &[], &[0.], || false)
+            .unwrap()
+            .is_empty());
+    }
+
     #[test]
     fn poles_dateline_and_exact_boundaries() {
         let equator = Cell::at([0., 0.]).unwrap();

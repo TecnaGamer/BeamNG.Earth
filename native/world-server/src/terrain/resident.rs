@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 mod bands;
 mod peak;
 mod preview;
+pub use preview::RoadGrid;
 pub use peak::CellPeak;
 mod window;
 pub use window::Window;

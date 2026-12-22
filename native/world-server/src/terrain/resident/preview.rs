@@ -5,6 +5,17 @@ use crate::terrain::roads::{preview::Preview, Bounds};
 
 type Adjustments = (usize, f64, usize);
 
+/// Exact south-first DEM heights for one provisional block. No borrow of
+/// the tile provider survives projection. Its decoded tiles can be released
+/// before the road reader and smoothing scratch need memory.
+pub struct RoadGrid {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    heights: Vec<f64>,
+    area: Bounds,
+    q: f64,
+}
+
 impl Tiles<'_> {
     /// Return the block and the number of adjusted samples, maximum change
     /// in metres and joined ends. Like block(), rows start in the south.
@@ -24,43 +35,122 @@ impl Tiles<'_> {
                 .block(frame, center, square, size, q, cancel)
                 .map(|block| (block, (0, 0., 0)));
         }
-        let (grid, (x, y)) = block_lattice(center, square, size, q)?;
+        let mut grid = self.road_grid(frame, center, square, size, q, &cancel)?;
+        let changes = preview
+            .flatten(frame, grid.area, &mut grid.heights, &grid.xs, &grid.ys)
+            .map_err(|_| Error::InvalidGrid)?;
+        let block = grid.finish(cancel, |_| {})?;
+        Ok((block, changes))
+    }
+
+    pub fn road_grid(
+        &self,
+        frame: &Frame,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        q: f64,
+        cancel: impl Fn() -> bool,
+    ) -> Result<RoadGrid, Error> {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
-        let (xs, ys) = (axis(x)?, axis(y)?);
-        let mut heights = Vec::with_capacity(size * size);
+        let mut grid = RoadGrid::new(center, square, size, q)?;
         let mut first = None;
-        let mut area = Bounds {
-            west: f64::INFINITY,
-            east: f64::NEG_INFINITY,
-            south: f64::INFINITY,
-            north: f64::NEG_INFINITY,
-        };
         self.project_rows(
             frame,
-            &xs,
-            &ys,
+            &grid.xs,
+            &grid.ys,
             &cancel,
             |x| *first.get_or_insert(x),
-            |lat, lon| {
-                // The road filter uses raw extrema even for a block
-                // straddling the dateline. Only DEM pixels are unwrapped.
-                area.west = area.west.min(lon);
-                area.east = area.east.max(lon);
-                area.south = area.south.min(lat);
-                area.north = area.north.max(lat);
-            },
-            |row| heights.extend_from_slice(row),
+            |lat, lon| include(&mut grid.area, lat, lon),
+            |row| grid.heights.extend_from_slice(row),
         )?;
+        Ok(grid)
+    }
+
+    /// Observe WorldCover on the original coordinates. Slope observers
+    /// run later in finish, after any roads have adjusted the heights.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cover_road_grid(
+        &self,
+        frame: &Frame,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        q: f64,
+        lanes: usize,
+        cancel: impl Fn() -> bool + Sync,
+        mut point: impl FnMut(f64, f64, f64, f64),
+    ) -> Result<RoadGrid, Error> {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        let changes = preview
-            .flatten(frame, area, &mut heights, &xs, &ys)
-            .map_err(|_| Error::InvalidGrid)?;
+        let mut grid = RoadGrid::new(center, square, size, q)?;
+        self.cover_rows(
+            frame,
+            &grid.xs,
+            &grid.ys,
+            lanes,
+            cancel,
+            |lat, lon, a, b| {
+                include(&mut grid.area, lat, lon);
+                point(lat, lon, a, b);
+            },
+            |row| grid.heights.extend_from_slice(row),
+        )?;
+        Ok(grid)
+    }
+}
 
+fn include(area: &mut Bounds, lat: f64, lon: f64) {
+    // Only DEM pixels are unwrapped. The dev road filter uses raw extrema.
+    area.west = area.west.min(lon);
+    area.east = area.east.max(lon);
+    area.south = area.south.min(lat);
+    area.north = area.north.max(lat);
+}
+
+impl RoadGrid {
+    fn new(center: (f64, f64), square: f64, size: usize, q: f64) -> Result<Self, Error> {
+        let (grid, (x, y)) = block_lattice(center, square, size, q)?;
+        let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
+        Ok(Self {
+            xs: axis(x)?,
+            ys: axis(y)?,
+            heights: Vec::with_capacity(size * size),
+            q,
+            area: Bounds {
+                west: f64::INFINITY,
+                east: f64::NEG_INFINITY,
+                south: f64::INFINITY,
+                north: f64::NEG_INFINITY,
+            },
+        })
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        self.area
+    }
+    pub fn axes(&self) -> (&[f64], &[f64]) {
+        (&self.xs, &self.ys)
+    }
+
+    pub fn flatten(
+        &mut self,
+        roads: &[crate::terrain::roads::flatten::Road],
+        policy: &crate::terrain::roads::policy::Policy,
+    ) -> Result<Adjustments, &'static str> {
+        crate::terrain::roads::flatten_grid(&mut self.heights, &self.xs, &self.ys, roads, policy)
+    }
+
+    pub fn finish(
+        self,
+        cancel: impl Fn() -> bool,
+        mut observe: impl FnMut(&[f64]),
+    ) -> Result<Block, Error> {
+        let size = self.xs.len();
+        let Self { heights, q, .. } = self;
         // Grading can move the minimum across an 8 m base boundary or
         // change the quantum. Select both from the adjusted heights.
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -68,6 +158,7 @@ impl Tiles<'_> {
             if cancel() {
                 return Err(Error::Cancelled);
             }
+            observe(row);
             for &z in row {
                 if !z.is_finite() {
                     return Err(Error::NonFinite);
@@ -96,7 +187,7 @@ impl Tiles<'_> {
             samples: samples.into(),
             chunks: Vec::new(),
         };
-        Ok((block, changes))
+        Ok(block)
     }
 }
 
@@ -180,6 +271,20 @@ mod tests {
             .preview_block(&frame, center, 1., 32, q, &preview, || false)
             .unwrap();
         assert_eq!(changes, expected);
+        // Deferred road loading sees all unquantized heights and observers
+        // see the result of grading, in the same order as the file rows.
+        let mut grid = tiles
+            .road_grid(&frame, center, 1., 32, q, || false)
+            .unwrap();
+        assert_eq!(grid.axes(), (xs.as_slice(), ys.as_slice()));
+        let roads = preview.corridors(&frame, grid.bounds());
+        assert_eq!(grid.flatten(&roads, &Default::default()).unwrap(), expected);
+        let mut observed = Vec::new();
+        let graded = grid
+            .finish(|| false, |row| observed.extend_from_slice(row))
+            .unwrap();
+        assert_eq!(observed, heights);
+        assert_eq!(graded.samples(), block.samples());
         assert_ne!(raw.samples(), block.samples());
         let lo = heights.iter().copied().reduce(f64::min).unwrap();
         let hi = heights.iter().copied().reduce(f64::max).unwrap();
@@ -204,5 +309,74 @@ mod tests {
                 .preview_block(&frame, center, 1., 32, q, &preview, || false),
             Err(Error::Missing { .. })
         ));
+    }
+
+    #[test]
+    fn unpainted_and_warped_road_grids_match_after_provider_release() {
+        let frame = Frame::new(1.0, 180., 0.);
+        let pixels: Vec<f32> = (0..SIDE * SIDE).map(|i| ((i * 197) % 519) as f32).collect();
+        let mut tiles = Tiles::new(10).unwrap();
+        for x in [1023, 0] {
+            for y in 508..=510 {
+                tiles.insert(x, y, &pixels).unwrap();
+            }
+        }
+        let mut points = Vec::new();
+        let mut before = Vec::new();
+        let reference = tiles
+            .cover_block(
+                &frame,
+                (0., 0.),
+                1.,
+                256,
+                LADDER[0],
+                1,
+                || false,
+                |a, b, c, d| points.push([a, b, c, d].map(f64::to_bits)),
+                |r| before.extend(r.iter().map(|h| h.to_bits())),
+            )
+            .unwrap();
+        for lanes in [1, 2, 3] {
+            let mut seen = 0;
+            let grid = tiles
+                .cover_road_grid(
+                    &frame,
+                    (0., 0.),
+                    1.,
+                    256,
+                    LADDER[0],
+                    lanes,
+                    || false,
+                    |a, b, c, d| {
+                        assert_eq!([a, b, c, d].map(f64::to_bits), points[seen]);
+                        seen += 1;
+                    },
+                )
+                .unwrap();
+            assert_eq!(seen, points.len());
+            assert!(grid.bounds().west < -179. && grid.bounds().east > 179.);
+            let mut after = Vec::new();
+            let actual = grid
+                .finish(|| false, |r| after.extend(r.iter().map(|h| h.to_bits())))
+                .unwrap();
+            assert_eq!(before, after);
+            assert_eq!(actual.samples(), reference.samples());
+        }
+        let delayed = tiles
+            .road_grid(&frame, (0., 0.), 1., 256, LADDER[0], || false)
+            .unwrap();
+        let cancelled = tiles
+            .road_grid(&frame, (0., 0.), 1., 256, LADDER[0], || false)
+            .unwrap();
+        drop(tiles);
+        drop(pixels);
+        assert!(matches!(
+            cancelled.finish(|| true, |_| panic!()),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(
+            delayed.finish(|| false, |_| {}).unwrap().samples(),
+            reference.samples()
+        );
     }
 }
