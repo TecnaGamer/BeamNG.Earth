@@ -19,10 +19,11 @@ import dnp
 # double_centre_urban: a town's two-way road gets a double solid centre line (the US practice on arterials) instead of
 # a broken one; double_gap: the space between the two lines of a double line; edge_pattern: a broken edge line (dash,
 # gap) off the main roads; warning: the broken line in place of a double solid one on a narrow road; w_urban: a line's
-# width in town (else w).
+# width in town (else w); solid_centre: the material of a solid centre line where it is not the broken one's (New
+# Zealand's yellow no-passing lines; a double one then two lines).
 Style = namedtuple("Style", "centre w w_motorway edge edge_motorway centre_rural centre_urban lane_rural lane_urban "
                             "lane_motorway left_edge double_centre_urban double_gap min_centre_m edge_classes ladder "
-                            "edge_pattern warning w_urban", defaults=(None, False, None, None, None))
+                            "edge_pattern warning w_urban solid_centre", defaults=(None, False, None, None, None, None))
 
 _US = Style(centre="line_yellow", w=0.12, w_motorway=0.15, edge=0.12, edge_motorway=0.15,
             centre_rural=(3.05, 9.14), centre_urban=(3.05, 9.14), lane_rural=(3.05, 9.14), lane_urban=(3.05, 9.14),
@@ -91,8 +92,11 @@ _YELLOW = _WHITE._replace(centre="line_yellow")
 # sides of a median barrier: E6 at Vist, Mapillary 871850046696980; the user's report, 2026-11-17)
 _NO = _YELLOW._replace(left_edge="line_yellow")
 
+# New Zealand: Australia's, with a solid centre line where nobody (or one direction) may pass painted yellow, the
+# broken ones white
+_NZ = _AU._replace(solid_centre="line_yellow")
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
-          "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _FR, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _AU,
+          "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _FR, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _NZ,
           "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL}
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
 # Thailand (research table 4.4)

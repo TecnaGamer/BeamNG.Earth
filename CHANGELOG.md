@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- New Zealand: scrub land has the bush floor (green, with undergrowth), more houses keep their own shape, and forests the map calls needle-leaved are pine plantations (not yet checked in game).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

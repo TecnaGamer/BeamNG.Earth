@@ -397,6 +397,14 @@ class NewZealandStyleTest(unittest.TestCase):
         return np.array([(0, 0), (14, 0), (14, 10), (b, 10), (b, 8), (11, 8), (11, 3), (3, 3), (3, 8), (a, 8), (a, 10),
                          (0, 10)], np.float64)
 
+    def test_more_houses_keep_their_own_shape(self):
+        """A house with a small wing missing from its box's corner is drawn on its outline in New Zealand."""
+        notched = np.array([(0, 0), (12, 0), (12, 6), (9, 6), (9, 9), (0, 9)], np.float64)       # 92 % of its box
+        for where, outline in ((self.WELLINGTON, True), ((-33.87, 151.21), False)):
+            specs = [bld.plan(notched, {"class": "house", "seed_id": f"n{k}", "roof_shape": "gabled"}, 0, *where)
+                     for k in range(20)]
+            self.assertEqual({bool(s.hf) for s in specs}, {outline}, where)
+
     def test_eave_clear(self):
         ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
         for ring in (rect(0, 0, 8, 12), ell, self.u_house(3.0), self.u_house(1.9), self.court_house(3.0)):
