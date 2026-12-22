@@ -131,6 +131,7 @@ class HomeLanesTest(unittest.TestCase):
             g.rules["oneway"] = rules([(0, 1.0)], "float")
             g.attrs["osm_lanes"] = np.array([n])
         md.layers[EAST] = hooked(east, md, EAST)
+        self.md = md
         return hooked(f, md), east
 
     def test_a_copy_takes_its_home_cells_count(self):
@@ -139,6 +140,21 @@ class HomeLanesTest(unittest.TestCase):
                 f, east = self.pair(cls, here, 3.0)
                 got, home = roads.road_specs(f)[0], roads.road_specs(east)[0]
                 self.assertEqual((got.lanes, got.width), (3, home.width))
+
+    def test_the_home_copy_takes_the_count_of_a_cell_the_road_runs_into(self):
+        # (its OSM way lies in the next cell alone: a two-lane ramp's bridge was one lane wide, GitHub #1744)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            f, east = self.pair("motorway", 2.0, np.nan)
+            self.md.layers[KEY] = f
+            here, home = roads.road_specs(f)[0], roads.road_specs(east)[0]
+            self.assertEqual((home.lanes, home.width), (2, here.width))
+
+    def test_a_road_in_one_cell_reads_no_other(self):
+        md = Md()
+        f = hooked(features([[(0, 0), (50, 0)]], ["motorway"]), md)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            roads._home_lanes(f, ["motorway"], np.array([np.nan]))
+        self.assertEqual(md.asked, [])
 
     def test_others_keep_their_own(self):
         nan = np.nan        # (no count at home: the one here stays; off, and a small road: as before)

@@ -388,25 +388,7 @@ def home_copy(feats, i):
     home = _home_cells(feats)[i]        # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
     if home == me[0]:
         return None
-    import mapdata
-    import revisit
-    try:
-        near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, {home})
-                if f is not None and f.__dict__.get("_bnge_cell")}
-    except Exception as e:              # (this cell's own; not kept: made again with them, as _gradesep_many)
-        log.debug("home copy: neighbours: %s: %s", type(e).__name__, e)
-        revisit.fault()
-        return None
-    other = near.get(home)
-    if other is None:
-        return None
-    if "_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other):
-        revisit.fault(here=True)        # (a stand-in or stale home copy, held: its first taker had the fault)
-    pos = other.__dict__.get("_id_pos")
-    if pos is None:
-        pos = other.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(other.ids.tolist())}
-    j = pos.get(feats.ids[i])
-    return None if j is None else (other, j)
+    return _copy_in(feats, i, home)
 
 
 HOME_MAP_ON = os.environ.get("BNE_HOME_RANGES_MAP", "on") != "off"
@@ -4417,28 +4399,59 @@ def _osm_values(feats, name, lo, hi):
 HOME_LANE_CLASSES = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary"))
 
 
+def _copy_in(feats, i, cell):
+    """(feats', j) of feature i's copy in cell (its name, one of the eight round feats' cell), None where not at hand
+    (home_copy's rule for a stand-in or a failed read)."""
+    import mapdata
+    import revisit
+    try:
+        near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(feats.__dict__["_bnge_neighbours"], {cell})
+                if f is not None and f.__dict__.get("_bnge_cell")}
+    except Exception as e:
+        log.debug("copy in %s: %s: %s", cell, type(e).__name__, e)
+        revisit.fault()
+        return None
+    other = near.get(cell)
+    if other is None:
+        return None
+    if "_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other):
+        revisit.fault(here=True)
+    pos = other.__dict__.get("_id_pos")
+    if pos is None:
+        pos = other.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(other.ids.tolist())}
+    j = pos.get(feats.ids[i])
+    return None if j is None else (other, j)
+
+
 def _home_lanes(feats, classes, own):
-    """own (OpenStreetMap's lane count per feature, NaN none) with the home cell's (home_copy) for a road of
-    HOME_LANE_CLASSES that has none here (Revamped roads only: lanegraph.MODE surface). A cell joins the tags of the ways
-    in it, so one copy of a road had its count and the next cell's had none (24 places, 2026-12-22: 51 of 769 copies
-    away from home). A count of its own stays: either may be a same-named way's (earthfast osmjoin), the layer does not
-    tell which. A home copy without a count takes nothing from the others."""
+    """own (OpenStreetMap's lane count per feature, NaN none) with, for a road of HOME_LANE_CLASSES that has none here,
+    its home cell's (home_copy's), else the first of the other cells its points lie in, by name (Revamped roads only:
+    lanegraph.MODE surface). A cell joins the tags of the ways in it, so one copy of a road had its count and the next
+    cell's had none (24 places, 2026-12-22: 51 of 769 copies away from home, and 30 of 761 roads whose OSM way lies
+    outside their home cell: a two-lane ramp bridge at Cincinnati, GitHub #1744, one lane wide). A count of its own
+    stays: either may be a same-named way's (earthfast osmjoin), the layer does not tell which."""
     import lanegraph
     me = feats.__dict__.get("_bnge_cell")
     if lanegraph.MODE != "surface" or me is None or feats.__dict__.get("_bnge_neighbours") is None:
         return own
+    import mapcells
     homes, out, counts = _home_cells(feats), np.array(own, np.float64), {}
+    po, ro, co = feats.part_off, feats.ring_off, feats.coord_off
     for i, c in enumerate(classes):
-        if np.isfinite(out[i]) or homes[i] == me[0] or c not in HOME_LANE_CLASSES:
+        if np.isfinite(out[i]) or c not in HOME_LANE_CLASSES:
             continue
-        home = home_copy(feats, i)
-        if home is not None:
-            other, j = home
+        ll = np.asarray(feats.lonlat[co[ro[po[i]]]:co[ro[po[i + 1]]]], np.float64)
+        cells = {str(k) for k in mapcells.cells_of(ll[:, 1], ll[:, 0])}
+        for cell in [homes[i]] + sorted(cells - {homes[i]}):
+            got = _copy_in(feats, i, cell) if cell != me[0] else None
+            if got is None:
+                continue
+            other, j = got
             if id(other) not in counts:
                 counts[id(other)] = _osm_values(other, "lanes", *OSM_LANES)
-            v = counts[id(other)][j]
-            if np.isfinite(v):
-                out[i] = v
+            if np.isfinite(counts[id(other)][j]):
+                out[i] = counts[id(other)][j]
+                break
     return out
 
 
