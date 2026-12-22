@@ -31,6 +31,7 @@ mod island_kerb;
 mod deckreach;
 mod demsample;
 mod demtiles;
+mod groundquery;
 mod follow;
 mod terrainready;
 mod provisional;
@@ -65,6 +66,7 @@ mod cdaez;
 mod texdds;
 mod clearance;
 mod f32z;
+mod demmirror;
 mod blockstore;
 mod packz;
 mod gpu;
@@ -137,7 +139,10 @@ mod colormatch;
 mod finished_tile;
 mod farglobal;
 mod farlocal;
+mod anchorzoom;
 mod farpvs;
+mod rebasebind;
+mod rebase;
 mod farsel;
 mod dirtsteps;
 mod drivefeat;
@@ -157,6 +162,8 @@ mod membudget;
 mod mdhtml;
 mod reportpack;
 mod farrestore;
+mod retirement;
+mod pruning;
 mod roadlanes;
 mod propassembly;
 mod waytags;
@@ -167,7 +174,9 @@ mod underdeck;
 mod deckground;
 mod railseam;
 mod stageshare;
+mod planio;
 mod terrainpacks;
+mod terrainplan;
 mod classgrid;
 mod frontage;
 mod furnstations;
@@ -222,9 +231,17 @@ mod genground;
 mod ggshapes;
 mod ggshade;
 mod layerfold;
+mod terrainoverlays;
 mod terrainblock;
+mod terraininputs;
+mod terrainsurface;
+mod relief;
+mod terrainio;
 mod blockgrid;
+mod chunkcache;
+mod terrainpatch;
 mod blockphoto;
+mod terrainfresh;
 mod farstandin;
 mod landcover;
 mod roadsurf;
@@ -240,6 +257,7 @@ mod quality;
 mod aerialcov;
 mod decisions;
 mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
+mod revisitsrc;
 mod decslice_core;
 mod lidarz;
 mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
@@ -1261,62 +1279,7 @@ fn inside_view(p: &numpy::ndarray::ArrayView2<f64>, x: f64, y: f64) -> bool {
     c
 }
 
-/// geodesy.EnuFrame.geodetic_to_enu's maths for one point (lat, lon degrees, h m): WGS84 to ECEF, then into the frame
-/// (origin (3,) ECEF, rot (3, 3) rows E, N, U). The one copy every entry below uses (their numbers the same).
-#[inline]
-fn g2e_one(lat: f64, lon: f64, hv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
-    const A: f64 = 6378137.0;
-    const F: f64 = 1.0 / 298.257223563;
-    const E2: f64 = F * (2.0 - F);
-    let (phi, lam) = (lat.to_radians(), lon.to_radians());
-    let (sl, cl) = (phi.dsin(), phi.dcos());
-    let nr = A / (1.0 - E2 * sl * sl).sqrt();
-    let rr = (nr + hv) * cl;
-    let x = rr * lam.dcos() - o[0];
-    let y = rr * lam.dsin() - o[1];
-    let z = (nr * (1.0 - E2) + hv) * sl - o[2];
-    (r[0][0] * x + r[0][1] * y + r[0][2] * z, r[1][0] * x + r[1][1] * y + r[1][2] * z,
-     r[2][0] * x + r[2][1] * y + r[2][2] * z)
-}
-
-/// geodesy.EnuFrame.enu_to_geodetic's maths for one point: ENU (e, n, u) -> ECEF through the frame -> (lat, lon, h)
-/// by Heikkinen's closed form (the polar axis included).
-#[inline]
-fn e2g_one(ev: f64, nv: f64, uv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
-    const A: f64 = 6378137.0;
-    const F: f64 = 1.0 / 298.257223563;
-    const B: f64 = A * (1.0 - F);
-    const E2: f64 = F * (2.0 - F);
-    const EP2: f64 = E2 / (1.0 - E2);
-    let x = o[0] + r[0][0] * ev + r[1][0] * nv + r[2][0] * uv;
-    let y = o[1] + r[0][1] * ev + r[1][1] * nv + r[2][1] * uv;
-    let z = o[2] + r[0][2] * ev + r[1][2] * nv + r[2][2] * uv;
-    let p2 = x * x + y * y;
-    let p = p2.sqrt();
-    let z2 = z * z;
-    let (la, h);
-    if p < 1e-6 {
-        la = if z >= 0.0 { 90.0 } else { -90.0 };
-        h = z.abs() - B;
-    } else {
-        let f_ = 54.0 * B * B * z2;
-        let g = p2 + (1.0 - E2) * z2 - E2 * (A * A - B * B);
-        let c = E2 * E2 * f_ * p2 / (g * g * g);
-        let s = (1.0 + c + (c * c + 2.0 * c).sqrt()).dcbrt();
-        let k = s + 1.0 + 1.0 / s;
-        let pp = f_ / (3.0 * k * k * g * g);
-        let q = (1.0 + 2.0 * E2 * E2 * pp).sqrt();
-        let r0 = -pp * E2 * p / (1.0 + q)
-            + (0.5 * A * A * (1.0 + 1.0 / q) - pp * (1.0 - E2) * z2 / (q * (1.0 + q)) - 0.5 * pp * p2).max(0.0).sqrt();
-        let t = (p - E2 * r0) * (p - E2 * r0);
-        let uu = (t + z2).sqrt();
-        let vv = (t + (1.0 - E2) * z2).sqrt();
-        let z0 = B * B * z / (A * vv);
-        h = uu * (1.0 - B * B / (A * vv));
-        la = (z + EP2 * z0).datan2(p).to_degrees();
-    }
-    (la, y.datan2(x).to_degrees(), h)
-}
+use earth_world::geodesy::{e2g_one, g2e_one};
 
 fn frame_of(origin: &PyReadonlyArray1<'_, f64>, rot: &PyReadonlyArray2<'_, f64>) -> PyResult<([f64; 3], [[f64; 3]; 3])> {
     let (o, r) = (origin.as_array(), rot.as_array());
@@ -3756,72 +3719,7 @@ fn bilinear_grid<'py>(
     Ok(out.into_pyarray(py))
 }
 
-/// Python's math.dhypot(x, y), exactly (CPython's vector_norm: the squares summed losslessly after scaling by a power of
-/// two, one differential correction): libm's hypot differs from it in the last bit for ~13 % of inputs, enough to change
-/// a building's oriented box (2026-10-26). For ports of Python code that calls math.hypot.
-pub fn py_hypot(x: f64, y: f64) -> f64 {
-    let (ax, ay) = (x.abs(), y.abs());
-    if ax.is_infinite() || ay.is_infinite() {
-        return f64::INFINITY;
-    }
-    if ax.is_nan() || ay.is_nan() {
-        return f64::NAN;
-    }
-    let max = ax.max(ay);
-    if max == 0.0 {
-        return max;
-    }
-    let max_e = frexp_exp(max);
-    if max_e < -1023 {
-        return f64::MIN_POSITIVE * py_hypot(ax / f64::MIN_POSITIVE, ay / f64::MIN_POSITIVE);
-    }
-    let scale = ldexp1(-max_e);
-    let dl_mul = |a: f64, b: f64| { let z = a * b; (z, a.dmul_add(b, -z)) };
-    let dl_fast_sum = |a: f64, b: f64| { let s = a + b; let z = s - a; (s, b - z) };
-    let (mut csum, mut frac1, mut frac2) = (1.0f64, 0.0f64, 0.0f64);
-    for v in [ax, ay] {
-        let x = v * scale;
-        let (hi, lo) = dl_mul(x, x);
-        let (s, e) = dl_fast_sum(csum, hi);
-        csum = s;
-        frac1 += lo;
-        frac2 += e;
-    }
-    let mut h = (csum - 1.0 + (frac1 + frac2)).sqrt();
-    let (hi, lo) = dl_mul(-h, h);
-    let (s, e) = dl_fast_sum(csum, hi);
-    csum = s;
-    frac1 += lo;
-    frac2 += e;
-    let x = csum - 1.0 + (frac1 + frac2);
-    h += x / (2.0 * h);
-    h / scale
-}
-
-/// frexp's exponent: x = m * 2^e with 0.5 <= m < 1 (x finite, > 0).
-fn frexp_exp(x: f64) -> i32 {
-    let bits = x.to_bits();
-    let e = ((bits >> 52) & 0x7ff) as i32;
-    if e == 0 {
-        // subnormal: normalise first
-        let y = x * f64::from_bits(0x4350000000000000);  // 2^54
-        return frexp_exp(y) - 54;
-    }
-    e - 1022
-}
-
-/// ldexp(1.0, e) for the exponents vector_norm uses (-1022 ..= 1024).
-fn ldexp1(e: i32) -> f64 {
-    if e >= -1022 && e <= 1023 {
-        f64::from_bits(((e + 1023) as u64) << 52)
-    } else if e > 1023 {
-        f64::INFINITY
-    } else if e >= -1074 {
-        f64::from_bits(1u64 << (e + 1074))          // (subnormal: 2^-1024 for a max near f64::MAX)
-    } else {
-        0.0
-    }
-}
+pub use earth_ground_query::py_hypot;
 
 #[pyfunction]
 fn py_hypot_test<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f64>, y: PyReadonlyArray1<'py, f64>) -> Bound<'py, PyArray1<f64>> {
@@ -4563,10 +4461,6 @@ fn bilinear_tiles<'py>(
     Ok(out.into_pyarray(py))
 }
 
-fn terrarium_value(r: u8, g: u8, b: u8) -> f32 {
-    r as f32 * 256.0 + g as f32 + b as f32 / 256.0 - 32768.0
-}
-
 /// dem.decode_terrarium's arithmetic on the decoded image (h, w, 3|4 uint8): R * 256 + G + B / 256 - 32768 in float32,
 /// in numpy's order, without the RGB conversion and float temporaries.
 #[pyfunction]
@@ -4574,7 +4468,7 @@ fn terrarium_heights<'py>(py: Python<'py>, img: PyReadonlyArray3<'py, u8>) -> Bo
     let a = img.as_array();
     let out = py.detach(|| {
         numpy::ndarray::Array2::from_shape_fn((a.shape()[0], a.shape()[1]), |(y, x)| {
-            terrarium_value(a[[y,x,0]], a[[y,x,1]], a[[y,x,2]])
+            earth_elevation::terrarium_value(a[[y,x,0]], a[[y,x,1]], a[[y,x,2]])
         })
     });
     out.into_pyarray(py)
@@ -6392,7 +6286,13 @@ fn first_probe_near_lines(pts: PyReadonlyArray2<f64>, starts: PyReadonlyArray1<i
 fn grid_mesh<'py>(py: Python<'py>, xs: PyReadonlyArray1<'py, f64>, ys: PyReadonlyArray1<'py, f64>,
                   z: PyReadonlyArray2<'py, f64>, ox: f64, oy: f64)
                   -> PyResult<(Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<i32>>)> {
-    let (xv, yv, zv) = (xs.as_array(), ys.as_array(), z.as_array());
+    grid_mesh_views(py, xs.as_array(), ys.as_array(), z.as_array(), ox, oy)
+}
+
+fn grid_mesh_views<'py>(py: Python<'py>, xv: numpy::ndarray::ArrayView1<'_, f64>,
+                        yv: numpy::ndarray::ArrayView1<'_, f64>, zv: numpy::ndarray::ArrayView2<'_, f64>,
+                        ox: f64, oy: f64)
+                        -> PyResult<(Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<i32>>)> {
     let (nx, ny) = (xv.len(), yv.len());
     if zv.shape() != [ny, nx] {
         return Err(pyo3::exceptions::PyValueError::new_err("grid_mesh: z must be (len(ys), len(xs))"));
@@ -6939,6 +6839,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(regional_groups, m)?)?;
     m.add_function(wrap_pyfunction!(clip_segments, m)?)?;
     m.add_function(wrap_pyfunction!(first_probe_near_lines, m)?)?;
+    terrainpatch::register(m)?;
     m.add_function(wrap_pyfunction!(grid_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(points_on_tris, m)?)?;
     m.add_function(wrap_pyfunction!(wet_run_inside, m)?)?;
@@ -6982,9 +6883,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geotiles::geo_tiles_dist, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_world_map, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_world_to_geodetic, m)?)?;
+    groundquery::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_world_to_latlon, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_placement, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_global_select, m)?)?;
+    gravity::register(m)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f32, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f64, m)?)?;
     m.add_function(wrap_pyfunction!(polyproject::polyline_project, m)?)?;
@@ -6999,6 +6902,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geocontent::clip_tris_convex, m)?)?;
     m.add_function(wrap_pyfunction!(f32z::f32_pack, m)?)?;
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
+    demmirror::register(m)?;
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_pack, m)?)?;
@@ -7196,6 +7100,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // without the GIL; grade_points itself on the same pair arithmetic, without the GIL too; that branch's 211)
     // 217: planset::plan_merge trims the trimmed plans' banks / widens with their lines (tbank / twiden; a bank left
     // as long as the untrimmed line read the next plans' values in the pack); plan_trim_mouths gone (unused)
+    rebasebind::register(m)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs, m)?)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs_tex_px, m)?)?;
     // 218: farpvs::far_pvs (the far field's potentially visible set: far tiles hidden behind terrain keep a small
@@ -7321,6 +7226,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
+    anchorzoom::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
@@ -7355,8 +7261,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(blockstore::blockstore_put_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockstore::blockstore_get_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockstore::blockstore_prune, m)?)?;
+    blockstore::writer::register(m)?;
     // 275 (on 274; was 270 on its branch): a cached place's far field put back in one call (farrestore: far_restore, far_shape_stamp;
     // server/farrestore.py; 269 was left for the block chunk cache)
+    retirement::register(m)?;
     m.add_function(wrap_pyfunction!(farrestore::far_restore, m)?)?;
     m.add_function(wrap_pyfunction!(farrestore::far_shape_stamp, m)?)?;
     // 276 (on 275; was 271 on its branch): the 1 m aerial packs' coverage files (aerialcov: aerial_cov_table, aerial_pack_where,
@@ -7371,6 +7279,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
     decisions::register(m)?;
     decslice::register(m)?;  // (tq567: needs the module number decisions.SLICE_NATIVE names)
+    revisitsrc::register(m)?;
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
     texdds::register(m)?;
@@ -7387,6 +7296,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
     // grading._Planner._road_stage)
     stageshare::register(m)?;
+    planio::register(m)?;
     // 293 (291 and 292 are other branches'): RoadReach.grow takes the driver's intent (intent_turn, intent_brake,
     // intent_s: server/reach.py intent())
     // 295 (on 293; 294 is the stage-sharing fix branch's; written as 288 on 285, then 291 on 290): a ground photo's
@@ -7888,11 +7798,16 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 561: merged
     // 562: merged
     // 563: merged
+    terraininputs::register(m)?;
+    terrainsurface::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_coordinates, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_up, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
+    terrainoverlays::register(m)?;
+    relief::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_mask, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_write_ter, m)?)?;
+    terrainfresh::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_carve, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::block_materials, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::block_fold_policy, m)?)?;
@@ -7902,6 +7817,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(landcover::landcover_lawns, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_sand, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::koppen_samples, m)?)?;
+    chunkcache::register(m)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_chunk_grid, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
@@ -7910,6 +7826,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_cached_grid, m)?)?;
+    terrainio::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_params, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
@@ -7975,6 +7892,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 635 (633 and 634 kept for the tunnel and winter W3 branches): tpacks_* (terrainpacks.rs: the ledger, prune, cap
     // and one-time wipe of our photo packs in the game's terrain texture cache, server/terrainpacks.py)
     terrainpacks::register(m)?;
+    terrainplan::register(m)?;
     // 636 (the tunnel branch's 633 renumbered over dev's 635): tunnel plan T1 round 3, the tunnel record's lids under
     // a road crossing over the tube kept (tunnel.rs StrokeIn.held), RoadsysSquare.tunnel_pins (the squares' targets as
     // without the record: roadsys.pins_near legacy)

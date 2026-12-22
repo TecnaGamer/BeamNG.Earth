@@ -1,4 +1,5 @@
 //! The physics block's sample lattice and Torque v9 terrain file.
+use earth_world::terrain::{self, Grid, Quantizer, Terrain};
 use numpy::{
     ndarray::Array2, IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArray,
     PyUntypedArrayMethods,
@@ -6,9 +7,33 @@ use numpy::{
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::BufWriter,
     path::PathBuf,
 };
+
+/// Split both output grids at the same row boundaries. No interleaved
+/// coordinate array or serial pass to separate it is needed.
+pub(crate) fn paired_rows(
+    lat: &mut Array2<f64>,
+    lon: &mut Array2<f64>,
+    samples: usize,
+    write: impl Fn(usize, &mut [f64], &mut [f64]) + Sync,
+) {
+    if samples == 0 {
+        return;
+    }
+    let (h, w) = lat.dim();
+    let threads = crate::par::threads_for(samples, crate::par::MAP_ITEMS_PER_THREAD);
+    let rows = h.div_ceil(threads);
+    let bands = lat.as_slice_mut().unwrap().chunks_mut(rows * w)
+        .zip(lon.as_slice_mut().unwrap().chunks_mut(rows * w))
+        .enumerate().collect();
+    crate::par::run_parts(bands, threads, |(i, (a, b))| {
+        for (j, (la, lo)) in a.chunks_mut(w).zip(b.chunks_mut(w)).enumerate() {
+            write(i * rows + j, la, lo);
+        }
+    });
+}
 
 #[pyfunction]
 pub fn block_coordinates<'py>(
@@ -21,15 +46,15 @@ pub fn block_coordinates<'py>(
     let (o, r) = crate::frame_of(&origin, &rot)?;
     let (xs, ys) = (xs.as_array(), ys.as_array());
     let (lat, lon) = py.detach(|| {
-        // (each sample from its own lattice point, over par's threads: the same bits on any number)
-        let w = xs.len();
-        let v = crate::par::map(ys.len() * w, |i| {
-            let (a, b, _) = crate::e2g_one(xs[i % w], ys[i / w], 0., &o, &r);
-            (a, b)
+        let shape = (ys.len(), xs.len());
+        let mut lat = Array2::zeros(shape);
+        let mut lon = Array2::zeros(shape);
+        paired_rows(&mut lat, &mut lon, xs.len() * ys.len(), |y, la, lo| {
+            for x in 0..xs.len() {
+                (la[x], lo[x], _) = crate::e2g_one(xs[x], ys[y], 0., &o, &r);
+            }
         });
-        let (la, lo): (Vec<f64>, Vec<f64>) = v.into_iter().unzip();
-        (Array2::from_shape_vec((ys.len(), w), la).expect("rows x cols"),
-         Array2::from_shape_vec((ys.len(), w), lo).expect("rows x cols"))
+        (lat, lon)
     });
     Ok((lat.into_pyarray(py), lon.into_pyarray(py)))
 }
@@ -54,11 +79,15 @@ pub fn block_up<'py>(
         .detach(|| {
             // (each sample from its own position and elevation, over par's threads: the same bits on any number)
             let (h, w) = lat.dim();
-            let v = crate::par::map(h * w, |k| {
-                let i = (k / w.max(1), k % w.max(1));
-                crate::g2e_one(lat[i], lon[i], elev[i], &o, &r).2
+            let mut values = vec![0.; h * w];
+            let threads = crate::par::threads_for(h * w, crate::par::MAP_ITEMS_PER_THREAD);
+            crate::par::rows(&mut values, w, threads, |y, row| {
+                for (x, value) in row.iter_mut().enumerate() {
+                    let i = [y, x];
+                    *value = crate::g2e_one(lat[i], lon[i], elev[i], &o, &r).2;
+                }
             });
-            Array2::from_shape_vec((h, w), v).expect("rows x cols")
+            Array2::from_shape_vec((h, w), values).expect("rows x cols")
         })
         .into_pyarray(py))
 }
@@ -71,9 +100,8 @@ pub fn block_quantize<'py>(
     z_base: f64,
 ) -> Bound<'py, PyArray2<u16>> {
     let u = u.as_array();
-    let scale = 1. / q;
-    let offset = (z_base * scale).round_ties_even();
-    py.detach(|| u.mapv(|v| ((v * scale).round_ties_even() - offset) as u16))
+    let quantizer = Quantizer::new(q, z_base);
+    py.detach(|| u.mapv(|v| quantizer.sample(v)))
         .into_pyarray(py)
 }
 
@@ -88,6 +116,24 @@ pub fn block_mask<'py>(
         .into_pyarray(py)
 }
 
+struct Field<'a, T>(numpy::ndarray::ArrayView2<'a, T>);
+
+impl<T: bytemuck::Pod> Grid<T> for Field<'_, T> {
+    fn shape(&self) -> (usize, usize) {
+        self.0.dim()
+    }
+    fn at(&self, y: usize, x: usize) -> T {
+        self.0[[y, x]]
+    }
+    fn little_endian(&self) -> Option<&[u8]> {
+        if cfg!(target_endian = "little") {
+            self.0.as_slice().map(bytemuck::cast_slice)
+        } else {
+            None
+        }
+    }
+}
+
 /// The Python caller owns the staging path and the Windows replace/retry semantics.
 #[pyfunction]
 #[pyo3(signature=(path, grid, layers, materials, source_ids=None))]
@@ -99,66 +145,14 @@ pub fn block_write_ter(
     materials: Vec<String>,
     source_ids: Option<Vec<u8>>,
 ) -> PyResult<()> {
-    let grid = grid.as_array();
-    let layers = layers.as_ref().map(|v| v.as_array());
-    let n = grid.nrows();
-    if n == 0
-        || n > u32::MAX as usize
-        || grid.ncols() != n
-        || layers.as_ref().is_some_and(|v| v.dim() != grid.dim())
-    {
-        return Err(PyValueError::new_err(
-            "terrain heights and layers must be matching square grids",
-        ));
-    }
-    if materials.iter().any(|s| s.len() > 255) {
-        return Err(PyValueError::new_err(
-            "terrain material name exceeds 255 bytes",
-        ));
-    }
-    let mut local_id: [u8; 256] = std::array::from_fn(|i| i as u8);
-    if let Some(ids) = source_ids {
-        if ids.len() != materials.len() || ids.len() > 255 {
-            return Err(PyValueError::new_err(
-                "material IDs must match the terrain file listing",
-            ));
-        }
-        local_id.fill(255);
-        for (local, id) in ids.into_iter().enumerate() {
-            local_id[id as usize] = local as u8;
-        }
-    }
-    py.detach(|| -> std::io::Result<()> {
-        let mut f = BufWriter::new(File::create(path)?);
-        f.write_all(&[9])?;
-        f.write_all(&(n as u32).to_le_bytes())?;
-        let mut row = vec![0; 2 * n];
-        for heights in grid.rows() {
-            for (dst, &v) in row.chunks_exact_mut(2).zip(heights) {
-                dst.copy_from_slice(&v.to_le_bytes());
-            }
-            f.write_all(&row)?;
-        }
-        let row = &mut row[..n];
-        for y in 0..n {
-            for (x, v) in row.iter_mut().enumerate() {
-                *v = if y == 0 || y + 1 == n || x == 0 || x + 1 == n {
-                    255
-                } else {
-                    layers
-                        .as_ref()
-                        .map_or(0, |idx| local_id[idx[[y, x]] as usize])
-                };
-            }
-            f.write_all(row)?;
-        }
-        f.write_all(&(materials.len() as u32).to_le_bytes())?;
-        for name in materials {
-            f.write_all(&[name.len() as u8])?;
-            f.write_all(name.as_bytes())?;
-        }
-        f.flush()
-    })?;
+    let terrain = Terrain::new(
+        Field(grid.as_array()),
+        layers.as_ref().map(|v| Field(v.as_array())),
+        &materials,
+        source_ids.as_deref(),
+    )
+    .map_err(PyValueError::new_err)?;
+    py.detach(|| terrain.write(BufWriter::new(File::create(path)?)))?;
     Ok(())
 }
 
@@ -302,19 +296,7 @@ pub fn block_params(
     step: f64,
     margin: f64,
 ) -> PyResult<(f64, f64, f64)> {
-    let last = ladder
-        .last()
-        .copied()
-        .ok_or_else(|| PyValueError::new_err("empty terrain quantum ladder"))?;
-    if !lo.is_finite() {
-        return Err(PyValueError::new_err("terrain minimum must be finite"));
-    }
-    let base = ((lo - margin) / step).floor() * step;
-    let q = ladder
-        .into_iter()
-        .find(|&v| v >= q && hi - base <= 65534. * v)
-        .unwrap_or(last);
-    Ok((q, base, q * 65536.))
+    terrain::params(lo, hi, q, &ladder, step, margin).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -330,28 +312,16 @@ pub fn block_height_at(
     if shape.len() != 2 || shape[0] == 0 || shape[0] != shape[1] {
         return Err(PyValueError::new_err("invalid terrain grid"));
     }
-    let size = shape[0];
-    let half = size as f64 * square / 2.;
-    let (fx, fy) = (
-        (point.0 - (center.0 - half)) / square,
-        (point.1 - (center.1 - half)) / square,
-    );
-    let n = size - 1;
-    if !(0. <= fx && fx <= n as f64 && 0. <= fy && fy <= n as f64) {
+    let Some(contact) = terrain::Contact::locate(shape[0], center, point, square)
+        .map_err(pyo3::exceptions::PyIndexError::new_err)?
+    else {
         return Ok(None);
-    }
-    if size < 2 {
-        return Err(pyo3::exceptions::PyIndexError::new_err(
-            "terrain interpolation needs two samples",
-        ));
-    }
-    let (ix, iy) = ((fx as usize).min(n - 1), (fy as usize).min(n - 1));
-    let (wx, wy) = (fx - ix as f64, fy - iy as f64);
-    let h = |y: usize, x: usize| -> PyResult<f64> {
-        Ok(base + grid.get_item((y, x))?.extract::<f64>()? * (max_height / 65536.))
     };
-    Ok(Some(
-        (h(iy, ix)? * (1. - wx) + h(iy, ix + 1)? * wx) * (1. - wy)
-            + (h(iy + 1, ix)? * (1. - wx) + h(iy + 1, ix + 1)? * wx) * wy,
-    ))
+    // The ordinary grid is a native u16 array. Borrow even when strided
+    // and avoid four calls back into Python to create NumPy scalar objects.
+    if let Ok(view) = grid.extract::<PyReadonlyArray2<'_, u16>>() {
+        let data = view.as_array();
+        return contact.height(base, max_height, |y, x| Ok(f64::from(data[[y, x]]))).map(Some);
+    }
+    contact.height(base, max_height, |y, x| grid.get_item((y, x))?.extract::<f64>()).map(Some)
 }

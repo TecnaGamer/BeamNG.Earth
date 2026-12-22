@@ -442,8 +442,12 @@ def scope_short():
     return bool(st) and not st[-1].complete
 
 
-_PRODUCES = re.compile(r"\brevisit\.(?:key|load|store)\(|\b_revisit_tile\(")
-_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[\w.]*[ \t]+import\b|import[ \t]+([^#\n]+))", re.M)
+def _source_kernel():
+    import fast
+    fast.require(703, "cache source inventory")
+    if getattr(fast._ef, "REVISIT_SOURCES_ABI", None) != 1:
+        raise fast.NativeMissing(f"cache inventory needs REVISIT_SOURCES_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 # Modules that change how items are kept, not what they hold: left out of the key (a change of the pack format keeps
@@ -457,52 +461,17 @@ def source_closure(here):
     function's own imports too), and so on. The rest (earthd, its pools and schedulers, the UI's helpers: ~25 of 118
     modules) changes nothing the cache keeps: an update of those alone kept every place's cache, where any change
     of any module made every place a first visit again (a dev build each push; 2026-11-02)."""
-    srcs = {}
-    for name in os.listdir(here):
-        if name.endswith(".py"):
-            try:
-                with open(os.path.join(here, name), encoding="utf-8") as f:
-                    srcs[name[:-3]] = f.read()
-            except (OSError, UnicodeDecodeError):
-                pass
-    todo = [m for m, src in srcs.items() if m != "revisit" and _PRODUCES.search(src)]
-    seen = set()
-    while todo:
-        m = todo.pop()
-        if m in seen or m not in srcs:
-            continue
-        seen.add(m)
-        for a, b in _IMPORT.findall(srcs[m]):
-            for n in ([a] if a else [p.strip().split(" ")[0].split(".")[0] for p in b.split(",")]):
-                if n in srcs and n not in seen and n not in STORAGE_ONLY:
-                    todo.append(n)
-    seen.add("revisit")
-    return sorted(f"{m}.py" for m in seen)
+    return _source_kernel().revisit_sources(here, STORAGE_ONLY)
 
 
 def source_id(here):
-    """The fingerprint of source_closure's files and the native module (a packaged app's REVISIT_ID, tools/build_app.py)."""
-    h = hashlib.sha1()
-    names = source_closure(here) + sorted(n for n in os.listdir(here) if n.startswith("earthfast"))
-    for name in names:
-        try:
-            with open(os.path.join(here, name), "rb") as f:
-                h.update(name.encode() + b"\0" + f.read())
-        except OSError:
-            pass
-    return h.hexdigest()
+    """The fingerprint of source_closure's files and the native module (the packaged REVISIT_ID)."""
+    return _source_kernel().revisit_source_id(here, STORAGE_ONLY, hashlib.sha1())
 
 
 def all_source_id(here):
-    """A fingerprint of every server source (server/*.py; CRLF read as LF: a Windows checkout is the same code): a
-    packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where no earthd.py is beside it.
-    (Compute sharing v1's peerwork.source_id until 2026-11-16: the same bytes.)"""
-    h = hashlib.sha256()
-    for name in sorted(os.listdir(here)):
-        if name.endswith(".py"):
-            with open(os.path.join(here, name), "rb") as f:
-                h.update(name.encode() + b"\0" + f.read().replace(b"\r\n", b"\n"))
-    return h.hexdigest()[:16]
+    """Fingerprint all server Python sources, normalizing CRLF for the packaged CODE_ID."""
+    return _source_kernel().revisit_all_source_id(here)
 
 
 # BNE_* settings that change no item's content (the cache's own, how far ahead tiles are wanted): not build switches.

@@ -56,31 +56,30 @@ def _stage_ef():
     return fast.native(296, "shared road stages")
 
 
+def _codec():
+    import fast
+    fast.require(703, "plan cache arrays")
+    if getattr(fast._ef, "PLAN_CACHE_IO_ABI", None) != 1:
+        raise fast.NativeMissing(f"plan cache arrays need PLAN_CACHE_IO_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _pack(arrays, g, items):
-    """items (arrays of one dtype, shape (n_i, ...)) as one array g (concatenated along the first axis) and g_n
-    (the n_i); a dtype per group, as the plans make them (exact round trip)."""
-    items = [np.asarray(x) for x in items]
-    arrays[g + "_n"] = np.array([len(x) for x in items], np.int64)
-    if items:
-        if len({(x.dtype.str, x.shape[1:]) for x in items}) != 1:
-            raise ValueError(f"plancache: mixed arrays in {g}")
-        arrays[g] = np.concatenate(items)
+    """Store one dtype and trailing shape per group, plus its int64 row counts."""
+    _codec().plan_cache_pack(arrays, g, items)
 
 
 def _split(f, g):
-    n = f[g + "_n"]
-    if not len(n):
-        return []
-    return np.split(f[g], np.cumsum(n)[:-1])
+    return _codec().plan_cache_split(f, g)
 
 
-def _plans_meta(plans):
+def _plans_meta(plans, *, stage=False):
     """The JSON fields of plans [(fid, Plan)] (store; _plans_from reads them back)."""
     return [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
              "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
              "max_wall": float(p.max_wall), "cut": p.cut is not None,
              "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
-             "open_tunnel": bool(getattr(p, "open_tunnel", False)),
+             **({} if stage else {"open_tunnel": bool(getattr(p, "open_tunnel", False))}),
              **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
              "widen": getattr(p, "widen", None) is not None}
             for fid, p in plans]
@@ -95,25 +94,10 @@ def _pack_plans(arrays, plans, pre=""):
     _pack(arrays, pre + "w", [p.widen for _f, p in plans if getattr(p, "widen", None) is not None])
 
 
-def _plans_from(meta, f, pre=""):
-    """[(fid, Plan)] of the JSON fields meta and the npz f's groups (pre before each name): _pack_plans' inverse."""
+def _plans_from(meta, f, pre="", *, stage=False):
+    """Restore one plan at a time over views of the shared array groups."""
     from grading import Plan, set_widen
-    xys, zs = _split(f, pre + "p"), _split(f, pre + "z")
-    cuts, banks = iter(_split(f, pre + "c")), iter(_split(f, pre + "b") if pre + "b_n" in f.files else [])
-    widens = iter(_split(f, pre + "w") if pre + "w_n" in f.files else [])
-    plans = []
-    for m, xy, z in zip(meta, xys, zs):
-        pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
-        pl.rid, pl.max_wall = m["rid"], m["max_wall"]
-        pl.rank = int(m.get("rank", -1))
-        pl.steep = bool(m.get("steep", False))
-        pl.surface_width = bool(m.get("surface_width", False))
-        pl.open_tunnel = bool(m.get("open_tunnel", False))
-        pl.bank = next(banks) if m.get("bank") else None
-        if m.get("widen"):
-            set_widen(pl, next(widens))
-        plans.append((m["fid"], pl))
-    return plans
+    return _codec().plan_cache_restore(meta, f, pre, stage, Plan, set_widen)
 
 
 def start_run(cache_dir, run_id=None):
@@ -705,21 +689,11 @@ class PlanCache:
             token = self._stage_tokens.get(tuple(int(v) for v in key), 0)
         if not token:
             return False
-        meta = {"plans": [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
-                           "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
-                           "max_wall": float(p.max_wall), "cut": p.cut is not None,
-                           "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
-                           **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
-                           "widen": getattr(p, "widen", None) is not None}
-                          for fid, p in plans],
+        meta = {"plans": _plans_meta(plans, stage=True),
                 "keeps": [float(hw) for _xy, hw in keeps], "short": bool(short), "decks": decks}
         arrays = {}
         try:
-            _pack(arrays, "p", [p.xy for _f, p in plans])
-            _pack(arrays, "z", [p.z for _f, p in plans])
-            _pack(arrays, "c", [p.cut for _f, p in plans if p.cut is not None])
-            _pack(arrays, "b", [p.bank for _f, p in plans if getattr(p, "bank", None) is not None])
-            _pack(arrays, "w", [p.widen for _f, p in plans if getattr(p, "widen", None) is not None])
+            _pack_plans(arrays, plans)
             _pack(arrays, "k", [xy for xy, _hw in keeps])
             rows = [(n, a.dtype.str, [int(d) for d in a.shape], np.ascontiguousarray(a).tobytes())
                     for n, a in arrays.items()]
@@ -735,7 +709,6 @@ class PlanCache:
     def stage_load(self, key):
         """(plans, keeps, short, the identity of the corrected decks it was made under) of cell key's road stage as
         a process of this run made it, or None."""
-        from grading import Plan, set_widen
         ef = _stage_ef()
         if ef is None:
             return None
@@ -746,21 +719,11 @@ class PlanCache:
             meta = json.loads(bytes(got[0]).decode("utf-8"))
             f = {n: np.frombuffer(data, np.dtype(dt)).reshape([int(d) for d in shape])
                  for n, dt, shape, data in got[1]}
-            lists = {g: (_split(f, g) if g + "_n" in f else []) for g in ("p", "z", "c", "b", "w", "k")}
-            plans, cuts, banks, widens = [], iter(lists["c"]), iter(lists["b"]), iter(lists["w"])
-            for m, xy, z in zip(meta["plans"], lists["p"], lists["z"]):
-                pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
-                pl.rid, pl.max_wall = m["rid"], m["max_wall"]
-                pl.rank = int(m.get("rank", -1))
-                pl.steep = bool(m.get("steep", False))
-                pl.surface_width = bool(m.get("surface_width", False))
-                pl.bank = next(banks) if m.get("bank") else None
-                if m.get("widen"):
-                    set_widen(pl, next(widens))
-                plans.append((m["fid"], pl))
-            if len(plans) != len(meta["plans"]) or len(lists["k"]) != len(meta["keeps"]):
+            plans = _plans_from(meta["plans"], f, stage=True)
+            lines = _split(f, "k") if "k_n" in f else []
+            if len(plans) != len(meta["plans"]) or len(lines) != len(meta["keeps"]):
                 return None
-            keeps = list(zip(lists["k"], meta["keeps"]))
+            keeps = list(zip(lines, meta["keeps"]))
         except (OSError, ValueError, KeyError, TypeError, StopIteration):   # (damaged: made here)
             return None
         with self._lock:
