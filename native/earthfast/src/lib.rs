@@ -174,6 +174,7 @@ mod furnstations;
 mod delineators;
 mod stationgeom;
 mod busstation;
+mod bridgepiers;
 mod railpiers;
 mod bdtopo;
 mod nycmassing;
@@ -7060,6 +7061,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(waytags::way_tag_rows, m)?)?;
     m.add_function(wrap_pyfunction!(waytags::lane_parts, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::deck_capped, m)?)?;
+    m.add("DECK_CAP_ABUT", true)?;
+    m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_snap, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_select, m)?)?;
     m.add_function(wrap_pyfunction!(gradeguard::grade_guard, m)?)?;
@@ -7164,6 +7167,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_header, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_find, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(pmtiles::pmt_unplaced, m)?)?;
     // 206: pmtiles (Overture's own PMTiles archives: header, directories, MVT decode, a cell's layer whole from its
     // tiles, server/pmtiles.py; 205 left to another branch)
     // 207: farglobal::far_normal_err and far_global_mesh's 11th value err_n (the far terrain's pixel-error LOD, the
@@ -7333,6 +7337,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 266: bldclear::footprint_twins (the same building mapped twice: one of the two outlines left out, London's
     // reports 2026-11-12); junctions_find's one-way / single-lane arms' stop lines (London reports 3, 8, 9)
     // and a rail / walkway bridge's piers kept off every road and footway under it
+    // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
     // (railpiers: rail_pier_sites; railways._sited counted only the roads the track crosses at grade)
     m.add_function(wrap_pyfunction!(railpiers::rail_pier_sites, m)?)?;
     // 267: 266 and the in-game reports' privacy scrub, log tails and upload body (reportpack: report_scrub, report_scrub_json,
@@ -7850,6 +7857,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 523: v2 P3c (profile_pin_field: each approach's pin weight local to its own line and abutment)
     // 529: try598 with 526 and 523 (P3c) merged; 525, 527, 528 are other branches'
     m.add_function(wrap_pyfunction!(railprof::rail_profile, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_over_roads, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_deck_room, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_tunnel_bed, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_approach_rays, m)?)?;
     // 525: the full port's railways.profile (railprof: the beds, the decks' approach levels, the underpasses'

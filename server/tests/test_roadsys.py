@@ -202,6 +202,33 @@ class SquareTest(unittest.TestCase):
         self.assertTrue(any(f == "m" and abs(x + 300.0) < 1.0 and abs(y) < 1.0 for x, y, f in got), got)
         self.assertFalse(any(f != "m" for _x, _y, f in got))
 
+    def test_floor_grounds_are_the_roads_under_the_decks(self):
+        """roadsys_floor_grounds: floor_points' floors, each with the ground street's points under the deck; the room
+        _floor_gives reads there is what the plans dug it, 0 where they did not or have no ground."""
+        import roadsys
+        a = self.square(bridge_network())
+        if not hasattr(fast._ef, "roadsys_floor_grounds"):
+            self.skipTest("a kernel without roadsys_floor_grounds")
+        box = [-400.0, -100.0, -200.0, 100.0]
+        got = fast._ef.roadsys_floor_grounds([a], box)
+        self.assertEqual([(x, y, f) for x, y, f, _l in got], fast._ef.roadsys_floor_points([a], box))
+        low = [q for x, y, _f, l in got if abs(x + 300.0) < 1.0 for q in l]
+        self.assertEqual(len(low), 3, got)
+        self.assertTrue(all(abs(y) < 1.0 for _x, y, _z in low) and len({x for x, _y, _z in low}) == 3, low)
+        _fid, frame = roadsys.region(40.0, -75.0)
+        z = {x: h for x, _y, h in low}
+
+        def gives(ground):
+            class Store:
+                @staticmethod
+                def elev(la, lo):
+                    e = frame.geodetic_to_enu(la, lo, 0.0)[0]
+                    return np.array([ground(z[min(z, key=lambda k: abs(k - x))]) for x in np.asarray(e)])
+            return [g for x, _y, _f, g in roadsys._floor_gives(Store, frame, [a], box) if abs(x + 300.0) < 1.0]
+        for ground, want in ((lambda h: h - 8.0, 8.0), (lambda h: h + 1.0, 0.0), (lambda h: float("nan"), 0.0)):
+            for g in gives(ground):
+                self.assertAlmostEqual(g, want, places=6)
+
     def test_chain_heights_through_a_store(self):
         """roadsys.chain_heights on a store standing in for roads.BridgeProfiles: the deck at the squares' heights,
         in the store's frame; a deck of no structure: None (today's)."""
@@ -472,6 +499,17 @@ class EndGroundTest(unittest.TestCase):
             pla, plo, _ = store.frame.enu_to_geodetic(np.array([pt[0]]), np.array([pt[1]]), 0.0)
             want = float(np.asarray(store.frame.geodetic_to_enu(pla, plo, np.array([30.0]))[2])[0])
             self.assertAlmostEqual(gu, want, places=9)
+        # approaches raised to the profile (a bridge newer than its survey): the end is there already, no ground of its
+        # own, except where the plans have the approach higher than that: the deck comes up to it (GitHub #1717, a deck
+        # 5 m under both its roads)
+        with mock.patch.object(fast._ef, "roadsys_end_lifts", spy), \
+                mock.patch.object(roadsys, "_filled_ends", lambda *_a, **_k: np.ones(2, bool)):
+            for ground_z, own in ((30.0, False), (1.0, True)):
+                store.elev = lambda la, lo, z=ground_z: np.full(np.shape(la), z)
+                seen.clear()
+                self.assertIsNotNone(roadsys.chain_heights(store, [("m", 0)], {("m", 0): (None, deck, np.zeros(7), None)},
+                                                           g_ll))
+                self.assertEqual([bool(np.isnan(g)) for g in seen[0][0]], [own, own], ground_z)
 
 
 class KeptEndsTest(unittest.TestCase):
@@ -1959,15 +1997,16 @@ class SquarePinsTest(unittest.TestCase):
         return env, (lat0, lon0, fid, frame, sq)
 
     def test_square_pins_are_the_plain_lines(self):
-        """The line as dev has it with the switch off: 9 items, no extra (no tunnel ranges, no keep cases), and no
+        """The plain line: 10 items, no extra (no tunnel ranges, no keep cases), nothing raised (fill), and no
         exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq) = self._square_env()
         with env():
             got = roadsys._square_pins(fid, frame, sq, None, None)
         self.assertEqual(len(got), 1)
-        self.assertEqual(len(got[0]), 9)
+        self.assertEqual(len(got[0]), 10)
         np.testing.assert_allclose(got[0][8], [0.2, 0.2])
+        np.testing.assert_allclose(got[0][9], [0.0, 0.0])
 
     def test_pins_near_through_the_squares(self):
         """pins_near over _square_pins for real: the line's own low (0.2 against a 5 m today: dz -1), no other
@@ -1984,6 +2023,27 @@ class SquarePinsTest(unittest.TestCase):
         self.assertEqual(len(got), 1)
         np.testing.assert_allclose(got[0][2], [-1.0, -1.0])
         np.testing.assert_allclose(got[0][3], [5.0, 5.0])
+
+    def test_pins_near_raises_the_approaches_of_a_bridge_newer_than_its_survey(self):
+        """(SQ_FORMAT 8) where a square's line is filled (RoadsysSquare.fills) the target is the profile's height also
+        above today's ground; where it is not, a line above it still asks for nothing."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        box = (lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+               lambda a, b: np.full(np.shape(a), -5.0))
+        with env():
+            self.assertEqual(roadsys.pins_near(*box), [])
+        with env():
+            plain = roadsys.square
+
+            def filled(*a, **k):
+                q = plain(*a, **k)
+                q.fills = lambda: [np.array([1.0, 0.5])] if q.pins() else []
+                return q
+            with mock.patch.object(roadsys, "square", filled):
+                got = roadsys.pins_near(*box)
+        self.assertEqual(len(got), 1)
+        np.testing.assert_allclose(got[0][2], [5.0, 2.5])
 
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per

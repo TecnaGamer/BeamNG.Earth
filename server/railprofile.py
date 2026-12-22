@@ -219,6 +219,7 @@ def _make_node(frame, load, ground, ix, iy):
         tunnels = tunnels + railways.coarse_underpasses(frame, cells, box, rails, reach)
         xy, off = _flat(rails)
         z = np.concatenate([np.asarray(zb, np.float64).ravel() for zb, _zg in railways.profile(rails, ground, tunnels)])
+        z = railways.clear_roads(frame, cells, box, rails, ground, z, reach)
         if SMOOTH_ON:
             z = _smooth_flat(xy, off, z, np.array([kind == "ground" for _f, _c, kind, _xy in rails], bool))
         inner = (box[0] - reach + 3 * railways.STEP_M, box[1] - reach + 3 * railways.STEP_M,

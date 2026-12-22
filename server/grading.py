@@ -454,6 +454,8 @@ APPROACH_CELL_M = 450.0     # m: a plan's end this far from a cell cannot raise 
 # Mill Road, approachlidar.py, 2026-10-31)
 MEASURED_SIDE_RUN = 0.5
 APPROACH_LIDAR_ON = os.environ.get("BNE_APPROACH_LIDAR", "on") != "off"   # (roadz APPROACH_*: Grader._obs)
+OBS_OLD_UNDER_M = 2.0       # m: a measured approach lying this far under our elevation (the middle of its stations) was
+#                             surveyed before its embankment was built (older_than_ground)
 TWIN_ON = os.environ.get("BNE_APPROACH_TWINS", "on") != "off"
 # Nothing lifts the ground under a fast road's deck (ski ramps, 2026-11-17): a motorway's or trunk's abutment is never
 # raised (APPROACH_SKIP) though its clearance asks a lift, so a ramp beside its road is no twin of it: its fill keeps
@@ -1051,8 +1053,17 @@ def field_heights(frame, elev, xy, r, sigma):
     return (wts[:, None] * z).sum(axis=0)
 
 
+def older_than_ground(o, z):
+    """Is a measured approach o (m, NaN where not measured) older than the ground z at the same samples? The survey is
+    asked for the embankment our elevation smooths away, so it stands over that ground or on it; one lying
+    OBS_OLD_UNDER_M or more under it (its median station) was flown before the ramp was built. A few low stations (the
+    abutment's slope, a dropout) leave it standing."""
+    ok = np.isfinite(o) & np.isfinite(z)
+    return bool(ok.any()) and float(np.median(z[ok] - o[ok])) >= OBS_OLD_UNDER_M
+
+
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
-               rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None):
+               rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None, elev_decks=None):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
     flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
@@ -1067,8 +1078,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     (FAST_GAP: gap_line, gap_apply), or None; part_ids, ext_ids: the features of the parts and of their extensions (per
     part (before, after), None unknown), whose samples a landing then takes by their road (gap_apply); bank_through(xy
     (2,)) -> bool (BNE_ROADSHAPE=decks: Grader._deck_end_simple): a banked road's end onto a bridge whose deck banks
-    with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there. Pure given elev,
-    obs and bank_through."""
+    with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there; elev_decks: the
+    elevation with the bridges it holds, where elev has them taken out (_slope_ends: the next bridge's height is the
+    road's). Pure given elev, obs and bank_through."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -1124,6 +1136,13 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             rays.append(q)
             nray.append(len(q))
         rays = np.concatenate(rays) if rays else np.zeros((0, 2))
+    # (a road with a bridge at either end, no longer than a slope: its ground a little way onto each, _slope_ends)
+    slope = _slope_ends(prof, abut) if abut is not None and ABUT_FILL_ON and not coarse else {}
+    if slope:
+        q = np.concatenate([v for _j, v in sorted(slope.items())])
+        la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+        zq = np.split(np.asarray((elev_decks or elev)(la, lo), np.float64), np.cumsum([len(v) for _j, v in sorted(slope.items())])[:-1])
+        slope = dict(zip(sorted(slope), zq))
     allxy = np.concatenate(pts)
     if coarse:
         # coarse elevation (dem.coarse_at, GitHub #414): the median of the centre line and COARSE_SIDE_M to either side,
@@ -1155,9 +1174,16 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         zx = zall[k:k + nb + len(xy) + na]
         k += nb + len(xy) + na
         if decks and not coarse:        # (the part's samples and its extensions', smoothed together)
-            zx = deck_capped(np.concatenate([before, xy, after]), zx, decks)
+            on = abut[j] if abut is not None and ABUT_FILL_ON else (False, False)
+            zx = deck_capped(np.concatenate([before, xy, after]), zx, decks,
+                             (ABUT_NEAR_M if on[0] and not nb else 0.0, ABUT_NEAR_M if on[1] and not na else 0.0))
         if obs is not None:
             o = obs(xy, spec)
+            # (an interchange newer than its lidar survey: the ramps dug 6 m into their own embankments down to the old
+            # field, and the flyover between them pulled down with its ends, Illinois I-74, GitHub #1731)
+            if getattr(obs, "approach", False) and o is not None and len(o) == len(xy) \
+                    and older_than_ground(np.asarray(o, np.float64), zx[nb:nb + len(xy)]):
+                o = None
             if o is not None and len(o) == len(xy) and np.isfinite(o).any():
                 zx = zx.copy()
                 zx[nb:nb + len(xy)] = np.where(np.isfinite(o), o, zx[nb:nb + len(xy)])
@@ -1174,7 +1200,7 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             # part on the other side of that junction) is filled the same, so the two parts meet.
             for at_end, n_ext in ((False, nb), (True, na)):
                 if ab[int(at_end)] or (n_ext and onto[int(at_end)]):
-                    zx = fill_abutment(zx, at_end, step)
+                    zx = fill_abutment(zx, at_end, step, slope.get((j, not at_end)))
         pin = pins[j] if pins is not None else (None, None)
         if pin[0] is not None and not nb and not ab[0]:     # (the end sample held: the smoothing keeps an end's height)
             zx = zx.copy()
@@ -3051,7 +3077,8 @@ class _Planner:
                                                                          decks=self._decks_near(key), rings=rings,
                                                                          landings=landings, part_ids=pids,
                                                                          ext_ids=ext_ids, bank_through=through,
-                                                                         rough=rough)):
+                                                                         rough=rough,
+                                                                         elev_decks=getattr(self, "elev_raw", None))):
                 if p is not None:
                     p.rid = road_id(fid)
                     import lanesections
@@ -3676,6 +3703,7 @@ class _Planner:
                     _caught(e)
                     log.debug("grading: bridge ends at once: %s: %s", type(e).__name__, e)
             approach_obs.prepare = prepare
+            approach_obs.approach = True        # (plan_roads: not where it is older than the ground)
             return approach_obs
 
         def obs(xy, spec):
@@ -9532,11 +9560,12 @@ class _Decks(list):
         return got
 
 
-def deck_capped(pts, z, decks):
+def deck_capped(pts, z, decks, near=(0.0, 0.0)):
     """z (n,), the ground at points pts (n, 2) along a road in order, capped where decks [(line (k, 2), half width)]
     cross over it (UNDER_DECK_*): from UNDER_DECK_SIDE_M past the deck's sides, at most the straight line between the
-    ground there. A crossing within APPROACH_MIN_CROSS_M of a deck's end is a junction at grade and is left. Returns z
-    itself when nothing is capped. Pure. (native underdeck.rs: every near deck's segments against the road's in one
+    ground there. A crossing within APPROACH_MIN_CROSS_M of a deck's end is a junction at grade and is left. near: m
+    from the line's start and end that lie on the slope of the abutment it leads onto: a deck's side there takes the
+    ground across the deck where that is higher (GitHub #1599). Returns z itself when nothing is capped. Pure. (native underdeck.rs: every near deck's segments against the road's in one
     call; numpy per road part was ~half of plan_roads on a dense tile, 2026-11-08)"""
     if not decks or len(pts) < 2:
         return z
@@ -9553,7 +9582,7 @@ def deck_capped(pts, z, decks):
     la = dnp.hypot(*r.T)
     import fast
     code, out = fast.deck_capped(pts, z, la, decks.box, test_box, decks.flat(), UNDER_DECK_MAX_M,
-                                 UNDER_DECK_SIDE_M, APPROACH_MIN_CROSS_M)
+                                 UNDER_DECK_SIDE_M, APPROACH_MIN_CROSS_M, near)
     return z if code == 0 else np.asarray(z, np.float64) if code == 1 else out
 
 
@@ -9725,11 +9754,65 @@ def gap_fill(z, d, zb):
     return gap_apply(z, np.stack([d, np.zeros(len(d))], axis=1), np.array([[0.0, 0.0], [far, 0.0]]), line)
 
 
-def fill_abutment(z, at_end, step=PROFILE_STEP):
+def fill_abutment(z, at_end, step=PROFILE_STEP, past=None):
     """The raw profile z (a sample every step m) of a road leading onto a bridge at its first (at_end False) or last
     sample, its last ABUT_NEAR_M filled up to the straight grade of the stretch from there to ABUT_FAR_M where they
-    fall at least ABUT_STEEP more steeply than it toward the bridge (ABUT_FILL_ON). Returns z itself when nothing is
-    filled. Pure."""
+    fall at least ABUT_STEEP more steeply than it toward the bridge (ABUT_FILL_ON). Else a bridge that ends on the side
+    of the cutting it crosses: the slope filled to the height of its top (_bank_filled), also where the next bridge
+    begins there and no road is left to take a grade from (past: z's other end is that bridge's, and the ground on
+    from it, a sample every step m; GitHub #1670). Returns z itself when nothing is filled. Pure."""
+    z = np.asarray(z, np.float64)
+    q = _grade_filled(z, at_end, step)
+    return _bank_filled(z, at_end, step, past) if q is z else q
+
+
+SLOPE_PAST_M = 5.0      # m onto the next bridge the top of the slope between the two is looked for (roadsys prof.rs: a
+                        # station, H_M)
+SLOPE_MAX_M = 30.0      # m: a longer road between two bridges has its slope's top on itself (roadsys banks.rs REACH_M)
+
+
+def _slope_ends(prof, abut):
+    """{(part, end 0 / 1): points (n, 2)} of plan_roads' parts prof that lead onto a bridge at both ends (abut, or
+    through their extensions) and are SLOPE_MAX_M long at most: SLOPE_PAST_M straight on past each end, a point every
+    step of the part."""
+    out = {}
+    for j, pr in enumerate(prof):
+        if pr is None:
+            continue
+        xy, before, after, step, _b, _a, onto = pr
+        ab = (bool(abut[j][0]), bool(abut[j][1]))
+        nb, na = (0 if ab[0] else len(before)), (0 if ab[1] else len(after))
+        if not ((ab[0] or (nb and onto[0])) and (ab[1] or (na and onto[1]))):
+            continue
+        q = np.concatenate([before[len(before) - nb:], xy, after[:na]])
+        if (len(q) - 1) * step > SLOPE_MAX_M:
+            continue
+        for e, (a, b) in enumerate(((q[1], q[0]), (q[-2], q[-1]))):
+            d = np.arange(1, int(math.ceil(SLOPE_PAST_M / step)) + 1)[:, None] * step
+            out[(j, e)] = b + d * ((b - a) / max(float(dnp.hypot(*(b - a))), 1e-9))
+    return out
+
+
+def _bank_filled(z, at_end, step, past):
+    """The profile z with the samples of the slope a bridge ends on at its top's height (roadsys banks.rs: past the
+    end the ground climbs 2 to 10 m, steeper than a road can), or z itself."""
+    import fast
+    if not hasattr(fast._ef, "bank_top"):
+        return z
+    p = z[::-1] if at_end else z
+    if past is not None:
+        p = np.concatenate([p, past])
+    n = fast._ef.bank_top(np.ascontiguousarray(p), float(step), past is not None)
+    if not n:
+        return z
+    out = z.copy()
+    r = out[::-1] if at_end else out
+    r[:n] = np.maximum(r[:n], p[n])         # (a slice past the end: all of it)
+    return out
+
+
+def _grade_filled(z, at_end, step):
+    """fill_abutment's straight grade."""
     z = np.asarray(z, np.float64)
     p = z[::-1] if at_end else z
     d = np.arange(len(p)) * step

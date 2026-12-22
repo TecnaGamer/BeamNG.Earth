@@ -36,6 +36,9 @@ OSM = "osmB"
 # makes them: the fix changes no clean byte. (#1605 added the roads' joined attr.osm_bridge column, '' in this fixture;
 # every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4...)
 GOLDEN_CD = "387dbe86a0ac470a74a447af79ca8249b69b0ce2ff6727efc2b92f9bce3f4ad9"
+# (#1767: with a module that follows long roads past the read's cap (pmt_unplaced) the versions name it, "follow": 1;
+# every array is byte-identical, and without that entry the digest is GOLDEN_CD)
+GOLDEN_CD_FOLLOW = "da6efe5d1cdf56d975949a7b06d55e1c7d3436dd322b8bc74d1a7e4f748eae7c"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
 
 
@@ -200,7 +203,7 @@ class Clean(Base):
         got = content_digest(cd)
         print(f"\n[tq510 s5b] clean content digest {got} specs facts.json sha256 {h}")
         if GOLDEN_CD is not None:
-            self.assertEqual(got, GOLDEN_CD, "the clean decode changed")
+            self.assertEqual(got, GOLDEN_CD_FOLLOW if "follow" in cd.versions else GOLDEN_CD, "the clean decode changed")
         if GOLDEN_SPECS is not None:
             self.assertEqual(h, GOLDEN_SPECS, "the clean specs' stored bytes changed")
         cd2, b2 = self.read(md)

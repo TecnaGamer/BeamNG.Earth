@@ -390,6 +390,11 @@ fn ray_dirs(xy: &[[f64; 2]]) -> [Option<([f64; 2], [f64; 2])>; 2] {
     [one(xy[0], xy[1]), one(xy[k - 1], xy[k - 2])]
 }
 
+/// m a bridge's end may be raised to the track's level beyond it where the track lies at that level past both ends
+/// (APPROACH_RAISE_MAX_M else): a deep cutting. The track over Interstate 71 in Columbus runs at 254.5 m either side of
+/// it and the cutting's floor is 8.4 m lower: past the 8 m the deck went down into the road (GitHub #1761).
+const CUT_RAISE_MAX_M: f64 = 16.0;
+
 const GROUND: u8 = 0;
 const BRIDGE: u8 = 1;
 const TUNNEL: u8 = 2;
@@ -557,6 +562,8 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
         let grade = grades[p];
         let rays = ray_dirs(parts.xy(p));
         let ends = [edges[p].0, edges[p].1];
+        let mut levels: [Option<(f64, f64)>; 2] = [None; 2];
+        let mut deep = [false; 2];
         for (e, ray) in rays.iter().enumerate() {
             if ray.is_none() {
                 continue;
@@ -584,15 +591,31 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
                     if hi - lo <= lim {
                         let lv = np_median(seg);
                         let rise = lv - z[0];
-                        if c.amin <= rise && rise <= c.araise {
+                        if c.amin <= rise && rise <= CUT_RAISE_MAX_M {
                             got = Some((lv, d[i]));
+                            deep[e] = rise > c.araise;
                         }
                         break;
                     }
                     i += 1;
                 }
             }
-            if let Some(g) = got {
+            levels[e] = got;
+        }
+        // (an end raised by more than araise: only where the track lies as high past the other end)
+        if deep[0] || deep[1] {
+            let across = match levels {
+                [Some(a), Some(b)] => (a.0 - b.0).abs() <= grade * (edges[p].2[edges[p].2.len() - 1] + a.1 + b.1) + c.tol,
+                _ => false,
+            };
+            for e in 0..2 {
+                if deep[e] && !across {
+                    levels[e] = None;
+                }
+            }
+        }
+        for e in 0..2 {
+            if let Some(g) = levels[e] {
                 let node = ends[e];
                 if g.0 > level[node].map_or(f64::NEG_INFINITY, |l| l.0) {
                     level[node] = Some(g);
@@ -797,6 +820,167 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
     Ok((zb, alias))
 }
 
+/// One road under a deck: the deck's part, the arc along it where the road crosses, how far either side of that the road
+/// reaches, and the road's points at the crossing and `out` m along it either way.
+struct Over {
+    part: usize,
+    arc: f64,
+    reach: f64,
+    at: [[f64; 2]; 3],
+}
+
+/// The road crossed almost along the track reaches under it a long way: the least sine its reach is taken with.
+const OVER_SIN_MIN: f64 = 0.25;
+
+/// The point of line w `out` m on from the point p of its segment k, on along it (or back); its end where it ends sooner.
+fn along(w: &[[f64; 2]], k: usize, p: [f64; 2], out: f64, back: bool) -> [f64; 2] {
+    let (mut at, mut left) = (p, out);
+    let mut j = if back { k as i64 } else { k as i64 + 1 };
+    while j >= 0 && (j as usize) < w.len() {
+        let q = w[j as usize];
+        let d = (q[0] - at[0]).dhypot(q[1] - at[1]);
+        if d >= left {
+            let t = if d > 0.0 { left / d } else { 0.0 };
+            return [at[0] + (q[0] - at[0]) * t, at[1] + (q[1] - at[1]) * t];
+        }
+        left -= d;
+        at = q;
+        j += if back { -1 } else { 1 };
+    }
+    at
+}
+
+/// Every crossing of a bridge part with a road (line, half width), by part, then road, then along the part.
+fn overs(parts: &Parts, kinds: &[u8], roads: &Parts, half: &[f64], margin: f64, out: f64) -> Vec<Over> {
+    let boxed = |l: &[[f64; 2]]| l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                                               |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let meet = |a: &[f64; 4], b: &[f64; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+    let boxes: Vec<[f64; 4]> = (0..roads.n()).map(|r| boxed(roads.xy(r))).collect();
+    let mut got = Vec::new();
+    for p in (0..parts.n()).filter(|&p| kinds[p] == BRIDGE) {
+        let xy = parts.xy(p);
+        let pb = boxed(xy);
+        for r in (0..roads.n()).filter(|&r| meet(&boxes[r], &pb)) {
+            let w = roads.xy(r);
+            let near: Vec<usize> = (1..w.len()).filter(|&j| meet(&boxed(&w[j - 1..=j]), &pb)).collect();
+            let mut s = 0.0f64;
+            for i in 1..xy.len() {
+                let (a, b) = (xy[i - 1], xy[i]);
+                let u = [b[0] - a[0], b[1] - a[1]];
+                let lu = u[0].dhypot(u[1]);
+                for &j in &near {
+                    let (c, d) = (w[j - 1], w[j]);
+                    let v = [d[0] - c[0], d[1] - c[1]];
+                    let den = u[0] * v[1] - u[1] * v[0];
+                    let lv = v[0].dhypot(v[1]);
+                    if den == 0.0 || lu == 0.0 || lv == 0.0 {
+                        continue;
+                    }
+                    let e = [c[0] - a[0], c[1] - a[1]];
+                    let (t, q) = ((e[0] * v[1] - e[1] * v[0]) / den, (e[0] * u[1] - e[1] * u[0]) / den);
+                    // (half open, so a crossing at a vertex is one)
+                    if !((0.0..1.0).contains(&t) && (0.0..1.0).contains(&q)) {
+                        continue;
+                    }
+                    let sin = den.abs() / (lu * lv);
+                    let at = [c[0] + v[0] * q, c[1] + v[1] * q];
+                    got.push(Over { part: p, arc: s + lu * t,
+                                    reach: (half[r] + margin) / if sin > OVER_SIN_MIN { sin } else { OVER_SIN_MIN },
+                                    at: [at, along(w, j - 1, at, out, true), along(w, j - 1, at, out, false)] });
+                }
+                s += lu;
+            }
+        }
+    }
+    got
+}
+
+/// A deck z (at arcs s) risen over the roads under it ((arc, reach, the bed height that clears it)) as far as its grade
+/// allows from its two ends, which stay where they are: the track beyond it is not moved. A 1.1 km viaduct laid straight
+/// between its ends' ground lay 1.5 m over a motorway in the middle of it (GitHub #1789); an 8 m culvert's deck rises
+/// 8 cm at most.
+fn room(s: &[f64], z: &[f64], over: &[(f64, f64, f64)], grade: f64) -> Vec<f64> {
+    let n = z.len();
+    if n < 3 || over.is_empty() {
+        return z.to_vec();
+    }
+    let last = s[n - 1];
+    let req: Vec<f64> = (0..n).map(|i| {
+        let need = over.iter().filter(|o| (s[i] - o.0).abs() <= o.1 && o.2.is_finite())
+            .fold(f64::NEG_INFINITY, |m, o| if o.2 > m { o.2 } else { m });
+        let (up, down) = (z[0] + grade * s[i], z[n - 1] + grade * (last - s[i]));
+        let most = if up < down { up } else { down };
+        let v = if need < most { need } else { most };
+        if v > z[i] { v } else { z[i] }
+    }).collect();
+    envelope(s, &req, grade)
+}
+
+fn roads_of(way_xy: &PyReadonlyArray2<'_, f64>, way_off: &PyReadonlyArray1<'_, i64>, half: &[f64]) -> PyResult<Parts> {
+    let ways = Parts::of(way_xy, way_off, "rail_over_roads")?;
+    if half.len() != ways.n() {
+        return Err(PyValueError::new_err("rail_over_roads: one half width per road"));
+    }
+    Ok(ways)
+}
+
+/// The roads crossed by the bridge parts (kinds) of the rail parts xy / off: (part, arc, reach, road) columns and the
+/// points (3 a crossing, (3 m, 2)) whose ground says how high the road lies: rail_deck_room's.
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn rail_over_roads<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
+                            kinds: Vec<Bound<'py, PyAny>>, way_xy: PyReadonlyArray2<'py, f64>,
+                            way_off: PyReadonlyArray1<'py, i64>, half: Vec<f64>, margin: f64, out: f64)
+                            -> PyResult<(Vec<usize>, Vec<f64>, Vec<f64>, Bound<'py, PyArray2<f64>>)> {
+    let parts = Parts::of(&xy, &off, "rail_over_roads")?;
+    let ways = roads_of(&way_xy, &way_off, &half)?;
+    if kinds.len() != parts.n() {
+        return Err(PyValueError::new_err("rail_over_roads: one kind per part"));
+    }
+    let kc: Vec<u8> = kinds.iter().map(kind_of).collect();
+    let got = py.detach(|| overs(&parts, &kc, &ways, &half, margin, out));
+    let pts: Vec<f64> = got.iter().flat_map(|o| o.at.iter().flat_map(|p| [p[0], p[1]])).collect();
+    let pts = numpy::ndarray::Array2::from_shape_vec((3 * got.len(), 2), pts)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((got.iter().map(|o| o.part).collect(), got.iter().map(|o| o.arc).collect(), got.iter().map(|o| o.reach).collect(),
+        pts.into_pyarray(py)))
+}
+
+/// The beds zb (end to end as xy / off) with each deck risen over the roads under it (room). part, arc, reach:
+/// rail_over_roads' columns; road_z: the ground at its points; need: m from each road to the bed over it.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn rail_deck_room<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
+                           zb: PyReadonlyArray1<'py, f64>, part: Vec<usize>, arc: Vec<f64>, reach: Vec<f64>,
+                           road_z: PyReadonlyArray1<'py, f64>, need: Vec<f64>, grades: Vec<f64>)
+                           -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let parts = Parts::of(&xy, &off, "rail_deck_room")?;
+    let mut z: Vec<f64> = zb.as_array().iter().copied().collect();
+    let rz: Vec<f64> = road_z.as_array().iter().copied().collect();
+    let m = part.len();
+    if z.len() != parts.pts.len() || grades.len() != parts.n() || arc.len() != m || reach.len() != m || need.len() != m
+        || rz.len() != 3 * m || part.iter().any(|&p| p >= parts.n()) {
+        return Err(PyValueError::new_err("rail_deck_room: the columns do not fit together"));
+    }
+    let mut by: BTreeMap<usize, Vec<(f64, f64, f64)>> = BTreeMap::new();
+    for k in 0..m {
+        // (a surface model holds the deck itself at the crossing: the road is no higher there than at both its sides)
+        let (at, a, b) = (rz[3 * k], rz[3 * k + 1], rz[3 * k + 2]);
+        let side = if a > b { a } else { b };
+        by.entry(part[k]).or_default().push((arc[k], reach[k], (if side < at { side } else { at }) + need[k]));
+    }
+    for (p, over) in by {
+        let (a, b) = (parts.off[p], parts.off[p + 1]);
+        let mut s = vec![0.0f64];
+        for w in parts.xy(p).windows(2) {
+            s.push(s[s.len() - 1] + (w[1][0] - w[0][0]).dhypot(w[1][1] - w[0][1]));
+        }
+        let lifted = room(&s, &z[a..b], &over, grades[p]);
+        z[a..b].copy_from_slice(&lifted);
+    }
+    Ok(z.into_pyarray(py))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,5 +996,37 @@ mod tests {
     fn pairwise_small() {
         assert_eq!(pairwise(&[1.0, 2.0, 3.0]), 6.0);
         assert!(!np_mean(&[-0.0]).is_sign_negative());
+    }
+
+    fn line(n: usize) -> Vec<f64> { (0..n).map(|i| 2.0 * i as f64).collect() }
+
+    #[test]
+    fn a_long_deck_clears_the_road_under_it() {
+        let s = line(301);
+        let z = room(&s, &vec![0.0; 301], &[(300.0, 15.0, 5.0)], 0.02);
+        assert_eq!((z[0], z[300]), (0.0, 0.0));
+        assert!(z[143..=157].iter().all(|&v| (v - 5.0).abs() < 1e-9), "{:?}", &z[140..160]);
+        assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() <= 0.04 + 1e-9));
+    }
+
+    #[test]
+    fn a_short_deck_rises_no_more_than_its_grade_from_its_ends() {
+        let s = line(11);
+        let z = room(&s, &[0.0; 11], &[(10.0, 6.0, 5.8)], 0.02);
+        assert_eq!((z[0], z[10]), (0.0, 0.0));
+        assert!((z[5] - 0.2).abs() < 1e-9);
+        // clear already, and no road's height known: as it was
+        assert_eq!(room(&s, &[9.0; 11], &[(10.0, 6.0, 5.8)], 0.02), vec![9.0; 11]);
+        assert_eq!(room(&s, &[0.0; 11], &[(10.0, 6.0, f64::NAN)], 0.02), vec![0.0; 11]);
+    }
+
+    #[test]
+    fn crossings_are_found_once_with_the_road_beside_them() {
+        let parts = Parts { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 0.0], [0.0, 5.0], [100.0, 5.0]], off: vec![0, 3, 5] };
+        let ways = Parts { pts: vec![[50.0, -30.0], [50.0, 0.0], [50.0, 6.0]], off: vec![0, 3] };
+        let got = overs(&parts, &[BRIDGE, GROUND], &ways, &[4.0], 1.0, 12.0);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].part, got[0].arc, got[0].reach), (0, 50.0, 5.0));
+        assert_eq!(got[0].at, [[50.0, 0.0], [50.0, -12.0], [50.0, 6.0]]);
     }
 }
