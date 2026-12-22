@@ -240,6 +240,8 @@ mod cip;
 mod quality;
 mod aerialcov;
 mod decisions;
+mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
+mod decslice_core;
 mod lidarz;
 mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
 mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
@@ -7371,6 +7373,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 282 (on 281): the shared decision archives (decisions: BNGD blocks of road plans and
     // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
     decisions::register(m)?;
+    decslice::register(m)?;  // (tq567: needs the module number decisions.SLICE_NATIVE names)
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
     texdds::register(m)?;
@@ -8157,6 +8160,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (far slot leases, roadsys QP/SQ formats, roadtone green_cast, jobtrace): both sets of kernels, one number above both.
     demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
     species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
-    m.add("VERSION", 705)?;  // (705: the fork 704 + dev 702 merge (demledger, species), one number above both; 704: gradebins' hrank2 is the highest rank of another road at the point, in any plan order (fork #776); 703: plan_merge without trim_side_mouths, its trim and reach arguments and its trimmed outputs gone, fork #775; 702: the fork 691 + the 701 merge; 701: the fork 690 + dev 700 merge; 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 706)?;  // (706: the fork 705 + dev 703 merged, one number above both; fork: the fork 704 + dev 702 merge (demledger, species), gradebins hrank2 in any plan order, plan_merge without trim_side_mouths; dev: tq567 decision digests dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index and tq557 dec_ways_record / dec_ways_parse / dec_merge with DEC_SLICE_RULE, decisions.SLICE_NATIVE)
     Ok(())
 }

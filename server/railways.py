@@ -13,6 +13,7 @@ embankment on the flat and a tall one on a ramp. Short mapped road tunnels also 
 Where a road crosses at grade, the track stops either side of the
 carriageway (a level crossing: the road's own surface across it). Tunnels are left out. Pure given its inputs."""
 import heapq
+import logging
 import math
 import re
 
@@ -30,6 +31,8 @@ import gradelaw
 import mapgeom
 import railxing
 import roads
+
+log = logging.getLogger("earthd.railways")
 
 # the ballasted classes drawn (Overture's rail classes); ground trams stay in rails.py,
 # their mapped bridges alone are meshed here. Subways, monorails and funiculars are not.
@@ -990,6 +993,34 @@ def osm_gauge(feats, i):
 TUNNEL_NODE_M = 0.5         # m: two lines' ends this close are one node (the map's segments of a line share their end)
 
 
+def _owner_line(feats, i):
+    """(feats', j) of feature i's copy in its owner cell (the cell of its first point, roads._home_cells), or None when
+    that is this cell or not at hand."""
+    me = feats.__dict__.get("_bnge_cell")
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if me is None or hook is None:
+        return None
+    home = roads._home_cells(feats)[i]
+    if home == me[0]:
+        return None
+    try:
+        near = roads._near_layers(hook, {home})
+    except Exception as e:              # (this cell's own: made again with it, as roads' home copies)
+        log.debug("rail tunnel owner copy: neighbours: %s: %s", type(e).__name__, e)
+        import revisit
+        revisit.fault()
+        return None
+    other = next((f for f in near if f is not None
+                  and (f.__dict__.get("_bnge_cell") or ("",))[0] == home), None)
+    if other is None:
+        return None
+    pos = other.__dict__.get("_id_pos")
+    if pos is None:
+        pos = other.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(other.ids.tolist())}
+    j = pos.get(feats.ids[i])
+    return None if j is None else (other, j)
+
+
 def tunnel_run_m(feats, i, a, b):
     """m of the tunnel that feature i's tunnel range (a, b) (fractions of it) is a piece of, as SHORT_TUNNEL_M reads
     it: its own length and, from each end of the feature it reaches, the tunnel going on through the drawn railways
@@ -998,8 +1029,11 @@ def tunnel_run_m(feats, i, a, b):
     Street run 450 m under the Bullring at level -2 in segments of 7 to 55 m, each taken for a short tunnel under a
     road bridge and laid on the ground in the city centre; Worcester Street over them was bridged (gradesep) and its
     own short tunnel dug 7 m under two of them, 8 m on from the deck that cleared four: its shapes infeasible. A node
-    outside the cell is read with the neighbouring cells' lines (mapdata's _bnge_neighbours): every copy of a line
-    finds the same run."""
+    outside the cell is read with the neighbouring cells' lines (mapdata's _bnge_neighbours): a copy reads the answer
+    of the line's owner copy (the cell of its first point), so every copy of a line finds the same run."""
+    owner = _owner_line(feats, i)
+    if owner is not None:
+        return tunnel_run_m(owner[0], owner[1], a, b)
     L = roads._feature_length_m(feats, i)
     own = (b - a) * L
     ends = [at_end for at_end, gap in ((False, a * L), (True, (1.0 - b) * L)) if gap <= TUNNEL_NODE_M]

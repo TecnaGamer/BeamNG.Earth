@@ -617,11 +617,12 @@ def main():
     import duckdb
     stac_path = a.stac
     if stac_path is None:
-        import glob
-        got = sorted(glob.glob(os.path.join(HERE, "..", "server", "overture_stac_*.json.gz")))
-        if not got:
+        import re
+        with open(os.path.join(HERE, "..", "server", "overturepick.py"), encoding="utf-8") as f:
+            pinned = re.search(r'^RELEASE = "([^"]+)"', f.read(), re.M).group(1)      # (the bundle of the pinned release: a
+        stac_path = os.path.join(HERE, "..", "server", f"overture_stac_{pinned}.json.gz")      # next release's, shipped for the data build, is not taken by name order)
+        if not os.path.exists(stac_path):
             raise SystemExit("--stac: the release's file list")
-        stac_path = got[-1]
     stac = json.load(gzip.open(stac_path))
     release = stac["release"]
     if a.fetch_footers:

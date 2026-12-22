@@ -13,11 +13,12 @@ A clearance is a constraint of the solve: the upper is over the lower by it at l
 the map does not put one path over the other there:
 - at one level ("grade"): the map has no node of both there, so it says nothing of their heights;
 - two tunnels at one level ("apart"): the one under the other, and the map does not say which;
-- by OSM's layer alone ("layer": a way with a layer and no bridge or tunnel tag, gradeshapes.Member's layered) over or
-  under a road it shares a node with: the layer orders the way over or under what it crosses with no shared node, and
-  is never a deck over a road it meets (the coordinator on #803: Porte Maillot's westbound avenue, layer 1 with no
-  bridge tag, was held 6.35 m over its eastbound carriageway 20 m from their node; A5's layer 1 driveway 6.35 m over
-  another 9 m from its own join); beside one, samples.volumes holds no clearance either;
+- by OSM's layer alone ("layer": a way with a layer and no bridge or tunnel tag, gradeshapes.Member's layered, not a
+  car park's road or ramp): it is never a structure, so no clearance is imposed against it at all, whether it shares a
+  node with the other road or crosses it in plan (the coordinator on #803 and #878: Porte Maillot's westbound avenue,
+  layer 1 with no bridge tag, was held 6.35 m over its eastbound carriageway 20 m from their node; A5's layer 1
+  driveway 6.35 m over another 9 m from its own join and across it at grade); beside one, samples.volumes holds no
+  clearance either;
 - by the levels alone within NEAR_END_M of an end of a path ("merge"): a ramp merging into a deck, mapped crossing it
   one level apart, its end the merge; and by the kinds where each of two paths comes off its structure onto the other's
   level within NEAR_END_M of the crossing (a deck landing on the ground just past where the other, on the ground,
@@ -369,6 +370,12 @@ class Reach:
         return True
 
 
+def _layer_only(m):
+    """Whether m is a way whose only structure evidence is OSM's layer alone, not classified as a car park's road or
+    ramp: never a structure, so no clearance is imposed against it at all (#878)."""
+    return bool(getattr(m, "layered", False)) and not getattr(m, "park", False) and getattr(m, "ramp", None) is None
+
+
 def _share_node(ma, mb, oa, ob):
     """Whether the roads of two crossing members (ma, mb, each with the member it is ordered as, oa, ob: _ordered_as)
     share a map node."""
@@ -393,6 +400,8 @@ def layer(network, a, sa, b, sb, q, reach=None):
     up = _gsh._over(oa, ob)
     if up is None:
         return Layer(a, sa, b, sb, q, None, 0.0, "apart" if oa.kind == ob.kind == "tunnel" else "grade")
+    if _layer_only(oa) or _layer_only(ob):
+        return Layer(a, sa, b, sb, q, None, 0.0, "layer")
     if (oa.layered or ob.layered) and _share_node(ma, mb, oa, ob):
         return Layer(a, sa, b, sb, q, None, 0.0, "layer")
     by_kind = _gsh.LEVEL_BAND[ma.kind] != _gsh.LEVEL_BAND[mb.kind]

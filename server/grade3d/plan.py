@@ -501,6 +501,7 @@ def laws(network, samples, problem):
                     problem.couplings.append((pa, ia, pb, ib, "within", float(grading.WALL_CUT_M)))
                     problem.why.append(("room", pair))
     problem.plan_cost = time.perf_counter() - t0
+    _problem.gives_way(network, samples, problem)
     return len(problem.couplings) - n0
 
 

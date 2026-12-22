@@ -406,6 +406,87 @@ pcommon.write_json(os.path.join(fan, whodir + ".json"), rec)
 """
 
 
+class PresaltLidarTest(Base):
+    """tq557 iso-I: a tree with revisit.ISO_TAG reads RoadZ's lidar answers under roadz/v*/<dem>/<ISO_TAG>/; the
+    work copy (never the corpus) gets a pre-salt corpus's answers there, where the tree has none of its own."""
+
+    def put(self, *parts, data=b"x"):
+        p = os.path.join(self.a, *parts)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_carried_under_the_tag(self):
+        dem = ("roadz", "v3", "dem2-5-abc")
+        self.put(*dem, "lidar", "14", "1", "2.npz", data=b"npz")
+        self.put(*dem, "lidar", "14", "1", "2.npz.gaps.json", data=b"[]")
+        self.put(*dem, "lidar-nogaps", "14", "1", "2.npz")
+        self.put(*dem, "iso1", "dedecks-k", "14", "1", "2.npz", data=b"own")     # (the tree's own: kept)
+        self.put(*dem, "dedecks-k", "14", "1", "2.npz", data=b"old")
+        self.put(*dem, "iso0", "lidar", "14", "1", "3.npz")                     # (another epoch's: never carried)
+        self.put(*dem, "stray.json")
+        self.put("roadz", "v3", "ept", "NY", "ept-hierarchy", "0.json")           # (no DEM folder: untouched)
+        self.put("roadz", "v3", "ign", "14", "1", "2.npz")
+        got = build.carry_presalt_lidar(self.a, "iso1")
+        self.assertEqual(got, ["roadz/v3/dem2-5-abc/iso1/lidar", "roadz/v3/dem2-5-abc/iso1/lidar-nogaps"])
+        tagged = os.path.join(self.a, *dem, "iso1")
+        with open(os.path.join(tagged, "lidar", "14", "1", "2.npz"), "rb") as f:
+            self.assertEqual(f.read(), b"npz")
+        self.assertTrue(os.path.isfile(os.path.join(tagged, "lidar", "14", "1", "2.npz.gaps.json")))
+        with open(os.path.join(tagged, "dedecks-k", "14", "1", "2.npz"), "rb") as f:
+            self.assertEqual(f.read(), b"own")
+        self.assertFalse(os.path.exists(os.path.join(tagged, "iso0")))
+        self.assertFalse(os.path.exists(os.path.join(tagged, "stray.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.a, *dem, "lidar", "14", "1", "2.npz")))   # (left in place)
+        self.assertEqual(build.carry_presalt_lidar(self.a, "iso1"), [])         # (a second call: nothing more)
+
+    def test_no_tag_or_no_roadz(self):
+        self.put("roadz", "v3", "dem2-5-abc", "lidar", "14", "1", "2.npz")
+        self.assertEqual(build.carry_presalt_lidar(self.a, None), [])
+        self.assertEqual(os.listdir(os.path.join(self.a, "roadz", "v3", "dem2-5-abc")), ["lidar"])
+        self.assertEqual(build.carry_presalt_lidar(self.b, "iso1"), [])
+
+    def test_build_carries_offline_only(self):
+        """build(): offline, into the work copy (with the tree's tag); online (the fill) never."""
+        seen = []
+
+        def carry(work, tag):
+            seen.append((work, tag))
+            return []
+        for online in (False, True):
+            seen.clear()
+            out = os.path.join(self.tmp, f"out{online}")
+            os.makedirs(out)
+            a = mock.Mock(online=online, places=None, cache=self.a, out=out, server_dir="TREE")
+            with tempfile.TemporaryDirectory(prefix=".portcheck-build-", dir=out) as stage, \
+                    mock.patch.object(pcommon, "places", lambda n: []), \
+                    mock.patch.object(pcommon, "work_copy", lambda c, d: os.makedirs(d) or d), \
+                    mock.patch.object(build, "tree_iso_tag", lambda d: "iso1" if d == "TREE" else None), \
+                    mock.patch.object(build, "carry_presalt_lidar", carry):
+                self.assertEqual(build.build(a, stage), 0)
+                self.assertEqual(seen, [] if online else [(os.path.join(stage, "work-cache"), "iso1")])
+
+    def test_tree_iso_tag(self):
+        sys.path.insert(0, str(ROOT / "server"))
+        import revisit
+        self.assertEqual(build.tree_iso_tag(str(ROOT / "server")), getattr(revisit, "ISO_TAG", None))
+        for body, want in (("X = 1\n", None), ("ISO_TAG = 'iso7'\n", "iso7")):
+            d = os.path.join(self.tmp, want or "none")
+            os.makedirs(d)
+            with open(os.path.join(d, "revisit.py"), "w") as f:
+                f.write(body)
+            self.assertEqual(build.tree_iso_tag(d), want)
+        d = os.path.join(self.tmp, "bad")
+        os.makedirs(d)
+        with open(os.path.join(d, "revisit.py"), "w") as f:
+            f.write("ISO_TAG = '../x'\n")
+        with self.assertRaises(SystemExit):
+            build.tree_iso_tag(d)
+        with self.assertRaises(SystemExit):
+            build.tree_iso_tag(os.path.join(self.tmp, "missing"))
+
+
 class FanoutTest(Base):
     """build.py --fanout's schedules (run_schedule, merge_fanout) on a stand-in planner: one fresh process per cell, in
     the stated order, serial ones one after another and parallel ones all at once; an order-dependent planner differs
@@ -1047,6 +1128,7 @@ class GeoTilesTest(Base):
                           revisit="frozen", tiles=tiles, fanout=None, warm=None, script=None)
             with tempfile.TemporaryDirectory(prefix=".portcheck-build-", dir=out) as stage, \
                     mock.patch.object(build.subprocess, "run", child), \
+                    mock.patch.object(build, "tree_iso_tag", lambda d: None), \
                     mock.patch.object(pcommon, "work_copy", lambda c, d: os.makedirs(d) or d), redirect_stdout(io.StringIO()):
                 self.assertEqual(build.build(a, stage), 0)
         run(self.a, 1)
@@ -1330,6 +1412,80 @@ class DepmapTest(Base):
             with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, "stale allowlist"):
                 depmap.report(self._srv(**kw))
 
+
+class FreezeAfterInitTest(Base):
+    """tq572: a build's weekly datasets are decided before its first read (as earthd), else a cold cache's first reads
+    find them undecided: stand-in ring cells (mapdata rule G), short plans. child() run with stand-in server modules
+    up to its first anchor: the order of init, freeze, wait and anchor."""
+
+    class Stop(Exception):
+        pass
+
+    def _run(self, retry=None, md=True):
+        import types
+        events = []
+
+        def waiter():
+            events.append("wait")
+
+        def freeze():
+            events.append("freeze")
+            return waiter
+        s = types.SimpleNamespace(md=None)       # (blockworker._s: its map data made by init)
+
+        def init(*a, late=False):
+            events.append("init_late" if late else "init")
+            s.md = types.SimpleNamespace(freeze_manifests=freeze) if md else None
+
+        def anchor(*a):
+            events.append("anchor")
+            raise self.Stop()
+        s.anchor = anchor
+        bw = types.SimpleNamespace(init=init, init_late=lambda *a: init(*a, late=True), AIRPORTS_POINTER=None, _s=s)
+
+        class PlanCache:
+            def store(self, *a, **k):
+                return True
+
+        class Frame:
+            def __init__(self, lat, lon):
+                pass
+
+            def enu_to_geodetic(self, x, y, z):
+                return np.asarray(x) * 1e-5, np.asarray(y) * 1e-5, z
+        fakes = {
+            "npyguard": types.SimpleNamespace(apply=lambda: None),
+            "blockworker": bw,
+            "earthd": types.SimpleNamespace(raise_open_files=lambda: None),
+            "geodesy": types.SimpleNamespace(EnuFrame=Frame),
+            "mapcells": types.SimpleNamespace(cells_for_bbox=lambda *a: []),
+            "plancache": types.SimpleNamespace(PlanCache=PlanCache, STAGE_ON=False),
+            "revisit": types.SimpleNamespace(),
+            "roads": types.SimpleNamespace(),
+            "mapdata": types.SimpleNamespace(),
+        }
+        place = {"lat": 1.0, "lon": 2.0, "plan_half_m": 100}
+        a = types.SimpleNamespace(server_dir=self.tmp, places="p", stage_share=None, tiles=None, run="r1",
+                                  build_token=None, out=self.a, cell=None, retry=retry, retry_round=1, revisit="off",
+                                  script=None, online=False, cache=self.b)
+        path = list(sys.path)
+        try:
+            with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ), \
+                    mock.patch.object(pcommon, "places", lambda n: [("p", place)]), self.assertRaises(self.Stop):
+                build.child(a)
+        finally:
+            sys.path[:] = path
+        return events
+
+    def test_ordinary_child_freezes_and_waits_before_the_first_anchor(self):
+        self.assertEqual(self._run(), ["init", "freeze", "wait", "anchor"])
+
+    def test_retry_child_freezes_and_waits_before_the_first_anchor(self):
+        self.assertEqual(self._run(retry="14/1/2"), ["init_late", "freeze", "wait", "anchor"])
+
+    def test_no_map_data_skips_the_freeze(self):
+        self.assertEqual(self._run(md=False), ["init", "anchor"])
+        self.assertEqual(self._run(retry="14/1/2", md=False), ["init_late", "anchor"])
 
 if __name__ == "__main__":
     unittest.main()

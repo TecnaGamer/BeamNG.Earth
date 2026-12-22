@@ -501,7 +501,7 @@ class RollbackTest(unittest.TestCase):
 
     def test_the_older_code_does_not_read_our_blocks(self):
         import revisit
-        ours = {"read": dict(revisit.READ_FORMAT, mod=revisit.mod_version())}
+        ours = {"read": revisit.generation()["read"]}   # (with its isolation epoch: tq557 iso-F)
         self.assertTrue(revisit.readable(ours, "block"))
         self.assertGreater(revisit.READ_FORMAT["block"], self.dev_rv.READ_FORMAT["block"])
         self.assertFalse(self.dev_rv.readable(ours, "block"), "the older code's stale lookup refuses our blocks")
