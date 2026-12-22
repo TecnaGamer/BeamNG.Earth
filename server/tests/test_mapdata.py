@@ -75,6 +75,22 @@ class SmallBlocks:
 
 # --- cells ---------------------------------------------------------------------------------------
 class CellKeyTest(unittest.TestCase):
+    def test_crossing_coverage_and_budget(self):
+        self.assertEqual(mapcells.cells_for_bbox(0, 179, 0, -179, z=2), [(2, 3, 2), (2, 0, 2)])
+        with self.assertRaisesRegex(mapcells.CellBudgetExceeded, "2 cells in the box"):
+            mapcells.cells_for_bbox(0, 179, 0, -179, z=2, max_cells=1)
+
+    def test_noncontiguous_coverage_and_poles(self):
+        a = np.array([[0., 1.], [86., 1.], [-89., 1.]])[:, ::2]
+        x = np.zeros_like(a)
+        x0, x1, y0, y1 = mapcells.bbox_ranges(a, x, a, x, z=2)
+        for v in (x0, x1, y0, y1):
+            self.assertEqual(v.shape, (3, 1))
+            self.assertEqual(v.dtype, np.int64)
+        self.assertEqual((y1 - y0).tolist(), [[0], [-1], [-1]])
+        with self.assertRaisesRegex(ValueError, "more than 4096 cells"):
+            mapcells.bbox_ranges([-90], [-180], [90], [180])
+
     def test_benchmark_cells(self):
         self.assertEqual(mapcells.cell_of(39.2834, -76.5934), mapcells.CellKey(14, 4706, 6244))
         self.assertEqual(mapcells.cell_of(36.7818, -110.1393), mapcells.CellKey(14, 3179, 6389))
