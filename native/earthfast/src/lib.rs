@@ -7762,7 +7762,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // centres, repair patch strips along a tile's roads) and follow_tris's `clear` (a whole overlay triangle raised
     // where the ground bulges inside it: no dip under its lift). 495-498 are other branches'
     m.add_function(wrap_pyfunction!(sidewalks::v2::sidewalk_mesh2, m)?)?;
-    m.add("MAPPED_FOOTPATH_PROFILE", 1)?;
     m.add_function(wrap_pyfunction!(sidewalks::v2::sidewalk_probes, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::v2::sidewalk_reveal, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::v2::walk_crossings, m)?)?;
@@ -8095,7 +8094,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(nvdb_marks::nvdb99_next, m)?)?;
     m.add_function(wrap_pyfunction!(nvdb_marks::nvdb99_index, m)?)?;
     m.add_function(wrap_pyfunction!(nvdb_marks::nvdb99_match, m)?)?;
-    // 704 (outside-train-1222, one number for the train): rail_seg_hits (PR #1718) and nvdb99_* (nvdb_marks.rs, PR #1621).
+    // 704 (outside-train-1222, one number for the train): rail_seg_hits (PR #1718), nvdb99_* (nvdb_marks.rs, PR #1621)
+    // and sidewalk_mesh2's kind 2, a slab with a vertical back (PR #1614, BNE_MAPPED_FOOTPATHS only).
     m.add("VERSION", 704)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

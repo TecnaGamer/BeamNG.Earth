@@ -459,8 +459,7 @@ class Builder:
                 v = np.asarray(v, np.float64).reshape(-1)
                 return v if len(v) == n else np.full(n, default, np.float64)
             if v2.get("vertical_back"):
-                if getattr(fast._ef, "MAPPED_FOOTPATH_PROFILE", 0) != 1:
-                    raise fast.NativeMissing("Mapped footpaths need the updated sidewalk_mesh2 kernel. " + fast.REBUILD)
+                fast.require(704, "mapped footpath slabs (sidewalk_mesh2 kind 2)")
                 kind = 2
             kinds.append(kind)
             pts.append(np.asarray(P, np.float64)[:, :3])
