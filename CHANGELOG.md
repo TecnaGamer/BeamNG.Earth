@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Flyovers and their ramps at interchanges built after the area's lidar survey are no longer pulled down to the height
+  of the roads they cross (GitHub #1731, Morton, Illinois). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
