@@ -822,7 +822,7 @@ files[settings.FILE] = nil
 do
   local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
     'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
-    'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
+    'expTunnelLids', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
@@ -941,6 +941,8 @@ do
   T.check(inOrder.groundSource and not settings.HIDDEN.groundSource, 'groundSource on the page')
   T.check(settings.SCHEMA.expGenGround == nil and not inOrder.expGenGround and settings.RETIRED.expGenGround,
     'expGenGround retired')
+  T.check(settings.SCHEMA.expSubseaTunnels == nil and not inOrder.expSubseaTunnels and settings.RETIRED.expSubseaTunnels,
+    'expSubseaTunnels retired: these tunnels are always built')
   T.check(settings.VERSION >= 4, 'settings version 4: the generated ground by default')
   files[settings.FILE] = nil
   T.check(settings.load().groundSource == 'generated', 'no file: generated')

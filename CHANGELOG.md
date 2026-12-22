@@ -13,6 +13,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Road tunnels longer than about 10 km should no longer climb out of the mountain. The far end of such a tunnel was missing from the map data it was built from, and the cut was taken for an entrance: the Gotthard road tunnel rose 1,300 m to a mountain top. It should now run level from Göschenen to Airolo, and Norway's 24 km Lærdal tunnel should be whole. Measured offline; not seen in a game yet (GitHub #1649).
 
 - **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
+### Changed
+
+- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Measured offline at 25 undersea tunnels; not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 
