@@ -1222,6 +1222,34 @@ class ChainPins(unittest.TestCase):
         nk, _, crossing = t._chain_edges(pool, ground)
         self.assertEqual({k for k in crossing if crossing[k]}, set(pool), "solved as one network")
 
+    def test_a_branch_too_short_for_its_drop_is_not_joined(self):
+        # (Tromso: a service tunnel 37 m long, its portal 27 m over the tunnel it ends on, was a 74 % ramp down to it)
+        t = self._profiles()
+        t.ends = t.raw
+        trunk, side = Spec(8.0, "paved", False, "trunk"), Spec(4.0, "paved", False, "service")
+        a = line(0.0, 1000.0)
+        for length, joined in ((40.0, False), (400.0, True)):
+            y = np.arange(0.0, length + 0.1, 4.0)
+            b = np.c_[np.full(len(y), 500.0), y]
+            pool = {("A", 0): (trunk, a, 8.6, -1.0, len(a), ""), ("B", 0): (side, b, 4.0, -1.0, len(b), "")}
+            ground = {("R1", "g"): [line(-60.0, 0.0)], ("R2", "g"): [line(1000.0, 1060.0)],
+                      ("R3", "g"): [np.c_[np.full(16, 500.0), np.linspace(length, length + 60.0, 16)]]}
+            end = t._chain_pins(sorted(pool), pool, ground)[("B", 0)][0]
+            self.assertEqual(bool(np.isfinite(end)), joined, (length, end))
+        # (off a branch that itself comes down to the tunnel: it stood high when the short one was joined to it)
+        y = np.arange(0.0, 400.1, 4.0)
+        d = np.c_[np.full(len(y), 500.0), y]
+        for x1, joined in ((540.0, False), (900.0, True)):
+            b = line(500.0, x1) + [0.0, 200.0]
+            pool = {("A", 0): (trunk, a, 8.6, -1.0, len(a), ""), ("B", 0): (side, b, 4.0, -1.0, len(b), ""),
+                    ("D", 0): (side, d, 4.0, -1.0, len(d), "")}
+            ground = {("R1", "g"): [line(-60.0, 0.0)], ("R2", "g"): [line(1000.0, 1060.0)],
+                      ("R3", "g"): [line(x1, x1 + 60.0) + [0.0, 200.0]],
+                      ("R4", "g"): [np.c_[np.full(16, 500.0), np.linspace(400.0, 460.0, 16)]]}
+            pins = t._chain_pins(sorted(pool), pool, ground)
+            self.assertAlmostEqual(pins[("D", 0)][0], 105.0, delta=0.1)
+            self.assertEqual(bool(np.isfinite(pins[("B", 0)][0])), joined, (x1, pins))
+
     def test_a_long_tunnel_s_cut_copies_are_one_line(self):
         # (the Gotthard road tunnel: each map cell's copy ends six cells out, GitHub #1649)
         t = self._profiles()

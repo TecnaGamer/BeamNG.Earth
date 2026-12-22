@@ -6664,6 +6664,7 @@ CHAIN_JOIN_M = 1.5      # m: tunnel parts' ends this near one another are one jo
 SIDE_JOIN_M = 0.5       # m: a tunnel part's end this near another tunnel's line, away from its ends, joins it there ...
 SIDE_JOIN_PORTAL_M = 20.0       # ... nor this near that one's portal (its headwall and wings), and lies there ...
 SIDE_JOIN_PASSES = 6    # ... at that one's floor: solved this often at most (a branch's own branch waits for its floor)
+SIDE_JOIN_GRADE = 0.35  # ... nor where that asks a steeper ramp than any road's from the branch's own portal
 SIDE_JOIN_TOL_M = 0.02  # m: settled when no joined end moves more than this
 PORTAL_TAIL_N = 9       # a part's last points (DECK_STEP apart: ~32 m) where a road it was carried past ends
 CHAIN_INLINE_COS = 0.87 # (within 30 degrees)
@@ -10987,9 +10988,10 @@ class TunnelProfiles(BridgeProfiles):
         # (Perth's Northbridge Tunnel: a slip road mapped across its mouth): the end is a portal
         fixed = np.where(approach, node_g, np.nan)
         z = solved(fixed, bury)
-        wait, joins, read, own_ = {}, {}, {}, None
+        wait, far, joins, read, own_ = {}, {}, {}, {}, None
         for i, e, j, seg, u in self._joined_sides(keys, pool):
             wait.setdefault((ea, eb)[e][i], (j, seg, u))
+            far.setdefault((ea, eb)[e][i], ((eb, ea)[e][i], ss[i][-1]))
         for _ in range(SIDE_JOIN_PASSES if wait else 0):
             floors, moved = {}, 0.0
             for q, (i, seg, u) in sorted({**wait, **joins}.items()):
@@ -11000,6 +11002,12 @@ class TunnelProfiles(BridgeProfiles):
                 along = lambda a: float(a[seg] + u * (a[seg + 1] - a[seg]))         # noqa: E731, B023
                 at, s_at = along(floors[i]), along(ss[i])
                 if not np.isfinite(at):
+                    continue
+                if approach[far[q][0]] and abs(at - node_g[far[q][0]]) > SIDE_JOIN_GRADE * far[q][1]:
+                    # (a joined one too: what it joined was joined deeper itself since)
+                    if joins.pop(q, None) is not None:
+                        approach[q], fixed[q], moved = True, node_g[q], math.inf
+                    wait.pop(q, None)
                     continue
                 if q in wait:
                     if (road_on[q] and along(gs[i]) - at < TUNNEL_OPEN_COVER) or (approach[ends[0]] and s_at < SIDE_JOIN_PORTAL_M) or \
@@ -11069,13 +11077,14 @@ class TunnelProfiles(BridgeProfiles):
 
     def _part_floor(self, k, pool, g, s, side_l, side_r, ends, portals, read):
         """Part k's floor as _solve will lay it (g its raw ground at arc s, side_l / side_r _chain_pins' sides), its ends
-        at the network's heights `ends`, at a portal the graded ground (read: {k: those}, read once)."""
+        at the network's heights `ends`, at a portal the graded ground (read: {(k, end): it}, read once)."""
         xy = np.asarray(pool[k][1], np.float64)
         at = [e for e in (0, 1) if portals[e] or not np.isfinite(ends[e])]
-        if k not in read:
-            read[k] = np.asarray(self._ends_ground(xy[[0, -1]][at]), np.float64) if at else np.zeros(0)
+        new = [e for e in at if (k, e) not in read]     # (which ends are portals changes as branches join)
+        if new:
+            read.update(zip([(k, e) for e in new], np.asarray(self._ends_ground(xy[[0, -1]][new]), np.float64)))
         gc, g = g, np.array(g, np.float64)
-        g[0], g[-1] = (ends[e] if e not in at else read[k][at.index(e)] for e in (0, 1))
+        g[0], g[-1] = (read[k, e] if e in at else ends[e] for e in (0, 1))
         sides = (side_l, side_r) if np.isfinite(side_l).any() or np.isfinite(side_r).any() else None
         return np.asarray(tunnel_sections(s, g, cover_g=gc, sides=sides, portals=tuple(e in at for e in (0, 1)))[0],
                           np.float64)
