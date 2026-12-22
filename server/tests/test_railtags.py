@@ -1,12 +1,17 @@
 """railtags.py: the weekly rail shards joined to Overture's rail segments by OSM way id."""
 import glob
 import gzip
+import hashlib
+import io
 import json
 import os
+import re
+import shutil
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -761,3 +766,272 @@ class WaysTest(unittest.TestCase):
         empty = railtags.Ways.of({})
         self.assertFalse(empty)
         self.assertEqual(empty.get_many(["1"]), [None])
+
+
+ID_KEY = mapcells.CellKey(14, 4706, 6245)
+ID_TILE = (4706 >> 7, 6245 >> 7)
+
+
+def _lane_body(lanes="2"):
+    return gzip.compress(json.dumps({"ways": {"101": {"lanes": lanes}, "102": {"lanes": "1"}}, "nodes": []}).encode())
+
+
+class AnswerIdentityTest(unittest.TestCase):
+    """tq557 DESIGN-D3 S8: Shards.answer_id(key, sh, via) -> (route, build, digest16) | None, bound to the answer object
+    the join read; the build decided once per of_cell_route; a gz answer and the sidecar written from it one identity
+    in any process; a CIP slice identified by its content."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        import cip
+        self.reader = None
+        self.slices = {}
+        # (TOKENS_ALWAYS: the CIP slices identified, as with the archive on or in client-check, tq557 D3-4)
+        for p in (mock.patch.object(railtags, "ON", True), mock.patch.object(railtags, "TOKENS_ALWAYS", True),
+                  mock.patch.object(cip, "any_reader", lambda: self.reader),
+                  mock.patch.object(cip, "side_json", lambda r, name, key: self.slices.get(str(key)))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def lane_tags(self, root, body=None, built="l-w"):
+        """A fresh process's LaneTags of weekly build built, cache root, its network answer body (None: none)."""
+        lt = railtags.LaneTags(root, None)
+        lt.fetcher = mock.Mock()
+        lt.built = built
+        p = mock.patch.object(lt.manifest, "build", side_effect=lambda: lt.manifest.built)
+        p.start()
+        self.addCleanup(p.stop)
+
+        def get(rel, kind="demand"):
+            if body is None:
+                raise AssertionError("no network read expected")
+            return body
+        lt.get = get
+        return lt
+
+    def side(self, root):
+        return glob.glob(os.path.join(root, "**", "*" + railtags.IDX_SUFFIX), recursive=True)
+
+    def test_gz_writer_then_fresh_idx_reader_same_identity(self):
+        root = os.path.join(self.dir, "c")
+        a = self.lane_tags(root, _lane_body())
+        sh = a.of_cell(ID_KEY)
+        aid = a.answer_id(ID_KEY, sh, "weekly")
+        self.assertIsNotNone(aid)
+        self.assertEqual(aid[:2], ("weekly", "l-w"))
+        self.assertEqual(len(self.side(root)), 1, "the sidecar written from the gz answer")
+        self.assertIsNone(a.answer_id(ID_KEY, dict(sh), "weekly"), "not the answer installed: unidentified")
+        self.assertIsNone(a.answer_id(ID_KEY, sh, "cip"), "another route: unidentified")
+        a.clear_memory()
+        self.assertEqual(a.answer_id(ID_KEY, sh, "weekly"), aid, "the held answer keeps its identity past a shed")
+        b = self.lane_tags(root)            # (a fresh process: reads the sidecar)
+        sh2 = b.of_cell(ID_KEY)
+        self.assertIsInstance(sh2["ways"], railtags.Ways)
+        self.assertEqual(b.answer_id(ID_KEY, sh2, "weekly"), aid, "the sidecar's reader: the gz answer's identity")
+        for s in self.side(root):
+            os.remove(s)
+        c = self.lane_tags(root)            # (the gz file read back)
+        self.assertEqual(c.answer_id(ID_KEY, c.of_cell(ID_KEY), "weekly"), aid)
+        # (a sidecar written before D3: no token in it, identified by its own bytes: equal among its readers, never
+        # the gz answer's)
+        (s,) = self.side(root)
+        with np.load(s, allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files if k != "tok"}
+        with open(s, "wb") as fh:
+            np.savez(fh, **arrays)
+        d1, d2 = self.lane_tags(root), self.lane_tags(root)
+        i1, i2 = (d.answer_id(ID_KEY, d.of_cell(ID_KEY), "weekly") for d in (d1, d2))
+        self.assertIsNotNone(i1)
+        self.assertEqual(i1, i2)
+        self.assertNotEqual(i1, aid)
+
+    def _two_builds_pin_appears(self, archive):
+        """T8: the weekly build l-w and the pinned l-p each have the tile's shard file on disk; CIP's pin appears
+        between of_cell_route's first question and any later one. ((sh, via), the pin questions asked, the LaneTags)."""
+        import decisions
+        root = os.path.join(self.dir, "c")
+        lt = self.lane_tags(root, built="l-w")
+        for build, lanes in (("l-w", "2"), ("l-p", "3")):
+            d = os.path.join(lt.dir, re.sub(r"[^0-9A-Za-z]+", "_", build))
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, f"{ID_TILE[0]}_{ID_TILE[1]}.json.gz"), "wb") as fh:
+                fh.write(_lane_body(lanes))
+        reader = SimpleNamespace(build="cip-1")
+        asked = []
+
+        def pin(network=True):              # (the pin appears between two questions)
+            asked.append(network)
+            return (None, None) if len(asked) == 1 else (reader, "l-p")
+        lt.cip_pin = pin
+        with mock.patch.dict(os.environ, {decisions.ENV: archive}):
+            return lt.of_cell_route(ID_KEY), asked, lt
+
+    def test_weekly_read_uses_one_build(self):
+        """T8, archive on (tq557 D3 S8): the build decided once, with the route."""
+        (sh, via), asked, lt = self._two_builds_pin_appears("on")
+        self.assertEqual(len(asked), 1, "the build decided once")
+        self.assertEqual(via, "weekly")
+        self.assertEqual(sh["ways"].get("101"), {"lanes": "2"}, "the first build's shard file")
+        self.assertEqual(lt.answer_id(ID_KEY, sh, via)[:2], ("weekly", "l-w"))
+
+    def test_weekly_read_archive_off_as_before(self):
+        """T8, archive off (Codex r4 P2-6): as db446ba51: of_cell_route asks the pin, shard() asks version() again and
+        reads the build that answer names (the pinned one's file here)."""
+        with mock.patch.object(railtags, "TOKENS_ALWAYS", False):
+            (sh, via), asked, lt = self._two_builds_pin_appears("off")
+        self.assertEqual(len(asked), 2, "two questions, as db446ba51")
+        self.assertEqual(via, "weekly")
+        self.assertEqual(sh["ways"].get("101"), {"lanes": "3"}, "the build version() named at the read")
+
+    def _gz_then_side(self, root):
+        """A process reads the tile's gz answer (two lanes) from the network and writes its sidecar: (its answer id,
+        the sidecar's path)."""
+        a = self.lane_tags(root, _lane_body("2"))
+        sh = a.of_cell(ID_KEY)
+        (s,) = self.side(root)
+        return a.answer_id(ID_KEY, sh, "weekly"), s
+
+    def test_sidecar_token_bound_to_payload(self):
+        """Codex r4 P2-4: a sidecar repacked with another payload (three lanes) but X's kept token: its readers never
+        get X's identity (the token is ignored: identity unknown, a miss)."""
+        root = os.path.join(self.dir, "c")
+        aid_x, s = self._gz_then_side(root)
+        self.assertIsNotNone(aid_x)
+        with np.load(s, allow_pickle=False) as z:
+            tok_x = z["tok"].copy()
+        y = json.loads(gzip.decompress(_lane_body("3")))
+        y["ways"] = railtags.Ways.of(y["ways"])
+        tmp = os.path.join(self.dir, "y" + railtags.IDX_SUFFIX)
+        railtags._save_idx(tmp, y)
+        with np.load(tmp, allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files if k != "tok"}
+        with open(s, "wb") as fh:
+            np.savez(fh, tok=tok_x, **arrays)
+        b = self.lane_tags(root)            # (a fresh process: reads the repacked sidecar)
+        sh = b.of_cell(ID_KEY)
+        self.assertEqual(sh["ways"].get("101"), {"lanes": "3"}, "the repacked payload read")
+        self.assertNotEqual(b.answer_id(ID_KEY, sh, "weekly"), aid_x, "not X's identity")
+        self.assertIsNone(b.answer_id(ID_KEY, sh, "weekly"), "identity unknown")
+        shutil.rmtree(root, True)           # (a consistent sidecar keeps its token: X's identity in any process)
+        aid_x, s = self._gz_then_side(root)
+        c = self.lane_tags(root)
+        self.assertEqual(c.answer_id(ID_KEY, c.of_cell(ID_KEY), "weekly"), aid_x)
+
+    def test_legacy_token_sidecar_identified_by_its_bytes(self):
+        """Codex r5 P2-3: a sidecar fc0e80793 wrote (its kept token 34 bytes, b"d:" + the gz answer's digest, no
+        payload digest): never given the gz answer's identity on that token alone, never left unidentified either:
+        identified by its own bytes, as a tokenless sidecar; the same in every process, so client-check's verifying
+        Store passes it (two fresh processes reading it), and another legacy file of other bytes is another identity."""
+        import decisions
+        root = os.path.join(self.dir, "legacy")
+        aid_x, s = self._gz_then_side(root)
+        with np.load(s, allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files if k != "tok"}
+            self.assertEqual(len(z["tok"].tobytes()), 66)
+        gzd = hashlib.sha256(_lane_body("2")).digest()
+        with open(s, "wb") as fh:           # (fc0e80793's _save_idx: tok = b"d:" + the gz bytes' sha256)
+            np.savez(fh, tok=np.frombuffer(b"d:" + gzd, np.uint8), **arrays)
+        with open(s, "rb") as fh:
+            want_i = hashlib.sha256(fh.read()).digest()
+        cell = (ID_KEY.z, ID_KEY.x, ID_KEY.y)
+        st = decisions.Store(os.path.join(self.dir, "cc"), sources={}, verify=True)
+        ids = []
+        for _ in range(2):
+            b = self.lane_tags(root)        # (a fresh process: reads the legacy sidecar, no network)
+            sh = b.of_cell(ID_KEY)
+            self.assertEqual(sh["ways"].get("101"), {"lanes": "2"})
+            aid = b.answer_id(ID_KEY, sh, "weekly")
+            self.assertIsNotNone(aid, "identified, not unidentified")
+            self.assertNotEqual(aid, aid_x, "not the legacy token's (the gz answer's) identity")
+            self.assertEqual(aid[2], hashlib.sha256(b"i\0" + want_i).digest()[:16], "its own bytes' identity")
+            ids.append(aid)
+            pick = st._verify_pick({"lanes": b}, cell, True)
+            self.assertIs(pick["lanes"], sh, "client-check verifies it")
+        self.assertEqual(ids[0], ids[1])
+        with open(s, "wb") as fh:           # (another legacy file: other bytes, other identity)
+            np.savez(fh, tok=np.frombuffer(b"d:" + bytes(32), np.uint8), **arrays)
+        c = self.lane_tags(root)
+        self.assertNotEqual(c.answer_id(ID_KEY, c.of_cell(ID_KEY), "weekly"), ids[0])
+        with self.assertRaises(decisions.IdentityChanged):
+            st._verify_pick({"lanes": c}, cell, True)
+
+    def test_sidecar_archive_off_bytes_as_before(self):
+        """Codex r4 P2-6: archive off (and not client-check): the sidecar has no token, its bytes db446ba51's writer's
+        (np.savez of ids, idx, tags, rest); archive on: the token kept."""
+        import decisions
+        root = os.path.join(self.dir, "off")
+        with mock.patch.object(railtags, "TOKENS_ALWAYS", False), \
+                mock.patch.dict(os.environ, {decisions.ENV: "off"}):
+            _aid, s = self._gz_then_side(root)
+        with open(s, "rb") as fh:
+            got = fh.read()
+        sh = json.loads(gzip.decompress(_lane_body("2")))
+        w = railtags.Ways.of(sh["ways"])
+        rest = {k: v for k, v in sh.items() if k != "ways"}
+        buf = io.BytesIO()                  # (db446ba51's _save_idx, verbatim)
+        np.savez(buf, ids=w.ids, idx=w.idx,
+                 tags=np.frombuffer(json.dumps(w.tags, separators=(",", ":")).encode("utf-8"), np.uint8),
+                 rest=np.frombuffer(json.dumps(rest, separators=(",", ":")).encode("utf-8"), np.uint8))
+        self.assertEqual(got, buf.getvalue(), "byte-identical to db446ba51's sidecar")
+        root = os.path.join(self.dir, "on")
+        with mock.patch.object(railtags, "TOKENS_ALWAYS", False), \
+                mock.patch.dict(os.environ, {decisions.ENV: "on"}):
+            _aid, s = self._gz_then_side(root)
+        with np.load(s, allow_pickle=False) as z:
+            self.assertIn("tok", z.files, "archive on: the gz answer's token kept")
+
+    def test_cip_slice_archive_off_no_identity_kept(self):
+        """Codex r4 P2-6: archive off (and not client-check): a CIP slice read keeps no identity entry (db446ba51:
+        the slice in memory only)."""
+        import decisions
+        self.reader = SimpleNamespace(build="cip-1", data_builds=lambda: {"lanes": "l-p"},
+                                      loaded_data_builds=lambda: {"lanes": "l-p"})
+        self.slices = {str(ID_KEY): {"kind": "Ways", "ways": [[101, {"lanes": "2"}]], "nodes": []}}
+        lt = railtags.LaneTags(None, None)
+        with mock.patch.object(railtags, "TOKENS_ALWAYS", False), \
+                mock.patch.dict(os.environ, {decisions.ENV: "off"}):
+            sh, via = lt.of_cell_route(ID_KEY)
+        self.assertEqual(via, "cip")
+        self.assertIs(lt.shards[("cip", str(ID_KEY))], sh)
+        self.assertNotIn(("cip", str(ID_KEY)), lt.__dict__.get("_gens", {}))
+
+    def test_cip_slice_identity_is_content_bound(self):
+        def reader(build):
+            return SimpleNamespace(build=build, data_builds=lambda: {"lanes": "l-p"},
+                                   loaded_data_builds=lambda: {"lanes": "l-p"})
+
+        def slice_of(lanes):
+            sh = json.loads(gzip.decompress(_lane_body(lanes)))
+            sh["ways"] = railtags.Ways.of(sh["ways"])
+            return railtags.cell_slice(sh, ID_KEY, ["101", "102"])
+
+        def aid(build, lanes):
+            self.reader = reader(build)
+            self.slices = {str(ID_KEY): slice_of(lanes)}
+            lt = railtags.LaneTags(None, None)
+            sh, via = lt.of_cell_route(ID_KEY)
+            self.assertEqual(via, "cip")
+            self.assertIsNone(lt.answer_id(ID_KEY, sh, "weekly"), "another route: unidentified")
+            self.assertIsNone(lt.answer_id(ID_KEY, dict(sh), "cip"), "not the slice installed: unidentified")
+            return lt.answer_id(ID_KEY, sh, via)
+        base = aid("cip-1", "2")
+        self.assertIsNotNone(base)
+        self.assertEqual(base[:2], ("cip", "l-p"))
+        self.assertEqual(aid("cip-1", "2"), base, "the same content: the same identity")
+        self.assertNotEqual(aid("cip-1", "3"), base, "the same build, other section bytes: another identity")
+        self.assertNotEqual(aid("cip-2", "2"), base, "another reader build: another identity")
+
+    def test_identities_bounded(self):
+        """One identity per CIP cell read is kept, at most GENS_MAX: the oldest dropped is unidentified (a miss)."""
+        self.reader = SimpleNamespace(build="cip-1", data_builds=lambda: {"lanes": "l-p"},
+                                      loaded_data_builds=lambda: {"lanes": "l-p"})
+        keys = [mapcells.CellKey(14, 4706 + i, 6245) for i in range(3)]
+        self.slices = {str(k): {"kind": "Ways", "ways": [[101, {"lanes": str(i)}]], "nodes": []}
+                       for i, k in enumerate(keys)}
+        lt = railtags.LaneTags(None, None)
+        with mock.patch.object(railtags, "GENS_MAX", 2):
+            got = [lt.of_cell_route(k)[0] for k in keys]
+        self.assertIsNone(lt.answer_id(keys[0], got[0], "cip"), "the oldest dropped")
+        self.assertIsNotNone(lt.answer_id(keys[1], got[1], "cip"))
+        self.assertIsNotNone(lt.answer_id(keys[2], got[2], "cip"))

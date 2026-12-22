@@ -619,11 +619,22 @@ class Vegetation:
         import mapdata
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
-        return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
-                "natural": natural.veg_key(), "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
-                "widths": widths,
-                "urban": self.surface is not None, "dem": dem_id,
-                "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
+        ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+                 "natural": natural.veg_key(),
+                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
+                 "widths": widths,
+                 "urban": self.surface is not None, "dem": dem_id,
+                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
+        # (the revisit namespace, the decision archive's state: a cell masked with an archive-on run's road answers
+        # never read by an archive-off run, nor the other way; namespace (): the identity of before. tq557 iso-A,
+        # Codex r4 P1-2)
+        ns = revisit.namespace()
+        if ns:
+            ident["ns"] = list(ns)
+        # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
+        # never read again, whatever the namespace)
+        ident["iso"] = revisit.ISO_EPOCH
+        return ident
 
     def _folder(self):
         """The cells' folder name for the inputs now (_ident: a hash of them; "-ep-<token>" in an elevation endpoint

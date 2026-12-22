@@ -264,6 +264,25 @@ class BuilderInputsTest(unittest.TestCase):
         self.assertEqual(lidarz.encode(old_got, dem, calls, samples), rec)
         self.assertEqual(lidarz.item_key((KEY.z, KEY.x, KEY.y), lidarz.inputs_digest(KEY, parts, cands, names)), ikey)
 
+    def test_builder_removes_only_this_epochs_parts(self):
+        """tq557 Codex r8 P2-1: the builder's cell measured whole removes its partial node reads of this epoch only
+        (eptparts/<cell>/iso1/...): a release before's interrupted measurement (eptparts/<cell>/USGS_X/...) stays."""
+        rz = self.rz()
+        cell = os.path.join(rz.dir, "eptparts", str(KEY).replace("/", "_"))
+        old = os.path.join(cell, DATASET, "0123456789abcdef", "0-0-0-0.npz")
+        mine = os.path.join(cell, revisit.ISO_TAG, DATASET, "0123456789abcdef", "0-0-0-0.npz")
+        for f in (old, mine):
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "wb") as fh:
+                fh.write(b"old")
+        res, left = self.worker(rz, os.path.dirname(os.path.dirname(rz.dir)))
+        row = res["cells"][0]
+        self.assertNotIn("error", row, row)
+        self.assertTrue(row.get("made"), row)
+        self.assertFalse(os.path.exists(os.path.join(cell, revisit.ISO_TAG)), "this epoch's parts removed")
+        with open(old, "rb") as fh:
+            self.assertEqual(fh.read(), b"old", "a release before's partial measurement kept")
+
 
 if __name__ == "__main__":
     unittest.main()

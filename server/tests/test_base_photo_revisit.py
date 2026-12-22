@@ -204,7 +204,8 @@ class BasePhotoRevisitTest(unittest.TestCase):
         key) is never the stand-in, so a block's old-toned photo is never shown beside a current one."""
         srv = fake_server(self.tmp.name)
         a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
-        old_gen = {"id": "g698", "code": "old-code", "read": dict(revisit.READ_FORMAT, mod=revisit.mod_version())}
+        # (an older code of this isolation epoch: its read record as generation() writes it, with "iso", tq557 iso-F)
+        old_gen = {"id": "g698", "code": "old-code", "read": revisit.generation()["read"]}
         with mock.patch.object(revisit, "code_key", return_value="old-code"), \
                 mock.patch.object(earthd, "BASE_PAINT_PARTS", ()):
             old_key = srv.base_revisit_key(a1, 0.0, 0.0)            # (what that generation stored its photo under)

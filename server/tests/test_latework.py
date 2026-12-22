@@ -334,8 +334,13 @@ class ServerGlueTest(unittest.TestCase):
         import types
         import earthd
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {plancache.RUN_ENV: "r1"}):
-            sig = os.path.join(d, "plans", "r1", plancache.FRAMES, "w1s1")
+            # (where the run's PlanCache keeps them: r10/iso1/<sig>, tq557 iso-F; r10/<sig> of before not scanned)
+            sig = plancache.PlanCache(os.path.join(d, "plans", "r1"), "w1s1").dir
+            self.assertEqual(sig, os.path.join(d, "plans", "r1", plancache.FRAMES, "iso1", "w1s1"))
             os.makedirs(sig)
+            old = os.path.join(d, "plans", "r1", plancache.FRAMES, "w1s1")
+            os.makedirs(old)
+            open(os.path.join(old, "14_5_6.npz.short"), "wb").close()
             for name in ("14_1_2.npz", "14_1_2.npz.short", "14_3_4.npz", "14_3_4.npz.complete"):
                 open(os.path.join(sig, name), "wb").close()
             self.assertEqual(earthd.Server.late_scan(types.SimpleNamespace(cache_dir=d)), [("c", 14, 1, 2)])

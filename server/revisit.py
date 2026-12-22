@@ -1016,8 +1016,67 @@ def code_key():
         return _code[0]
 
 
+# ---- one cache namespace per decision-archive state (tq557 D3 S7) -----------------------------------------------------
+# An archive-on run keeps everything under keys of its own, so an archive-off run never reads what it made from (or
+# took from) the archive; a cache that has had the archive on (its decisions/ folder) no longer reads the keys of
+# before either (entries made before D3 under them may hold archive answers). Nothing is deleted: entries age out.
+# A cache that never had the archive on keeps every key of before (the namespace is (), parts + () == parts).
+# 2 since tq557 iso-C (Codex r5 P1-1): epoch 1's archive-on keys (fc0e80793, scope "island") may hold products made
+# from archive answers; the isolation-only build reads none of them (nor epoch 1's decseen keys). Nothing deleted.
+DEC_EPOCH = 2                   # (in no vkey: a new epoch moves every archive-on / archive-seen key)
+# tq557 iso-F (Codex r7 P1-2, the user: "RE-PLAN ONCE"): releases from v1.11.4-beta served the decision archive's
+# plans and facts with its live switch on and kept what they made from them under the ordinary keys ((): no
+# namespace). This one salt moves every store that may hold such a product, whatever the namespace: the revisit keys
+# (_key, format_marker -> format_key), the stale generations (generation()["read"]["iso"], readable), the terrain
+# blocks and place notes (blockcache.Build._keys), the vegetation cells (vegetation._ident), RoadZ's lidar files
+# (roadz._path), the run-local plans (plancache.PlanCache.dir) and the BeamMP sharing code (mpshare.plans_code). Every
+# player re-plans once; nothing is deleted (entries of before age out). A bump is another one-time re-plan.
+ISO_EPOCH = 1
+ISO_TAG = f"iso{ISO_EPOCH}"
+NS_ENV = "BNGE_DEC_NS"          # earthd's decision for the run ("off", "dec:2", "decseen:2"): workers inherit it
+_NS_MEMO = {}
+
+
+def namespace_value(ns):
+    """namespace()'s value as NS_ENV holds it."""
+    return ":".join(str(p) for p in ns) if ns else "off"
+
+
+def _ns_parse(v):
+    v = v.strip()
+    if v == "off":
+        return ()
+    name, _, epoch = v.partition(":")
+    if name in ("dec", "decseen") and epoch.isdigit():
+        return (name, int(epoch))
+    raise ValueError(f"{NS_ENV}={v!r}")
+
+
+def namespace(cache_dir=None):
+    """The revisit keys' namespace for this run: ("dec", DEC_EPOCH) with the decision archive on; ("decseen",
+    DEC_EPOCH) off on a cache whose decisions/ folder exists; else (). NS_ENV (earthd's export) wins; a process
+    without it decides the same way for cache_dir (default CACHE_DIR). Asked once per (cache, switch, export)."""
+    env = os.environ.get(NS_ENV)
+    import decisions
+    on = decisions.enabled()
+    cd = cache_dir if cache_dir is not None else CACHE_DIR
+    mk = (cd, on, env)
+    got = _NS_MEMO.get(mk)
+    if got is None:
+        if env is not None:
+            got = _ns_parse(env)
+        elif on:
+            got = ("dec", DEC_EPOCH)
+        elif cd and os.path.isdir(os.path.join(cd, decisions.SUBDIR)):
+            got = ("decseen", DEC_EPOCH)
+        else:
+            got = ()
+        _NS_MEMO[mk] = got
+    return got
+
+
 def _key(kind, code, parts):
-    return hashlib.sha1(repr((kind, code, parts)).encode()).hexdigest()
+    return hashlib.sha1(repr((kind, code, parts + namespace(), ISO_TAG)).encode()).hexdigest()
 
 
 def key(kind, *parts):
@@ -1120,17 +1179,17 @@ PLAN_KINDS = ("plans", "cellfacts")     # the format-keyed kinds whose markers h
 
 
 def format_marker(kind, fmt):
-    """What a format-keyed item's sidecar line holds in place of the code key ("fmt:<kind>:<n>:<switches>"; the road
-    plans' and cell facts' (PLAN_KINDS): their own build switches, plans_switches_key)."""
+    """What a format-keyed item's sidecar line holds in place of the code key ("fmt:<kind>:<n>:<switches>:iso<n>"; the
+    road plans' and cell facts' (PLAN_KINDS): their own build switches, plans_switches_key; ISO_TAG: tq557 iso-F)."""
     sw = plans_switches_key() if kind in PLAN_KINDS else switches_key()
-    m = f"fmt:{kind}:{fmt}:{sw}" + (f":sim{SIM_BUMP}" if SIM_BUMP else "")
+    m = f"fmt:{kind}:{fmt}:{sw}:{ISO_TAG}" + (f":sim{SIM_BUMP}" if SIM_BUMP else "")
     _formats[kind] = m
     return m
 
 
 def format_key(kind, fmt, *parts):
     """key() for an item kept across code changes: its kind, its output format fmt and what it was built from."""
-    return hashlib.sha1(repr((kind, format_marker(kind, fmt), parts)).encode()).hexdigest()
+    return hashlib.sha1(repr((kind, format_marker(kind, fmt), parts + namespace())).encode()).hexdigest()
 
 
 def current_codes():
@@ -1251,7 +1310,7 @@ def generation():
     import blockcache
     import plancache
     g = {"code": code_key(), "block": blockcache._code_id(), "plans": plancache.plans_format(),
-         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version()),
+         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version(), iso=ISO_EPOCH),
          "names": sorted(k for k in os.environ if keyed_env(k))}
     g["id"] = hashlib.sha1(repr((g["code"], g["block"], g["plans"])).encode()).hexdigest()[:16]
     return g
@@ -1275,10 +1334,12 @@ def retired(gen):
 
 
 def readable(gen, kind):
-    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()):
+    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()), nor
+    one of before ISO_EPOCH (its "read" without it: tq557 iso-F):
     every older item read goes through here (_alias for each kind, blockcache.Build.stale_hit for a block)."""
     r = gen.get("read") or {}
-    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and not retired(gen)
+    return (r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and r.get("iso") == ISO_EPOCH
+            and not retired(gen))
 
 
 def _gens_path(cache_dir):

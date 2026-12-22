@@ -53,6 +53,21 @@ function C.dirBytes(dir)
   end
   return s
 end
+-- rename real file ra over rb like the engine's FS:renameFile, which replaces an existing destination (the game's
+-- jsonWriteFile atomicWrite relies on it). os.rename does on POSIX; on Windows it refuses an existing destination
+-- (EEXIST), so there, with the source present, the destination is deleted and the rename tried again.
+function C.renameOver(ra, rb)
+  if os.rename(ra, rb) then return true end
+  local src = io.open(ra, 'rb')
+  if not src then return false end
+  src:close()
+  local dst = io.open(rb, 'rb')
+  if not dst then return false end
+  dst:close()
+  os.remove(rb)
+  return os.rename(ra, rb) and true or false
+end
+
 function C.installFS()
   FS = {
     fileExists = function(_, p) return exists(p) end,
@@ -60,7 +75,7 @@ function C.installFS()
     renameFile = function(_, a, b)
       C.renames = C.renames + 1
       if C.onRename then C.onRename(a, b) end
-      return os.rename(realOf(a), realOf(b)) and 0 or -1
+      return C.renameOver(realOf(a), realOf(b)) and 0 or -1
     end,
     directoryCreate = function() C.dirCreates = C.dirCreates + 1 end,
     findFiles = function(_, dir, pattern) return C.virtualFiles(dir, pattern) end,

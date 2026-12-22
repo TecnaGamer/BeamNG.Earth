@@ -6,17 +6,17 @@ real curvature of the Earth.
 
 **TLDR:** a streamed, 1:1 scale Earth for BeamNG.drive (beta).
 
-**Download (BeamNG.Earth 1.11.4 beta; all releases: [latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)):**
+**Download (BeamNG.Earth 1.11.6 beta; all releases: [latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)):**
 
 | Your system | Download (direct) | Then |
 |---|---|---|
-| Windows PC | [BeamNG.Earth-1.11.4-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.4-beta/BeamNG.Earth-1.11.4-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
-| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.4-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.4-beta/BeamNG.Earth-1.11.4-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
-| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.4-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.4-beta/BeamNG.Earth-BeamMP-Server-1.11.4-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+| Windows PC | [BeamNG.Earth-1.11.6-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.6-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
 
 Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
 level. Step by step: [Install and play](#install-and-play).
-Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.4-beta).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.6-beta).
 
 **Install:** run the download; it installs the mod and starts the server and the game ([Install and play](#install-and-play)).
 **Chat and help:** [discord.gg/tgf](https://discord.gg/tgf), #beamng-earth. **Support:** [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer).
@@ -408,8 +408,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
     satellite colour and the map, with no 1 m photos to download: places load faster, most where the photo servers
     are slow or have no photos, but the ground shows less real detail where the map has none (unmapped ponds, drives
     and yards, crop stripes). Aerial photos uses the real 1 m photos where a free source exists; each square then
-    waits for its photo downloads. Either way the prebuilt shared road data is used. From the next world server
-    restart. `BNE_GEN_GROUND=off` forces the photos.
+    waits for its photo downloads. Either way the roads should be planned the same, so BeamMP players on either
+    choice should be able to use the same road plans (with the default download settings you receive plans that helpers
+    share, but your game does not upload new ones). From the next world server restart. `BNE_GEN_GROUND=off` forces the photos.
   - **Ground grid** (1 m / 2 m): how fine the ground you drive on is. 2 m (the Low and Medium presets) loads a
     quarter of the data each time the ground moves with you: shorter hitches while driving, at the cost of softer
     small bumps and road edges; from the next world server restart (Restart world server, below).

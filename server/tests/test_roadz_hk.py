@@ -437,7 +437,9 @@ class NotSharedTest(unittest.TestCase):
     def test_hong_kong_plans_not_shared(self):
         self.assertEqual(self.store(tuple(KEY)), (False, False))
         self.assertEqual(self.store(self.paris), (True, True))
-        with mock.patch("bakepack.find", return_value=b"baked") as find:
+        # (Paris has photo road-surface tags now, which keep it out of packs: none here, so only Hong Kong is excluded)
+        with mock.patch("bakepack.find", return_value=b"baked") as find, \
+                mock.patch("roadsurf.cell_tags", return_value=()):
             self.assertIsNone(self.pc._baked(tuple(KEY)))
             self.assertIsNotNone(self.pc._baked(self.paris))
             self.assertEqual(find.call_count, 1)
