@@ -715,6 +715,8 @@ def keyed_env(k):
 # windows never hold a road both whole and as its lane sections (roadshape.whole_or_sections).
 # BNE_ROADSURF_V3=surface 9 (2026-12-22): a divided road's widths from the carriageway beside it, never the next piece of
 # its own, their room shared by lanes (earthfast roadnet::dualpair), its decks as wide as its ground.
+# BNE_ROADSURF_V3=surface 10 (2026-12-22): a road's copy without a lane count takes the one mapped in its
+# home cell (roads._home_lanes).
 # BNE_ROADSHAPE 11 (2026-11-25, earthfast 627): the deck ends' skew only as the abutment of a short structure's
 # crossing (roadshape.SKEW_SPAN_MAX_M / SKEW_SET_MAX_M / SKEW_MIN_DEG: the deck-end skew audit), the mapped waterways
 # crossed lines too, the US bridge inventory's skew first where a record matches (nbiskew.py, its build in the map
