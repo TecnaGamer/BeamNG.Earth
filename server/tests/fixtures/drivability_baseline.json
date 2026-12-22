@@ -295,7 +295,7 @@
   }
  },
  "casagranda_bridge": {
-  "steps": 120,
+  "steps": 113,
   "parts": {
    "bridge:24180283-706a-4193-a9d6-18dbee4df38d": {
     "step_m": 0.4731,
@@ -318,7 +318,7 @@
     "lift_g": 0.4049
    },
    "ground:56a28a10-46e0-4513-aadc-4ad7ffe86ab4": {
-    "step_m": 6.7115,
+    "step_m": 2.8214,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -795,7 +795,7 @@
   }
  },
  "paris_maillot_1083": {
-  "steps": 648,
+  "steps": 601,
   "parts": {
    "bridge:03416596-4287-47ca-a11f-def3e0e3acfc": {
     "step_m": 0.062,
@@ -868,7 +868,7 @@
     "lift_g": 2.7222
    },
    "ground:14fa10e8-9393-49fa-8172-dcf80f4ece0a": {
-    "step_m": 2.7624,
+    "step_m": 0.6369,
     "grade": 0.1438,
     "lift_g": 1.1336
    },
