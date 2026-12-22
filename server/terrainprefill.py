@@ -533,6 +533,16 @@ def order(want, active_px=None, wet=()):
     return sorted(want, key=lambda k: (rank(k), k))
 
 
+def _encode_sources(p, src):
+    imgs = {}
+    for v in set(p.sources):
+        imgs[v] = channels(src.read(v), p.px)
+        pacer.pace()
+    if any(imgs[v] is None for v in p.sources):
+        return None
+    return dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
+
+
 def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, duty=None, base_sizes=BASE_SIZES,
             active_px=None, on_wet_ready=None, only_wet=False):
     """Write every missing or outdated packed ground texture (wanted()) into user_dir's terrain cache. -> {"written":
@@ -547,17 +557,14 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
         if on_wet_ready is not None and active_px:
             on_wet_ready(active_px, None)
         return out
+    import fast
+    fast.require(703, "terrain prefill")
+    if getattr(fast._ef, "PREFILL_RUN_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain prefill needs PREFILL_RUN_ABI 1: {fast.REBUILD}")
     t0 = time.monotonic()
     pacer.enable(pacer.DUTY if duty is None else duty)
     src = Sources(user_dir, game_dir, mod_src)
-    left = {None} if active_px else set()      # (the wet keys not done yet; known once wanted() is)
-    verified, layer_keys, told = set(), {}, []
-
-    def tell():
-        if told or on_wet_ready is None or not active_px:
-            return
-        told.append(1)
-        on_wet_ready(active_px, sorted(n for n, ks in layer_keys.items() if ks <= verified))
+    started = False
     try:
         if materials is None:
             materials = json.loads(src.read(MATERIALS_VFS) or b"{}")
@@ -572,53 +579,13 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
         layer_keys = wet_layer_keys(materials, lua_text, active_px, base_sizes) if active_px else {}
         wet = set().union(*layer_keys.values()) if layer_keys else set()
         keys = order(want, active_px, wet)
-        if only_wet:
-            keys = [k for k in keys if k in wet]
-        left = set(wet)
-
-        def wet_done(k, ok):
-            if ok:
-                verified.add(k)
-            left.discard(k)
-            if not left:
-                tell()
-        if not left:
-            tell()
-        for k in keys:
-            p = want[k]
-            if k not in wet:
-                pacer.hold()        # (the wet look's own packs go first even during a teleport: the mod waits on them)
-            if any(src.overridden(v) for v in set(p.sources)):
-                out["skipped"].append((k, "source replaced by a mod or the user folder"))
-                wet_done(k, False)
-                continue
-            times = [src.mtime(v) for v in set(p.sources)]
-            if any(t is None for t in times):
-                out["skipped"].append((k, "source missing"))
-                wet_done(k, False)
-                continue
-            path = os.path.join(d, k + ".dds")
-            if fresh(path, p.px, max(times)):
-                out["fresh"] += 1
-                wet_done(k, True)
-                continue
-            imgs = {}
-            for v in set(p.sources):
-                imgs[v] = channels(src.read(v), p.px)
-                pacer.pace()
-            if any(imgs[v] is None for v in p.sources):
-                out["skipped"].append((k, "source not %d px 8-bit" % p.px))
-                wet_done(k, False)
-                continue
-            data = dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
-            os.makedirs(d, exist_ok=True)
-            write(path, data, max(times))
-            out["written"].append(k)
-            wet_done(k, True)
-            pacer.idle()
+        started = True
+        fast._ef.terrain_run(out, d, want, layer_keys, keys, bool(only_wet), src, pacer,
+                             fresh, _encode_sources, write, active_px, on_wet_ready, log.warning)
     except Exception as e:                  # (the game packs what is missing itself: never the server's end)
         log.warning("terrain prefill: %s", e, exc_info=True)
-        tell()          # (the layers verified so far; the rest stay dry)
+        if not started and active_px and on_wet_ready is not None:
+            on_wet_ready(active_px, [])
     finally:
         src.close()
     if out["written"] or out["skipped"]:
