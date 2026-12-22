@@ -54,6 +54,28 @@ class ChunkCacheTest(unittest.TestCase):
         heightmap.grid_u_chunked(self.frame, self.elev, 0.0, 0.0, 1024, cache)
         self.assertEqual(len(cache.chunks), 10)
 
+    def test_dirty_hits_and_coordinate_promotion(self):
+        cache = heightmap.ChunkCache(cap=2)
+        a, b, c = (1, -1), (1, 0), (1, 1)
+        heights = np.arange(4.).reshape(2, 2)
+        geo = heights + 1., heights + 2.
+        cache.put(a, heights, geo)
+        cache.put(b, heights, geo)
+        cache.mark_dirty([a, c])
+        self.assertTrue(cache.any_dirty([a]))
+        self.assertFalse(cache.any_dirty([c]))
+        self.assertIs(cache.get_geo(a), geo)
+        self.assertEqual(list(cache.chunks), [a, b])
+        self.assertEqual(list(cache.geo), [b, a])
+        cache.put(c, heights, geo)
+        self.assertIsNone(cache.get_geo(a))
+        self.assertFalse(cache.any_dirty([a]))
+        cache.put(b, heights)
+        self.assertIs(cache.get_geo(b), geo)
+        self.assertIs(cache.get(b), heights)
+        cache.clear()
+        self.assertFalse(cache.chunks or cache.geo or cache.dirty)
+
     def test_world_frame_samples_the_ellipsoid_lattice(self):
         frame = geotiles.WorldFrame(39.2834, -76.5934)
         cache = heightmap.ChunkCache()

@@ -28,8 +28,6 @@ import math
 import os
 import fast
 import geodesy
-import threading
-from collections import OrderedDict
 
 import numpy as np
 import staging
@@ -59,9 +57,12 @@ VALID = (SIZE - 1) * SQUARE         # 1023 m: collidable extent from the SW corn
 GRID_BY_M = {1024.0: 128.0, 2048.0: 256.0}  # the centre grid (m) by the block's width (m)
 GRID = GRID_BY_M[SIZE * SQUARE]     # block centres are multiples of this
 CHUNK = int(128 / SQUARE)           # samples: ChunkCache's chunk, 128 m (the block's follow grid)
-CHUNK_CACHE = 512                   # chunks kept per frame (128 KB each: 64 MB, 8 blocks)
-CHUNK_GEO_CACHE = 128               # ... and their lat / lon this many (256 KB each: 32 MB, 2 blocks; PR #786: a moved
-                                    # block's own chunks are all it reads them for, and all 512 were +128 MB a process)
+fast.require(703, "terrain chunk cache")
+if getattr(fast._ef, "CHUNK_CACHE_ABI", None) != 1:
+    raise fast.NativeMissing(f"terrain cache needs CHUNK_CACHE_ABI 1: {fast.REBUILD}")
+CHUNK_CACHE = fast._ef.CHUNK_CACHE
+CHUNK_GEO_CACHE = fast._ef.CHUNK_GEO_CACHE
+
 # Height quanta (m), finest first: 65536 Q = 64 ... 4096 m of range per block. On the 1 m ground the rounding is a
 # curvature of ~Q per m² the tyres feel: a quarter car's roughness (IRI) of Phoenix's roads (bumpscan, 2026-11-12) was
 # 3.2 m/km at 1/128, 1.8 at 1/256, 1.25 at 1/512, 0.99 at 1/1024 (0.82 unrounded): a flat place's blocks take 1/1024
@@ -143,77 +144,9 @@ def grid_u(frame, elev_fn, cx=0.0, cy=0.0, size=SIZE, keep=None):
     return surface(frame, elev_fn, xs, ys, keep)[1]
 
 
-class ChunkCache:
-    """Surface heights (grid_u's values) and optional geodetic coordinates per CHUNK×CHUNK lattice chunk of one frame,
-    so a block that moved by a grid step computes only its new samples (a 512² block moving 128 m shares 7/8 of its samples
-    with the last; computing all of them every move took 2-10 s, more than the 2.2 s between moves at
-    58 m/s, 2026-10-12). Exact: the heights and coordinates are elementwise (surface_u). LRU, thread-safe."""
-
-    def __init__(self, cap=CHUNK_CACHE):
-        self.cap = cap
-        self.chunks = OrderedDict()             # (kx, ky) lattice chunk -> (CHUNK, CHUNK) float64 [j, i]
-        self.geo = OrderedDict()                # (kx, ky) lattice chunk -> ((CHUNK, CHUNK) lat, (CHUNK, CHUNK) lon)
-        self.dirty = set()                      # chunks computed in a build that read something short (blockcache.py:
-                                                # never kept on disk, nor any block made with them)
-        self.lock = threading.Lock()
-
-    def get(self, k):
-        with self.lock:
-            got = self.chunks.get(k)
-            if got is not None:
-                self.chunks.move_to_end(k)
-                if k in self.geo:
-                    self.geo.move_to_end(k)
-            return got
-
-    def get_geo(self, k):
-        with self.lock:
-            if k not in self.chunks:
-                self.geo.pop(k, None)
-                return None
-            got = self.geo.get(k)
-            if got is not None:
-                self.geo.move_to_end(k)
-            return got
-
-    def _trim_geo(self):
-        while len(self.geo) > CHUNK_GEO_CACHE:
-            self.geo.popitem(last=False)
-
-    def put_geo(self, k, geo):
-        with self.lock:
-            if k in self.chunks and geo is not None:
-                self.geo[k] = geo
-                self.geo.move_to_end(k)
-                self._trim_geo()
-
-    def mark_dirty(self, ks):
-        with self.lock:
-            self.dirty.update(k for k in ks if k in self.chunks)
-
-    def any_dirty(self, ks):
-        with self.lock:
-            return any(k in self.dirty for k in ks)
-
-    def put(self, k, u, geo=None):
-        with self.lock:
-            self.dirty.discard(k)
-            self.chunks[k] = u
-            self.chunks.move_to_end(k)
-            if geo is not None:
-                self.geo[k] = geo
-                self.geo.move_to_end(k)
-            while len(self.chunks) > self.cap:
-                evicted, _ = self.chunks.popitem(last=False)
-                self.geo.pop(evicted, None)
-                self.dirty.discard(evicted)
-            self._trim_geo()
-
-    def clear(self):
-        with self.lock:
-            self.chunks.clear()
-            self.geo.clear()
-            self.dirty.clear()
+# Heights and coordinates use independent LRU lists. The Rust grid builder
+# accesses both directly. The diagnostic mappings are ordered snapshots.
+ChunkCache = fast._ef.ChunkCache
 
 
 def block_chunks(cx, cy, size=SIZE):
