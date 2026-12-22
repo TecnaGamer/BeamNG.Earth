@@ -134,6 +134,24 @@ const LEAST_DIG_M: f64 = 1.5;
 const STALE_NEAR_M: f64 = 15.0;
 const STALE_SIN_MIN: f64 = 0.2;
 
+/// (QP 12) m a measured deck stands over its own ground where the survey saw it stand, and the share of its measured
+/// stations that has to.
+const SEEN_M: f64 = 3.0;
+const SEEN_SHARE: f64 = 0.25;
+
+/// The share of the measured stations (ob finite, every h m) of a structure [s0, s1] that stand SEEN_M or more over the
+/// ground g there. 0 where none is measured.
+fn seen_share(ob: &[f64], g: &[f64], h: f64, s0: f64, s1: f64) -> f64 {
+    let (mut n, mut up) = (0usize, 0usize);
+    for (i, (o, z)) in ob.iter().zip(g).enumerate() {
+        let s = i as f64 * h;
+        if s < s0 || s > s1 || !o.is_finite() || !z.is_finite() { continue; }
+        n += 1;
+        if o - z >= SEEN_M { up += 1; }
+    }
+    if n == 0 { 0.0 } else { up as f64 / n as f64 }
+}
+
 /// (QP 12) The least a measured deck's road stands over the road under it: its sign's or class's clearance, at most
 /// LEAST_CLEAR_M, over the thinnest structure drawn (fitdepth::MIN_M).
 fn least_floor(net: &Net, lo: usize, s: f64) -> f64 {
@@ -1235,6 +1253,11 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
     for (up, k, low) in old {
         if !low { continue; }
         let u = &net.strokes[up].sup[k];
+        // (a survey that has the structure standing over its own ground along a good part of it saw it: a road passing
+        // under its first metres is on the embankment's ground there in the elevation, Indiana Toll Road, GitHub #1782)
+        let seen = seen_share(&ob[up], &g[up], h[up], u.s0, u.s1);
+        if std::env::var("ROADSYS_DEBUG_FLOORS").is_ok() { eprintln!("survey {:x} [{:.0} {:.0}]: seen {:.2}", net.strokes[up].uid, u.s0, u.s1, seen); }
+        if seen >= SEEN_SHARE { continue; }
         for (i, v) in ob[up].iter_mut().enumerate() {
             let s = i as f64 * h[up];
             if s >= u.s0 - h[up] && s <= u.s1 + h[up] { *v = f64::NAN; }
@@ -1758,6 +1781,16 @@ mod tests {
         let (z1, n1) = solve_with(vec![(vec![[0.0, -50.0], [0.0, 50.0]], 7.0)]);
         assert_eq!(n1, 1);
         assert!(z1 >= 4.0 + 7.0 + crate::net::DECK_FULL_M - 0.1, "{z1}");
+    }
+
+    /// (QP 12) A bridge measured well over its own ground along part of it stood when the survey was flown, whatever the
+    /// ground at one end of it (GitHub #1782); one lying on its ground all along did not (GitHub #1736).
+    #[test]
+    fn a_survey_that_saw_the_bridge_stand() {
+        let ob = [187.0, 187.0, 187.0, 186.8, 186.6, f64::NAN];
+        assert!((seen_share(&ob, &[187.0, 186.9, 180.0, 179.0, 179.0, 179.0], 5.0, 0.0, 25.0) - 0.6).abs() < 1e-12);
+        assert_eq!(seen_share(&ob, &[186.9, 187.1, 186.5, 186.8, 186.0, 179.0], 5.0, 0.0, 25.0), 0.0);
+        assert_eq!(seen_share(&ob, &[179.0; 6], 5.0, 24.0, 30.0), 0.0, "not measured there");
     }
 
     /// (QP 12) A bridge mapped to end down the side of the cutting it crosses (GitHub #1670): the road at its end is

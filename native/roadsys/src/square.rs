@@ -408,6 +408,7 @@ pub struct SqStroke {
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
     pub fill: Vec<f64>,                     // (SQ 8) per station, 1 where the ground is raised to the profile (an approach of a bridge newer than its survey: no ground there knows of it); empty: nowhere
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
+    pub held: Vec<f64>,                     // (SQ 8) those of its floors where it is measured and solved at its measurement
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
 }
 
@@ -765,7 +766,8 @@ impl Square {
     /// The floors of floor_points with, for each, where the ground roads crossed there lie: (point, its map feature,
     /// [(point on the road under, its height in the solve)]): the crossing and the road's points a deck's half width to
     /// either side of it. No points where a structure or a tunnel is among the roads crossed, or none is at hand: what
-    /// lies under the deck there is not the ground.
+    /// lies under the deck there is not the ground. None either where the deck stands at its measured height: it was never
+    /// lifted over the road, and a road solved on the embankment beside it is no road dug out (GitHub #1782).
     pub fn floor_grounds(&self, b: [f64; 4]) -> Vec<(P2, String, Vec<(P2, f64)>)> {
         let up_at = |p: P2, f: &str| self.near(p, 1.0).into_iter().find(|&k| {
             let (s, d, _t) = self.strokes[k].project(p);
@@ -775,7 +777,9 @@ impl Square {
             let mut lows = Vec::new();
             let Some(up) = up_at(p, &f) else { return (p, f, lows) };
             let u = &self.strokes[up];
-            let zu = u.at(u.project(p).0);
+            let su = u.project(p).0;
+            if u.held.iter().any(|&x| absf(x - su) <= 0.5) { return (p, f, lows); }
+            let zu = u.at(su);
             let hu = u.half.iter().fold(0.0f64, |m, &h| m.max(h));
             for k in self.near(p, FLOOR_LOW_M) {
                 let lo = &self.strokes[k];
@@ -840,6 +844,8 @@ impl Square {
             for a in &st.fill { f(&mut b, *a); }
             u(&mut b, st.floors.len() as u64);
             for a in &st.floors { f(&mut b, *a); }
+            u(&mut b, st.held.len() as u64);
+            for a in &st.held { f(&mut b, *a); }
         }
         // (T1) the tunnel record, only for a square solved with it: the bytes of every other square as before
         if self.tunnels {
@@ -940,6 +946,9 @@ impl Square {
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
             for _ in 0..n { st.floors.push(fl(&mut pos)?); }
+            let n = rd(&mut pos)? as usize;
+            if n > st.floors.len() { return Err("roadsys square: held".into()); }
+            for _ in 0..n { st.held.push(fl(&mut pos)?); }
             sqr.strokes.push(st);
         }
         if pos + 4 <= body.len() && &body[pos..pos + 4] == b"TUN1" {
@@ -1223,7 +1232,7 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
 
 /// (695) The key h with every stroke's floors (stations, in order) hashed in; h itself where no stroke has any.
 fn floors_key(mut h: u64, strokes: &[SqStroke]) -> u64 {
-    for st in strokes { if !st.floors.is_empty() { h = net::uid_of("floors", &[h, st.uid]); for &x in &st.floors { h = net::uid_of("fl", &[h, x.to_bits()]); } } }
+    for st in strokes { if !st.floors.is_empty() { h = net::uid_of("floors", &[h, st.uid]); for &x in &st.floors { h = net::uid_of("fl", &[h, x.to_bits()]); } for &x in &st.held { h = net::uid_of("hd", &[h, x.to_bits()]); } } }
     h
 }
 
@@ -1388,6 +1397,10 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         // (M5) its floors over railway lines: held too (a deck end dropped onto its approach stops there)
         for r in net.rail_floors.iter().filter(|r| r.si == si) { ss.hand.push(r.s); ss.floors.push(r.s); }
         ss.floors.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ss.held = ss.floors.iter().copied().filter(|&x| {
+            let i = ((x / h).round() as usize).min(m - 1);
+            pr.ob[si].get(i).is_some_and(|&o| o.is_finite() && absf(o - pr.z[si][i]) <= FILL_OB_DZ_M)
+        }).collect();
         ss.hand.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.lows.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.hand_m = clampf(0.5 * reach, HAND_MIN_M, HAND_MAX_M);
@@ -2944,6 +2957,33 @@ mod tests {
         assert!(Square::from_bytes(&sq.to_bytes()).is_ok());
         sq.strokes[k].kcases.push(KeepCase { x: 2.0, own: Mouths::default(), me: 0, arms: node(KEEP_ARMS_MAX + 1) });
         assert!(Square::from_bytes(&sq.to_bytes()).is_err());
+    }
+
+    /// (SQ 8) A deck solved at its measured height was never lifted over the road under it: no ground there gives way to
+    /// it (GitHub #1782). Measured, the square holds its floor there; not measured, it does not. Both read back.
+    #[test]
+    fn a_deck_at_its_measured_height_gives_nothing() {
+        let up = seg("m|0", &[[-300.0, 0.0], [300.0, 0.0]], 1, 1, 100.0, &[], Some((1.0 / 3.0, 2.0 / 3.0)));
+        let lo = seg("s|0", &[[0.0, -300.0], [0.0, 300.0]], 4, 0, 50.0, &[], None);
+        let p = Place { segs: vec![up, lo], ..Default::default() };
+        let ground = |q: &[P2]| -> Vec<f64> { q.iter().map(|_| 10.0).collect() };
+        let seen = |runs: &[prof::ObsRun]| -> Vec<Vec<f64>> { runs.iter().map(|r| vec![20.0; r.pts.len()]).collect() };
+        let under = |sq: &Square| -> (usize, usize) {
+            let g = sq.floor_grounds([-10.0, -10.0, 10.0, 10.0]);
+            (g.len(), g.iter().map(|x| x.2.len()).sum())
+        };
+        prof::store_clear();
+        let bare = solve(&p, (0, 0), &ground, Opts::default());
+        prof::store_clear();
+        let sq = solve_obs(&p, (0, 0), &ground, Some(&seen), Opts::default());
+        assert!(bare.strokes.iter().all(|s| s.held.is_empty()));
+        assert!(sq.strokes.iter().any(|s| !s.held.is_empty()), "the measured deck holds its floor");
+        assert!(under(&bare).1 > 0, "{:?}", under(&bare));
+        assert!(under(&sq).0 > 0 && under(&sq).1 == 0, "{:?}", under(&sq));
+        let back = Square::from_bytes(&sq.to_bytes()).unwrap();
+        assert!(sq.strokes.iter().zip(&back.strokes).all(|(a, b)| a.held == b.held && a.floors == b.floors));
+        let st = |held: &[f64]| SqStroke { uid: 1, floors: vec![10.0], held: held.to_vec(), ..Default::default() };
+        assert_ne!(floors_key(7, &[st(&[])]), floors_key(7, &[st(&[10.0])]));
     }
 
     /// (695, Codex d259) The floors are in the key: a floor moved, added or on another stroke is another key; none, the
