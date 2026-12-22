@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Road tunnels longer than about 10 km should no longer climb out of the mountain. The far end of such a tunnel was missing from the map data it was built from, and the cut was taken for an entrance: the Gotthard road tunnel rose 1,300 m to a mountain top. It should now run level from Göschenen to Airolo, and Norway's 24 km Lærdal tunnel should be whole. Measured offline; not seen in a game yet (GitHub #1649).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
