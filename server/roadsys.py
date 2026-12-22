@@ -1275,7 +1275,8 @@ def chain_heights(store, comp, parts, ground_ll=None):
         dp = np.asarray(fast._ef.roadsys_deck_depth(sqs, d, tg, [feat] * len(d)), np.float64)
         dp = dp[np.isfinite(dp) & (dp > 0)]
         if len(dp):
-            depth[k] = float(dp.max())
+            # (the least of its squares': each fits the depth to the roads it sees under the deck, fitdepth.rs)
+            depth[k] = float(dp.min())
         if not np.isfinite(z).all():
             bad += int((~np.isfinite(z)).sum())
             continue
