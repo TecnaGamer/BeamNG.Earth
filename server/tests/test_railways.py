@@ -485,6 +485,22 @@ class RailwayTest(unittest.TestCase):
         self.assertEqual(len([r for kind, rs in railways._pieces(f, 4) if kind == "ground" for r in rs]), 1,
                          "the short tunnel under a road bridge is track")
 
+    def test_a_copy_reads_the_owner_rails_run(self):
+        """A copy in another cell has its own joined line at the segment's end, but the run is the owner copy's (the
+        cell of the segment's first point): 30 m + 30 m, not the copy's 30 m + 100 m."""
+        owner = features([[(30.0, 100.0), (60.0, 100.0)], [(60.0, 100.0), (90.0, 100.0)]],
+                         ["standard_gauge"] * 2, ids=["seg", "next"], subtypes=["rail"] * 2,
+                         flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+        copy = features([[(30.0, 100.0), (60.0, 100.0)], [(60.0, 100.0), (160.0, 100.0)]],
+                        ["standard_gauge"] * 2, ids=["seg", "decoy"], subtypes=["rail"] * 2,
+                        flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+        home = str(roads._home_cells(owner)[0])
+        self.assertEqual(str(roads._home_cells(copy)[0]), home)
+        owner.__dict__.update(_bnge_cell=(home, "roads", "t"), _bnge_neighbours=lambda: [])
+        copy.__dict__.update(_bnge_cell=("other/cell", "roads", "t"), _bnge_neighbours=lambda: [owner])
+        self.assertAlmostEqual(railways.tunnel_run_m(owner, 0, 0.0, 1.0), railways.SHORT_TUNNEL_M, delta=0.01)
+        self.assertEqual(railways.tunnel_run_m(copy, 0, 0.0, 1.0), railways.tunnel_run_m(owner, 0, 0.0, 1.0))
+
     def test_level_crossing_rails_meet_the_road_on_gentle_ramps(self):
         """The rails' top is flush with the road where the track crosses it (they stood 0.6 m over it at its edge), and
         the track ramps back to its own height at 1.7 %."""
