@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Guard rails and median barriers should no longer go missing along a whole road when Revamped roads is on and the road has a bridge anywhere on it (GitHub #1650). Only the few rail pieces right at the bridge's end are still left out. Checked on generated tiles, not yet seen in a game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
