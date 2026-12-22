@@ -31,6 +31,7 @@ impl Probe {
     fn find(&self) -> Option<u8> {
         // dem_lidar looks at two diagonal children of the centre z12
         // tile. A local miss cannot establish absence from the release.
+        let mut absent = true;
         for offset in [4, 5] {
             let path = self
                 .root
@@ -41,9 +42,12 @@ impl Probe {
                 if earth_elevation::decode(&bytes, SIDE).is_some() {
                     return Some(self.radius);
                 }
+                absent = false;
+            } else {
+                absent &= super::miss::offline(&self.root, &path, 8 * self.y + offset);
             }
         }
-        None
+        absent.then_some(0)
     }
 }
 
@@ -304,6 +308,19 @@ mod tests {
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(&other, [0; 40]).unwrap();
         fs::copy(&path, dir.join("13/60/69.webp")).unwrap();
+        assert!(files.read(0.).unwrap().decode().is_none());
+        let index = dir.join("13/60/_misses");
+        fs::write(&index, b"68 1\n").unwrap();
+        fs::write(child.with_extension("404"), b"").unwrap();
+        // Damaged originals override remembered misses.
+        assert!(files.read(0.).unwrap().decode().is_none());
+        fs::remove_file(&other).unwrap();
+        assert_eq!(files.read(0.).unwrap().decode().unwrap()[0], 0.);
+        fs::write(dir.join("_misses_migrated"), b"").unwrap();
+        assert!(files.read(0.).unwrap().decode().is_none());
+        fs::write(dir.join("13/61/_misses"), b"69 1\n").unwrap();
+        assert_eq!(files.read(0.).unwrap().decode().unwrap()[0], 0.);
+        fs::write(&index, b"68 1\n68 0\n").unwrap();
         assert!(files.read(0.).unwrap().decode().is_none());
         fs::copy(&path, &child).unwrap();
         let proven = files.read(0.).unwrap();
