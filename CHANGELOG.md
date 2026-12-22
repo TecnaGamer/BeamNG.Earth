@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- German road bridges can now have the edge most of them have in reality: a concrete cap with a steel guard rail and a steel railing instead of the concrete barrier; in towns a narrower cap with the railing alone. A guard rail mapped along the bridge is kept. Off by default: start the world server with `BNE_BRIDGE_RAILINGS=on`. Checked in a game on three bridges in Baden-Württemberg; other places are not checked yet, and the guard rail does not join up with the one on the road before the bridge (GitHub #1587).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
