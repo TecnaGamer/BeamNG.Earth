@@ -36,7 +36,7 @@ The Windows target check verifies compilation. Runtime checks still require a Wi
 
 ## Player gravity
 
-The offline launcher uses WGS84 normal gravity from the player's pose when `--gravity on` (the default). The host uses the original anchor even for a delayed pose after a rebase. It measures movement from the last delivered position and sends a new reading after more than 2 km horizontally or more than 200 m vertically. A repeated hello on the same connection repeats the last reading. Use `--gravity off` to suppress both. This first step implements the normal-gravity path without downloading or loading EGM2008.
+The offline launcher uses WGS84 normal gravity from the player's pose when `--gravity on` (the default). The host uses the original anchor even for a delayed pose after a rebase. It measures movement from the last delivered position and sends a new reading after more than 2 km horizontally or more than 200 m vertically. A repeated hello on the same connection repeats the last reading. Use `--gravity off` to suppress both. The default offline route uses the normal formula while the converted EGM2008 model is missing. If both egm2008_rowmajor.npy and egm2008_rowmajor.json are in the gravity cache, a dedicated thread prefers matching derived tables and otherwise uses the converted rows. It checks for newly installed data while players move. A read failure falls back to normal gravity for that session. The worker never downloads data or writes model files.
 
 ## EGM2008 tables
 

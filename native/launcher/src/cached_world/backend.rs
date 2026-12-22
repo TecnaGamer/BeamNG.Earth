@@ -15,7 +15,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Cached {
-    pub gravity: bool,
+    pub gravity: Option<earth_world_host::world::gravity::Pool>,
     pub profile: std::path::PathBuf,
     pub info: Description,
     pub pool: Pool,
@@ -129,14 +129,9 @@ impl Backend for Cached {
                     .flatten()
                     .any(|id| aid == id as f64)
                     && r.client.update_pose(&r.resources.anchors, r.msg)
-                    && self.gravity
                 {
-                    if let Some(point) = r.client.gravity_due(
-                        &r.resources.anchors,
-                        r.msg,
-                        earth_world::gravity::Source::Normal,
-                    ) {
-                        r.client.normal_gravity(point, r.reply);
+                    if let Some(pool) = &mut self.gravity {
+                        pool.pose(&mut r);
                     }
                 }
             }
@@ -190,6 +185,7 @@ impl Backend for Cached {
 
 pub(super) type Host = Server<World<Cached>>;
 pub(super) fn finish(host: &mut Host) {
+    host.finish_gravity(|backend| backend.gravity.as_mut());
     let b = &mut host.service_mut().backend;
     while let Some(done) = b.pool.try_recv() {
         b.blocked.push_back(done);

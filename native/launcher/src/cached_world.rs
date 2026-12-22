@@ -159,7 +159,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
-        gravity: text(plan, "--gravity")? == "on",
+        gravity: None,
         profile: std::path::absolute(profile)?,
         info,
         pool,
@@ -176,6 +176,18 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     )
     .map_err(start_error)?;
     host.service().backend.pool.attach(&host)?;
+    if text(plan, "--gravity")? == "on" {
+        let nmax = env::var("BNGE_GRAVITY_NMAX")
+            .unwrap_or_else(|_| "2190".into())
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("BNGE_GRAVITY_NMAX"))?
+            .min(earth_world::gravity::model::EGM2008_NMAX);
+        let gravity = host.gravity_worker(cache.join("gravity"), nmax)?;
+        host.service_mut().backend.gravity = Some(gravity);
+    }
 
     let epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)

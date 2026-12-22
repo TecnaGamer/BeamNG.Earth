@@ -1,3 +1,4 @@
+mod worker;
 use super::{anchors::Anchors, pose::number, Client};
 use crate::{Message, Reply};
 use earth_world::{
@@ -6,6 +7,7 @@ use earth_world::{
     host::blockfiles::ticket,
 };
 use serde_json::value::RawValue;
+pub use worker::Pool;
 
 fn encode(reading: Reading) -> Box<RawValue> {
     let (lat, lon, h) = reading.position;

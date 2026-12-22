@@ -4,7 +4,7 @@ pub mod anchors;
 pub mod first;
 pub mod first_pool;
 mod follow;
-mod gravity;
+pub mod gravity;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
@@ -54,6 +54,7 @@ pub struct Description {
 #[derive(Default)]
 pub struct Client {
     gravity: Option<earth_world::gravity::Reading>,
+    gravity_job: Option<std::sync::Arc<()>>,
     lease: Option<String>,
     pub streams: Streams,
     pub cloud_control: bool,
@@ -261,6 +262,8 @@ impl<B: Backend> Service for World<B> {
                     let paths = if msg.get("unloaded") == Some(&Value::Bool(true)) {
                         let paths = self.resources.terrain.close(token);
                         c.unloaded = true;
+                        c.gravity_job = None;
+                        c.gravity = None;
                         c.active = None;
                         c.previous = None;
                         c.blocks.reset(None);

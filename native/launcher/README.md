@@ -91,6 +91,10 @@ Use the same cache layout as the direct server. The launcher reads saved app.jso
 
 The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Normal game startup, online services and production release packaging still require work.
 
+### Local gravity
+
+The cached server sends each player a version 1 gravity message after the first accepted pose. Use `--gravity off` to disable this service. Normal WGS84 gravity needs no additional files. For EGM2008 use a trusted cache from the development server under `<cache-dir>/gravity`. The converted model and its JSON sidecar are required. Set `BNGE_GRAVITY_NMAX` to a positive truncation degree if needed (default and maximum 2190). No network requests, archive conversion or automatic installation take place. The first reading can arrive after the terrain commits. The model worker does not participate in ground queries or terrain preparation.
+
 ## Manual startup from a trusted bundle
 
 Build with `--features bundled-mod` to include the staged installer and the cached world server in the same executable. Place the complete mod directory beside the executable. The required layout is `mod/beamng_earth` and `mod/texture_sources`. The path comes from the actual executable, independently of the working directory and the child environment. Pass `--keep-mod` to skip all installation steps and process checks.

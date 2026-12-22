@@ -553,6 +553,74 @@ fn adjacent_terrain_is_ticketed_only_for_the_active_driver() {
     stop(&mut server);
 }
 
+fn gravity_cache(root: &Path) {
+    use std::io::{Seek, SeekFrom};
+    // Four full-size sparse arrays with a deterministic degree-36 prefix.
+    let dir = root.join("cache/gravity");
+    fs::create_dir_all(&dir).unwrap();
+    let stride = 2191 * 2192 / 2;
+    let path = dir.join("egm2008_rowmajor.npy");
+    let mut file = fs::File::create_new(&path).unwrap();
+    let header = format!("{{'descr': '<f8', 'fortran_order': False, 'shape': (4, {stride}), }}");
+    file.write_all(b"\x93NUMPY\x01\x00\x76\x00").unwrap();
+    writeln!(file, "{header:<117}").unwrap();
+    file.set_len(128 + 4 * stride * 8).unwrap();
+    for col in 0..4 {
+        file.seek(SeekFrom::Start(128 + col * stride * 8)).unwrap();
+        for i in 0..703 {
+            file.write_all(&(i as f64 * 1e-11 * (col + 1) as f64).to_le_bytes())
+                .unwrap();
+        }
+    }
+    drop(file);
+    fs::write(dir.join("egm2008_rowmajor.json"), b"{}").unwrap();
+}
+
+#[test]
+fn gravity_worker_delivers_only_to_the_driver_and_falls_back_on_cache_damage() {
+    let root = fixture();
+    gravity_cache(&root.0);
+    let (mut server, port, sid) = configured(&root.0, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .env("BNGE_GRAVITY_NMAX", "36");
+    });
+    let mut s = connect(port);
+    let mut observer = connect(port);
+    let lease = hello(&mut s, &sid);
+    let peer = hello(&mut observer, &sid);
+    let first = prepare(&mut s, 1, "", 0., "anchor_ready");
+    let pose = |z| json!({"type":"pose","anchorId":first["anchorId"],"z":z,"lat":77.,"lon":33.});
+    send(&mut s, pose(1500));
+    let g = receive(&mut s, "gravity");
+    assert_eq!(
+        g,
+        json!({"type":"gravity","source":"egm2008","g":9.7704703,"v":1,"h":1500.,"lat":0.,"lon":0.})
+    );
+    assert_eq!(hello(&mut observer, &sid), peer);
+    send(&mut s, pose(1600));
+    assert_eq!(hello(&mut s, &sid), lease);
+    assert_eq!(receive(&mut s, "gravity"), g);
+    send(&mut s, pose(1701));
+    let next = receive(&mut s, "gravity");
+    assert_eq!(next["g"], 9.7698511);
+    assert_eq!(next["h"], 1701.);
+    // A failed read in a running session must keep terrain service usable.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.0.join("cache/gravity/egm2008_rowmajor.npy"))
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    send(&mut s, pose(1500));
+    let fallback = receive(&mut s, "gravity");
+    assert_eq!(fallback["source"], "normal");
+    assert_eq!(fallback["g"], 9.7756954);
+    assert_eq!(hello(&mut observer, &sid), peer);
+    assert_eq!(hello(&mut s, &sid), lease);
+    assert_eq!(receive(&mut s, "gravity"), fallback);
+    stop(&mut server);
+}
+
 #[test]
 fn disabling_gravity_suppresses_pose_and_hello_updates() {
     let root = fixture();
