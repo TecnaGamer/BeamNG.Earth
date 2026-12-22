@@ -1,0 +1,159 @@
+use super::files::Files;
+use earth_transport::End;
+use earth_world_host::{
+    streams::Changes,
+    world::{first::Completion, first_pool::Pool, Backend, Client, Description, Request, World},
+    Message, Reply, Server,
+};
+use serde_json::{json, value::to_raw_value, Value};
+use std::collections::{BTreeMap, VecDeque};
+
+pub(super) struct Pending {
+    aid: u64,
+    // A map frame has no terrain. Keep the player's position across its commit.
+    center: Option<(f64, f64)>,
+}
+
+pub(super) struct Cached {
+    pub info: Description,
+    pub pool: Pool,
+    pub files: Files,
+    pub capacity: usize,
+    pub fine: u32,
+    pub blocked: VecDeque<Box<Completion>>,
+    pub awaiting: BTreeMap<u64, Pending>,
+}
+
+fn refuse(r: &Request<'_>, reason: &str) {
+    let payload = to_raw_value(
+        &json!({"type":"anchor_error","requestId":r.msg.get("requestId"),"error":reason}),
+    )
+    .expect("JSON values");
+    let _ = r.reply.send(&payload);
+}
+
+impl Backend for Cached {
+    fn description(&self) -> &Description {
+        &self.info
+    }
+    fn api_caps(&self) -> &[&str] {
+        &[]
+    }
+    fn released(&mut self, _: Vec<usize>, paths: Vec<String>) {
+        self.files.release(paths)
+    }
+    fn negotiated(&mut self, _: u64, c: &mut Client, _: &Message, _: Changes, _: Reply<'_>) {
+        c.streams.turbines = false;
+    }
+    fn adopted(&mut self, _: &str) {}
+    fn relinquished(&mut self, _: &str) {}
+    fn reset_traffic(&mut self, _: u64) {}
+    fn disconnected(&mut self, id: u64, _: Option<End>) {
+        self.unloaded(id);
+    }
+    fn unloaded(&mut self, id: u64) {
+        self.pool.cancel(id);
+        self.awaiting.remove(&id);
+    }
+    fn request(&mut self, mut r: Request<'_>) {
+        if r.client.unloaded {
+            return;
+        }
+        match r.kind {
+            "prepare_anchor" => {
+                // New requests supersede the previous uncommitted result,
+                // including when the replacement is malformed or refused.
+                self.awaiting.remove(&r.id);
+                if r.client.terrain_files && r.client.lease().is_some() {
+                    let mut view = None;
+                    let result =
+                        r.try_map_view(&self.info, self.fine, |aid, _, _| view = Some(aid));
+                    if let Some(aid) = view {
+                        // Publication can succeed even if delivery fails. The session
+                        // thread retires it once its preparation pin is gone.
+                        r.resources.anchors.due(aid + 1);
+                        if matches!(result, Ok(true)) {
+                            self.awaiting.insert(r.id, Pending { aid, center: None });
+                        }
+                    }
+                    if !matches!(result, Ok(false)) {
+                        self.pool.cancel(r.id);
+                        return;
+                    }
+                }
+                if self.pool.pending() + self.blocked.len() < self.capacity
+                    && self.pool.can_submit(r.id)
+                {
+                    match r.begin_raw_first(&self.info, self.fine) {
+                        Ok(Some(job)) => {
+                            if let Err(done) = self.pool.try_submit(job) {
+                                self.blocked.push_back(done);
+                            }
+                            return;
+                        }
+                        Err(_) => return,
+                        Ok(None) => {}
+                    }
+                }
+                self.pool.cancel(r.id);
+                if let Some(seq) = r.client.preparations.begin() {
+                    r.client.preparations.end(seq, false);
+                }
+                refuse(
+                    &r,
+                    "cached terrain needs a ticketed first join, map view or explicit teleport and an available worker",
+                );
+            }
+            "commit_anchor" => {
+                let aid = r.msg.get("anchorId").and_then(Value::as_f64);
+                let Some(first) = self.awaiting.get(&r.id) else {
+                    return;
+                };
+                if aid != Some(first.aid as f64) {
+                    return;
+                }
+                let half = f64::from(self.info.block) * self.info.square * 0.5;
+                let first_block = first
+                    .center
+                    .map(|(x, y)| ((x, y), (x - half, y - half, x + half, y + half)));
+                r.client.activate(
+                    &r.resources.anchors,
+                    first.aid,
+                    first_block,
+                    &mut Vec::<(u64, (), _)>::new(),
+                );
+                self.awaiting.remove(&r.id);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) type Host = Server<World<Cached>>;
+pub(super) fn finish(host: &mut Host) {
+    let b = &mut host.service_mut().backend;
+    while let Some(done) = b.pool.try_recv() {
+        b.blocked.push_back(done);
+    }
+    for _ in 0..b.blocked.len() {
+        let done = host.service_mut().backend.blocked.pop_front().unwrap();
+        let id = done.connection();
+        match host.finish_raw_first(done, None) {
+            Err(retry) => host.service_mut().backend.blocked.push_back(retry),
+            Ok(Some(first)) => {
+                // A delayed retirement must respect the preparation pin,
+                // current driver, and reconnect grace of every client.
+                let world = host.service_mut();
+                world.resources.anchors.due(first.aid + 1);
+                world.backend.awaiting.insert(
+                    id,
+                    Pending {
+                        aid: first.aid,
+                        center: Some(first.center),
+                    },
+                );
+            }
+            Ok(None) => {}
+        }
+    }
+}
