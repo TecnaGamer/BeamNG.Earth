@@ -34,6 +34,7 @@ mod launchshutdown;
 mod demtiles;
 mod follow;
 mod launchstartup;
+mod launchworker;
 mod terrainready;
 mod provisional;
 mod launchhandoff;
@@ -7327,6 +7328,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demtiles::register(m)?;
     follow::register(m)?;
     launchstartup::register(m)?;
+    launchworker::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;

@@ -1907,6 +1907,40 @@ class SpawnedChildTest(unittest.TestCase):
             launcher.spawned_child()
         fs.assert_called_once()
 
+    def test_native_classifier_stays_out_of_success_and_other_failures(self):
+        with mock.patch.object(launcher, "_worker_kernel", side_effect=AssertionError("unexpected import")):
+            self.call(lambda: None)
+            err = self.denied(87)
+            with self.assertRaises(PermissionError) as caught:
+                self.call(self.handle_copy(err))
+            self.assertIs(caught.exception, err)
+            self.probe.assert_not_called()
+
+    def test_missing_classifier_does_not_mask_original_error(self):
+        for failure in (ImportError("missing"), RuntimeError("stale")):
+            with mock.patch.object(launcher, "_worker_kernel", side_effect=failure):
+                err = self.denied()
+                with self.assertRaises(PermissionError) as caught:
+                    self.call(self.handle_copy(err))
+                self.assertIs(caught.exception, err)
+                self.probe.assert_not_called()
+                self.assertEqual(self.err, "")
+
+    def test_first_parent_token_and_python_decimal_rules(self):
+        for token, expected in ((" +１２_３ ", 123), ("-7", -7), ("0", None), ("", None), ("2=3", None)):
+            argv = self.ARGV[:2] + ["pipe_handle=23", f"parent_pid={token}", "parent_pid=9"]
+            self.assertEqual(launcher._fork_parent_pid(argv), expected, token)
+
+    def test_no_traceback_and_no_stderr(self):
+        err = self.denied()
+        self.assertFalse(launcher._from_handle_copy(err))
+        with mock.patch.object(launcher.multiprocessing, "freeze_support", side_effect=self.handle_copy(err)), \
+                mock.patch.object(launcher, "_process_gone", return_value=True), \
+                mock.patch.object(sys, "argv", self.ARGV), mock.patch.object(sys, "stderr", None):
+            with self.assertRaises(SystemExit) as stopped:
+                launcher.spawned_child()
+        self.assertEqual(stopped.exception.code, launcher.ORPHAN_EXIT)
+
     def test_fork_parent_pid(self):
         self.assertEqual(launcher._fork_parent_pid(self.ARGV), 4242)
         self.assertIsNone(launcher._fork_parent_pid(["BeamNG.Earth.exe"]))

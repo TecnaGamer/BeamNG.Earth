@@ -3787,20 +3787,24 @@ ERROR_ACCESS_DENIED = 5
 PARENT_GONE_WAIT_MS = 2000  # a server process being ended is waited for this long before it is taken for alive
 
 
+def _worker_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "worker startup diagnostics")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_WORKER_ABI", None) != 1:
+        raise RuntimeError("worker startup needs LAUNCH_WORKER_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def _fork_parent_pid(argv):
     """The parent's process id in a spawned worker's command line ("--multiprocessing-fork parent_pid=N
     pipe_handle=H", multiprocessing.spawn), None when it is not one or names no parent."""
     from multiprocessing import spawn
-    if not spawn.is_forking(argv):
-        return None
-    for arg in argv[2:]:
-        name, _, value = arg.partition("=")
-        if name == "parent_pid":
-            try:
-                return int(value) or None
-            except ValueError:
-                return None
-    return None
+    return _worker_kernel().launch_worker_parent(argv, spawn.is_forking, int)
 
 
 def _process_gone(pid, wait_ms=PARENT_GONE_WAIT_MS):
@@ -3835,15 +3839,7 @@ def _from_handle_copy(exc):
     """Was exc raised by the spawned worker's copy of its parent's pipe handle: the innermost frame of its traceback
     multiprocessing's reduction.duplicate or spawn.spawn_main itself (the handle calls are C), not anything later in
     the worker's start (its preparation, its unpickling, its job)?"""
-    tb = exc.__traceback__
-    if tb is None:
-        return False
-    while tb.tb_next is not None:
-        tb = tb.tb_next
-    code = tb.tb_frame.f_code
-    where = (os.path.basename(code.co_filename), code.co_name)
-    return where in (("reduction.py", "duplicate"), ("spawn.py", "spawn_main")) and \
-        os.path.basename(os.path.dirname(code.co_filename)) == "multiprocessing"
+    return _worker_kernel().launch_worker_copy(exc, os.path)
 
 
 def spawned_child():
@@ -3857,16 +3853,16 @@ def spawned_child():
     try:
         multiprocessing.freeze_support()
     except OSError as e:
-        if getattr(e, "winerror", None) != ERROR_ACCESS_DENIED or not _from_handle_copy(e):
-            raise
-        parent = _fork_parent_pid(sys.argv)
-        if parent is None or not _process_gone(parent):
+        # Keep the normal freeze_support path independent of any native imports.
+        if getattr(e, "winerror", None) != ERROR_ACCESS_DENIED:
             raise
         try:
-            sys.stderr.write("worker process: its server process ended before it started; exiting\n")
-            sys.stderr.flush()
-        except Exception:
-            pass
+            kernel = _worker_kernel()
+        except (ImportError, RuntimeError):
+            kernel = None       # never replace a worker failure with a diagnostic import error
+        if kernel is None or not kernel.launch_worker_orphan(
+                e, os.path, sys.argv, _fork_parent_pid, _process_gone, getattr(sys, "stderr", None)):
+            raise
         sys.exit(ORPHAN_EXIT)
 
 
