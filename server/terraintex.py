@@ -169,40 +169,11 @@ def ensure(user_dir, game_dir):
     """Write the TEXTURES missing under out_dir(user_dir) from game_dir's archives. -> the names written; never
     raises. A file is rewritten only when it is missing or the stamp of this VERSION is (the game watches files it
     has loaded)."""
-    done = []
     if not user_dir or not game_dir or os.environ.get("BNGE_TERRAINTEX") == "off":
-        return done
-    d = out_dir(user_dir)
-    stamp = os.path.join(d, f"v{VERSION}")
-    missing = [n for n in TEXTURES if not (os.path.exists(stamp) and os.path.exists(os.path.join(d, n)))]
-    if not missing:
-        return done
-    by_archive = {}
-    for n in missing:
-        member, kind, arch = TEXTURES[n]
-        by_archive.setdefault(arch, []).append((n, member, kind))
-    ok = True
-    for arch, items in sorted(by_archive.items()):
-        path = os.path.join(game_dir, *arch)
-        try:
-            os.makedirs(d, exist_ok=True)
-            with zipfile.ZipFile(path) as z:
-                names = {n.lower(): n for n in z.namelist()}
-                for n, member, kind in items:
-                    real = names.get(member.lower())
-                    if real is None:
-                        log.warning("terrain textures: %s not in %s", member, path)
-                        continue
-                    tmp = os.path.join(d, n + ".tmp")
-                    convert(z.read(real), kind).save(tmp, "PNG")
-                    os.replace(tmp, os.path.join(d, n))
-                    done.append(n)
-        except Exception as e:              # (a layer without its texture rather than no server)
-            log.warning("terrain textures from %s: %s", path, e)
-            ok = False
-    if ok:
-        try:
-            open(stamp, "w").close()
-        except OSError:
-            pass
-    return done
+        return []
+    import fast
+    fast.require(703, "terrain material installation")
+    if getattr(fast._ef, "MATERIAL_INSTALL_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain material installation needs MATERIAL_INSTALL_ABI 1: {fast.REBUILD}")
+    return fast._ef.terrain_install(TEXTURES, out_dir(user_dir), game_dir, VERSION, zipfile.ZipFile,
+                                    convert, os.replace, log.warning)
