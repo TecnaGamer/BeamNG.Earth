@@ -1,6 +1,7 @@
 //! Immutable snowpack.v1 session and point replay. Local I/O is restricted
 //! to the weather worker. All drivers share the same decoded shard cache.
 pub mod cache;
+mod disk;
 #[cfg(feature = "snowpack-field")]
 pub mod field;
 pub mod selection;
@@ -24,6 +25,7 @@ use std::{
 pub struct Pack {
     pin: Pin,
     root: PathBuf,
+    content_addressed: bool,
     cache: Cache,
 }
 
@@ -50,6 +52,7 @@ impl Pack {
         Self {
             pin,
             root,
+            content_addressed: false,
             cache: Cache::default(),
         }
     }
@@ -63,11 +66,16 @@ impl Pack {
 
     fn fetch(&self, reference: &ShardRef) -> Result<Shard, Failure> {
         let e = self.pin.entry();
-        for _ in 0..2 {
-            let data = self
-                .pin
-                .read_bounded(&self.root, reference)
-                .ok_or(Failure::Transient)?;
+        // A local producer can finish writing a short file between reads.
+        // A damaged immutable cache entry stays untouched until the next retry.
+        let attempts = if self.content_addressed { 1 } else { 2 };
+        for _ in 0..attempts {
+            let data = if self.content_addressed {
+                self.read_cached(reference)
+            } else {
+                self.pin.read_bounded(&self.root, reference)
+            }
+            .ok_or(Failure::Transient)?;
             if data.len() == reference.size as usize && snowpack::sha256(&data) == reference.sha256
             {
                 return snowpack::decode_shard_unhashed(

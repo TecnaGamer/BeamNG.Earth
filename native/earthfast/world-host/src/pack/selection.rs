@@ -132,7 +132,7 @@ fn local_manifest(root: &Path, entry: &IndexEntry) -> Option<Vec<u8>> {
     read_pack(root, &name, entry.manifest_size as usize)
 }
 
-fn read_pack(root: &Path, resource: &str, limit: usize) -> Option<Vec<u8>> {
+pub(super) fn read_pack(root: &Path, resource: &str, limit: usize) -> Option<Vec<u8>> {
     let rel = Path::new(resource).strip_prefix(snowpack::PACK_DIR).ok()?;
     if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return None;

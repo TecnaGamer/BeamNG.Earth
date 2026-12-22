@@ -133,6 +133,36 @@ fn pack_path(
     Some(path.to_owned())
 }
 
+#[cfg(feature = "snowpack-reader")]
+fn open_pack(
+    winter: &str,
+    cache: &Path,
+    raw: &std::ffi::OsStr,
+) -> Option<earth_world_host::pack::Pack> {
+    use earth_world_host::pack::Pack;
+    if !matches!(winter, "on" | "1" | "true" | "real" | "yes") {
+        return None;
+    }
+    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
+    match raw.to_str().map(str::trim) {
+        Some("") if !layout::cached_snow(&cache.join("cdn/cdn.json")) => None,
+        Some("" | "v1") => {
+            let base = env::var_os("BNGE_CDN_BASE")
+                .unwrap_or_else(|| "https://tiles.tgforever.net".into());
+            Pack::cached(cache, base.to_str()?, now)
+        }
+        _ => {
+            let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+            let path = pack_path(winter, raw, home.as_deref())?;
+            let pack = Pack::local(&path, now);
+            if pack.is_none() {
+                eprintln!("No usable local snow pack in BNGE_SNOWPACK");
+            }
+            pack
+        }
+    }
+}
+
 fn live_winter(live: bool, winter: &str, pack: &str) -> bool {
     live && matches!(winter, "on" | "1" | "true" | "real" | "yes") && pack == "off"
 }
@@ -206,16 +236,11 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
     #[cfg(feature = "snowpack-reader")]
-    let pack = env::var_os("BNGE_SNOWPACK").and_then(|raw| {
-        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        let path = pack_path(&winter, &raw, home.as_deref())?;
-        let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
-        let pack = earth_world_host::pack::Pack::local(&path, now);
-        if pack.is_none() {
-            eprintln!("No usable local snow pack in BNGE_SNOWPACK");
-        }
-        pack
-    });
+    let pack = open_pack(
+        &winter,
+        cache,
+        env::var_os("BNGE_SNOWPACK").as_deref().unwrap_or_default(),
+    );
     #[cfg(feature = "snowpack-reader")]
     let packed = pack.is_some();
     #[cfg(not(feature = "snowpack-reader"))]

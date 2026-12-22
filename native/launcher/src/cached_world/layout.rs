@@ -49,7 +49,7 @@ fn namespace(release: &str) -> String {
     format!("{:x}", Sha256::digest(bytes))[..16].to_owned()
 }
 
-fn switch_release(path: &Path) -> Option<String> {
+fn read_switch(path: &Path) -> Option<Value> {
     let input = File::open(path).ok()?;
     let meta = input.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_SWITCH {
@@ -60,7 +60,19 @@ fn switch_release(path: &Path) -> Option<String> {
     if doc.len() as u64 > MAX_SWITCH {
         return None;
     }
-    let parsed: Value = serde_json::from_slice(&doc).ok()?;
+    serde_json::from_slice(&doc).ok()
+}
+
+#[cfg(feature = "snowpack-reader")]
+pub(super) fn cached_snow(path: &Path) -> bool {
+    read_switch(path).is_some_and(|value| {
+        let snow = &value["snowpack"];
+        snow["enabled"] == true && snow["version"] == "v1"
+    })
+}
+
+fn switch_release(path: &Path) -> Option<String> {
+    let parsed = read_switch(path)?;
     let packs = parsed.get("dem")?.get("bngmt")?;
     let enabled = match packs.get("enabled")? {
         Value::Null => false,
@@ -374,5 +386,39 @@ mod tests {
         .unwrap();
         assert!(select(&[]).is_err());
         fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[cfg(feature = "snowpack-reader")]
+    #[test]
+    fn snow_switch_requires_boolean_and_exact_supported_version() {
+        use std::fs;
+        let path = std::env::temp_dir().join(format!(
+            "earth-snow-switch-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::File::create_new(&path).unwrap();
+        for wrong in [
+            r#"{"enabled":1,"version":"v1"}"#,
+            r#"{"enabled":"true","version":"v1"}"#,
+            r#"{"enabled":true,"version":"V1"}"#,
+            r#"{"enabled":true,"version":"v1 "}"#,
+            r#"{"enabled":true}"#,
+            "null",
+            "true",
+            "[]",
+            "{",
+        ] {
+            fs::write(&path, format!(r#"{{"snowpack":{wrong}}}"#)).unwrap();
+            assert!(!cached_snow(&path), "{wrong}");
+        }
+        let mut body = br#"{"snowpack":{"enabled":true,"version":"v1"}}"#.to_vec();
+        body.resize(MAX_SWITCH as usize, b' ');
+        fs::write(&path, &body).unwrap();
+        assert!(cached_snow(&path));
+        body.push(b' ');
+        fs::write(&path, body).unwrap();
+        assert!(!cached_snow(&path));
+        fs::remove_file(path).unwrap();
     }
 }
