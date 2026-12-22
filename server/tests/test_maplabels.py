@@ -36,8 +36,17 @@ class WorldTest(unittest.TestCase):
         self.assertLess(md[4], md[5])
         self.assertEqual(len(md), 9)
 
+    def test_repeated_views_do_not_change_the_world_cache(self):
+        rows = maplabels.world_labels(*BALTIMORE, 6.5, 6e5)
+        snapshot = list(rows[0])
+        rows[0][1] = "changed"
+        self.assertEqual(maplabels.world_labels(*BALTIMORE, 6.5, 6e5)[0], snapshot)
+        self.assertEqual(len(snapshot), 9)
+
     def test_text_spaces_are_cleaned(self):
         self.assertEqual(maplabels.clean("Washington,  D.C."), "Washington, D.C.")
+        self.assertEqual(maplabels.clean("  華\x1f城\t 郡\u2002"), "華 城 郡")
+        self.assertEqual(maplabels.clean("A\x1cB"), "A B")
 
 
 class TownTest(unittest.TestCase):
@@ -50,8 +59,27 @@ class TownTest(unittest.TestCase):
         self.assertEqual(rows[1][0], "district")
         self.assertGreater(rows[1][4], rows[0][4])      # (a district only close in)
 
+    def test_normalized_name_needs_a_nearby_city(self):
+        world = [["city", "St. Louis", 38.63, -90.20]]
+        towns = [("ST LOUIS", 38.64, -90.21, "city", 300000.0),
+                 ("St-Louis", 38.63, -90.29, "town", float("nan"))]
+        rows = maplabels.town_labels(towns, world)
+        self.assertEqual(rows, [["town", "St-Louis", 38.63, -90.29, 9.0, 99, 40.0, "town", None]])
+
 
 class StreetTest(unittest.TestCase):
+    def test_duplicate_streets_across_cells_keep_spacing(self):
+        def segment(fid, name):
+            return types.SimpleNamespace(
+                ids=np.array([fid]), lonlat=np.array([[-76.590, 39.28], [-76.589, 39.28]]),
+                part_off=np.array([0, 1]), ring_off=np.array([0, 1]), coord_off=np.array([0, 2]),
+                attrs={"name": np.array([name]), "class": np.array(["primary"])})
+
+        cells = [segment("a", "East Fleet Street"), None, segment("b", "E Fleet St"), segment("b", "Other")]
+        rows = maplabels.street_labels(iter(cells), 39.28, -76.59, 15.5)
+        self.assertEqual([r[1] for r in rows], ["E FLEET ST"])
+        self.assertIs(type(rows[0][6]), int)
+
     def test_names_written_as_on_the_photo(self):
         self.assertEqual(maplabels.street_text("East Fayette Street"), "E FAYETTE ST")
         self.assertEqual(maplabels.street_text("South Broadway"), "S BROADWAY")
@@ -103,6 +131,16 @@ class PoiTest(unittest.TestCase):
         self.assertIsNone(maplabels.poi_group("legal_service"))
         self.assertIsNone(maplabels.poi_group("fire_station"))
         self.assertIsNone(maplabels.poi_group(""))
+
+    def test_limit_keeps_first_in_cell_order_when_rank_and_text_tie(self):
+        f = types.SimpleNamespace(
+            ids=np.array(["b", "a", "c"]),
+            attrs={"name": np.array(["  Café ", "Café", "Shop"]),
+                   "basic_category": np.array(["coffee_shop", "coffee_shop", "department_store"]),
+                   "confidence": np.ones(3), "cx": np.array([-76.593, -76.594, -76.595]),
+                   "cy": np.full(3, 39.28)})
+        rows = maplabels.poi_labels([None, f, f], *BALTIMORE, limit=1)
+        self.assertEqual([(r[1], r[3], r[7]) for r in rows], [("Café", -76.593, "food")])
 
     def test_sure_open_named_ones_only(self):
         n = 4

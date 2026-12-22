@@ -151,6 +151,7 @@ mod railfit;
 mod gridinterp;
 mod dejunction;
 mod streetlabels;
+mod map_labels;
 mod host;
 mod perfclean;
 mod membudget;
@@ -7041,6 +7042,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<dirtnoise::DirtNoise>()?;
     m.add_function(wrap_pyfunction!(gridinterp::grid_bilinear2, m)?)?;
     m.add_function(wrap_pyfunction!(streetlabels::polyline_label_points, m)?)?;
+    map_labels::register(m)?;
     m.add_function(wrap_pyfunction!(levels::bridge_level_spans, m)?)?;
     m.add_class::<classgrid::ClassGridCache>()?;
     m.add_class::<classgrid::ClassGridPlan>()?;
