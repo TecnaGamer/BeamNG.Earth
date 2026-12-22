@@ -1018,6 +1018,23 @@ class WindowsRoutesUnflaggedTest(unittest.TestCase):
 
 
 
+class LauncherLocationsTest(unittest.TestCase):
+    def test_ini_preserves_duplicate_order_and_unicode_boundaries(self):
+        data = "\ufeff ;ignore=1\r\n#skip=x\n[section=x]\n folder=one\x85 note=地图=a \u2028folder=two"
+        with mock.patch.object(launcher, "open", return_value=io.BytesIO(data.encode()), create=True), \
+                mock.patch.object(launcher.os.path, "expandvars", side_effect=lambda value: value) as expand:
+            parsed = launcher._ini("fixture.ini")
+        self.assertEqual(list(parsed.items()), [("folder", "two"), ("note", "地图=a")])
+        self.assertEqual(expand.call_args_list, [mock.call("one"), mock.call("地图=a"), mock.call("two")])
+
+    def test_steam_tasklist_requires_exact_quoted_image(self):
+        for output, expected in [(b'\xff"StEaM.ExE","42"', True), (b'"xsteam.exe"', False),
+                                 (b'steam.exe', False), (None, False)]:
+            with self.subTest(output=output), mock.patch.object(launcher.subprocess, "run") as query:
+                query.return_value.stdout = output
+                self.assertIs(launcher.windows_steam_running(), expected)
+
+
 class SteamReadsAreDevsTest(unittest.TestCase):
     """tq262 r13, Codex r262c P2 (read limits, carried from the tq259 base): the base's bounded Steam reads (config.vdf
     and registry.vdf over 16 MiB, libraryfolders.vdf over 1 MiB, skipped like an unreadable file) changed which

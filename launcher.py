@@ -1341,35 +1341,31 @@ def stop_server(proc):
 
 # --- the game -------------------------------------------------------------------------------------
 
+def _location_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher game location")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_LOCATION_ABI", None) != 1:
+        raise RuntimeError("launcher game location needs LAUNCH_LOCATION_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def game_install_dir():
-    """The game's install folder (its shaders/, BinLinux/ ...), or None: the chosen one, Windows' registry / Steam
-    libraries, else the Steam libraries' BeamNG.drive (the Linux build or the Windows one under Proton)."""
+    """The chosen game folder, first Windows installation or first Steam copy with shaders."""
     import install
-    own = apppaths.saved_game_dir()
-    if own:
-        return own
-    if os.name == "nt":
-        try:
-            return windows_game_dir()
-        except Exception:
-            return None
-    for lib in install._steam_roots():
-        d = os.path.join(lib, "steamapps", "common", "BeamNG.drive")
-        if os.path.isdir(os.path.join(d, "shaders")):
-            return d
-    return None
+    return _location_kernel().launch_game_location(
+        apppaths.saved_game_dir, os.name == "nt", windows_game_dir, install._steam_roots, os.path, None)
 
 
 def linux_game_exe():
+    """Prefer the chosen game directory, then look for the first native executable."""
     import install
-    own = apppaths.saved_game_dir()         # (the folder the player chose: --game-dir, the start's question)
-    if own:
-        return os.path.join(own, GAME_EXE_LINUX)
-    for lib in install._steam_roots():
-        exe = os.path.join(lib, "steamapps", "common", "BeamNG.drive", GAME_EXE_LINUX)
-        if os.path.isfile(exe):
-            return exe
-    return None
+    return _location_kernel().launch_game_location(
+        apppaths.saved_game_dir, False, windows_game_dir, install._steam_roots, os.path, GAME_EXE_LINUX)
 
 
 def windows_game_main_pids(pids):
@@ -1680,21 +1676,15 @@ STEAM_GAME_LINE = re.compile(r"GameAction \[AppID %s, ActionID \d+\] : (.*)" % A
 
 
 def windows_steam():
-    """(steam.exe, its console log) on Windows from the registry (HKCU\\Software\\Valve\\Steam), each None if unknown."""
+    """The Windows Steam executable and console log, each None when unknown."""
+    kernel = _location_kernel()
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
-            def get(name):
-                try:
-                    return winreg.QueryValueEx(k, name)[0]
-                except OSError:
-                    return None
-            exe, root = get("SteamExe"), get("SteamPath")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            exe, root = kernel.launch_steam_values(winreg.QueryValueEx, key)
     except (OSError, ImportError):
         return None, None
-    exe = os.path.normpath(exe) if exe and os.path.isfile(exe) else None
-    log = os.path.normpath(os.path.join(root, "logs", "console_log.txt")) if root else None
-    return exe, log
+    return kernel.launch_steam_paths(exe, root, os.path)
 
 
 def windows_steam_running():
@@ -1704,7 +1694,7 @@ def windows_steam_running():
                            capture_output=True, timeout=PROCESS_QUERY_S)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return '"steam.exe"' in (r.stdout or b"").decode("utf-8", errors="replace").lower()
+    return _location_kernel().launch_steam_running(r.stdout)
 
 
 class SteamLog:
@@ -1907,49 +1897,27 @@ def windows_steam_start(win_args=(), meanwhile=None):
 
 
 def _ini(path):
-    """key = value lines of an ini file (BeamNG's own, with a BOM)."""
-    out = {}
+    """Read BeamNG's key/value pairs, preserving Windows ANSI folder names and UTF-8 BOM handling."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except OSError:
-        return out
-    # UTF-8, else the Windows ANSI code page (a user folder named in it, "C:\Users\Mikołaj\..." in cp1250, read with
-    # errors="replace" named a folder that did not exist: GitHub #770)
-    for enc in ("utf-8-sig", "mbcs", "cp1252"):
-        try:
-            text = raw.decode(enc)
-            break
-        except (UnicodeDecodeError, LookupError):
-            continue
-    else:
-        text = raw.decode("utf-8", errors="replace")
-    for line in text.splitlines():
-        if "=" in line and not line.lstrip().startswith((";", "#", "[")):
-            k, v = line.split("=", 1)
-            out[k.strip()] = os.path.expandvars(v.strip())
-    return out
+        return {}
+    return _location_kernel().launch_read_ini(raw, os.path.expandvars)
 
 
 def windows_beamng_ini():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    return _ini(os.path.join(base, "BeamNG", "BeamNG.drive.ini"))
+    return _location_kernel().launch_beamng_ini(os.environ, os.path, _ini)
 
 
 def windows_installs():
-    """Every BeamNG.drive copy on Windows (also inside a Proton prefix), in the search order (gameinstall.find_windows):
-    the folder the player chose, installPath in %LOCALAPPDATA%\\BeamNG\\BeamNG.drive.ini (as BeamMP's launcher finds
-    it), the game's registry key, Steam's libraries, the Epic Games Launcher's manifests."""
-    return gameinstall.find_windows(saved=apppaths.saved_game_dir(), ini=windows_beamng_ini(),
-                                    registry=gameinstall.read_registry_values(),
-                                    steam_path=gameinstall.read_steam_path(),
-                                    manifest_dir=gameinstall.epic_manifest_dir())
+    """All Windows installations in gameinstall's search order, including those inside a Proton prefix."""
+    return _location_kernel().launch_windows_installs(gameinstall, apppaths.saved_game_dir, windows_beamng_ini)
 
 
 def windows_game_dir():
-    """The game's folder on Windows: the first copy found (windows_installs), or None."""
-    found = windows_installs()
-    return found[0].root if found else None
+    """The first discovered Windows copy's root, or None."""
+    return _location_kernel().launch_first_game(windows_installs())
 
 
 # --gfx -> the game's -gfx value. The game knows "dx11" and "vk" but not "dx12" (2026-10-24, a Windows 10 / RTX 3060
