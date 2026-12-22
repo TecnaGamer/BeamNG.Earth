@@ -131,6 +131,7 @@ pub struct Request<'a> {
 }
 
 pub struct World<B> {
+    pub(crate) weather: Option<crate::weather::worker::Worker>,
     pub backend: B,
     pub resources: Resources,
     start: Instant,
@@ -156,6 +157,7 @@ fn tickets(raw: Option<&Value>) -> Option<Vec<u64>> {
 impl<B: Backend> World<B> {
     pub fn new(backend: B, resources: Resources) -> Self {
         Self {
+            weather: None,
             backend,
             resources,
             start: Instant::now(),
@@ -248,6 +250,9 @@ impl<B: Backend> Service for World<B> {
                         return Action::Abort(old);
                     }
                 }
+                if let Some(w) = &mut self.weather {
+                    w.replay(id, reply);
+                }
                 c.replay_gravity(reply);
                 return old.map_or(Action::Continue, Action::Replace);
             }
@@ -268,6 +273,9 @@ impl<B: Backend> Service for World<B> {
                         c.previous = None;
                         c.blocks.reset(None);
                         c.preparations.close();
+                        if let Some(w) = &mut self.weather {
+                            w.disconnect(id);
+                        }
                         self.backend.unloaded(id);
                         paths
                     } else if let Some(batch) = tickets(msg.get("tickets")) {
@@ -295,6 +303,11 @@ impl<B: Backend> Service for World<B> {
                     return Action::Abort(None);
                 }
                 if kind == "pose" {
+                    if !c.unloaded {
+                        if let Some(w) = &mut self.weather {
+                            w.pose(id, msg, reply);
+                        }
+                    }
                     self.claim(id, c, msg.get("sessions"));
                     if let Some(gone) = msg.get("slotsGone") {
                         let slots = self.resources.leases.gone(id, gone);
@@ -341,6 +354,9 @@ impl<B: Backend> Service for World<B> {
             c.sessions,
             pinned,
         );
+        if let Some(w) = &mut self.weather {
+            w.disconnect(id);
+        }
         self.backend.disconnected(id, error);
     }
 }

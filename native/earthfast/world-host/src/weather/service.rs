@@ -112,6 +112,12 @@ pub struct Service {
 }
 
 impl Service {
+    pub(super) fn pending(&self, job: Job) -> bool {
+        self.flights
+            .get(&job.key)
+            .is_some_and(|f| f.sequence == job.sequence)
+    }
+
     /// Use Unix seconds for both the 15-minute cache slot and tracker.
     /// Enqueue Fetch without waiting. Report queue refusal as an error via
     /// complete so the connection can retry without waiting for expiration.

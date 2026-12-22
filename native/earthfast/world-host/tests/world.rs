@@ -810,3 +810,104 @@ fn provisional_files_stay_leased_through_commit_and_stale_builds_cannot_publish(
         .all(|p| p.contains("hm_3_")));
     fs::remove_dir_all(root).unwrap();
 }
+
+fn read_weather(s: &mut Host, sock: &mut TcpStream) -> Value {
+    let start = Instant::now();
+    sock.set_nonblocking(true).unwrap();
+    loop {
+        s.poll(Duration::from_millis(5));
+        s.finish_weather();
+        match sock.peek(&mut [0]) {
+            Ok(1) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("unexpected weather read {other:?}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    sock.set_nonblocking(false).unwrap();
+    serde_json::from_slice(&frame::read_frame(sock).unwrap().unwrap()).unwrap()
+}
+
+#[test]
+fn one_weather_request_serves_nearby_drivers_without_blocking_hello() {
+    use std::sync::mpsc;
+    let mut s = server();
+    let (called, calls) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let mut first = true;
+    s.enable_weather(move |lat, lon| {
+        called.send((lat, lon)).unwrap();
+        if std::mem::take(&mut first) {
+            gate.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+        Ok(json!({"current":{"time":3600,"interval":900,"temperature_2m":17.0,"rain":0.5,"weather_code":61}}))
+    }).unwrap();
+    assert!(s.enable_weather(|_, _| unreachable!()).is_err());
+    let mut a = connect(&s);
+    let mut b = connect(&s);
+    let mut c = connect(&s);
+    hello(&mut s, &mut a, full());
+    hello(&mut s, &mut b, full());
+    send(&mut a, &json!({"type":"pose","lat":true,"lon":0}));
+    send(&mut a, &json!({"type":"pose","lat":0,"lon":181}));
+    let slot = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 900;
+    let start = slot();
+    send(&mut a, &json!({"type":"pose","lat":1.001,"lon":2.001}));
+    until(&mut s, |f| f.requests == 3);
+    assert_eq!(
+        calls.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (1., 2.)
+    );
+    send(&mut b, &json!({"type":"pose","lat":1.,"lon":2.}));
+    until(&mut s, |f| f.requests == 4);
+    assert_eq!(hello(&mut s, &mut c, full()).0["type"], "hello");
+    release.send(()).unwrap();
+    let weather = read_weather(&mut s, &mut a);
+    assert_eq!(weather["type"], "weather");
+    assert_eq!(weather["tempC"], 17.);
+    assert_eq!(weather["lat"], 1.);
+    assert_eq!(read_weather(&mut s, &mut b), weather);
+    hello(&mut s, &mut a, full());
+    assert_eq!(read_weather(&mut s, &mut a), weather);
+    // A new driver sees its greeting first, then a cache hit after its pose.
+    hello(&mut s, &mut c, full());
+    send(&mut c, &json!({"type":"pose","lat":1.,"lon":2.}));
+    assert_eq!(read_weather(&mut s, &mut c), weather);
+    if start == slot() {
+        assert!(calls.try_recv().is_err());
+    }
+}
+
+#[test]
+fn unload_discards_a_late_forecast_and_does_not_replay_it() {
+    use std::sync::mpsc;
+    let mut s = server();
+    let (called, calls) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    s.enable_weather(move |lat, _| {
+        called.send(lat).unwrap();
+        if lat == 1. {
+            gate.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+        Ok(json!({"current":{"time":3600}}))
+    })
+    .unwrap();
+    let mut a = connect(&s);
+    let mut b = connect(&s);
+    let mut info = full();
+    info["terrainFiles"] = json!(1);
+    hello(&mut s, &mut a, info);
+    send(&mut a, &json!({"type":"pose","lat":1,"lon":2}));
+    until(&mut s, |f| f.requests == 1);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(5)).unwrap(), 1.);
+    send(&mut a, &json!({"type":"terrain_release","unloaded":true}));
+    send(&mut a, &json!({"type":"pose","lat":3,"lon":2}));
+    until(&mut s, |f| f.requests == 2);
+    release.send(()).unwrap();
+    send(&mut b, &json!({"type":"pose","lat":4,"lon":2}));
+    assert_eq!(read_weather(&mut s, &mut b)["lat"], 4.);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(5)).unwrap(), 4.);
+    for _ in 0..2 {
+        assert_eq!(hello(&mut s, &mut a, full()).0["type"], "hello");
+    }
+}
