@@ -23,6 +23,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A town roundabout's outer curb should no longer cut across the ring's lanes where a road joins it almost along the ring (GitHub #1702, thanks Nukeys, #1725). Checked with a new test; not yet seen in a game.
 - Bridge decks iced over one night should now clear during a dry, sunny cold spell instead of staying icy for days: by day, frost and thin bare ice slowly turn to vapour below freezing (GitHub #1641, thanks Iliyarne, #1671). Not yet checked in a game.
 - Roads near long railway bridges should spend less time loading (GitHub #1327, thanks sudo65536, #1718). Not yet checked in a game.
+- Reduced the chance of motorways and trunk roads showing the wrong number of lanes where the lanes change within one stretch; this comes with the next weekly lane data, not with the update itself (thanks IliasR, #1523). Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
