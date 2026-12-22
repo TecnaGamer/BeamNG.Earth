@@ -40,6 +40,7 @@ mod lidarbc;
 mod polardem;
 mod dmmatmul;
 mod species;
+mod vegregions;
 mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
 mod reach;
@@ -6200,7 +6201,7 @@ fn regional_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, heigh
     const ZONE_RIPARIAN: u8 = 2;
     const ZONE_HOT_DESERT: u8 = 3;
     let [g_med, g_euc, g_poplar, g_creosote] = ext;
-    let zone = zone.map(|m| m.as_array().to_vec());
+    let zone = zone.as_ref().map(|m| m.as_array());
     let (group, height, lat, lon, lcls, u) = (group.as_array(), height.as_array(), lat.as_array(), lon.as_array(),
                                                lcls.as_array(), u.as_array());
     let [g_dec, g_con, g_shrub, g_rock, g_pine_w, g_palm, g_juniper, g_dshrub, g_drock, g_oak_w, g_trop] = ids;
@@ -6937,6 +6938,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tight_bends, m)?)?;
     m.add_function(wrap_pyfunction!(fold_clearance, m)?)?;
     m.add_function(wrap_pyfunction!(regional_groups, m)?)?;
+    vegregions::register(m)?;
     m.add_function(wrap_pyfunction!(clip_segments, m)?)?;
     m.add_function(wrap_pyfunction!(first_probe_near_lines, m)?)?;
     m.add_function(wrap_pyfunction!(grid_mesh, m)?)?;
