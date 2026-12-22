@@ -304,6 +304,49 @@ class MergeTest(unittest.TestCase):
             if c['p'] == 6 and abs(c['n'][0][0]-21.) > .001:
                 self.assertTrue(any(abs(c['n'][0][0]-s) < .001 for s in starts))
 
+    def test_decks_that_split_without_a_taper_share_one_set_of_lines(self):
+        """A split on a bridge whose ramp starts beside the main line, so that no taper is laid out (GitHub #514): no
+        edge line runs through the other deck's lanes, and one deck's lane lines are drawn in the shared asphalt."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                main, ramp = rows(count=2)
+                line = np.array([[0., -4., 10.], [200., -40., 10.]])
+                sp = ramp[1]
+                ramp = ('ramp', sp._replace(dir=-sp.dir) if reverse else sp, line[::-1] if reverse else line, -85.)
+                self.assertEqual(rampmerges.plans([main, ramp]), [])
+                marks = {}
+                for c in roads._deck_chunks([main, ramp], (-500., -100., 500., 100.)):
+                    if c['m'].startswith('line_'):
+                        _, sp_, axis, _ = main if c['fid'] == 'main' else ramp
+                        p = np.asarray(c['n'], float)[:, :3]
+                        off = np.median(rampmerges.project(roads.offset_polyline(axis, roads.driving_offset(sp_)), p)[4])
+                        kind = 'edge' if off > roads.lane_layout(sp_)[0] / 2 - .5 else 'lane'
+                        marks.setdefault((c['fid'], kind), []).append(p)
+                half = {f: roads.lane_layout(s)[0] / 2 - rampmerges.OVERLAP_IN_M - .02
+                        for f, s, _, _ in (main, ramp)}
+                for fid, other in (('main', ramp), ('ramp', main)):
+                    axis = roads.offset_polyline(other[2], roads.driving_offset(other[1]))
+                    for kind in ('edge', 'lane') if fid == 'ramp' else ('edge',):
+                        self.assertTrue(marks[fid, kind])
+                        for p in marks[fid, kind]:
+                            s, _, _, _, d = rampmerges.project(axis, p)
+                            on = (s > .02) & (s < rampmerges.roadmarkings.arc(axis)[-1] - .02)
+                            self.assertFalse(np.any(on & (d < half[other[0]])), (fid, kind))
+                far = np.concatenate([p for p in marks['main', 'edge'] if p[:, 1].mean() > 0])
+                self.assertGreater(np.ptp(far[:, 0]), 990.)     # (the edge away from the ramp is whole)
+
+    def test_a_deck_over_or_across_a_ramp_keeps_its_lines(self):
+        main, ramp = rows(count=2)
+        below = ('ramp', ramp[1], np.array([[0., -4., 4.], [200., -40., 4.]]), -85.)
+        across = ('ramp', ramp[1], np.array([[0., -60., 10.], [0., 60., 10.]]), -85.)
+        for other in (below, across):
+            decks = [main, other]
+            over = rampmerges.overlaps(decks, [], lambda _f, sp, p: (p, sp.width))
+            ex = roads.extras(main[1], main[2], -85., defer_dashes=True)
+            got = rampmerges.cut_overlaps(main[1], ex, over.get(0))
+            length = lambda e: sum(rampmerges.roadmarkings.arc(np.asarray(p))[-1] for _, _, p in e)
+            self.assertAlmostEqual(length(got), length(ex), places=6)
+
     def test_unconnected_opposing_and_elevated_roads_do_not_merge(self):
         for change in ('offset', 'opposing', 'height'):
             source = rows()

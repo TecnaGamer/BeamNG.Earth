@@ -16,6 +16,7 @@ EXTEND = 30.0       # extra metres along the highway, bounded by available shoul
 PAINT_CLEARANCE = .10
 JOIN = 1.0
 HEIGHT = .75
+OVERLAP_IN_M = .3     # m a line lies inside another carriageway's lanes before it is left out (edges side by side stay)
 _cache = roadlayoutcache.LayoutCache(max_entries=12, max_bytes=24 * 1024 * 1024)
 
 
@@ -544,6 +545,66 @@ def trim(fid, extras, layouts):
                 coloured = split
         out.extend((style, width, p) for style, p in coloured)
     return out
+
+
+def overlaps(rows, layouts, geometry):
+    """{row index: [(axis, half driving width per axis point, first)]}: the other one-way carriageways a deck's lines
+    lie in beside a ramp that plans() could not lay out as a taper. first: the other's lane lines win there."""
+    import roads
+    highway = [i for i, (_, sp, p, _) in enumerate(rows) if sp.kind == 'paved' and sp.oneway and len(p) >= 2
+               and (sp.link or sp.cls in ('motorway', 'trunk'))]
+    if not any(rows[i][1].link for i in highway):
+        return {}
+    areas, boxes = {}, {}
+    for i in highway:
+        fid, sp, pts, _ = rows[i]
+        axis, widths = geometry(fid, sp, pts)
+        half = np.broadcast_to(np.asarray(widths, np.float64) - (sp.width - roads.lane_layout(sp)[0]), len(axis)) / 2
+        areas[i] = (roads.offset_polyline(axis, roads.driving_offset(sp)) if roads.highway_shoulders(sp) else axis), half
+        boxes[i] = (pts[:, :2].min(0) - sp.width, pts[:, :2].max(0) + sp.width)
+    rank = lambda i: (rows[i][1].link, -rows[i][1].width, str(rows[i][0]))
+    out = {}
+    for i in highway:
+        for j in highway:
+            if (rows[i][0] == rows[j][0] or not (rows[i][1].link or rows[j][1].link)
+                    or np.any(boxes[i][0] > boxes[j][1]) or np.any(boxes[j][0] > boxes[i][1])
+                    or related(rows[i][0], rows[j][0], layouts)):
+                continue
+            out.setdefault(i, []).append((*areas[j], rows[j][1].dir or 1, rank(j) < rank(i)))
+    return out
+
+
+def cut_overlaps(spec, extras, others):
+    """A deck's lines without the parts inside another carriageway's lanes at its level (overlaps): what is left of the
+    edge lines runs round the shared asphalt, and one deck's lane lines are drawn in it, not both on each other."""
+    if not others:
+        return extras
+    out = []
+    for look, width, line in extras:
+        kind = look.get('kind')
+        pieces = [line]
+        for axis, half, way, first in others if kind in ('centre', 'lane', 'edge') else ():
+            if kind != 'edge' and not first:
+                continue
+            stations = roadmarkings.arc(axis)
+
+            def metric(p):
+                s, near, tangent, _, distance = project(axis, p)
+                along = np.gradient(p[:, :2], axis=0) * (spec.dir or 1)
+                along /= np.maximum(dnp.norm(along, axis=1), 1e-9)[:, None]
+                clear = np.maximum.reduce([-s, s - stations[-1], distance - dnp.interp(s, stations, half) + OVERLAP_IN_M,
+                                           np.abs(near[:, 2] - p[:, 2]) - HEIGHT])
+                # (crossing or oncoming decks are no shared asphalt of a ramp's)
+                return np.where((tangent * along).sum(1) * way < .75, np.maximum(clear, STEP), clear)
+            pieces = [q for p in pieces for q in _outside(p, metric)]
+        out.extend((look, width, p) for p in pieces
+                   if p is line or roadmarkings.arc(p)[-1] >= _least(look))
+    return out
+
+
+def _least(look):
+    import roads
+    return roads.DASH_MIN_M if look.get('dash') else roads.MIN_PIECE_M
 
 
 def related(fid, other, layouts):

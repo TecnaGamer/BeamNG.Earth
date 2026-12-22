@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Bridges: where a ramp splits off or joins beside a motorway on a bridge and no smooth taper fits, the two decks' road lines should no longer cross each other: the edge lines should go round the shared asphalt and only one set of lane lines should be drawn in it (#514). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
