@@ -43,6 +43,53 @@ class SquaresTest(unittest.TestCase):
         self.assertGreater(len(a & b), len(a) * 0.6)
 
 
+class LowRoadCellTest(unittest.TestCase):
+    class Frame:
+        def enu_to_geodetic(self, x, y, h):
+            return y[:, None].astype(np.float32), x[:, None].astype(np.float32), h
+
+        def geodetic_to_enu(self, lat, lon, h):
+            return lon, lat, h
+
+    def test_missing_dem_retries_and_cached_samples_restart_each_line(self):
+        lines = [[[1., 2.], [17., 2.]], [[23., 6.], [24., 6.]]]
+
+        def elevation(lat, lon):
+            self.assertEqual((lat.shape, lon.shape), ((4,), (4,)))
+            self.assertEqual(lat.dtype, np.float64)
+            return lon + lat
+
+        frame = self.Frame()
+        self.assertIsNone(seatiles.road_cell(frame, lines, lambda a, b: np.full_like(a, np.nan)))
+        points, raw = seatiles.road_cell(frame, lines, elevation)
+        np.testing.assert_array_equal(points, [[1., 2.], [9., 2.], [17., 2.], [23., 6.]])
+        np.testing.assert_array_equal(raw, [3., 11., 19., 29.])
+
+    def test_cache_order_boundaries_and_early_rejection(self):
+        cells = [(np.array([[3., 4.], [2., 1.]], np.float32), np.array([0., 5.])),
+                 (np.array([[-4., -3.], [4., 4.], [1., 1.]])[::-1], np.zeros(3))]
+        calls = []
+
+        def ground(lat, lon):
+            calls.append(lon.tolist())
+            return np.array([-1., -0.5, -1.])
+
+        def sea(lat, lon):
+            calls.append(lon.tolist())
+            return lon > 0.
+
+        points = seatiles.low_cells(self.Frame(), 0., 0., cells, ground, sea, radius=5.)
+        self.assertEqual(calls, [[3., 1., -4.], [3., -4.], [28.]])
+        self.assertEqual(points.shape, (0, 2))
+
+    def test_no_cells_never_queries_a_provider(self):
+        def unused(lat, lon):
+            self.fail("empty cells")
+
+        points = seatiles.low_cells(self.Frame(), 0., 0., [], unused, unused)
+        self.assertEqual((points.shape, points.dtype), ((0, 2), np.float64))
+
+
 class PlanTest(unittest.TestCase):
     def test_sea_only_level_and_tilt(self):
         f = geodesy.EnuFrame(39.0, -76.4)
