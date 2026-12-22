@@ -96,10 +96,16 @@ do
     if want then hid = hid + 1 end
   end
   T.check(ok and hid > 100, 'every tree within CLEAR_M of a sign hidden, no other (' .. hid .. ' hidden of 20,000)')
+  -- LuaJIT compiles the calling loop too. Warm this exact loop and its branches before
+  -- measuring so that trace compilation is not counted as garbage from the tree rows.
+  local function checkRows()
+    for i = 1, 20000 do townsigns.hides('deciduous', (i % 200) - 100.5, (i % 170) - 85.25, A) end
+  end
+  checkRows()
   collectgarbage('collect')
   collectgarbage('stop')
   local kb = collectgarbage('count')
-  for i = 1, 20000 do townsigns.hides('deciduous', (i % 200) - 100.5, (i % 170) - 85.25, A) end
+  checkRows()
   kb = collectgarbage('count') - kb
   collectgarbage('restart')
   T.check(kb < 16, ('20,000 tree rows checked: %.1f KB of garbage'):format(kb))
