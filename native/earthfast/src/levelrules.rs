@@ -133,7 +133,7 @@ pub(crate) fn sub_polyline(r: &[P], a: f64, b: f64) -> Vec<P> {
 }
 
 /// roads.ground_ranges: the on-ground (start, end) fractions of a feature with ranges rngs.
-fn ground_pieces(rngs: &[R], min_part: f64) -> Vec<(f64, f64)> {
+pub(crate) fn ground_pieces(rngs: &[R], min_part: f64) -> Vec<(f64, f64)> {
     let (mut pieces, mut at) = (Vec::new(), 0.0f64);
     for &(a, b, _) in rngs {
         if a - at > min_part {
