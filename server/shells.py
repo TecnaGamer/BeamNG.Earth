@@ -7,6 +7,7 @@ their triangles' winding. Each loop is closed by its kind, from its Newell norma
 direction; n points out of the opening's missing face's back):
   under    n up (n_z >= UNDER_NZ |n|: an open bottom, a ribbon's outline, a wall's foot): a skirt straight down
            SINK_M from every loop edge and the lowered loop capped in plan, facing down: the piece's sunk bottom
+           (the piece itself lowered and turned over where that cap would come up through it: _own_bottoms)
   plane    otherwise (an end, a side, a top opening): the loop capped in its own plane (ear clipping on the plane
            the loop's mean point and n give), facing -n
 A loop the plan / plane ear clipping cannot take whole (not simple there) is fanned from its mean point, so no
@@ -27,6 +28,7 @@ ON = os.environ.get("BNE_WATERTIGHT", "off").lower() in ("1", "on", "true")
 WELD_M = 0.001
 SINK_M = 0.10           # m a bottom is sunk under the piece's foot (sidewalks.SINK)
 UNDER_NZ = 0.5
+BOTTOM_CLEAR_M = 0.02   # m a bottom keeps under its piece's top everywhere, not at its outline alone (_own_bottoms)
 BOTTOM_TOL_M = 0.05     # m a coarse bottom may be off its loop (half the skirt: it stays under the piece)
 
 SLIT_W_M = 0.002        # m: ... or narrower than this on average (its area over half its perimeter)
@@ -218,6 +220,29 @@ def _coarse(Q, tol=BOTTOM_TOL_M):
     return keep if len(keep) >= 3 else np.arange(k)
 
 
+def _own_bottoms(P, T, under):
+    """{index in under: (source vertices, lowered, triangles) or None}: the skirts and bottom made of a piece itself,
+    lowered (earthfast.ShellSurface), at the first of its open bottoms and None at its others, for each piece one of whose
+    planned bottoms (under: [(outline L, ring Qb, triangles t)]) would come up through its top. A sidewalk down a ramp had
+    such a triangle 70 m long, 0.55 m over it at the sag, which held a car's wheel (GitHub #1708). Empty with an older
+    kernel."""
+    import fast
+    if not under or not hasattr(fast._ef, "ShellSurface"):
+        return {}
+    s = fast._ef.ShellSurface(P, np.ascontiguousarray(T), WELD_M)
+    of = {}
+    for i, (L, _q, _t) in enumerate(under):
+        of.setdefault(s.piece(int(L[0])), []).append(i)
+    out = {}
+    for piece, ids in of.items():
+        if any(s.comes_up(piece, np.ascontiguousarray(under[i][1]), np.ascontiguousarray(under[i][2], np.int64),
+                          BOTTOM_CLEAR_M) for i in ids):
+            got = s.bottom(piece, [under[i][0].tolist() for i in ids])
+            out.update(dict.fromkeys(ids))
+            out[ids[0]] = tuple(np.asarray(a) for a in got)
+    return out
+
+
 def close(P, T, TM=None, per_vertex=(), mouths=True, sink=SINK_M, open_tris=None, skirt=True):
     """_close, and again on what it leaves (a loop that went with a slit group the first time). See _close."""
     n0 = len(np.asarray(T).reshape(-1, 3))
@@ -251,24 +276,44 @@ def _close(P, T, TM=None, per_vertex=(), mouths=True, sink=SINK_M, open_tris=Non
     if tm is not None:          # a loop's material: its first vertex's triangle's
         tri_of = np.zeros(len(P), np.int64)
         tri_of[T[shut].ravel()] = np.repeat(shut, 3)
-    for loop in ls:
+    normals = [np.cross(P[loop], np.roll(P[loop], -1, 0)).sum(0) * 0.5 for loop in ls]
+    under = {}              # loop -> (its outline, the ring of its bottom, the bottom's triangles, _coarse, fanned)
+    for i, (loop, n) in enumerate(zip(ls, normals)):
+        nl = dnp.norm(n)
+        if skirt and nl >= SLIT_M2 and n[2] >= UNDER_NZ * nl:
+            L = np.asarray(loop, np.int64)
+            K = _coarse(P[L])
+            Qb = P[L][K] - [0.0, 0.0, sink]
+            t, fan = _cap(Qb, np.array([0.0, 0.0, -1.0]))
+            under[i] = (L, np.vstack([Qb, Qb.mean(0)]) if fan else Qb, t, K, fan)
+    keys = list(under)
+    own = {keys[k]: v for k, v in _own_bottoms(P, T[shut], [u[:3] for u in under.values()]).items()}
+    for li, (loop, n) in enumerate(zip(ls, normals)):
         L = np.asarray(loop, np.int64)
         Q = P[L]
-        n = np.cross(Q, np.roll(Q, -1, 0)).sum(0) * 0.5
         nl = dnp.norm(n)
         if nl < SLIT_M2:        # a T-junction's slit (collinear edges along another's): no gap to close
             continue
         mat = int(tm[tri_of[L[0]]]) if tm is not None else 0
         k = len(L)
-        if n[2] >= UNDER_NZ * nl and skirt:
+        if li in own:
+            stats["loops"] += 1
+            if own[li] is not None:
+                s, low, t = own[li]
+                newT += (t + base + len(src)).tolist()
+                newM += [mat] * len(t)
+                newP.append(P[s] - np.c_[np.zeros((len(s), 2)), np.where(low, sink, 0.0)])
+                src.extend(s.tolist())
+            continue
+        if li in under:
             # skirt: the loop's vertices copied (top ring) down to a coarse lowered ring (the bottom's)
-            K = _coarse(Q)
+            _l, Qb, t, K, fan = under[li]
+            Qb = Qb[:len(K)]
             top = base + len(src)
             src.extend(L.tolist())
             newP.append(Q)
             bot = base + len(src)
             src.extend(L[K].tolist())
-            Qb = Q[K] - [0.0, 0.0, sink]
             newP.append(Qb)
             m_ = len(K)
             j = 0                               # the bottom vertex under top edge (i, i + 1): K[j] <= i
@@ -282,7 +327,6 @@ def _close(P, T, TM=None, per_vertex=(), mouths=True, sink=SINK_M, open_tris=Non
                     newT.append([top + i1, bot + j, bot + j2])
                     newM.append(mat)
                     j = j2 if j + 1 < m_ else j
-            t, fan = _cap(Qb, np.array([0.0, 0.0, -1.0]))
             k = m_
             ring, capQ = bot, Qb
         elif not mouths:
