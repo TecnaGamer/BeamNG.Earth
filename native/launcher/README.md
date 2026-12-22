@@ -1,0 +1,202 @@
+# Native launcher
+
+The `earth-launcher` crate contains reusable Rust launch policies and a source-only command-line executable. It uses this repository’s `earth-world` crate and the same locked `serde_json` release as `earthfast`. The existing launcher still starts the packaged application and calls the policies through `earthfast`.
+
+From the repository root, build the native command-line tool and run its tests with
+
+```sh
+cargo test --locked --offline --manifest-path native/world-server/Cargo.toml
+cargo test --locked --offline --manifest-path native/launcher/Cargo.toml
+cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --help
+cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --server --help
+```
+
+## Direct offline game session
+
+Build with `--features bundled-mod`. For a trusted desktop installation, an existing profile with the mod installed and a local elevation pack, run
+
+```sh
+earth-launcher --launch direct --game-dir "/absolute/path/to/BeamNG.drive" \
+  --user-dir "/absolute/path/to/profile/current" --keep-mod \
+  --no-update-check --no-beammp --no-gcpatch -- \
+  --offline --near-visual terrain --imagery off --surface off --airports off \
+  --cache-dir "/absolute/path/to/cache"
+```
+
+This experimental path uses the effective server profile and the selected game copy for this session only. Omit `--keep-mod` to prepare the adjacent mod bundle before starting the server. The launcher checks for a running game before installation and again after the server has bound its port. Only then does it start the game. Windows runs the Bin64 game with the selected renderer. Linux runs BinLinux in a new session, using the adjacent sniper runtime when installed under steamapps/common. The game must remain open for at least 20 seconds. A later exit allows time for process replacement. Closing the supervisor stops the server and leaves the game running.
+
+The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
+
+### Profile diagnostics
+
+The game reports its user folder on the first connection. When a visible local directory differs from the server profile the native launcher sends that client a `user_dir_mismatch` warning with `saved: false`. The Lua adapter displays it through the game's warning and restart interfaces. Pass the indicated folder as `--user-dir` when relaunching. An explicit `--user-dir` after the separator takes precedence.
+
+The offline host leaves app.json alone. It never selects a write destination from a socket message. A matching path needs no filesystem lookup. An alternative absolute path requires a directory identity check at hello. Inaccessible paths, non-directories and Windows UNC and mapped network drives do not trigger a warning. This does not cover sandboxed profile translation.
+
+## Offline first terrain
+
+The optional `cached-world` feature connects the source launcher's `--server` route to a native loopback server. It supports a ticketed initial join, unpainted provisional terrain, commits, ground queries, explicit teleports, adjacent raw terrain and file release. With an active car, a map request creates just a frame. A map request before the initial join needs terrain. Returning to the car with `carback` restores a full raw block at its saved position. Only the latest successfully delivered preparation on the same connection can be committed. A failed jump leaves the current frame in place. Its on-disk source is a single pinned, processed elevation mirror. There is no network fallback. Startup does not install a mod or start the game.
+
+Run the process test from the repository root. It creates synthetic cache files, starts the launcher with a private profile, connects two clients and verifies every byte of the Torque terrain against dev. It also checks a missing tile, a ground sample after commit, ticket ownership and graceful shutdown.
+
+```sh
+cargo test --locked --manifest-path native/launcher/Cargo.toml --features cached-world --test cached_join
+```
+
+To use an existing offline cache, set `--cache-dir` to the game server cache. The launcher reads up to 256 KiB from `cdn/cdn.json`, including a stale copy when offline. It takes the enabled `dem.bngmt.release` once at startup. An explicit `BNGE_DEM_CDN` overrides that switch. It must name a pack release. A disabled switch or an invalid release cannot select an endpoint directory. Endpoint sessions require the regular answer ledger.
+
+For example, use an existing pinned cache in a separate Linux profile.
+
+```sh
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features cached-world -- --server --offline --port 0 \
+  --cache-dir "$HOME/earth-cache" --user-dir "$HOME/earth-cached-test" \
+  --near-visual terrain --cells 32 --block 2048 --surface off --airports off --imagery off
+```
+
+The selected path under the cache is `dem/decoded/v5m3/<source>/g1<filters>`. The source identifier includes the pack release, class map digest for 0.0.13 and ground filter parameters. Update the Rust constants with changes to `dem._source_cache_id`, the class map or the cache generation. The optional suffixes are h for Hong Kong tiles at zoom 15 or 16, b for British Columbia lidar and n for near HRDEM. The regional switches follow `BNE_HKDTM`, `BNE_HRDEM`, `BNE_LIDARBC` and `BNE_HRDEM_NEAR`. A missing regional tile fails the job. The resolver never searches a different pack or filter directory. Automatic selection uses compressed, ground-filtered mirrors with limited recovery from original Mapterhorn files.
+
+For a manually prepared mirror, `BNGE_PINNED_DEM` selects the directory immediately above the zoom folders. This explicit override uses a single directory for all tiles. The caller is responsible for the release and regional filter identity. For example, on Linux with Bash and a separate profile run
+
+```sh
+BNGE_PINNED_DEM=/absolute/path/to/processed-mirror \
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features cached-world -- --server --offline --port 0 \
+  --user-dir "$HOME/.local/share/beamng-earth-cached-test" \
+  --near-visual terrain --cells 32 --block 2048 --surface off --airports off --imagery off
+```
+
+For a one-metre grid the 2048 metre terrain uses 2048 samples per side. The survey reads z10. Fine tiles use the latitude-dependent zoom with a default cap of 16, adjustable through `BNE_DEM_ZOOM`. Each processed 512² float tile is stored at `zoom/x/y.f32z`. Corrupt and expired processed tiles fail the job. Missing tiles require an eligible local original. The local mirror must correspond to the configured source. The worker cannot infer the release from a bare folder path.
+
+The server prints the actual bound port and unique session directory after startup. Send SIGINT or SIGTERM on Linux or signal the supervisor's named stop event on Windows. The listener wakes when a worker finishes. Capacity covers queued, active and completed requests. Disconnected jobs cancel and late results cannot reach a replacement connection. The output worker maintains the session marker and retires only files the host releases. Up to 256 terrain paths can be reserved, held by clients or awaiting deletion in total. Each build reserves two. A slow remover or missing release can temporarily prevent new builds. A permanent deletion error consumes that path’s capacity until restart. Map-only views need no file capacity.
+
+After commit, the active driver can request another block on the same frame with `prepare_terrain`. A successful `terrain_ready` carries its own ticket. Send `commit_terrain` when the block is installed and release each ticket when the game no longer needs those files. Follow requests reuse the anchor survey, share the same workers and are limited to the active driveable frame. View-only frames have no physics terrain.
+
+Player poses update position, velocity and the camera target. A pose or matching terrain commit can acknowledge the most recent frame prepared for that connection. Delayed poses from the immediately previous frame are projected into the current one while it remains available. A driving rebase or resync can use a new frame without a teleport when the destination is near the player.
+
+This mode does not provide refinement, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
+
+## Manual startup with the installed mod
+
+The same cached-world build can supervise a second copy of itself as a server. Run the following with an existing BeamNG profile and a populated pinned cache. Replace the profile and cache paths with the local directories.
+
+```sh
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features cached-world -- --no-game --keep-mod --user-dir "/path/to/profile" \
+  -- --offline --cache-dir "/path/to/cache" --near-visual terrain \
+  --surface off --airports off --imagery off
+```
+
+Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. This mode leaves saved preferences and the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. Options for changing saved paths or clearing the cache are rejected.
+
+The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Normal game startup, online services and production release packaging still require work.
+
+## Manual startup from a trusted bundle
+
+Build with `--features bundled-mod` to include the staged installer and the cached world server in the same executable. Place the complete mod directory beside the executable. The required layout is `mod/beamng_earth` and `mod/texture_sources`. The path comes from the actual executable, independently of the working directory and the child environment. Pass `--keep-mod` to skip all installation steps and process checks.
+
+Without `--keep-mod` this command replaces the selected profile's unpacked BeamNG.Earth directory, including untracked files there. It can re-enable the mod and the game's post-update mod setting. Use a test profile for development.
+
+```sh
+./earth-launcher --no-game --user-dir "$TEST_PROFILE" \
+  -- --offline --cache-dir "$CACHE" --near-visual terrain \
+  --surface off --airports off --imagery off
+```
+
+The supervisor checks the effective server options and elevation directory before installing. The installer uses the same chosen profile and frozen settings as the first child process. A failed installation stops the launch. The supervisor sets up the bundle once, including when the child later requests a restart. A short-lived copy of the same executable runs the installer with the frozen child environment. It checks for parent loss and cancellation before each texture batch and before committing the staged tree. The supervisor waits for it to exit before starting the server, so codec allocations cannot remain resident in the launcher. The installer needs no extra shipped binary. As with the direct server, a usable cache directory is no guarantee of coverage for a particular destination.
+
+Linux checks process names, arguments and executable links. Windows enumerates process names and conservatively counts a same-name helper as a possible running game. An unknown or positive result leaves the post-update setting alone. Manual mode does not launch or reload BeamNG. Restart an already running game to pick up changed files. See the [installer documentation](../texdds/README.md) for backup recovery and trusted source assumptions.
+
+## Default behavior
+
+The executable reads OS arguments, recognizes the existing child modes, and parses interactive options using the same option table as the packaged launcher. It does not install files, start processes, or load Python.
+
+| Request | Exit code | Result |
+| --- | --- | --- |
+| `-h` or `--help` | 0 | Write launcher help to standard output. |
+| `--server --help` or `-- --help` | 0 | Write the server option table to standard output. |
+| Invalid interactive options or direct `--server` options | 2 | Write usage and a specific diagnostic to standard error. |
+| Invalid server options after `--` | 2 | Print the supervisor’s refusal to standard output. |
+| Valid session or child request | 1 | Report the missing runtime handler and stop. |
+
+Rust consumers can call `entry::parse` with the argument tail, excluding the program name. Paths and forwarded arguments retain their OS representation. A leading `--server`, `--run-addon FILE`, `--check-numpy`, or `--multiprocessing-fork` selects a child request before ordinary launcher parsing. A session keeps its `--` separator until the server handoff. `Options::forwarded` consumes one leading separator. As in the packaged app, the supervisor checks forwarded options on the one-metre grid. A direct `--server` request resolves its startup plan from the argument tail and environment, including `BNGE_GROUND_SQUARE`. It uses the cache preference from the launcher’s `app.json` unless the server options supply a cache path. This source build stops before executing the plan.
+
+The direct server path calls `player::prepare` after option parsing. It consumes the supervisor’s settings snapshot or reads the selected profile once for a direct start. Invalid snapshots use defaults and never trigger a second file read. It prepares the server core count, preferred core type, RAM limit, model downloads and borrowing settings in a private environment. The result contains the priority, boost decision, fixed restart fields and startup notes. The host remains responsible for affinity, worker configuration and process creation.
+
+`Performance::view` provides the restart page with the settings in force when the server started. The active grid and ground source come from the running configuration. The supervisor can supply typed experimental switches and cliff choices. A direct launch reports the actual switches from the environment. The page receives a sorted list of settings fixed by overrides. The supervisor marker alone cannot authorize a restart.
+
+With pinning enabled, `Performance::placement` holds an `earth_world::placement::Policy` for the resolved core count and class. Pass one host-supplied topology snapshot and the small-machine flag from installed memory to `Policy::plan`. It reports the proposed server and game CPU sets, thread limit and grouping to reuse for boosts. Missing or overlapping sibling coverage produces no split. The host must apply and verify a hybrid split before publishing it. The source executable performs no affinity changes.
+
+For a complete allocation plan, call `Performance::resources` with installed RAM in decimal GB, the initial cache capacities and a callback supplying the CPU snapshot. The callback is skipped with `--pin off`. The result includes the proposed cache sizes, eviction and worker rotation thresholds, available-memory reserve and memory tier. The player’s GiB limit controls worker sizing. Installed memory determines the CPU share independently, subject to the existing explicit tier override.
+
+The read-only `app_settings::AppSettings` API checks a single file under `.cache/beamng-earth` in the home directory on Linux and `beamng-earth` under local application data on Windows. It falls back to defaults for missing or invalid settings, non-regular files and files larger than 1 MiB. Game and user directory probes run only when explicitly requested. The native launcher never rewrites this file.
+
+## Server-only library API
+
+For a parsed `--no-game` session, `service::run` supervises one direct child at a time. The caller provides a dedicated log in a trusted directory, a port and a `service::Host`. On each generation the host constructs a trusted server command using validated settings and the forwarded arguments. The supervisor sets the parent and restart environment, rotates logs, checks the current child's listener announcement and applies the shared restart window. It reads at most 64 KiB of log records plus one boundary byte per startup check. Once ready, it releases the log reader.
+
+A host can use `command::Installation::prepare` to construct that command. Supply absolute paths for the application root, launcher working directory and trusted executable. Choose `Program::Launcher` for a combined executable with a `--server` route or `Program::Server` for a dedicated world server. The returned plan carries the exact parsed options, selected profile and port. Forwarded server paths stay relative to the application root. The host owns cache preferences, telemetry defaults, child settings and process-group setup.
+
+Use `Plan::snapshot` once for each generation. It reads `settings/beamngEarth.json` under the final server profile and tries the lowercase spelling only when the first path is absent. The input limit is 1 MiB. It resolves the ground grid, including older quality presets, and the source choice from that read. The snapshot keeps the sorted ASCII JSON sent to the child. If it exceeds 30,000 characters, both the host and the child receive empty settings.
+
+Call `Plan::into_command` with one environment snapshot and the result of `Snapshot::settings`. It applies child overrides and scopes the offline flag to asset preparation. A failed asset step returns an error before spawning. The launcher bounds each serialized settings object to 30,000 UTF-16 units and removes stale restart markers. The launcher uses the same read to apply experimental switches and derive cliff choices. It computes the effective and fixed settings for the restart page after developer overrides. Hosts with a precomputed view can still supply validated objects. The launcher embeds the feature table from `src/experiments.json`. The Python bridge tests compare this table with the existing server settings. Restart availability requires an explicit start view.
+
+The host reports cancellation and requests a graceful stop. If the child does not exit in time the supervisor kills and reaps it. A test-only subprocess in `tests/service.rs` exercises the lifecycle without binding a port, running a game or adding a test mode to the executable.
+
+## Remaining work before packaging
+
+1. **Wire up the production host.** Extend the manual offline host to normal game sessions with asset preparation, installation and saved preference updates. Verify worker cleanup and listening-port release on each exit with a real server.
+2. **Connect the production server.** Implement the native world-server and worker entry points and preserve their option and exit contracts. Verify the separation between launcher and server options, working directories, status output and the existing settings and cache formats. Decide how externally provided add-ons run without bundling a Python runtime.
+3. **Finish the platform integrations.** Connect installation discovery, localization, settings, consent, updates, BeamMP, game launch and shutdown. Validate Windows and Linux with the same launch scenarios, including Steam, direct start, a running game and a user-selected install. Keep the original game and UI adapters that the game requires.
+4. **Verify release artifacts.** Switch the package entry points only after the native handlers work. Replace the NumPy smoke check with native startup and server checks in the same release change. Inspect both the Windows executable and the AppImage for bundled scripts, Python libraries, PyO3 bindings and unaudited dependencies. Compare cold startup time, CPU time, peak resident memory and generation throughput against the previous release on the same workload.
+
+### Adjacent terrain reuse
+
+For the offline server, the worker pool can keep one sliding window of raw heights across requests on the same anchor. A 512 m step across a 2048 m block at one metre per sample can reuse three quarters of the samples. Both game files are still written in full. This saves projection work on movement. It does not accelerate the initial survey.
+
+The launcher reserves 14 MiB from the decoded elevation budget for retained data only when at least eight one-MiB tiles remain per terrain and ground worker. The smaller tile allowance can matter for large or high-latitude jobs. Set `BNGE_TERRAIN_REUSE=0` before launching to return all of it to the tile pool and recompute every block. Temporary output, decoder and worker allocations are separate. Retention can increase idle memory after a single request. The worker checks for 30 seconds of inactivity on access and during periodic cleanup.
+
+### Cache identifier dependencies
+
+The cached-world feature now uses the existing locked sha2 0.10.9 at runtime for the first 16 hexadecimal characters of the SHA-256 digest of the source settings. This identifies a cache namespace. It does not authenticate tile content. digest, crypto-common, block-buffer, generic-array and typenum supply the digest API and buffers. cpufeatures selects available CPU acceleration. version_check is a build dependency. The eight source archives matched the Cargo lockfile checksums and declared MIT or MIT/Apache-2.0 licenses. No optional assembly package is enabled. Final distribution license and binary audits are separate.
+
+### Missing processed elevations
+
+An automatic pack selection also knows its original tile directory under `dem/mapterhorn/<release>/<zoom>/<x>/<y>.webp`. Uppercase letters and a final dot in the release are percent-escaped. When a processed file is absent, the native workers can read a local, native-size Terrarium tile from this exact release. A changed or newly processed dependency invalidates the shared height window. No download, mirror write or search through other releases occurs.
+
+For zoom 13 through 16 the worker applies the same 24 rounds of lidar hole filling and shoreline restoration as the dev source. A zoom 10 survey can use the original for a fully populated tile or an entirely zero tile. For mixed data the worker also uses the class map for release 0.0.13. Class G leaves the survey unchanged. Classes D and P fill using the radius calculated at the tile row's centre. For unclassified mixed surveys and other pack releases the worker checks the local provider files described below. Regional overrides still need a processed tile. Within a conservative rectangle enclosing Canadian providers, a run with the applicable bias or fine corrections enabled also requires processed data. Hong Kong correction tiles cannot fall back to the original. The manual BNGE_PINNED_DEM path remains processed-only. Each encoded original is limited to 2 MiB. Mixed fine tiles need one additional byte per pixel for the fill operation.
+
+### Survey classification at build time
+
+With cached-world enabled, Cargo reads the tracked `server/data/class12.bin` file. Include it in sparse checkouts. The build script derives the class digest for cache compatibility, then builds a quadtree in which identical regions share an entry. The complete z12 lookup uses a 512-byte root table, 84,080 bytes of child indices and 6,484 bytes of packed 4 × 4 leaves at this release. Each z10 survey samples its centre at z12 and uses one of 1,024 precomputed row radii. The running process never allocates the full 4 MiB class map. Only the matching pack may use it. The build uses the existing locked sha2, zstd and libm packages. Recheck the full decision digest against dev before changing the class map, pack or hole-fill parameters.
+
+### Local evidence for unclassified surveys
+
+For an original z12 tile, D and P select the 24-round lidar fill. G selects the surface filter. Without a classification the worker checks the two diagonal z13 children at (2x, 2y) and (2x + 1, 2y + 1). A valid child selects lidar, two recorded misses select surface filtering and incomplete evidence stops generation. Surface filtering requires 96 pixels of context on each side. Columns wrap around the world, rows beyond its limits copy the nearest centre edge, and only confirmed provider misses supply sea level for missing neighbours. The worker decodes one neighbouring tile at a time and rechecks the compressed sources before reuse. The same 3 MiB source budget applies to all retained tiles combined.
+
+For a mixed z10 tile at (x, y), the server checks the two diagonal z13 children of its centre z12 tile in the same release. Their coordinates are (8x + 4, 8y + 4) and (8x + 5, 8y + 5). One valid 512 × 512 WebP confirms lidar for the row's fill radius. A missing or corrupt local copy cannot establish that the provider has no lidar. If both children have recorded provider misses, the server leaves the survey unchanged. With inconclusive evidence the mixed survey needs its processed tile. The offline worker makes no network request. When validating reuse it checks the evidence again.
+
+Offline sessions use the same recorded 404s as an unavailable provider in dev. The last valid complete line for the row in the column's `_misses` file wins. A zero timestamp clears the entry. Older `.404` markers count until the release directory has a `_misses_migrated` flag. The reader rejects an unreadable index, one that changes size during the read or one over 256 KiB. These rules apply only in offline mode. A live provider must also enforce its expiry policy.
+
+### Fine terrain from an ancestor
+
+In offline mode a recorded provider miss for z13–16 can use the closest verified ancestor. Every skipped level needs its own recorded miss. Missing local files alone do not permit a fallback. The z12 ground model can come from the processed mirror or from the original tiles described above. The reader stays within a single pinned release and filter, and rejects a path that crosses a regional override. An intermediate z13 or z14 mirror alone cannot establish that original data exists at that depth.
+
+Zoom 16 first loads z15, including any fallback to a lower level. Conversion to f32 after each pass preserves the same rounding as the game server. The worker expands a 512 × 512 tile in its original allocation using two interpolated rows and a deferred output row. The terrain window checks the source bytes and interpolation path again before reuse. No derived tiles are written to the player's cache.
+
+## Linux package experiment
+
+This is an unsigned, internal test of the offline feature set. It does not change the release workflow. Build the launcher from a full clean checkout using the locked dependencies and a Linux x86-64 toolchain. Use Python 3.11 or later and Pillow on the build host for the existing icon conversion. The Python tooling stays outside the AppImage.
+
+```sh
+cargo build --manifest-path native/launcher/Cargo.toml --locked --release --features bundled-mod
+python3 tools/build_offline.py --launcher native/launcher/target/release/earth-launcher \
+  --notices "$REVIEWED_NOTICES" --tool "$APPIMAGETOOL" --runtime "$TYPE2_RUNTIME" \
+  --output BeamNG.Earth-Offline.AppImage
+```
+
+The builder verifies the official AppImage releases by SHA-256 before use. Use appimagetool asset 715388534 and type2-runtime asset 657374641 on GitHub. Supply the reviewed third-party notices for this exact binary and runtime. The AppRun link targets the Rust program directly. Only committed files in mod/beamng_earth and mod/texture_sources are selected. The build writes a separate JSON manifest with the executable, package and input file digests.
+
+On systems without FUSE, use `--appimage-extract-and-run` as the first argument. Start each test with a new private executable directory as `TMPDIR`. The pinned runtime can leave the whole tree there after normal exit, even for `--help`. The tested build retained 1,514 regular files (about 160 MiB). After all processes exit, remove only the directory created for that test. Never share this path between concurrent tests. The builder isolates its own tool in the private build directory and cleans it up when the build ends.
+
+The test package needs the same offline arguments and elevation data as the source binary. Check each file against the adjacent build manifest after extraction. Do not publish this prototype. Runtime dependencies, including the statically linked libfuse source and relinking requirements, toolchain support libraries and adapter inventory require release review.
