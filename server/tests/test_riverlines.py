@@ -116,6 +116,29 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class RiverPieceTest(unittest.TestCase):
+    def test_shared_node_only_and_exact_shape_keys(self):
+        pts = np.column_stack([np.arange(-4., 4.), np.zeros(8)])
+        rv = dict(ids=("shore", "tributary"), kind="river", pts=pts, centre=pts,
+                  z=np.full(8, 0.25), width=np.full(8, 10.), depth=np.full(8, 1.),
+                  wet=np.array([True, True, True, False, False, True, True, True]), into=np.zeros(8, bool))
+        a, b = riverlines._pieces(rv, 0., 0., 20.)
+        self.assertEqual((a.key, b.key), ("Rfe9d7518ed_-1_0_2_8b89de", "Rfe9d7518ed_0_0_4_c621ae"))
+        self.assertEqual(a.nodes[-1], b.nodes[0])
+        self.assertEqual([nd[0] for nd in a.nodes + b.nodes], [-2., -1., 0., 0., 1.])
+
+    def test_tags_ignore_unrelated_nonfinite_fields(self):
+        tags = ['{"tunnel":"yes","other":NaN}', '{"location":" UnderGround ","other":Infinity}',
+                '{"tunnel":" NO "}', '{"tunnel":"yes"']
+        lines = Lines([])
+        lines.attrs["tags"] = np.array(tags)
+        self.assertEqual([riverlines.underground(lines, i) for i in range(4)], [True, True, False, False])
+
+    def test_node_rounding_at_decimal_ties(self):
+        river = riverlines.River("a", "stream", 1.2, ((2.675, -0.125, 0.125, 1.25, 2.75),))
+        self.assertEqual(river.to_msg(), ["a", "stream", 1.2, [[2.67, -0.12, 0.12, 1.2, 2.8]]])
+
+
 class RoadClearanceTest(unittest.TestCase):
     """Rivers keep off the roads beside them (Lauterbrunnen valley, 2026-10-15: the AI drove into a river
     drawn over the valley road)."""
