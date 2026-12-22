@@ -53,7 +53,15 @@ pub fn cells(points: impl Iterator<Item = Point>, dy: f64, dx: f64, z: u32) -> V
         let first = x0.floor() as i64;
         // At most one turn of the globe can add new columns.
         let last = (x1.floor() as i64).min(first.saturating_add(n - 1));
-        let row = |y: f64| (y.floor() as i64).clamp(0, n - 1);
+        // NumPy clipped the integer conversion of a NaN to row zero.
+        // tile_xy alone would instead clamp a NaN latitude to the south.
+        let row = |y: f64| {
+            if lat.is_nan() || dy.is_nan() {
+                0
+            } else {
+                (y.floor() as i64).clamp(0, n - 1)
+            }
+        };
         for y in row(y0)..=row(y1) {
             for x in first..=last {
                 keys.insert((y, x.rem_euclid(n)));
@@ -101,6 +109,16 @@ pub fn dem_keys(lat: f64, lon: f64, radius: f64, zoom: u32, parent: Option<u32>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_coordinates_keep_the_original_wall_cell() {
+        assert_eq!(
+            cells([(f64::NAN, f64::NAN)].into_iter(), 0.01, 0.02, 14),
+            [(14, 0, 0)]
+        );
+        assert_eq!(cells([(f64::NAN, 0.)].into_iter(), 0., 0., 3), [(3, 4, 0)]);
+        assert_eq!(cells([(-90., 0.)].into_iter(), 0., 0., 3), [(3, 4, 7)]);
+    }
 
     #[test]
     fn equatorial_ties_keep_scan_order() {
