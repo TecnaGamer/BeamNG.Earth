@@ -119,7 +119,7 @@ enum Projection<'a> {
     Sliding(&'a mut Reuse),
     Slopes(&'a mut Slope),
     #[cfg(feature = "worldcover")]
-    Cached(&'a mut Slope, &'a mut Vec<u8>, &'a std::path::Path),
+    Cached(&'a mut Slope, &'a mut Vec<u8>, &'a std::path::Path, usize),
 }
 
 impl Cache<'_> {
@@ -162,7 +162,7 @@ impl Cache<'_> {
                 Ok((block, slope.finish(*fold)))
             }
             #[cfg(feature = "worldcover")]
-            Paint::Cached { root, fold } => {
+            Paint::Cached { root, fold, lanes } => {
                 let mut classes = Vec::with_capacity(size * size);
                 let block = self.generate(
                     anchor,
@@ -170,7 +170,7 @@ impl Cache<'_> {
                     square,
                     size,
                     &cancel,
-                    Projection::Cached(&mut slope, &mut classes, root),
+                    Projection::Cached(&mut slope, &mut classes, root, *lanes),
                 )?;
                 let mut ids = earth_world::terrain::cover::finish(size, square, &classes, slope);
                 drop(classes);
@@ -273,18 +273,18 @@ impl Cache<'_> {
             )
         };
         #[cfg(feature = "worldcover")]
-        if let Projection::Cached(slope, classes, root) = projection {
-            use earth_world::terrain::cover::{material, warp};
+        if let Projection::Cached(slope, classes, root, lanes) = projection {
+            use earth_world::terrain::cover::material;
             let mut source = crate::cover::Sampler::new(root);
-            let block = Tiles::with_provider(zoom, &pass())?.block_rows(
+            let block = Tiles::with_provider(zoom, &pass())?.cover_block(
                 anchor.frame(),
                 center,
                 square,
                 size,
                 q,
+                lanes,
                 &cancel,
-                |lat, lon| {
-                    let (a, b) = warp(lat, lon);
+                |lat, lon, a, b| {
                     let class = source.sample(a, b);
                     classes.push(material(class, lat, lon, crate::cover::dry));
                 },

@@ -51,6 +51,7 @@ pub(crate) enum Paint {
     Cached {
         root: PathBuf,
         fold: bool,
+        lanes: usize,
     },
 }
 
@@ -110,8 +111,8 @@ impl Session {
     }
 
     #[cfg(feature = "worldcover")]
-    pub fn with_worldcover(mut self, root: PathBuf, fold: bool) -> Self {
-        self.paint = Some(Paint::Cached { root, fold });
+    pub fn with_worldcover(mut self, root: PathBuf, fold: bool, lanes: usize) -> Self {
+        self.paint = Some(Paint::Cached { root, fold, lanes });
         self
     }
 

@@ -236,10 +236,20 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         .clamp(1, 64)
         .min(available)
         .min(usize::from(performance.choices.cores.unwrap_or(64)));
+    let capacity = workers * 2;
+    // Keep two owners on a four- or five-thread budget for simultaneous
+    // drivers. Prefer three lanes when that still leaves a second owner.
+    let lanes = if !cover_enabled {
+        1
+    } else if matches!(workers, 4 | 5) {
+        2
+    } else {
+        workers.min(3)
+    };
     // Each WorldCover worker holds at most eight MiB of decoded cells.
     // Avoid idle worker stacks beyond the session's file admission limit.
     let workers = if cover_enabled {
-        workers.min(
+        (workers / lanes).min(
             (budget.caches.map_mb.max(8) as usize / 8)
                 .min(files::PATH_LIMIT / Session::COVER_PATHS),
         )
@@ -349,7 +359,6 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         sea: false,
         extra,
     };
-    let capacity = workers * 2;
     let mut session = Session::new(&dir)?;
     if painted {
         let fold = !matches!(
@@ -360,7 +369,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             "off" | "0" | "false" | "no"
         );
         session = if cover_enabled {
-            session.with_worldcover(cache.to_owned(), fold)
+            session.with_worldcover(cache.to_owned(), fold, lanes)
         } else {
             session.with_slopes(fold)
         };

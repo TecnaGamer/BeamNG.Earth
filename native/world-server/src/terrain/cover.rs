@@ -18,19 +18,74 @@ const CROP: u8 = 18;
 const SAND: u8 = 19;
 const BUSH: u8 = 20;
 
+#[inline]
+fn corner(i: u64, j: u64, seed: u64) -> f64 {
+    let mut h = i.wrapping_mul(0x9e37_79b1_85eb_ca87)
+        ^ j.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+        ^ seed.wrapping_mul(0x1656_67b1_9e37_79f9);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 32;
+    (h >> 11) as f64 / (1u64 << 53) as f64 * 2. - 1.
+}
+
+// Adjacent samples often occupy the same noise square. Cache both
+// displacement axes together, keeping the interpolation order unchanged.
+#[derive(Default)]
+struct Patch {
+    key: Option<(u64, u64)>,
+    values: [[f64; 4]; 2],
+}
+impl Patch {
+    #[inline]
+    fn offsets(&mut self, x: f64, y: f64, seed: u64) -> [f64; 2] {
+        let (x0, y0) = (x.floor(), y.floor());
+        let (i, j) = (x0 as i64 as u64, y0 as i64 as u64);
+        if self.key != Some((i, j)) {
+            let a = i.wrapping_add(1);
+            let b = j.wrapping_add(1);
+            for (s, v) in self.values.iter_mut().enumerate() {
+                let k = seed + s as u64;
+                *v = [
+                    corner(i, j, k),
+                    corner(a, j, k),
+                    corner(i, b, k),
+                    corner(a, b, k),
+                ];
+            }
+            self.key = Some((i, j));
+        }
+        let smooth = |f: f64| f * f * (3. - 2. * f);
+        let (fx, fy) = (smooth(x - x0), smooth(y - y0));
+        self.values.map(|[a, b, c, d]| {
+            let top = (b - a) * fx + a;
+            let bottom = (d - c) * fx + c;
+            (bottom - top) * fy + top
+        })
+    }
+}
+#[derive(Default)]
+pub(super) struct Warp {
+    broad: Patch,
+    fine: Patch,
+}
+impl Warp {
+    #[inline]
+    pub(super) fn sample(&mut self, lat: f64, lon: f64) -> (f64, f64) {
+        let scale = METRES * libm::cos(lat.to_radians());
+        let (x, y) = (lon * scale, lat * METRES);
+        let large = self.broad.offsets(x / 40., y / 40., 1);
+        let small = self.fine.offsets(x / 12., y / 12., 3);
+        let offset = |i: usize| 8. * large[i] + 3. * small[i];
+        (lat + offset(1) / METRES, lon + offset(0) / scale.max(1e-6))
+    }
+}
+
 // Preserve groundpaint::value_noise's wrapping integer arithmetic and
 // interpolation order. A different order moves some raster boundaries.
 #[inline]
 fn noise(x: f64, y: f64, seed: u64) -> f64 {
-    let hash = |i: u64, j: u64| {
-        let mut h = i.wrapping_mul(0x9e37_79b1_85eb_ca87)
-            ^ j.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
-            ^ seed.wrapping_mul(0x1656_67b1_9e37_79f9);
-        h ^= h >> 29;
-        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        h ^= h >> 32;
-        (h >> 11) as f64 / (1u64 << 53) as f64 * 2. - 1.
-    };
+    let hash = |i, j| corner(i, j, seed);
     let smooth = |f: f64| f * f * (3. - 2. * f);
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (smooth(x - x0), smooth(y - y0));
@@ -206,6 +261,18 @@ fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearby_warp_reuse_matches_independent_samples() {
+        let mut warp_cache = Warp::default();
+        for (a, b) in [(0., 0.), (-38., 175.), (84., -179.9), (0., 180.)] {
+            for i in -1024..1024 {
+                let lat = a + f64::from(i % 3) * 1e-6;
+                let lon = b + f64::from(i) * 1e-5;
+                assert_eq!(warp_cache.sample(lat, lon), warp(lat, lon));
+            }
+        }
+    }
 
     #[test]
     fn world_locked_offsets_and_lawns() {

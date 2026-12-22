@@ -8,6 +8,7 @@ use super::{
 use crate::geodesy::Frame;
 use std::collections::BTreeMap;
 
+mod bands;
 mod peak;
 pub use peak::CellPeak;
 mod window;
@@ -554,10 +555,16 @@ impl<'a> Tiles<'a> {
                 values.extend(row)
             },
         )?;
-        let (lo, hi) = (values.lo, values.hi);
+        values.finish(size, q)
+    }
+}
+
+impl Compact {
+    fn finish(self, size: usize, q: f64) -> Result<Block, Error> {
+        let (lo, hi) = (self.lo, self.hi);
         let (q, base, max_height) =
             params(lo, hi, q, &LADDER, 8., 8.).map_err(|_| Error::NonFinite)?;
-        let samples = values.quantize(q, base);
+        let samples = self.quantize(q, base);
         Ok(Block {
             size,
             q,
