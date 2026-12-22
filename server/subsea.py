@@ -21,7 +21,9 @@ GRADE = .08                # maximum modeled grade; an engineering bound, not a 
 # A network whose bounds cannot be met is solved again with the dry ground within a pinned portal's grade reach not
 # bounding its floor (_profiles): the Fort McHenry Tunnel's four bores (bore 2's west end climbs to a portal point on a
 # cut's wall), one of the Blackwall Tunnel's and 6 km of Tokyo's Aqua-Line were left out without it. On since
-# 2026-12-22: at 25 undersea places it builds these and changes no other. BNE_SUBSEA_RELAX=off: left out as before.
+# 2026-12-22: at 25 undersea places it builds these and changes no other. Where that is not enough the bed near the
+# shores is taken the same way (Cork's Jack Lynch Tunnel, the Limerick Tunnel, Vancouver's George Massey Tunnel).
+# BNE_SUBSEA_RELAX=off: left out as before.
 RELAX = os.environ.get("BNE_SUBSEA_RELAX", "on").strip().lower() in ("on", "1", "yes", "true")
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
@@ -513,7 +515,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     key, rev = chains[i]["keys"][0 if at == 0 else 1]
                     joins.add((key, bool((at != 0) != rev)))
             return result, membership, approaches, joins, olds
-    targets, weights, lowers, uppers, reaches, params = [], [], [], [], [], []
+    targets, weights, lowers, uppers, reaches, ramps, params = [], [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; wet = c["wet"]
         t = dnp.interp(s, [0., s[-1]], c["portal"])
@@ -533,10 +535,12 @@ def _profiles(owner, comp, pool, roads_ground=None):
                 lower[at] = upper[at] = p
         # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
         # only when the bounds as they are cannot be met: the second solve below, RELAX)
-        reach = upper.copy()
+        ramp = np.full(len(s), -np.inf)
         for at in (0, -1):
             if np.isfinite(lower[at]):
-                reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
+                ramp = np.maximum(ramp, lower[at] - GRADE * np.abs(s - s[at]))
+        reach = np.where(wet, upper, np.maximum(upper, ramp))
+        ramps.append(ramp)
         targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
         params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
     rows = []
@@ -545,8 +549,8 @@ def _profiles(owner, comp, pool, roads_ground=None):
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     fast.require(677, "subsea profiles")
-    solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
-        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
+    solve = lambda up, k=K: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
+        np.asarray([[g, k, *q] for g, _, *q in params], np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
     ok = lambda info: info["converged"] and info["feasible"]
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
@@ -557,11 +561,21 @@ def _profiles(owner, comp, pool, roads_ground=None):
         # are failed: every network solved before is solved by the same call on the same bounds. (RELAX off:
         # such a network is infeasible, and final below.)
         up = pack(reaches)
-        if not np.array_equal(up, pack(uppers)):
-            z, info = solve(up)
+        # Then the bed near the shores the same way: the sea model's bed falls to its full depth at the bank, and COVER
+        # under it there cannot be reached (Cork's Jack Lynch Tunnel 7 m short 108 m from its portal, GitHub #1204; the
+        # George Massey Tunnel 9 m at 72 m): the tube lies as shallow as the ramp down needs, no shallower, with
+        # COVER under the bed beyond. The dip of a short one needs a tighter curve (APPROACH_K) on top.
+        shores = pack([np.maximum(u, r) for u, r in zip(uppers, ramps)])
+        for bound, k, what in [(up, K, "dry ground")] + [(shores, k, "shores") for k in (K, *APPROACH_K)]:
+            if not info["infeasible"] or info["timed_out"]:
+                break
+            if np.array_equal(bound, pack(uppers)) and k == K:
+                continue
+            z, info = solve(bound, k)
             if ok(info):
-                log.info("subsea profile at %s solved with its dry ground under its portals' reach",
-                         chains[active[0]]["name"] or "an unnamed tunnel")
+                log.info("subsea profile at %s solved with its %s under its portals' reach (curve %g)",
+                         chains[active[0]]["name"] or "an unnamed tunnel", what, k)
+                break
     if not ok(info):
         status = info["status"]
         with _failure_lock:
