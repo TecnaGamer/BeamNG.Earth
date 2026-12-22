@@ -134,6 +134,18 @@ class RoadClearanceTest(unittest.TestCase):
         self.assertTrue(np.allclose(seg[:, [1, 3]], 100.0, atol=0.5), "the driveway left out, the street once")
         self.assertAlmostEqual(float(half[0]), roads.road_specs(f)[0].width / 2, places=6)
 
+    def test_roads_of_unknown_class_are_cleared_like_streets(self):
+        # (Overture's "unknown" roads are drawn; buildings stood 2.5 m into one at Beja, GitHub #1500)
+        f = features([[(-200, 100), (300, 100)]], ["unknown"], ids=["osm-unknown-1500"])
+        cw = bld.carriageway_segments(FRAME, [f], 0, 0)
+        self.assertIsNotNone(cw, "its carriageway is cleared")
+        seg, half = cw
+        self.assertAlmostEqual(float(half[0]), roads.road_specs(f)[0].width / 2, places=6)
+        edge = float(seg[0, 1]) + float(half[0])
+        out, stats = items_of([ll(20, edge - 0.6, 12, 10)], (seg, half))       # a house 0.6 m over the edge
+        self.assertEqual(stats, {"osm_trimmed": 1})
+        self.assertLessEqual(depth(out, (seg, half)), 0.0)
+
     def test_raceways_are_cleared_like_streets(self):
         # Spa-Francorchamps: machine-learned footprints 4-5 m from the track's centre line, on its 12 m asphalt
         f = features([[(-200, 100), (300, 100)]], ["raceway"], ids=["osm-raceway-126835638"])
