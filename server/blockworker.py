@@ -2383,6 +2383,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     guardrail_rows = guardrail_rows + _motesfri_rows(frame, cell_fn, near_roads, box, elev, urban, _s.widths, left_hand,
                                                      country, guardrail_rows, tx, ty, chunks, wide)
     guardrail_rows = guardrail_rows + _kantstolpe_rows(frame, near_roads, box, elev, country, guardrail_rows, tx, ty)
+    import laneclear                    # (nothing solid in a lane: every barrier here, the lamps and gates below)
+    lane_ways = laneclear.ways(near_roads, deck_parts) if laneclear.available() else None
+    guardrail_rows, _in_lanes = laneclear.clear_barriers(guardrail_rows, lane_ways)
     guardrail_rows = guardrail_rows + _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, _s.widths, left_hand,
                                                  country, tx, ty, wide)
     mark("medians")
@@ -2580,6 +2583,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props = (props or []) + radar_props
     import racedig                  # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
+    props, _moved, _dropped = laneclear.clear_posts(props, lane_ways, rground)
     P.signs = signs
     P.chunks, P.ctx, P.walks, P.box, P.origin = chunks, ctx, walks, box, (x0, y0, 0.0)
     P.custom, P.custom_entries = _custom, _entries

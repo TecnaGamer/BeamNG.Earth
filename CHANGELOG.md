@@ -18,6 +18,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - With **Revamped roads** switched on, a street that goes on as one of another class (a motorway ending as a main road, a residential street turning into a living street) should now widen or narrow gradually instead of changing width in one step. Areas built before with Revamped roads on are built again once. Not seen in a game yet.
 - With **Revamped roads** switched on, small paved streets whose houses stand far apart should no longer be built much too wide: most of the extra room between the houses is now left as ground instead of road. Streets with a mapped width or lane count, main roads and cobbled streets are unchanged. Areas built before with Revamped roads on are built again once. Not seen in a game yet.
 - Guard rails and median barriers should no longer go missing along a whole road when Revamped roads is on and the road has a bridge anywhere on it (GitHub #1650). Only the few rail pieces right at the bridge's end are still left out. Checked on generated tiles, not yet seen in a game.
+- Street lamps, level crossing signs and gates should no longer stand in the road: any that ended up inside the road as it is drawn is moved beside it, or left out where there is no room (GitHub #1428, #1300, #1655, #667). Guard rail pieces that crossed or ran inside the lanes are left out too. Checked on generated tiles, not yet seen in a game.
 
 ## 1.11.6 beta (2026-12-21)
 

@@ -158,6 +158,7 @@ mod mdhtml;
 mod reportpack;
 mod farrestore;
 mod roadlanes;
+mod laneclear;
 mod propassembly;
 mod waytags;
 mod pmtiles;
@@ -7644,6 +7645,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // layered rule for BNE_RACEWAY_DIG: a raceway ending on another gives way to it, raceway_dominance)
     // 440: racejoin's joins with their reach (5-tuples), raceway_join_reach, through lines at a node; race_dig_floor's
     // round_up_at (the coordinator's range 440-449 for this branch)
+    m.add_function(wrap_pyfunction!(laneclear::lane_posts, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::lane_barriers, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::assembly_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_assembly_cull, m)?)?;
