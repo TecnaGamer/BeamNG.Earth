@@ -106,13 +106,20 @@ impl Pin {
     /// Return the bounded compressed bytes. decode_shard verifies the digest
     /// and schema before replay. Reject references outside this inventory.
     pub fn read_local(&self, root: &Path, reference: &ShardRef) -> Option<Vec<u8>> {
+        self.read_bounded(root, reference)
+            .filter(|bytes| bytes.len() == reference.size as usize)
+    }
+
+    // Preserve short reads for the single integrity retry. Missing files,
+    // policy violations and I/O failures go straight to the cooldown.
+    pub(super) fn read_bounded(&self, root: &Path, reference: &ShardRef) -> Option<Vec<u8>> {
         let (x, y) = (reference.x, reference.y);
         if self.reference((x, y))? != reference {
             return None;
         }
         let name = snowpack::shard_path(&self.entry.build, x, y).ok()?;
         let size = reference.size as usize;
-        read_pack(root, &name, size).filter(|bytes| bytes.len() == size)
+        read_pack(root, &name, size)
     }
 }
 
@@ -138,6 +145,10 @@ fn read_pack(root: &Path, resource: &str, limit: usize) -> Option<Vec<u8>> {
     // Reject truncated files and growth during the read without ever
     // allocating more than the size checked above.
     let mut file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() != meta.len() {
+        return None;
+    }
     let mut bytes = vec![0; meta.len() as usize];
     file.read_exact(&mut bytes).ok()?;
     (file.read(&mut [0]).ok()? == 0).then_some(bytes)

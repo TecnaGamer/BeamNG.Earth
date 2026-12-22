@@ -253,6 +253,14 @@ Use the same direct server and live-weather opt-in with `BNE_WINTER=on` and `BNG
 
 The worker requests 240 past hours and six forecast hours from Open-Meteo for the rounded cell. This replaces the short wet-road request and shares the current forecast’s daily budget. Up to 64 cell windows and 15,744 records are retained (984 KiB for readings and timestamps, plus indexing). A driver receives the private snowstate before any shared snow update. The host keeps individual depth history, shared elevation bands, lake ice and road bank history. Slow readers retain only the most recent unsent shared view.
 
-Use `BNE_WINTER_ROADS=off` to omit road appearance. With the default snow mode the server announces real snow in the greeting and broadcasts shared changes to attached players. The legacy `BNE_WINTER=real` alias enables point conditions without the shared cover greeting or broadcasts. Imagery and road skin updates, local road patches, snow packs and in-game validation remain separate work.
+Use `BNE_WINTER_ROADS=off` to omit road appearance. With the default snow mode the server announces real snow in the greeting and broadcasts shared changes to attached players. The legacy `BNE_WINTER=real` alias enables point conditions without the shared cover greeting or broadcasts. Imagery and road skin updates, local road patches and in-game validation remain separate work.
 
 Where the pinned mirror contains processed zoom 9 tiles, the worker samples 41 × 41 points across the weather cell and caps the shared snow bands at 200 m above the rounded-up highest ground. The worker reserves up to 6 MiB from the decoded elevation budget while preserving the minimum terrain worker allowance. It releases the tiles after each estimate and keeps only the latest 512 successful cell maxima in FIFO order. Missing tiles, insufficient memory budget, unsupported polar coverage or no finite heights leave the bands uncut. The next eligible update can retry the sample. No terrain downloads are triggered.
+
+### Local v1 snow packs
+
+Build the cached server with `--features snowpack-reader`. Set `BNE_WINTER=on` and `BNGE_SNOWPACK` to the local directory containing `index.json` and the build directories. Use the pinned DEM arguments above with `--offline`. The server selects one verified build at startup, shares its decoded shards across drivers and replays the state at each accepted site. Only a 24-hour hold on the last valid hour is allowed. An unusable directory leaves pack delivery disabled. Missing cells and expired sessions give a clear point state. No automatic download or fallback to hourly weather occurs.
+
+Use a trusted local directory. Checksums ensure internal consistency but do not authenticate the publisher. Up to 48 shards and 128 MiB of decoded data can remain cached in addition to the terrain budget. A read may need extra memory during decompression. A new session may select a newer build.
+
+The road appearance and cover settings above apply. The current forecast remains available only with separate live-weather opt-in. Pack-driven texture and road rendering, the network provider, and cross-process pin sharing remain separate work.

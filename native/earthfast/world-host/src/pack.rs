@@ -60,12 +60,12 @@ impl Pack {
     fn fetch(&self, reference: &ShardRef) -> Result<Shard, Failure> {
         let e = self.pin.entry();
         for _ in 0..2 {
-            let Some(data) = self.pin.read_local(&self.root, reference) else {
-                continue;
-            };
-            // read_local verified the exact length. Retry corrupt bytes once,
-            // but never retry an invalid schema for this same digest.
-            if snowpack::sha256(&data) == reference.sha256 {
+            let data = self
+                .pin
+                .read_bounded(&self.root, reference)
+                .ok_or(Failure::Transient)?;
+            if data.len() == reference.size as usize && snowpack::sha256(&data) == reference.sha256
+            {
                 return snowpack::decode_shard_unhashed(
                     &data,
                     reference.x,

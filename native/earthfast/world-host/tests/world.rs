@@ -1050,3 +1050,50 @@ fn private_winter_precedes_shared_cover_and_teleport_clears_both_peers() {
         assert_eq!(hello(&mut host, &mut a, full()).0["type"], "hello");
     }
 }
+
+#[cfg(feature = "snowpack-reader")]
+#[test]
+fn local_pack_does_not_wait_on_the_current_weather_provider() {
+    use earth_world_host::{
+        pack::{selection::Pin, Pack},
+        snowpack,
+    };
+    use std::sync::mpsc;
+    let mut host = server();
+    let (_, _, _, manifest, index) = snowpack::sample_build(1, 1).unwrap();
+    let pin = Pin::reopen(&index, |_| Some(manifest)).unwrap();
+    let pack = Pack::from_pin(Default::default(), pin);
+    let (started, waiting) = mpsc::channel();
+    let (release, block) = mpsc::channel();
+    let provider = move |_: f64, _: f64| {
+        started.send(()).unwrap();
+        block.recv_timeout(Duration::from_secs(6)).map_err(|_| 0.)?;
+        Ok(json!({"current":{"time":3600,"temperature_2m":15}}))
+    };
+    let roads = host
+        .enable_snowpack(Some(Box::new(provider)), pack, true, true)
+        .unwrap();
+    host.service_mut().backend.wet = Some(roads);
+    let anchors = &mut host.service_mut().resources.anchors;
+    let (id, _) = anchors
+        .begin(earth_world::terrain::anchor::Anchor::new(
+            0., 0., 32, 16, 1024.,
+        ))
+        .unwrap();
+    assert!(anchors.publish(id));
+    let mut a = connect(&host);
+    hello(&mut host, &mut a, full());
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":id}));
+    send(
+        &mut a,
+        &json!({"type":"pose","anchorId":id,"lat":0.,"lon":0.,"z":125}),
+    );
+    until(&mut host, |f| f.requests == 2);
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let state = read_weather(&mut host, &mut a);
+    assert_eq!(state["src"], "pack");
+    assert_eq!(state["t"], 0);
+    assert_eq!(read_weather(&mut host, &mut a)["type"], "snow");
+    release.send(()).unwrap();
+    assert_eq!(read_weather(&mut host, &mut a)["type"], "weather");
+}

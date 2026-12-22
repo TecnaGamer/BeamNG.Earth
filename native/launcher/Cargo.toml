@@ -24,6 +24,7 @@ getrandom = { version = "0.4", features = ["std"], optional = true }
 libc = { version = "0.2", optional = true }
 
 [features]
+snowpack-reader = ["cached-world", "earth-world-host/snowpack-reader"]
 weather-http = ["cached-world", "earth-world-host/wet-roads", "dep:ureq", "dep:rustls"]
 embedded-mod = ["bundled-mod"]
 bundled-mod = ["cached-world", "dep:earth-texdds"]

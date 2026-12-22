@@ -95,6 +95,44 @@ fn wet_roads(live: bool, wet: &str, winter: &str) -> bool {
     live && enabled(wet) && !enabled(winter) && !matches!(winter, "light" | "heavy" | "ice")
 }
 
+#[cfg(feature = "snowpack-reader")]
+fn pack_path(
+    winter: &str,
+    raw: &std::ffi::OsStr,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if !matches!(winter, "on" | "1" | "true" | "real" | "yes") {
+        return None;
+    }
+    let value = raw
+        .to_str()
+        .map(str::trim)
+        .map(std::ffi::OsStr::new)
+        .unwrap_or(raw);
+    if let Some(name) = value.to_str() {
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "" | "off" | "1" | "true" | "on"
+        ) || name
+            .strip_prefix('v')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return None;
+        }
+    }
+    let path = Path::new(value);
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+        if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+            return None;
+        }
+    }
+    if let Ok(child) = path.strip_prefix("~") {
+        return Some(Path::new(home?).join(child));
+    }
+    Some(path.to_owned())
+}
+
 fn live_winter(live: bool, winter: &str, pack: &str) -> bool {
     live && matches!(winter, "on" | "1" | "true" | "real" | "yes") && pack == "off"
 }
@@ -167,16 +205,31 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let winter = mode("BNE_WINTER");
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
+    #[cfg(feature = "snowpack-reader")]
+    let pack = env::var_os("BNGE_SNOWPACK").and_then(|raw| {
+        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let path = pack_path(&winter, &raw, home.as_deref())?;
+        let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
+        let pack = earth_world_host::pack::Pack::local(&path, now);
+        if pack.is_none() {
+            eprintln!("No usable local snow pack in BNGE_SNOWPACK");
+        }
+        pack
+    });
+    #[cfg(feature = "snowpack-reader")]
+    let packed = pack.is_some();
+    #[cfg(not(feature = "snowpack-reader"))]
+    let packed = false;
     let appearance = !matches!(
         mode("BNE_WINTER_ROADS").as_str(),
         "off" | "0" | "no" | "false"
     );
     let mut extra = std::collections::BTreeMap::new();
-    #[cfg(feature = "weather-http")]
+    #[cfg(any(feature = "weather-http", feature = "snowpack-reader"))]
     let mut cover = false;
-    if hourly {
+    if hourly || packed {
         if let Some(value) = snow_greeting(&winter, &mode("BNE_SNOW")) {
-            #[cfg(feature = "weather-http")]
+            #[cfg(any(feature = "weather-http", feature = "snowpack-reader"))]
             {
                 cover = value["mode"] == "real";
             }
@@ -193,7 +246,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     // Never take the four MiB per worker needed for terrain admission.
     // If the budget is tight, skip relief for cells that do not fit.
     #[cfg(feature = "weather-http")]
-    let relief_mib = if cover {
+    let relief_mib = if hourly && cover {
         let mib = tiles
             .saturating_sub(4 * (workers + ground))
             .min(earth_world_host::weather::relief::Relief::MAX_MIB);
@@ -272,8 +325,21 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     )
     .map_err(start_error)?;
     host.service().backend.pool.attach(&host)?;
+    #[cfg(feature = "snowpack-reader")]
+    if let Some(pack) = pack {
+        #[cfg(feature = "weather-http")]
+        let current = if live {
+            Some(Box::new(forecast::provider(cache)?) as earth_world_host::weather::CurrentProvider)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "weather-http"))]
+        let current = None;
+        let sender = host.enable_snowpack(current, pack, appearance, cover)?;
+        host.service_mut().backend.wet = Some(sender);
+    }
     #[cfg(feature = "weather-http")]
-    if live {
+    if live && !packed {
         let current = forecast::provider(cache)?;
         if hourly {
             let pinned = root.clone();
@@ -351,7 +417,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         // Socket reads, drained writes and completed terrain wake this
         // wait. The timeout bounds stop latency on an otherwise idle server.
         host.poll(Duration::from_millis(200));
-        if live {
+        if live || packed {
             host.finish_weather();
         }
         backend::finish(&mut host);
@@ -374,6 +440,25 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
 mod weather_mode_tests {
     use super::*;
     use earth_world::startup::Settings;
+    #[test]
+    #[cfg(feature = "snowpack-reader")]
+    fn local_pack_names_preserve_case_and_reject_remote_versions() {
+        use std::ffi::OsStr;
+        let path = |w, n: &str| pack_path(w, OsStr::new(n), Some(OsStr::new("Home")));
+        for name in ["", " off ", "TRUE", "on", "1", "v1", "v234"] {
+            assert_eq!(path("on", name), None);
+        }
+        for winter in ["off", "light", "heavy", "ice", ""] {
+            assert_eq!(path(winter, "Folder"), None);
+        }
+        assert_eq!(
+            path("real", " ~/Snow Pack "),
+            Some(Path::new("Home").join("Snow Pack"))
+        );
+        assert_eq!(path("yes", "Mixed Case"), Some(PathBuf::from("Mixed Case")));
+        assert_eq!(path("1", "v1local"), Some(PathBuf::from("v1local")));
+    }
+
     #[test]
     fn winter_requires_an_explicit_pack_opt_out() {
         for name in ["1", "on", "true", "yes", "real"] {

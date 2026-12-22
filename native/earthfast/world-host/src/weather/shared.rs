@@ -1,4 +1,4 @@
-//! Shared live winter without a snow pack. Workers extract the numbers from
+//! Shared winter for hourly forecasts and pinned packs. Workers extract the numbers from
 //! the kernel once. The host applies hysteresis only after it accepts a job.
 use super::{
     derive::{distance_m, Point},
@@ -60,13 +60,47 @@ pub struct Commit {
     relief: Option<i64>,
     z_cell: i32,
     view: View,
-    bands: Box<[[i64; 4]; 8]>,
+    bands: Option<Box<[[i64; 4]; 8]>>,
     ice_mm: i64,
     shares: Vec<i64>,
     roads: Option<Roads>,
 }
 
 impl Commit {
+    /// Point replay has its own spatial field. Never synthesize a uniform
+    /// height table or use another driver's road bins for these readings.
+    fn pack(state: &present::State, site: Point) -> Result<Self, &'static str> {
+        let g = &state.parts.ground;
+        if g.len() != snow::GROUND_OUT || !state.parts.bands.is_empty() {
+            return Err("snow: invalid pack reading");
+        }
+        Ok(Self {
+            site,
+            view: View {
+                cover: g[9],
+                depth: g[8],
+            },
+            roads: state.look.as_ref().map(Roads::new),
+            bands: None,
+            relief: None,
+            z_cell: 0,
+            ice_mm: 0,
+            shares: Vec::new(),
+        })
+    }
+    pub(super) fn for_provider(
+        state: &present::State,
+        site: Point,
+        top: Option<i64>,
+        pack: bool,
+    ) -> Result<Self, &'static str> {
+        if pack {
+            Self::pack(state, site)
+        } else {
+            Self::new(state, site, top)
+        }
+    }
+
     pub fn new(
         state: &present::State,
         site: Point,
@@ -110,7 +144,7 @@ impl Commit {
                 cover: p.ground[9],
                 depth: p.ground[8],
             },
-            bands,
+            bands: Some(bands),
             ice_mm: p.lake.get(1).copied().unwrap_or_default(),
             shares,
             roads: state.look.as_ref().map(Roads::new),
@@ -197,10 +231,17 @@ impl Shared {
         if !self.cover {
             return changes;
         }
+        let Some(bands) = record.bands else {
+            changes.changed = self.view != Some(record.view);
+            changes.broadcast = changes.changed.then_some(record.view);
+            self.view = Some(record.view);
+            self.site = Some(record.site);
+            return changes;
+        };
         let (rows, bins) = if let Some(top) = record.relief {
-            snow::band_table_relief(&record.bands, record.z_cell, &self.bins, top)
+            snow::band_table_relief(&bands, record.z_cell, &self.bins, top)
         } else {
-            let full = snow::band_table(&record.bands, record.z_cell, &self.bins);
+            let full = snow::band_table(&bands, record.z_cell, &self.bins);
             (full.to_vec(), full.map(|row| row[2]))
         };
         let table = Table {
@@ -234,7 +275,10 @@ impl Shared {
         {
             return Changes::default();
         }
-        let drawn = self.table.as_ref().is_some_and(Table::drawn);
+        let drawn = self
+            .table
+            .as_ref()
+            .map_or_else(|| self.view.is_some_and(|v| v.cover > 0), Table::drawn);
         let roads = self.skin.is_some();
         *self = Self::new(self.cover);
         Changes {
@@ -252,6 +296,34 @@ mod tests {
 
     const HERE: Point = (41., 12.);
     const FAR: Point = (42., 12.);
+
+    #[test]
+    fn pack_broadcasts_changes_without_uniform_texture_tables() {
+        let mut s = Shared::default();
+        let mut state = dry();
+        assert!(Commit::pack(&state, HERE).is_err());
+        state.parts.bands.clear();
+        state.parts.ground[9] = 4;
+        let commit = |state: &present::State, site| Commit::pack(state, site).unwrap();
+        let update = s.commit(commit(&state, HERE));
+        assert_eq!(update.broadcast, Some(View { cover: 4, depth: 0 }));
+        assert!(!update.textures_changed);
+        assert!(s.rows().is_none());
+        assert_eq!(s.ice(), -1);
+        assert_eq!(s.commit(commit(&state, FAR)), Changes::default());
+        assert_eq!(s.site(), Some(FAR));
+        assert_eq!(s.leave(FAR), Changes::default());
+        assert_eq!(s.leave(HERE).broadcast, Some(View::default()));
+        state.parts.ground[9] = 0;
+        assert_eq!(
+            s.commit(commit(&state, HERE)).broadcast,
+            Some(View::default())
+        );
+        assert_eq!(s.leave(FAR).broadcast, None);
+        let mut disabled = Shared::new(false);
+        assert_eq!(disabled.commit(commit(&state, HERE)), Changes::default());
+        assert_eq!(disabled.view(), None);
+    }
 
     fn dry() -> present::State {
         let mut state = present::preset_message("heavy", HERE.0, HERE.1, -1, None, false).unwrap();

@@ -1,4 +1,4 @@
-//! One blocking provider worker. Host dispatch handles admission and replay,
+//! One worker per independent blocking provider. Host dispatch handles admission and replay,
 //! never DNS, HTTP, JSON decoding or physical weather calculations.
 use super::{
     derive, present,
@@ -14,7 +14,7 @@ use serde_json::{
     Value,
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     sync::{mpsc, Arc, Weak},
     thread,
@@ -23,8 +23,49 @@ use std::{
 
 type ReliefSource = Box<dyn FnMut(derive::Point) -> Option<i64> + Send>;
 type Forecast = Arc<RawValue>;
+pub type CurrentProvider = Box<dyn FnMut(f64, f64) -> Result<Value, f64> + Send>;
+struct Reading {
+    state: present::State,
+    // A pinned pack always supplies a retry decision, even for a clear cell.
+    pack_pending: Option<bool>,
+}
+impl Reading {
+    fn finish(self, driver: &Driver, relief: &mut Option<ReliefSource>) -> RoadResult {
+        let Self {
+            state,
+            pack_pending,
+        } = self;
+        let commit = driver
+            .banks
+            .map(|_| {
+                let site = driver.job.pose.point;
+                let top = relief
+                    .as_mut()
+                    .and_then(|sample| sample(derive::cell(site.0, site.1)));
+                shared::Commit::for_provider(&state, site, top, pack_pending.is_some())
+                    .map(Box::new)
+            })
+            .transpose()
+            .map_err(|_| 0.)?;
+        Ok((
+            snow_tracker::State {
+                message: to_raw_value(&state.message).map_err(|_| 0.)?,
+                depth_bin: *state.parts.ground.get(8).ok_or(0.)?,
+                pack_pending: pack_pending.unwrap_or(false),
+            },
+            commit,
+        ))
+    }
+
+    fn hourly(state: present::State) -> Self {
+        Self {
+            state,
+            pack_pending: None,
+        }
+    }
+}
 type RoadProvider =
-    Box<dyn FnMut(&snow_tracker::Job, Option<&[i64; 5]>) -> Result<present::State, f64> + Send>;
+    Box<dyn FnMut(&snow_tracker::Job, Option<&[i64; 5]>) -> Result<Reading, f64> + Send>;
 type RoadResult = Result<
     (
         snow_tracker::State<Box<RawValue>>,
@@ -146,12 +187,14 @@ impl Roads {
 }
 
 pub(crate) struct Worker {
+    current: Option<Weak<mpsc::SyncSender<Work>>>,
     service: Service,
-    tx: Option<Arc<mpsc::SyncSender<Work>>>,
+    lanes: Vec<Lane>,
     pub(crate) winter: Option<Box<Winter>>,
     road_ready: VecDeque<(Driver, RoadResult)>,
+    delayed_private: BTreeSet<u64>,
     rx: mpsc::Receiver<ResultRow>,
-    thread: Option<thread::JoinHandle<()>>,
+
     active: Vec<(Job, Arc<()>)>,
     blocked: BTreeMap<u64, Forecast>,
 }
@@ -165,6 +208,9 @@ fn now() -> f64 {
 
 impl Worker {
     pub(crate) fn pose(&mut self, id: u64, msg: &Message, reply: Reply<'_>) {
+        let Some(current) = self.current.as_ref().and_then(Weak::upgrade) else {
+            return;
+        };
         let Some(lat) = msg
             .get("lat")
             .and_then(Value::as_f64)
@@ -189,10 +235,7 @@ impl Worker {
             Action::Fetch(job) => {
                 let owner = Arc::new(());
                 if self.active.len() < 2
-                    && self
-                        .tx
-                        .as_ref()
-                        .unwrap()
+                    && current
                         .try_send(Work::Forecast(job, Arc::downgrade(&owner)))
                         .is_ok()
                 {
@@ -219,12 +262,24 @@ impl Worker {
     }
 }
 
-impl Drop for Worker {
+struct Lane {
+    tx: Option<Arc<mpsc::SyncSender<Work>>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Drop for Lane {
     fn drop(&mut self) {
-        self.active.clear();
         self.tx.take();
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.active.clear();
+        for lane in &mut self.lanes {
+            lane.tx.take();
         }
     }
 }
@@ -236,7 +291,8 @@ impl<B: Backend> Server<World<B>> {
         &mut self,
         fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
     ) -> io::Result<()> {
-        self.start_weather(fetch, None, None, None).map(drop)
+        self.start_weather(Some(Box::new(fetch)), None, None, None, false)
+            .map(drop)
     }
 
     pub fn enable_weather_and_roads(
@@ -244,7 +300,13 @@ impl<B: Backend> Server<World<B>> {
         fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
         mut roads: impl FnMut(&snow_tracker::Job) -> Result<present::State, f64> + Send + 'static,
     ) -> io::Result<Roads> {
-        self.start_weather(fetch, Some(Box::new(move |job, _| roads(job))), None, None)
+        self.start_weather(
+            Some(Box::new(fetch)),
+            Some(Box::new(move |job, _| roads(job).map(Reading::hourly))),
+            None,
+            None,
+            false,
+        )
     }
 
     /// Accept full winter point results only for explicit no-pack sessions.
@@ -259,10 +321,41 @@ impl<B: Backend> Server<World<B>> {
         relief: impl FnMut(derive::Point) -> Option<i64> + Send + 'static,
     ) -> io::Result<Roads> {
         self.start_weather(
-            fetch,
-            Some(Box::new(move |job, banks| provider(job, banks.ok_or(0.)?))),
+            Some(Box::new(fetch)),
+            Some(Box::new(move |job, banks| {
+                provider(job, banks.ok_or(0.)?).map(Reading::hourly)
+            })),
             Some(cover),
             cover.then(|| Box::new(relief) as ReliefSource),
+            false,
+        )
+    }
+
+    /// Keep local replay off the network and the host poll thread. The
+    /// current-weather provider is optional even in a network-enabled build.
+    #[cfg(feature = "snowpack-reader")]
+    pub fn enable_snowpack(
+        &mut self,
+        current: Option<CurrentProvider>,
+        pack: crate::pack::Pack,
+        appearance: bool,
+        cover: bool,
+    ) -> io::Result<Roads> {
+        self.start_weather(
+            current,
+            Some(Box::new(move |job, _| {
+                let (lat, lon) = job.pose.point;
+                let reading = pack
+                    .get(lat, lon, job.site_m, now(), appearance)
+                    .map_err(|_| 0.)?;
+                Ok(Reading {
+                    state: reading.state,
+                    pack_pending: Some(reading.pending),
+                })
+            })),
+            Some(cover),
+            None,
+            true,
         )
     }
 
@@ -277,10 +370,11 @@ impl<B: Backend> Server<World<B>> {
 
     fn start_weather(
         &mut self,
-        mut fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
-        mut roads: Option<RoadProvider>,
+        mut fetch: Option<CurrentProvider>,
+        roads: Option<RoadProvider>,
         cover: Option<bool>,
-        mut relief: Option<ReliefSource>,
+        relief: Option<ReliefSource>,
+        local: bool,
     ) -> io::Result<Roads> {
         if self.service.weather.is_some() {
             return Err(io::Error::new(
@@ -288,14 +382,50 @@ impl<B: Backend> Server<World<B>> {
                 "weather is already enabled",
             ));
         }
+        let (out, rx) = mpsc::channel();
+        let mut lanes = Vec::with_capacity(2);
+        // Current and hourly weather share provider admission. Local files
+        // have no such dependency and must never queue behind a network call.
+        let has_current = fetch.is_some();
+        if local && fetch.is_some() {
+            lanes.push(self.provider_lane(fetch.take(), None, None, out.clone())?);
+        }
+        let lane = self.provider_lane(fetch, roads, relief, out)?;
+        let handle = Roads(Arc::downgrade(lane.tx.as_ref().unwrap()));
+        lanes.push(lane);
+        let current = has_current.then(|| Arc::downgrade(lanes[0].tx.as_ref().unwrap()));
+        self.service.weather = Some(Worker {
+            current,
+            service: Service::default(),
+            lanes,
+            rx,
+            active: Vec::new(),
+            winter: cover.map(|on| {
+                Box::new(Winter {
+                    state: shared::Shared::new(on),
+                    cleared: false,
+                    delayed: Default::default(),
+                })
+            }),
+            road_ready: VecDeque::new(),
+            delayed_private: BTreeSet::new(),
+            blocked: BTreeMap::new(),
+        });
+        Ok(handle)
+    }
+    fn provider_lane(
+        &self,
+        mut fetch: Option<CurrentProvider>,
+        mut roads: Option<RoadProvider>,
+        mut relief: Option<ReliefSource>,
+        out: mpsc::Sender<ResultRow>,
+    ) -> io::Result<Lane> {
         let notify = self.host.notifier();
         // Keep at most two distinct current forecasts. With road state
         // enabled, leave bounded room for drivers sharing hourly data.
         let (tx, jobs) = mpsc::sync_channel::<Work>(if roads.is_some() { 8 } else { 1 });
         let tx = Arc::new(tx);
-        let handle = Roads(Arc::downgrade(&tx));
-        let alive = handle.0.clone();
-        let (out, rx) = mpsc::channel();
+        let alive = Arc::downgrade(&tx);
         let thread = thread::Builder::new()
             .name("weather".into())
             .spawn(move || {
@@ -308,7 +438,10 @@ impl<B: Backend> Server<World<B>> {
                             if owner.strong_count() == 0 {
                                 continue;
                             }
-                            let result = fetch(job.lat, job.lon).and_then(|value| {
+                            let result = fetch.as_mut().expect("current forecast provider")(
+                                job.lat, job.lon,
+                            )
+                            .and_then(|value| {
                                 let msg = derive::derive(&value, Some(job.lat), Some(job.lon))
                                     .map_err(|_| 0.)?;
                                 to_raw_value(&msg).map(Arc::from).map_err(|_| 0.)
@@ -326,28 +459,7 @@ impl<B: Backend> Server<World<B>> {
                                     &driver.job,
                                     driver.banks.as_ref(),
                                 )
-                                .and_then(|state| {
-                                    let commit = driver
-                                        .banks
-                                        .map(|_| {
-                                            let site = driver.job.pose.point;
-                                            let top = relief.as_mut().and_then(|sample| {
-                                                sample(derive::cell(site.0, site.1))
-                                            });
-                                            shared::Commit::new(&state, site, top).map(Box::new)
-                                        })
-                                        .transpose()
-                                        .map_err(|_| 0.)?;
-                                    Ok((
-                                        snow_tracker::State {
-                                            message: to_raw_value(&state.message)
-                                                .map_err(|_| 0.)?,
-                                            depth_bin: *state.parts.ground.get(8).ok_or(0.)?,
-                                            pack_pending: false,
-                                        },
-                                        commit,
-                                    ))
-                                })
+                                .and_then(|reading| reading.finish(&driver, &mut relief))
                             };
                             ResultRow::Road(driver, result)
                         }
@@ -358,23 +470,10 @@ impl<B: Backend> Server<World<B>> {
                     notify();
                 }
             })?;
-        self.service.weather = Some(Worker {
-            service: Service::default(),
+        Ok(Lane {
             tx: Some(tx),
-            rx,
             thread: Some(thread),
-            active: Vec::new(),
-            winter: cover.map(|on| {
-                Box::new(Winter {
-                    state: shared::Shared::new(on),
-                    cleared: false,
-                    delayed: Default::default(),
-                })
-            }),
-            road_ready: VecDeque::new(),
-            blocked: BTreeMap::new(),
-        });
-        Ok(handle)
+        })
     }
 
     /// Called after transport polling. A stopped reader cannot stall a peer.
@@ -411,22 +510,36 @@ impl<B: Backend> Server<World<B>> {
             }
             false
         });
+        // The tracker owns the current private payload. Retain only the
+        // driver id and deliver before flushing any shared view to this peer.
+        worker.delayed_private.retain(|id| {
+            let Some(c) = self.clients.get_mut(id) else {
+                return false;
+            };
+            if c.session.unloaded || c.wire.is_closing() {
+                return false;
+            }
+            if c.blocked {
+                return true;
+            }
+            if let Some(msg) = c.session.snow.as_ref().and_then(|tracker| tracker.replay()) {
+                if Reply(&c.wire).send(msg).is_ok() {
+                    c.blocked = c.wire.drain_wait();
+                }
+            }
+            false
+        });
         if let Some(winter) = worker.winter.as_mut() {
             winter.flush(&mut self.clients);
         }
         // Preserve completion order for the shared hysteresis. A blocked
         // driver's state can wait while other drivers continue to play.
-        for _ in 0..worker.road_ready.len() {
-            let (driver, result) = worker.road_ready.pop_front().unwrap();
+        for (driver, result) in worker.road_ready.drain(..) {
             let Some(client) = self.clients.get_mut(&driver.id).filter(|c| {
                 driver.owner.strong_count() > 0 && !c.session.unloaded && !c.wire.is_closing()
             }) else {
                 continue;
             };
-            if client.blocked {
-                worker.road_ready.push_back((driver, result));
-                continue;
-            }
             client.session.wet_job = None;
             let (state, commit) = match result {
                 Ok((state, commit)) => (Ok(state), commit),
@@ -442,10 +555,13 @@ impl<B: Backend> Server<World<B>> {
             else {
                 continue;
             };
-            if Reply(&client.wire).send(payload).is_err() {
+            if client.blocked {
+                worker.delayed_private.insert(driver.id);
+            } else if Reply(&client.wire).send(payload).is_ok() {
+                client.blocked = client.wire.drain_wait();
+            } else {
                 continue;
             }
-            client.blocked = client.wire.drain_wait();
             if let (Some(winter), Some(record)) = (&mut worker.winter, commit) {
                 if let Some(view) = winter.state.commit(*record).broadcast {
                     winter.send(&mut self.clients, view);
