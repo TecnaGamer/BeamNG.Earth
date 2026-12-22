@@ -1,0 +1,12 @@
+[package]
+name = "earth-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth launcher decisions and Steam status"
+license = "MIT"
+publish = false
+
+[dependencies]
+earth-world = { path = "../world-server" }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+serde = { version = "1", default-features = false, features = ["std"] }
