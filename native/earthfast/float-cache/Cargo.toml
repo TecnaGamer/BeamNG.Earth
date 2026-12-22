@@ -1,0 +1,10 @@
+[package]
+name = "earth-float-cache"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "BeamNG.Earth lossless raster cache for elevation workers"
+
+[dependencies]
+zstd = { version = "0.13", default-features = false }
