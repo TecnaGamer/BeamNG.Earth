@@ -28,6 +28,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - New experimental setting **Banked country roads** (off by default), by S-moreo (GitHub #1528): country roads below trunk roads should take the sideways tilt of the real road, read from lidar elevation. Revamped roads includes it.
 - Revamped roads: where there is lidar elevation, roads should now follow the real road more closely: its height, read from the real roadway instead of a smoothed line through the land, its hills and dips as far as a road of its class bends, and its sideways tilt. Measured on a hilly main road near Morgantown, West Virginia: from 38 cm off the real road to 5 cm. Places with only the coarse worldwide elevation keep their roads as they were. Builds on the banked country roads by S-moreo (GitHub #1528).
 - Streets under an elevated railway should no longer jump up to the height of the tracks where they cross a bridge. The lidar survey sees the tracks from above, and that height was taken for the street's bridge: Lake Street in Chicago stood 6 m too high over the Kennedy Expressway and dropped off at its end (GitHub #1785).
+- Revamped roads: the road at the end of a bridge should no longer fall away into the cut of the road below. Where a road is dug out under a bridge, its side slope ran on into the road on top and left a gap up to 5 m deep between the bridge and its approach (GitHub #1700). The road on top now keeps its ground up to the edge of the road below.
 
 ## 1.11.6 beta (2026-12-21)
 

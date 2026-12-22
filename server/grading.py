@@ -8175,9 +8175,13 @@ class _Planner:
             qxy.append(np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], axis=1))
             qoff.append(qoff[-1] + len(p[0]))
         flat = []
-        if hasattr(fast._ef, "PIN_FLAT") and any(len(p) > 7 for p in pins):
+        if hasattr(fast._ef, "PIN_FLAT") and any(len(p) > 7 and p[7].any() for p in pins):
             flat = [np.ascontiguousarray(np.concatenate([p[7] if len(p) > 7 else np.zeros(len(p[0])) for p in pins]),
                                          np.float64)]
+        hold = {}
+        if hasattr(fast._ef, "PIN_HOLD") and any(len(p) > 8 for p in pins):
+            hold = {"qhold": np.ascontiguousarray(np.concatenate([p[8] if len(p) > 8 else np.zeros(len(p[0]))
+                                                                  for p in pins]), np.float64)}
         got = fast._ef.profile_pin_field(
             np.ascontiguousarray(np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)),
             np.ascontiguousarray(z, np.float64), np.ascontiguousarray(np.concatenate(qxy)), qoff,
@@ -8186,7 +8190,7 @@ class _Planner:
             np.ascontiguousarray(np.concatenate([p[5] for p in pins]), np.float64),
             np.ascontiguousarray(np.concatenate([p[6] for p in pins]), np.float64), [float(p[4]) for p in pins],
             [PIN_TAPER_M, *PIN_GATE_M] + ([ROAD_LIFT - lift] if roadshape.ROBUST_PROFILE else
-                                         [ROAD_LIFT - lift, 0.0] if flat else []), *flat)
+                                         [ROAD_LIFT - lift, 0.0] if flat else []), *flat, **hold)
         PIN_STATS["field_s"] += time.perf_counter() - t1
         PIN_STATS["pinned"] += 1
         return np.asarray(got, np.float64)

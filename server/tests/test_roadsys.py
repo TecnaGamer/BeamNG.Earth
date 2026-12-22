@@ -2083,6 +2083,31 @@ class SquarePinsTest(unittest.TestCase):
                 dz = g._pin_field(np.asarray(pla), np.asarray(plo), e, n, z)
             np.testing.assert_allclose(z + dz, want, atol=1e-4)
 
+    @unittest.skipUnless(hasattr(fast._ef, "PIN_HOLD"), "the compiled module predates it")
+    def test_a_dug_road_leaves_the_road_onto_the_bridge_over_it(self):
+        """(BNE_ROADSYS 20, GitHub #1700) A road dug 5 m under a bridge: its side slope no longer runs on into the ground
+        of the road leading onto that bridge (a hold line, weight 0, its hold in p[8]); without the line it does, and
+        the dug road itself is as deep with it as without."""
+        import grading
+        import geotiles
+        g = grading._Planner.__new__(grading._Planner)
+        g.frame = geotiles.WorldFrame(40.0, -75.0)
+
+        def line(x, y, dz, half, *rest):
+            la, lo, _ = g.frame.enu_to_geodetic(np.array(x), np.array(y), 0.0)
+            return (np.asarray(la), np.asarray(lo), np.full(2, dz), np.full(2, 10.0), half) + tuple(np.full(2, v) for v in rest)
+        dug = line([0.0, 0.0], [-50.0, 50.0], -5.0, 5.0, 1.0, 1.0)
+        onto = line([5.0, 60.0], [0.0, 0.0], 0.0, 6.0, 0.0, 0.0, 0.0, 1.0)
+        e, n = np.array([8.0, 0.0]), np.zeros(2)
+        pla, plo, _ = g.frame.enu_to_geodetic(e, n, 0.0)
+        got = []
+        for pins in ([dug], [dug, onto]):
+            with mock.patch.object(grading, "PROFILE_PINS", lambda *_a, _p=pins: _p):
+                got.append(g._pin_field(np.asarray(pla), np.asarray(plo), e, n, np.full(2, 10.0)))
+        self.assertLess(got[0][0], -3.0)
+        self.assertAlmostEqual(float(got[1][0]), 0.0, places=6)
+        np.testing.assert_allclose([got[0][1], got[1][1]], -5.0, atol=0.05)
+
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
         type and records it in grading._PIN_FAILED: the hook a test reads. Over roadsys.pins_near on the real square

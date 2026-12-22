@@ -843,7 +843,8 @@ def keyed_env(k):
 #  - ground raised to a road takes its height over the road's whole width, not the slope it was raised from
 #    (profile_pin_field's qflat): it ended 2 to 15 cm under the deck it leads onto.
 # BNE_ROADSYS 20 (GitHub #1785): a bridge the lidar measured at the height of an elevated railway over it is not measured
-# (roadz._rail_topped, earthfast raildeck.rs).
+# (roadz._rail_topped, earthfast raildeck.rs). GitHub #1700: a road dug out under a bridge no longer takes the ground of
+# the road on top with it past the bridge's ends (pins_near's hold lines, profile_pin_field's qhold).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want

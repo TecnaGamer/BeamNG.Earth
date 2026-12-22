@@ -1551,6 +1551,8 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                         if len(run) >= 2:
                             lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
+    digs, holding = False, hasattr(fast._ef, "PIN_HOLD")
+    holds = []
     if not lines:
         return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
     alla = np.concatenate([x[0] for x in lines])
@@ -1574,10 +1576,17 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         # (SQ_FORMAT 8: and raised to the profile on the approaches of a bridge newer than the survey, and close to a
         # measured one's ends: the plans' ground is the survey's, flat where the embankment now stands)
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
+        # (BNE_ROADSYS 20: the ground of a road running onto its own deck, where it is no lower road itself: another road's
+        # dig stops at its edge there (profile_pin_field's qhold). It changes nothing itself: weight and share 0)
+        hold = np.where(low > 0.0, 0.0, hand)
+        if holding and hold.any() and np.isfinite(d0).all():
+            no = np.zeros(len(pla))
+            holds.append((pla, plo, np.round(d0, 4), np.round(t, 4), half, no, no, no, hold))
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
             continue
+        digs = digs or float((dz * w).min()) < 0.0
         pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ()))
-    return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m)
+    return roadshape.pins_near([{"pins": pins + (holds if digs else [])}], la0, lo0, la1, lo1, pad_m)
 
 
 _kept_memo = {}

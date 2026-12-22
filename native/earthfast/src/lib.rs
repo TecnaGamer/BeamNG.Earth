@@ -7862,6 +7862,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadshape::profile::profile_solve, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::pins::profile_pin_field, m)?)?;
     m.add("PIN_FLAT", 1)?;           // profile_pin_field takes qflat
+    m.add("PIN_HOLD", 1)?;           // and qhold
     // 516: v2 P3a (roadshape::profile: the stretches from anchor to anchor through a chain's decks and their joint
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
