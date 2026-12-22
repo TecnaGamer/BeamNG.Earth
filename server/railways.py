@@ -86,8 +86,8 @@ FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
 RAIL_LIFECYCLE = os.environ.get("BNE_RAIL_LIFECYCLE", "off") == "on"
 # An abandoned railway (OSM railway=abandoned: the rails are gone, a path, a field or a house on its line) has no track
 # (the user, 2026-12-22; until then drawn rusty and grown over: GitHub #837, #1652, #498, tracks through houses and across
-# streets); a disused one, its rails still there, does. BNE_ABANDONED_RAILS=on draws them again. The road plans still
-# take the line as before (drawn(), parts()): no plan, fact or decision of a cell moves with this.
+# streets); a disused one, its rails still there, does. BNE_ABANDONED_RAILS=on draws them again. No road dips
+# under its bridges or rises over its line either (grading's rail bridges and tracks, PLANS_FORMAT 119).
 ABANDONED_ON = os.environ.get("BNE_ABANDONED_RAILS", "off") == "on"
 # Railway-at-road fixes (the user's in-game reports r63 / r64 / r92, 2026-11-17; the Revamped roads switch set): a track
 # that ends at a road with its line going on beyond it (a worn line cut at the road, a siding mapped up to each side of
