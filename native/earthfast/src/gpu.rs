@@ -922,7 +922,7 @@ pub fn bc1_encode(gpu: &Gpu, imgs: &[(usize, usize, &[u8])]) -> Result<Vec<Vec<u
 }
 
 /// BC7 (mode 6) blocks of several RGBA images at once (each (w, h, rgba bytes)), one Vec per image: bc7_encode's
-/// (lib.rs bc7_block) in float32 (a few blocks can differ from it).
+/// (bc7/core.rs bc7_block) in float32 (a few blocks can differ from it).
 pub fn bc7_encode(gpu: &Gpu, imgs: &[(usize, usize, &[u8])]) -> Result<Vec<Vec<u8>>, String> {
     for &(w, h, rgba) in imgs {
         if rgba.len() != w * h * 4 || w == 0 || h == 0 {
@@ -1008,7 +1008,7 @@ fn encode_into(gpu: &Gpu, p: &EncPipe, b: &EncBufs, imgs: &[(usize, usize, &[u8]
 
 // --- bc7 -------------------------------------------------------------------------------------------------------
 
-// earthfast.bc7_encode's block encoder (lib.rs bc7_block, mode 6) in float32, one invocation per 4 x 4 block of any of
+// earthfast.bc7_encode's block encoder (bc7/core.rs bc7_block, mode 6) in float32, one invocation per 4 x 4 block of any of
 // the levels packed one after another: the endpoints at the block's extent along its principal axis (power iteration
 // from the widest channel), quantised to 7 bits + a p-bit, each texel the nearest of the 16 weights, index 0 < 8.
 const BC7_WGSL: &str = r#"
