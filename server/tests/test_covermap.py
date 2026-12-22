@@ -187,6 +187,14 @@ class CoverMapTest(unittest.TestCase):
         notyet = covermap.CoverMap(None, self.tmp.name)
         self.assertEqual(notyet.query(14, 0, 0, 1, 1)["ready"], False)
 
+    def test_query_wants_the_prune_soon(self):
+        """The view waits for the start-up prune's compaction (build: COMPACTED): a query takes the prune out of
+        Windows' background mode (revisit.COMPACT_SOON, earthd.prune_own_caches)."""
+        revisit.COMPACT_SOON.clear()
+        self.addCleanup(revisit.COMPACT_SOON.clear)
+        covermap.CoverMap(None, self.tmp.name).query(14, 0, 0, 1, 1)
+        self.assertTrue(revisit.COMPACT_SOON.is_set())
+
     def test_files_from_other_processes_are_found_in_the_view(self):
         """A worker process's DEM tile (no bookkeeping there): a close view finds it on disk, hands it to the cache
         (tracked from now on) and shows it; a far view does not look."""
