@@ -483,13 +483,16 @@ def swap_groups(old, new, polys=None):
     return fast._ef.far_swap_groups(old, new, polys)
 
 
+def rebase_kernel():
+    fast.require(703, "visible tile rebase")
+    if getattr(fast._ef, "REBASE_ABI", None) != 1:
+        raise fast.NativeMissing(f"visible tile rebase needs REBASE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def transform_bbox(src, dst, bb):
     """Axis-aligned bbox (in dst's ENU plane) of a bbox given in src's ENU plane."""
-    x0, y0, x1, y1 = bb
-    xs = np.array([x0, x1, x0, x1, (x0 + x1) / 2])
-    ys = np.array([y0, y0, y1, y1, (y0 + y1) / 2])
-    e, n, _ = dst.ecef_to_enu(*src.enu_to_ecef(xs, ys, 0.0))
-    return (float(e.min()), float(n.min()), float(e.max()), float(n.max()))
+    return rebase_kernel().rebase_bbox(src, dst, bb)
 
 
 def zoom_for_level(layout, lat, level):

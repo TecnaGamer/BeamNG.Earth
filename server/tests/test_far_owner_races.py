@@ -2955,7 +2955,7 @@ class RetirementAndHandoff(unittest.TestCase):
             await ca.prepare_anchor(self.msg(1, "view"))
             v = self.ready(ca, 1)
             ca.shown = {(a.id, "k"): (0.0, 0.0, 1.0, 1.0)}
-            with mock.patch.object(earthd.farfield, "transform_bbox", side_effect=RuntimeError("frame")):
+            with mock.patch.object(earthd.farfield.rebase_kernel(), "rebase_visible", side_effect=RuntimeError("frame")):
                 with self.assertRaises(RuntimeError):
                     ca.commit_anchor(v)
             self.assertEqual(ca.active, a.id)
