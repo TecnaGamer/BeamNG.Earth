@@ -10153,6 +10153,24 @@ class Connection:
                 log.debug("where: place: %s: %s", type(e).__name__, e)
         self.send(out)
 
+    async def es_status(self, msg):
+        """The in-game check of Spain's buildings (esselftest.lua) {"id", "lat", "lon", "build"} -> es_status_result
+        {"id", "status": spaincheck.status} or {"id", "error"}: the switches as this server has them, the data files,
+        the place, and a street of flats built there in the ui pool (~30 ms)."""
+        try:
+            lat, lon = float(msg["lat"]), float(msg["lon"])
+        except (KeyError, TypeError, ValueError):
+            return
+        out = {"type": "es_status_result", "id": msg.get("id")}
+        try:
+            import spaincheck
+            loop = asyncio.get_running_loop()
+            out["status"] = await loop.run_in_executor(self.s.ui_pool, spaincheck.status, lat, lon,
+                                                       msg.get("build") is not False, msg.get("point"))
+        except Exception as e:          # (the check says so: it is what it is for)
+            out["error"] = f"{type(e).__name__}: {e}"[:300]
+        self.send(out)
+
     def on_map_focus(self, msg):
         """map_focus {anchorId, x, y, eye, seconds}: the 3D map's flight ends at (x, y) with the eye that high; until
         then the far field is built there (on_pose) and at once now."""
@@ -11375,6 +11393,8 @@ class Connection:
             self.spawn(self.route(msg))
         elif kind == "where":                   # the status bar's street, town and country (geocode.py)
             self.spawn(self.where(msg))
+        elif kind == "es_status":               # the in-game check of Spain's buildings (spaincheck.py)
+            self.spawn(self.es_status(msg))
         elif kind == "map_labels":              # the 3D map's labels, every kind by zoom (maplabels.py)
             self.spawn(self.map_labels(msg))
         elif kind == "places":                  # the modding API's places round a point (places.py; api.places)

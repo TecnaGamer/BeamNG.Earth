@@ -1987,6 +1987,9 @@ local function onMessage(msg)
     roads.onFarDrop(msg, 'H')
   elseif t == 'where_result' then
     statusbar.onResult(msg)
+  elseif t == 'es_status_result' then        -- the in-game check of Spain's buildings (esselftest.lua; spaincheck.py)
+    local es = rawget(_G, 'beamngEarth_esselftest')
+    if es and es.onStatus then es.onStatus(msg) end
   elseif t == 'map_labels_result' then       -- the 3D map's labels (map3d.lua; server maplabels.py)
     local m3 = rawget(_G, 'beamngEarth_map3d')
     if m3 and m3.onMapLabels then m3.onMapLabels(msg) end

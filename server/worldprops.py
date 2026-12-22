@@ -496,6 +496,29 @@ def water_scale(feats, i):
     return float(min(max(h / WATER_H, WATER_SCALE[0]), WATER_SCALE[1]))
 
 
+# Spain: a water_tower that is itself a low building (building=*, at most 2 levels, no tall height mapped) is a
+# ground tank, "diposit" / "deposito": the building stands for it, no lattice tower on top (the Turo de la Rovira's,
+# Barcelona, drew the stock steel tower over the Civil War battery, 2026-12-21)
+TANK_LEVELS_MAX = 2
+
+
+def spain_ground_tank(feats, i, lat, lon):
+    """Is feature i (a water tower at lat, lon) a Spanish ground tank? (spainhouses on only)"""
+    import spainhouses
+    if not spainhouses.ON:
+        return False
+    tags = _tags_of(feats, i)
+    if not tags.get("building") or tags.get("building") == "no":
+        return False
+    try:
+        levels = float(tags.get("building:levels", "nan"))
+    except ValueError:
+        levels = float("nan")
+    if not levels <= TANK_LEVELS_MAX or water_scale(feats, i) > 1.0:
+        return False
+    return bool(spainhouses.in_spain(np.array([lat]), np.array([lon]))[0])
+
+
 def _towers(frame, feats, rows, box, placed):
     cls = _cls(feats)
     if cls is None:
@@ -520,6 +543,8 @@ def _towers(frame, feats, rows, box, placed):
             continue
         fid = ids[i] if ids is not None else (round(x, 1), round(y, 1))
         la, lo = _ll(frame, x, y)
+        if group == "watertower" and spain_ground_tank(feats, i, la, lo):
+            continue
         placed.append({"group": group, "x": x, "y": y, "lat": la, "lon": lo, "lift": lift, "h": h,
                        "yaw": _hash(fid, "yaw") * 360.0, "rank": 0.0})
 

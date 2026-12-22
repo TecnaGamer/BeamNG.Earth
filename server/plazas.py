@@ -52,11 +52,53 @@ def _overlaps(a, b):
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
 
 
+# Lawns and flowerbeds mapped as their own polygons inside a square (Plaça de Catalunya: twenty grass and garden areas
+# over the pedestrian area, none of them its inner rings) were paved over: in Spain they are its holes too, left to the
+# land cover (2026-12-21). The square's own inner rings were already holes everywhere.
+GREEN_IN_SQUARE = {"grass", "garden", "park", "flowerbed", "village_green", "meadow", "recreation_ground"}
+
+
+def spain_lawns(feats_list):
+    """The outer rings (lon/lat) of the land_use green polygons (GREEN_IN_SQUARE) in Spain; [] when the Spanish look is
+    off (spainhouses.ON)."""
+    import spainhouses
+    if not spainhouses.ON:
+        return []
+    out = []
+    for f in feats_list:
+        if f is None or len(f) == 0 or f.attrs.get("class") is None:
+            continue
+        sel = np.isin(np.asarray(f.attrs["class"]).astype(str), list(GREEN_IN_SQUARE)) & (np.asarray(f.kind) == 3)
+        for i in np.flatnonzero(sel):
+            for part in f.parts(i):
+                if len(part) and len(part[0]) >= 4:
+                    out.append(np.asarray(part[0], np.float64))
+    if not out:
+        return []
+    c = np.array([r[:-1].mean(0) for r in out])
+    return [r for r, k in zip(out, spainhouses.in_spain(c[:, 1], c[:, 0]).tolist()) if k]
+
+
+def lawn_holes(ring, lawns):
+    """The lawns (spain_lawns) whose middle lies inside the square's outer ring (lon/lat), smaller than it."""
+    if not lawns:
+        return []
+    ring = np.asarray(ring, np.float64)
+    c = np.array([r[:-1].mean(0) for r in lawns])
+    inside = _inside_many(ring, c)
+
+    def area(r):
+        return 0.5 * abs(float(np.dot(r[:, 0], np.roll(r[:, 1], 1)) - np.dot(r[:, 1], np.roll(r[:, 0], 1))))
+    big = area(ring)
+    return [r for r, k in zip(lawns, inside.tolist()) if k and area(r) < big]
+
+
 def polygons(feats_list):
     """The squares and pedestrian areas among the land_use Features: [(outer ring lon/lat (k, 2), [holes' rings],
     surface or None)]."""
     import surface
     out = []
+    lawns = spain_lawns(feats_list)
     for f in feats_list:
         if f is None or len(f) == 0:
             continue
@@ -68,8 +110,8 @@ def polygons(feats_list):
             v = str(sf[i]).strip().lower() if sf is not None and sf[i] is not None else ""
             for part in f.parts(i):
                 if len(part) and len(part[0]) >= 4:
-                    out.append((np.asarray(part[0], np.float64), [np.asarray(h, np.float64) for h in part[1:]],
-                                v or None))
+                    out.append((np.asarray(part[0], np.float64), [np.asarray(h, np.float64) for h in part[1:]]
+                                + lawn_holes(part[0], lawns), v or None))
     return out
 
 

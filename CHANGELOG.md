@@ -2,6 +2,53 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- Spain: an opt-in regional look (`BNE_ES_HOUSES=on`, or the French and European road scenery setting): 26 architectural
+  zones picked by province and height, house models with their own walls, galleries, balconies and plinths, bell gables
+  on small churches, and windmills, hórreos, dovecotes, grain silos, watchtowers, lighthouses and bullrings where they
+  stand once `tools/build_traditional_es.py` has made their index. Not tested in game yet. See docs/SPAIN.md.
+- Spain: blocks of flats by type (old town, ensanche, working-class quarter, post-war, 1960s slab, new district, tower) with
+  their balconies, glazed bays, shutters, awnings and blank party walls, and profiles for Barcelona, Madrid and València
+  (`server/data/es_typology.json`). Where no year of construction is known, the period follows the neighbourhood's own mix.
+  Part of `BNE_ES_HOUSES=on`. Not tested in game yet.
+- Spain: opt-in storeys, use and year of construction from the cadastre (`BNE_CATASTRO=on`). Not tested in game yet.
+- Spain: checks for testing it in the game: `tools/check_spain.py` before starting it, and an in-game tour of ten places
+  (`beamngEarth_esselftest`: materials, textures, the server's view, frame times, day and night screenshots). A Spanish
+  model that fails is drawn plain instead of taking its tile down; a look that fails while planning keeps the stock one.
+  See docs/SPAIN.md.
+- Spain: every architectural zone has its own town look where no city has a profile (whitewash and iron in Andalusia,
+  glazed galleries in Galicia, bay windows in the Basque Country, brick along the Ebro, wooden balconies in the
+  Canaries...), 50 historic centres draw their old buildings as old town, and a building takes the zone where it stands
+  rather than its tile's centre's. 13 ensanches and 30 tourist-coast towns (Benidorm, Torremolinos, Salou, Playa del
+  Ingles...) have their own periods, and the coast its own look (white render, terraces, glass rails, awnings). The
+  in-game tour has 17 places.
+- Spain: `building:levels=0` no longer draws one-storey blocks of flats or 6 m storeys, and a house with 1 storey in
+  13 m is drawn with 3.
+- Spain: built-up ground is paved (pavers, with some lawn patches) instead of sand or lawn with grass tufts: Passeig de
+  Gracia's 15 m pavements read as sand. Spain only, part of `BNE_ES_HOUSES=on`; elsewhere the ground is unchanged.
+- Spain: untyped buildings, hotels and shops between neighbours, with no height mapped, take their neighbourhood's
+  period and storeys instead of the stock block (Madrid's Callao: 73 stock buildings of 266 down to 29; Seville's old
+  town: 479 of 721 down to 175). Old towns without a city profile have their own storeys.
+
+### Fixed
+- Spain: steep streets no longer end against a false cliff next to a raised junction. The ramp envelope filled a street that
+  really climbs (13 %) up to a 6 % line from the junction: 27 m over the ground on a hillside near Barcelona. It now raises
+  each street only by the junction's excess over that street's own height (`BNE_RAMP_EXCESS`, `es` by default: Spain's
+  cells with the regional look on; `on` everywhere). In game, 800 x 800 m there against IGN's MDT05: RMSE
+  6.3 -> 0.8 m.
+- The credits overlay names the Spanish look's and the cadastre's sources where they were used (`bld:spain-es`,
+  `bld:catastro-es`; needs the native module rebuilt).
+- Spain: the Spanish town roofs failed with 1.11.5's roof skeleton (`_Roof` had no `eave`).
+- Spain: rail ballast and paths no longer cross the ground over their tunnels and under their bridges (Plaça de
+  Catalunya: a dark ballast band over the square from the FGC tunnel under it).
+- Spain: living streets (`living_street`) are one level, with a light gutter and paving instead of asphalt, as in the
+  old towns (Carrer de Ferran, Barcelona).
+- Spain: a low water tank mapped as a building (Turó de la Rovira's, one storey) no longer gets the US lattice tower.
+- Spain: a building part's inner rings are kept: Camp Nou's stands drew one solid disc over the pitch.
+- Spain: lawns and flowerbeds mapped inside a square are kept out of its paving (Plaça de Catalunya). Not seen in game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -1,0 +1,254 @@
+{
+  "bne_es_house_adobe": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/adobe.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/adobe.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_adobe",
+    "name": "bne_es_house_adobe",
+    "persistentId": "f2da532d-0aae-5737-9a4e-0b32681abcbc",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_ashlar": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/ashlar.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/ashlar.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_ashlar",
+    "name": "bne_es_house_ashlar",
+    "persistentId": "cd8018bc-60c3-5a84-b768-a462420dad87",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_azulejo": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/azulejo.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/azulejo.normal.dds",
+        "roughnessFactor": 0.25,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_azulejo",
+    "name": "bne_es_house_azulejo",
+    "persistentId": "321f2b1f-ab34-5b94-95ff-dc871dde1160",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_balaustre": {
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/balaustre.color.dds",
+        "metallicFactor": 0.5,
+        "roughnessFactor": 0.55,
+        "vertColor": true
+      }
+    ],
+    "alphaRef": 90,
+    "alphaTest": true,
+    "castShadows": false,
+    "class": "Material",
+    "doubleSided": true,
+    "mapTo": "bne_es_house_balaustre",
+    "name": "bne_es_house_balaustre",
+    "persistentId": "877106ca-6b49-536f-bc72-028615647a28",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_barrote": {
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/barrote.color.dds",
+        "metallicFactor": 0.5,
+        "roughnessFactor": 0.55,
+        "vertColor": true
+      }
+    ],
+    "alphaRef": 90,
+    "alphaTest": true,
+    "castShadows": false,
+    "class": "Material",
+    "doubleSided": true,
+    "mapTo": "bne_es_house_barrote",
+    "name": "bne_es_house_barrote",
+    "persistentId": "5f09274a-07b0-502c-bf33-82aaa18d691b",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_esgrafiado": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/esgrafiado.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/esgrafiado.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_esgrafiado",
+    "name": "bne_es_house_esgrafiado",
+    "persistentId": "1ee3a09c-350b-5eca-8727-bea43488e495",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_forja": {
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/forja.color.dds",
+        "metallicFactor": 0.5,
+        "roughnessFactor": 0.55,
+        "vertColor": true
+      }
+    ],
+    "alphaRef": 90,
+    "alphaTest": true,
+    "castShadows": false,
+    "class": "Material",
+    "doubleSided": true,
+    "mapTo": "bne_es_house_forja",
+    "name": "bne_es_house_forja",
+    "persistentId": "cdbc2214-1588-5a09-95df-8759081ff7d9",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_lime": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/lime.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/lime.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_lime",
+    "name": "bne_es_house_lime",
+    "persistentId": "0e2d0e3c-a637-5c00-80a3-3950548239e4",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_llibret": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/llibret.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/llibret.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_llibret",
+    "name": "bne_es_house_llibret",
+    "persistentId": "8f9bf822-e9af-531b-9093-31707339a269",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_slatewall": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/slatewall.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/slatewall.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": false,
+    "mapTo": "bne_es_house_slatewall",
+    "name": "bne_es_house_slatewall",
+    "persistentId": "1d1062ca-c611-5aa2-930e-7fad458e3ab0",
+    "translucent": false,
+    "version": 1.5
+  },
+  "bne_es_house_toldo": {
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/toldo.color.dds",
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/es_houses/toldo.normal.dds",
+        "roughnessFactor": 0.9,
+        "vertColor": true
+      }
+    ],
+    "class": "Material",
+    "doubleSided": true,
+    "mapTo": "bne_es_house_toldo",
+    "name": "bne_es_house_toldo",
+    "persistentId": "bdfbdd79-a75b-5aa2-9643-3bb963099654",
+    "translucent": false,
+    "version": 1.5
+  }
+}

@@ -72,6 +72,7 @@ M.MATERIAL_FILES = { '/levels/west_coast_usa/art/road/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/eu_surfaces/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/buildings.materials.json',  -- buildings (server/buildings.py)
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/main.materials.json',
+  '/levels/beamng_earth/art/shapes/beamngEarth/es_houses/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/dirtroad.materials.json',   -- dirt / gravel strips (roads.DIRT_LOOK)
   '/levels/beamng_earth/art/shapes/beamngEarth/roadwear.materials.json',   -- road wear and spots (server roadwear.py)
   '/levels/beamng_earth/art/shapes/beamngEarth/puddles.materials.json',    -- puddles (server roadwear.puddle_chunks, wetlook.lua)
@@ -4097,6 +4098,35 @@ function M.buildingBoxesNear(x, y, r, out)
     for gy = math.floor((y - r) / n), math.floor((y + r) / n) do
       local t = tiles[tileKey(anchorId, gx .. '_' .. gy)]
       if t and not t.ghost then add(t, nil) end
+    end
+  end
+  return out
+end
+
+-- The building meshes' shape files of the tiles within r m of x, y (game coordinates): { path, ... } (the in-game check
+-- of Spain's buildings, esselftest.lua, reads which materials they name).
+function M.buildingShapesNear(x, y, r)
+  local out, seen = {}, {}
+  if not M.enabled or not anchorId then return out end
+  local function add(t)
+    for _, w in ipairs(BLD_WHATS) do
+      local o = t[w] and scenetree.findObjectById(t[w])
+      local s = o and o:getField('shapeName', 0)
+      if s and s ~= '' and not seen[s] then seen[s] = true; out[#out + 1] = s end
+    end
+  end
+  if M.geo then
+    for _, k in ipairs(M.geoKeysNear(x, y, r)) do
+      local t = tiles[geoKey(k)]
+      if t and t.anchorObj == anchorObj and not t.orphan then add(t) end
+    end
+    return out
+  end
+  local n = M.TILE_M
+  for gx = math.floor((x - r) / n), math.floor((x + r) / n) do
+    for gy = math.floor((y - r) / n), math.floor((y + r) / n) do
+      local t = tiles[tileKey(anchorId, gx .. '_' .. gy)]
+      if t and not t.ghost then add(t) end
     end
   end
   return out

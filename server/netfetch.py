@@ -436,6 +436,11 @@ POLICIES.update({f"{lang}.wikipedia.org": HostPolicy(rate=4.0, burst=8.0, max_co
                                                      cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0,
                                                      max_attempts=1, optional=True, gzip=True)
                  for lang in WIKIPEDIA_LANGS})
+# Spain's cadastre (catastro.py, only with BNE_CATASTRO=on): its licence asks not to load the service; a map cell is
+# eight small answers, kept on disk for good. Never ahead of play for a saved area (no offline_ok).
+POLICIES["ovc.catastro.meh.es"] = HostPolicy(rate=2.0, burst=8.0, max_conc=2, daily_budget=4000, daily_hard=8000,
+                                             allow_prefetch=True, shared=True, timeout=30.0, max_attempts=2,
+                                             base_delay=2.0, optional=True, max_bytes=64 << 20)
 # Any other host: the conservative WMS-type row of §5.2 (2/s, 2 at once, no prefetch).
 # Regional orthophoto services (imagery_regional.py): tile caches at a modest shared rate, exports one at a time.
 # Optional: the global imagery stands in while one is down (Lower Saxony's WMS answered a maintenance page for hours,
@@ -576,6 +581,7 @@ ROLES = {
     "data.openstreetmap.us": "road details from OpenStreetMap (lanes, widths, sidewalks); estimated meanwhile",
     "s3-us-west-2.amazonaws.com": "US lidar for bridge deck heights; estimated meanwhile",
     "nvdbapiles.atlas.vegvesen.no": "Norway's measured road, bridge and tunnel heights; estimated meanwhile",
+    "ovc.catastro.meh.es": "Spain's cadastre (storeys, use and year of buildings); predicted meanwhile",
     "data.3dbag.nl": "the Netherlands' measured roof shapes and heights (3DBAG); predicted meanwhile",
     "portal.csdi.gov.hk": "Hong Kong's road lines and LiDAR index for measured road heights; estimated meanwhile",
     "bulkdata.csdi.gov.hk": "Hong Kong's LiDAR for measured road and bridge heights and the terrain; estimated "

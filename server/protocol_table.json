@@ -502,6 +502,7 @@
     "avoid": {"type": "bool", "optional": true, "doc": "the \"GPS: avoid highways\" setting (routing.plan avoid_highways; PR #1263)"}
    }
   },
+  "es_status": {"doc": "the in-game check of Spain's buildings (esselftest.lua; server spaincheck.py)", "fields": {"id": {"type": "int"}, "lat": {"type": "num"}, "lon": {"type": "num"}, "build": {"type": "bool", "optional": true}, "point": {"type": "str", "optional": true}}},
   "where": {
    "fields": {
     "id": {"type": "int"},
@@ -905,6 +906,7 @@
     "oldCode": {"type": "dict", "optional": true}
    }
   },
+  "es_status_result": {"doc": "... its answer: spaincheck.status (switches, data files, place, a sample street built there), or error", "fields": {"id": {"type": "int"}, "status": {"type": "dict", "optional": true}, "error": {"type": "str", "optional": true}}},
   "where_result": {
    "fields": {
     "id": {"type": "int"},

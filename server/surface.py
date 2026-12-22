@@ -110,6 +110,7 @@ LAWN_PATCH_M = 30.0
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
 TREE_CLASS = 10             # WorldCover's tree cover
+ROADS_URBAN_CLASS = 50      # WorldCover's built-up land
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
 # pixels give stair-stepped, ruler-straight class borders, which the grass makes visible. Every
@@ -171,6 +172,25 @@ def classify(classes, u, square, lat=None, lon=None):
         bush = (out == FOREST) & nz
         if bush.any():
             out = np.where(bush, np.uint8(BUSH), out)
+    return spain_paving(out, classes, lat, lon)
+
+
+def spain_paving(out, classes, lat, lon):
+    """Spain's built-up land (spainhouses.in_spain, BNE_ES_HOUSES on) paved, a few lawns left
+    (spainhouses.URBAN_LAWN_SHARE): its lawn and dirt samples, not the rock, sand or snow classify gave them. Elsewhere,
+    or off, out as it is."""
+    import spainhouses
+    if not spainhouses.ON or lat is None or lon is None:
+        return out
+    urban = (classes == ROADS_URBAN_CLASS) & np.isin(out, (DIRT, LAWN))
+    if not urban.any():
+        return out
+    es = np.zeros(urban.shape, bool)
+    es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+    if not es.any():
+        return out
+    out = np.array(out, np.uint8, copy=True)
+    out[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(PAVERS))
     return out
 
 
@@ -1207,6 +1227,7 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
     h, w = idx.shape
     to_px = grid_affine(lat, lon)
     items = []                          # (area px, outer ring lon/lat, holes, look)
+    lawns = plazas.spain_lawns(feats_list)      # (Spain: the lawns in a square, its holes: plazas.lawn_holes)
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
@@ -1229,7 +1250,7 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
                 if look == plazas.US_AMBIGUOUS or sv in ("paving_stones", ""):    # (its own tags first: tag_look)
                     look = plazas.tag_look(streetfront.tags_of(feats, i)) or look
                 area = 0.5 * abs(float(dnp.dot(c, np.roll(r, 1)) - dnp.dot(r, np.roll(c, 1))))
-                items.append((area, ring, part[1:], look))
+                items.append((area, ring, list(part[1:]), look, plazas.lawn_holes(ring, lawns)))
     if not items:
         return idx
     amb = [k for k, it in enumerate(items) if it[3] == plazas.US_AMBIGUOUS]
@@ -1237,17 +1258,17 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
         looks = us_looks([items[k][1] for k in amb]) if us_looks is not None else None
         for j, k in enumerate(amb):
             look = looks[j] if looks is not None and j < len(looks) else plazas.us_looks([None], None)[0]
-            items[k] = items[k][:3] + (look,)
+            items[k] = items[k][:3] + (look,) + items[k][4:]
     im = Image.new("L", (w, h), 255)    # (255: not a square)
     draw = ImageDraw.Draw(im)
-    for _, ring, holes, look in sorted(items, key=lambda it: -it[0]):     # (the larger first: a smaller one over it)
+    for _, ring, holes, look, green in sorted(items, key=lambda it: -it[0]):  # (the larger first: a smaller one over it)
         c, r = to_px(ring[:, 0], ring[:, 1])
         draw.polygon(list(zip(c.tolist(), r.tolist())), fill=int(PLAZA_LAYER.get(look[0], ASPHALT)))
-        for hole in holes:
-            hole = np.asarray(hole, np.float64)
+        for hole, fill in [(x, 255) for x in holes] + [(x, int(LAWN)) for x in green]:
+            hole = np.asarray(hole, np.float64)        # (Spain: a lawn in the square is lawn, plazas.lawn_holes)
             if len(hole) >= 3:
                 hc, hr = to_px(hole[:, 0], hole[:, 1])
-                draw.polygon(list(zip(hc.tolist(), hr.tolist())), fill=255)
+                draw.polygon(list(zip(hc.tolist(), hr.tolist())), fill=fill)
     lay = np.asarray(im)
     if (lay == 255).all():
         return idx

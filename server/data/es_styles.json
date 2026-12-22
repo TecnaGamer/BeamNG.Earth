@@ -1,0 +1,782 @@
+{
+ "version": 1,
+ "note": "Presets visuales por zona, no estadisticas de vivienda. Colores sRGB. families: pesos de sorteo; front: cuota de cada elemento de fachada; urban: cuotas para el resto de edificios (buildings.Style).",
+ "rules": [
+  {
+   "region": "pitiusas",
+   "prov": ["07"],
+   "max_lat": 39.2
+  },
+  {
+   "region": "mallorca_menorca",
+   "prov": ["07"]
+  },
+  {
+   "region": "lanzarote_fuerteventura",
+   "prov": ["35"],
+   "min_lon": -14.6
+  },
+  {
+   "region": "canarias",
+   "prov": ["35", "38"]
+  },
+  {
+   "region": "ceuta_melilla",
+   "prov": ["51", "52"]
+  },
+  {
+   "region": "alpujarra",
+   "prov": ["18", "04"],
+   "min_alt": 850,
+   "min_lat": 36.85,
+   "max_lat": 37.06,
+   "min_lon": -3.55,
+   "max_lon": -2.75
+  },
+  {
+   "region": "pirineo",
+   "prov": ["22", "25", "17", "31", "08"],
+   "min_alt": 850,
+   "min_lat": 42.15
+  },
+  {
+   "region": "vasco",
+   "prov": ["48", "20", "01"]
+  },
+  {
+   "region": "vasco",
+   "prov": ["31"],
+   "min_lat": 42.93
+  },
+  {
+   "region": "galicia_costa",
+   "prov": ["15", "36"]
+  },
+  {
+   "region": "galicia_costa",
+   "prov": ["27"],
+   "min_lat": 43.45
+  },
+  {
+   "region": "galicia_interior",
+   "prov": ["27", "32"]
+  },
+  {
+   "region": "cantabrico",
+   "prov": ["33", "39"]
+  },
+  {
+   "region": "cantabrico",
+   "prov": ["09"],
+   "min_lat": 43.0
+  },
+  {
+   "region": "montana_leonesa",
+   "prov": ["24"],
+   "min_alt": 950
+  },
+  {
+   "region": "montana_leonesa",
+   "prov": ["24"],
+   "max_lon": -6.35
+  },
+  {
+   "region": "montana_leonesa",
+   "prov": ["49"],
+   "max_lon": -6.45
+  },
+  {
+   "region": "montana_leonesa",
+   "prov": ["34"],
+   "min_lat": 42.72
+  },
+  {
+   "region": "tierra_de_campos",
+   "prov": ["24", "34", "47", "49"]
+  },
+  {
+   "region": "arquitectura_negra",
+   "prov": ["19", "40"],
+   "min_alt": 1000,
+   "min_lat": 41.0,
+   "max_lat": 41.32,
+   "min_lon": -3.5,
+   "max_lon": -3.02
+  },
+  {
+   "region": "entramado_vera",
+   "prov": ["10"],
+   "min_lat": 39.98,
+   "min_alt": 420
+  },
+  {
+   "region": "entramado_vera",
+   "prov": ["37"],
+   "max_lat": 40.62
+  },
+  {
+   "region": "sierra_central",
+   "prov": ["28", "05", "40", "45"],
+   "min_alt": 950
+  },
+  {
+   "region": "castilla_piedra",
+   "prov": ["09", "42", "40", "05", "37"]
+  },
+  {
+   "region": "maestrazgo",
+   "prov": ["44"],
+   "min_alt": 850
+  },
+  {
+   "region": "maestrazgo",
+   "prov": ["12"],
+   "min_alt": 650
+  },
+  {
+   "region": "ebro",
+   "prov": ["26", "31", "50", "22", "44"]
+  },
+  {
+   "region": "ebro",
+   "prov": ["25"],
+   "max_lat": 41.8
+  },
+  {
+   "region": "cataluna",
+   "prov": ["08", "17", "25", "43"]
+  },
+  {
+   "region": "levante",
+   "prov": ["46", "12", "03"]
+  },
+  {
+   "region": "sureste",
+   "prov": ["30", "04"]
+  },
+  {
+   "region": "madrid_sagra",
+   "prov": ["28", "19"]
+  },
+  {
+   "region": "madrid_sagra",
+   "prov": ["45"],
+   "min_lat": 39.98
+  },
+  {
+   "region": "mancha",
+   "prov": ["13", "02", "16", "45"]
+  },
+  {
+   "region": "extremadura",
+   "prov": ["06", "10"]
+  },
+  {
+   "region": "andalucia",
+   "prov": ["11", "14", "18", "21", "23", "29", "41"]
+  }
+ ],
+ "regions": {
+  "galicia_costa": {
+   "label": "Galicia litoral: granito, galería blanca y teja curva",
+   "families": {"granite": 45, "render": 55},
+   "modern": "render",
+   "walls": ["#f6f4ec", "#efe3c8", "#d9d7d0", "#f6f4ec", "#a9c0d4"],
+   "stone": ["#b7b4aa", "#a9a69c", "#c2bdb0"],
+   "plinth": {
+    "rgb": ["#a9a69c"],
+    "share": 0.85,
+    "h": 0.9,
+    "mat": "ashlar"
+   },
+   "carpentry": ["#f2f2ee", "#2f5d46", "#f2f2ee", "#5b3a26"],
+   "shutters": {"roller": 0.45, "wood": 0.1},
+   "front": {"gallery": 0.35, "iron": 0.25},
+   "roofs": {"canal": 88, "slate": 12},
+   "pitch": 26,
+   "flat": 0.03,
+   "one_floor": 0.25,
+   "grille": 0.05,
+   "chimney": 0.8,
+   "urban": {"brick": 0.08, "flat": 0.2, "hipped": 0.4, "attached": 0.85, "stone": 0.35},
+   "tower": "campanile"
+  },
+  "galicia_interior": {
+   "label": "Galicia interior: granito o esquisto y pizarra",
+   "families": {"granite": 50, "slatewall": 25, "render": 25},
+   "modern": "render",
+   "walls": ["#f6f4ec", "#efe3c8", "#d9d7d0"],
+   "stone": ["#9f9c93", "#8f8c84", "#b0aca0"],
+   "plinth": {
+    "rgb": ["#99968d"],
+    "share": 0.7,
+    "h": 0.8,
+    "mat": "ashlar"
+   },
+   "carpentry": ["#5b3a26", "#2f5d46", "#f2f2ee"],
+   "shutters": {"roller": 0.35, "wood": 0.15},
+   "front": {"gallery": 0.12, "wood": 0.25},
+   "roofs": {"slate": 78, "canal": 22},
+   "pitch": 32,
+   "flat": 0.02,
+   "one_floor": 0.25,
+   "grille": 0.03,
+   "chimney": 0.85,
+   "urban": {"brick": 0.08, "flat": 0.2, "hipped": 0.4, "attached": 0.85, "stone": 0.45},
+   "tower": "espadana"
+  },
+  "cantabrico": {
+   "label": "Asturias y Cantabria: casa con solana, revoco de color y teja",
+   "families": {"stone": 45, "render": 55},
+   "modern": "render",
+   "walls": ["#f6f4ec", "#d9b173", "#efe3c8", "#a9c0d4", "#cf9272", "#f6f4ec"],
+   "stone": ["#b9ac92", "#a89d88", "#c4b79b"],
+   "plinth": {
+    "rgb": ["#a79c86"],
+    "share": 0.6,
+    "h": 0.8,
+    "mat": "stone"
+   },
+   "carpentry": ["#5b3a26", "#7a2e24", "#2c5a45", "#2f4f74"],
+   "shutters": {"roller": 0.3, "wood": 0.35},
+   "front": {"solana": 0.5, "gallery": 0.1},
+   "roofs": {"canal": 92, "slate": 8},
+   "pitch": 25,
+   "flat": 0.02,
+   "one_floor": 0.12,
+   "grille": 0.03,
+   "chimney": 0.85,
+   "urban": {"brick": 0.15, "flat": 0.2, "hipped": 0.4, "attached": 0.85, "stone": 0.35},
+   "tower": "campanile"
+  },
+  "vasco": {
+   "label": "Caserío vasco: cal, entramado y carpintería roja o verde",
+   "families": {"frame": 38, "render": 42, "stone": 20},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#f6f4ec"],
+   "stone": ["#b8ab90", "#a79b84"],
+   "plinth": {
+    "rgb": ["#a99d86"],
+    "share": 0.85,
+    "h": 1.0,
+    "mat": "stone"
+   },
+   "carpentry": ["#7a231d", "#1f4a36", "#7a231d", "#5b3a26"],
+   "shutters": {"roller": 0.2, "wood": 0.6},
+   "front": {"wood": 0.35},
+   "roofs": {"canal": 100},
+   "pitch": 21,
+   "flat": 0.02,
+   "one_floor": 0.06,
+   "grille": 0,
+   "chimney": 0.8,
+   "wide": true,
+   "urban": {"brick": 0.45, "flat": 0.4, "hipped": 0.5, "attached": 0.8, "stone": 0.25},
+   "tower": "campanile"
+  },
+  "pirineo": {
+   "label": "Pirineo: mampostería, losa o pizarra y mucha pendiente",
+   "families": {"stone": 82, "render": 18},
+   "modern": "stone",
+   "walls": ["#e2d3b4", "#efe3c8"],
+   "stone": ["#a59c8a", "#938b7c", "#b5aa94"],
+   "plinth": null,
+   "carpentry": ["#5b3a26", "#43301f", "#6b4a30"],
+   "shutters": {"roller": 0.05, "wood": 0.75},
+   "front": {"wood": 0.35},
+   "roofs": {"slate": 88, "canal": 12},
+   "pitch": 40,
+   "flat": 0,
+   "one_floor": 0.08,
+   "grille": 0.02,
+   "chimney": 0.95,
+   "chimney_round": 0.35,
+   "urban": {"brick": 0.02, "flat": 0.05, "hipped": 0.2, "attached": 0.95, "stone": 0.85},
+   "tower": "spire"
+  },
+  "ebro": {
+   "label": "Valle del Ebro y La Rioja: ladrillo, adobe y alero corto",
+   "families": {"brick": 34, "render": 36, "stone": 18, "adobe": 12},
+   "modern": "brick",
+   "walls": ["#efe3c8", "#e2d3b4", "#d9b173", "#f6f4ec"],
+   "stone": ["#cdb98f", "#bfa97f"],
+   "brick": ["#c48a62", "#b87d57", "#cb9670"],
+   "plinth": {
+    "rgb": ["#b9b2a2", "#8d8a84"],
+    "share": 0.55,
+    "h": 0.9
+   },
+   "carpentry": ["#5b3a26", "#2f5d46", "#6b4a30"],
+   "shutters": {"roller": 0.6, "wood": 0.1},
+   "front": {"iron": 0.5},
+   "roofs": {"canal": 100},
+   "pitch": 20,
+   "flat": 0.08,
+   "one_floor": 0.18,
+   "grille": 0.3,
+   "chimney": 0.6,
+   "urban": {"brick": 0.62, "flat": 0.45, "hipped": 0.3, "attached": 0.75, "stone": 0.12},
+   "tower": "campanile"
+  },
+  "maestrazgo": {
+   "label": "Teruel y Maestrazgo: mampostería, balcón y alero de madera",
+   "families": {"stone": 62, "render": 38},
+   "modern": "render",
+   "walls": ["#efe3c8", "#d8a27e", "#e2d3b4"],
+   "stone": ["#c3b190", "#b5a27f"],
+   "plinth": null,
+   "carpentry": ["#5b3a26", "#6b4a30"],
+   "shutters": {"roller": 0.1, "wood": 0.35},
+   "front": {"wood": 0.25, "iron": 0.35},
+   "roofs": {"canal": 100},
+   "pitch": 22,
+   "flat": 0,
+   "one_floor": 0.06,
+   "grille": 0.2,
+   "chimney": 0.8,
+   "urban": {"brick": 0.1, "flat": 0.15, "hipped": 0.2, "attached": 0.95, "stone": 0.65},
+   "tower": "campanile"
+  },
+  "tierra_de_campos": {
+   "label": "Tierra de Campos: adobe, tapial y ladrillo",
+   "families": {"adobe": 45, "brick": 32, "render": 23},
+   "modern": "brick",
+   "walls": ["#e2d3b4", "#efe3c8", "#d9b173"],
+   "stone": ["#cbb88d"],
+   "brick": ["#b9794f", "#c18a5f"],
+   "plinth": {
+    "rgb": ["#8f8a80", "#b06f4c"],
+    "share": 0.6,
+    "h": 0.9
+   },
+   "carpentry": ["#5b3a26", "#2f5d46", "#6b4a30"],
+   "shutters": {"roller": 0.45, "wood": 0.15},
+   "front": {"iron": 0.25},
+   "roofs": {"canal": 100},
+   "pitch": 19,
+   "flat": 0.03,
+   "one_floor": 0.5,
+   "grille": 0.4,
+   "chimney": 0.75,
+   "urban": {"brick": 0.62, "flat": 0.4, "hipped": 0.25, "attached": 0.85, "stone": 0.12},
+   "tower": "espadana"
+  },
+  "montana_leonesa": {
+   "label": "Montaña de León, Bierzo y Maragatería: piedra y pizarra",
+   "families": {"stone": 62, "slatewall": 20, "render": 18},
+   "modern": "render",
+   "walls": ["#efe3c8", "#f6f4ec"],
+   "stone": ["#b59a74", "#a68c69", "#9c9383"],
+   "plinth": null,
+   "carpentry": ["#2f5d46", "#5b3a26", "#2f4f74"],
+   "shutters": {"roller": 0.15, "wood": 0.35},
+   "front": {"wood": 0.45},
+   "roofs": {"slate": 62, "canal": 38},
+   "pitch": 33,
+   "flat": 0,
+   "one_floor": 0.15,
+   "grille": 0.15,
+   "chimney": 0.9,
+   "urban": {"brick": 0.2, "flat": 0.15, "hipped": 0.25, "attached": 0.9, "stone": 0.6},
+   "tower": "espadana"
+  },
+  "castilla_piedra": {
+   "label": "Castilla de piedra: sillería dorada, mampostería y entramado",
+   "families": {"ashlar": 18, "stone": 40, "render": 24, "adobe": 8, "frame": 10},
+   "modern": "render",
+   "walls": ["#e2d3b4", "#d9b173", "#efe3c8"],
+   "stone": ["#d8bd87", "#cdb07b", "#c9b28b"],
+   "plinth": {
+    "rgb": ["#a8a397"],
+    "share": 0.45,
+    "h": 0.9,
+    "mat": "ashlar"
+   },
+   "carpentry": ["#5b3a26", "#43301f", "#2f5d46"],
+   "shutters": {"roller": 0.4, "wood": 0.15},
+   "front": {"iron": 0.45},
+   "roofs": {"canal": 100},
+   "pitch": 22,
+   "flat": 0.03,
+   "one_floor": 0.25,
+   "grille": 0.45,
+   "chimney": 0.8,
+   "urban": {"brick": 0.35, "flat": 0.35, "hipped": 0.25, "attached": 0.9, "stone": 0.4},
+   "tower": "espadana"
+  },
+  "sierra_central": {
+   "label": "Sistema Central: granito y teja curva",
+   "families": {"granite": 62, "render": 24, "frame": 14},
+   "modern": "render",
+   "walls": ["#e2d3b4", "#efe3c8", "#f6f4ec"],
+   "stone": ["#aba69a", "#9c978b", "#b9b3a4"],
+   "plinth": {
+    "rgb": ["#a09b8f"],
+    "share": 0.7,
+    "h": 0.9,
+    "mat": "ashlar"
+   },
+   "carpentry": ["#5b3a26", "#43301f", "#2f5d46"],
+   "shutters": {"roller": 0.3, "wood": 0.3},
+   "front": {"wood": 0.2, "iron": 0.2},
+   "roofs": {"canal": 100},
+   "pitch": 24,
+   "flat": 0.01,
+   "one_floor": 0.3,
+   "grille": 0.4,
+   "chimney": 0.9,
+   "urban": {"brick": 0.2, "flat": 0.15, "hipped": 0.3, "attached": 0.9, "stone": 0.5},
+   "tower": "espadana"
+  },
+  "arquitectura_negra": {
+   "label": "Arquitectura negra de Guadalajara y Segovia: laja y tejado de pizarra",
+   "families": {"slatewall": 85, "stone": 15},
+   "modern": "slatewall",
+   "walls": ["#e2d3b4"],
+   "stone": ["#7d776d", "#8a8071"],
+   "plinth": null,
+   "carpentry": ["#43301f", "#5b3a26"],
+   "shutters": {"roller": 0, "wood": 0.3},
+   "front": {"wood": 0.08},
+   "roofs": {"slate": 92, "canal": 8},
+   "pitch": 27,
+   "flat": 0,
+   "one_floor": 0.35,
+   "grille": 0.15,
+   "chimney": 0.95,
+   "urban": {"brick": 0, "flat": 0, "hipped": 0.2, "attached": 0.95, "stone": 0.9},
+   "tower": "espadana"
+  },
+  "madrid_sagra": {
+   "label": "Madrid, Alcarria y La Sagra: ladrillo visto, revoco y persiana",
+   "families": {"brick": 45, "render": 55},
+   "modern": "brick",
+   "walls": ["#f6f4ec", "#efe3c8", "#e2d3b4", "#d9b173"],
+   "stone": ["#cbb88d"],
+   "brick": ["#c47a55", "#b97150", "#cf8b66", "#d6ac7e"],
+   "plinth": {
+    "rgb": ["#a8a397", "#8d8a84"],
+    "share": 0.6,
+    "h": 0.8
+   },
+   "carpentry": ["#5b3a26", "#f2f2ee", "#2f5d46", "#3b3f42"],
+   "shutters": {"roller": 0.85, "wood": 0.02},
+   "front": {"iron": 0.2},
+   "roofs": {"canal": 70, "tile": 30},
+   "pitch": 22,
+   "flat": 0.08,
+   "one_floor": 0.22,
+   "grille": 0.65,
+   "chimney": 0.55,
+   "urban": {"brick": 0.72, "flat": 0.75, "hipped": 0.4, "attached": 0.35, "stone": 0.04},
+   "tower": "campanile"
+  },
+  "mancha": {
+   "label": "La Mancha: cal y zócalo añil",
+   "families": {"lime": 80, "render": 16, "stone": 4},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#fbfaf5", "#f6f4ec"],
+   "stone": ["#cbb894"],
+   "plinth": {
+    "rgb": ["#3d62a8", "#3d62a8", "#c79a4b", "#8d9196"],
+    "share": 0.78,
+    "h": 1.05
+   },
+   "carpentry": ["#5b3a26", "#2c4f86", "#2f5d46"],
+   "shutters": {"roller": 0.45, "wood": 0.03},
+   "front": {"iron": 0.2},
+   "roofs": {"canal": 100},
+   "pitch": 20,
+   "flat": 0.04,
+   "one_floor": 0.5,
+   "grille": 0.85,
+   "chimney": 0.75,
+   "urban": {"brick": 0.35, "flat": 0.4, "hipped": 0.25, "attached": 0.85, "stone": 0.04},
+   "tower": "campanile"
+  },
+  "cataluna": {
+   "label": "Cataluña: masía de piedra, estuco y arcos",
+   "families": {"stone": 34, "render": 66},
+   "modern": "render",
+   "walls": ["#d9b173", "#efe3c8", "#e2d3b4", "#e3b9a4", "#f6f4ec", "#cf9272"],
+   "stone": ["#c9b48c", "#b9a37d", "#d2c09a"],
+   "brick": ["#b8704c", "#a9623f"],
+   "plinth": {
+    "rgb": ["#b9b2a2", "#a8977a"],
+    "share": 0.35,
+    "h": 0.8
+   },
+   "carpentry": ["#2f5d46", "#5b3a26", "#6b4a30"],
+   "shutters": {"roller": 0.35, "wood": 0.3},
+   "front": {"iron": 0.35},
+   "roofs": {"canal": 94, "tile": 6},
+   "pitch": 17,
+   "flat": 0.16,
+   "one_floor": 0.15,
+   "grille": 0.15,
+   "chimney": 0.7,
+   "arch": 0.45,
+   "wide": true,
+   "urban": {"brick": 0.3, "flat": 0.8, "hipped": 0.2, "attached": 0.3, "stone": 0.1},
+   "tower": "campanile"
+  },
+  "levante": {
+   "label": "Comunitat Valenciana: color, zócalo de azulejo y azotea",
+   "families": {"render": 82, "lime": 12, "stone": 6},
+   "modern": "render",
+   "walls": ["#d9b173", "#efe3c8", "#a9c0d4", "#ecd08a", "#f6f4ec", "#e3b9a4", "#c3d1ae", "#cf9272"],
+   "stone": ["#d3be96"],
+   "brick": ["#c08058", "#b5724d"],
+   "plinth": {
+    "rgb": ["#e8e4d6", "#d7c9a2", "#c9d6d8"],
+    "share": 0.5,
+    "h": 1.15,
+    "mat": "azulejo"
+   },
+   "carpentry": ["#5b3a26", "#2f5d46", "#6b4a30"],
+   "shutters": {"roller": 0.75, "wood": 0.05},
+   "front": {"iron": 0.55},
+   "roofs": {"canal": 100},
+   "pitch": 19,
+   "flat": 0.34,
+   "one_floor": 0.25,
+   "grille": 0.5,
+   "chimney": 0.3,
+   "urban": {"brick": 0.38, "flat": 0.85, "hipped": 0.2, "attached": 0.35, "stone": 0.04},
+   "tower": "campanile"
+  },
+  "sureste": {
+   "label": "Sureste (Murcia y Almería): cubos encalados con azotea",
+   "families": {"lime": 48, "render": 52},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#d9b173", "#efe3c8", "#f6f4ec", "#cf9272"],
+   "stone": ["#d3be96"],
+   "brick": ["#bd7a53"],
+   "plinth": {
+    "rgb": ["#b98a52", "#9a958a"],
+    "share": 0.45,
+    "h": 0.9
+   },
+   "carpentry": ["#5b3a26", "#2f5d46", "#2f6aa0"],
+   "shutters": {"roller": 0.7, "wood": 0.03},
+   "front": {"iron": 0.25},
+   "roofs": {"canal": 100},
+   "pitch": 17,
+   "flat": 0.66,
+   "one_floor": 0.5,
+   "grille": 0.7,
+   "chimney": 0.4,
+   "urban": {"brick": 0.28, "flat": 0.9, "hipped": 0.3, "attached": 0.2, "stone": 0.03},
+   "tower": "campanile"
+  },
+  "alpujarra": {
+   "label": "Alpujarra: terrao de launa y chimenea troncocónica",
+   "families": {"lime": 88, "stone": 12},
+   "modern": "lime",
+   "walls": ["#fbfaf5"],
+   "stone": ["#8f8676", "#9d927f"],
+   "plinth": null,
+   "carpentry": ["#5b3a26", "#43301f"],
+   "shutters": {"roller": 0.1, "wood": 0.1},
+   "front": {"wood": 0.15},
+   "roofs": {"canal": 100},
+   "pitch": 18,
+   "flat": 0.92,
+   "terrace": "#9aa0a0",
+   "one_floor": 0.3,
+   "grille": 0.4,
+   "chimney": 0.95,
+   "chimney_round": 1.0,
+   "parapet": 0.28,
+   "urban": {"brick": 0, "flat": 0.95, "hipped": 0.2, "attached": 0.05, "stone": 0.05},
+   "tower": "campanile"
+  },
+  "andalucia": {
+   "label": "Andalucía: cal, albero, rejas y teja árabe",
+   "families": {"lime": 88, "render": 12},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#fbfaf5", "#f6f4ec"],
+   "stone": ["#d8c192"],
+   "brick": ["#b9704a"],
+   "plinth": {
+    "rgb": ["#d7a144", "#d7a144", "#8d9196", "#7b2f26", "#3d62a8"],
+    "share": 0.6,
+    "h": 1.0
+   },
+   "carpentry": ["#5b3a26", "#2f5d46", "#43301f"],
+   "surround": {"rgb": "#d7a144", "share": 0.28},
+   "shutters": {"roller": 0.55, "wood": 0.02},
+   "front": {"iron": 0.4},
+   "roofs": {"canal": 100},
+   "pitch": 20,
+   "flat": 0.27,
+   "one_floor": 0.3,
+   "grille": 0.9,
+   "chimney": 0.35,
+   "urban": {"brick": 0.14, "flat": 0.7, "hipped": 0.25, "attached": 0.5, "stone": 0.02},
+   "tower": "espadana"
+  },
+  "extremadura": {
+   "label": "Extremadura: cal, zócalo y dehesa",
+   "families": {"lime": 62, "render": 20, "stone": 18},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#f6f4ec", "#efe3c8"],
+   "stone": ["#b5a37f", "#a59a86"],
+   "plinth": {
+    "rgb": ["#d7a144", "#8d9196", "#b9b2a2"],
+    "share": 0.62,
+    "h": 1.0
+   },
+   "carpentry": ["#5b3a26", "#43301f", "#2f5d46"],
+   "shutters": {"roller": 0.45, "wood": 0.05},
+   "front": {"iron": 0.3},
+   "roofs": {"canal": 100},
+   "pitch": 20,
+   "flat": 0.08,
+   "one_floor": 0.42,
+   "grille": 0.8,
+   "chimney": 0.95,
+   "urban": {"brick": 0.15, "flat": 0.45, "hipped": 0.25, "attached": 0.85, "stone": 0.12},
+   "tower": "espadana"
+  },
+  "entramado_vera": {
+   "label": "La Vera, Jerte, Hurdes y Sierra de Francia: entramado de castaño",
+   "families": {"frame": 58, "stone": 28, "lime": 14},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#e2d3b4", "#f6f4ec"],
+   "stone": ["#a39a89", "#928a7b"],
+   "plinth": {
+    "rgb": ["#968e80"],
+    "share": 0.7,
+    "h": 1.0,
+    "mat": "stone"
+   },
+   "carpentry": ["#43301f", "#5b3a26"],
+   "shutters": {"roller": 0.1, "wood": 0.2},
+   "front": {"solana": 0.4},
+   "roofs": {"canal": 100},
+   "pitch": 23,
+   "flat": 0,
+   "one_floor": 0.06,
+   "grille": 0.2,
+   "chimney": 0.8,
+   "urban": {"brick": 0.05, "flat": 0.1, "hipped": 0.2, "attached": 0.95, "stone": 0.4},
+   "tower": "campanile"
+  },
+  "mallorca_menorca": {
+   "label": "Mallorca y Menorca: marés y persiana mallorquina verde",
+   "families": {"ashlar": 42, "stone": 18, "render": 40},
+   "modern": "render",
+   "walls": ["#efe3c8", "#f6f4ec", "#e2d3b4", "#fbfaf5"],
+   "stone": ["#e0c592", "#d5b67f", "#e3cfa3"],
+   "plinth": null,
+   "carpentry": ["#2f6a48", "#2f6a48", "#2f5d46", "#5b3a26"],
+   "shutters": {"roller": 0.08, "wood": 0.88},
+   "front": {"iron": 0.12},
+   "roofs": {"canal": 100},
+   "pitch": 18,
+   "flat": 0.2,
+   "one_floor": 0.25,
+   "grille": 0.08,
+   "chimney": 0.6,
+   "arch": 0.3,
+   "urban": {"brick": 0.02, "flat": 0.6, "hipped": 0.2, "attached": 0.6, "stone": 0.3},
+   "tower": "campanile"
+  },
+  "pitiusas": {
+   "label": "Ibiza y Formentera: volúmenes cúbicos de cal",
+   "families": {"lime": 94, "stone": 6},
+   "modern": "lime",
+   "walls": ["#fbfaf5", "#fbfaf5", "#f6f4ec"],
+   "stone": ["#d9c7a2"],
+   "plinth": null,
+   "carpentry": ["#5b3a26", "#2f6aa0", "#2f6a48"],
+   "shutters": {"roller": 0.1, "wood": 0.2},
+   "front": {},
+   "roofs": {"canal": 100},
+   "pitch": 16,
+   "flat": 0.94,
+   "terrace": "#e7e2d6",
+   "one_floor": 0.55,
+   "grille": 0.1,
+   "chimney": 0.5,
+   "urban": {"brick": 0, "flat": 0.97, "hipped": 0.2, "attached": 0.03, "stone": 0.03},
+   "tower": "espadana"
+  },
+  "lanzarote_fuerteventura": {
+   "label": "Lanzarote y Fuerteventura: cal y carpintería verde",
+   "families": {"lime": 94, "stone": 6},
+   "modern": "lime",
+   "walls": ["#fbfaf5", "#fbfaf5", "#f6f4ec"],
+   "stone": ["#6d625a"],
+   "plinth": {
+    "rgb": ["#5f5853"],
+    "share": 0.12,
+    "h": 0.7,
+    "mat": "stone"
+   },
+   "carpentry": ["#2f6a48", "#2f6a48", "#2f6aa0", "#5b3a26"],
+   "shutters": {"roller": 0.1, "wood": 0.25},
+   "front": {"canary": 0.08},
+   "roofs": {"canal": 100},
+   "pitch": 17,
+   "flat": 0.93,
+   "terrace": "#e7e2d6",
+   "one_floor": 0.65,
+   "grille": 0.05,
+   "chimney": 0.45,
+   "chimney_round": 0.5,
+   "urban": {"brick": 0, "flat": 0.97, "hipped": 0.3, "attached": 0.03, "stone": 0.02},
+   "tower": "espadana"
+  },
+  "canarias": {
+   "label": "Canarias occidentales y Gran Canaria: color y balcón de tea",
+   "families": {"render": 74, "lime": 20, "stone": 6},
+   "modern": "render",
+   "walls": ["#ecd08a", "#cf9272", "#f6f4ec", "#e3b9a4", "#a9c0d4", "#d9b173", "#fbfaf5", "#c3d1ae"],
+   "stone": ["#6d625a", "#7a6d62"],
+   "plinth": {
+    "rgb": ["#5f5853", "#8d8a84"],
+    "share": 0.4,
+    "h": 0.9,
+    "mat": "stone"
+   },
+   "carpentry": ["#5b3a26", "#2f6a48", "#43301f"],
+   "shutters": {"roller": 0.35, "wood": 0.2},
+   "front": {"canary": 0.38},
+   "roofs": {"canal": 100},
+   "pitch": 22,
+   "flat": 0.55,
+   "one_floor": 0.35,
+   "grille": 0.15,
+   "chimney": 0.3,
+   "hipped": 0.75,
+   "urban": {"brick": 0.02, "flat": 0.92, "hipped": 0.7, "attached": 0.1, "stone": 0.04},
+   "tower": "campanile"
+  },
+  "ceuta_melilla": {
+   "label": "Ceuta y Melilla: revoco claro y azotea",
+   "families": {"render": 60, "lime": 40},
+   "modern": "render",
+   "walls": ["#fbfaf5", "#efe3c8", "#d9b173", "#f6f4ec"],
+   "stone": ["#d3be96"],
+   "brick": ["#bd7a53"],
+   "plinth": {
+    "rgb": ["#9a958a"],
+    "share": 0.35,
+    "h": 0.9
+   },
+   "carpentry": ["#5b3a26", "#2f6aa0"],
+   "shutters": {"roller": 0.7, "wood": 0.03},
+   "front": {"iron": 0.3},
+   "roofs": {"canal": 100},
+   "pitch": 18,
+   "flat": 0.75,
+   "one_floor": 0.35,
+   "grille": 0.6,
+   "chimney": 0.2,
+   "urban": {"brick": 0.15, "flat": 0.92, "hipped": 0.2, "attached": 0.15, "stone": 0.02},
+   "tower": "campanile"
+  }
+ }
+}

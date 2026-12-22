@@ -95,3 +95,27 @@ class DippedSlipRoadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SteepStreetExcessTest(unittest.TestCase):
+    """BNE_RAMP_EXCESS, a hillside street near Barcelona: one that really climbs 13 % up to a junction
+    raised 5 m. Filled up to a line at RAMP_GRADE from the junction, the foot of the hill stood 26 m over the ground; by
+    the junction's excess only, it rises 5 m at the junction and is back on its own profile within 5 / RAMP_GRADE."""
+
+    def run_envelope(self, excess):
+        xs = np.arange(0.0, 300.0 + 1e-9, 10.0)
+        steep = 0.13 * xs
+        street = plan(np.c_[xs, np.zeros(len(xs))], steep)
+        raised = plan([(300.0, 0.0), (300.0, 30.0), (300.0, 60.0)], [steep[-1] + 5.0] * 3)
+        plans = [("street", street), ("raised", raised)]
+        floor = [steep.copy(), np.full(3, steep[-1])]
+        grading.ramp_envelope(plans, [STREET, STREET], [1], (), floor, excess=excess)
+        return xs, steep, np.asarray(plans[0][1].z, np.float64)
+
+    def test_by_the_excess_the_street_keeps_its_climb(self):
+        xs, steep, z = self.run_envelope(True)
+        np.testing.assert_allclose(z, steep + np.maximum(0.0, 5.0 - grading.RAMP_GRADE * (300.0 - xs)), atol=1e-6)
+
+    def test_as_before_the_foot_stood_up(self):
+        _xs, steep, z = self.run_envelope(False)
+        self.assertGreater(z[0] - steep[0], 20.0)

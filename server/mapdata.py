@@ -657,6 +657,8 @@ class MapData:
         self.lod2_roofs = lod2roofs.Source(cache_dir, self.fetcher) if lod2roofs.ON else None
         import bdtopo                   # (France's measured buildings: IGN BD TOPO, joined in cell(), BNE_BDTOPO)
         self.bdtopo = bdtopo.Source(cache_dir, self.fetcher) if bdtopo.ON else None
+        import catastro                 # (Spain's: the cadastre's storeys, use and year, BNE_CATASTRO, off by default)
+        self.catastro = catastro.Source(cache_dir, self.fetcher) if catastro.ON else None
         import railtags                 # (OSM's railway tags joined to the roads layer's rail segments)
         self.rail_tags = railtags.RailTags(cache_dir, self.fetcher) if railtags.ON else None
         # the weekly station shards (railtags.StationTags: fuel and charging stations, capacity, charge points)
@@ -1037,35 +1039,48 @@ class MapData:
         once its cell's records are here; never waits for them nor asks for them: the building tiles do, for their own
         cells (bdtopo_wait), not every reader of the outlines (the town coverage's 30-odd cells round a tile, the
         trees' masks). Returns the layer."""
-        src = getattr(self, "bdtopo", None)
-        if src is None or layer != "buildings" or feats is None or feats.__dict__.get("_bdtopo") is not None:
-            return feats
         import bdtopo
-        if not bdtopo.covers(_key(key).bounds()):
-            feats.__dict__["_bdtopo"] = False
+        return self._records_join(bdtopo, key, layer, feats)
+
+    def _catastro(self, key, layer, feats):
+        """_bdtopo for a Spanish buildings layer: the cadastre's storeys, use and year (catastro.py)."""
+        if getattr(self, "catastro", None) is None:
+            return feats
+        import catastro
+        return self._records_join(catastro, key, layer, feats)
+
+    def _records_join(self, mod, key, layer, feats):
+        """The records of mod's source (bdtopo, catastro) joined into a buildings layer, once (_bdtopo)."""
+        name = mod.__name__
+        mark = "_" + name
+        src = getattr(self, name, None)
+        if src is None or layer != "buildings" or feats is None or feats.__dict__.get(mark) is not None:
+            return feats
+        if not mod.covers(_key(key).bounds()):
+            feats.__dict__[mark] = False
             return feats
         recs = src.cached(key)
         if recs is None:
             return feats
         try:
-            got = bdtopo.join(feats, recs) if len(feats) else None
+            got = mod.join(feats, recs) if len(feats) else None
         except Exception as e:      # (the map's attributes alone)
-            log.warning("bdtopo join %s: %s: %s", key, type(e).__name__, e)
+            log.warning("%s join %s: %s: %s", name, key, type(e).__name__, e)
             got = None
         if got is not None:
             feats.attrs = got       # (one swap: a reader holds either the old attrs or the new ones)
-        feats.__dict__["_bdtopo"] = recs.n
+        feats.__dict__[mark] = recs.n
         return feats
 
     def bdtopo_wait(self, keys, wait=True):
         """A building tile's wait for its French cells' measured buildings (bdtopo.Source.wait: together, bounded;
         wait=False: their downloads started, not waited for). True when they are all here (or none is French); else
         the tile is a revisit fault (built from the map's attributes alone: not kept, built again with them)."""
-        src = getattr(self, "bdtopo", None)
-        if src is None:
+        srcs = [s for s in (getattr(self, "bdtopo", None), getattr(self, "catastro", None)) if s is not None]
+        if not srcs:
             return True
         ks = [_key(k) for k in keys]
-        ok = src.wait(ks) if wait else (not src.prefetch(ks) and src.wait(ks))
+        ok = all([src.wait(ks) if wait else (not src.prefetch(ks) and src.wait(ks)) for src in srcs])
         if not ok:
             revisit.fault()
         return ok
@@ -2314,6 +2329,7 @@ class MapData:
                 revisit.fault(here=True)
             if layer == "buildings":
                 self._bdtopo(key, layer, cd.layers[layer])
+                self._catastro(key, layer, cd.layers[layer])
             elif layer == "roads" and getattr(cd.layers[layer], "__dict__", {}).get("_lidar_rule"):
                 # (its ranges made on the lidar rule for want of the lidar: what is made on them is kept on the layer,
                 # so whatever takes the layer is not kept either: revisit.fault in the taker's thread)
@@ -2495,6 +2511,8 @@ class MapData:
         roadwidth's walls: 30 downloads for 4 Aix tiles built from 2 cells)."""
         if getattr(self, "bdtopo", None) is not None:
             self.bdtopo.prefetch(keys)
+        if getattr(self, "catastro", None) is not None:
+            self.catastro.prefetch(keys)
         for src in self.side_sources:
             try:
                 src.prefetch(keys)

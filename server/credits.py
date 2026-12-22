@@ -123,6 +123,8 @@ FEATURES = {
     "roof:3dbag": "3DBAG (tudelft3d, 3DGI)",
     "bld:bdtopo-fr": "IGN BD TOPO",
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
+    "bld:spain-es": "IGN Spain (es-atlas), idealista18",
+    "bld:catastro-es": "Direccion General del Catastro",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
     # (PR #1545's species maps: shipped, unused until the species rules land; the consumer names them where used)
@@ -147,6 +149,10 @@ LONG = {
     "bld:bdtopo-fr": "Building heights, storeys, materials and use: IGN, BD TOPO (Licence Ouverte / Etalab 2.0), "
                      "data changed",
     "bld:nyc-3d": "NYC Office of Technology and Innovation, 3-D Building Model (2014); NYC Building Footprints",
+    "bld:spain-es": "Building styles in Spain by province, town and neighbourhood: (c) Instituto Geografico Nacional "
+                    "(CC BY 4.0, as TopoJSON by es-atlas); contains information from idealista18, made available "
+                    "under the ODbL; data changed",
+    "bld:catastro-es": "Building storeys, use and year in Spain: Direccion General del Catastro (INSPIRE), data changed",
     "roof:lod2-de": "Roof shapes and heights: changed data from the German states' LoD2 building models: "
                     "Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0; Bayerische Vermessungsverwaltung - "
                     "www.geodaten.bayern.de (CC BY 4.0); Geoportal Berlin (dl-de/zero-2.0); GeoBasis-DE / LGB "

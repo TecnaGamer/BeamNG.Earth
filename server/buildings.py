@@ -31,6 +31,8 @@ import osmyears
 import ships
 import staging
 import francehouses
+import spainhouses
+import traditional
 
 FLOOR_M = 3.0               # m per storey (residential)
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
@@ -152,7 +154,7 @@ MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, 
              STONE, MARBLE, BRICK_WALL, CONCRETE, SKY_WALL, LANDMARK_IRON, LANDMARK_STONE, LANDMARK_LAMP,
              LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
-                                                                  SKY_WALL_DAY, ROOF_CORRUGATED)
+                                                                  SKY_WALL_DAY, ROOF_CORRUGATED) + spainhouses.MATERIALS
 LOOKS = {
     "bne_bridge_steel": (METALWALL, (0.50, 0.52, 0.54)),
     "bne_marble": (MARBLE, (1.0, 1.0, 1.0)),
@@ -708,7 +710,7 @@ class _Looks:
     def __getitem__(self, name):
         if name in LOOKS:
             mat, c = LOOKS[name]
-        elif name.startswith("bne_fr_house_") and "|c_" in name:
+        elif name.startswith(("bne_fr_house_", "bne_es_house_")) and "|c_" in name:
             mat, rgb = name.split("|c_", 1)
             c = tuple(float(v) for v in rgb.split("_"))
         elif "|p_" in name:                 # (paint_look's: the colour is its key)
@@ -1037,6 +1039,9 @@ def region_style(lat, lon):
     """The Style of the region around (lat, lon) (None: the US East's)."""
     if lat is None or lon is None:
         return STYLES["us_east"]
+    es = spainhouses.style(lat, lon) if spainhouses.ON else None
+    if es is not None:
+        return es
     if 24.0 <= lat <= 72.0 and -170.0 <= lon <= -52.0:          # North America (and Canada)
         if lon < -100.0:
             return STYLES["us_west"]
@@ -1162,7 +1167,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         return ships.spec(ring, attrs, seed)
     if attrs.get("pier"):           # a quay structure alongside one (ships.pier_alongside): a low deck
         return ships.pier_spec(ring, seed)
-    style = region_style(lat, lon)
+    # (Spain's zones go by the building's own place and height, tile_buildings' _fr_location and _fr_altitude: by the
+    # tile's centre a whole tile took one zone, up to a tile off at a province's or a zone's edge)
+    style = (spainhouses.style(*attrs.get("_fr_location", (lat, lon)), attrs.get("_fr_altitude")) if spainhouses.ON
+             else None) or region_style(lat, lon)
     # a long footprint's piece (ground_pieces': tile_buildings' _piece): the style its region had before its own rules
     # (Style.pieces), which read the tile's coverage, different either side of a tile seam: a piece takes dev's path
     # as it was, inputs and all (Codex r1-r3 on #1574: steps of 3-6 m at the seam)
@@ -1759,7 +1767,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                                           and not attrs.get("_parts_drawn")
                                           and (STEEPLE_KIND.get(style.name, "spire") if
                                                _hash01(seed, "tower") < STEEPLE_SHARE.get(style.name, 1.0) else False))
-                or (steeple_top(STEEPLE_TOP_LOW if STEEPLE_KIND.get(style.name) == "campanile" else STEEPLE_TOP,
+                or (steeple_top(STEEPLE_TOP_LOW if STEEPLE_KIND.get(style.name) in ("campanile", "espadana") else STEEPLE_TOP,
                                 attrs["_steeple_part"])
                     if attrs.get("_steeple_part") and roof == "flat" else False),
                 porch=porch, cls=cls,
@@ -1770,7 +1778,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
-    return francehouses.adapt(spec, attrs, lat, lon)
+    return spainhouses.adapt(francehouses.adapt(spec, attrs, lat, lon), attrs, lat, lon)
 
 
 _BLDMESH_V = 519             # earthfast's bldmesh (BldMesh and the bld_* pieces: the full Rust port's r2a19)
@@ -2290,6 +2298,10 @@ def _steeple(m, spec, z_eave, mat_idx):
         return
     if spec.steeple == "campanile":
         _campanile(m, spec, z_eave, mat_idx)
+        return
+    if spec.steeple == "espadana":
+        import spainhouse_mesh
+        spainhouse_mesh.espadana(m, spec, z_eave, mat_idx)
         return
     c, u, hl, hw = oriented_box(spec.ring)
     if _hash01(spec.seed, "steeple") < 0.5:
@@ -3379,6 +3391,13 @@ GARAGE_DRIVE_MAX_M = 25.0   # m from the outline to a road's edge at most
 
 
 def build(specs_and_ground, lite=False):
+    """build_(), with Spain's models kept from taking a tile down: one that raises is drawn plain (spainhouse_mesh.
+    guarded) and the tile built again."""
+    import spainhouse_mesh
+    return spainhouse_mesh.guarded(build_, specs_and_ground, lite)
+
+
+def build_(specs_and_ground, lite=False):
     """The tile's mesh from [(Spec, ground z min, ground z max)] with rings in the tile's local frame:
     (positions, uvs, tris, tri material indices, MATERIALS) or None if empty. lite (far tiles): no
     cornices, whole walls instead of one quad per bay."""
@@ -3481,6 +3500,12 @@ def _steel_frame(m, spec, gmin, mat, lite=False, legs_only=False):
 
 
 def collision_mesh(specs_and_ground):
+    """collision_mesh_(), guarded as build() is."""
+    import spainhouse_mesh
+    return spainhouse_mesh.guarded(lambda items, _lite: collision_mesh_(items), specs_and_ground, False)
+
+
+def collision_mesh_(specs_and_ground):
     """The tile's buildings for physics only: one quad per wall and a flat lid at the eaves (pitched roofs on their
     oriented box), parking decks as drawn; (positions, uvs, tris, tri materials, MATERIALS, colours) or None.
     The drawn mesh (windows a quad per bay and floor, cornices, signs) cost the game's collision rebuild ~30 ms of
@@ -4964,6 +4989,9 @@ class _PartsOf:
         own = {k: (a[k][i] if k in a else None) for k in PART_OWN}
         if self.colours is not None and "src_record" in a:
             own = self.colours.fill(own, a["src_record"][i])
+        inner = [np.asarray(r, np.float64) for r in pp[0][1:] if len(r) >= 4]
+        if inner:       # (its inner rings, ENU: a stadium's stands round the pitch, part_holes)
+            own = dict(own, _inner=[np.stack(mapgeom.enu_xy(f, self.frame, r), 1) for r in inner])
         return np.stack([e, n], 1), _part_heights(a, i), own
 
     def get(self, bid, default=None):
@@ -5002,6 +5030,18 @@ class _PartsOf:
                 if p is not None:
                     out.append(p[:2])
         return out
+
+
+def part_holes(own, x0, y0):
+    """A building part's inner rings (_PartsOf: own["_inner"], ENU) in the tile's frame, clockwise, the ones of at
+    least COURTYARD_MIN_M2; None without. Spain only for now (tile_buildings' es_parts): Camp Nou's stands, three
+    rings round the pitch, drew one solid disc with a blue lid, 2026-12-21."""
+    out = []
+    for inner in (own or {}).get("_inner") or ():
+        hr = clean_ring(np.asarray(inner, np.float64) - np.array([x0, y0]))
+        if hr is not None and abs(_area2(hr)) / 2 >= COURTYARD_MIN_M2:
+            out.append(hr if _area2(hr) < 0 else hr[::-1])
+    return out or None
 
 
 def _hulls_nearby(frame, layers, x0, y0, x1, y1, water_xy, reach=ships.PIER_REACH_M):
@@ -5429,9 +5469,11 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
     parts_of = _PartsOf(frame, part_layers, col_idx if col_idx is not None and col_idx.c is not None else None)
+    es_parts = spainhouses.ON and spainhouses.touches(frame, (x0, y0, x1, y1))     # (part_holes)
     nyc_idx = nyc.index() if nyc is not None else None
     seen = set()
     turbines = None                             # (turbine_points, looked up at the first building)
+    trad = traditional.Sites(frame, x0, y0, x1, y1) if traditional.ON else None     # (Spain's windmills, horreos ...)
     # the decks' and the tunnels' floors at their heights (decks): a building such a floor runs through gets its way at
     # that height (_passages), not the portal lift over a tunnel's line (a building passage at the street's level,
     # mapped as a short tunnel, floated the whole building 7.5 m over the street: London's mews arches, 2026-11-12)
@@ -5494,6 +5536,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if ml_c is not None and not np.isnan(ml_c[0][i]):
                 cx, cy = float(ml_c[0][i]), float(ml_c[1][i])
             edge = not (x0 <= cx < x1 and y0 <= cy < y1) if own is None else not own.owns(cx, cy)
+            site = trad.at(e, n) if trad else None      # (a windmill, a horreo ... mapped in this outline)
             if edge and (min_size is not None or float(dnp.hypot(np.ptp(e), np.ptp(n))) < SPLIT_MIN_L
                          or (a.get("src_record") is not None and landmarks.of(a["src_record"][i]) is not None)
                          or (key is not None and parts_of.get(str(key)))
@@ -5505,6 +5548,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     fl_ = a["num_floors"][i] if a.get("num_floors") is not None else None
                     h_ = float(fl_) * 3.2 if fl_ is not None and np.isfinite(fl_) else 0.0
                 if h_ < min_size[0] and abs(float(dnp.dot(e[:-1], n[1:]) - dnp.dot(e[1:], n[:-1]))) / 2 < min_size[1]:
+                    if site is not None:
+                        trad.used.discard(site[0])      # (its model may be tall enough all the same: Sites.items)
                     continue
             if turbines is None:
                 turbines = turbine_points(frame, x0, y0, x1, y1)
@@ -5526,9 +5571,13 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 at["seed_id"] = str(key)
             if row_years is not None and row_years.get(i):
                 at["_year" if OSM_YEARS_ALL_ERAS else "_osm_year"] = int(row_years[i])
+            if a.get("cadastre_year") is not None and a["cadastre_year"][i] > 0 and not at.get("_osm_year"):
+                at["_osm_year"] = int(a["cadastre_year"][i])       # (Spain's: catastro.py)
             if roofs is not None:
                 roofs.fill(at, e, n)
             lm = landmarks.of(a["src_record"][i]) if a.get("src_record") is not None else None
+            if lm is None and site is not None:
+                lm = site[1]
             if lm is not None:          # a landmark (landmarks.py): its own model on its footprint, its parts left out
                 ring = clean_ring(np.stack([e - x0, n - y0], 1))
                 if ring is not None:
@@ -5636,6 +5685,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     p_finh = not p_fcol and bool(sib["facade_color"])
                     p_fcol = p_fcol or sib["facade_color"]
                     p_rcol = pat.get("roof_color") or at.get("roof_color")
+                    p_holes = part_holes(pat, x0, y0) if es_parts else None
                     attrs.append({"class": at["class"], "height": ph, "num_floors": None,
                                   "roof_shape": p_rshape,
                                   "building_height": top, "_part_min": pmh, "_masonry_colour": masonry_c,
@@ -5655,6 +5705,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                   "bridge_masonry": str(at.get("facade_material") or "").lower()
                                   if _on_support(r, supports) is not None and str(at.get("facade_material") or "")
                                   .lower() not in STEEL_MATERIALS else None})
+                    if p_holes:
+                        attrs[-1]["_holes"] = p_holes
                     if nyc_group is not None:
                         attrs[-1]["_photo_group"] = nyc_group
                     looks.append(look)
@@ -5774,7 +5826,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 looks.append(None)
                 mins.append(mh)
     if not rings:
-        return []
+        return trad.items(frame, x0, y0, x1, y1, elev, own, min_size[0] if min_size is not None else 0.) if trad else []
     # a quay structure alongside a moored ship: a low deck (its scanned height is the ship's flank). The ship may be
     # the next tile's: those are looked for only when this tile has water and a long thin candidate
     piers = [k_ for k_, (r, at) in enumerate(zip(rings, attrs)) if not at.get("ship") and not at.get("ml")
@@ -5811,6 +5863,22 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if ROAD_PASSAGE_ON and passage_xy:     # a road mapped inside a building: a passage (a mall's covered way)
         rings, attrs, looks, mins = _road_passages(rings, attrs, looks, mins, passage_xy)
     shared = _shared_walls(rings)
+    if len(rings) > 1 and spainhouses.touches(frame, (x0, y0, x1, y1)):
+        # (Spain's blank party walls: which walls stand against a neighbour, spaintown.party_walls)
+        import spaintown
+        tops = [mh + float(h if h is not None and np.isfinite(h) else FLOOR_M * float(
+            nf if nf is not None and np.isfinite(nf) else 2)) for mh, h, nf in
+            ((mh, at.get("height"), at.get("num_floors")) for at, mh in zip(attrs, mins))]
+        try:
+            party = spaintown.party_walls(rings, tops, looks, {
+                k_ for k_, (at, mh) in enumerate(zip(attrs, mins)) if mh > .5 or at.get("landmark")})
+        except Exception as ex:         # (windows on every wall rather than no tile)
+            import spainhouse_mesh
+            spainhouse_mesh.note("party walls", ex, None, "left out")
+            party = ()
+        for k_, walls in enumerate(party):
+            if walls:
+                attrs[k_] = dict(attrs[k_], _es_party=walls)
     cover = sum(_area2(r) / 2 for r, mh in zip(rings, mins) if mh <= 0.5) / ((x1 - x0) * (y1 - y0))
     town, dense = cover < TOWN_COVERAGE, cover > BRICK_WALK_COVERAGE
     clat, clon, _ = frame.enu_to_geodetic((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
@@ -5837,7 +5905,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if ok.any():
         up_all[ok] = np.asarray(frame.geodetic_to_enu(la_all[ok], lo_all[ok], g_all[ok])[2], np.float64)
     out = []
-    house_land = francehouses.ResidentialLand(house_land_layers) if francehouses.ON and francehouses.INFER else None
+    regional = francehouses.ON or spainhouses.ON
+    house_land = francehouses.ResidentialLand(house_land_layers) if regional and francehouses.INFER else None
     house_res = None
     if house_land is not None and len(rings):      # (every building's centre at once: ResidentialLand.at_many)
         starts = np.concatenate(([0], np.asarray(ends[:-1], np.int64)))
@@ -5894,7 +5963,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                                      abs(_area2(ring)) / 2, at.get("bag_id")))
         if mh > 0.5 and at.get("height") is not None and np.isfinite(at["height"]) and look is None:
             at = dict(at, height=max(2.5, float(at["height"]) - mh))     # a building's own height range
-        if francehouses.ON:
+        if regional:
             if not valid_ground:
                 continue
             hlat, hlon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
@@ -5912,7 +5981,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             spec, clat, clon, abs(_area2(ring)) / 2, era(at.get("_year")),
             floors=int(round(float(top_b) / FLOOR_M)) if top_part else None)
         if at.get("_holes") and ((spec.roof == "flat" and not spec.hf) or spec.skel) and spec.cls not in CANOPY_CLASSES \
-                and not spec.deck and not spec.fr_house and spec.cls != landmarks.LANDMARK:
+                and not spec.deck and (not spec.fr_house or spec.fr_house.get("town")) and spec.cls != landmarks.LANDMARK:
             spec.holes = at["_holes"]
         spec.portal = bool(at.get("portal"))
         spec.ml = bool(at.get("ml"))
@@ -5934,6 +6003,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 g = np.full(len(g), got[1])     # its floor on the deck (a pier's bait shop stood on the seabed)
         spec.gring = g              # the ground at each corner (door_ground: the door's, not the footprint's highest)
         out.append((spec, float(g.min()), float(g.max())))
+    if trad:
+        out += trad.items(frame, x0, y0, x1, y1, elev, own, min_size[0] if min_size is not None else 0.)
     if tanks:
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)
     if pp_free:
@@ -6237,7 +6308,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
             continue            # (off the ground: a bridge's building over the street, a passage's part over its way; its
                                 # door stood alone in the road under it, London's Sherwood Street, 2026-11-12)
         no_door = False
-        if spec.plain or spec.floors >= 7 or spec.band in (BAND_OFFICE, BAND_OFFICE2) or spec.wall:
+        town = bool(spec.fr_house and spec.fr_house.get("town"))    # (Spain's blocks of flats, spaintown.py)
+        if town:
+            pass
+        elif spec.plain or spec.floors >= 7 or spec.band in (BAND_OFFICE, BAND_OFFICE2) or spec.wall:
             if not spec.wall or spec.plain or spec.floors >= 7:
                 no_door = True
         # shops and big boxes: their sign faces the street, not the alley or the parking aisle behind
@@ -6286,6 +6360,11 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         if best is None:
             continue
         _, a, d, Le, out, edge, on_main, kseg = best
+        if town:                            # (its own portal, shopfronts and signs, whatever its height)
+            spec.door = (edge, Le * (.5 if Le >= 9. else .22 if _hash01(spec.seed, "door") < .5 else .78))
+            if on_main and _hash01(spec.seed, "shop") < MAIN_STREET_SHOPS:
+                spec.fr_house["shop"] = True
+            continue
         if spec.windows is False:
             spec.front = edge                   # a big box: its storefront faces the road
             if storefront:
@@ -6309,6 +6388,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         narrow = Le < 9.0
         f = (0.22 if _hash01(spec.seed, "door") < 0.5 else 0.78) if narrow else 0.5
         spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
+        if spec.fr_house and spec.fr_house.get("kit") == "es":
+            continue                    # (its own door; Spain's houses stand on the street: no front fence, no drive)
         # brick row houses (an eastern city's): white marble steps up to the door
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
             spec.stoop = (edge, Le * f)
@@ -6898,7 +6979,8 @@ def road_tile_items(
     nyc = nycmassing.Fetch(frame, x0, y0, x1, y1, getattr(md, "cache_dir", None))   # (New York's setbacks, likewise)
     years = osmyears.Fetch(frame, x0, y0, x1, y1, md)   # (OSM's construction years, likewise)
     colours = osmcolours.Fetch(frame, x0, y0, x1, y1, md)   # (OSM's colours Overture dropped, likewise)
-    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) else ()
+    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) \
+        or spainhouses.needs_residential_land(frame, box) else ()
     keys = roads.cells_of_tile(frame, tx, ty, margin=0.0)
     measured_wait(md, keys)
     cds = [
@@ -7479,7 +7561,8 @@ def far_needs(frame, tile, ty):
     """The map cells and layers far_items reads for road tile (tile, ty) (blockworker: fetched together first)."""
     import roads
     box = roads.tile_bbox(tile, ty)
-    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) else ()
+    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) \
+        or spainhouses.needs_residential_land(frame, box) else ()
     return list(roads.cells_of_tile(frame, tile, ty, margin=0.0)), FAR_LAYERS + house_layers
 
 
@@ -7857,7 +7940,8 @@ def pack_meshes(items, style=None):
         # and the dome's / gable's / skillion's rise came off the walls' height in plan(), so every sloped form needed
         # its own height rule (nine review rounds, each a new form 2-350 m off: mapped skillions, skeleton pyramids,
         # greenhouses, steeples ...): sloped, domed and steepled buildings keep the lite mesh, flat ones lose nothing.
-        return (s.cls != landmarks.LANDMARK and not s.fr_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
+        return (s.cls != landmarks.LANDMARK and (not s.fr_house or s.fr_house.get("town"))
+                and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
                 and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth" and s.roof in (None, "flat")
                 and not s.steeple)
     sky = [it for it in items if boxy(it[0]) and (style == "sky" or int(it[0].floors or 0) > PACK_SKY_FLOORS)]
