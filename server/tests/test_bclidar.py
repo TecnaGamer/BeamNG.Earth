@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -98,6 +99,50 @@ class CogStripTest(unittest.TestCase):
         got = c._blocks([40, 41, 120])
         self.assertEqual(sorted(got), [40, 41, 120])
         self.assertLessEqual(c.reads, 2)    # (strips closer than cog.MERGE_GAP in the file: one read)
+
+    def test_native_samples_across_cropped_and_sparse_tiles(self):
+        import earthfast
+        import mapfixtures
+
+        def tile(tx, ty):
+            if (tx, ty) == (2, 1):
+                return None
+            y, x = np.mgrid[0:2, 0:2]
+            data = (2 * ty + y) * 5 + 2 * tx + x
+            if (tx, ty) == (0, 0):
+                data[1, 0] = -999
+            return data
+
+        data = mapfixtures.tiff_bytes(5, 3, 2, tile, np.int16, big_endian=True, nodata=-999)
+        c = cog.Cog(rangeread.MemoryRange(data), tiles=cog.TileCache(2048))
+        c.read_window(0, 0, 5, 3)    # cache cropped edge tiles
+        reads = c.reads
+        x = np.array([[1.5, 3., 4.], [np.nan, 1., 0.]])
+        y = np.array([[1.5, 1., 2.], [0., 1., 0.]])
+        with mock.patch.object(earthfast, "cog_sample", wraps=earthfast.cog_sample) as sample:
+            v, valid = c.sample_bilinear(x, y)
+        sample.assert_called_once()
+        self.assertEqual((v.dtype, valid.dtype, v.shape), (np.float32, np.bool_, (6,)))
+        # Even zero-weight missing or nodata corners invalidate a bilinear point.
+        np.testing.assert_array_equal(v, [9, 0, 0, 0, 6, 0])
+        np.testing.assert_array_equal(valid, [True, False, False, False, True, False])
+        v, valid = c.sample_nearest(x, y)
+        np.testing.assert_array_equal(v, [6, 8, 0, 0, 6, 0])
+        np.testing.assert_array_equal(valid, [True, True, False, False, True, True])
+        self.assertEqual(c.reads, reads)
+
+    def test_short_and_repeated_packbits_commands(self):
+        self.assertEqual(cog._packbits(b"\x02abc\x80\xfez", 6), b"abczzz")
+        self.assertEqual(cog._packbits(b"\x07xy", 8), b"xy")
+        self.assertEqual(cog._packbits(b"\x81x", 1), b"x" * 128)
+        with self.assertRaises(IndexError):
+            cog._packbits(b"\xff", 1)
+
+    def test_runs_keep_equal_offsets_in_order_and_skip_empty_tiles(self):
+        c = cog.Cog.__new__(cog.Cog)
+        c.offsets = np.array([8, 1, 0, 1, 100100, 500000, 4])
+        c.counts = np.array([0, 8, 3, 1, 3, 4, 2])
+        self.assertEqual(c._groups([6, 3, 2, 1, 4, 0, 5]), [[3, 1, 6], [4], [5]])
 
 
 class FakeLidar(lidarbc.LidarBC):
@@ -469,5 +514,9 @@ class LazyTileTableTest(unittest.TestCase):
         self.assertEqual(t[-1], full[-1])
         idx = np.array([[0, 199999], [32768, 70000]])
         np.testing.assert_array_equal(t[idx], full[idx].astype(np.int64))
+        np.testing.assert_array_equal(t[idx[:, ::-1]], full[idx[:, ::-1]].astype(np.int64))
+        self.assertEqual(t[np.empty((3, 0), np.int64)].shape, (3, 0))
+        with self.assertRaises(IndexError):
+            t[np.array([2, len(full)])]
         self.assertLessEqual(max(reads), cog.TABLE_PIECE)
         self.assertLess(sum(reads), len(raw))           # only the pieces asked for were read

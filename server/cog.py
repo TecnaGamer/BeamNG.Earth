@@ -16,6 +16,7 @@ lies beyond), then read_window() fetches only the tiles under the window, neighb
 one row in one read when they lie close together in the file (COGs store them in row order).
 Missing tiles (offset 0, byte count 0: GDAL's sparse files) are nodata.
 """
+import functools
 import struct
 import threading
 import zlib
@@ -85,12 +86,7 @@ class _Table:
                 raise IndexError(i)
             return self._piece(i // self._per)[i % self._per]
         idx = np.asarray(i, np.int64)
-        out = np.empty(idx.shape, np.int64)
-        flat, res = idx.ravel(), out.ravel()
-        for k in np.unique(flat // self._per):
-            m = flat // self._per == k
-            res[m] = self._piece(int(k))[flat[m] - int(k) * self._per]
-        return out
+        return _kernel().cog_table(self, idx.ravel(), self._per).reshape(idx.shape)
 
 
 class CogError(ValueError):
@@ -104,19 +100,16 @@ def _dtype(bits, fmt, bo):
     return np.dtype(f"{bo}{kind}{bits // 8}")
 
 
+@functools.cache
+def _kernel():
+    fast.require(703, "Cloud-Optimised GeoTIFF reader")
+    if getattr(fast._ef, "COG_ABI", None) != 1:
+        raise fast.NativeMissing(f"COG reader needs COG_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _packbits(data, size):
-    out = bytearray()
-    i, n = 0, len(data)
-    while i < n and len(out) < size:
-        c = data[i]
-        i += 1
-        if c < 128:
-            out += data[i:i + c + 1]
-            i += c + 1
-        elif c > 128:
-            out += bytes([data[i]]) * (257 - c)
-            i += 1
-    return bytes(out)
+    return _kernel().cog_packbits(data, size)
 
 
 class TileCache:
@@ -381,46 +374,10 @@ class Cog:
         mode = self.PIL_MODES.get(self.dtype.kind + str(self.dtype.itemsize))
         if mode is None:
             raise CogError(f"no Pillow mode for {self.dtype}")
-        bo, w, th, n = self.bo, self.tile_w, self.tile_h, len(parts)
-        h = th * (n - 1) + last_rows
-        fmt = {"f": 3, "u": 1, "i": 2}[self.dtype.kind]
-        nb = self.bands
-        counts = [len(p) for p in parts]
-        # (tag, type, values): type 3 SHORT, 4 LONG; a list of more than fits in 4 bytes goes after the IFD
-        entries = [(256, 4, [w]), (257, 4, [h]), (258, 3, [self.dtype.itemsize * 8] * nb),
-                   (259, 3, [self.compression_code]), (262, 3, [2 if nb > 1 else 1]), (273, 4, [0] * n),
-                   (277, 3, [nb]), (278, 4, [th if n > 1 else last_rows]), (279, 4, counts), (284, 3, [1]),
-                   (317, 3, [self.predictor]), (339, 3, [fmt] * nb)]
-        if nb == 4:
-            entries.append((338, 3, [2]))                   # ExtraSamples: unassociated alpha
-        size = {3: 2, 4: 4}
-        ifd_len = 2 + 12 * len(entries) + 4
-        extra_off = 8 + ifd_len
-        extra_len = sum(size[t] * len(v) for _, t, v in entries if size[t] * len(v) > 4)
-        data_off = extra_off + extra_len
-        offs, o = [], data_off
-        for c in counts:
-            offs.append(o)
-            o += c
-        out = bytearray((b"II" if bo == "<" else b"MM") + struct.pack(bo + "HI", 42, 8))
-        out += struct.pack(bo + "H", len(entries))
-        extra = bytearray()
-        for tag, typ, val in entries:
-            if tag == 273:
-                val = offs
-            f = "H" if typ == 3 else "I"
-            if size[typ] * len(val) > 4:
-                out += struct.pack(bo + "HHII", tag, typ, len(val), extra_off + len(extra))
-                extra += struct.pack(bo + f * len(val), *val)
-            else:
-                packed = struct.pack(bo + f * len(val), *val)
-                out += struct.pack(bo + "HHI", tag, typ, len(val)) + packed + b"\0" * (4 - len(packed))
-        out += struct.pack(bo + "I", 0)
-        out += extra
-        for p_ in parts:
-            out += p_
+        w, th, n, nb = self.tile_w, self.tile_h, len(parts), self.bands
+        out, h = _kernel().cog_strips(self, parts, last_rows)
         try:
-            im = Image.open(io.BytesIO(bytes(out)))
+            im = Image.open(io.BytesIO(out))
             im.load()
         except Exception as e:      # (libtiff without the codec, a corrupt tile)
             raise CogError(f"tile not decodable (compression {self.compression_code}): {e}") from None
@@ -468,13 +425,10 @@ class Cog:
                     place(i, tile)
                 else:
                     idx.append(i)
-            for group in self._groups(idx):
-                start = int(self.offsets[group[0]])
-                end = max(int(self.offsets[i] + self.counts[i]) for i in group)
+            for start, end, group in _kernel().cog_runs(self, idx, MERGE_GAP):
                 blob = self.remote.read(start, end, self.kind)
                 self.reads += 1
-                for i in group:
-                    o, n = int(self.offsets[i]) - start, int(self.counts[i])
+                for i, o, n in group:
                     tile = self._decode(blob[o:o + n], i)
                     if self.tiles is not None:      # (the part inside the image: an overview's tile is mostly padding)
                         ty_, tx_ = divmod(i, self.tiles_x)
@@ -486,130 +440,26 @@ class Cog:
 
     def _blocks(self, idx):
         """Decoded blocks idx (a dict), only these fetched (neighbours in the file in one read)."""
-        got, need = {}, []
-        for i in idx:
-            b = self.tiles.get((self.remote, self.level, i)) if self.tiles is not None else None
-            if b is not None:
-                got[i] = b
-            else:
-                need.append(i)
-        batch = self.stripped and (self.compression == "libtiff"
-                                   or (self.predictor == 2 and self.dtype.kind == "f" and self.compression != "jpeg"))
-        for group in self._groups(need):
-            start = int(self.offsets[group[0]])
-            end = max(int(self.offsets[i] + self.counts[i]) for i in group)
-            blob = self.remote.read(start, end, self.kind)
-            self.reads += 1
-            parts = [blob[int(self.offsets[i]) - start:int(self.offsets[i]) - start + int(self.counts[i])] for i in group]
-            if batch and len(group) > 1:
-                # full strips first, a short last strip of the image on its own
-                full = [k for k, i in enumerate(group) if self._rows_of(i) == self.tile_h]
-                dec = {}
-                for c0 in range(0, len(full), BATCH):
-                    ks = full[c0:c0 + BATCH]
-                    for k, a in zip(ks, self._libtiff_many([parts[k] for k in ks], self.tile_h)):
-                        dec[k] = a
-                for k, i in enumerate(group):
-                    b = dec[k] if k in dec else self._decode(parts[k], i)
-                    if self.tiles is not None:
-                        self.tiles.put((self.remote, self.level, i), b)
-                    got[i] = b
-                continue
-            for k, i in enumerate(group):
-                b = self._decode(parts[k], i)
-                if self.tiles is not None:
-                    self.tiles.put((self.remote, self.level, i), b)
-                got[i] = b
-        return got
+        return _kernel().cog_blocks(self, idx, MERGE_GAP, BATCH)
 
     def sample_bilinear(self, col, row):
         """Bilinear values at fractional pixel-centre coordinates (col, row: pixel (c, r)'s centre at (c, r)), and
         whether each is valid (its 4 neighbours inside the image, present and not nodata). Only the blocks under the
-        points are read: a coarse grid of points over a striped image reads only the strips of its rows. Vectorised:
-        the blocks are stacked once and every corner gathered from the stack (millions of points per call)."""
-        col = np.asarray(col, np.float64).ravel()
-        row = np.asarray(row, np.float64).ravel()
-        shape = np.shape(col)
-        c0 = np.floor(col).astype(np.int64)
-        r0 = np.floor(row).astype(np.int64)
-        fu, fv = (col - c0).astype(np.float32), (row - r0).astype(np.float32)
-        out = np.zeros(shape, np.float32)
-        ok = (r0 >= 0) & (r0 + 1 < self.height) & (c0 >= 0) & (c0 + 1 < self.width)
-        if not ok.any():
-            return out, ok
-        th, tw = self.tile_h, self.tile_w
-        rr, cc = r0[ok], c0[ok]
-        blks = []
-        for dr, dc in ((0, 0), (0, 1), (1, 0), (1, 1)):
-            blks.append(((rr + dr) // th) * self.tiles_x + (cc + dc) // tw)
-        uniq = np.unique(np.concatenate(blks))
-        present = (self.counts[uniq] > 0) & (self.offsets[uniq] > 0)
-        blocks = self._blocks([int(b) for b in uniq[present]])
-        fill = np.float32(np.nan)
-        stack = np.full((len(uniq), th, tw), fill, np.float32)     # blocks with no data stay NaN
-        for k, b in enumerate(uniq.tolist()):
-            a = blocks.get(b)
-            if a is not None:
-                stack[k, :a.shape[0], :a.shape[1]] = a
-        v = []
-        for (dr, dc), blk in zip(((0, 0), (0, 1), (1, 0), (1, 1)), blks):
-            pos = np.searchsorted(uniq, blk)
-            r, c = rr + dr, cc + dc
-            x = stack[pos, r - (blk // self.tiles_x) * th, c - (blk % self.tiles_x) * tw]
-            if self.nodata is not None:
-                x[x == np.float32(self.nodata)] = np.nan
-            v.append(x)
-        a00, a01, a10, a11 = v
-        fu_, fv_ = fu[ok], fv[ok]
-        h = (a00 * (1 - fu_) + a01 * fu_) * (1 - fv_) + (a10 * (1 - fu_) + a11 * fu_) * fv_
-        good = np.isfinite(h)
-        idx = np.nonzero(ok)[0]
-        ok[idx[~good]] = False
-        out[idx[good]] = h[good]
-        return out, ok
+        points are read. Sample the decoded blocks directly, including across block boundaries."""
+        return self._sample(col, row, True)
 
     def sample_nearest(self, col, row):
         """Values of the pixels holding points (col, row: pixel corners at integers, as pixel_of) and their validity;
         only the blocks holding them are read (one strip per sampled row of a striped image)."""
-        c = np.floor(np.asarray(col, np.float64).ravel()).astype(np.int64)
-        r = np.floor(np.asarray(row, np.float64).ravel()).astype(np.int64)
-        out = np.zeros(c.shape, np.float32)
-        ok = (r >= 0) & (r < self.height) & (c >= 0) & (c < self.width)
-        if not ok.any():
-            return out, ok
-        rr, cc = r[ok], c[ok]
-        blk = (rr // self.tile_h) * self.tiles_x + cc // self.tile_w
-        uniq = np.unique(blk)
-        present = (self.counts[uniq] > 0) & (self.offsets[uniq] > 0)
-        blocks = self._blocks([int(b) for b in uniq[present]])
-        v = np.full(rr.shape, np.nan, np.float32)
-        for b, a in blocks.items():
-            m = blk == b
-            ty, tx = divmod(b, self.tiles_x)
-            v[m] = a[rr[m] - ty * self.tile_h, cc[m] - tx * self.tile_w]
-        if self.nodata is not None:
-            v[v == np.float32(self.nodata)] = np.nan
-        good = np.isfinite(v)
-        idx = np.nonzero(ok)[0]
-        ok[idx[~good]] = False
-        out[idx[good]] = v[good]
-        return out, ok
+        return self._sample(col, row, False)
+
+    def _sample(self, col, row, bilinear):
+        return _kernel().cog_sample(self, np.asarray(col, np.float64).ravel(),
+                                    np.asarray(row, np.float64).ravel(), bilinear)
 
     def _groups(self, idx):
         """Tile indices with data, split into runs that lie close together in the file."""
-        have = sorted((i for i in idx if self.counts[i] > 0 and self.offsets[i] > 0),
-                      key=lambda i: self.offsets[i])
-        groups, cur, end = [], [], 0
-        for i in have:
-            o, e = int(self.offsets[i]), int(self.offsets[i] + self.counts[i])
-            if cur and o - end > MERGE_GAP:
-                groups.append(cur)
-                cur = []
-            end = e if not cur else max(end, e)
-            cur.append(i)
-        if cur:
-            groups.append(cur)
-        return groups
+        return [[i for i, _, _ in group] for _, _, group in _kernel().cog_runs(self, idx, MERGE_GAP)]
 
     def pixel_of(self, x, y):
         """Fractional (col, row) of CRS coordinates (x, y) (pixel corners at integers)."""
