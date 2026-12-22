@@ -55,7 +55,8 @@ pub struct Description {
 #[derive(Default)]
 pub struct Client {
     gravity: Option<earth_world::gravity::Reading>,
-    snow: Option<Box<crate::weather::snow_tracker::Tracker<Box<serde_json::value::RawValue>>>>,
+    pub(crate) wet_job: Option<std::sync::Arc<()>>,
+    pub(crate) snow: Option<Box<crate::weather::snow_tracker::Tracker<Box<serde_json::value::RawValue>>>>,
     gravity_job: Option<std::sync::Arc<()>>,
     lease: Option<String>,
     pub streams: Streams,
@@ -275,6 +276,7 @@ impl<B: Backend> Service for World<B> {
                         c.gravity_job = None;
                         c.gravity = None;
                         c.snow = None;
+                        c.wet_job = None;
                         c.active = None;
                         c.previous = None;
                         c.blocks.reset(None);

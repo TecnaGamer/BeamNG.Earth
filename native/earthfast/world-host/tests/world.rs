@@ -13,6 +13,7 @@ use std::{
 };
 
 struct Fixture {
+    wet: Option<earth_world_host::weather::Roads>,
     info: Description,
     hello: usize,
     requests: usize,
@@ -54,6 +55,13 @@ impl Backend for Fixture {
     }
     fn request(&mut self, mut r: Request<'_>) {
         self.requests += 1;
+        if r.kind == "pose" {
+            if let Some(roads) = &self.wet {
+                if r.client.update_pose(&r.resources.anchors, r.msg) {
+                    roads.pose(&mut r);
+                }
+            }
+        }
         if r.kind == "commit_anchor" {
             let id = r.msg["anchorId"].as_u64().unwrap();
             r.client.activate(
@@ -129,6 +137,7 @@ fn server() -> Host {
         },
     };
     let backend = Fixture {
+        wet: None,
         info,
         hello: 0,
         requests: 0,
@@ -910,4 +919,65 @@ fn unload_discards_a_late_forecast_and_does_not_replay_it() {
     for _ in 0..2 {
         assert_eq!(hello(&mut s, &mut a, full()).0["type"], "hello");
     }
+}
+
+#[test]
+fn wet_roads_drop_the_old_anchor_even_during_a_slow_request() {
+    use std::sync::mpsc;
+    let mut host = server();
+    let (report, calls) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let mut wet = earth_world_host::weather::wet::Wet::default();
+    let sender=host.enable_weather_and_roads(
+        |_,_| Ok(json!({"current":{"time":3600,"temperature_2m":15}})),
+        move |job|wet.get(job,||3600.,|_,_|2,|lat,lon,past,ahead|{
+            report.send((lat,lon,past,ahead)).unwrap();
+            if lat==0. {wait.recv_timeout(Duration::from_secs(5)).unwrap();}
+            Ok(json!({"hourly":{"time":[0,3600],"temperature_2m":[2,4],"precipitation":[0,4]},"elevation":15}))
+        })
+    ).unwrap();
+    host.service_mut().backend.wet = Some(sender);
+    let anchors = &mut host.service_mut().resources.anchors;
+    for lat in [0., 1.] {
+        let (id, _) = anchors
+            .begin(earth_world::terrain::anchor::Anchor::new(
+                lat, 0., 32, 16, 1024.,
+            ))
+            .unwrap();
+        assert!(anchors.publish(id));
+    }
+    let mut a = connect(&host);
+    hello(&mut host, &mut a, full());
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":1}));
+    send(&mut a, &json!({"type":"pose","anchorId":1,"z":103}));
+    until(&mut host, |f| f.requests == 2);
+    assert_eq!(
+        calls.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (0., 0., 24, 6)
+    );
+    let mut b = connect(&host);
+    hello(&mut host, &mut b, full());
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":2}));
+    send(&mut a, &json!({"type":"pose","anchorId":2,"z":122}));
+    until(&mut host, |f| f.requests == 4);
+    release.send(()).unwrap();
+    let msg = read_weather(&mut host, &mut a);
+    assert_eq!(msg["type"], "snowstate");
+    assert_eq!(msg["lat"], 1.);
+    assert_eq!(msg["elevM"], 120);
+    assert_eq!(msg["winter"], false);
+    assert_eq!(
+        calls.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (1., 0., 24, 6)
+    );
+    send(&mut b, &json!({"type":"commit_anchor","anchorId":2}));
+    send(
+        &mut b,
+        &json!({"type":"pose","anchorId":2,"z":234,"lat":1.,"lon":0.}),
+    );
+    assert_eq!(read_weather(&mut host, &mut b)["type"], "weather");
+    assert_eq!(read_weather(&mut host, &mut b)["elevM"], 230);
+    assert!(calls.try_recv().is_err());
+    hello(&mut host, &mut a, full());
+    assert_eq!(read_weather(&mut host, &mut a), msg);
 }

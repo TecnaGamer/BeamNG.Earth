@@ -15,6 +15,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Cached {
+    pub wet: Option<earth_world_host::weather::Roads>,
     pub winter: Option<earth_world_host::world::winter::Preset>,
     pub gravity: Option<earth_world_host::world::gravity::Pool>,
     pub profile: std::path::PathBuf,
@@ -136,6 +137,8 @@ impl Backend for Cached {
                     }
                     if let Some(winter) = &mut self.winter {
                         winter.pose(&mut r);
+                    } else if let Some(wet) = &self.wet {
+                        wet.pose(&mut r);
                     }
                 }
             }

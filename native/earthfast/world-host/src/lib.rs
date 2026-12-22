@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "wet-roads")]
+pub mod climate;
 pub mod elevation;
 pub mod ground;
 pub mod leases;

@@ -47,9 +47,18 @@ fn request(
         return Err(0.);
     }
     let (lat, lon) = derive::cell(lat, lon);
+    fetch(rate, &derive::url(lat, lon, history), "current", get)
+}
+
+fn fetch(
+    rate: &mut Rate,
+    url: &str,
+    field: &str,
+    get: impl FnOnce(&str) -> Option<Response<Body>>,
+) -> Result<Value, f64> {
     rate.before()?;
     // One attempt per reservation. The tracker schedules the next try.
-    let Some(mut response) = get(&derive::url(lat, lon, history)) else {
+    let Some(mut response) = get(url) else {
         return Err(rate.failure(None, None));
     };
     let status = response.status().as_u16();
@@ -69,7 +78,7 @@ fn request(
         .read_to_vec()
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(|json| json["error"] != true && json["current"].is_object());
+        .filter(|json| json["error"] != true && json[field].is_object());
     match data {
         Some(data) => {
             rate.success();
@@ -89,6 +98,36 @@ pub(super) fn provider(
         request(&mut rate, lat, lon, history, |url| {
             agent.get(url).call().ok()
         })
+    })
+}
+
+pub(super) fn roads(
+    cache: &Path,
+) -> io::Result<
+    impl FnMut(
+            &earth_world_host::weather::snow_tracker::Job,
+        ) -> Result<earth_world_host::weather::present::State, f64>
+        + Send
+        + 'static,
+> {
+    let mut rate = Rate::new(cache)?;
+    let agent = agent();
+    let mut wet = earth_world_host::weather::wet::Wet::default();
+    Ok(move |job: &earth_world_host::weather::snow_tracker::Job| {
+        wet.get(
+            job,
+            || {
+                std::time::SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs_f64()
+            },
+            earth_world_host::climate::regime,
+            |lat, lon, past, ahead| {
+                let url = derive::hourly_url(lat, lon, past, ahead);
+                fetch(&mut rate, &url, "hourly", |url| agent.get(url).call().ok())
+            },
+        )
     })
 }
 
@@ -142,6 +181,36 @@ mod tests {
                 && !record.contains("temperature")
                 && !record.contains("12.345678")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hourly_responses_require_the_hourly_object_and_share_the_breaker() {
+        for (doc, valid) in [
+            (r#"{"current":{}}"#, false),
+            (r#"{"error":true,"hourly":{}}"#, false),
+            (r#"{"hourly":{"time":[0]}}"#, true),
+        ] {
+            let (dir, mut rate) = fixture("hourly");
+            let result = fetch(&mut rate, "fixture", "hourly", |_| {
+                Some(Response::new(Body::builder().data(doc)))
+            });
+            assert_eq!(result.is_ok(), valid);
+            fs::remove_dir_all(dir).unwrap();
+        }
+        let (dir, mut rate) = fixture("shared");
+        let mut hourly = Rate::new(&dir).unwrap();
+        request(&mut rate, 1., 2., false, |_| {
+            Some(
+                Response::builder()
+                    .status(429)
+                    .header("Retry-After", "321")
+                    .body(Body::builder().data(""))
+                    .unwrap(),
+            )
+        })
+        .unwrap_err();
+        assert!(fetch(&mut hourly, "fixture", "hourly", |_| panic!()).unwrap_err() > 300.);
         fs::remove_dir_all(dir).unwrap();
     }
 

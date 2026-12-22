@@ -14,6 +14,37 @@ pub struct Preset {
     bin: i64,
 }
 
+pub(crate) fn begin(r: &mut Request<'_>) -> Option<crate::weather::snow_tracker::Job> {
+    if r.client.unloaded {
+        return None;
+    }
+    let anchor = r
+        .msg
+        .get("anchorId")
+        .and_then(Value::as_f64)
+        .and_then(ticket)?;
+    let frame = r.resources.anchors.get(anchor)?;
+    let (Some(x), Some(y), Some(z)) = (number(r.msg, "x"), number(r.msg, "y"), number(r.msg, "z"))
+    else {
+        return None;
+    };
+    let (lat, lon, altitude) = location(frame.frame(), (x, y, z))?;
+    let at = SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs_f64();
+    let tracker = r.client.snow.get_or_insert_with(Default::default);
+    tracker
+        .begin(
+            Pose {
+                point: (lat, lon),
+                altitude,
+                anchor,
+            },
+            at,
+        )
+        .job
+}
 impl Preset {
     pub fn new(name: &str, roads: bool) -> Option<Self> {
         let state = present::preset_message(name, 0., 0., -1, None, roads).ok()?;
@@ -24,46 +55,13 @@ impl Preset {
     }
 
     pub fn pose(&mut self, r: &mut Request<'_>) {
-        if r.client.unloaded {
-            return;
-        }
-        let Some(anchor) = r
-            .msg
-            .get("anchorId")
-            .and_then(Value::as_f64)
-            .and_then(ticket)
-        else {
-            return;
-        };
-        let Some(frame) = r.resources.anchors.get(anchor) else {
-            return;
-        };
-        let (Some(x), Some(y), Some(z)) =
-            (number(r.msg, "x"), number(r.msg, "y"), number(r.msg, "z"))
-        else {
-            return;
-        };
-        let Some((lat, lon, altitude)) = location(frame.frame(), (x, y, z)) else {
-            return;
-        };
+        let Some(job) = begin(r) else { return };
+        let (lat, lon) = job.pose.point;
+        let tracker = r.client.snow.as_mut().unwrap();
         let at = SystemTime::UNIX_EPOCH
             .elapsed()
             .unwrap_or_default()
             .as_secs_f64();
-        let tracker = r.client.snow.get_or_insert_with(Default::default);
-        let Some(job) = tracker
-            .begin(
-                Pose {
-                    point: (lat, lon),
-                    altitude,
-                    anchor,
-                },
-                at,
-            )
-            .job
-        else {
-            return;
-        };
         self.template["lat"] = lat.into();
         self.template["lon"] = lon.into();
         let state = to_raw_value(&self.template)

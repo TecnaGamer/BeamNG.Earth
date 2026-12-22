@@ -24,7 +24,7 @@ getrandom = { version = "0.4", features = ["std"], optional = true }
 libc = { version = "0.2", optional = true }
 
 [features]
-weather-http = ["cached-world", "dep:ureq", "dep:rustls"]
+weather-http = ["cached-world", "earth-world-host/wet-roads", "dep:ureq", "dep:rustls"]
 embedded-mod = ["bundled-mod"]
 bundled-mod = ["cached-world", "dep:earth-texdds"]
 cached-world = ["serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]

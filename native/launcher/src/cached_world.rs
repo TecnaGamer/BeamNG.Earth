@@ -90,6 +90,11 @@ fn start_error(e: StartError) -> io::Error {
     }
 }
 
+fn wet_roads(live: bool, wet: &str, winter: &str) -> bool {
+    let enabled = |name: &str| matches!(name, "on" | "1" | "true" | "real" | "yes");
+    live && enabled(wet) && !enabled(winter) && !matches!(winter, "light" | "heavy" | "ice")
+}
+
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let live = validate_mode(
         plan,
@@ -142,12 +147,25 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let shutdown = platform::Shutdown::install()?;
     let (sid, dir, marker) = reserve(profile)?;
     let version = include_str!("../../../VERSION").trim();
+    let mode = |key| {
+        env::var(key)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    let winter = mode("BNE_WINTER");
+    let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
     if live {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::weather::derive::CREDIT);
+        if wet {
+            attribution.push_str(
+                " | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0 (coastal votes)",
+            );
+        }
     }
     let info = Description {
         session: sid.clone(),
@@ -179,16 +197,14 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
-        winter: env::var("BNE_WINTER").ok().and_then(|name| {
-            let roads = env::var("BNE_WINTER_ROADS").unwrap_or_default();
-            earth_world_host::world::winter::Preset::new(
-                &name.trim().to_ascii_lowercase(),
-                !matches!(
-                    roads.trim().to_ascii_lowercase().as_str(),
-                    "off" | "0" | "no" | "false"
-                ),
-            )
-        }),
+        winter: earth_world_host::world::winter::Preset::new(
+            &winter,
+            !matches!(
+                mode("BNE_WINTER_ROADS").as_str(),
+                "off" | "0" | "no" | "false"
+            ),
+        ),
+        wet: None,
         gravity: None,
         profile: std::path::absolute(profile)?,
         info,
@@ -208,7 +224,13 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     host.service().backend.pool.attach(&host)?;
     #[cfg(feature = "weather-http")]
     if live {
-        host.enable_weather(forecast::provider(cache)?)?;
+        let current = forecast::provider(cache)?;
+        if wet {
+            let sender = host.enable_weather_and_roads(current, forecast::roads(cache)?)?;
+            host.service_mut().backend.wet = Some(sender);
+        } else {
+            host.enable_weather(current)?;
+        }
     }
     if text(plan, "--gravity")? == "on" {
         let nmax = env::var("BNGE_GRAVITY_NMAX")
@@ -282,6 +304,20 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
 mod weather_mode_tests {
     use super::*;
     use earth_world::startup::Settings;
+    #[test]
+    fn wet_only_needs_live_and_defers_to_winter() {
+        for wet in ["1", "on", "true", "real", "yes"] {
+            assert!(wet_roads(true, wet, "off"));
+            assert!(!wet_roads(false, wet, ""));
+            for winter in ["1", "yes", "on", "true", "real", "heavy", "light", "ice"] {
+                assert!(!wet_roads(true, wet, winter));
+            }
+        }
+        for wet in ["", "off", "false", "0", "heavy"] {
+            assert!(!wet_roads(true, wet, ""));
+        }
+    }
+
     #[test]
     fn offline_wins_and_manual_mode_stays_offline() {
         let settings = Settings::read(Path::new("."), None, |_| None);

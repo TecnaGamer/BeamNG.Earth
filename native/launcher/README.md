@@ -237,4 +237,12 @@ The HTTPS client uses ureq, rustls, ring and Mozilla roots compiled into the bin
 
 Set `BNE_WINTER` to `light`, `heavy` or `ice` before starting the cached server. Each selects the same fixed hourly records and simulation site as dev. The server computes this state once at startup. It derives each player's position from the accepted pose and terrain anchor and sends the corresponding `snowstate` message. The server replays only that connection’s last result on another greeting. Use `BNE_WINTER_ROADS=off` to omit the optional appearance fields.
 
-These presets need no external service. They exercise the road grip and winter message path. Live hourly forecasts, shared snow cover on terrain imagery, local road patches, the global snow pack and in-game rendering remain separate work. The optional current-weather HTTPS client does not turn on these features.
+These presets need no external service. They exercise the road grip and winter message path. Live winter forecasts, shared snow cover on terrain imagery, local road patches, the global snow pack and in-game rendering remain separate work. The optional current-weather HTTPS client does not turn on these features.
+
+### Hourly wet roads in the pinned preview
+
+Set `BNE_WET_ROADS=on` with the optional live weather settings above and leave `BNE_WINTER` unset. This enables a second type of request to Open-Meteo for 24 past hours and six forecast hours. Both types share the worker, daily allowance and server backoff. The server uses the accepted anchor and pose to calculate the site position. It sends only the rounded cell coordinates and the forecast parameters. `--offline` always disables these requests. A winter preset takes priority. Live winter remains unavailable.
+
+The cache shares hourly readings across drivers in the same cell and UTC hour. It retains at most 64 cells and 1,920 hourly records (120 KiB of readings and timestamps, plus indexing). Each driver has a separate state. A new anchor, hour, move over 5 km or elevation change of at least 25 m triggers an update on the next accepted pose. Failed attempts back off for 15 seconds to five minutes or longer if the provider requests it. Late results from replaced anchors are discarded.
+
+Site climate comes from [Beck et al. (2023), Köppen-Geiger 1991–2020](https://doi.org/10.1038/s41597-023-02549-6) at 0.1°, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The build fills coastal cells by neighborhood vote and compresses the class map into read-only runs. See the repository’s CREDITS.md for data provenance.
