@@ -19,6 +19,41 @@ def table(ap):
              type(a).__name__, a.required, getattr(a.type, "__name__", a.type)) for a in ap._actions]
 
 
+class FlagTest(unittest.TestCase):
+    def test_live_spec_defaults_and_parser_actions(self):
+        spec = earthargs.SimpleNamespace(**vars(earthargs.LIGHT))
+        spec.cache_dir = "/my/cache"
+        spec.default_cap_gb = 12.75
+        spec.route_ahead_max_m = 9500.
+        ap = earthargs.build_parser(spec, "/home/player")
+        args = ap.parse_args(["--no-horizon", "-v", "--tex", "16,32,２５６"])
+        self.assertEqual(args.cache_dir, spec.cache_dir)
+        self.assertEqual(args.route_prefetch_km, 9.5)
+        self.assertEqual(args.telemetry, "off")
+        self.assertIs(args.horizon, False)
+        self.assertIs(args.verbose, True)
+        self.assertEqual(args.tex, (16, 32, 256))
+        self.assertIn("12.75", ap.format_help())
+
+    def test_converters_keep_error_types_and_source_order(self):
+        self.assertEqual(earthargs.light_parse_chain("NAIP, eox2023,,usgs,NAIP"), ("naip", "usgs", "naip"))
+        with self.assertRaises(ValueError) as error:
+            earthargs.light_parse_chain("bad,naip, WRONG,bad")
+        self.assertIn("['bad', 'wrong', 'bad']", str(error.exception))
+        with self.assertRaises(argparse.ArgumentTypeError):
+            earthargs.parse_tex_list("16,12,x")
+        with self.assertRaises(ValueError):
+            earthargs.parse_tex_list("16,x,12")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            earthargs.parse_radii("nan,1")
+
+    def test_consent_short_circuits_before_environment(self):
+        self.assertIs(earthargs.reports_allowed("off", False, None), False)
+        self.assertIs(earthargs.reports_allowed("on", True, None), False)
+        self.assertIs(earthargs.reports_allowed("on", False, {"CI": "1", "BNE_TELEMETRY": None}), False)
+        self.assertIs(earthargs.reports_allowed("on", False, {"BNE_TELEMETRY": "False"}), False)
+
+
 class SpecParityTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

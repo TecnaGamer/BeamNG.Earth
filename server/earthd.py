@@ -60,7 +60,6 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 # other player's): read by numpy at its import, inherited by the processes started from here (npyguard.py)
 import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
 
-import argparse  # noqa: E402
 import earthargs  # noqa: E402
 import asyncio  # noqa: E402
 import contextlib  # noqa: E402
@@ -14589,11 +14588,7 @@ async def main_async(args, restart=None):
 
 def parse_cache_cap(text):
     """--cache-cap: GB >= 0 (0 = unlimited)."""
-    try:
-        cachemod.cap_bytes(text)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(str(e)) from None
-    return float(text)
+    return earthargs.parse_cache_cap(text, cachemod.MAX_CAP_GB)
 
 
 from earthargs import parse_radii, parse_tex_list, parse_tex_px  # noqa: E402,F401  (earthd's option converters)
