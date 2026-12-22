@@ -48,8 +48,10 @@ def source_lines(frame, features, quad, urban_fn=None, widths=None, left_hand=Fa
     for featureset in features:
         specs = roads.road_specs(featureset, urban_fn, widths, left_hand)
         built = dict(ground=specs, bridge=roads.bridge_specs(featureset), tunnel=roads.tunnel_specs(featureset))
-        for i, ground in enumerate(specs):
+        for i in range(len(specs)):
             fid = str(featureset.ids[i])
+            # (road_specs has none for a road wholly on a bridge or in a tunnel: its deck's or tunnel's stands in)
+            ground = next((v[i] for v in built.values() if v[i] is not None), None)
             if fid in seen or ground is None or ground.cls in {"footway", "cycleway", "path", "steps", "pedestrian"}:
                 continue
             seen.add(fid)
