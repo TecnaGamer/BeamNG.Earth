@@ -1,0 +1,367 @@
+//! Read only the selected offline pack namespace. Never guess a pin by
+//! enumerating release folders or substitute tiles from another filter.
+use super::invalid;
+use earth_world_host::elevation::mirror::Roots;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const MAX_SWITCH: u64 = 256 * 1024;
+const CLASS12: &str = env!("EARTH_CLASS12_SHA");
+const CLASS_RELEASE: &str = "0.0.13";
+
+fn release_ok(rel: &str) -> bool {
+    let bytes = rel.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_digit()
+        && !bytes.iter().all(u8::is_ascii_digit)
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+        && !rel.contains("..")
+}
+
+// Keep dem._source_cache_id's compact JSON, including float spelling and
+// the digest of server/data/class12.bin only for the matching release.
+fn namespace(release: &str) -> String {
+    let class = (release == CLASS_RELEASE).then_some(CLASS12);
+    let inputs = (
+        "mt-packs",
+        release,
+        class,
+        96,
+        400.,
+        2.,
+        0.35,
+        45.,
+        600.,
+        150.,
+        90.,
+        40.,
+        [35., 55.],
+    );
+    let bytes = serde_json::to_vec(&inputs).expect("finite source settings");
+    format!("{:x}", Sha256::digest(bytes))[..16].to_owned()
+}
+
+fn switch_release(path: &Path) -> Option<String> {
+    let input = File::open(path).ok()?;
+    let meta = input.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_SWITCH {
+        return None;
+    }
+    let mut doc = Vec::with_capacity(meta.len() as usize);
+    input.take(MAX_SWITCH + 1).read_to_end(&mut doc).ok()?;
+    if doc.len() as u64 > MAX_SWITCH {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&doc).ok()?;
+    let packs = parsed.get("dem")?.get("bngmt")?;
+    let enabled = match packs.get("enabled")? {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.),
+        Value::String(s) => !s.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+    };
+    enabled.then(|| packs.get("release")?.as_str().map(str::to_owned))?
+}
+
+#[derive(Clone)]
+pub(super) struct Layout {
+    base: PathBuf,
+    hk: Option<PathBuf>,
+    original: Option<PathBuf>,
+    canada_bias: bool,
+    canada_fine: bool,
+    classified: bool,
+}
+
+impl Layout {
+    pub(super) fn resolve(
+        cache: &Path,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> io::Result<Self> {
+        let text = |key: &str| {
+            env(key)
+                .map(|s| s.into_string().map_err(|_| invalid(key)))
+                .transpose()
+        };
+        let endpoint = text("BNE_MT_ENDPOINT")?.unwrap_or_default();
+        if !matches!(
+            endpoint.trim().to_ascii_lowercase().as_str(),
+            "" | "off" | "false" | "no" | "0"
+        ) {
+            return Err(invalid(
+                "endpoint sessions require the elevation answer ledger",
+            ));
+        }
+        let layout = if let Some(root) = env("BNGE_PINNED_DEM") {
+            Self {
+                base: root.into(),
+                hk: None,
+                original: None,
+                canada_bias: false,
+                canada_fine: false,
+                classified: false,
+            }
+        } else {
+            if text("BNGE_DEM_MIRROR_ZSTD")?.as_deref() == Some("0")
+                || text("BNGE_DEM_MIRROR_MB")?.is_some_and(|n| {
+                    !n.is_empty() && !n.trim().parse::<f64>().is_ok_and(|n| n > 0.)
+                })
+            {
+                return Err(invalid(
+                    "offline terrain requires the compressed elevation mirror",
+                ));
+            }
+            // The offline switch can be stale. An explicit setting, even
+            // 'off', overrides the cached switch just as in server startup.
+            let release = text("BNGE_DEM_CDN")?
+                .or_else(|| switch_release(&cache.join("cdn/cdn.json")))
+                .ok_or_else(|| {
+                    invalid("no cached pack release, set BNGE_DEM_CDN or BNGE_PINNED_DEM")
+                })?;
+            let release = release.trim();
+            if !release_ok(release) {
+                return Err(invalid(
+                    "offline terrain requires a valid pinned pack release",
+                ));
+            }
+            let hr = text("BNE_HRDEM")?.as_deref() != Some("0");
+            let mut suffix = String::new();
+            if hr && text("BNE_LIDARBC")?.as_deref() == Some("1") {
+                suffix.push('b');
+            }
+            if hr && text("BNE_HRDEM_NEAR")?.as_deref() == Some("1") {
+                suffix.push('n');
+            }
+            let dir = std::path::absolute(cache)?
+                .join("dem/decoded/v5m3")
+                .join(namespace(release));
+            Self {
+                base: dir.join(format!("g1{suffix}")),
+                original: Some(
+                    std::path::absolute(cache)?
+                        .join("dem/mapterhorn")
+                        .join(release_dir(release)),
+                ),
+                canada_bias: hr,
+                canada_fine: !suffix.is_empty(),
+                classified: release == CLASS_RELEASE,
+                hk: (text("BNE_HKDTM")?.as_deref() != Some("off"))
+                    .then(|| dir.join(format!("g1h{suffix}"))),
+            }
+        };
+        if !layout.base.is_absolute()
+            || !(layout.base.join("10").is_dir()
+                || layout
+                    .original
+                    .as_ref()
+                    .is_some_and(|p| p.join("10").is_dir()))
+        {
+            return Err(invalid(
+                "the selected elevation directory must be absolute and contain the zoom 10 survey",
+            ));
+        }
+        Ok(layout)
+    }
+}
+
+// mtrelease.release_dir escapes capitals and a terminal dot so distinct
+// pins remain distinct on case-insensitive Windows filesystems.
+fn release_dir(pin: &str) -> String {
+    use std::fmt::Write;
+    let mut dir = String::with_capacity(pin.len());
+    for (i, b) in pin.bytes().enumerate() {
+        if b.is_ascii_uppercase() || (b == b'.' && i + 1 == pin.len()) {
+            write!(dir, "%{b:02X}").unwrap();
+        } else {
+            dir.push(char::from(b));
+        }
+    }
+    dir
+}
+
+impl Roots for Layout {
+    fn probe_radius(&self, y: i64) -> Option<u8> {
+        super::survey::radius(y)
+    }
+    fn survey_rounds(&self, x: i64, y: i64) -> Option<u8> {
+        if self.classified {
+            super::survey::rounds(x, y)
+        } else {
+            None
+        }
+    }
+
+    fn raw_directory(&self, z: u32, x: i64, y: i64) -> Option<&Path> {
+        let raw = self.original.as_deref()?;
+        if z == 10 {
+            return Some(raw);
+        }
+        if !(13..=16).contains(&z) || self.directory(z, x, y) != self.base {
+            return None;
+        }
+        // Conservative coverage enclosing Canadian HRDEM and BC lidar.
+        // Do not publish raw elevations where regional bias or a fine
+        // correction could be needed, even when those files are absent.
+        let n = 1_i64 << z;
+        let canada =
+            (x + 1) * 10 > n && x * 100 < 36 * n && y * 100 < 39 * n && (y + 1) * 100 > 24 * n;
+        if canada
+            && (if z < 15 {
+                self.canada_bias
+            } else {
+                self.canada_fine
+            })
+        {
+            return None;
+        }
+        Some(raw)
+    }
+
+    fn directory(&self, z: u32, x: i64, y: i64) -> &Path {
+        // hkdtm.covers uses strict overlap with the SAR bounds
+        // (22.13,113.82)..(22.57,114.45) starting at z15. These are
+        // the inclusive Web Mercator tile ranges up to the launcher's z16 cap.
+        let covered = match z {
+            15 => (26744..=26801).contains(&x) && (14274..=14317).contains(&y),
+            16 => (53488..=53602).contains(&x) && (28548..=28635).contains(&y),
+            _ => false,
+        };
+        if covered {
+            if let Some(root) = &self.hk {
+                return root;
+            }
+        }
+        &self.base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dev_pack_names_and_release_validation() {
+        for (release, id) in [
+            ("0.0.13", "f858b3afb604ec39"),
+            ("0.0.14", "20be3e5734152f9a"),
+            ("12A.", "42f18eba30f55879"),
+            ("9b_b-ef.F", "6e693f86009febb6"),
+        ] {
+            assert!(release_ok(release));
+            assert_eq!(namespace(release), id);
+        }
+        let limit = format!("1v{}", "X".repeat(62));
+        assert!(release_ok(&limit));
+        assert_eq!(namespace(&limit), "debc6871e4cd3f4b");
+        assert!(!release_ok(&(limit + "x")));
+        for bad in ["", "123", "off", "0..1", "1/a", "v1", "1\u{2007}", "1é"] {
+            assert!(!release_ok(bad));
+        }
+    }
+    #[test]
+    fn regional_edges_match_dev() {
+        let roots = Layout {
+            base: "normal".into(),
+            hk: Some("regional".into()),
+            original: Some("raw".into()),
+            canada_bias: true,
+            canada_fine: true,
+            classified: true,
+        };
+        for (z, w, e, n, s) in [
+            (15, 26744, 26801, 14274, 14317),
+            (16, 53488, 53602, 28548, 28635),
+        ] {
+            for x in w - 1..=e + 1 {
+                for y in n - 1..=s + 1 {
+                    let name = if x >= w && x <= e && y >= n && y <= s {
+                        "regional"
+                    } else {
+                        "normal"
+                    };
+                    assert_eq!(roots.directory(z, x, y), Path::new(name));
+                }
+            }
+        }
+        assert_eq!(roots.directory(14, 13385, 7150), Path::new("normal"));
+        assert_eq!(roots.survey_rounds(302, 384), Some(10));
+        assert_eq!(release_dir("12A."), "12%41%2E");
+        assert_eq!(release_dir("1A.b-C"), "1%41.b-%43");
+        assert!(roots.raw_directory(15, 26769, 14300).is_none());
+        assert!(roots.raw_directory(13, 1310, 2803).is_none());
+        assert!(roots.raw_directory(16, 10480, 22424).is_none());
+        assert!(roots.raw_directory(12, 2048, 2048).is_none());
+        assert_eq!(
+            roots.raw_directory(16, 32768, 32768),
+            Some(Path::new("raw"))
+        );
+    }
+
+    #[test]
+    fn explicit_pack_overrides_switch_and_invalid_pins_cannot_fall_back() {
+        use std::fs;
+        let cache = std::env::temp_dir().join(format!(
+            "earth-mirror-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let switch = cache.join("cdn/cdn.json");
+        fs::create_dir_all(switch.parent().unwrap()).unwrap();
+        let root = cache.join("dem/decoded/v5m3/20be3e5734152f9a/g1");
+        fs::create_dir_all(root.join("10")).unwrap();
+        fs::write(
+            &switch,
+            br#"{"dem":{"bngmt":{"enabled":true,"release":"0.0.13"}}}"#,
+        )
+        .unwrap();
+        let select = |vars: &[(&str, &str)]| {
+            Layout::resolve(&cache, |key| {
+                vars.iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| OsString::from(v))
+            })
+        };
+        assert!(select(&[]).is_err());
+        let pin = ("BNGE_DEM_CDN", "0.0.14");
+        let result = select(&[
+            pin,
+            ("BNE_HRDEM", "0"),
+            ("BNE_LIDARBC", "1"),
+            ("BNE_HRDEM_NEAR", "1"),
+            ("BNE_HKDTM", "off"),
+        ])
+        .unwrap();
+        assert_eq!(result.directory(15, 26769, 14300), root);
+        assert_eq!(result.survey_rounds(302, 384), None);
+        assert!(select(&[pin, ("BNE_MT_ENDPOINT", "s0000000000000000")]).is_err());
+        assert!(select(&[pin, ("BNGE_DEM_MIRROR_MB", "0")]).is_err());
+        assert!(select(&[pin, ("BNGE_DEM_MIRROR_ZSTD", "0")]).is_err());
+        let mut data = br#"{"dem":{"bngmt":{"enabled":true,"release":"0.0.14"}}}"#.to_vec();
+        data.resize(MAX_SWITCH as usize, b' ');
+        fs::write(&switch, &data).unwrap();
+        assert_eq!(select(&[]).unwrap().base, root);
+        assert!(select(&[("BNGE_DEM_CDN", "off")]).is_err());
+        data.push(b' ');
+        fs::write(&switch, data).unwrap();
+        assert!(select(&[]).is_err());
+        fs::write(
+            &switch,
+            br#"{"dem":{"bngmt":{"enabled":false,"release":"0.0.14"}}}"#,
+        )
+        .unwrap();
+        assert!(select(&[]).is_err());
+        fs::remove_dir_all(cache).unwrap();
+    }
+}
