@@ -116,6 +116,8 @@ class EuropeanSidewalksTest(unittest.TestCase):
             builder.add_walk(walk, roads.SIDEWALK["w"])
         _, faces, _, materials = builder.arrays()
         pavers = sidewalks.TOWN_PAVERS if sidewalks.V2 else sidewalks.EU_SLAB["pavers"]
+        self.assertIn(builder.materials.index("sidewalk1"), materials)
+        self.assertIn(builder.materials.index("curbs"), materials)
         self.assertIn(pavers, materials)
         self.assertGreater(len(faces), 0)
         self.assertGreater(len(builder.col.arrays()[1]), 0)
@@ -132,9 +134,7 @@ class EuropeanSidewalksTest(unittest.TestCase):
             builder = sidewalks.Builder((0., 0., 0.), collision=True)
             builder.add_walk(walk, roads.SIDEWALK["w"])
             vertices, faces, _, materials = builder.arrays()
-            slab = sidewalks.TOWN_PAVERS if sidewalks.V2 else sidewalks.EU_SLAB["slabs"]
-            if sidewalks.V2:
-                slab = int(sidewalks._ef.town_slab("slabs", "", False))
+            slab = builder.materials.index("sidewalk1")
             top = vertices[np.unique(faces[materials == slab])]
             self.assertGreater(len(top), 0)
             self.assertTrue(np.all(top[:, 2] > ground(top[:, 0], top[:, 1])))
