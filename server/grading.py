@@ -226,6 +226,7 @@ WALL_FLAT_M = roadsmod.roadmesh.GRID_M  # ... after one terrain grid step (heigh
                             # wall itself, the grid's triangles stood as dark wedges in front of its face; the wall's
                             # top (roadmesh.WALL_THICK_M) covers the strip
 OPEN_TUNNEL_EASE = os.environ.get("BNE_OPEN_TUNNEL_EASE", "on") != "off"    # (_make_cell: Plan.open_tunnel)
+TUNNEL_RAMP_CLEAR = os.environ.get("BNE_TUNNEL_RAMP_CLEAR", "on") != "off"  # (_make_cell: Plan.tunnel_ramp)
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
 # (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
@@ -966,7 +967,7 @@ class Plan:
     it lead onto a bridge at its (first, last) vertex (grade_points). mouth, only while a cell's roads are planned and
     where set: is its (first, last) vertex the portal of a tunnel whose road was cut into the hill (_Junctions)."""
     __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "rank", "max_wall", "bank", "steep",
-                 "widen", "open_tunnel", "surface_width", "mouth")
+                 "widen", "open_tunnel", "tunnel_ramp", "surface_width", "mouth")
 
     def __init__(self, xy, z, half, abut=(False, False), cut=None, road_half=None):
         self.xy, self.z, self.half, self.abut = xy, z, float(half), (bool(abut[0]), bool(abut[1]))
@@ -979,6 +980,7 @@ class Plan:
         self.max_wall = WALL_MAX_H_M    # its cuttings' walls at most this tall (wall_max_h)
         self.bank = None                # (n,) its cross slope (m per m toward its left: a banked curve, bank) or None
         self.steep = False              # a mountain pass road's: steep sides (STEEP_RUN, roads._mountain_roads)
+        self.tunnel_ramp = False        # a tunnel's open section, a portal's ramp too: kept clear (_plan_flags)
         self.open_tunnel = False        # a tunnel part's open section: a lower road crossing it eases onto it (_plan_flags)
         self.surface_width = False       # width sampled on a welded pavement outline
         self.widen = None               # (n,) m its core and carriageway are wider each side there (hairpin_cores) or None
@@ -1778,6 +1780,7 @@ def _replan(p, xy, z, abut=None, cut=False):
     q.rank = getattr(p, "rank", GRADE_RANK_NONE)
     q.steep = bool(getattr(p, "steep", False))
     q.open_tunnel = bool(getattr(p, "open_tunnel", False))
+    q.tunnel_ramp = bool(getattr(p, "tunnel_ramp", False))
     q.surface_width = getattr(p, "surface_width", False)
     set_widen(q, getattr(p, "widen", None))
     return q
@@ -2791,6 +2794,7 @@ class _Planner:
                     # it eases onto the held carriageway whatever its class, gradebins OPEN_TUNNEL (Kennedybruecke in
                     # Vienna: a bus lane stepped 1.2 m down to it, GitHub #1169). An open stretch by a portal is a real
                     # trench, the roads beside it on the cover: they keep their ground)
+                    p.tunnel_ramp = TUNNEL_RAMP_CLEAR
                     p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
                     plans.append((fid + TUNNEL_TAG, p))
             if roadsmod.UNDERWATER_BOX:
@@ -8579,6 +8583,7 @@ def mapped_plan(p, fn):
     q.rank = getattr(p, "rank", GRADE_RANK_NONE)
     q.steep = getattr(p, "steep", False)
     q.open_tunnel = getattr(p, "open_tunnel", False)
+    q.tunnel_ramp = getattr(p, "tunnel_ramp", False)
     q.surface_width = getattr(p, "surface_width", False)
     set_widen(q, getattr(p, "widen", None))
     return q
@@ -8934,6 +8939,7 @@ def trim_plan(p, box):
             q.bank = pb
             q.steep = getattr(p, "steep", False)
             q.open_tunnel = getattr(p, "open_tunnel", False)
+            q.tunnel_ramp = getattr(p, "tunnel_ramp", False)
             q.surface_width = getattr(p, "surface_width", False)
             set_widen(q, pw)
             out.append(q)
@@ -9112,15 +9118,17 @@ def merge_plan_set(plans):
     return pack
 
 
-PLAN_STEEP, PLAN_OPEN_TUNNEL, PLAN_SURFACE_WIDTH = 1, 2, 4     # (earthfast gradebins STEEP / OPEN_TUNNEL)
+PLAN_STEEP, PLAN_OPEN_TUNNEL, PLAN_SURFACE_WIDTH, PLAN_TUNNEL_RAMP = 1, 2, 4, 8   # (earthfast gradebins' flags)
 
 
 def _plan_flags(plans):
     """(plans,) uint8: each plan's flags as grade_points reads them (PlanPack's st): PLAN_STEEP a pass road's
     (Plan.steep), PLAN_OPEN_TUNNEL a tunnel's open section (Plan.open_tunnel: a lower-ranked road crossing it takes the
-    side ease onto it, whatever the class gap)."""
+    side ease onto it, whatever the class gap), PLAN_TUNNEL_RAMP any open section (Plan.tunnel_ramp: a road well over
+    its lanes gives way there)."""
     return np.array([(PLAN_STEEP if getattr(p, "steep", False) else 0)
                      | (PLAN_OPEN_TUNNEL if getattr(p, "open_tunnel", False) else 0)
+                     | (PLAN_TUNNEL_RAMP if getattr(p, "tunnel_ramp", False) else 0)
                      | (PLAN_SURFACE_WIDTH if getattr(p, "surface_width", False) else 0) for p in plans], np.uint8)
 
 

@@ -295,6 +295,35 @@ class GradePointsTest(unittest.TestCase):
         # changes nothing for a road at 20 degrees to it.
         np.testing.assert_array_equal(self.open_tunnel_case(True, 20.0)[1], self.open_tunnel_case(False, 20.0)[1])
 
+    def ramp_case(self, ramp, up, offset=3.0, tunnel="motorway", street="residential"):
+        """grade_points across a tunnel's open ramp (7 m each side, at 10 m) with a residential street along it,
+        offset m off its axis and up m over it: heights at -9 .. 9 m across."""
+        tun = grading.Plan(np.array([[-100.0, 0.0], [100.0, 0.0]]), np.array([10.0, 10.0]), 8.0, road_half=7.0)
+        tun.rank = grading.grade_rank(roads.Spec(14.0, "paved", True, tunnel))
+        tun.tunnel_ramp = ramp
+        st = grading.Plan(np.array([[-100.0, offset], [100.0, offset]]), np.array([10.0 + up] * 2), 3.5, road_half=2.5)
+        st.rank = grading.grade_rank(roads.Spec(5.0, "paved", True, street))
+        tun.rid, st.rid = 1, 2
+        y = np.arange(-9.0, 9.01, 0.5)
+        return y, grading.grade_points(np.zeros(len(y)), y, np.full(len(y), 10.0 + up), [tun, st])
+
+    def test_a_street_over_a_tunnels_ramp_leaves_its_lanes_clear(self):
+        # The Holland Tunnel's ramps: a residential street mapped 8 m over the open ramp, 5 m off its axis: the ground
+        # under it came out half way between the two, a ridge 3-4 m high in the ramp's lanes just before the mouth.
+        y, old = self.ramp_case(False, 7.0)
+        lanes = np.abs(y) <= 6.9
+        self.assertGreater(float(old[lanes].max()), 12.0, "(the ridge this fixes)")
+        z = self.ramp_case(True, 7.0)[1]
+        self.assertTrue(np.allclose(z[lanes], 10.0, atol=0.01), z[lanes])
+        # (a road a step over it is no road above it: as before)
+        np.testing.assert_array_equal(self.ramp_case(True, 1.2)[1], self.ramp_case(False, 1.2)[1])
+        # (a larger road over it is a bridge the map leaves out: F Street over I-395 in Washington: as before)
+        np.testing.assert_array_equal(self.ramp_case(True, 7.0, street="tertiary")[1],
+                                      self.ramp_case(False, 7.0, street="tertiary")[1])
+        # (nor does a street give way to a service tunnel's ramp)
+        np.testing.assert_array_equal(self.ramp_case(True, 4.0, tunnel="service")[1],
+                                      self.ramp_case(False, 4.0, tunnel="service")[1])
+
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved
         # carriageway is still held whole, and only the shoulder starts to fall toward the dirt.

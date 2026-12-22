@@ -6590,6 +6590,9 @@ UNDERWATER_BOX = roadsys.SURFACE
 # #1535): the second exception, after the box above, to one tunnel floor in every road system mode.
 LEVEL_BORES = roadsys.SURFACE
 UNDERWATER_FULL_MIN_M = 30.0
+# (standard roads) an underwater tunnel on land is covered from where a box fits under the ground (BURY_OPEN_M), not only
+# where a full tube has TUNNEL_COVER over it: the ramps between were open trenches under the streets over them.
+UNDERWATER_LAND = os.environ.get("BNE_UNDERWATER_LAND", "on") != "off"
 # (BNE_ROADSYS=surface, earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once
 # (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
 TUNNEL_CANON = roadsys.SURFACE
@@ -6608,6 +6611,9 @@ TUNNEL_OPEN_COVER = 4.0 # m: a 'tunnel' whose ground nowhere rises this far over
                         # Drive over the 86th Street Transverse: 3.4 m clearance under ~1.5 m of arch and soil):
                         # straight between its portals, its tube as high as the ground over it allows (TUNNEL_SOIL_M
                         # under it, at least TUNNEL_LOW_H), of stone (roadmesh.tunnel)
+LOW_MOUTHS = os.environ.get("BNE_TUNNEL_LOW_MOUTHS", "on") != "off"  # a full tube standing out of the ground at its mouth
+LOW_MOUTH_LOOK_M = 10.0     # (its height over the ground this far inside) is a low arch from there ...
+LOW_MOUTH_SOIL_M = 0.5      # ... to where it has this much ground over it
 PORTAL_LOOK_M = 12.0    # m inside a portal where the ground over it is read for its face's height ...
 PORTAL_GROUND_M = 0.5   # ... which reaches this far over that ground ...
 PORTAL_UP_MIN = 1.0     # ... and at least this far over the vault
@@ -11190,6 +11196,12 @@ class TunnelProfiles(BridgeProfiles):
                     kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                         np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
+                elif UNDERWATER_LAND:
+                    # (a box on land from where one fits: earthfast tunnel_underwater_land_kinds)
+                    import fast
+                    kinds = np.asarray(fast._ef.tunnel_underwater_land_kinds(
+                        np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
+                        float(TUNNEL_COVER - .02), float(BURY_OPEN_M), float(SECTION_MIN_M)), np.int64)
                 else:
                     kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
                 if uw_box and olds.get(k) is not None and np.asarray(olds[k], bool).any():
@@ -11201,6 +11213,15 @@ class TunnelProfiles(BridgeProfiles):
                 if not buried:
                     kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
                 kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor)
+                if LOW_MOUTHS and not MAPPED_RANGES():
+                    # (a full tube's mouth under too little ground is a low arch: earthfast tunnel_low_mouths. Not where
+                    # a low tube is dug deeper for its way's clearance, below: open where it cannot be)
+                    import fast
+                    kinds = np.asarray(fast._ef.tunnel_low_mouths(
+                        np.ascontiguousarray(kinds, np.int64),
+                        np.ascontiguousarray((g if gc is None else gc) - floor, np.float64),
+                        np.ascontiguousarray(s, np.float64), float(roadmesh.TUNNEL_H), LOW_MOUTH_SOIL_M, LOW_MOUTH_LOOK_M,
+                        float(SECTION_MIN_M), bool(pinned[0]), bool(pinned[1])), np.int64)
                 if racedig.ON:          # (under a racetrack: dug under its band, the track's surface kept)
                     dug = self._race_dig(pool[k][0], xy, s, floor, kinds, ground)
                     if dug is not None:

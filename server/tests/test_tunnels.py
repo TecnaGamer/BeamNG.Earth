@@ -998,6 +998,40 @@ class ShallowFullTest(unittest.TestCase):
         self.assertTrue((self.kinds(30.0, 20.0) == 2).all(), "deep: a full tunnel")
 
 
+class LowMouths(unittest.TestCase):
+    """A full tube (6.8 m) under a terrace a few metres over its floor for the first 60 m, a mountain past it: its mouth
+    stood out of the ground (service tunnels under the A7 in Hamburg, the NorthConnex ramps in Sydney)."""
+
+    def sections(self, on, terrace=5.0):
+        from test_roads import features, FRAME, LON, M_LON
+        f = features([[(-250, 0), (250, 0)]], ["motorway"], flags=[(0, "is_tunnel")])
+
+        def ground(la, lo):
+            d = 250.0 - np.abs((np.asarray(lo) - LON) * M_LON)      # m inside the portals
+            return 30.0 + np.where(d > 0.5, terrace, 0.0) + np.clip(d - 60.0, 0.0, 40.0)
+        with mock.patch.object(roads, "LOW_MOUTHS", on), mock.patch.object(roads, "BURY_ON", False):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+            got = tp.parts([f], (-300.0, -64.0, 300.0, 64.0))
+        return sorted((float(p[2][0, 0]), float(p[2][-1, 0]), float(tp.height(p[0]))) for p in got)
+
+    def test_a_full_tube_s_shallow_mouths_are_low(self):
+        whole = self.sections(False)
+        self.assertEqual(len(whole), 1, whole)
+        self.assertAlmostEqual(whole[0][2], roadmesh.TUNNEL_H)
+        secs = self.sections(True)
+        self.assertEqual(len(secs), 3, secs)
+        self.assertLess(secs[0][2], roadmesh.TUNNEL_H - 1.0)
+        self.assertAlmostEqual(secs[1][2], roadmesh.TUNNEL_H)
+        self.assertLess(secs[2][2], roadmesh.TUNNEL_H - 1.0)
+        # (as long as before, and the low part as far as the terrace)
+        self.assertAlmostEqual(secs[0][0], whole[0][0], delta=0.01)
+        self.assertAlmostEqual(secs[2][1], whole[0][1], delta=0.01)
+        self.assertTrue(55.0 < secs[0][1] - secs[0][0] < 75.0, secs)
+
+    def test_a_mouth_under_enough_ground_stays_a_full_tube(self):
+        self.assertEqual(self.sections(True, terrace=8.0), self.sections(False, terrace=8.0))
+
+
 class Underwater(unittest.TestCase):
     """GitHub #128 (the Burnley Tunnel, Melbourne): an underwater tunnel split into a dry piece and a wet one is
     left out whole; the dry piece alone was built as a trench ending at the river."""

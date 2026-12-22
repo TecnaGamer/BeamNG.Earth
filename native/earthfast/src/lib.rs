@@ -6809,6 +6809,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_land_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
     m.add_function(wrap_pyfunction!(openclear::tunnel_clear_lanes, m)?)?;
@@ -6816,6 +6817,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_shoulders, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_low_mouths, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;

@@ -249,14 +249,10 @@ def scan(cache, lat, lon, R):
         la, lo = to_ll(xy)
         return enu_z(la, lo, elev(la, lo))
 
-    tun = roads.TunnelProfiles(frame, lambda key: s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
-                               elev)
-    sea = getattr(s, "sea", None)
-    tun.wet = sea.depth if sea is not None else None
-    tun.water = sea.water if sea is not None else None
-    tun.raw = lambda la, lo: blockworker.ground(None, la, lo, s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
-    if g is not None:
-        tun.ends = lambda la, lo: g.apply(la, lo, tun.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
+    # (the process's own tunnel networks, as the road tiles, the blocks and the grading solve them: per region, in its
+    # frame. Solved again in this place's frame, a section at the edge of a rule came out open where the game's is roofed,
+    # and its mouth counted as blocked: Hamburg's service tunnels under the A7)
+    tun = blockworker.tunnel_profiles(1, frame, elev, g)
     bridges = blockworker._bridges(1, frame, elev)
 
     keys = set()
@@ -273,6 +269,7 @@ def scan(cache, lat, lon, R):
     box = (-R, -R, R, R)
     closed = tun.parts(cells, box)
     opened = tun.open_parts(cells, box)
+    drowned_of = {pid: v for st in tun._stores() for pid, v in st._drowned.items()}
     decks = bridges.parts(cells, box)
 
     # every mapped tunnel part near the place (to count the ones left out)
@@ -379,7 +376,7 @@ def scan(cache, lat, lon, R):
         L = float(arc(xy)[-1])
         res["length_m"] += L
         if DUMP:
-            line = [pid[:14], spec.cls, round(L), ll(xy[0]), ll(xy[-1]), "drowned" if tun._drowned.get(pid) else ""]
+            line = [pid[:14], spec.cls, round(L), ll(xy[0]), ll(xy[-1]), "drowned" if drowned_of.get(pid) else ""]
             for n, fid, _sp, sxy, sz, is_open in _by_section(subs.get(pid, [])):
                 kd = "open" if is_open else ("low%.1f" % tun.height(fid) if tun.height(fid) < TH_FULL - 0.05 else "full")
                 cv = raw_xy(sxy) - sz
@@ -388,7 +385,7 @@ def scan(cache, lat, lon, R):
             res["dump"].append(line)
             print("DUMP", *line)
         if pid not in subs:
-            drowned = tun._drowned.get(pid)
+            drowned = drowned_of.get(pid)
             res["left_out"].append((round(L), pid[:14], spec.cls, ll(xy[len(xy) // 2]), bool(drowned)))
             continue
         ss = _by_section(subs[pid])

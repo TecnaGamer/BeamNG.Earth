@@ -873,8 +873,8 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
 # 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
 # a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
-# 26: dry tunnel bores side by side in one tube at one floor (roads.TunnelProfiles._level_bores; GitHub #1535).
-ROADSYS_SURFACE_VERSION = 26
+# 27: dry tunnel bores side by side in one tube at one floor (roads.TunnelProfiles._level_bores; GitHub #1535).
+ROADSYS_SURFACE_VERSION = 27
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,

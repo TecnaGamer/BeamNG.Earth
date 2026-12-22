@@ -96,6 +96,37 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertFalse(any(fid.startswith(str(f.ids[1]) + ".0#") for fid, _p in mouths),
                          "source joints must not cut new mouths")
 
+    def test_on_land_it_is_roofed_from_where_a_box_fits(self):
+        # The Holland Tunnel's and Mobile's Wallace Tunnel's ramps (standard roads): open trenches up to 8 m of cover, 6 to
+        # 8 m under the streets lying over them.
+        f = features([[(-900., 0.), (900., 0.)], [(-1200., 0.), (-900., 0.)], [(900., 0.), (1200., 0.)]],
+                     ["motorway"] * 3, widths=[(i, 14.0) for i in range(3)], flags=[(0, "is_tunnel")])
+
+        def ground(lat, lon):
+            return np.where(np.abs((np.asarray(lon) - LON) * M_LON) < 300., -20., 3.)
+
+        def water(lat, lon):
+            d = np.where(np.abs((np.asarray(lon) - LON) * M_LON) < 300., 20., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def run(on):
+            with patch.object(roads, "UNDERWATER_BOX", False), patch.object(roads, "UNDERWATER_LAND", on):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                box = (-1000., -100., 1000., 100.)
+                closed, opened = tp.parts([f], box), tp.open_parts([f], box)
+            rows = [(p[2][0, 0], p[2][-1, 0], round(float(tp.height(p[0])), 1), 3. - p[3][[0, -1]]) for p in closed]
+            return sorted(rows, key=lambda r: r[0]), sum(p[2][-1, 0] - p[2][0, 0] for p in opened)
+
+        (full,), trench = run(False)
+        self.assertEqual(full[2], 6.8)
+        rows, less = run(True)
+        self.assertEqual([r[2] for r in rows][1], 6.8, rows)
+        self.assertEqual(len(rows), 3, rows)
+        self.assertLess(rows[0][2], 6.8)
+        self.assertLess(less, trench - 40.0, "the trench is that much shorter")
+        self.assertTrue(5.5 <= rows[0][3][0] <= 6.6, rows)      # (its mouth: a box and a metre of ground)
+
     def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
         # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
         # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors

@@ -875,6 +875,83 @@ pub fn portal_cover(kinds: &[i64], cover: &[f64], s: &[f64], shallow: f64, min_m
     k
 }
 
+/// kinds (per sample at arc s; 0 open, 1 a low arch or box, 2 a full tube) with a full tube's shallow mouth low: where
+/// the ground over the floor (cover) `look` m inside a mouth is under the tube's height `high`, the tube stood out of the
+/// ground there by as much. From that mouth to where the ground is `soil` over it the section is a low one, sized from
+/// its own cover, if that is min_m or more and as much is left of the full tube. A mouth: beside an open section, or the
+/// part's end unless it goes on there inside the hill (pinned). Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn low_mouths(kinds: &[i64], cover: &[f64], s: &[f64], high: f64, soil: f64, look: f64, min_m: f64,
+                  pinned: [bool; 2]) -> Vec<i64> {
+    let mut k = kinds.to_vec();
+    let n = k.len();
+    if cover.len() != n || s.len() != n {
+        return k;
+    }
+    let mut a = 0;
+    while a < n {
+        let mut b = a;
+        while b + 1 < n && kinds[b + 1] == kinds[a] {
+            b += 1;
+        }
+        if kinds[a] == 2 {
+            let at = [a, b];
+            for e in 0..2 {
+                let mouth = if e == 0 {
+                    if a == 0 { !pinned[0] } else { kinds[a - 1] == 0 }
+                } else if b + 1 == n { !pinned[1] } else { kinds[b + 1] == 0 };
+                let run: Vec<usize> = if e == 0 { (a..=b).collect() } else { (a..=b).rev().collect() };
+                let d = |q: usize| (s[q] - s[at[e]]).abs();
+                let Some(&inside) = run.iter().find(|&&q| d(q) >= look) else { continue };
+                if !mouth || !(cover[inside] < high) {
+                    continue;
+                }
+                let Some(m) = run.iter().position(|&q| d(q) >= look && !(cover[q] < high + soil)) else { continue };
+                let last = *run.last().unwrap();
+                if d(run[m]) >= min_m && (s[last] - s[run[m]]).abs() >= min_m && k[run[m]] == 2 {
+                    for &q in &run[..m] {
+                        k[q] = 1;
+                    }
+                }
+            }
+        }
+        a = b + 1;
+    }
+    k
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_low_mouths<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, cover: PyReadonlyArray1<'py, f64>,
+                              s: PyReadonlyArray1<'py, f64>, high: f64, soil: f64, look: f64, min_m: f64,
+                              pinned0: bool, pinned1: bool) -> Bound<'py, PyArray1<i64>> {
+    low_mouths(kinds.as_slice().unwrap(), cover.as_slice().unwrap(), s.as_slice().unwrap(), high, soil, look, min_m,
+               [pinned0, pinned1]).into_pyarray(py)
+}
+
+#[cfg(test)]
+mod low_mouth_tests {
+    use super::low_mouths;
+
+    #[test]
+    fn a_full_tube_is_low_where_it_would_stand_out_of_the_ground() {
+        let run = |k: &[i64], c: &[f64], pinned| {
+            low_mouths(k, c, &(0..k.len()).map(|i| i as f64 * 5.0).collect::<Vec<_>>(), 6.8, 0.5, 10.0, 8.0, pinned)
+        };
+        let c = [4.5, 4.8, 5.0, 6.0, 7.0, 7.4, 9.0, 12.0, 12.0, 12.0];
+        assert_eq!(run(&[2; 10], &c, [false, true]), vec![1, 1, 1, 1, 1, 2, 2, 2, 2, 2]);
+        let r: Vec<f64> = c.iter().rev().cloned().collect();
+        assert_eq!(run(&[2; 10], &r, [true, false]), vec![2, 2, 2, 2, 2, 1, 1, 1, 1, 1]);
+        // inside the hill, after a low box, or under ground that rises over it within `look`: as it was
+        assert_eq!(run(&[2; 10], &c, [true, true]), vec![2; 10]);
+        assert_eq!(run(&[1, 2, 2, 2, 2, 2, 2, 2, 2, 2], &c, [false, true])[1], 2);
+        assert_eq!(run(&[2; 5], &[2.0, 5.0, 7.0, 9.0, 12.0], [false, true]), vec![2; 5]);
+        // beside an open section; and never the whole tube
+        assert_eq!(run(&[0, 2, 2, 2, 2, 2, 2, 2, 2, 2], &c, [false, true]), vec![0, 1, 1, 1, 1, 2, 2, 2, 2, 2]);
+        assert_eq!(run(&[2; 5], &[4.0, 5.0, 5.0, 6.0, 7.0], [false, true]), vec![2; 5]);
+    }
+}
+
 /// (654, BNE_ROADSYS=surface) The sections of an underwater tunnel's part (subsea's floor; 1 a low box, 2 a full tube,
 /// never 0): inside the mapped tunnel the road is never open for want of cover (the tunnel record's rule, tunnel plan
 /// 4.2), so the dry stretches between a portal and the water are the cut-and-cover box they are, under the ground or
@@ -907,6 +984,58 @@ pub fn underwater_kinds(s: &[f64], cover: &[f64], need: f64, full_min_m: f64) ->
         q = e + 1;
     }
     k
+}
+
+/// The sections of an underwater tunnel's part in the standard roads (0 open, 1 a low box, 2 a full tube): a full tube
+/// where the ground (or the water over it) is `need` or more over the floor; on the way down to it on land a low box
+/// from where one fits, `fits` or more. It was an open trench there up to `need`: 100 to 200 m of the Holland Tunnel's
+/// and Mobile's Wallace Tunnel's ramps, 6 to 8 m under the streets lying over them (the ground on such a ramp came out
+/// half way up to the street, a ridge in the lanes). A box is built only next to a full tube, at least min_m long, and
+/// an open gap shorter than min_m between two of them is not left. Pure.
+pub fn underwater_land_kinds(s: &[f64], cover: &[f64], need: f64, fits: f64, min_m: f64) -> Vec<i64> {
+    let n = cover.len().min(s.len());
+    let mut k: Vec<i64> = (0..n).map(|i| if cover[i] >= need { 2 } else { 0 }).collect();
+    let full = k.clone();
+    let mut q = 0;
+    while q < n {
+        if full[q] != 0 {
+            q += 1;
+            continue;
+        }
+        let mut e = q;
+        while e + 1 < n && full[e + 1] == 0 {
+            e += 1;
+        }
+        // (from each full tube beside this stretch, as far as a box fits)
+        let (mut lo, mut hi) = (q, e + 1); // covered: q..lo and hi..=e
+        if q > 0 {
+            while lo <= e && cover[lo] >= fits {
+                lo += 1;
+            }
+        }
+        if e + 1 < n {
+            while hi > lo && cover[hi - 1] >= fits {
+                hi -= 1;
+            }
+        }
+        if lo < hi && q > 0 && e + 1 < n && s[hi.min(n - 1)] - s[lo.max(1) - 1] < min_m && (lo..hi).all(|i| cover[i] >= fits - 1.0) {
+            hi = lo;
+        }
+        if lo > q && (s[lo - 1] - s[q - 1] >= min_m || lo == hi) {
+            k[q..lo].fill(1);
+        }
+        if hi <= e && (s[e + 1] - s[hi] >= min_m || lo == hi) {
+            k[hi..=e].fill(1);
+        }
+        q = e + 1;
+    }
+    k
+}
+
+#[pyfunction]
+pub fn tunnel_underwater_land_kinds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, cover: PyReadonlyArray1<'py, f64>,
+                                         need: f64, fits: f64, min_m: f64) -> Bound<'py, PyArray1<i64>> {
+    underwater_land_kinds(s.as_slice().unwrap(), cover.as_slice().unwrap(), need, fits, min_m).into_pyarray(py)
 }
 
 #[pyfunction]
@@ -2499,6 +2628,23 @@ mod uw_tests {
         assert_eq!(underwater_kinds(&[0.0, 5.0], &[9.0, 9.0], 7.98, 30.0), vec![2, 2]);
         // the same on any platform: no float sums, comparisons only
         assert_eq!(underwater_kinds(&s, &c, 7.98, 30.0), k);
+    }
+
+    #[test]
+    fn on_land_a_box_from_where_one_fits() {
+        let k = |c: &[f64]| super::underwater_land_kinds(&(0..c.len()).map(|i| i as f64 * 5.0).collect::<Vec<_>>(), c,
+                                                         7.98, 6.0, 8.0);
+        // the ramp open up to 6 m of cover, a box to 8 m, the full tube past it; the same the other way
+        assert_eq!(k(&[0.0, 3.0, 5.9, 6.0, 6.5, 7.0, 8.0, 9.0]), vec![0, 0, 0, 1, 1, 1, 2, 2]);
+        assert_eq!(k(&[9.0, 8.0, 7.0, 6.5, 6.0, 5.9, 3.0, 0.0]), vec![2, 2, 1, 1, 1, 0, 0, 0]);
+        // a dip between two full tubes: roofed whole where the box fits all through, open where it does not
+        assert_eq!(k(&[9.0, 7.0, 6.2, 7.0, 9.0]), vec![2, 1, 1, 1, 2]);
+        assert_eq!(k(&[9.0, 7.0, 7.0, 2.0, 2.0, 2.0, 7.0, 7.0, 9.0]), vec![2, 1, 1, 0, 0, 0, 1, 1, 2]);
+        // no full tube beside it: open as before; one sample short of a full tube is no box of its own
+        assert_eq!(k(&[6.5, 7.0, 7.0, 6.5]), vec![0, 0, 0, 0]);
+        assert_eq!(k(&[0.0, 3.0, 7.0, 8.0, 9.0]), vec![0, 0, 0, 2, 2]);
+        // no cover read: open
+        assert_eq!(k(&[9.0, f64::NAN, f64::NAN, f64::NAN]), vec![2, 0, 0, 0]);
     }
 }
 
