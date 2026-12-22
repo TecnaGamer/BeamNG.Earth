@@ -23,10 +23,12 @@ pub mod regional;
 pub mod specs;
 pub mod surfaces;
 pub mod urban;
+pub mod wall_cache;
 pub mod wall_cells;
 pub mod wall_index;
 pub mod wall_polygons;
 pub mod wall_profile;
+pub mod wall_store;
 pub mod walls;
 pub mod widths;
 

@@ -13,6 +13,7 @@ pub struct Cell<'a> {
     frame: Frame,
     segments: Cow<'a, [[f32; 4]]>,
     index: Index,
+    fallback: bool,
 }
 
 impl<'a> Cell<'a> {
@@ -27,6 +28,7 @@ impl<'a> Cell<'a> {
     ) -> Result<Self, &'static str> {
         Ok(Self {
             frame,
+            fallback: false,
             segments: Cow::Borrowed(segments),
             index: Index::build_with_limit(segments, max_refs)?,
         })
@@ -57,9 +59,15 @@ impl Cell<'static> {
         let index = Index::build(&segments)?;
         Ok(Self {
             frame,
+            fallback: false,
             segments: Cow::Owned(segments),
             index,
         })
+    }
+    pub(super) fn fallback(frame: Frame, segments: Vec<[f32; 4]>) -> Result<Self, &'static str> {
+        let mut cell = Self::from_segments(frame, segments)?;
+        cell.fallback = true;
+        Ok(cell)
     }
     pub fn from_polygons(key: (i64, i64), rings: &[Ring<'_>]) -> Result<Self, &'static str> {
         let frame = cell_frame(key)?;
@@ -67,6 +75,16 @@ impl Cell<'static> {
     }
 }
 impl Cell<'_> {
+    pub fn is_fallback(&self) -> bool {
+        self.fallback
+    }
+    pub(super) fn owned_bytes(&self) -> usize {
+        let segments = match &self.segments {
+            Cow::Owned(v) => v.capacity() * std::mem::size_of::<[f32; 4]>(),
+            Cow::Borrowed(_) => 0,
+        };
+        segments + self.index.owned_bytes()
+    }
     pub fn segments(&self) -> &[[f32; 4]] {
         &self.segments
     }
@@ -232,37 +250,78 @@ pub fn frontage(line: Ring<'_>, cells: &[&Cell<'_>], width: f64) -> Option<[[f64
     }))
 }
 
-/// A complete, ready set of wall cells for one layer. Cache only the
-/// decisions asked for in this pass. Missing cells propagate as errors
-/// so a temporary download failure cannot become a cached open street.
-pub struct Provider<'a> {
-    lines: &'a [Ring<'a>],
-    cells: &'a HashMap<(i64, i64), Cell<'a>>,
-    memo: HashMap<usize, (u8, Measurement)>,
+/// Resolve all cells for one road in the original lookup order. Only
+/// the current cast needs to hold its cells alive during cache eviction.
+pub trait Catalog {
+    fn with_cells<T>(
+        &mut self,
+        keys: &[(i64, i64)],
+        use_cells: impl FnOnce(&[&Cell<'_>]) -> T,
+    ) -> Result<T, &'static str>;
 }
 
-impl<'a> Provider<'a> {
-    pub fn new(lines: &'a [Ring<'a>], cells: &'a HashMap<(i64, i64), Cell<'a>>) -> Self {
+impl Catalog for &HashMap<(i64, i64), Cell<'_>> {
+    fn with_cells<T>(
+        &mut self,
+        keys: &[(i64, i64)],
+        use_cells: impl FnOnce(&[&Cell<'_>]) -> T,
+    ) -> Result<T, &'static str> {
+        let cells: Vec<_> = keys
+            .iter()
+            .map(|key| self.get(key).ok_or("missing building wall cell"))
+            .collect::<Result<_, _>>()?;
+        Ok(use_cells(&cells))
+    }
+}
+
+/// Cache only decisions asked for within this layer. Road indices
+/// cannot alias the geometry of another cell's copy of the same road.
+pub struct Provider<'a, C = &'a HashMap<(i64, i64), Cell<'a>>> {
+    lines: &'a [Ring<'a>],
+    cells: C,
+    complete: bool,
+    memo: HashMap<usize, (u8, Measurement)>,
+}
+impl<'a, C: Catalog> Provider<'a, C> {
+    pub fn new(lines: &'a [Ring<'a>], cells: C) -> Self {
         Self {
             lines,
             cells,
+            complete: true,
             memo: HashMap::new(),
         }
     }
-    fn selected(&self, i: usize) -> Result<Vec<&Cell<'_>>, &'static str> {
-        let line = self.lines.get(i).ok_or("road outside wall layer")?;
-        wall_cells::near_cells(line)
-            .ok_or("invalid road for wall lookup")?
-            .into_iter()
-            .map(|key| self.cells.get(&key).ok_or("missing building wall cell"))
-            .collect()
+    /// A fallback or failed read means the result should not outlive
+    /// this request. The next layer can retry the original map source.
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
+
+    fn selected<T>(
+        &mut self,
+        i: usize,
+        use_cells: impl FnOnce(Ring<'_>, &[&Cell<'_>]) -> T,
+    ) -> Result<T, &'static str> {
+        let line = self
+            .lines
+            .get(i)
+            .ok_or("road outside wall layer")
+            .inspect_err(|_| self.complete = false)?;
+        let keys = wall_cells::near_cells(line)
+            .ok_or("invalid road for wall lookup")
+            .inspect_err(|_| self.complete = false)?;
+        let result = self.cells.with_cells(&keys, |cells| {
+            self.complete &= !cells.iter().any(|c| c.is_fallback());
+            use_cells(line, cells)
+        });
+        self.complete &= result.is_ok();
+        result
     }
     fn resolve(&mut self, i: usize, want: u8) -> Result<Measurement, &'static str> {
         let (done, mut m) = self.memo.get(&i).copied().unwrap_or_default();
         let missing = want & !done & 3;
         if missing != 0 {
-            let cells = self.selected(i)?;
-            let got = measure(self.lines[i], &cells, missing);
+            let got = self.selected(i, |line, cells| measure(line, cells, missing))?;
             m.has = got.has;
             if missing & 1 != 0 {
                 m.row = got.row;
@@ -277,7 +336,7 @@ impl<'a> Provider<'a> {
     }
 }
 
-impl measured::Provider for Provider<'_> {
+impl<C: Catalog> measured::Provider for Provider<'_, C> {
     fn batch(&mut self, asks: &[(usize, u8)]) -> Result<(), &'static str> {
         for &(i, want) in asks {
             self.resolve(i, want)?;
@@ -295,8 +354,7 @@ impl measured::Provider for Provider<'_> {
         Ok(c.near.map(|v| (v, c.w2w)))
     }
     fn frontage(&mut self, i: usize, width: f64) -> Result<Option<[[f64; 3]; 2]>, &'static str> {
-        let cells = self.selected(i)?;
-        Ok(frontage(self.lines[i], &cells, width))
+        self.selected(i, |line, cells| frontage(line, cells, width))
     }
 }
 

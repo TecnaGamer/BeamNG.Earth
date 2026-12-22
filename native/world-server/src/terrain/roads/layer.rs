@@ -379,6 +379,27 @@ impl Prepared<'_> {
         )
     }
 
+    /// Load the selected building cells on demand. A fallback is
+    /// flagged even if the resulting width equals the default.
+    pub fn measured_cached<'g>(
+        &self,
+        ground: &[Option<specs::Ground<'g>>],
+        cache: &mut super::wall_cache::Cache,
+        source: impl FnMut(
+            super::wall_cache::Key,
+            crate::geodesy::Frame,
+        ) -> Result<super::wall_cache::Source, &'static str>,
+        width_model: bool,
+    ) -> Result<super::wall_cache::Resolution<'g>, &'static str> {
+        let lines: Vec<_> = self.input.rows.iter().map(|r| r.points).collect();
+        let mut provider = super::walls::Provider::new(&lines, cache.catalog(source));
+        let sections = self.measured(ground, &mut provider, width_model)?;
+        Ok(super::wall_cache::Resolution {
+            sections,
+            complete: provider.complete(),
+        })
+    }
+
     /// Isolated layer, e.g. a local map without a cell provider.
     pub fn ground(
         &self,
@@ -468,6 +489,47 @@ mod tests {
             })
             .unwrap();
         assert_eq!(decks[0].unwrap().road.class, "primary");
+    }
+
+    #[test]
+    fn retry_stand_in_buildings_before_retaining_a_layer() {
+        use super::super::wall_cache::{Cache, Source};
+        let rows = [row("road")];
+        let input = Input {
+            rows: &rows,
+            tags: &[Tags::default()],
+            attributes: attributes::Columns {
+                class: Some(&["residential"]),
+                ..Default::default()
+            },
+            ..Input::default()
+        };
+        let p = input.prepare(Options::default(), locate).unwrap();
+        let ground = p.ground(specs::Options::default(), None).unwrap();
+        let mut cache = Cache::new(None, 8, 8192);
+        let result = p
+            .measured_cached(
+                &ground,
+                &mut cache,
+                |_, _| Ok(Source::Fallback(vec![])),
+                true,
+            )
+            .unwrap();
+        assert!(!result.complete && cache.is_empty());
+        let result = p
+            .measured_cached(
+                &ground,
+                &mut cache,
+                |_, _| Ok(Source::Complete(vec![])),
+                true,
+            )
+            .unwrap();
+        assert!(result.complete && result.sections[0].is_some());
+        assert!(
+            p.measured_cached(&ground, &mut cache, |_, _| panic!(), true)
+                .unwrap()
+                .complete
+        );
     }
 
     #[test]

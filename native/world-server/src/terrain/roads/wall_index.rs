@@ -168,6 +168,14 @@ impl Index {
         Ok(Self { grid, offsets, ids })
     }
 
+    pub(super) fn owned_bytes(&self) -> usize {
+        let sparse = match &self.grid {
+            Grid::Dense(_) => 0,
+            Grid::Sparse(keys) => keys.capacity() * std::mem::size_of::<Bucket>(),
+        };
+        sparse + (self.offsets.capacity() + self.ids.capacity()) * std::mem::size_of::<u32>()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
