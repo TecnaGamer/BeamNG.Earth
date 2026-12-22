@@ -1,7 +1,11 @@
 //! Immutable snowpack.v1 session and point replay. Local I/O is restricted
 //! to the weather worker. All drivers share the same decoded shard cache.
 pub mod cache;
+#[cfg(feature = "snowpack-field")]
+pub mod field;
 pub mod selection;
+#[cfg(feature = "snowpack-field")]
+pub mod window;
 
 use crate::{
     snowpack::{self, shard_of, Shard, ShardRef, CELLS_X, CELLS_Y},

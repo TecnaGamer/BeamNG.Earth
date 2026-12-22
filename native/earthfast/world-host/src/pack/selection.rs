@@ -87,6 +87,10 @@ impl Pin {
         Some(h.min(u32::from(self.entry.hours) - 1) as usize)
     }
 
+    pub fn keys(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        self.manifest.shards.iter().map(|s| (s.x, s.y))
+    }
+
     pub fn reference(&self, key: (u16, u16)) -> Option<&ShardRef> {
         let shards = &self.manifest.shards;
         let i = shards.binary_search_by_key(&key, |s| (s.x, s.y)).ok()?;
