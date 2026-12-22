@@ -25,14 +25,14 @@ fn smooth(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
-fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
     (dx * dx + dy * dy).sqrt()
 }
 
 /// The nearest point of polyline `l` to p over its segments of some length: (distance, segment, fraction clamped,
 /// fraction unclamped, the point). The first of equal distance.
-fn nearest(l: &[[f64; 2]], p: [f64; 2]) -> Option<(f64, usize, f64, f64, [f64; 2])> {
+pub(crate) fn nearest(l: &[[f64; 2]], p: [f64; 2]) -> Option<(f64, usize, f64, f64, [f64; 2])> {
     let mut best: Option<(f64, usize, f64, f64, [f64; 2])> = None;
     for k in 0..l.len().saturating_sub(1) {
         let (a, b) = (l[k], l[k + 1]);
@@ -89,16 +89,23 @@ fn pick(lines: &[Vec<[f64; 2]>], used: &[bool], c: [f64; 2], dir: [f64; 2], tol:
 /// straight line out of a portal leaves the trench and reads its walls in the elevation.
 pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64, join_m: f64, node_m: f64,
                       cos_par: f64) -> Vec<Vec<[f64; 2]>> {
+    approach_walks(portals, lines, reach, join_m, node_m, cos_par).into_iter().map(|w| w.0).collect()
+}
+
+/// approach_lines, each with the lines its walk went along (their numbers, in the walk's order).
+pub(crate) fn approach_walks(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64, join_m: f64, node_m: f64,
+                             cos_par: f64) -> Vec<(Vec<[f64; 2]>, Vec<usize>)> {
     let mut out = Vec::with_capacity(portals.len());
     for pr in portals {
         let (p, step) = ([pr[0], pr[1]], pr[4]);
         let ol = (pr[2] * pr[2] + pr[3] * pr[3]).sqrt();
         if !(ol > 0.0) || !(step > 0.0) || !p[0].is_finite() || !p[1].is_finite() {
-            out.push(Vec::new());
+            out.push((Vec::new(), Vec::new()));
             continue;
         }
         let mut dir = [pr[2] / ol, pr[3] / ol];
         let mut used = vec![false; lines.len()];
+        let mut along: Vec<usize> = Vec::new();
         let mut path: Vec<[f64; 2]> = vec![p];
         let mut total = 0.0f64;
         let mut tol = join_m;
@@ -107,6 +114,7 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
             let c = *path.last().unwrap();
             let Some((li, k, q, fwd)) = pick(lines, &used, c, dir, tol, cos_par) else { break };
             used[li] = true;
+            along.push(li);
             tol = node_m;
             let l = &lines[li];
             let mut push = |v: [f64; 2], path: &mut Vec<[f64; 2]>, total: &mut f64, dir: &mut [f64; 2]| {
@@ -150,7 +158,7 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
             let t = if sl > 0.0 { ((at - acc) / sl).clamp(0.0, 1.0) } else { 0.0 };
             pts.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
         }
-        out.push(pts);
+        out.push((pts, along));
     }
     out
 }
@@ -407,7 +415,7 @@ pub fn tunnel_mid_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, st
     got.iter().flat_map(|v| v.iter().copied()).collect::<Vec<i64>>().into_pyarray(py)
 }
 
-fn lines_of(xy: &[f64], starts: &[i64]) -> Vec<Vec<[f64; 2]>> {
+pub(crate) fn lines_of(xy: &[f64], starts: &[i64]) -> Vec<Vec<[f64; 2]>> {
     let mut lines = Vec::with_capacity(starts.len().saturating_sub(1));
     for w in starts.windows(2) {
         let (i0, i1) = (w[0].max(0) as usize, w[1].max(0) as usize);

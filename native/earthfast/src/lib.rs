@@ -87,6 +87,7 @@ mod landings;
 mod embank;
 mod tunnelcover;
 mod tunnelapproach;
+mod tunnelsink;
 mod tunnelchain;
 mod tunnelrec;
 mod portal;
@@ -8071,6 +8072,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_profile_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_apply, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_mid_joins, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelsink::tunnel_sink_wanted, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelsink::tunnel_sink_ways, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelsink::tunnel_sink_ramps, m)?)?;
     // 667 (665-666 are taken by other branches): the tunnel kernels above (654, then 659 on their branch) on dev's 664,
     // and t1k's tunnel_lanes_in_box (tunnelchain.rs: the safety net, a road's lane inside an underwater box's clear space)
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_lanes_in_box, m)?)?;

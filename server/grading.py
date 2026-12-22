@@ -7477,8 +7477,11 @@ class _Planner:
                     continue
                 if not self._feature_near(feats, i, box):
                     continue
-                if roadsmod.tunnel_specs(feats)[i] is None:
+                spec = roadsmod.tunnel_specs(feats)[i]
+                if spec is None:
                     continue
+                # (a dry one's portals under flat ground are sunk, its ramps outside: roads.SINK_ON)
+                sinks = roadsmod.SINK_ON and spec.cls in roadsmod.BURY_CLASSES
                 fid = str(feats.ids[i])
                 for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
                     if len(ring) < 2:
@@ -7492,7 +7495,7 @@ class _Planner:
                     k = (fid, j)
                     try:
                         st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
-                        if not st.drowned(k, ring):
+                        if not sinks and not st.drowned(k, ring):
                             continue            # (a dry network has no approach profile: not solved for this cell)
                         roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
                         pid = st._part_id(st._canon_key(k))

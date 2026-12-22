@@ -6639,6 +6639,16 @@ BURY_OPEN_M = 6.0       # m: a buried tunnel is covered where its box (MAJOR_LOW
                         # it; up to there the ramp is an open trench (a 5 m box under 4 m of street stood through it)
 GAP_CLOSE_M = 40.0      # m: an open gap this short between two covered sections of a tunnel is covered ...
 GAP_TRENCH_M = 3.0      # ... unless the ground beside it stands this far over the line (a cutting: daylight)
+# (BNE_ROADSYS=surface) A tunnel under flat ground is entered below the street: its portals sunk to the depth its box needs,
+# the ramp on the mapped road outside (TunnelProfiles._sinks, earthfast tunnel_sink_*). BNE_TUNNEL_SINK=off: every portal
+# at the ground, the way down inside the mapped tunnel (tunnelchain.rs).
+SINK_ON = roadsys.SURFACE and os.environ.get("BNE_TUNNEL_SINK", "on") != "off"
+SINK_LOOK_M = 60.0      # m into the tunnel its ground has to stay level (a tunnel into a hill has its cover soon) ...
+SINK_JOIN_M = 8.0       # ... and a road on the ground beside it past this far in keeps it at the ground
+SINK_REACH_M = 140.0    # m of the road outside a ramp may take
+SINK_EASE_M = 16.0      # m a ramp's grade is let in over at its two ends
+SINK_RAIL_HALF_M = 2.0  # m: half of a track, which is in a ramp's way as a road is
+SINK_NEAR_M = 40.0      # m round a tunnel's portals another tunnel's portal may be its other carriageway's
 BURY_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary",
                 "secondary_link", "tertiary", "tertiary_link"}
 BURY_STREETS = BURY_CLASSES | {"unclassified", "residential", "living_street"}     # the roads whose crossing a buried
@@ -10654,11 +10664,12 @@ class TunnelProfiles(BridgeProfiles):
                 pts.append(xy + np.array([dx, dy]))
         if not pts:
             return {}
-        if UNDERWATER_BOX and self.wet is not None and self._chain_wet(comp, pool):
+        sink = SINK_ON and any(pool[k][0] is not None and pool[k][0].cls in BURY_CLASSES for k in comp)
+        if (UNDERWATER_BOX and self.wet is not None and self._chain_wet(comp, pool)) or sink:
             # (t1j, subsea.ONE_PROFILE: an underwater network's approaches are in its profile: the cells its parts'
-            # ends' approach roads can run into, whichever cell asked)
+            # ends' approach roads can run into, whichever cell asked; a dry one's ramps likewise, _sinks)
             import subsea
-            r = subsea.APPROACH_M + TUNNEL_HALO_M
+            r = max(subsea.APPROACH_M, SINK_REACH_M if sink else 0.0) + TUNNEL_HALO_M
             d = r * 0.7071067811865476
             for k in sorted(comp, key=str):
                 xy = np.asarray(pool[k][1], np.float64)[:, :2]
@@ -10832,7 +10843,7 @@ class TunnelProfiles(BridgeProfiles):
         with self.lock:
             return bool(self._drowned.get(pid))
 
-    def _chain_pins(self, comp, pool, ground):
+    def _chain_pins(self, comp, pool, ground, sinks=None):
         """{key: (start, end)}: the floor height (this frame's z, NaN at a portal) at each end of the chain comp's parts
         where the tunnel goes on inside the hill: a joint with another part of it, or a closed end
         (earthfast.tunnel_chain_nodes over the whole network, on the raw ground alone, so every process gets the
@@ -10860,7 +10871,7 @@ class TunnelProfiles(BridgeProfiles):
             eb.append(b)
             ss.append(np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
             gs.append(np.asarray(gfn(xy), np.float64))
-            sd = tunnel_side_ground(xy, ss[-1], gs[-1], pool[k][0], gfn, ground)
+            sd = self._sunk_sides(tunnel_side_ground(xy, ss[-1], gs[-1], pool[k][0], gfn, ground), ss[-1], k, sinks)
             sls.append(sd[0] if sd is not None else np.full(len(xy), np.nan))
             srs.append(sd[1] if sd is not None else np.full(len(xy), np.nan))
             st = self._streets(k, xy, ss[-1], ground) if sd is not None else None
@@ -10941,6 +10952,10 @@ class TunnelProfiles(BridgeProfiles):
             if not approach[m].any():
                 approach[m] = deg[m] == 1
         node_g = np.asarray(gfn(nodes_xy), np.float64)
+        for k, a_, b_ in zip(keys, ea, eb):     # (a sunk portal: that much under its ground, _sinks)
+            for e, nd in ((0, a_), (1, b_)):
+                if sinks and (k, e) in sinks:
+                    node_g[nd] -= sinks[(k, e)][3]
         fixed = np.where(approach, node_g, np.nan)
         z = np.asarray(fast._ef.tunnel_chain_nodes(
             int(n), np.asarray(ea, np.int64), np.asarray(eb, np.int64), np.asarray(starts, np.int64),
@@ -11055,7 +11070,15 @@ class TunnelProfiles(BridgeProfiles):
             jdeg[a] = jdeg.get(a, 0) + 1
             jdeg[b] = jdeg.get(b, 0) + 1
         dry = [k for k in comp if k not in underwater_floors]
-        pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
+        sinks = self._sinks(comp, pool, ground) if SINK_ON and len(dry) == len(comp) else {}
+        pins = self._chain_pins(dry, pool, ground, sinks) if len(dry) == len(comp) else {}
+        if sinks:
+            import geotiles
+            for (k_, e_), (xy_, z_, g_, _d) in sorted(sinks.items(), key=str):
+                la_, lo_, h_ = geotiles.world_to_geodetic(self.frame, np.c_[xy_, z_])
+                hg_ = geotiles.world_to_geodetic(self.frame, np.c_[xy_, g_])[2]
+                approaches.setdefault(k_, []).append((bool(e_),) + tuple(np.asarray(v, np.float64)
+                                                                        for v in (la_, lo_, h_, hg_)))
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
@@ -11079,12 +11102,16 @@ class TunnelProfiles(BridgeProfiles):
             pinned = [False, False]
             race_cap = None             # (racedig: the height the vault's soil keeps under a racetrack over it)
             gc = None                   # (the ground the cover is read on, where g's ends are pinned)
-            for e, pz in enumerate(pins.get(k, ())):
+            for e, pz in enumerate(pins.get(k, (np.nan, np.nan))):
                 if np.isfinite(pz):     # (a joint inside the hill: the network's floor there, no portal)
                     if gc is None:
                         gc = g.copy()
                     g[0 if e == 0 else -1] = pz
                     pinned[e] = True
+                elif (k, e) in sinks:   # (a portal under the street, its ramp outside)
+                    if gc is None:
+                        gc = g.copy()
+                    g[0 if e == 0 else -1] -= sinks[(k, e)][3]
             if underwater:
                 floor = underwater_floors[k]
                 la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
@@ -11109,7 +11136,7 @@ class TunnelProfiles(BridgeProfiles):
                     kinds = np.where(np.asarray(olds[k], bool),
                                      np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0), np.asarray(kinds))
             else:
-                sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
+                sides = self._sunk_sides(tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground), s, k, sinks)
                 fl = {}
                 floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl,
                                                portals=(not pinned[0], not pinned[1]),
@@ -11592,6 +11619,111 @@ class TunnelProfiles(BridgeProfiles):
         self._gcls.update(cls)
         if read.complete:
             done.add(str(key))          # (only once made complete: a short one is made again by the next solve)
+
+    @staticmethod
+    def _sunk_sides(sides, s, k, sinks):
+        """sides (tunnel_side_ground) without the mark of the road a tunnel goes on from at a sunk portal (_sinks: that
+        road goes down to it)."""
+        if sides is None or not sinks:
+            return sides
+        left, right = (np.array(v, np.float64) for v in sides)
+        for e in (0, 1):
+            if (k, e) not in sinks:
+                continue
+            at = np.flatnonzero(s <= SINK_JOIN_M) if e == 0 else np.flatnonzero(s >= s[-1] - SINK_JOIN_M)[::-1]
+            for v in (left, right):
+                free = np.flatnonzero(np.isfinite(v))
+                if len(free):
+                    v[at] = np.where(np.isfinite(v[at]), v[at], v[free[0] if e == 0 else free[-1]])
+        return left, right
+
+    def _sinks(self, comp, pool, ground):
+        """{(part key, end 0 / 1): (xy (n, 2) of its way out from the portal, the ramp's heights there, the road's own
+        surface there, the portal's depth under it)} of the portals of the dry network comp that go down to their box
+        outside the mapped tunnel (earthfast tunnel_sink_wanted / _ways / _ramps): under level ground, where the mapped
+        road out of the portal has the length for a ramp before another road on the ground meets it. Side-by-side
+        carriageways both or neither, the neighbour's read from the same cells (SINK_NEAR_M). A network shorter than
+        BURY_RUN_M with a portal left at the street: none (what goes down has no length left to come up in under a
+        roof). Pure given the cells' roads and the ground."""
+        import fast
+        gfn = self._raw_ground if self.raw is not None else self._ground
+        ok = lambda k: pool[k][0] is not None and pool[k][0].cls in BURY_CLASSES and len(pool[k][1]) >= 2   # noqa: E731
+        if not any(ok(k) for k in comp):
+            return {}
+        keys = [k for k in sorted(pool, key=str) if len(pool[k][1]) >= 2]
+        nk, ends, deg, root = _EndJoin(CHAIN_JOIN_M), {}, {}, {}
+
+        def find(q):
+            while root.setdefault(q, q) != q:
+                q = root[q]
+            return q
+        for k in keys:
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            ends[k] = (nk(xy[0]), nk(xy[-1]))
+            for nd in ends[k]:
+                deg[nd] = deg.get(nd, 0) + 1
+            root[find(ends[k][0])] = find(ends[k][1])
+        own = set(comp)
+        single = [(k, e) for k in keys for e in (0, 1) if deg[ends[k][e]] == 1]
+        pt = lambda k, e: np.asarray(pool[k][1], np.float64)[-e, :2]            # noqa: E731
+        mine = np.asarray([pt(k, e) for k, e in single if k in own]).reshape(-1, 2)
+        if not len(mine):
+            return {}
+        cand, rows = [], []
+        for k, e in single:
+            if not ok(k) or (k not in own and dnp.hypot(*(mine - pt(k, e)).T).min() > SINK_NEAR_M):
+                continue
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            g = np.asarray(gfn(xy), np.float64)
+            sides = tunnel_side_ground(xy, s, g, pool[k][0], gfn, ground)
+            if sides is None or not fast._ef.tunnel_sink_wanted(
+                    np.ascontiguousarray(s), np.ascontiguousarray(g), np.ascontiguousarray(sides[0]),
+                    np.ascontiguousarray(sides[1]), bool(e), [SINK_LOOK_M, TUNNEL_OPEN_COVER, BURY_FLAT_M, SINK_JOIN_M]):
+                continue
+            o = xy[-e] - xy[1 if e == 0 else -2]
+            cand.append((k, e))
+            rows.append([xy[-e][0], xy[-e][1], o[0], o[1], DECK_STEP, pool[k][0].width / 2])
+        if not any(k in own for k, _e in cand):
+            return {}
+        lines, halves = [], []
+        for gk in sorted((q for q in (ground or {}) if len(q) == 2 and q[1] in ("g", "r")), key=str):
+            for ln in ground[gk]:
+                ln = np.asarray(ln, np.float64).reshape(-1, 2)
+                if len(ln) >= 2 and np.isfinite(ln).all():
+                    lines.append(ln)
+                    halves.append(float(self._hw.get(gk, SINK_RAIL_HALF_M)))
+        if not lines:
+            return {}
+        import subsea
+        flat, offs, runs, pairs = fast._ef.tunnel_sink_ways(
+            np.asarray(rows, np.float64).reshape(-1), np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64),
+            [SINK_REACH_M, subsea.APPROACH_JOIN_M, subsea.APPROACH_NODE_M, subsea.APPROACH_COS])
+        flat, offs, runs = np.asarray(flat, np.float64).reshape(-1, 2), np.asarray(offs), np.asarray(runs)
+        # (the ground is read only where a ramp may fit: it plans the road stage of its cells)
+        fits = runs >= BURY_OPEN_M / BURY_MAX_GRADE + SINK_EASE_M
+        ways = [np.concatenate([[rows[q][:2]], flat[offs[q]:offs[q + 1]]]) for q in range(len(cand))]
+        gs = [np.asarray(self._ends_ground(w), np.float64) if fits[q] else np.full(len(w), np.nan)
+              for q, w in enumerate(ways)]
+        depth, xy, z, g, at = (np.asarray(v) for v in fast._ef.tunnel_sink_ramps(
+            np.ascontiguousarray(np.concatenate(ways).reshape(-1)),
+            np.r_[0, np.cumsum([len(w) for w in ways])].astype(np.int64), np.ascontiguousarray(np.concatenate(gs)),
+            np.full(len(ways), float(DECK_STEP)), np.ascontiguousarray(runs, np.float64), np.asarray(pairs, np.int64),
+            [BURY_NEED_M, BURY_OPEN_M, BURY_GRADE, BURY_MAX_GRADE, SINK_EASE_M]))
+        xy = xy.reshape(-1, 2)
+        out = {c: (xy[at[q]:at[q + 1]], z[at[q]:at[q + 1]], g[at[q]:at[q + 1]], float(depth[q]))
+               for q, c in enumerate(cand) if c[0] in own and depth[q] > 0}
+        length = {}
+        for k in comp:
+            if k in ends:
+                r = find(ends[k][0])
+                length[r] = length.get(r, 0.0) + float(dnp.hypot(*np.diff(
+                    np.asarray(pool[k][1], np.float64)[:, :2], axis=0).T).sum())
+        for r, total in sorted(length.items()):
+            if total < BURY_RUN_M and any((k, e) not in out for k, e in single if k in own and find(ends[k][0]) == r):
+                out = {c: v for c, v in out.items() if find(ends[c[0]][0]) != r}
+        return out
 
     def _streets(self, k, xy, s, ground):
         """Per point of tunnel part k's line xy (arc s) whether a street on the ground crosses over it there: a road for
