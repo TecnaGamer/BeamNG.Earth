@@ -146,7 +146,8 @@ fn place_layers<'py>(
     grade: bool,
     key: &Bound<'py, PyAny>,
     distance: &Bound<'py, PyAny>,
-) -> PyResult<Vec<(Bound<'py, PyAny>, &'static str)>> {
+    coast: bool,
+) -> PyResult<(Vec<(Bound<'py, PyAny>, &'static str)>, Vec<(i64, i64)>)> {
     use std::collections::BTreeSet;
     let mut cover = core::Coverage::default();
     let mut town: BTreeSet<_> = town_tiles.into_iter().collect();
@@ -163,9 +164,14 @@ fn place_layers<'py>(
             .extend(cells.call1((frame, x, y))?.extract::<Vec<core::Cell>>()?);
     }
     let mut order = Vec::new();
+    let mut shore = Vec::new();
     for &cell in cover.roads.union(&cover.towns) {
         let k = key.call1(cell)?;
         let d = distance.call1((&k,))?.extract::<f64>()?;
+        // Coast requests use numeric column/row ties, unlike map labels.
+        if coast && cover.infrastructure.contains(&cell) {
+            shore.push((d, (cell.1, cell.2)));
+        }
         let label = format!("{}/{}/{}", cell.0, cell.1, cell.2);
         for (priority, layer, keys) in [
             (0, "roads", &cover.roads),
@@ -183,14 +189,18 @@ fn place_layers<'py>(
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.3.cmp(b.3))
     });
-    Ok(order
-        .into_iter()
-        .map(|(_, _, _, layer, key)| (key, layer))
-        .collect())
+    shore.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Ok((
+        order
+            .into_iter()
+            .map(|(_, _, _, layer, key)| (key, layer))
+            .collect(),
+        shore.into_iter().map(|(_, xy)| xy).collect(),
+    ))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("PLACE_REQUEST_ABI", 1)?;
+    m.add("PLACE_REQUEST_ABI", 2)?;
     m.add_function(wrap_pyfunction!(place_layers, m)?)?;
     m.add_function(wrap_pyfunction!(place_request, m)?)?;
     m.add_function(wrap_pyfunction!(place_worker, m)?)?;

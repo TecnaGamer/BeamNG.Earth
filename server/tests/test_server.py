@@ -1597,6 +1597,43 @@ class GeoFilesTest(unittest.TestCase):
 
 
 class WarmPlaceTest(unittest.TestCase):
+    def test_pick_during_worker_exit_is_drained_even_after_error(self):
+        for fail in (False, True):
+            conn = SimpleNamespace(s=object())
+            seen = []
+
+            def worker(server, state, *args):
+                seen.append(state["next"])
+                state["next"] = None
+                if len(seen) == 1:
+                    earthd.Connection.preload_place_dev(conn, {"lat": 3., "lon": 4.})
+                    if fail:
+                        raise OSError("first place failed")
+
+            with self.subTest(fail=fail), mock.patch.object(earthd.fast._ef, "place_worker", worker), \
+                    mock.patch.object(earthd.threading, "Thread") as thread:
+                earthd.Connection.preload_place_dev(conn, {"lat": 1., "lon": 2.})
+                thread.call_args.kwargs["target"]()
+                self.assertEqual(seen, [(1., 2.), (3., 4.)])
+                self.assertFalse(conn._preload["busy"])
+                self.assertIsNone(conn._preload["next"])
+                thread.assert_called_once()
+
+    def test_coast_reuses_default_footprint_only(self):
+        import roadz
+        frame = geodesy.EnuFrame(0., 0.)
+        sea = mock.Mock()
+        server = SimpleNamespace(mapdata=mock.Mock(), sea=sea)
+        for radius in (None, earthd.roadsmod.SEND_M, 1.):
+            with self.subTest(radius=radius), mock.patch.object(roadz, "PROVIDER", None), \
+                    mock.patch.object(earthd.roadsmod, "cells_of_tile", wraps=earthd.roadsmod.cells_of_tile) as query:
+                earthd.Server.warm_place(server, SimpleNamespace(frame=frame), 0., 0., radius)
+                full = list(earthd.roadsmod.tiles_near(0., 0., earthd.roadsmod.SEND_M))
+                extra = list(earthd.roadsmod.tiles_near(0., 0., 1.)) if radius == 1. else []
+                self.assertEqual(query.call_count, len(full) + len(extra))
+        self.assertTrue(sea.prefetch_full.call_args.args[0])
+        self.assertEqual(sea.prefetch_full.call_args_list, [sea.prefetch_full.call_args] * 3)
+
     def test_pick_reuses_cells_and_skips_later_building_layers(self):
         import gradesep
         from roads import cells_of_tile, tile_needs, tiles_near

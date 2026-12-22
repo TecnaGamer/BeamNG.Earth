@@ -3199,8 +3199,8 @@ class Server:
             return 0
         import gradesep
         fast.require(703, "map destination requests")
-        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 1:
-            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 1: {fast.REBUILD}")
+        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
 
         def where(k):
             la, lo = k.center()
@@ -3208,17 +3208,21 @@ class Server:
             return math.hypot(float(e) - x, float(n) - y)
         # Request only the road and bridge layers needed for grading,
         # plus town areas directly under the player for the first signs.
-        order = fast._ef.place_layers(roadsmod.cells_of_tile, anchor.frame,
+        same_coast = kind == "demand" and (radius is None or radius == roadsmod.SEND_M)
+        order, coast = fast._ef.place_layers(roadsmod.cells_of_tile, anchor.frame,
                                       roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius),
-                                      roadsmod.tiles_near(x, y, 1.0), gradesep.ON, mapcells.CellKey, where)
+                                      roadsmod.tiles_near(x, y, 1.0), gradesep.ON, mapcells.CellKey, where,
+                                      same_coast and getattr(self.sea, "prefetch_full", None) is not None)
         n = self.mapdata.warm(order, kind)
         if kind != "demand":            # (a hover's preload: the cells alone)
             return n
         if getattr(self.sea, "prefetch_full", None) is not None:   # (the coast's sea floors: NOAA's slow requests
                                                                    # from now, not when a deck asks)
-            own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
-                   for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-            self.sea.prefetch_full(sorted(own, key=lambda k: (own[k], k)))
+            if not same_coast:
+                own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
+                       for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
+                coast = sorted(own, key=lambda k: (own[k], k))
+            self.sea.prefetch_full(coast)
         import roadz        # (the measured road heights of the same cells, kept on disk for the road processes)
         if roadz.PROVIDER is not None:
             # (nearest the player first from now on: the prefetch, roadz.PREFETCH_ON; a preload's spot is no anchor)
@@ -11783,8 +11787,8 @@ class Connection:
         asked for (preload.Preloader, on this event loop). hover: a search result, saved or recent place the pointer
         rests on (the light part only)."""
         fast.require(703, "map destination requests")
-        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 1:
-            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 1: {fast.REBUILD}")
+        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
         pick = fast._ef.place_request(msg, PRELOAD, False)
         if pick is not None:
             if PRELOAD:
@@ -11800,21 +11804,34 @@ class Connection:
                 return
         lat, lon, _ = pick
         st = self.__dict__.setdefault("_preload", {"next": None, "busy": False, "last": None})
-        st["next"] = (lat, lon)
-        if st["busy"]:
-            return
-        st["busy"] = True
+        lock = self.__dict__.setdefault("_preload_lock", threading.Lock())
+        with lock:
+            st["next"] = (lat, lon)
+            if st["busy"]:
+                return
+            st["busy"] = True
         s = self.s
 
         def run():
-            try:
-                fast._ef.place_worker(s, st, (heightmap.SQUARE, AHEAD_MARGIN_M, QUICK_BASE_PX, BASE_PX),
-                                      demmod, geodesy.EnuFrame, SimpleNamespace, (time.monotonic, log))
-            except Exception as e:          # (only the head start is lost)
-                log.info("preload: %s: %s", type(e).__name__, e)
-            finally:
+            while True:
+                try:
+                    fast._ef.place_worker(s, st, (heightmap.SQUARE, AHEAD_MARGIN_M, QUICK_BASE_PX, BASE_PX),
+                                          demmod, geodesy.EnuFrame, SimpleNamespace, (time.monotonic, log))
+                except Exception as e:
+                    log.info("preload: %s: %s", type(e).__name__, e)
+                # A replacement may arrive as the worker finishes or a provider fails.
+                # Submit and return-to-idle share this lock, never held over work.
+                with lock:
+                    if st["next"] is None:
+                        st["busy"] = False
+                        return
+
+        try:
+            threading.Thread(target=run, name="preload-place", daemon=True).start()
+        except Exception:
+            with lock:
                 st["busy"] = False
-        threading.Thread(target=run, name="preload-place", daemon=True).start()
+            raise
 
     def abandon_old(self, aid, seq=None):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
