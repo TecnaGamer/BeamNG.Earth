@@ -12,13 +12,10 @@
 //! full chain to 1 x 1, 2 x 2 box averages: colour in linear light (alpha-weighted where alpha varies), data as they
 //! are, normals as unit vectors renormalised at each level. Formats: BC7 (sRGB-flagged or not), BC5 (normal x, y), BC4.
 
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use crate::dm::Dm;
-use pyo3::types::PyBytes;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use texture_compressor::{encode, Effort, Format, ImageView, Settings};
+use texture_compressor::{encode, encode_into, encoded_len, Effort, Format, ImageView, Settings};
 
 /// The encoder's identity, part of every cached DDS's key (install.py): bump it when the bytes for a source change.
 pub const TEXDDS_ID: &str = "texdds-1 texture-compressor-0.2.4 quality";
@@ -83,7 +80,7 @@ pub(crate) fn decode_png(data: &[u8]) -> Result<(usize, usize, usize, Vec<u8>), 
         png::ColorType::Grayscale => (1, buf),
         png::ColorType::GrayscaleAlpha => {
             let mut o = Vec::with_capacity(n * 4);
-            for t in buf.chunks_exact(2) {
+            for t in buf.as_chunks::<2>().0 {
                 o.extend_from_slice(&[t[0], t[0], t[0], t[1]]);
             }
             (4, o)
@@ -95,9 +92,9 @@ pub(crate) fn decode_png(data: &[u8]) -> Result<(usize, usize, usize, Vec<u8>), 
     if px.len() != n * chans {
         return Err("png: unexpected buffer size".into());
     }
-    if chans == 4 && px.chunks_exact(4).all(|t| t[3] == 255) {
+    if chans == 4 && px.as_chunks::<4>().0.iter().all(|t| t[3] == 255) {
         let mut o = Vec::with_capacity(n * 3);
-        for t in px.chunks_exact(4) {
+        for t in px.as_chunks::<4>().0 {
             o.extend_from_slice(&t[..3]);
         }
         return Ok((w, h, 3, o));
@@ -119,9 +116,9 @@ fn decode_webp(data: &[u8]) -> Result<(usize, usize, usize, Vec<u8>), String> {
     if buf.len() != w * h * chans {
         return Err("webp: unexpected buffer size".into());
     }
-    if chans == 4 && buf.chunks_exact(4).all(|t| t[3] == 255) {
+    if chans == 4 && buf.as_chunks::<4>().0.iter().all(|t| t[3] == 255) {
         let mut o = Vec::with_capacity(w * h * 3);
-        for t in buf.chunks_exact(4) {
+        for t in buf.as_chunks::<4>().0 {
             o.extend_from_slice(&t[..3]);
         }
         return Ok((w, h, 3, o));
@@ -366,7 +363,7 @@ fn normal_box(w: usize, h: usize, c: usize, px: &[u8], strength: f64) -> Vec<u8>
 fn percentile(sorted: &[f64], q: f64) -> f64 {
     let n = sorted.len();
     let qf = q / 100.0;
-    let virt = n as f64 * qf + (1.0 + qf * (1.0 - 1.0 - 1.0)) - 1.0;
+    let virt = n as f64 * qf + (1.0 - qf) - 1.0;
     let lo = virt.floor();
     let t = virt - lo;
     let i = (lo.max(0.0) as usize).min(n - 1);
@@ -397,7 +394,7 @@ fn rough_box(w: usize, h: usize, c: usize, px: &[u8]) -> Vec<u8> {
 
 /// The derived map named by `derive` ("normal_fft:S", "rough_fft:LO:HI", "normal_box:S", "rough_box") of a colour map:
 /// (channels, texels).
-fn derive_map(w: usize, h: usize, c: usize, px: &[u8], derive: &str) -> Result<(usize, Vec<u8>), String> {
+pub(crate) fn derive_map(w: usize, h: usize, c: usize, px: &[u8], derive: &str) -> Result<(usize, Vec<u8>), String> {
     let parts: Vec<&str> = derive.split(':').collect();
     let num = |i: usize| -> Result<f64, String> {
         parts.get(i).ok_or(format!("derive {derive:?}: a number missing"))?.parse::<f64>().map_err(|e| format!("derive {derive:?}: {e}"))
@@ -631,13 +628,16 @@ fn mip_chain(w: usize, h: usize, c: usize, px: Vec<u8>, role: Role) -> Vec<(usiz
 
 /// A level's texels in the encoder's layout: `chans` 1 (BC4: the first channel), 2 (BC5: x, y), 4 (BC7: RGBA, grey
 /// repeated, alpha 255 where there is none).
-fn to_encoder(w: usize, h: usize, c: usize, px: &[u8], dxgi: u32) -> Level {
+fn to_encoder(w: usize, h: usize, c: usize, px: Vec<u8>, dxgi: u32) -> Level {
     let n = w * h;
     let chans = match dxgi {
         DXGI_BC4 => 1,
         DXGI_BC5 => 2,
         _ => 4,
     };
+    if chans == c {
+        return Level { w, h, chans, px };
+    }
     let mut o = Vec::with_capacity(n * chans);
     for i in 0..n {
         let t = &px[i * c..i * c + c];
@@ -684,7 +684,7 @@ fn prepare(src: &[u8], format: &str, role: &str, derive: &str) -> Result<Prepare
         .into_iter()
         .map(|(lw, lh, p)| {
             let lc = p.len() / (lw * lh);
-            to_encoder(lw, lh, lc, &p, dxgi)
+            to_encoder(lw, lh, lc, p, dxgi)
         })
         .collect();
     Ok(Prepared { dxgi, levels })
@@ -700,17 +700,20 @@ fn settings(dxgi: u32) -> Settings {
 }
 
 /// The block bytes of rows [y0, y1) of a level (y0 a multiple of 4).
-fn encode_rows(lv: &Level, dxgi: u32, y0: usize, y1: usize) -> Result<Vec<u8>, String> {
+fn strip_view(lv: &Level, y0: usize, y1: usize) -> Result<ImageView<'_>, String> {
     let stride = lv.w * lv.chans;
     let data = &lv.px[y0 * stride..y1 * stride];
     let (w, h) = (lv.w as u32, (y1 - y0) as u32);
-    let view = match lv.chans {
+    match lv.chans {
         1 => ImageView::r8(data, w, h, stride),
         2 => ImageView::rg8(data, w, h, stride),
         _ => ImageView::rgba8(data, w, h, stride),
     }
-    .map_err(|e| format!("encoder: {e:?}"))?;
-    encode(view, &settings(dxgi)).map_err(|e| format!("encoder: {e:?}"))
+    .map_err(|e| format!("encoder: {e:?}"))
+}
+
+fn encode_rows(lv: &Level, dxgi: u32, y0: usize, y1: usize) -> Result<Vec<u8>, String> {
+    encode(strip_view(lv, y0, y1)?, &settings(dxgi)).map_err(|e| format!("encoder: {e:?}"))
 }
 
 fn dds_header(w: usize, h: usize, mips: usize, dxgi: u32) -> Vec<u8> {
@@ -771,7 +774,7 @@ pub(crate) fn data_dds(w: usize, h: usize, channels: usize, pixels: Vec<u8>) -> 
     let levels = mip_chain(w, h, channels, pixels, Role::Data);
     let mut out = dds_header(w, h, levels.len(), dxgi);
     for (w, h, pixels) in levels {
-        let level = to_encoder(w, h, channels, &pixels, dxgi);
+        let level = to_encoder(w, h, channels, pixels, dxgi);
         out.extend(encode_rows(&level, dxgi, 0, level.h)?);
     }
     Ok(out)
@@ -801,146 +804,144 @@ type Job = (Vec<u8>, String, String, String);
 /// DDS files of a batch of jobs; Err per job that failed.
 fn encode_batch(jobs: &[Job], threads: usize) -> Vec<Result<Vec<u8>, String>> {
     let threads = if threads == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
-    // 1. sources decoded (and derived), mips made: one texture per worker, the biggest first
+    // Bound the number of live decoded mip chains independently of the outer
+    // installer's file batch. All workers can still encode strips of a single
+    // large image. Keep the input and output order, including failed jobs.
+    let mut files = Vec::with_capacity(jobs.len());
+    for group in jobs.chunks(threads.clamp(2, 8)) {
+        files.extend(encode_group(group, threads));
+    }
+    files
+}
+
+fn strip_len(lv: &Level, dxgi: u32, rows: usize) -> Result<usize, String> {
+    encoded_len(settings(dxgi).format, lv.w as u32, rows as u32).map_err(|e| format!("encoder: {e:?}"))
+}
+
+const HEADER: usize = 148;
+
+fn file_buffer(p: &Prepared) -> Result<Vec<u8>, String> {
+    let mut len = HEADER;
+    for lv in &p.levels {
+        len = len.checked_add(strip_len(lv, p.dxgi, lv.h)?).ok_or("encoder: Overflow")?;
+    }
+    let mut file = dds_header(p.levels[0].w, p.levels[0].h, p.levels.len(), p.dxgi);
+    file.try_reserve_exact(len - HEADER).map_err(|_| "encoder: AllocationFailed")?;
+    file.resize(len, 0);
+    Ok(file)
+}
+
+struct Strip<'a> {
+    job: usize,
+    level: &'a Level,
+    dxgi: u32,
+    y0: usize,
+    y1: usize,
+    output: Mutex<&'a mut [u8]>,
+    error: std::sync::OnceLock<String>,
+}
+
+fn encode_group(jobs: &[Job], threads: usize) -> Vec<Result<Vec<u8>, String>> {
     let mut order: Vec<usize> = (0..jobs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(jobs[i].0.len()));
-    let prepared: Vec<Mutex<Option<Result<Prepared, String>>>> = (0..jobs.len()).map(|_| Mutex::new(None)).collect();
+    let prepared: Vec<_> = (0..jobs.len()).map(|_| std::sync::OnceLock::new()).collect();
     parallel(order.len(), threads, |k| {
         let i = order[k];
-        let r = prepare(&jobs[i].0, &jobs[i].1, &jobs[i].2, &jobs[i].3);
-        *prepared[i].lock().unwrap() = Some(r);
+        let (src, fmt, role, derive) = &jobs[i];
+        let _ = prepared[i].set(prepare(src, fmt, role, derive));
     });
-    let prepared: Vec<Result<Prepared, String>> =
-        prepared.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect();
-    // 2. every level cut into strips of block rows, all encoded by all the workers
-    let mut items = vec![]; // (job, level, y0, y1)
-    for (j, p) in prepared.iter().enumerate() {
-        if let Ok(p) = p {
-            for (l, lv) in p.levels.iter().enumerate() {
-                let mut y = 0;
-                while y < lv.h {
-                    let y1 = (y + STRIP_ROWS).min(lv.h);
-                    items.push((j, l, y, y1));
-                    y = y1;
-                }
+    let prepared: Vec<_> = prepared.into_iter().map(|p| p.into_inner().unwrap()).collect();
+    let mut files: Vec<_> = prepared.iter().map(|p| match p {
+        Ok(p) => file_buffer(p),
+        Err(e) => Err(e.clone()),
+    }).collect();
+
+    // Each worker owns a disjoint part of its final DDS. STRIP_ROWS is a
+    // multiple of four, so only a level's last strip can have a partial block.
+    let mut items = Vec::new();
+    for (job, (p, file)) in prepared.iter().zip(files.iter_mut()).enumerate() {
+        let (Ok(p), Ok(file)) = (p, file) else { continue };
+        let mut tail = &mut file[HEADER..];
+        for level in &p.levels {
+            for y0 in (0..level.h).step_by(STRIP_ROWS) {
+                let y1 = (y0 + STRIP_ROWS).min(level.h);
+                // file_buffer already checked the entire level's encoded size.
+                let len = strip_len(level, p.dxgi, y1 - y0).unwrap();
+                let (output, rest) = tail.split_at_mut(len);
+                tail = rest;
+                items.push(Strip {
+                    job, level, dxgi: p.dxgi, y0, y1,
+                    output: Mutex::new(output), error: std::sync::OnceLock::new(),
+                });
             }
         }
+        debug_assert!(tail.is_empty());
     }
-    let out: Vec<Mutex<Option<Result<Vec<u8>, String>>>> = (0..items.len()).map(|_| Mutex::new(None)).collect();
     parallel(items.len(), threads, |k| {
-        let (j, l, y0, y1) = items[k];
-        let p = prepared[j].as_ref().unwrap();
-        *out[k].lock().unwrap() = Some(encode_rows(&p.levels[l], p.dxgi, y0, y1));
+        let item = &items[k];
+        let result = strip_view(item.level, item.y0, item.y1).and_then(|view| {
+            encode_into(view, &settings(item.dxgi), &mut item.output.lock().unwrap())
+                .map_err(|e| format!("encoder: {e:?}"))
+        });
+        if let Err(e) = result {
+            let _ = item.error.set(e);
+        }
     });
-    // 3. each DDS put together in order
-    let mut files: Vec<Result<Vec<u8>, String>> = prepared
-        .iter()
-        .map(|p| match p {
-            Ok(p) => Ok(dds_header(p.levels[0].w, p.levels[0].h, p.levels.len(), p.dxgi)),
-            Err(e) => Err(e.clone()),
-        })
-        .collect();
-    for (k, m) in out.into_iter().enumerate() {
-        let j = items[k].0;
-        let r = m.into_inner().unwrap().unwrap();
-        if let Ok(f) = &mut files[j] {
-            match r {
-                Ok(b) => f.extend_from_slice(&b),
-                Err(e) => files[j] = Err(e),
-            }
+    // A job reports its first bad strip in file order, not whichever
+    // worker completed first. Release all slice borrows before replacing files.
+    let errors: Vec<_> = items.into_iter()
+        .filter_map(|item| item.error.into_inner().map(|e| (item.job, e))).collect();
+    for (job, e) in errors {
+        if files[job].is_ok() {
+            files[job] = Err(e);
         }
     }
     files
 }
 
+/// Source path, destination DDS path, format, role and optional derivation.
+pub type FileJob = (String, String, String, String, String);
+
 /// Encode a batch of sources into DDS files: jobs [(source path, DDS path, format, role, derive)]. A source is a PNG or
 /// a WebP (lossless for these); format "BC7_SRGB" / "BC7" / "BC5" / "BC4"; role "color" / "normal" / "data" (how the
 /// mips are made); derive "" (the source itself) or the map made from the source colour map ("normal_fft:S",
 /// "rough_fft:LO:HI", "normal_box:S", "rough_box": the dev tools' own functions). threads 0: one per CPU. Each DDS is
-/// written to "<path>.tmp" and renamed into place (its folder made). Returns one string per job: "" when written, else
+/// written to an exclusive sibling file and renamed into place (its folder made). Returns one string per job: "" when written, else
 /// what went wrong (the other jobs are still written).
-#[pyfunction]
-pub fn texture_dds_files(py: Python<'_>, jobs: Vec<(String, String, String, String, String)>, threads: usize) -> Vec<String> {
-    py.detach(|| {
-        let mut errs = vec![String::new(); jobs.len()];
-        let mut work: Vec<Job> = vec![];
-        let mut index = vec![];
-        for (i, (src, _dst, fmt, role, derive)) in jobs.iter().enumerate() {
-            match std::fs::read(src) {
-                Ok(b) => {
-                    work.push((b, fmt.clone(), role.clone(), derive.clone()));
-                    index.push(i);
-                }
-                Err(e) => errs[i] = format!("{src}: {e}"),
+pub fn encode_files(jobs: &[FileJob], threads: usize) -> Vec<String> {
+    let mut errs = vec![String::new(); jobs.len()];
+    let mut work: Vec<Job> = vec![];
+    let mut index = vec![];
+    for (i, (src, _dst, fmt, role, derive)) in jobs.iter().enumerate() {
+        match std::fs::read(src) {
+            Ok(b) => {
+                work.push((b, fmt.clone(), role.clone(), derive.clone()));
+                index.push(i);
             }
+            Err(e) => errs[i] = format!("{src}: {e}"),
         }
-        let files = encode_batch(&work, threads);
-        drop(work);
-        for (k, r) in files.into_iter().enumerate() {
-            let i = index[k];
-            let (src, dst) = (&jobs[i].0, &jobs[i].1);
-            match r {
-                Err(e) => errs[i] = format!("{src}: {e}"),
-                Ok(data) => {
-                    let tmp = format!("{dst}.tmp");
-                    let res = std::path::Path::new(dst)
-                        .parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|_| std::fs::write(&tmp, &data))
-                        .and_then(|_| std::fs::rename(&tmp, dst));
-                    if let Err(e) = res {
-                        let _ = std::fs::remove_file(&tmp);
-                        errs[i] = format!("{dst}: {e}");
-                    }
-                }
-            }
-        }
-        errs
-    })
-}
-
-/// One DDS from a source's bytes (format, role and derive as texture_dds_files); threads 0: one per CPU.
-#[pyfunction]
-#[pyo3(signature = (source, format, role, derive="", threads=0))]
-pub fn texture_dds<'py>(
-    py: Python<'py>,
-    source: &[u8],
-    format: &str,
-    role: &str,
-    derive: &str,
-    threads: usize,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let job = vec![(source.to_vec(), format.to_string(), role.to_string(), derive.to_string())];
-    let r = py.detach(|| encode_batch(&job, threads)).pop().unwrap();
-    match r {
-        Ok(b) => Ok(PyBytes::new(py, &b)),
-        Err(e) => Err(PyValueError::new_err(e)),
     }
-}
-
-/// (width, height, channels, texels) of a source as the encoder sees it (decoded, the derived map made when derive is
-/// given; before the BC4 channel pick and the mips): for the tests and the dev tools.
-#[pyfunction]
-#[pyo3(signature = (source, derive=""))]
-pub fn texture_pixels<'py>(py: Python<'py>, source: &[u8], derive: &str) -> PyResult<(usize, usize, usize, Bound<'py, PyBytes>)> {
-    let r = py.detach(|| -> Result<(usize, usize, usize, Vec<u8>), String> {
-        let (w, h, c, px) = decode_image(source)?;
-        if derive.is_empty() {
-            return Ok((w, h, c, px));
+    let files = encode_batch(&work, threads);
+    drop(work);
+    for (k, r) in files.into_iter().enumerate() {
+        let i = index[k];
+        let (src, dst) = (&jobs[i].0, &jobs[i].1);
+        match r {
+            Err(e) => errs[i] = format!("{src}: {e}"),
+            Ok(data) => {
+                use std::io::Write;
+                if let Err(e) = crate::texture_output::publish(dst.as_ref(), |mut file| file.write_all(&data)) {
+                    errs[i] = format!("{dst}: {e}");
+                }
+            }
         }
-        let (c, px) = derive_map(w, h, c, &px, derive)?;
-        Ok((w, h, c, px))
-    });
-    let (w, h, c, px) = r.map_err(PyValueError::new_err)?;
-    Ok((w, h, c, PyBytes::new(py, &px)))
+    }
+    errs
 }
 
-pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(texture_dds_files, m)?)?;
-    m.add_function(wrap_pyfunction!(texture_dds, m)?)?;
-    m.add_function(wrap_pyfunction!(texture_pixels, m)?)?;
-    m.add("TEXDDS_ID", TEXDDS_ID)?;
-    Ok(())
+/// One DDS from an owned source, without copying the image into a batch.
+pub fn encode_source(source: Vec<u8>, format: String, role: String, derive: String, threads: usize) -> Result<Vec<u8>, String> {
+    encode_batch(&[(source, format, role, derive)], threads).pop().unwrap()
 }
 
 #[cfg(test)]
@@ -959,7 +960,7 @@ mod coverage_tests {
         let px: Vec<u8> = (0..w * h)
             .map(|i| {
                 let x = (i as u32).wrapping_mul(2654435761) >> 7;
-                if x % 10 == 0 { 255 } else { (x % 41) as u8 }
+                if x.is_multiple_of(10) { 255 } else { (x % 41) as u8 }
             })
             .collect();
         let mut chain = mip_chain(w, h, 1, px, Role::Data);
@@ -986,5 +987,49 @@ mod coverage_tests {
         assert!(parse_coverage("coverage:0").is_err());
         assert!(parse_coverage("coverage:50:0.0001").is_err());
         assert!(parse_coverage("coverage:50:x").is_err());
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn strips_match_whole_levels_across_groups_and_errors() {
+        let (w, h) = (8, 128);
+        let pixels = (0..w * h * 4).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let mut source = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut source, w as u32, h as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&pixels).unwrap();
+        }
+        let jobs: Vec<Job> = ["BC4", "BC5", "bad", "BC7", "BC7_SRGB", "BC4", "bad", "BC5", "BC4"]
+            .into_iter()
+            .map(|fmt| (source.clone(), fmt.to_owned(), "data".to_owned(), String::new()))
+            .collect();
+        let expected: Vec<_> = jobs.iter().map(|(src, fmt, role, derive)| {
+            let p = prepare(src, fmt, role, derive)?;
+            let mut file = dds_header(w, h, p.levels.len(), p.dxgi);
+            for lv in p.levels {
+                file.extend(encode_rows(&lv, p.dxgi, 0, lv.h)?);
+            }
+            Ok::<_, String>(file)
+        }).collect();
+        for threads in [1, 4, 12] {
+            assert_eq!(encode_batch(&jobs, threads), expected);
+        }
+        assert!(encode_batch(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn compatible_layouts_keep_their_allocation() {
+        for (dxgi, channels) in [(DXGI_BC4, 1), (DXGI_BC5, 2), (DXGI_BC7, 4)] {
+            let pixels = vec![3; 64 * channels];
+            let original = pixels.as_ptr();
+            let lv = to_encoder(8, 8, channels, pixels, dxgi);
+            assert_eq!(original, lv.px.as_ptr());
+        }
     }
 }
