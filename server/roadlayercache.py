@@ -40,6 +40,9 @@ STATE = ("_lanes_built", "_rails_built", "_osm_built", "_rail_nodes", "_sign_nod
 MEMOS = ("_xy_in", "_centres", "_boxes", "_boxes_in", "_ll_boxes", "_lonlat_boxes", "_feature_boxes", "_ecef",
          "_id_pos", "_ids_at")      # pure in the arrays, made again when asked for: not kept
 FIELDS = ("layer", "ids", "kind", "part_off", "ring_off", "coord_off", "lonlat", "en", "own", "clipped", "attrs", "rules")
+# Transient join evidence is rebuilt on demand. Unknown state must prevent caching.
+_KNOWN = frozenset(FIELDS + STATE + MEMOS + ("_bnge_gradesep", "_bnge_neighbours", "_bnge_cell",
+                                            "_bnge_joinev", "_bnge_ctx"))
 _T = "\x00t"                # the marks in the JSON: a tuple,
 _A = "\x00a"                # a numpy array [dtype, shape, its bytes in hex],
 _S = "\x00s"                # a numpy scalar [dtype, its bytes in hex],
@@ -70,6 +73,10 @@ def _enc(v):
     raise Unkept(t.__name__)
 
 
+def _dtype(descr):
+    return np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
+
+
 def _array_value(spec, scalar):
     """A marked NumPy value in an object column or retained layer state."""
     if scalar:
@@ -77,7 +84,7 @@ def _array_value(spec, scalar):
     else:
         descr, shape, hx = spec
     raw = bytes.fromhex(hx)
-    a = np.frombuffer(raw, np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr]))
+    a = np.frombuffer(raw, _dtype(descr))
     return a[0] if scalar else a.reshape(shape).copy()
 
 
@@ -89,69 +96,12 @@ def key(code, stamp, rails, lanes, switches, osm):
 
 def encode(f):
     """(arrays {name: ndarray}, meta dict) of Features f, or raises Unkept."""
-    # (not kept, not refused: _bnge_joinev / _bnge_ctx, the decode's join evidence and lane-section context for the
-    # decision archive, tq557 D3 S3/S4: a restored layer has none, its archive lookups miss)
-    extra = set(f.__dict__) - set(FIELDS) - set(STATE) - set(MEMOS) - {"_bnge_gradesep", "_bnge_neighbours", "_bnge_cell",
-                                                                       "_bnge_joinev", "_bnge_ctx"}
-    if extra:
-        raise Unkept("state " + ",".join(sorted(extra)))
-    arrays, objs = {}, {}
-    for name in ("ids", "kind", "part_off", "ring_off", "coord_off", "lonlat", "en", "own", "clipped"):
-        v = getattr(f, name)
-        if v is not None:
-            if not isinstance(v, np.ndarray):
-                raise Unkept(name)
-            arrays["f." + name] = v
-    for k, v in f.attrs.items():
-        if not isinstance(v, np.ndarray):
-            raise Unkept("attr " + k)
-        if v.dtype.hasobject:
-            if v.ndim != 1:
-                raise Unkept("attr " + k)
-            # (its values that are not None, at their rows: most joined tag columns are None all the way down, and
-            # a value per row was 7 of a big cell's 16 ms to read back)
-            vals = v.tolist()
-            at = [i for i, x in enumerate(vals) if x is not None]
-            objs[k] = {"n": len(vals), "at": at, "v": [_enc(vals[i]) for i in at]}
-        else:
-            arrays["a." + k] = v
-    for k, r in f.rules.items():
-        for col in ("feature", "value", "start", "end"):
-            v = getattr(r, col)
-            if not isinstance(v, np.ndarray) or v.dtype.hasobject:
-                raise Unkept(f"rule {k}.{col}")
-            arrays[f"r.{k}.{col}"] = v
-    state = {}
-    for k in STATE:
-        if k in f.__dict__:
-            state[k] = _enc(f.__dict__[k])
-    meta = {"layer": f.layer, "attrs": list(f.attrs), "rules": list(f.rules), "objs": objs, "state": state}
-    return arrays, meta
+    return _ef().road_layer_encode(f, _KNOWN, STATE, _enc, Unkept)
 
 
 def decode(arrays, meta):
-    """The Features of encode's (arrays, meta): arrays of its own."""
-    import fast
-    fast.require(664, "road_cache_items")
-
-    def own(name):
-        a = arrays.get(name)
-        return None if a is None else np.array(a)       # (a copy: writable, not the file's mapping)
-    f = mapgeom.Features(meta["layer"], own("f.ids"), own("f.kind"), own("f.part_off"), own("f.ring_off"),
-                         own("f.coord_off"), own("f.lonlat"), own("f.en"), own("f.own"), own("f.clipped"))
-    for k in meta["attrs"]:
-        if k in meta["objs"]:
-            o = meta["objs"][k]
-            col = np.full(int(o["n"]), None, object)
-            fast._ef.road_cache_items(col, o["at"], o["v"], _array_value)
-            f.attrs[k] = col
-        else:
-            f.attrs[k] = own("a." + k)
-    for k in meta["rules"]:
-        f.rules[k] = mapgeom.RuleTable(*(own(f"r.{k}.{col}") for col in ("feature", "value", "start", "end")))
-    state = meta["state"]
-    fast._ef.road_cache_items(f.__dict__, state.keys(), state.values(), _array_value)
-    return f
+    """Restore Features with their own writable arrays."""
+    return _ef().road_layer_decode(arrays, meta, mapgeom.Features, mapgeom.RuleTable, _array_value)
 
 
 BLOB = "roads.zst"          # the arrays' bytes one after another, one zstd frame (level 1: a city cell's 2.6 MB of
@@ -160,30 +110,19 @@ LEVEL = 1                   # coordinates and fixed-width strings in ~0.4 MB; ma
 
 def _ef():
     import fast
-    fast.require(171, "zstd_pack")
+    fast.require(703, "road layer cache")
+    if getattr(fast._ef, "ROAD_LAYER_IO_ABI", None) != 1:
+        raise fast.NativeMissing(f"road layer cache needs ROAD_LAYER_IO_ABI 1: {fast.REBUILD}")
     return fast._ef
 
 
 def _blob(arrays):
-    """(table [[name, dtype, shape, offset]], bytes) of arrays."""
-    table, parts, off = [], [], 0
-    for n, a in arrays.items():
-        a = np.ascontiguousarray(a) if a.ndim else a
-        table.append([n, np.lib.format.dtype_to_descr(a.dtype), list(a.shape), off])
-        parts.append(a.tobytes())
-        off += a.nbytes
-    return table, b"".join(parts)
+    """One ordered array directory and an immutable snapshot for the writer."""
+    return _ef().road_layer_blob(arrays)
 
 
 def _unblob(table, raw):
-    out = {}
-    for n, descr, shape, off in table:
-        dt = np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
-        count = int(np.prod(shape)) if shape else 1
-        if off + count * dt.itemsize > len(raw):
-            raise ValueError(f"{n} past the end")
-        out[n] = np.frombuffer(raw, dt, count, off).reshape(shape)
-    return out
+    return _ef().road_layer_unblob(table, raw, _dtype)
 
 
 def load(d, want, stamp_of):

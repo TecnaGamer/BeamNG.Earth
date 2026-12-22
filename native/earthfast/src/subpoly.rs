@@ -15,6 +15,8 @@ use pyo3::types::{PyList, PySlice};
 use crate::dm::{interp, Dm};
 use crate::levels::np_sum;
 
+pub mod ranges;
+
 /// A ring read in place: k rows of d columns at byte strides (s0, s1) from data (NumPy's own layout, any strides and
 /// alignment: every element read unaligned at its exact byte offset).
 struct Ring {
@@ -58,11 +60,7 @@ impl Ring {
     }
 }
 
-/// The cumulative length s (k,) of a ring with k >= 2 in sub_polyline's metric: np.r_[0.0, np.cumsum(dnp.hypot(
-/// np.diff(lon) * c, np.diff(lat)))], c = dmath.cos(math.radians(np.mean(lat))). lon, lat: its first two columns;
-/// buffered: NumPy's mean of an unaligned column, a pairwise sum per NP_BUFSIZE values added up in order.
-fn arc(lon: &[f64], lat: &[f64], buffered: bool) -> Vec<f64> {
-    let k = lon.len();
+fn latitude_cosine(lat: &[f64], buffered: bool) -> f64 {
     let sum = if buffered {
         let mut acc = 0.0f64;
         for ch in lat.chunks(NP_BUFSIZE) {
@@ -72,8 +70,15 @@ fn arc(lon: &[f64], lat: &[f64], buffered: bool) -> Vec<f64> {
     } else {
         np_sum(lat)
     };
-    let mean = sum / k as f64;
-    let c = (mean * (std::f64::consts::PI / 180.0)).dcos();
+    ((sum / lat.len() as f64) * (std::f64::consts::PI / 180.0)).dcos()
+}
+
+/// The cumulative length s (k,) of a ring with k >= 2 in sub_polyline's metric: np.r_[0.0, np.cumsum(dnp.hypot(
+/// np.diff(lon) * c, np.diff(lat)))], c = dmath.cos(math.radians(np.mean(lat))). lon, lat: its first two columns;
+/// buffered: NumPy's mean of an unaligned column, a pairwise sum per NP_BUFSIZE values added up in order.
+fn arc(lon: &[f64], lat: &[f64], buffered: bool) -> Vec<f64> {
+    let k = lon.len();
+    let c = latitude_cosine(lat, buffered);
     let mut s = Vec::with_capacity(k);
     s.push(0.0);
     for i in 1..k {
@@ -265,6 +270,8 @@ pub fn sub_polylines<'py>(py: Python<'py>, rings: Vec<PyReadonlyArray2<'py, f64>
     }
     Ok(out)
 }
+
+pub mod intervals;
 
 #[cfg(test)]
 mod tests {
