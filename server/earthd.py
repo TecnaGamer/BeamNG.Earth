@@ -115,7 +115,7 @@ import privacyregion as privacyregionmod
 import perfstats  # noqa: E402
 import rails as railsmod  # noqa: E402
 import randomplace as randomplacemod  # noqa: E402
-import urgency as urgencymod  # noqa: E402
+from urgency import gate as urgencymod  # noqa: E402
 import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
@@ -408,17 +408,21 @@ URGENT_ELSEWHERE = os.environ.get("BNE_URGENT_ELSEWHERE", "on") != "off"
 PHOTO_PROCESS_MIN_CPUS = 12
 
 
+@functools.cache
+def _worker_sizing():
+    fast.require(703, "worker sizing")
+    if getattr(fast._ef, "WORKER_SIZING_ABI", None) != 1:
+        raise fast.NativeMissing("worker sizing needs WORKER_SIZING_ABI 1: " + fast.REBUILD)
+    return fast._ef.WorkerSizing
+
+
 def photo_process(cpus=None, small=None):
     """Whether the requested blocks' photos get their process (PHOTO_PROCESS_MIN_CPUS, not on a small machine: the
     comment above said so, the code only counted CPUs until 2026-11-11, and a 16-thread 16 GB PC ran it at ~0.8-0.9 GB
     beside a ~9.7 GB server; BNGE_PHOTO_PROCESS=on / off overrides)."""
-    force = os.environ.get("BNGE_PHOTO_PROCESS", "").lower()
-    if force in ("on", "off"):
-        return force == "on"
     import budget
-    cpus = (os.cpu_count() or 0) if cpus is None else cpus
-    small = budget.small() if small is None else small
-    return cpus >= PHOTO_PROCESS_MIN_CPUS and not small
+    return _worker_sizing().photo(os.environ.get("BNGE_PHOTO_PROCESS", ""), cpus, small, PHOTO_PROCESS_MIN_CPUS,
+                                  os, budget)
 # A block waits at most this long for its stand-in photo started beside it (cold: the photo process queued behind
 # imagery downloads and a block built in 1.4 s waited 99.5 s for it, nyc_speed.py --cold 2026-11-02)
 STANDIN_WAIT_S = 1.0
@@ -789,10 +793,7 @@ EMERGENCY_OFF = ("trees", "gas_stations", "airports")
 
 def lean_processes(tier):
     """The lean tier's process count (LEAN_PROCS; BNGE_LEAN_PROCS 4, 2 or 1 overrides)."""
-    v = os.environ.get("BNGE_LEAN_PROCS", "")
-    if v in ("1", "2", "4"):
-        return int(v)
-    return LEAN_PROCS.get(tier, 4)
+    return _worker_sizing().lean(os.environ.get("BNGE_LEAN_PROCS", ""), tier, LEAN_PROCS)
 
 
 FAR_ELASTIC = os.environ.get("BNGE_FAR_ELASTIC", "on") != "off"     # ... those past FAR_DRIVE only while used (pools.py)
@@ -887,9 +888,10 @@ def server_threads():
     launcher pinned the server beside the game (cpupin; the loading boost widens it)."""
     n = os.cpu_count() or 4
     try:
-        return min(n, len(os.sched_getaffinity(0)))
+        affinity = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):       # (Windows: no affinity call here; the machine's)
-        return n
+        affinity = None
+    return _worker_sizing().threads(n, affinity)
 
 
 def sharing_machine():
@@ -899,11 +901,8 @@ def sharing_machine():
     on a Steam Deck (8 threads, the small tier) neither showed a gain in four rounds of cold first visits and each
     made some run later (the provisional block +1.1 s with cells handed out, a graded block +10 s once with the
     stages shared, 2026-11-13): there, and on machines between not measured yet, everything is as before."""
-    if "on" in (os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT")):
-        return True
-    # Off by default for now (2026-11-13): reviews found a shared stage can carry another process's fallback deck
-    # corrections into kept plans; on again once that fix (share-fix) is in. BNE_STAGE_SHARE=on turns it on.
-    return False
+    # Off by default until fallback deck corrections can be shared safely.
+    return _worker_sizing().sharing(os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT"))
 
 
 def _first_fanout_closed(anchor, gate, cpus=None, lanes=None):
@@ -959,14 +958,9 @@ def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
 
 def prefetch_procs():
     """Block processes for the prefetch lane on this machine (PREFETCH_PROCS_*; BNE_PREFETCH_PROCS overrides)."""
-    if os.environ.get("BNE_PREFETCH_PROCS"):
-        try:
-            return max(1, min(4, int(os.environ["BNE_PREFETCH_PROCS"])))
-        except ValueError:
-            pass
     import budget
-    gb = budget.total_gb() or 0.0
-    return 2 if (os.cpu_count() or 0) >= PREFETCH_PROCS_CPUS and gb >= PREFETCH_PROCS_GB and not budget.small() else 1
+    return _worker_sizing().prefetch(os.environ.get("BNE_PREFETCH_PROCS"), PREFETCH_PROCS_CPUS,
+                                     PREFETCH_PROCS_GB, os, budget)
 READY_SET_M = 3000.0        # m: the built blocks round the player the mod is told of (terrain_ready_set)
 # The mod's terrain-follow rule (mod follow.lua): it asks once the player is more than
 # FOLLOW_PREPARE (Chebyshev) from the block centre, for snap256(player + v * FOLLOW_LEAD),
@@ -1215,29 +1209,25 @@ class TileInfo:
 def warm_cell_key(frame, key, x, y, vx, vy):
     """warm_roads' order of the cells round the car (m): the distance to the cell's middle, WARM_BEHIND_K times as far
     behind the car (moving)."""
-    cla, clo = key.center()
-    cx, cy, _ = frame.geodetic_to_enu(cla, clo, 0.0)
-    dx, dy = float(cx) - x, float(cy) - y
-    d = math.hypot(dx, dy)
-    v = math.hypot(vx, vy)
-    if v > 1.0 and dx * vx + dy * vy < 0:
-        d *= WARM_BEHIND_K
-    return d
+    return _warm_kernel().warm_cell_key(frame.origin, frame.rot, key, (x, y, vx, vy), WARM_BEHIND_K, math.hypot)
 
 
 def warm_first(keys, n_own, first):
     """keys (warm_roads' cells in order) with those of first (the bridge-ahead lane's cells, (z, x, y)) that are listed
     after the car's own n_own cells moved up to just after them, in first's order; the same cells, nothing added."""
-    want = []
-    for c in first:
-        c = tuple(int(v) for v in c)
-        if c not in want:
-            want.append(c)
-    rest = keys[n_own:]
-    up = [k for c in want for k in rest if tuple(k) == c]
-    if not up:
-        return keys
-    return keys[:n_own] + up + [k for k in rest if k not in up]
+    return _warm_kernel().warm_first(keys, n_own, _lane_cells(first))
+
+
+def _lane_cells(first):
+    cells = (tuple(int(v) for v in c) for c in first)
+    return [c for c in cells if len(c) == 3]
+
+
+def _warm_kernel():
+    fast.require(703, "road prefetch")
+    if getattr(fast._ef, "WARM_PRIORITY_ABI", None) != 1:
+        raise fast.NativeMissing(f"road prefetch needs WARM_PRIORITY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def ahead_points(x, y, vx, vy, tree=None):
@@ -2663,7 +2653,7 @@ class Server:
         (the plans are the planning regions', whatever the anchor) at the active anchor's DEM zoom."""
         if self.veg is None:
             return None
-        urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
+        urgencymod.wait_turn()          # (a block the game waits for first: urgency/core.rs)
         import geotiles
         if aid is not None and getattr(getattr(self, "road_pool", None), "submit_soon_lazy", None) is not None:
             # (the classed road processes: the captured anchor looked up once; pruned meanwhile, nothing: never under
@@ -3197,38 +3187,37 @@ class Server:
         priority (netfetch; a hover's preload: "prefetch"). Returns how many were queued."""
         if self.mapdata is None:
             return 0
-        water = 1 + seacarvemod.LINE_CELLS if self.sea is not None else 0
-        needs = set()
-        for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius):
-            needs.update(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None, water))
+        import gradesep
+        fast.require(703, "map destination requests")
+        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
 
         def where(k):
             la, lo = k.center()
             e, n, _ = anchor.frame.geodetic_to_enu(la, lo, 0.0)
             return math.hypot(float(e) - x, float(n) - y)
-        # (only what the first block's grading and the bridges wait for: each road tile asks for its own buildings and
-        # water when it starts; all of it at once kept a Steam Deck's 4 cores from the road tiles themselves)
-        # (and the town signs' communes of the cells under the car: the first road tile waited ~2-5 s for their
-        # division areas after the block, ~40 MB of a French place's row groups that its neighbours' cells share;
-        # fetched now they come beside the block's heights. The same cells the tile asks for, no more)
-        towns = {(k, "town_areas") for tx, ty in roadsmod.tiles_near(x, y, 1.0)
-                 for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-        order = sorted([kl for kl in needs if kl[1] in self.WARM_PLACE_LAYERS] + sorted(towns, key=str),
-                       key=lambda kl: (self.WARM_ORDER.get(kl[1], 9), where(kl[0]), str(kl[0]), kl[1]))
+        # Request only the road and bridge layers needed for grading,
+        # plus town areas directly under the player for the first signs.
+        same_coast = kind == "demand" and (radius is None or radius == roadsmod.SEND_M)
+        order, coast = fast._ef.place_layers(roadsmod.cells_of_tile, anchor.frame,
+                                      roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius),
+                                      roadsmod.tiles_near(x, y, 1.0), gradesep.ON, mapcells.CellKey, where,
+                                      same_coast and getattr(self.sea, "prefetch_full", None) is not None)
         n = self.mapdata.warm(order, kind)
         if kind != "demand":            # (a hover's preload: the cells alone)
             return n
         if getattr(self.sea, "prefetch_full", None) is not None:   # (the coast's sea floors: NOAA's slow requests
                                                                    # from now, not when a deck asks)
-            own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
-                   for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-            self.sea.prefetch_full(sorted(own, key=lambda k: (own[k], k)))
+            if not same_coast:
+                own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
+                       for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
+                coast = sorted(own, key=lambda k: (own[k], k))
+            self.sea.prefetch_full(coast)
         import roadz        # (the measured road heights of the same cells, kept on disk for the road processes)
         if roadz.PROVIDER is not None:
             # (nearest the player first from now on: the prefetch, roadz.PREFETCH_ON; a preload's spot is no anchor)
             near = Server.late_focus(self, anchor, x, y) if hasattr(anchor, "id") else None
-            roadz.PROVIDER.warm(sorted({kl[0] for kl in order if kl[1] == "roads"}, key=lambda k: (where(k), str(k))),
-                                near)
+            roadz.PROVIDER.warm([k for k, layer in order if layer == "roads"], near)
         return n
 
     def preloader(self):
@@ -3734,6 +3723,9 @@ class Server:
                 return math.hypot(float(e) - x, float(n) - y)
             return cell_m(mapcells.CellKey(*item[1:4]))
         if self.late is not None:
+            # A new function per focus. The scheduler can reuse its distances within one pick
+            # for an ordinary anchor frame and scalar position while this exact function is current.
+            item_m._late_fixed = type(frame) is geodesy.EnuFrame and type(x) in (int, float) and type(y) in (int, float)
             self.late.where = item_m
         return cell_m
 
@@ -4668,27 +4660,10 @@ class Server:
         if g is None:
             return
         reach = self.layout.block * heightmap.SQUARE / 2 + gradingmod.T_MAX + 40.0
-        keys = []
-        v = math.hypot(vx, vy)
-        steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
-        ahead = tree.points_at(steps) if tree is not None else \
-            [(x + vx * t, y + vy * t) for t in steps]
-        n_own = None                    # (keys of the first point: the car's own cells)
-        for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
-            la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
-            la, lo = float(la), float(lo)
-            dlat = r / 111320.0
-            dlon = r / (111320.0 * max(0.05, dmath.cos(math.radians(la))))
-            near = mapcells.cells_for_bbox(la - dlat, lo - dlon, la + dlat, lo + dlon)
-            if r == WARM_AROUND:        # (the ring: nearest first, behind the car later; not the grid's order)
-                near = sorted(near, key=lambda k: warm_cell_key(anchor.frame, k, x, y, vx, vy))
-            for k in near:
-                if k not in keys:
-                    keys.append(k)
-            if n_own is None:
-                n_own = len(keys)
-        if first and n_own is not None:
-            keys = warm_first(keys, n_own, first)
+        keys = _warm_kernel().warm_plan(
+            anchor.frame.origin, anchor.frame.rot, (x, y, vx, vy), (reach, WARM_AROUND, WARM_BEHIND_K),
+            WARM_STEPS_S, WARM_STEPS_MIN_M, tree, _lane_cells(first) if first else None,
+            mapcells.cells_for_bbox, math.hypot)
         import roadz        # (their lidar read ahead, nearest the player first: no plan waits for it, roadz.prefetch)
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
@@ -6062,7 +6037,7 @@ class Server:
             log.debug("road surfaces of the block %s: %s", (anchor.id, cx, cy), e)
 
     def _finish_heightmap(self, anchor, cx, cy, info, t0, base=None, urgent=False, lane=None, base_wait=None, ground=False):
-        """_finish_heightmap_now; a block the game asked for (urgent) waiting for its photo: urgent work (urgency.py),
+        """_finish_heightmap_now; a block the game asked for (urgent) waiting for its photo: urgent work (urgency/core.rs),
         the background jobs in this process wait to start meanwhile (its stand-in photo, 0.2 s of work, took 5 s and
         more beside the far tiles' and the vegetation's, the edge guard holding the car at 130-175 mph, 2026-10-31)."""
         if urgent and base is not None and not base.done():
@@ -7480,7 +7455,7 @@ class Server:
         return imagerymod.render_far(self.imagery.render, frame, *sq, px, pending=pending, gutter=True)
 
     def make_tile(self, anchor, tile, prev=None):
-        urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
+        urgencymod.wait_turn()          # (a block the game waits for first: urgency/core.rs)
         with self.far_gate:
             return self._make_tile(anchor, tile, prev)
 
@@ -7497,10 +7472,7 @@ class Server:
     def far_limit(self):
         """Far tiles built at once (far_gate): far_drive while driving (the game needs its cores), every worker with
         the 3D map open (the game paused) or while the loading boost is on (the player waits)."""
-        if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections) \
-                or getattr(self, "boost_on", False):
-            return self.far_max
-        return self.far_drive
+        return _worker_sizing().far_limit(self)
 
     def coarse_imagery(self):
         """The coarse cover's photos (FIRST_RAMP_CHAIN alone: one host, the whole world, raw), or None (not in this
@@ -11787,73 +11759,52 @@ class Connection:
         """A destination picked or pointed at on the world map (mod core.preloadPlace): loaded before the teleport is
         asked for (preload.Preloader, on this event loop). hover: a search result, saved or recent place the pointer
         rests on (the light part only)."""
-        try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0):
-            return
-        if not PRELOAD:                 # (off: a pick as before, a hover nothing)
-            if msg.get("hover") is not True:
-                Connection.preload_place_dev(self, msg)
-            return
-        self.s.preloader().request(lat, (lon + 180.0) % 360.0 - 180.0, "hover" if msg.get("hover") is True else "pick")
+        fast.require(703, "map destination requests")
+        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
+        pick = fast._ef.place_request(msg, PRELOAD, False)
+        if pick is not None:
+            if PRELOAD:
+                self.s.preloader().request(*pick)
+            else:
+                Connection.preload_place_dev(self, msg, pick)
 
-    def preload_place_dev(self, msg):
-        """(BNE_PRELOAD off: as before the preload redesign.) A destination picked on the world map (its "Teleport
-        here?" box, a search result; mod core.preloadPlace): its first block's elevation tiles and the road tiles' map cells (Server.warm_place's, in a frame at the place)
-        fetched in the background before the teleport is asked for (the fastest world generators load the destination
-        ahead; the user, 2026-11-11: "sub second world gen, even with clear cashe"). One at a time; a newer pick
-        replaces a waiting one. Never waits, never builds."""
-        try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0):
-            return
-        lon = (lon + 180.0) % 360.0 - 180.0
+    def preload_place_dev(self, msg, pick=None):
+        """Legacy picks run one at a time. Keep only the latest waiting destination."""
+        if pick is None:
+            pick = fast._ef.place_request(msg, False, True)
+            if pick is None:
+                return
+        lat, lon, _ = pick
         st = self.__dict__.setdefault("_preload", {"next": None, "busy": False, "last": None})
-        st["next"] = (lat, lon)
-        if st["busy"]:
-            return
-        st["busy"] = True
+        lock = self.__dict__.setdefault("_preload_lock", threading.Lock())
+        with lock:
+            st["next"] = (lat, lon)
+            if st["busy"]:
+                return
+            st["busy"] = True
         s = self.s
 
         def run():
-            try:
-                while st["next"] is not None:
-                    la, lo = st["next"]
-                    st["next"] = None
-                    last = st["last"]
-                    if last is not None and abs(last[0] - la) < 1e-3 and abs(last[1] - lo) < 1e-3:
-                        continue
-                    st["last"] = (la, lo)
-                    t0 = time.monotonic()
-                    dem_n = cells_n = 0
-                    if s.dem is not None:
-                        zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
-                        reach = s.layout.block * heightmap.SQUARE / 2 + AHEAD_MARGIN_M
-                        dem_n, _ = s.dem.prefetch(s.dem.keys_around(la, lo, reach, zoom))
-                    spot = SimpleNamespace(frame=geodesy.EnuFrame(la, lo))
-                    if s.mapdata is not None:
-                        cells_n = s.warm_place(spot, 0.0, 0.0)
-                    photo = 0
-                    if s.imagery is not None and s.near_visual == "detail":
-                        # (the first block's photos: the stand-in's, then its own, so their aerial tiles are on disk
-                        # when the teleport asks: a cold Paducah block waited 2.7 s for its stand-in, 2026-11-11)
-                        size = s.layout.block * heightmap.SQUARE
-                        for px in (QUICK_BASE_PX, BASE_PX):
-                            if st["next"] is not None:
-                                break           # (a newer pick: that one now)
-                            s.imagery.render(spot.frame, -size / 2, -size / 2, size, px, set())
-                            photo += 1
-                    log.info("preload %.5f, %.5f: %d elevation tiles, %d map cells queued, %d photos (%.1f s)", la,
-                             lo, dem_n, cells_n, photo, time.monotonic() - t0)
-            except Exception as e:          # (only the head start is lost)
-                log.info("preload: %s: %s", type(e).__name__, e)
-            finally:
+            while True:
+                try:
+                    fast._ef.place_worker(s, st, (heightmap.SQUARE, AHEAD_MARGIN_M, QUICK_BASE_PX, BASE_PX),
+                                          demmod, geodesy.EnuFrame, SimpleNamespace, (time.monotonic, log))
+                except Exception as e:
+                    log.info("preload: %s: %s", type(e).__name__, e)
+                # A replacement may arrive as the worker finishes or a provider fails.
+                # Submit and return-to-idle share this lock, never held over work.
+                with lock:
+                    if st["next"] is None:
+                        st["busy"] = False
+                        return
+
+        try:
+            threading.Thread(target=run, name="preload-place", daemon=True).start()
+        except Exception:
+            with lock:
                 st["busy"] = False
-        threading.Thread(target=run, name="preload-place", daemon=True).start()
+            raise
 
     def abandon_old(self, aid, seq=None):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
@@ -14798,58 +14749,7 @@ def machine_profile(args, small):
     the BNGE_FAST_BASE_V override (an A/B switch put in the middle of it), so small machines ran a desktop's processes
     and analyses: a Steam Deck's server at ~7 GB with 6 GB of swap (2026-11-04)."""
     import budget
-    global FAST_BASE_V
-    if small:
-        # ... and "fast" (FAST_BASE_V: prefetched blocks without their photo until used, the chain ahead) from a lower
-        # speed: at 87 mph a Steam Deck's server drew a full ground photo for every block (several CPU-s each) and the
-        # road collision fell behind the car (2026-10-30)
-        FAST_BASE_V = SMALL_FAST_BASE_V
-        if args.road_processes == ROAD_PROCESSES:
-            args.road_processes = budget.SMALL_ROAD_PROCESSES
-        if args.workers == WORKERS:
-            args.workers = budget.SMALL_FAR_WORKERS
-        if budget.SMALL_ANALYSES_OFF:
-            args.deshadow, args.colormatch = "off", "off"
-        args.tier = budget.tier()
-        if args.tier == "small" and SMALL_COMPACT and args.workers in (WORKERS, budget.SMALL_FAR_WORKERS):
-            args.workers = budget.LEAN_FAR_WORKERS      # (the compact layout's one far-tile process: main_async)
-        if args.tier in ("lean", "emergency"):
-            # (the lean tiers: one road-tile process and, with LEAN_PROCS 4, one far-tile process; main_async)
-            if args.road_processes in (ROAD_PROCESSES, budget.SMALL_ROAD_PROCESSES):
-                args.road_processes = budget.LEAN_ROAD_PROCESSES
-            if args.workers in (WORKERS, budget.SMALL_FAR_WORKERS):
-                args.workers = budget.LEAN_FAR_WORKERS
-        if args.tier == "emergency" and EMERGENCY_TRIM:
-            # (4-6 GB, below what the game itself needs: the world's extras off, its ground and roads kept. In a 0.9 GB
-            # scope with 2 GB of swap the untrimmed server was killed after 14.5 minutes of a cold Baltimore and I-95,
-            # 2.9 GB at its peak; trimmed it lasted the drive at 2.6 GB, its teleports 40 s instead of 90: drive_mem
-            # 2026-11-12)
-            off = [n for n in EMERGENCY_OFF if getattr(args, n, "off") == "on"]
-            for n in off:
-                setattr(args, n, "off")
-            if off:
-                log.info("very low memory: %s off (BNGE_EMERGENCY_TRIM=off keeps them)",
-                         ", ".join(n.replace("_", " ") for n in off))
-        log.info("%s machine (%.1f GB): %d far-tile and %d road-tile processes, smaller caches, imagery analyses "
-                 "off (budget.py; BNGE_BUDGET=desktop for the desktop sizes)",
-                 {"lean": "low-memory", "emergency": "very low memory"}.get(args.tier, "small"),
-                 budget.total_gb() or 0, args.workers, args.road_processes)
-    elif args.road_processes == ROAD_PROCESSES:
-        # (by the threads, and at most what the RAM limit holds: budget.desktop_sizes, ~1.2 GB a road process)
-        sizes = budget.desktop_sizes()
-        args.road_processes = min(budget.road_processes(), sizes[4]) if sizes else budget.road_processes()
-        log.info("road-tile processes: %d (%d threads, %.0f GB of RAM, the server's limit %.1f GB)",
-                 args.road_processes, os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
-    # more far-tile processes on a big machine, used while the 3D map is open (Server.far_limit), at most what the RAM
-    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process) and, where the player chose the server's cores
-    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a server set to a few cores still had the far-tile
-    # processes of all the machine's CPUs (2026-12-02)
-    args.far_max = args.workers
-    if not small and (budget.total_gb() or 0) >= 24:
-        sizes = budget.desktop_sizes()
-        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99,
-                                             FAR_PER_CORE * _chosen_cores() or 99))
-        log.info("far-tile processes: %d (%d at once while driving)", args.far_max, min(args.workers, FAR_DRIVE))
+    _worker_sizing().profile(args, small, globals(), budget)
 
 FAR_PER_CORE = 2            # far-tile processes per server core the player chose (machine_profile's far_max)
 
@@ -14857,10 +14757,7 @@ FAR_PER_CORE = 2            # far-tile processes per server core the player chos
 def _chosen_cores():
     """The server's cores the player chose (BNGE_SERVER_CORES: the settings page, cpupin.apply_player_settings), 0 for
     Auto or unreadable."""
-    try:
-        return max(0, int(os.environ.get("BNGE_SERVER_CORES", "") or 0))
-    except ValueError:
-        return 0
+    return _worker_sizing().chosen_cores(os.environ.get("BNGE_SERVER_CORES", ""))
 
 
 FAST_POOL_KEEP = 2          # the saved areas' fast mode: its road processes, one per CPU thread but these ...
@@ -14878,8 +14775,7 @@ def fast_pool_size(cpus=None, gb=None, free=None):
     cpus = (os.cpu_count() or 2) if cpus is None else cpus
     gb = (budget.total_gb() or 8.0) if gb is None else gb
     free = budget.free_gb() if free is None else free
-    by_free = int(free / FAST_POOL_FREE_GB) if free is not None else FAST_POOL_MAX
-    return max(2, min(FAST_POOL_MAX, cpus - FAST_POOL_KEEP, int(gb / FAST_POOL_GB), by_free))
+    return _worker_sizing().fast_pool(cpus, gb, free, (FAST_POOL_KEEP, FAST_POOL_MAX, FAST_POOL_GB, FAST_POOL_FREE_GB))
 
 
 def lend_sets(load_boost, server_cpus, game_cpus):
@@ -14887,9 +14783,7 @@ def lend_sets(load_boost, server_cpus, game_cpus):
     None with --load-boost off (also the settings page's "Borrow game cores when behind" off: start_cores) or nothing
     to lend. The catch-up lends less (CATCHUP_LEND_SHARE): half the game's cores for the whole of a 150 mph drive
     took its frame rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02."""
-    boost = cpupin.boosted(server_cpus, game_cpus) if load_boost == "on" else None
-    catchup = (cpupin.boosted(server_cpus, game_cpus, CATCHUP_LEND_SHARE) if boost else None) or boost
-    return boost, catchup
+    return _worker_sizing().lend(load_boost, server_cpus, game_cpus, cpupin.boosted, CATCHUP_LEND_SHARE)
 
 
 def START_GUARD():

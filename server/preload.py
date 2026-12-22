@@ -23,13 +23,12 @@ CANCEL_M stops the job and abandons its plan anchors through the server's one ab
 import asyncio
 import concurrent.futures
 import logging
-import math
-
-import dmath
 import queue
 import threading
 import time
 from types import SimpleNamespace
+
+import fast
 
 log = logging.getLogger("earthd.preload")
 
@@ -40,17 +39,20 @@ RANK = {"hover": 0, "pick": 1, "start": 2}
 SAME_DEG = 1e-3             # places this close are the same one
 
 
+def _native():
+    fast.require(703, "destination preload queue")
+    if getattr(fast._ef, "PRELOAD_QUEUE_ABI", None) != 1:
+        raise fast.NativeMissing(f"preload needs PRELOAD_QUEUE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def far(a, b):
     """Are places a and b ((lat, lon, ...); None: no) farther apart than CANCEL_M?"""
-    if a is None or b is None:
-        return False
-    dy = (a[0] - b[0]) * 111320.0
-    dx = (a[1] - b[1]) * 111320.0 * max(0.05, dmath.cos(math.radians(b[0])))
-    return math.hypot(dx, dy) > CANCEL_M
+    return a is not None and b is not None and _native().preload_far(tuple(a[:2]), tuple(b[:2]), CANCEL_M)
 
 
 def same(a, b):
-    return a is not None and b is not None and abs(a[0] - b[0]) < SAME_DEG and abs(a[1] - b[1]) < SAME_DEG
+    return a is not None and b is not None and _native().preload_same(tuple(a[:2]), tuple(b[:2]), SAME_DEG)
 
 
 class _Stop(Exception):
@@ -129,30 +131,24 @@ class Preloader:
         self.render_px = tuple(render_px)
         self.dem_zoom = dem_zoom            # (lat) -> zoom of the first block's elevation tiles
         self.dem_reach = dem_reach          # m round the place they cover
-        self.job = None                     # the running one
-        self.queued = None                  # the next one (a newer request replaces it)
-        self.last = None                    # (lat, lon, mode) of the last one started
+        self._queue = _native().PreloadQueue(SAME_DEG, CANCEL_M)
         self.plans = []                     # (anchor id, (lat, lon)) handed out and not abandoned
-        self.gen = 0                        # bumped by every teleport and close: an older start read is dropped
-        self.closed = False
         self.task = None
+
+    job = property(lambda self: self._queue.job)
+    queued = property(lambda self: self._queue.queued)
+    last = property(lambda self: self._queue.last)
+    gen = property(lambda self: self._queue.gen)
+    closed = property(lambda self: self._queue.closed)
 
     # --- the loop's side --------------------------------------------------------------------------------------
     def request(self, lat, lon, mode):
         """The player likely goes to (lat, lon) (mode: RANK). Event loop only."""
-        if self.closed:
+        accepted = self._queue.request(lat, lon, mode, Job, self.plans)
+        if accepted is None:
             return None
-        job = Job(lat, lon, mode)
-        for other in (self.job, self.queued):
-            if other is not None and same(other.at, job.at) and RANK[mode] <= RANK[other.mode]:
-                return None             # (that one does as much)
-        if self.queued is not None:
-            self.queued.dead = True
-        self.queued = job
-        if self.job is not None and not same(self.job.at, job.at):
-            self.job.dead = True        # (another place: the running one stops at its next part)
-            if far(self.job.at, job.at):
-                self._abandon(lambda at: far(at, job.at))
+        job, split = accepted
+        self._abandon(split)
         if self.task is None:
             self.task = asyncio.get_running_loop().create_task(self._drain())
         return job
@@ -160,27 +156,12 @@ class Preloader:
     def teleport(self, lat, lon):
         """A teleport to (lat, lon) was asked for: a start place still being read is obsolete; a preload of a place
         farther than CANCEL_M stops (a queued one is dropped) and its plan anchors are abandoned. Event loop only."""
-        self.gen += 1
-        to = (lat, lon)
-        if self.queued is not None and far(self.queued.at, to):
-            self.queued.dead = True
-            self.queued = None
-        if self.job is not None and far(self.job.at, to):
-            self.job.dead = True
-        if far(self.last, to):
-            self.last = None            # (a later preload of that place does its parts again)
-        self._abandon(lambda at: far(at, to))
+        self._abandon(self._queue.cancel((lat, lon), self.plans))
 
     def close(self):
         """No more preloads: the running one stops at its next part, a queued one is dropped, a start place being read
         is dropped, the plans handed out are abandoned. Event loop only (shutdown also waits)."""
-        self.closed = True
-        self.gen += 1
-        for j in (self.job, self.queued):
-            if j is not None:
-                j.dead = True
-        self.queued = None
-        self._abandon(lambda at: True)
+        self._abandon(self._queue.cancel(None, self.plans))
 
     async def shutdown(self, timeout=SHUTDOWN_S):
         """The server stops: close, then the running part waited for (timeout s at most: a part blocked on the network
@@ -210,22 +191,21 @@ class Preloader:
         except Exception as e:      # (only the head start is lost)
             log.info("level start place: %s: %s", type(e).__name__, e)
             return None
-        if got is None or self.closed or gen != self.gen:
+        if got is None or not self._queue.accepts_start(gen):
             return None
         log.info("level start place %.5f, %.5f (%s): loaded while the game loads", *got)
         self.request(got[0], got[1], "start")
         return got
 
-    def _abandon(self, which):
-        """The plan anchors whose place which(at) picks abandoned; tracked here until the server says the abandoned
-        list with them landed (set_abandoned True; else its retry publishes them, and the next call asks again)."""
-        gone = [p for p in self.plans if which(p[1])]
-        if not gone:
+    def _abandon(self, split):
+        """Keep all plans tracked until set_abandoned confirms publication. On a failed write the
+        server retries and the next teleport or close can submit the same anchors again."""
+        if split is None:
             return
-        landed = self.s.set_abandoned(add=[a for a, _at in gone])
-        if landed is False:
+        gone, kept = split
+        if self.s.set_abandoned(add=[a for a, _at in gone]) is False:
             return
-        self.plans = [p for p in self.plans if p not in gone]
+        self.plans = kept
         for _a, at in gone:
             log.info("preload: the plans for %.5f, %.5f dropped (the player goes elsewhere)", *at)
 
@@ -236,15 +216,11 @@ class Preloader:
 
     async def _drain(self):
         try:
-            while self.queued is not None and not self.closed:
-                job, self.queued = self.queued, None
-                if job.dead:
-                    continue
-                self.job = job
+            while (job := self._queue.start()) is not None:
                 try:
                     await self._run(job)
                 finally:
-                    self.job = None
+                    self._queue.finish()
         finally:
             self.task = None
 
@@ -258,10 +234,6 @@ class Preloader:
         return r
 
     async def _run(self, job):
-        last = self.last
-        if same(last, job.at) and RANK[job.mode] <= RANK[last[2]]:
-            return
-        self.last = (job.lat, job.lon, job.mode)
         s, la, lo = self.s, job.lat, job.lon
         t0 = time.monotonic()
         try:
