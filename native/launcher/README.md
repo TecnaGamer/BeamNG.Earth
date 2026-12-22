@@ -54,6 +54,21 @@ Player poses update position, velocity and the camera target. A pose or matching
 
 This mode does not provide refinement, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
 
+## Manual startup with the installed mod
+
+The same cached-world build can supervise a second copy of itself as a server. Run the following with an existing BeamNG profile and a populated pinned cache. Replace the profile and cache paths with the local directories.
+
+```sh
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features cached-world -- --no-game --keep-mod --user-dir "/path/to/profile" \
+  -- --offline --cache-dir "/path/to/cache" --near-visual terrain \
+  --surface off --airports off --imagery off
+```
+
+Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. This mode leaves saved preferences and the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. Options for changing saved paths or clearing the cache are rejected.
+
+The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Automatic installation, online services and production release packaging still require work.
+
 ## Default behavior
 
 The executable reads OS arguments, recognizes the existing child modes, and parses interactive options using the same option table as the packaged launcher. It does not install files, start processes, or load Python.
@@ -92,7 +107,7 @@ The host reports cancellation and requests a graceful stop. If the child does no
 
 ## Remaining work before packaging
 
-1. **Wire up the production host.** Connect the executable to `service::run` with real settings, profile and command preparation. Add platform cancellation and parent-loss handling. Verify worker cleanup and listening-port release on each exit with a real server.
+1. **Wire up the production host.** Extend the manual offline host to normal game sessions with asset preparation, installation and saved preference updates. Verify worker cleanup and listening-port release on each exit with a real server.
 2. **Connect the production server.** Implement the native world-server and worker entry points and preserve their option and exit contracts. Verify the separation between launcher and server options, working directories, status output and the existing settings and cache formats. Decide how externally provided add-ons run without bundling a Python runtime.
 3. **Finish the platform integrations.** Connect installation discovery, localization, settings, consent, updates, BeamMP, game launch and shutdown. Validate Windows and Linux with the same launch scenarios, including Steam, direct start, a running game and a user-selected install. Keep the original game and UI adapters that the game requires.
 4. **Verify release artifacts.** Switch the package entry points only after the native handlers work. Replace the NumPy smoke check with native startup and server checks in the same release change. Inspect both the Windows executable and the AppImage for bundled scripts, Python libraries, PyO3 bindings and unaudited dependencies. Compare cold startup time, CPU time, peak resident memory and generation throughput against the previous release on the same workload.

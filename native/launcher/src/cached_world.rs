@@ -3,6 +3,7 @@
 mod backend;
 mod files;
 mod layout;
+pub(super) mod manual;
 mod platform;
 mod survey;
 use backend::{Cached, Host};

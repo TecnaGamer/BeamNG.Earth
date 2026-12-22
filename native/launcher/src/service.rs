@@ -68,6 +68,11 @@ pub trait Host {
     /// Plan::into_command to publish a checked settings and restart view.
     fn prepare(&mut self, generation: Generation<'_>) -> io::Result<Command>;
     fn notify(&mut self, event: Event<'_>) -> io::Result<()>;
+    /// The bounded log snapshot contains the validated listener line.
+    /// A terminal host can relay the selected port without reopening the file.
+    fn ready(&mut self, _tail: &[u8]) -> io::Result<()> {
+        self.notify(Event::Ready)
+    }
     fn cancelled(&self) -> bool;
     /// Return true when a graceful request was sent. Only the supervisor
     /// waits on the child, including after a failed graceful request.
@@ -256,6 +261,9 @@ fn observe(
     let start = Instant::now();
     let mut watch = monitor::Watch::new(0., cfg.startup_timeout.as_secs_f64(), i64::from(cfg.port));
     host.notify(Event::Spawned(child.0.as_ref().expect("new child").id()))?;
+    // A cached native child can bind in a few milliseconds. Observe
+    // that fast path promptly, then back off during slower preparation.
+    let mut interval = Duration::from_millis(4);
     while watch.pending(start.elapsed().as_secs_f64()) {
         if host.cancelled() {
             child.stop(host, cfg.stop_timeout)?;
@@ -268,8 +276,8 @@ fn observe(
             if let Some(status) = child.poll()? {
                 return early_exit(&mut tail, status);
             }
+            host.ready(&tail.bytes)?;
             drop(tail);
-            host.notify(Event::Ready)?;
             loop {
                 if host.cancelled() {
                     child.stop(host, cfg.stop_timeout)?;
@@ -281,9 +289,8 @@ fn observe(
                 thread::sleep(Duration::from_millis(500));
             }
         }
-        thread::sleep(
-            Duration::from_millis(250).min(cfg.startup_timeout.saturating_sub(start.elapsed())),
-        );
+        thread::sleep(interval.min(cfg.startup_timeout.saturating_sub(start.elapsed())));
+        interval = (interval * 2).min(Duration::from_millis(250));
     }
     tail.refresh()?;
     child.stop(host, cfg.stop_timeout)?;

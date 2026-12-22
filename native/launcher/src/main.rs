@@ -74,8 +74,19 @@ fn main() -> ExitCode {
         Ok(Request::Session(options)) => {
             // As in the installation preflight, use the lightweight grid
             // before applying game-specific settings or creating files.
-            if let Err(error) = server_flags::parse(options.forwarded()) {
-                return server_message(error, columns, 1, true);
+            let _parsed = match server_flags::parse(options.forwarded()) {
+                Ok(parsed) => parsed,
+                Err(error) => return server_message(error, columns, 1, true),
+            };
+            #[cfg(feature = "cached-world")]
+            if options.no_game && options.keep_mod {
+                return match cached_world::manual::run(&options, &_parsed) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{program}: manual server: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
             }
             "game sessions"
         }
@@ -104,7 +115,7 @@ fn main() -> ExitCode {
                 return match cached_world::run(&plan, &_performance) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
-                        eprintln!("{program}: cached world: {e}");
+                        eprintln!("{program}: ERROR cached world: {e}");
                         ExitCode::FAILURE
                     }
                 };

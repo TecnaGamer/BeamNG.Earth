@@ -106,6 +106,10 @@ fn configured(root: &Path, configure: impl FnOnce(&mut Command)) -> (Server, u16
     #[cfg(windows)]
     cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
     configure(&mut cmd);
+    spawn_ready(cmd)
+}
+
+fn spawn_ready(mut cmd: Command) -> (Server, u16, String) {
     let mut server = Server(cmd.spawn().unwrap());
     let stdout = server.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -659,4 +663,101 @@ fn offline_switch_uses_the_installed_pack_and_freezes_the_filter() {
     );
     assert_eq!(receive(&mut player, "ground_result")["z"], json!([1500.]));
     stop(&mut server);
+}
+
+fn manual_command(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_earth-launcher"));
+    cmd.current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("LOCALAPPDATA", root)
+        .env("BNE_DEM_ZOOM", "14")
+        .env("BNGE_PINNED_DEM", root.join("dem"))
+        .args([
+            "--no-game",
+            "--keep-mod",
+            "--no-update-check",
+            "--user-dir",
+            "game",
+            "--",
+            "--port",
+            "0",
+            "--offline",
+            "--imagery",
+            "off",
+            "--surface",
+            "off",
+            "--airports",
+            "off",
+            "--near-visual",
+            "terrain",
+            "--cache-dir",
+            "cache",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+    cmd
+}
+
+#[test]
+fn manual_host_supervises_a_real_server_and_keeps_the_installed_mod() {
+    let scratch = fixture();
+    let root = &scratch.0;
+    let marker = root.join("game/mods/unpacked/beamng_earth/sentinel");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, b"installed").unwrap();
+    let data = earth_launcher::app_settings::data_dir(root, Some(root.as_os_str()), cfg!(windows))
+        .unwrap();
+    let logs = data.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(data.join("app.json"), b"{}").unwrap();
+    let (mut launcher, port, sid) = spawn_ready(manual_command(root));
+    let mut peer = connect(port);
+    hello(&mut peer, &sid);
+    let log = logs.join("cached-server.log");
+    let first = fs::read(&log).unwrap();
+    assert!(earth_launcher::monitor::listening(&first, i64::from(port)));
+    // A second supervisor must not rotate the first child's live log.
+    let conflict = manual_command(root).output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("lock cached server log"));
+    assert_eq!(fs::read(&log).unwrap(), first);
+    let ready = prepare(&mut peer, 1, "", 0., "anchor_ready");
+    assert_eq!(ready["groundZ"], 1500.);
+    commit(&mut peer, 1);
+    let dir = root.join("game/temp/beamngEarth").join(&sid);
+    release(
+        &mut peer,
+        1,
+        &[dir.join("hm_1_0_0_0.ter"), dir.join("hm_1_0_0_0.png")],
+    );
+    drop(peer);
+    stop(&mut launcher);
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    assert_eq!(fs::read(&marker).unwrap(), b"installed");
+    assert_eq!(fs::read(data.join("app.json")).unwrap(), b"{}");
+    let (mut next, _, new_sid) = spawn_ready(manual_command(root));
+    assert_ne!(sid, new_sid);
+    stop(&mut next);
+}
+
+#[test]
+fn manual_host_reports_an_unavailable_child_without_touching_the_mod() {
+    let scratch = fixture();
+    let root = &scratch.0;
+    let out = manual_command(root)
+        .env("BNGE_PINNED_DEM", root.join("missing"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("zoom 10"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!root.join("game/temp").exists());
 }
