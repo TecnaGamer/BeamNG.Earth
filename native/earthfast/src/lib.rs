@@ -101,6 +101,7 @@ mod tapers;
 mod islands;
 mod ribbons;
 mod groundpaint;
+mod groundahead;
 mod medians;
 mod deautobahn;
 mod speedsigns;
@@ -6811,6 +6812,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decks::deck_pad_rim, m)?)?;
     m.add_function(wrap_pyfunction!(islands::road_cycles, m)?)?;
     m.add_function(wrap_pyfunction!(ribbons::ribbon_edges, m)?)?;
+    groundahead::register(m)?;
     m.add_function(wrap_pyfunction!(groundpaint::mask_segments, m)?)?;
     m.add_function(wrap_pyfunction!(groundpaint::value_noises, m)?)?;
     m.add_function(wrap_pyfunction!(groundpaint::pad_cover, m)?)?;
