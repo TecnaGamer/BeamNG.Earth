@@ -589,7 +589,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     }
     for v in free.values_mut() { v.sort_by(|x, y| x.0.cmp(&y.0)); }
     // chains: open ones from their starts first, then the loops; per edge its twin gap (0: none)
-    let mut chains: Vec<(Vec<u32>, Vec<f64>, Vec<usize>, bool, i32, f64)> = Vec::new();
+    type Chain = (Vec<u32>, Vec<f64>, Vec<usize>, bool, Vec<(i32, f64)>);     // (.., per edge its face's feature and depth)
+    let mut chains: Vec<Chain> = Vec::new();
     let starts: Vec<u32> = free.keys().copied().filter(|v| incoming.get(v).copied().unwrap_or(0) == 0).collect();
     let take = |v: u32, free: &mut BTreeMap<u32, Vec<FreeE>>| -> Option<FreeE> {
         let list = free.get_mut(&v)?;
@@ -608,11 +609,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             let mut ch = vec![st];
             let mut gaps = Vec::new();
             let mut sis = Vec::new();
-            let (mut fi, mut dep) = (-1, 0.0f64);
+            let mut own: Vec<(i32, f64)> = Vec::new();
             let mut at = st;
             while let Some((b, f, dd, gp, sj)) = take(at, &mut free) {
-                if fi < 0 { fi = f; }
-                if dd > dep { dep = dd; }
+                own.push((f, dd));
                 ch.push(b);
                 gaps.push(gp);
                 sis.push(sj);
@@ -621,7 +621,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             let closed = ch.len() > 2 && ch[0] == *ch.last().unwrap();
             if closed { ch.pop(); }
-            if ch.len() >= 2 { chains.push((ch, gaps, sis, closed, fi, dep)); }
+            if ch.len() >= 2 { chains.push((ch, gaps, sis, closed, own)); }
         }
     }
     // output: the kept faces (their vertices remapped), the strips and runs
@@ -645,7 +645,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     }
     let mut strip_tris = 0usize;
     let mut twin_m = 0.0f64;
-    for (ch, gaps, _sis, closed, fi, dep) in &chains {
+    for (ch, gaps, _sis, closed, own) in &chains {
+        // (each edge's strip is its own face's structure, #1749: a chain running on over several bridges took the first
+        // one's name and the thickest depth, a girder hung into the road under the next; none of its own: the chain's first)
+        let first = own.iter().map(|o| o.0).find(|&f| f >= 0).unwrap_or(-1);
         let k = ch.len();
         let p: Vec<P2> = ch.iter().map(|&i| pv(i)).collect();
         let nseg = if *closed { k } else { k - 1 };
@@ -757,8 +760,9 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             for t in [[inner[a], outer[a], outer[b]], [inner[a], outer[b], inner[b]]] {
                 out.t.push(t);
                 out.kind.push(if gaps[s] > 0.0 { K_MEDIAN } else { K_STRIP });
-                out.feat.push(*fi);
-                out.depth.push(*dep);
+                let (f, d) = own[s];
+                out.feat.push(if f >= 0 { f } else { first });
+                out.depth.push(d);
                 strip_tris += 1;
             }
             if gaps[s] > 0.0 { twin_m += norm(sub(p[b], p[a])); }
@@ -771,7 +775,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             while s < nseg && gaps[s] == 0.0 { s += 1; }
             let whole = *closed && s0 == 0 && s == nseg;
             let idx: Vec<usize> = if whole { (0..k).collect() } else { (s0..=s).map(|i| i % k).collect() };
-            out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: *fi });
+            out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: first });
         }
     }
     // markings on the kept faces
@@ -966,6 +970,30 @@ mod tests {
             let y = |x: f64| r.p.iter().filter(|q| absf(q[0] - x) < 3.0).map(|q| absf(q[1])).fold(0.0f64, f64::max);
             assert!(y(50.0) > 7.4 && y(-60.0) < 5.5, "{} {}", y(50.0), y(-60.0));
         }
+    }
+
+    /// (#1749) The edge strips of a deck over two bridges mapped end to end are each their own bridge's: name and depth.
+    #[test]
+    fn an_edge_strip_is_its_own_bridges() {
+        let mut segs = vec![
+            seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+            seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+            seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+        ];
+        segs[1].depth = 3.0;
+        segs[2].depth = 0.6;
+        let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+        let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+        assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+        let mut seen = BTreeSet::new();
+        for (i, t) in o.t.iter().enumerate().filter(|(i, _)| o.kind[*i] == K_STRIP) {
+            let x = t.iter().map(|&v| o.v[v as usize][0]).sum::<f64>() / 3.0;
+            let want = if x < 0.0 { "b" } else { "c" };
+            assert_eq!(o.feats[o.feat[i] as usize], want, "at x = {x}");
+            seen.insert(want);
+        }
+        assert_eq!(seen.len(), 2);
     }
 
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
