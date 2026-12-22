@@ -1,0 +1,253 @@
+//! A bounded job window on a pinned release's processed elevation cache.
+//! The session owner supplies a root specific to the release and filters.
+//! Endpoint sessions that require an answer ledger must skip this source.
+mod local;
+pub mod terrain;
+
+use earth_world::terrain::resident::{Error, TileSource, Tiles};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+/// Select the filter-specific directory for one validated tile. Freeze the
+/// mapping when opening the session. Terrain, reuse validation and ground
+/// sampling must all use this same mapping.
+pub trait Roots: Sync {
+    fn directory(&self, zoom: u32, x: i64, y: i64) -> &Path;
+    /// Only a release-aware implementation may provide original rasters.
+    fn raw_directory(&self, _zoom: u32, _x: i64, _y: i64) -> Option<&Path> {
+        None
+    }
+}
+
+impl Roots for Path {
+    fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+        self
+    }
+}
+
+impl Roots for PathBuf {
+    fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+        self
+    }
+}
+
+struct Cached {
+    files: local::Files,
+    zoom: u32,
+    now: f64,
+    pixels: OnceLock<Option<Vec<f32>>>,
+}
+
+impl TileSource for Cached {
+    fn heights(&self) -> Option<&[f32]> {
+        self.pixels
+            .get_or_init(|| self.files.read(self.now)?.decode(self.zoom))
+            .as_deref()
+    }
+}
+
+/// Sample a single zoom of a ground query from a pinned, processed
+/// elevation cache. The budget covers decoded MiB per concurrent worker.
+/// Validate coverage before opening files and drop all tiles on return.
+/// The caller can retry a missing or polar batch with its live provider.
+pub fn points(
+    root: &(impl Roots + ?Sized),
+    zoom: u32,
+    lat: &[f64],
+    lon: &[f64],
+    budget_mib: usize,
+    now: f64,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<f64>, Error> {
+    if lat.len() != lon.len() || lat.len() > earth_ground_query::MAX_POINTS {
+        return Err(Error::InvalidGrid);
+    }
+    let plan = Tiles::new(zoom)?.plan_points(lat, lon, &cancel)?;
+    let window = Window::pinned(root, zoom, plan.cells(), budget_mib, now)?;
+    plan.sample(&window.tiles()?, cancel)
+}
+
+/// Blocks sharing a job window share each decoded tile, including when
+/// they run concurrently. A miss lasts only until the next window.
+pub struct Window {
+    zoom: u32,
+    cells: BTreeMap<(i64, i64), Cached>,
+}
+
+impl Window {
+    /// Each distinct cell can reserve up to 1 MiB of decoded pixels.
+    /// Admission and key validation complete before the first disk read.
+    pub fn pinned(
+        root: &(impl Roots + ?Sized),
+        zoom: u32,
+        cells: impl IntoIterator<Item = (i64, i64)>,
+        budget_mib: usize,
+        now: f64,
+    ) -> Result<Self, Error> {
+        if zoom > 30 || !now.is_finite() {
+            return Err(Error::InvalidTile);
+        }
+        let n = 1i64 << zoom;
+        let mut entries = BTreeMap::new();
+        for (x, y) in cells {
+            if !(0..n).contains(&x) || !(0..n).contains(&y) {
+                return Err(Error::InvalidTile);
+            }
+            let used = entries.len();
+            if let std::collections::btree_map::Entry::Vacant(e) = entries.entry((x, y)) {
+                if used >= budget_mib {
+                    return Err(Error::InvalidGrid);
+                }
+                e.insert(Cached {
+                    files: local::Files::new(root, zoom, x, y),
+                    zoom,
+                    now,
+                    pixels: OnceLock::new(),
+                });
+            }
+        }
+        Ok(Self {
+            zoom,
+            cells: entries,
+        })
+    }
+
+    pub fn tiles(&self) -> Result<Tiles<'_>, Error> {
+        let mut grid = Tiles::new(self.zoom)?;
+        for (&(x, y), source) in &self.cells {
+            grid.insert_source(x, y, source)?;
+        }
+        Ok(grid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use earth_world::geodesy::Frame;
+    use std::fs;
+
+    #[test]
+    fn tile_budget_counts_distinct_cells() {
+        let root = Path::new("unused");
+        assert!(Window::pinned(root, 10, [(0, 0), (0, 0)], 1, 0.).is_ok());
+        assert!(Window::pinned(root, 10, [(0, 0), (0, 1)], 1, 0.).is_err());
+        assert!(Window::pinned(root, 10, [(1024, 1)], 1, 0.).is_err());
+        assert!(Window::pinned(root, 31, [], 1, 0.).is_err());
+    }
+
+    #[test]
+    fn validate_batch_and_budget_before_io() {
+        let root = Path::new("unused");
+        let read =
+            |lat: &[f64], lon: &[f64], budget| points(root, 10, lat, lon, budget, 0., || false);
+        assert_eq!(read(&[], &[], 0), Ok(vec![]));
+        assert_eq!(read(&[0.], &[], 4), Err(Error::InvalidGrid));
+        let oversized = [0.; earth_ground_query::MAX_POINTS + 1];
+        assert_eq!(read(&oversized, &oversized, 4), Err(Error::InvalidGrid));
+        assert_eq!(read(&[0., 85.], &[0., 0.], 4), Err(Error::Polar));
+        assert_eq!(read(&[0.], &[f64::NAN], 4), Err(Error::NonFinite));
+        assert_eq!(read(&[0.], &[180.], 3), Err(Error::InvalidGrid));
+        assert_eq!(read(&[0., 0.], &[180., 45.], 7), Err(Error::InvalidGrid));
+        assert_eq!(
+            points(root, 10, &[0.], &[180.], 4, 0., || true),
+            Err(Error::Cancelled)
+        );
+    }
+
+    #[test]
+    fn pinned_points_wrap_and_rebase_distant_subgroups() {
+        let root = std::env::temp_dir().join(format!("earth-points-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let read = |lon: &[f64], budget| {
+            points(&root, 10, &vec![0.; lon.len()], lon, budget, 0., || false)
+        };
+        assert_eq!(
+            read(&[-180.], 4),
+            Err(Error::Missing {
+                zoom: 10,
+                x: 1023,
+                y: 511
+            })
+        );
+        for (x, left) in [(1023, 0.), (0, 20.), (639, 90.), (640, 90.)] {
+            let dir = root.join("10").join(x.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            for (y, h) in [(511, left), (512, left + 10.)] {
+                let bytes = earth_float_cache::pack(&vec![h; 512 * 512], 1).unwrap();
+                fs::write(dir.join(format!("{y}.f32z")), bytes).unwrap();
+            }
+        }
+        let quarter = 360. / (524288. * 4.);
+        assert_eq!(
+            read(&[180., -180., 180. - quarter, -180. + quarter, 540.], 4),
+            Ok(vec![15., 15., 10., 20., 15.])
+        );
+        assert_eq!(
+            read(&[45., 180., 45., -180.], 8),
+            Ok(vec![95., 15., 95., 15.])
+        );
+        fs::remove_file(root.join("10/0/512.f32z")).unwrap();
+        assert_eq!(
+            read(&[45., 180.], 8),
+            Err(Error::Missing {
+                zoom: 10,
+                x: 0,
+                y: 512
+            })
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_dateline_blocks_reuse_a_pinned_snapshot() {
+        let root = std::env::temp_dir().join(format!("earth-worker-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let keys = [
+            (32767, 16383),
+            (0, 16383),
+            (32767, 16384),
+            (0, 16384),
+            (1, 1),
+        ];
+        let open = || Window::pinned(&root, 15, keys, 5, 0.).unwrap();
+        let frame = Frame::new(0., 180., 0.);
+        let read = |w: &Window| {
+            w.tiles()
+                .unwrap()
+                .block(&frame, (0., 0.), 1., 4, 1. / 1024., || false)
+        };
+        let missing = open();
+        assert!(matches!(read(&missing), Err(Error::Missing { .. })));
+        for ((x, y), h) in keys.into_iter().zip([0., 20., 10., 30.]) {
+            let dir = root.join("15").join(x.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            let bytes = earth_float_cache::pack(&vec![h; 512 * 512], 1).unwrap();
+            fs::write(dir.join(format!("{y}.f32z")), bytes).unwrap();
+        }
+        assert!(matches!(read(&missing), Err(Error::Missing { .. })));
+        let job = open();
+        assert!(job.cells.values().all(|t| t.pixels.get().is_none()));
+        std::thread::scope(|s| {
+            let first = s.spawn(|| read(&job).unwrap());
+            let second = read(&job).unwrap();
+            let first = first.join().unwrap();
+            assert_eq!(first.samples(), second.samples());
+            // Same 4x4 block recorded independently from the dev sampler.
+            assert_eq!(
+                first.samples(),
+                [
+                    18432, 20098, 28672, 37246, 17628, 19294, 27868, 36442, 13312, 14978, 23552,
+                    32126, 8996, 10662, 19236, 27810
+                ]
+            );
+        });
+        assert!(job.cells[&(1, 1)].pixels.get().is_none());
+        fs::remove_dir_all(root.clone()).unwrap();
+        assert!(read(&job).is_ok());
+        assert!(matches!(read(&open()), Err(Error::Missing { .. })));
+    }
+}
