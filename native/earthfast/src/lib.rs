@@ -108,6 +108,7 @@ mod roadsigns;
 mod townsigns_de;
 mod dirsigns;
 mod dirsigns_face;
+mod cacheprobe;
 mod cachemap;
 mod areacover;
 mod geotiles;
@@ -6956,6 +6957,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dejunction::de_stretch, m)?)?;
     m.add_function(wrap_pyfunction!(dejunction::de_junction, m)?)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_general, m)?)?;
+    cacheprobe::register(m)?;
     m.add_class::<cachemap::CoverIndex>()?;
     m.add_function(wrap_pyfunction!(cachemap::cover_rect_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(areacover::area_tiles, m)?)?;

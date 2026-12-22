@@ -25,6 +25,44 @@ class CacheDirTest(unittest.TestCase):
             self.assertEqual(apppaths.set_cache_dir("default", dd), (None, None))
             self.assertIsNone(apppaths.saved_cache_dir(dd), "back to the default")
 
+    def test_probe_preserves_existing_file(self):
+        with tempfile.TemporaryDirectory() as dd:
+            cache = Path(dd) / "cache"
+            cache.mkdir()
+            previous = cache / ".bnge-write-test"
+            previous.write_bytes(b"keep")
+            self.assertEqual(apppaths.set_cache_dir(str(cache), dd), (str(cache), None))
+            self.assertEqual(list(cache.iterdir()), [previous])
+            self.assertEqual(previous.read_bytes(), b"keep")
+            self.assertEqual(apppaths.saved_cache_dir(dd), str(cache))
+
+    def test_probe_does_not_follow_a_link(self):
+        with tempfile.TemporaryDirectory() as dd:
+            cache = Path(dd) / "cache"
+            cache.mkdir()
+            previous = cache / ".bnge-write-test"
+            target = Path(dd) / "other-file"
+            target.write_bytes(b"other")
+            try:
+                previous.symlink_to(target)
+            except (NotImplementedError, OSError) as e:
+                self.skipTest(f"file links unavailable: {e}")
+            self.assertEqual(apppaths.set_cache_dir(str(cache), dd), (str(cache), None))
+            self.assertEqual(target.read_bytes(), b"other")
+            self.assertTrue(previous.is_symlink())
+            self.assertEqual(list(cache.iterdir()), [previous])
+
+    def test_invalid_cache_leaves_previous_settings_intact(self):
+        with tempfile.TemporaryDirectory() as dd:
+            apppaths.save_app_settings(dd, launchMode="direct", cacheDir="saved")
+            settings = Path(dd) / apppaths.APP_SETTINGS
+            before = settings.read_bytes()
+            where = str(settings / "cache")
+            path, message = apppaths.set_cache_dir(where, dd)
+            self.assertIsNone(path)
+            self.assertIn("cannot use", message)
+            self.assertEqual(settings.read_bytes(), before)
+
     def test_unusable_folder_is_an_error(self):
         with tempfile.TemporaryDirectory() as dd:
             blocker = os.path.join(dd, "a file")
