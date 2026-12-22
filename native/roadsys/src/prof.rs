@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 12;           // 12: two measured decks keep their measured distance, a road under a measured deck its least clearance (least_floor); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 13;           // 13: a fork's side from a lane's width (geom.rs branch_side; 12: another open branch); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set

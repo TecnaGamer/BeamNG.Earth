@@ -887,11 +887,15 @@ ROADSYS_SURFACE_VERSION = 26
 # BNE_ROADSYS=surface 27: a bridge deck's outer shoulder drawn in where it hangs low over the lanes of a road running
 # along beside it (native/roadsys gorecut.rs, GitHub #1785). (26 is another branch's.)
 ROADSYS_SURFACE_VERSION = 27
+# BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 11, BNE_ROADSYS 21 (2026-12-22): a
+# fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753). 9 and 10,
+# and 18 to 20, are other open branches' numbers.
+ROADSYS_SURFACE_VERSION = 25
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 20, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 21, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 
@@ -905,7 +909,7 @@ def keyed_value(k, v):
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
     # The surface generation includes the supporting deck and its parapet outline.
-    n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
+    n = 11 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}"     # (heights' meaning and its own: either moves its keys)
     if k == "BNE_ROADSYS" and v.strip().lower() == "surface":
@@ -913,7 +917,7 @@ def keyed_value(k, v):
     if k in ("BNE_SIDEWALK_V2", "BNE_SURFACE_V2") and v.strip().lower() in ("on", "1", "yes", "true"):
         n = 2
     if (k, v) == ("BNE_ROADSHAPE", "profile") and os.environ.get("BNE_ROADSURF_V3") == "surface":
-        n = 10 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 11
+        n = 12 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 13
     return f"{k}={v}" if n is None else f"{k}={v}@v{n}"
 
 

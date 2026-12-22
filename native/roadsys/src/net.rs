@@ -711,15 +711,14 @@ impl Net {
         let half = &pm_;
         let mut samples: Vec<(f64, f64, f64)> = Vec::new();
         let mut t = STEP_M;
-        let mut side = 0.0;
         while t <= pb_.len() {
             let (p, _) = pb_.line.at(t);
             let (s, d) = half.line.project(p, 0.0, f64::INFINITY);
             if s >= half.len() - 1e-6 { break; }
-            if side == 0.0 && absf(d) >= 1.0 { side = if d < 0.0 { -1.0 } else { 1.0 }; }
             samples.push((t, s, d));
             t += STEP_M;
         }
+        let mut side = branch_side(&samples, w);
         if side == 0.0 {
             let x = cross(self.arm_dir(arms[mi], DIR_M).ok_or("dir")?, self.arm_dir(arms[bi], DIR_M).ok_or("dir")?);
             side = if x < 0.0 { -1.0 } else { 1.0 };
