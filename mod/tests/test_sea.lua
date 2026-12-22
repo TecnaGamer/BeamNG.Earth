@@ -193,6 +193,33 @@ sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('b', 0, 0, 0, 512) } 
 sea.update(5, p4); sea.update(5, p4)
 T.check(blocks()[sea.PREFIX .. 'a'] == nil and blocks()[sea.PREFIX .. 'b'] ~= nil, 'the server\'s new set replaces it')
 
+-- GitHub #1705: the drawn tile lies along the sea, its up axis on the local vertical (nx, ny). The engine turns an
+-- axis-angle field by the standard rotation of minus its angle (BeamNG's quaternion sense, geodesy.lua beamngQuat)
+do
+  local function up(o)        -- (0, 0, 1) turned by o's rotation field as the engine turns it (Rodrigues)
+    local ax, ay, az, deg = o.fields.rotation:match('^(%S+) (%S+) (%S+) (%S+)$')
+    ax, ay, az = tonumber(ax), tonumber(ay), tonumber(az)
+    local a = -math.rad(tonumber(deg))
+    local c, s = math.cos(a), math.sin(a)
+    return ay * s + ax * az * (1 - c), -ax * s + ay * az * (1 - c)
+  end
+  local function along(o, nx, ny, what)
+    local x, y = up(o)
+    T.check(math.abs(x - nx) < 1e-7 and math.abs(y - ny) < 1e-7, what .. ': tilted along the sea')
+  end
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = {
+    tile('e', 11264, 7168, -14, 2048, 11264 / 6371000, 7168 / 6371000), tile('w', -9000, 0, -6, 2048, -9000 / 6371000, 0) } })
+  sea.update(5, p4); sea.update(5, p4)
+  local e, w = blocks()[sea.PREFIX .. 'e'], blocks()[sea.PREFIX .. 'w']
+  along(e, 11264 / 6371000, 7168 / 6371000, 'a tile north-east of the anchor')
+  along(w, -9000 / 6371000, 0, 'a tile west of it')
+  local th = math.rad(30)     -- a rebase that turns the frame: the made tiles get their tilt again
+  local turn = { apply = function(_, x, y, z)
+    return x * math.cos(th) - y * math.sin(th), x * math.sin(th) + y * math.cos(th), z end }
+  sea.transform(turn, 7)
+  along(w, -9000 / 6371000 * math.cos(th), -9000 / 6371000 * math.sin(th), 'after a rebase')
+end
+
 -- tq263: the reconcile passes run only when want / made / madeRivers changed (setVer). Settled, an update scans no tile
 -- set (pairs is counted: tileAt's one scan under the player stays); a new message, a rebase, a clear each wake it.
 do

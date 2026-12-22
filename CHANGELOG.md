@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- The sea should no longer stand over low coastal land far from where you started (reported in Larnaca, Cyprus): its
+  tiles were tilted against the Earth's curve instead of along it (GitHub #1705). Not confirmed in the game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
