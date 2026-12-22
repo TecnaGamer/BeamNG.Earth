@@ -73,3 +73,9 @@ The normal Cargo dependency trees for x86-64 Linux GNU and Windows MSVC contain 
 | zstd, zstd-safe, zstd-sys | Read compressed elevation cache entries and session recordings. The bundled Zstandard library is external C code under BSD-3-Clause. |
 
 The two miniz_oxide versions are transitive requirements of the PNG stack. The archive checksums matched the lock file for all 44 cached external packages, including build and test tools. The remaining entry, r-efi 6.0.0, is absent from both target dependency trees. These checks cover this host library. Final binary inspection, runtime licenses and in-game checks remain release gates.
+
+## Reusing adjacent heights
+
+The offline pool can opt in to one shared window of immutable 256-sample strips. It stores height codes before the block base and quantum are applied. Each writer converts just the rows it needs in the correct direction. Asking for a contiguous slice explicitly materializes the whole grid once. Neither file writer needs that slice.
+
+The window keeps a weak reference to the exact anchor. A busy window allows another worker to build independently. The pool discards expired data and compares every retained compressed input with a fresh, age-checked read before reuse. It also drops the window on cancellation, excess retention or source overflow. Up to 16 source records and 3 MiB of compressed payload fit within the 14 MiB retention allowance. Exceeding the tile budget across old and exposed sections triggers a fresh pass when overlap was used. An unavailable required tile still fails the request. Use a pinned, immutable processed mirror throughout the session.

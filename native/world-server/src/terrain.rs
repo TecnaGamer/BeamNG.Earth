@@ -53,6 +53,11 @@ pub fn params(
 pub trait Grid<T> {
     fn shape(&self) -> (usize, usize);
     fn at(&self, y: usize, x: usize) -> T;
+    fn copy_row(&self, y: usize, out: &mut [T]) {
+        for (x, sample) in out.iter_mut().enumerate() {
+            *sample = self.at(y, x);
+        }
+    }
     fn little_endian(&self) -> Option<&[u8]> {
         None
     }
@@ -135,9 +140,11 @@ impl<'a, H: Grid<u16>, L: Grid<u8>> Terrain<'a, H, L> {
                 vec![HOLE; n]
             } else {
                 let mut row = vec![0; n * 2];
+                let mut heights = vec![0; n];
                 for y in 0..n {
-                    for (x, dst) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                        *dst = self.grid.at(y, x).to_le_bytes();
+                    self.grid.copy_row(y, &mut heights);
+                    for (value, dst) in heights.iter().zip(row.as_chunks_mut::<2>().0) {
+                        *dst = value.to_le_bytes();
                     }
                     out.write_all(&row)?;
                 }

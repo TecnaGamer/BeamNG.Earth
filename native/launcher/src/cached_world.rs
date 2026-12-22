@@ -1,4 +1,4 @@
-//! Explicit offline path for a first terrain revision from a pinned,
+//! Explicit offline path for terrain revisions from a pinned,
 //! processed DEM. No implicit choice of release, filters or fallback tiles.
 mod backend;
 mod files;
@@ -187,7 +187,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Re
     )?;
     {
         let mut out = io::stdout().lock();
-        writeln!(out,"earthd listening on 127.0.0.1:{} session {sid} -> {} (cached first terrain only, cells: {cells}, block: {block}, OFFLINE)",host.port(),dir.display())?;
+        writeln!(out,"earthd listening on 127.0.0.1:{} session {sid} -> {} (cached terrain only, cells: {cells}, block: {block}, OFFLINE)",host.port(),dir.display())?;
         out.flush()?;
     }
     let mut swept = Instant::now();

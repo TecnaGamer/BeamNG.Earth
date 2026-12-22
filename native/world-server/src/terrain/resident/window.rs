@@ -4,6 +4,7 @@ use super::{
     block_lattice, column, params, Block, Compact, Error, Frame, Key, Tiles, CHUNKS, LADDER, SIDE,
 };
 use std::mem::{size_of, take};
+use std::sync::Arc;
 
 #[derive(PartialEq)]
 struct Layout {
@@ -15,15 +16,40 @@ struct Layout {
     size: usize,
 }
 
-struct Chunk {
+pub(super) struct Chunk {
     key: Key,
     first: f64,
     left: f64,
     right: f64,
     values: Compact,
+    upper_rows: Vec<usize>,
 }
 
 impl Chunk {
+    pub(super) fn decode(&self, y: usize, out: &mut [u16], q: f64, base: f64) {
+        let n = out.len();
+        let start = y * n;
+        let data = &self.values;
+        if start >= data.codes.len() {
+            let offset = start - data.codes.len();
+            let quantizer = super::Quantizer::new(q, base);
+            for (v, z) in out.iter_mut().zip(&data.wide[offset..offset + n]) {
+                *v = quantizer.sample(*z);
+            }
+            return;
+        }
+        let groups = n.div_ceil(super::GROUP);
+        let highs = &data.upper[self.upper_rows[y]..self.upper_rows[y + 1]];
+        out.copy_from_slice(&data.codes[start..start + n]);
+        Compact::quantize_slice(
+            out,
+            highs,
+            &data.groups[y * groups..(y + 1) * groups],
+            q,
+            base,
+        );
+    }
+
     fn compatible(&self, first: f64, width: f64) -> bool {
         // Subtracting a whole world before interpolation can change low
         // bits. Only reuse a changed reference when every column stays
@@ -40,7 +66,7 @@ impl Chunk {
 #[derive(Default)]
 pub struct Window {
     layout: Option<Layout>,
-    chunks: Vec<Chunk>,
+    chunks: Vec<Arc<Chunk>>,
     reused: usize,
 }
 
@@ -56,7 +82,10 @@ impl Window {
                 .iter()
                 .map(|c| {
                     let v = &c.values;
-                    allocation(&v.codes)
+                    size_of::<Chunk>()
+                        + 2 * size_of::<usize>()
+                        + allocation(&c.upper_rows)
+                        + allocation(&v.codes)
                         + allocation(&v.groups)
                         + allocation(&v.upper)
                         + allocation(&v.wide)
@@ -133,6 +162,8 @@ impl Tiles<'_> {
                 old.swap_remove(index)
             } else {
                 let mut values = Compact::new(side * side);
+                let mut upper_rows = Vec::with_capacity(side + 1);
+                upper_rows.push(0);
                 let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
                 self.project_rows(
                     frame,
@@ -144,15 +175,19 @@ impl Tiles<'_> {
                         right = right.max(x);
                         first
                     },
-                    |row| values.extend(row),
+                    |row| {
+                        values.extend(row);
+                        upper_rows.push(values.upper.len());
+                    },
                 )?;
-                Chunk {
+                Arc::new(Chunk {
+                    upper_rows,
                     key,
                     first,
                     left,
                     right,
                     values,
-                }
+                })
             };
             lo = lo.min(chunk.values.lo);
             hi = hi.max(chunk.values.hi);
@@ -161,19 +196,12 @@ impl Tiles<'_> {
         debug_assert!(old.is_empty());
         let (q, base, max_height) =
             params(lo, hi, q, &LADDER, 8., 8.).map_err(|_| Error::NonFinite)?;
-        // The incoming strip may change both the base and the quantum.
-        // Requantize from the exact threshold codes, one chunk at a time.
-        let mut samples = vec![0; size * size];
-        for ((i, j, _), chunk) in chunks.entries().zip(&next) {
-            if cancel() {
-                return Err(Error::Cancelled);
-            }
-            let data = chunk.values.clone().quantize(q, base);
-            for (row, src) in data.chunks_exact(side).enumerate() {
-                let offset = (j * side + row) * size + i * side;
-                samples[offset..offset + side].copy_from_slice(src);
-            }
+        // Requantize only the row being written. Cheap shared references
+        // let a finished block coexist with the next sliding window.
+        if cancel() {
+            return Err(Error::Cancelled);
         }
+        let output = next.clone();
         *window = Window {
             layout: Some(layout),
             chunks: next,
@@ -186,7 +214,8 @@ impl Tiles<'_> {
             max_height,
             lo,
             hi,
-            samples,
+            samples: Default::default(),
+            chunks: output,
         })
     }
 }
@@ -311,6 +340,42 @@ mod tests {
     }
 
     #[test]
+    fn writing_rows_and_reading_ground_do_not_materialize_the_window() {
+        use crate::terrain::Grid;
+        let west = vec![1500.; SIDE * SIDE];
+        let east = vec![-600.; SIDE * SIDE];
+        let tiles = fixture(&west, &east, 15, false);
+        let frame = Frame::new(0., 0., 0.);
+        let mut window = Window::default();
+        let n = 512;
+        let fresh = tiles
+            .block(&frame, (0., 0.), 1., n, LADDER[0], || false)
+            .unwrap();
+        let streamed = tiles
+            .window_block(&frame, (0., 0.), 1., n, LADDER[0], &mut window, || false)
+            .unwrap();
+        // Keep the preceding block readable across a second job, even
+        // when it moves the mutable window in both dimensions.
+        let next = tiles
+            .window_block(&frame, (128., -128.), 1., n, LADDER[0], &mut window, || {
+                false
+            })
+            .unwrap();
+        assert_eq!(window.reused(), 36);
+        let mut row = vec![0; n];
+        for y in (0..n).rev() {
+            (&streamed).copy_row(y, &mut row);
+            assert_eq!(row, &fresh.samples()[y * n..(y + 1) * n]);
+            for x in [0, 31, 32, 255, 256, n - 1] {
+                assert_eq!((&streamed).at(y, x), row[x]);
+            }
+        }
+        assert!(streamed.samples.get().is_none());
+        assert!(next.samples.get().is_none());
+        compare(&fresh, &streamed);
+    }
+
+    #[test]
     fn cancelled_reassembly_cannot_leave_partial_chunks_for_the_next_call() {
         let level = vec![500_100.; SIDE * SIDE];
         let tiles = fixture(&level, &level, 15, false);
@@ -323,7 +388,7 @@ mod tests {
         let checks = Cell::new(0);
         let interrupted = run(&|| {
             checks.set(checks.get() + 1);
-            checks.get() > 70
+            checks.get() > 42
         });
         assert!(matches!(interrupted, Err(Error::Cancelled)));
         let retry = run(&|| false).unwrap();

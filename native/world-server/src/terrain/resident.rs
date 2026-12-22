@@ -524,7 +524,8 @@ impl<'a> Tiles<'a> {
             max_height,
             lo,
             hi,
-            samples,
+            samples: samples.into(),
+            chunks: Vec::new(),
         })
     }
 }
@@ -539,7 +540,6 @@ impl<'a> Tiles<'a> {
 const GROUP: usize = 32;
 const SPLIT: i32 = i32::MIN; // outside the compact range
 
-#[derive(Clone)]
 struct Compact {
     lo: f64,
     hi: f64,
@@ -598,6 +598,20 @@ impl Compact {
     }
 
     fn quantize(mut self, q: f64, base: f64) -> Vec<u16> {
+        Self::quantize_slice(&mut self.codes, &self.upper, &self.groups, q, base);
+        let quantizer = Quantizer::new(q, base);
+        self.codes
+            .extend(self.wide.iter().map(|&z| quantizer.sample(z)));
+        self.codes
+    }
+
+    fn quantize_slice(
+        mut lows: &mut [u16],
+        mut highs: &[i16],
+        groups: &[(i32, u8)],
+        q: f64,
+        base: f64,
+    ) {
         let shift = ((q * 4096.) as u32).trailing_zeros();
         debug_assert!((2..=8).contains(&shift));
         let bias = (1 << (shift - 1)) - 1;
@@ -612,9 +626,7 @@ impl Compact {
             let rounded = (code + bias + parity) >> shift;
             rounded.saturating_sub(offset).clamp(0, 65535) as u16
         };
-        let mut lows = self.codes.as_mut_slice();
-        let mut highs = self.upper.as_slice();
-        for (base, n) in self.groups {
+        for &(base, n) in groups {
             let (chunk, rest) = lows.split_at_mut(n as usize);
             lows = rest;
             if base == SPLIT {
@@ -630,9 +642,6 @@ impl Compact {
             }
         }
         debug_assert!(lows.is_empty() && highs.is_empty());
-        self.codes
-            .extend(self.wide.iter().map(|&z| quantizer.sample(z)));
-        self.codes
     }
 }
 
@@ -643,12 +652,32 @@ pub struct Block {
     pub max_height: f64,
     pub lo: f64,
     pub hi: f64,
-    samples: Vec<u16>,
+    samples: std::sync::OnceLock<Vec<u16>>,
+    chunks: Vec<std::sync::Arc<window::Chunk>>,
 }
 
 impl Block {
+    /// Random-access consumers can still request a contiguous grid.
+    /// File publication only needs one row, in either direction.
     pub fn samples(&self) -> &[u16] {
-        &self.samples
+        self.samples.get_or_init(|| {
+            let mut out = vec![0; self.size * self.size];
+            for (y, row) in out.chunks_exact_mut(self.size).enumerate() {
+                self.chunk_row(y, row);
+            }
+            out
+        })
+    }
+
+    fn chunk_row(&self, y: usize, row: &mut [u16]) {
+        let side = self.size / CHUNKS;
+        let index = (y / side) * CHUNKS;
+        for (chunk, part) in self.chunks[index..index + CHUNKS]
+            .iter()
+            .zip(row.chunks_exact_mut(side))
+        {
+            chunk.decode(y % side, part, self.q, self.base);
+        }
     }
 }
 
@@ -657,7 +686,25 @@ impl Grid<u16> for &Block {
         (self.size, self.size)
     }
     fn at(&self, y: usize, x: usize) -> u16 {
-        self.samples[y * self.size + x]
+        if let Some(data) = self.samples.get() {
+            return data[y * self.size + x];
+        }
+        // The contact query reads only four heights. Decode one strip
+        // for each lookup instead of materializing a second grid.
+        let side = self.size / CHUNKS;
+        let mut buf = [0; 2048 / CHUNKS];
+        let chunk = &self.chunks[(y / side) * CHUNKS + x / side];
+        chunk.decode(y % side, &mut buf[..side], self.q, self.base);
+        buf[x % side]
+    }
+
+    fn copy_row(&self, y: usize, out: &mut [u16]) {
+        assert_eq!(out.len(), self.size);
+        if let Some(data) = self.samples.get() {
+            out.copy_from_slice(&data[y * self.size..(y + 1) * self.size]);
+        } else {
+            self.chunk_row(y, out);
+        }
     }
 }
 

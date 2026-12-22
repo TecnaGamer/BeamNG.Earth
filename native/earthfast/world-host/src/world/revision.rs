@@ -23,9 +23,11 @@ fn write_png(out: impl Write, block: &Block, cancel: &impl Fn() -> bool) -> io::
     let mut writer = encoder.write_header()?;
     let mut stream = writer.stream_writer_with_size(64 * 1024)?;
     let mut row = vec![0; 2 * n];
-    for heights in block.samples().rchunks_exact(n) {
+    let mut heights = vec![0; n];
+    for y in (0..n).rev() {
         check(cancel)?;
-        for (bytes, h) in row.as_chunks_mut::<2>().0.iter_mut().zip(heights) {
+        block.copy_row(y, &mut heights);
+        for (bytes, h) in row.as_chunks_mut::<2>().0.iter_mut().zip(&heights) {
             *bytes = h.to_be_bytes();
         }
         stream.write_all(&row)?;
