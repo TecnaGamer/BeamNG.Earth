@@ -171,6 +171,55 @@ class CurveProfile(unittest.TestCase):
         self.assertFalse(np.allclose(leg[0], new[0]))
 
 
+class DeckPathTest(unittest.TestCase):
+    def test_reversed_chain_and_disconnected_cycle(self):
+        a, b, c = line(0, 50), line(50, 100), line(100, 150)
+        self.assertEqual(roads._simple_path([a, c, b[::-1]]), [(0, False), (2, True), (1, False)])
+        # Two ends and n - 1 edges alone cannot distinguish a disconnected cycle.
+        self.assertIsNone(roads._simple_path([a, c, c[::-1]]))
+        self.assertIsNone(roads._simple_path([a, b, b + [0., 4.]]))
+
+    def test_path_projects_back_to_original_part_order(self):
+        from unittest.mock import patch
+
+        a = np.c_[np.arange(50., 101.), np.zeros(51)]
+        b = np.c_[np.arange(50., -1., -1.), np.zeros(51)]
+        queries = []
+
+        def ground(xy):
+            queries.append(xy)
+            return np.zeros(len(xy))
+
+        def profile(s, g, req, z0, zL, g0, gL, max_grade, lift, cap, crest_r):
+            self.assertEqual(crest_r, 4000.)  # The lower part index wins an equal-length tie.
+            self.assertEqual(req[70], 7.)    # A reversed span is still inclusive.
+            self.assertEqual(req[41], 5.06)  # A RoadClear retains its road corridor.
+            self.assertEqual(cap[1], 0.)     # An at-grade junction near an abutment.
+            return s.copy()
+
+        with patch.object(roads, "curve_profile", profile):
+            result = roads._path_curve([a, b], [(1, True), (0, False)], ground,
+                                       [(1, 49., 0.), (0, 10., 0., roads.RoadClear(5.))], [(0, 25., 20., 7.)],
+                                       5., .05, None, [4000., 3000.])
+        parts, xy, s, z = result
+        self.assertEqual(list(parts), [1, 0])
+        np.testing.assert_array_equal(parts[1], b[:, 0])
+        np.testing.assert_array_equal(parts[0], a[:, 0])
+        for part in parts.values():
+            # Like dnp.interp, each part exposes its own Rust allocation.
+            self.assertFalse(part.flags.owndata)
+            self.assertTrue(part.flags.writeable)
+            self.assertFalse(np.shares_memory(part, z))
+        self.assertEqual(len(queries), 1)
+        np.testing.assert_array_equal(queries[0][:-2], xy)
+        np.testing.assert_array_equal(queries[0][-2:], [[-12., 0.], [112., 0.]])
+
+    def test_degenerate_path_skips_terrain_and_keeps_zero_direction(self):
+        a = np.array([[1., 2.], [1., 2.]])
+        self.assertIsNone(roads._path_curve([a], [(0, True)], self.fail, [], [], 5., .05, None))
+        np.testing.assert_array_equal(roads._dir_at(a, False), [0., 0.])
+
+
 class EndStep(unittest.TestCase):
 
     def test_a_short_first_segment_is_measured_over_the_run(self):
