@@ -102,6 +102,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - After a teleport, the car should no longer start under the ground where a graded road or slope is higher than the raw elevation data (thanks Madderose, #1421). Old buildings of the place you left and tunnel roofs do not count as ground there. Checked with new tests; not yet seen in a game.
 - A concrete barrier or guard rail mapped between two ramps that run side by side should now stand as one smooth line instead of a staggered double row partly in the lanes, and barriers mapped in several pieces should meet where the pieces join (thanks S-moreo, #1490). Checked with new tests; not yet seen in a game by us.
 - Credits that were missing for fixes of earlier releases: teddante also found and fixed the uncovered far terrain during swaps (GitHub #1560), and Madlykeanu the ground textures left behind by ended sessions (GitHub #1394); the releases have versions of their own of both.
+- Revamped roads: reduced the chance of a street under a bridge on low ground by the sea being dug below sea level and
+  flooded (Bal Harbour, Miami, under the Haulover bridge). The bridge can keep less headroom instead.
 
 ## 1.11.6 beta (2026-12-21)
 
