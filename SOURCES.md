@@ -38,6 +38,13 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | Overture Maps vector tiles (the bucket behind the CDN) | `overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com`, `overturemaps-extras-us-west-2.s3.amazonaws.com` | The same tiles, used when the CDN is slower or does not answer. | Only matters while the CDN is down too. | named |
 | Overture Maps file index | `stac.overturemaps.org` | The list of which file holds which part of the world. | The app carries its own copy of the list, which is used instead. | named |
 | OpenStreetMap road details (OSM US Layercake) | `data.openstreetmap.us` | OpenStreetMap's own road tags matched to the roads: lanes, widths, sidewalks, surfaces, speed limits, roads under construction. | Roads keep their width, lane and sidewalk estimates from their class and the land around them. | optional |
+| NVDB type 99, Vegoppmerking (Statens vegvesen, NLOD) | `nvdbapiles.atlas.vegvesen.no` | Measured centre and edge markings for supported two-way paved roads in Norway, including tunnels. Set `BNE_NVDB_MARKINGS=on` to opt in. | The usual generated markings remain wherever matching is inconclusive or data is missing. | optional |
+
+The marking source is fetched through `netfetch` by map cell using NVDB API v4
+`/vegobjekter/api/v4/vegobjekter/99`. The query requests geometry and properties
+in EPSG:4326 and follows the API's `start` cursor on the same endpoint. Responses
+are kept in the map cache for 14 days. This feature ships zero source data files,
+so there are no bundled-data SHA-256 entries. [NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)
 
 ## Terrain heights (elevation)
 

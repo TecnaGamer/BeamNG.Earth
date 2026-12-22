@@ -629,7 +629,7 @@ def _seg_hits(a, b):
     if n < 1 or m < 1:
         return []
     if n * m > SEG_HITS_PAIRS:
-        fast.require(700, "rail_seg_hits")
+        fast.require(704, "rail_seg_hits")
         return fast._ef.rail_seg_hits(np.asarray(a, np.float64), np.asarray(b, np.float64))
     out = []
     sa = _arc(a)
