@@ -43,6 +43,35 @@ class RouteRepeatersTest(unittest.TestCase):
             directions={r['direction'] for o in all_ for r in o['roadside']['routes']}
             self.assertEqual(directions,{'NORTH','SOUTH'} if two else {'NORTH'})
 
+    def test_halo_and_rejected_sites_still_veto_larger_ids(self):
+        def site(oid, lat, direction='NORTH'):
+            route = dict(kind='us', number='41', direction=direction)
+            return dict(id=oid, lon=-85.1, lat=lat, roadside=dict(type='shield', routes=[route]))
+
+        # 1 is outside the cell. It suppresses 2, which must still suppress 3.
+        posts = [site(1, 34.809), site(2, 34.824), site(3, 34.839), site(4, 34.839, 'SOUTH'),
+                 site(5, 34.999), site(6, 34.95), site(6, 34.95)]
+        kept = repeat.thin(posts, (-85.15, 34.810, -85.02, 34.999))
+        self.assertEqual([p['id'] for p in kept], [4, 6, 6])
+        self.assertIs(kept[1], posts[5])
+        self.assertIs(kept[2], posts[6])
+
+    def test_cell_matches_full_way_selection_with_reverse_and_posted_direction(self):
+        tags = {'highway': 'primary', 'ref': 'US 09; I-75; I 75', 'destination:direction:backward': 'WB'}
+        line = np.array([[-85.11, 34.77], [-85.11, 34.77], [-85.13, 34.87], [-85.14, 34.96]])
+        ways = [(17, line, tags)]
+        sites = repeat.candidates(ways)
+        self.assertEqual(sites[1]['id'], routeindex.uid(('fallback-shield-v1', 17, 0, -1)))
+        self.assertEqual(sites[1]['roadside']['approach'], sites[0]['roadside']['approach'][::-1])
+        self.assertEqual([(r['number'], r['direction']) for r in sites[1]['roadside']['routes']],
+                         [('75', 'WEST'), ('09', 'WEST')])
+        source = repeat.Source('unused', None)
+        source.tags.version = lambda: ('local', None)
+        with mock.patch.object(repeat, 'read_routes', return_value=ways):
+            actual = source._cell(-852, 348)
+        self.assertTrue(actual)
+        self.assertEqual(actual, repeat.thin(sites, (-85.2, 34.8, -85.1, 34.9)))
+
     def test_no_invented_route_or_ramp_bridge_private_signs(self):
         way=corridor()[0]
         for change in ({'ref':'75'}, {'ref':'GA 2'}, {'bridge':'yes'}, {'tunnel':'yes'},
