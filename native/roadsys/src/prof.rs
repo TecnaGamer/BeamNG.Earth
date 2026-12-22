@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 11;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 12;           // 12: two measured decks keep their measured distance, a road under a measured deck its least clearance (least_floor); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -123,6 +123,23 @@ pub(crate) fn face_pairs(us: f64, ls: f64, du: f64, dl: f64, c: f64, ru: (f64, f
 }
 const MEASURED_APART_M: f64 = 2.0;
 const MEASURED_MIN_CLEAR_M: f64 = 2.0;
+/// (QP 12) m of headroom no motor road is built with less of without a sign saying so (14 ft; most countries' legal
+/// vehicle height, 4.0 m, and room over it).
+const LEAST_CLEAR_M: f64 = 4.3;
+/// (QP 12) m a road under a measured deck gives way at most to keep least_floor.
+const LEAST_DIG_M: f64 = 1.5;
+
+/// (QP 12) m along a structure from a crossing its measured height is looked for, and the least sine between two roads
+/// for one to be over the other whatever their heights say (less: a ramp leaving beside its motorway).
+const STALE_NEAR_M: f64 = 15.0;
+const STALE_SIN_MIN: f64 = 0.2;
+
+/// (QP 12) The least a measured deck's road stands over the road under it: its sign's or class's clearance, at most
+/// LEAST_CLEAR_M, over the thinnest structure drawn (fitdepth::MIN_M).
+fn least_floor(net: &Net, lo: usize, s: f64) -> f64 {
+    crate::net::clearance_at(net, lo, s).min(LEAST_CLEAR_M) + crate::fitdepth::MIN_M + crate::net::LEVEL_MARGIN_M
+}
+
 const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
 const MEASURED_NEAR_M: f64 = 60.0;  // (M3) m from a floor its decks' measurements are looked for  // (M3) m two measured decks may lie closer than a floor before it is left out
 const DIG_MAX: f64 = 5.0;          // (M5: 2 -> 5 m, the user 2026-11-24: where the floor needs more than the comfort limits allow the deck to lift, the road under is cut, the one solve weighing both by class)
@@ -155,6 +172,7 @@ pub struct ProfStats {
     pub floor_short_max_m: f64,
     pub floors_relaxed: usize,          // floors the grade limits cannot reach from the sections' held ends
     pub floors_measured_out: usize,     // (M3) floors left out: both decks measured there, closer than the floor
+    pub stale: usize,                   // (QP 12) crossings whose structure's survey is older than the bridge
     pub floors_measured: usize,         // (M5) floors at the clearance a measured deck keeps over the road under it
     pub floor_faces: usize,             // (QP 8) face floors (a crossing's floor at the crossed face's edges, FACE_*)
     pub floor_faces_met: usize,
@@ -177,6 +195,7 @@ pub struct Profiles {
     pub stats: ProfStats,
     pub g: Vec<Vec<f64>>,             // (diagnostics) stroke -> the ground at its knots
     pub ob: Vec<Vec<f64>>,            // (diagnostics) stroke -> the measured deck heights at its knots (NaN: none)
+    pub stale: Vec<(usize, f64, f64)>, // (QP 12) (stroke, s0, s1) of the structures whose survey is older than they are
     pub tier_a: Vec<Vec<f64>>,        // (diagnostics) stroke -> its Tier A profile
 }
 
@@ -1126,6 +1145,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         }
     }
     let mut ob: Vec<Vec<f64>> = vec![Vec::new(); ns];
+    let mut stale: Vec<(usize, f64, f64)> = Vec::new();
     if let Some(f) = obs_of {
         let mut runs: Vec<ObsRun> = Vec::new();
         let mut offs = Vec::new();
@@ -1161,9 +1181,34 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
             }
         }
     }
+    // (QP 12) a survey older than the bridge: where a structure's measured heights lie on the ground of a road it crosses
+    // (closer than any road passes under) and on its own ground there, the survey saw the ground before the interchange
+    // was built: that structure is not measured (Indianapolis I-465 / I-69, GitHub #1736: every ramp at the height of the
+    // roads it crosses)
+    for c in &net.crossings {
+        let (up, us, lo, ls) = if c.upper == c.a { (c.a, c.sa, c.b, c.sb) } else { (c.b, c.sb, c.a, c.sa) };
+        if c.along || ob[up].is_empty() || g[lo].is_empty() || net.strokes[lo].support_at(ls).kind != SUP_GROUND { continue; }
+        if absf(cross(net.strokes[up].line.at(us).1, net.strokes[lo].line.at(ls).1)) < STALE_SIN_MIN { continue; }
+        let at = ((us / h[up]).round() as usize).min(ob[up].len() - 1);
+        let r = (STALE_NEAR_M / h[up]).ceil() as usize;
+        let Some(o) = (0..=r).flat_map(|d| [at.checked_sub(d), Some(at + d)]).flatten()
+            .find_map(|i| ob[up].get(i).copied().filter(|v| v.is_finite())) else { continue };
+        let few = least_floor(net, lo, ls) - LEAST_DIG_M;
+        if !(o - at_knots(&g[lo], h[lo], ls) < few && o - at_knots(&g[up], h[up], us) < few) { continue; }
+        let Some(u) = net.strokes[up].sup.iter().find(|u| u.kind == SUP_STRUCT && us >= u.s0 && us <= u.s1) else { continue };
+        for (i, v) in ob[up].iter_mut().enumerate() {
+            let s = i as f64 * h[up];
+            if s >= u.s0 - h[up] && s <= u.s1 + h[up] { *v = f64::NAN; }
+        }
+        if std::env::var("ROADSYS_DEBUG_FLOORS").is_ok() {
+            eprintln!("stale {:x} s {:.0}..{:.0} at {:.0}: measured {:.2}, its ground {:.2}, the road under it {:.2}, p {:?}", net.strokes[up].uid, u.s0, u.s1, us, o,
+                      at_knots(&g[up], h[up], us), at_knots(&g[lo], h[lo], ls), c.p);
+        }
+        stale.push((up, u.s0, u.s1));
+    }
     let node_z: Vec<f64> = gz[k..].to_vec();
     let cont = struct_cont(net);
-    let mut stats = ProfStats::default();
+    let mut stats = ProfStats { stale: stale.len(), ..Default::default() };
     let mut ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); net.nodes.len()];
     for (si, st) in net.strokes.iter().enumerate() {
         ends[st.n0].push((si, true));
@@ -1344,11 +1389,21 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     // out (a street under the JFX's measured viaduct was dug 0.9 m for a floor the real deck does not keep)
                     let mut floor = cr.floor;
                     let mut measured = false;
+                    // (QP 12: both measured, a little closer than the floor: their own distance is the floor (the drawn
+                    // depth is fitted to it, fitdepth.rs); held to the whole floor, ramps stood up to 2 m off the lidar)
+                    if ou.is_finite() && ol.is_finite() && ou - ol < floor {
+                        floor = ou - ol;
+                        measured = true;
+                        stats.floors_measured += 1;
+                    }
                     if ou.is_finite() && !ol.is_finite() && !tier_a[lo].is_empty() {
                         let have = ou - at_knots(&tier_a[lo], h[lo], ls_);
                         if have < floor {
                             if have < MEASURED_MIN_CLEAR_M { stats.floors_measured_out += 1; continue; }
-                            floor = have;
+                            // (QP 12: a bare-earth model lies high close to an abutment: within LEAST_DIG_M of a
+                            // passable road the lower one gives way as far as that, not as far as the whole floor)
+                            let least = least_floor(net, lo, ls_).min(floor);
+                            floor = if have < least && have >= least - LEAST_DIG_M { least } else { have };
                             measured = true;
                             stats.floors_measured += 1;
                         }
@@ -1583,7 +1638,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
             comp_cpu[sp.si] += dt;
         }
     }
-    Profiles { h, z, comp_of, comp_cpu, keys, sections, stats, g, ob, tier_a }
+    Profiles { h, z, comp_of, comp_cpu, keys, sections, stats, g, ob, tier_a, stale }
 }
 
 /// (M3) A snapped stroke's knots past its nose (inside its trunk's surface: the first cut0 m at a start snap, the last

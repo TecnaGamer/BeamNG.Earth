@@ -1203,6 +1203,31 @@ def _half_width(part):
     return max(DECK_HALF_MIN_M, 0.5 * w)
 
 
+FILLED_W = 0.5              # an approach raised at least this far to the profile meets the deck's end there
+
+
+def _filled_ends(sqs, fast, ep_ll, frame, parts, sf):
+    """(2 n,) bool per part end (first, last): its approach's ground is raised to the profile there (RoadsysSquare.fill_at:
+    the approaches of a bridge newer than its survey), read just past the end."""
+    out = np.zeros(2 * len(parts), bool)
+    if not all(hasattr(q, "fill_at") for q in sqs):
+        return out
+    e, n, _u = frame.geodetic_to_enu(ep_ll[0], ep_ll[1], 0.0)
+    p = np.ascontiguousarray(np.column_stack((e, n)), np.float64)
+    ins = []
+    for xy, _z in parts:        # (a point inside the deck at either end: the tangent there, in the squares' frame)
+        for a, b in ((xy[0], xy[1]), (xy[-1], xy[-2])):
+            ins.append(b if np.abs(a - b).max() > 0.0 else a + 1.0)
+    ins = np.asarray(ins, np.float64)
+    la, lo, _ = sf.enu_to_geodetic(ins[:, 0], ins[:, 1], 0.0)
+    e, n, _u = frame.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+    t = np.ascontiguousarray(p - np.column_stack((e, n)), np.float64)
+    t = t / np.maximum(np.sqrt(t[:, :1] * t[:, :1] + t[:, 1:] * t[:, 1:]), 1e-9)
+    for q in sqs:
+        out |= np.asarray(q.fill_at(p, np.ascontiguousarray(t)), np.float64) >= FILLED_W
+    return out
+
+
 def _ends_on_decks(pts, owner, decks):
     """(n,) bool: each point (n, 2) within the half width of a deck line of decks [(key, line (m, 2), half)] other
     than its owner's (owner: n keys) and of the same chain: an end there goes on onto that deck."""
@@ -1309,6 +1334,8 @@ def chain_heights(store, comp, parts, ground_ll=None):
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
+        # (SQ_FORMAT 9: an end whose approach is raised to the profile (pins_near) is there already)
+        gu = np.where(_filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf), np.nan, gu)
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
         # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
         # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
@@ -1404,7 +1431,10 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         return None, None
     out = []
     cache = {tuple(sq): me}
-    for feat, pts, tans, w, share, half, hand, low in me.pins():
+    lines = me.pins()
+    # (SQ_FORMAT 9: how far each point's ground is raised to the profile; none with a module before it)
+    fills = me.fills() if hasattr(me, "fills") else [np.zeros(len(x[1])) for x in lines]
+    for (feat, pts, tans, w, share, half, hand, low), fill in zip(lines, fills):
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
         for q in fast._ef.roadsys_squares_of_box(box):
@@ -1426,7 +1456,8 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
-                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4)))
+                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4),
+                            np.round(np.asarray(fill, np.float64)[run], 4)))
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1472,7 +1503,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                 if got is None:
                     revisit.fault(here=True)
                     continue
-                for xy, pla, plo, z, half, w, share, hand, low in got:
+                for xy, pla, plo, z, half, w, share, hand, low, fill in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
@@ -1482,7 +1513,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                     idx = np.flatnonzero(keep)
                     for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
                         if len(run) >= 2:
-                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run]))
+                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
     if not lines:
         return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
@@ -1490,7 +1521,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     allo = np.concatenate([x[1] for x in lines])
     today = np.asarray(today_ll(alla, allo), np.float64)
     k = 0
-    for pla, plo, z, half, w, share, hand, low in lines:
+    for pla, plo, z, half, w, share, hand, low, fill in lines:
         t = today[k:k + len(pla)]
         k += len(pla)
         # (M3: the plans' ground stays the plans' (their approach fills: the chains meet them, chain_heights) but round a
@@ -1504,7 +1535,9 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)); tq259
         # round 14: the squares are solved without the tunnel record, so no record mouth reaches this loop)
         d0 = z - t
-        dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
+        # (SQ_FORMAT 9: and raised to the profile on the approaches of a bridge newer than the survey: the plans' ground
+        # is the survey's, flat where the embankment now stands)
+        dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
             continue
         pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share))

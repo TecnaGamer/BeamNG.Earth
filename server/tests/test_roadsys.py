@@ -1959,15 +1959,16 @@ class SquarePinsTest(unittest.TestCase):
         return env, (lat0, lon0, fid, frame, sq)
 
     def test_square_pins_are_the_plain_lines(self):
-        """The line as dev has it with the switch off: 9 items, no extra (no tunnel ranges, no keep cases), and no
+        """The plain line: 10 items, no extra (no tunnel ranges, no keep cases), nothing raised (fill), and no
         exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq) = self._square_env()
         with env():
             got = roadsys._square_pins(fid, frame, sq, None, None)
         self.assertEqual(len(got), 1)
-        self.assertEqual(len(got[0]), 9)
+        self.assertEqual(len(got[0]), 10)
         np.testing.assert_allclose(got[0][8], [0.2, 0.2])
+        np.testing.assert_allclose(got[0][9], [0.0, 0.0])
 
     def test_pins_near_through_the_squares(self):
         """pins_near over _square_pins for real: the line's own low (0.2 against a 5 m today: dz -1), no other
@@ -1984,6 +1985,27 @@ class SquarePinsTest(unittest.TestCase):
         self.assertEqual(len(got), 1)
         np.testing.assert_allclose(got[0][2], [-1.0, -1.0])
         np.testing.assert_allclose(got[0][3], [5.0, 5.0])
+
+    def test_pins_near_raises_the_approaches_of_a_bridge_newer_than_its_survey(self):
+        """(SQ_FORMAT 9) where a square's line is filled (RoadsysSquare.fills) the target is the profile's height also
+        above today's ground; where it is not, a line above it still asks for nothing."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        box = (lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+               lambda a, b: np.full(np.shape(a), -5.0))
+        with env():
+            self.assertEqual(roadsys.pins_near(*box), [])
+        with env():
+            plain = roadsys.square
+
+            def filled(*a, **k):
+                q = plain(*a, **k)
+                q.fills = lambda: [np.array([1.0, 0.5])] if q.pins() else []
+                return q
+            with mock.patch.object(roadsys, "square", filled):
+                got = roadsys.pins_near(*box)
+        self.assertEqual(len(got), 1)
+        np.testing.assert_allclose(got[0][2], [5.0, 2.5])
 
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
