@@ -230,6 +230,25 @@ def lane_plan(osm, two_way, drive, lanes, left_hand=False):
     return out
 
 
+# No-passing zones where the map has no overtaking tag (GitHub #1152): the United States and Canada, on two-lane roads out
+# of town. The passing sight distance by class: MUTCD table 3B-1's at 55 mph (900 ft) and 45 mph (700 ft). Beside the
+# road the view is taken as clear for NO_PASS_CLEAR_M from its centre (our choice: the lane, a shoulder and a ditch; the
+# cut slopes and trees past it are not looked up).
+NO_PASS_SIGHT_M = {"trunk": 274.0, "primary": 274.0, "secondary": 274.0, "tertiary": 213.0}
+NO_PASS_SIGHT_OTHER_M = 213.0
+NO_PASS_CLEAR_M = 12.0
+
+
+def no_passing(line, cls):
+    """[(piece of line (k, 3), "double" / "solid_right" / "solid_left" / None, m of line before it)]: a two-lane road's
+    centre line in lane_plan's kinds, solid on the side of the traffic that sees too little road ahead to pass
+    (right-hand traffic; earthfast roadnet::nopass)."""
+    pts, starts, bits, before = fast._ef.no_passing(np.ascontiguousarray(np.asarray(line, np.float64)[:, :3]),
+                                                    NO_PASS_SIGHT_M.get(cls, NO_PASS_SIGHT_OTHER_M), NO_PASS_CLEAR_M)
+    how = (None, "solid_right", "solid_left", "double")
+    return [(pts[a:b], how[k], s) for a, b, k, s in zip(starts[:-1], starts[1:], bits, before)]
+
+
 GORE_MAJOR = {"motorway", "trunk"}
 GORE_MIN_M, GORE_MAX_M = 0.4, 9.0       # the gap between the two edges where the gore is painted (beyond: the nose)
 GORE_STEP_M = 12.0                      # m between stripes (MUTCD practice on freeways: 20-50 ft)
