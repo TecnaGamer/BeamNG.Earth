@@ -147,6 +147,7 @@ mod racejoin;
 mod railmesh;
 mod railstations;
 mod catenary;
+mod beammp;
 mod railfit;
 mod gridinterp;
 mod dejunction;
@@ -7917,6 +7918,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     railmesh::register(m)?;
     railstations::register(m)?;
     catenary::register(m)?;
+    beammp::register(m)?;
     // 596: the road surface + bridge rewrite's shadow product and M0 audit (native/roadsys; BNE_ROADSYS=shadow); 600: M2's
     // heights squares (RoadsysSquare, roadsys_square, roadsys_blend; BNE_ROADSYS=heights); 603: M3's structures
     // (RoadsysEnds, roadsys_handover_zone: the deck ends' hand-over on the anchor's lattice, BNE_ROADSYS=structures;

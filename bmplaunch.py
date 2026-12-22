@@ -11,6 +11,7 @@ master branch whose own Linux build passed ("only use working builds from main")
 (BEAMMP_LAUNCHER, ~/BeamMP-Launcher, a BeamMP-Launcher on the PATH).
 Whether BeamMP starts with BeamNG.Earth is the mod's setting beammpOnLaunch (the settings page; on_launch below).
 """
+from functools import cache
 import hashlib
 import json
 import os
@@ -44,21 +45,32 @@ EXE = "BeamMP-Launcher.exe" if IS_WIN else "BeamMP-Launcher"
 SETTINGS = "beammp.json"        # in the app's data folder: {"declined": true} once the player said no
 
 
+@cache
+def _native():
+    # Importing launcher helpers before the server starts must not load NumPy.
+    import modtextures
+    ef = modtextures.native()
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "BeamMP settings")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "BEAMMP_SETTINGS_ABI", None) != 1:
+        raise RuntimeError("BeamMP settings need BEAMMP_SETTINGS_ABI 1, rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def _settings(data_dir):
-    try:
-        with open(os.path.join(data_dir, SETTINGS), encoding="utf-8") as f:
-            d = json.load(f)
-            return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return _native().beammp_file(os.path.join(data_dir, SETTINGS), None)
+
+
+def _save(path, changes, indent=None):
+    values = _native().beammp_file(path, changes)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(values, stream, indent=indent)
 
 
 def save_settings(data_dir, **kw):
-    d = _settings(data_dir)
-    d.update(kw)
-    os.makedirs(data_dir, exist_ok=True)
-    with open(os.path.join(data_dir, SETTINGS), "w", encoding="utf-8") as f:
-        json.dump(d, f)
+    _save(os.path.join(data_dir, SETTINGS), kw)
 
 
 def rebuild_due(data_dir):
@@ -81,45 +93,31 @@ ON_LAUNCH = "beammpOnLaunch"
 def _mod_settings_path(user_dir):
     """The mod's settings file: the game writes its file names in lower case on Linux (settings/beamngearth.json), so
     any case is taken; none yet: MOD_SETTINGS."""
-    d = os.path.join(user_dir, os.path.dirname(MOD_SETTINGS))
-    want = os.path.basename(MOD_SETTINGS).lower()
-    for name in _listdir(d):
-        if name.lower() == want:
-            return os.path.join(d, name)
-    return os.path.join(user_dir, MOD_SETTINGS)
+    return _native().beammp_mod_path(user_dir, MOD_SETTINGS)
 
 
 def _mod_settings(user_dir):
-    try:
-        with open(_mod_settings_path(user_dir), encoding="utf-8") as f:
-            d = json.load(f)
-            return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return _native().beammp_file(_mod_settings_path(user_dir), None)
 
 
 def on_launch(user_dir, data_dir=None):
     """Start BeamMP with the game? The mod's setting; an older app's "never ask" (beammp.json declined) counts as off
     until the setting is written."""
-    v = _mod_settings(user_dir).get(ON_LAUNCH)
-    if isinstance(v, bool):
-        return v
-    return not (data_dir and declined(data_dir))
+    return _native().beammp_enabled(_mod_settings(user_dir).get(ON_LAUNCH),
+                                    os.path.join(data_dir, SETTINGS) if data_dir else None)
 
 
 def set_on_launch(user_dir, value):
-    d = _mod_settings(user_dir)
-    d[ON_LAUNCH] = bool(value)
-    path = _mod_settings_path(user_dir)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2)
+    _save(_mod_settings_path(user_dir), {ON_LAUNCH: bool(value)}, indent=2)
 
 
 def remembered(data_dir):
     """The launcher the player pointed us at (the install question's "I have it", or --beammp-launcher)."""
-    p = _settings(data_dir).get("launcher")
-    return p if isinstance(p, str) and p else None
+    return _native().beammp_saved(os.path.join(data_dir, SETTINGS))
+
+
+def _can_execute(path):
+    return os.access(path, os.X_OK)
 
 
 def remember(data_dir, path):
@@ -127,78 +125,32 @@ def remember(data_dir, path):
     did not want a second one, 2026-10-24). A folder is taken too (its launcher inside). Returns the path, or None
     when there is no launcher there."""
     path = os.path.abspath(os.path.expanduser((path or "").strip().strip('"').strip("'")))
-    if os.path.isdir(path):
-        inside = [os.path.join(path, *sub, EXE) for sub in ((), ("bin",), ("build",))]
-        path = next((p for p in inside if os.path.isfile(p)), path)
-    if not (os.path.isfile(path) and (IS_WIN or os.access(path, os.X_OK))):
-        return None
-    save_settings(data_dir, launcher=path)
+    path = _native().beammp_local(path, EXE, IS_WIN, _can_execute)
+    if path is not None:
+        save_settings(data_dir, launcher=path)
     return path
 
 
-# A launcher's folder: BeamMP-Launcher or BeamMP-Launcher-<version> only (a folder renamed aside,
-# BeamMP-Launcher.bak-..., was picked up, 2026-10-24); its program in the folder, bin/ (BeamMP's build steps) or build/
-LAUNCHER_DIR = re.compile(r"BeamMP-Launcher(-[0-9][0-9.]*)?", re.I)
-IN_DIR = ((), ("bin",), ("build",))
-
-
-def _launcher_dirs(parent):
-    return sorted(os.path.join(parent, d) for d in _listdir(parent) if LAUNCHER_DIR.fullmatch(d))
+def _search(data_dir, env, home, *, pick):
+    return _native().beammp_search(data_dir, os.path.join(data_dir, SETTINGS), os.environ if env is None else env,
+                                    home or os.path.expanduser("~"), EXE, IS_WIN, shutil.which, _can_execute, pick)
 
 
 def candidates(data_dir, env=None, home=None):
     """Where a BeamMP launcher may be, in order: BEAMMP_LAUNCHER, the one the player pointed us at, BeamMP's own
     installer's folder (Windows), ours, the home folder (a build from source in BeamMP-Launcher[-<version>] in it or one
     folder down, e.g. ~/Games, or ~/.local/share; the program itself in ~ or ~/.local/bin), the PATH."""
-    env = os.environ if env is None else env
-    home = home or os.path.expanduser("~")
-    out = []
-    if env.get("BEAMMP_LAUNCHER"):
-        out.append(env["BEAMMP_LAUNCHER"])
-    if remembered(data_dir):
-        out.append(remembered(data_dir))
-    if IS_WIN:
-        appdata = env.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
-        out.append(os.path.join(appdata, "BeamMP-Launcher", EXE))
-    out.append(os.path.join(data_dir, "beammp", EXE))
-    if not IS_WIN:
-        out += [os.path.join(home, EXE), os.path.join(home, ".local", "bin", EXE)]
-        parents = [home, os.path.join(home, ".local", "share")]
-        parents += sorted(os.path.join(home, d) for d in _listdir(home)
-                          if not d.startswith(".") and not LAUNCHER_DIR.fullmatch(d)
-                          and os.path.isdir(os.path.join(home, d)))
-        for parent in parents:
-            for d in _launcher_dirs(parent):
-                out += [os.path.join(d, *sub, EXE) for sub in IN_DIR]
-    on_path = shutil.which(EXE)
-    if on_path:
-        out.append(on_path)
-    seen = set()
-    return [p for p in out if not (p in seen or seen.add(p))]
-
-
-def _listdir(d):
-    try:
-        return os.listdir(d)
-    except OSError:
-        return []
+    return _search(data_dir, env, home, pick=False)
 
 
 def find(data_dir, env=None):
     """The launcher to start: BEAMMP_LAUNCHER when set, else the newest one found (by file time: an old build next to a
     new one cannot talk to BeamMP's current mod, which every launcher downloads; a v2.7.0 left in ~/BeamMP-Launcher was
     picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication")."""
-    env = os.environ if env is None else env
-    found = [p for p in candidates(data_dir, env=env) if os.path.isfile(p) and (IS_WIN or os.access(p, os.X_OK))]
-    if not found:
-        return None
-    for chosen in (env.get("BEAMMP_LAUNCHER"), remembered(data_dir)):
-        if chosen and chosen in found:          # (the player's choice over any newer one)
-            return chosen
-    return max(found, key=lambda p: os.path.getmtime(p))
+    found = _search(data_dir, env, None, pick=True)
+    return found[0] if found else None
 
 
-VERSION_RE = re.compile(r"(?:BeamMP Launcher v|Launcher Version\s*:\s*)([0-9][0-9.]*)")
 TOO_OLD = "Invalid lua communication"     # its log, again and again: the launcher cannot talk to BeamMP's mod
 
 
@@ -208,35 +160,17 @@ def read_log(log_path, launcher_exe=None):
     Windows BeamMP writes Launcher.log beside its executable while redirected
     stdout can be empty. Do not report an older attempt's errors as current.
     """
-    paths = [log_path]
-    if launcher_exe:
-        native = os.path.join(os.path.dirname(launcher_exe), "Launcher.log")
-        try:
-            if os.path.getmtime(native) >= os.path.getmtime(log_path):
-                paths.append(native)
-        except OSError:
-            pass
-    parts = []
-    for path in dict.fromkeys(paths):
-        try:
-            with open(path, "rb") as f:
-                f.seek(0, os.SEEK_END)
-                f.seek(max(0, f.tell() - 65536))
-                parts.append(f.read(65536).decode("utf-8", errors="replace"))
-        except OSError:
-            pass
-    return "\n".join(parts)
+    return _native().beammp_log(log_path, launcher_exe or None)
 
 
 def log_version(text):
     """The launcher's version from its log ("BeamMP Launcher v2.8.1"), or None."""
-    m = VERSION_RE.search(text or "")
-    return m.group(1) if m else None
+    return _native().beammp_version(text or "")
 
 
 def log_too_old(text, at_least=3):
     """Its log says it cannot talk to the game's BeamMP mod (a launcher older than the mod it downloaded)."""
-    return (text or "").count(TOO_OLD) >= at_least
+    return _native().beammp_incompatible(text or "", TOO_OLD, at_least)
 
 
 def windows_listening(port, table=None):

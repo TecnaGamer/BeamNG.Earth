@@ -216,6 +216,25 @@ class OnLaunch(unittest.TestCase):
             self.assertEqual(d, {"clouds": False, "beammpOnLaunch": False}, "the mod's other settings kept")
             self.assertFalse(bmplaunch.on_launch(user, data))
 
+    def test_explicit_boolean_only_and_legacy_recovery(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root, "app")
+            user = Path(root, "user")
+            bmplaunch.save_settings(data, declined=True, other={"unknown": 42})
+            path = user / "settings" / "BeamNgEarth.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"beammpOnLaunch": 1, "clouds": false}', encoding="utf-8")
+            self.assertFalse(bmplaunch.on_launch(user, data))
+            bmplaunch.set_on_launch(user, True)
+            self.assertEqual(json.loads(path.read_text()), {"beammpOnLaunch": True, "clouds": False})
+            self.assertTrue(bmplaunch.on_launch(user, data))
+            bmplaunch.save_settings(data, rebuild=True)
+            self.assertEqual(bmplaunch._settings(data)["other"], {"unknown": 42})
+            self.assertTrue(bmplaunch.rebuild_due(data))
+            (data / "beammp.json").write_bytes(b"\xff")
+            self.assertFalse(bmplaunch.declined(data))
+            self.assertFalse(bmplaunch.rebuild_due(data))
+
     def test_lower_case_file(self):
         """Linux: the game writes settings/beamngearth.json in lower case."""
         with tempfile.TemporaryDirectory() as user:
@@ -255,6 +274,41 @@ class Finding(unittest.TestCase):
                     self.assertEqual(bmplaunch.find(os.path.join(d, "data"), env={}), new_, "the newest build")
                     self.assertEqual(bmplaunch.find(os.path.join(d, "data"), env={"BEAMMP_LAUNCHER": old_}), old_,
                                      "the one named in BEAMMP_LAUNCHER")
+
+    def test_explicit_then_saved_skip_path_search(self):
+        with tempfile.TemporaryDirectory() as root:
+            saved = Path(root, "saved")
+            given = Path(root, "override")
+            for path in (saved, given):
+                path.write_bytes(b"fixture")
+                path.chmod(0o755)
+            bmplaunch.save_settings(root, launcher=str(saved))
+            env = {"BEAMMP_LAUNCHER": str(given)}
+            with mock.patch.object(bmplaunch.shutil, "which", side_effect=AssertionError("PATH lookup")):
+                self.assertEqual(bmplaunch.find(root, env), str(given))
+                given.unlink()
+                self.assertEqual(bmplaunch.find(root, env), str(saved))
+
+    def test_invalid_stored_filename_does_not_block_fallback(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch("os.path.expanduser", return_value=root), \
+                mock.patch.object(bmplaunch.shutil, "which", return_value=None):
+            invalid = "\ud800bad"
+            bmplaunch.save_settings(root, launcher=invalid)
+            automatic = Path(root, "beammp", bmplaunch.EXE)
+            automatic.parent.mkdir()
+            automatic.write_bytes(b"fixture")
+            automatic.chmod(0o755)
+            self.assertEqual(bmplaunch.remembered(root), invalid)
+            self.assertEqual(bmplaunch.candidates(root, {}, root)[0], invalid)
+            self.assertEqual(bmplaunch.find(root, {}), str(automatic))
+
+    def test_first_log_version_and_utf8_tail_boundary(self):
+        text = "Launcher Version:wrong\nLauncher Version\x1c:\u20072.8.1\nBeamMP Launcher v3"
+        self.assertEqual(bmplaunch.log_version(text), "2.8.1")
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "out.log")
+            path.write_bytes(b"old" + "£".encode() + b"x" * 65535)
+            self.assertEqual(bmplaunch.read_log(path), "\ufffd" + "x" * 65535)
 
     def test_log_reading(self):
         log = "[INFO] BeamMP Launcher v2.7.0\n" + "[ERROR] (Core) Invalid lua communication\n" * 3
