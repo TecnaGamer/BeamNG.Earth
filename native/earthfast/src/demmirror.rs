@@ -21,20 +21,7 @@ fn dem_mirror_read<'py>(
 ) -> PyResult<Option<Bound<'py, PyArray2<f32>>>> {
     let file = path.extract::<PathBuf>()?;
     if packed {
-        // Check the count before passing an on-disk size to the decoder.
-        // A damaged cache must not trigger a giant allocation.
-        let decoded = py.detach(|| {
-            if !core::fresh(&file, now, age) {
-                return None;
-            }
-            let bytes = fs::read(file).ok()?;
-            let count = tile.checked_mul(tile)?;
-            count.checked_mul(4)?;
-            if bytes.get(4..12)? != (count as u64).to_le_bytes() {
-                return None;
-            }
-            f32z::unpack(&bytes).ok()
-        });
+        let decoded = py.detach(|| earth_float_cache::read_tile(&file, tile, now, age));
         return decoded
             .map(|v| PyArray1::from_vec(py, v).reshape([tile, tile]))
             .transpose();
