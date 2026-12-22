@@ -10,7 +10,7 @@ use super::{
     lanes::Generated,
     levels::{Ring, Span},
     locations::{Location, Region},
-    regional,
+    policy, regional,
     surfaces::{self, Kind, Material},
     urban,
     widths::Values,
@@ -80,8 +80,33 @@ impl Default for Settings {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Pairing<'a> {
+    /// A missing column disables all pairs. Within it, -1 permits
+    /// overlap correction for unnamed one-way roads only.
+    pub names: Option<&'a [i64]>,
+    /// Results of europe::tertiary. None when details are disabled.
+    pub european_tertiary: Option<&'a [bool]>,
+    pub left_hand: bool,
+    pub street_overlap: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Options<'a> {
+    pub settings: Settings,
+    pub pairing: Pairing<'a>,
+    pub bends: bends::Options,
+}
+
+impl Values {
+    pub(super) fn raw_width(self) -> Option<f64> {
+        self.width
+            .or_else(|| self.osm_width.is_finite().then_some(self.osm_width))
+    }
+}
+
 impl<'a> Feature<'a> {
-    fn mapped(&self) -> bool {
+    pub(super) fn mapped(&self) -> bool {
         self.values.width.is_some() || self.values.osm_width.is_finite()
     }
     fn direction(&self) -> i8 {
@@ -230,6 +255,35 @@ impl<'a> Layer<'a> {
         })
     }
 
+    /// Resolve the complete ground layer before optional wall and
+    /// street measurements. Reject misaligned columns before reading cover.
+    pub fn ground<T: AsRef<[Correction]>>(
+        &self,
+        options: Options<'_>,
+        flow: impl FnOnce() -> Result<T, &'static str>,
+        gravel: impl FnOnce() -> Result<[bool; 4], &'static str>,
+        cover: Option<&mut urban::Cover<'_>>,
+    ) -> Result<Vec<Option<Ground<'a>>>, &'static str> {
+        let mut pairing = options.pairing;
+        if !options.settings.urban.european {
+            pairing.european_tertiary = None;
+        }
+        if pairing
+            .names
+            .is_some_and(|v| v.len() != self.features.len())
+            || pairing
+                .european_tertiary
+                .is_some_and(|v| v.len() != self.features.len())
+        {
+            return Err("pairing columns differ from layer");
+        }
+        let mut ground = self.ground_before_pairing(options.settings, flow, gravel, cover)?;
+        super::pairing::apply(self.features, &mut ground, pairing);
+        super::connectors::apply(self.features, &mut ground);
+        self.finish(&mut ground, options.settings.width_model, options.bends)?;
+        Ok(ground)
+    }
+
     /// Perform only the selected solves. The provider can return a borrowed
     /// result so a subsequent structure request reuses the same flow solve.
     pub fn ground_before_pairing<T: AsRef<[Correction]>>(
@@ -329,6 +383,35 @@ impl<'a> Layer<'a> {
             out[i] = Some(self.features[i].structure(lanes, divided[i]));
         }
         Ok(out)
+    }
+}
+
+impl<'a> Spec<'a> {
+    /// Pass the provisional cross section directly to terrain grading.
+    /// Later street and wall measurements can override walk and street.
+    pub fn corridor(self) -> policy::Spec<'a> {
+        let kind = match self.road.kind {
+            Kind::Paved => "paved",
+            Kind::Cobble => "cobble",
+            Kind::Gravel => "gravel",
+            Kind::Dirt => "dirt",
+        };
+        policy::Spec {
+            oneway: self.road.oneway,
+            kmh: self.kmh,
+            gap: self.gap,
+            link: self.road.link,
+            sides: (self.sides >= 0).then_some(self.sides != 3),
+            mountain: self.mountain,
+            ..policy::Spec::new(self.road.class, kind, self.width, self.road.urban)
+        }
+    }
+
+    pub fn divided(self) -> Option<Divided> {
+        self.median.map(|median| Divided {
+            median,
+            direction: self.direction,
+        })
     }
 }
 
@@ -487,6 +570,82 @@ mod tests {
         assert!(layer.structures(&[true], &[], no_flow).is_err());
         assert!(layer
             .finish(&mut [], true, bends::Options::default())
+            .is_err());
+    }
+
+    fn primary(points: Ring<'static>) -> Feature<'static> {
+        Feature {
+            class: "primary",
+            points,
+            location: Location::default(),
+            ..service()
+        }
+    }
+    #[test]
+    fn spatial_order_cannot_break_an_equal_gap_tie() {
+        let roads = [
+            primary(&[[0., 0.], [0.001, 0.]]),
+            primary(&[[0., 0.0001], [0.001, 0.0001]]),
+            primary(&[[0., -0.0001], [0.001, -0.0001]]),
+        ];
+        let segments = [SEGMENT; 3];
+        let layer = Layer::new(&roads, &segments).unwrap();
+        for left_hand in [false, true] {
+            let pairing = Pairing {
+                names: Some(&[0; 3]),
+                left_hand,
+                ..Pairing::default()
+            };
+            let result = layer
+                .ground(
+                    Options {
+                        pairing,
+                        ..Options::default()
+                    },
+                    no_flow,
+                    || panic!(),
+                    None,
+                )
+                .unwrap();
+            let middle = result[0].unwrap().spec;
+            assert!(middle.road.oneway);
+            let pair = middle.divided().unwrap();
+            assert_eq!(pair.direction, if left_hand { -1 } else { 1 });
+            assert_eq!(pair.median, 0.0001 * 110540.);
+            let corridor = middle.corridor();
+            assert!(corridor.oneway && corridor.has_sidewalks());
+            assert_eq!(corridor.gap, Some(28.));
+            assert_eq!(corridor.width, middle.width);
+        }
+    }
+
+    #[test]
+    fn missing_name_column_and_explicitly_absent_walks() {
+        let mut a = primary(&[[0., 0.], [0.001, 0.]]);
+        a.attributes.sides = 3;
+        let roads = [a, primary(&[[0., 0.0001], [0.001, 0.0001]])];
+        let segments = [SEGMENT; 2];
+        let layer = Layer::new(&roads, &segments).unwrap();
+        let result = layer
+            .ground(Options::default(), no_flow, || panic!(), None)
+            .unwrap();
+        let first = result[0].unwrap().spec;
+        assert!(!first.road.oneway && first.divided().is_none());
+        assert_eq!(first.corridor().sides, Some(false));
+        let pairing = Pairing {
+            names: Some(&[0]),
+            ..Pairing::default()
+        };
+        assert!(layer
+            .ground(
+                Options {
+                    pairing,
+                    ..Options::default()
+                },
+                no_flow,
+                || panic!(),
+                Some(&mut |_| panic!())
+            )
             .is_err());
     }
 }

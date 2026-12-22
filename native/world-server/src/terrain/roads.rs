@@ -2,6 +2,7 @@
 //! feature specs. Map tags or resolved ground parts determine where to flatten.
 pub mod attributes;
 pub mod bends;
+mod connectors;
 pub mod dimensions;
 pub mod europe;
 pub mod flow;
@@ -13,6 +14,8 @@ pub mod junctions;
 pub mod lanes;
 pub mod levels;
 pub mod locations;
+mod pairing;
+mod parallel;
 pub mod policy;
 pub mod regional;
 pub mod specs;
