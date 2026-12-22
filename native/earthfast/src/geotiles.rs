@@ -69,12 +69,15 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(lat: f64, lon: f64) -> Frame {
-        let (la, lo) = (lat.to_radians(), lon.to_radians());
-        let (sla, cla, slo, clo) = (la.dsin(), la.dcos(), lo.dsin(), lo.dcos());
-        Frame {
+        Self {
             o: geo_to_ecef(lat, lon, 0.0),
-            r: [[-slo, clo, 0.0], [-sla * clo, -sla * slo, cla], [cla * clo, cla * slo, sla]],
+            r: Self::rotation(lat.to_radians(), lon.to_radians()),
         }
+    }
+
+    pub(crate) fn rotation(la: f64, lo: f64) -> [[f64; 3]; 3] {
+        let (sla, cla, slo, clo) = (la.dsin(), la.dcos(), lo.dsin(), lo.dcos());
+        [[-slo, clo, 0.0], [-sla * clo, -sla * slo, cla], [cla * clo, cla * slo, sla]]
     }
 
     pub fn to_enu(&self, p: [f64; 3]) -> [f64; 3] {

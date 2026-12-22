@@ -110,6 +110,7 @@ mod dirsigns;
 mod dirsigns_face;
 mod cachemap;
 mod areacover;
+mod geo_frame;
 mod geotiles;
 mod chaingraph;
 mod geocontent;
@@ -6974,6 +6975,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // pixel_corridor (roadzhk: the DSM pixels round a deck line, glki6's PR #1180)
     m.add_function(wrap_pyfunction!(roadz::tier_crossing_runs, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::pixel_corridor, m)?)?;
+    geo_frame::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_of, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_info, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_quad, m)?)?;
@@ -6987,6 +6989,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_global_select, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f32, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f64, m)?)?;
+    gravity::normal_binding::register(m)?;
+    gravity::radial::register(m)?;
+    gravity::field::register(m)?;
     m.add_function(wrap_pyfunction!(polyproject::polyline_project, m)?)?;
     m.add_function(wrap_pyfunction!(lanesections::geodesic_lengths, m)?)?;
     m.add_function(wrap_pyfunction!(lanesections::lane_runs, m)?)?;
@@ -7184,8 +7189,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(junctions::junctions_find, m)?)?;
     // 211: planset (grading's plan-set merge: weld_continuations, trim_side_mouths, PlanPack and its near, _nearest_on)
     // 212: planset::plan_merge (_plan_set's weld, trim and pack at once, one reading of the plans)
-    m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
-    m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     // 213: packz::zstd_pack / zstd_unpack (the revisit cache's pack records, server/revisitpack.py; that branch's 171)
     // 214: junctions::junctions_find (junctions.find: corners, cuts, crosswalks, ramps in one call)
     m.add_class::<reach::RoadReach>()?;
