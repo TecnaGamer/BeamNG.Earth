@@ -130,7 +130,7 @@ For zoom 13 through 16 the worker applies the same 24 rounds of lidar hole filli
 
 ### Survey classification at build time
 
-With cached-world enabled, Cargo reads the tracked `server/data/class12.bin` file. Include it in sparse checkouts. The build script derives the class digest for cache compatibility, then samples the z12 centre for every z10 survey tile. Repeated groups of 64 tiles share a packed entry. The resulting read-only table has a 32,768-byte index, 26,416 bytes of distinct groups and 1,024 row radii at this release. The running process never allocates the full 4 MiB class map. Only the matching pack may use it. The build uses the existing locked sha2, zstd and libm packages. Recheck the full decision digest against dev before changing the class map, pack or hole-fill parameters.
+With cached-world enabled, Cargo reads the tracked `server/data/class12.bin` file. Include it in sparse checkouts. The build script derives the class digest for cache compatibility, then builds a quadtree in which identical regions share an entry. The complete z12 lookup uses a 512-byte root table, 84,080 bytes of child indices and 6,484 bytes of packed 4 × 4 leaves at this release. Each z10 survey samples its centre at z12 and uses one of 1,024 precomputed row radii. The running process never allocates the full 4 MiB class map. Only the matching pack may use it. The build uses the existing locked sha2, zstd and libm packages. Recheck the full decision digest against dev before changing the class map, pack or hole-fill parameters.
 
 ### Local evidence for unclassified surveys
 

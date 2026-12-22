@@ -1,4 +1,4 @@
-//! Extract only the z10 survey decisions from the release's z12 source map.
+//! Pack the z12 source map into a shared quadtree for fine and survey tiles.
 //! Keep the full decompressed table and its scratch buffers out of the app.
 #[cfg(feature = "cached-world")]
 fn main() {
@@ -16,9 +16,47 @@ fn main() {
         Sha256::digest(&input)
     );
     let target = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let mut dictionary = BTreeMap::new();
-    let mut indices = Vec::with_capacity(1024 * 16 * 2);
-    let mut blocks = Vec::new();
+    // Each leaf stores four rows of four 2-bit classes. Repeated
+    // subtrees share a four-element group of child indices. IDs follow
+    // first occurrence in row-major order, independent of hash order.
+    let mut leaves = Vec::new();
+    let mut lookup = BTreeMap::new();
+    let mut layer = Vec::with_capacity(1024 * 1024);
+    for rows in table.as_chunks::<4096>().0 {
+        for x in 0..1024 {
+            let block: [u8; 4] = std::array::from_fn(|y| rows[1024 * y + x]);
+            layer.push(*lookup.entry(block).or_insert_with(|| {
+                let id = u16::try_from(leaves.len() / 4).expect("z12 leaf index overflow");
+                leaves.extend_from_slice(&block);
+                id
+            }));
+        }
+    }
+    let mut nodes = Vec::new();
+    let mut groups = BTreeMap::new();
+    let mut side = 1024;
+    while side > 16 {
+        let mut next = Vec::with_capacity(side * side / 4);
+        for y in (0..side).step_by(2) {
+            for x in (0..side).step_by(2) {
+                let i = y * side + x;
+                let children = [layer[i], layer[i + 1], layer[i + side], layer[i + side + 1]];
+                next.push(*groups.entry(children).or_insert_with(|| {
+                    let id = u16::try_from(nodes.len() / 8).expect("z12 node index overflow");
+                    for child in children {
+                        nodes.extend_from_slice(&child.to_le_bytes());
+                    }
+                    id
+                }));
+            }
+        }
+        side /= 2;
+        layer = next;
+    }
+    let roots: Vec<u8> = layer.into_iter().flat_map(u16::to_le_bytes).collect();
+    fs::write(target.join("class-roots.bin"), roots).unwrap();
+    fs::write(target.join("class-nodes.bin"), nodes).unwrap();
+    fs::write(target.join("class-leaves.bin"), leaves).unwrap();
     let mut rounds = Vec::with_capacity(1024);
     for y in 0..1024 {
         // dem.hole_px measures 600 m at the tile row's centre.
@@ -28,25 +66,7 @@ fn main() {
         .to_degrees();
         let px = 40075016.686 * libm::cos(lat.to_radians()) / 1024. / 512.;
         rounds.push((600. / px).round_ties_even().clamp(2., 24.) as u8);
-        // The z12 centre is (4*x+2,4*y+2). Its class occupies bits
-        // 4..5 of byte x in the packed z12 row. Identical 64-tile
-        // strips share one 16-byte block, particularly over oceans.
-        let start = (4 * y + 2) * 1024;
-        for strip in table[start..start + 1024].as_chunks::<64>().0 {
-            let mut block = [0u8; 16];
-            for (i, &b) in strip.iter().enumerate() {
-                block[i / 4] |= ((b >> 4) & 3) << (2 * (i % 4));
-            }
-            let index = dictionary.entry(block).or_insert_with(|| {
-                let index = u16::try_from(blocks.len() / 16).unwrap();
-                blocks.extend_from_slice(&block);
-                index
-            });
-            indices.extend_from_slice(&index.to_le_bytes());
-        }
     }
-    fs::write(target.join("survey-index.bin"), indices).unwrap();
-    fs::write(target.join("survey-blocks.bin"), blocks).unwrap();
     fs::write(target.join("survey-rounds.bin"), rounds).unwrap();
 }
 
