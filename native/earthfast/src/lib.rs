@@ -7275,6 +7275,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // footprint_clear: a footprint cut back to the asphalt's edge; GitHub #523 #543 #1184)
     m.add_function(wrap_pyfunction!(bldclear::footprint_road_overlap, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(bldclear::footprint_deck_clear, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_pieces, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_twins, m)?)?;
     // (and roadwidth.clearance_row: the room between a street's walls its carriageway keeps clear of)
